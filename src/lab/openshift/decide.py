@@ -10,7 +10,6 @@ from lab.openshift.schedule import Schedule, next_open, open_interval
 
 STORAGE_MARGIN_BYTES = 1 << 30
 RUNAWAY_UNSAVED_PAUSES = 2
-_MIN_USEFUL_S = 600
 
 
 @dataclass(frozen=True)
@@ -68,7 +67,6 @@ def decide(
 
     actions: list[Action] = []
     reasons: dict[str, str] = {}
-    stopping: set[str] = set()
     candidates: list[JobView] = []
     used: dict[str, int] = {}
 
@@ -98,15 +96,16 @@ def decide(
             candidates.append(j)
         elif not in_window:
             actions.append(Stop(j.job_id, "window_closed"))
-            stopping.add(j.job_id)
         else:
             used[j.cap_key] = used.get(j.cap_key, 0) + j.gpu_count
 
     slice_ok = (
-        s is not None and stop_at is not None and (stop_at - now).total_seconds() >= _MIN_USEFUL_S
+        s is not None
+        and iv is not None
+        and (iv.close_at - now).total_seconds() >= s.min_slice_s
     )
     blocked: set[str] = set()
-    for j in sorted(candidates, key=lambda v: v.submitted_at):
+    for j in sorted(candidates, key=lambda v: (v.submitted_at, v.job_id)):
         if s is not None and j.gpu_count > s.gpu_caps.get(j.cap_key, 0):
             reasons[j.job_id] = "over_cap"  # can never fit, in or out of a window
             continue

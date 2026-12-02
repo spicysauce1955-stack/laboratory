@@ -172,3 +172,13 @@ def test_over_cap_reported_outside_window_and_beats_waiting() -> None:
         unk.job_id: "over_cap",
         ok.job_id: "waiting_for_window",
     }
+
+
+def test_equal_submitted_at_orders_by_job_id_regardless_of_list_order() -> None:
+    a = view(1, gpu_count=3, submitted_at=T0)
+    b = view(2, gpu_count=3, submitted_at=T0)
+    assert a.job_id < b.job_id
+    for js in ([a, b], [b, a]):
+        d = decide(sched(), IN_WINDOW, js, free_bytes=None)
+        assert d.actions == [Start(a.job_id, 3600 * 3 - 600)]
+        assert d.paused_reasons == {b.job_id: "gpu_cap"}
