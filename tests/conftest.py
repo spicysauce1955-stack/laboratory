@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import importlib
 import os
+import sys
 from pathlib import Path
 
 import pytest
@@ -168,6 +169,25 @@ def _no_real_cloud_clients(monkeypatch):
 
     monkeypatch.setattr("lab.openshift.kube.real_kube_ops", _refuse_kube)
     monkeypatch.setattr("lab.openshift.kube.api_client", _refuse_kube)
+
+
+@pytest.fixture(autouse=True)
+def _restore_tracebacklimit():
+    """Undo a leaked ``sys.tracebacklimit`` after every test.
+
+    SkyPilot's ``ux_utils.print_exception_no_traceback`` sets ``sys.tracebacklimit = 0`` and only
+    restores it when its body does *not* raise — and raising is its whole purpose. One test that
+    makes SkyPilot refuse something (``test_mcp_deferred_params``) therefore stripped the frames
+    from every later ``traceback.format_exc()`` in the session, failing a test far away that
+    asserts a logged traceback (``test_openshift_server``) only when the whole suite runs.
+    """
+    had = hasattr(sys, "tracebacklimit")
+    old = getattr(sys, "tracebacklimit", None)
+    yield
+    if had:
+        sys.tracebacklimit = old
+    elif hasattr(sys, "tracebacklimit"):
+        del sys.tracebacklimit
 
 
 @pytest.fixture(autouse=True)
