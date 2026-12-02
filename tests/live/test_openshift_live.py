@@ -36,6 +36,8 @@ from typing import Any
 import live_settings
 import pytest
 
+from lab._util import parse_duration
+from lab.openshift.schedule import Schedule
 from lab.store import TERMINAL_STATES
 
 pytestmark = [
@@ -49,6 +51,15 @@ pytestmark = [
 REPO = Path(__file__).resolve().parents[2]
 EXPERIMENT = "experiments/example_checkpoint.py"
 GRACE = "60s"
+#: The shortest slice of a window the controller starts a segment in (grace + 10 min): a window
+#: that closes sooner than this after the submit never starts anything (F8a: both tests waited
+#: 600 s for a pod in 9- and 7-minute windows with a 60 s grace, i.e. an 11-minute minimum).
+MIN_SLICE = timedelta(seconds=Schedule(
+    tz="UTC", ranges=[], gpu_caps={}, grace_s=int(parse_duration(GRACE) or 0)).min_slice_s)
+#: Each test's window from now: the minimum slice plus room for the submit (bundle, upload) and a
+#: controller tick -- test 1 also runs long enough to be seen running before the close.
+WINDOW_1 = MIN_SLICE + timedelta(minutes=3)  # >= 14 min with the 60 s grace
+WINDOW_2 = MIN_SLICE + timedelta(minutes=1)  # >= 12 min
 SCHEDULE = "lab-schedule"
 ACCEL = os.environ.get("LAB_TEST_OCP_ACCELERATORS") or None
 MODEL = (ACCEL or "H100:1").split(":")[0]
@@ -228,9 +239,9 @@ def test_pause_at_close_resume_then_succeed(ns: str, apis: tuple[Any, Any], proj
                                             jobs: list[str]) -> None:
     core, _ = apis
     now = datetime.now(UTC)
-    close = minute(now + timedelta(minutes=9))
+    close = minute(now + WINDOW_1 + timedelta(minutes=1))  # rounding down keeps >= WINDOW_1
     set_window(minute(now - timedelta(minutes=1)), close)
-    job = submit("n=900 resume_extra=5")
+    job = submit("n=1800 resume_extra=5")
     jobs.append(job)
 
     wait_for(lambda: state(job).get("state") == "running", "running", 600)
@@ -266,9 +277,9 @@ def test_pods_gone_by_close_with_the_controller_down(ns: str, apis: tuple[Any, A
     dep = apps.read_namespaced_deployment("lab-controller", ns)
     replicas = dep.spec.replicas  # restored exactly, whatever it was (including 0)
     now = datetime.now(UTC)
-    close = minute(now + timedelta(minutes=7))
+    close = minute(now + WINDOW_2 + timedelta(minutes=1))  # rounding down keeps >= WINDOW_2
     set_window(minute(now - timedelta(minutes=1)), close)
-    job = submit("n=900")
+    job = submit("n=1800")
     jobs.append(job)
     try:
         wait_for(lambda: pods_of(core, ns, job), "a segment pod", 600)
