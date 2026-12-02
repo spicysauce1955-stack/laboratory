@@ -19,6 +19,12 @@ FAMILY_PRODUCTS: dict[str, tuple[str, ...]] = {
 CPU_KEY = "CPU"
 
 
+def cap_key(name: str) -> str:
+    """The cap bucket a GPU name counts against: upper-cased, as ``--gpus`` stores every cap
+    (``parse_caps``), so a raw product label (``NVIDIA-A100-80GB-PCIe``) finds its cap (M2)."""
+    return name.strip().upper()
+
+
 class GpuChoice(NamedTuple):
     cap_key: str  # the per-model cap bucket: a family name, a raw product label, or "CPU"
     products: tuple[str, ...]  # acceptable ``nvidia.com/gpu.product`` values
@@ -43,7 +49,8 @@ def resolve(accelerators: str | None, known_products: set[str] | None = None) ->
         count = int(num)
     if not name:
         raise ValueError(f"missing GPU name in {accelerators!r}")
-    if name in FAMILY_PRODUCTS:
+    if cap_key(name) in FAMILY_PRODUCTS:
+        name = cap_key(name)
         products = FAMILY_PRODUCTS[name]
     elif known_products is not None and name in known_products:
         products = (name,)
@@ -62,4 +69,4 @@ def resolve(accelerators: str | None, known_products: set[str] | None = None) ->
                 f"products present: {', '.join(sorted(known_products)) or 'none'}"
             )
         products = present
-    return GpuChoice(name, products, count)
+    return GpuChoice(cap_key(name), products, count)  # the products keep the label's own case

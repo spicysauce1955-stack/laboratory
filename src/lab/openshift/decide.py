@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 
 from lab.models import JobState
+from lab.openshift.gpus import cap_key
 from lab.openshift.schedule import Schedule, next_open, open_interval
 
 STORAGE_MARGIN_BYTES = 1 << 30
@@ -60,6 +61,10 @@ class Decision:
 def decide(
     s: Schedule | None, now: datetime, jobs: list[JobView], *, free_bytes: int | None
 ) -> Decision:
+    # One normalisation for both sides (M2): a spec written before cap keys were upper-cased
+    # still finds its cap.
+    jobs = [j if j.cap_key == cap_key(j.cap_key) else replace(j, cap_key=cap_key(j.cap_key))
+            for j in jobs]
     iv = open_interval(s, now) if s is not None else None
     grace = timedelta(seconds=s.grace_s) if s is not None else timedelta(0)
     stop_at = iv.close_at - grace if iv is not None else None

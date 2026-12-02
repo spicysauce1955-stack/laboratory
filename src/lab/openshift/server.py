@@ -36,6 +36,7 @@ from pydantic import ValidationError
 import lab
 from lab.backends.local import tail_lines
 from lab.metrics import parse_point
+from lab.openshift.gpus import cap_key
 from lab.openshift.objects import OcpJobSpec, OcpSettings
 from lab.openshift.schedule import Schedule, next_open, open_interval
 from lab.openshift.state import TERMINAL, BundleMissing, JobExists, VolumeStore
@@ -504,7 +505,8 @@ def make_server(
                     gpu = store.spec(jid).gpu
                 except (OSError, ValueError):
                     continue
-                in_use[gpu.cap_key] = in_use.get(gpu.cap_key, 0) + gpu.count
+                key = cap_key(gpu.cap_key)  # as the caps are keyed (M2)
+                in_use[key] = in_use.get(key, 0) + gpu.count
             self._json(200, {
                 "schedule": sched.model_dump(mode="json"),
                 "open": None if iv is None else {"open_at": iv.open_at.isoformat(),

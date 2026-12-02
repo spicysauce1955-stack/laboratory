@@ -15,6 +15,8 @@ from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, field_validator, model_validator
 
+from lab.openshift.gpus import cap_key
+
 _DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 _LOOKBACK_DAYS = 8
 HORIZON_DAYS = 366  # lookahead; an interval open at this edge is clamped to it
@@ -129,7 +131,7 @@ def parse_caps(text: str) -> dict[str, int]:
         if not item:
             continue
         key, eq, val = item.partition("=")
-        key = key.strip().upper()
+        key = cap_key(key)
         if not eq or not key:
             raise ValueError(f"bad GPU cap {item!r}; expected NAME=COUNT")
         try:

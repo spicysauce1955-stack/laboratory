@@ -191,3 +191,21 @@ def test_cancelled_active_job_still_counts_toward_cap_this_decision() -> None:
     q = view(2, gpu_count=4)
     d = decide(sched(), IN_WINDOW, [a, q], free_bytes=None)
     assert ids(d, Start) == [] and d.paused_reasons == {q.job_id: "gpu_cap"}
+
+
+def test_a_raw_product_labels_cap_matches_whatever_its_case() -> None:
+    """M2: `--gpus NVIDIA-A100-80GB-PCIe=2` is stored upper-cased (every cap key is); a job asking
+    for that raw label kept its mixed case, so its cap read 0 and it was `over_cap` forever.
+    Both sides are normalised the same way -- also for a spec written before."""
+    from lab.openshift import gpus
+    from lab.openshift.schedule import parse_caps
+
+    label = "NVIDIA-A100-80GB-PCIe"
+    caps = parse_caps(f"{label}=2")
+    choice = gpus.resolve(f"{label}:2")
+    assert choice.cap_key == "NVIDIA-A100-80GB-PCIE" and choice.cap_key in caps
+    assert choice.products == (label,)  # the node label itself keeps its case
+    assert gpus.resolve("h100:1").cap_key == "H100"
+    legacy = view(1, cap_key=label, gpu_count=2)  # a spec from before: mixed case on disk
+    d = decide(sched(caps), IN_WINDOW, [legacy], free_bytes=None)
+    assert ids(d, Start) == [legacy.job_id] and d.paused_reasons == {}
