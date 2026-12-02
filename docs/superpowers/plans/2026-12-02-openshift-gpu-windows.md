@@ -772,15 +772,17 @@ def test_skipped_without_kube_config(): ...
 
 ## Cluster facts
 
-*(Filled in by Task 0. No hostnames, IPs or user names here; those go in `.env`.)*
+*(Task 0, run 2026-12-02 against a **test** cluster: a Red Hat Developer Sandbox namespace. The researcher's internal H100 cluster has not been checked yet; re-run Task 0 there before the live GPU test. No hostnames, IPs or user names here.)*
 
-- Kubernetes / OpenShift version:
-- RWX storage class available (name kept in `.env`):
-- Namespace rights gaps:
-- GPU products and per-node counts (or "nodes not listable"):
-- GPU node taints:
-- MIG in use:
-- Kueue installed:
-- Egress: image pull / PyPI / GitHub; mirrors to use:
-- Image digest pinned for `LAB_OCP_IMAGE`:
-- Login token lifetime:
+- Kubernetes / OpenShift version: k8s 1.35 / OpenShift 4.22 (on AWS)
+- RWX storage class available: yes, an EFS CSI class (name in `.env`); default class is EBS (RWO)
+- Namespace rights gaps: none for the plan's needs; nodes not listable; only the `restricted-v2` SCC (no `anyuid`)
+- GPU products and per-node counts: nodes not listable; **namespace GPU quota is 0** (sandbox), so GPU jobs cannot run here
+- GPU node taints: not visible
+- MIG in use: unknown
+- Kueue installed: operator CRD present, no LocalQueue in the namespace
+- Quotas (sandbox): requests.cpu 3, memory 14Gi for Terminating pods / 30Gi for long-running, PVC storage 80Gi, 10 PVCs, ephemeral 15Gi; pods must set cpu/memory limits
+- Egress: ghcr.io image pull OK; PyPI, GitHub and download.pytorch.org reachable; no mirror needed here
+- Pods run as an arbitrary UID with gid 0 (`restricted-v2`); `HOME` must be set to a writable path
+- Image: `ghcr.io/astral-sh/uv:python3.12-bookworm-slim` (uv 0.9.30 at probe time); digest not pinned yet
+- Login token lifetime: not checked (sandbox)
