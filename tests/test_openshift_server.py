@@ -5,6 +5,8 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import socket
+import time
 import threading
 import urllib.error
 import urllib.request
@@ -120,13 +122,15 @@ def test_token_never_echoed(rig: Rig) -> None:
         assert "error" in r.json()
 
 
-def test_upload_then_spec_creates_queued_record(rig: Rig) -> None:
+def test_upload_then_spec_creates_queued_record(
+        rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(rig.store, "free_bytes", lambda: 123456789)
     accept(rig)
     r = rig.get(f"/v1/jobs/{JID}")
     assert r.status == 200
     d = r.json()
     assert d["job_id"] == JID and d["state"] == "queued"
-    assert d["volume_free_bytes"] == rig.store.free_bytes() or d["volume_free_bytes"] > 0
+    assert d["volume_free_bytes"] == 123456789
     assert d["next_window_at"] == "2026-12-02T20:00:00+00:00"
     assert (rig.store.job_dir(JID) / "code.tar.gz").read_bytes() == b"bundle"
 
@@ -321,7 +325,8 @@ def test_midstream_overrun_removes_tmp(tmp_path: Path) -> None:
     assert list(store.job_dir(JID).iterdir()) == []
 
 
-def test_failed_write_keeps_previous_bundle_absent(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_failed_write_leaves_no_partial_bundle(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     store = VolumeStore(tmp_path)
 
     def boom(_fd: int) -> None:
@@ -331,4 +336,97 @@ def test_failed_write_keeps_previous_bundle_absent(tmp_path: Path, monkeypatch: 
     with pytest.raises(OSError):
         store.put_bundle(JID, b"data")
     assert list(store.job_dir(JID).iterdir()) == []
-    assert store.put_bundle_stream is not None
+    assert not (store.job_dir(JID) / "code.tar.gz").exists()
+
+
+def raw(rig: Rig, head: bytes, body: bytes = b"", *, wait: float = 0) -> bytes:
+    host, port = rig.base.removeprefix("http://").split(":")
+    with socket.create_connection((host, int(port)), timeout=10) as c:
+        c.sendall(head + body)
+        if wait:
+            time.sleep(wait)
+        c.settimeout(5)
+        out = b""
+        try:
+            while chunk := c.recv(65536):
+                out += chunk
+        except TimeoutError:
+            pass
+        return out
+
+
+def put_head(length: int | None, extra: str = "") -> bytes:
+    cl = f"Content-Length: {length}\r\n" if length is not None else ""
+    return (f"PUT /v1/jobs/{JID}/bundle HTTP/1.1\r\nHost: x\r\nX-Lab-Token: {TOKEN}\r\n"
+            f"{cl}{extra}\r\n").encode()
+
+
+@pytest.fixture
+def quick_rig(tmp_path: Path) -> Iterator[Rig]:
+    store = VolumeStore(tmp_path)
+    srv = make_server(store, token=TOKEN, schedule_reader=lambda: 1 / 0, port=0,
+                      host="127.0.0.1", request_timeout=1.0)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        yield Rig(store, f"http://127.0.0.1:{srv.server_address[1]}", [])
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_stalled_upload_times_out_and_leaves_no_tmp(quick_rig: Rig) -> None:
+    t0 = time.monotonic()
+    out = raw(quick_rig, put_head(1000), b"x" * 10)  # declares 1000 bytes, sends 10, stops
+    assert time.monotonic() - t0 < 5 and b"204" not in out
+    d = quick_rig.store.job_dir(JID)
+    assert not d.exists() or list(d.iterdir()) == []
+
+
+def test_idle_connection_is_dropped(quick_rig: Rig) -> None:
+    t0 = time.monotonic()
+    assert raw(quick_rig, b"") == b""  # connects, sends nothing: the server hangs up
+    assert time.monotonic() - t0 < 5
+
+
+def test_forced_500_logs_type_not_token(quick_rig: Rig, capfd: pytest.CaptureFixture[str]) -> None:
+    r = quick_rig.get("/v1/schedule")
+    assert r.status == 500 and r.json() == {"error": "internal error"}
+    err = capfd.readouterr().err
+    assert "ZeroDivisionError" in err and "Traceback" in err and TOKEN not in err
+
+
+def test_fifo_in_run_is_refused_not_opened(rig: Rig) -> None:
+    d = run_files(rig)
+    os.mkfifo(d / "run" / "pipe")
+    t0 = time.monotonic()
+    assert rig.get(f"/v1/jobs/{JID}/files/run/pipe").status in (400, 404)
+    assert time.monotonic() - t0 < 5
+    assert "run/pipe" not in {f["path"] for f in rig.get(f"/v1/jobs/{JID}/files").json()}
+
+
+def test_egress_detail_strips_userinfo(tmp_path: Path) -> None:
+    srv = make_server(VolumeStore(tmp_path), token=TOKEN, schedule_reader=lambda: None, port=0,
+                      host="127.0.0.1", egress_fetch=lambda u, t: 200,
+                      settings=OcpSettings(namespace="n", index_url="https://bob:pw123@idx.example/s/"))
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        r = Rig(VolumeStore(tmp_path), f"http://127.0.0.1:{srv.server_address[1]}", [])
+        body = r.get("/v1/probe/egress").body
+        assert b"pw123" not in body and b"bob" not in body and b"idx.example" in body
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_chunked_transfer_encoding_411(rig: Rig) -> None:
+    out = raw(rig, put_head(None, "Transfer-Encoding: chunked\r\n"), b"5\r\nhello\r\n0\r\n\r\n")
+    assert out.startswith(b"HTTP/1.1 411")
+    out = raw(rig, put_head(5, "Transfer-Encoding: chunked\r\n"), b"hello")
+    assert out.startswith(b"HTTP/1.1 411")
+    assert not (rig.store.job_dir(JID) / "code.tar.gz").exists()
+
+
+def test_content_length_shorter_than_body_stores_only_declared(rig: Rig) -> None:
+    out = raw(rig, put_head(5), b"0123456789")
+    assert out.startswith(b"HTTP/1.1 204")
+    assert (rig.store.job_dir(JID) / "code.tar.gz").read_bytes() == b"01234"

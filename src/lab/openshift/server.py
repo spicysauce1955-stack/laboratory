@@ -17,6 +17,8 @@ import hmac
 import json
 import os
 import sys
+import traceback
+import stat
 import urllib.request
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
@@ -59,7 +61,7 @@ class _Refuse(Exception):
         self.message = message
 
 
-def _confined(job_dir: Path, rel: str, *, allow_checkpoint: bool = True) -> Path:
+def _confined(job_dir: Path, rel: str) -> Path:
     """The file ``rel`` (relative to ``job_dir``, already URL-decoded once) names, or a refusal.
 
     Only ``run/...`` (and ``checkpoint/...``) qualify; ``..``, empty, absolute and NUL-bearing
@@ -71,8 +73,7 @@ def _confined(job_dir: Path, rel: str, *, allow_checkpoint: bool = True) -> Path
     parts = rel.split("/")
     if any(p in ("", ".", "..") for p in parts):
         raise _Refuse(400, "invalid path")
-    allowed = {"run"} | ({"checkpoint"} if allow_checkpoint else set())
-    if parts[0] not in allowed:
+    if parts[0] not in ("run", "checkpoint"):
         raise _Refuse(404, "no such file")
     base = (job_dir / parts[0]).resolve()
     target = (job_dir / rel).resolve()
@@ -125,6 +126,7 @@ def make_server(
     last_tick_reader: Callable[[], datetime | None] = lambda: None,
     settings: OcpSettings | None = None,
     egress_fetch: EgressFetch = _http_get_status,
+    request_timeout: float | None = 60.0,
     now: Callable[[], datetime] = lambda: datetime.now(UTC),
     host: str = "",
 ) -> ThreadingHTTPServer:
@@ -135,6 +137,9 @@ def make_server(
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
         server_version = "lab-controller"
+        # Socket timeout: a client that stalls mid-body (or idles on a keep-alive connection,
+        # before any auth) must not hold a thread, and its temp file, forever.
+        timeout = request_timeout
 
         # -------------------------------------------------------------- plumbing
         def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
@@ -184,7 +189,12 @@ def make_server(
                 self._error(r.status, r.message, close=self.command == "PUT")
             except BrokenPipeError:
                 self.close_connection = True
-            except Exception:  # noqa: BLE001 — a 500 with no detail beats a dropped connection
+            except (TimeoutError, ConnectionError):
+                self.close_connection = True  # a stalled or vanished client: nothing to answer
+            except Exception as exc:  # noqa: BLE001 — a 500 with no detail beats a dropped socket
+                # Type and traceback only: no headers, so the token cannot reach the log.
+                sys.stderr.write(f"lab-controller http: 500 on {self.command} "
+                                 f"{type(exc).__name__}\n{traceback.format_exc()}")
                 self._error(500, "internal error", close=True)
 
         def _job_id(self, raw: str) -> str:
@@ -303,20 +313,28 @@ def make_server(
                 inc = (query.get("include_checkpoints") or ["0"])[0] == "1"
                 self._json(200, _list_files(job_dir, include_checkpoints=inc))
             elif rest[0] == "files" and len(rest) > 1:
-                # Re-join the already-decoded components; an encoded "/" stays one component.
+                # Components were split after the single decode, so a decoded "%2f" is a separator
+                # and "%2e%2e" is "..": both reach _confined's checks.
                 self._serve_file(_confined(job_dir, "/".join(rest[1:])))
             else:
                 raise _Refuse(404, "no such route")
 
         def _serve_file(self, path: Path) -> None:
+            # NONBLOCK so a FIFO planted in run/ cannot hang the open; NOFOLLOW so a symlink
+            # swapped in after the resolve check is refused; fstat so only regular files go out.
             try:
-                f = path.open("rb")
-            except (FileNotFoundError, IsADirectoryError, PermissionError):
+                fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+            except OSError:
                 raise _Refuse(404, "no such file") from None
-            with f:
-                size = os.fstat(f.fileno()).st_size
-                if not path.is_file():
+            try:
+                st = os.fstat(fd)
+                if not stat.S_ISREG(st.st_mode):
                     raise _Refuse(404, "no such file")
+            except BaseException:
+                os.close(fd)
+                raise
+            with os.fdopen(fd, "rb") as f:
+                size = st.st_size
                 self.send_response(200)
                 self.send_header("Content-Type", "application/octet-stream")
                 self.send_header("Content-Length", str(size))
@@ -367,13 +385,14 @@ def make_server(
 
         def _egress(self) -> None:
             url = (settings.index_url if settings and settings.index_url else DEFAULT_INDEX)
+            shown = _without_userinfo(url)
             try:
                 status = egress_fetch(url, EGRESS_TIMEOUT_S)
             except Exception as exc:  # noqa: BLE001 — any failure is the answer
-                self._json(200, {"index": False, "detail": f"{url}: {type(exc).__name__}: {exc}"})
+                self._json(200, {"index": False, "detail": f"{shown}: {type(exc).__name__}: {exc}"})
                 return
             ok = 200 <= status < 400
-            self._json(200, {"index": ok, "detail": f"{url}: HTTP {status}"})
+            self._json(200, {"index": ok, "detail": f"{shown}: HTTP {status}"})
 
     srv = ThreadingHTTPServer((host, port), Handler)
     srv.daemon_threads = True
@@ -394,3 +413,11 @@ def _int(query: dict[str, list[str]], key: str, default: int | None,
     if hi is not None:
         v = min(hi, v)
     return v
+
+
+def _without_userinfo(url: str) -> str:
+    """``url`` with any ``user:password@`` removed, for echoing back."""
+    sp = urlsplit(url)
+    if "@" not in sp.netloc:
+        return url
+    return sp._replace(netloc=sp.netloc.rpartition("@")[2]).geturl()
