@@ -77,6 +77,9 @@ with a **BREAKING** entry and an upgrade note.
   CPU or memory request over a quota's hard limit (it would otherwise wait forever).
 - `LAB_OCP_IMAGE` defaults to `ghcr.io/astral-sh/uv:python3.12-bookworm` **pinned to a digest**
   (the one the sandbox ran), so an upstream re-tag cannot change jobs' environment.
+- **`lab reconcile` no longer alarms on finished segment Jobs.** A provably-ours Job of a terminal
+  job with no Pending/Running pod (awaiting its TTL) is listed under the new `openshift_leftovers`,
+  cleaned by `--apply` (after the confirmation), and does not make a dry run exit 3.
 
 ## v0.13.0 — 2026-11-19
 

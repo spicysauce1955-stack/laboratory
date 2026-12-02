@@ -12,8 +12,11 @@ A label alone is not proof (a copied label can lie, and two clones share neither
 so a label match without store proof is ``openshift_unattributed``. A different ``lab-runs-dir`` is
 ``openshift_other_projects``; missing labels are unattributed. Neither is ever touched.
 
-An orphan is provably ours, **terminal** locally, and still has a Job. A provably-ours Job whose
-manifest is not terminal belongs to the controller and is left alone.
+An orphan is provably ours, **terminal** locally, and still has a Job with a Pending or Running pod
+(or pods that cannot be listed): it holds GPUs. One whose pods are all gone or finished
+(Succeeded/Failed) holds none -- a finished Job awaiting its TTL -- and is a *leftover*
+(``openshift_leftovers``): cleaned up on ``apply`` the same way, but no alarm (M11). A
+provably-ours Job whose manifest is not terminal belongs to the controller and is left alone.
 
 **A destroy tells the controller first** (live finding F3). The controller's record of an orphan's
 job can still be live (the local verdict is this machine's, e.g. a cancel the cluster never saw):
@@ -45,6 +48,7 @@ from lab.openshift.objects import runs_dir_hash
 from lab.store import TERMINAL_STATES, JobStore
 
 PASS = "openshift_orphans"
+LEFTOVERS = "openshift_leftovers"
 _TERMINAL = TERMINAL_STATES
 
 
@@ -59,6 +63,7 @@ def empty_report(why: str) -> dict[str, Any]:
     return {
         "openshift_pass": f"skipped: {why}",
         "openshift_orphans": [],
+        "openshift_leftovers": [],
         "openshift_destroyed": [],
         "openshift_other_projects": [],
         "openshift_unattributed": [],
@@ -75,9 +80,11 @@ def openshift_pass(
     approved: Callable[[dict[str, Any]], bool] | None = None,
     skip_reason: str = "no OpenShift cluster configured",
     wait_s: float = 60.0,
+    approved_leftover: Callable[[dict[str, Any]], bool] | None = None,
 ) -> dict[str, Any]:
-    """Run the pass. ``kube=None`` -> skipped. ``approved`` filters what ``apply`` may destroy
-    (the operator's confirmed set); ``None`` means everything found."""
+    """Run the pass. ``kube=None`` -> skipped. ``approved`` / ``approved_leftover`` filter which
+    orphans / leftovers ``apply`` may destroy (the operator's confirmed set); ``None`` means
+    everything found."""
     if kube is None:
         return empty_report(skip_reason)
     try:
@@ -136,14 +143,15 @@ def openshift_pass(
                 continue
             if status in _TERMINAL:
                 local_state[job.name] = status.value
-                orphans.append(
-                    {"name": job.name, "job_id": job.job_id, "segment": job.segment,
-                     "phase": job.phase}
-                )
+                item: dict[str, Any] = {"name": job.name, "job_id": job.job_id,
+                                        "segment": job.segment, "phase": job.phase}
+                (orphans if _may_hold_gpus(kube, job.name) else report[LEFTOVERS]).append(item)
 
     if apply:
-        for item in orphans:
-            if approved is not None and not approved(item):
+        doomed = [(PASS, o, approved) for o in orphans]
+        doomed += [(LEFTOVERS, o, approved_leftover) for o in report[LEFTOVERS]]
+        for field, item, ok in doomed:
+            if ok is not None and not ok(item):
                 continue
             name = item["name"]
             untold = _mark_cancelled(kube, item["job_id"],
@@ -161,16 +169,27 @@ def openshift_pass(
             outcome = "failed" if res.outcome == "failed" else "unknown"
             report["destroy_outcomes"].append(
                 {
-                    "pass": PASS,
+                    "pass": field,
                     "resource": name,
                     "outcome": outcome,
                     "detail": "; ".join(details),
                     "error": "; ".join(errors),
                 }
             )
-            print(f"[lab] reconcile {PASS} {name}: {outcome} — {'; '.join([*details, *errors])}",
+            print(f"[lab] reconcile {field} {name}: {outcome} — {'; '.join([*details, *errors])}",
                   file=sys.stderr)
     return report
+
+
+def _may_hold_gpus(kube: KubeOps, job_name: str) -> bool:
+    """Whether a segment Job may still hold GPUs: a Pending or Running pod (a pod in an unknown
+    phase reads as running), or pods that cannot be listed. Only none left, or only finished
+    ones, is a leftover."""
+    try:
+        pods = kube.pods_for(job_name)
+    except Exception:  # noqa: BLE001 — cannot tell: treat it as holding them
+        return True
+    return any(p.phase in ("pending", "running") for p in pods)
 
 
 #: A destroy whose job could not be marked cancelled: its Job is gone, but not for good.

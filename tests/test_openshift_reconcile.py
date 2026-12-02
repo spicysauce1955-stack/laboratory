@@ -482,3 +482,56 @@ def test_mcp_reconcile_says_openshift_orphans_hold_gpus_not_money(tmp_path: Path
     billing = doc.split("may still be billing")[0]
     assert "openshift_orphans" not in billing.rsplit(".", 1)[-1]
     assert "other people's" in doc and "not money" in doc
+
+
+# ------------------------------------------------------------------ M11: leftovers
+
+
+def test_a_finished_segment_job_with_no_live_pod_is_a_leftover_not_an_orphan(
+    lab: Lab, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """M11: a finished segment Job (its pods gone, or Succeeded/Failed) awaiting its TTL holds no
+    GPU. It is listed as `openshift_leftovers`, cleaned on --apply, and no reason for a dry run's
+    exit 3 ("orphans found"); only a Job with a Pending/Running pod is an orphan."""
+    kube = FakeKube()
+    for jid in (JOB, JOB2, STRANGER):
+        _job(lab, jid, JobState.succeeded)
+    gone = _seg(kube, JOB, runs_dir_hash(lab.home))
+    kube.drop_pods(gone)
+    done = _seg(kube, JOB2, runs_dir_hash(lab.home))
+    kube.set_phase(done, "succeeded")
+    live = _seg(kube, STRANGER, runs_dir_hash(lab.home))  # its pod is Pending: holds GPUs
+    _wire(monkeypatch, kube)
+    monkeypatch.setattr(cli_mod, "_lab", lambda backend="local": lab)
+
+    dry = lab.reconcile(apply=False)
+    assert [o["name"] for o in dry["openshift_orphans"]] == [live]
+    assert sorted(x["name"] for x in dry["openshift_leftovers"]) == sorted([gone, done])
+    assert kube.deleted == []
+
+    del kube.jobs[live]
+    res = runner.invoke(cli_mod.app, ["reconcile"])
+    assert res.exit_code == 0, res.output  # leftovers alone: nothing to act on urgently
+    assert len(json.loads(res.stdout)["openshift_leftovers"]) == 2
+
+    res = runner.invoke(cli_mod.app, ["reconcile", "--apply"])  # no tty: listed, refused
+    assert res.exit_code == 4 and kube.deleted == []
+    assert sum("openshift_leftovers:" in x for x in json.loads(res.stdout)["would_destroy"]) == 2
+
+    out = lab.reconcile(apply=True)
+    assert sorted(out["openshift_destroyed"]) == sorted([gone, done])
+    assert out["destroy_outcomes"] == [] and gone not in kube.jobs and done not in kube.jobs
+    assert ("mark", JOB) in kube.history and ("mark", JOB2) in kube.history
+
+
+def test_a_segment_job_whose_pods_cannot_be_listed_stays_an_orphan(
+    lab: Lab, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    kube = FakeKube()
+    _job(lab, JOB, JobState.failed)
+    name = _seg(kube, JOB, runs_dir_hash(lab.home))
+    kube.pods_errors[name] = KubeError(503, "unavailable")
+    _wire(monkeypatch, kube)
+    rep = lab.reconcile(apply=False)
+    assert [o["name"] for o in rep["openshift_orphans"]] == [name]
+    assert rep["openshift_leftovers"] == []

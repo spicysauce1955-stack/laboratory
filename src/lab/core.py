@@ -2865,6 +2865,7 @@ class Lab:
                 self.home,
                 apply=apply,
                 approved=lambda item: _approved("openshift_orphans", item),
+                approved_leftover=lambda item: _approved("openshift_leftovers", item),
                 skip_reason=ocp_why,
             )
         except LabError as e:

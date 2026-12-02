@@ -227,7 +227,9 @@ only). An unrecognised outcome reads as `unknown`, never `confirmed`.
   stderr; the local verdict does not change. If the controller cannot be asked (10 s), that is
   said on stderr too: cancel again once it is back (or after `oc login`).
 - `lab reconcile [--apply]` has an OpenShift pass (`openshift_*` keys): segment Jobs still holding
-  GPUs for a terminal job. Ownership is **proved** (label `lab-runs-dir` plus this job store or the
+  GPUs for a terminal job (`openshift_orphans`: a Pending or Running pod, or pods that cannot be
+  listed). A finished segment Job with no live pod holds nothing: it is listed under
+  `openshift_leftovers`, cleaned by `--apply` like an orphan, and never a dry run's exit 3. Ownership is **proved** (label `lab-runs-dir` plus this job store or the
   user-global index); other projects' and unprovable Jobs are reported under
   `openshift_other_projects` / `openshift_unattributed` and never destroyed. A login problem skips
   the pass and says so. Each destroy first puts the job on the `lab-cancel` list: otherwise the

@@ -1428,6 +1428,10 @@ _ORPHAN_FIELDS = (
 # Deliberately NOT here: `gcp_unmatched` — `lab-*` GCE names that do not match our cluster-node
 # shape. It is advisory (something in this project is named like us but is not ours to destroy),
 # so it must not exit 3 and send the reader to `--apply` (GCP-LEAK-7).
+# Cleaned by `--apply`, so shown in its confirmation preview, but no leak: never a dry run's exit 3.
+_CLEANUP_FIELDS = (
+    "openshift_leftovers",  # finished segment Jobs (no live pod) awaiting their TTL (M11)
+)
 
 
 def _describe_orphan(item: Any) -> str:
@@ -1447,7 +1451,8 @@ def _describe_orphan(item: Any) -> str:
 
 def _doomed(report: dict[str, Any]) -> list[tuple[str, Any]]:
     """Every ``(pass, resource)`` `--apply` would destroy. Empty = nothing to confirm."""
-    return [(field, item) for field in _ORPHAN_FIELDS for item in report.get(field) or []]
+    return [(field, item) for field in (*_ORPHAN_FIELDS, *_CLEANUP_FIELDS)
+            for item in report.get(field) or []]
 
 
 def _lines(doomed: list[tuple[str, Any]]) -> list[str]:

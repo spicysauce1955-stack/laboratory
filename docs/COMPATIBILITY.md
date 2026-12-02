@@ -95,6 +95,9 @@ upgrade note.
   `GET /v1/jobs` items also carry `active_close_at` (the close a running segment was started
   for), and `lab openshift window set` reports `segments_past_new_close` (`null` when the
   controller cannot be asked).
+  `lab reconcile` gains `openshift_leftovers` (finished segment Jobs with no live pod; cleaned by
+  `--apply`, listed in its confirmation, never a dry-run exit 3): `openshift_orphans` now means a
+  Job with a Pending/Running pod (or pods that cannot be listed).
 
   The console script's target changed from `lab.cli:app` to `lab.cli:main` (event-ledger work):
   `main()` wraps the typer `app` to record usage errors and crashes to the event ledger before
