@@ -91,6 +91,10 @@ uv run lab openshift window show      # the stored windows, open now?, GPUs in u
   the cap. Admission is strictly oldest-first per model, with no backfill: a big job at the head
   of the line is not starved by small ones behind it.
 - `--grace` (default 10m) is how long a running job gets to checkpoint before a close.
+- **Shortening a window under a running segment is enforced by the controller alone.** A
+  segment's close is fixed in its pod when it starts (the wrapper's stop, the Job's and the pod's
+  deadlines), so only the controller's delete at the new `close - grace` stops it earlier.
+  `window set` lists those segments (`segments_past_new_close`, and a warning on stderr).
 - No `--accelerators` means a **CPU-only job**, which is still windowed.
 
 ## Submitting

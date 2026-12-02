@@ -280,6 +280,45 @@ def test_window_show_reads_the_configmap_and_the_controller() -> None:
     assert down["gpus_in_use"] is None and down["schedule"]["tz"] == "UTC"
 
 
+class FakeListClient:
+    def __init__(self, rows: list[dict[str, Any]] | None) -> None:
+        self.rows = rows
+
+    def list_jobs(self, *, sizes: bool = False, timeout: float = 60.0) -> list[dict[str, Any]]:
+        if self.rows is None:
+            raise ControllerUnavailable("down")
+        return list(self.rows)
+
+
+def test_window_set_lists_running_segments_that_keep_a_later_close(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """M3: a segment's pod close (the wrapper's) and its deadlines are fixed when it starts.
+    Shortening the window under it is enforced by the controller alone, so `window set` names
+    every running segment whose fixed close is later than the new one."""
+    ops = FakeAdminOps()
+    at = datetime(2026, 12, 2, 22, 0, tzinfo=UTC)
+    rows = [
+        {"job_id": JOB_A, "state": "running", "active_close_at": "2026-12-03T08:00:00+00:00"},
+        {"job_id": JOB_B, "state": "running", "active_close_at": "2026-12-03T01:00:00+00:00"},
+        {"job_id": JOB_C, "state": "paused", "active_close_at": None},
+    ]
+    out = admin.set_window(ops, NS, ranges="20:00-02:00", tz="UTC", gpus="H100=4",
+                           now=lambda: at, client=FakeListClient(rows))
+    assert out["segments_past_new_close"] == [
+        {"job_id": JOB_A, "segment_close_at": "2026-12-03T08:00:00+00:00",
+         "new_close_at": "2026-12-03T02:00:00+00:00"}]
+    closed = admin.set_window(ops, NS, ranges="06:00-07:00", tz="UTC", gpus="H100=4",
+                              now=lambda: at, client=FakeListClient(rows))
+    assert [x["job_id"] for x in closed["segments_past_new_close"]] == [JOB_A, JOB_B]
+    assert closed["segments_past_new_close"][0]["new_close_at"] == at.isoformat()
+    down = admin.set_window(ops, NS, ranges="20:00-02:00", tz="UTC", gpus="H100=4",
+                            now=lambda: at, client=FakeListClient(None))
+    assert down["segments_past_new_close"] is None  # unknown, never "none"
+    assert "segments_past_new_close" not in admin.set_window(
+        ops, NS, ranges="20:00-02:00", tz="UTC", gpus="H100=4", now=lambda: at)
+
+
 # ------------------------------------------------------------------ controller wiring
 
 

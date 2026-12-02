@@ -231,9 +231,15 @@ def set_window(
     gpus: str | None,
     grace: str | None = None,
     now: Callable[[], datetime] = lambda: datetime.now(UTC),
+    client: Any | None = None,
 ) -> dict[str, Any]:
     """Validate and write ConfigMap ``lab-schedule``. ``gpus`` is required: a window with no cap
-    would let the controller run nothing, silently."""
+    would let the controller run nothing, silently.
+
+    With a controller ``client``, also ``segments_past_new_close``: the running segments whose
+    close -- fixed in their pod (the wrapper's stop, the Job and pod deadlines) when they started
+    -- is later than the new schedule's. Only the controller stops those at the new close (M3).
+    ``None`` when the controller cannot say."""
     if not (gpus or "").strip():
         raise LabError("--gpus is required, e.g. --gpus H100=4 (the per-model cap in a window)")
     try:
@@ -249,9 +255,34 @@ def set_window(
     if not sched.gpu_caps:
         raise LabError("--gpus names no GPU model, e.g. --gpus H100=4")
     api.apply_configmap(SCHEDULE_CONFIGMAP, schedule_to_configmap(sched))
-    out = _report(sched, now())
+    t = now()
+    out = _report(sched, t)
     out["namespace"] = namespace
+    if client is not None:
+        out["segments_past_new_close"] = _segments_past(client, sched, t)
     return out
+
+
+def _segments_past(client: Any, sched: Schedule, t: datetime) -> list[dict[str, str]] | None:
+    """Running segments whose fixed close is after ``sched``'s close as of ``t`` (now, when no
+    window is open). ``None`` when the controller cannot list them."""
+    try:
+        rows = client.list_jobs()
+    except LabError:
+        return None
+    iv = open_interval(sched, t)
+    new_close = iv.close_at if iv is not None else t
+    late: list[dict[str, str]] = []
+    for r in rows:
+        raw = r.get("active_close_at")
+        try:
+            fixed = datetime.fromisoformat(str(raw)) if raw else None
+        except ValueError:
+            continue
+        if fixed is not None and fixed > new_close:
+            late.append({"job_id": str(r.get("job_id")), "segment_close_at": fixed.isoformat(),
+                         "new_close_at": new_close.astimezone(UTC).isoformat()})
+    return late
 
 
 def _first_line(e: Exception) -> str:

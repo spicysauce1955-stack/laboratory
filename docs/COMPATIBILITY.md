@@ -92,6 +92,9 @@ upgrade note.
   A GPU job with no `--cpus`/`--memory` now gets 4 CPUs and 16 GiB per GPU per pod (was 1 CPU and
   2 GiB, still a CPU-only job's), and `ocp_quota` fails a CPU or memory request over a quota's hard
   limit as it does a GPU one.
+  `GET /v1/jobs` items also carry `active_close_at` (the close a running segment was started
+  for), and `lab openshift window set` reports `segments_past_new_close` (`null` when the
+  controller cannot be asked).
 
   The console script's target changed from `lab.cli:app` to `lab.cli:main` (event-ledger work):
   `main()` wraps the typer `app` to record usage errors and crashes to the event ledger before

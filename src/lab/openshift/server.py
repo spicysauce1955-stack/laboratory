@@ -372,7 +372,7 @@ def make_server(
 
         def _list_jobs(self, *, sizes: bool) -> None:
             """``GET /v1/jobs``: each job's ``{job_id, state, terminal_at, bytes, runs_dir_hash,
-            project}``. ``bytes`` is ``null`` unless the query asks ``sizes=1`` (`lab openshift
+            project, active_close_at}``. ``bytes`` is ``null`` unless the query asks ``sizes=1`` (`lab openshift
             gc`), and then it is filled for *finished* jobs only -- the gc candidates -- without
             ``venv/`` and ``code/``. Live (EFS): sizing every job directory, venvs included, took
             this past 60 s with 26 jobs. ``runs_dir_hash``/``project`` come from the job's spec
@@ -391,12 +391,15 @@ def make_server(
                 except (OSError, ValueError):
                     owner = {"runs_dir_hash": None, "project": None}
                 sized = sizes and rec.state in TERMINAL
+                close = rec.active_close_at if rec.active_job else None
                 out.append({
                     "job_id": jid,
                     "state": rec.state.value,
                     "terminal_at": rec.terminal_at.isoformat() if rec.terminal_at else None,
                     "bytes": _job_bytes(store.job_dir(jid)) if sized else None,
                     **owner,
+                    # The close its active segment was started for (fixed in its pod): M3.
+                    "active_close_at": close.isoformat() if close else None,
                 })
             self._json(200, out)
 

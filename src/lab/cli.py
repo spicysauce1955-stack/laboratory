@@ -2306,13 +2306,22 @@ def openshift_window_set(
     try:
         context, ns = _ocp_target(None)
         target = _ocp_announce(context, ns)
+        try:
+            client: Any = _ocp_controller_client(ns, context)
+        except LabError:
+            client = None  # the schedule is written either way; the running segments unknown
         report = admin.set_window(_ocp_ops(ns, context), ns, ranges=ranges, tz=tz, gpus=gpus,
-                                  grace=grace)
+                                  grace=grace, client=client)
         report.update(target)
     except LabError as e:
         _emit({"error": str(e)})
         _fail(2, e)
     _emit(report)
+    for seg in report.get("segments_past_new_close") or []:
+        # Their pods keep the close they started with: only the controller stops them earlier.
+        typer.echo(f"warning: running job {seg['job_id']} keeps its segment's close "
+                   f"{seg['segment_close_at']} (later than the new {seg['new_close_at']}); the "
+                   "controller alone stops it at the new close", err=True)
 
 
 @openshift_window_app.command(name="show")

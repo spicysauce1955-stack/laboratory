@@ -736,3 +736,16 @@ def test_metrics_pages_are_exact_when_a_resumed_run_logs_steps_again(rig: Rig) -
             break
         offset = page["next_offset"]
     assert got == order and got.count(("loss", 290)) == 2
+
+
+def test_list_jobs_reports_each_active_segments_fixed_close(rig: Rig) -> None:
+    """M3: `window set` names the running segments whose close is later than the new one."""
+    accept(rig, JID)
+    accept(rig, JID2)
+    close = datetime(2026, 12, 3, 8, 0, tzinfo=UTC)
+    rec = rig.store.record(JID).model_copy(update={
+        "state": JobState.running, "active_job": "lab-x-s1", "active_close_at": close})
+    rig.store.write_record(rec)
+    rows = {r["job_id"]: r for r in rig.get("/v1/jobs").json()}
+    assert rows[JID]["active_close_at"] == close.isoformat()
+    assert rows[JID2]["active_close_at"] is None
