@@ -6,8 +6,8 @@ have been run there. CPU-only by default; `LAB_TEST_OCP_ACCELERATORS=H100:1` run
 **It takes over the namespace's schedule.** It rewrites the namespace-wide `lab-schedule`
 ConfigMap to a short window with a cap of 1 for one GPU model (every other model gets cap 0), which
 closes the window for any other job in the namespace. So it REFUSES TO START (fails before touching
-anything) when the controller lists any non-terminal job it did not create, or any lab segment
-Job/pod exists. The schedule is restored exactly afterwards (the ConfigMap is replaced whole, or
+anything) when the controller lists any non-terminal job it did not create, or any lab segment Job
+or lab pod exists. The schedule is restored exactly afterwards (the ConfigMap is replaced whole, or
 deleted if it did not exist) in a `finally`; the jobs it submitted are cancelled and the
 controller's replicas restored. It touches no job, pod or object it did not create.
 """
@@ -24,6 +24,8 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+
+from lab.store import TERMINAL_STATES
 
 pytestmark = [
     pytest.mark.live_cloud,
@@ -77,24 +79,27 @@ def apis() -> tuple[Any, Any]:
     return k.CoreV1Api(api), k.AppsV1Api(api)
 
 
-TERMINAL = {"succeeded", "failed", "cancelled", "timed_out"}
+# The job store's own terminal set (it includes `preempted`): one definition, never a copy.
+TERMINAL = frozenset(s.value for s in TERMINAL_STATES)
 
 
 @pytest.fixture(scope="module", autouse=True)
 def own_the_namespace(ns: str, ops: Any, apis: tuple[Any, Any]) -> Iterator[None]:
     """Refuse to start in a busy namespace; restore the schedule exactly on the way out."""
     from lab.openshift.client import ocp_context, controller_client
-    from lab.openshift.kube import api_client
+    from lab.openshift.kube import api_client, real_kube_ops_from
 
     core, _ = apis
-    client = controller_client(api_client(context=ocp_context()), ns)
+    api = api_client(context=ocp_context())
+    client = controller_client(api, ns)
     busy = [j["job_id"] for j in client.list_jobs() if j.get("state") not in TERMINAL]
-    pods = [p.metadata.name for p in core.list_namespaced_pod(
-        ns, label_selector="app.kubernetes.io/managed-by=laboratory").items
-        if (p.metadata.labels or {}).get("app") != "lab-controller"]
-    if busy or pods:
-        pytest.fail(f"refusing to run: namespace {ns} has live lab work (jobs {busy}, pods "
-                    f"{pods}); this test takes over lab-schedule and would pause it")
+    # Any lab segment Job, finished or not: one whose pod is gone still belongs to someone's job.
+    seg_jobs = [k.name for k in real_kube_ops_from(api, ns).list_lab_jobs()]
+    pods = lab_pods(core, ns)
+    if busy or seg_jobs or pods:
+        pytest.fail(f"refusing to run: namespace {ns} has live lab work (jobs {busy}, segment "
+                    f"Jobs {seg_jobs}, pods {pods}); this test takes over lab-schedule and would "
+                    "pause it")
     before = ops.read_configmap(SCHEDULE)
     try:
         yield
