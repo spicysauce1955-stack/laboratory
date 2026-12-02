@@ -28,7 +28,9 @@ A tick:
    (an NFS-like volume removes a venv's thousands of files one round trip at a time, and the next
    tick's stops must not wait behind it); a removal that fails is reported and retried next tick.
    A directory holding only an upload (a bundle, no spec, no record: a submit that died before
-   its spec) untouched for :data:`ABANDONED_UPLOAD_S` is removed too.
+   its spec) untouched for :data:`ABANDONED_UPLOAD_S` is removed too. A *settled* job (finished,
+   no segment, workspace removed) is read at most every :data:`SETTLED_RESCAN` -- unless a lab Job
+   of it is listed again.
 
 **GPU release is three-state and conservative** (:func:`release`): ``confirmed`` only once the
 segment's pods are verifiably gone; ``failed`` only for a definitive refusal of the delete;
@@ -126,6 +128,9 @@ RECORD_GRACE_S = 120.0
 WORKSPACE_BUDGET_S = 10.0
 #: A job directory with a bundle but no spec, untouched this long, is an abandoned upload (M7).
 ABANDONED_UPLOAD_S = 24 * 3600.0
+#: A settled job (finished, no segment, workspace removed) is read again at most this often: all
+#: that is left for it is its checkpoint TTL (M8).
+SETTLED_RESCAN = timedelta(hours=1)
 #: ``waiting_reason`` of a job whose segment Job the API server refused to create (I5).
 CREATE_REFUSED = "cannot create the segment Job"
 #: Create refusals that pass: throttling, a timeout, and 401 (the controller's own token, not the
@@ -286,6 +291,8 @@ class Controller:
         # Reported by /healthz; and what makes a definitive sighting "consecutive" (_diagnose).
         # In memory only: a restarted controller has not been watching.
         self.last_tick_at: datetime | None = None
+        # Settled jobs -> when their record was last read (M8). In memory: a restart reads all.
+        self._settled: dict[str, datetime] = {}
 
     # ------------------------------------------------------------------ tick
 
@@ -308,13 +315,24 @@ class Controller:
         records: dict[str, JobRecord] = {}
         specs: dict[str, OcpJobSpec] = {}
         known = self.store.job_ids()
+        self._settled = {j: at for j, at in self._settled.items() if j in set(known)}
+        resting: set[str] = set()  # settled, and not read this tick (M8)
         for jid in known:
+            if self._resting(jid, t):
+                resting.add(jid)
+                continue
             try:
                 records[jid], specs[jid] = self.store.record(jid), self.store.spec(jid)
             except Exception as exc:  # noqa: BLE001 — one unreadable job never stops the others
+                self._settled.pop(jid, None)
                 if self._vanished(jid, exc):
                     continue  # removed under us by `lab openshift gc`: gone, not broken
                 out.errors.append(f"{jid}: unreadable state, skipped: {_describe(exc)}")
+                continue
+            if _settled(records[jid]):
+                self._settled[jid] = now
+            else:
+                self._settled.pop(jid, None)
         if t.listed is not None:
             for jid in sorted(set(t.listed) - set(known)):
                 names = ", ".join(k.name for k in t.listed[jid])
@@ -326,7 +344,7 @@ class Controller:
 
         # A job we can't read whose segment Job is live holds GPUs we can't count: start nothing.
         blind = sorted(
-            jid for jid in set(known) - set(records)
+            jid for jid in set(known) - set(records) - resting
             for k in (t.listed or {}).get(jid, []) if k.phase in _MAY_HOLD_GPUS
         )
         if blind:
@@ -342,6 +360,15 @@ class Controller:
         self._gc(records, t)
         self.last_tick_at = now
         return out
+
+    def _resting(self, jid: str, t: _Tick) -> bool:
+        """Whether a settled job (:func:`_settled`) can go unread this tick: read within
+        :data:`SETTLED_RESCAN` (its checkpoint TTL needs no more), and no lab Job of it is listed
+        -- a stray, or a listing that failed, is never left unread."""
+        seen = self._settled.get(jid)
+        if seen is None or t.now - seen >= SETTLED_RESCAN or t.now < seen:
+            return False
+        return t.listed is not None and not t.listed.get(jid)
 
     def _read_schedule(self, out: TickSummary) -> tuple[bool, Schedule | None]:
         try:
@@ -931,6 +958,12 @@ class Controller:
                                 f"failed, retried next tick: {_describe(exc)}")
             return
         rec.workspace_cleaned = done
+
+
+def _settled(rec: JobRecord) -> bool:
+    """Finished, no segment holding GPUs, workspace removed: nothing left for the tick but the
+    checkpoint TTL (M8)."""
+    return rec.state in TERMINAL and rec.active_job is None and rec.workspace_cleaned
 
 
 def _workspace_due(rec: JobRecord, t: _Tick) -> bool:

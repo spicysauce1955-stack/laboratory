@@ -26,7 +26,7 @@ from lab.openshift import kube as kube_mod
 from lab.openshift.controller import Controller, TickSummary, release, run_forever
 from lab.openshift.gpus import FAMILY_PRODUCTS, GpuChoice
 from lab.openshift.kube import KPod, KubeError, PodIssue, job_phase, kjob_from
-from lab.openshift.objects import OcpJobSpec, OcpSettings, segment_job_name
+from lab.openshift.objects import OcpJobSpec, OcpSettings, segment_job, segment_job_name
 from lab.openshift.state import BundleMissing, JobExists, VolumeStore
 
 JID = "20261202-090000-a1b2c3"
@@ -2339,3 +2339,55 @@ def test_an_abandoned_upload_with_a_spec_or_a_record_is_never_removed(w: World) 
     _age(w.store.job_dir(jid), OPEN - timedelta(days=3))
     s = w.tick(OPEN)
     assert (w.store.job_dir(jid) / "code.tar.gz").exists() and s.removed_uploads == []
+
+
+# ------------------------------------------------------------------------------ M8: settled jobs
+
+
+def test_a_settled_job_is_not_read_again_every_tick(w: World, monkeypatch: pytest.MonkeyPatch,
+                                                    ) -> None:
+    """M8: a finished job whose workspace is gone has nothing left to do but its checkpoint TTL,
+    yet every tick re-read its record and spec -- two round trips each on an NFS-like volume,
+    for every job the namespace ever ran. Once settled it is read again at most hourly."""
+    submit(w.store)
+    submit(w.store, JID2, minutes=5)
+    w.store.write_record(w.rec().model_copy(update={
+        "state": JobState.succeeded, "terminal_at": BEFORE, "ended_at": BEFORE,
+        "workspace_cleaned": True}))
+    reads: list[str] = []
+    real_record, real_spec = w.store.record, w.store.spec
+
+    def record(jid: str) -> Any:
+        reads.append(jid)
+        return real_record(jid)
+
+    def spec(jid: str) -> Any:
+        reads.append(jid)
+        return real_spec(jid)
+
+    monkeypatch.setattr(w.store, "record", record)
+    monkeypatch.setattr(w.store, "spec", spec)
+    w.tick(BEFORE)
+    assert reads.count(JID) == 2  # read once, found settled
+    reads.clear()
+    w.tick(BEFORE + timedelta(seconds=30))
+    w.tick(BEFORE + timedelta(minutes=59))
+    assert JID not in reads and reads.count(JID2) >= 4  # the live job is read every tick
+    reads.clear()
+    w.tick(BEFORE + timedelta(minutes=61))  # the hourly re-scan (checkpoint TTL)
+    assert reads.count(JID) == 2
+
+
+def test_a_settled_job_with_a_live_segment_job_is_read_at_once(w: World) -> None:
+    """Never blind: a settled job that has a lab Job listed again (a stray) is read and handled
+    that very tick, cached or not."""
+    submit(w.store)
+    w.store.write_record(w.rec().model_copy(update={
+        "state": JobState.succeeded, "terminal_at": BEFORE, "ended_at": BEFORE,
+        "workspace_cleaned": True, "segments": 1}))
+    w.tick(BEFORE)
+    stray = segment_job(make_spec(JID), 2, 600, CLOSE, None, SETTINGS)
+    w.kube.create_job(stray)
+    w.kube.drop_pods(stray["metadata"]["name"])
+    s = w.tick(BEFORE + timedelta(seconds=30))
+    assert any("stray" in e for e in s.errors) and stray["metadata"]["name"] in w.kube.deleted
