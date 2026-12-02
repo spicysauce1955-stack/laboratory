@@ -1,0 +1,126 @@
+"""Pure controller decision: which segments to start/stop and which jobs to finish. No I/O."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+
+from lab.models import JobState
+from lab.openshift.schedule import Schedule, next_open, open_interval
+
+STORAGE_MARGIN_BYTES = 1 << 30
+RUNAWAY_UNSAVED_PAUSES = 2
+_MIN_USEFUL_S = 600
+
+
+@dataclass(frozen=True)
+class JobView:
+    job_id: str
+    state: JobState  # queued | running | paused (non-terminal only)
+    cap_key: str
+    gpu_count: int
+    submitted_at: datetime
+    active: bool  # a segment Job exists (any phase, incl. Pending)
+    timeout_remaining_s: float | None
+    expires_at: datetime
+    unsaved_pauses: int  # paused segments while no checkpoint was EVER saved
+    last_checkpoint_bytes: int
+    cancel_requested: bool
+
+
+@dataclass(frozen=True)
+class Start:
+    job_id: str
+    deadline_s: int  # activeDeadlineSeconds for the new segment
+
+
+@dataclass(frozen=True)
+class Stop:
+    job_id: str
+    reason: str
+
+
+@dataclass(frozen=True)
+class Finish:
+    job_id: str
+    state: JobState
+    reason: str
+
+
+Action = Start | Stop | Finish
+
+
+@dataclass(frozen=True)
+class Decision:
+    actions: list[Action]
+    paused_reasons: dict[str, str]  # waiting_for_window | window_closed | gpu_cap | ...
+    next_window_at: datetime | None
+
+
+def decide(
+    s: Schedule | None, now: datetime, jobs: list[JobView], *, free_bytes: int | None
+) -> Decision:
+    iv = open_interval(s, now) if s is not None else None
+    grace = timedelta(seconds=s.grace_s) if s is not None else timedelta(0)
+    stop_at = iv.close_at - grace if iv is not None else None
+    in_window = stop_at is not None and now < stop_at
+
+    actions: list[Action] = []
+    reasons: dict[str, str] = {}
+    stopping: set[str] = set()
+    candidates: list[JobView] = []
+    used: dict[str, int] = {}
+
+    for j in jobs:
+        if j.cancel_requested:
+            if j.active:
+                actions.append(Stop(j.job_id, "cancelled"))
+            actions.append(Finish(j.job_id, JobState.cancelled, "cancelled by user"))
+            continue
+        if not j.active:
+            if now >= j.expires_at:
+                actions.append(Finish(j.job_id, JobState.failed, "expired before finishing"))
+                continue
+            if j.timeout_remaining_s is not None and j.timeout_remaining_s <= 0:
+                actions.append(
+                    Finish(j.job_id, JobState.timed_out, "timed out after run-time cap")
+                )
+                continue
+            if j.unsaved_pauses >= RUNAWAY_UNSAVED_PAUSES:
+                actions.append(
+                    Finish(
+                        j.job_id,
+                        JobState.failed,
+                        f"cannot resume: no checkpoint after {RUNAWAY_UNSAVED_PAUSES} windows",
+                    )
+                )
+                continue
+            candidates.append(j)
+        elif not in_window:
+            actions.append(Stop(j.job_id, "window_closed"))
+            stopping.add(j.job_id)
+        else:
+            used[j.cap_key] = used.get(j.cap_key, 0) + j.gpu_count
+
+    slice_ok = (
+        s is not None and stop_at is not None and (stop_at - now).total_seconds() >= _MIN_USEFUL_S
+    )
+    blocked: set[str] = set()
+    for j in sorted(candidates, key=lambda v: v.submitted_at):
+        if not slice_ok or s is None or stop_at is None:
+            reasons[j.job_id] = "window_closed" if j.state == JobState.paused else "waiting_for_window"
+            continue
+        cap = s.gpu_caps.get(j.cap_key, 0)
+        if j.gpu_count > cap:
+            reasons[j.job_id] = "over_cap"
+        elif free_bytes is not None and free_bytes < j.last_checkpoint_bytes + STORAGE_MARGIN_BYTES:
+            reasons[j.job_id] = "storage_full"
+        elif j.cap_key in blocked or used.get(j.cap_key, 0) + j.gpu_count > cap:
+            blocked.add(j.cap_key)
+            reasons[j.job_id] = "gpu_cap"
+        else:
+            used[j.cap_key] = used.get(j.cap_key, 0) + j.gpu_count
+            actions.append(Start(j.job_id, int((stop_at - now).total_seconds())))
+
+    nxt = next_open(s, now) if s is not None and iv is None else None
+    return Decision(actions, reasons, nxt)
