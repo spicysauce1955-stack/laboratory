@@ -30,7 +30,11 @@ Under ``$LAB_DATA/jobs/<job_id>/`` (the shared volume) it:
 controller's client caches a lookup of a *missing* file as "no such file" for up to a minute, and
 the controller reads ``segments.jsonl`` every tick. So the wrapper creates it (empty) first thing,
 before setup: the record appended at the end is then a change to a file the controller already
-sees, not a new name it may still have cached as absent.
+sees, not a new name it may still have cached as absent. That only helps a segment that outlives
+the NFS client's attribute cache (the controller must have looked the file up again after the
+cached "no such file" expired); a shorter one can end before the file is visible at all. What
+covers those is the controller's grace for the record (``RECORD_GRACE_S``, 120 s, re-read every
+tick) and then the copy of the record in the pod log.
 
 **The window.** A job may hold GPUs only inside the researcher's windows; other people use them
 outside, so a segment still holding GPUs after its window closes is the worst failure this backend

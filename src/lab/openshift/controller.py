@@ -10,14 +10,15 @@ A tick:
    of a segment that is over or being stopped;
 3. runs :func:`~lab.openshift.decide.decide` and applies it: ``Start`` creates the next segment
    Job, ``Stop`` deletes it, ``Finish`` writes the terminal record; then the paused reasons;
-4. records why an active segment has no running pod (``waiting_reason``: a ``FailedCreate`` such
-   as "exceeded quota", an unschedulable pod's "Insufficient nvidia.com/gpu", a container stuck
-   in ``ImagePullBackOff``) -- the cluster says so only in its Events and pod status, and the lab
-   would otherwise just show ``running``. A pod that *cannot* start as specified
-   (``CreateContainerConfigError``: a ``--secret-env`` Secret that does not exist) on
-   :data:`DEFINITIVE_SIGHTINGS` consecutive ticks (~2 min, which rides out the kubelet's retry
-   lag for a Secret created just after the submit) is stopped and its job failed with that
-   reason: it would hold its GPUs for nothing until the window closes;
+4. records why an active segment has no running pod (``waiting_reason``, summarised by
+   :func:`waiting_text`: a ``FailedCreate`` such as "exceeded quota", an unschedulable pod's
+   "Insufficient nvidia.com/gpu", a container stuck in ``ImagePullBackOff``) -- the cluster says
+   so only in its Events and pod status, and the lab would otherwise just show ``running``. A pod
+   that *cannot* start as specified (``CreateContainerConfigError``: a ``--secret-env`` Secret
+   that does not exist) on :data:`DEFINITIVE_SIGHTINGS` consecutive ticks of this controller
+   (~2 min, which rides out the kubelet's retry lag for a Secret created just after the submit)
+   is stopped and its job failed with that reason: it would hold its GPUs for nothing until the
+   window closes;
 5. deletes ``checkpoint/`` of jobs terminal for longer than ``LAB_OCP_CHECKPOINT_TTL_DAYS``.
 
 **GPU release is three-state and conservative** (:func:`release`): ``confirmed`` only once the
@@ -63,6 +64,7 @@ import functools
 import json
 import math
 import os
+import re
 import threading
 import time
 import traceback
@@ -76,6 +78,7 @@ from lab.models import GpuRelease, JobState
 from lab.openshift.decide import Finish, JobView, Start, Stop, decide
 from lab.openshift.kube import (
     CANCEL_CONFIGMAP,
+    CONTAINER_WAITING_REASONS,
     JobPhase,
     KJob,
     KPod,
@@ -100,15 +103,12 @@ _RETRYABLE_4XX = frozenset({408, 429})
 _STILL_RUNNING: frozenset[JobPhase] = frozenset({"pending", "running"})
 #: A listed Job in these phases may have pods holding GPUs (DeadlineExceeded pods still save).
 _MAY_HOLD_GPUS: frozenset[JobPhase] = frozenset({"pending", "running", "deadline_exceeded"})
-#: ``JobRecord.waiting_reason`` is the cluster's message cut to this length.
+#: ``JobRecord.waiting_reason`` (:func:`waiting_text`) is cut to this length.
 WAITING_REASON_MAX = 300
 #: The controller's tick interval (:func:`run_forever`).
 TICK_S = 30.0
 #: Consecutive ticks a definitive waiting reason must be seen on before the job is failed.
 DEFINITIVE_SIGHTINGS = 4
-#: Sightings further apart than this are not consecutive: a controller that was down (or ticks
-#: that could not ask) has not been watching.
-SIGHTING_GAP_S = 2 * TICK_S
 #: How long a finished segment's record may take to become readable on the volume.
 RECORD_GRACE_S = 120.0
 
@@ -206,6 +206,7 @@ class _Tick:
     free: int | None
     cancel: set[str] | None  # None: unreadable this tick
     listed: dict[str, list[KJob]] | None  # by job id; None: unreadable this tick
+    prev_tick_at: datetime | None = None  # this controller's previous tick; None: its first
     attempted: set[str] = field(default_factory=set)  # job ids whose release was tried this tick
     # job ids whose finished segment (no pod left to hold a GPU) awaits its record: kept, not
     # deleted, while the pod log is still the fallback
@@ -250,7 +251,9 @@ class Controller:
         self.release_poll_s = release_poll_s
         ttl = checkpoint_ttl_days_from_env() if checkpoint_ttl_days is None else checkpoint_ttl_days
         self.checkpoint_ttl = timedelta(days=ttl)
-        self.last_tick_at: datetime | None = None  # reported by /healthz
+        # Reported by /healthz; and what makes a definitive sighting "consecutive" (_diagnose).
+        # In memory only: a restarted controller has not been watching.
+        self.last_tick_at: datetime | None = None
 
     # ------------------------------------------------------------------ tick
 
@@ -266,6 +269,7 @@ class Controller:
             free=self._free_bytes(),
             cancel=self._read_cancel(out),
             listed=self._list_jobs(out),
+            prev_tick_at=self.last_tick_at,
         )
         records: dict[str, JobRecord] = {}
         specs: dict[str, OcpJobSpec] = {}
@@ -426,7 +430,11 @@ class Controller:
         readable, it is over only once the Job has ended and no pod of it can still write one;
         then it is ``waiting`` for :data:`RECORD_GRACE_S` from the first sight, after which the
         pod log's copy of the record decides, else the Job's end. Never raises for a read it
-        can't make: the release must not depend on it."""
+        can't make: the release must not depend on it.
+
+        Every ``pending`` answer forgets ``record_wait_since``: the grace is from a sight of the
+        segment over *that lasted*, so one anomalous tick cannot leave a stale first sight that a
+        later end would be judged by at once."""
         try:
             seg = self._segment_record(rec.job_id, rec.segments)
         except OSError as exc:
@@ -439,6 +447,7 @@ class Controller:
         if pods_gone:
             phase = "missing"  # we deleted it and its pods are gone
         elif phase is None or phase in _STILL_RUNNING:
+            rec.record_wait_since = None
             return "pending"
         else:
             assert rec.active_job is not None
@@ -447,8 +456,10 @@ class Controller:
             except Exception as exc:  # noqa: BLE001
                 t.out.errors.append(f"{rec.job_id}: could not check the pods of "
                                     f"{rec.active_job}: {_describe(exc)}")
+                rec.record_wait_since = None
                 return "pending"
             if any(p.phase in _STILL_RUNNING for p in pods):
+                rec.record_wait_since = None
                 return "pending"  # terminating, e.g. saving after DeadlineExceeded
         # Over, and nothing readable says how: the volume may not show the record yet.
         if rec.record_wait_since is None or rec.record_wait_since > t.now:
@@ -747,9 +758,11 @@ class Controller:
         GPUs for nothing until the window closes. Fewer is not enough: a Secret created just
         after the submit reaches the kubelet on one of its retries, which can lag. The count is
         kept in the record with the tick of the last sighting (``definitive_sightings`` /
-        ``definitive_seen_at``); a sighting more than :data:`SIGHTING_GAP_S` after the last one,
-        or of another reason, starts it again -- so a reason saved before a controller restart is
-        not taken for one seen just now."""
+        ``definitive_seen_at``). A sighting is consecutive when the last one was on *this
+        controller's previous tick* (:attr:`Controller.last_tick_at`, kept in memory) -- however
+        long that tick took. Anything else starts the count again: a tick in between that could
+        not ask, another reason, or a restart (a restarted controller has no previous tick, so a
+        count saved before it is never taken for one it watched)."""
         name = rec.active_job
         if name is None or rec.state in TERMINAL or rec.release_started_at is not None:
             _clear_waiting(rec)
@@ -766,15 +779,14 @@ class Controller:
         except Exception:  # noqa: BLE001 — pod_issue never raises by contract; a breach is no news
             return
         previous, last = rec.waiting_reason, rec.definitive_seen_at
-        text = issue.text[:WAITING_REASON_MAX] if issue else None
+        text = waiting_text(issue) if issue else None
         if issue is None or not issue.definitive:
             _clear_waiting(rec)
             rec.waiting_reason = text
             return
         consecutive = (
             previous is not None and previous.startswith(f"{issue.reason}: ")
-            and last is not None
-            and timedelta(0) < t.now - last <= timedelta(seconds=SIGHTING_GAP_S)
+            and last is not None and t.prev_tick_at is not None and last == t.prev_tick_at
         )
         rec.definitive_sightings = rec.definitive_sightings + 1 if consecutive else 1
         rec.definitive_seen_at = t.now
@@ -806,6 +818,64 @@ class Controller:
 def _clear_waiting(rec: JobRecord) -> None:
     rec.waiting_reason = None
     rec.definitive_sightings, rec.definitive_seen_at = 0, None
+
+
+# The quota admission plugin's refusal: ``exceeded quota: NAME, requested: R=X[,R=X], used:
+# R=Y[,...], limited: R=Z[,...]`` -- only the exceeded resources, each list ``key=value`` joined
+# by commas (no spaces), ``used`` empty when nothing is used yet.
+_QUOTA = re.compile(r"exceeded quota: (?P<name>[^,\s]+), requested: (?P<requested>\S+), "
+                    r"used: (?P<used>\S*), limited: (?P<limited>\S+)")
+# The pod-name prefix of a scheduler message: ``pods "lab-...-x7k2p" ...``.
+_POD_PREFIX = re.compile(r'^pods? "[^"]*"\s*')
+
+
+def _quantities(text: str) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for item in filter(None, text.split(",")):
+        key, sep, value = item.partition("=")
+        if not sep or not key:
+            raise ValueError(item)
+        out[key] = value
+    return out
+
+
+def _quota_summary(message: str) -> str | None:
+    """``exceeded quota NAME: RESOURCE requested X, used Y/LIMIT[; ...]``, or ``None`` when
+    ``message`` is not a quota refusal in the shape this reads."""
+    m = _QUOTA.search(message)
+    if m is None:
+        return None
+    try:
+        requested, used = _quantities(m["requested"]), _quantities(m["used"])
+        limited = _quantities(m["limited"])
+    except ValueError:
+        return None
+    if not requested:
+        return None
+    parts = [f"{res} requested {x}, used {used.get(res, '0')}/{limited.get(res, '?')}"
+             for res, x in requested.items()]
+    return f"exceeded quota {m['name']}: {'; '.join(parts)}"
+
+
+def waiting_text(issue: PodIssue) -> str:
+    """What ``waiting_reason`` stores for ``issue``, at most :data:`WAITING_REASON_MAX` long, the
+    useful part first (live: the raw message was cut exactly where it said which quota):
+
+    * a quota refusal -> ``exceeded quota NAME: RESOURCE requested X, used Y/LIMIT`` (each
+      exceeded resource; the raw message, cut, when it is not in the standard shape);
+    * a scheduling message (``Unschedulable``/``FailedScheduling``) -> the scheduler's message
+      without its ``pods "<name>"`` prefix;
+    * a container's wait -> ``<Reason>: <message>`` (:attr:`PodIssue.text`);
+    * anything else -> the cluster's message as it is."""
+    if issue.reason in CONTAINER_WAITING_REASONS:
+        return issue.text[:WAITING_REASON_MAX]
+    quota = _quota_summary(issue.message)
+    if quota is not None:
+        return quota[:WAITING_REASON_MAX]
+    text = issue.text
+    if issue.reason in ("Unschedulable", "FailedScheduling"):
+        text = _POD_PREFIX.sub("", text, count=1) or text
+    return text[:WAITING_REASON_MAX]
 
 
 def _set_paused_reason(rec: JobRecord, reason: str) -> None:

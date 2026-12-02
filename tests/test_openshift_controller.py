@@ -1114,6 +1114,8 @@ def test_real_cluster_clients_are_refused_in_tests(monkeypatch: pytest.MonkeyPat
 QUOTA = ('pods "lab-myproj-x-s1-abcde" is forbidden: exceeded quota: compute-deploy, requested: '
          'limits.cpu=1, used: limits.cpu=3, limited: limits.cpu=3')
 NO_GPU = "0/12 nodes are available: 12 Insufficient nvidia.com/gpu."
+QUOTA_SUMMARY = "exceeded quota compute-deploy: limits.cpu requested 1, used 3/3"
+NO_SECRET = 'secret "hf-tokn" not found'
 
 
 def test_waiting_reason_from_failed_create_event(w: World) -> None:
@@ -1128,7 +1130,7 @@ def test_waiting_reason_from_failed_create_event(w: World) -> None:
     s = w.tick(OPEN + timedelta(minutes=1))
     r = w.rec()
     assert r.state == JobState.running and r.active_job == name
-    assert r.waiting_reason == "Error creating: " + QUOTA  # the newest FailedCreate
+    assert r.waiting_reason == QUOTA_SUMMARY  # the newest FailedCreate, summarised (P1)
     assert s.errors == []  # a diagnosis, not an error
 
 
@@ -1180,11 +1182,66 @@ def test_waiting_reason_cleared_when_cancelled(w: World) -> None:
     name = seg_name(JID, 1)
     w.kube.fail_pod_create(name, QUOTA, OPEN)
     w.tick(OPEN + timedelta(minutes=1))
-    assert w.rec().waiting_reason == QUOTA
+    assert w.rec().waiting_reason == QUOTA_SUMMARY
     w.kube.configmaps["lab-cancel"] = {JID: "now"}
     w.tick(OPEN + timedelta(minutes=2))
     r = w.rec()
     assert r.state == JobState.cancelled and r.waiting_reason is None
+
+
+GPU_QUOTA = ('Error creating: pods "lab-myproj-20261202-090000-a1b2c3-s1-x7k2p" is forbidden: '
+             'exceeded quota: gpu-quota, requested: requests.nvidia.com/gpu=2, used: '
+             'requests.nvidia.com/gpu=3, limited: requests.nvidia.com/gpu=4')
+
+
+@pytest.mark.parametrize("issue, text", [
+    # quota: the name, and per exceeded resource what was asked, what is used, the limit
+    (PodIssue("FailedCreate", GPU_QUOTA),
+     "exceeded quota gpu-quota: requests.nvidia.com/gpu requested 2, used 3/4"),
+    (PodIssue("FailedCreate", "Error creating: " + QUOTA), QUOTA_SUMMARY),
+    (PodIssue("FailedCreate", 'Error creating: pods "p" is forbidden: exceeded quota: compute, '
+              "requested: limits.cpu=2,limits.memory=4Gi, used: limits.cpu=7,limits.memory=16Gi, "
+              "limited: limits.cpu=8,limits.memory=16Gi"),
+     "exceeded quota compute: limits.cpu requested 2, used 7/8; limits.memory requested 4Gi, "
+     "used 16Gi/16Gi"),
+    (PodIssue("FailedCreate", 'Error creating: pods "p" is forbidden: exceeded quota: q, '
+              "requested: pods=1, used: , limited: pods=0"),
+     "exceeded quota q: pods requested 1, used 0/0"),
+    # a quota message in a shape we don't know: the raw text, cut
+    (PodIssue("FailedCreate", "Error creating: exceeded quota: odd wording " + "x" * 400),
+     ("Error creating: exceeded quota: odd wording " + "x" * 400)[:300]),
+    # scheduling: the scheduler's message without the pod-name prefix
+    (PodIssue("Unschedulable", 'pods "lab-myproj-x-s1-abcde" ' + NO_GPU), NO_GPU),
+    (PodIssue("Unschedulable", NO_GPU), NO_GPU),
+    (PodIssue("FailedScheduling", 'pod "lab-x-s1-abcde" ' + NO_GPU), NO_GPU),
+    # a container's wait: its reason, then its message
+    (PodIssue("CreateContainerConfigError", NO_SECRET), f"CreateContainerConfigError: {NO_SECRET}"),
+    (PodIssue("ImagePullBackOff", 'Back-off pulling image "x"'),
+     'ImagePullBackOff: Back-off pulling image "x"'),
+    # anything else is kept as the cluster said it
+    (PodIssue("FailedCreate", "Error creating: pods is forbidden: unable to validate against any "
+              "security context constraint"),
+     "Error creating: pods is forbidden: unable to validate against any security context "
+     "constraint"),
+], ids=["gpu-quota", "cpu-quota", "two-resources", "nothing-used", "odd-quota", "pods-prefix",
+        "plain-scheduler", "pod-prefix", "container-config", "image-pull", "other"])
+def test_waiting_reason_is_summarised(issue: PodIssue, text: str) -> None:
+    """P1 (live): the raw 300-char API message was stored, and its useful part -- which quota,
+    which resource, how much is left -- was what the cut removed."""
+    from lab.openshift.controller import WAITING_REASON_MAX, waiting_text
+
+    out = waiting_text(issue)
+    assert out == text and len(out) <= WAITING_REASON_MAX
+
+
+def test_a_quota_waiting_reason_is_stored_summarised(w: World) -> None:
+    submit(w.store)
+    w.tick(OPEN)
+    name = seg_name(JID, 1)
+    w.kube.fail_pod_create(name, GPU_QUOTA, OPEN + timedelta(seconds=5))
+    w.tick(OPEN + timedelta(minutes=1))
+    assert w.rec().waiting_reason == (
+        "exceeded quota gpu-quota: requests.nvidia.com/gpu requested 2, used 3/4")
 
 
 def test_pod_issue_errors_never_break_a_tick(w: World) -> None:
@@ -1255,8 +1312,6 @@ def test_real_pod_issue_reads_the_pod_then_the_jobs_events(monkeypatch: pytest.M
 
 
 # ------------------------------------------------------------------------------ stuck pods (C13-1)
-
-NO_SECRET = 'secret "hf-tokn" not found'
 
 
 def _container_pod(reason: str | None, message: str | None = None) -> SimpleNamespace:
@@ -1392,6 +1447,56 @@ def test_definitive_sightings_reset_on_a_gap_or_another_reason(w: World) -> None
     w.tick(OPEN + timedelta(seconds=270))
     r = w.rec()
     assert r.definitive_sightings == 1 and r.state == JobState.running and w.kube.deleted == []
+
+
+def test_definitive_sightings_count_controller_ticks_not_seconds(w: World) -> None:
+    """Task 14 review: a sighting is consecutive when the last one was on the controller's
+    previous tick -- not when it was under a fixed 60 s ago. A slow controller (ticks 90 s
+    apart: one that waited out hung reads) has still watched every tick."""
+    submit(w.store)
+    w.tick(OPEN)
+    name = seg_name(JID, 1)
+    w.kube.stuck(name, "CreateContainerConfigError", NO_SECRET)
+    for n in (1, 2, 3):
+        w.tick(OPEN + timedelta(seconds=90 * n))
+        assert w.rec().definitive_sightings == n and w.rec().state == JobState.running, n
+    s = w.tick(OPEN + timedelta(seconds=360))
+    assert w.rec().state == JobState.failed and s.stopped == [JID] and w.kube.deleted == [name]
+
+
+def test_definitive_sightings_start_over_after_a_restart(w: World) -> None:
+    """A restarted controller has not been watching, however soon it is back: its count starts
+    over, even 30 s after the old one's third sighting."""
+    submit(w.store)
+    w.tick(OPEN)
+    name = seg_name(JID, 1)
+    w.kube.stuck(name, "CreateContainerConfigError", NO_SECRET)
+    for n in (1, 2, 3):
+        w.tick(OPEN + timedelta(seconds=30 * n))
+    assert w.rec().definitive_sightings == 3
+    c2 = Controller(w.store, w.kube, SETTINGS, release_wait_s=0, release_poll_s=0)
+    c2.tick(OPEN + timedelta(seconds=120))
+    r = w.rec()
+    assert r.definitive_sightings == 1 and r.state == JobState.running and w.kube.deleted == []
+    for n in (2, 3, 4):
+        c2.tick(OPEN + timedelta(seconds=90 + 30 * n))
+    assert w.rec().state == JobState.failed and w.kube.deleted == [name]
+
+
+def test_a_tick_that_could_not_ask_breaks_the_run(w: World) -> None:
+    """A tick that could not list the Jobs saw nothing: the next sighting starts over."""
+    submit(w.store)
+    w.tick(OPEN)
+    name = seg_name(JID, 1)
+    w.kube.stuck(name, "CreateContainerConfigError", NO_SECRET)
+    w.tick(OPEN + timedelta(seconds=30))
+    w.tick(OPEN + timedelta(seconds=60))
+    w.kube.list_error = KubeError(None, "connection reset")
+    w.tick(OPEN + timedelta(seconds=90))
+    assert w.rec().definitive_sightings == 2  # unchanged: nothing was seen
+    w.kube.list_error = None
+    w.tick(OPEN + timedelta(seconds=120))
+    assert w.rec().definitive_sightings == 1 and w.rec().state == JobState.running
 
 
 @pytest.mark.parametrize("reason", ["ImagePullBackOff", "ErrImagePull", "CreateContainerError"])
@@ -1717,6 +1822,50 @@ def test_record_wait_survives_a_controller_restart(w: World) -> None:
     assert r.ingested_segments == 1 and r.ended_at == done
 
 
+def test_record_wait_is_forgotten_when_the_segment_is_running_again(w: World) -> None:
+    """Task 14 review: one anomalous tick (the Job read as over with no record, then running
+    again) must not leave its timestamp behind -- a later end would otherwise be judged at once,
+    as of that stale first sight, instead of getting its grace (here: "pod lost" at once)."""
+    submit(w.store)
+    name = w.start_running()
+    blip = OPEN + timedelta(hours=1)
+    w.kube.set_phase(name, "failed")
+    w.tick(blip)
+    assert w.rec().record_wait_since == blip
+    w.kube.set_phase(name, "running")
+    w.tick(blip + timedelta(seconds=30))
+    r = w.rec()
+    assert r.record_wait_since is None and r.state == JobState.running and r.active_job == name
+
+    later = OPEN + timedelta(hours=3)
+    w.kube.set_phase(name, "failed")
+    s = w.tick(later)
+    r = w.rec()
+    assert r.state == JobState.running and r.record_wait_since == later and s.finished == []
+    record_segment(w.store, JID, 1, "paused", started=OPEN, ended=later - timedelta(seconds=5),
+                   saved=True)
+    s = w.tick(later + timedelta(seconds=30))  # the record decides: paused, and (the window is
+    r = w.rec()                                 # open) resumed at once as segment 2
+    assert r.ingested_segments == 1 and r.end_reason is None and s.finished == []
+    assert r.state == JobState.running and r.segments == 2 and s.started == [JID]
+
+
+@pytest.mark.parametrize("pending", ["running", "pods-unlistable"])
+def test_every_pending_ingest_clears_the_record_wait(w: World, pending: str) -> None:
+    submit(w.store)
+    name = w.start_running()
+    blip = OPEN + timedelta(hours=1)
+    w.kube.set_phase(name, "failed")
+    w.tick(blip)
+    assert w.rec().record_wait_since == blip
+    if pending == "running":
+        w.kube.pods[name] = [KPod(f"{name}-x7k2p", "running")]  # a pod is still at work
+    else:
+        w.kube.pods_errors[name] = KubeError(None, "connection reset")
+    w.tick(blip + timedelta(seconds=30))
+    assert w.rec().record_wait_since is None
+
+
 def test_pod_log_errors_are_no_record(w: World) -> None:
     submit(w.store)
     name = w.start_running()
@@ -1765,11 +1914,14 @@ def test_real_segment_record_from_log_call_shapes(monkeypatch: pytest.MonkeyPatc
     })
     ops = kube_mod._RealKubeOps(object(), "ns1")
     assert ops.segment_record_from_log("lab-p-x-s1", 1) == rec
-    assert calls[0] == ("list_namespaced_pod", ("ns1",), {"label_selector": "job-name=lab-p-x-s1"})
+    # A hung listing or log read never stalls the tick (and the close - grace deletes behind it).
+    assert kube_mod.POD_LOG_TIMEOUT_S == 10
+    assert calls[0] == ("list_namespaced_pod", ("ns1",), {"label_selector": "job-name=lab-p-x-s1",
+                                                          "_request_timeout": 10})
     method, args, kwargs = calls[1]
     assert (method, args) == ("read_namespaced_pod_log", ("lab-p-x-s1-abcde", "ns1"))
     assert kwargs["tail_lines"] == 200 and kwargs["_preload_content"] is False
-    assert kwargs["_request_timeout"]  # a hung log read never stalls the tick
+    assert kwargs["_request_timeout"] == 10
     assert ops.segment_record_from_log("lab-p-x-s1", 2) is None  # another segment's: no
 
     _stub_kubernetes(monkeypatch, {

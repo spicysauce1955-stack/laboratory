@@ -28,8 +28,9 @@ JobPhase = Literal["pending", "running", "succeeded", "failed", "deadline_exceed
 LAB_SELECTOR = ",".join(f"{k}={v}" for k, v in MANAGED_BY.items())
 #: How much of a segment pod's log is searched for its record (the wrapper prints it last).
 POD_LOG_TAIL_LINES = 200
-#: A log read that hangs must not stall the controller's tick.
-POD_LOG_TIMEOUT_S = 30
+#: Bound on each call of the pod-log fallback (the pod listing, then each log read): one that
+#: hangs must not stall the controller's tick -- and the ``close - grace`` deletes behind it.
+POD_LOG_TIMEOUT_S = 10
 #: The cancel list: the controller never starts (again) a job whose id is one of its keys.
 CANCEL_CONFIGMAP = "lab-cancel"
 
@@ -452,7 +453,8 @@ class _RealKubeOps:
     def segment_record_from_log(self, job_name: str, segment: int) -> dict[str, Any] | None:
         try:
             core = self._core()
-            pods = core.list_namespaced_pod(self.ns, label_selector=f"job-name={job_name}").items
+            pods = core.list_namespaced_pod(self.ns, label_selector=f"job-name={job_name}",
+                                            _request_timeout=POD_LOG_TIMEOUT_S).items
             found = None
             for pod in sorted(pods, key=_created):  # the newest pod's record wins
                 reply = core.read_namespaced_pod_log(
