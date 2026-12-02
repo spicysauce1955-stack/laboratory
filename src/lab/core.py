@@ -2840,6 +2840,25 @@ class Lab:
                     except Exception as e:  # noqa: BLE001
                         _unconfirmed("gcp_disk_orphans", disk, e)
 
+        # OpenShift pass: lab segment Jobs still holding GPUs for a job that is already terminal.
+        # Ownership is proved (label hash AND this store / the index), see lab.openshift.reconcile.
+        from lab.openshift.reconcile import empty_report, openshift_pass
+
+        ocp_kube, ocp_why = self._openshift_kube()
+        try:
+            ocp = openshift_pass(
+                ocp_kube,
+                self.store,
+                self.home,
+                apply=apply,
+                approved=lambda item: _approved("openshift_orphans", item),
+                skip_reason=ocp_why,
+            )
+        except LabError as e:
+            ocp = empty_report("")
+            ocp["openshift_pass"] = _blind("openshift_orphans", str(e), e)
+        destroy_outcomes.extend(ocp.pop("destroy_outcomes"))
+
         if apply and unsupervised:
             # Detection without remediation is the actual gap (F3). The dry run already *reports*
             # these; flipping one to terminal and attempting its teardown used to require someone
@@ -2908,6 +2927,7 @@ class Lab:
             # with --apply" would be wrong advice (the reasoning `gcp_unmatched` already used).
             "other_projects": other_projects,
             "unattributed": unattributed,
+            **ocp,  # openshift_pass / _orphans / _destroyed / _other_projects / _unattributed
             # Every destroy that did NOT confirm success, across all passes. Empty on a dry run
             # (nothing was attempted) and on a fully-confirmed cleanup. Non-empty means the cloud
             # is in a state this tool cannot vouch for — the CLI exits 5 and says to verify.
@@ -2920,6 +2940,26 @@ class Lab:
             "pass_errors": pass_errors,
             "applied": apply,
         }
+
+    def _openshift_kube(self) -> tuple[Any, str]:
+        """``(KubeOps, "")`` for the configured cluster, or ``(None, why)`` when this machine has
+        none (no kubeconfig, no namespace, no ``openshift`` extra): the pass is then skipped and
+        says so. Only *building the client* may skip; whatever fails afterwards raises."""
+        from lab.openshift import client as ocp
+        from lab.openshift import kube as kube_mod
+
+        try:
+            context = ocp.ocp_context()
+            ns = ocp.ocp_namespace(context)
+            return kube_mod.real_kube_ops(ns, in_cluster=False, context=context), ""
+        except ImportError:
+            return None, "the `openshift` extra is not installed"
+        except (LabError, OSError) as e:
+            return None, f"no usable kubeconfig/namespace ({e})"
+        except Exception as e:  # noqa: BLE001 — kubernetes' ConfigException and friends
+            if type(e).__name__ == "ConfigException":
+                return None, f"no usable kubeconfig ({e})"
+            raise
 
     def _settle_teardown(
         self,

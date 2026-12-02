@@ -1423,6 +1423,7 @@ _ORPHAN_FIELDS = (
     # run say "action required" — leaving it out meant a bare `lab reconcile --apply` with no other
     # orphans skipped the prompt and still killed machines.
     "unsupervised",
+    "openshift_orphans",  # lab segment Jobs still holding GPUs for a terminal job
 )
 # Deliberately NOT here: `gcp_unmatched` — `lab-*` GCE names that do not match our cluster-node
 # shape. It is advisory (something in this project is named like us but is not ours to destroy),
@@ -1537,7 +1538,8 @@ def reconcile(
         )
         for name in unmatched:
             typer.echo(f"  {name}", err=True)
-    if foreign := report.get("other_projects"):
+    if foreign := [*(report.get("other_projects") or []),
+                   *(report.get("openshift_other_projects") or [])]:
         # Informational, not an alarm: these are almost always another project's *live* jobs.
         # Printed because the operator needs to see that the account holds lab resources this
         # sweep deliberately did not consider — silence there is what made destroying them
@@ -1549,7 +1551,8 @@ def reconcile(
             "there, run `lab reconcile` from that project — only it can tell leaked from live.",
             err=True,
         )
-    if unattributed := report.get("unattributed"):
+    if unattributed := [*(report.get("unattributed") or []),
+                        *(report.get("openshift_unattributed") or [])]:
         # Same treatment as `gcp_unmatched`, and for the same reason: not `--apply`-able, so
         # exit 3's "re-run with --apply" would be wrong advice. These are `lab-*` resources that
         # no *known* job store claims — which on a machine running several lab projects is the
