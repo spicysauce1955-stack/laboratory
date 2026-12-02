@@ -89,6 +89,9 @@ upgrade note.
   at most 20000; `offset`), adding `truncated` and, when it is true, `next_offset` and
   `next_since_step`; the laptop's client follows them, so `lab metrics`' output is unchanged. An
   older laptop that does not page sees only the first 5000 points of a running job.
+  A GPU job with no `--cpus`/`--memory` now gets 4 CPUs and 16 GiB per GPU per pod (was 1 CPU and
+  2 GiB, still a CPU-only job's), and `ocp_quota` fails a CPU or memory request over a quota's hard
+  limit as it does a GPU one.
 
   The console script's target changed from `lab.cli:app` to `lab.cli:main` (event-ledger work):
   `main()` wraps the typer `app` to record usage errors and crashes to the event ledger before

@@ -2001,3 +2001,30 @@ def test_client_pages_metrics_transparently_and_exactly(tmp_path):
     stuck = _Resp(200, json.dumps({"points": [], "truncated": True, "next_offset": 0}).encode())
     api = _Api(stuck)  # a page that makes no progress is the end, never a loop
     assert ControllerClient(api, NS, "t").metrics(JID, None, None) == []
+
+
+# ------------------------------------------------------------------ I7: GPU pod defaults
+
+
+def test_submit_of_a_gpu_job_without_cpus_or_memory_names_the_defaults_once(tmp_path,
+                                                                            monkeypatch,
+                                                                            capsys):
+    repo = make_repo(tmp_path, {"exp.py": "print(1)\n"})
+    monkeypatch.chdir(repo)
+    fake = FakeControllerClient()
+    home = repo / "runs"
+    lab = Lab(backend=OpenShiftBackend(home, repo, client_factory=lambda: fake), repo=repo,
+              home=home)
+    _, res = resolve_backend_profile("openshift", ResourceRequest(accelerators="H100:2"))
+    lab.submit(JobSpec(command="python exp.py", resources=res), preflight=False)
+    lab.submit(JobSpec(command="python exp.py", resources=res), preflight=False)
+    err = capsys.readouterr().err
+    assert err.count("8 CPUs and 32Gi of memory") == 1 and "--cpus" in err and "--memory" in err
+    _, cpu = resolve_backend_profile("openshift", ResourceRequest())
+    lab.submit(JobSpec(command="python exp.py", resources=cpu), preflight=False)
+    _, sized = resolve_backend_profile("openshift", ResourceRequest(
+        accelerators="H100:1", cpus=2, memory="8GB"))
+    lab2 = Lab(backend=OpenShiftBackend(home, repo, client_factory=lambda: fake), repo=repo,
+               home=home)
+    lab2.submit(JobSpec(command="python exp.py", resources=sized), preflight=False)
+    assert "CPUs and" not in capsys.readouterr().err  # CPU-only, or both given: nothing to say

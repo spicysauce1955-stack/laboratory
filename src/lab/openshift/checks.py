@@ -24,7 +24,7 @@ from lab.models import ResourceRequest
 from lab.openshift import client as ocp
 from lab.openshift import gpus
 from lab.openshift.admin import SCHEDULE_CONFIGMAP
-from lab.openshift.objects import _k8s_memory, parse_mount
+from lab.openshift.objects import _k8s_memory, default_resources, parse_mount
 from lab.openshift.schedule import schedule_from_configmap
 
 _LOW_FREE_FRACTION = 0.10
@@ -242,6 +242,12 @@ def _limits(q: dict[str, Any], keys: tuple[str, ...]) -> list[tuple[str, float, 
     return out
 
 
+def _amount(label: str, value: float) -> str:
+    if label == "memory":
+        return f"{value / 2**30:g}Gi"
+    return f"{value:g}"
+
+
 def check_ocp_quota(res: ResourceRequest, ctx: dict[str, Any]) -> CheckResult:
     try:
         conn = _conn(ctx)
@@ -257,13 +263,14 @@ def check_ocp_quota(res: ResourceRequest, ctx: dict[str, Any]) -> CheckResult:
             want_gpus = gpus.resolve(accel).count
         except ValueError:
             want_gpus = 0
-    want_cpu = float(res.cpus) if res.cpus else 0.0
-    want_mem = 0.0
-    if res.memory:
-        try:
-            want_mem = parse_quantity(_k8s_memory(res.memory))
-        except ValueError:
-            want_mem = 0.0
+    # What the segment pod will really request: the job's --cpus/--memory, else the defaults
+    # (4 CPUs and 16 GiB per GPU; 1 CPU and 2 GiB for a CPU-only job: I7).
+    default_cpu, default_mem = default_resources(want_gpus)
+    want_cpu = float(res.cpus) if res.cpus else float(default_cpu)
+    try:
+        want_mem = parse_quantity(_k8s_memory(res.memory) if res.memory else default_mem)
+    except ValueError:
+        want_mem = 0.0
     ns = conn.namespace
     fails: list[tuple[str, str]] = []
     warns: list[str] = []
@@ -288,8 +295,20 @@ def check_ocp_quota(res: ResourceRequest, ctx: dict[str, Any]) -> CheckResult:
                 if want <= rem:
                     continue
                 if label != "GPUs":
-                    warns.append(f"quota {name} has less {label} left than this job asks for "
-                                 "(other jobs may finish)")
+                    if want > hard:  # never fits; under it, other jobs may finish
+                        given = res.cpus if label == "CPU" else res.memory
+                        msg = (f"quota {name} allows at most {_amount(label, hard)} {label}; this "
+                               f"job's pod asks for {_amount(label, want)}"
+                               + ("" if given else " (the default)"))
+                        fix = (f"pass a smaller {'--cpus' if label == 'CPU' else '--memory'}, or "
+                               f"ask the cluster admins for a bigger quota in {ns}")
+                        if applies:
+                            fails.append((msg, fix))
+                        else:
+                            warns.append(msg + maybe)
+                    else:
+                        warns.append(f"quota {name} has less {label} left than this job asks for "
+                                     "(other jobs may finish)")
                 elif want > hard:
                     # Only the hard limit is definitive: no amount of waiting makes it fit.
                     msg = (f"namespace quota allows at most {int(max(hard, 0))} GPUs (quota "

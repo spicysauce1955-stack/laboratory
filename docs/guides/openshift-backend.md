@@ -101,6 +101,11 @@ uv run lab submit  --backend openshift [--accelerators H100:2] [--mount pvc:/pat
 uv run lab sweep   --backend openshift ...   # same flags; every shard is its own job
 ```
 
+- **Pod size.** `--cpus`/`--memory` set the segment pod's requests (= limits). Without them a GPU
+  job's pod asks for **4 CPUs and 16 GiB per GPU** (`H100:2` -> 8 CPUs, 32 GiB; `submit` says so
+  once on stderr) and a CPU-only job's for 1 CPU and 2 GiB. `ocp_quota` checks what the pod will
+  really ask for and fails a submit that exceeds a quota's hard limit (pass a smaller
+  `--cpus`/`--memory`).
 - `--mount PVC:/abs/path[:ro]` mounts an existing claim (repeatable), e.g. a dataset volume.
 - `--secret-env NAME` exposes a Kubernetes Secret's keys as env vars. `lab doctor`'s
   `ocp_secrets` check (also run at submit) refuses a Secret that does not exist.

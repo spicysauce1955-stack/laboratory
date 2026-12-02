@@ -437,3 +437,20 @@ def test_controller_has_a_liveness_probe_with_five_minutes_of_tolerance():
     start = c["startupProbe"]
     assert start["httpGet"] == {"path": "/healthz", "port": 8080}
     assert start["periodSeconds"] * start["failureThreshold"] >= 15 * 60
+
+
+def test_gpu_pods_default_to_4_cpus_and_16_gib_per_gpu():
+    """I7 (R13 revisited): a GPU pod with 1 CPU / 2 GiB starves its GPUs (data loading, the
+    CUDA context alone). With no --cpus/--memory a GPU segment asks for 4 CPUs and 16 GiB per
+    GPU, requests = limits; a CPU-only job keeps 1 CPU / 2 GiB; an explicit value wins."""
+    from lab.openshift.objects import default_resources
+
+    r = segment_job(SPEC, 1, 60, CLOSE, None, S)["spec"]["template"]["spec"]["containers"][0][
+        "resources"]
+    assert r["requests"] == {"cpu": "8", "memory": "32Gi", "nvidia.com/gpu": 2}
+    assert r["limits"] == r["requests"]
+    one = make_spec(gpu=GpuChoice("H100", gpus.FAMILY_PRODUCTS["H100"], 1), cpus=6)
+    r = segment_job(one, 1, 60, CLOSE, None, S)["spec"]["template"]["spec"]["containers"][0][
+        "resources"]
+    assert (r["requests"]["cpu"], r["requests"]["memory"]) == ("6", "16Gi")
+    assert default_resources(0) == (1, "2Gi") and default_resources(3) == (12, "48Gi")

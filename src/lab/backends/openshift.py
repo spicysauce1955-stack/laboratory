@@ -218,6 +218,7 @@ class OpenShiftBackend:
         self._job_factory = job_client_factory
         self._client: ControllerClient | None = None
         self._job_clients: dict[JobTarget, ControllerClient] = {}
+        self._said_defaults = False  # the GPU pod defaults are named once per backend (a sweep)
         self._warned: dict[tuple[str, str], float] = {}
         # Jobs whose latest status read found the controller unavailable: `lab status` does not
         # ask it again for the decoration (remote_last_log_line) in the same call.
@@ -277,6 +278,7 @@ class OpenShiftBackend:
         job_id = manifest.job_id
         try:
             spec = self._spec(manifest)
+            self._say_defaults(spec)
             data = self._bundle(manifest)
             ctl = self._ctl()
             ctl.upload_bundle(job_id, data)
@@ -302,6 +304,21 @@ class OpenShiftBackend:
             cost=CostInfo(hourly_usd=0.0, compute_hourly_usd=0.0, hourly_basis=HOURLY_BASIS),
         )
         return job_id
+
+    def _say_defaults(self, spec: Any) -> None:
+        """One stderr note when a GPU job names no ``--cpus``/``--memory``: its pods get the GPU
+        defaults (:func:`lab.openshift.objects.default_resources`), which a quota may not fit."""
+        from lab.openshift.objects import default_resources
+
+        if self._said_defaults or spec.gpu.count <= 0 or (spec.cpus and spec.memory):
+            return
+        self._said_defaults = True
+        cpus, mem = default_resources(spec.gpu.count)
+        got = " and ".join(x for x in (None if spec.cpus else f"{cpus} CPUs",
+                                       None if spec.memory else f"{mem} of memory") if x)
+        print(f"[lab] {spec.job_id}: a GPU job with no --cpus/--memory gets {got} per pod (4 "
+              "CPUs and 16Gi per GPU, requests = limits); pass --cpus/--memory to change it",
+              file=sys.stderr)
 
     def _put_spec(self, ctl: ControllerClient, spec: Any) -> None:
         """PUT the spec. A reply that never came back (the spec may have landed) is settled by

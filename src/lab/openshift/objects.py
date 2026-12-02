@@ -170,6 +170,21 @@ def _k8s_memory(text: str) -> str:
     raise ValueError(f"unrecognised memory {text!r}: use a number of GB, e.g. 32GB or 32Gi")
 
 
+#: A GPU segment's CPUs and memory per GPU when the job names none (I7): 1 CPU / 2 GiB starved a
+#: GPU (data loading; the CUDA context alone takes GiBs). A CPU-only job gets the second pair.
+GPU_CPUS_PER_GPU = 4
+GPU_MEMORY_GI_PER_GPU = 16
+CPU_ONLY_CPUS = 1
+CPU_ONLY_MEMORY = "2Gi"
+
+
+def default_resources(gpu_count: int) -> tuple[int, str]:
+    """``(cpus, memory)`` a segment pod requests (= limits) when the job does not say."""
+    if gpu_count > 0:
+        return GPU_CPUS_PER_GPU * gpu_count, f"{GPU_MEMORY_GI_PER_GPU * gpu_count}Gi"
+    return CPU_ONLY_CPUS, CPU_ONLY_MEMORY
+
+
 def _security_context() -> dict[str, Any]:
     return {
         "allowPrivilegeEscalation": False,
@@ -243,8 +258,9 @@ def segment_job(
             raise ValueError(f"spec env {key!r} collides with a variable the lab sets itself")
         env.append({"name": key, "value": str(value)})
 
-    cpu = str(spec.cpus) if spec.cpus else "1"
-    mem = _k8s_memory(spec.memory) if spec.memory else "2Gi"
+    default_cpu, default_mem = default_resources(gpu.count)
+    cpu = str(spec.cpus) if spec.cpus else str(default_cpu)
+    mem = _k8s_memory(spec.memory) if spec.memory else default_mem
     requests: dict[str, Any] = {"cpu": cpu, "memory": mem}
     if gpu.count > 0:
         requests[_GPU] = gpu.count

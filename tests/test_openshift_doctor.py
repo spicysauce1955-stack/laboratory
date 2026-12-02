@@ -376,10 +376,26 @@ def test_quota_cpu_over_remaining_warns_and_cpu_job_skips_gpu_part(world: World)
     assert _run("ocp_quota", _res(cpus=1)).status == "ok"
 
 
-def test_quota_memory_over_remaining_warns(world: World) -> None:
+def test_quota_memory_over_remaining_warns_and_over_hard_fails(world: World) -> None:
     world.quotas = [{"name": "q", "hard": {"requests.memory": "16Gi"},
                      "used": {"requests.memory": "10Gi"}}]
-    assert _run("ocp_quota", _res(memory="32GB")).status == "warn"
+    assert _run("ocp_quota", _res(memory="8GB")).status == "warn"
+    r = _run("ocp_quota", _res(memory="32GB"))
+    assert r.status == "fail" and "memory" in r.detail and "quota q" in r.detail
+
+
+def test_quota_checks_the_gpu_pod_defaults_when_cpus_are_not_given(world: World) -> None:
+    """I7: a GPU job's pods default to 4 CPUs and 16 GiB per GPU. Against a namespace quota of 3
+    CPUs (the live sandbox's) such a pod could never be admitted -- it would wait forever on
+    `exceeded quota` -- so the check counts the defaults and says how to ask for less."""
+    world.quotas = [{"name": "compute-build", "scopes": ["Terminating"],
+                     "hard": {"requests.cpu": "3", "requests.nvidia.com/gpu": "4"},
+                     "used": {}}]
+    r = _run("ocp_quota", _res("H100:1"))
+    assert r.status == "fail" and "CPU" in r.detail and "4" in r.detail
+    assert "--cpus" in (r.fix or "")
+    assert _run("ocp_quota", _res("H100:1", cpus=2)).status == "ok"
+    assert _run("ocp_quota", _res()).status == "ok"  # CPU-only: 1 CPU by default
 
 
 def test_quota_unreadable_is_skip(world: World) -> None:

@@ -71,6 +71,10 @@ with a **BREAKING** entry and an upgrade note.
   most) streamed from the file, instead of the whole file in memory (a large `metrics.jsonl` could
   take the 512 MiB controller down). Pages follow a file offset, exact even when a resumed run logs
   steps again; the laptop pages transparently and `lab metrics` is unchanged.
+- **GPU pods are sized for their GPUs.** With no `--cpus`/`--memory` a GPU segment pod asks for 4
+  CPUs and 16 GiB per GPU (requests = limits; was 1 CPU / 2 GiB, which a CPU-only job keeps), and
+  `submit` names the defaults once on stderr. `ocp_quota` checks the pod's real request and fails a
+  CPU or memory request over a quota's hard limit (it would otherwise wait forever).
 
 ## v0.13.0 — 2026-11-19
 
