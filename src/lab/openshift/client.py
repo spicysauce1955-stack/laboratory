@@ -63,6 +63,8 @@ CANCEL_CONFIGMAP = "lab-cancel"  # == lab.openshift.kube.CANCEL_CONFIGMAP (pinne
 MAX_BUNDLE_BYTES = 512 << 20
 #: ``/logs?tail=`` is clamped to this by the controller; it is what "the whole log" can mean.
 MAX_LOG_TAIL = 100_000
+#: Points asked for per ``/metrics`` page (the controller's default; it caps a page at 20000).
+METRICS_PAGE = 5000
 _TIMEOUT = 60.0  # read timeout (s) of an ordinary request
 _TRANSFER_TIMEOUT = 900.0  # bundle uploads and file downloads
 _CONNECT_TIMEOUT = 10.0  # the TCP connect to the API server (proxy; the pod listing)
@@ -863,17 +865,35 @@ class ControllerClient:
         return [str(x) for x in (out or {}).get("lines", [])]
 
     def metrics(
-        self, job_id: str, names: Iterable[str] | None, since_step: int | None
+        self, job_id: str, names: Iterable[str] | None, since_step: int | None, *,
+        limit: int | None = None, page_size: int = METRICS_PAGE,
     ) -> list[dict[str, Any]]:
-        query: list[tuple[str, str]] = []
+        """The job's metric points (``names``, ``since_step`` exclusive) in file order, read in
+        pages of at most ``page_size`` (the controller never holds the whole file: I6) and
+        joined -- what one unpaged read returned. Pages follow the controller's
+        ``next_offset``, which stays exact when steps go backwards (a resumed run). ``limit``
+        stops once that many points are in. A page that makes no progress ends it; an older
+        controller (no ``truncated``) answers in one page."""
+        base: list[tuple[str, str]] = []
         if since_step is not None:
-            query.append(("since_step", str(int(since_step))))
+            base.append(("since_step", str(int(since_step))))
         wanted = [n for n in (names or []) if n]
         if wanted:
-            query.append(("names", ",".join(wanted)))
-        out = self._json("GET", f"v1/jobs/{job_id}/metrics",
-                         what=f"reading the metrics of {job_id}", query=query)
-        return [p for p in (out or {}).get("points", []) if isinstance(p, dict)]
+            base.append(("names", ",".join(wanted)))
+        points: list[dict[str, Any]] = []
+        offset = 0
+        while True:
+            query = [*base, ("max_points", str(page_size)), ("offset", str(offset))]
+            out = self._json("GET", f"v1/jobs/{job_id}/metrics",
+                             what=f"reading the metrics of {job_id}", query=query) or {}
+            points += [p for p in out.get("points", []) if isinstance(p, dict)]
+            if limit is not None and len(points) >= limit:
+                return points[:limit]
+            nxt = out.get("next_offset")
+            if (out.get("truncated") is not True or not isinstance(nxt, int)
+                    or isinstance(nxt, bool) or nxt <= offset):
+                return points
+            offset = nxt
 
     def files(self, job_id: str, include_checkpoints: bool) -> list[dict[str, Any]]:
         # The controller hashes every listed file before answering: a large checkpoint/ takes a

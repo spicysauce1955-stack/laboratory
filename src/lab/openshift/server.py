@@ -35,7 +35,7 @@ from pydantic import ValidationError
 
 import lab
 from lab.backends.local import tail_lines
-from lab.metrics import read_points
+from lab.metrics import parse_point
 from lab.openshift.objects import OcpJobSpec, OcpSettings
 from lab.openshift.schedule import Schedule, next_open, open_interval
 from lab.openshift.state import TERMINAL, BundleMissing, JobExists, VolumeStore
@@ -48,6 +48,12 @@ DEFAULT_INDEX = "https://pypi.org/simple/"
 EGRESS_TIMEOUT_S = 10.0
 DEFAULT_TAIL = 200
 MAX_TAIL = 100_000
+#: ``/v1/jobs/{id}/metrics`` returns at most this many points a page by default, and never more
+#: than the second (I6: the whole file in memory could take the 512 MiB controller down).
+DEFAULT_METRICS_PAGE = 5000
+MAX_METRICS_PAGE = 20000
+#: A metrics line longer than this is skipped, never held whole.
+MAX_METRICS_LINE = 1 << 20
 #: ``/healthz`` answers 503 once the last completed tick is older than this many tick intervals:
 #: a tick loop that has stalled (a hung call, a stuck volume) starts and stops nothing, and the
 #: Deployment's liveness probe restarts the container on it (I2).
@@ -427,9 +433,12 @@ def make_server(
             elif rest == ["metrics"]:
                 since = _int(query, "since_step", None, None, None)
                 names = [x for x in (query.get("names") or [""])[0].split(",") if x] or None
+                cap = _int(query, "max_points", DEFAULT_METRICS_PAGE, 1, MAX_METRICS_PAGE)
+                offset = _int(query, "offset", 0, 0, None)
                 mf = _file_in_job(job_dir, "run/metrics.jsonl")
-                points = read_points(mf, names=names, since_step=since) if mf else []
-                self._json(200, {"points": points})
+                self._json(200, _metrics_page(mf, names=names, since_step=since,
+                                              max_points=cap or DEFAULT_METRICS_PAGE,
+                                              offset=offset or 0))
             elif rest == ["files"]:
                 inc = (query.get("include_checkpoints") or ["0"])[0] == "1"
                 self._json(200, _list_files(job_dir, include_checkpoints=inc))
@@ -543,6 +552,69 @@ def _job_bytes(root: Path) -> int | None:
     except OSError:
         return None
     return total
+
+
+def _metrics_page(path: Path | None, *, names: list[str] | None, since_step: int | None,
+                  max_points: int, offset: int) -> dict[str, Any]:
+    """One page of a job's ``run/metrics.jsonl``: the points (``names``, ``since_step``
+    exclusive) in file order from byte ``offset``, at most ``max_points``. Streamed a line at a
+    time: memory is bounded by the page, never the file (I6).
+
+    ``truncated`` is true when the page stopped at ``max_points`` before the end of the file;
+    then ``next_offset`` is where the next page starts (the same filters) and
+    ``next_since_step`` the largest step returned. Paging by offset is exact even when steps go
+    backwards in file order (a job resumed from a checkpoint logs some steps again); a caller
+    paging by step alone (``since_step=next_since_step``) is exact only when they never do. A
+    line still being written (no newline yet) is never consumed: the next read sees it whole."""
+    out: dict[str, Any] = {"points": [], "truncated": False}
+    if path is None:
+        return out
+    wanted = set(names) if names is not None else None
+    points: list[dict[str, Any]] = out["points"]
+    try:
+        f = path.open("rb")
+    except OSError:
+        return out
+    with f:
+        size = os.fstat(f.fileno()).st_size
+        pos = min(offset, size)
+        f.seek(pos)
+        full = False
+        while not full:
+            line = f.readline(MAX_METRICS_LINE)
+            if not line.endswith(b"\n"):
+                if len(line) < MAX_METRICS_LINE:
+                    break  # the end, or a line still being written: left for the next read
+                skipped = _skip_line(f)  # over-long: never held whole
+                if skipped is None:
+                    break  # ...and not finished yet either
+                pos += len(line) + skipped
+                continue
+            pos += len(line)
+            pt = parse_point(line)
+            if pt is None or (wanted is not None and pt["name"] not in wanted):
+                continue
+            if since_step is not None and pt["step"] <= since_step:
+                continue
+            points.append(pt)
+            full = len(points) >= max_points
+        if full and pos < max(size, os.fstat(f.fileno()).st_size):
+            out.update(truncated=True, next_offset=pos,
+                       next_since_step=max(p["step"] for p in points))
+    return out
+
+
+def _skip_line(f: Any) -> int | None:
+    """Read past the rest of an over-long line: the bytes skipped, or ``None`` when it has no
+    newline yet (the reader stops before it)."""
+    skipped = 0
+    while True:
+        chunk = f.readline(MAX_METRICS_LINE)
+        skipped += len(chunk)
+        if chunk.endswith(b"\n"):
+            return skipped
+        if len(chunk) < MAX_METRICS_LINE:
+            return None
 
 
 def _int(query: dict[str, list[str]], key: str, default: int | None,

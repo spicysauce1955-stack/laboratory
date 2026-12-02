@@ -67,6 +67,10 @@ with a **BREAKING** entry and an upgrade note.
   job's `waiting_reason` at once; a definitive one (an admission webhook, RBAC, an invalid object)
   on four consecutive ticks fails the job with it; a 5xx, no answer, throttling or a full quota
   keeps retrying with the reason shown.
+- **The controller serves a job's metrics in pages** (at most 5000 points by default, 20000 at
+  most) streamed from the file, instead of the whole file in memory (a large `metrics.jsonl` could
+  take the 512 MiB controller down). Pages follow a file offset, exact even when a resumed run logs
+  steps again; the laptop pages transparently and `lab metrics` is unchanged.
 
 ## v0.13.0 — 2026-11-19
 

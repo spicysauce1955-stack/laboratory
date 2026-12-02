@@ -1065,7 +1065,8 @@ def test_client_query_params_and_file_paths():
     c.metrics(JID, ["loss", "acc"], 10)
     c.files(JID, True)
     assert dict(api.calls[0][2]["query_params"]) == {"tail": "5"}
-    assert dict(api.calls[1][2]["query_params"]) == {"since_step": "10", "names": "loss,acc"}
+    assert dict(api.calls[1][2]["query_params"]) == {
+        "since_step": "10", "names": "loss,acc", "max_points": "5000", "offset": "0"}
     assert dict(api.calls[2][2]["query_params"]) == {"include_checkpoints": "1"}
 
 
@@ -1967,3 +1968,36 @@ def test_gpu_release_outcome_in_progress_round_trips_and_unknowns_stay_unknown()
     r = GpuRelease(segment=1, at=T0, outcome="in_progress", expected_by=T0)
     assert GpuRelease.model_validate(r.model_dump(mode="json")) == r
     assert GpuRelease(segment=1, at=T0, outcome="whatever").outcome == "unknown"
+
+
+# ------------------------------------------------------------------ I6: metrics paging
+
+
+def test_client_pages_metrics_transparently_and_exactly(tmp_path):
+    """I6: the client follows the controller's pages (by file offset, so a resumed run whose
+    steps go backwards loses nothing) and returns what one unpaged read did; ``limit`` stops
+    early; an older controller (no ``truncated``) is one page."""
+    pts = [{"name": "loss", "value": float(i), "step": i % 7} for i in range(12)]
+
+    def page(lo: int, hi: int, more: bool) -> _Resp:
+        body: dict[str, Any] = {"points": pts[lo:hi], "truncated": more}
+        if more:
+            body.update(next_offset=hi * 100, next_since_step=max(p["step"] for p in pts[lo:hi]))
+        return _Resp(200, json.dumps(body).encode())
+
+    api = _Api(page(0, 5, True), page(5, 10, True), page(10, 12, False))
+    c = ControllerClient(api, NS, "t")
+    assert c.metrics(JID, None, 2) == pts
+    offsets = [dict(call[2]["query_params"])["offset"] for call in api.calls]
+    assert offsets == ["0", "500", "1000"]
+    assert all(dict(call[2]["query_params"])["since_step"] == "2" for call in api.calls)
+
+    api = _Api(page(0, 5, True), page(5, 10, True))
+    assert ControllerClient(api, NS, "t").metrics(JID, None, None, limit=7) == pts[:7]
+    assert len(api.calls) == 2
+
+    api = _Api(_Resp(200, json.dumps({"points": pts}).encode()))  # an older controller
+    assert ControllerClient(api, NS, "t").metrics(JID, None, None) == pts
+    stuck = _Resp(200, json.dumps({"points": [], "truncated": True, "next_offset": 0}).encode())
+    api = _Api(stuck)  # a page that makes no progress is the end, never a loop
+    assert ControllerClient(api, NS, "t").metrics(JID, None, None) == []

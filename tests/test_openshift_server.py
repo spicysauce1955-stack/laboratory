@@ -648,3 +648,91 @@ def test_healthz_before_the_first_tick_gets_a_startup_allowance(tmp_path: Path) 
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+# ------------------------------------------------------------------ I6: metrics in pages
+
+
+def _big_metrics(d: Path, n: int, *, resumed_at: int | None = None) -> list[tuple[str, int]]:
+    """``n`` steps of two series; with ``resumed_at`` the run is "resumed" from that step after
+    the first ``n`` (steps go backwards in file order, as after a pause). Returns (name, step)
+    of every line in file order."""
+    lines, order = [], []
+    steps = list(range(n)) + (list(range(resumed_at, n + 50)) if resumed_at is not None else [])
+    for i in steps:
+        for name in ("loss", "acc"):
+            lines.append(json.dumps({"name": name, "value": i / 7, "step": i}) + "\n")
+            order.append((name, i))
+    (d / "run" / "metrics.jsonl").write_text("".join(lines))
+    return order
+
+
+def test_metrics_are_served_in_bounded_pages_never_the_whole_file(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """I6: the route built every point of the file in memory -- a large metrics file could take
+    the controller (512 MiB) down. A page holds at most ``max_points`` (default 5000, at most
+    20000) and says how to get the next one."""
+    d = run_files(rig)
+    order = _big_metrics(d, 15_000)  # 30,000 points
+    import lab.metrics
+
+    def whole(*a: Any, **k: Any) -> Any:
+        raise AssertionError("the route read the whole file")
+
+    assert not hasattr(server_mod, "read_points")
+    monkeypatch.setattr(lab.metrics, "read_points", whole)
+    monkeypatch.setattr(lab.metrics, "iter_points", whole)
+    page = rig.get(f"/v1/jobs/{JID}/metrics").json()
+    assert len(page["points"]) == 5000 and page["truncated"] is True
+    assert page["next_since_step"] == 2499 and isinstance(page["next_offset"], int)
+    big = rig.get(f"/v1/jobs/{JID}/metrics?max_points=50000").json()
+    assert len(big["points"]) == 20000 and big["truncated"] is True  # the hard cap
+    got: list[tuple[str, int]] = []
+    offset, pages = 0, 0
+    while True:
+        page = rig.get(f"/v1/jobs/{JID}/metrics?max_points=7000&offset={offset}").json()
+        pages += 1
+        got += [(p["name"], p["step"]) for p in page["points"]]
+        if not page["truncated"]:
+            break
+        offset = page["next_offset"]
+    assert got == order and pages == 5
+    tail = rig.get(f"/v1/jobs/{JID}/metrics?since_step=14990&names=loss").json()
+    assert [p["step"] for p in tail["points"]] == list(range(14991, 15000))
+    assert tail["truncated"] is False and tail.get("next_offset") is None
+
+
+def test_a_metrics_page_never_consumes_a_half_written_line(rig: Rig) -> None:
+    d = run_files(rig)
+    f = d / "run" / "metrics.jsonl"
+    f.write_text(json.dumps({"name": "loss", "value": 1, "step": 1}) + "\n"
+                 + json.dumps({"name": "loss", "value": 2, "step": 2}) + "\n"
+                 + '{"name": "loss", "val')  # the writer is mid-line
+    page = rig.get(f"/v1/jobs/{JID}/metrics?max_points=1").json()
+    assert [p["step"] for p in page["points"]] == [1] and page["truncated"] is True
+    page = rig.get(f"/v1/jobs/{JID}/metrics?max_points=5&offset={page['next_offset']}").json()
+    assert [p["step"] for p in page["points"]] == [2] and page["truncated"] is False
+    with f.open("a") as fh:
+        fh.write('ue": 3, "step": 3}\n')
+    # the next poll from where it stopped sees the finished line
+    end = len(f.read_bytes()) - len('{"name": "loss", "value": 3, "step": 3}\n')
+    page = rig.get(f"/v1/jobs/{JID}/metrics?offset={end}").json()
+    assert [p["step"] for p in page["points"]] == [3]
+
+
+def test_metrics_pages_are_exact_when_a_resumed_run_logs_steps_again(rig: Rig) -> None:
+    """A job resumed from its checkpoint logs some steps a second time, later in the file: pages
+    that followed ``since_step`` alone would skip them; following ``next_offset`` keeps every
+    line once."""
+    d = run_files(rig)
+    order = _big_metrics(d, 300, resumed_at=280)  # steps 0..299, then 280..349 again
+    got: list[tuple[str, int]] = []
+    offset = 0
+    while True:
+        page = rig.get(f"/v1/jobs/{JID}/metrics?max_points=64&offset={offset}").json()
+        got += [(p["name"], p["step"]) for p in page["points"]]
+        if not page["truncated"]:
+            break
+        offset = page["next_offset"]
+    assert got == order and got.count(("loss", 290)) == 2
