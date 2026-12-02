@@ -3416,7 +3416,7 @@ def job_status_view(home: Path, repo: Path, job_id: str) -> dict[str, Any]:
     lab = Lab(backend=build_backend(m.backend.provisioner, home=home, repo=repo), repo=repo, home=home)
     state = lab.status(job_id)
     m = store.read_manifest(job_id)  # re-read: status may have just finalized/torn down the job
-    return _status_fields(
+    view = _status_fields(
         m,
         state=state.value,
         mirrored=False,
@@ -3425,6 +3425,17 @@ def job_status_view(home: Path, repo: Path, job_id: str) -> dict[str, Any]:
         partials=store.read_runtime(job_id).get("partials"),
         notes=lab_notes.count_for_job(job_id, home=home),
     )
+    # A backend whose running job's log lives remotely (openshift: on the controller's volume)
+    # answers for it, one extra call per `lab status` -- only while the job runs and nothing is
+    # local: a finished job's log was fetched with its outputs.
+    remote = getattr(lab.backend, "remote_last_log_line", None)
+    if view["last_log_line"] is None and state not in _TERMINAL_STATES and callable(remote):
+        try:
+            line = remote(job_id)
+        except Exception:  # noqa: BLE001 — decoration; never fails `status`
+            line = None
+        view["last_log_line"] = line if isinstance(line, str) and line else None
+    return view
 
 
 _TERMINAL_VALUES = frozenset(s.value for s in _TERMINAL_STATES)

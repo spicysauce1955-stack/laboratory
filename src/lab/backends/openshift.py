@@ -61,6 +61,10 @@ CHECKPOINT_WARN_BYTES = 5 << 30
 #: A repeated complaint about one job (controller unavailable, outputs not fetched) is said at
 #: most this often per backend.
 _WARN_EVERY_S = 600.0
+#: ``lab status``'s ``last_log_line`` of a running job: the last non-blank of this many lines of
+#: the controller's log tail, cut like the local reader's (it reads at most 1 KiB).
+_LAST_LINE_TAIL = 5
+_LAST_LINE_MAX = 1024
 _SAFE_ENV_SUFFIXES = (".example", ".sample", ".template")
 
 _TERMINAL = TERMINAL_STATES
@@ -435,6 +439,20 @@ class OpenShiftBackend:
         ).status
 
     # ------------------------------------------------------------ logs / metrics
+
+    def remote_last_log_line(self, job_id: str) -> str | None:
+        """The newest non-blank line of a job's log on the controller's volume, for ``lab
+        status`` while the job runs (a finished job's log is local once its outputs are
+        fetched). Best effort: any error -- the controller unreachable, an expired login -- is
+        ``None``, and never fails the status read it decorates."""
+        try:
+            lines: list[str] = self._with_client(lambda c: c.logs(job_id, _LAST_LINE_TAIL))
+        except Exception:  # noqa: BLE001 — decoration only; `status` already said what matters
+            return None
+        for line in reversed(lines):
+            if isinstance(line, str) and line.strip():
+                return line.strip()[:_LAST_LINE_MAX]
+        return None
 
     def tail_logs(
         self, job_id: str, tail: int | None = None, follow: bool = False

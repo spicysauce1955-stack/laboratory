@@ -1348,3 +1348,46 @@ def test_a_manifest_without_waiting_reason_still_loads():
     data = OpenShiftRuntime(namespace=NS).model_dump(mode="json")
     data.pop("waiting_reason", None)
     assert OpenShiftRuntime.model_validate(data).waiting_reason is None
+
+
+# ------------------------------------------------------------------ Task 14 (live CLI run)
+
+
+def test_status_view_last_log_line_comes_from_the_controller_while_running(
+    tmp_path, monkeypatch
+):
+    """F1: an openshift job's log lives on the controller's volume, so `lab status` showed
+    `last_log_line: null` for every running job. It now asks the controller -- best effort."""
+    _store, fake, _ = _seeded(tmp_path, _ocp_manifest(status=JobState.queued))
+    fake.records[JID] = _record(JID, "running", segments=1, started_at=T0.isoformat())
+    fake.log_lines[JID] = ["== lab segment 1 ==", "step 41", "step 42", "   "]
+    monkeypatch.setattr(ocp_client, "default_client", lambda: fake)
+    view = job_status_view(tmp_path / "runs", tmp_path, JID)
+    assert view["state"] == "running" and view["last_log_line"] == "step 42"
+    assert fake.calls.count("logs") == 1
+
+    fake.errors["logs"] = [ControllerUnavailable("connection reset")]
+    view = job_status_view(tmp_path / "runs", tmp_path, JID)  # never fails `status`
+    assert view["state"] == "running" and view["last_log_line"] is None
+
+    fake.errors["logs"] = [OcpAuthError("Unauthorized")]
+    view = job_status_view(tmp_path / "runs", tmp_path, JID)
+    assert view["state"] == "running" and view["last_log_line"] is None
+
+
+def test_status_view_last_log_line_of_a_terminal_job_is_local(tmp_path, monkeypatch):
+    """A terminal job's log was fetched with its outputs: no controller call for it."""
+    _store, fake, _ = _seeded(tmp_path, _ocp_manifest(status=JobState.running))
+    _finished(fake, __lab_success=b"")
+    monkeypatch.setattr(ocp_client, "default_client", lambda: fake)
+    view = job_status_view(tmp_path / "runs", tmp_path, JID)
+    assert view["state"] == "succeeded" and view["last_log_line"] == "done"
+    logs_calls = fake.calls.count("logs")  # the fetch that came with the terminal transition
+    view = job_status_view(tmp_path / "runs", tmp_path, JID)
+    assert view["last_log_line"] == "done" and fake.calls.count("logs") == logs_calls
+
+    # Terminal with no local log (cancelled from this machine): left null, still no call.
+    store2, fake2, _ = _seeded(tmp_path / "b", _ocp_manifest(status=JobState.cancelled))
+    monkeypatch.setattr(ocp_client, "default_client", lambda: fake2)
+    view = job_status_view(tmp_path / "b" / "runs", tmp_path, JID)
+    assert view["last_log_line"] is None and fake2.calls == []
