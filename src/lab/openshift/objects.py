@@ -17,7 +17,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from pydantic import BaseModel
+from pydantic import BaseModel, field_validator
 
 import lab
 from lab.backends.skypilot import cluster_name_for, project_slug
@@ -31,6 +31,10 @@ JOB_NAME_MAX = 63
 CONTROLLER_PORT = 8080
 _GPU = "nvidia.com/gpu"
 NO_PROXY = "localhost,127.0.0.1,.svc,.cluster.local"
+#: The only ``LAB_*`` names a spec may add to the entrypoint's env: the experiment contract's own
+#: (every backend sets them). Every other ``LAB_*`` name is the wrapper's, and is refused.
+SPEC_ENV_LAB = frozenset({"LAB_SEED", "LAB_RUN_ID"})
+_ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 
 def default_lab_spec() -> str:
@@ -56,6 +60,28 @@ class OcpJobSpec(BaseModel):
     secret_env: list[str] = []
     submitted_at: datetime
     lab_version: str
+    # Extra env for the entrypoint: LAB_SEED / LAB_RUN_ID, which the experiment contract promises
+    # on every backend. Rendered into the segment container; never secrets (those are secret_env).
+    env: dict[str, str] = {}
+
+    @field_validator("env")
+    @classmethod
+    def _env_names(cls, env: dict[str, str]) -> dict[str, str]:
+        for name in env:
+            check_spec_env_name(name)
+        return env
+
+
+def check_spec_env_name(name: str) -> None:
+    """Refuse an env name a spec may not set: not a shell name, or a ``LAB_*`` name the pod
+    wrapper owns (it would override the wrapper's own LAB_JOB_ID/LAB_WINDOW_CLOSE_AT/...)."""
+    if not _ENV_NAME.fullmatch(name):
+        raise ValueError(f"spec env name {name!r} is not a valid environment variable name")
+    if name.startswith("LAB_") and name not in SPEC_ENV_LAB:
+        raise ValueError(
+            f"spec env {name!r} would override the lab's own variables; only "
+            f"{', '.join(sorted(SPEC_ENV_LAB))} may be set"
+        )
 
 
 class OcpSettings(BaseModel):
@@ -206,6 +232,12 @@ def segment_job(
     if settings.https_proxy:
         env.append({"name": "HTTPS_PROXY", "value": settings.https_proxy})
         env.append({"name": "NO_PROXY", "value": NO_PROXY})
+    rendered = {e["name"] for e in env}
+    for key, value in sorted(spec.env.items()):
+        check_spec_env_name(key)  # a spec written around the model's validator
+        if key in rendered:
+            raise ValueError(f"spec env {key!r} collides with a variable the lab sets itself")
+        env.append({"name": key, "value": str(value)})
 
     cpu = str(spec.cpus) if spec.cpus else "1"
     mem = _k8s_memory(spec.memory) if spec.memory else "2Gi"

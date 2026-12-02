@@ -336,3 +336,40 @@ def test_long_name_drops_the_slug_never_the_job_id():  # M4
     assert n == f"lab-{long_id}-s10" and len(n) <= 63
     with pytest.raises(ValueError):
         segment_job_name("y" * 58, 1, None)  # even without a slug it can't fit whole
+
+
+def test_spec_env_reaches_the_container_after_the_labs_own():
+    spec = make_spec(env={"LAB_SEED": "7", "LAB_RUN_ID": JOB})
+    job = segment_job(spec, 1, 3600, CLOSE, None, S)
+    env = job["spec"]["template"]["spec"]["containers"][0]["env"]
+    names = [e["name"] for e in env]
+    assert names[-2:] == ["LAB_RUN_ID", "LAB_SEED"]
+    values = {e["name"]: e.get("value") for e in env}
+    assert values["LAB_SEED"] == "7" and values["LAB_RUN_ID"] == JOB
+    assert values["LAB_COMMAND"] == spec.command  # the command itself carries no env prefix
+    back = OcpJobSpec.model_validate_json(spec.model_dump_json())
+    assert back.env == {"LAB_SEED": "7", "LAB_RUN_ID": JOB}
+
+
+@pytest.mark.parametrize("name", ["LAB_WINDOW_CLOSE_AT", "LAB_JOB_ID", "LAB_COMMAND", "1BAD",
+                                  "A-B", ""])
+def test_spec_env_refuses_the_wrappers_names_and_non_names(name: str):
+    with pytest.raises(ValueError):
+        make_spec(env={name: "x"})
+    # and segment_job holds the line for a spec built around the validator
+    spec = make_spec().model_copy(update={"env": {name: "x"}})
+    with pytest.raises(ValueError):
+        segment_job(spec, 1, 3600, CLOSE, None, S)
+
+
+@pytest.mark.parametrize("name", ["HOME", "UV_CACHE_DIR", "UV_LINK_MODE"])
+def test_spec_env_cannot_override_what_the_lab_renders(name: str):
+    with pytest.raises(ValueError, match="collides"):
+        segment_job(make_spec(env={name: "/x"}), 1, 3600, CLOSE, None, S)
+
+
+def test_spec_without_env_still_loads():
+    """A spec.json written before `env` existed loads with an empty env."""
+    data = json.loads(make_spec().model_dump_json())
+    data.pop("env")
+    assert OcpJobSpec.model_validate(data).env == {}

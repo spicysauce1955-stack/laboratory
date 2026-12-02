@@ -1355,7 +1355,15 @@ class Lab:
                     continue
                 if m.unconsumed_config:
                     continue  # ran different config than requested — never aggregate its rows
-                self.fetch_artifacts(jid)  # ensure the local copy exists (R2 fallback inside)
+                try:
+                    self.fetch_artifacts(jid)  # ensure the local copy exists (R2 fallback inside)
+                except LabError as e:
+                    # The R2 fallback never raises; a cluster-backed shard's fetch can (controller
+                    # down, login expired). One shard must not abort the whole aggregate: carry on
+                    # with what is local, exactly as for an R2 failure.
+                    print(f"[lab] {jid}: could not fetch outputs ({e}); using local state only",
+                          file=sys.stderr)
+                    events.note("core.aggregate_fetch_failed", job_id=jid, error=str(e))
                 out = self.store.output_dir(jid)
                 rf, hf = out / cell.results_file, out / HITS_FILE
                 included.append(
@@ -1686,19 +1694,27 @@ class Lab:
 
         ``include_checkpoints`` is OpenShift-only (its ``checkpoint/`` stays on the cluster's
         volume unless asked for); any other backend refuses it rather than silently ignoring it.
+
+        An OpenShift job is always collected through **its own** backend, whichever backend this
+        Lab was built over: ``sweep-aggregate`` and ``export`` run on a local-backend Lab, and a
+        local collect only lists ``output/`` — empty for a cancelled shard whose partial rows are
+        still on the cluster volume, which then read as missing seeds and were re-bought by
+        ``sweep-retry``.
         """
         target = dest or str(self.store.job_dir(job_id))
-        if include_checkpoints:
+        provisioner = self.manifest(job_id).backend.provisioner
+        if include_checkpoints or provisioner == "openshift":
             from lab.backends.openshift import OpenShiftBackend
 
-            provisioner = self.manifest(job_id).backend.provisioner
             backend = self._backend_for(provisioner)
             if not isinstance(backend, OpenShiftBackend):
                 raise LabError(
                     f"--include-checkpoints is for --backend openshift jobs; {job_id} ran on "
                     f"{provisioner!r}, whose outputs (checkpoints included) are all fetched anyway"
                 )
-            return backend.collect_artifacts(job_id, target, include_checkpoints=True)
+            return backend.collect_artifacts(
+                job_id, target, include_checkpoints=include_checkpoints
+            )
         out = self.store.output_dir(job_id)
         has_local = out.exists() and any(out.iterdir())
         if not has_local and r2_enabled():  # local copy gone — pull the durable copy from R2
@@ -3041,6 +3057,13 @@ class Lab:
                     "state": m.status.value,
                     "exit_code": m.exit_code,
                     "teardown_status": m.teardown_status,
+                    # OpenShift only: segments whose GPU release was not confirmed (the cluster
+                    # analogue of a teardown problem, but no paid machine: never exit 3/6).
+                    **(
+                        {"gpu_release_problems": gpu_release_problems(m)}
+                        if m.openshift is not None
+                        else {}
+                    ),
                 }
                 for m in manifests
             ],
@@ -3390,6 +3413,14 @@ def has_paid_teardown(m: JobManifest) -> bool:
     return m.backend.provisioner == "skypilot"
 
 
+def gpu_release_problems(m: JobManifest) -> list[dict[str, Any]]:
+    """An OpenShift job's segment GPU releases that are not ``confirmed`` (``[]`` otherwise)."""
+    o = m.openshift
+    if o is None:
+        return []
+    return [r.model_dump(mode="json") for r in o.gpu_release if r.outcome != "confirmed"]
+
+
 def _openshift_view(m: JobManifest) -> dict[str, Any] | None:
     o = m.openshift
     if o is None:
@@ -3401,9 +3432,7 @@ def _openshift_view(m: JobManifest) -> dict[str, Any] | None:
         "paused_reason": o.paused_reason,
         "next_window_at": o.next_window_at,
         "volume_free_bytes": o.volume_free_bytes,
-        "gpu_release_problems": [
-            r.model_dump(mode="json") for r in o.gpu_release if r.outcome != "confirmed"
-        ],
+        "gpu_release_problems": gpu_release_problems(m),
     }
 
 

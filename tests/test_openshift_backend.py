@@ -31,10 +31,11 @@ from typer.testing import CliRunner
 from lab.backends.local import LocalBackend
 from lab.backends.openshift import OpenShiftBackend
 from lab.cli import app
-from lab.core import Lab, LabError, build_backend, resolve_backend_profile
+from lab.core import Lab, LabError, build_backend, job_status_view, resolve_backend_profile
 from lab.mcp_server import build_server
 from lab.models import (
     BackendInfo,
+    CodeRef,
     CostInfo,
     GpuRelease,
     JobManifest,
@@ -89,12 +90,16 @@ class FakeControllerClient:
         self.errors: dict[str, list[BaseException]] = {}
         self.lost_reply: set[str] = set()  # the call lands, then its reply is lost
         self.calls: list[str] = []
+        self.hooks: dict[str, Any] = {}  # method -> callable run once when it is entered
 
     def _enter(self, method: str) -> None:
         self.calls.append(method)
         queued = self.errors.get(method)
         if queued:
             raise queued.pop(0)
+        hook = self.hooks.pop(method, None)
+        if hook is not None:
+            hook()
 
     def _leave(self, method: str) -> None:
         if method in self.lost_reply:
@@ -235,9 +240,10 @@ def test_submit_uploads_bundle_without_dotenv_and_records_zero_cost(tmp_path, mo
     assert spec.gpu == resolve("H100:2")
     assert (spec.cpus, spec.memory, spec.timeout_s) == (8, "64GB", 7200)
     assert spec.mounts == ["datasets:/data:ro"] and spec.secret_env == ["hf-token"]
-    # The pod gets the experiment contract's seed and run id, as every other backend gives them.
-    assert "LAB_SEED=7" in spec.command and f"LAB_RUN_ID={job_id}" in spec.command
-    assert spec.command.endswith("python exp.py")
+    # The pod gets the experiment contract's seed and run id, as every other backend gives them,
+    # as env — the stored command is exactly the manifest's entrypoint.
+    assert spec.env == {"LAB_SEED": "7", "LAB_RUN_ID": job_id}
+    assert spec.command == "python exp.py"
     m = lab.manifest(job_id)
     assert m.backend.provisioner == "openshift" and m.status is JobState.queued
     assert m.code.git_dirty and m.code.git_commit
@@ -1068,10 +1074,251 @@ def test_openshift_modules_import_without_kubernetes():
     assert proc.stdout.strip() == "ok"
 
 
-def test_gpu_release_unknown_shows_in_status_view(tmp_path):
+def test_gpu_release_unknown_shows_in_status_view(tmp_path, monkeypatch):
+    store, fake, _ = _seeded(tmp_path, _ocp_manifest(status=JobState.running))
+    fake.records[JID] = _record(JID, "running", segments=2, gpu_release=[
+        {"segment": 1, "at": T0.isoformat(), "outcome": "confirmed"},
+        {"segment": 2, "at": T0.isoformat(), "outcome": "something-new"}])
+    monkeypatch.setattr(ocp_client, "default_client", lambda: fake)
+    view = job_status_view(tmp_path / "runs", tmp_path, JID)
+    assert view["state"] == "running" and view["placement"]["cloud"] is None
+    [problem] = view["openshift"]["gpu_release_problems"]
+    assert problem["segment"] == 2 and problem["outcome"] == "unknown"
+    assert view["openshift"]["segments"] == 2
+
+
+# ------------------------------------------------------------------ fix round 1
+
+
+def test_a_local_backend_lab_fetches_an_openshift_job_through_its_own_backend(tmp_path,
+                                                                             monkeypatch):
+    """sweep-aggregate and export run on a local-backend Lab. A cancelled OpenShift shard has
+    nothing in output/ yet; its partial rows are on the cluster volume and must be fetched."""
+    home = tmp_path / "runs"
+    store = JobStore(home)
+    store.create(_ocp_manifest(status=JobState.cancelled))
+    fake = FakeControllerClient()
+    fake.job_files[JID] = {"run/results.csv": b"seed,acc\n0,0.5\n"}
+    monkeypatch.setattr(ocp_client, "default_client", lambda: fake)
+    lab = Lab(backend=LocalBackend(home=home, repo=tmp_path), repo=tmp_path, home=home)
+    arts = lab.fetch_artifacts(JID)
+    assert [a.name for a in arts] == ["results.csv"]
+    assert (store.output_dir(JID) / "results.csv").read_text() == "seed,acc\n0,0.5\n"
+    assert "files" in fake.calls
+
+
+def _openshift_shard_sweep(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Lab, str, str]:
+    repo = make_repo(tmp_path)
+    monkeypatch.chdir(repo)
+    home = repo / "runs"
+    lab = Lab(backend=LocalBackend(home=home, repo=repo), repo=repo, home=home)
+    sweep_id, _ = lab.sweep("true", {"N": [1]}, seeds="0", shard_size=1)
+    jid = lab.sweep_plan(sweep_id).cells[0].shard_job_ids[0]
+    lab.wait([jid], interval=0.05, timeout=30)  # the local runner is done writing
+    for f in lab.store.output_dir(jid).iterdir():
+        f.unlink()
+    lab.store.write_manifest(lab.manifest(jid).model_copy(update={
+        "status": JobState.cancelled, "backend": BackendInfo(provisioner="openshift"),
+        "openshift": OpenShiftRuntime(namespace=NS)}))
+    return lab, sweep_id, jid
+
+
+def test_sweep_aggregate_reads_a_cancelled_openshift_shards_partial_rows(tmp_path, monkeypatch):
+    lab, sweep_id, jid = _openshift_shard_sweep(tmp_path, monkeypatch)
+    fake = FakeControllerClient()
+    fake.job_files[jid] = {"run/results.csv": b"seed,acc\n0,0.5\n"}
+    monkeypatch.setattr(ocp_client, "default_client", lambda: fake)
+    plan = lab.aggregate_sweep(sweep_id)
+    cell = plan.cells[0]
+    assert "0.5" in Path(cell.aggregate_ref).read_text()
+    assert 0 in cell.seeds_partial  # recovered from the cancelled shard, not "missing"
+
+
+def test_sweep_aggregate_survives_an_unreachable_controller(tmp_path, monkeypatch, capsys):
+    lab, sweep_id, jid = _openshift_shard_sweep(tmp_path, monkeypatch)
+    fake = FakeControllerClient()
+    fake.errors["files"] = [ControllerUnavailable("HTTP 503: no endpoints available")]
+    monkeypatch.setattr(ocp_client, "default_client", lambda: fake)
+    lab.aggregate_sweep(sweep_id)  # one shard's fetch must not abort the aggregate
+    assert "could not fetch outputs" in capsys.readouterr().err
+
+
+def test_wait_summary_carries_gpu_release_problems_and_the_cli_warns(tmp_path, monkeypatch):
+    repo = make_repo(tmp_path)
+    monkeypatch.chdir(repo)
+    store = JobStore(repo / "runs")
+    m = _ocp_manifest(status=JobState.succeeded).model_copy(update={
+        "openshift": OpenShiftRuntime(namespace=NS, segments=2, gpu_release=[
+            GpuRelease(segment=1, at=T0, outcome="confirmed"),
+            GpuRelease(segment=2, at=T0, outcome="failed", detail="delete refused: 403")])})
+    store.create(m)
+    other = "20261202-101600-d4e5f6"
+    store.create(make_manifest(other, "true").model_copy(update={"status": JobState.succeeded}))
+    result = runner.invoke(app, ["wait", JID, other, "--interval", "0.01"])
+    assert result.exit_code == 0, result.output  # never a money alarm
+    jobs = {j["job_id"]: j for j in json.loads(result.stdout)["jobs"]}
+    [problem] = jobs[JID]["gpu_release_problems"]
+    assert problem["segment"] == 2 and problem["outcome"] == "failed"
+    assert "gpu_release_problems" not in jobs[other]
+    assert "GPU release not confirmed" in result.stderr and JID in result.stderr
+    clean = make_manifest("20261202-101700-0a0b0c", "true").model_copy(update={
+        "status": JobState.succeeded, "backend": BackendInfo(provisioner="openshift"),
+        "openshift": OpenShiftRuntime(namespace=NS)})
+    store.create(clean)
+    result = runner.invoke(app, ["wait", clean.job_id, "--interval", "0.01"])
+    assert json.loads(result.stdout)["jobs"][0]["gpu_release_problems"] == []
+    assert "GPU release" not in result.stderr
+
+
+def _cancel_returning(monkeypatch: pytest.MonkeyPatch, outcome: str = "confirmed",
+                      during: Any = None) -> None:
+    def fake_cancel(job_id: str) -> ocp_client.CancelResult:
+        if during is not None:
+            during()
+        return ocp_client.CancelResult(outcome, "job deleted; no pods left")
+
+    monkeypatch.setattr(ocp_client, "cancel_via_api_detailed", fake_cancel)
+
+
+def test_a_status_poll_racing_a_cancel_keeps_the_cancel(tmp_path, monkeypatch):
+    """The cancel lands between the status poll's read and its write: the poll's stale runtime
+    must not put the job back or erase the cancel's GPU-release record."""
     store, fake, b = _seeded(tmp_path, _ocp_manifest(status=JobState.running))
-    fake.records[JID] = _record(JID, "running", segments=1, gpu_release=[
-        {"segment": 1, "at": T0.isoformat(), "outcome": "something-new"}])
-    b.status(JID)
-    [rel] = store.read_manifest(JID).openshift.gpu_release  # type: ignore[union-attr]
-    assert isinstance(rel, GpuRelease) and rel.outcome == "unknown"
+    _cancel_returning(monkeypatch, "unknown")
+    fake.records[JID] = _record(JID, "running", segments=1)
+    fake.hooks["record"] = lambda: b.cancel(JID)
+    assert b.status(JID) is JobState.cancelled
+    m = store.read_manifest(JID)
+    assert m.status is JobState.cancelled
+    assert [r.outcome for r in m.openshift.gpu_release] == ["unknown"]  # type: ignore[union-attr]
+
+
+def test_a_cancel_during_the_terminal_fetch_keeps_the_cancel(tmp_path, monkeypatch):
+    store, fake, b = _seeded(tmp_path, _ocp_manifest(status=JobState.running))
+    _cancel_returning(monkeypatch)
+    _finished(fake, __lab_success=b"", results__csv=b"seed\n0\n")
+    fake.hooks["files"] = lambda: b.cancel(JID)
+    assert b.status(JID) is JobState.cancelled
+    m = store.read_manifest(JID)
+    assert m.status is JobState.cancelled and m.end_reason == "cancelled by user"
+    assert len(m.openshift.gpu_release) == 1  # type: ignore[union-attr]
+    assert (store.output_dir(JID) / "results.csv").exists()  # what was fetched stays
+
+
+def test_a_job_that_finishes_during_its_cancel_keeps_its_verdict_and_the_release(tmp_path,
+                                                                                monkeypatch):
+    store, fake, b = _seeded(tmp_path, _ocp_manifest(status=JobState.running))
+    _cancel_returning(monkeypatch, during=lambda: store.update_manifest(
+        JID, status=JobState.succeeded, ended_at=T0, end_reason=None))
+    assert b.cancel(JID) is JobState.succeeded
+    m = store.read_manifest(JID)
+    assert m.status is JobState.succeeded and m.end_reason is None
+    [rel] = m.openshift.gpu_release  # type: ignore[union-attr]
+    assert rel.detail and rel.detail.startswith("cancel:")
+
+
+def test_bundle_from_a_work_tree_subdirectory_ships_only_its_tracked_files(tmp_path):
+    """LAB_REPO_DIR pointing into a monorepo: the bundle is git's view of that subdirectory,
+    re-rooted — never its git-ignored files, never its siblings."""
+    from core_fixtures import git
+
+    mono = make_repo(tmp_path, {
+        ".gitignore": "runs/\nsecrets.json\n.venv/\n",
+        "proj/exp.py": "print(1)\n",
+        "proj/uv.lock": "lock\n",
+        "other/x.py": "print(2)\n",
+    })
+    proj = mono / "proj"
+    (proj / "secrets.json").write_text('{"token": "abc"}\n')
+    (proj / ".venv").mkdir()
+    (proj / ".venv" / "lib.py").write_text("x = 1\n")
+    fake = FakeControllerClient()
+    home = proj / "runs"
+    store = JobStore(home)
+    m = _ocp_manifest().model_copy(update={"code": CodeRef(
+        git_commit=git(mono, "rev-parse", "HEAD"), git_dirty=False)})
+    store.create(m)
+    OpenShiftBackend(home, proj, client_factory=lambda: fake).submit(m)
+    names = sorted(n for n in _members(fake.bundles[JID]) if n != ".")
+    assert names == ["./exp.py", "./uv.lock"]
+
+
+def test_a_raw_directory_outside_the_snapshots_is_refused(tmp_path):
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    (plain / "exp.py").write_text("print(1)\n")
+    (plain / "credentials.json").write_text("{}\n")
+    fake = FakeControllerClient()
+    store = JobStore(tmp_path / "runs")
+    m = _ocp_manifest()
+    store.create(m)
+    b = OpenShiftBackend(tmp_path / "runs", plain, client_factory=lambda: fake)
+    with pytest.raises(LabError, match="refusing"):
+        b.submit(m)
+    assert fake.bundles == {} and store.read_manifest(JID).status is JobState.failed
+
+
+def test_a_repeated_fetch_failure_is_said_once(tmp_path, capsys):
+    store, fake, b = _seeded(tmp_path, _ocp_manifest(status=JobState.running))
+    _finished(fake, __lab_success=b"")
+    fake.errors["files"] = [ControllerUnavailable("HTTP 503"), ControllerUnavailable("HTTP 503")]
+    assert b.status(JID) is JobState.running and b.status(JID) is JobState.running
+    assert capsys.readouterr().err.count("could not be fetched") == 1
+    assert b.status(JID) is JobState.succeeded
+
+
+def test_a_controller_with_no_record_is_no_news_on_status(tmp_path, capsys):
+    store, fake, b = _seeded(tmp_path, _ocp_manifest(status=JobState.running))
+    # fake.records has no JID: the controller answers 404
+    assert b.status(JID) is JobState.running and b.status(JID) is JobState.running
+    err = capsys.readouterr().err
+    assert err.count("no record of this job") == 1 and "namespace" in err
+    lab = Lab(backend=b, repo=tmp_path, home=tmp_path / "runs")
+    summary = lab.wait_summary([JID], interval=0.01, timeout=0.2)  # keeps waiting, no crash
+    assert summary["pending"] == [JID]
+
+
+def test_an_api_server_429_is_controller_unavailable():
+    with pytest.raises(ControllerUnavailable, match="throttling"):
+        ControllerClient(_Api(ApiException(429, "Too Many Requests")), NS, "t").record(JID)
+
+
+@pytest.mark.parametrize("call, needs", [
+    (lambda c: c.record(JID), "get on services/proxy"),
+    (lambda c: c.put_spec(OcpJobSpec(
+        job_id=JID, project="", runs_dir_hash="h", command="true", gpu=resolve(None),
+        expires_at=T0, submitted_at=T0, lab_version="0")), "update on services/proxy"),
+])
+def test_a_403_names_the_missing_permission(call, needs):
+    body = json.dumps({"kind": "Status", "code": 403, "message": "forbidden"})
+    with pytest.raises(OcpAuthError, match=needs):
+        call(ControllerClient(_Api(ApiException(403, "Forbidden", body)), NS, "t"))
+
+
+def test_token_and_cancel_403s_name_their_permissions(monkeypatch):
+    body = json.dumps({"kind": "Status", "code": 403, "message": "forbidden"})
+    _stub_kubernetes(monkeypatch, {
+        "read_namespaced_secret": ApiException(403, "Forbidden", body),
+        "patch_namespaced_config_map": ApiException(403, "Forbidden", body),
+    })
+    with pytest.raises(OcpAuthError, match="get on secrets"):
+        ocp_client._read_token(object(), NS)
+    with pytest.raises(OcpAuthError, match="patch on configmaps"):
+        ocp_client.cancel_on_cluster(object(), NS, JID, poll_s=0)
+
+
+def test_a_local_write_failure_is_not_reported_as_the_controller(tmp_path, monkeypatch):
+    """A full local disk is this machine's problem: name the path, never "cut off"."""
+    import os
+
+    full = os.open("/dev/full", os.O_WRONLY)
+    monkeypatch.setattr(ocp_client.tempfile, "mkstemp",
+                        lambda **kw: (full, str(tmp_path / "o" / ".x.part")))
+    dest = tmp_path / "o" / "results.csv"
+    with pytest.raises(LabError) as e:
+        ControllerClient(_Api(_Resp(200, b"x" * 100)), NS, "t").download(JID, "run/results.csv",
+                                                                       dest)
+    assert not isinstance(e.value, ControllerUnavailable)
+    assert str(dest) in str(e.value) and "No space left" in str(e.value)
+    assert not dest.exists()
+

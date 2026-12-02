@@ -1355,6 +1355,15 @@ def wait(
             "--yes` if anything remains.",
             err=True,
         )
+    release_problems = [j["job_id"] for j in summary["jobs"] if j.get("gpu_release_problems")]
+    if release_problems:
+        typer.echo(
+            f"[lab] warning: GPU release not confirmed for some segment(s) of "
+            f"{release_problems} (see `gpu_release_problems`) — the controller keeps retrying and "
+            "each segment's activeDeadlineSeconds ends its pods regardless; nothing is billed. "
+            "`lab reconcile` lists any lab pods still present.",
+            err=True,
+        )
     if teardown_unconfirmed and not teardown_leaks and not teardown_unknown:
         typer.echo(
             f"[lab] warning: teardown not confirmed for {teardown_unconfirmed} "

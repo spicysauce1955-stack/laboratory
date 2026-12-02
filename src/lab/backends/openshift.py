@@ -58,8 +58,9 @@ HOURLY_BASIS = "openshift internal (not billed)"
 DEFAULT_EXPIRES = "7d"
 #: ``lab fetch --include-checkpoints`` warns above this: every byte crosses the API proxy.
 CHECKPOINT_WARN_BYTES = 5 << 30
-#: A repeated "controller unavailable" for one job is said at most this often per backend.
-_UNAVAILABLE_WARN_EVERY_S = 600.0
+#: A repeated complaint about one job (controller unavailable, outputs not fetched) is said at
+#: most this often per backend.
+_WARN_EVERY_S = 600.0
 _SAFE_ENV_SUFFIXES = (".example", ".sample", ".template")
 
 _TERMINAL = frozenset(
@@ -99,6 +100,24 @@ def expires_at(text: str | None, *, start: datetime) -> datetime:
     if when <= start:
         raise ValueError(f"--expires {text!r} is already in the past")
     return when
+
+
+def _copy_bundle(src: Path, out: Path, *, sub: str) -> None:
+    """Copy bundle ``src`` to ``out`` without secret files, keeping only ``sub``'s members
+    re-rooted at ``.`` when ``sub`` is a subdirectory (``"."`` keeps everything)."""
+    prefix = f"./{sub}"
+    with tarfile.open(src, "r:gz") as tin, tarfile.open(out, "w:gz") as tout:
+        for member in tin:
+            if sub != ".":
+                if member.name == prefix:
+                    member.name = "."
+                elif member.name.startswith(prefix + "/"):
+                    member.name = "./" + member.name[len(prefix) + 1:]
+                else:
+                    continue
+            if is_secret_file(member.name):
+                continue
+            tout.addfile(member, tin.extractfile(member) if member.isfile() else None)
 
 
 def _dt(value: Any) -> datetime | None:
@@ -146,7 +165,7 @@ class OpenShiftBackend:
         self.repo = Path(repo) if repo else Path.cwd()
         self._factory = client_factory
         self._client: ControllerClient | None = None
-        self._unavailable_warned: dict[str, float] = {}
+        self._warned: dict[tuple[str, str], float] = {}
 
     # ------------------------------------------------------------ the client
 
@@ -236,18 +255,11 @@ class OpenShiftBackend:
         res = manifest.resources
         req = res.openshift or OpenShiftRequest()
         timeout = parse_duration(res.timeout)
-        # The experiment contract's env (LAB_SEED, LAB_RUN_ID), as every other backend gives it;
-        # the pod wrapper runs `bash -c "$LAB_COMMAND"`, so an export prefix reaches the whole
-        # command line, compound commands included.
-        command = (
-            f"export LAB_RUN_ID={manifest.job_id} LAB_SEED={int(manifest.run.seed)}; "
-            f"{manifest.run.entrypoint_command}"
-        )
         return OcpJobSpec(
             job_id=manifest.job_id,
             project=current_project() or "",  # R24: always set, "" when unknowable
             runs_dir_hash=runs_dir_hash(self.store.home),
-            command=command,
+            command=manifest.run.entrypoint_command,
             gpu=resolve(res.accelerators),
             cpus=res.cpus,
             memory=res.memory,
@@ -257,39 +269,47 @@ class OpenShiftBackend:
             secret_env=list(req.secret_env),
             submitted_at=manifest.created_at,
             lab_version=lab.__version__,
+            # The experiment contract's env, which every other backend sets too.
+            env={"LAB_SEED": str(int(manifest.run.seed)), "LAB_RUN_ID": manifest.job_id},
         )
 
     def _bundle(self, manifest: JobManifest) -> bytes:
         """The code as a tar.gz, with every ``.env`` file left out (FR-J1).
 
-        A git work tree whose root *is* ``self.repo`` is bundled with ``create_bundle`` (the
-        committed tree, plus the dirty diff and untracked files when the manifest recorded a dirty
-        tree), and the commit must still be the one the manifest pinned. Anything else — the
-        extracted tree a pinned ``code_ref`` runs from, which sits *inside* the project's work
-        tree — is tarred as a directory.
+        Only what git would hand over is ever shipped: ``create_bundle`` over the work tree that
+        contains ``self.repo`` (the committed tree, plus the dirty diff and untracked, non-ignored
+        files when the manifest recorded a dirty tree), re-rooted at ``self.repo`` when that is a
+        subdirectory (``LAB_REPO_DIR`` pointing into a monorepo), and the commit must still be the
+        one the manifest pinned. The one exception is the lab's own code snapshot under
+        ``<home>/_code_ref/`` (a pinned ``code_ref`` runs from it): an extracted *committed* tree,
+        tarred as a directory. Any other directory is refused — a raw tar of it would carry its
+        git-ignored files (credentials, ``.venv``, ``runs/``) to someone else's cluster.
         """
         from lab.scheduler.bundle import create_bundle
 
+        repo = self.repo.resolve()
+        snapshots = (self.store.home / "_code_ref").resolve()
         with tempfile.TemporaryDirectory(prefix="lab-ocp-bundle-") as td:
             out = Path(td) / "bundle.tar.gz"
-            root = git_work_tree(self.repo)
-            if root is not None and root.resolve() == self.repo.resolve():
-                src, code = create_bundle(self.repo, Path(td) / "src",
+            if repo != snapshots and repo.is_relative_to(snapshots):
+                with tarfile.open(out, "w:gz") as tout:
+                    tout.add(repo, arcname=".",
+                             filter=lambda ti: None if is_secret_file(ti.name) else ti)
+            else:
+                root = git_work_tree(repo)
+                if root is None:
+                    raise LabError(
+                        f"{repo} is neither in a git work tree nor a lab code snapshot; refusing "
+                        "to upload it as a raw directory (it could carry git-ignored secrets)"
+                    )
+                src, code = create_bundle(root, Path(td) / "src",
                                           include_dirty=manifest.code.git_dirty)
                 if code.git_commit != manifest.code.git_commit:
                     raise LabError(
                         f"HEAD moved during submit ({manifest.code.git_commit[:12]} -> "
                         f"{code.git_commit[:12]}); retry"
                     )
-                with tarfile.open(src, "r:gz") as tin, tarfile.open(out, "w:gz") as tout:
-                    for member in tin:
-                        if is_secret_file(member.name):
-                            continue
-                        tout.addfile(member, tin.extractfile(member) if member.isfile() else None)
-            else:
-                with tarfile.open(out, "w:gz") as tout:
-                    tout.add(self.repo, arcname=".",
-                             filter=lambda ti: None if is_secret_file(ti.name) else ti)
+                _copy_bundle(src, out, sub=repo.relative_to(root.resolve()).as_posix())
             size = out.stat().st_size
             if size > ocp_client.MAX_BUNDLE_BYTES:
                 raise LabError(
@@ -301,17 +321,15 @@ class OpenShiftBackend:
 
     # ------------------------------------------------------------ status
 
-    def _say_unavailable(self, job_id: str, state: JobState, exc: BaseException) -> None:
+    def _say(self, job_id: str, kind: str, text: str) -> None:
+        """One stderr line, at most once per 10 minutes per (job, kind) for this backend: a long
+        ``lab wait`` polls every few seconds, and the same complaint every poll is noise."""
         t = time.monotonic()
-        last = self._unavailable_warned.get(job_id)
-        if last is not None and t - last < _UNAVAILABLE_WARN_EVERY_S:
+        last = self._warned.get((job_id, kind))
+        if last is not None and t - last < _WARN_EVERY_S:
             return
-        self._unavailable_warned[job_id] = t
-        print(
-            f"[lab] {job_id}: the OpenShift controller is unavailable ({exc}); showing the last "
-            f"recorded state ({state.value})",
-            file=sys.stderr,  # stdout carries only JSON
-        )
+        self._warned[(job_id, kind)] = t
+        print(f"[lab] {job_id}: {text}", file=sys.stderr)  # stdout carries only JSON
 
     def _runtime(self, m: JobManifest, rec: dict[str, Any]) -> OpenShiftRuntime:
         base = m.openshift or OpenShiftRuntime(namespace=self._namespace_hint())
@@ -338,7 +356,17 @@ class OpenShiftBackend:
         try:
             rec: dict[str, Any] = self._with_client(lambda c: c.record(job_id))
         except ControllerUnavailable as exc:
-            self._say_unavailable(job_id, m.status, exc)
+            self._say(job_id, "unavailable", f"the OpenShift controller is unavailable ({exc}); "
+                      f"showing the last recorded state ({m.status.value})")
+            return m.status
+        except ControllerError as exc:
+            if exc.status != 404:
+                raise
+            # No news, not an error: a `lab wait` must not die on it. Said, because it usually
+            # means a different namespace than at submit (LAB_OCP_NAMESPACE) or a wiped volume.
+            self._say(job_id, "missing", f"the OpenShift controller has no record of this job "
+                      f"({exc}) — a different namespace than at submit, or a wiped volume?; "
+                      f"showing the last recorded state ({m.status.value})")
             return m.status
         runtime = self._runtime(m, rec)
         started = m.started_at or _dt(rec.get("started_at"))
@@ -350,7 +378,9 @@ class OpenShiftBackend:
             update: dict[str, Any] = {"openshift": runtime, "started_at": started}
             if state is not None:
                 update["status"] = state
-            return self.store.update_manifest(job_id, **update).status
+            # Only while still active: a cancel that landed during the round trip above has
+            # recorded `cancelled` plus its GPU release, and this stale runtime must not erase it.
+            return self.store.update_manifest(job_id, only_if_active=True, **update).status
         return self._finish(m, rec, state, runtime, started)
 
     def _finish(
@@ -370,12 +400,10 @@ class OpenShiftBackend:
         except OcpAuthError:
             raise
         except Exception as exc:  # noqa: BLE001 — not terminal until the evidence is here
-            print(
-                f"[lab] {job_id}: finished on the cluster as {state.value}, but its outputs could "
-                f"not be fetched yet ({type(exc).__name__}: {exc}); the next status read retries",
-                file=sys.stderr,
-            )
-            return self.store.update_manifest(job_id, openshift=runtime,
+            self._say(job_id, "fetch", f"finished on the cluster as {state.value}, but its "
+                      f"outputs could not be fetched yet ({type(exc).__name__}: {exc}); the "
+                      "next status read retries")
+            return self.store.update_manifest(job_id, only_if_active=True, openshift=runtime,
                                               started_at=started).status
         out = self.store.output_dir(job_id)
         final = confirm_success(promote_timeout(state, out), out)
@@ -386,8 +414,11 @@ class OpenShiftBackend:
                 "was not among its outputs"
             )
         run_s = _num(rec.get("run_seconds"))
+        # only_if_active: a cancel that landed while the outputs were fetched keeps its verdict and
+        # its GPU-release record (the fetched files stay, and `lab fetch` lists them).
         return self.store.update_manifest(
             job_id,
+            only_if_active=True,
             status=final,
             ended_at=_dt(rec.get("ended_at")) or now(),
             exit_code=_opt_int(rec.get("exit_code")),
@@ -438,13 +469,26 @@ class OpenShiftBackend:
         if m.status in _TERMINAL:
             return m.status
         result = ocp_client.cancel_via_api_detailed(job_id)
-        runtime = m.openshift or OpenShiftRuntime(namespace=self._namespace_hint())
-        release = GpuRelease(segment=runtime.segments, at=now(), outcome=result.outcome,
-                             detail=f"cancel: {result.detail}"[:1000])
-        runtime = runtime.model_copy(update={"gpu_release": [*runtime.gpu_release, release]})
+        # Re-read after the (up to a minute) round trip, so a status write in the meantime is
+        # built on, not overwritten.
+        cur = self.store.read_manifest(job_id)
+        live = cur.openshift or m.openshift
+        release = GpuRelease(segment=live.segments if live else 0, at=now(),
+                             outcome=result.outcome, detail=f"cancel: {result.detail}"[:1000])
+
+        def with_release(latest: JobManifest) -> OpenShiftRuntime:
+            runtime = latest.openshift or OpenShiftRuntime(namespace=self._namespace_hint())
+            return runtime.model_copy(update={"gpu_release": [*runtime.gpu_release, release]})
+
+        done = self.store.update_manifest(
+            job_id, only_if_active=True, status=JobState.cancelled, ended_at=now(),
+            end_reason="cancelled by user", openshift=with_release(cur),
+        )
+        if done.openshift is not None and release in done.openshift.gpu_release:
+            return done.status
+        # It finished on its own meanwhile: keep that verdict, but keep the release record too.
         return self.store.update_manifest(
-            job_id, status=JobState.cancelled, ended_at=now(), end_reason="cancelled by user",
-            openshift=runtime,
+            job_id, openshift=with_release(self.store.read_manifest(job_id))
         ).status
 
     # ------------------------------------------------------------ artifacts

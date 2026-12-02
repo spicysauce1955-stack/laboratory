@@ -106,8 +106,9 @@ def _body_json(raw: Any) -> Any:
         return None
 
 
-def _error_from(status: int, raw_body: Any, reason: str, what: str) -> LabError:
-    """Map a non-2xx answer to the error kind the backend acts on."""
+def _error_from(status: int, raw_body: Any, reason: str, what: str, *, needs: str) -> LabError:
+    """Map a non-2xx answer to the error kind the backend acts on. ``needs`` names the RBAC
+    permission the request used (``get on secrets``), so a 403 says what is missing."""
     body = _body_json(raw_body)
     from_api_server = isinstance(body, dict) and body.get("kind") == "Status"
     if isinstance(body, dict):
@@ -121,10 +122,17 @@ def _error_from(status: int, raw_body: Any, reason: str, what: str) -> LabError:
                 f"the lab controller rejected the lab token ({what}: {message}); its Secret may "
                 "have been replaced -- the next lab command re-reads it"
             )
+        if status == 403:
+            return OcpAuthError(
+                f"the cluster forbade {what} (HTTP 403 {message}) -- you need {needs} in this "
+                "namespace"
+            )
         return OcpAuthError(
-            f"the cluster refused the request ({what}: HTTP {status} {message}) -- your token "
-            "may have expired, or you lack services/proxy rights in this namespace"
+            f"the cluster refused {what} (HTTP 401 {message}) -- your login is missing or has "
+            "expired"
         )
+    if status == 429:  # the API server throttling us: come back later, nothing is wrong
+        return ControllerUnavailable(f"the cluster is throttling requests ({what}: HTTP 429)")
     if status >= 500:  # the proxy's 502/503/504, or the controller's own 500
         return ControllerUnavailable(
             f"the lab controller is unavailable ({what}: HTTP {status} {message})"
@@ -137,14 +145,14 @@ def _error_from(status: int, raw_body: Any, reason: str, what: str) -> LabError:
     return ControllerError(status, f"{what}: {message}")
 
 
-def _kube_call_error(exc: BaseException, what: str) -> LabError:
+def _kube_call_error(exc: BaseException, what: str, *, needs: str) -> LabError:
     """A ``kubernetes`` API call's exception -> our error kinds (auth / unavailable / other)."""
     if _is_transport_error(exc):
         return ControllerUnavailable(f"the cluster did not answer {what}: {type(exc).__name__}")
     status = getattr(exc, "status", None)
     if isinstance(status, int) and status > 0:
         return _error_from(status, getattr(exc, "body", None), str(getattr(exc, "reason", "")),
-                           what)
+                           what, needs=needs)
     return LabError(f"{what} failed: {type(exc).__name__}: {exc}")
 
 
@@ -180,6 +188,8 @@ class ControllerClient:
     ) -> Any:
         """One request; returns the raw (unread) response on 2xx, raises our error kinds."""
         headers = {"X-Lab-Token": self._token, "Accept": "application/json"}
+        # The RBAC verb the API server checks on the proxy subresource for this HTTP method.
+        needs = f"{'update' if method == 'PUT' else method.lower()} on services/proxy"
         if content_type is not None:
             headers["Content-Type"] = content_type
         try:
@@ -194,12 +204,12 @@ class ControllerClient:
                 _request_timeout=timeout,
             )
         except Exception as exc:  # noqa: BLE001 — mapped below; never re-raised raw
-            raise _kube_call_error(exc, what) from None
+            raise _kube_call_error(exc, what, needs=needs) from None
         status = int(getattr(resp, "status", 200) or 200)
         if not 200 <= status < 300:
             raw = getattr(resp, "data", None)
             _release(resp)
-            raise _error_from(status, raw, "", what)
+            raise _error_from(status, raw, "", what, needs=needs)
         return resp
 
     def _json(self, method: str, path: str, *, what: str, **kw: Any) -> Any:
@@ -301,28 +311,37 @@ class ControllerClient:
 
     def download(self, job_id: str, path: str, dest: Path) -> None:
         """Stream ``jobs/<id>/<path>`` into ``dest`` (temp file + rename: a cut-off transfer
-        never leaves a partial file under the final name)."""
+        never leaves a partial file under the final name).
+
+        The two ways this fails are kept apart: the stream breaking is
+        :class:`ControllerUnavailable` (retry later), while this machine failing to write (a full
+        disk, a read-only directory) is a :class:`LabError` naming the local path — retrying the
+        controller would not help, and calling it a network problem would send someone looking
+        in the wrong place.
+        """
         what = f"downloading {path} of {job_id}"
         resp = self._call("GET", f"v1/jobs/{job_id}/files/{quote(path, safe='/')}", what=what,
                           timeout=_TRANSFER_TIMEOUT)
         dest = Path(dest)
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        fd, tmp = tempfile.mkstemp(dir=dest.parent, prefix=f".{dest.name}.", suffix=".part")
+        tmp: str | None = None
         try:
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            fd, tmp = tempfile.mkstemp(dir=dest.parent, prefix=f".{dest.name}.",
+                                       suffix=".part")
             with os.fdopen(fd, "wb") as f:
-                for chunk in resp.stream(_CHUNK):
+                for chunk in _stream(resp, what):
                     f.write(chunk)
             os.replace(tmp, dest)
-        except BaseException as exc:
-            try:
-                os.unlink(tmp)
-            except OSError:
-                pass
-            if isinstance(exc, Exception) and _is_transport_error(exc):
-                raise ControllerUnavailable(f"{what}: the download was cut off "
-                                            f"({type(exc).__name__})") from None
-            raise
+            tmp = None
+        except OSError as exc:  # the network side is already ControllerUnavailable (_stream)
+            raise LabError(f"cannot write {dest} on this machine ({what}): "
+                           f"{type(exc).__name__}: {exc}") from None
         finally:
+            if tmp is not None:
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
             _release(resp)
 
     def schedule(self) -> dict[str, Any]:
@@ -337,6 +356,22 @@ class ControllerClient:
     def egress(self) -> dict[str, Any]:
         out: dict[str, Any] = self._json("GET", "v1/probe/egress", what="running the egress probe")
         return out
+
+
+def _stream(resp: Any, what: str) -> Iterable[bytes]:
+    """The response body in chunks; a transfer that breaks is :class:`ControllerUnavailable`."""
+    chunks = iter(resp.stream(_CHUNK))
+    while True:
+        try:
+            chunk = next(chunks)
+        except StopIteration:
+            return
+        except Exception as exc:  # noqa: BLE001 — classified: only transport errors are mapped
+            if _is_transport_error(exc):
+                raise ControllerUnavailable(f"{what}: the download was cut off "
+                                            f"({type(exc).__name__})") from None
+            raise
+        yield chunk
 
 
 def _release(resp: Any) -> None:
@@ -413,7 +448,7 @@ def _read_token(api: Any, namespace: str) -> str:
     try:
         secret = client.CoreV1Api(api).read_namespaced_secret(TOKEN_SECRET, namespace)
     except Exception as exc:  # noqa: BLE001 — mapped; the reply body holds no token on error
-        err = _kube_call_error(exc, f"reading Secret {TOKEN_SECRET}")
+        err = _kube_call_error(exc, f"reading Secret {TOKEN_SECRET}", needs="get on secrets")
         if isinstance(err, ControllerError) and err.status == 404:
             raise LabError(
                 f"no Secret {TOKEN_SECRET} in namespace {namespace}: run `lab openshift setup`"
@@ -493,7 +528,8 @@ def cancel_on_cluster(
     try:
         core.patch_namespaced_config_map(CANCEL_CONFIGMAP, namespace, {"data": {job_id: stamp}})
     except Exception as exc:  # noqa: BLE001
-        err = _kube_call_error(exc, f"recording the cancel of {job_id}")
+        err = _kube_call_error(exc, f"recording the cancel of {job_id}",
+                               needs="patch on configmaps")
         if not (isinstance(err, ControllerError) and err.status == 404):
             raise err from None
         try:
@@ -503,7 +539,8 @@ def cancel_on_cluster(
                 "data": {job_id: stamp},
             })
         except Exception as exc2:  # noqa: BLE001
-            raise _kube_call_error(exc2, f"recording the cancel of {job_id}") from None
+            raise _kube_call_error(exc2, f"recording the cancel of {job_id}",
+                                   needs="create on configmaps") from None
 
     ops = kube._RealKubeOps(api, namespace)
     batch = client.BatchV1Api(api)
@@ -515,7 +552,7 @@ def cancel_on_cluster(
         try:
             resp = batch.list_namespaced_job(namespace, label_selector=f"lab-job-id={job_id}")
         except Exception as exc:  # noqa: BLE001 — cannot list: cannot confirm
-            err = _kube_call_error(exc, f"listing the Jobs of {job_id}")
+            err = _kube_call_error(exc, f"listing the Jobs of {job_id}", needs="list on jobs")
             if isinstance(err, OcpAuthError) and not released:
                 raise err from None
             outcomes.append("unknown")
