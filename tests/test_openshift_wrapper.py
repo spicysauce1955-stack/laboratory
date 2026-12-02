@@ -15,6 +15,7 @@ import io
 import json
 import os
 import re
+import signal
 import sys
 import tarfile
 import time
@@ -52,6 +53,7 @@ COOPERATIVE = (
 class Run:
     rc: int
     close: datetime
+    returned_at: datetime  # when main() returned: the wrapper is gone by then
 
 
 def job_dir(tmp_path: Path) -> Path:
@@ -116,7 +118,8 @@ def run_wrapper(
         for name in ("LAB_RUN_DIR", "LAB_CHECKPOINT_DIR", "LAB_STOP_FILE", "LAB_RESUME"):
             os.environ.pop(name, None)
         rc = wrapper.main([])
-    return Run(rc=rc, close=close)
+        returned_at = datetime.now(UTC)
+    return Run(rc=rc, close=close, returned_at=returned_at)
 
 
 def segments(tmp_path: Path) -> list[dict[str, Any]]:
@@ -167,7 +170,7 @@ def test_cooperative_entrypoint_saves_and_pauses(tmp_path: Path) -> None:
     assert (job_dir(tmp_path) / "checkpoint" / "x").read_text() == "saved\n"
     assert (job_dir(tmp_path) / ".stop-s1").exists()
     ended = parse(rec["ended_at"])
-    assert ended <= run.close
+    assert ended <= run.close and run.returned_at <= run.close
     # The stop began at close - grace, not earlier (generous: a full second of slack).
     assert ended >= run.close - timedelta(seconds=3 + 1)
 
@@ -177,6 +180,7 @@ def test_uncooperative_entrypoint_killed_before_close(tmp_path: Path) -> None:
     rec = last_segment(tmp_path)
     assert run.rc == 75 and rec["outcome"] == "paused" and rec["saved_checkpoint"] is False
     assert parse(rec["ended_at"]) <= run.close  # done before the window closed
+    assert run.returned_at <= run.close  # and the wrapper itself was gone by then
     assert rec["exit_code"] == 128 + 9  # it took the SIGKILL
     assert len(segments(tmp_path)) == 1
 
@@ -221,7 +225,7 @@ def test_late_start_pauses_without_running(tmp_path: Path) -> None:
     assert rec["run_seconds"] == 0
     assert not marker.exists()
     assert not (tmp_path / "uv.log").exists()  # no setup either: nothing to gain
-    assert parse(rec["ended_at"]) <= run.close
+    assert parse(rec["ended_at"]) <= run.close and run.returned_at <= run.close
 
 
 def test_stop_schedule_clamps_for_short_graces() -> None:
@@ -343,8 +347,9 @@ def test_resume_flag_set_iff_checkpoint_present(tmp_path: Path) -> None:
     run_dir = job_dir(tmp_path) / "run"
     assert (run_dir / "resume-1").read_text().strip() == "0"  # an empty dir is not a checkpoint
     assert (run_dir / "resume-2").read_text().strip() == "1"
-    # A checkpoint written before this segment's entrypoint started is not a save by it.
-    assert last_segment(tmp_path)["saved_checkpoint"] is True  # rc 75 says it saved
+    # rc 75 with a non-empty checkpoint/ counts as a save, even though this file predates the
+    # entrypoint (only a non-75 exit is judged by the files' mtimes).
+    assert last_segment(tmp_path)["saved_checkpoint"] is True
     assert last_segment(tmp_path)["checkpoint_bytes"] == 10
 
 
@@ -435,8 +440,10 @@ def test_bad_config_is_a_recorded_setup_failure(tmp_path: Path, name: str, value
 
 @pytest.mark.parametrize("job_id", ["../../etc", "", "20261202-120000-ZZZZZZ"])
 def test_bad_job_id_writes_nothing(tmp_path: Path, job_id: str) -> None:
+    before = signal.getsignal(signal.SIGTERM)
     run = run_wrapper(tmp_path, command="exit 0", extra_env={"LAB_JOB_ID": job_id})
     assert run.rc == 1
+    assert signal.getsignal(signal.SIGTERM) == before
     assert not list((tmp_path / "vol").rglob("segments.jsonl"))
 
 
@@ -452,6 +459,111 @@ def test_secrets_in_env_never_reach_logs(tmp_path: Path) -> None:
     secret = "s3cr3t-token-value-0123456789"
     run_wrapper(tmp_path, command="exit 0", extra_env={"LAB_OCP_TOKEN": secret})
     assert secret not in (job_dir(tmp_path) / "logs.txt").read_text()
+
+
+# --- fix round 1 -------------------------------------------------------------------------------
+
+
+def test_rc0_after_stop_sigterm_is_paused(tmp_path: Path) -> None:
+    # Ignores the stop file, then exits 0 on the stop's SIGTERM: likely partial results, so not
+    # evidence of completion (R19). The other side - rc 0 after only the stop file - is
+    # test_rc0_after_window_stop_is_still_finished.
+    run = run_wrapper(tmp_path, command="trap 'exit 0' TERM; sleep 600 & wait",
+                      close_in=6, grace=3)
+    rec = last_segment(tmp_path)
+    assert run.rc == 75 and rec["outcome"] == "paused" and rec["exit_code"] == 0
+    assert not (job_dir(tmp_path) / "run" / ".lab_success").exists()
+    assert parse(rec["ended_at"]) <= run.close and run.returned_at <= run.close
+
+
+def test_exit_75_with_empty_checkpoint_is_not_a_save(tmp_path: Path) -> None:
+    run = run_wrapper(tmp_path, command="exit 75")
+    rec = last_segment(tmp_path)
+    assert run.rc == 75 and rec["outcome"] == "paused"
+    assert rec["saved_checkpoint"] is False and rec["checkpoint_bytes"] == 0
+
+
+def test_torn_last_line_does_not_swallow_the_next_record(tmp_path: Path) -> None:
+    seg_file = job_dir(tmp_path) / "segments.jsonl"
+    seg_file.parent.mkdir(parents=True)
+    seg_file.write_text('{"segment": 1, "outcome": "pau')  # ENOSPC mid-append, no newline
+    run_wrapper(tmp_path, command="exit 75", segment=2)
+    lines = seg_file.read_text().split("\n")
+    assert lines[0] == '{"segment": 1, "outcome": "pau' and lines[-1] == ""
+    assert len(lines) == 3
+    assert json.loads(lines[1])["segment"] == 2
+
+
+def test_checkpoint_freshness_is_decided_before_bytes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # No time at all for the scan: the freshness answer must still come out right.
+    monkeypatch.setattr(wrapper, "SCAN_BUDGET_S", 0.0)
+    cmd = "trap '' TERM; echo saved > \"$LAB_CHECKPOINT_DIR/x\"; sleep 600"
+    run = run_wrapper(tmp_path, command=cmd, close_in=6, grace=3)
+    rec = last_segment(tmp_path)
+    assert run.rc == 75 and rec["outcome"] == "paused" and rec["saved_checkpoint"] is True
+
+
+def test_undecided_checkpoint_freshness_counts_as_saved(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A tree too slow to scan in time must not produce a false "unsaved" (that would push a
+    # healthy job toward the runaway guard); the log says the answer was not decided.
+    monkeypatch.setattr(wrapper, "SCAN_BUDGET_S", 0.0)
+    ck = job_dir(tmp_path) / "checkpoint"
+    ck.mkdir(parents=True)
+    past = time.time() - 3600
+    for name in ("a", "b"):
+        (ck / name).write_bytes(b"x")
+        os.utime(ck / name, (past, past))
+    run = run_wrapper(tmp_path, command="exit 1")
+    rec = last_segment(tmp_path)
+    assert run.rc == 1 and rec["outcome"] == "finished" and rec["saved_checkpoint"] is True
+    assert "undecided" in (job_dir(tmp_path) / "logs.txt").read_text()
+
+
+@needs_proc
+def test_error_mid_supervision_is_not_a_start_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real_pump = wrapper._Segment._pump
+    calls: list[int] = []
+
+    def flaky_pump(self: Any, child: Any, wait: float) -> None:
+        if self.entry_started_at is not None:
+            calls.append(1)
+            if len(calls) >= 3:
+                raise OSError("boom")
+        real_pump(self, child, wait)
+
+    monkeypatch.setattr(wrapper._Segment, "_pump", flaky_pump)
+    cmd = ('sleep 600 & echo $! > "$LAB_RUN_DIR/bg.pid"; echo $$ > "$LAB_RUN_DIR/pid"; wait')
+    run = run_wrapper(tmp_path, command=cmd)
+    rec = last_segment(tmp_path)
+    assert run.rc == 1 and rec["outcome"] == "setup_failed"
+    assert rec["entry_started_at"] is not None  # it did start
+    logs = (job_dir(tmp_path) / "logs.txt").read_text()
+    assert "internal error" in logs and "cannot start the entrypoint" not in logs
+    for name in ("pid", "bg.pid"):  # and nothing of it survived the error
+        assert wait_dead(int((job_dir(tmp_path) / "run" / name).read_text()))
+
+
+def test_sigterm_handler_installed_before_anything_else(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: list[object] = []
+    real_identity = wrapper._identity
+
+    def spy(env: Any) -> Any:
+        seen.append(signal.getsignal(signal.SIGTERM))
+        return real_identity(env)
+
+    monkeypatch.setattr(wrapper, "_identity", spy)
+    before = signal.getsignal(signal.SIGTERM)
+    run_wrapper(tmp_path, command="exit 0")
+    assert seen and seen[0] not in (signal.SIG_DFL, signal.SIG_IGN, None, before)
+    assert signal.getsignal(signal.SIGTERM) == before
 
 
 # --- the helpers and the wrapper speak the same contract ----------------------------------------
@@ -473,7 +585,7 @@ def test_lab_experiment_helpers_cooperate_with_wrapper(tmp_path: Path) -> None:
     rec = last_segment(tmp_path)
     assert run.rc == 75 and rec["outcome"] == "paused" and rec["saved_checkpoint"] is True
     assert (job_dir(tmp_path) / "checkpoint" / "state.txt").read_text() == "step=5"
-    assert parse(rec["ended_at"]) <= run.close
+    assert parse(rec["ended_at"]) <= run.close and run.returned_at <= run.close
 
 
 def test_constants_match_the_lab() -> None:

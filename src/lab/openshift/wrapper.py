@@ -3,6 +3,7 @@
 Each segment is a Kubernetes Job whose one container runs ``python /lab-wrapper/wrapper.py`` (this
 file, mounted from ConfigMap ``lab-wrapper``) with the image's own Python. It runs *before* the
 project's environment exists, so it imports **only the standard library** (a test enforces it).
+It needs **Python >= 3.12** (``tarfile``'s ``filter="data"``), which the default image provides.
 Everything it needs arrives in the environment the Job renders; see :func:`main`.
 
 Under ``$LAB_DATA/jobs/<job_id>/`` (the shared volume) it:
@@ -35,6 +36,8 @@ it does its part with no help from them:
 * the entrypoint's whole process group gets SIGTERM at ``stop_end - 30s`` and SIGKILL at
   ``stop_end - 10s`` (scaled down when the grace is too short for those offsets, see
   :func:`stop_signal_times`), and the record is written and the wrapper gone before ``stop_end``.
+  An rc 0 after the stop's SIGTERM is not evidence of completion (the results are likely
+  partial), so that segment is ``paused``; an rc 0 after only the stop file is ``finished``.
   Setup's ``uv sync`` is held to the same schedule, and a stop that has begun means the
   entrypoint is never started. Only the extraction of the (small) code bundle is unbounded.
 
@@ -45,7 +48,8 @@ entrypoint exits with, as ``timeout`` reports 124 there.
 
 No threads: the main loop waits on the child's output pipe for at most :data:`POLL_S` (less when a
 deadline is nearer), so ``proc.poll()`` and every deadline are checked at least that often. The
-SIGTERM handler only sets a flag. Whatever way the entrypoint ends, its process group is
+SIGTERM handler, installed first thing in :func:`main`, only sets a flag. Whatever way the
+entrypoint ends, its process group is
 SIGKILLed before the record is written, so nothing it started outlives the segment.
 
 The wrapper never echoes its environment: it carries the job's secrets (FR-J1).
@@ -66,9 +70,9 @@ import subprocess
 import sys
 import tarfile
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from types import FrameType
 
@@ -128,6 +132,16 @@ def free_bytes(path: Path) -> int | None:
     return st.f_bavail * st.f_frsize
 
 
+class _SigtermFlag:
+    """What the SIGTERM handler sets, and the only thing it does."""
+
+    def __init__(self) -> None:
+        self.pending = False
+
+    def set(self, signum: int, frame: FrameType | None) -> None:
+        self.pending = True
+
+
 class ConfigError(ValueError):
     """The pod environment is unusable: a bug in how the Job was rendered, not in the job."""
 
@@ -185,7 +199,7 @@ def _config(env: Mapping[str, str]) -> Config:
 
 
 def _iso(t: float, timespec: str = "auto") -> str:
-    return datetime.fromtimestamp(t, UTC).isoformat(timespec=timespec)
+    return datetime.fromtimestamp(t, timezone.utc).isoformat(timespec=timespec)
 
 
 def _normalize_rc(rc: int) -> int:
@@ -236,7 +250,12 @@ class _Segment:
     """One run of the wrapper: a single segment of one lab job."""
 
     def __init__(
-        self, job_dir: Path, segment: int, env: Mapping[str, str], clock: Callable[[], float]
+        self,
+        job_dir: Path,
+        segment: int,
+        env: Mapping[str, str],
+        clock: Callable[[], float],
+        sigterm: _SigtermFlag,
     ) -> None:
         self.job_dir = job_dir
         self.segment = segment
@@ -254,10 +273,11 @@ class _Segment:
         self.entry_ended_at: float | None = None
         self.outcome: str | None = None
         self.exit_code: int | None = None
-        self.paused_with_save = False  # the entrypoint exited 75: it says it saved
-        self.sigterm_pending = False  # set by the signal handler, and nothing else is
+        self.paused_with_save = False  # exited 75 with a non-empty checkpoint/
+        self.sigterm = sigterm
         self.sigterm_at: float | None = None
         self.stop_begun_at: float | None = None
+        self.stop_signalled = False  # the stop's SIGTERM (or SIGKILL) went to the group
         self.stop_end = math.inf
         self.timeout_at: float | None = None
         self.timeout_fired = False
@@ -268,7 +288,6 @@ class _Segment:
     # --- lifecycle --------------------------------------------------------------------------
 
     def run(self) -> int:
-        previous = signal.signal(signal.SIGTERM, self._on_sigterm)
         try:
             self._open_log()
             self._emit(f"== lab segment {self.segment} ({_iso(self.started_at, 'seconds')}) ==\n")
@@ -281,11 +300,7 @@ class _Segment:
                 self._finish()
             return self._wrapper_exit_code()
         finally:
-            signal.signal(signal.SIGTERM, previous if previous is not None else signal.SIG_DFL)
             self._close_log()
-
-    def _on_sigterm(self, signum: int, frame: FrameType | None) -> None:
-        self.sigterm_pending = True
 
     def _phases(self) -> None:
         try:
@@ -339,12 +354,12 @@ class _Segment:
             self.outcome = SETUP_FAILED
             return False
         try:
-            rc, _ = self._run_child(["uv", "sync", "--frozen", "--no-default-groups"],
-                                    self._uv_env())
+            child = self._spawn(["uv", "sync", "--frozen", "--no-default-groups"], self._uv_env())
         except OSError as exc:
             self._note(f"setup failed: cannot run uv: {exc}")
             self.outcome = SETUP_FAILED
             return False
+        rc, _ = self._wait(child)
         if rc == 0:
             return True
         if self.stop_begun_at is not None:
@@ -372,22 +387,25 @@ class _Segment:
         if cfg.timeout_remaining_s is not None:
             self.timeout_at = self.entry_started_at + cfg.timeout_remaining_s
         try:
-            rc, self.entry_ended_at = self._run_child(["bash", "-c", cfg.command], env)
-        except OSError as exc:
+            child = self._spawn(["bash", "-c", cfg.command], env)
+        except OSError as exc:  # only a failure to spawn: an error later is an internal error
             self.entry_started_at = None
             self._note(f"setup failed: cannot start the entrypoint: {exc}")
             self.outcome = SETUP_FAILED
             return
+        rc, self.entry_ended_at = self._wait(child)
         self.exit_code = rc
         if self.timeout_fired:
             # A cap hit is a cap hit whatever the entrypoint exited with, as on the SkyPilot
-            # backend, where GNU `timeout` exits 124 once it fired. (A window stop is not: an
-            # rc 0 after the stop file appeared is a finished run.)
+            # backend, where GNU `timeout` exits 124 once it fired.
             self.outcome = TIMED_OUT
-        elif rc == 0:
+        elif rc == 0 and not self.stop_signalled:
+            # An rc 0 after only the stop file is a finished run; after the stop's SIGTERM it is
+            # likely partial results, and falls through to paused below.
             self.outcome = FINISHED
         elif rc == PAUSED_EXIT_CODE:
-            self.outcome, self.paused_with_save = PAUSED, True
+            # "I saved" is believed only when there is something saved.
+            self.outcome, self.paused_with_save = PAUSED, _holds_a_file(self.checkpoint_dir)
         elif self.stop_begun_at is not None:
             self.outcome = PAUSED
         else:
@@ -412,15 +430,20 @@ class _Segment:
 
     # --- supervision --------------------------------------------------------------------------
 
-    def _run_child(self, argv: list[str], env: dict[str, str]) -> tuple[int | None, float]:
-        """Run ``argv`` in its own session under the stop and timeout deadlines. Returns its
-        shell-style exit status (``None`` if it would not die) and when its end was seen."""
+    def _spawn(self, argv: list[str], env: dict[str, str]) -> _Child:
+        """Start ``argv`` in its own session (its own process group). Raises ``OSError`` only
+        when it cannot be started."""
         proc = subprocess.Popen(
             argv, cwd=self.code_dir, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT, start_new_session=True,
         )
         assert proc.stdout is not None
         self.child = child = _Child(proc, proc.stdout.fileno())
+        return child
+
+    def _wait(self, child: _Child) -> tuple[int | None, float]:
+        """Supervise ``child`` under the stop and timeout deadlines, then end its group. Returns
+        its shell-style exit status (``None`` if it would not die) and when its end was seen."""
         try:
             rc = self._supervise(child)
             return rc, self.clock()
@@ -441,8 +464,10 @@ class _Segment:
             if self.stop_begun_at is not None:
                 term_at, kill_at = stop_signal_times(self.stop_begun_at, self.stop_end)
                 if now >= term_at:
+                    self.stop_signalled = True
                     self._signal(child, signal.SIGTERM, "the stop's deadline is near")
                 if now >= kill_at:
+                    self.stop_signalled = True
                     self._signal(child, signal.SIGKILL, "the stop's deadline is near")
                 wake += [term_at, kill_at]
             else:
@@ -484,7 +509,7 @@ class _Segment:
     def _check_stop(self, now: float | None = None) -> bool:
         """Notice a SIGTERM and begin the stop once it is due. True once the stop has begun."""
         now = self.clock() if now is None else now
-        if self.sigterm_pending and self.sigterm_at is None:
+        if self.sigterm.pending and self.sigterm_at is None:
             # The flag can have waited up to one poll; assume the earliest it could have come.
             self.sigterm_at = now - POLL_S
             self.stop_end = min(self.stop_end, self.sigterm_at + self.grace_s)
@@ -535,7 +560,11 @@ class _Segment:
             return
         try:
             self._drain(child, self._budget(0.2))
-            _killpg(child.proc.pid, signal.SIGKILL)
+        except Exception as exc:
+            self._note(f"cleanup error: {type(exc).__name__}: {exc}")
+        finally:
+            _killpg(child.proc.pid, signal.SIGKILL)  # whatever happened above
+        try:
             if child.proc.returncode is None:
                 try:
                     child.proc.wait(timeout=self._budget(0.2))
@@ -589,11 +618,16 @@ class _Segment:
             "disk_full": free is not None and free < DISK_FULL_BELOW_BYTES,
         }
         self._note(f"segment {self.segment} {self.outcome} (exit {self.exit_code})")
+        line = (json.dumps(record) + "\n").encode()
         try:
-            fd = os.open(self.job_dir / "segments.jsonl", os.O_WRONLY | os.O_APPEND | os.O_CREAT,
+            fd = os.open(self.job_dir / "segments.jsonl", os.O_RDWR | os.O_APPEND | os.O_CREAT,
                          0o644)
             try:
-                _write_all(fd, (json.dumps(record) + "\n").encode())
+                size = os.fstat(fd).st_size
+                if size and os.pread(fd, 1, size - 1) != b"\n":
+                    # A torn last line (e.g. ENOSPC mid-append) must not swallow this record.
+                    line = b"\n" + line
+                _write_all(fd, line)
                 os.fsync(fd)
             finally:
                 os.close(fd)
@@ -602,25 +636,51 @@ class _Segment:
             self._note(f"could not write the segment record: {exc}")
 
     def _scan_checkpoint(self) -> tuple[bool, int]:
-        """(saved this segment, total checkpoint bytes). Saved means the entrypoint exited 75,
-        or a checkpoint file is at least as new as the entrypoint's start. The walk is cut short
-        when time runs out: the record matters more than an exact byte count."""
+        """(saved this segment, total checkpoint bytes), within the time left.
+
+        Saved means the entrypoint exited 75 with a non-empty ``checkpoint/``, or a checkpoint
+        file is at least as new as the entrypoint's start. Freshness is decided first and stops
+        at the first fresh file. A tree too slow to decide in time counts as **saved**: a false
+        "unsaved" would push a healthy job toward the runaway guard, while a false "saved" only
+        costs one more window. The byte count gets what time is left and is best-effort.
+        """
         deadline = self.clock() + self._budget(SCAN_BUDGET_S)
-        since = None if self.entry_started_at is None else self.entry_started_at - MTIME_SLACK_S
-        saved, total = False, 0
+        saved = self.paused_with_save
+        if not saved and self.entry_started_at is not None:
+            fresh = self._fresh_checkpoint(self.entry_started_at - MTIME_SLACK_S, deadline)
+            if fresh is None:
+                self._note("checkpoint freshness undecided by the deadline; counted as saved")
+            saved = fresh is not False
+        return saved, self._checkpoint_bytes(deadline)
+
+    def _checkpoint_files(self) -> Iterator[os.stat_result]:
         for dirpath, _dirs, names in os.walk(self.checkpoint_dir):
             for name in names:
-                if self.clock() >= deadline:
-                    self._note("checkpoint scan cut short by the deadline")
-                    return self.paused_with_save or saved, total
                 try:
                     st = os.lstat(os.path.join(dirpath, name))
                 except OSError:
                     continue
                 if stat.S_ISREG(st.st_mode):
-                    total += st.st_size
-                    saved = saved or (since is not None and st.st_mtime >= since)
-        return self.paused_with_save or saved, total
+                    yield st
+
+    def _fresh_checkpoint(self, since: float, deadline: float) -> bool | None:
+        """Whether a checkpoint file has ``mtime >= since``; ``None`` if undecided in time.
+        At least one file is always looked at."""
+        for i, st in enumerate(self._checkpoint_files()):
+            if i and self.clock() >= deadline:
+                return None
+            if st.st_mtime >= since:
+                return True
+        return False
+
+    def _checkpoint_bytes(self, deadline: float) -> int:
+        total = 0
+        for st in self._checkpoint_files():
+            if self.clock() >= deadline:
+                self._note("checkpoint byte count cut short by the deadline")
+                break
+            total += st.st_size
+        return total
 
     def _fsync_dir(self) -> None:
         try:
@@ -694,18 +754,24 @@ def main(argv: list[str] | None = None, *, clock: Callable[[], float] = time.tim
     (``HOME``, ``UV_CACHE_DIR``, ``UV_DEFAULT_INDEX``, ``HTTPS_PROXY``, secrets) passes through to
     the children untouched. ``clock`` is the wall clock every deadline and timestamp uses.
     """
-    argparse.ArgumentParser(
-        prog="wrapper.py",
-        description="Run one lab segment in an OpenShift pod (configured by environment).",
-    ).parse_args(sys.argv[1:] if argv is None else argv)
-    env = dict(os.environ)
+    # First, so a SIGTERM that comes while the wrapper is still starting is a stop, not a death.
+    sigterm = _SigtermFlag()
+    previous = signal.signal(signal.SIGTERM, sigterm.set)
     try:
-        job_dir, segment = _identity(env)
-        job_dir.mkdir(parents=True, exist_ok=True)
-    except (ConfigError, OSError) as exc:
-        print(f"{LOG_PREFIX} cannot start: {exc}", file=sys.stderr, flush=True)
-        return SETUP_FAILED_EXIT_CODE
-    return _Segment(job_dir, segment, env, clock).run()
+        argparse.ArgumentParser(
+            prog="wrapper.py",
+            description="Run one lab segment in an OpenShift pod (configured by environment).",
+        ).parse_args(sys.argv[1:] if argv is None else argv)
+        env = dict(os.environ)
+        try:
+            job_dir, segment = _identity(env)
+            job_dir.mkdir(parents=True, exist_ok=True)
+        except (ConfigError, OSError) as exc:
+            print(f"{LOG_PREFIX} cannot start: {exc}", file=sys.stderr, flush=True)
+            return SETUP_FAILED_EXIT_CODE
+        return _Segment(job_dir, segment, env, clock, sigterm).run()
+    finally:
+        signal.signal(signal.SIGTERM, previous if previous is not None else signal.SIG_DFL)
 
 
 if __name__ == "__main__":
