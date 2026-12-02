@@ -50,6 +50,8 @@ _TTL_S: dict[str, float] = {
     "quota_cpu": 3600.0,
     "quota_gpu": 3600.0,
     "quota_disk": 3600.0,
+    # A verdict on the OpenShift controller's tick loop (stalled or not) is about right now.
+    "ocp_controller": 60.0,
 }
 _DEFAULT_TTL_S = 3600.0
 

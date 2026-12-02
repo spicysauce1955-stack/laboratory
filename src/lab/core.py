@@ -3517,6 +3517,8 @@ def _openshift_view(m: JobManifest) -> dict[str, Any] | None:
         "volume_free_bytes": o.volume_free_bytes,
         "gpu_release_problems": gpu_release_problems(m),
         "waiting_reason": o.waiting_reason,  # why no pod runs yet, in the cluster's words
+        # As of the latest read: minutes old = the controller's tick loop has stalled.
+        "controller_last_tick_at": o.controller_last_tick_at,
     }
 
 

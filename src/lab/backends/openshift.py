@@ -385,6 +385,7 @@ class OpenShiftBackend:
             "volume_free_bytes": _opt_int(rec.get("volume_free_bytes")),
             "gpu_release": _releases(rec.get("gpu_release")),
             "waiting_reason": _opt_str(rec.get("waiting_reason")),
+            "controller_last_tick_at": _dt(rec.get("controller_last_tick_at")),
         })
 
     def _namespace_hint(self) -> str:

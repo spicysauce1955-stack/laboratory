@@ -62,6 +62,13 @@ replica.
   rolls the controller automatically (checksum annotation).
 - **Keep the controller at the same lab version as the laptop.** An older controller silently drops
   job fields it does not know (it dropped `LAB_SEED` once). `setup` re-run after upgrading.
+- **A stalled controller restarts itself.** Every Kubernetes call it makes is bounded (5 s
+  connect, 30 s read), and `/healthz` answers 503 once no tick has completed for ten tick
+  intervals (5 minutes; before the first tick, 5 minutes after start); the Deployment's liveness
+  probe restarts the container after 5 more minutes of that. `lab doctor`'s `ocp_controller`
+  warns once the last tick is three ticks old, and `lab status` shows `controller_last_tick_at`.
+  Meanwhile nothing starts or stops, but the wrapper and the deadlines still end every running
+  segment by the close.
 
 ## Windows
 

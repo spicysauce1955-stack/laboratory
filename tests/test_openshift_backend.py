@@ -1205,8 +1205,9 @@ def test_cancel_via_api_marks_then_deletes_and_waits_for_pods(monkeypatch):
     assert methods[0] == "patch_namespaced_config_map"  # the mark comes first
     assert calls[0][1][:2] == ("lab-cancel", NS) and JID in calls[0][1][2]["data"]
     assert ("delete_namespaced_job", (f"lab-repo-{JID}-s2", NS),
-            {"propagation_policy": "Foreground"}) in calls
-    assert ("list_namespaced_job", (NS,), {"label_selector": f"lab-job-id={JID}"}) in calls
+            {"propagation_policy": "Foreground", "_request_timeout": (5, 30)}) in calls
+    assert ("list_namespaced_job", (NS,), {"label_selector": f"lab-job-id={JID}",
+                                           "_request_timeout": (5, 30)}) in calls
 
 
 def test_cancel_via_api_creates_a_missing_cancel_configmap(monkeypatch):
@@ -1270,7 +1271,7 @@ def test_real_kube_ops_mark_cancelled_is_the_cancels_own_mark(monkeypatch):
     ops.mark_cancelled(JID, "reconcile: local manifest is failed")
     assert calls == [("patch_namespaced_config_map",
                       ("lab-cancel", NS, {"data": {JID: "reconcile: local manifest is failed"}}),
-                      {})]
+                      {"_request_timeout": (5, 30)})]
 
     calls = _stub_kubernetes(monkeypatch, {
         "patch_namespaced_config_map": [ApiException(404, "Not Found", _K8S_CM_404), None],
@@ -1705,3 +1706,18 @@ def test_a_terminal_job_with_local_files_but_no_fetch_marker_is_fetched_again(tm
     b.collect_artifacts(JID, str(store.job_dir(JID)))
     assert (store.output_dir(JID) / "results.csv").read_text() == "seed\n0\n"
     assert store.read_manifest(JID).openshift.outputs_fetched_at is not None
+
+
+def test_status_view_shows_the_controllers_last_tick(tmp_path, monkeypatch):
+    """I2 (optional part): the record read already goes to the controller, so it carries the
+    controller's last tick for free -- a stalled controller shows on `lab status`."""
+    _store, fake, _ = _seeded(tmp_path, _ocp_manifest(status=JobState.queued))
+    tick = (T0 + timedelta(minutes=3)).isoformat()
+    fake.records[JID] = _record(JID, "running", segments=1, started_at=T0.isoformat(),
+                                controller_last_tick_at=tick)
+    monkeypatch.setattr(ocp_client, "default_client", lambda: fake)
+    view = job_status_view(tmp_path / "runs", tmp_path, JID)
+    assert view["openshift"]["controller_last_tick_at"] == T0 + timedelta(minutes=3)
+    fake.records[JID] = _record(JID, "running", segments=1, started_at=T0.isoformat())
+    view = job_status_view(tmp_path / "runs", tmp_path, JID)  # an older controller: no field
+    assert view["openshift"]["controller_last_tick_at"] is None

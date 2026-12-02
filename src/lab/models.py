@@ -72,6 +72,9 @@ class OpenShiftRuntime(BaseModel):
     # job's files from the cluster volume only once this is set: until then that copy is the only
     # one. None = never (a cancelled job's partial outputs stay there until `lab fetch`).
     outputs_fetched_at: datetime | None = None
+    # The controller's last completed tick as of the latest status read (None before 0.14.0's
+    # final controller, or before its first tick): minutes old means its tick loop has stalled.
+    controller_last_tick_at: datetime | None = None
 
 
 class ResourceRequest(BaseModel):

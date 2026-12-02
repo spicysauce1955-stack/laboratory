@@ -322,8 +322,11 @@ def build_controller(
 
         return schedule_from_configmap(kube.read_configmap(SCHEDULE_CONFIGMAP) or {})
 
+    from lab.openshift.controller import TICK_S
+
     server = make_server(store, token=token, schedule_reader=schedule, port=port, host=host,
-                         last_tick_reader=lambda: controller.last_tick_at, settings=settings)
+                         last_tick_reader=lambda: controller.last_tick_at, settings=settings,
+                         tick_interval_s=TICK_S)
     return controller, server
 
 

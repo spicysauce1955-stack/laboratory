@@ -12,7 +12,7 @@ import urllib.error
 import urllib.request
 from collections.abc import Iterator
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -592,3 +592,59 @@ def test_delete_refuses_a_terminal_job_whose_gpu_release_is_unconfirmed(rig: Rig
     assert (rig.store.job_dir(JID) / "state.json").is_file()
     rig.store.write_record(rec.model_copy(update={"active_job": None}))
     assert rig.req("DELETE", f"/v1/jobs/{JID}").status == 204
+
+
+# ------------------------------------------------------------------ I2: a stalled controller
+
+
+def _health_rig(tmp_path: Path, clock: list[datetime], ticked: list[datetime | None]) -> Any:
+    srv = make_server(VolumeStore(tmp_path), token=TOKEN, schedule_reader=sched, port=0,
+                      host="127.0.0.1", last_tick_reader=lambda: ticked[0],
+                      now=lambda: clock[0], tick_interval_s=30.0)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv
+
+
+def _healthz(srv: Any) -> Resp:
+    r = urllib.request.Request(f"http://127.0.0.1:{srv.server_address[1]}/healthz")
+    try:
+        with urllib.request.urlopen(r, timeout=10) as resp:
+            return Resp(resp.status, resp.read())
+    except urllib.error.HTTPError as e:
+        return Resp(e.code, e.read())
+
+
+def test_healthz_is_503_when_the_tick_is_stale(tmp_path: Path) -> None:
+    """I2: a controller whose tick loop has stalled (a hung call, a stuck volume) still served a
+    200 /healthz, so nothing restarted it. Ten intervals without a completed tick is a 503,
+    which the Deployment's liveness probe acts on."""
+    clock, ticked = [NOW], [NOW]
+    srv = _health_rig(tmp_path, clock, ticked)
+    try:
+        assert _healthz(srv).status == 200
+        clock[0] = NOW + timedelta(seconds=299)
+        assert _healthz(srv).status == 200
+        clock[0] = NOW + timedelta(seconds=301)
+        r = _healthz(srv)
+        assert r.status == 503
+        body = r.json()
+        assert body["ok"] is False and body["reason"] == "tick stale"
+        assert body["last_tick_at"] == NOW.isoformat()
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_healthz_before_the_first_tick_gets_a_startup_allowance(tmp_path: Path) -> None:
+    clock, ticked = [NOW], [None]
+    srv = _health_rig(tmp_path, clock, ticked)
+    try:
+        assert _healthz(srv).status == 200
+        clock[0] = NOW + timedelta(minutes=4, seconds=59)
+        assert _healthz(srv).status == 200
+        clock[0] = NOW + timedelta(minutes=5, seconds=1)
+        r = _healthz(srv)
+        assert r.status == 503 and r.json()["last_tick_at"] is None
+    finally:
+        srv.shutdown()
+        srv.server_close()

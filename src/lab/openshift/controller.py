@@ -214,6 +214,7 @@ class _Tick:
     cancel: set[str] | None  # None: unreadable this tick
     listed: dict[str, list[KJob]] | None  # by job id; None: unreadable this tick
     prev_tick_at: datetime | None = None  # this controller's previous tick; None: its first
+    began: float = 0.0  # Controller.monotonic() when the tick began (see Controller._fresh_now)
     attempted: set[str] = field(default_factory=set)  # job ids whose release was tried this tick
     # job ids whose finished segment (no pod left to hold a GPU) awaits its record: kept, not
     # deleted, while the pod log is still the fallback
@@ -249,6 +250,7 @@ class Controller:
         release_poll_s: float = 2.0,
         checkpoint_ttl_days: float | None = None,
         workspace_budget_s: float = WORKSPACE_BUDGET_S,
+        monotonic: Callable[[], float] = time.monotonic,
     ) -> None:
         self.store = store
         self.kube = kube
@@ -260,6 +262,7 @@ class Controller:
         ttl = checkpoint_ttl_days_from_env() if checkpoint_ttl_days is None else checkpoint_ttl_days
         self.checkpoint_ttl = timedelta(days=ttl)
         self.workspace_budget_s = workspace_budget_s
+        self.monotonic = monotonic
         # Reported by /healthz; and what makes a definitive sighting "consecutive" (_diagnose).
         # In memory only: a restarted controller has not been watching.
         self.last_tick_at: datetime | None = None
@@ -269,10 +272,12 @@ class Controller:
     def tick(self, now: datetime) -> TickSummary:
         if now.tzinfo is None:
             raise ValueError("tick requires a tz-aware datetime")
+        began = self.monotonic()
         out = TickSummary()
         sched_ok, sched = self._read_schedule(out)
         t = _Tick(
             now=now,
+            began=began,
             out=out,
             grace_s=sched.grace_s if sched is not None else self.settings.grace_s,
             free=self._free_bytes(),
@@ -711,8 +716,18 @@ class Controller:
         for jid, reason in decision.paused_reasons.items():
             self._update(records, jid, functools.partial(_set_paused_reason, reason=reason), t)
 
+    def _fresh_now(self, t: _Tick) -> datetime:
+        """Now, read again: the tick's ``now`` plus the time the tick has taken so far (a
+        monotonic clock, so a wall-clock step cannot make it run backwards)."""
+        return t.now + timedelta(seconds=max(0.0, self.monotonic() - t.began))
+
     def _start(self, rec: JobRecord, spec: OcpJobSpec, action: Start, sched: Schedule,
                iv: Interval, t: _Tick) -> None:
+        """Create the next segment Job. decide() judged the slice at the tick's start; a tick
+        slowed by a stalled call reaches here later, so the clock is read again right before
+        the create (I2): a slice no longer there is left for the next tick, and the deadline is
+        the stop instant (``close - grace``) minus *that* now -- never decide()'s, which a slow
+        tick would carry past ``close - grace``. ``action.deadline_s`` is not used."""
         if rec.state in TERMINAL or rec.active_job is not None:
             return
         # Never reuse a segment number a lost run already recorded: its record would read as ours.
@@ -721,9 +736,13 @@ class Controller:
         remaining = None if spec.timeout_s is None else int(max(0.0, spec.timeout_s - rec.run_seconds))
         # The schedule's grace is the one decide() stopped at: the pod's must be the same.
         settings = self.settings.model_copy(update={"grace_s": sched.grace_s})
+        stop_at = iv.close_at - timedelta(seconds=sched.grace_s)
+        fresh = self._fresh_now(t)
+        if (iv.close_at - fresh).total_seconds() < sched.min_slice_s:
+            return  # the slice went while this tick ran: nothing starts short
+        deadline_s = int((stop_at - fresh).total_seconds())
         try:
-            manifest = segment_job(spec, segment, action.deadline_s, iv.close_at, remaining,
-                                   settings)
+            manifest = segment_job(spec, segment, deadline_s, iv.close_at, remaining, settings)
         except ValueError as exc:  # the spec can never render: waiting would not help
             self._terminal(rec, JobState.failed, f"cannot render the segment job: {exc}", t)
             return
@@ -735,10 +754,10 @@ class Controller:
                 raise
             # It exists: we created it and lost the reply, or died before recording it.
         rec.segments, rec.active_job, rec.state = segment, name, JobState.running
-        rec.active_started_at = t.now
+        rec.active_started_at = fresh
         rec.active_close_at = iv.close_at
-        rec.active_deadline_at = t.now + timedelta(seconds=action.deadline_s)
-        rec.started_at = rec.started_at or t.now
+        rec.active_deadline_at = fresh + timedelta(seconds=deadline_s)
+        rec.started_at = rec.started_at or fresh
         rec.release_started_at = rec.paused_reason = rec.record_wait_since = None
         t.out.started.append(rec.job_id)
 

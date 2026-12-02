@@ -9,7 +9,8 @@ directory: path traversal here would read other users' results or the controller
 
 The token is never logged or echoed: ``log_message`` keeps only the request line, and error bodies
 are built from our own text. A successful ``/healthz`` is not logged at all: the readiness probe
-asks every few seconds. Stdlib server only.
+asks every few seconds. ``/healthz`` is 503 once the tick loop has stalled (:data:`STALE_TICKS`),
+which is what the liveness probe restarts the controller on. Stdlib server only.
 """
 
 from __future__ import annotations
@@ -47,6 +48,12 @@ DEFAULT_INDEX = "https://pypi.org/simple/"
 EGRESS_TIMEOUT_S = 10.0
 DEFAULT_TAIL = 200
 MAX_TAIL = 100_000
+#: ``/healthz`` answers 503 once the last completed tick is older than this many tick intervals:
+#: a tick loop that has stalled (a hung call, a stuck volume) starts and stops nothing, and the
+#: Deployment's liveness probe restarts the container on it (I2).
+STALE_TICKS = 10
+#: ...and, before the first tick, once the server has been up this long (s).
+STARTUP_ALLOWANCE_S = 300.0
 
 EgressFetch = Callable[[str, float], int]
 
@@ -132,10 +139,28 @@ def make_server(
     request_timeout: float | None = 60.0,
     now: Callable[[], datetime] = lambda: datetime.now(UTC),
     host: str = "",
+    tick_interval_s: float = 30.0,
 ) -> ThreadingHTTPServer:
     if not token:
         raise ValueError("the controller API needs a non-empty token")
     token_b = token.encode()
+    served_since = now()
+
+    def health() -> tuple[int, dict[str, Any]]:
+        """``/healthz``: 200, or 503 when the tick loop has stalled (see :data:`STALE_TICKS`)."""
+        ticked = last_tick_reader()
+        t = now()
+        body: dict[str, Any] = {"ok": True, "lab_version": lab.__version__,
+                                "last_tick_at": ticked.isoformat() if ticked else None}
+        if ticked is None:
+            stale = (t - served_since).total_seconds() > STARTUP_ALLOWANCE_S
+            why = f"no tick completed in {STARTUP_ALLOWANCE_S:g}s since the server started"
+        else:
+            stale = (t - ticked).total_seconds() > STALE_TICKS * tick_interval_s
+            why = f"no tick completed since {ticked.isoformat()}"
+        if not stale:
+            return 200, body
+        return 503, {**body, "ok": False, "reason": "tick stale", "error": f"tick stale: {why}"}
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -188,9 +213,7 @@ def make_server(
                 query = parse_qs(split.query)
                 path = unquote(split.path)  # decoded exactly once
                 if path == "/healthz" and self.command == "GET":
-                    ticked = last_tick_reader()
-                    self._json(200, {"ok": True, "lab_version": lab.__version__,
-                                     "last_tick_at": ticked.isoformat() if ticked else None})
+                    self._json(*health())
                     return
                 if not self._authed():
                     self._error(401, "missing or invalid token", close=True)
@@ -394,6 +417,8 @@ def make_server(
                 rec = store.record(jid).model_dump(mode="json")
                 rec["volume_free_bytes"] = store.free_bytes()
                 rec["next_window_at"] = self._next_window()
+                ticked = last_tick_reader()  # a stalled controller shows on `lab status`
+                rec["controller_last_tick_at"] = ticked.isoformat() if ticked else None
                 self._json(200, rec)
             elif rest == ["logs"]:
                 n = _int(query, "tail", DEFAULT_TAIL, 0, MAX_TAIL)

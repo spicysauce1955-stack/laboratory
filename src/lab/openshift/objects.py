@@ -488,6 +488,21 @@ def namespace_objects(
                                     "httpGet": {"path": "/healthz", "port": CONTROLLER_PORT},
                                     "periodSeconds": 10,
                                 },
+                                # /healthz is 503 once the tick loop has stalled (I2): restart
+                                # it, after 5 minutes of failures. The startup probe holds this
+                                # off while `uv tool install` runs (no server yet) -- up to 30
+                                # minutes on a slow index.
+                                "livenessProbe": {
+                                    "httpGet": {"path": "/healthz", "port": CONTROLLER_PORT},
+                                    "periodSeconds": 30,
+                                    "failureThreshold": 10,
+                                    "timeoutSeconds": 5,
+                                },
+                                "startupProbe": {
+                                    "httpGet": {"path": "/healthz", "port": CONTROLLER_PORT},
+                                    "periodSeconds": 10,
+                                    "failureThreshold": 180,
+                                },
                                 "resources": {
                                     "requests": {"cpu": "100m", "memory": "256Mi"},
                                     "limits": {"cpu": "500m", "memory": "512Mi"},

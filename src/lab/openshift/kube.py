@@ -26,6 +26,10 @@ JobPhase = Literal["pending", "running", "succeeded", "failed", "deadline_exceed
 
 #: Every object the lab creates carries this; segment Jobs also carry ``lab-job-id``.
 LAB_SELECTOR = ",".join(f"{k}={v}" for k, v in MANAGED_BY.items())
+#: ``_request_timeout`` (connect, read) of every call :class:`_RealKubeOps` makes: with none, a
+#: call to an API server that accepts and never answers hangs the controller's tick -- and the
+#: ``close - grace`` deletes behind it -- forever (I2). The pod-log fallback keeps its own bound.
+API_TIMEOUT = (5, 30)
 #: How much of a segment pod's log is searched for its record (the wrapper prints it last).
 POD_LOG_TAIL_LINES = 200
 #: Bound on each call of the pod-log fallback (the pod listing, then each log read): one that
@@ -216,7 +220,8 @@ def kube_error(exc: BaseException) -> KubeError:
     return KubeError(code, message[:500])
 
 
-def write_cancel_mark(core: Any, namespace: str, job_id: str, value: str) -> None:
+def write_cancel_mark(core: Any, namespace: str, job_id: str, value: str, *,
+                      request_timeout: Any = API_TIMEOUT) -> None:
     """Add ``job_id: value`` to ConfigMap :data:`CANCEL_CONFIGMAP` with the ``CoreV1Api``
     ``core``: a merge patch, a create when the ConfigMap is missing, and the patch again when a
     concurrent create won the race. The one writer of a cancel mark -- ``lab cancel``
@@ -227,8 +232,9 @@ def write_cancel_mark(core: Any, namespace: str, job_id: str, value: str) -> Non
     server answers it with a ``Status`` body, which the controller client's mapping reads as "no
     controller answers here"."""
     body = {"data": {job_id: value}}
+    bound = {"_request_timeout": request_timeout}
     try:
-        core.patch_namespaced_config_map(CANCEL_CONFIGMAP, namespace, body)
+        core.patch_namespaced_config_map(CANCEL_CONFIGMAP, namespace, body, **bound)
         return
     except Exception as exc:  # noqa: BLE001 — classified on its raw status
         if getattr(exc, "status", None) != 404:
@@ -239,13 +245,13 @@ def write_cancel_mark(core: Any, namespace: str, job_id: str, value: str) -> Non
             "metadata": {"name": CANCEL_CONFIGMAP, "namespace": namespace,
                          "labels": dict(MANAGED_BY)},
             "data": {job_id: value},
-        })
+        }, **bound)
         return
     except Exception as exc:  # noqa: BLE001 — classified on its raw status
         if getattr(exc, "status", None) != 409:
             raise CancelMarkError("create", exc) from exc
     try:
-        core.patch_namespaced_config_map(CANCEL_CONFIGMAP, namespace, body)
+        core.patch_namespaced_config_map(CANCEL_CONFIGMAP, namespace, body, **bound)
     except Exception as exc:  # noqa: BLE001
         raise CancelMarkError("patch", exc) from exc
 
@@ -368,26 +374,30 @@ class _RealKubeOps:
 
     def list_lab_jobs(self) -> list[KJob]:
         try:
-            resp = self._batch().list_namespaced_job(self.ns, label_selector=LAB_SELECTOR)
+            resp = self._batch().list_namespaced_job(self.ns, label_selector=LAB_SELECTOR,
+                                                     _request_timeout=API_TIMEOUT)
         except Exception as exc:
             raise kube_error(exc) from exc
         return [k for k in (kjob_from(j) for j in resp.items) if k is not None]
 
     def create_job(self, manifest: dict[str, Any]) -> None:
         try:
-            self._batch().create_namespaced_job(self.ns, body=manifest)
+            self._batch().create_namespaced_job(self.ns, body=manifest,
+                                                _request_timeout=API_TIMEOUT)
         except Exception as exc:
             raise kube_error(exc) from exc
 
     def delete_job(self, name: str) -> None:
         try:
-            self._batch().delete_namespaced_job(name, self.ns, propagation_policy="Foreground")
+            self._batch().delete_namespaced_job(name, self.ns, propagation_policy="Foreground",
+                                                _request_timeout=API_TIMEOUT)
         except Exception as exc:
             raise kube_error(exc) from exc
 
     def pods_for(self, job_name: str) -> list[KPod]:
         try:
-            resp = self._core().list_namespaced_pod(self.ns, label_selector=f"job-name={job_name}")
+            resp = self._core().list_namespaced_pod(self.ns, label_selector=f"job-name={job_name}",
+                                                    _request_timeout=API_TIMEOUT)
         except Exception as exc:
             raise kube_error(exc) from exc
         return [
@@ -397,7 +407,8 @@ class _RealKubeOps:
 
     def read_configmap(self, name: str) -> dict[str, str] | None:
         try:
-            cm = self._core().read_namespaced_config_map(name, self.ns)
+            cm = self._core().read_namespaced_config_map(name, self.ns,
+                                                         _request_timeout=API_TIMEOUT)
         except Exception as exc:
             err = kube_error(exc)
             if err.status == 404:
@@ -429,7 +440,7 @@ class _RealKubeOps:
             "source": {"component": "lab-controller"},
         }
         try:
-            self._core().create_namespaced_event(self.ns, body)
+            self._core().create_namespaced_event(self.ns, body, _request_timeout=API_TIMEOUT)
         except Exception as exc:
             raise kube_error(exc) from exc
 
@@ -439,12 +450,14 @@ class _RealKubeOps:
     def pod_issue(self, job_name: str) -> PodIssue | None:
         try:
             core = self._core()
-            pods = core.list_namespaced_pod(self.ns, label_selector=f"job-name={job_name}").items
+            pods = core.list_namespaced_pod(self.ns, label_selector=f"job-name={job_name}",
+                                            _request_timeout=API_TIMEOUT).items
             if pods:
                 return next((i for p in pods if (i := pending_pod_issue(p))), None)
             events = core.list_namespaced_event(
                 self.ns,
                 field_selector=f"involvedObject.kind=Job,involvedObject.name={job_name}",
+                _request_timeout=API_TIMEOUT,
             ).items
             return newest_failed_create(events)
         except Exception:  # noqa: BLE001 — a diagnostic never breaks the caller

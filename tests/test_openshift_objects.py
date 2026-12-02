@@ -421,3 +421,19 @@ def test_doctor_quota_scopes_agree_with_the_rendered_segment_pod():
         assert _applies({"scopes": ["NotBestEffort"]}) is True
         assert _applies({"scopes": ["NotTerminating"]}) is False  # the controller's scope
         assert _applies({"scopes": ["BestEffort"]}) is False
+
+
+def test_controller_has_a_liveness_probe_with_five_minutes_of_tolerance():
+    """I2: /healthz turns 503 once the tick loop has stalled; the liveness probe restarts the
+    container on it -- but only after >= 5 minutes of failures, and never during the startup
+    (the `uv tool install` before the server listens), which the startup probe covers."""
+    dep = by_kind(objs(), "Deployment", "lab-controller")[0]
+    c = dep["spec"]["template"]["spec"]["containers"][0]
+    assert c["readinessProbe"] == {"httpGet": {"path": "/healthz", "port": 8080},
+                                   "periodSeconds": 10}  # unchanged
+    live = c["livenessProbe"]
+    assert live["httpGet"] == {"path": "/healthz", "port": 8080}
+    assert live["periodSeconds"] * live["failureThreshold"] >= 300
+    start = c["startupProbe"]
+    assert start["httpGet"] == {"path": "/healthz", "port": 8080}
+    assert start["periodSeconds"] * start["failureThreshold"] >= 15 * 60

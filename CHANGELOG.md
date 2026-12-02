@@ -46,6 +46,12 @@ with a **BREAKING** entry and an upgrade note.
 - **`ocp_quota` no longer refuses a submit because GPUs are in use right now.** Only a request over
   an applicable quota's hard limit fails; one over what is free now warns ("the job will wait").
   `ocp_gpu` skips when a matching node reports capacity 0 (a restarting device plugin).
+- **The controller cannot stall silently.** Every Kubernetes call it makes carries a request
+  timeout; `/healthz` turns 503 when no tick has completed for ten intervals and the Deployment
+  gained a liveness probe (5 minutes of tolerance) plus a startup probe; `lab doctor` warns after
+  three missed ticks and `lab status` shows `controller_last_tick_at`. A segment is started with
+  the clock read again just before the create: a tick slowed past the minimum slice starts
+  nothing, and the Job's deadline counts from that fresh time, never past `close - grace`.
 
 ## v0.13.0 — 2026-11-19
 

@@ -1330,7 +1330,8 @@ def cancel_on_cluster(
     details: list[str] = []
     for _ in range(3):  # the first listing, plus re-checks for a Job created during the cancel
         try:
-            resp = batch.list_namespaced_job(namespace, label_selector=f"lab-job-id={job_id}")
+            resp = batch.list_namespaced_job(namespace, label_selector=f"lab-job-id={job_id}",
+                                             _request_timeout=kube.API_TIMEOUT)
         except Exception as exc:  # noqa: BLE001 — cannot list: cannot confirm
             err = _kube_call_error(exc, f"listing the Jobs of {job_id}", needs="list on jobs")
             if isinstance(err, OcpAuthError) and not released:

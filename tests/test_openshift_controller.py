@@ -144,6 +144,9 @@ def make_world(root: Path, kube: FakeKube | None = None, **ctl_kw: Any) -> World
     kube = kube or FakeKube(configmaps={"lab-schedule": sched_cm(), "lab-cancel": {}})
     ctl_kw.setdefault("release_wait_s", 0.0)
     ctl_kw.setdefault("release_poll_s", 0.0)
+    # The controller re-reads the clock before a create as the tick's now plus the tick's run
+    # time so far (I2); frozen here, so a tick takes no time and times are exact.
+    ctl_kw.setdefault("monotonic", lambda: 0.0)
     return World(store, kube, Controller(store, kube, SETTINGS, **ctl_kw))
 
 
@@ -1453,7 +1456,8 @@ def test_real_pod_issue_reads_the_pod_then_the_jobs_events(monkeypatch: pytest.M
     ops = kube_mod._RealKubeOps(object(), "ns1")
     assert ops.pod_issue("lab-p-x-s1") == PodIssue("Unschedulable", NO_GPU)
     assert calls == [("list_namespaced_pod", ("ns1",),
-                      {"label_selector": "job-name=lab-p-x-s1"})]
+                      {"label_selector": "job-name=lab-p-x-s1",
+                       "_request_timeout": kube_mod.API_TIMEOUT})]
 
     replies["list_namespaced_pod"] = SimpleNamespace(items=[
         pod("Pending", ("PodScheduled", "True", None))])  # placed; pulling its image
@@ -1471,7 +1475,8 @@ def test_real_pod_issue_reads_the_pod_then_the_jobs_events(monkeypatch: pytest.M
     ])
     assert ops.pod_issue("lab-p-x-s1") == PodIssue("FailedCreate", "Error creating: " + QUOTA)
     assert calls[1] == ("list_namespaced_event", ("ns1",), {
-        "field_selector": "involvedObject.kind=Job,involvedObject.name=lab-p-x-s1"})
+        "field_selector": "involvedObject.kind=Job,involvedObject.name=lab-p-x-s1",
+        "_request_timeout": kube_mod.API_TIMEOUT})
 
     replies["list_namespaced_event"] = SimpleNamespace(items=[])
     assert ops.pod_issue("lab-p-x-s1") is None
@@ -1787,16 +1792,18 @@ def test_real_kube_ops_call_shapes(monkeypatch: pytest.MonkeyPatch) -> None:
     assert (k.name, k.uid, k.segment, k.phase) == ("lab-p-x-s1", "u-1", 1, "running")
     assert ops.read_configmap("lab-cancel") == {JID: "x"}
     ops.emit_event("lab-p-x-s1", "LabGpuReleaseUnconfirmed", "segment 1: unknown", uid="u-1")
+    t = {"_request_timeout": kube_mod.API_TIMEOUT}
     assert [(m, a, kw) for m, a, kw in calls[:5]] == [
-        ("create_namespaced_job", ("ns1",), {"body": manifest}),
-        ("delete_namespaced_job", ("lab-p-x-s1", "ns1"), {"propagation_policy": "Foreground"}),
-        ("list_namespaced_pod", ("ns1",), {"label_selector": "job-name=lab-p-x-s1"}),
+        ("create_namespaced_job", ("ns1",), {"body": manifest, **t}),
+        ("delete_namespaced_job", ("lab-p-x-s1", "ns1"),
+         {"propagation_policy": "Foreground", **t}),
+        ("list_namespaced_pod", ("ns1",), {"label_selector": "job-name=lab-p-x-s1", **t}),
         ("list_namespaced_job", ("ns1",),
-         {"label_selector": "app.kubernetes.io/managed-by=laboratory"}),
-        ("read_namespaced_config_map", ("lab-cancel", "ns1"), {}),
+         {"label_selector": "app.kubernetes.io/managed-by=laboratory", **t}),
+        ("read_namespaced_config_map", ("lab-cancel", "ns1"), t),
     ]
     method, args, kwargs = calls[5]
-    assert method == "create_namespaced_event" and args[0] == "ns1" and kwargs == {}
+    assert method == "create_namespaced_event" and args[0] == "ns1" and kwargs == t
     body = args[1]
     assert body["involvedObject"] == {"apiVersion": "batch/v1", "kind": "Job",
                                       "name": "lab-p-x-s1", "namespace": "ns1", "uid": "u-1"}
@@ -2121,3 +2128,97 @@ def test_segments_reader_lists_the_job_dir_before_reading(
     monkeypatch.setattr(state_mod.os, "listdir", spy)
     assert store.segments(JID) == []
     assert seen == [str(store.job_dir(JID))]
+
+
+# ------------------------------------------------------------------------------ I2: no silent stall
+
+
+def test_every_real_kube_call_carries_the_request_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    """I2: with no ``_request_timeout`` a call to an API server that accepts and never answers
+    hangs the tick -- and the ``close - grace`` deletes behind it -- forever. Every call of
+    ``_RealKubeOps`` carries :data:`API_TIMEOUT` (connect, read); the pod-log fallback keeps its
+    own, shorter bound."""
+    job = SimpleNamespace(
+        metadata=SimpleNamespace(name="lab-p-x-s1", uid="u-1", labels={
+            "app.kubernetes.io/managed-by": "laboratory", "lab-job-id": JID, "lab-segment": "1"}),
+        status=SimpleNamespace(conditions=None, active=1, ready=1))
+    pending = SimpleNamespace(metadata=SimpleNamespace(name="p"), status=SimpleNamespace(
+        phase="Pending", conditions=[], init_container_statuses=None, container_statuses=None))
+    replies: dict[str, Any] = {
+        "list_namespaced_job": SimpleNamespace(items=[job]),
+        "list_namespaced_pod": SimpleNamespace(items=[]),
+        "list_namespaced_event": SimpleNamespace(items=[]),
+        "read_namespaced_config_map": SimpleNamespace(data={}),
+    }
+    calls = _stub_kubernetes(monkeypatch, replies)
+    ops = kube_mod._RealKubeOps(object(), "ns1")
+    ops.list_lab_jobs()
+    ops.create_job({"metadata": {"name": "lab-p-x-s1"}})
+    ops.delete_job("lab-p-x-s1")
+    ops.pods_for("lab-p-x-s1")
+    ops.read_configmap("lab-cancel")
+    ops.emit_event("lab-p-x-s1", "R", "m")
+    ops.mark_cancelled(JID, "v")
+    ops.pod_issue("lab-p-x-s1")  # no pod: lists the pods, then the Job's events
+    replies["list_namespaced_pod"] = SimpleNamespace(items=[pending])
+    ops.pod_issue("lab-p-x-s1")
+    assert kube_mod.API_TIMEOUT == (5, 30)
+    seen = {m for m, _a, _kw in calls}
+    assert seen == {"list_namespaced_job", "create_namespaced_job", "delete_namespaced_job",
+                    "list_namespaced_pod", "read_namespaced_config_map",
+                    "create_namespaced_event", "patch_namespaced_config_map",
+                    "list_namespaced_event"}
+    for method, _args, kwargs in calls:
+        assert kwargs.get("_request_timeout") == kube_mod.API_TIMEOUT, method
+
+    calls.clear()
+    replies["read_namespaced_pod_log"] = SimpleNamespace(data=b"")
+    ops.segment_record_from_log("lab-p-x-s1", 1)
+    assert calls and all(kw.get("_request_timeout") == kube_mod.POD_LOG_TIMEOUT_S
+                         for _m, _a, kw in calls)
+
+
+def test_a_slow_tick_does_not_start_a_segment_past_its_slice(tmp_path: Path) -> None:
+    """I2: decide() judged the slice at the tick's start; a tick slowed by an API or volume
+    stall reaches the create later. The clock is read again right before it: a slice that is
+    no longer there is left for the next tick, never started short."""
+    elapsed = [0.0]
+    w = make_world(tmp_path, monotonic=lambda: elapsed[0])
+    submit(w.store)
+    late = CLOSE - timedelta(seconds=600 + 600 + 60)  # min slice (grace + 600 s) + 60 s
+    real_spec = w.store.spec
+
+    def slow_spec(jid: str) -> Any:  # the tick reads every spec before deciding
+        elapsed[0] = 120.0  # ...and then stalls for two minutes
+        return real_spec(jid)
+
+    w.store.spec = slow_spec  # type: ignore[method-assign]
+    s = w.tick(late)
+    assert s.started == [] and w.kube.created == []
+    r = w.rec()
+    assert r.state == JobState.queued and r.active_job is None
+
+
+def test_the_segment_deadline_counts_from_the_fresh_clock(tmp_path: Path) -> None:
+    """I2: ``activeDeadlineSeconds`` is the stop instant (close - grace) minus *now at the
+    create*, not minus the tick's start: a 100 s stall would otherwise let the Job run 100 s
+    past ``close - grace``."""
+    elapsed = [0.0]
+    w = make_world(tmp_path, monotonic=lambda: elapsed[0])
+    submit(w.store)
+    real_spec = w.store.spec
+
+    def slow_spec(jid: str) -> Any:
+        elapsed[0] = 100.0
+        return real_spec(jid)
+
+    w.store.spec = slow_spec  # type: ignore[method-assign]
+    s = w.tick(OPEN)
+    assert s.started == [JID]
+    [m] = w.kube.created
+    fresh = OPEN + timedelta(seconds=100)
+    assert m["spec"]["activeDeadlineSeconds"] == int((STOP_AT - fresh).total_seconds())
+    assert m["spec"]["template"]["spec"]["activeDeadlineSeconds"] == int(
+        (STOP_AT - fresh).total_seconds())
+    r = w.rec()
+    assert r.active_started_at == fresh and r.active_deadline_at == STOP_AT

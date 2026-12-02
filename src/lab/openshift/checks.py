@@ -14,6 +14,7 @@ into every later cache key -- two clusters (or namespaces) must not share a cach
 from __future__ import annotations
 
 import re
+from datetime import UTC, datetime
 from typing import Any
 
 import lab
@@ -132,7 +133,29 @@ def check_ocp_rights(res: ResourceRequest, ctx: dict[str, Any]) -> CheckResult:
     return _ok("ocp_rights", f"all {len(needs)} permissions the laptop needs are granted")
 
 
+#: ``ocp_controller`` warns when the controller's last completed tick is older than this many
+#: ticks: its tick loop has stalled (``/healthz`` itself turns 503 only after ten).
+STALE_TICKS_WARN = 3
+
+
+def _tick_age_s(health: dict[str, Any]) -> float | None:
+    """Seconds since the controller's last completed tick, by this machine's clock; ``None``
+    when it has not ticked yet or the time is unreadable."""
+    raw = health.get("last_tick_at")
+    if not isinstance(raw, str) or not raw:
+        return None
+    try:
+        at = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if at.tzinfo is None:
+        at = at.replace(tzinfo=UTC)
+    return (datetime.now(UTC) - at).total_seconds()
+
+
 def check_ocp_controller(res: ResourceRequest, ctx: dict[str, Any]) -> CheckResult:
+    from lab.openshift.controller import TICK_S
+
     fix = "lab openshift setup"
     try:
         health = _controller(ctx).healthz()
@@ -140,6 +163,14 @@ def check_ocp_controller(res: ResourceRequest, ctx: dict[str, Any]) -> CheckResu
         return _skip("ocp_controller", f"the lab controller did not answer ({e}); fix: {fix}")
     remote = health.get("lab_version")
     local = lab.__version__
+    age = _tick_age_s(health)
+    if age is not None and age > STALE_TICKS_WARN * TICK_S:
+        return _warn("ocp_controller",
+                     f"the controller answers, but its last tick was {age:.0f}s ago (it ticks "
+                     f"every {TICK_S:g}s): it may have stalled -- nothing starts or stops "
+                     "meanwhile (the pod's own deadlines still end every segment)",
+                     "oc logs deploy/lab-controller  (it restarts itself after ~10 ticks; "
+                     "`oc rollout restart deploy/lab-controller` sooner)")
     if isinstance(remote, str) and remote and remote != local:
         return _warn("ocp_controller",
                      f"controller runs lab {remote}; this client is {local}",

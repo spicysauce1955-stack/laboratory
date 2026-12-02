@@ -194,6 +194,26 @@ def test_controller_ok_when_versions_match(world: World) -> None:
     assert _run("ocp_controller", _res()).status == "ok"
 
 
+def test_controller_warns_when_its_last_tick_is_older_than_three_ticks(world: World) -> None:
+    """I2: a controller can answer /healthz while its tick loop has stalled (nothing starts or
+    stops); /healthz turns 503 only after ten ticks. The doctor says so after three."""
+    from datetime import UTC, datetime, timedelta
+
+    from lab.doctor import _NEVER_CACHE, _TTL_S
+
+    now = datetime.now(UTC)
+    world.controller.health = {"ok": True, "lab_version": lab.__version__,
+                               "last_tick_at": (now - timedelta(seconds=20)).isoformat()}
+    assert _run("ocp_controller", _res()).status == "ok"
+    world.controller.health["last_tick_at"] = (now - timedelta(seconds=200)).isoformat()
+    r = _run("ocp_controller", _res())
+    assert r.status == "warn" and "last tick" in r.detail and "oc logs" in (r.fix or "")
+    world.controller.health["last_tick_at"] = None  # starting: no tick yet, healthz still 200
+    assert _run("ocp_controller", _res()).status == "ok"
+    # A verdict about the tick loop must not be served from an hour-old cache.
+    assert "ocp_controller" in _NEVER_CACHE or _TTL_S["ocp_controller"] <= 60
+
+
 # ------------------------------------------------------------------ schedule
 
 

@@ -72,7 +72,10 @@ upgrade note.
   (`OpenShiftRuntime.outputs_fetched_at`, additive) and reports the rest under the additive keys
   `other_projects`, `unattributed` and `unfetched`; the controller's `GET /v1/jobs` items carry
   `runs_dir_hash` and `project` (`null` when unreadable), and its `DELETE /v1/jobs/{id}` answers
-  409 for a finished job whose segment's GPU release is not confirmed yet.
+  409 for a finished job whose segment's GPU release is not confirmed yet. The controller's
+  `/healthz` answers 503 (`{"ok": false, "reason": "tick stale", ...}`) once its tick loop has
+  stalled; the `lab status` `openshift` block gains `controller_last_tick_at` (`null` from an
+  older controller).
 
   The console script's target changed from `lab.cli:app` to `lab.cli:main` (event-ledger work):
   `main()` wraps the typer `app` to record usage errors and crashes to the event ledger before
