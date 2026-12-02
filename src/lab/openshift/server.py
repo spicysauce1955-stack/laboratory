@@ -18,7 +18,7 @@ import json
 import os
 import sys
 import urllib.request
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -192,7 +192,7 @@ def make_server(
                 raise _Refuse(400, "not a job id")
             return raw
 
-        def _body(self, limit: int) -> bytes:
+        def _length(self, limit: int) -> int:
             raw_len = self.headers.get("Content-Length")
             if raw_len is None or self.headers.get("Transfer-Encoding"):
                 raise _Refuse(411, "Content-Length required")
@@ -204,7 +204,10 @@ def make_server(
                 raise _Refuse(400, "bad Content-Length")
             if length > limit:
                 raise _Refuse(413, f"body exceeds {limit} bytes")
-            chunks: list[bytes] = []
+            return length
+
+        def _chunks(self, length: int, limit: int) -> Iterator[bytes]:
+            """The body in pieces of at most ``CHUNK``; never more than ``limit`` in total."""
             got = 0
             while got < length:
                 chunk = self.rfile.read(min(CHUNK, length - got))
@@ -213,8 +216,10 @@ def make_server(
                 got += len(chunk)
                 if got > limit:  # defence in depth; the declared length was already checked
                     raise _Refuse(413, f"body exceeds {limit} bytes")
-                chunks.append(chunk)
-            return b"".join(chunks)
+                yield chunk
+
+        def _body(self, limit: int) -> bytes:
+            return b"".join(self._chunks(self._length(limit), limit))
 
         # ---------------------------------------------------------------- verbs
         def do_GET(self) -> None:  # noqa: N802
@@ -233,9 +238,9 @@ def make_server(
             if len(parts) == 4 and parts[:2] == ["v1", "jobs"] and parts[3] in ("bundle", "spec"):
                 jid = self._job_id(parts[2])
                 if parts[3] == "bundle":
-                    data = self._body(MAX_BUNDLE_BYTES)
+                    length = self._length(MAX_BUNDLE_BYTES)
                     try:
-                        store.put_bundle(jid, data)
+                        store.put_bundle_stream(jid, self._chunks(length, MAX_BUNDLE_BYTES))
                     except JobExists as e:
                         raise _Refuse(409, str(e)) from None
                     self.send_response(204)

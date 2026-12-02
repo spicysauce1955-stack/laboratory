@@ -20,6 +20,7 @@ import os
 import shutil
 import tempfile
 import threading
+from collections.abc import Iterable
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -135,12 +136,39 @@ class VolumeStore:
         atomic_write_text(self.job_dir(rec.job_id) / "state.json", rec.model_dump_json(indent=2))
 
     def put_bundle(self, job_id: str, data: bytes) -> None:
+        self.put_bundle_stream(job_id, [data])
+
+    def put_bundle_stream(self, job_id: str, chunks: Iterable[bytes]) -> int:
+        """Write the bundle from ``chunks`` without ever holding it whole in memory (the
+        controller pod's limit is far below the largest bundle). Temp file, fsync, then
+        ``os.replace``; the temp file is removed on any error, including one raised by ``chunks``
+        itself (the HTTP layer's size-limit refusal), so no partial ``code.tar.gz`` is left.
+        Returns the bytes written."""
         d = self.job_dir(job_id)
-        with self._lock:
-            if (d / "state.json").exists():
-                raise JobExists(f"job {job_id} already exists; its code cannot change")
-            d.mkdir(parents=True, exist_ok=True)
-            _atomic_write_bytes(d / "code.tar.gz", data)
+        if (d / "state.json").exists():
+            raise JobExists(f"job {job_id} already exists; its code cannot change")
+        d.mkdir(parents=True, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=d, prefix=".code.tar.gz.", suffix=".tmp")
+        total = 0
+        try:
+            with os.fdopen(fd, "wb") as f:
+                for chunk in chunks:
+                    f.write(chunk)
+                    total += len(chunk)
+                f.flush()
+                os.fsync(f.fileno())
+            os.chmod(tmp, 0o644)
+            with self._lock:
+                if (d / "state.json").exists():
+                    raise JobExists(f"job {job_id} already exists; its code cannot change")
+                os.replace(tmp, d / "code.tar.gz")
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
+        return total
 
     def put_spec(self, spec: OcpJobSpec) -> None:
         """Accept a job: the spec, then a ``queued`` record (which makes it exist)."""

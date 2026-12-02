@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import threading
 import urllib.error
 import urllib.request
@@ -291,3 +292,43 @@ def test_request_log_omits_headers(rig: Rig, capfd: pytest.CaptureFixture[str]) 
     rig.get("/v1/storage")
     err = capfd.readouterr().err
     assert "GET /v1/storage" in err and TOKEN not in err
+
+
+def test_large_bundle_streams_intact(rig: Rig) -> None:
+    data = os.urandom(3 * server_mod.CHUNK + 12345)
+    assert rig.put(f"/v1/jobs/{JID}/bundle", data).status == 204
+    got = (rig.store.job_dir(JID) / "code.tar.gz").read_bytes()
+    assert hashlib.sha256(got).digest() == hashlib.sha256(data).digest()
+    assert [p.name for p in rig.store.job_dir(JID).iterdir()] == ["code.tar.gz"]
+
+
+def test_overlimit_bundle_leaves_nothing_behind(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(server_mod, "MAX_BUNDLE_BYTES", 100)
+    assert rig.put(f"/v1/jobs/{JID}/bundle", b"x" * 101).status == 413
+    d = rig.store.job_dir(JID)
+    assert not d.exists() or list(d.iterdir()) == []
+
+
+def test_midstream_overrun_removes_tmp(tmp_path: Path) -> None:
+    store = VolumeStore(tmp_path)
+
+    def chunks() -> Iterator[bytes]:
+        yield b"a" * 10
+        raise RuntimeError("limit hit")
+
+    with pytest.raises(RuntimeError):
+        store.put_bundle_stream(JID, chunks())
+    assert list(store.job_dir(JID).iterdir()) == []
+
+
+def test_failed_write_keeps_previous_bundle_absent(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    store = VolumeStore(tmp_path)
+
+    def boom(_fd: int) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(os, "fsync", boom)
+    with pytest.raises(OSError):
+        store.put_bundle(JID, b"data")
+    assert list(store.job_dir(JID).iterdir()) == []
+    assert store.put_bundle_stream is not None
