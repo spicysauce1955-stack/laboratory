@@ -373,3 +373,33 @@ def test_spec_without_env_still_loads():
     data = json.loads(make_spec().model_dump_json())
     data.pop("env")
     assert OcpJobSpec.model_validate(data).env == {}
+
+
+# ------------------------------------------------------------------ Task 13 (live findings)
+
+
+@pytest.mark.parametrize("spec", [SPEC, make_spec(gpu=gpus.resolve(None))], ids=["gpu", "cpu"])
+def test_segment_pod_has_the_jobs_deadline(spec: OcpJobSpec):
+    """R31a: the pod carries the Job's deadline too -- a fourth, kubelet-enforced stop layer, and
+    what puts segment pods in the ``Terminating`` quota scope (not the controller's)."""
+    job = segment_job(spec, 2, 1234, CLOSE, None, S)
+    pod = job["spec"]["template"]["spec"]
+    assert job["spec"]["activeDeadlineSeconds"] == 1234
+    assert pod["activeDeadlineSeconds"] == job["spec"]["activeDeadlineSeconds"]
+
+
+def test_doctor_quota_scopes_agree_with_the_rendered_segment_pod():
+    """``lab doctor``'s ``ocp_quota`` assumes segment pods are Terminating + NotBestEffort: derive
+    both from the manifest itself, so the check and the pod cannot drift apart."""
+    from lab.openshift.checks import _applies
+
+    for spec in (SPEC, make_spec(gpu=gpus.resolve(None))):
+        pod = segment_job(spec, 1, 60, CLOSE, None, S)["spec"]["template"]["spec"]
+        terminating = pod.get("activeDeadlineSeconds") is not None
+        best_effort = not any(c["resources"].get("requests") or c["resources"].get("limits")
+                              for c in pod["containers"])
+        assert terminating and not best_effort
+        assert _applies({"scopes": ["Terminating"]}) is True
+        assert _applies({"scopes": ["NotBestEffort"]}) is True
+        assert _applies({"scopes": ["NotTerminating"]}) is False  # the controller's scope
+        assert _applies({"scopes": ["BestEffort"]}) is False

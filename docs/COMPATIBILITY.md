@@ -40,7 +40,10 @@ upgrade note.
   window is checkpointed and alive, and `lab wait` reports it under `pending`. A caller that
   enumerates job states must learn it; treat any unrecognised state as non-terminal, never as
   finished. The `openshift` block on `lab status` and the `openshift` manifest fields are additive
-  (`null` / absent on other backends and on older manifests).
+  (`null` / absent on other backends and on older manifests). Its `waiting_reason` says, in the
+  cluster's own words, why a `running` job's segment has no running pod yet (a `FailedCreate` such
+  as `exceeded quota: …`, or an unschedulable pod's `Insufficient nvidia.com/gpu`); it is `null`
+  once the pod runs, and from a controller that predates the field.
 
   The console script's target changed from `lab.cli:app` to `lab.cli:main` (event-ledger work):
   `main()` wraps the typer `app` to record usage errors and crashes to the event ledger before

@@ -64,6 +64,9 @@ class OpenShiftRuntime(BaseModel):
     checkpoint_bytes: int | None = None
     volume_free_bytes: int | None = None
     gpu_release: list[GpuRelease] = Field(default_factory=list)
+    # Why the active segment has no running pod, as the cluster says it ("exceeded quota ...",
+    # "Insufficient nvidia.com/gpu"); None when it runs, or from a controller older than 0.14.0.
+    waiting_reason: str | None = None
 
 
 class ResourceRequest(BaseModel):

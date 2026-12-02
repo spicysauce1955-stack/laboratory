@@ -1322,3 +1322,29 @@ def test_a_local_write_failure_is_not_reported_as_the_controller(tmp_path, monke
     assert str(dest) in str(e.value) and "No space left" in str(e.value)
     assert not dest.exists()
 
+
+
+# ------------------------------------------------------------------ Task 13 (live findings)
+
+
+def test_status_view_shows_waiting_reason(tmp_path, monkeypatch):
+    """R31b: a segment with no running pod says why, in the cluster's words, on `lab status`."""
+    store, fake, _ = _seeded(tmp_path, _ocp_manifest(status=JobState.queued))
+    quota = "Error creating: pods is forbidden: exceeded quota: compute-deploy"
+    fake.records[JID] = _record(JID, "running", segments=1, started_at=T0.isoformat(),
+                                waiting_reason=quota)
+    monkeypatch.setattr(ocp_client, "default_client", lambda: fake)
+    view = job_status_view(tmp_path / "runs", tmp_path, JID)
+    assert view["state"] == "running"
+    assert view["openshift"]["waiting_reason"] == quota
+    assert store.read_manifest(JID).openshift.waiting_reason == quota  # type: ignore[union-attr]
+
+    fake.records[JID] = _record(JID, "running", segments=1, started_at=T0.isoformat())
+    view = job_status_view(tmp_path / "runs", tmp_path, JID)  # an older controller: no field
+    assert view["openshift"]["waiting_reason"] is None
+
+
+def test_a_manifest_without_waiting_reason_still_loads():
+    data = OpenShiftRuntime(namespace=NS).model_dump(mode="json")
+    data.pop("waiting_reason", None)
+    assert OpenShiftRuntime.model_validate(data).waiting_reason is None

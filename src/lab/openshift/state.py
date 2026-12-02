@@ -75,6 +75,10 @@ class JobRecord(BaseModel):
     active_close_at: datetime | None = None  # the close of the window the active segment is in
     active_deadline_at: datetime | None = None  # its activeDeadlineSeconds, as a time
     release_started_at: datetime | None = None  # first delete of its Job (saved before the delete)
+    # Why the active segment has no running pod, in the cluster's words (a FailedCreate Event:
+    # "exceeded quota ..."; an unschedulable pod: "Insufficient nvidia.com/gpu"). ``None`` once
+    # it runs or the segment ends. Shown by ``lab status``; never acted on.
+    waiting_reason: str | None = None
 
 
 class VolumeStore:

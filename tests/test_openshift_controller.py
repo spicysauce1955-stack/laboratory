@@ -1084,6 +1084,149 @@ def test_real_cluster_clients_are_refused_in_tests(monkeypatch: pytest.MonkeyPat
         kube_mod.api_client()
 
 
+# ------------------------------------------------------------------------------ waiting_reason (R31b)
+
+QUOTA = ('pods "lab-myproj-x-s1-abcde" is forbidden: exceeded quota: compute-deploy, requested: '
+         'limits.cpu=1, used: limits.cpu=3, limited: limits.cpu=3')
+NO_GPU = "0/12 nodes are available: 12 Insufficient nvidia.com/gpu."
+
+
+def test_waiting_reason_from_failed_create_event(w: World) -> None:
+    """Live finding L1: the Job could not create its pod (namespace quota). The lab used to show
+    `running` with nothing saying why no pod exists; only `kubectl get events` did."""
+    submit(w.store)
+    w.tick(OPEN)
+    name = seg_name(JID, 1)
+    w.kube.fail_pod_create(name, "Error creating: an older reason", OPEN + timedelta(seconds=5))
+    w.kube.fail_pod_create(name, "Error creating: " + QUOTA, OPEN + timedelta(seconds=40))
+    w.kube.job_events[name].append((OPEN + timedelta(seconds=50), "SuccessfulDelete", "noise"))
+    s = w.tick(OPEN + timedelta(minutes=1))
+    r = w.rec()
+    assert r.state == JobState.running and r.active_job == name
+    assert r.waiting_reason == "Error creating: " + QUOTA  # the newest FailedCreate
+    assert s.errors == []  # a diagnosis, not an error
+
+
+def test_waiting_reason_from_unschedulable_pod(w: World) -> None:
+    submit(w.store)
+    w.tick(OPEN)
+    name = seg_name(JID, 1)
+    w.kube.unschedulable(name, NO_GPU + " " + "x" * 400)
+    w.tick(OPEN + timedelta(minutes=1))
+    reason = w.rec().waiting_reason
+    assert reason is not None and reason.startswith(NO_GPU) and len(reason) == 300
+
+
+def test_waiting_reason_cleared_when_running(w: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    submit(w.store)
+    w.tick(OPEN)
+    name = seg_name(JID, 1)
+    w.kube.unschedulable(name, NO_GPU)
+    w.tick(OPEN + timedelta(minutes=1))
+    assert w.rec().waiting_reason == NO_GPU
+
+    writes: list[str | None] = []
+    real_write = w.store.write_record
+    monkeypatch.setattr(w.store, "write_record",
+                        lambda rec: (writes.append(rec.waiting_reason), real_write(rec))[1])
+    w.tick(OPEN + timedelta(minutes=2))  # unchanged: never rewritten
+    assert writes == []
+
+    w.kube.set_phase(name, "running")
+    calls = len(w.kube.pod_issue_calls)
+    w.tick(OPEN + timedelta(minutes=3))
+    assert w.rec().waiting_reason is None and writes == [None]
+    assert len(w.kube.pod_issue_calls) == calls  # a running segment is not asked about
+
+    # it ends: a stopped (or finished) segment carries no waiting reason either
+    w.kube.set_phase(name, "pending")
+    w.tick(OPEN + timedelta(minutes=4))
+    assert w.rec().waiting_reason == NO_GPU
+    w.tick(STOP_AT)  # the window closes on a segment that never got a node
+    r = w.rec()
+    assert r.state == JobState.paused and r.active_job is None and r.waiting_reason is None
+
+
+def test_waiting_reason_cleared_when_cancelled(w: World) -> None:
+    submit(w.store)
+    w.tick(OPEN)
+    name = seg_name(JID, 1)
+    w.kube.fail_pod_create(name, QUOTA, OPEN)
+    w.tick(OPEN + timedelta(minutes=1))
+    assert w.rec().waiting_reason == QUOTA
+    w.kube.configmaps["lab-cancel"] = {JID: "now"}
+    w.tick(OPEN + timedelta(minutes=2))
+    r = w.rec()
+    assert r.state == JobState.cancelled and r.waiting_reason is None
+
+
+def test_pod_issue_errors_never_break_a_tick(w: World) -> None:
+    submit(w.store)
+    submit(w.store, JID2, minutes=1)
+    w.tick(OPEN)
+    w.kube.unschedulable(seg_name(JID, 1), NO_GPU)
+    w.tick(OPEN + timedelta(minutes=1))
+    assert w.rec().waiting_reason == NO_GPU
+    w.kube.pod_issue_error = KubeError(None, "connection reset")
+    s = w.tick(OPEN + timedelta(minutes=2))
+    assert s.errors == []  # a diagnostic that cannot be made is not news
+    assert w.rec().waiting_reason == NO_GPU  # kept: nothing new is known
+    assert w.rec(JID2).state == JobState.running
+    w.kube.pod_issue_error = None
+    w.kube.set_phase(seg_name(JID, 1), "running")
+    w.tick(OPEN + timedelta(minutes=3))
+    assert w.rec().waiting_reason is None
+
+
+def test_real_pod_issue_reads_the_pod_then_the_jobs_events(monkeypatch: pytest.MonkeyPatch
+                                                           ) -> None:
+    def pod(phase: str, *conds: tuple[str, str, str | None]) -> SimpleNamespace:
+        return SimpleNamespace(
+            metadata=SimpleNamespace(name="lab-p-x-s1-abcde"),
+            status=SimpleNamespace(phase=phase, conditions=[
+                SimpleNamespace(type=t, status=st, message=msg, reason="Unschedulable")
+                for t, st, msg in conds]))
+
+    def event(reason: str, message: str, *, last: datetime | None = None,
+              event_time: datetime | None = None) -> SimpleNamespace:
+        return SimpleNamespace(reason=reason, message=message, last_timestamp=last,
+                               event_time=event_time, first_timestamp=None,
+                               metadata=SimpleNamespace(creation_timestamp=None))
+
+    replies: dict[str, Any] = {"list_namespaced_pod": SimpleNamespace(items=[
+        pod("Pending", ("PodScheduled", "False", NO_GPU))])}
+    calls = _stub_kubernetes(monkeypatch, replies)
+    ops = kube_mod._RealKubeOps(object(), "ns1")
+    assert ops.pod_issue("lab-p-x-s1") == NO_GPU
+    assert calls == [("list_namespaced_pod", ("ns1",),
+                      {"label_selector": "job-name=lab-p-x-s1"})]
+
+    replies["list_namespaced_pod"] = SimpleNamespace(items=[
+        pod("Pending", ("PodScheduled", "True", None))])  # placed; pulling its image
+    assert ops.pod_issue("lab-p-x-s1") is None
+    replies["list_namespaced_pod"] = SimpleNamespace(items=[pod("Running")])
+    assert ops.pod_issue("lab-p-x-s1") is None
+
+    calls.clear()
+    replies["list_namespaced_pod"] = SimpleNamespace(items=[])
+    replies["list_namespaced_event"] = SimpleNamespace(items=[
+        event("FailedCreate", "older", last=OPEN),
+        event("FailedCreate", "Error creating: " + QUOTA, event_time=OPEN + timedelta(minutes=2)),
+        event("SuccessfulCreate", "newest but not a failure", last=OPEN + timedelta(minutes=5)),
+        event("FailedCreate", "middle", last=OPEN + timedelta(minutes=1)),
+    ])
+    assert ops.pod_issue("lab-p-x-s1") == "Error creating: " + QUOTA
+    assert calls[1] == ("list_namespaced_event", ("ns1",), {
+        "field_selector": "involvedObject.kind=Job,involvedObject.name=lab-p-x-s1"})
+
+    replies["list_namespaced_event"] = SimpleNamespace(items=[])
+    assert ops.pod_issue("lab-p-x-s1") is None
+    replies["list_namespaced_event"] = _ApiError(403, "Forbidden")
+    assert ops.pod_issue("lab-p-x-s1") is None  # errors -> None: a diagnostic never raises
+    replies["list_namespaced_pod"] = RuntimeError("connection reset")
+    assert ops.pod_issue("lab-p-x-s1") is None
+
+
 # ------------------------------------------------------------------------------ run_forever
 
 

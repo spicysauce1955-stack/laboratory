@@ -3473,6 +3473,7 @@ def _openshift_view(m: JobManifest) -> dict[str, Any] | None:
         "next_window_at": o.next_window_at,
         "volume_free_bytes": o.volume_free_bytes,
         "gpu_release_problems": gpu_release_problems(m),
+        "waiting_reason": o.waiting_reason,  # why no pod runs yet, in the cluster's words
     }
 
 

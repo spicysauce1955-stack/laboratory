@@ -9,7 +9,10 @@ A tick:
    Job's end with no record), and releases the GPUs of a segment that is over or being stopped;
 3. runs :func:`~lab.openshift.decide.decide` and applies it: ``Start`` creates the next segment
    Job, ``Stop`` deletes it, ``Finish`` writes the terminal record; then the paused reasons;
-4. deletes ``checkpoint/`` of jobs terminal for longer than ``LAB_OCP_CHECKPOINT_TTL_DAYS``.
+4. records why an active segment has no running pod (``waiting_reason``: a ``FailedCreate`` such
+   as "exceeded quota", or an unschedulable pod's "Insufficient nvidia.com/gpu") -- the cluster
+   says so only in its Events, and the lab would otherwise just show ``running``;
+5. deletes ``checkpoint/`` of jobs terminal for longer than ``LAB_OCP_CHECKPOINT_TTL_DAYS``.
 
 **GPU release is three-state and conservative** (:func:`release`): ``confirmed`` only once the
 segment's pods are verifiably gone; ``failed`` only for a definitive refusal of the delete;
@@ -72,6 +75,8 @@ _RETRYABLE_4XX = frozenset({408, 429})
 _STILL_RUNNING: frozenset[JobPhase] = frozenset({"pending", "running"})
 #: A listed Job in these phases may have pods holding GPUs (DeadlineExceeded pods still save).
 _MAY_HOLD_GPUS: frozenset[JobPhase] = frozenset({"pending", "running", "deadline_exceeded"})
+#: ``JobRecord.waiting_reason`` is the cluster's message cut to this length.
+WAITING_REASON_MAX = 300
 
 
 # ---------------------------------------------------------------- release
@@ -257,6 +262,8 @@ class Controller:
         elif sched_ok:
             out.errors.append("cancel list unreadable: nothing started or stopped this tick")
 
+        for jid in list(records):
+            self._update(records, jid, lambda r: self._diagnose(r, t), t)
         self._gc(records, t)
         self.last_tick_at = now
         return out
@@ -641,6 +648,30 @@ class Controller:
     def _finish(self, rec: JobRecord, action: Finish, t: _Tick) -> None:
         if rec.state not in TERMINAL:
             self._terminal(rec, action.state, action.reason, t)
+
+    # ------------------------------------------------------------------ diagnose
+
+    def _diagnose(self, rec: JobRecord, t: _Tick) -> None:
+        """Set ``waiting_reason``: why the active segment has no running pod (R31b). Asked only
+        of a segment whose Job is listed without a ready pod; cleared once it runs, is being
+        stopped, or ends. Runs after this tick's decisions, so it sees the record they left. A
+        question that cannot be answered keeps the last answer (no news), and never raises."""
+        name = rec.active_job
+        if name is None or rec.state in TERMINAL or rec.release_started_at is not None:
+            rec.waiting_reason = None
+            return
+        if t.listed is None:
+            return  # the Jobs could not be listed this tick
+        phase = next((k.phase for k in t.listed.get(rec.job_id, []) if k.name == name), None)
+        if phase != "pending":
+            # running; or over (its release is under way); or created after the listing
+            rec.waiting_reason = None
+            return
+        try:
+            issue = self.kube.pod_issue(name)
+        except Exception:  # noqa: BLE001 — pod_issue never raises by contract; a breach is no news
+            return
+        rec.waiting_reason = issue[:WAITING_REASON_MAX] if issue else None
 
     # ------------------------------------------------------------------ GC
 

@@ -72,6 +72,14 @@ class KubeOps(Protocol):
         """A ``Warning`` Event on the Job (``uid``, when known, pins this very object)."""
         ...
 
+    def pod_issue(self, job_name: str) -> str | None:
+        """Why the Job has no running pod, as the cluster words it: a Pending pod's
+        ``PodScheduled=False`` message (``0/12 nodes are available: 12 Insufficient
+        nvidia.com/gpu``), or -- no pod at all -- the newest ``FailedCreate`` Event on the Job
+        (``exceeded quota: ...``). ``None`` otherwise, and on any error: a diagnostic never
+        raises."""
+        ...
+
 
 # ---------------------------------------------------------------- pure mapping
 
@@ -134,6 +142,38 @@ def kube_error(exc: BaseException) -> KubeError:
         except (ValueError, TypeError, AttributeError):
             pass
     return KubeError(code, message[:500])
+
+
+def unschedulable_message(pod: Any) -> str | None:
+    """A ``Pending`` pod's ``PodScheduled=False`` message (its reason when it has none)."""
+    status = getattr(pod, "status", None)
+    if getattr(status, "phase", None) != "Pending":
+        return None
+    for c in getattr(status, "conditions", None) or []:
+        if getattr(c, "type", None) == "PodScheduled" and getattr(c, "status", None) == "False":
+            text = getattr(c, "message", None) or getattr(c, "reason", None)
+            return str(text) if text else "the pod cannot be scheduled"
+    return None
+
+
+def _event_time(ev: Any) -> datetime:
+    """When an Event last happened: ``lastTimestamp``, else ``eventTime`` (events.k8s.io), else
+    its first or creation time; the epoch when it carries none."""
+    meta = getattr(ev, "metadata", None)
+    for value in (getattr(ev, "last_timestamp", None), getattr(ev, "event_time", None),
+                  getattr(ev, "first_timestamp", None), getattr(meta, "creation_timestamp", None)):
+        if isinstance(value, datetime):
+            return value if value.tzinfo is not None else value.replace(tzinfo=UTC)
+    return datetime.min.replace(tzinfo=UTC)
+
+
+def newest_failed_create(events: Any) -> str | None:
+    """The message of the newest ``FailedCreate`` Event among ``events``."""
+    failed = [e for e in events or [] if getattr(e, "reason", None) == "FailedCreate"]
+    if not failed:
+        return None
+    newest = max(failed, key=_event_time)
+    return str(getattr(newest, "message", None) or "FailedCreate")
 
 
 # ---------------------------------------------------------------- the real client
@@ -239,6 +279,20 @@ class _RealKubeOps:
             self._core().create_namespaced_event(self.ns, body)
         except Exception as exc:
             raise kube_error(exc) from exc
+
+    def pod_issue(self, job_name: str) -> str | None:
+        try:
+            core = self._core()
+            pods = core.list_namespaced_pod(self.ns, label_selector=f"job-name={job_name}").items
+            if pods:
+                return next((m for p in pods if (m := unschedulable_message(p))), None)
+            events = core.list_namespaced_event(
+                self.ns,
+                field_selector=f"involvedObject.kind=Job,involvedObject.name={job_name}",
+            ).items
+            return newest_failed_create(events)
+        except Exception:  # noqa: BLE001 — a diagnostic never breaks the caller
+            return None
 
 
 # ---------------------------------------------------------------- the operator's calls

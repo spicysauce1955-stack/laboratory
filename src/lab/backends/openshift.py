@@ -141,6 +141,11 @@ def _opt_int(value: Any) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
+def _opt_str(value: Any, limit: int = 300) -> str | None:
+    """A non-empty string from the controller's record, capped; anything else is ``None``."""
+    return value[:limit] if isinstance(value, str) and value.strip() else None
+
+
 def _releases(raw: Any) -> list[GpuRelease]:
     out: list[GpuRelease] = []
     for item in raw or []:
@@ -342,6 +347,7 @@ class OpenShiftBackend:
             "checkpoint_bytes": _opt_int(rec.get("last_checkpoint_bytes")),
             "volume_free_bytes": _opt_int(rec.get("volume_free_bytes")),
             "gpu_release": _releases(rec.get("gpu_release")),
+            "waiting_reason": _opt_str(rec.get("waiting_reason")),
         })
 
     def _namespace_hint(self) -> str:
