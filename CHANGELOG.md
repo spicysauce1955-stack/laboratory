@@ -4,6 +4,20 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning is 
 breaks the surface in [`docs/COMPATIBILITY.md`](docs/COMPATIBILITY.md); MINOR may, and says so
 with a **BREAKING** entry and an upgrade note.
 
+## 0.14.0 (unreleased)
+
+### BREAKING (additive state) — read before upgrading
+
+- **New job state `paused`** (OpenShift backend: outside a GPU window, checkpointed, waiting for
+  the next one). It is **non-terminal**: `lab wait` lists it under `pending`. A caller that
+  enumerates states must learn it; treat an unrecognised state as non-terminal.
+- Additive models: `ResourceRequest.openshift`, `JobManifest.openshift` (runtime record with a
+  per-segment `gpu_release` outcome; an unrecognised outcome reads as `unknown`, never
+  `confirmed`) and an `openshift` block in the `lab status` view (`null` for other backends).
+  Legacy manifests still load.
+- Teardown and spend logic keys on `has_paid_teardown` / `is_unbilled`: an OpenShift job is never
+  flagged `teardown_unconfirmed` and is not counted as a paid machine.
+
 ## v0.13.0 — 2026-11-19
 
 `lab.search` ships, and the whole lab went through a review, a fix round, a local stress run and a

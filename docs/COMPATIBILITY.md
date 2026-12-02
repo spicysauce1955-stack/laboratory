@@ -36,6 +36,12 @@ upgrade note.
   were added in v0.7.0; a caller that treats "non-zero" as failure is unaffected, one that
   enumerates codes must learn them.
 
+  **Job state `paused` (v0.14.0)** is new and **non-terminal**: an OpenShift job outside its GPU
+  window is checkpointed and alive, and `lab wait` reports it under `pending`. A caller that
+  enumerates job states must learn it; treat any unrecognised state as non-terminal, never as
+  finished. The `openshift` block on `lab status` and the `openshift` manifest fields are additive
+  (`null` / absent on other backends and on older manifests).
+
   The console script's target changed from `lab.cli:app` to `lab.cli:main` (event-ledger work):
   `main()` wraps the typer `app` to record usage errors and crashes to the event ledger before
   exiting. Frozen means the `lab` command's names, flags and exit codes — not this import path.

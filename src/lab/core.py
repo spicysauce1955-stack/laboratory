@@ -2778,7 +2778,7 @@ class Lab:
                 m
                 for m in ms
                 if m.status in _TERMINAL_STATES  # only terminal jobs can settle; pending never will
-                and m.backend.provisioner != "local"
+                and has_paid_teardown(m)
                 and m.teardown_status is None
             ]
 
@@ -2848,7 +2848,7 @@ class Lab:
             m.job_id
             for m in manifests
             if m.status in _TERMINAL_STATES
-            and m.backend.provisioner != "local"
+            and has_paid_teardown(m)
             and m.teardown_status is None
         ]
         return {
@@ -3190,6 +3190,29 @@ def _estimated_running_usd(m: JobManifest, state: str) -> float | None:
     return actual_cost(m.cost.hourly_usd, min(elapsed, pricing.live_ceiling_s(m)))
 
 
+def has_paid_teardown(m: JobManifest) -> bool:
+    """True only for a job whose machine the lab rents and must prove destroyed (skypilot).
+    Local and OpenShift jobs have nothing to tear down, so a null ``teardown_status`` is normal."""
+    return m.backend.provisioner == "skypilot"
+
+
+def _openshift_view(m: JobManifest) -> dict[str, Any] | None:
+    o = m.openshift
+    if o is None:
+        return None
+    return {
+        "segments": o.segments,
+        "run_seconds": o.run_seconds,
+        "gpu_seconds": o.gpu_seconds,
+        "paused_reason": o.paused_reason,
+        "next_window_at": o.next_window_at,
+        "volume_free_bytes": o.volume_free_bytes,
+        "gpu_release_problems": [
+            r.model_dump(mode="json") for r in o.gpu_release if r.outcome != "confirmed"
+        ],
+    }
+
+
 def _status_fields(
     m: JobManifest,
     *,
@@ -3250,7 +3273,7 @@ def _status_fields(
         # `cloud: "vast"`, as did a retried remote shard that ran locally carrying `cloud=do`).
         "placement": {
             "provisioner": m.backend.provisioner,
-            "cloud": None if m.backend.provisioner == "local" else (m.resources.cloud or "vast"),
+            "cloud": (m.resources.cloud or "vast") if has_paid_teardown(m) else None,
             "machine_type": m.backend.machine_type,
             "region": m.backend.region,
             "zone": m.backend.zone,
@@ -3269,6 +3292,7 @@ def _status_fields(
             "diff_ref": m.code.diff_ref,
         },
         "mirrored": mirrored,  # True = read from the scheduler mirror; may be a tick stale
+        "openshift": _openshift_view(m),
     }
 
 

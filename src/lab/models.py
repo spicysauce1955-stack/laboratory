@@ -24,6 +24,46 @@ class JobState(str, Enum):
     cancelled = "cancelled"
     timed_out = "timed_out"
     preempted = "preempted"  # spot instance reclaimed mid-run (retryable, not a failure)
+    # OpenShift only: outside a GPU window, checkpointed and waiting for the next one. NON-terminal
+    # (the job is alive and will resume); a caller must treat it as "still pending".
+    paused = "paused"
+
+
+class OpenShiftRequest(BaseModel):
+    """What an OpenShift job asks for beyond the generic resources (additive; None elsewhere)."""
+
+    mounts: list[str] = Field(default_factory=list)
+    secret_env: list[str] = Field(default_factory=list)  # names only — never values (FR-J1)
+    expires: str | None = None
+
+
+class GpuRelease(BaseModel):
+    """Whether the GPU was confirmed handed back at the end of one run segment."""
+
+    segment: int
+    at: datetime
+    outcome: Literal["confirmed", "failed", "unknown"]
+    detail: str | None = None
+
+    @field_validator("outcome", mode="before")
+    @classmethod
+    def _unrecognised_is_unknown(cls, v: Any) -> Any:
+        # An outcome we cannot read must never read as success.
+        return v if v in ("confirmed", "failed", "unknown") else "unknown"
+
+
+class OpenShiftRuntime(BaseModel):
+    """Runtime record of an OpenShift job across its GPU-window segments."""
+
+    namespace: str
+    segments: int = 0
+    run_seconds: float = 0.0
+    gpu_seconds: float = 0.0
+    paused_reason: str | None = None
+    next_window_at: datetime | None = None
+    checkpoint_bytes: int | None = None
+    volume_free_bytes: int | None = None
+    gpu_release: list[GpuRelease] = Field(default_factory=list)
 
 
 class ResourceRequest(BaseModel):
@@ -32,6 +72,7 @@ class ResourceRequest(BaseModel):
     memory: str | None = None  # e.g. "32GB"
     disk_size: int | None = None  # boot/attached volume size in GB (skypilot; DO volume size)
     accelerators: str | None = None  # SkyPilot accelerator spec, sky-catalog name e.g. "RTX4090:1" (remote)
+    openshift: OpenShiftRequest | None = None
     cloud: str | None = None  # SkyPilot cloud: "vast" (default) | "do" | "gcp"; None -> "vast"
     region: str | None = None  # pin the cloud region, e.g. "europe-west1"; None -> optimizer picks
     zone: str | None = None  # pin the zone, e.g. "europe-west1-b"; implies its region
@@ -176,6 +217,7 @@ class JobManifest(BaseModel):
     exit_code: int | None = None
     end_reason: str | None = None
     cost: CostInfo | None = None  # FR-I2
+    openshift: OpenShiftRuntime | None = None  # None for every other backend and legacy manifests
     # FR-C2 leak detection. "succeeded" = the machine is confirmed gone. "failed" = the
     # destroy was definitively refused, a real leak, `lab wait` exits 3. "unknown" = the
     # outcome could not be read and nothing could verify it — exits 6, go check the
