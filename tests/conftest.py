@@ -127,7 +127,7 @@ def pytest_configure(config: pytest.Config) -> None:
 
     for _mod, _names in ((_kube, ("real_kube_ops", "api_client", "admin_ops")),
                          (_ocp_client, ("default_client", "cancel_via_api",
-                                        "cancel_via_api_detailed"))):
+                                        "cancel_via_api_detailed", "client_for_job"))):
         for _n in _names:
             _UNGUARDED.setdefault(f"{_mod.__name__}.{_n}", getattr(_mod, _n))
     _kube.real_kube_ops = _no_real_client  # type: ignore[assignment]
@@ -137,6 +137,7 @@ def pytest_configure(config: pytest.Config) -> None:
     _ocp_client.default_client = _no_real_client  # type: ignore[assignment]
     _ocp_client.cancel_via_api = _no_real_client  # type: ignore[assignment]
     _ocp_client.cancel_via_api_detailed = _no_real_client  # type: ignore[assignment]
+    _ocp_client.client_for_job = _no_real_client  # type: ignore[assignment]
     _real_r2_init = _R2Store.__init__
 
     def _r2_fakes_only(self, endpoint, bucket="lab-artifacts", client=None):  # type: ignore[no-untyped-def]
@@ -241,6 +242,7 @@ def _no_real_cloud_clients(monkeypatch, request: pytest.FixtureRequest):
     monkeypatch.setattr("lab.openshift.client.default_client", _refuse_controller)
     monkeypatch.setattr("lab.openshift.client.cancel_via_api", _refuse_controller)
     monkeypatch.setattr("lab.openshift.client.cancel_via_api_detailed", _refuse_controller)
+    monkeypatch.setattr("lab.openshift.client.client_for_job", _refuse_controller)
 
 
 @pytest.fixture(scope="module")
@@ -252,6 +254,13 @@ def live_module(request: pytest.FixtureRequest) -> Iterator[None]:
     with pytest.MonkeyPatch.context() as mp:
         live_settings.open_live(mp, request.node, _UNGUARDED)
         yield
+
+
+@pytest.fixture
+def real_ocp_cancel_via_api_detailed() -> Any:
+    """The real ``lab.openshift.client.cancel_via_api_detailed`` (see
+    :func:`real_ocp_default_client`): the test stubs every cluster call it reaches."""
+    return _UNGUARDED["lab.openshift.client.cancel_via_api_detailed"]
 
 
 @pytest.fixture

@@ -743,7 +743,9 @@ uv run lab submit --backend openshift --accelerators H100:2 --timeout 6h --expir
 ```
 
 - **Pin `LAB_OCP_CONTEXT`**; kubeconfig's current-context is machine-global. Operator commands
-  print `[lab] target: context ... namespace ...` — read it.
+  print `[lab] target: context ... namespace ...` — read it. A job's own commands (status, logs,
+  metrics, fetch, cancel) go to the context/API host recorded at submit and refuse if the
+  kubeconfig no longer reaches it.
 - A day range belongs to the day it **starts** on. The GPU cap per model is required (no cap = 0).
   No `--accelerators` = a CPU-only job, still windowed. `lab register` refuses openshift (a plain
   submit already waits for the window).

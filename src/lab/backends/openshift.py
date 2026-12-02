@@ -17,8 +17,17 @@ evidence.
 machine to tear down (``teardown_status`` stays ``None``, and :func:`lab.core.has_paid_teardown`
 is false), and GPU release is reported per segment in ``manifest.openshift.gpu_release``.
 
-``client_factory`` defaults to :func:`lab.openshift.client.default_client`, looked up **at call
-time**, so ``tests/conftest.py``'s refusal of it holds for every backend a test builds.
+**A job's commands go to the cluster it was submitted to** (I3). ``submit`` records the
+kubeconfig context and API host it used (``manifest.openshift.context``/``api_host``); every
+job-scoped call after that (status, logs, metrics, fetch, cancel) builds its client from them
+(:func:`lab.openshift.client.client_for_job`), and is refused when the kubeconfig no longer
+reaches that cluster -- never sent to whatever the current context points at now. A manifest
+from before these fields uses the current context, as it always did.
+
+``client_factory`` (the current context: submit, legacy jobs) defaults to
+:func:`lab.openshift.client.default_client` and ``job_client_factory`` to
+:func:`lab.openshift.client.client_for_job`, both looked up **at call time**, so
+``tests/conftest.py``'s refusal of them holds for every backend a test builds.
 """
 
 from __future__ import annotations
@@ -50,8 +59,15 @@ from lab.models import (
     OpenShiftRuntime,
 )
 from lab.openshift import client as ocp_client
-from lab.openshift.client import ControllerClient, ControllerError, ControllerUnavailable
-from lab.openshift.client import OcpAuthError, without_login_hint
+from lab.openshift.client import (
+    CancelResult,
+    ControllerClient,
+    ControllerError,
+    ControllerUnavailable,
+    JobTarget,
+    OcpAuthError,
+    without_login_hint,
+)
 from lab.store import TERMINAL_STATES, JobStore
 
 HOURLY_BASIS = "openshift internal (not billed)"
@@ -188,11 +204,14 @@ class OpenShiftBackend:
         repo: Path | None = None,
         *,
         client_factory: Callable[[], ControllerClient] | None = None,
+        job_client_factory: Callable[[str, JobTarget], ControllerClient] | None = None,
     ) -> None:
         self.store = JobStore(Path(home))
         self.repo = Path(repo) if repo else Path.cwd()
         self._factory = client_factory
+        self._job_factory = job_client_factory
         self._client: ControllerClient | None = None
+        self._job_clients: dict[JobTarget, ControllerClient] = {}
         self._warned: dict[tuple[str, str], float] = {}
         # Jobs whose latest status read found the controller unavailable: `lab status` does not
         # ask it again for the decoration (remote_last_log_line) in the same call.
@@ -206,15 +225,43 @@ class OpenShiftBackend:
             self._client = factory()
         return self._client
 
-    def _with_client(self, call: Callable[[ControllerClient], Any]) -> Any:
-        """``call(client)``. An auth error drops the client (and the cached controller token), so
-        the next call re-reads the kubeconfig: a fresh ``oc login`` mid-wait is picked up."""
+    @staticmethod
+    def _target(m: JobManifest) -> JobTarget | None:
+        """The cluster ``m`` was submitted to; ``None`` for a manifest that predates recording
+        it (the current context is used, as it always was)."""
+        o = m.openshift
+        if o is None or not o.context:
+            return None
+        return JobTarget(o.context, o.namespace, o.api_host or None)
+
+    def _job_ctl(self, job_id: str) -> ControllerClient:
+        target = self._target(self.store.read_manifest(job_id))
+        if target is None:
+            return self._ctl()
+        client = self._job_clients.get(target)
+        if client is None:
+            factory = self._job_factory or ocp_client.client_for_job
+            client = self._job_clients[target] = factory(job_id, target)
+        return client
+
+    def _with_client(self, call: Callable[[ControllerClient], Any],
+                     job_id: str | None = None) -> Any:
+        """``call(client)``: the client of the cluster ``job_id`` was submitted to, or the
+        current one (submit; a job with none recorded). An auth error drops the clients (and the
+        cached controller tokens), so the next call re-reads the kubeconfig: a fresh ``oc login``
+        mid-wait is picked up."""
         try:
-            return call(self._ctl())
+            return call(self._ctl() if job_id is None else self._job_ctl(job_id))
         except OcpAuthError:
             self._client = None
+            self._job_clients.clear()
             ocp_client.forget_token()
             raise
+
+    def _cancel_on_cluster(self, job_id: str, target: JobTarget | None) -> CancelResult:
+        if target is None:
+            return ocp_client.cancel_via_api_detailed(job_id)
+        return ocp_client.cancel_via_api_detailed(job_id, target=target)
 
     # ------------------------------------------------------------ submit
 
@@ -242,7 +289,10 @@ class OpenShiftBackend:
             raise  # KeyboardInterrupt and friends: recorded above, then on their way
         self.store.update_manifest(
             job_id,
-            openshift=OpenShiftRuntime(namespace=ctl.namespace),
+            # Where it went: every later command of this job goes back there (I3).
+            openshift=OpenShiftRuntime(namespace=ctl.namespace,
+                                       context=getattr(ctl, "context", None) or None,
+                                       api_host=getattr(ctl, "api_host", None) or None),
             cost=CostInfo(hourly_usd=0.0, compute_hourly_usd=0.0, hourly_basis=HOURLY_BASIS),
         )
         return job_id
@@ -263,15 +313,18 @@ class OpenShiftBackend:
             except ControllerError as absent:
                 if absent.status == 404:
                     raise lost from None  # definitively not accepted
-                raise ControllerUnavailable(f"{lost}; {self._cancel_in_doubt(spec.job_id)}"
+                raise ControllerUnavailable(f"{lost}; {self._cancel_in_doubt(ctl, spec.job_id)}"
                                             ) from None
             except Exception:  # noqa: BLE001 — unreadable: the spec may or may not have landed
-                raise ControllerUnavailable(f"{lost}; {self._cancel_in_doubt(spec.job_id)}"
+                raise ControllerUnavailable(f"{lost}; {self._cancel_in_doubt(ctl, spec.job_id)}"
                                             ) from None
 
-    def _cancel_in_doubt(self, job_id: str) -> str:
+    def _cancel_in_doubt(self, ctl: ControllerClient, job_id: str) -> str:
+        context = getattr(ctl, "context", None)
+        target = (JobTarget(context, ctl.namespace, getattr(ctl, "api_host", None) or None)
+                  if context else None)  # where the spec went, not wherever the context is now
         try:
-            outcome = ocp_client.cancel_via_api_detailed(job_id).outcome
+            outcome = self._cancel_on_cluster(job_id, target).outcome
         except Exception as exc:  # noqa: BLE001 — best effort; said, never raised
             return (f"the spec may have reached the controller and the job could not be marked "
                     f"cancelled ({type(exc).__name__}: {exc}); `lab reconcile` lists it if it runs")
@@ -399,7 +452,7 @@ class OpenShiftBackend:
         if m.status in _TERMINAL:
             return m.status
         try:
-            rec: dict[str, Any] = self._with_client(lambda c: c.record(job_id))
+            rec: dict[str, Any] = self._with_client(lambda c: c.record(job_id), job_id)
         except ControllerUnavailable as exc:
             self._unavailable.add(job_id)
             self._say(job_id, "unavailable", f"the OpenShift controller is unavailable ({exc}); "
@@ -491,7 +544,7 @@ class OpenShiftBackend:
             return None
         try:
             lines: list[str] = self._with_client(
-                lambda c: c.logs(job_id, _LAST_LINE_TAIL, timeout=_LAST_LINE_TIMEOUT_S))
+                lambda c: c.logs(job_id, _LAST_LINE_TAIL, timeout=_LAST_LINE_TIMEOUT_S), job_id)
         except Exception:  # noqa: BLE001 — decoration only; `status` already said what matters
             return None
         for line in reversed(lines):
@@ -508,7 +561,7 @@ class OpenShiftBackend:
         local = self.store.logs_path(job_id)
         if m.status in _TERMINAL and local.exists() and local.stat().st_size > 0:
             return tail_lines(local, tail)
-        lines: list[str] = self._with_client(lambda c: c.logs(job_id, tail))
+        lines: list[str] = self._with_client(lambda c: c.logs(job_id, tail), job_id)
         return lines
 
     def read_metrics(
@@ -520,7 +573,7 @@ class OpenShiftBackend:
             return read_points(local, names=names, since_step=since_step)
         wanted = list(names) if names is not None else None
         points: list[dict[str, Any]] = self._with_client(
-            lambda c: c.metrics(job_id, wanted, since_step)
+            lambda c: c.metrics(job_id, wanted, since_step), job_id
         )
         return points
 
@@ -538,7 +591,7 @@ class OpenShiftBackend:
         if m.status in _TERMINAL:
             self._cancel_live_record(m)
             return m.status
-        result = ocp_client.cancel_via_api_detailed(job_id)
+        result = self._cancel_on_cluster(job_id, self._target(m))
         # Re-read after the (up to a minute) round trip, so a status write in the meantime is
         # built on, not overwritten.
         cur = self.store.read_manifest(job_id)
@@ -573,7 +626,7 @@ class OpenShiftBackend:
         job_id = m.job_id
         try:
             rec: dict[str, Any] = self._with_client(
-                lambda c: c.record(job_id, timeout=_LIVE_RECORD_TIMEOUT_S))
+                lambda c: c.record(job_id, timeout=_LIVE_RECORD_TIMEOUT_S), job_id)
         except Exception as exc:  # noqa: BLE001 — best effort: said, never raised
             if not (isinstance(exc, ControllerError) and exc.status == 404):
                 reason = (without_login_hint(str(exc)) if isinstance(exc, LabError)
@@ -590,7 +643,7 @@ class OpenShiftBackend:
             pass  # a state this lab does not know: cancel -- what the user asked for
         theirs = str(raw)[:40]
         try:
-            result = ocp_client.cancel_via_api_detailed(job_id)
+            result = self._cancel_on_cluster(job_id, self._target(m))
         except Exception as exc:  # noqa: BLE001 — said; the local verdict stands either way
             print(f"[lab] {job_id}: already {m.status.value} here, but the controller's record "
                   f"is {theirs} and could not be cancelled ({type(exc).__name__}: {exc}); it may "
@@ -640,7 +693,7 @@ class OpenShiftBackend:
         """Set ``outputs_fetched_at`` when the controller's record of ``job_id`` is terminal."""
         try:
             rec: dict[str, Any] = self._with_client(
-                lambda c: c.record(job_id, timeout=_LIVE_RECORD_TIMEOUT_S))
+                lambda c: c.record(job_id, timeout=_LIVE_RECORD_TIMEOUT_S), job_id)
             ended = JobState(rec.get("state")) in _TERMINAL
         except Exception:  # noqa: BLE001 — unread: not recorded, and gc keeps the volume's copy
             return
@@ -653,7 +706,7 @@ class OpenShiftBackend:
 
     def _download_all(self, job_id: str, *, include_checkpoints: bool) -> None:
         listing: list[dict[str, Any]] = self._with_client(
-            lambda c: c.files(job_id, include_checkpoints)
+            lambda c: c.files(job_id, include_checkpoints), job_id
         )
         ckpt_bytes = sum(int(f.get("bytes") or 0) for f in listing
                          if str(f.get("path", "")).startswith("checkpoint/"))
@@ -672,7 +725,7 @@ class OpenShiftBackend:
             if dest.is_file() and want and sha256_file(dest) == want:
                 continue
             self._download_one(job_id, str(entry["path"]), dest, want)
-        lines: list[str] = self._with_client(lambda c: c.logs(job_id, None))
+        lines: list[str] = self._with_client(lambda c: c.logs(job_id, None), job_id)
         if lines:
             atomic_write_text(self.store.logs_path(job_id), "\n".join(lines) + "\n")
 
@@ -696,7 +749,7 @@ class OpenShiftBackend:
             os.close(fd)
             tmp = Path(tmp_name)
             try:
-                self._with_client(lambda c: c.download(job_id, remote, tmp))
+                self._with_client(lambda c: c.download(job_id, remote, tmp), job_id)
                 got = sha256_file(tmp)
                 if not want or got == want:
                     os.replace(tmp, dest)

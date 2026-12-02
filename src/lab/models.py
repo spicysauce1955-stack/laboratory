@@ -56,6 +56,11 @@ class OpenShiftRuntime(BaseModel):
     """Runtime record of an OpenShift job across its GPU-window segments."""
 
     namespace: str
+    # The kubeconfig context and API server host (host[:port], never a credential) the job was
+    # submitted through: its later commands go back there, and refuse when the kubeconfig no
+    # longer reaches it (I3). None on a manifest from before they were recorded.
+    context: str | None = None
+    api_host: str | None = None
     segments: int = 0
     run_seconds: float = 0.0
     gpu_seconds: float = 0.0

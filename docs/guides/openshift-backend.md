@@ -30,6 +30,13 @@ The kubeconfig's `current-context` is **machine-global**: any other tool or sess
 [lab] target: context <name> (<api host>), namespace <ns>
 ```
 
+A job remembers where it went: `submit` records the context, its API host and the namespace
+(`openshift.context` / `api_host` / `namespace` in the manifest), and the job's `status`, `logs`,
+`metrics`, `fetch` and `cancel` go back there whatever the current context says now. If the
+kubeconfig no longer reaches that cluster -- the context is gone, or now points at another API
+host -- they refuse, naming both hosts, rather than ask (or cancel on) the wrong one: fix the
+kubeconfig, or set `LAB_OCP_CONTEXT` to a context that points at the recorded host.
+
 Settings (all optional except as noted; `lab init` scaffolds them into `.env.example`):
 
 | Variable | Meaning |

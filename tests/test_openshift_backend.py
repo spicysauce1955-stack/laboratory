@@ -1721,3 +1721,147 @@ def test_status_view_shows_the_controllers_last_tick(tmp_path, monkeypatch):
     fake.records[JID] = _record(JID, "running", segments=1, started_at=T0.isoformat())
     view = job_status_view(tmp_path / "runs", tmp_path, JID)  # an older controller: no field
     assert view["openshift"]["controller_last_tick_at"] is None
+
+
+# ------------------------------------------------------------------ I3: the job's own cluster
+
+HOST_A = "api.a.example.com:6443"
+HOST_B = "api.b.example.com:6443"
+
+
+class _TargetedFake(FakeControllerClient):
+    """A controller client as the real factories build it: it knows its context and host."""
+
+    def __init__(self, context: str, api_host: str, namespace: str = NS) -> None:
+        super().__init__(namespace)
+        self.context, self.api_host = context, api_host
+
+
+def _stub_kubeconfig(monkeypatch: pytest.MonkeyPatch, hosts: dict[str, str],
+                     current: str | None = None) -> list[Any]:
+    """A kubeconfig whose contexts point at ``hosts``; returns the recorded CoreV1/BatchV1
+    calls (none may happen when the target is refused)."""
+    from lab.openshift import kube as kube_mod
+
+    calls = _stub_kubernetes(monkeypatch, {})
+    config = sys.modules["kubernetes.config"]
+    ctxs = [{"name": n, "context": {"cluster": n, "namespace": NS}} for n in hosts]
+    config.list_kube_config_contexts = (  # type: ignore[attr-defined]
+        lambda: (ctxs, next((c for c in ctxs if c["name"] == current), None)))
+    monkeypatch.setattr(kube_mod, "api_client", lambda *, context=None, in_cluster=False: _ns(
+        configuration=_ns(host=f"https://{hosts[context]}")))
+    return calls
+
+
+def test_submit_records_the_context_and_api_host_it_used(tmp_path, monkeypatch):
+    repo = make_repo(tmp_path, {"exp.py": "print(1)\n"})
+    monkeypatch.chdir(repo)
+    fake = _TargetedFake("ocp-a", HOST_A)
+    home = repo / "runs"
+    lab = Lab(backend=OpenShiftBackend(home, repo, client_factory=lambda: fake), repo=repo,
+              home=home)
+    _, res = resolve_backend_profile("openshift", ResourceRequest())
+    job_id = lab.submit(JobSpec(command="python exp.py", resources=res), preflight=False)
+    o = JobStore(home).read_manifest(job_id).openshift
+    assert (o.namespace, o.context, o.api_host) == (NS, "ocp-a", HOST_A)
+
+
+def test_job_scoped_calls_use_the_recorded_cluster_not_the_current_one(tmp_path):
+    """I3: `status`, `logs`, `metrics`, `fetch` of a job go to the cluster it was submitted to,
+    whatever the kubeconfig's current context (or LAB_OCP_NAMESPACE) says now."""
+    m = _ocp_manifest(status=JobState.running).model_copy(update={
+        "openshift": OpenShiftRuntime(namespace="ns-a", context="ocp-a", api_host=HOST_A)})
+    home = tmp_path / "runs"
+    JobStore(home).create(m)
+    current = _TargetedFake("ocp-b", HOST_B, namespace="ns-b")  # switched since the submit
+    theirs = _TargetedFake("ocp-a", HOST_A, namespace="ns-a")
+    theirs.records[JID] = _record(JID, "running")
+    theirs.log_lines[JID] = ["hello"]
+    theirs.points[JID] = [{"name": "loss", "value": 1.0, "step": 1}]
+    asked: list[tuple[str, Any]] = []
+    b = OpenShiftBackend(home, tmp_path, client_factory=lambda: current,
+                         job_client_factory=lambda jid, t: (asked.append((jid, t)), theirs)[1])
+    assert b.status(JID) is JobState.running
+    assert list(b.tail_logs(JID, 5)) == ["hello"]
+    assert b.read_metrics(JID) == theirs.points[JID]
+    assert current.calls == [] and "record" in theirs.calls
+    assert asked[0] == (JID, ocp_client.JobTarget("ocp-a", "ns-a", HOST_A))
+
+
+def test_cancel_refuses_when_the_recorded_context_now_points_elsewhere(
+    tmp_path, monkeypatch, real_ocp_cancel_via_api_detailed
+):
+    """I3: the context the job was submitted through now points at another cluster. A cancel
+    must not mark (or delete) anything on that one, and must not record a release it never
+    made: it refuses, naming both hosts and the fix."""
+    store, fake, b = _seeded(tmp_path, _ocp_manifest(status=JobState.running))
+    store.update_manifest(JID, openshift=OpenShiftRuntime(namespace=NS, context="ocp-a",
+                                                          api_host=HOST_A, segments=1))
+    before = store.read_manifest(JID)
+    calls = _stub_kubeconfig(monkeypatch, {"ocp-a": HOST_B})
+    monkeypatch.setattr(ocp_client, "cancel_via_api_detailed", real_ocp_cancel_via_api_detailed)
+    with pytest.raises(LabError) as e:
+        b.cancel(JID)
+    msg = str(e.value)
+    assert HOST_A in msg and HOST_B in msg and "ocp-a" in msg and "LAB_OCP_CONTEXT" in msg
+    assert calls == []  # no ConfigMap patch, no Job delete: the other cluster is untouched
+    after = store.read_manifest(JID)
+    assert after.status is JobState.running and after.openshift.gpu_release == []
+    assert after == before
+
+
+def test_cancel_refuses_when_the_recorded_context_is_gone(
+    tmp_path, monkeypatch, real_ocp_cancel_via_api_detailed
+):
+    store, fake, b = _seeded(tmp_path, _ocp_manifest(status=JobState.running))
+    store.update_manifest(JID, openshift=OpenShiftRuntime(namespace=NS, context="ocp-a",
+                                                          api_host=HOST_A))
+    calls = _stub_kubeconfig(monkeypatch, {"ocp-b": HOST_B}, current="ocp-b")
+    monkeypatch.setattr(ocp_client, "cancel_via_api_detailed", real_ocp_cancel_via_api_detailed)
+    with pytest.raises(LabError, match="no context 'ocp-a'"):
+        b.cancel(JID)
+    assert calls == [] and store.read_manifest(JID).status is JobState.running
+
+
+def test_cancel_follows_lab_ocp_context_to_the_recorded_host(
+    tmp_path, monkeypatch, real_ocp_cancel_via_api_detailed
+):
+    """The recorded context was renamed: LAB_OCP_CONTEXT naming one that points at the recorded
+    API host is the way out the refusal names -- and then the cancel goes there."""
+    store, fake, b = _seeded(tmp_path, _ocp_manifest(status=JobState.running))
+    store.update_manifest(JID, openshift=OpenShiftRuntime(namespace=NS, context="ocp-a",
+                                                          api_host=HOST_A))
+    calls = _stub_kubeconfig(monkeypatch, {"ocp-renamed": HOST_A, "ocp-b": HOST_B})
+    monkeypatch.setenv("LAB_OCP_CONTEXT", "ocp-renamed")
+    monkeypatch.setattr(ocp_client, "cancel_via_api_detailed", real_ocp_cancel_via_api_detailed)
+    sys.modules["kubernetes.client"].BatchV1Api = lambda api: _Recorder(  # type: ignore[attr-defined]
+        calls, {"list_namespaced_job": _ns(items=[])})
+    assert b.cancel(JID) is JobState.cancelled
+    assert calls[0][0] == "patch_namespaced_config_map" and calls[0][1][1] == NS
+
+
+def test_the_job_target_check_that_guards_every_job_scoped_call(tmp_path, monkeypatch):
+    """``job_api`` is what ``client_for_job`` (status/logs/metrics/fetch) and the cancel both
+    build their connection with: the recorded context if it still points at the recorded host,
+    else LAB_OCP_CONTEXT if that one does, else a refusal."""
+    target = ocp_client.JobTarget("ocp-a", NS, HOST_A)
+    _stub_kubeconfig(monkeypatch, {"ocp-a": HOST_B})
+    with pytest.raises(LabError, match="now points at"):
+        ocp_client.job_api(JID, target)
+    _stub_kubeconfig(monkeypatch, {"ocp-a": HOST_A, "ocp-b": HOST_B}, current="ocp-b")
+    ctx, api = ocp_client.job_api(JID, target)
+    assert ctx == "ocp-a" and ocp_client.api_host(api) == HOST_A
+    # no host recorded (unreadable at submit): the context alone is checked
+    assert ocp_client.job_api(JID, target._replace(api_host=None))[0] == "ocp-a"
+
+
+def test_a_legacy_manifest_without_a_recorded_context_uses_the_current_one(tmp_path,
+                                                                          monkeypatch):
+    store, fake, b = _seeded(tmp_path, _ocp_manifest(status=JobState.running))
+    assert store.read_manifest(JID).openshift.context is None
+    fake.records[JID] = _record(JID, "running")
+    assert b.status(JID) is JobState.running and "record" in fake.calls
+    asked: list[str] = []
+    monkeypatch.setattr(ocp_client, "cancel_via_api_detailed",
+                        lambda j: asked.append(j) or ocp_client.CancelResult("confirmed", ""))
+    assert b.cancel(JID) is JobState.cancelled and asked == [JID]

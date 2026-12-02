@@ -52,6 +52,12 @@ with a **BREAKING** entry and an upgrade note.
   three missed ticks and `lab status` shows `controller_last_tick_at`. A segment is started with
   the clock read again just before the create: a tick slowed past the minimum slice starts
   nothing, and the Job's deadline counts from that fresh time, never past `close - grace`.
+- **A job's commands go to the cluster it was submitted to.** `submit` records the kubeconfig
+  context and API host (`OpenShiftRuntime.context` / `api_host`); `status`, `logs`, `metrics`,
+  `fetch` and `cancel` use them and refuse when the kubeconfig no longer reaches that cluster,
+  instead of acting on whatever the machine-global current context points at (a cancel on the
+  wrong cluster used to read "confirmed"). `LAB_OCP_CONTEXT` naming a context that points at the
+  recorded host is accepted. Older manifests keep the old behaviour.
 
 ## v0.13.0 — 2026-11-19
 

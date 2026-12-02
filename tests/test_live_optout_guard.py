@@ -16,7 +16,7 @@ from lab.openshift import client, kube
 
 def test_unmarked_test_cannot_build_a_real_kube_client() -> None:
     for fn in (kube.real_kube_ops, kube.api_client, kube.admin_ops, client.default_client,
-               client.cancel_via_api, client.cancel_via_api_detailed):
+               client.cancel_via_api, client.cancel_via_api_detailed, client.client_for_job):
         with pytest.raises(AssertionError, match="real"):
             fn("ns")  # type: ignore[call-arg]
 

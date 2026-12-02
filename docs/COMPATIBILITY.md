@@ -76,6 +76,10 @@ upgrade note.
   `/healthz` answers 503 (`{"ok": false, "reason": "tick stale", ...}`) once its tick loop has
   stalled; the `lab status` `openshift` block gains `controller_last_tick_at` (`null` from an
   older controller).
+  `OpenShiftRuntime.context` / `api_host` (additive, `null` on older manifests) record the
+  kubeconfig context and API host a job was submitted through; that job's `status`, `logs`,
+  `metrics`, `fetch` and `cancel` use them, and refuse (an error naming both hosts) when the
+  kubeconfig no longer reaches that cluster. Older manifests keep using the current context.
 
   The console script's target changed from `lab.cli:app` to `lab.cli:main` (event-ledger work):
   `main()` wraps the typer `app` to record usage errors and crashes to the event ledger before

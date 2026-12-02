@@ -727,12 +727,18 @@ class ControllerClient:
     the one ``LAB_OCP_TRANSPORT`` picks."""
 
     def __init__(self, api: Any, namespace: str, token: str, *,
-                 transport: Transport | None = None) -> None:
+                 transport: Transport | None = None, context: str | None = None,
+                 api_host: str = "") -> None:
         self.api = api
         self.namespace = namespace
         self._token = token
         self.transport: Transport = (transport if transport is not None
                                      else ProxyTransport(api, namespace))
+        # Where this client goes: the kubeconfig context it was built from (``None``: unknown)
+        # and the API server's host. A submit records both, so the job's later commands go
+        # back to the same cluster (I3).
+        self.context = context
+        self.api_host = api_host
 
     def __repr__(self) -> str:  # never the token
         return (f"ControllerClient(namespace={self.namespace!r}, "
@@ -1020,10 +1026,7 @@ def cluster_host(context: str | None) -> str:
     return api_host(_api(context))
 
 
-def _api(context: str | None) -> Any:
-    """The kubeconfig's ApiClient. A missing kubeconfig or context means "not logged in"."""
-    from lab.openshift import kube
-
+def _require_extra() -> None:
     try:
         import kubernetes  # noqa: F401 — only to say which extra is missing
     except ImportError:
@@ -1032,6 +1035,13 @@ def _api(context: str | None) -> Any:
             'uv add "laboratory[openshift] @ git+https://github.com/spicysauce1955-stack/'
             'laboratory@vX.Y.Z"'
         ) from None
+
+
+def _api(context: str | None) -> Any:
+    """The kubeconfig's ApiClient. A missing kubeconfig or context means "not logged in"."""
+    from lab.openshift import kube
+
+    _require_extra()
     try:
         return kube.api_client(context=context)
     except Exception as exc:  # noqa: BLE001 — ConfigException, FileNotFoundError, ...
@@ -1095,21 +1105,84 @@ def controller_client(api: Any, namespace: str) -> ControllerClient:
     return ControllerClient(api, namespace, read_token(api, namespace), transport=transport)
 
 
-def default_client() -> ControllerClient:
-    """A client over the researcher's kubeconfig (``LAB_OCP_CONTEXT``, else the current one) and
-    namespace (``LAB_OCP_NAMESPACE``, else the context's), on the transport ``LAB_OCP_TRANSPORT``
-    picks (default: port-forward). The controller token is read from its Secret once per process
-    and cached; it is never logged."""
-    kind = transport_kind()  # a bad value fails before the kubeconfig is even read
-    context = ocp_context()
-    api = _api(context)
-    namespace = ocp_namespace(context)
+def _client_on(api: Any, context: str | None, namespace: str, kind: str) -> ControllerClient:
     key = (context, namespace)
     token = _TOKENS.get(key)
     if token is None:
         token = _TOKENS[key] = read_token(api, namespace)
-    return ControllerClient(api, namespace, token,
-                            transport=make_transport(api, namespace, kind))
+    return ControllerClient(api, namespace, token, transport=make_transport(api, namespace, kind),
+                            context=context, api_host=api_host(api))
+
+
+def default_client() -> ControllerClient:
+    """A client over the researcher's kubeconfig (``LAB_OCP_CONTEXT``, else the current one,
+    pinned by name) and namespace (``LAB_OCP_NAMESPACE``, else the context's), on the transport
+    ``LAB_OCP_TRANSPORT`` picks (default: port-forward). The controller token is read from its
+    Secret once per process and cached; it is never logged. It knows its ``context`` and
+    ``api_host``: a submit records them for the job's later commands (:func:`client_for_job`)."""
+    kind = transport_kind()  # a bad value fails before the kubeconfig is even read
+    context = ocp_context() or current_context()
+    api = _api(context)
+    return _client_on(api, context, ocp_namespace(context), kind)
+
+
+class JobTarget(NamedTuple):
+    """The cluster a job was submitted to, as its manifest recorded it (I3)."""
+
+    context: str
+    namespace: str
+    api_host: str | None
+
+
+def _kube_context_names() -> set[str]:
+    _require_extra()
+    from kubernetes import config
+
+    try:
+        contexts, _active = config.list_kube_config_contexts()
+    except Exception as exc:  # noqa: BLE001 — ConfigException and friends
+        raise OcpAuthError(f"cannot read the kubeconfig ({type(exc).__name__})") from None
+    return {str(c.get("name")) for c in contexts or [] if c.get("name")}
+
+
+def job_api(job_id: str, target: JobTarget) -> tuple[str, Any]:
+    """``(context, ApiClient)`` for the cluster ``job_id`` was submitted to: the recorded
+    context if it is still in the kubeconfig and still points at the recorded API host, else
+    ``LAB_OCP_CONTEXT`` if that one does. Anything else is refused (:class:`LabError`) before any
+    call is made: a job-scoped command -- a cancel above all -- must never act on whatever
+    cluster the machine-global current context points at now (R29/I3). With no host recorded
+    the context alone is checked."""
+    want = target.api_host or ""
+    candidates = [target.context]
+    override = ocp_context()
+    if override and override != target.context:
+        candidates.append(override)
+    names = _kube_context_names()
+    why: list[str] = []
+    for ctx in candidates:
+        if ctx not in names:
+            why.append(f"your kubeconfig has no context {ctx!r}")
+            continue
+        api = _api(ctx)
+        host = api_host(api)
+        if want and host != want:
+            why.append(f"your kubeconfig context {ctx!r} now points at {host or 'an unknown host'}")
+            continue
+        return ctx, api
+    raise LabError(
+        f"job {job_id} was submitted to {want or 'a cluster'} through kubeconfig context "
+        f"{target.context!r}, namespace {target.namespace}; {'; '.join(why)} -- fix the "
+        f"kubeconfig, or set LAB_OCP_CONTEXT to a context that points at "
+        f"{want or 'that cluster'}"
+    )
+
+
+def client_for_job(job_id: str, target: JobTarget) -> ControllerClient:
+    """A controller client for the cluster and namespace ``job_id`` was submitted to
+    (:func:`job_api` checks it), on the transport ``LAB_OCP_TRANSPORT`` picks."""
+    kind = transport_kind()
+    context, api = job_api(job_id, target)
+    return _client_on(api, context, target.namespace, kind)
 
 
 # ---------------------------------------------------------------- preflight helpers
@@ -1281,9 +1354,14 @@ def _worst(outcomes: Iterable[ReleaseOutcome]) -> ReleaseOutcome:
     return "confirmed"
 
 
-def cancel_via_api_detailed(job_id: str) -> CancelResult:
-    """Cancel ``job_id`` through the Kubernetes API with the researcher's kubeconfig
-    (``LAB_OCP_CONTEXT``/``LAB_OCP_NAMESPACE``): :func:`cancel_on_cluster`."""
+def cancel_via_api_detailed(job_id: str, *, target: JobTarget | None = None) -> CancelResult:
+    """Cancel ``job_id`` through the Kubernetes API (:func:`cancel_on_cluster`): on the cluster
+    and namespace it was submitted to when ``target`` is given (refused, before anything is
+    written, when the kubeconfig no longer reaches it: :func:`job_api`), else with the
+    researcher's kubeconfig (``LAB_OCP_CONTEXT``/``LAB_OCP_NAMESPACE``)."""
+    if target is not None:
+        _context, api = job_api(job_id, target)
+        return cancel_on_cluster(api, target.namespace, job_id)
     context = ocp_context()
     api = _api(context)
     return cancel_on_cluster(api, ocp_namespace(context), job_id)
