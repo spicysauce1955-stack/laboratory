@@ -145,3 +145,36 @@ def test_configmap_roundtrip_and_missing_is_none() -> None:
     assert back == s
     assert schedule_from_configmap({}) is None
     assert schedule_from_configmap({"tz": "", "windows": ""}) is None
+
+
+@pytest.mark.parametrize(
+    "text", ["00:00-24:00", "mon-sun 20:00-08:00, mon-sun 08:00-20:00"]
+)
+def test_always_open_is_not_truncated(text: str) -> None:
+    s = Schedule(tz="Europe/Berlin", ranges=parse_ranges(text), gpu_caps={})
+    iv = open_interval(s, NOW)
+    assert iv is not None and iv.close_at >= NOW + timedelta(days=365)
+    assert next_open(s, NOW) is None
+
+
+def test_dangling_day_item_rejected() -> None:
+    with pytest.raises(ValueError):
+        parse_ranges("sat, 20:00-08:00")
+
+
+def test_unknown_tz_rejected() -> None:
+    with pytest.raises(ValueError):
+        Schedule(tz="Mars/Olympus", ranges=[], gpu_caps={})
+
+
+def test_open_interval_is_fast() -> None:
+    import time as _t
+
+    s = Schedule(
+        tz="Europe/Berlin",
+        ranges=parse_ranges("mon-fri 20:00-08:00, sat 00:00-24:00, sun 06:00-22:00"),
+        gpu_caps={},
+    )
+    t0 = _t.perf_counter()
+    open_interval(s, NOW)
+    assert _t.perf_counter() - t0 < 0.05

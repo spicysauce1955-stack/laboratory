@@ -13,10 +13,11 @@ from datetime import UTC, date, datetime, time, timedelta
 from typing import NamedTuple
 from zoneinfo import ZoneInfo
 
-from pydantic import BaseModel, model_validator
+from pydantic import BaseModel, field_validator, model_validator
 
 _DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
-_HORIZON_DAYS = 8
+_LOOKBACK_DAYS = 8
+HORIZON_DAYS = 366  # lookahead; an interval open at this edge is clamped to it
 _MIDNIGHT = time(0, 0)
 
 
@@ -39,6 +40,15 @@ class Schedule(BaseModel):
     ranges: list[WindowRange]
     gpu_caps: dict[str, int]
     grace_s: int = 600
+
+    @field_validator("tz")
+    @classmethod
+    def _check_tz(cls, v: str) -> str:
+        try:
+            ZoneInfo(v)
+        except (ValueError, KeyError, OSError):
+            raise ValueError(f"unknown IANA timezone {v!r}") from None
+        return v
 
     @property
     def min_slice_s(self) -> int:
@@ -96,6 +106,8 @@ def parse_ranges(text: str) -> list[WindowRange]:
                 pending.extend(_parse_days(tok))
                 continue
             raise ValueError(f"bad window item {raw.strip()!r}")
+        if pending and not m["days"]:
+            raise ValueError("day list without a time range")
         days = pending + (_parse_days(m["days"]) if m["days"] else [])
         pending = []
         a, _, b = m["t"].partition("-")
@@ -159,8 +171,9 @@ def _local_to_utc(naive: datetime, tz: ZoneInfo) -> datetime:
 def _expand(s: Schedule, now: datetime) -> list[Interval]:
     tz = ZoneInfo(s.tz)
     today: date = now.astimezone(tz).date()
+    edge = _local_to_utc(datetime.combine(today + timedelta(days=HORIZON_DAYS + 1), _MIDNIGHT), tz)
     ivs: list[Interval] = []
-    for off in range(-_HORIZON_DAYS, _HORIZON_DAYS + 1):
+    for off in range(-_LOOKBACK_DAYS, HORIZON_DAYS + 1):
         d = today + timedelta(days=off)
         for r in s.ranges:
             if r.days is not None and d.weekday() not in r.days:
@@ -169,7 +182,7 @@ def _expand(s: Schedule, now: datetime) -> list[Interval]:
             ivs.append(
                 Interval(
                     _local_to_utc(datetime.combine(d, r.start), tz),
-                    _local_to_utc(datetime.combine(end_day, r.end), tz),
+                    min(_local_to_utc(datetime.combine(end_day, r.end), tz), edge),
                 )
             )
     return ivs
@@ -188,7 +201,12 @@ def _merged(s: Schedule, now: datetime) -> list[Interval]:
 
 
 def open_interval(s: Schedule, now: datetime) -> Interval | None:
-    """The merged interval containing ``now`` (open_at <= now < close_at), else None."""
+    """The merged interval containing ``now`` (open_at <= now < close_at), else None.
+
+    Ranges are expanded over 8 days back and ``HORIZON_DAYS`` ahead. ``close_at`` is always a
+    finite datetime: for a continuously-open schedule it is the lookahead edge (~a year out),
+    not a real closing time.
+    """
     if now.tzinfo is None:
         raise ValueError("open_interval requires a tz-aware datetime")
     for iv in _merged(s, now):
@@ -198,7 +216,10 @@ def open_interval(s: Schedule, now: datetime) -> Interval | None:
 
 
 def next_open(s: Schedule, now: datetime) -> datetime | None:
-    """The next instant after ``now`` at which a merged interval opens; None if no ranges."""
+    """The first opening strictly after ``now``.
+
+    ``None`` means no opening within the horizon: no ranges at all, or continuously open.
+    """
     if now.tzinfo is None:
         raise ValueError("next_open requires a tz-aware datetime")
     for iv in _merged(s, now):
