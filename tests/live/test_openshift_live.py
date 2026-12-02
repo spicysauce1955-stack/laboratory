@@ -157,6 +157,9 @@ def project(own_the_namespace: None, tmp_path_factory: pytest.TempPathFactory) -
     wheels = root / "wheels"
     run(["uv", "build", "--wheel", "--out-dir", str(wheels), str(REPO)], cwd=REPO)
     [wheel] = sorted(wheels.glob("laboratory-*.whl"))
+    # uv writes `wheels/.gitignore` containing `*`: left in place, `git add -A` never commits the
+    # wheel and the submit bundle (committed files only) ships without it (live run 4).
+    (wheels / ".gitignore").unlink(missing_ok=True)
     (root / "pyproject.toml").write_text(
         "[project]\n"
         'name = "ocp-live-probe"\n'
@@ -176,6 +179,9 @@ def project(own_the_namespace: None, tmp_path_factory: pytest.TempPathFactory) -
     run(["git", "add", "-A"], cwd=root)
     run(["git", "-c", "user.email=lab-live@example.invalid", "-c", "user.name=lab live test",
          "commit", "-qm", "throwaway project for the live OpenShift test"], cwd=root)
+    tracked = subprocess.run(["git", "ls-files", "wheels/"], cwd=root, capture_output=True,
+                             text=True, check=True).stdout.split()
+    assert f"wheels/{wheel.name}" in tracked, f"the wheel is not committed: {tracked}"
     _project[:] = [root]
     try:
         yield root
@@ -215,6 +221,31 @@ def wait_for(pred: Any, what: str, timeout_s: float, every: float = 10.0) -> Any
     raise AssertionError(f"timed out after {timeout_s:.0f}s waiting for {what}")
 
 
+def wait_state(job_id: str, wanted: frozenset[str], what: str, timeout_s: float,
+               every: float = 10.0) -> dict[str, Any]:
+    """Wait for the job to read one of `wanted`; fail at once, with the reason and the log tail,
+    when it reaches a terminal state that is not wanted (instead of waiting out the timeout)."""
+    seen: dict[str, Any] = {}
+
+    def reached() -> Any:
+        seen.clear()
+        seen.update(state(job_id))
+        st = seen.get("state")
+        if st in wanted:
+            return seen
+        if st in TERMINAL:
+            logs = lab("logs", job_id, check=False)
+            raw = logs.get("_raw") if "_raw" in logs else json.dumps(logs, indent=1)
+            tail = "\n".join(str(raw).splitlines()[-30:])
+            raise AssertionError(
+                f"job {job_id} reached {st!r} while waiting for {what}: "
+                f"end_reason={seen.get('end_reason')!r} "
+                f"last_log_line={seen.get('last_log_line')!r}\n--- lab logs (tail) ---\n{tail}")
+        return None
+
+    return dict(wait_for(reached, what, timeout_s))
+
+
 def submit(extra: str) -> str:
     args = ["submit", "--backend", "openshift", "--timeout", "1h", "--expires", "1d",
             "-c", f"uv run python {EXPERIMENT} {extra}"]
@@ -244,9 +275,9 @@ def test_pause_at_close_resume_then_succeed(ns: str, apis: tuple[Any, Any], proj
     job = submit("n=1800 resume_extra=5")
     jobs.append(job)
 
-    wait_for(lambda: state(job).get("state") == "running", "running", 600)
-    paused = wait_for(lambda: state(job).get("state") == "paused" and state(job), "paused",
-                      (close - datetime.now(UTC)).total_seconds() + 180)
+    wait_state(job, frozenset({"running"}), "running", 600)
+    paused = wait_state(job, frozenset({"paused"}), "paused",
+                        (close - datetime.now(UTC)).total_seconds() + 180)
     assert paused["openshift"]["paused_reason"] == "window_closed"
     assert datetime.now(UTC) < close + timedelta(minutes=2)
     assert lab_pods(core, ns) == [], "a lab pod outlived the window close"
@@ -255,12 +286,13 @@ def test_pause_at_close_resume_then_succeed(ns: str, apis: tuple[Any, Any], proj
     def second_segment() -> Any:
         st = state(job)
         seg = (st.get("openshift") or {}).get("segments")
+        if st.get("state") in TERMINAL and st.get("state") != "succeeded":
+            wait_state(job, frozenset({"succeeded"}), "segment 2", 1)  # raises with the detail
         return st if (st.get("state") == "running" or st.get("state") in TERMINAL) and seg == 2 \
             else None
 
     assert second_segment() or wait_for(second_segment, "segment 2", 300)
-    done = wait_for(lambda: state(job).get("state") in ("succeeded", "failed", "timed_out")
-                    and state(job), "a final state", 900)
+    done = wait_state(job, frozenset({"succeeded"}), "a final state", 900)
     assert done["state"] == "succeeded", done.get("end_reason")
     assert done["openshift"]["segments"] == 2
     assert done["openshift"]["gpu_release_problems"] == []
@@ -282,7 +314,12 @@ def test_pods_gone_by_close_with_the_controller_down(ns: str, apis: tuple[Any, A
     job = submit("n=1800")
     jobs.append(job)
     try:
-        wait_for(lambda: pods_of(core, ns, job), "a segment pod", 600)
+        wait_state(job, frozenset({"running"}), "running", 600)
+        # Running is not started: the entrypoint must have logged a step, or closing the window
+        # with the controller down proves nothing about a segment that never began.
+        wait_for(lambda: "count" in json.dumps(lab("metrics", job, check=False)),
+                 "the entrypoint's first step", 300)
+        assert pods_of(core, ns, job), "running job has no segment pod"
         apps.patch_namespaced_deployment_scale(
             "lab-controller", ns, {"spec": {"replicas": 0}})
         wait_for(lambda: close <= datetime.now(UTC), "the window close", 900, every=5)
@@ -291,3 +328,6 @@ def test_pods_gone_by_close_with_the_controller_down(ns: str, apis: tuple[Any, A
     finally:
         apps.patch_namespaced_deployment_scale(
             "lab-controller", ns, {"spec": {"replicas": replicas}})
+    # The wrapper saved at the close with no controller running: the job reads paused, not failed.
+    paused = wait_state(job, frozenset({"paused"}), "paused after the close", 300)
+    assert paused["state"] != "failed"
