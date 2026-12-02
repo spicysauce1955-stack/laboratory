@@ -421,6 +421,176 @@ def test_checkpoint_gc_after_ttl(w: World) -> None:
     assert (w.store.job_dir(JID2) / "checkpoint" / "sub" / "state.pt").exists()
 
 
+# ------------------------------------------------------------------------------ F7: workspaces
+
+#: What a finished job keeps on the volume: its results, logs, records, spec, bundle and
+#: checkpoint (removed by the TTL, as before). Only ``venv/`` and ``code/`` go.
+KEPT = ("run/results.csv", "checkpoint/state.pt", "logs.txt", "segments.jsonl", "spec.json",
+        "state.json", "code.tar.gz")
+
+
+def make_workspace(store: VolumeStore, jid: str = JID) -> Path:
+    """What a segment pod leaves in its job directory: ``code/`` (the extracted bundle), ``venv/``
+    (its packages, a link among them), results, a checkpoint and the log."""
+    d = store.job_dir(jid)
+    pkg = d / "venv" / "lib" / "python3.12" / "site-packages" / "pkg"
+    pkg.mkdir(parents=True)
+    (pkg / "__init__.py").write_text("x = 1\n")
+    (d / "venv" / "bin").mkdir()
+    os.symlink("/usr/bin/python3", d / "venv" / "bin" / "python")
+    (d / "code" / "src").mkdir(parents=True)
+    (d / "code" / "src" / "train.py").write_text("print(1)\n")
+    (d / "run").mkdir(exist_ok=True)
+    (d / "run" / "results.csv").write_text("a\n1\n")
+    (d / "checkpoint").mkdir(exist_ok=True)
+    (d / "checkpoint" / "state.pt").write_bytes(b"weights")
+    (d / "logs.txt").write_text("hello\n")
+    (d / "segments.jsonl").touch()
+    return d
+
+
+def test_terminal_job_workspace_is_cleaned_once(w: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """F7 (live): a finished job kept its ``venv/`` (a full copy of its packages) and ``code/``
+    until ``lab openshift gc``. Once it is terminal and its pods are confirmed gone, the
+    controller removes both -- and only those -- and records it, so neither a later tick nor a
+    restarted controller walks it again."""
+    submit(w.store)
+    submit(w.store, JID2, minutes=5)
+    w.store.write_record(w.rec(JID2).model_copy(update={  # cancelled before it ever ran
+        "state": JobState.cancelled, "terminal_at": BEFORE, "ended_at": BEFORE}))
+    w.start_running()
+    d = make_workspace(w.store)
+    s = w.end_segment(JID, 1, "finished", at=OPEN + timedelta(hours=1), started=OPEN, exit_code=0)
+    r = w.rec()
+    assert r.state == JobState.succeeded and r.active_job is None and s.errors == []
+    assert not (d / "venv").exists() and not (d / "code").exists()
+    for rel in KEPT:
+        assert (d / rel).exists(), rel
+    assert r.workspace_cleaned is True
+    assert w.rec(JID2).workspace_cleaned is True  # nothing to remove: a vanished dir is fine
+
+    def twice(*a: Any, **k: Any) -> bool:
+        raise AssertionError("a cleaned workspace was walked again")
+
+    monkeypatch.setattr(w.store, "remove_workspace", twice)
+    assert w.tick(OPEN + timedelta(hours=2)).errors == []
+    restarted = Controller(w.store, w.kube, SETTINGS, release_wait_s=0.0, release_poll_s=0.0)
+    assert restarted.tick(OPEN + timedelta(hours=3)).errors == []
+
+
+def test_paused_job_keeps_its_venv(w: World) -> None:
+    """A paused job resumes into its venv and code at the next window: never removed."""
+    submit(w.store)
+    name = w.start_running()
+    d = make_workspace(w.store)
+    w.kube.set_phase(name, "deadline_exceeded")
+    record_segment(w.store, JID, 1, "paused", started=OPEN, ended=STOP_AT + timedelta(minutes=4),
+                   saved=True, ckpt_bytes=7)
+    w.kube.drop_pods(name)
+    w.tick(STOP_AT + timedelta(minutes=5))
+    w.tick(BETWEEN)
+    r = w.rec()
+    assert r.state == JobState.paused and r.active_job is None
+    assert (d / "venv" / "bin").is_dir() and (d / "code" / "src" / "train.py").is_file()
+    assert r.workspace_cleaned is False
+    w.start_running(at=NEXT_OPEN, segment=2)
+    assert (d / "venv" / "bin").is_dir() and (d / "code" / "src" / "train.py").is_file()
+
+
+def test_a_finished_job_keeps_its_venv_until_its_pods_are_gone(w: World) -> None:
+    """Terminal is not enough: a pod still holding the segment (its delete unconfirmed) may
+    still be running out of ``venv/``. The workspace goes once the release is confirmed."""
+    submit(w.store)
+    name = w.start_running()
+    d = make_workspace(w.store)
+    w.kube.linger(name)
+    now = OPEN + timedelta(hours=1)
+    w.end_segment(JID, 1, "finished", at=now, started=OPEN, exit_code=0)
+    r = w.rec()
+    assert r.state == JobState.succeeded and r.active_job == name  # release in progress
+    assert (d / "venv").is_dir() and (d / "code").is_dir() and not r.workspace_cleaned
+    w.kube.drop_pods(name)
+    w.tick(now + timedelta(seconds=30))
+    r = w.rec()
+    assert r.active_job is None and r.workspace_cleaned
+    assert not (d / "venv").exists() and not (d / "code").exists()
+
+
+def test_workspace_cleanup_errors_do_not_break_a_tick(
+    w: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A removal that fails is said in the tick's errors and retried next tick; it never stops
+    another job's start, nor another finished job's cleanup."""
+    for jid, minutes in ((JID, 0), (JID2, 5), (JID3, 10)):
+        submit(w.store, jid, minutes=minutes)
+    for jid in (JID, JID3):
+        make_workspace(w.store, jid)
+        w.store.write_record(w.rec(jid).model_copy(update={
+            "state": JobState.failed, "terminal_at": BEFORE, "ended_at": BEFORE}))
+    real = w.store.remove_workspace
+
+    def broken(job_id: str, **kw: Any) -> bool:
+        if job_id == JID:
+            raise PermissionError(13, "Permission denied", "venv/lib")
+        return real(job_id, **kw)
+
+    monkeypatch.setattr(w.store, "remove_workspace", broken)
+    s = w.tick(OPEN)
+    assert s.started == [JID2]
+    [err] = s.errors
+    assert err.startswith(f"{JID}: ") and "venv/" in err and "Permission denied" in err
+    assert not w.rec(JID).workspace_cleaned and (w.store.job_dir(JID) / "venv").is_dir()
+    assert w.rec(JID).state == JobState.failed
+    assert w.rec(JID3).workspace_cleaned and not (w.store.job_dir(JID3) / "venv").exists()
+
+    monkeypatch.setattr(w.store, "remove_workspace", real)
+    s = w.tick(OPEN + timedelta(seconds=30))
+    assert s.errors == [] and w.rec(JID).workspace_cleaned
+    assert not (w.store.job_dir(JID) / "venv").exists()
+
+
+def test_workspace_cleanup_is_bounded_per_tick(tmp_path: Path) -> None:
+    """On EFS each entry removed is a round trip and a CUDA venv has thousands: a tick spends at
+    most ``workspace_budget_s`` on it, so it never holds up the next tick's stops at a window's
+    close; what is left is removed on later ticks."""
+    w = make_world(tmp_path, workspace_budget_s=0.0)
+    submit(w.store)
+    d = make_workspace(w.store)
+    w.store.write_record(w.rec().model_copy(update={
+        "state": JobState.failed, "terminal_at": BEFORE, "ended_at": BEFORE}))
+    assert w.tick(BEFORE).errors == []
+    assert (d / "venv").is_dir() and not w.rec().workspace_cleaned
+    w.c.workspace_budget_s = 10.0
+    w.tick(BEFORE + timedelta(seconds=30))
+    assert not (d / "venv").exists() and w.rec().workspace_cleaned
+
+
+def test_remove_workspace_resumes_after_its_deadline_and_never_follows_links(
+    tmp_path: Path
+) -> None:
+    store = VolumeStore(tmp_path / "lab-data")
+    submit(store)
+    d = make_workspace(store)
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    (outside / "keep.txt").write_text("not the job's")
+    os.symlink(outside, d / "venv" / "lib" / "linked-dir")
+    for i in range(5):
+        (d / "venv" / "lib" / f"m{i}.py").write_text("")
+    calls = iter(range(10_000))
+    assert store.remove_workspace(JID, until=3, clock=lambda: next(calls)) is False
+    assert (d / "venv" / "lib").is_dir()  # stopped part-way; the rest is still there
+    assert store.remove_workspace(JID) is True
+    assert not (d / "venv").exists() and not (d / "code").exists()
+    assert (outside / "keep.txt").read_text() == "not the job's"
+    assert (d / "run" / "results.csv").is_file()
+    assert store.remove_workspace(JID) is True  # nothing left: done, no error
+
+    os.symlink(outside, d / "code")  # a link where code/ was: the link goes, never its target
+    assert store.remove_workspace(JID) is True
+    assert not os.path.lexists(d / "code") and (outside / "keep.txt").is_file()
+
+
 # ------------------------------------------------------------------------------ rulings
 
 

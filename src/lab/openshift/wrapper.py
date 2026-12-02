@@ -11,7 +11,8 @@ Under ``$LAB_DATA/jobs/<job_id>/`` (the shared volume) it:
 1. **Sets up:** extracts ``code.tar.gz`` into ``code/`` once (into a scratch directory renamed
    into place, so a pod killed mid-extract never leaves a half tree that later segments trust),
    then runs ``uv sync --frozen --no-default-groups`` into ``venv/`` on every segment (a no-op
-   once synced; the uv cache is shared).
+   once synced; the uv cache is shared, and on the same volume, so the venv hardlinks from it).
+   The controller removes ``code/`` and ``venv/`` once the job has finished.
 2. **Runs** ``bash -c "$LAB_COMMAND"`` in its own session with cwd ``code/``, teeing its output to
    ``logs.txt`` (appended, under a ``== lab segment N (<iso>) ==`` banner) and to stdout (the pod
    log). The entrypoint sees ``LAB_RUN_DIR`` (``run/``, shared by all segments),

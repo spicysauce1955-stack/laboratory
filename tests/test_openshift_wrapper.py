@@ -104,7 +104,7 @@ def run_wrapper(
         "LAB_COMMAND": command,
         "HOME": str(tmp_path / "home"),
         "UV_CACHE_DIR": str(tmp_path / "vol" / "uv-cache"),
-        "UV_LINK_MODE": "copy",
+        "UV_LINK_MODE": "hardlink",
         "PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}",
         "FAKE_UV_LOG": str(tmp_path / "uv.log"),
         "FAKE_UV_RC": str(uv_rc),
@@ -390,7 +390,7 @@ def test_entrypoint_env_cwd_and_uv_sync(tmp_path: Path) -> None:
         str(jd / "venv" / "bin"),
         str(tmp_path / "home"),
         str(tmp_path / "vol" / "uv-cache"),
-        "copy",
+        "hardlink",
         "https://idx/simple",
         "from-bundle",
     ]

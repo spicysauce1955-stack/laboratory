@@ -51,9 +51,11 @@ shared volume, RBAC, a token Secret, the **controller** Deployment and its Servi
 token, never touches the volume, the schedule or the cancel list, and resets the controller to one
 replica.
 
-- **Storage:** one ReadWriteMany claim, `lab-data` (EFS, CephFS, NFS). Job files, the shared project
-  venv and checkpoints live on it. The venv is built once and reused on resume (the first
-  `uv sync` onto EFS took about 2 minutes). On an *elastic* class (EFS) free space reads about
+- **Storage:** one ReadWriteMany claim, `lab-data` (EFS, CephFS, NFS). Job files, each job's venv
+  and checkpoints live on it. A job's venv is built once and reused on resume (the first
+  `uv sync` onto EFS took about 2 minutes). Venvs are hardlinked from the shared uv cache on the
+  same volume, not copied; a finished job's `venv/` and `code/` are removed automatically (its
+  results, logs and checkpoint stay). On an *elastic* class (EFS) free space reads about
   8 EiB, so the `storage_full` guard never triggers; watch usage yourself and run `lab openshift gc`.
 - **`--lab-wheel PATH`** ships a locally built wheel (at most 900 KiB) to the controller as a
   ConfigMap: for unreleased lab code and clusters without GitHub egress. A changed wheel or wrapper
@@ -192,8 +194,9 @@ only). An unrecognised outcome reads as `unknown`, never `confirmed`.
   runs the other providers' passes this machine is set up for; there is no OpenShift-only filter
   yet.
 - `lab openshift gc [--yes]` deletes *finished* jobs' files (results, logs, checkpoints) from the
-  volume. It lists first and asks; with no tty and no `--yes` it exits 4. Unfinished jobs are never
-  touched.
+  volume. It lists first, with each finished job's size (sizing walks their files, which takes a
+  while on EFS: the listing waits up to 5 minutes), and asks; with no tty and no `--yes` it exits
+  4. Unfinished jobs are never touched.
 
 ## Quotas and egress
 

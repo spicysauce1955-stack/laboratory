@@ -8,7 +8,9 @@ Under ``<root>/jobs/<job_id>/``:
   (temp file + ``os.replace``), so a reader or a restarted controller sees the previous record or
   the next one, never a torn one;
 * ``segments.jsonl`` -- one line per segment, appended by the pod wrapper (read-only here);
-* ``checkpoint/``, ``run/``, ``logs.txt`` ... -- the pod's, see :mod:`lab.openshift.wrapper`.
+* ``checkpoint/``, ``run/``, ``logs.txt`` ... -- the pod's, see :mod:`lab.openshift.wrapper`;
+* ``code/`` and ``venv/`` -- the extracted bundle and its environment, the job's *workspace*:
+  removed by the controller once the job has finished (:meth:`VolumeStore.remove_workspace`).
 
 A job exists for the controller once ``state.json`` does: ``put_spec`` writes it last.
 """
@@ -18,9 +20,11 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import stat
 import tempfile
 import threading
-from collections.abc import Iterable
+import time
+from collections.abc import Callable, Iterable
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -35,6 +39,9 @@ from lab.store import TERMINAL_STATES
 
 #: The job store's own terminal set (one definition: the controller and the laptop must agree).
 TERMINAL = TERMINAL_STATES
+#: A job's workspace under its directory: the extracted bundle and the venv built from it. The
+#: bulk of a job's files (a venv has thousands), and of no use once the job has finished.
+WORKSPACE_DIRS = ("venv", "code")
 
 
 class StoreError(Exception):
@@ -87,6 +94,9 @@ class JobRecord(BaseModel):
     # to ``RECORD_GRACE_S`` from here for the record to show (an NFS-like volume can hide a fresh
     # file for a minute), then reads the pod log, and only then decides from the Job's end.
     record_wait_since: datetime | None = None
+    # ``venv/`` and ``code/`` are gone (removed once the job finished): never walked again, by
+    # this controller or a restarted one.
+    workspace_cleaned: bool = False
 
 
 class VolumeStore:
@@ -208,6 +218,56 @@ class VolumeStore:
             return False
         shutil.rmtree(path)
         return True
+
+    def remove_workspace(
+        self, job_id: str, *, until: float | None = None,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> bool:
+        """Delete the job's ``venv/`` and ``code/`` (:data:`WORKSPACE_DIRS`), bottom-up; ``True``
+        once both are gone. Only for a *finished* job: a paused one resumes into them.
+
+        On an NFS-like volume every entry is a round trip and a venv has thousands, so this
+        stops once ``clock()`` reaches ``until`` and returns ``False``: what is left stays for the
+        next call. An entry that vanishes meanwhile is gone, not an error (``lab openshift gc``
+        may be removing the same files); a symlink is removed as a link, never followed. Any
+        other error raises, and the next call carries on from what is left."""
+        d = self.job_dir(job_id)
+        return all(_remove_tree(d / name, until, clock) for name in WORKSPACE_DIRS)
+
+
+def _remove_tree(root: Path, until: float | None, clock: Callable[[], float]) -> bool:
+    """Remove ``root`` bottom-up (see :meth:`VolumeStore.remove_workspace`): ``True`` once it is
+    gone, ``False`` when ``clock()`` reached ``until`` first."""
+    try:
+        if not stat.S_ISDIR(os.lstat(root).st_mode):
+            root.unlink()  # a file or a link where the directory was: the name, not its target
+            return True
+    except FileNotFoundError:
+        return True
+    # topdown=False lists each directory after its contents; a link to a directory is listed
+    # among the directories but not entered (followlinks=False), and removed as a link below.
+    for dirpath, dirnames, filenames in os.walk(root, topdown=False):
+        for name in filenames:
+            if until is not None and clock() >= until:
+                return False
+            _gone(os.unlink, os.path.join(dirpath, name))
+        for name in dirnames:
+            if until is not None and clock() >= until:
+                return False
+            path = os.path.join(dirpath, name)
+            try:
+                _gone(os.rmdir, path)
+            except NotADirectoryError:
+                _gone(os.unlink, path)  # a link to a directory
+    _gone(os.rmdir, os.fspath(root))
+    return True
+
+
+def _gone(remove: Callable[[str], None], path: str) -> None:
+    try:
+        remove(path)
+    except FileNotFoundError:
+        pass  # removed meanwhile: what we wanted
 
 
 def _atomic_write_bytes(path: Path, data: bytes) -> None:

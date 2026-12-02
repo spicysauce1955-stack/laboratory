@@ -96,8 +96,26 @@ def test_segment_job_enforces_window_and_gpu():
     assert env["LAB_WINDOW_CLOSE_AT"] == CLOSE.isoformat() and env["LAB_SEGMENT"] == "3"
     assert env["LAB_GRACE_S"] == "600" and env["LAB_DATA"] == "/lab-data"
     assert "LAB_TIMEOUT_REMAINING_S" not in env
-    assert env["LAB_COMMAND"] == SPEC.command and env["UV_LINK_MODE"] == "copy"
+    assert env["LAB_COMMAND"] == SPEC.command and env["UV_LINK_MODE"] == "hardlink"
     assert "UV_DEFAULT_INDEX" not in env and "HTTPS_PROXY" not in env
+
+
+def test_segment_pods_hardlink_from_the_shared_cache():
+    """F7 (live): with ``UV_LINK_MODE=copy`` every job's venv was a full copy of its packages
+    (135 MB for a tiny project; several GB per shard for a CUDA stack). The uv cache and the
+    job's venv are on the same volume, so the venv hardlinks from the cache -- uv falls back to
+    copying by itself when a hardlink fails -- and nothing the lab renders asks for copies."""
+    job = segment_job(SPEC, 1, 3600, CLOSE, None, S)
+    [c] = job["spec"]["template"]["spec"]["containers"]
+    env = {e["name"]: e.get("value") for e in c["env"]}
+    assert env["UV_LINK_MODE"] == "hardlink"
+    # One mount holds both the cache and the job directories (the wrapper's venv/): a hardlink
+    # cannot cross filesystems.
+    assert env["UV_CACHE_DIR"] == f"{env['LAB_DATA']}/uv-cache"
+    [data] = [m for m in c["volumeMounts"] if m["mountPath"] == env["LAB_DATA"]]
+    assert "subPath" not in data and not data.get("readOnly")
+    rendered = json.dumps([job, *namespace_objects(S, token="t", wrapper_source="")])
+    assert '"copy"' not in rendered
 
 
 def test_timeout_index_proxy_env():

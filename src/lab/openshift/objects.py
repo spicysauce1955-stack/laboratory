@@ -226,7 +226,10 @@ def segment_job(
         {"name": "LAB_COMMAND", "value": spec.command},
         {"name": "HOME", "value": "/tmp/home"},
         {"name": "UV_CACHE_DIR", "value": f"{DATA_MOUNT}/uv-cache"},
-        {"name": "UV_LINK_MODE", "value": "copy"},
+        # The cache and the job's venv/ share the volume, so the venv hardlinks its packages
+        # from the cache (uv copies by itself when a link fails). Live: `copy` made every job's
+        # venv a full copy -- 135 MB for a tiny project, GBs a shard for a CUDA stack.
+        {"name": "UV_LINK_MODE", "value": "hardlink"},
     ]
     if settings.index_url:
         env.append({"name": "UV_DEFAULT_INDEX", "value": settings.index_url})

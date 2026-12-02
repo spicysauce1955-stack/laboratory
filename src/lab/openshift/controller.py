@@ -19,7 +19,12 @@ A tick:
    (~2 min, which rides out the kubelet's retry lag for a Secret created just after the submit)
    is stopped and its job failed with that reason: it would hold its GPUs for nothing until the
    window closes;
-5. deletes ``checkpoint/`` of jobs terminal for longer than ``LAB_OCP_CHECKPOINT_TTL_DAYS``.
+5. deletes ``checkpoint/`` of jobs terminal for longer than ``LAB_OCP_CHECKPOINT_TTL_DAYS``, and
+   a finished job's workspace (``venv/`` and ``code/``) once its pods are confirmed gone -- a
+   paused job resumes into it, so a job that is not terminal never loses it. Recorded in the job's
+   record (``workspace_cleaned``), so it is done once; at most :data:`WORKSPACE_BUDGET_S` a tick
+   (an NFS-like volume removes a venv's thousands of files one round trip at a time, and the next
+   tick's stops must not wait behind it); a removal that fails is reported and retried next tick.
 
 **GPU release is three-state and conservative** (:func:`release`): ``confirmed`` only once the
 segment's pods are verifiably gone; ``failed`` only for a definitive refusal of the delete;
@@ -111,6 +116,8 @@ TICK_S = 30.0
 DEFINITIVE_SIGHTINGS = 4
 #: How long a finished segment's record may take to become readable on the volume.
 RECORD_GRACE_S = 120.0
+#: At most this long per tick removing finished jobs' workspaces; the rest waits for later ticks.
+WORKSPACE_BUDGET_S = 10.0
 
 
 # ---------------------------------------------------------------- release
@@ -241,6 +248,7 @@ class Controller:
         release_wait_s: float = 10.0,
         release_poll_s: float = 2.0,
         checkpoint_ttl_days: float | None = None,
+        workspace_budget_s: float = WORKSPACE_BUDGET_S,
     ) -> None:
         self.store = store
         self.kube = kube
@@ -251,6 +259,7 @@ class Controller:
         self.release_poll_s = release_poll_s
         ttl = checkpoint_ttl_days_from_env() if checkpoint_ttl_days is None else checkpoint_ttl_days
         self.checkpoint_ttl = timedelta(days=ttl)
+        self.workspace_budget_s = workspace_budget_s
         # Reported by /healthz; and what makes a definitive sighting "consecutive" (_diagnose).
         # In memory only: a restarted controller has not been watching.
         self.last_tick_at: datetime | None = None
@@ -813,6 +822,35 @@ class Controller:
                     if self._vanished(jid, exc):
                         continue
                     t.out.errors.append(f"{jid}: checkpoint cleanup failed: {_describe(exc)}")
+        until = time.monotonic() + max(0.0, self.workspace_budget_s)
+        for jid in list(records):
+            if not _workspace_due(records[jid], t):
+                continue
+            if time.monotonic() >= until:
+                break  # the rest on later ticks
+            self._update(records, jid, functools.partial(self._clean_workspace, t=t, until=until), t)
+
+    def _clean_workspace(self, rec: JobRecord, *, t: _Tick, until: float) -> None:
+        """Remove a finished job's ``venv/`` and ``code/`` (as much as fits before ``until``)."""
+        try:
+            done = self.store.remove_workspace(rec.job_id, until=until)
+        except Exception as exc:  # noqa: BLE001 — best effort: said, retried next tick
+            t.out.errors.append(f"{rec.job_id}: removing its finished workspace (venv/, code/) "
+                                f"failed, retried next tick: {_describe(exc)}")
+            return
+        rec.workspace_cleaned = done
+
+
+def _workspace_due(rec: JobRecord, t: _Tick) -> bool:
+    """Whether a job's workspace may go now: it has finished, its GPU release is confirmed (no
+    active segment), and none of its segment Jobs listed this tick may still run a pod out of
+    it (a stray, or one whose release this tick confirmed: its Job is gone by the next listing).
+    A listing that failed defers it -- that can't be told."""
+    if rec.workspace_cleaned or rec.state not in TERMINAL or rec.active_job is not None:
+        return False
+    if t.listed is None:
+        return False
+    return not any(k.phase in _MAY_HOLD_GPUS for k in t.listed.get(rec.job_id, []))
 
 
 def _clear_waiting(rec: JobRecord) -> None:
