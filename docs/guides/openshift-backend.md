@@ -282,13 +282,22 @@ Pods need the image registry, PyPI and (for a `git+https` pin) GitHub. Where the
 set `LAB_OCP_INDEX_URL` / `LAB_OCP_HTTPS_PROXY`, and ship the lab itself with `--lab-wheel`.
 
 **Keep credentials out of those two.** Their values are rendered as plain environment variables
-into the controller's Deployment and every segment Job (`UV_DEFAULT_INDEX`, `HTTPS_PROXY`), where
-anyone who can read those objects in the namespace -- and the pod's own processes -- sees them. A
-`https://user:token@mirror/simple` index or an authenticating proxy URL belongs in a Secret
-instead: put the index credentials in a uv/pip config or `.netrc` in a Secret and expose it to the
-job with `--secret-env` (e.g. `UV_INDEX_<NAME>_USERNAME`/`_PASSWORD`, `UV_DEFAULT_INDEX` with the
-credentials, or `HTTPS_PROXY` itself), and leave `LAB_OCP_INDEX_URL` / `LAB_OCP_HTTPS_PROXY`
-credential-free. (`lab doctor`'s egress probe never echoes a URL's `user:password@`.)
+(`UV_DEFAULT_INDEX`, `HTTPS_PROXY`) into the controller's Deployment and every segment Job, where
+anyone who can read those objects in the namespace sees them. For a job that needs a credentialed
+index or proxy:
+
+- put the variables in a Secret (`oc create secret generic pip-auth
+  --from-literal=UV_DEFAULT_INDEX=https://user:token@mirror/simple`, or `HTTPS_PROXY=...`, or
+  `UV_INDEX_<NAME>_USERNAME`/`_PASSWORD`) and pass `--secret-env pip-auth`;
+- and **unset** `LAB_OCP_INDEX_URL` / `LAB_OCP_HTTPS_PROXY` (re-run `lab openshift setup` if they
+  were set). Kubernetes lets a pod's `env` win over its `envFrom`: if the lab also renders
+  `UV_DEFAULT_INDEX`/`HTTPS_PROXY`, the Secret's value for the same name is ignored.
+
+`--secret-env` delivers environment variables only, never files (no `pip.conf`, no `.netrc`).
+The controller's own `uv tool install` of the lab gets no `--secret-env` at all: it uses only
+`LAB_OCP_INDEX_URL` / `LAB_OCP_HTTPS_PROXY` as `setup` rendered them (and `--lab-wheel` for the lab
+itself), so give the controller a mirror it can read without credentials. (`lab doctor`'s egress
+probe never echoes a URL's `user:password@`.)
 
 ## Laptop to controller
 
