@@ -296,10 +296,11 @@ def segment_job(
     pod: dict[str, Any] = {
         "restartPolicy": "Never",
         # The Job's deadline again, on the pod: the kubelet enforces it even if the Job controller
-        # lags (a fourth stop layer). It counts from the pod's own start, so it fires never
-        # earlier than the Job's -- later by the pod's scheduling wait. It also puts the pod in
-        # the ``Terminating`` quota scope: without it segment pods share ``NotTerminating`` with
-        # the controller (R31a), and ``lab doctor``'s ``ocp_quota`` evaluates them as Terminating.
+        # lags (a backstop, not a stop by the close). It counts from the pod's own start, so it
+        # fires never earlier than the Job's -- later by the pod's scheduling wait. It also puts
+        # the pod in the ``Terminating`` quota scope: without it segment pods share
+        # ``NotTerminating`` with the controller (R31a), and ``lab doctor``'s ``ocp_quota``
+        # evaluates them as Terminating.
         "activeDeadlineSeconds": deadline_s,
         "automountServiceAccountToken": False,
         "terminationGracePeriodSeconds": settings.grace_s,

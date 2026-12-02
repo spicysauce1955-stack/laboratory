@@ -185,9 +185,13 @@ agent-usable **MCP** interface + a CLI, live observability, and cost-bounded aut
   `LAB_OCP_TRANSPORT=proxy` opts back). Layout: `src/lab/openshift/` (pure `schedule`/`decide`/
   `objects`/`state`, `kube` + `client` import `kubernetes` only inside function bodies so everything
   imports without the extra — `-m packaging` pins it), `src/lab/backends/openshift.py`. **A window
-  close is enforced four independent ways** (controller deletes the Job at close-grace; wrapper stop
-  file/SIGTERM/SIGKILL; Job and pod `activeDeadlineSeconds`); live-verified with the controller at 0
-  replicas. `gpu_release` is per segment and an unrecognised outcome reads `unknown`; `has_paid_
+  close is enforced in layers, not all of them by the close:** the wrapper (stop file/SIGTERM/
+  SIGKILL) and the Job's `activeDeadlineSeconds` stop a running segment by the close; the
+  controller's delete at close-grace may come a tick (30 s) late and the pod then gets its grace;
+  the pod's own deadline counts from pod start; a scheduled-but-not-running pod has only the
+  controller and the Job deadline. Live-verified with the controller at 0 replicas. `lab openshift
+  gc` deletes only this project's (runs-dir hash) fetched jobs; a job's commands go to the
+  context/API host recorded at submit. `gpu_release` is per segment and an unrecognised outcome reads `unknown`; `has_paid_
   teardown`/`is_unbilled` keep these jobs out of paid-machine logic. **Pin `LAB_OCP_CONTEXT`**
   (kubeconfig current-context is machine-global; operator commands print their target, R29). The
   controller must match the laptop's lab version (an older one silently drops `OcpJobSpec.env`,

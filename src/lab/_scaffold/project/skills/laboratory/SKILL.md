@@ -758,8 +758,11 @@ uv run lab submit --backend openshift --accelerators H100:2 --timeout 6h --expir
   time only; `--expires` (default 7d) is the calendar limit. `lab status` has an `openshift` block:
   `segments`, `paused_reason`, `next_window_at`, `waiting_reason` (why no pod runs: quota, no free
   GPU, image pull), `gpu_release_problems` (non-empty = a GPU was not confirmed released; verify).
-- The window close is enforced four ways (controller, in-pod wrapper, Job and pod deadlines): a
-  stuck entrypoint is gone by the close. `lab fetch --include-checkpoints` copies checkpoints.
+- A running segment is stopped by the close by the in-pod wrapper (stop file, SIGTERM, SIGKILL)
+  and the Job's deadline, so a stuck entrypoint is gone by the close; the controller's delete (up
+  to a tick late, then the pod's grace) and the pod's own deadline are backstops. A pod not yet
+  running has only the controller and the Job deadline. `lab fetch --include-checkpoints` copies
+  checkpoints.
 - Keep the in-cluster controller at your lab version (re-run `lab openshift setup` after upgrading).
 - `lab reconcile` only destroys what it can prove is this project's; the rest is reported. Its
   destroy (and `lab cancel`, even of a job already finished locally) also marks the job cancelled

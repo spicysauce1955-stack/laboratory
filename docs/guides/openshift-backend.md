@@ -187,18 +187,27 @@ mounted), not a new one: a job can misreport only its own outcome.
 
 ## How a window close is enforced
 
-Four independent layers, so that no single failed component leaves a pod holding a GPU:
+Several layers, so that no single failed component leaves a pod holding a GPU -- but not every
+one of them stops a pod *by* the close:
 
-1. **The controller** deletes the segment Job at `close - grace`.
-2. **The in-pod wrapper** writes the stop file at `close - grace`, sends SIGTERM to the
-   entrypoint's process group 30 s before the end, and SIGKILL 10 s before it (both offsets scale
-   down when the stop window is short).
-3. **The Job's `activeDeadlineSeconds`**.
-4. **The pod's own `activeDeadlineSeconds`**.
+- **The in-pod wrapper** (once the pod runs) writes the stop file at `close - grace`, sends
+  SIGTERM to the entrypoint's process group 30 s before the close and SIGKILL 10 s before it
+  (both offsets scale down when the stop window is short): a running segment is over by the close.
+- **The Job's `activeDeadlineSeconds`** (`close - grace`, counted from the Job's creation): the
+  Job controller ends its pod then, running or still pending, and the pod's grace runs out by the
+  close.
+- **The controller** deletes the segment Job at `close - grace`, but it ticks every 30 s: the
+  delete can come up to a tick late, and the pod then gets its whole grace -- up to a tick past
+  the close.
+- **The pod's own `activeDeadlineSeconds`** (the same seconds, counted from the pod's start): a
+  backstop should the Job controller lag; it fires later by the pod's scheduling wait.
 
-Live-verified: with the controller scaled to 0 before the close, an entrypoint that ignored SIGTERM
-and never saved was gone before the close. (It then resumes from nothing, so layers 2-4 are the
-backstop, not the plan: write `stop_requested()` checks.) A GPU that cannot be confirmed released
+So a running segment is stopped by the close by the wrapper and by the Job's deadline; a pod that
+is scheduled but not running yet (pulling its image, waiting on a Secret) has only the controller
+and the Job's deadline. Live-verified: with the controller scaled to 0 before the close, an
+entrypoint that ignored SIGTERM and never saved was gone before the close. (It then resumes from
+nothing, so the signals and deadlines are the backstop, not the plan: write `stop_requested()`
+checks.) A GPU that cannot be confirmed released
 after a close is recorded per segment as `gpu_release` (`confirmed` | `failed` | `unknown`, or
 `in_progress` while a cancelled segment's pod is inside its grace) and
 surfaced as `gpu_release_problems` on `lab status` and in `lab wait`'s summary (openshift jobs
