@@ -48,7 +48,9 @@ upgrade note.
   predates the field. A pod that cannot start as specified — `CreateContainerConfigError`, e.g. a
   `--secret-env` Secret that does not exist — on four consecutive controller ticks (about two
   minutes) fails the job (`end_reason` is that reason and message) instead of holding its GPUs
-  until the window closes; `lab doctor`'s new `ocp_secrets` check (also run at submit) refuses
+  until the window closes, and so does a segment Job the cluster definitively refuses to create
+  (`cannot create the segment Job: <status> <reason>: <message>`; a passing refusal is shown with
+  `(retrying)` and never fails the job); `lab doctor`'s new `ocp_secrets` check (also run at submit) refuses
   such a job up front. A segment that ends with no outcome record visible on the shared volume is
   given two minutes for it (then the pod log's copy) before it is judged, so an openshift job's
   terminal state can arrive up to two minutes after its pod ended. `last_log_line` on

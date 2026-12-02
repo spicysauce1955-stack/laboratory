@@ -2222,3 +2222,84 @@ def test_the_segment_deadline_counts_from_the_fresh_clock(tmp_path: Path) -> Non
         (STOP_AT - fresh).total_seconds())
     r = w.rec()
     assert r.active_started_at == fresh and r.active_deadline_at == STOP_AT
+
+
+# ------------------------------------------------------------------------------ I5: create refused
+
+ADMISSION = ('admission webhook "gpu-policy.example.com" denied the request: '
+             'nvidia.com/gpu requests are not allowed in this namespace')
+
+
+def test_a_definitive_create_refusal_is_shown_then_fails_the_job_on_the_fourth_tick(
+    w: World,
+) -> None:
+    """I5: a non-409 4xx from the Job create (an admission webhook, RBAC, an invalid object) was
+    raised into the tick's errors and retried every tick forever, the job reading `queued` with
+    no reason. It is now the job's ``waiting_reason`` at once, and on the fourth consecutive tick
+    (the CreateContainerConfigError rule) the job fails with it."""
+    submit(w.store)
+    w.kube.create_errors[JID] = KubeError(403, ADMISSION, reason="Forbidden")
+    for n in range(3):
+        s = w.tick(OPEN + timedelta(seconds=30 * n))
+        r = w.rec()
+        assert r.state == JobState.queued and s.started == [] and w.kube.created == [], n
+        assert r.waiting_reason == f"cannot create the segment Job: 403 Forbidden: {ADMISSION}"
+        assert r.definitive_sightings == n + 1
+        assert any(JID in e and "cannot create" in e for e in s.errors)
+    s = w.tick(OPEN + timedelta(seconds=90))
+    r = w.rec()
+    assert r.state == JobState.failed and s.finished == [JID]
+    assert r.end_reason == f"cannot create the segment Job: 403 Forbidden: {ADMISSION}"
+    assert r.waiting_reason is None and r.active_job is None and w.kube.created == []
+    w.tick(OPEN + timedelta(seconds=120))
+    assert w.rec().state == JobState.failed and w.kube.created == []
+
+
+def test_a_create_refusal_is_counted_only_on_consecutive_ticks(w: World) -> None:
+    submit(w.store)
+    w.kube.create_errors[JID] = KubeError(422, "spec.template: Invalid value",
+                                          reason="Unprocessable Entity")
+    w.tick(OPEN)
+    w.tick(OPEN + timedelta(seconds=30))
+    assert w.rec().definitive_sightings == 2
+    restarted = Controller(w.store, w.kube, SETTINGS, release_wait_s=0, release_poll_s=0,
+                           monotonic=lambda: 0.0)
+    restarted.tick(OPEN + timedelta(seconds=60))  # a restarted controller was not watching
+    assert w.rec().definitive_sightings == 1 and w.rec().state == JobState.queued
+    w.kube.create_errors.clear()
+    restarted.tick(OPEN + timedelta(seconds=90))
+    r = w.rec()
+    assert r.state == JobState.running and r.waiting_reason is None
+    assert r.definitive_sightings == 0
+
+
+@pytest.mark.parametrize("status, message, shown", [
+    (500, "etcdserver: request timed out",
+     "cannot create the segment Job (retrying): 500 Internal Server Error: etcdserver: request "
+     "timed out"),
+    (None, "connection reset by peer",
+     "cannot create the segment Job (retrying): no answer: connection reset by peer"),
+    (429, "too many requests", "cannot create the segment Job (retrying): 429 Too Many "
+     "Requests: too many requests"),
+    (403, 'jobs.batch "x" is forbidden: exceeded quota: compute, requested: count/jobs.batch=1, '
+          'used: count/jobs.batch=5, limited: count/jobs.batch=5',
+     "cannot create the segment Job (retrying): exceeded quota compute: count/jobs.batch "
+     "requested 1, used 5/5"),
+])
+def test_a_passing_create_refusal_keeps_retrying_with_a_reason(
+    w: World, status: int | None, message: str, shown: str
+) -> None:
+    """5xx, no answer, throttling -- and a quota that is full *now* (the namespace's Job count:
+    it frees as other Jobs end, so failing the job on it would record an outcome that is not
+    true) -- are waited out: shown, never counted, never failing the job."""
+    submit(w.store)
+    reasons = {500: "Internal Server Error", 429: "Too Many Requests", 403: "Forbidden"}
+    w.kube.create_errors[JID] = KubeError(status, message, reason=reasons.get(status or 0, ""))
+    for n in range(6):
+        w.tick(OPEN + timedelta(seconds=30 * n))
+        r = w.rec()
+        assert r.state == JobState.queued and r.waiting_reason == shown
+        assert r.definitive_sightings == 0
+    w.kube.create_errors.clear()
+    w.tick(OPEN + timedelta(minutes=5))
+    assert w.rec().state == JobState.running and w.rec().waiting_reason is None

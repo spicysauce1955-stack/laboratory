@@ -18,7 +18,9 @@ A tick:
    that does not exist) on :data:`DEFINITIVE_SIGHTINGS` consecutive ticks of this controller
    (~2 min, which rides out the kubelet's retry lag for a Secret created just after the submit)
    is stopped and its job failed with that reason: it would hold its GPUs for nothing until the
-   window closes;
+   window closes. A segment Job the API server refuses to create says so the same way
+   (``cannot create the segment Job: ...``); a definitive refusal (an admission webhook, RBAC, an
+   invalid object) on as many consecutive ticks fails the job, anything passing is retried;
 5. deletes ``checkpoint/`` of jobs terminal for longer than ``LAB_OCP_CHECKPOINT_TTL_DAYS``, and
    a finished job's workspace (``venv/`` and ``code/``) once its pods are confirmed gone -- a
    paused job resumes into it, so a job that is not terminal never loses it. Recorded in the job's
@@ -120,6 +122,11 @@ DEFINITIVE_SIGHTINGS = 4
 RECORD_GRACE_S = 120.0
 #: At most this long per tick removing finished jobs' workspaces; the rest waits for later ticks.
 WORKSPACE_BUDGET_S = 10.0
+#: ``waiting_reason`` of a job whose segment Job the API server refused to create (I5).
+CREATE_REFUSED = "cannot create the segment Job"
+#: Create refusals that pass: throttling, a timeout, and 401 (the controller's own token, not the
+#: job's doing). A 409 is not a refusal: the Job exists (adopted).
+_PASSING_CREATE_4XX = frozenset({401, 408, 429})
 
 
 # ---------------------------------------------------------------- release
@@ -224,6 +231,8 @@ class _Tick:
     # job ids whose finished segment (no pod left to hold a GPU) awaits its record: kept, not
     # deleted, while the pod log is still the fallback
     awaiting_record: set[str] = field(default_factory=set)
+    # job ids whose segment Job create was refused this tick: their waiting_reason says why
+    create_refused: set[str] = field(default_factory=set)
 
     def cancelled(self, job_id: str) -> bool:
         return self.cancel is not None and job_id in self.cancel
@@ -756,8 +765,10 @@ class Controller:
             self.kube.create_job(manifest)
         except KubeError as exc:
             if exc.status != 409:
-                raise
+                self._create_refused(rec, exc, t)
+                return
             # It exists: we created it and lost the reply, or died before recording it.
+        _clear_waiting(rec)
         rec.segments, rec.active_job, rec.state = segment, name, JobState.running
         rec.active_started_at = fresh
         rec.active_close_at = iv.close_at
@@ -765,6 +776,38 @@ class Controller:
         rec.started_at = rec.started_at or fresh
         rec.release_started_at = rec.paused_reason = rec.record_wait_since = None
         t.out.started.append(rec.job_id)
+
+    def _create_refused(self, rec: JobRecord, exc: KubeError, t: _Tick) -> None:
+        """The API server refused the segment Job (I5). Said at once as ``waiting_reason``
+        (``lab status``), never only in the controller's log. A definitive refusal -- a 4xx but
+        401/408/429 that is not a quota's: an admission webhook, RBAC, an invalid object -- seen
+        on :data:`DEFINITIVE_SIGHTINGS` consecutive ticks (the rule of :meth:`_diagnose`) fails
+        the job with it. Anything else is waited out with the reason shown, uncounted: a 5xx or
+        no answer, throttling, and a quota that is full *now* (the namespace's Job count frees
+        as other Jobs end: failing the job on it would record an outcome that is not true)."""
+        what = (f"{exc.status} {exc.reason}".strip() if exc.status is not None else "no answer")
+        quota = _quota_summary(exc.message)
+        definitive = (exc.status is not None and 400 <= exc.status < 500
+                      and exc.status not in _PASSING_CREATE_4XX and quota is None)
+        text = f"{CREATE_REFUSED}: {what}: {exc.message}"
+        t.out.errors.append(f"{rec.job_id}: {text}")
+        t.create_refused.add(rec.job_id)
+        if not definitive:
+            _clear_waiting(rec)
+            rec.waiting_reason = f"{CREATE_REFUSED} (retrying): {quota or f'{what}: {exc.message}'}"[
+                :WAITING_REASON_MAX]
+            return
+        previous, last = rec.waiting_reason, rec.definitive_seen_at
+        consecutive = (
+            previous is not None and previous.startswith(f"{CREATE_REFUSED}: {what}:")
+            and last is not None and t.prev_tick_at is not None and last == t.prev_tick_at
+        )
+        rec.definitive_sightings = rec.definitive_sightings + 1 if consecutive else 1
+        rec.definitive_seen_at = t.now
+        rec.waiting_reason = text[:WAITING_REASON_MAX]
+        if rec.definitive_sightings >= DEFINITIVE_SIGHTINGS:
+            self._terminal(rec, JobState.failed, text[:WAITING_REASON_MAX], t)
+            _clear_waiting(rec)
 
     def _stop(self, rec: JobRecord, spec: OcpJobSpec, t: _Tick) -> None:
         if rec.active_job is None or rec.job_id in t.attempted:
@@ -797,6 +840,8 @@ class Controller:
         not ask, another reason, or a restart (a restarted controller has no previous tick, so a
         count saved before it is never taken for one it watched)."""
         name = rec.active_job
+        if rec.job_id in t.create_refused:
+            return  # this tick's create was refused: _create_refused said why
         if name is None or rec.state in TERMINAL or rec.release_started_at is not None:
             _clear_waiting(rec)
             return

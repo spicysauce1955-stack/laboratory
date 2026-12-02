@@ -40,12 +40,14 @@ CANCEL_CONFIGMAP = "lab-cancel"
 
 
 class KubeError(Exception):
-    """An API call failed. ``status`` is the HTTP status, ``None`` when there was no answer."""
+    """An API call failed. ``status`` is the HTTP status, ``None`` when there was no answer;
+    ``reason`` the HTTP reason phrase when there was one (``Forbidden``)."""
 
-    def __init__(self, status: int | None, message: str) -> None:
+    def __init__(self, status: int | None, message: str, *, reason: str = "") -> None:
         super().__init__(message if status is None else f"HTTP {status}: {message}")
         self.status = status
         self.message = message
+        self.reason = reason
 
 
 class CancelMarkError(KubeError):
@@ -210,14 +212,16 @@ def kube_error(exc: BaseException) -> KubeError:
         return exc
     status = getattr(exc, "status", None)
     code = status if isinstance(status, int) and status > 0 else None
-    message = str(getattr(exc, "reason", None) or type(exc).__name__)
+    raw_reason = getattr(exc, "reason", None)
+    message = str(raw_reason or type(exc).__name__)
     body = getattr(exc, "body", None)
     if body:
         try:
             message = str(json.loads(body).get("message") or message)
         except (ValueError, TypeError, AttributeError):
             pass
-    return KubeError(code, message[:500])
+    reason = str(raw_reason)[:80] if code is not None and raw_reason else ""
+    return KubeError(code, message[:500], reason=reason)
 
 
 def write_cancel_mark(core: Any, namespace: str, job_id: str, value: str, *,

@@ -159,7 +159,11 @@ compute: requests.nvidia.com/gpu requested 2, used 3/4`; an unschedulable pod, t
 ...`. A pod stuck on a missing Secret (`CreateContainerConfigError`) on four consecutive ticks of
 the controller (about two minutes: the kubelet's retry can lag a Secret created just after the
 submit; a restarted controller starts counting again) is failed so it does not hold GPUs until the
-close. `last_log_line` of a running job is read from the controller's log
+close. A segment Job the cluster refuses to create shows as `cannot create the segment Job:
+<status> <reason>: <message>`; a definitive refusal (an admission webhook, RBAC, an invalid
+object) seen on four consecutive ticks fails the job with that reason, while a 5xx, no answer,
+throttling or a full quota (`... (retrying): exceeded quota ...`) is retried for as long as it
+lasts. `last_log_line` of a running job is read from the controller's log
 tail (best effort: `null` when the controller cannot answer).
 
 A segment's outcome comes from the record the in-pod wrapper appends to the shared volume. On an

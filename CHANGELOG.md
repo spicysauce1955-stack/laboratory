@@ -63,6 +63,10 @@ with a **BREAKING** entry and an upgrade note.
   `GpuRelease` outcome, with `expected_by` = cancel + the schedule's grace + 60 s) and is no
   problem until then; status/wait reads of the cancelled job refresh it from the controller's
   record until it is confirmed (or the controller's own verdict stands).
+- **A segment Job the cluster refuses to create is no longer retried silently.** The refusal is the
+  job's `waiting_reason` at once; a definitive one (an admission webhook, RBAC, an invalid object)
+  on four consecutive ticks fails the job with it; a 5xx, no answer, throttling or a full quota
+  keeps retrying with the reason shown.
 
 ## v0.13.0 — 2026-11-19
 
