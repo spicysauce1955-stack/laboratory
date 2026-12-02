@@ -71,6 +71,9 @@ def test_only_a_live_test_gets_the_saved_settings_back(
     monkeypatch.setattr(live_settings, "SAVED", {
         "LAB_OCP_CONTEXT": "real-ctx", "LAB_OCP_NAMESPACE": "real-ns",
         "KUBECONFIG": str(real_kubeconfig)})
+    monkeypatch.setattr(live_settings, "SCRUBBED",
+                        ("LAB_OCP_CONTEXT", "LAB_OCP_NAMESPACE", "LAB_R2_BUCKET"))
+    monkeypatch.setenv("LAB_R2_BUCKET", "leaked-by-another-test")
     real_fns = {"lab.openshift.kube.api_client": lambda *a, **k: "REAL"}
     before = dict(os.environ)
 
@@ -88,6 +91,7 @@ def test_only_a_live_test_gets_the_saved_settings_back(
         assert os.environ["LAB_OCP_CONTEXT"] == "real-ctx"
         assert os.environ["LAB_OCP_NAMESPACE"] == "real-ns"
         assert os.environ["KUBECONFIG"] == str(real_kubeconfig)
+        assert "LAB_R2_BUCKET" not in os.environ  # not saved: a leaked value never reaches it
         assert kube.api_client() == "REAL"  # type: ignore[call-arg]
     assert dict(os.environ) == before  # undone with it
     with pytest.raises(AssertionError, match="real"):
@@ -107,8 +111,23 @@ def test_a_live_test_with_no_saved_kubeconfig_uses_the_clients_default(
     assert os.environ.get("KUBECONFIG")
 
 
+def test_a_live_test_of_a_run_that_did_not_opt_in_never_sees_a_leaked_setting(
+    monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A test that writes os.environ directly (the .env loader's own tests do) leaks into the
+    session; an ordinary test's scrub hides it, and so does a live test's."""
+    monkeypatch.setattr(live_settings, "SAVED", {})
+    monkeypatch.setattr(live_settings, "SCRUBBED", ("LAB_R2_BUCKET", "LAB_OCP_CONTEXT"))
+    monkeypatch.setenv("LAB_R2_BUCKET", "leaked-by-another-test")
+    with pytest.MonkeyPatch.context() as mp:
+        assert live_settings.open_live(mp, _Node("live_cloud"), {}) is True
+        assert "LAB_R2_BUCKET" not in os.environ
+    assert os.environ["LAB_R2_BUCKET"] == "leaked-by-another-test"  # restored as it was
+
+
 def test_settings_are_saved_only_when_the_run_opts_in(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(live_settings, "SAVED", {})
+    monkeypatch.setattr(live_settings, "SCRUBBED", ())
     monkeypatch.setenv("LAB_OCP_CONTEXT", "ctx")
     monkeypatch.setenv("KUBECONFIG", "/somewhere/kubeconfig")
     monkeypatch.delenv("LAB_OCP_NAMESPACE", raising=False)
@@ -118,4 +137,10 @@ def test_settings_are_saved_only_when_the_run_opts_in(monkeypatch: pytest.Monkey
     monkeypatch.setenv("LAB_TEST_LIVE", "1")
     live_settings.save(("LAB_OCP_CONTEXT", "LAB_OCP_NAMESPACE"))
     assert live_settings.SAVED == {"LAB_OCP_CONTEXT": "ctx", "KUBECONFIG": "/somewhere/kubeconfig"}
+    assert live_settings.SCRUBBED == ("LAB_OCP_CONTEXT", "LAB_OCP_NAMESPACE")
+
+
+def test_the_session_recorded_what_it_scrubs() -> None:
+    assert {"LAB_OCP_CONTEXT", "LAB_OCP_NAMESPACE", "LAB_R2_BUCKET"} <= set(
+        live_settings.SCRUBBED)
 
