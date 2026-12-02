@@ -88,7 +88,12 @@ def runs_dir_hash(runs_dir: Path) -> str:
 
 
 def segment_job_name(job_id: str, segment: int, project: str | None) -> str:
-    name = f"{cluster_name_for(job_id, project=project)}-s{segment}"
+    """``lab-<slug>-<job_id>-s<N>``, or ``lab-<job_id>-s<N>`` without a project.
+
+    Derived from its arguments alone: ``None`` is passed on as an explicit empty project, never
+    as "ask ``current_project()``", which in the controller pod would be its own directory.
+    """
+    name = f"{cluster_name_for(job_id, project=project or '')}-s{segment}"
     if len(name) > JOB_NAME_MAX:
         raise ValueError(f"segment job name {name!r} exceeds {JOB_NAME_MAX} characters")
     return name

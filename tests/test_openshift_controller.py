@@ -51,10 +51,10 @@ def sched_cm(windows: str = "20:00-08:00", caps: str = "H100=4", grace: int = 60
 
 
 def make_spec(jid: str = JID, *, gpus: int = 1, timeout_s: int | None = None, minutes: int = 0,
-              expires_days: int = 7) -> OcpJobSpec:
+              expires_days: int = 7, project: str | None = PROJECT) -> OcpJobSpec:
     return OcpJobSpec(
         job_id=jid,
-        project=PROJECT,
+        project=project,
         runs_dir_hash="abcd1234abcd1234",
         command="uv run python train.py",
         gpu=GpuChoice("H100", FAMILY_PRODUCTS["H100"], gpus),
@@ -652,6 +652,29 @@ def test_segment_number_a_lost_run_recorded_is_never_reused(w: World) -> None:
     r = w.rec()
     assert r.state == JobState.running and r.active_job == seg_name(JID, 2) and r.segments == 2
     assert seg_name(JID, 2) not in w.kube.deleted
+
+
+def test_spec_without_project_is_named_from_its_id_not_the_controllers_cwd(
+    w: World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:  # R24
+    import lab.backends.skypilot as sp
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(sp, "current_project", lambda: "controller-cwd")
+    submit(w.store, project=None)
+    s = w.tick(OPEN)
+    [m] = w.kube.created
+    name = m["metadata"]["name"]
+    assert name == f"lab-{JID}-s1" and name.startswith(f"lab-{JID}-s")
+    assert "lab-project" not in m["metadata"]["labels"]
+    assert s.started == [JID] and w.rec().active_job == name
+    w.kube.set_phase(name, "deadline_exceeded")
+    record_segment(w.store, JID, 1, "paused", started=OPEN, ended=STOP_AT, saved=True)
+    w.kube.drop_pods(name)
+    w.tick(STOP_AT + timedelta(minutes=5))
+    assert releases(w.store) == [(1, "confirmed")] and w.rec().active_job is None
+    w.tick(NEXT_OPEN)
+    assert w.kube.created[-1]["metadata"]["name"] == f"lab-{JID}-s2"
 
 
 def test_controller_restart_mid_segment_resumes_from_state(w: World) -> None:

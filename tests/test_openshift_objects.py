@@ -312,3 +312,16 @@ def test_role_lets_the_controller_record_events() -> None:
     role = by_kind(objs(), "Role")[0]
     [rule] = [r for r in role["rules"] if "events" in r["resources"]]
     assert {"create", "patch"} <= set(rule["verbs"])
+
+
+def test_no_project_names_the_job_from_its_id_alone(tmp_path: Path, monkeypatch):
+    # R24: a spec without a project must never be named after whatever directory the controller
+    # pod runs in; the name has to be derivable from the spec alone.
+    import lab.backends.skypilot as sp
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(sp, "current_project", lambda: "controller-cwd")
+    assert segment_job_name(JOB, 2, None) == f"lab-{JOB}-s2"
+    job = segment_job(make_spec(project=None), 1, 60, CLOSE, None, S)
+    assert job["metadata"]["name"] == f"lab-{JOB}-s1"
+    assert "lab-project" not in job["metadata"]["labels"]
