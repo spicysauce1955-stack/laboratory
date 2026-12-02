@@ -43,6 +43,8 @@ BETWEEN = datetime(2026, 12, 3, 12, 0, tzinfo=UTC)
 NEXT_OPEN = datetime(2026, 12, 3, 21, 0, tzinfo=UTC)
 NEXT_STOP_AT = datetime(2026, 12, 4, 7, 50, tzinfo=UTC)
 BIG_DISK = 100 << 30
+#: The controller's wait for a finished segment's record (RECORD_GRACE_S).
+GRACE = timedelta(seconds=120)
 _DEFAULT: Any = object()
 
 
@@ -223,7 +225,11 @@ def test_release_unknown_when_pods_linger_and_retried_next_tick(w: World) -> Non
     r = w.rec()
     assert releases(w.store) == [(1, "confirmed")]  # the same entry, upgraded: exactly one
     assert "unconfirmed" in (r.gpu_release[0].detail or "")
+    assert r.active_job == name and r.state == JobState.running  # its record may yet show
+    s = w.tick(late + timedelta(seconds=30) + GRACE)
+    r = w.rec()
     assert r.active_job is None and r.state == JobState.paused  # our stop, no record: a pause
+    assert releases(w.store) == [(1, "confirmed")] and s.released == []  # not re-reported
 
 
 def test_release_failed_on_403(w: World) -> None:
@@ -280,7 +286,9 @@ def test_deadline_exceeded_without_record_is_paused(w: World) -> None:
     name = w.start_running()
     w.kube.set_phase(name, "deadline_exceeded")
     w.kube.drop_pods(name)  # the wrapper died without a record
-    s = w.tick(STOP_AT + timedelta(minutes=11))
+    w.tick(STOP_AT + timedelta(minutes=11))
+    assert w.rec().state == JobState.running  # its record gets RECORD_GRACE_S to show
+    s = w.tick(STOP_AT + timedelta(minutes=11) + GRACE)
     r = w.rec()
     assert r.state == JobState.paused and r.paused_reason == "window_closed"
     assert r.end_reason is None and r.unsaved_pauses == 0  # no evidence it could have saved
@@ -298,9 +306,11 @@ def test_pod_lost_is_failed(w: World, how: str) -> None:
         w.kube.drop_pods(name)
     now = OPEN + timedelta(hours=1)
     s = w.tick(now)
+    assert w.rec().state == JobState.running and s.finished == []  # its record may yet show
+    s = w.tick(now + GRACE)
     r = w.rec()
     assert r.state == JobState.failed and r.end_reason == f"pod lost: {how}"
-    assert r.terminal_at == now and r.ended_at == now and s.finished == [JID]
+    assert r.terminal_at == now + GRACE and r.ended_at == now and s.finished == [JID]
     assert releases(w.store) == [(1, "confirmed")] and r.active_job is None
 
 
@@ -343,10 +353,13 @@ def test_cancel_configmap_finishes_job(w: World) -> None:
     for jid in (JID, JID2):
         r = w.rec(jid)
         assert r.state == JobState.cancelled and r.end_reason == "cancelled by user"
-        assert r.active_job is None and r.terminal_at == OPEN + timedelta(hours=1)
+        assert r.terminal_at == OPEN + timedelta(hours=1)
     assert releases(w.store) == [(1, "confirmed")] and releases(w.store, JID2) == []
+    assert w.rec(JID2).active_job is None
+    assert w.rec(JID).active_job == name  # released; its record (accounting) may yet show
     w.tick(NEXT_OPEN)
     assert len(w.kube.created) == 1  # a cancelled job never starts again
+    assert w.rec(JID).active_job is None and releases(w.store) == [(1, "confirmed")]
 
 
 def test_one_job_api_error_does_not_block_others(w: World) -> None:
@@ -464,7 +477,8 @@ def test_no_record_failed_job_on_full_disk_is_storage_full_pause(w: World) -> No
     name = w.start_running()
     w.store.free_bytes = lambda: 100 << 20  # type: ignore[method-assign]
     w.kube.set_phase(name, "failed")  # the record itself was lost to ENOSPC
-    s = w.tick(OPEN + timedelta(hours=1))
+    w.tick(OPEN + timedelta(hours=1))
+    s = w.tick(OPEN + timedelta(hours=1) + GRACE)
     r = w.rec()
     assert r.state == JobState.paused and r.paused_reason == "storage_full"
     assert r.unsaved_pauses == 0 and s.finished == []
@@ -554,8 +568,10 @@ def test_stop_of_a_pending_pod_without_record_is_paused(w: World) -> None:
     submit(w.store)
     w.tick(OPEN)  # no node frees up all window: the pod stays Pending
     s = w.tick(STOP_AT)
+    assert s.stopped == [JID] and s.finished == [] and releases(w.store) == [(1, "confirmed")]
+    s = w.tick(STOP_AT + GRACE)
     r = w.rec()
-    assert s.stopped == [JID] and s.finished == []
+    assert s.finished == []
     assert r.state == JobState.paused and r.paused_reason == "window_closed"
     assert r.unsaved_pauses == 0 and releases(w.store) == [(1, "confirmed")]
 
@@ -620,7 +636,9 @@ def test_terminal_job_with_a_live_segment_is_always_released(w: World) -> None:
     w.store.write_record = real_write  # type: ignore[method-assign]
     w.kube.delete_errors.clear()
     w.tick(OPEN + timedelta(hours=1, seconds=30))  # in window: only the controller can end it
-    assert name not in w.kube.jobs and w.rec().active_job is None
+    assert name not in w.kube.jobs and releases(w.store) == [(1, "confirmed")]
+    w.tick(OPEN + timedelta(hours=1, seconds=30) + GRACE)
+    assert w.rec().active_job is None and w.rec().state == JobState.cancelled
     assert releases(w.store) == [(1, "confirmed")]
 
 
@@ -639,6 +657,7 @@ def test_lost_write_after_stopping_a_pending_pod_is_still_a_pause(w: World) -> N
     assert seg_name(JID, 1) not in w.kube.jobs  # the delete still happened
     w.store.write_record = real_write  # type: ignore[method-assign]
     w.tick(STOP_AT + timedelta(seconds=30))  # gone, no record, at/after its deadline
+    w.tick(STOP_AT + timedelta(seconds=30) + GRACE)
     r = w.rec()
     assert (r.state, r.paused_reason, r.end_reason) == (JobState.paused, "window_closed", None)
     assert r.unsaved_pauses == 0 and releases(w.store) == [(1, "confirmed")]
@@ -651,7 +670,7 @@ def test_stop_is_recorded_before_the_delete(w: World) -> None:  # R25: mid-windo
     real_write = w.store.write_record
 
     def crash_after_delete(rec: Any) -> None:
-        if rec.active_job is None:
+        if name not in w.kube.jobs:  # the delete went through: the controller dies now
             raise OSError("controller killed")
         real_write(rec)
 
@@ -662,6 +681,8 @@ def test_stop_is_recorded_before_the_delete(w: World) -> None:  # R25: mid-windo
     w.store.write_record = real_write  # type: ignore[method-assign]
     w.kube.configmaps["lab-schedule"] = sched_cm()
     s = w.tick(OPEN + timedelta(hours=1, seconds=30))  # long before the deadline
+    assert releases(w.store) == [(1, "confirmed")] and s.finished == []
+    s = w.tick(OPEN + timedelta(hours=1, seconds=30) + GRACE)  # no record came
     r = w.rec()
     assert r.end_reason is None and r.unsaved_pauses == 0 and s.finished == []  # not "pod lost"
     assert releases(w.store) == [(1, "confirmed")]
@@ -703,7 +724,8 @@ def test_controller_down_past_the_deadline_with_the_job_ttl_deleted_is_paused(
     w.kube.set_phase(name, "deadline_exceeded")
     w.kube.remove_job(name)  # ttlSecondsAfterFinished removed it while we were down
     w.kube.drop_pods(name)
-    s = w.tick(CLOSE + timedelta(hours=1, minutes=30))
+    w.tick(CLOSE + timedelta(hours=1, minutes=30))
+    s = w.tick(CLOSE + timedelta(hours=1, minutes=30) + GRACE)
     r = w.rec()
     assert (r.state, r.paused_reason, r.end_reason) == (JobState.paused, "window_closed", None)
     assert s.finished == [] and releases(w.store) == [(1, "confirmed")]
@@ -1146,6 +1168,8 @@ def test_waiting_reason_cleared_when_running(w: World, monkeypatch: pytest.Monke
     w.tick(OPEN + timedelta(minutes=4))
     assert w.rec().waiting_reason == NO_GPU
     w.tick(STOP_AT)  # the window closes on a segment that never got a node
+    assert w.rec().waiting_reason is None
+    w.tick(STOP_AT + GRACE)
     r = w.rec()
     assert r.state == JobState.paused and r.active_job is None and r.waiting_reason is None
 
@@ -1272,26 +1296,32 @@ def test_real_pod_issue_ignores_an_ordinary_wait(monkeypatch: pytest.MonkeyPatch
     assert kube_mod._RealKubeOps(object(), "ns1").pod_issue("lab-p-x-s1") is None
 
 
-def test_missing_secret_on_two_ticks_fails_the_job_and_frees_its_gpus(w: World) -> None:
+def test_missing_secret_on_four_ticks_fails_the_job_and_frees_its_gpus(w: World) -> None:
     """C13-1: a mistyped --secret-env Secret leaves the pod scheduled -- holding its GPUs -- in
-    CreateContainerConfigError until the window closes. Seen twice, the lab stops it."""
+    CreateContainerConfigError until the window closes. Seen on four consecutive ticks (~2 min:
+    the kubelet's retry can lag a Secret created just after the submit), the lab stops it."""
     submit(w.store)
     w.tick(OPEN)
     name = seg_name(JID, 1)
     w.kube.stuck(name, "CreateContainerConfigError", NO_SECRET)
-    s = w.tick(OPEN + timedelta(seconds=30))
-    r = w.rec()
-    assert r.state == JobState.running and s.stopped == [] and w.kube.deleted == []
-    assert r.waiting_reason == f"CreateContainerConfigError: {NO_SECRET}"
+    for n in (1, 2, 3):
+        s = w.tick(OPEN + timedelta(seconds=30 * n))
+        r = w.rec()
+        assert r.state == JobState.running and s.stopped == [] and w.kube.deleted == [], n
+        assert r.waiting_reason == f"CreateContainerConfigError: {NO_SECRET}"
+        assert r.definitive_sightings == n and r.definitive_seen_at == OPEN + timedelta(
+            seconds=30 * n)
 
-    s = w.tick(OPEN + timedelta(seconds=60))  # still there: definitive
+    s = w.tick(OPEN + timedelta(seconds=120))  # the fourth: definitive
     r = w.rec()
     assert r.state == JobState.failed and s.finished == [JID] and s.stopped == [JID]
     assert r.end_reason == f"CreateContainerConfigError: {NO_SECRET}"
     assert w.kube.deleted == [name] and name not in w.kube.jobs
-    assert r.active_job is None and r.waiting_reason is None
-    assert releases(w.store) == [(1, "confirmed")]
+    assert r.waiting_reason is None and r.definitive_sightings == 0
+    assert releases(w.store) == [(1, "confirmed")]  # the GPUs go now
     assert r.unsaved_pauses == 0
+    w.tick(OPEN + timedelta(seconds=120) + GRACE)  # its record (none will come) is waited for
+    assert w.rec().active_job is None and w.rec().state == JobState.failed
 
 
 def test_a_secret_created_in_time_is_not_a_failure(w: World) -> None:
@@ -1299,16 +1329,69 @@ def test_a_secret_created_in_time_is_not_a_failure(w: World) -> None:
     w.tick(OPEN)
     name = seg_name(JID, 1)
     w.kube.stuck(name, "CreateContainerConfigError", NO_SECRET)
-    w.tick(OPEN + timedelta(seconds=30))
+    for n in (1, 2, 3):
+        w.tick(OPEN + timedelta(seconds=30 * n))
     w.kube.waiting_containers.clear()  # the kubelet found the Secret on its retry
     w.kube.set_phase(name, "running")
-    w.tick(OPEN + timedelta(seconds=60))
+    w.tick(OPEN + timedelta(seconds=120))
     r = w.rec()
     assert r.state == JobState.running and r.waiting_reason is None and w.kube.deleted == []
+    assert r.definitive_sightings == 0 and r.definitive_seen_at is None
     w.kube.set_phase(name, "pending")
     w.kube.stuck(name, "CreateContainerConfigError", NO_SECRET)
-    w.tick(OPEN + timedelta(seconds=90))  # once again, but not on consecutive ticks
+    w.tick(OPEN + timedelta(seconds=150))  # once again, but not on consecutive ticks
     assert w.rec().state == JobState.running and w.kube.deleted == []
+    assert w.rec().definitive_sightings == 1
+
+
+def test_a_waiting_reason_from_before_a_restart_is_not_a_sighting(w: World) -> None:
+    """The count lives in the record with the tick that saw it last: a controller that was down
+    (or one that predates the count) has not been watching, so it starts again from one."""
+    submit(w.store)
+    w.tick(OPEN)
+    name = seg_name(JID, 1)
+    w.kube.stuck(name, "CreateContainerConfigError", NO_SECRET)
+    stale = w.rec().model_copy(update={
+        "waiting_reason": f"CreateContainerConfigError: {NO_SECRET}",
+        "definitive_sightings": 3, "definitive_seen_at": OPEN - timedelta(minutes=10)})
+    w.store.write_record(stale)
+    c2 = Controller(w.store, w.kube, SETTINGS, release_wait_s=0, release_poll_s=0)
+    c2.tick(OPEN + timedelta(minutes=1))
+    r = w.rec()
+    assert r.state == JobState.running and r.definitive_sightings == 1 and w.kube.deleted == []
+
+    older = w.rec().model_copy(update={"definitive_sightings": 0, "definitive_seen_at": None})
+    w.store.write_record(older)  # what a controller from before the count left behind
+    c2.tick(OPEN + timedelta(minutes=1, seconds=30))
+    assert w.rec().state == JobState.running and w.rec().definitive_sightings == 1
+
+
+def test_definitive_sightings_reset_on_a_gap_or_another_reason(w: World) -> None:
+    submit(w.store)
+    w.tick(OPEN)
+    name = seg_name(JID, 1)
+    w.kube.stuck(name, "CreateContainerConfigError", NO_SECRET)
+    w.tick(OPEN + timedelta(seconds=30))
+    w.tick(OPEN + timedelta(seconds=60))
+    assert w.rec().definitive_sightings == 2
+    w.kube.pod_issue_error = KubeError(None, "connection reset")  # no news for two ticks
+    w.tick(OPEN + timedelta(seconds=90))
+    w.tick(OPEN + timedelta(seconds=120))
+    assert w.rec().definitive_sightings == 2  # unchanged: nothing was seen
+    w.kube.pod_issue_error = None
+    w.tick(OPEN + timedelta(seconds=150))  # 90 s after the last sighting: a gap > 2 ticks
+    assert w.rec().definitive_sightings == 1 and w.rec().state == JobState.running
+
+    w.tick(OPEN + timedelta(seconds=180))
+    w.tick(OPEN + timedelta(seconds=210))
+    assert w.rec().definitive_sightings == 3
+    w.kube.stuck(name, "ImagePullBackOff", "registry timeout")  # another reason: not counted
+    w.tick(OPEN + timedelta(seconds=240))
+    assert w.rec().definitive_sightings == 0
+    w.kube.stuck(name, "CreateContainerConfigError", NO_SECRET)
+    w.tick(OPEN + timedelta(seconds=270))
+    r = w.rec()
+    assert r.definitive_sightings == 1 and r.state == JobState.running and w.kube.deleted == []
 
 
 @pytest.mark.parametrize("reason", ["ImagePullBackOff", "ErrImagePull", "CreateContainerError"])
@@ -1461,3 +1544,258 @@ def test_real_kube_ops_maps_api_errors(monkeypatch: pytest.MonkeyPatch) -> None:
         ops.list_lab_jobs()
     assert enone.value.status is None
     assert release(ops, "j", wait_s=0, poll_s=0) == "failed"
+
+
+# ------------------------------------------------------------------------------ record grace (F2)
+#
+# Live (EFS): the wrapper appended a correct record and the pod exited 0, but the controller's
+# tick 4 s later could not see segments.jsonl (an NFS client caches "no such file" for up to a
+# minute) and recorded `failed / pod lost: succeeded (no segment record)` -- forever, since the
+# outcome is ingested exactly once. A finished segment now waits RECORD_GRACE_S for its record,
+# then reads the Job's pod log, and only then decides from the Job's end.
+
+
+def record_line(segment: int, outcome: str = "finished", *, exit_code: int | None = 0,
+                started: datetime = OPEN, ended: datetime = OPEN + timedelta(hours=1),
+                run_seconds: float = 3000.0, saved: bool = False) -> dict[str, Any]:
+    """The record the wrapper writes (to segments.jsonl and, prefixed, to the pod log)."""
+    return {"segment": segment, "started_at": started.isoformat(),
+            "entry_started_at": (started + timedelta(seconds=60)).isoformat(),
+            "ended_at": ended.isoformat(), "outcome": outcome, "exit_code": exit_code,
+            "saved_checkpoint": saved, "checkpoint_bytes": 0, "run_seconds": run_seconds,
+            "disk_full": False}
+
+
+def pod_log(*records: dict[str, Any], before: str = "step 899\nstep 900\n") -> str:
+    lines = [f"[lab-wrapper] record: {json.dumps(r)}" for r in records]
+    return before + "[lab-wrapper] 2026-12-02T22:00:00+00:00 segment 1 finished (exit 0)\n" + \
+        "".join(line + "\n" for line in lines)
+
+
+def test_record_grace_is_two_minutes() -> None:
+    from lab.openshift import controller as ctl
+
+    assert ctl.RECORD_GRACE_S == 120.0
+
+
+def test_record_appearing_after_job_finished_is_ingested(w: World) -> None:
+    submit(w.store)
+    name = w.start_running()
+    done = OPEN + timedelta(hours=1)
+    w.kube.set_phase(name, "succeeded")  # the record is on the volume, but not visible here yet
+    s = w.tick(done)
+    r = w.rec()
+    assert r.state == JobState.running and r.active_job == name and r.ingested_segments == 0
+    assert r.record_wait_since == done and r.end_reason is None
+    assert s.finished == [] and s.errors == [] and s.released == []
+    assert name in w.kube.jobs and w.kube.deleted == []  # kept: its pod log is the fallback
+
+    record_segment(w.store, JID, 1, "finished", started=OPEN, ended=done - timedelta(seconds=4),
+                   exit_code=0, run_seconds=3000.0)  # the cached "no such file" has expired
+    s = w.tick(done + timedelta(seconds=30))
+    r = w.rec()
+    assert (r.state, r.end_reason, r.exit_code) == (JobState.succeeded, "completed", 0)
+    assert r.run_seconds == 3000.0 and r.ended_at == done - timedelta(seconds=4)
+    assert r.record_wait_since is None and r.active_job is None and r.ingested_segments == 1
+    assert s.finished == [JID] and s.released == [name] and s.errors == []
+    assert releases(w.store) == [(1, "confirmed")] and name not in w.kube.jobs
+    assert w.kube.log_reads == []  # the volume answered inside the grace: no log read
+
+
+def test_no_record_after_grace_uses_pod_log(w: World) -> None:
+    submit(w.store)
+    name = w.start_running()
+    done = OPEN + timedelta(hours=1)
+    w.kube.set_phase(name, "succeeded")
+    w.kube.pod_logs[name] = pod_log(record_line(1, run_seconds=3333.0))
+    for dt in (0, 30, 60, 90):
+        s = w.tick(done + timedelta(seconds=dt))
+        assert w.rec().state == JobState.running and s.finished == [], dt
+    assert w.kube.log_reads == []  # the log is the last resort, read once the grace is over
+
+    s = w.tick(done + GRACE)
+    r = w.rec()
+    assert (r.state, r.end_reason, r.exit_code) == (JobState.succeeded, "completed", 0)
+    assert r.run_seconds == 3333.0 and r.ingested_segments == 1 and r.record_wait_since is None
+    assert w.kube.log_reads == [(name, 1)]
+    assert any(JID in e and "pod log" in e for e in s.errors)  # the volume failed us: said
+    assert s.finished == [JID] and releases(w.store) == [(1, "confirmed")]
+    assert r.active_job is None and name not in w.kube.jobs  # deleted only after the read
+
+
+def test_no_record_anywhere_after_grace_is_pod_lost(w: World) -> None:
+    submit(w.store)
+    name = w.start_running()
+    done = OPEN + timedelta(hours=1)
+    w.kube.set_phase(name, "succeeded")
+    # The log holds nothing for this segment: another segment's record, a torn one, garbage.
+    w.kube.pod_logs[name] = pod_log(record_line(2)) + "[lab-wrapper] record: {\"segment\": 1, \n"
+    for dt in (0, 60, 119):
+        s = w.tick(done + timedelta(seconds=dt))
+        assert w.rec().state == JobState.running and s.finished == [], dt
+    s = w.tick(done + GRACE)
+    r = w.rec()
+    assert (r.state, r.end_reason) == (JobState.failed, "pod lost: succeeded (no segment record)")
+    assert r.ended_at == done and r.terminal_at == done + GRACE  # it ended when first seen over
+    assert s.finished == [JID] and releases(w.store) == [(1, "confirmed")]
+    assert r.active_job is None and r.record_wait_since is None and name not in w.kube.jobs
+    assert w.kube.log_reads == [(name, 1)]
+
+    # Exactly once: a record that turns up after the verdict changes nothing.
+    record_segment(w.store, JID, 1, "finished", started=OPEN, ended=done, exit_code=0)
+    s = w.tick(done + GRACE + timedelta(seconds=30))
+    assert w.rec() == r and s.finished == []
+
+
+def test_finished_job_not_deleted_before_ingest_or_grace(w: World) -> None:
+    submit(w.store, gpus=4)
+    name = w.start_running()
+    submit(w.store, JID2, gpus=4, minutes=5)
+    seen = STOP_AT - timedelta(seconds=20)
+    w.kube.set_phase(name, "succeeded")  # done just before the window's stop time
+    for when in (seen, STOP_AT, STOP_AT + timedelta(seconds=30)):  # ...and through it
+        s = w.tick(when)
+        # A Completed pod holds no GPU, and deleting its Job would take the pod log with it.
+        assert name in w.kube.jobs and w.kube.deleted == [], when
+        assert s.stopped == [] and s.released == [] and s.finished == [], when
+        r = w.rec()
+        assert r.active_job == name and r.record_wait_since == seen, when
+        assert len(w.kube.created) == 1, when  # still counted toward the cap: JID2 waits
+    assert w.rec(JID2).paused_reason is not None
+
+    record_segment(w.store, JID, 1, "finished", started=OPEN, ended=seen - timedelta(seconds=5),
+                   exit_code=0)
+    s = w.tick(STOP_AT + timedelta(seconds=60))
+    r = w.rec()
+    assert r.state == JobState.succeeded and r.active_job is None
+    assert w.kube.deleted == [name] and name not in w.kube.jobs and s.released == [name]
+    assert releases(w.store) == [(1, "confirmed")]
+
+
+def test_running_job_at_close_still_released_immediately(w: World) -> None:
+    submit(w.store)
+    name = w.start_running()
+    w.kube.linger(name)  # the wrapper saves inside its grace
+    submit(w.store, JID2, minutes=1)
+    name2 = w.start_running(JID2, at=OPEN + timedelta(minutes=1))
+    # A Job read as Complete whose pod still runs (the condition is ahead of the pod) holds GPUs:
+    # it is not a finished segment waiting for its record.
+    w.kube.jobs[name2].phase = "succeeded"
+    s = w.tick(STOP_AT)
+    assert sorted(s.stopped) == sorted([JID, JID2])
+    assert sorted(w.kube.deleted) == sorted([name, name2])  # at close - grace, as before
+    assert w.rec().release_started_at == STOP_AT and w.rec(JID2).release_started_at == STOP_AT
+    assert releases(w.store, JID2) == [(1, "confirmed")]  # its pod went with the delete
+
+    # The stopped pod goes without a record the volume shows: the verdict waits for it too.
+    w.kube.drop_pods(name)
+    s = w.tick(STOP_AT + timedelta(minutes=1))
+    assert releases(w.store) == [(1, "confirmed")] and s.released == [name]
+    r = w.rec()
+    assert r.state == JobState.running and r.active_job == name
+    assert r.record_wait_since == STOP_AT + timedelta(minutes=1)
+    s = w.tick(STOP_AT + timedelta(minutes=1) + GRACE)
+    r = w.rec()
+    assert (r.state, r.paused_reason, r.end_reason) == (JobState.paused, "window_closed", None)
+    assert r.active_job is None and r.unsaved_pauses == 0
+    assert s.released == [] and releases(w.store) == [(1, "confirmed")]  # not re-reported
+
+
+def test_record_wait_survives_a_controller_restart(w: World) -> None:
+    submit(w.store)
+    name = w.start_running()
+    done = OPEN + timedelta(hours=1)
+    w.kube.set_phase(name, "failed")
+    w.tick(done)
+    assert w.rec().record_wait_since == done
+    c2 = Controller(w.store, w.kube, SETTINGS, release_wait_s=0, release_poll_s=0)
+    c2.tick(done + timedelta(seconds=90))  # restarted: the grace runs from the first sight
+    assert w.rec().state == JobState.running and w.rec().record_wait_since == done
+    c2.tick(done + GRACE)
+    r = w.rec()
+    assert (r.state, r.end_reason) == (JobState.failed, "pod lost: failed")
+    assert r.ingested_segments == 1 and r.ended_at == done
+
+
+def test_pod_log_errors_are_no_record(w: World) -> None:
+    submit(w.store)
+    name = w.start_running()
+    done = OPEN + timedelta(hours=1)
+    w.kube.set_phase(name, "succeeded")
+    w.kube.pod_logs[name] = pod_log(record_line(1))
+    w.kube.pod_log_error = RuntimeError("connection reset")  # a breach of "never raises"
+    w.tick(done)
+    s = w.tick(done + GRACE)
+    r = w.rec()
+    assert r.state == JobState.failed and r.end_reason == "pod lost: succeeded (no segment record)"
+    assert any("connection reset" in e for e in s.errors)
+
+
+def test_record_from_log_takes_this_segments_last_whole_record() -> None:
+    from lab.openshift.kube import record_from_log
+
+    one, two = record_line(1, run_seconds=1.0), record_line(1, run_seconds=2.0)
+    p = "[lab-wrapper] record: "
+    text = "\n".join([
+        f"{p}{json.dumps(one)}",
+        f"{p}{json.dumps(record_line(2))}",  # another segment's
+        f"{p}" + json.dumps({**one, "segment": True}),  # a bool is not a segment number
+        f"{p}[1, 2]",  # not an object
+        f"{p}{{\"segment\": 1, \"outco",  # torn
+        f"partial output with no newline{p}{json.dumps(two)}",  # glued to the child's output
+        "ordinary output",
+    ])
+    assert record_from_log(text, 1) == two
+    assert record_from_log(text, 2) == record_line(2)
+    assert record_from_log(text, 3) is None
+    assert record_from_log("", 1) is None
+
+
+def test_real_segment_record_from_log_call_shapes(monkeypatch: pytest.MonkeyPatch) -> None:
+    rec = record_line(1)
+
+    def pod(name: str, created: datetime) -> SimpleNamespace:
+        return SimpleNamespace(metadata=SimpleNamespace(name=name, creation_timestamp=created),
+                               status=SimpleNamespace(phase="Succeeded"))
+
+    raw = SimpleNamespace(data=pod_log(rec).encode(), release_conn=lambda: None)
+    calls = _stub_kubernetes(monkeypatch, {
+        "list_namespaced_pod": SimpleNamespace(items=[pod("lab-p-x-s1-abcde", OPEN)]),
+        "read_namespaced_pod_log": raw,
+    })
+    ops = kube_mod._RealKubeOps(object(), "ns1")
+    assert ops.segment_record_from_log("lab-p-x-s1", 1) == rec
+    assert calls[0] == ("list_namespaced_pod", ("ns1",), {"label_selector": "job-name=lab-p-x-s1"})
+    method, args, kwargs = calls[1]
+    assert (method, args) == ("read_namespaced_pod_log", ("lab-p-x-s1-abcde", "ns1"))
+    assert kwargs["tail_lines"] == 200 and kwargs["_preload_content"] is False
+    assert kwargs["_request_timeout"]  # a hung log read never stalls the tick
+    assert ops.segment_record_from_log("lab-p-x-s1", 2) is None  # another segment's: no
+
+    _stub_kubernetes(monkeypatch, {
+        "list_namespaced_pod": SimpleNamespace(items=[pod("lab-p-x-s1-abcde", OPEN)]),
+        "read_namespaced_pod_log": _ApiError(404, "Not Found"),
+    })
+    assert ops.segment_record_from_log("lab-p-x-s1", 1) is None  # any error: no record
+    _stub_kubernetes(monkeypatch, {"list_namespaced_pod": RuntimeError("connection reset")})
+    assert ops.segment_record_from_log("lab-p-x-s1", 1) is None
+
+
+def test_segments_reader_lists_the_job_dir_before_reading(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A READDIR before the open: what makes an NFS client drop a cached "no such file"."""
+    import lab.openshift.state as state_mod
+
+    store = VolumeStore(tmp_path)
+    submit(store)
+    seen: list[str] = []
+    real = os.listdir
+
+    def spy(path: Any = ".") -> list[str]:
+        seen.append(str(path))
+        return real(path)
+
+    monkeypatch.setattr(state_mod.os, "listdir", spy)
+    assert store.segments(JID) == []
+    assert seen == [str(store.job_dir(JID))]

@@ -134,8 +134,17 @@ no checkpoint after 2 windows" rather than starting from zero forever.
 
 `waiting_reason` says, in the cluster's words, why a `running` job has no running pod yet:
 `exceeded quota: ...`, `Insufficient nvidia.com/gpu`, `ImagePullBackOff: ...`. A pod stuck on a
-missing Secret (`CreateContainerConfigError`) is failed within two controller ticks so it does not
-hold GPUs until the close.
+missing Secret (`CreateContainerConfigError`) on four consecutive controller ticks (about two
+minutes: the kubelet's retry can lag a Secret created just after the submit) is failed so it does
+not hold GPUs until the close. `last_log_line` of a running job is read from the controller's log
+tail (best effort: `null` when the controller cannot answer).
+
+A segment's outcome comes from the record the in-pod wrapper appends to the shared volume. On an
+NFS-like volume (EFS, CephFS) that file can take up to a minute to show on the controller's node,
+so a segment that has ended with no record visible is given two minutes for it (the job reads
+`running` meanwhile, and its GPUs count toward the cap), then the copy the wrapper printed to the
+pod log; only then is it judged by how the pod ended (e.g. `pod lost: ...`). A finished verdict
+can therefore land up to two minutes after the pod ended.
 
 ## How a window close is enforced
 

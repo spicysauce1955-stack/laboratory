@@ -6,7 +6,9 @@ listed until the test drops them; and every call can be made to fail. Test helpe
 ``set_phase``, ``drop_pods``, ``linger``, ``fail_delete``, ``fail_create``, and for
 ``pod_issue``: ``unschedulable`` (a Pending pod with ``PodScheduled=False``), ``stuck`` (a
 scheduled Pending pod whose container waits, e.g. ``CreateContainerConfigError``) and
-``fail_pod_create`` (no pod, a ``FailedCreate`` Event on the Job).
+``fail_pod_create`` (no pod, a ``FailedCreate`` Event on the Job); and ``pod_logs`` for
+``segment_record_from_log`` (the wrapper's ``[lab-wrapper] record:`` line, readable only while the
+Job's pods exist).
 """
 
 from __future__ import annotations
@@ -54,6 +56,10 @@ class FakeKube:
     job_events: dict[str, list[tuple[datetime, str, str]]] = field(default_factory=dict)
     pod_issue_error: Exception | None = None  # pod_issue raises (a contract breach) when set
     pod_issue_calls: list[str] = field(default_factory=list)
+    # Job name -> its pod's log (readable only while the Job's pods exist, as on a cluster)
+    pod_logs: dict[str, str] = field(default_factory=dict)
+    pod_log_error: Exception | None = None  # segment_record_from_log raises (a breach) when set
+    log_reads: list[tuple[str, int]] = field(default_factory=list)
 
     # ------------------------------------------------------------------ KubeOps
 
@@ -142,6 +148,18 @@ class FakeKube:
             return None
         failed = [e for e in self.job_events.get(job_name, []) if e[1] == "FailedCreate"]
         return PodIssue("FailedCreate", max(failed, key=lambda e: e[0])[2]) if failed else None
+
+    def segment_record_from_log(self, job_name: str, segment: int) -> dict[str, Any] | None:
+        """Like the real one: the Job's pod log, parsed by the real parser -- and only while the
+        pods exist (a deleted Job takes its pods' logs with it)."""
+        from lab.openshift.kube import record_from_log
+
+        self.log_reads.append((job_name, segment))
+        if self.pod_log_error is not None:
+            raise self.pod_log_error
+        if not self.pods.get(job_name):
+            return None
+        return record_from_log(self.pod_logs.get(job_name, ""), segment)
 
     # ------------------------------------------------------------------ test helpers
 

@@ -8,7 +8,8 @@ implementation (``tests/fakes/fake_kube.py``); ``tests/conftest.py`` refuses
 :func:`real_kube_ops` and :func:`api_client`, so no test reaches a real cluster by omission.
 
 The pure mapping helpers (:func:`job_phase`, :func:`kjob_from`, :func:`pod_phase`,
-:func:`kube_error`) read the client's objects by attribute only and are tested with stand-ins.
+:func:`kube_error`, :func:`record_from_log`) read the client's objects by attribute only and are
+tested with stand-ins.
 """
 
 from __future__ import annotations
@@ -19,11 +20,16 @@ from datetime import UTC, datetime
 from typing import Any, Literal, NamedTuple, Protocol
 
 from lab.openshift.objects import MANAGED_BY
+from lab.openshift.wrapper import RECORD_LOG_PREFIX
 
 JobPhase = Literal["pending", "running", "succeeded", "failed", "deadline_exceeded", "missing"]
 
 #: Every object the lab creates carries this; segment Jobs also carry ``lab-job-id``.
 LAB_SELECTOR = ",".join(f"{k}={v}" for k, v in MANAGED_BY.items())
+#: How much of a segment pod's log is searched for its record (the wrapper prints it last).
+POD_LOG_TAIL_LINES = 200
+#: A log read that hangs must not stall the controller's tick.
+POD_LOG_TIMEOUT_S = 30
 
 
 class KubeError(Exception):
@@ -115,6 +121,14 @@ class KubeOps(Protocol):
         quota: ...``). ``None`` otherwise, and on any error: a diagnostic never raises."""
         ...
 
+    def segment_record_from_log(self, job_name: str, segment: int) -> dict[str, Any] | None:
+        """The wrapper's record of ``segment``, read from the pod log of the Job ``job_name``
+        (the last :data:`~lab.openshift.wrapper.RECORD_LOG_PREFIX` line for that segment, see
+        :func:`record_from_log`); the fallback when the volume does not show it. Only the Job's
+        own pods are read, so a Job that is gone has no log. ``None`` otherwise, and on any
+        error: never raises."""
+        ...
+
 
 # ---------------------------------------------------------------- pure mapping
 
@@ -198,6 +212,44 @@ def pending_pod_issue(pod: Any) -> PodIssue | None:
         if reason in CONTAINER_WAITING_REASONS:
             return PodIssue(str(reason), str(getattr(waiting, "message", None) or reason))
     return None
+
+
+def record_from_log(text: str, segment: int) -> dict[str, Any] | None:
+    """The last whole record of ``segment`` in a pod log: a line carrying
+    :data:`~lab.openshift.wrapper.RECORD_LOG_PREFIX` followed by a JSON object whose ``segment``
+    is that number. The prefix is looked for anywhere in the line (an entrypoint's last output
+    may lack a newline); a torn or foreign line is skipped."""
+    found: dict[str, Any] | None = None
+    for line in text.splitlines():
+        at = line.rfind(RECORD_LOG_PREFIX)
+        if at < 0:
+            continue
+        try:
+            obj = json.loads(line[at + len(RECORD_LOG_PREFIX):])
+        except ValueError:
+            continue
+        if isinstance(obj, dict) and type(obj.get("segment")) is int and obj["segment"] == segment:
+            found = obj
+    return found
+
+
+def _created(obj: Any) -> datetime:
+    value = getattr(getattr(obj, "metadata", None), "creation_timestamp", None)
+    if isinstance(value, datetime):
+        return value if value.tzinfo is not None else value.replace(tzinfo=UTC)
+    return datetime.min.replace(tzinfo=UTC)
+
+
+def _log_text(reply: Any) -> str:
+    """A pod log read with ``_preload_content=False`` (the raw response, so the client never
+    tries to parse it as JSON) -> its text."""
+    try:
+        data = getattr(reply, "data", reply)
+        return data.decode("utf-8", errors="replace") if isinstance(data, bytes) else str(data)
+    finally:
+        release = getattr(reply, "release_conn", None)
+        if callable(release):
+            release()
 
 
 def _event_time(ev: Any) -> datetime:
@@ -336,6 +388,21 @@ class _RealKubeOps:
             ).items
             return newest_failed_create(events)
         except Exception:  # noqa: BLE001 — a diagnostic never breaks the caller
+            return None
+
+    def segment_record_from_log(self, job_name: str, segment: int) -> dict[str, Any] | None:
+        try:
+            core = self._core()
+            pods = core.list_namespaced_pod(self.ns, label_selector=f"job-name={job_name}").items
+            found = None
+            for pod in sorted(pods, key=_created):  # the newest pod's record wins
+                reply = core.read_namespaced_pod_log(
+                    pod.metadata.name, self.ns, tail_lines=POD_LOG_TAIL_LINES,
+                    _preload_content=False, _request_timeout=POD_LOG_TIMEOUT_S,
+                )
+                found = record_from_log(_log_text(reply), segment) or found
+            return found
+        except Exception:  # noqa: BLE001 — a fallback that can't answer is "no record"
             return None
 
 

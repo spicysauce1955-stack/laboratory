@@ -30,7 +30,7 @@ from pydantic import BaseModel, Field
 from lab._util import atomic_write_text
 from lab.models import GpuRelease, JobState
 from lab.openshift.objects import OcpJobSpec
-from lab.openshift.wrapper import JOB_ID_RE
+from lab.openshift.wrapper import JOB_ID_RE, RECORDS_FILE
 from lab.store import TERMINAL_STATES
 
 #: The job store's own terminal set (one definition: the controller and the laptop must agree).
@@ -78,6 +78,15 @@ class JobRecord(BaseModel):
     # "exceeded quota ..."; an unschedulable pod: "Insufficient nvidia.com/gpu"). ``None`` once
     # it runs or the segment ends. Shown by ``lab status``; never acted on.
     waiting_reason: str | None = None
+    # A *definitive* waiting reason (``CreateContainerConfigError``) is acted on once it has been
+    # seen on enough consecutive ticks: how many, and the tick of the last one -- so a reason
+    # persisted before a controller restart (or a gap in the watching) does not count.
+    definitive_sightings: int = 0
+    definitive_seen_at: datetime | None = None
+    # Since when the active segment has been over with no record readable: its outcome waits up
+    # to ``RECORD_GRACE_S`` from here for the record to show (an NFS-like volume can hide a fresh
+    # file for a minute), then reads the pod log, and only then decides from the Job's end.
+    record_wait_since: datetime | None = None
 
 
 class VolumeStore:
@@ -102,9 +111,17 @@ class VolumeStore:
     def segments(self, job_id: str) -> list[dict[str, Any]]:
         """The wrapper's segment records, in order. A line that does not parse to an object with
         an integer ``segment`` is skipped: a record torn by a full disk must not hide the ones
-        after it (the wrapper starts its record on a fresh line)."""
+        after it (the wrapper starts its record on a fresh line).
+
+        Read fresh each time, after a listing of the job directory: on an NFS-like volume the
+        READDIR is what replaces a cached "no such file" for it (best effort, never an error)."""
+        d = self.job_dir(job_id)
         try:
-            raw = (self.job_dir(job_id) / "segments.jsonl").read_bytes()
+            os.listdir(d)
+        except OSError:
+            pass  # the read below says what is wrong, if anything
+        try:
+            raw = (d / RECORDS_FILE).read_bytes()
         except FileNotFoundError:
             return []
         out: list[dict[str, Any]] = []

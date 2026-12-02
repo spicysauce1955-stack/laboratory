@@ -603,3 +603,50 @@ def test_wrapper_imports_only_stdlib() -> None:
         if isinstance(n, ast.ImportFrom) and n.module
     }
     assert mods <= sys.stdlib_module_names
+
+
+# --- the record must be visible to the controller (F2) ------------------------------------------
+
+
+def test_segments_file_precreated_at_start(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """On an NFS-like volume a lookup of a missing file is cached as "no such file" for up to a
+    minute; the controller reads segments.jsonl every tick, so the wrapper creates it (empty)
+    first thing -- before setup -- and the record appended at the end is a change to a file the
+    controller already sees, not a new name it has cached as absent."""
+    seen: list[tuple[bool, int]] = []
+    real_setup = wrapper._Segment._setup
+
+    def spy(self: Any) -> bool:
+        path = self.job_dir / "segments.jsonl"
+        seen.append((path.is_file(), path.stat().st_size if path.exists() else -1))
+        return bool(real_setup(self))
+
+    monkeypatch.setattr(wrapper._Segment, "_setup", spy)
+    assert not (job_dir(tmp_path) / "segments.jsonl").exists()
+    run = run_wrapper(tmp_path, command="exit 0")
+    assert run.rc == 0 and seen == [(True, 0)]  # there, and empty, before setup began
+    assert [r["outcome"] for r in segments(tmp_path)] == ["finished"]
+
+    # It is created whatever happens next, even when the config is unusable...
+    other = tmp_path / "other"
+    run_wrapper(other, command="exit 0", extra_env={"LAB_GRACE_S": "ten"})
+    assert last_segment(other)["outcome"] == "setup_failed"
+    # ...and never truncates what earlier segments recorded.
+    run_wrapper(tmp_path, command="exit 0", segment=2)
+    assert [r["segment"] for r in segments(tmp_path)] == [1, 2]
+
+
+@pytest.mark.parametrize("command", ["exit 0", "printf 'no newline at the end'; exit 75"])
+def test_record_also_printed_to_stdout(
+    tmp_path: Path, capfd: pytest.CaptureFixture[str], command: str
+) -> None:
+    """The pod log carries the record too: the controller's fallback when the volume does not
+    show it in time. One line, the exact JSON line written to segments.jsonl."""
+    run_wrapper(tmp_path, command=command)
+    out = capfd.readouterr().out.splitlines()
+    printed = [line for line in out if line.startswith("[lab-wrapper] record: ")]
+    [file_line] = (job_dir(tmp_path) / "segments.jsonl").read_text().splitlines()
+    assert printed == [f"[lab-wrapper] record: {file_line}"]
+    assert json.loads(file_line)["segment"] == 1
+    assert not any("record:" in line for line in
+                   (job_dir(tmp_path) / "logs.txt").read_text().splitlines())  # pod log only

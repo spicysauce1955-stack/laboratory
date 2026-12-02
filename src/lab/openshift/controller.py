@@ -6,16 +6,18 @@ A tick:
    are job ids), and lists the lab's segment Jobs;
 2. **observes** each job: adopts a segment Job created just before a crash, releases a stray one,
    ingests the active segment's outcome once it is over (its ``segments.jsonl`` record, or the
-   Job's end with no record), and releases the GPUs of a segment that is over or being stopped;
+   Job's end with no record -- see *a finished segment's record* below), and releases the GPUs
+   of a segment that is over or being stopped;
 3. runs :func:`~lab.openshift.decide.decide` and applies it: ``Start`` creates the next segment
    Job, ``Stop`` deletes it, ``Finish`` writes the terminal record; then the paused reasons;
 4. records why an active segment has no running pod (``waiting_reason``: a ``FailedCreate`` such
    as "exceeded quota", an unschedulable pod's "Insufficient nvidia.com/gpu", a container stuck
    in ``ImagePullBackOff``) -- the cluster says so only in its Events and pod status, and the lab
    would otherwise just show ``running``. A pod that *cannot* start as specified
-   (``CreateContainerConfigError``: a ``--secret-env`` Secret that does not exist) on two
-   consecutive ticks is stopped and its job failed with that reason: it would hold its GPUs for
-   nothing until the window closes;
+   (``CreateContainerConfigError``: a ``--secret-env`` Secret that does not exist) on
+   :data:`DEFINITIVE_SIGHTINGS` consecutive ticks (~2 min, which rides out the kubelet's retry
+   lag for a Secret created just after the submit) is stopped and its job failed with that
+   reason: it would hold its GPUs for nothing until the window closes;
 5. deletes ``checkpoint/`` of jobs terminal for longer than ``LAB_OCP_CHECKPOINT_TTL_DAYS``.
 
 **GPU release is three-state and conservative** (:func:`release`): ``confirmed`` only once the
@@ -27,6 +29,18 @@ retry confirms. A deleted pod may legitimately live on for its grace while it sa
 ``unknown`` inside that allowance (``min(first delete + grace, window close) + 60 s``) is a release
 in progress, not a problem; past it, or on ``failed``, the entry is written and a
 ``LabGpuReleaseUnconfirmed`` Event is emitted on the Job.
+
+**A finished segment's record.** On an NFS-like volume (EFS, CephFS) a file the wrapper has just
+written can stay invisible here for up to a minute (a cached "no such file"), so a segment whose
+Job is over with no record readable is not concluded on that tick: from the first sight
+(``record_wait_since``, saved, so a restarted controller keeps the same clock) its record gets
+:data:`RECORD_GRACE_S`, re-read every tick; then the pod log's copy of it
+(:meth:`~lab.openshift.kube.KubeOps.segment_record_from_log`); only then the Job's end decides,
+as of the first sight. Meanwhile the segment stays active, counted toward the cap. A *finished*
+Job (no pod pending or running: a Completed pod holds no GPU) is not deleted until its outcome is
+ingested or the grace is over, since deleting it takes the pod log with it. Everything else is
+released exactly as before -- a running segment at ``close - grace``, a stop already under way,
+a definitive container error -- and never waits on the record.
 
 **Crash safety.** A record is written whole after each step. Every API call is idempotent except
 ``create_job``: a Job created just before a crash (or whose create reply was lost) is adopted on
@@ -81,6 +95,15 @@ _STILL_RUNNING: frozenset[JobPhase] = frozenset({"pending", "running"})
 _MAY_HOLD_GPUS: frozenset[JobPhase] = frozenset({"pending", "running", "deadline_exceeded"})
 #: ``JobRecord.waiting_reason`` is the cluster's message cut to this length.
 WAITING_REASON_MAX = 300
+#: The controller's tick interval (:func:`run_forever`).
+TICK_S = 30.0
+#: Consecutive ticks a definitive waiting reason must be seen on before the job is failed.
+DEFINITIVE_SIGHTINGS = 4
+#: Sightings further apart than this are not consecutive: a controller that was down (or ticks
+#: that could not ask) has not been watching.
+SIGHTING_GAP_S = 2 * TICK_S
+#: How long a finished segment's record may take to become readable on the volume.
+RECORD_GRACE_S = 120.0
 
 
 # ---------------------------------------------------------------- release
@@ -177,6 +200,9 @@ class _Tick:
     cancel: set[str] | None  # None: unreadable this tick
     listed: dict[str, list[KJob]] | None  # by job id; None: unreadable this tick
     attempted: set[str] = field(default_factory=set)  # job ids whose release was tried this tick
+    # job ids whose finished segment (no pod left to hold a GPU) awaits its record: kept, not
+    # deleted, while the pod log is still the fallback
+    awaiting_record: set[str] = field(default_factory=set)
 
     def cancelled(self, job_id: str) -> bool:
         return self.cancel is not None and job_id in self.cancel
@@ -348,7 +374,14 @@ class Controller:
         if rec.ingested_segments < rec.segments:
             if listed is not None:
                 phase = next((k.phase for k in listed if k.name == rec.active_job), "missing")
-            unreadable = self._try_ingest(rec, spec, phase, t, pods_gone=False) == "unreadable"
+            status = self._try_ingest(rec, spec, phase, t, pods_gone=False)
+            if status == "waiting" and rec.release_started_at is None:
+                # Over, and no pod of it holds a GPU: its Job stays (the pod log is the record's
+                # fallback) and the segment stays active, counted toward the cap. A stop already
+                # under way carries on below: its delete was sent and the log goes with it.
+                t.awaiting_record.add(rec.job_id)
+                return
+            unreadable = status == "unreadable"
         if (
             rec.ingested_segments >= rec.segments  # over
             or (unreadable and phase is not None and phase not in _STILL_RUNNING)  # over, unread
@@ -367,7 +400,7 @@ class Controller:
                 rec.active_started_at = t.now
                 rec.started_at = rec.started_at or t.now
                 rec.active_close_at = rec.active_deadline_at = None
-                rec.release_started_at = rec.paused_reason = None
+                rec.release_started_at = rec.paused_reason = rec.record_wait_since = None
                 t.out.errors.append(f"{rec.job_id}: adopted segment job {k.name}, which was "
                                     "created but never recorded")
                 continue
@@ -381,10 +414,12 @@ class Controller:
                 t.out.released.append(k.name)
 
     def _try_ingest(self, rec: JobRecord, spec: OcpJobSpec, phase: JobPhase | None, t: _Tick,
-                    *, pods_gone: bool) -> Literal["done", "pending", "unreadable"]:
-        """Apply the active segment's outcome if it is over. Its record decides; with no record,
-        it is over only once the Job has ended and no pod of it can still write one. Never
-        raises for a read it can't make: the release must not depend on it."""
+                    *, pods_gone: bool) -> Literal["done", "pending", "waiting", "unreadable"]:
+        """Apply the active segment's outcome if it is over. Its record decides. With no record
+        readable, it is over only once the Job has ended and no pod of it can still write one;
+        then it is ``waiting`` for :data:`RECORD_GRACE_S` from the first sight, after which the
+        pod log's copy of the record decides, else the Job's end. Never raises for a read it
+        can't make: the release must not depend on it."""
         try:
             seg = self._segment_record(rec.job_id, rec.segments)
         except OSError as exc:
@@ -408,8 +443,38 @@ class Controller:
                 return "pending"
             if any(p.phase in _STILL_RUNNING for p in pods):
                 return "pending"  # terminating, e.g. saving after DeadlineExceeded
+        # Over, and nothing readable says how: the volume may not show the record yet.
+        if rec.record_wait_since is None or rec.record_wait_since > t.now:
+            rec.record_wait_since = t.now
+        if t.now - rec.record_wait_since < timedelta(seconds=RECORD_GRACE_S):
+            return "waiting"
+        if not pods_gone:
+            logged = self._record_from_log(rec, t)
+            if logged is not None:
+                self._apply_record(rec, spec, logged, t)
+                return "done"
         self._apply_no_record(rec, phase, t)
         return "done"
+
+    def _record_from_log(self, rec: JobRecord, t: _Tick) -> dict[str, Any] | None:
+        """The active segment's record from its Job's pod log, once the volume has not shown it
+        for the whole grace (said in the tick's errors: the volume failed us)."""
+        assert rec.active_job is not None
+        try:
+            seg = self.kube.segment_record_from_log(rec.active_job, rec.segments)
+        except Exception as exc:  # noqa: BLE001 — never raises by contract; a breach is no record
+            t.out.errors.append(f"{rec.job_id}: could not read the pod log of {rec.active_job}: "
+                                f"{_describe(exc)}")
+            return None
+        if not isinstance(seg, dict) or type(seg.get("segment")) is not int or (
+            seg["segment"] != rec.segments
+        ):
+            return None
+        t.out.errors.append(
+            f"{rec.job_id}: segment {rec.segments}'s record was not readable on the volume after "
+            f"{RECORD_GRACE_S:g}s; taken from the pod log of {rec.active_job}"
+        )
+        return seg
 
     def _segment_record(self, job_id: str, segment: int) -> dict[str, Any] | None:
         found = None
@@ -421,6 +486,7 @@ class Controller:
     def _apply_record(self, rec: JobRecord, spec: OcpJobSpec, seg: dict[str, Any],
                       t: _Tick) -> None:
         rec.ingested_segments = rec.segments
+        rec.record_wait_since = None
         started, ended = _when(seg.get("started_at")), _when(seg.get("ended_at"))
         if started is not None and ended is not None and ended > started:
             rec.gpu_seconds += (ended - started).total_seconds() * spec.gpu.count
@@ -461,9 +527,12 @@ class Controller:
                            ended_at=end, exit_code=rc)
 
     def _apply_no_record(self, rec: JobRecord, phase: JobPhase, t: _Tick) -> None:
-        """The segment is over and its pod wrote nothing. No record is no evidence about saving,
-        so none of these pauses counts toward the runaway guard."""
+        """The segment is over and no record of it was found, judged as of when it was first
+        seen over (the grace in between is ours, not the job's). No record is no evidence about
+        saving, so none of these pauses counts toward the runaway guard."""
+        seen = rec.record_wait_since or t.now
         rec.ingested_segments = rec.segments
+        rec.record_wait_since = None
         if rec.state in TERMINAL:
             return
         if (
@@ -471,7 +540,7 @@ class Controller:
             or rec.release_started_at is not None  # we stopped it (e.g. a Pending pod at close)
             # at/after its deadline it was ended for the window, whatever the Job reads now
             # (e.g. removed by ttlSecondsAfterFinished while the controller was down)
-            or (rec.active_deadline_at is not None and t.now >= rec.active_deadline_at)
+            or (rec.active_deadline_at is not None and seen >= rec.active_deadline_at)
             or t.cancelled(rec.job_id)
         ):
             rec.state, rec.paused_reason = JobState.paused, "window_closed"
@@ -479,7 +548,7 @@ class Controller:
             rec.state, rec.paused_reason = JobState.paused, "storage_full"  # the record was lost
         else:
             what = f"{phase} (no segment record)" if phase == "succeeded" else phase
-            self._terminal(rec, JobState.failed, f"pod lost: {what}", t)
+            self._terminal(rec, JobState.failed, f"pod lost: {what}", t, ended_at=seen)
 
     def _terminal(self, rec: JobRecord, state: JobState, reason: str, t: _Tick, *,
                   ended_at: datetime | None = None, exit_code: int | None = None) -> None:
@@ -507,15 +576,16 @@ class Controller:
         res = release_detailed(self.kube, name, wait_s=self.release_wait_s if first else 0.0,
                                poll_s=self.release_poll_s)
         if res.outcome == "confirmed":
-            self._record_release(rec, segment, name, res, t)
-            t.out.released.append(name)
+            if self._record_release(rec, segment, name, res, t):
+                t.out.released.append(name)  # once: a retry while the record is awaited is quiet
             if (
                 rec.ingested_segments < segment
-                and self._try_ingest(rec, spec, "missing", t, pods_gone=True) == "unreadable"
+                and self._try_ingest(rec, spec, "missing", t, pods_gone=True)
+                in ("unreadable", "waiting")
             ):
                 return  # the GPUs are free; the segment stays active until its record is read
             rec.active_job = rec.active_started_at = rec.active_close_at = None
-            rec.active_deadline_at = rec.release_started_at = None
+            rec.active_deadline_at = rec.release_started_at = rec.record_wait_since = None
             return
         if res.outcome == "unknown" and t.now < self._release_allowance_end(rec, t):
             return  # the pod is still inside its grace: a release in progress, not a problem
@@ -531,9 +601,10 @@ class Controller:
         return end + timedelta(seconds=RELEASE_SLACK_S)
 
     def _record_release(self, rec: JobRecord, segment: int, job_name: str, res: ReleaseResult,
-                        t: _Tick) -> None:
+                        t: _Tick) -> bool:
         """One :class:`GpuRelease` per segment: appended once, upgraded in place by a retry.
-        A new or changed non-confirmed outcome raises a Kubernetes Event on the Job."""
+        A new or changed non-confirmed outcome raises a Kubernetes Event on the Job. Returns
+        whether the entry is new or changed."""
         idx = next((i for i, g in enumerate(rec.gpu_release) if g.segment == segment), None)
         detail = res.detail
         if idx is None:
@@ -552,7 +623,7 @@ class Controller:
                     segment=segment, at=t.now, outcome=res.outcome, detail=detail
                 )
         if res.outcome == "confirmed":
-            return
+            return changed
         t.out.errors.append(f"{rec.job_id}: GPU release of {job_name} unconfirmed "
                             f"({res.outcome}): {res.detail}")
         if changed:
@@ -566,6 +637,7 @@ class Controller:
             except Exception as exc:  # noqa: BLE001 — the record above is what matters
                 t.out.errors.append(f"{rec.job_id}: could not emit {UNCONFIRMED_EVENT} on "
                                     f"{job_name}: {_describe(exc)}")
+        return changed
 
     # ------------------------------------------------------------------ decide and apply
 
@@ -640,12 +712,14 @@ class Controller:
         rec.active_close_at = iv.close_at
         rec.active_deadline_at = t.now + timedelta(seconds=action.deadline_s)
         rec.started_at = rec.started_at or t.now
-        rec.release_started_at = rec.paused_reason = None
+        rec.release_started_at = rec.paused_reason = rec.record_wait_since = None
         t.out.started.append(rec.job_id)
 
     def _stop(self, rec: JobRecord, spec: OcpJobSpec, t: _Tick) -> None:
         if rec.active_job is None or rec.job_id in t.attempted:
             return  # nothing running, or this tick already (re)tried its release
+        if rec.job_id in t.awaiting_record:
+            return  # finished: nothing holds a GPU, and its Job is kept for the pod log
         t.out.stopped.append(rec.job_id)
         self._release_active(rec, spec, t)
 
@@ -661,36 +735,48 @@ class Controller:
         stopped, or ends. Runs after this tick's decisions, so it sees the record they left. A
         question that cannot be answered keeps the last answer (no news), and never raises.
 
-        A *definitive* issue (:attr:`PodIssue.definitive`) seen on this tick and the one before
-        -- the previous ``waiting_reason`` is that memory -- stops the segment and fails the job
-        with it: such a pod would hold its GPUs for nothing until the window closes. One tick is
-        not enough: a Secret created moments after the submit is picked up by the kubelet."""
+        A *definitive* issue (:attr:`PodIssue.definitive`) seen on :data:`DEFINITIVE_SIGHTINGS`
+        consecutive ticks stops the segment and fails the job with it: such a pod would hold its
+        GPUs for nothing until the window closes. Fewer is not enough: a Secret created just
+        after the submit reaches the kubelet on one of its retries, which can lag. The count is
+        kept in the record with the tick of the last sighting (``definitive_sightings`` /
+        ``definitive_seen_at``); a sighting more than :data:`SIGHTING_GAP_S` after the last one,
+        or of another reason, starts it again -- so a reason saved before a controller restart is
+        not taken for one seen just now."""
         name = rec.active_job
         if name is None or rec.state in TERMINAL or rec.release_started_at is not None:
-            rec.waiting_reason = None
+            _clear_waiting(rec)
             return
         if t.listed is None:
             return  # the Jobs could not be listed this tick
         phase = next((k.phase for k in t.listed.get(rec.job_id, []) if k.name == name), None)
         if phase != "pending":
             # running; or over (its release is under way); or created after the listing
-            rec.waiting_reason = None
+            _clear_waiting(rec)
             return
         try:
             issue: PodIssue | None = self.kube.pod_issue(name)
         except Exception:  # noqa: BLE001 — pod_issue never raises by contract; a breach is no news
             return
-        previous = rec.waiting_reason
+        previous, last = rec.waiting_reason, rec.definitive_seen_at
         text = issue.text[:WAITING_REASON_MAX] if issue else None
-        if issue is not None and issue.definitive and previous is not None and (
-            previous.startswith(f"{issue.reason}: ")
-        ):
+        if issue is None or not issue.definitive:
+            _clear_waiting(rec)
+            rec.waiting_reason = text
+            return
+        consecutive = (
+            previous is not None and previous.startswith(f"{issue.reason}: ")
+            and last is not None
+            and timedelta(0) < t.now - last <= timedelta(seconds=SIGHTING_GAP_S)
+        )
+        rec.definitive_sightings = rec.definitive_sightings + 1 if consecutive else 1
+        rec.definitive_seen_at = t.now
+        rec.waiting_reason = text
+        if rec.definitive_sightings >= DEFINITIVE_SIGHTINGS:
             self._terminal(rec, JobState.failed, text or issue.reason, t)
-            rec.waiting_reason = None
+            _clear_waiting(rec)
             t.out.stopped.append(rec.job_id)
             self._release_active(rec, spec, t)  # the GPUs go now, not at the window's close
-            return
-        rec.waiting_reason = text
 
     # ------------------------------------------------------------------ GC
 
@@ -708,6 +794,11 @@ class Controller:
                     if self._vanished(jid, exc):
                         continue
                     t.out.errors.append(f"{jid}: checkpoint cleanup failed: {_describe(exc)}")
+
+
+def _clear_waiting(rec: JobRecord) -> None:
+    rec.waiting_reason = None
+    rec.definitive_sightings, rec.definitive_seen_at = 0, None
 
 
 def _set_paused_reason(rec: JobRecord, reason: str) -> None:
@@ -756,7 +847,7 @@ def run_forever(
     controller: Controller,
     server: ThreadingHTTPServer,
     *,
-    interval_s: float = 30.0,
+    interval_s: float = TICK_S,
     stop: threading.Event | None = None,
     now: Callable[[], datetime] = _utcnow,
 ) -> None:

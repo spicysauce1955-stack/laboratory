@@ -21,7 +21,16 @@ Under ``$LAB_DATA/jobs/<job_id>/`` (the shared volume) it:
    code: ``finished`` → the entrypoint's rc, ``paused`` → 75, ``timed_out`` → 124,
    ``setup_failed`` → 1. A finished rc 0 also leaves ``run/.lab_success``, a timeout
    ``run/.lab_timed_out``. The only path with no record is an environment that names no job
-   directory to write it in (exit 1, reason on stderr).
+   directory to write it in (exit 1, reason on stderr). The same line is also printed to stdout
+   (the pod log; not ``logs.txt``) as ``[lab-wrapper] record: <the JSON line>``
+   (:data:`RECORD_LOG_PREFIX`): the controller's fallback when the volume does not show the
+   file's copy in time.
+
+**The record must be visible to the controller.** On an NFS-like volume (EFS, CephFS) the
+controller's client caches a lookup of a *missing* file as "no such file" for up to a minute, and
+the controller reads ``segments.jsonl`` every tick. So the wrapper creates it (empty) first thing,
+before setup: the record appended at the end is then a change to a file the controller already
+sees, not a new name it may still have cached as absent.
 
 **The window.** A job may hold GPUs only inside the researcher's windows; other people use them
 outside, so a segment still holding GPUs after its window closes is the worst failure this backend
@@ -106,6 +115,9 @@ DISK_FULL_BELOW_BYTES = 1 << 30
 MTIME_SLACK_S = 1.0
 SCAN_BUDGET_S = 10.0
 LOG_PREFIX = "[lab-wrapper]"
+#: The pod-log copy of the segment record: this prefix, then the exact JSON line.
+RECORD_LOG_PREFIX = f"{LOG_PREFIX} record: "
+RECORDS_FILE = "segments.jsonl"
 
 
 def stop_signal_times(stop_begin: float, stop_end: float) -> tuple[float, float]:
@@ -290,6 +302,7 @@ class _Segment:
     def run(self) -> int:
         try:
             self._open_log()
+            self._create_records_file()
             self._emit(f"== lab segment {self.segment} ({_iso(self.started_at, 'seconds')}) ==\n")
             try:
                 self._phases()
@@ -327,6 +340,15 @@ class _Segment:
             self.outcome = PAUSED
             return
         self._run_entrypoint(cfg)
+
+    def _create_records_file(self) -> None:
+        """``segments.jsonl``, empty if it is new and untouched if not (see the module docstring:
+        the controller must never be left with a cached "no such file" when the record lands)."""
+        try:
+            os.close(os.open(self.job_dir / RECORDS_FILE, os.O_WRONLY | os.O_APPEND | os.O_CREAT,
+                             0o644))
+        except OSError as exc:
+            self._note(f"could not create {RECORDS_FILE}: {exc}")
 
     def _clear_stale(self) -> None:
         """This segment's stop file and the terminal sentinels describe some earlier run."""
@@ -618,10 +640,12 @@ class _Segment:
             "disk_full": free is not None and free < DISK_FULL_BELOW_BYTES,
         }
         self._note(f"segment {self.segment} {self.outcome} (exit {self.exit_code})")
-        line = (json.dumps(record) + "\n").encode()
+        text = json.dumps(record)
+        # The pod log first: it outlives a write the volume refuses, or a wrapper killed in it.
+        self._stdout(f"{RECORD_LOG_PREFIX}{text}\n".encode())
+        line = (text + "\n").encode()
         try:
-            fd = os.open(self.job_dir / "segments.jsonl", os.O_RDWR | os.O_APPEND | os.O_CREAT,
-                         0o644)
+            fd = os.open(self.job_dir / RECORDS_FILE, os.O_RDWR | os.O_APPEND | os.O_CREAT, 0o644)
             try:
                 size = os.fstat(fd).st_size
                 if size and os.pread(fd, 1, size - 1) != b"\n":
