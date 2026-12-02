@@ -273,7 +273,9 @@ def test_settings_from_env(monkeypatch):
               "LAB_OCP_INDEX_URL", "LAB_OCP_HTTPS_PROXY"):
         monkeypatch.delenv(k, raising=False)
     d = OcpSettings.from_env("n")
-    assert d.image == "ghcr.io/astral-sh/uv:python3.12-bookworm"
+    # M9: pinned to the digest the sandbox pulled, so a re-tag upstream changes nothing here.
+    assert d.image == ("ghcr.io/astral-sh/uv:python3.12-bookworm@"
+                       "sha256:85d4cb1afa769a7338e095b927bee941cf5ec92266c7424b3f6c0f2748567248")
     assert d.lab_spec.startswith("laboratory[openshift] @ git+https://github.com/")
     assert d.storage_class is None and d.index_url is None and d.https_proxy is None
     monkeypatch.setenv("LAB_OCP_IMAGE", "img:1")

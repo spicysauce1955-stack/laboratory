@@ -27,7 +27,12 @@ from lab.openshift.gpus import GpuChoice
 MANAGED_BY = {"app.kubernetes.io/managed-by": "laboratory"}
 DATA_MOUNT = "/lab-data"
 WRAPPER_MOUNT = "/lab-wrapper"
-DEFAULT_IMAGE = "ghcr.io/astral-sh/uv:python3.12-bookworm"
+#: The job and controller image, pinned to the digest the sandbox pulled (M9): a moving tag would
+#: change every job's environment under it. Override with ``LAB_OCP_IMAGE`` (e.g. a mirror).
+DEFAULT_IMAGE = (
+    "ghcr.io/astral-sh/uv:python3.12-bookworm@"
+    "sha256:85d4cb1afa769a7338e095b927bee941cf5ec92266c7424b3f6c0f2748567248"
+)
 JOB_NAME_MAX = 63
 CONTROLLER_PORT = 8080
 _GPU = "nvidia.com/gpu"
