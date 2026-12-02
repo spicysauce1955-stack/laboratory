@@ -169,6 +169,17 @@ def test_rights_proxy_transport_needs_services_proxy(world: World,
     assert ("create", "pods", "portforward") not in world.reviews
 
 
+def test_rights_cover_the_job_listing_and_the_cancel_lists_create(world: World) -> None:
+    """M5: `lab cancel` lists the job's segment Jobs and creates `lab-cancel` when it is missing;
+    `lab reconcile` lists every lab Job. A login without those failed only at the worst time."""
+    world.allowed = {("get", "secrets", ""), ("patch", "configmaps", ""), ("delete", "jobs", ""),
+                     ("list", "pods", ""), ("create", "pods", "portforward")}
+    r = _run("ocp_rights", _res())
+    assert r.status == "fail"
+    assert "list jobs" in r.detail and "create configmaps" in r.detail
+    assert ("list", "jobs", "") in world.reviews and ("create", "configmaps", "") in world.reviews
+
+
 def test_rights_denied_names_verb_and_resource(world: World) -> None:
     world.allowed = {("get", "secrets", "")}
     r = _run("ocp_rights", _res())

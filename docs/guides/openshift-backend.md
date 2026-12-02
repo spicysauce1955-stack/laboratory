@@ -268,9 +268,9 @@ Secret). The default transport is a **`pods/portforward` tunnel** to the control
 hosted-control-plane clusters the API server's service proxy cannot reach pod IPs
 (`dial tcp <podIP>:8080: i/o timeout`, live-verified). Each call opens a tunnel (about 1 s).
 `LAB_OCP_TRANSPORT=proxy` uses the service proxy instead. The laptop's login needs, in the
-namespace: `get` on secrets, `patch` on configmaps, `delete` on jobs, `list` on pods and `create` on
-`pods/portforward` (`get`/`create` on `services/proxy` for `proxy`); `lab doctor`'s `ocp_rights`
-checks them. An expired `oc login` is reported as such, never as a dead controller.
+namespace: `get` on secrets, `patch` and `create` on configmaps, `list` and `delete` on jobs,
+`list` on pods and `create` on `pods/portforward` (`get`/`create` on `services/proxy` for
+`proxy`); `lab doctor`'s `ocp_rights` checks them. An expired `oc login` is reported as such, never as a dead controller.
 
 ## Limitations
 

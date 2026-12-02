@@ -101,6 +101,8 @@ def check_ocp_rights(res: ResourceRequest, ctx: dict[str, Any]) -> CheckResult:
     needs: list[tuple[str, str, str, str]] = [  # verb, resource, group, subresource
         ("get", "secrets", "", ""),
         ("patch", "configmaps", "", ""),
+        ("create", "configmaps", "", ""),  # a cancel creates lab-cancel when it is missing
+        ("list", "jobs", "batch", ""),  # a cancel finds the job's segment Jobs; reconcile too
         ("delete", "jobs", "batch", ""),
         ("list", "pods", "", ""),
     ]
