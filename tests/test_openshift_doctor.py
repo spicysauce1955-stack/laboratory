@@ -462,6 +462,23 @@ def test_quota_checks_the_gpu_pod_defaults_when_cpus_are_not_given(world: World)
     assert _run("ocp_quota", _res()).status == "ok"  # CPU-only: 1 CPU by default
 
 
+@pytest.mark.parametrize("key, noun", [("count/jobs.batch", "Job"), ("count/pods", "pod")])
+def test_quota_counts_the_job_and_pod_slots_a_segment_needs(world: World, key: str,
+                                                            noun: str) -> None:
+    """Task 18 #7: every segment is one Job with one pod. A quota that allows none can never run
+    the job (with the create-refusal retry rule it would wait, visibly, until --expires): FAIL.
+    One whose slots are all used now only means waiting: WARN."""
+    for accel in ("H100:1", None):
+        world.quotas = [{"name": "objects", "hard": {key: "0"}, "used": {}}]
+        r = _run("ocp_quota", _res(accel))
+        assert r.status == "fail" and f"allows no {noun}" in r.detail and key in r.detail
+        world.quotas = [{"name": "objects", "hard": {key: "5"}, "used": {key: "5"}}]
+        r = _run("ocp_quota", _res(accel))
+        assert r.status == "warn" and f"will wait for a {noun} slot" in r.detail
+        world.quotas = [{"name": "objects", "hard": {key: "5"}, "used": {key: "4"}}]
+        assert _run("ocp_quota", _res(accel)).status == "ok"
+
+
 def test_quota_unreadable_is_skip(world: World) -> None:
     world.quotas = OcpAuthError("forbidden")
     assert _run("ocp_quota", _res("H100:1")).status == "skip"

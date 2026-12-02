@@ -74,7 +74,8 @@ with a **BREAKING** entry and an upgrade note.
 - **GPU pods are sized for their GPUs.** With no `--cpus`/`--memory` a GPU segment pod asks for 4
   CPUs and 16 GiB per GPU (requests = limits; was 1 CPU / 2 GiB, which a CPU-only job keeps), and
   `submit` names the defaults once on stderr. `ocp_quota` checks the pod's real request and fails a
-  CPU or memory request over a quota's hard limit (it would otherwise wait forever).
+  CPU or memory request over a quota's hard limit (it would otherwise wait forever), and a
+  `count/jobs.batch` / `count/pods` quota of 0 (every slot in use now only warns).
 - `LAB_OCP_IMAGE` defaults to `ghcr.io/astral-sh/uv:python3.12-bookworm` **pinned to a digest**
   (the one the sandbox ran), so an upstream re-tag cannot change jobs' environment.
 - **`lab reconcile` no longer alarms on finished segment Jobs.** A provably-ours Job of a terminal

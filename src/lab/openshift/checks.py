@@ -31,6 +31,8 @@ _LOW_FREE_FRACTION = 0.10
 _GPU_QUOTA_KEYS = ("requests.nvidia.com/gpu", "limits.nvidia.com/gpu")
 _CPU_QUOTA_KEYS = ("requests.cpu", "cpu")
 _MEM_QUOTA_KEYS = ("requests.memory", "memory")
+#: Object-count quotas a segment uses one of each of: (key, what it counts).
+_SLOT_QUOTA_KEYS = (("count/jobs.batch", "Job"), ("count/pods", "pod"), ("pods", "pod"))
 
 _UNITS = {"": 1.0, "m": 1e-3, "k": 1e3, "M": 1e6, "G": 1e9, "T": 1e12, "P": 1e15,
           "Ki": 2.0**10, "Mi": 2.0**20, "Gi": 2.0**30, "Ti": 2.0**40, "Pi": 2.0**50}
@@ -373,6 +375,25 @@ def check_ocp_quota(res: ResourceRequest, ctx: dict[str, Any]) -> CheckResult:
                     # What other jobs use now is transient (R32 revisited): the job waits.
                     warns.append(f"GPUs in use now: quota {name} allows {int(max(rem, 0))} more "
                                  f"GPUs of {int(hard)}; the job will wait for them")
+        # Every segment is one Job with one pod: a quota on their count (Task 18 #7).
+        for key, noun in _SLOT_QUOTA_KEYS:
+            if key not in q["hard"]:
+                continue
+            try:
+                hard = parse_quantity(q["hard"][key])
+                used = parse_quantity(q["used"].get(key, "0"))
+            except ValueError:
+                unreadable.append(name)
+                continue
+            if hard < 1:
+                msg = f"quota {name} allows no {noun} ({key} 0): no segment can ever run"
+                if applies:
+                    fails.append((msg, f"ask the cluster admins to allow {noun}s in {ns}"))
+                else:
+                    warns.append(msg + maybe)
+            elif used >= hard:
+                warns.append(f"quota {name} has every {noun} slot in use ({key} {int(used)}/"
+                             f"{int(hard)}); the job will wait for a {noun} slot")
     if fails:
         return _fail("ocp_quota", fails[0][0], fails[0][1])
     if warns:

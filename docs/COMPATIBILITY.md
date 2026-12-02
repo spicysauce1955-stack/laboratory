@@ -93,7 +93,8 @@ upgrade note.
   older laptop that does not page sees only the first 5000 points of a running job.
   A GPU job with no `--cpus`/`--memory` now gets 4 CPUs and 16 GiB per GPU per pod (was 1 CPU and
   2 GiB, still a CPU-only job's), and `ocp_quota` fails a CPU or memory request over a quota's hard
-  limit as it does a GPU one.
+  limit as it does a GPU one; it also fails a `count/jobs.batch` or `count/pods` quota of 0 and
+  warns when every such slot is in use.
   `GET /v1/jobs` items also carry `active_close_at` (the close a running segment was started
   for), and `lab openshift window set` reports `segments_past_new_close` (`null` when the
   controller cannot be asked).

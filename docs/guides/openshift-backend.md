@@ -281,7 +281,8 @@ BestEffort, so they must fit the namespace's quota for those scopes. `lab doctor
 `ocp_storage`, `ocp_gpu`, `ocp_mounts`, `ocp_secrets` and `ocp_egress`. The cheap subset runs on
 submit (`--no-preflight` opts out). `ocp_quota` FAILs only a GPU request over an applicable
 quota's *hard* limit (it can never fit); GPUs other jobs use right now only WARN, since the job
-just waits for them. `ocp_gpu` skips, rather than fails, when a matching node reports GPU capacity
+just waits for them. The same goes for the Job and pod counts a segment needs one of each
+(`count/jobs.batch`, `count/pods`): a quota of 0 fails, every slot in use now warns. `ocp_gpu` skips, rather than fails, when a matching node reports GPU capacity
 0 (its device plugin restarting).
 
 Pods need the image registry, PyPI and (for a `git+https` pin) GitHub. Where they are not reachable
