@@ -1,0 +1,942 @@
+"""The OpenShift controller's tick, against an in-memory cluster (``tests/fakes/fake_kube.py``).
+
+The window in these tests is 20:00-08:00 UTC with a 600 s grace, so the controller stops segments
+at 07:50 and every segment Job's deadline points there. GPU cap H100=4.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import threading
+import urllib.error
+import urllib.request
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from fakes.fake_kube import FakeKube
+
+from lab.models import JobState
+from lab.openshift import kube as kube_mod
+from lab.openshift.controller import Controller, TickSummary, release, run_forever
+from lab.openshift.gpus import FAMILY_PRODUCTS, GpuChoice
+from lab.openshift.kube import KPod, KubeError, job_phase, kjob_from
+from lab.openshift.objects import OcpJobSpec, OcpSettings, segment_job_name
+from lab.openshift.state import BundleMissing, JobExists, VolumeStore
+
+JID = "20261202-090000-a1b2c3"
+JID2 = "20261202-090500-d4e5f6"
+JID3 = "20261202-091000-0a0b0c"
+PROJECT = "myproj"
+SETTINGS = OcpSettings(namespace="ns1", lab_spec="laboratory @ git+https://x@v0.14.0")
+T0 = datetime(2026, 12, 2, 9, 0, tzinfo=UTC)
+BEFORE = datetime(2026, 12, 2, 12, 0, tzinfo=UTC)  # outside any window
+OPEN = datetime(2026, 12, 2, 21, 0, tzinfo=UTC)  # inside the 12-02 20:00 -> 12-03 08:00 window
+CLOSE = datetime(2026, 12, 3, 8, 0, tzinfo=UTC)
+STOP_AT = CLOSE - timedelta(seconds=600)
+BETWEEN = datetime(2026, 12, 3, 12, 0, tzinfo=UTC)
+NEXT_OPEN = datetime(2026, 12, 3, 21, 0, tzinfo=UTC)
+NEXT_STOP_AT = datetime(2026, 12, 4, 7, 50, tzinfo=UTC)
+BIG_DISK = 100 << 30
+_DEFAULT: Any = object()
+
+
+def sched_cm(windows: str = "20:00-08:00", caps: str = "H100=4", grace: int = 600) -> dict[str, str]:
+    return {"tz": "UTC", "windows": windows, "gpu_caps": caps, "grace_s": str(grace)}
+
+
+def make_spec(jid: str = JID, *, gpus: int = 1, timeout_s: int | None = None, minutes: int = 0,
+              expires_days: int = 7) -> OcpJobSpec:
+    return OcpJobSpec(
+        job_id=jid,
+        project=PROJECT,
+        runs_dir_hash="abcd1234abcd1234",
+        command="uv run python train.py",
+        gpu=GpuChoice("H100", FAMILY_PRODUCTS["H100"], gpus),
+        timeout_s=timeout_s,
+        expires_at=T0 + timedelta(days=expires_days),
+        submitted_at=T0 + timedelta(minutes=minutes),
+        lab_version="0.14.0",
+    )
+
+
+def submit(store: VolumeStore, jid: str = JID, **kw: Any) -> None:
+    store.put_bundle(jid, b"code bundle")
+    store.put_spec(make_spec(jid, **kw))
+
+
+def seg_name(jid: str, n: int) -> str:
+    return segment_job_name(jid, n, PROJECT)
+
+
+def env_of(manifest: dict[str, Any]) -> dict[str, str]:
+    c = manifest["spec"]["template"]["spec"]["containers"][0]
+    return {e["name"]: e.get("value") for e in c["env"]}
+
+
+def record_segment(store: VolumeStore, jid: str, segment: int, outcome: str, *,
+                   started: datetime, ended: datetime, entry_started: Any = _DEFAULT,
+                   exit_code: int | None = None, saved: bool = False, ckpt_bytes: int = 0,
+                   run_seconds: float | None = None, disk_full: bool = False) -> None:
+    """Append the one line the pod wrapper writes at the end of a segment."""
+    entry = started + timedelta(seconds=60) if entry_started is _DEFAULT else entry_started
+    if run_seconds is None:
+        run_seconds = 0.0 if entry is None else (ended - entry).total_seconds()
+    line = {
+        "segment": segment,
+        "started_at": started.isoformat(),
+        "entry_started_at": None if entry is None else entry.isoformat(),
+        "ended_at": ended.isoformat(),
+        "outcome": outcome,
+        "exit_code": exit_code,
+        "saved_checkpoint": saved,
+        "checkpoint_bytes": ckpt_bytes,
+        "run_seconds": run_seconds,
+        "disk_full": disk_full,
+    }
+    with (store.job_dir(jid) / "segments.jsonl").open("a") as f:
+        f.write(json.dumps(line) + "\n")
+
+
+def releases(store: VolumeStore, jid: str = JID) -> list[tuple[int, str]]:
+    return [(g.segment, g.outcome) for g in store.record(jid).gpu_release]
+
+
+@dataclass
+class World:
+    store: VolumeStore
+    kube: FakeKube
+    c: Controller
+
+    def tick(self, now: datetime) -> TickSummary:
+        return self.c.tick(now)
+
+    def rec(self, jid: str = JID):  # type: ignore[no-untyped-def]
+        return self.store.record(jid)
+
+    def start_running(self, jid: str = JID, at: datetime = OPEN, segment: int = 1) -> str:
+        s = self.tick(at)
+        assert jid in s.started, s
+        name = seg_name(jid, segment)
+        self.kube.set_phase(name, "running")
+        return name
+
+    def end_segment(self, jid: str, segment: int, outcome: str, *, at: datetime,
+                    started: datetime, **kw: Any) -> TickSummary:
+        """The wrapper records ``outcome`` and the pod exits; the controller ticks at ``at``."""
+        name = seg_name(jid, segment)
+        record_segment(self.store, jid, segment, outcome, started=started,
+                       ended=at - timedelta(seconds=30), **kw)
+        self.kube.set_phase(name, "succeeded" if outcome == "finished" else "failed")
+        return self.tick(at)
+
+
+def make_world(root: Path, kube: FakeKube | None = None, **ctl_kw: Any) -> World:
+    store = VolumeStore(root / "lab-data")
+    store.free_bytes = lambda: BIG_DISK  # type: ignore[method-assign]
+    kube = kube or FakeKube(configmaps={"lab-schedule": sched_cm(), "lab-cancel": {}})
+    ctl_kw.setdefault("release_wait_s", 0.0)
+    ctl_kw.setdefault("release_poll_s", 0.0)
+    return World(store, kube, Controller(store, kube, SETTINGS, **ctl_kw))
+
+
+@pytest.fixture
+def w(tmp_path: Path) -> World:
+    return make_world(tmp_path)
+
+
+# ------------------------------------------------------------------------------ the brief's tests
+
+
+def test_submit_outside_window_creates_no_job(w: World) -> None:
+    submit(w.store)
+    s = w.tick(BEFORE)
+    assert w.kube.created == [] and s.started == [] and s.errors == []
+    r = w.rec()
+    assert r.state == JobState.queued and r.segments == 0 and r.active_job is None
+    assert r.paused_reason == "waiting_for_window"
+
+
+def test_window_open_creates_segment_job_with_deadline(w: World) -> None:
+    submit(w.store)
+    s = w.tick(OPEN)
+    assert s.started == [JID] and s.errors == []
+    [m] = w.kube.created
+    name = seg_name(JID, 1)
+    assert m["metadata"]["name"] == name
+    assert m["spec"]["activeDeadlineSeconds"] == int((STOP_AT - OPEN).total_seconds()) == 39000
+    env = env_of(m)
+    assert env["LAB_WINDOW_CLOSE_AT"] == CLOSE.isoformat()  # the close itself; the pod subtracts
+    assert env["LAB_SEGMENT"] == "1" and env["LAB_GRACE_S"] == "600"
+    assert "LAB_TIMEOUT_REMAINING_S" not in env
+    r = w.rec()
+    assert r.state == JobState.running and r.segments == 1 and r.active_job == name
+    assert r.active_started_at == OPEN and r.started_at == OPEN and r.paused_reason is None
+    w.tick(OPEN + timedelta(minutes=1))
+    assert len(w.kube.created) == 1  # one segment per window, not one per tick
+
+
+def test_close_stops_and_confirms_release(w: World) -> None:
+    submit(w.store)
+    name = w.start_running()
+    w.kube.linger(name)  # the wrapper saves inside its grace before the pod goes
+    s = w.tick(STOP_AT)
+    assert s.stopped == [JID] and w.kube.deleted == [name]
+    r = w.rec()
+    assert r.active_job == name and r.state == JobState.running
+    assert r.gpu_release == [] and w.kube.events == []  # in its grace: in progress, no alarm
+
+    record_segment(w.store, JID, 1, "paused", started=OPEN, ended=STOP_AT + timedelta(minutes=5),
+                   saved=True, ckpt_bytes=1234)
+    w.kube.drop_pods(name)
+    s = w.tick(STOP_AT + timedelta(minutes=6))
+    assert s.released == [name] and s.errors == [] and s.stopped == []
+    r = w.rec()
+    assert r.state == JobState.paused and r.paused_reason == "window_closed"
+    assert r.active_job is None and r.ever_saved and r.last_checkpoint_bytes == 1234
+    assert r.unsaved_pauses == 0
+    assert releases(w.store) == [(1, "confirmed")]
+    assert w.kube.events == []
+
+
+def test_release_unknown_when_pods_linger_and_retried_next_tick(w: World) -> None:
+    submit(w.store)
+    name = w.start_running()
+    w.kube.linger(name)
+    w.tick(STOP_AT)
+    late = CLOSE + timedelta(minutes=2)  # past the close: the pod had all of its grace
+    s = w.tick(late)
+    assert releases(w.store) == [(1, "unknown")]
+    assert w.rec().active_job == name  # never forgotten
+    assert any(name in e and "unknown" in e for e in s.errors)
+    deletes = w.kube.deleted.count(name)
+
+    w.kube.drop_pods(name)
+    s = w.tick(late + timedelta(seconds=30))
+    assert w.kube.deleted.count(name) == deletes + 1  # retried
+    assert s.released == [name]
+    r = w.rec()
+    assert releases(w.store) == [(1, "confirmed")]  # the same entry, upgraded: exactly one
+    assert "unconfirmed" in (r.gpu_release[0].detail or "")
+    assert r.active_job is None and r.state == JobState.paused  # our stop, no record: a pause
+
+
+def test_release_failed_on_403(w: World) -> None:
+    submit(w.store)
+    name = w.start_running()
+    w.kube.fail_delete(name, 403, 'jobs.batch "x" is forbidden')
+    assert release(w.kube, name, wait_s=0, poll_s=0) == "failed"
+    s = w.tick(STOP_AT)  # a definitive refusal is recorded at once, grace or not
+    assert releases(w.store) == [(1, "failed")]
+    assert w.rec().active_job == name
+    assert any("failed" in e for e in s.errors)
+
+
+def test_unconfirmed_release_emits_event(w: World) -> None:
+    submit(w.store)
+    name = w.start_running()
+    w.kube.fail_delete(name, 403, "forbidden")
+    w.tick(STOP_AT)
+    [(job, reason, message)] = w.kube.events
+    assert job == name and reason == "LabGpuReleaseUnconfirmed"
+    assert "segment 1" in message and "failed" in message
+    w.tick(STOP_AT + timedelta(seconds=30))  # still refused: retried, but no second event
+    assert w.kube.deleted.count(name) == 2
+    assert len(w.kube.events) == 1
+
+
+def test_paused_segment_resumes_next_window_as_segment_2(w: World) -> None:
+    submit(w.store)
+    name = w.start_running()
+    w.kube.set_phase(name, "deadline_exceeded")
+    record_segment(w.store, JID, 1, "paused", started=OPEN, ended=STOP_AT + timedelta(minutes=4),
+                   saved=True, ckpt_bytes=10)
+    w.kube.drop_pods(name)
+    w.tick(STOP_AT + timedelta(minutes=5))
+    assert w.rec().state == JobState.paused and releases(w.store) == [(1, "confirmed")]
+
+    w.tick(BETWEEN)
+    assert len(w.kube.created) == 1 and w.rec().paused_reason == "window_closed"
+
+    s = w.tick(NEXT_OPEN)
+    assert s.started == [JID]
+    m2 = w.kube.created[-1]
+    assert m2["metadata"]["name"] == seg_name(JID, 2)
+    assert env_of(m2)["LAB_SEGMENT"] == "2"
+    assert m2["spec"]["activeDeadlineSeconds"] == int((NEXT_STOP_AT - NEXT_OPEN).total_seconds())
+    r = w.rec()
+    assert r.state == JobState.running and r.segments == 2 and r.active_job == seg_name(JID, 2)
+    assert r.started_at == OPEN and r.active_started_at == NEXT_OPEN
+
+
+def test_deadline_exceeded_without_record_is_paused(w: World) -> None:
+    submit(w.store)
+    name = w.start_running()
+    w.kube.set_phase(name, "deadline_exceeded")
+    w.kube.drop_pods(name)  # the wrapper died without a record
+    s = w.tick(STOP_AT + timedelta(minutes=11))
+    r = w.rec()
+    assert r.state == JobState.paused and r.paused_reason == "window_closed"
+    assert r.end_reason is None and r.unsaved_pauses == 0  # no evidence it could have saved
+    assert releases(w.store) == [(1, "confirmed")] and s.finished == []
+
+
+@pytest.mark.parametrize("how", ["failed", "missing"])
+def test_pod_lost_is_failed(w: World, how: str) -> None:
+    submit(w.store)
+    name = w.start_running()
+    if how == "failed":
+        w.kube.set_phase(name, "failed")  # the pod stays, terminated: no record can still come
+    else:
+        w.kube.remove_job(name)
+        w.kube.drop_pods(name)
+    now = OPEN + timedelta(hours=1)
+    s = w.tick(now)
+    r = w.rec()
+    assert r.state == JobState.failed and r.end_reason == f"pod lost: {how}"
+    assert r.terminal_at == now and r.ended_at == now and s.finished == [JID]
+    assert releases(w.store) == [(1, "confirmed")] and r.active_job is None
+
+
+def test_finished_rc0_succeeds_and_sums_gpu_seconds(w: World) -> None:
+    submit(w.store, gpus=2)
+    w.start_running()
+    s1_start, s1_end = OPEN + timedelta(seconds=30), STOP_AT + timedelta(minutes=3)
+    w.kube.set_phase(seg_name(JID, 1), "deadline_exceeded")
+    record_segment(w.store, JID, 1, "paused", started=s1_start, ended=s1_end,
+                   entry_started=s1_start + timedelta(minutes=2), run_seconds=1000.0, saved=True)
+    w.kube.drop_pods(seg_name(JID, 1))
+    w.tick(STOP_AT + timedelta(minutes=5))
+
+    w.start_running(at=NEXT_OPEN, segment=2)
+    s2_start, s2_end = NEXT_OPEN + timedelta(seconds=20), NEXT_OPEN + timedelta(hours=2)
+    record_segment(w.store, JID, 2, "finished", started=s2_start, ended=s2_end, exit_code=0,
+                   run_seconds=500.0)
+    w.kube.set_phase(seg_name(JID, 2), "succeeded")
+    now = s2_end + timedelta(seconds=30)
+    s = w.tick(now)
+    assert s.finished == [JID]
+    r = w.rec()
+    assert r.state == JobState.succeeded and r.exit_code == 0 and r.end_reason == "completed"
+    assert r.ended_at == s2_end and r.terminal_at == now
+    assert r.run_seconds == pytest.approx(1500.0)  # entrypoint time: the run-time budget
+    held = (s1_end - s1_start).total_seconds() + (s2_end - s2_start).total_seconds()
+    assert r.gpu_seconds == pytest.approx(held * 2)  # GPUs are held during setup too (R17)
+    assert releases(w.store) == [(1, "confirmed"), (2, "confirmed")]
+    assert r.active_job is None
+
+
+def test_cancel_configmap_finishes_job(w: World) -> None:
+    submit(w.store)
+    name = w.start_running()
+    submit(w.store, JID2, minutes=5)
+    w.kube.configmaps["lab-cancel"] = {JID: "2026-12-02T22:00:00+00:00", JID2: ""}
+    s = w.tick(OPEN + timedelta(hours=1))
+    assert name in w.kube.deleted and s.stopped == [JID]
+    assert sorted(s.finished) == sorted([JID, JID2])
+    for jid in (JID, JID2):
+        r = w.rec(jid)
+        assert r.state == JobState.cancelled and r.end_reason == "cancelled by user"
+        assert r.active_job is None and r.terminal_at == OPEN + timedelta(hours=1)
+    assert releases(w.store) == [(1, "confirmed")] and releases(w.store, JID2) == []
+    w.tick(NEXT_OPEN)
+    assert len(w.kube.created) == 1  # a cancelled job never starts again
+
+
+def test_one_job_api_error_does_not_block_others(w: World) -> None:
+    for i, jid in enumerate((JID, JID2, JID3)):
+        submit(w.store, jid, minutes=i)
+    w.kube.fail_create(JID, 500, "etcdserver: request timed out")
+    (w.store.job_dir(JID3) / "spec.json").write_text("{not json")
+    s = w.tick(OPEN)
+    assert [m["metadata"]["labels"]["lab-job-id"] for m in w.kube.created] == [JID2]
+    assert any(JID in e and "timed out" in e for e in s.errors)
+    assert any(JID3 in e for e in s.errors)
+    assert w.rec(JID).state == JobState.queued and w.rec(JID2).state == JobState.running
+
+    # Ingest side: JID2's pods can't be listed, JID (started now) finishes cleanly regardless.
+    w.kube.create_errors.clear()
+    s = w.tick(OPEN + timedelta(minutes=1))
+    assert JID in s.started
+    w.kube.remove_job(seg_name(JID2, 1))
+    w.kube.pods_errors[seg_name(JID2, 1)] = KubeError(503, "unavailable")
+    record_segment(w.store, JID, 1, "finished", started=OPEN, ended=OPEN + timedelta(hours=1),
+                   exit_code=0)
+    w.kube.set_phase(seg_name(JID, 1), "succeeded")
+    s = w.tick(OPEN + timedelta(hours=1, minutes=1))
+    assert w.rec(JID).state == JobState.succeeded
+    assert w.rec(JID2).state == JobState.running and w.rec(JID2).active_job == seg_name(JID2, 1)
+    assert any(JID2 in e and "unavailable" in e for e in s.errors)
+
+
+def test_state_write_is_atomic(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    store = VolumeStore(tmp_path)
+    submit(store)
+    before = store.record(JID)
+    after = before.model_copy(update={"state": JobState.running, "segments": 1})
+
+    def killed(src: Any, dst: Any) -> None:
+        raise OSError("controller killed between the temp write and the rename")
+
+    with monkeypatch.context() as m:
+        m.setattr(os, "replace", killed)
+        with pytest.raises(OSError):
+            store.write_record(after)
+    assert store.record(JID) == before
+    store.write_record(after)
+    assert store.record(JID) == after
+
+
+def test_checkpoint_gc_after_ttl(w: World) -> None:
+    for jid, age_days in ((JID, 8), (JID2, 6)):
+        submit(w.store, jid)
+        ckpt = w.store.job_dir(jid) / "checkpoint"
+        (ckpt / "sub").mkdir(parents=True)
+        (ckpt / "sub" / "state.pt").write_bytes(b"weights")
+        ended = OPEN - timedelta(days=age_days)
+        w.store.write_record(w.rec(jid).model_copy(
+            update={"state": JobState.succeeded, "terminal_at": ended, "ended_at": ended}))
+    w.tick(OPEN)
+    assert not (w.store.job_dir(JID) / "checkpoint").exists()
+    assert (w.store.job_dir(JID) / "spec.json").exists()  # only checkpoint/ goes
+    assert (w.store.job_dir(JID2) / "checkpoint" / "sub" / "state.pt").exists()
+
+
+# ------------------------------------------------------------------------------ rulings
+
+
+def test_checkpoint_ttl_comes_from_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("LAB_OCP_CHECKPOINT_TTL_DAYS", "1")
+    w = make_world(tmp_path)
+    submit(w.store)
+    (w.store.job_dir(JID) / "checkpoint").mkdir()
+    ended = OPEN - timedelta(days=2)
+    w.store.write_record(w.rec().model_copy(
+        update={"state": JobState.failed, "terminal_at": ended, "ended_at": ended}))
+    w.tick(OPEN)
+    assert not (w.store.job_dir(JID) / "checkpoint").exists()
+
+
+def test_pause_before_entrypoint_started_is_not_unsaved(w: World) -> None:  # R16
+    submit(w.store)
+    name = w.start_running()
+    w.kube.set_phase(name, "deadline_exceeded")
+    record_segment(w.store, JID, 1, "paused", started=OPEN, ended=STOP_AT + timedelta(minutes=1),
+                   entry_started=None)
+    w.kube.drop_pods(name)
+    w.tick(STOP_AT + timedelta(minutes=2))
+    r = w.rec()
+    assert r.state == JobState.paused and r.unsaved_pauses == 0 and not r.ever_saved
+
+
+def _window(day: int) -> tuple[datetime, datetime]:
+    """(open + 1h, stop time) of the window opening on 2026-12-<day> 20:00 UTC."""
+    opened = datetime(2026, 12, day, 21, 0, tzinfo=UTC)
+    return opened, datetime(2026, 12, day + 1, 7, 50, tzinfo=UTC)
+
+
+def test_unsaved_pauses_count_and_trip_the_runaway_guard(w: World) -> None:
+    submit(w.store, expires_days=30)
+    expected = [1, 1, 2]
+    for n, (disk_full, want) in enumerate(zip([False, True, False], expected, strict=True), 1):
+        opened, stop = _window(1 + n)
+        w.start_running(at=opened, segment=n)
+        w.kube.set_phase(seg_name(JID, n), "deadline_exceeded")
+        record_segment(w.store, JID, n, "paused", started=opened, ended=stop, disk_full=disk_full)
+        w.kube.drop_pods(seg_name(JID, n))
+        s = w.tick(stop + timedelta(minutes=5))
+        assert w.rec().unsaved_pauses == want, n  # a disk-full pause doesn't count
+    r = w.rec()
+    assert r.state == JobState.failed and "no checkpoint after 2 windows" in (r.end_reason or "")
+    assert s.finished == [JID]
+    w.tick(_window(5)[0])
+    assert len(w.kube.created) == 3
+
+
+def test_no_record_failed_job_on_full_disk_is_storage_full_pause(w: World) -> None:  # R18
+    submit(w.store)
+    name = w.start_running()
+    w.store.free_bytes = lambda: 100 << 20  # type: ignore[method-assign]
+    w.kube.set_phase(name, "failed")  # the record itself was lost to ENOSPC
+    s = w.tick(OPEN + timedelta(hours=1))
+    r = w.rec()
+    assert r.state == JobState.paused and r.paused_reason == "storage_full"
+    assert r.unsaved_pauses == 0 and s.finished == []
+    assert releases(w.store) == [(1, "confirmed")]
+
+
+def test_segments_reader_skips_torn_lines(tmp_path: Path) -> None:
+    store = VolumeStore(tmp_path)
+    submit(store)
+    assert store.segments(JID) == []
+    good1 = {"segment": 1, "outcome": "paused"}
+    good2 = {"segment": 2, "outcome": "finished"}
+    torn = '{"segment": 2, "started_at": "2026-12-'
+    (store.job_dir(JID) / "segments.jsonl").write_text(
+        json.dumps(good1) + "\n" + torn + "\n" + json.dumps(good2) + "\n[1, 2]\n\n\xff\n"
+    )
+    assert store.segments(JID) == [good1, good2]
+
+
+def test_torn_record_then_real_record_is_ingested(w: World) -> None:
+    submit(w.store)
+    name = w.start_running()
+    (w.store.job_dir(JID) / "segments.jsonl").write_text('{"segment": 1, "outco')
+    with (w.store.job_dir(JID) / "segments.jsonl").open("a") as f:
+        f.write("\n")  # the wrapper starts its record on a fresh line after a torn one
+    record_segment(w.store, JID, 1, "finished", started=OPEN, ended=OPEN + timedelta(hours=1),
+                   exit_code=0)
+    w.kube.set_phase(name, "succeeded")
+    w.tick(OPEN + timedelta(hours=1, minutes=1))
+    assert w.rec().state == JobState.succeeded
+
+
+def test_timeout_budget_is_passed_to_each_segment_and_spent(w: World) -> None:  # R10
+    submit(w.store, timeout_s=3600)
+    w.start_running()
+    assert env_of(w.kube.created[0])["LAB_TIMEOUT_REMAINING_S"] == "3600"
+    w.kube.set_phase(seg_name(JID, 1), "deadline_exceeded")
+    record_segment(w.store, JID, 1, "paused", started=OPEN, ended=STOP_AT, run_seconds=1000.5,
+                   saved=True)
+    w.kube.drop_pods(seg_name(JID, 1))
+    w.tick(STOP_AT + timedelta(minutes=5))
+
+    w.start_running(at=NEXT_OPEN, segment=2)
+    assert env_of(w.kube.created[1])["LAB_TIMEOUT_REMAINING_S"] == "2599"
+    w.kube.set_phase(seg_name(JID, 2), "deadline_exceeded")
+    record_segment(w.store, JID, 2, "paused", started=NEXT_OPEN, ended=NEXT_STOP_AT,
+                   run_seconds=2700.0, saved=True)
+    w.kube.drop_pods(seg_name(JID, 2))
+    s = w.tick(NEXT_STOP_AT + timedelta(minutes=5))
+    r = w.rec()
+    assert r.state == JobState.timed_out and r.end_reason == "timed out after 3600s run-time cap"
+    assert s.finished == [JID]
+
+
+@pytest.mark.parametrize(
+    ("outcome", "rc", "state", "reason", "exit_code"),
+    [
+        ("finished", 3, JobState.failed, "exit code 3", 3),
+        ("timed_out", 143, JobState.timed_out, "timed out after 3600s run-time cap", 124),
+        ("setup_failed", 2, JobState.failed, "setup failed (see the job's logs)", 2),
+        ("exploded", None, JobState.failed, "unrecognised segment outcome 'exploded'", None),
+    ],
+)
+def test_segment_outcomes_map_to_states(w: World, outcome: str, rc: int | None, state: JobState,
+                                        reason: str, exit_code: int | None) -> None:
+    submit(w.store, timeout_s=3600)
+    w.start_running()
+    s = w.end_segment(JID, 1, outcome, at=OPEN + timedelta(hours=1), started=OPEN, exit_code=rc)
+    r = w.rec()
+    assert (r.state, r.end_reason, r.exit_code) == (state, reason, exit_code)
+    assert s.finished == [JID] and releases(w.store) == [(1, "confirmed")]
+
+
+def test_segment_job_uses_the_schedules_grace(tmp_path: Path) -> None:
+    kube = FakeKube(configmaps={"lab-schedule": sched_cm(grace=300), "lab-cancel": {}})
+    w = make_world(tmp_path, kube)
+    submit(w.store)
+    w.tick(OPEN)
+    [m] = w.kube.created
+    assert env_of(m)["LAB_GRACE_S"] == "300"
+    assert m["spec"]["template"]["spec"]["terminationGracePeriodSeconds"] == 300
+    assert m["spec"]["activeDeadlineSeconds"] == int((CLOSE - timedelta(seconds=300) - OPEN)
+                                                     .total_seconds())
+
+
+def test_stop_of_a_pending_pod_without_record_is_paused(w: World) -> None:
+    submit(w.store)
+    w.tick(OPEN)  # no node frees up all window: the pod stays Pending
+    s = w.tick(STOP_AT)
+    r = w.rec()
+    assert s.stopped == [JID] and s.finished == []
+    assert r.state == JobState.paused and r.paused_reason == "window_closed"
+    assert r.unsaved_pauses == 0 and releases(w.store) == [(1, "confirmed")]
+
+
+def test_deadline_exceeded_waits_for_the_pod_then_reads_its_record(w: World) -> None:
+    submit(w.store)
+    name = w.start_running()
+    w.kube.set_phase(name, "deadline_exceeded")
+    w.kube.pods[name] = [KPod(f"{name}-x7k2p", "running")]  # terminating: still saving
+    w.kube.linger(name)
+    w.tick(STOP_AT + timedelta(seconds=30))
+    r = w.rec()
+    assert r.state == JobState.running and r.active_job == name and r.gpu_release == []
+    record_segment(w.store, JID, 1, "paused", started=OPEN, ended=STOP_AT + timedelta(minutes=4),
+                   run_seconds=100.0, saved=True)
+    w.kube.drop_pods(name)
+    w.tick(STOP_AT + timedelta(minutes=5))
+    r = w.rec()
+    assert r.state == JobState.paused and r.run_seconds == 100.0 and r.ever_saved
+
+
+def test_cancelled_job_keeps_its_gpus_counted_until_release_confirms(w: World) -> None:
+    submit(w.store, gpus=4)
+    name = w.start_running()
+    w.kube.linger(name)
+    submit(w.store, JID2, gpus=4, minutes=5)
+    w.kube.configmaps["lab-cancel"] = {JID: ""}
+    now = OPEN + timedelta(hours=1)
+    w.tick(now)
+    r = w.rec()
+    assert r.state == JobState.cancelled and r.active_job == name  # pods still saving
+    assert w.rec(JID2).paused_reason == "gpu_cap" and len(w.kube.created) == 1
+    w.tick(now + timedelta(seconds=30))  # terminal now, pods not yet gone: still counted
+    assert w.rec(JID2).paused_reason == "gpu_cap" and len(w.kube.created) == 1
+
+    record_segment(w.store, JID, 1, "paused", started=OPEN, ended=now + timedelta(minutes=1),
+                   run_seconds=50.0)
+    w.kube.drop_pods(name)
+    s = w.tick(now + timedelta(minutes=2))
+    r = w.rec()
+    assert r.state == JobState.cancelled and r.active_job is None and r.run_seconds == 50.0
+    assert releases(w.store) == [(1, "confirmed")]
+    assert s.started == [JID2]
+
+
+def test_terminal_job_with_a_live_segment_is_always_released(w: World) -> None:
+    submit(w.store)
+    name = w.start_running()
+    real_write = w.store.write_record
+
+    def lose_the_stop(rec: Any) -> None:  # e.g. the volume is full at that moment
+        if rec.release_started_at is not None and rec.state == JobState.running:
+            raise OSError("No space left on device")
+        real_write(rec)
+
+    w.store.write_record = lose_the_stop  # type: ignore[method-assign]
+    w.kube.fail_delete(name, 500, "etcd")
+    w.kube.configmaps["lab-cancel"] = {JID: ""}
+    w.tick(OPEN + timedelta(hours=1))
+    r = w.rec()
+    assert r.state == JobState.cancelled and r.active_job == name and r.release_started_at is None
+    w.store.write_record = real_write  # type: ignore[method-assign]
+    w.kube.delete_errors.clear()
+    w.tick(OPEN + timedelta(hours=1, seconds=30))  # in window: only the controller can end it
+    assert name not in w.kube.jobs and w.rec().active_job is None
+    assert releases(w.store) == [(1, "confirmed")]
+
+
+def test_late_record_does_not_override_a_cancel(w: World) -> None:
+    submit(w.store)
+    name = w.start_running()
+    w.kube.linger(name)
+    w.kube.configmaps["lab-cancel"] = {JID: ""}
+    cancel_at = OPEN + timedelta(hours=1)
+    w.tick(cancel_at)
+    w.kube.configmaps["lab-cancel"] = {}  # the key may go; the record must not resurrect it
+    record_segment(w.store, JID, 1, "finished", started=OPEN, ended=cancel_at, exit_code=0,
+                   run_seconds=70.0)  # it completed during the stop
+    w.kube.drop_pods(name)
+    s = w.tick(cancel_at + timedelta(minutes=1))
+    r = w.rec()
+    assert (r.state, r.end_reason, r.terminal_at) == (JobState.cancelled, "cancelled by user",
+                                                      cancel_at)
+    assert r.run_seconds == 70.0 and s.finished == [] and releases(w.store) == [(1, "confirmed")]
+
+
+def test_segment_number_a_lost_run_recorded_is_never_reused(w: World) -> None:
+    submit(w.store)
+    # A segment 1 ran and recorded, but the controller never learned of it (its Job is gone).
+    record_segment(w.store, JID, 1, "paused", started=BEFORE, ended=BEFORE + timedelta(hours=1))
+    s = w.tick(OPEN)
+    assert s.started == [JID] and w.kube.created[0]["metadata"]["name"] == seg_name(JID, 2)
+    w.kube.set_phase(seg_name(JID, 2), "running")
+    w.tick(OPEN + timedelta(minutes=1))  # the stale record must not read as the new segment's
+    r = w.rec()
+    assert r.state == JobState.running and r.active_job == seg_name(JID, 2) and r.segments == 2
+    assert seg_name(JID, 2) not in w.kube.deleted
+
+
+def test_controller_restart_mid_segment_resumes_from_state(w: World) -> None:
+    submit(w.store)
+    name = w.start_running()
+    w.kube.linger(name)
+    w.tick(STOP_AT)
+    c2 = Controller(w.store, w.kube, SETTINGS, release_wait_s=0, release_poll_s=0)
+    assert c2.last_tick_at is None
+    record_segment(w.store, JID, 1, "paused", started=OPEN, ended=STOP_AT + timedelta(minutes=4),
+                   saved=True)
+    w.kube.drop_pods(name)
+    c2.tick(STOP_AT + timedelta(minutes=5))
+    r = w.rec()
+    assert r.state == JobState.paused and r.active_job is None and r.segments == 1
+    assert releases(w.store) == [(1, "confirmed")]
+    c2.tick(NEXT_OPEN)
+    assert [m["metadata"]["name"] for m in w.kube.created] == [name, seg_name(JID, 2)]
+    assert c2.last_tick_at == NEXT_OPEN
+
+
+def test_adopts_a_job_created_just_before_a_crash(w: World) -> None:
+    submit(w.store)
+    real_write = w.store.write_record
+
+    def killed_after_create(rec: Any) -> None:
+        if rec.active_job:
+            raise OSError("controller killed")
+        real_write(rec)
+
+    w.store.write_record = killed_after_create  # type: ignore[method-assign]
+    s = w.tick(OPEN)
+    assert len(w.kube.created) == 1 and any("controller killed" in e for e in s.errors)
+    assert w.rec().active_job is None
+    w.store.write_record = real_write  # type: ignore[method-assign]
+    w.tick(OPEN + timedelta(seconds=30))
+    assert len(w.kube.created) == 1  # adopted, not created twice
+    r = w.rec()
+    assert r.active_job == seg_name(JID, 1) and r.segments == 1 and r.state == JobState.running
+
+
+def test_start_after_a_lost_create_reply_adopts_on_conflict(w: World) -> None:
+    submit(w.store)
+    w.kube.list_error = KubeError(500, "list failed")  # adoption can't see it this tick
+    w.kube.create_job({"metadata": {"name": seg_name(JID, 1), "labels": {}}})  # it exists already
+    s = w.tick(OPEN)
+    assert s.started == [JID] and w.rec().active_job == seg_name(JID, 1)
+
+
+def test_stray_segment_job_of_a_terminal_job_is_released(w: World) -> None:
+    submit(w.store)
+    w.tick(OPEN)
+    name = seg_name(JID, 1)
+    # A record that says terminal and not active, while its Job still runs (e.g. a crash).
+    w.store.write_record(w.rec().model_copy(update={
+        "state": JobState.cancelled, "active_job": None, "segments": 0,
+        "terminal_at": OPEN, "ended_at": OPEN}))
+    s = w.tick(OPEN + timedelta(minutes=1))
+    assert name in w.kube.deleted and name not in w.kube.jobs
+    assert releases(w.store) == [(1, "confirmed")]
+    assert any("stray" in e for e in s.errors)
+
+
+def test_schedule_read_error_neither_starts_nor_stops(w: World) -> None:
+    submit(w.store)
+    name = w.start_running()
+    submit(w.store, JID2, minutes=5)
+    w.kube.configmap_errors["lab-schedule"] = KubeError(500, "etcd")
+    s = w.tick(OPEN + timedelta(hours=1))
+    assert len(w.kube.created) == 1 and any("schedule" in e for e in s.errors)
+    s = w.tick(STOP_AT + timedelta(minutes=1))
+    assert name not in w.kube.deleted  # layers 2 and 3 still end it by the close
+    w.kube.configmap_errors.clear()
+    w.kube.configmaps["lab-schedule"] = {"tz": "Mars/Olympus", "windows": "20:00-08:00"}
+    s = w.tick(STOP_AT + timedelta(minutes=2))
+    assert name not in w.kube.deleted and any("schedule" in e for e in s.errors)
+    w.kube.configmaps["lab-schedule"] = sched_cm()
+    w.kube.configmap_errors["lab-cancel"] = KubeError(None, "connection refused")
+    s = w.tick(STOP_AT + timedelta(minutes=3))
+    assert name not in w.kube.deleted and any("cancel" in e for e in s.errors)
+
+
+def test_missing_schedule_means_never_open(w: World) -> None:
+    submit(w.store)
+    name = w.start_running()
+    del w.kube.configmaps["lab-schedule"]
+    s = w.tick(OPEN + timedelta(hours=1))
+    assert s.stopped == [JID] and name in w.kube.deleted
+
+
+def test_failed_event_emission_is_an_error_not_a_crash(w: World) -> None:
+    submit(w.store)
+    name = w.start_running()
+    w.kube.fail_delete(name, 403, "forbidden")
+    w.kube.event_error = KubeError(403, "events is forbidden")
+    s = w.tick(STOP_AT)
+    assert releases(w.store) == [(1, "failed")]
+    assert any("LabGpuReleaseUnconfirmed" in e for e in s.errors)
+
+
+def test_lab_job_of_an_unknown_job_id_is_reported_not_touched(w: World) -> None:
+    other = "20261130-000000-ffffff"
+    w.kube.create_job({"metadata": {"name": "lab-x-" + other + "-s1", "labels": {
+        "app.kubernetes.io/managed-by": "laboratory", "lab-job-id": other, "lab-segment": "1"}}})
+    s = w.tick(OPEN)
+    assert w.kube.deleted == [] and any(other in e for e in s.errors)
+
+
+# ------------------------------------------------------------------------------ release()
+
+
+class _ScriptedKube:
+    def __init__(self, *, delete_error: Exception | None = None, pods: list[list[KPod]] | None = None,
+                 pods_error: Exception | None = None) -> None:
+        self.delete_error = delete_error
+        self.pods = pods or [[]]
+        self.pods_error = pods_error
+        self.polls = 0
+
+    def delete_job(self, name: str) -> None:
+        if self.delete_error is not None:
+            raise self.delete_error
+
+    def pods_for(self, job_name: str) -> list[KPod]:
+        if self.pods_error is not None:
+            raise self.pods_error
+        self.polls += 1
+        return self.pods[min(self.polls - 1, len(self.pods) - 1)]
+
+
+POD = KPod("p-1", "running")
+
+
+@pytest.mark.parametrize(
+    ("kube", "want"),
+    [
+        (_ScriptedKube(), "confirmed"),
+        (_ScriptedKube(delete_error=KubeError(404, "not found")), "confirmed"),
+        (_ScriptedKube(delete_error=KubeError(404, "not found"), pods=[[POD]]), "unknown"),
+        (_ScriptedKube(delete_error=KubeError(403, "forbidden")), "failed"),
+        (_ScriptedKube(delete_error=KubeError(401, "unauthorized")), "failed"),
+        (_ScriptedKube(delete_error=KubeError(422, "invalid")), "failed"),
+        (_ScriptedKube(delete_error=KubeError(429, "slow down")), "unknown"),
+        (_ScriptedKube(delete_error=KubeError(500, "etcd")), "unknown"),
+        (_ScriptedKube(delete_error=KubeError(None, "connection reset")), "unknown"),
+        (_ScriptedKube(delete_error=RuntimeError("anything")), "unknown"),
+        (_ScriptedKube(pods_error=KubeError(500, "list failed")), "unknown"),
+        (_ScriptedKube(pods=[[POD]]), "unknown"),
+    ],
+)
+def test_release_outcomes(kube: _ScriptedKube, want: str) -> None:
+    assert release(kube, "j", wait_s=0, poll_s=0) == want  # type: ignore[arg-type]
+
+
+def test_release_polls_until_pods_are_gone() -> None:
+    t = [0.0]
+
+    def sleep(s: float) -> None:
+        t[0] += s
+
+    kube = _ScriptedKube(pods=[[POD], [POD], []])
+    assert release(kube, "j", wait_s=60, poll_s=2, clock=lambda: t[0], sleep=sleep) == "confirmed"  # type: ignore[arg-type]
+    assert t[0] == 4.0 and kube.polls == 3
+    t[0] = 0.0
+    stuck = _ScriptedKube(pods=[[POD]])
+    assert release(stuck, "j", wait_s=60, poll_s=2, clock=lambda: t[0], sleep=sleep) == "unknown"  # type: ignore[arg-type]
+    assert t[0] >= 60.0
+
+
+# ------------------------------------------------------------------------------ store
+
+
+def test_put_spec_refuses_without_bundle_or_twice(tmp_path: Path) -> None:
+    store = VolumeStore(tmp_path)
+    with pytest.raises(BundleMissing):
+        store.put_spec(make_spec())
+    store.put_bundle(JID, b"x")
+    store.put_spec(make_spec())
+    r = store.record(JID)
+    assert r.state == JobState.queued and r.segments == 0 and r.gpu_release == []
+    assert store.spec(JID) == make_spec()
+    with pytest.raises(JobExists):
+        store.put_spec(make_spec())
+    with pytest.raises(JobExists):
+        store.put_bundle(JID, b"other code")  # a submitted job's code never changes
+    assert (store.job_dir(JID) / "code.tar.gz").read_bytes() == b"x"
+    for bad in ("../etc", "/abs", "20261202-090000-A1B2C3", JID + "\n"):
+        with pytest.raises(ValueError):
+            store.job_dir(bad)
+    (tmp_path / "jobs" / "not-a-job").mkdir()
+    store.put_bundle(JID2, b"y")  # uploaded, no spec yet: not a job the controller manages
+    assert store.job_ids() == [JID]
+    assert store.free_bytes() > 0
+
+
+# ------------------------------------------------------------------------------ kube.py (pure parts)
+
+
+def _cond(type_: str, reason: str | None = None, status: str = "True") -> SimpleNamespace:
+    return SimpleNamespace(type=type_, reason=reason, status=status)
+
+
+@pytest.mark.parametrize(
+    ("status", "phase"),
+    [
+        (None, "pending"),
+        (SimpleNamespace(conditions=None, active=1, ready=0), "pending"),
+        (SimpleNamespace(conditions=None, active=1, ready=1), "running"),
+        (SimpleNamespace(conditions=[_cond("Complete")], active=0, ready=0), "succeeded"),
+        (SimpleNamespace(conditions=[_cond("Failed", "BackoffLimitExceeded")]), "failed"),
+        (SimpleNamespace(conditions=[_cond("Failed", "DeadlineExceeded")]), "deadline_exceeded"),
+        (SimpleNamespace(conditions=[_cond("FailureTarget", "DeadlineExceeded")]),
+         "deadline_exceeded"),
+        (SimpleNamespace(conditions=[_cond("Failed", "DeadlineExceeded", "False")], ready=1),
+         "running"),
+    ],
+)
+def test_job_phase_from_conditions(status: Any, phase: str) -> None:
+    assert job_phase(status) == phase
+
+
+def test_kjob_carries_labels_and_skips_non_segment_jobs() -> None:  # R4
+    labels = {"app.kubernetes.io/managed-by": "laboratory", "lab-job-id": JID,
+              "lab-runs-dir": "abcd1234abcd1234", "lab-project": PROJECT, "lab-segment": "3"}
+    obj = SimpleNamespace(metadata=SimpleNamespace(name="lab-myproj-x-s3", labels=labels),
+                          status=SimpleNamespace(conditions=None, active=1, ready=1))
+    k = kjob_from(obj)
+    assert k is not None and (k.name, k.job_id, k.segment, k.phase) == (
+        "lab-myproj-x-s3", JID, 3, "running")
+    assert k.labels == labels
+    other = SimpleNamespace(metadata=SimpleNamespace(name="lab-controller", labels={
+        "app.kubernetes.io/managed-by": "laboratory"}), status=None)
+    assert kjob_from(other) is None
+
+
+def test_real_cluster_clients_are_refused_in_tests(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in ("KUBECONFIG", "LAB_OCP_CONTEXT", "LAB_OCP_NAMESPACE"):
+        assert name not in os.environ
+    with pytest.raises(AssertionError):
+        kube_mod.real_kube_ops("ns1", in_cluster=False)
+    with pytest.raises(AssertionError):
+        kube_mod.api_client(in_cluster=True)
+    monkeypatch.undo()  # what a careless test does: the session-wide refusal still holds
+    with pytest.raises(AssertionError):
+        kube_mod.real_kube_ops("ns1", in_cluster=True)
+    with pytest.raises(AssertionError):
+        kube_mod.api_client()
+
+
+# ------------------------------------------------------------------------------ run_forever
+
+
+class _Handler(BaseHTTPRequestHandler):
+    def do_GET(self) -> None:  # noqa: N802 — the stdlib's name
+        self.send_response(204)
+        self.end_headers()
+
+    def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+        pass
+
+
+def test_run_forever_logs_a_failing_tick_and_continues(capsys: pytest.CaptureFixture[str]) -> None:
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    port = server.server_address[1]
+    direct = urllib.request.build_opener(urllib.request.ProxyHandler({}))  # never a proxy
+    stop = threading.Event()
+    seen: list[int] = []
+
+    class Flaky:
+        last_tick_at = None
+
+        def tick(self, now: datetime) -> TickSummary:
+            assert now.tzinfo is not None
+            seen.append(direct.open(f"http://127.0.0.1:{port}/healthz").status)
+            if len(seen) == 1:
+                raise RuntimeError("api server unreachable")
+            if len(seen) == 3:
+                stop.set()
+            return TickSummary(started=[JID] if len(seen) == 2 else [])
+
+    run_forever(Flaky(), server, interval_s=0.01, stop=stop)  # type: ignore[arg-type]
+    assert seen == [204, 204, 204]  # the API was served while the loop ran
+    lines = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert lines[0]["event"] == "tick_failed" and "api server unreachable" in lines[0]["error"]
+    assert lines[1]["event"] == "tick" and lines[1]["started"] == [JID]
+    assert len(lines) == 2  # an idle tick logs nothing
+    with pytest.raises((urllib.error.URLError, ConnectionError, OSError)):
+        direct.open(f"http://127.0.0.1:{port}/healthz", timeout=1)

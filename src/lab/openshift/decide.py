@@ -74,6 +74,8 @@ def decide(
         if j.cancel_requested:
             if j.active:
                 actions.append(Stop(j.job_id, "cancelled"))
+                # Its pods keep the GPUs for up to the grace while they save: still counted.
+                used[j.cap_key] = used.get(j.cap_key, 0) + j.gpu_count
             actions.append(Finish(j.job_id, JobState.cancelled, "cancelled by user"))
             continue
         if not j.active:

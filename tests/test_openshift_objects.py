@@ -305,3 +305,10 @@ def test_no_proxy_set_with_https_proxy_on_both_containers():
     assert {e["name"]: e.get("value") for e in cenv}["NO_PROXY"] == want
     plain = segment_job(SPEC, 1, 60, CLOSE, None, S)["spec"]["template"]["spec"]["containers"][0]
     assert "NO_PROXY" not in {e["name"] for e in plain["env"]}
+
+
+def test_role_lets_the_controller_record_events() -> None:
+    # The controller emits LabGpuReleaseUnconfirmed Events; reading them is not enough.
+    role = by_kind(objs(), "Role")[0]
+    [rule] = [r for r in role["rules"] if "events" in r["resources"]]
+    assert {"create", "patch"} <= set(rule["verbs"])

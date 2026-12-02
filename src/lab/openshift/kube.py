@@ -1,0 +1,233 @@
+"""The controller's whole view of the Kubernetes API: a small :class:`KubeOps` Protocol.
+
+This is the only module that touches the ``kubernetes`` client, and it imports it **inside
+function bodies**, so everything else (and this module) imports without the ``openshift`` extra.
+The controller sees plain values (:class:`KJob`, :class:`KPod`) and one exception type
+(:class:`KubeError`, carrying the HTTP status or ``None`` for "no answer"). Tests use an in-memory
+implementation (``tests/fakes/fake_kube.py``); ``tests/conftest.py`` refuses
+:func:`real_kube_ops` and :func:`api_client`, so no test reaches a real cluster by omission.
+
+The pure mapping helpers (:func:`job_phase`, :func:`kjob_from`, :func:`pod_phase`,
+:func:`kube_error`) read the client's objects by attribute only and are tested with stand-ins.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from typing import Any, Literal, Protocol
+
+from lab.openshift.objects import MANAGED_BY
+
+JobPhase = Literal["pending", "running", "succeeded", "failed", "deadline_exceeded", "missing"]
+
+#: Every object the lab creates carries this; segment Jobs also carry ``lab-job-id``.
+LAB_SELECTOR = ",".join(f"{k}={v}" for k, v in MANAGED_BY.items())
+
+
+class KubeError(Exception):
+    """An API call failed. ``status`` is the HTTP status, ``None`` when there was no answer."""
+
+    def __init__(self, status: int | None, message: str) -> None:
+        super().__init__(message if status is None else f"HTTP {status}: {message}")
+        self.status = status
+
+
+@dataclass(frozen=True)
+class KJob:
+    """A lab segment Job as listed. ``labels`` lets a reconcile pass prove ownership."""
+
+    name: str
+    job_id: str
+    segment: int
+    phase: JobPhase
+    labels: dict[str, str] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class KPod:
+    name: str
+    phase: JobPhase  # pending | running | succeeded | failed
+
+
+class KubeOps(Protocol):
+    def list_lab_jobs(self) -> list[KJob]: ...
+
+    def create_job(self, manifest: dict[str, Any]) -> None: ...
+
+    def delete_job(self, name: str) -> None:
+        """Delete with foreground propagation; a missing Job raises ``KubeError(404)``."""
+        ...
+
+    def pods_for(self, job_name: str) -> list[KPod]: ...
+
+    def read_configmap(self, name: str) -> dict[str, str] | None:
+        """The ConfigMap's data, ``None`` if it does not exist."""
+        ...
+
+    def emit_event(self, job_name: str, reason: str, message: str) -> None: ...
+
+
+# ---------------------------------------------------------------- pure mapping
+
+
+def job_phase(status: Any) -> JobPhase:
+    """A Job's ``status`` -> phase. ``Failed``/``FailureTarget`` with reason ``DeadlineExceeded``
+    is ``deadline_exceeded``; ``Complete``/``SuccessCriteriaMet`` is ``succeeded``; otherwise a
+    ready pod means ``running`` and anything else ``pending``. (A 404 is ``missing``; the caller
+    decides that, since there is no status to read.)"""
+    conditions = [c for c in (getattr(status, "conditions", None) or [])
+                  if getattr(c, "status", None) == "True"]
+    for c in conditions:
+        if getattr(c, "type", None) in ("Failed", "FailureTarget"):
+            return "deadline_exceeded" if getattr(c, "reason", None) == "DeadlineExceeded" else "failed"
+    for c in conditions:
+        if getattr(c, "type", None) in ("Complete", "SuccessCriteriaMet"):
+            return "succeeded"
+    if (getattr(status, "ready", None) or 0) > 0:
+        return "running"
+    return "pending"
+
+
+def pod_phase(phase: str | None) -> JobPhase:
+    """A pod's ``status.phase`` -> phase. ``Unknown`` (node unreachable) reads as ``running``:
+    the pod may still hold its GPUs."""
+    return {
+        "Pending": "pending",
+        "Running": "running",
+        "Succeeded": "succeeded",
+        "Failed": "failed",
+    }.get(phase or "", "running")  # type: ignore[return-value]
+
+
+def kjob_from(obj: Any) -> KJob | None:
+    """A listed Job -> :class:`KJob`; ``None`` for a lab object that is not a segment Job."""
+    meta = getattr(obj, "metadata", None)
+    labels = {str(k): str(v) for k, v in (getattr(meta, "labels", None) or {}).items()}
+    job_id = labels.get("lab-job-id")
+    name = getattr(meta, "name", None)
+    if not job_id or not name:
+        return None
+    try:
+        segment = int(labels.get("lab-segment", "0"))
+    except ValueError:
+        segment = 0
+    return KJob(str(name), job_id, segment, job_phase(getattr(obj, "status", None)), labels)
+
+
+def kube_error(exc: BaseException) -> KubeError:
+    """Any client exception -> :class:`KubeError` (HTTP status when there was one)."""
+    if isinstance(exc, KubeError):
+        return exc
+    status = getattr(exc, "status", None)
+    code = status if isinstance(status, int) and status > 0 else None
+    message = str(getattr(exc, "reason", None) or type(exc).__name__)
+    body = getattr(exc, "body", None)
+    if body:
+        try:
+            message = str(json.loads(body).get("message") or message)
+        except (ValueError, TypeError, AttributeError):
+            pass
+    return KubeError(code, message[:500])
+
+
+# ---------------------------------------------------------------- the real client
+
+
+def api_client(*, context: str | None = None, in_cluster: bool = False) -> Any:
+    """A ``kubernetes.client.ApiClient``: the pod's ServiceAccount, or a kubeconfig context."""
+    from kubernetes import client, config
+
+    if in_cluster:
+        config.load_incluster_config()
+        return client.ApiClient()
+    return config.new_client_from_config(context=context)
+
+
+def real_kube_ops(namespace: str, *, in_cluster: bool, context: str | None = None) -> KubeOps:
+    return _RealKubeOps(api_client(context=context, in_cluster=in_cluster), namespace)
+
+
+class _RealKubeOps:
+    def __init__(self, api: Any, namespace: str) -> None:
+        self.api = api
+        self.ns = namespace
+
+    def _batch(self) -> Any:
+        from kubernetes import client
+
+        return client.BatchV1Api(self.api)
+
+    def _core(self) -> Any:
+        from kubernetes import client
+
+        return client.CoreV1Api(self.api)
+
+    def list_lab_jobs(self) -> list[KJob]:
+        try:
+            resp = self._batch().list_namespaced_job(self.ns, label_selector=LAB_SELECTOR)
+        except Exception as exc:
+            raise kube_error(exc) from exc
+        return [k for k in (kjob_from(j) for j in resp.items) if k is not None]
+
+    def create_job(self, manifest: dict[str, Any]) -> None:
+        try:
+            self._batch().create_namespaced_job(self.ns, body=manifest)
+        except Exception as exc:
+            raise kube_error(exc) from exc
+
+    def delete_job(self, name: str) -> None:
+        try:
+            self._batch().delete_namespaced_job(name, self.ns, propagation_policy="Foreground")
+        except Exception as exc:
+            raise kube_error(exc) from exc
+
+    def pods_for(self, job_name: str) -> list[KPod]:
+        try:
+            resp = self._core().list_namespaced_pod(self.ns, label_selector=f"job-name={job_name}")
+        except Exception as exc:
+            raise kube_error(exc) from exc
+        return [
+            KPod(str(p.metadata.name), pod_phase(getattr(p.status, "phase", None)))
+            for p in resp.items
+        ]
+
+    def read_configmap(self, name: str) -> dict[str, str] | None:
+        try:
+            cm = self._core().read_namespaced_config_map(name, self.ns)
+        except Exception as exc:
+            err = kube_error(exc)
+            if err.status == 404:
+                return None
+            raise err from exc
+        return {str(k): str(v) for k, v in (cm.data or {}).items()}
+
+    def emit_event(self, job_name: str, reason: str, message: str) -> None:
+        stamp = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        body = {
+            "apiVersion": "v1",
+            "kind": "Event",
+            "metadata": {
+                "generateName": f"{job_name}.",
+                "namespace": self.ns,
+                "labels": dict(MANAGED_BY),
+            },
+            "involvedObject": {
+                "apiVersion": "batch/v1",
+                "kind": "Job",
+                "name": job_name,
+                "namespace": self.ns,
+            },
+            "reason": reason,
+            "message": message[:1024],
+            "type": "Warning",
+            "firstTimestamp": stamp,
+            "lastTimestamp": stamp,
+            "count": 1,
+            "source": {"component": "lab-controller"},
+        }
+        try:
+            self._core().create_namespaced_event(self.ns, body)
+        except Exception as exc:
+            raise kube_error(exc) from exc

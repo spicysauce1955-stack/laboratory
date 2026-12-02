@@ -122,6 +122,11 @@ line-length = 100
 strict = true
 files = ["src/lab"]
 
+# The `openshift` extra's client, imported lazily and only in lab/openshift/kube.py.
+[[tool.mypy.overrides]]
+module = ["kubernetes.*"]
+ignore_missing_imports = true
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q -m 'not packaging'"

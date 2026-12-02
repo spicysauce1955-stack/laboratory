@@ -1,0 +1,670 @@
+"""The OpenShift controller: every 30 s, one :meth:`Controller.tick` over the cluster and the volume.
+
+A tick:
+
+1. reads the schedule (ConfigMap ``lab-schedule``; missing = never open) and ``lab-cancel`` (keys
+   are job ids), and lists the lab's segment Jobs;
+2. **observes** each job: adopts a segment Job created just before a crash, releases a stray one,
+   ingests the active segment's outcome once it is over (its ``segments.jsonl`` record, or the
+   Job's end with no record), and releases the GPUs of a segment that is over or being stopped;
+3. runs :func:`~lab.openshift.decide.decide` and applies it: ``Start`` creates the next segment
+   Job, ``Stop`` deletes it, ``Finish`` writes the terminal record; then the paused reasons;
+4. deletes ``checkpoint/`` of jobs terminal for longer than ``LAB_OCP_CHECKPOINT_TTL_DAYS``.
+
+**GPU release is three-state and conservative** (:func:`release`): ``confirmed`` only once the
+segment's pods are verifiably gone; ``failed`` only for a definitive refusal of the delete;
+anything else ``unknown``. A segment keeps ``active_job`` -- and its GPUs keep counting toward the
+cap, even after the job is terminal -- until its release is confirmed, and every tick retries it.
+Each ended segment gets exactly one :class:`~lab.models.GpuRelease`, upgraded in place when a
+retry confirms. A deleted pod may legitimately live on for its grace while it saves, so an
+``unknown`` inside that allowance (``min(first delete + grace, window close) + 60 s``) is a release
+in progress, not a problem; past it, or on ``failed``, the entry is written and a
+``LabGpuReleaseUnconfirmed`` Event is emitted on the Job.
+
+**Crash safety.** A record is written whole after each step and only after the step's API calls;
+every call is idempotent except ``create_job``, and a Job created just before a crash (or whose
+create reply was lost) is adopted on the next tick from its labels or its ``409``. A job whose
+step raises keeps its last written record and is reported in ``TickSummary.errors``; one job's
+error never stops the others. A schedule or cancel list that cannot be read starts and stops
+nothing that tick (the pod wrapper and ``activeDeadlineSeconds`` still end every segment by the
+close).
+"""
+
+from __future__ import annotations
+
+import functools
+import json
+import math
+import os
+import threading
+import time
+import traceback
+from collections.abc import Callable
+from dataclasses import asdict, dataclass, field
+from datetime import UTC, datetime, timedelta
+from http.server import ThreadingHTTPServer
+from typing import Any, Literal, NamedTuple
+
+from lab.models import GpuRelease, JobState
+from lab.openshift.decide import Finish, JobView, Start, Stop, decide
+from lab.openshift.kube import JobPhase, KJob, KPod, KubeError, KubeOps
+from lab.openshift.objects import OcpJobSpec, OcpSettings, segment_job
+from lab.openshift.schedule import Interval, Schedule, open_interval, schedule_from_configmap
+from lab.openshift.state import TERMINAL, JobRecord, VolumeStore
+from lab.openshift.wrapper import DISK_FULL_BELOW_BYTES, TIMEOUT_EXIT_CODE
+
+ReleaseOutcome = Literal["confirmed", "failed", "unknown"]
+
+SCHEDULE_CONFIGMAP = "lab-schedule"
+CANCEL_CONFIGMAP = "lab-cancel"
+UNCONFIRMED_EVENT = "LabGpuReleaseUnconfirmed"
+DEFAULT_CHECKPOINT_TTL_DAYS = 7.0
+#: How long past a pod's own deadline its release may still be in progress before it is reported.
+RELEASE_SLACK_S = 60.0
+#: Not a definitive refusal, though 4xx: the server asks us to come back.
+_RETRYABLE_4XX = frozenset({408, 429})
+_STILL_RUNNING: frozenset[JobPhase] = frozenset({"pending", "running"})
+
+
+# ---------------------------------------------------------------- release
+
+
+class ReleaseResult(NamedTuple):
+    outcome: ReleaseOutcome
+    detail: str
+
+
+def release_detailed(
+    kube: KubeOps,
+    job_name: str,
+    *,
+    wait_s: float = 60.0,
+    poll_s: float = 2.0,
+    clock: Callable[[], float] = time.monotonic,
+    sleep: Callable[[float], None] = time.sleep,
+) -> ReleaseResult:
+    """Delete ``job_name`` (foreground), then poll its pods for up to ``wait_s`` until none is left.
+
+    ``confirmed``: the pods are gone (after our delete, or a 404 = already gone). ``failed``: the
+    delete was refused definitively (403, or any 4xx but 404/408/429). ``unknown``: everything
+    else -- pods still there after ``wait_s``, a pod list that errored, a 5xx or no answer. A
+    delete that was not accepted never confirms, even with no pods: the Job could still make one.
+    """
+    try:
+        kube.delete_job(job_name)
+        how = "deleted"
+    except KubeError as exc:
+        if exc.status == 404:
+            how = "already gone"
+        elif exc.status is not None and 400 <= exc.status < 500 and exc.status not in _RETRYABLE_4XX:
+            return ReleaseResult("failed", f"delete of job {job_name} refused: {exc}")
+        else:
+            return ReleaseResult("unknown", f"delete of job {job_name} did not complete: {exc}")
+    except Exception as exc:  # noqa: BLE001 — anything we can't read is "unknown", never success
+        return ReleaseResult("unknown", f"delete of job {job_name} errored: {_describe(exc)}")
+    deadline = clock() + max(0.0, wait_s)
+    while True:
+        try:
+            pods = kube.pods_for(job_name)
+        except Exception as exc:  # noqa: BLE001
+            return ReleaseResult("unknown", f"job {how}; listing its pods errored: {_describe(exc)}")
+        if not pods:
+            return ReleaseResult("confirmed", f"job {how}; no pods left")
+        left = deadline - clock()
+        if left <= 0:
+            names = ", ".join(sorted(p.name for p in pods)[:5])
+            return ReleaseResult(
+                "unknown", f"job {how}; {len(pods)} pod(s) still present after {wait_s:g}s: {names}"
+            )
+        sleep(min(max(poll_s, 0.01), left))
+
+
+def release(
+    kube: KubeOps,
+    job_name: str,
+    *,
+    wait_s: float = 60.0,
+    poll_s: float = 2.0,
+    clock: Callable[[], float] = time.monotonic,
+    sleep: Callable[[float], None] = time.sleep,
+) -> ReleaseOutcome:
+    """:func:`release_detailed`'s outcome alone."""
+    return release_detailed(
+        kube, job_name, wait_s=wait_s, poll_s=poll_s, clock=clock, sleep=sleep
+    ).outcome
+
+
+# ---------------------------------------------------------------- the tick
+
+
+@dataclass
+class TickSummary:
+    started: list[str] = field(default_factory=list)  # job ids given a new segment Job
+    stopped: list[str] = field(default_factory=list)  # job ids whose segment was told to stop
+    finished: list[str] = field(default_factory=list)  # job ids that became terminal
+    released: list[str] = field(default_factory=list)  # segment Job names confirmed released
+    errors: list[str] = field(default_factory=list)
+
+    def busy(self) -> bool:
+        return any((self.started, self.stopped, self.finished, self.released, self.errors))
+
+
+@dataclass
+class _Tick:
+    """One tick's inputs, shared by the per-job steps."""
+
+    now: datetime
+    out: TickSummary
+    grace_s: int
+    free: int | None
+    cancel: set[str] | None  # None: unreadable this tick
+    listed: dict[str, list[KJob]] | None  # by job id; None: unreadable this tick
+    attempted: set[str] = field(default_factory=set)  # job ids whose release was tried this tick
+
+    def cancelled(self, job_id: str) -> bool:
+        return self.cancel is not None and job_id in self.cancel
+
+
+def checkpoint_ttl_days_from_env() -> float:
+    raw = (os.environ.get("LAB_OCP_CHECKPOINT_TTL_DAYS") or "").strip()
+    if not raw:
+        return DEFAULT_CHECKPOINT_TTL_DAYS
+    try:
+        days = float(raw)
+    except ValueError:
+        days = -1.0
+    if not (math.isfinite(days) and days >= 0):
+        _log({"event": "config", "warning": f"LAB_OCP_CHECKPOINT_TTL_DAYS={raw!r} is not a "
+              f"number of days >= 0; using {DEFAULT_CHECKPOINT_TTL_DAYS:g}"})
+        return DEFAULT_CHECKPOINT_TTL_DAYS
+    return days
+
+
+class Controller:
+    def __init__(
+        self,
+        store: VolumeStore,
+        kube: KubeOps,
+        settings: OcpSettings,
+        *,
+        release_wait_s: float = 10.0,
+        release_poll_s: float = 2.0,
+        checkpoint_ttl_days: float | None = None,
+    ) -> None:
+        self.store = store
+        self.kube = kube
+        self.settings = settings
+        # The first release attempt of a segment waits this long (a finished pod's deletion takes
+        # seconds); retries don't wait, so a pod saving inside its grace costs one check a tick.
+        self.release_wait_s = release_wait_s
+        self.release_poll_s = release_poll_s
+        ttl = checkpoint_ttl_days_from_env() if checkpoint_ttl_days is None else checkpoint_ttl_days
+        self.checkpoint_ttl = timedelta(days=ttl)
+        self.last_tick_at: datetime | None = None  # reported by /healthz
+
+    # ------------------------------------------------------------------ tick
+
+    def tick(self, now: datetime) -> TickSummary:
+        if now.tzinfo is None:
+            raise ValueError("tick requires a tz-aware datetime")
+        out = TickSummary()
+        sched_ok, sched = self._read_schedule(out)
+        t = _Tick(
+            now=now,
+            out=out,
+            grace_s=sched.grace_s if sched is not None else self.settings.grace_s,
+            free=self._free_bytes(),
+            cancel=self._read_cancel(out),
+            listed=self._list_jobs(out),
+        )
+        records: dict[str, JobRecord] = {}
+        specs: dict[str, OcpJobSpec] = {}
+        known = self.store.job_ids()
+        for jid in known:
+            try:
+                records[jid], specs[jid] = self.store.record(jid), self.store.spec(jid)
+            except Exception as exc:  # noqa: BLE001 — one unreadable job never stops the others
+                out.errors.append(f"{jid}: unreadable state, skipped: {_describe(exc)}")
+        if t.listed is not None:
+            for jid in sorted(set(t.listed) - set(known)):
+                names = ", ".join(k.name for k in t.listed[jid])
+                out.errors.append(f"{jid}: lab job(s) {names} have no state on the volume; "
+                                  "not touched (see `lab reconcile`)")
+
+        for jid in list(records):
+            self._update(records, jid, lambda r: self._observe(r, specs[r.job_id], t), t)
+
+        if sched_ok and t.cancel is not None:
+            self._decide_and_apply(sched, records, specs, t)
+        elif sched_ok:
+            out.errors.append("cancel list unreadable: nothing started or stopped this tick")
+
+        self._gc(records, t)
+        self.last_tick_at = now
+        return out
+
+    def _read_schedule(self, out: TickSummary) -> tuple[bool, Schedule | None]:
+        try:
+            return True, schedule_from_configmap(self.kube.read_configmap(SCHEDULE_CONFIGMAP) or {})
+        except Exception as exc:  # noqa: BLE001
+            out.errors.append(
+                f"schedule unreadable: nothing started or stopped this tick: {_describe(exc)}"
+            )
+            return False, None
+
+    def _read_cancel(self, out: TickSummary) -> set[str] | None:
+        try:
+            return set(self.kube.read_configmap(CANCEL_CONFIGMAP) or {})
+        except Exception as exc:  # noqa: BLE001
+            out.errors.append(f"cancel list unreadable: {_describe(exc)}")
+            return None
+
+    def _list_jobs(self, out: TickSummary) -> dict[str, list[KJob]] | None:
+        try:
+            jobs = self.kube.list_lab_jobs()
+        except Exception as exc:  # noqa: BLE001
+            out.errors.append(f"lab jobs unlistable: {_describe(exc)}")
+            return None
+        by_id: dict[str, list[KJob]] = {}
+        for k in jobs:
+            by_id.setdefault(k.job_id, []).append(k)
+        return by_id
+
+    def _free_bytes(self) -> int | None:
+        try:
+            return self.store.free_bytes()
+        except OSError:
+            return None
+
+    def _update(self, records: dict[str, JobRecord], jid: str,
+                step: Callable[[JobRecord], None], t: _Tick) -> None:
+        """Run ``step`` on a copy of the record and write it if it changed. If the step raises,
+        the job keeps its last written record (re-done next tick) and the error is reported."""
+        rec = records.get(jid)
+        if rec is None:
+            return
+        work = rec.model_copy(deep=True)
+        try:
+            step(work)
+            if work != rec:
+                self.store.write_record(work)
+        except Exception as exc:  # noqa: BLE001 — one job's error never stops the others
+            t.out.errors.append(f"{jid}: {_describe(exc)}")
+            return
+        records[jid] = work
+
+    # ------------------------------------------------------------------ observe
+
+    def _observe(self, rec: JobRecord, spec: OcpJobSpec, t: _Tick) -> None:
+        listed = None if t.listed is None else t.listed.get(rec.job_id, [])
+        if listed:
+            self._adopt_or_release_strays(rec, listed, t)
+        if rec.active_job is None:
+            return
+        if rec.ingested_segments < rec.segments:
+            phase: JobPhase | None = None
+            if listed is not None:
+                phase = next((k.phase for k in listed if k.name == rec.active_job), "missing")
+            self._try_ingest(rec, spec, phase, t, pods_gone=False)
+        if (
+            rec.ingested_segments >= rec.segments  # over
+            or rec.release_started_at is not None  # being stopped
+            or rec.state in TERMINAL  # a terminal job never keeps a segment, whatever was lost
+        ):
+            self._release_active(rec, spec, t)
+
+    def _adopt_or_release_strays(self, rec: JobRecord, listed: list[KJob], t: _Tick) -> None:
+        for k in sorted(listed, key=lambda k: k.segment):
+            if k.name == rec.active_job:
+                continue
+            if rec.active_job is None and rec.state not in TERMINAL and k.segment > rec.segments:
+                # Created just before a crash (or its create reply was lost): carry on with it.
+                rec.segments, rec.active_job, rec.state = k.segment, k.name, JobState.running
+                rec.active_started_at = t.now
+                rec.started_at = rec.started_at or t.now
+                rec.active_close_at = rec.release_started_at = rec.paused_reason = None
+                t.out.errors.append(f"{rec.job_id}: adopted segment job {k.name}, which was "
+                                    "created but never recorded")
+                continue
+            if any(g.segment == k.segment and g.outcome == "confirmed" for g in rec.gpu_release):
+                continue  # released; the object is just finishing its foreground deletion
+            res = release_detailed(self.kube, k.name, wait_s=0.0)
+            t.out.errors.append(f"{rec.job_id}: released stray segment job {k.name}: "
+                                f"{res.outcome} ({res.detail})")
+            self._record_release(rec, k.segment, k.name, res, t)
+            if res.outcome == "confirmed":
+                t.out.released.append(k.name)
+
+    def _try_ingest(self, rec: JobRecord, spec: OcpJobSpec, phase: JobPhase | None, t: _Tick,
+                    *, pods_gone: bool) -> None:
+        """Apply the active segment's outcome if it is over. Its record decides; with no record,
+        it is over only once the Job has ended and no pod of it can still write one."""
+        seg = self._segment_record(rec.job_id, rec.segments)
+        if seg is not None:
+            self._apply_record(rec, spec, seg, t)
+            return
+        if pods_gone:
+            phase = "missing"  # we deleted it and its pods are gone
+        elif phase is None or phase in _STILL_RUNNING:
+            return
+        else:
+            assert rec.active_job is not None
+            pods: list[KPod] = self.kube.pods_for(rec.active_job)
+            if any(p.phase in _STILL_RUNNING for p in pods):
+                return  # terminating, e.g. saving after DeadlineExceeded: a record may still come
+        self._apply_no_record(rec, phase, t)
+
+    def _segment_record(self, job_id: str, segment: int) -> dict[str, Any] | None:
+        found = None
+        for line in self.store.segments(job_id):
+            if line.get("segment") == segment:
+                found = line  # the last one wins
+        return found
+
+    def _apply_record(self, rec: JobRecord, spec: OcpJobSpec, seg: dict[str, Any],
+                      t: _Tick) -> None:
+        rec.ingested_segments = rec.segments
+        started, ended = _when(seg.get("started_at")), _when(seg.get("ended_at"))
+        if started is not None and ended is not None and ended > started:
+            rec.gpu_seconds += (ended - started).total_seconds() * spec.gpu.count
+        rec.run_seconds += _seconds(seg.get("run_seconds"))
+        rec.ever_saved = rec.ever_saved or seg.get("saved_checkpoint") is True
+        ckpt = seg.get("checkpoint_bytes")
+        if isinstance(ckpt, int) and not isinstance(ckpt, bool) and ckpt >= 0:
+            rec.last_checkpoint_bytes = ckpt
+        outcome = seg.get("outcome")
+        disk_full = seg.get("disk_full") is True
+        rc = seg.get("exit_code")
+        rc = rc if isinstance(rc, int) and not isinstance(rc, bool) else None
+        if (
+            outcome == "paused"
+            and not rec.ever_saved
+            and not disk_full  # failing because the disk filled is not failing to save
+            and seg.get("entry_started_at") is not None  # stopped before it ran: no chance to save
+        ):
+            rec.unsaved_pauses += 1
+        if rec.state in TERMINAL:
+            return  # e.g. cancelled while this segment was stopping: accounting only
+        end = ended or t.now
+        if outcome == "paused":
+            rec.state = JobState.paused
+            rec.paused_reason = "storage_full" if disk_full else "window_closed"
+        elif outcome == "finished" and rc == 0:
+            self._terminal(rec, JobState.succeeded, "completed", t, ended_at=end, exit_code=0)
+        elif outcome == "finished":
+            self._terminal(rec, JobState.failed, f"exit code {rc}", t, ended_at=end, exit_code=rc)
+        elif outcome == "timed_out":
+            self._terminal(rec, JobState.timed_out, _timeout_reason(spec.timeout_s), t,
+                           ended_at=end, exit_code=TIMEOUT_EXIT_CODE)
+        elif outcome == "setup_failed":
+            self._terminal(rec, JobState.failed, "setup failed (see the job's logs)", t,
+                           ended_at=end, exit_code=rc)
+        else:
+            self._terminal(rec, JobState.failed, f"unrecognised segment outcome {outcome!r}", t,
+                           ended_at=end, exit_code=rc)
+
+    def _apply_no_record(self, rec: JobRecord, phase: JobPhase, t: _Tick) -> None:
+        """The segment is over and its pod wrote nothing. No record is no evidence about saving,
+        so none of these pauses counts toward the runaway guard."""
+        rec.ingested_segments = rec.segments
+        if rec.state in TERMINAL:
+            return
+        if (
+            phase == "deadline_exceeded"
+            or rec.release_started_at is not None  # we stopped it (e.g. a Pending pod at close)
+            or t.cancelled(rec.job_id)
+        ):
+            rec.state, rec.paused_reason = JobState.paused, "window_closed"
+        elif t.free is not None and t.free < DISK_FULL_BELOW_BYTES:
+            rec.state, rec.paused_reason = JobState.paused, "storage_full"  # the record was lost
+        else:
+            what = f"{phase} (no segment record)" if phase == "succeeded" else phase
+            self._terminal(rec, JobState.failed, f"pod lost: {what}", t)
+
+    def _terminal(self, rec: JobRecord, state: JobState, reason: str, t: _Tick, *,
+                  ended_at: datetime | None = None, exit_code: int | None = None) -> None:
+        rec.state, rec.end_reason, rec.paused_reason = state, reason, None
+        rec.ended_at = ended_at or t.now
+        rec.terminal_at = t.now
+        if exit_code is not None:
+            rec.exit_code = exit_code
+        t.out.finished.append(rec.job_id)
+
+    # ------------------------------------------------------------------ release
+
+    def _release_active(self, rec: JobRecord, spec: OcpJobSpec, t: _Tick) -> None:
+        name, segment = rec.active_job, rec.segments
+        assert name is not None
+        t.attempted.add(rec.job_id)
+        first = rec.release_started_at is None
+        if first:
+            rec.release_started_at = t.now
+        res = release_detailed(self.kube, name, wait_s=self.release_wait_s if first else 0.0,
+                               poll_s=self.release_poll_s)
+        if res.outcome == "confirmed":
+            self._record_release(rec, segment, name, res, t)
+            t.out.released.append(name)
+            if rec.ingested_segments < segment:
+                self._try_ingest(rec, spec, "missing", t, pods_gone=True)
+            rec.active_job = rec.active_started_at = rec.active_close_at = None
+            rec.release_started_at = None
+            return
+        if res.outcome == "unknown" and t.now < self._release_allowance_end(rec, t):
+            return  # the pod is still inside its grace: a release in progress, not a problem
+        self._record_release(rec, segment, name, res, t)
+
+    def _release_allowance_end(self, rec: JobRecord, t: _Tick) -> datetime:
+        """When a deleted pod must be gone by: its grace after the first delete, but never past
+        the window's close (the wrapper and ``activeDeadlineSeconds`` end it by then)."""
+        assert rec.release_started_at is not None
+        end = rec.release_started_at + timedelta(seconds=t.grace_s)
+        if rec.active_close_at is not None:
+            end = min(end, rec.active_close_at)
+        return end + timedelta(seconds=RELEASE_SLACK_S)
+
+    def _record_release(self, rec: JobRecord, segment: int, job_name: str, res: ReleaseResult,
+                        t: _Tick) -> None:
+        """One :class:`GpuRelease` per segment: appended once, upgraded in place by a retry.
+        A new or changed non-confirmed outcome raises a Kubernetes Event on the Job."""
+        idx = next((i for i, g in enumerate(rec.gpu_release) if g.segment == segment), None)
+        detail = res.detail
+        if idx is None:
+            changed = True
+            rec.gpu_release.append(
+                GpuRelease(segment=segment, at=t.now, outcome=res.outcome, detail=detail)
+            )
+        else:
+            old = rec.gpu_release[idx]
+            changed = old.outcome != res.outcome
+            if changed:
+                if res.outcome == "confirmed":
+                    detail = (f"{detail}; confirmed after an unconfirmed release "
+                              f"({old.outcome} at {old.at.isoformat()}: {old.detail})")
+                rec.gpu_release[idx] = GpuRelease(
+                    segment=segment, at=t.now, outcome=res.outcome, detail=detail
+                )
+        if res.outcome == "confirmed":
+            return
+        t.out.errors.append(f"{rec.job_id}: GPU release of {job_name} unconfirmed "
+                            f"({res.outcome}): {res.detail}")
+        if changed:
+            try:
+                self.kube.emit_event(
+                    job_name, UNCONFIRMED_EVENT,
+                    f"segment {segment}: GPU release {res.outcome}: {res.detail}",
+                )
+            except Exception as exc:  # noqa: BLE001 — the record above is what matters
+                t.out.errors.append(f"{rec.job_id}: could not emit {UNCONFIRMED_EVENT} on "
+                                    f"{job_name}: {_describe(exc)}")
+
+    # ------------------------------------------------------------------ decide and apply
+
+    def _decide_and_apply(self, sched: Schedule | None, records: dict[str, JobRecord],
+                          specs: dict[str, OcpJobSpec], t: _Tick) -> None:
+        views: list[JobView] = []
+        for jid, rec in records.items():
+            spec = specs[jid]
+            terminal = rec.state in TERMINAL
+            if terminal and rec.active_job is None:
+                continue
+            views.append(JobView(
+                job_id=jid,
+                # A terminal job whose pods are not confirmed gone still holds GPUs: it counts
+                # toward the cap as a running one, and decide() is never asked to act on it.
+                state=JobState.running if terminal else rec.state,
+                cap_key=spec.gpu.cap_key,
+                gpu_count=spec.gpu.count,
+                submitted_at=spec.submitted_at,
+                active=rec.active_job is not None,
+                timeout_remaining_s=(
+                    None if spec.timeout_s is None else spec.timeout_s - rec.run_seconds
+                ),
+                expires_at=spec.expires_at,
+                unsaved_pauses=rec.unsaved_pauses,
+                last_checkpoint_bytes=rec.last_checkpoint_bytes,
+                cancel_requested=not terminal and t.cancelled(jid),
+                timeout_s=spec.timeout_s,
+            ))
+        decision = decide(sched, t.now, views, free_bytes=t.free)
+        iv = open_interval(sched, t.now) if sched is not None else None
+        for action in decision.actions:
+            jid = action.job_id
+            if isinstance(action, Start):
+                if sched is None or iv is None:  # decide never starts outside a window
+                    continue
+                s, i, a = sched, iv, action
+                self._update(records, jid, lambda r: self._start(r, specs[r.job_id], a, s, i, t), t)
+            elif isinstance(action, Stop):
+                self._update(records, jid, lambda r: self._stop(r, specs[r.job_id], t), t)
+            elif isinstance(action, Finish):
+                f = action
+                self._update(records, jid, lambda r: self._finish(r, f, t), t)
+        for jid, reason in decision.paused_reasons.items():
+            self._update(records, jid, functools.partial(_set_paused_reason, reason=reason), t)
+
+    def _start(self, rec: JobRecord, spec: OcpJobSpec, action: Start, sched: Schedule,
+               iv: Interval, t: _Tick) -> None:
+        if rec.state in TERMINAL or rec.active_job is not None:
+            return
+        # Never reuse a segment number a lost run already recorded: its record would read as ours.
+        recorded = max((int(s["segment"]) for s in self.store.segments(rec.job_id)), default=0)
+        segment = max(rec.segments, recorded) + 1
+        remaining = None if spec.timeout_s is None else int(max(0.0, spec.timeout_s - rec.run_seconds))
+        # The schedule's grace is the one decide() stopped at: the pod's must be the same.
+        settings = self.settings.model_copy(update={"grace_s": sched.grace_s})
+        try:
+            manifest = segment_job(spec, segment, action.deadline_s, iv.close_at, remaining,
+                                   settings)
+        except ValueError as exc:  # the spec can never render: waiting would not help
+            self._terminal(rec, JobState.failed, f"cannot render the segment job: {exc}", t)
+            return
+        name = str(manifest["metadata"]["name"])
+        try:
+            self.kube.create_job(manifest)
+        except KubeError as exc:
+            if exc.status != 409:
+                raise
+            # It exists: we created it and lost the reply, or died before recording it.
+        rec.segments, rec.active_job, rec.state = segment, name, JobState.running
+        rec.active_started_at = t.now
+        rec.active_close_at = iv.close_at
+        rec.started_at = rec.started_at or t.now
+        rec.release_started_at = rec.paused_reason = None
+        t.out.started.append(rec.job_id)
+
+    def _stop(self, rec: JobRecord, spec: OcpJobSpec, t: _Tick) -> None:
+        if rec.active_job is None or rec.job_id in t.attempted:
+            return  # nothing running, or this tick already (re)tried its release
+        t.out.stopped.append(rec.job_id)
+        self._release_active(rec, spec, t)
+
+    def _finish(self, rec: JobRecord, action: Finish, t: _Tick) -> None:
+        if rec.state not in TERMINAL:
+            self._terminal(rec, action.state, action.reason, t)
+
+    # ------------------------------------------------------------------ GC
+
+    def _gc(self, records: dict[str, JobRecord], t: _Tick) -> None:
+        for jid, rec in records.items():
+            if (
+                rec.state in TERMINAL
+                and rec.active_job is None
+                and rec.terminal_at is not None
+                and t.now - rec.terminal_at > self.checkpoint_ttl
+            ):
+                try:
+                    self.store.remove_checkpoint(jid)
+                except Exception as exc:  # noqa: BLE001
+                    t.out.errors.append(f"{jid}: checkpoint cleanup failed: {_describe(exc)}")
+
+
+def _set_paused_reason(rec: JobRecord, reason: str) -> None:
+    if rec.state not in TERMINAL:
+        rec.paused_reason = reason
+
+
+def _timeout_reason(timeout_s: int | None) -> str:
+    # The same wording as decide()'s budget-spent Finish.
+    return "timed out after " + ("run-time cap" if timeout_s is None else f"{timeout_s}s run-time cap")
+
+
+def _when(value: Any) -> datetime | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        dt = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return dt if dt.tzinfo is not None else dt.replace(tzinfo=UTC)
+
+
+def _seconds(value: Any) -> float:
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return 0.0
+    return float(value) if math.isfinite(value) and value > 0 else 0.0
+
+
+def _describe(exc: BaseException) -> str:
+    return str(exc) if isinstance(exc, KubeError) else f"{type(exc).__name__}: {exc}"
+
+
+# ---------------------------------------------------------------- the loop
+
+
+def _log(entry: dict[str, Any]) -> None:
+    """One JSON line on stdout: the controller pod's log."""
+    print(json.dumps(entry, default=str), flush=True)
+
+
+def _utcnow() -> datetime:
+    return datetime.now(UTC)
+
+
+def run_forever(
+    controller: Controller,
+    server: ThreadingHTTPServer,
+    *,
+    interval_s: float = 30.0,
+    stop: threading.Event | None = None,
+    now: Callable[[], datetime] = _utcnow,
+) -> None:
+    """Serve ``server`` on a daemon thread and tick every ``interval_s`` until ``stop`` is set
+    (never, without one). A tick that raises is logged and the loop carries on; a tick that did
+    anything logs its summary."""
+    threading.Thread(target=server.serve_forever, name="lab-controller-http", daemon=True).start()
+    halt = stop if stop is not None else threading.Event()
+    try:
+        while not halt.is_set():
+            began = time.monotonic()
+            try:
+                summary = controller.tick(now())
+            except Exception as exc:  # noqa: BLE001 — the loop must outlive any one tick
+                _log({"event": "tick_failed", "error": _describe(exc),
+                      "traceback": traceback.format_exc()})
+            else:
+                if summary.busy():
+                    _log({"event": "tick", **asdict(summary)})
+            halt.wait(max(0.0, interval_s - (time.monotonic() - began)))
+    finally:
+        server.shutdown()
+        server.server_close()

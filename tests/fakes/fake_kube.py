@@ -1,0 +1,138 @@
+"""An in-memory cluster implementing :class:`lab.openshift.kube.KubeOps`, for controller tests.
+
+It models what the controller relies on: Jobs carry the labels of their manifest; a new Job has
+one ``pending`` pod; ``delete_job`` is a foreground delete, so a Job whose pods *linger* stays
+listed until the test drops them; and every call can be made to fail. Test helpers:
+``set_phase``, ``drop_pods``, ``linger``, ``fail_delete``, ``fail_create``.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any
+
+from lab.openshift.kube import KJob, KPod, KubeError
+
+
+@dataclass
+class FakeJob:
+    manifest: dict[str, Any]
+    phase: str = "pending"
+    deleting: bool = False
+
+    @property
+    def labels(self) -> dict[str, str]:
+        return dict(self.manifest["metadata"].get("labels") or {})
+
+
+@dataclass
+class FakeKube:
+    jobs: dict[str, FakeJob] = field(default_factory=dict)
+    pods: dict[str, list[KPod]] = field(default_factory=dict)
+    configmaps: dict[str, dict[str, str]] = field(default_factory=dict)
+    events: list[tuple[str, str, str]] = field(default_factory=list)
+    created: list[dict[str, Any]] = field(default_factory=list)
+    deleted: list[str] = field(default_factory=list)
+    lingering: set[str] = field(default_factory=set)
+    delete_errors: dict[str, Exception] = field(default_factory=dict)
+    create_errors: dict[str, Exception] = field(default_factory=dict)  # keyed by lab-job-id
+    pods_errors: dict[str, Exception] = field(default_factory=dict)
+    configmap_errors: dict[str, Exception] = field(default_factory=dict)
+    list_error: Exception | None = None
+    event_error: Exception | None = None
+
+    # ------------------------------------------------------------------ KubeOps
+
+    def list_lab_jobs(self) -> list[KJob]:
+        if self.list_error is not None:
+            raise self.list_error
+        out = []
+        for name, job in self.jobs.items():
+            labels = job.labels
+            if labels.get("app.kubernetes.io/managed-by") != "laboratory":
+                continue
+            if "lab-job-id" not in labels:
+                continue
+            out.append(
+                KJob(
+                    name=name,
+                    job_id=labels["lab-job-id"],
+                    segment=int(labels.get("lab-segment", "0")),
+                    phase=job.phase,  # type: ignore[arg-type]
+                    labels=labels,
+                )
+            )
+        return out
+
+    def create_job(self, manifest: dict[str, Any]) -> None:
+        labels = manifest["metadata"].get("labels") or {}
+        err = self.create_errors.get(labels.get("lab-job-id", ""))
+        if err is not None:
+            raise err
+        name = manifest["metadata"]["name"]
+        if name in self.jobs:
+            raise KubeError(409, f'jobs.batch "{name}" already exists')
+        self.jobs[name] = FakeJob(manifest)
+        self.pods[name] = [KPod(f"{name}-x7k2p", "pending")]
+        self.created.append(manifest)
+
+    def delete_job(self, name: str) -> None:
+        self.deleted.append(name)
+        err = self.delete_errors.get(name)
+        if err is not None:
+            raise err
+        if name not in self.jobs:
+            raise KubeError(404, f'jobs.batch "{name}" not found')
+        if name in self.lingering and self.pods.get(name):
+            self.jobs[name].deleting = True  # foreground: the Job stays until its pods are gone
+            return
+        self.jobs.pop(name)
+        self.pods.pop(name, None)
+
+    def pods_for(self, job_name: str) -> list[KPod]:
+        err = self.pods_errors.get(job_name)
+        if err is not None:
+            raise err
+        return list(self.pods.get(job_name, []))
+
+    def read_configmap(self, name: str) -> dict[str, str] | None:
+        err = self.configmap_errors.get(name)
+        if err is not None:
+            raise err
+        data = self.configmaps.get(name)
+        return None if data is None else dict(data)
+
+    def emit_event(self, job_name: str, reason: str, message: str) -> None:
+        if self.event_error is not None:
+            raise self.event_error
+        self.events.append((job_name, reason, message))
+
+    # ------------------------------------------------------------------ test helpers
+
+    def set_phase(self, name: str, phase: str) -> None:
+        """Set a Job's phase; its pods follow (``deadline_exceeded`` pods read as ``failed``)."""
+        self.jobs[name].phase = phase
+        pod_phase = "failed" if phase == "deadline_exceeded" else phase
+        self.pods[name] = [KPod(p.name, pod_phase) for p in self.pods.get(name, [])]  # type: ignore[arg-type]
+
+    def drop_pods(self, name: str) -> None:
+        """The pods are gone; a Job being deleted in the foreground goes with them."""
+        self.pods.pop(name, None)
+        self.lingering.discard(name)
+        job = self.jobs.get(name)
+        if job is not None and job.deleting:
+            self.jobs.pop(name)
+
+    def linger(self, name: str) -> None:
+        """This Job's pods survive a delete (e.g. a wrapper saving inside its grace)."""
+        self.lingering.add(name)
+
+    def fail_delete(self, name: str, status: int | None, message: str = "refused") -> None:
+        self.delete_errors[name] = KubeError(status, message)
+
+    def fail_create(self, job_id: str, status: int | None, message: str = "boom") -> None:
+        self.create_errors[job_id] = KubeError(status, message)
+
+    def remove_job(self, name: str) -> None:
+        """The Job object vanishes (e.g. someone deleted it in the background)."""
+        self.jobs.pop(name, None)

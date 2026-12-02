@@ -47,6 +47,10 @@ _CLOUD_ENV = (
     "DIGITALOCEAN_ACCESS_TOKEN",
     "GOOGLE_APPLICATION_CREDENTIALS",
     "GOOGLE_CLOUD_PROJECT",
+    # OpenShift: with these a kubeconfig-loading client would reach the developer's cluster.
+    "KUBECONFIG",
+    "LAB_OCP_CONTEXT",
+    "LAB_OCP_NAMESPACE",
 )
 
 
@@ -79,6 +83,10 @@ def pytest_configure(config: pytest.Config) -> None:
 
     _sp._get_do_client = _no_real_client  # type: ignore[assignment]
     _sp._get_vast_client = _no_real_client  # type: ignore[assignment]
+    from lab.openshift import kube as _kube
+
+    _kube.real_kube_ops = _no_real_client  # type: ignore[assignment]
+    _kube.api_client = _no_real_client  # type: ignore[assignment]
     _real_r2_init = _R2Store.__init__
 
     def _r2_fakes_only(self, endpoint, bucket="lab-artifacts", client=None):  # type: ignore[no-untyped-def]
@@ -150,6 +158,16 @@ def _no_real_cloud_clients(monkeypatch):
         )
 
     monkeypatch.setattr("lab.backends.skypilot._get_vast_client", _refuse_vast)
+
+    def _refuse_kube(*a, **k):
+        # The controller's code deletes Jobs and pods; a test must never point it at the
+        # developer's logged-in cluster. Tests use tests/fakes/fake_kube.py.
+        raise AssertionError(
+            "a test tried to build a real Kubernetes client — use tests/fakes/fake_kube.FakeKube"
+        )
+
+    monkeypatch.setattr("lab.openshift.kube.real_kube_ops", _refuse_kube)
+    monkeypatch.setattr("lab.openshift.kube.api_client", _refuse_kube)
 
 
 @pytest.fixture(autouse=True)

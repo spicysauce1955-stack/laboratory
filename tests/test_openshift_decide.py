@@ -182,3 +182,12 @@ def test_equal_submitted_at_orders_by_job_id_regardless_of_list_order() -> None:
         d = decide(sched(), IN_WINDOW, js, free_bytes=None)
         assert d.actions == [Start(a.job_id, 3600 * 3 - 600)]
         assert d.paused_reasons == {b.job_id: "gpu_cap"}
+
+
+def test_cancelled_active_job_still_counts_toward_cap_this_decision() -> None:
+    # Its pods get the grace to save after the stop; until they are gone they hold the GPUs, so a
+    # queued job must not take them in the same decision (the cap counts starting AND stopping).
+    a = view(1, gpu_count=4, active=True, cancel_requested=True)
+    q = view(2, gpu_count=4)
+    d = decide(sched(), IN_WINDOW, [a, q], free_bytes=None)
+    assert ids(d, Start) == [] and d.paused_reasons == {q.job_id: "gpu_cap"}

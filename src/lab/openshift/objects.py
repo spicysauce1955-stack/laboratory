@@ -335,7 +335,12 @@ def namespace_objects(
                     "resources": ["configmaps"],
                     "verbs": ["get", "list", "watch", "create", "update", "patch"],
                 },
-                {"apiGroups": [""], "resources": ["events"], "verbs": ["get", "list", "watch"]},
+                {
+                    # create/patch: the controller records LabGpuReleaseUnconfirmed on the Job.
+                    "apiGroups": [""],
+                    "resources": ["events"],
+                    "verbs": ["get", "list", "watch", "create", "patch"],
+                },
             ],
         },
         {

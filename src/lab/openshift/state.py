@@ -1,0 +1,178 @@
+"""The controller's state on the shared volume: one directory per job, the only source of truth.
+
+Under ``<root>/jobs/<job_id>/``:
+
+* ``code.tar.gz`` -- the bundle (``put_bundle``; immutable once the job exists);
+* ``spec.json`` -- the :class:`~lab.openshift.objects.OcpJobSpec` (``put_spec``);
+* ``state.json`` -- the :class:`JobRecord`, written only by the controller, always whole
+  (temp file + ``os.replace``), so a reader or a restarted controller sees the previous record or
+  the next one, never a torn one;
+* ``segments.jsonl`` -- one line per segment, appended by the pod wrapper (read-only here);
+* ``checkpoint/``, ``run/``, ``logs.txt`` ... -- the pod's, see :mod:`lab.openshift.wrapper`.
+
+A job exists for the controller once ``state.json`` does: ``put_spec`` writes it last.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import tempfile
+import threading
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+from pydantic import BaseModel, Field
+
+from lab._util import atomic_write_text
+from lab.models import GpuRelease, JobState
+from lab.openshift.objects import OcpJobSpec
+from lab.openshift.wrapper import JOB_ID_RE
+
+TERMINAL = frozenset(
+    {JobState.succeeded, JobState.failed, JobState.cancelled, JobState.timed_out,
+     JobState.preempted}
+)
+
+
+class StoreError(Exception):
+    """A request the store refuses (the HTTP layer maps these to status codes)."""
+
+
+class JobExists(StoreError):
+    """The job already has a record: its spec and code are fixed."""
+
+
+class BundleMissing(StoreError):
+    """A spec arrived before its code bundle."""
+
+
+class JobRecord(BaseModel):
+    """What the controller knows about one job, across all of its segments."""
+
+    job_id: str
+    state: JobState = JobState.queued
+    paused_reason: str | None = None
+    end_reason: str | None = None
+    exit_code: int | None = None
+    segments: int = 0  # segments started; the active (or last) one is number ``segments``
+    active_job: str | None = None  # the segment Job whose GPUs are not yet confirmed released
+    active_started_at: datetime | None = None
+    run_seconds: float = 0.0  # entrypoint time, summed: the run-time budget
+    gpu_seconds: float = 0.0  # pod time x GPUs, summed (setup holds the GPUs too)
+    ever_saved: bool = False
+    unsaved_pauses: int = 0
+    last_checkpoint_bytes: int = 0
+    started_at: datetime | None = None
+    ended_at: datetime | None = None
+    gpu_release: list[GpuRelease] = Field(default_factory=list)  # one entry per ended segment
+    terminal_at: datetime | None = None  # when the controller recorded the end (GC clock)
+    # Controller bookkeeping, so a restarted controller carries on mid-segment.
+    ingested_segments: int = 0  # the last segment whose outcome has been applied
+    active_close_at: datetime | None = None  # the close of the window the active segment is in
+    release_started_at: datetime | None = None  # first delete of the active segment's Job
+
+
+class VolumeStore:
+    def __init__(self, root: Path) -> None:
+        self.root = root
+        self._lock = threading.Lock()  # the HTTP server's threads; one controller per volume
+
+    def job_dir(self, job_id: str) -> Path:
+        """``<root>/jobs/<job_id>``; anything but a real job id is refused (it becomes a path)."""
+        if not isinstance(job_id, str) or JOB_ID_RE.fullmatch(job_id) is None:
+            raise ValueError(f"not a job id: {job_id!r}")
+        return self.root / "jobs" / job_id
+
+    # ------------------------------------------------------------------ reads
+
+    def spec(self, job_id: str) -> OcpJobSpec:
+        return OcpJobSpec.model_validate_json((self.job_dir(job_id) / "spec.json").read_text())
+
+    def record(self, job_id: str) -> JobRecord:
+        return JobRecord.model_validate_json((self.job_dir(job_id) / "state.json").read_text())
+
+    def segments(self, job_id: str) -> list[dict[str, Any]]:
+        """The wrapper's segment records, in order. A line that does not parse to an object with
+        an integer ``segment`` is skipped: a record torn by a full disk must not hide the ones
+        after it (the wrapper starts its record on a fresh line)."""
+        try:
+            raw = (self.job_dir(job_id) / "segments.jsonl").read_bytes()
+        except FileNotFoundError:
+            return []
+        out: list[dict[str, Any]] = []
+        for line in raw.splitlines():
+            try:
+                obj = json.loads(line)
+            except ValueError:  # JSONDecodeError and UnicodeDecodeError
+                continue
+            seg = obj.get("segment") if isinstance(obj, dict) else None
+            if isinstance(seg, int) and not isinstance(seg, bool):
+                out.append(obj)
+        return out
+
+    def job_ids(self) -> list[str]:
+        """Jobs with a record, sorted. A directory with only a bundle is an upload in progress."""
+        try:
+            entries = list((self.root / "jobs").iterdir())
+        except FileNotFoundError:
+            return []
+        return sorted(
+            p.name for p in entries
+            if JOB_ID_RE.fullmatch(p.name) and (p / "state.json").is_file()
+        )
+
+    def free_bytes(self) -> int:
+        st = os.statvfs(self.root)
+        return st.f_bavail * st.f_frsize
+
+    # ------------------------------------------------------------------ writes
+
+    def write_record(self, rec: JobRecord) -> None:
+        atomic_write_text(self.job_dir(rec.job_id) / "state.json", rec.model_dump_json(indent=2))
+
+    def put_bundle(self, job_id: str, data: bytes) -> None:
+        d = self.job_dir(job_id)
+        with self._lock:
+            if (d / "state.json").exists():
+                raise JobExists(f"job {job_id} already exists; its code cannot change")
+            d.mkdir(parents=True, exist_ok=True)
+            _atomic_write_bytes(d / "code.tar.gz", data)
+
+    def put_spec(self, spec: OcpJobSpec) -> None:
+        """Accept a job: the spec, then a ``queued`` record (which makes it exist)."""
+        d = self.job_dir(spec.job_id)
+        with self._lock:
+            if (d / "state.json").exists():
+                raise JobExists(f"job {spec.job_id} already exists")
+            if not (d / "code.tar.gz").is_file():
+                raise BundleMissing(f"job {spec.job_id} has no code bundle; upload it first")
+            atomic_write_text(d / "spec.json", spec.model_dump_json(indent=2))
+            self.write_record(JobRecord(job_id=spec.job_id))
+
+    def remove_checkpoint(self, job_id: str) -> bool:
+        """Delete ``checkpoint/``; ``True`` if there was one."""
+        path = self.job_dir(job_id) / "checkpoint"
+        if not path.exists():
+            return False
+        shutil.rmtree(path)
+        return True
+
+
+def _atomic_write_bytes(path: Path, data: bytes) -> None:
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
