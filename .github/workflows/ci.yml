@@ -20,8 +20,12 @@ jobs:
 
       # The cloud extras are not optional: several tests import `sky` at module scope, so a lean
       # sync fails at collection rather than skipping. No credentials are involved — the live
-      # integration tests gate themselves on RUN_*_INTEGRATION and stay skipped here.
-      - run: uv sync --frozen --extra skypilot --extra do --extra gcp --extra r2
+      # integration tests gate themselves on RUN_*_INTEGRATION and stay skipped here. `openshift`
+      # brings the real Kubernetes client, so the port-forward test against the real
+      # `kubernetes.stream` runs here instead of skipping (it talks to a localhost fake, never a
+      # cluster). The packaging run below still installs the bare wheel, so it keeps proving the
+      # base install works without any extra.
+      - run: uv sync --frozen --extra skypilot --extra do --extra gcp --extra r2 --extra openshift
 
       - run: uv run ruff check
       - run: uv run mypy --strict

@@ -619,6 +619,135 @@ def test_no_answer_through_the_tunnel_is_unavailable_and_says_why(rig: Rig) -> N
     assert silent.finished()
 
 
+# ------------------------------------------------------------------ Task 13: error classification
+
+
+class WebSocketBadStatusException(Exception):
+    """Shaped like websocket-client's own (``websocket._exceptions``)."""
+
+
+WebSocketBadStatusException.__module__ = "websocket._exceptions"
+
+
+def _linked(outer: BaseException, *, cause: BaseException | None = None,
+            context: BaseException | None = None) -> BaseException:
+    outer.__cause__, outer.__context__ = cause, context
+    return outer
+
+
+def _urllib3_disconnect() -> BaseException:
+    """What urllib3 raises when the server hangs up: ``MaxRetryError`` caused by a never-raised
+    ``ProtocolError`` (a dead end), with the real ``RemoteDisconnected`` only as its context."""
+    import http.client
+
+    return _linked(RuntimeError("Max retries exceeded"), cause=ValueError("Connection aborted."),
+                   context=http.client.RemoteDisconnected("Remote end closed connection"))
+
+
+_BUGS = [
+    TypeError("portforward() got an unexpected keyword argument 'ports'"),
+    AttributeError("'NoneType' object has no attribute 'socket'"),
+    KeyError("items"),
+    _linked(RuntimeError("wrapped"), cause=ValueError("not a network error")),
+]
+_NETWORK = [
+    ApiException(0, "[Errno 111] Connection refused"),
+    _as_kubernetes_raises(ApiException(0, "SSLError")),
+    ApiException(502, "Bad Gateway"),
+    ConnectionRefusedError(111, "Connection refused"),
+    TimeoutError("timed out"),
+    socket.timeout("timed out"),
+    OSError(101, "Network is unreachable"),
+    WebSocketBadStatusException("Handshake status 502 Bad Gateway"),
+    _linked(RuntimeError("wrapped"), cause=ConnectionResetError("reset")),
+    _urllib3_disconnect(),
+]
+
+
+@pytest.mark.parametrize("error", _BUGS, ids=lambda e: type(e).__name__)
+def test_unexpected_open_error_is_a_lab_error_not_unavailable(rig: Rig, error: BaseException
+                                                              ) -> None:
+    """A bug in the port-forward open path or the pod lookup is not "the controller is down":
+    ``lab wait`` treats unavailable as no news and would poll on it silently, forever."""
+    rig.kube.forward_error = lambda pod: error
+    with pytest.raises(LabError) as opened:
+        rig.client().healthz()
+    assert not isinstance(opened.value, (ControllerUnavailable, OcpAuthError))
+    assert str(opened.value).startswith(
+        f"opening a port-forward to the lab controller pod {POD} failed: {type(error).__name__}")
+
+    rig.kube.forward_error = lambda pod: None
+    rig.kube.pods = error
+    with pytest.raises(LabError) as found:
+        rig.client().healthz()
+    assert not isinstance(found.value, (ControllerUnavailable, OcpAuthError))
+    assert str(found.value).startswith(
+        f"finding the lab-controller pod failed: {type(error).__name__}")
+    assert TOKEN not in str(opened.value) + str(found.value)
+
+
+def test_a_lab_error_from_inside_is_re_raised_unchanged(rig: Rig) -> None:
+    mine = LabError("the lab's own refusal")
+    rig.kube.forward_error = lambda pod: mine
+    with pytest.raises(LabError) as opened:
+        rig.client().healthz()
+    assert opened.value is mine
+    rig.kube.forward_error = lambda pod: None
+    rig.kube.pods = mine
+    with pytest.raises(LabError) as found:
+        rig.client().healthz()
+    assert found.value is mine
+
+
+@pytest.mark.parametrize("error", _NETWORK, ids=lambda e: type(e).__name__)
+def test_api_or_socket_error_is_unavailable(rig: Rig, error: BaseException) -> None:
+    rig.kube.forward_error = lambda pod: error
+    with pytest.raises(ControllerUnavailable, match="port-forward to the lab controller pod"):
+        rig.client().healthz()
+    rig.kube.forward_error = lambda pod: None
+    rig.kube.pods = error
+    with pytest.raises(ControllerUnavailable):
+        rig.client().healthz()
+
+
+def test_default_client_picks_portforward_by_default_and_proxy_on_request(
+    real_ocp_default_client: Callable[[], ControllerClient], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The real ``default_client`` -- the one every backend call goes through -- wires the
+    transport ``LAB_OCP_TRANSPORT`` picks. Dropping its ``transport=`` would silently fall back to
+    the service proxy, which cannot reach the controller on a hosted control plane."""
+    from lab.openshift import kube
+
+    api = types.SimpleNamespace(configuration=object())
+    contexts: list[str | None] = []
+    reads: list[tuple[Any, str]] = []
+    monkeypatch.setitem(sys.modules, "kubernetes", types.ModuleType("kubernetes"))  # the extra
+    monkeypatch.setattr(kube, "api_client",
+                        lambda *, context=None, in_cluster=False: (contexts.append(context), api)[1])
+    monkeypatch.setattr(ocp_client, "ocp_context", lambda: "ocp")
+    monkeypatch.setattr(ocp_client, "ocp_namespace", lambda context=None: NS)
+    monkeypatch.setattr(ocp_client, "read_token",
+                        lambda a, ns: (reads.append((a, ns)), TOKEN)[1])
+    monkeypatch.setattr(ocp_client, "_TOKENS", {})  # this process's token cache, restored after
+
+    monkeypatch.delenv("LAB_OCP_TRANSPORT", raising=False)
+    c = real_ocp_default_client()
+    assert isinstance(c.transport, PortForwardTransport)
+    assert (c.transport.api, c.transport.namespace, c.namespace) == (api, NS, NS)
+    assert contexts == ["ocp"] and TOKEN not in repr(c)
+
+    monkeypatch.setenv("LAB_OCP_TRANSPORT", "proxy")
+    p = real_ocp_default_client()
+    assert isinstance(p.transport, ProxyTransport)
+    assert (p.transport.api, p.transport.namespace) == (api, NS)
+    assert reads == [(api, NS)]  # the token is read once per process, whatever the transport
+
+    monkeypatch.setenv("LAB_OCP_TRANSPORT", "route")
+    with pytest.raises(LabError, match="LAB_OCP_TRANSPORT"):
+        real_ocp_default_client()
+    assert contexts == ["ocp", "ocp"]  # refused before the kubeconfig was even read
+
+
 # ------------------------------------------------------------------ the real kubernetes client
 
 

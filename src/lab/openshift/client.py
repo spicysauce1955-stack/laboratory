@@ -24,6 +24,10 @@ same over either transport:
   at all. Status falls back to the recorded state.
 * :class:`ControllerError` -- the controller answered with any other error (``status`` set).
 
+Anything else -- an exception that is neither an API answer nor the network's (a bug, an
+incompatible ``kubernetes``) -- is a plain :class:`~lab.core.LabError` naming what failed: never
+"unavailable", which ``lab wait`` treats as no news and would poll on silently.
+
 Like :mod:`lab.openshift.kube`, this module imports ``kubernetes`` only **inside function
 bodies**, so it imports without the ``openshift`` extra. The token is never logged, never put in
 an exception message, and never written anywhere.
@@ -129,6 +133,41 @@ def _is_transport_error(exc: BaseException) -> bool:
         return True
     return any(type(e).__name__ == "ApiException" and not getattr(e, "status", None)
                for e in _chain(exc))
+
+
+#: Libraries whose own exceptions are the network's doing (the HTTP stack under kubernetes).
+_NETWORK_MODULES = frozenset({"websocket", "urllib3", "http", "ssl", "socket", "requests"})
+
+
+def _is_network_error(exc: BaseException) -> bool:
+    """Whether ``exc`` -- or anything it was raised from *or* while handling -- is the network's
+    doing: a kubernetes ``ApiException`` (an answer from the API server, or the client's status-0
+    wrapper of a socket/TLS/websocket failure), an ``OSError`` (``TimeoutError`` and
+    ``socket.timeout`` included), or an exception of the websocket/HTTP stack itself.
+
+    Both links are followed: urllib3's ``MaxRetryError`` is *caused by* a never-raised
+    ``ProtocolError`` (a dead end) and carries the real ``RemoteDisconnected`` only as its
+    *context*. Anything else is a bug, not an outage -- and must not read as "the controller is
+    unavailable", which ``lab wait`` treats as no news and would poll on silently."""
+    seen: list[BaseException] = []
+    todo: list[BaseException] = [exc]
+    while todo and len(seen) < 16:
+        e = todo.pop(0)
+        if any(e is x for x in seen):
+            continue
+        seen.append(e)
+        if isinstance(e, OSError) or type(e).__name__ == "ApiException":
+            return True
+        if type(e).__module__.split(".")[0] in _NETWORK_MODULES:
+            return True
+        todo += [x for x in (e.__cause__, e.__context__) if x is not None]
+    return False
+
+
+def _bug(what: str, exc: BaseException) -> LabError:
+    """A failure that is not the network's: say what failed and how, never "unavailable"."""
+    detail = str(exc)[:200]
+    return LabError(f"{what} failed: {type(exc).__name__}" + (f": {detail}" if detail else ""))
 
 
 def _body_json(raw: Any) -> Any:
@@ -567,9 +606,14 @@ class PortForwardTransport:
                 self.namespace, label_selector=self.selector,
                 _request_timeout=(_CONNECT_TIMEOUT, _TIMEOUT))
         except Exception as exc:  # noqa: BLE001 — mapped; never a controller-level answer
-            err = _kube_call_error(exc, "finding the lab-controller pod", needs="list on pods")
+            if isinstance(exc, LabError):
+                raise  # already ours: unchanged
+            what = "finding the lab-controller pod"
+            err = _kube_call_error(exc, what, needs="list on pods")
             if isinstance(err, OcpAuthError):
                 raise err from None
+            if not _is_network_error(exc):
+                raise _bug(what, exc) from None
             raise ControllerUnavailable(str(err)) from None
         ready = sorted(str(name) for p in (getattr(listed, "items", None) or [])
                        if _pod_ready(p) and (name := getattr(p.metadata, "name", None)))
@@ -599,6 +643,8 @@ class PortForwardTransport:
     def _open_error(self, exc: BaseException, pod: str, limit: float) -> LabError:
         if isinstance(exc, LabError):
             return exc
+        if not _is_network_error(exc):
+            return _bug(f"opening a port-forward to the lab controller pod {pod}", exc)
         status, reason = _open_failure(exc)
         if status == 401:
             return OcpAuthError("the cluster refused the port-forward to the lab controller "

@@ -18,6 +18,7 @@ import importlib
 import os
 import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -55,6 +56,12 @@ _CLOUD_ENV = (
 )
 
 
+#: The real functions the guards below replace, for the one kind of test that must call one: a
+#: wiring test that stubs every cluster-touching helper the function calls (fixture
+#: ``real_ocp_default_client``). Nothing else reads this; the guards stay on for every test.
+_UNGUARDED: dict[str, Any] = {}
+
+
 def pytest_configure(config: pytest.Config) -> None:
     """Session-wide isolation underneath the per-test fixtures.
 
@@ -90,6 +97,7 @@ def pytest_configure(config: pytest.Config) -> None:
     _kube.real_kube_ops = _no_real_client  # type: ignore[assignment]
     _kube.api_client = _no_real_client  # type: ignore[assignment]
     _kube.admin_ops = _no_real_client  # type: ignore[assignment]
+    _UNGUARDED.setdefault("ocp_default_client", _ocp_client.default_client)
     _ocp_client.default_client = _no_real_client  # type: ignore[assignment]
     _ocp_client.cancel_via_api = _no_real_client  # type: ignore[assignment]
     _ocp_client.cancel_via_api_detailed = _no_real_client  # type: ignore[assignment]
@@ -187,6 +195,14 @@ def _no_real_cloud_clients(monkeypatch):
     monkeypatch.setattr("lab.openshift.client.default_client", _refuse_controller)
     monkeypatch.setattr("lab.openshift.client.cancel_via_api", _refuse_controller)
     monkeypatch.setattr("lab.openshift.client.cancel_via_api_detailed", _refuse_controller)
+
+
+@pytest.fixture
+def real_ocp_default_client() -> Any:
+    """The real ``lab.openshift.client.default_client``, which the guards replace in every test.
+    A test that takes it bypasses the refusal deliberately and must stub everything it reaches on
+    the way to a cluster (``lab.openshift.kube.api_client``, ``read_token``, the kubeconfig)."""
+    return _UNGUARDED["ocp_default_client"]
 
 
 @pytest.fixture(autouse=True)
