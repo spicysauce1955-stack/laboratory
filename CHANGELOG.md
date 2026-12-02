@@ -43,6 +43,9 @@ with a **BREAKING** entry and an upgrade note.
   `other_projects` / `unattributed` / `unfetched`. `GET /v1/jobs` items gain `runs_dir_hash` and
   `project`; `DELETE /v1/jobs/{id}` is refused (409) while a finished job's GPU release is
   unconfirmed.
+- **`ocp_quota` no longer refuses a submit because GPUs are in use right now.** Only a request over
+  an applicable quota's hard limit fails; one over what is free now warns ("the job will wait").
+  `ocp_gpu` skips when a matching node reports capacity 0 (a restarting device plugin).
 
 ## v0.13.0 — 2026-11-19
 

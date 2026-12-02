@@ -242,6 +242,17 @@ def test_gpu_check_fails_when_model_absent(world: World) -> None:
     assert r.status == "fail" and "L4" in r.detail
 
 
+def test_gpu_check_skips_when_a_matching_node_reports_no_capacity(world: World) -> None:
+    """I1: a GPU node whose device plugin is restarting reports capacity 0 for a while; that is
+    no verdict on whether the job fits."""
+    world.nodes = [("NVIDIA-H100-80GB-HBM3", 0)]
+    r = _run("ocp_gpu", _res("H100:1"))
+    assert r.status == "skip" and "capacity 0" in r.detail
+    world.nodes = [("NVIDIA-H100-80GB-HBM3", 0), ("NVIDIA-H100-80GB-HBM3", 2)]
+    assert _run("ocp_gpu", _res("H100:2")).status == "ok"
+    assert _run("ocp_gpu", _res("H100:4")).status == "skip"  # the 0 one may be an 8 again
+
+
 def test_gpu_check_ok_and_cpu_only(world: World) -> None:
     assert _run("ocp_gpu", _res("H100:8")).status == "ok"
     world.nodes = OcpAuthError("forbidden")
@@ -295,17 +306,39 @@ def test_quota_fails_when_gpu_request_exceeds_what_is_left(world: World) -> None
                      "hard": {"requests.nvidia.com/gpu": "0"}, "used": {}}]
     r = _run("ocp_quota", _res("H100:1"))
     assert r.status == "fail"
-    assert "allows 0 more GPUs (quota gpu-quota)" in r.detail
+    assert "allows at most 0 GPUs (quota gpu-quota)" in r.detail
     assert f"ask the cluster admins for a GPU quota in {NS}" == r.fix
 
 
 def test_quota_gpu_counts_used(world: World) -> None:
+    """I1: GPUs used *now* are transient -- the job waits for them -- so a request over what is
+    free but within the hard limit only warns; only one over the hard limit can never fit."""
     q = {"name": "q", "hard": {"requests.nvidia.com/gpu": "4"},
          "used": {"requests.nvidia.com/gpu": "3"}}
     world.quotas = [q]
     assert _run("ocp_quota", _res("H100:1")).status == "ok"
     r = _run("ocp_quota", _res("H100:2"))
-    assert r.status == "fail" and "allows 1 more GPUs" in r.detail
+    assert r.status == "warn" and "1 more GPUs" in r.detail and "will wait" in r.detail
+    r = _run("ocp_quota", _res("H100:5"))
+    assert r.status == "fail" and "at most 4 GPUs" in r.detail
+
+
+def test_quota_fully_used_gpus_warn_and_the_submit_goes_ahead(world: World) -> None:
+    """I1 (R32 revisited): hard 4, used 4 by other running jobs, request 1 -> WARN, so the
+    preflight on submit does not refuse a job that only has to wait for a free GPU."""
+    from lab.doctor import blocking_failures
+
+    world.quotas = [{"name": "q", "hard": {"requests.nvidia.com/gpu": "4"},
+                     "used": {"requests.nvidia.com/gpu": "4"}}]
+    r = _run("ocp_quota", _res("H100:1"))
+    assert r.status == "warn" and "in use now" in r.detail and "will wait" in r.detail
+    assert blocking_failures([r]) == []
+
+
+def test_quota_hard_zero_fails(world: World) -> None:
+    world.quotas = [{"name": "q", "hard": {"requests.nvidia.com/gpu": "0"}, "used": {}}]
+    r = _run("ocp_quota", _res("H100:1"))
+    assert r.status == "fail" and "at most 0 GPUs" in r.detail
 
 
 def test_quota_scoped_gpu_shortfall_only_warns(world: World) -> None:

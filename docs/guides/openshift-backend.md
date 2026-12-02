@@ -210,9 +210,12 @@ only). An unrecognised outcome reads as `unknown`, never `confirmed`.
 
 Segment pods are `Terminating` (they carry a pod-level `activeDeadlineSeconds`) and are not
 BestEffort, so they must fit the namespace's quota for those scopes. `lab doctor --cloud openshift
-[--gpu H100:1]` runs `ocp_login`, `ocp_rights`, `ocp_controller`, `ocp_schedule`, `ocp_quota` (FAILs
-a GPU request the quota cannot fit), `ocp_storage`, `ocp_gpu`, `ocp_mounts`, `ocp_secrets` and
-`ocp_egress`. The cheap subset runs on submit (`--no-preflight` opts out).
+[--gpu H100:1]` runs `ocp_login`, `ocp_rights`, `ocp_controller`, `ocp_schedule`, `ocp_quota`,
+`ocp_storage`, `ocp_gpu`, `ocp_mounts`, `ocp_secrets` and `ocp_egress`. The cheap subset runs on
+submit (`--no-preflight` opts out). `ocp_quota` FAILs only a GPU request over an applicable
+quota's *hard* limit (it can never fit); GPUs other jobs use right now only WARN, since the job
+just waits for them. `ocp_gpu` skips, rather than fails, when a matching node reports GPU capacity
+0 (its device plugin restarting).
 
 Pods need the image registry, PyPI and (for a `git+https` pin) GitHub. Where they are not reachable
 set `LAB_OCP_INDEX_URL` / `LAB_OCP_HTTPS_PROXY`, and ship the lab itself with `--lab-wheel`.

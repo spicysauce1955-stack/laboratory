@@ -200,10 +200,15 @@ def _applies(q: dict[str, Any]) -> bool | None:
     return None if unsure or any(v is None for v in verdicts) else True
 
 
-def _left(q: dict[str, Any], keys: tuple[str, ...]) -> list[tuple[str, float]]:
-    """``(key, hard - used)`` for every key the quota sets. Raises ``ValueError`` on a bad value."""
-    return [(k, parse_quantity(q["hard"][k]) - parse_quantity(q["used"].get(k, "0")))
-            for k in keys if k in q["hard"]]
+def _limits(q: dict[str, Any], keys: tuple[str, ...]) -> list[tuple[str, float, float]]:
+    """``(key, hard, hard - used)`` for every key the quota sets. Raises ``ValueError`` on a bad
+    value."""
+    out: list[tuple[str, float, float]] = []
+    for k in keys:
+        if k in q["hard"]:
+            hard = parse_quantity(q["hard"][k])
+            out.append((k, hard, hard - parse_quantity(q["used"].get(k, "0"))))
+    return out
 
 
 def check_ocp_quota(res: ResourceRequest, ctx: dict[str, Any]) -> CheckResult:
@@ -244,22 +249,28 @@ def check_ocp_quota(res: ResourceRequest, ctx: dict[str, Any]) -> CheckResult:
             if not want:
                 continue
             try:
-                lefts = _left(q, keys)
+                limits = _limits(q, keys)
             except ValueError:
                 unreadable.append(name)  # one bad value must not hide another quota's verdict
                 continue
-            for _key, rem in lefts:
+            for _key, hard, rem in limits:
                 if want <= rem:
                     continue
-                if label == "GPUs":
-                    msg = f"namespace quota allows {int(max(rem, 0))} more GPUs (quota {name})"
+                if label != "GPUs":
+                    warns.append(f"quota {name} has less {label} left than this job asks for "
+                                 "(other jobs may finish)")
+                elif want > hard:
+                    # Only the hard limit is definitive: no amount of waiting makes it fit.
+                    msg = (f"namespace quota allows at most {int(max(hard, 0))} GPUs (quota "
+                           f"{name}); this job asks for {int(want)}")
                     if applies:
                         fails.append((msg, f"ask the cluster admins for a GPU quota in {ns}"))
                     else:
                         warns.append(msg + maybe)
                 else:
-                    warns.append(f"quota {name} has less {label} left than this job asks for "
-                                 "(other jobs may finish)")
+                    # What other jobs use now is transient (R32 revisited): the job waits.
+                    warns.append(f"GPUs in use now: quota {name} allows {int(max(rem, 0))} more "
+                                 f"GPUs of {int(hard)}; the job will wait for them")
     if fails:
         return _fail("ocp_quota", fails[0][0], fails[0][1])
     if warns:
@@ -303,6 +314,11 @@ def check_ocp_gpu(res: ResourceRequest, ctx: dict[str, Any]) -> CheckResult:
     except ValueError as e:
         return _fail("ocp_gpu", str(e), "pick a GPU the cluster has (--accelerators NAME:N)")
     best = max((n for p, n in nodes if p in choice.products), default=0)
+    if choice.count > best and any(n == 0 for p, n in nodes if p in choice.products):
+        # A node's device plugin restarting reports capacity 0 for a while: no verdict.
+        return _skip("ocp_gpu", f"a {choice.cap_key} node reports nvidia.com/gpu capacity 0 "
+                     "(its device plugin may be restarting); cannot tell whether "
+                     f"{choice.count} GPUs fit on one node")
     if choice.count > best:
         return _fail("ocp_gpu", f"the largest {choice.cap_key} node has {best} GPUs; this job "
                      f"asks for {choice.count} on one node",
