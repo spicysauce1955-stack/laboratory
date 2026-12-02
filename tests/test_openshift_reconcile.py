@@ -459,3 +459,26 @@ def test_one_cancel_configmap_name() -> None:
 
     assert ocp_client.CANCEL_CONFIGMAP == kube_mod.CANCEL_CONFIGMAP == "lab-cancel"
     assert controller.CANCEL_CONFIGMAP is kube_mod.CANCEL_CONFIGMAP
+
+
+def test_mcp_reconcile_says_openshift_orphans_hold_gpus_not_money(tmp_path: Path) -> None:
+    """M10: an agent reads the tool's description. OpenShift orphans are not billed: they hold a
+    shared cluster's GPUs -- other people's time -- and the description must not file them under
+    "still billing"."""
+    import asyncio
+
+    from fastmcp import Client
+
+    from lab.mcp_server import build_server
+
+    lab = Lab(backend=LocalBackend(home=tmp_path, repo=tmp_path), repo=tmp_path, home=tmp_path)
+
+    async def go() -> str:
+        async with Client(build_server(lab)) as c:
+            return next(t.description or "" for t in await c.list_tools()
+                        if t.name == "reconcile")
+
+    doc = asyncio.run(go())
+    billing = doc.split("may still be billing")[0]
+    assert "openshift_orphans" not in billing.rsplit(".", 1)[-1]
+    assert "other people's" in doc and "not money" in doc
