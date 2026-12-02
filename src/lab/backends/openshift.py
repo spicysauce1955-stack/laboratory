@@ -51,7 +51,7 @@ from lab.models import (
 )
 from lab.openshift import client as ocp_client
 from lab.openshift.client import ControllerClient, ControllerError, ControllerUnavailable
-from lab.openshift.client import OcpAuthError
+from lab.openshift.client import OcpAuthError, without_login_hint
 from lab.store import TERMINAL_STATES, JobStore
 
 HOURLY_BASIS = "openshift internal (not billed)"
@@ -67,6 +67,9 @@ _LAST_LINE_TAIL = 5
 _LAST_LINE_MAX = 1024
 #: ...and asked with this timeout (s): a decoration must not cost `lab status` a full request's.
 _LAST_LINE_TIMEOUT_S = 5.0
+#: A late cancel's read of the controller's record (s): best effort, so a controller that is down
+#: must not hold `lab cancel` of a job already finished here for a full request's timeout.
+_LIVE_RECORD_TIMEOUT_S = 10.0
 #: ``submit`` warns above this bundle size: it crosses the cluster tunnel slowly (live: 150 MB
 #: took 255 s through the port-forward).
 BUNDLE_WARN_BYTES = 50 << 20
@@ -346,10 +349,16 @@ class OpenShiftBackend:
                     "(git-ignore it, or read it from a --mount)"
                 )
             if size > BUNDLE_WARN_BYTES:
-                biggest = ", ".join(f"{name} ({_size(n)})" for name, n in _largest(out, 3))
+                # Naming the largest files re-reads the bundle: a warning never fails the submit,
+                # so anything going wrong there leaves the size alone.
+                try:
+                    biggest = "; largest files: " + ", ".join(
+                        f"{name} ({_size(n)})" for name, n in _largest(out, 3))
+                except Exception:  # noqa: BLE001 — decoration only
+                    biggest = ""
                 print(f"[lab] {manifest.job_id}: the code bundle is {_size(size)} (compressed) "
-                      f"and crosses the cluster tunnel slowly; largest files: {biggest} — "
-                      "git-ignore data (or read it from a --mount)", file=sys.stderr)
+                      f"and crosses the cluster tunnel slowly{biggest} — git-ignore data (or "
+                      "read it from a --mount)", file=sys.stderr)
             return out.read_bytes()
 
     # ------------------------------------------------------------ status
@@ -556,12 +565,20 @@ class OpenShiftBackend:
         and the controller would start it again at the next window. Ask for its record; if that
         is not terminal, send the cancel (the mark, then the Job delete) and say so on stderr,
         keeping the release next to the job's others. Best effort throughout: a controller that
-        cannot answer, or a cancel the cluster refuses, is said (or not), never raised, and the
-        local verdict never changes."""
+        cannot answer (asked with a short timeout), or a cancel the cluster refuses, is said on
+        stderr, never raised, and the local verdict never changes. Only a 404 -- no record there
+        at all -- is silent: there is nothing to cancel."""
         job_id = m.job_id
         try:
-            rec: dict[str, Any] = self._with_client(lambda c: c.record(job_id))
-        except Exception:  # noqa: BLE001 — no answer, or no record at all: nothing to cancel
+            rec: dict[str, Any] = self._with_client(
+                lambda c: c.record(job_id, timeout=_LIVE_RECORD_TIMEOUT_S))
+        except Exception as exc:  # noqa: BLE001 — best effort: said, never raised
+            if not (isinstance(exc, ControllerError) and exc.status == 404):
+                reason = (without_login_hint(str(exc)) if isinstance(exc, LabError)
+                          else f"{type(exc).__name__}: {exc}")
+                print(f"[lab] could not ask the controller whether {job_id} is still live "
+                      f"({reason}) — if it restarts, cancel again after `oc login`",
+                      file=sys.stderr)
             return
         raw = rec.get("state")
         try:

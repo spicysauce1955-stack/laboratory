@@ -182,7 +182,8 @@ only). An unrecognised outcome reads as `unknown`, never `confirmed`.
   again), then deletes the segment Job and records the cancel; it works through the Kubernetes API
   if the controller is down. For a job already finished *here* it still asks the controller: if the
   controller's own record is not finished (e.g. `paused`), that record is cancelled too, said on
-  stderr; the local verdict does not change.
+  stderr; the local verdict does not change. If the controller cannot be asked (10 s), that is
+  said on stderr too: cancel again once it is back (or after `oc login`).
 - `lab reconcile [--apply]` has an OpenShift pass (`openshift_*` keys): segment Jobs still holding
   GPUs for a terminal job. Ownership is **proved** (label `lab-runs-dir` plus this job store or the
   user-global index); other projects' and unprovable Jobs are reported under

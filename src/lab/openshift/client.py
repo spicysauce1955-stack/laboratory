@@ -838,9 +838,11 @@ class ControllerClient:
                    what=f"submitting the spec of {spec.job_id}",
                    body=spec.model_dump_json().encode(), content_type="application/json")
 
-    def record(self, job_id: str) -> dict[str, Any]:
+    def record(self, job_id: str, *, timeout: float = _TIMEOUT) -> dict[str, Any]:
+        """The controller's record of ``job_id``. ``timeout`` bounds each step of the request,
+        the transport's own setup included (a best-effort caller passes a short one)."""
         out: dict[str, Any] = self._json("GET", f"v1/jobs/{job_id}",
-                                         what=f"reading the state of {job_id}")
+                                         what=f"reading the state of {job_id}", timeout=timeout)
         return out
 
     def logs(self, job_id: str, tail: int | None, *, timeout: float = _TIMEOUT) -> list[str]:

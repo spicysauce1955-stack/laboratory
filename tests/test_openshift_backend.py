@@ -93,6 +93,7 @@ class FakeControllerClient:
         self.calls: list[str] = []
         self.hooks: dict[str, Any] = {}  # method -> callable run once when it is entered
         self.log_timeouts: list[float | None] = []  # each logs() call's timeout (None: default)
+        self.record_timeouts: list[float | None] = []  # each record() call's (None: default)
 
     def _enter(self, method: str) -> None:
         self.calls.append(method)
@@ -119,7 +120,8 @@ class FakeControllerClient:
         self.records.setdefault(spec.job_id, _record(spec.job_id, "queued"))
         self._leave("put_spec")
 
-    def record(self, job_id: str) -> dict[str, Any]:
+    def record(self, job_id: str, *, timeout: float | None = None) -> dict[str, Any]:
+        self.record_timeouts.append(timeout)
         self._enter("record")
         if job_id not in self.records:
             raise ControllerError(404, "no such job")
@@ -294,6 +296,38 @@ def test_a_big_bundle_warns_with_its_largest_files(tmp_path, monkeypatch, capsys
     monkeypatch.setattr(backend_mod, "BUNDLE_WARN_BYTES", 50 << 20)  # the real threshold
     lab.submit(JobSpec(command="python exp.py", resources=res), preflight=False)
     assert "code bundle" not in capsys.readouterr().err
+
+
+def test_a_big_bundle_warning_that_cannot_list_its_files_still_warns_and_submits(
+    tmp_path, monkeypatch, capsys
+):
+    """Task 15 review: naming the largest files re-reads the bundle; if that fails, the warning
+    degrades to the size alone and the submit goes ahead -- a warning never fails a job."""
+    import os
+    import tarfile as tarfile_mod
+
+    import lab.backends.openshift as backend_mod
+
+    repo = make_repo(tmp_path, {"exp.py": "print(1)\n"})
+    (repo / "data.bin").write_bytes(os.urandom(50_000))
+    monkeypatch.chdir(repo)
+    monkeypatch.setattr(backend_mod, "BUNDLE_WARN_BYTES", 40_000)
+
+    def unreadable(bundle: Path, k: int) -> list[tuple[str, int]]:
+        raise tarfile_mod.ReadError("unexpected end of data")
+
+    monkeypatch.setattr(backend_mod, "_largest", unreadable)
+    fake = FakeControllerClient()
+    home = repo / "runs"
+    lab = Lab(backend=OpenShiftBackend(home, repo, client_factory=lambda: fake), repo=repo,
+              home=home)
+    _, res = resolve_backend_profile("openshift", ResourceRequest())
+    job_id = lab.submit(JobSpec(command="python exp.py", resources=res), preflight=False)
+    assert job_id in fake.specs and job_id in fake.bundles
+    assert lab.manifest(job_id).status is not JobState.failed
+    [line] = [ln for ln in capsys.readouterr().err.splitlines() if "code bundle" in ln]
+    assert line.startswith(f"[lab] {job_id}: ") and re.search(r"code bundle is [\d.]+ KiB", line)
+    assert "largest files" not in line and "git-ignore" in line
 
 
 def test_the_bundle_warning_threshold_is_50_mib():
@@ -653,6 +687,55 @@ def test_cancel_of_locally_terminal_job_still_cancels_a_live_controller_record(
     del fake.records[JID]
     assert b.cancel(JID) is JobState.failed and asked == [JID]
     assert len(store.read_manifest(JID).openshift.gpu_release) == 1  # type: ignore[union-attr]
+
+
+def test_a_late_cancel_that_cannot_ask_the_controller_says_so(tmp_path, monkeypatch, capsys):
+    """Task 15 review: a late cancel whose read of the controller's record fails -- for any
+    reason but a 404, which means there is no record to cancel -- says so in one stderr line:
+    the controller may hold a live record it starts again. The local verdict stands, and the
+    read is short (a dead controller must not hold `lab cancel` for a whole request's 60 s)."""
+    store, fake, b = _seeded(tmp_path, _ocp_manifest(status=JobState.failed))
+    fake.records[JID] = _record(JID, "paused", segments=1)
+    asked: list[str] = []
+    monkeypatch.setattr(ocp_client, "cancel_via_api_detailed",
+                        lambda job_id: asked.append(job_id))  # never reached: nothing to send
+    for exc in (ControllerUnavailable("no running lab-controller pod"),
+                OcpAuthError("HTTP 401 Unauthorized"),
+                ControllerError(500, "internal error"),
+                RuntimeError("a bug")):
+        fake.errors["record"] = [exc]
+        assert b.cancel(JID) is JobState.failed
+        out = capsys.readouterr()
+        assert out.out == ""  # stdout carries only JSON
+        [line] = out.err.splitlines()
+        assert line.startswith(f"[lab] could not ask the controller whether {JID} is still live (")
+        assert ocp_client.without_login_hint(str(exc)) in line
+        assert line.count("oc login") == 1  # the hint is said once, at the end
+        assert line.endswith(") — if it restarts, cancel again after `oc login`")
+    assert asked == []
+    assert store.read_manifest(JID).status is JobState.failed
+    assert fake.record_timeouts and all(
+        t is not None and t <= 10 for t in fake.record_timeouts)
+
+    del fake.records[JID]  # a 404: no record on the controller, nothing to cancel, nothing said
+    assert b.cancel(JID) is JobState.failed
+    assert capsys.readouterr().err == ""
+
+
+def test_cli_late_cancel_without_a_controller_exits_0_with_the_local_state(tmp_path,
+                                                                           monkeypatch):
+    repo = make_repo(tmp_path)
+    monkeypatch.chdir(repo)
+    store = JobStore(repo / "runs")
+    store.create(_ocp_manifest(status=JobState.succeeded))
+    fake = FakeControllerClient()
+    fake.errors["record"] = [ControllerUnavailable("no running lab-controller pod")]
+    monkeypatch.setattr(ocp_client, "default_client", lambda: fake)
+    result = runner.invoke(app, ["cancel", JID])
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout)["state"] == "succeeded"
+    assert "could not ask the controller whether" in result.stderr
+    assert store.read_manifest(JID).status is JobState.succeeded
 
 
 def test_a_late_cancel_the_cluster_refuses_is_said_not_raised(tmp_path, monkeypatch, capsys):
