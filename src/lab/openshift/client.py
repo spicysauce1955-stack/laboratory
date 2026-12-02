@@ -76,7 +76,7 @@ TRANSPORTS = ("portforward", "proxy")
 CONTROLLER_SELECTOR = "app=lab-controller"
 _NO_POD_HINT = "run `lab openshift setup` / check `oc get pods`"
 
-ReleaseOutcome = Literal["confirmed", "failed", "unknown"]
+ReleaseOutcome = Literal["confirmed", "failed", "unknown", "in_progress"]
 
 _LOGIN_HINT = "log in again: oc login"
 
@@ -918,8 +918,9 @@ class ControllerClient:
                     pass
             resp.close()  # also when the body was not read to the end
 
-    def schedule(self) -> dict[str, Any]:
-        out: dict[str, Any] = self._json("GET", "v1/schedule", what="reading the window schedule")
+    def schedule(self, *, timeout: float = _TIMEOUT) -> dict[str, Any]:
+        out: dict[str, Any] = self._json("GET", "v1/schedule", what="reading the window schedule",
+                                         timeout=timeout)
         return out
 
     def storage(self) -> dict[str, Any]:
@@ -1347,10 +1348,9 @@ def controller_for(conn: Conn) -> ControllerClient:
 
 def _worst(outcomes: Iterable[ReleaseOutcome]) -> ReleaseOutcome:
     seen = set(outcomes)
-    if "failed" in seen:
-        return "failed"
-    if "unknown" in seen:
-        return "unknown"
+    for bad in ("failed", "unknown", "in_progress"):
+        if bad in seen:
+            return bad
     return "confirmed"
 
 
@@ -1383,10 +1383,12 @@ def cancel_on_cluster(
        is not cancelled.
     2. Delete every Job labelled ``lab-job-id=<job_id>`` (foreground) and wait, within ``wait_s``
        in total, for their pods to go -- :func:`lab.openshift.controller.release_detailed`'s
-       three-state semantics per Job; the worst outcome wins. A Job that appears after the
-       first listing (a tick that read the cancel list just before our mark) is released too.
+       semantics per Job; the worst outcome wins. A Job that appears after the first listing
+       (a tick that read the cancel list just before our mark) is released too.
 
-    ``confirmed`` with no Jobs at all means nothing held a GPU.
+    ``confirmed`` with no Jobs at all means nothing held a GPU. Pods still there after
+    ``wait_s`` are ``in_progress``: deleted, inside their termination grace (a job that ignores
+    SIGTERM keeps its pod for all of it), which the caller records with an allowance (I4).
     """
     from kubernetes import client
 
@@ -1424,7 +1426,7 @@ def cancel_on_cluster(
         for name in names:
             released.add(name)
             r = release_detailed(ops, name, wait_s=max(0.0, deadline - time.monotonic()),
-                                 poll_s=poll_s)
+                                 poll_s=poll_s, lingering="in_progress")
             outcomes.append(r.outcome)
             details.append(r.detail)
     if not released and not details:

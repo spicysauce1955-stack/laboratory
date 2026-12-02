@@ -158,7 +158,7 @@ class FakeControllerClient:
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_bytes(self.job_files[job_id][path])
 
-    def schedule(self) -> dict[str, Any]:
+    def schedule(self, *, timeout: float | None = None) -> dict[str, Any]:
         return {"schedule": None}
 
     def storage(self) -> dict[str, Any]:
@@ -1230,7 +1230,9 @@ def test_cancel_via_api_refused_mark_deletes_nothing(monkeypatch):
     assert [c[0] for c in calls] == ["patch_namespaced_config_map"]
 
 
-def test_cancel_via_api_unknown_when_pods_linger(monkeypatch):
+def test_cancel_via_api_in_progress_when_pods_linger(monkeypatch):
+    """I4: the deleted pod is inside its termination grace (saving, or ignoring SIGTERM): the
+    release is under way, not unknown."""
     job = _ns(metadata=_ns(name="lab-x-s1", labels={"lab-job-id": JID}))
     pod = _ns(metadata=_ns(name="p1"), status=_ns(phase="Running"))
     _stub_kubernetes(monkeypatch, {
@@ -1238,7 +1240,17 @@ def test_cancel_via_api_unknown_when_pods_linger(monkeypatch):
         "list_namespaced_pod": _ns(items=[pod]),
     })
     res = ocp_client.cancel_on_cluster(object(), NS, JID, wait_s=0, poll_s=0)
-    assert res.outcome == "unknown" and "still present" in res.detail
+    assert res.outcome == "in_progress" and "still present" in res.detail
+
+
+def test_cancel_via_api_unknown_when_the_pods_cannot_be_listed(monkeypatch):
+    job = _ns(metadata=_ns(name="lab-x-s1", labels={"lab-job-id": JID}))
+    _stub_kubernetes(monkeypatch, {
+        "list_namespaced_job": _ns(items=[job]),
+        "list_namespaced_pod": RuntimeError("connection reset"),
+    })
+    res = ocp_client.cancel_on_cluster(object(), NS, JID, wait_s=0, poll_s=0)
+    assert res.outcome == "unknown"
 
 
 _K8S_CM_404 = json.dumps({"kind": "Status", "apiVersion": "v1", "status": "Failure", "code": 404,
@@ -1865,3 +1877,93 @@ def test_a_legacy_manifest_without_a_recorded_context_uses_the_current_one(tmp_p
     monkeypatch.setattr(ocp_client, "cancel_via_api_detailed",
                         lambda j: asked.append(j) or ocp_client.CancelResult("confirmed", ""))
     assert b.cancel(JID) is JobState.cancelled and asked == [JID]
+
+
+# ------------------------------------------------------------------ I4: a cancel's release in progress
+
+
+def _cancel_in_progress(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(ocp_client, "cancel_via_api_detailed", lambda j: ocp_client.CancelResult(
+        "in_progress", "job deleted; 1 pod(s) still present after 60s: p1"))
+
+
+def test_cancel_of_a_term_ignoring_job_is_in_progress_and_later_confirmed(tmp_path, monkeypatch):
+    """I4: a job that ignores SIGTERM keeps its pod for the whole grace, longer than the cancel's
+    60 s wait. That is a release in progress (expected by cancel + grace + 60 s, the grace read
+    from the controller's schedule), not a lasting `unknown`: the next status read of the
+    cancelled job asks the controller, whose own release confirms it."""
+    store, fake, b = _seeded(tmp_path, _ocp_manifest(status=JobState.running))
+    store.update_manifest(JID, openshift=OpenShiftRuntime(namespace=NS, segments=1))
+    _cancel_in_progress(monkeypatch)
+    fake.schedule = lambda timeout=None: {"schedule": {"grace_s": 120}}  # type: ignore[method-assign]
+    before = datetime.now(UTC)
+    assert b.cancel(JID) is JobState.cancelled
+    m = store.read_manifest(JID)
+    [rel] = m.openshift.gpu_release
+    assert rel.outcome == "in_progress" and rel.expected_by is not None
+    assert before + timedelta(seconds=180) <= rel.expected_by <= datetime.now(UTC) + timedelta(
+        seconds=180)
+    from lab.core import gpu_release_problems
+
+    assert gpu_release_problems(m) == []  # inside its allowance: no alarm
+    summary = Lab(backend=b, repo=tmp_path, home=tmp_path / "runs").wait_summary(
+        [JID], interval=0.01, timeout=5)
+    assert summary["jobs"][0]["gpu_release_problems"] == []
+
+    # The controller is still waiting for the pod: nothing changes.
+    fake.records[JID] = _record(JID, "cancelled", segments=1, active_job="lab-x-s1")
+    assert b.status(JID) is JobState.cancelled
+    assert store.read_manifest(JID).openshift.gpu_release[0].outcome == "in_progress"
+    # The pod is gone and the controller confirmed it.
+    fake.records[JID] = _record(JID, "cancelled", segments=1, gpu_release=[
+        {"segment": 1, "at": T0.isoformat(), "outcome": "confirmed", "detail": "no pods left"}])
+    assert b.status(JID) is JobState.cancelled
+    [rel] = store.read_manifest(JID).openshift.gpu_release
+    assert rel.outcome == "confirmed" and "controller" in (rel.detail or "")
+    calls = list(fake.calls)
+    b.status(JID)
+    assert fake.calls == calls  # confirmed: nothing left to refresh
+
+
+def test_a_cancel_whose_controller_cannot_say_its_grace_allows_660_s(tmp_path, monkeypatch):
+    store, fake, b = _seeded(tmp_path, _ocp_manifest(status=JobState.running))
+    _cancel_in_progress(monkeypatch)
+    fake.schedule = lambda timeout=None: (_ for _ in ()).throw(  # type: ignore[method-assign]
+        ControllerUnavailable("no running lab-controller pod"))
+    before = datetime.now(UTC)
+    b.cancel(JID)
+    [rel] = store.read_manifest(JID).openshift.gpu_release
+    assert rel.expected_by is not None and rel.expected_by >= before + timedelta(seconds=660)
+
+
+def test_an_unconfirmed_release_past_its_allowance_still_surfaces(tmp_path, monkeypatch):
+    """The other half of I4: a release that really did not happen must not hide behind
+    `in_progress` -- past cancel + grace + 60 s it is a problem again, and a controller that
+    itself could not confirm it keeps it one."""
+    from lab.core import gpu_release_problems
+
+    late = datetime.now(UTC) - timedelta(minutes=30)
+    m = _ocp_manifest(status=JobState.cancelled).model_copy(update={
+        "openshift": OpenShiftRuntime(namespace=NS, segments=1, gpu_release=[GpuRelease(
+            segment=1, at=late, outcome="in_progress", detail="cancel: 1 pod(s) still present",
+            expected_by=late + timedelta(seconds=660))])})
+    store, fake, b = _seeded(tmp_path, m)
+    [problem] = gpu_release_problems(store.read_manifest(JID))
+    assert problem["outcome"] == "in_progress"
+    fake.records[JID] = _record(JID, "cancelled", segments=1, active_job="lab-x-s1",
+                                gpu_release=[{"segment": 1, "at": T0.isoformat(),
+                                              "outcome": "unknown", "detail": "pods linger"}])
+    b.status(JID)
+    [rel] = store.read_manifest(JID).openshift.gpu_release
+    assert rel.outcome == "unknown"  # the controller's verdict, still a problem
+    assert gpu_release_problems(store.read_manifest(JID))[0]["outcome"] == "unknown"
+    # an in_progress entry with no allowance recorded gets the default 660 s from its time
+    fresh = GpuRelease(segment=1, at=datetime.now(UTC), outcome="in_progress")
+    assert gpu_release_problems(m.model_copy(update={"openshift": OpenShiftRuntime(
+        namespace=NS, gpu_release=[fresh])})) == []
+
+
+def test_gpu_release_outcome_in_progress_round_trips_and_unknowns_stay_unknown():
+    r = GpuRelease(segment=1, at=T0, outcome="in_progress", expected_by=T0)
+    assert GpuRelease.model_validate(r.model_dump(mode="json")) == r
+    assert GpuRelease(segment=1, at=T0, outcome="whatever").outcome == "unknown"

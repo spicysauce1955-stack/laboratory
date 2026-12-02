@@ -58,6 +58,11 @@ with a **BREAKING** entry and an upgrade note.
   instead of acting on whatever the machine-global current context points at (a cancel on the
   wrong cluster used to read "confirmed"). `LAB_OCP_CONTEXT` naming a context that points at the
   recorded host is accepted. Older manifests keep the old behaviour.
+- **Cancelling a job that ignores SIGTERM no longer leaves a permanent `unknown` release.** A pod
+  still inside its grace after the cancel's 60 s wait is recorded `in_progress` (new
+  `GpuRelease` outcome, with `expected_by` = cancel + the schedule's grace + 60 s) and is no
+  problem until then; status/wait reads of the cancelled job refresh it from the controller's
+  record until it is confirmed (or the controller's own verdict stands).
 
 ## v0.13.0 — 2026-11-19
 

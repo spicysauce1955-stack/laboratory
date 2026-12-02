@@ -80,6 +80,9 @@ upgrade note.
   kubeconfig context and API host a job was submitted through; that job's `status`, `logs`,
   `metrics`, `fetch` and `cancel` use them, and refuse (an error naming both hosts) when the
   kubeconfig no longer reaches that cluster. Older manifests keep using the current context.
+  `GpuRelease.outcome` gained `in_progress` (a cancelled segment's pod still inside its grace)
+  with an additive `expected_by`; it counts in `gpu_release_problems` only once `expected_by`
+  has passed. An unrecognised outcome still reads `unknown`.
 
   The console script's target changed from `lab.cli:app` to `lab.cli:main` (event-ledger work):
   `main()` wraps the typer `app` to record usage errors and crashes to the event ledger before

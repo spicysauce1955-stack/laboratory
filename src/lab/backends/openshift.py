@@ -90,6 +90,12 @@ _LIVE_RECORD_TIMEOUT_S = 10.0
 #: took 255 s through the port-forward).
 BUNDLE_WARN_BYTES = 50 << 20
 _SAFE_ENV_SUFFIXES = (".example", ".sample", ".template")
+#: GPU-release outcomes a terminal job's status read refreshes from the controller (I4).
+_UNSETTLED = frozenset({"in_progress", "unknown"})
+#: A cancel's ``in_progress`` release allowance: the schedule's grace (this when it cannot be
+#: read) plus the slack the controller gives its own (``RELEASE_SLACK_S``).
+_DEFAULT_GRACE_S = 600.0
+_RELEASE_SLACK_S = 60.0
 
 _TERMINAL = TERMINAL_STATES
 
@@ -450,6 +456,7 @@ class OpenShiftBackend:
         m = self.store.read_manifest(job_id)
         self._unavailable.discard(job_id)
         if m.status in _TERMINAL:
+            self._refresh_releases(m)
             return m.status
         try:
             rec: dict[str, Any] = self._with_client(lambda c: c.record(job_id), job_id)
@@ -531,6 +538,75 @@ class OpenShiftBackend:
             ),
         ).status
 
+    def _refresh_releases(self, m: JobManifest) -> None:
+        """A terminal job whose GPU release is ``in_progress`` or ``unknown`` here (a cancel
+        whose pod was still in its grace) asks the controller's record, best effort and briefly,
+        until it is settled (I4). For each such entry: the controller's own entry for that
+        segment, when it has one, is the verdict; else a record that is terminal, holds no
+        segment (``active_job``) and has no unconfirmed release confirms it. Otherwise nothing
+        changes. Never raises, never changes the job's state."""
+        o = m.openshift
+        if o is None or not any(g.outcome in _UNSETTLED for g in o.gpu_release):
+            return
+        job_id = m.job_id
+        try:
+            rec: dict[str, Any] = self._with_client(
+                lambda c: c.record(job_id, timeout=_LIVE_RECORD_TIMEOUT_S), job_id)
+            ended = JobState(rec.get("state")) in _TERMINAL
+        except Exception:  # noqa: BLE001 — no news; the next read asks again
+            return
+        theirs = {g.segment: g for g in _releases(rec.get("gpu_release"))}
+        idle = ended and not rec.get("active_job") and all(
+            g.outcome == "confirmed" for g in theirs.values())
+        when = now()
+
+        def settled(g: GpuRelease) -> GpuRelease:
+            if g.outcome not in _UNSETTLED:
+                return g
+            verdict = theirs.get(g.segment)
+            if verdict is not None and verdict.outcome != g.outcome:
+                return GpuRelease(
+                    segment=g.segment, at=when, outcome=verdict.outcome,
+                    detail=(f"the controller's release: {verdict.detail or verdict.outcome}; "
+                            f"was {g.outcome}: {g.detail or ''}")[:1000])
+            if verdict is None and idle:
+                return GpuRelease(
+                    segment=g.segment, at=when, outcome="confirmed",
+                    detail=(f"the controller's record holds no segment and no unconfirmed "
+                            f"release; was {g.outcome}: {g.detail or ''}")[:1000])
+            return g
+
+        latest = self.store.read_manifest(job_id)
+        runtime = latest.openshift or o
+        new = [settled(g) for g in runtime.gpu_release]
+        if new != runtime.gpu_release:
+            self.store.update_manifest(
+                job_id, openshift=runtime.model_copy(update={"gpu_release": new}))
+
+    def _release_allowance_s(self, job_id: str) -> float:
+        """How long a cancelled segment's pod may take to go: the schedule's grace (from the
+        controller, asked briefly) + 60 s; 660 s when it cannot say."""
+        try:
+            out: dict[str, Any] = self._with_client(
+                lambda c: c.schedule(timeout=_LIVE_RECORD_TIMEOUT_S), job_id)
+            grace = (out.get("schedule") or {}).get("grace_s")
+            if isinstance(grace, int) and not isinstance(grace, bool) and grace >= 0:
+                return float(grace) + _RELEASE_SLACK_S
+        except Exception:  # noqa: BLE001 — the default allowance
+            pass
+        return _DEFAULT_GRACE_S + _RELEASE_SLACK_S
+
+    def _cancel_release(self, job_id: str, segment: int, result: CancelResult,
+                        detail: str) -> GpuRelease:
+        """The :class:`GpuRelease` a cancel records; an ``in_progress`` one carries when it is
+        expected done (cancel time + grace + 60 s)."""
+        at = now()
+        expected = None
+        if result.outcome == "in_progress":
+            expected = at + timedelta(seconds=self._release_allowance_s(job_id))
+        return GpuRelease(segment=segment, at=at, outcome=result.outcome,
+                          detail=detail[:1000], expected_by=expected)
+
     # ------------------------------------------------------------ logs / metrics
 
     def remote_last_log_line(self, job_id: str) -> str | None:
@@ -596,8 +672,8 @@ class OpenShiftBackend:
         # built on, not overwritten.
         cur = self.store.read_manifest(job_id)
         live = cur.openshift or m.openshift
-        release = GpuRelease(segment=live.segments if live else 0, at=now(),
-                             outcome=result.outcome, detail=f"cancel: {result.detail}"[:1000])
+        release = self._cancel_release(job_id, live.segments if live else 0, result,
+                                       f"cancel: {result.detail}")
 
         def with_release(latest: JobManifest) -> OpenShiftRuntime:
             runtime = latest.openshift or OpenShiftRuntime(namespace=self._namespace_hint())
@@ -654,11 +730,9 @@ class OpenShiftBackend:
               file=sys.stderr)
         latest = self.store.read_manifest(job_id)
         runtime = latest.openshift or OpenShiftRuntime(namespace=self._namespace_hint())
-        release = GpuRelease(
-            segment=_opt_int(rec.get("segments")) or runtime.segments, at=now(),
-            outcome=result.outcome,
-            detail=f"cancel of a controller record still {theirs}: {result.detail}"[:1000],
-        )
+        release = self._cancel_release(
+            job_id, _opt_int(rec.get("segments")) or runtime.segments, result,
+            f"cancel of a controller record still {theirs}: {result.detail}")
         self.store.update_manifest(job_id, openshift=runtime.model_copy(
             update={"gpu_release": [*runtime.gpu_release, release]}))
 

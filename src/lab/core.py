@@ -22,6 +22,7 @@ import tempfile
 import time
 import uuid
 from collections.abc import Callable, Iterable
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -3496,12 +3497,28 @@ def has_paid_teardown(m: JobManifest) -> bool:
     return m.backend.provisioner == "skypilot"
 
 
-def gpu_release_problems(m: JobManifest) -> list[dict[str, Any]]:
-    """An OpenShift job's segment GPU releases that are not ``confirmed`` (``[]`` otherwise)."""
+#: An ``in_progress`` GPU release with no ``expected_by`` is given this long from its time: the
+#: default 10-minute grace plus a minute.
+RELEASE_IN_PROGRESS_DEFAULT_S = 660.0
+
+
+def gpu_release_problems(m: JobManifest, *, at: datetime | None = None) -> list[dict[str, Any]]:
+    """An OpenShift job's segment GPU releases that are not ``confirmed`` (``[]`` otherwise).
+    An ``in_progress`` one is not a problem until its ``expected_by`` (else its time + 660 s)
+    has passed (``at``, default now): its pod is still inside its grace."""
     o = m.openshift
     if o is None:
         return []
-    return [r.model_dump(mode="json") for r in o.gpu_release if r.outcome != "confirmed"]
+    t = at or datetime.now(UTC)
+
+    def pending(r: Any) -> bool:
+        if r.outcome != "in_progress":
+            return False
+        due = r.expected_by or r.at + timedelta(seconds=RELEASE_IN_PROGRESS_DEFAULT_S)
+        return bool(t < due)
+
+    return [r.model_dump(mode="json") for r in o.gpu_release
+            if r.outcome != "confirmed" and not pending(r)]
 
 
 def _openshift_view(m: JobManifest) -> dict[str, Any] | None:

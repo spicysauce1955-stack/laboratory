@@ -186,7 +186,8 @@ Four independent layers, so that no single failed component leaves a pod holding
 Live-verified: with the controller scaled to 0 before the close, an entrypoint that ignored SIGTERM
 and never saved was gone before the close. (It then resumes from nothing, so layers 2-4 are the
 backstop, not the plan: write `stop_requested()` checks.) A GPU that cannot be confirmed released
-after a close is recorded per segment as `gpu_release` (`confirmed` | `failed` | `unknown`) and
+after a close is recorded per segment as `gpu_release` (`confirmed` | `failed` | `unknown`, or
+`in_progress` while a cancelled segment's pod is inside its grace) and
 surfaced as `gpu_release_problems` on `lab status` and in `lab wait`'s summary (openshift jobs
 only). An unrecognised outcome reads as `unknown`, never `confirmed`.
 
@@ -194,7 +195,11 @@ only). An unrecognised outcome reads as `unknown`, never `confirmed`.
 
 - `lab cancel <job>` puts the job on the `lab-cancel` list (so the controller never starts it
   again), then deletes the segment Job and records the cancel; it works through the Kubernetes API
-  if the controller is down. For a job already finished *here* it still asks the controller: if the
+  if the controller is down. It waits up to 60 s for the pod to go; a pod still saving (or
+  ignoring SIGTERM) gets the schedule's whole grace, so a release not done by then is recorded
+  `in_progress` with an `expected_by` (cancel time + grace + 60 s), not as a problem. Later
+  `lab status`/`lab wait` reads of the cancelled job ask the controller until its own release
+  confirms it; only past `expected_by` does an unconfirmed one show in `gpu_release_problems`. For a job already finished *here* it still asks the controller: if the
   controller's own record is not finished (e.g. `paused`), that record is cancelled too, said on
   stderr; the local verdict does not change. If the controller cannot be asked (10 s), that is
   said on stderr too: cancel again once it is back (or after `oc login`).

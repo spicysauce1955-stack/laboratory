@@ -96,7 +96,9 @@ from lab.openshift.schedule import Interval, Schedule, open_interval, schedule_f
 from lab.openshift.state import TERMINAL, JobRecord, VolumeStore
 from lab.openshift.wrapper import DISK_FULL_BELOW_BYTES, TIMEOUT_EXIT_CODE
 
-ReleaseOutcome = Literal["confirmed", "failed", "unknown"]
+#: ``in_progress`` only from :func:`release_detailed` with ``lingering="in_progress"`` (a cancel
+#: whose pod is inside its grace); the controller itself judges lingering pods by its allowance.
+ReleaseOutcome = Literal["confirmed", "failed", "unknown", "in_progress"]
 
 SCHEDULE_CONFIGMAP = "lab-schedule"
 UNCONFIRMED_EVENT = "LabGpuReleaseUnconfirmed"
@@ -136,13 +138,16 @@ def release_detailed(
     poll_s: float = 2.0,
     clock: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], None] = time.sleep,
+    lingering: Literal["unknown", "in_progress"] = "unknown",
 ) -> ReleaseResult:
     """Delete ``job_name`` (foreground), then poll its pods for up to ``wait_s`` until none is left.
 
     ``confirmed``: the pods are gone (after our delete, or a 404 = already gone). ``failed``: the
     delete was refused definitively (403, or any 4xx but 404/408/429). ``unknown``: everything
-    else -- pods still there after ``wait_s``, a pod list that errored, a 5xx or no answer. A
-    delete that was not accepted never confirms, even with no pods: the Job could still make one.
+    else -- a pod list that errored, a 5xx or no answer, and pods still there after ``wait_s``
+    (which a caller that knows they are inside their grace reports as ``lingering``:
+    ``in_progress``). A delete that was not accepted never confirms, even with no pods: the Job
+    could still make one.
     """
     try:
         kube.delete_job(job_name)
@@ -168,7 +173,7 @@ def release_detailed(
         if left <= 0:
             names = ", ".join(sorted(p.name for p in pods)[:5])
             return ReleaseResult(
-                "unknown", f"job {how}; {len(pods)} pod(s) still present after {wait_s:g}s: {names}"
+                lingering, f"job {how}; {len(pods)} pod(s) still present after {wait_s:g}s: {names}"
             )
         sleep(min(max(poll_s, 0.01), left))
 

@@ -38,18 +38,24 @@ class OpenShiftRequest(BaseModel):
 
 
 class GpuRelease(BaseModel):
-    """Whether the GPU was confirmed handed back at the end of one run segment."""
+    """Whether the GPU was confirmed handed back at the end of one run segment.
+
+    ``in_progress``: the segment was deleted and its pod is still inside its termination grace
+    (saving, or ignoring SIGTERM) -- expected gone by ``expected_by`` (a cancel's time + the
+    schedule's grace + 60 s). Not a problem until then; refreshed from the controller's record
+    until it is ``confirmed`` (or the controller's own verdict)."""
 
     segment: int
     at: datetime
-    outcome: Literal["confirmed", "failed", "unknown"]
+    outcome: Literal["confirmed", "failed", "unknown", "in_progress"]
     detail: str | None = None
+    expected_by: datetime | None = None
 
     @field_validator("outcome", mode="before")
     @classmethod
     def _unrecognised_is_unknown(cls, v: Any) -> Any:
         # An outcome we cannot read must never read as success.
-        return v if v in ("confirmed", "failed", "unknown") else "unknown"
+        return v if v in ("confirmed", "failed", "unknown", "in_progress") else "unknown"
 
 
 class OpenShiftRuntime(BaseModel):
