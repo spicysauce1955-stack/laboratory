@@ -39,7 +39,8 @@ with a **BREAKING** entry and an upgrade note.
 - **`lab openshift gc` deletes only what is provably this project's and already fetched.** It used
   to delete every finished job in the namespace, other projects' and unfetched results included.
   Now a job is deleted only when its spec's runs-dir hash is this `runs/`'s and its outputs were
-  fetched here after it ended (`OpenShiftRuntime.outputs_fetched_at`); the rest is reported under
+  fetched here after it ended and its pods were confirmed gone (`OpenShiftRuntime.
+  outputs_fetched_at`); the rest is reported under
   `other_projects` / `unattributed` / `unfetched`. `GET /v1/jobs` items gain `runs_dir_hash` and
   `project`; `DELETE /v1/jobs/{id}` is refused (409) while a finished job's GPU release is
   unconfirmed.
@@ -49,7 +50,8 @@ with a **BREAKING** entry and an upgrade note.
 - **The controller cannot stall silently.** Every Kubernetes call it makes carries a request
   timeout; `/healthz` turns 503 when no tick has completed for ten intervals and the Deployment
   gained a liveness probe (5 minutes of tolerance) plus a startup probe; `lab doctor` warns after
-  three missed ticks and `lab status` shows `controller_last_tick_at`. A segment is started with
+  three missed ticks (and, once `/healthz` is 503 and the pod NotReady, still says since when it
+  has not ticked) and `lab status` shows `controller_last_tick_at`. A segment is started with
   the clock read again just before the create: a tick slowed past the minimum slice starts
   nothing, and the Job's deadline counts from that fresh time, never past `close - grace`.
 - **A job's commands go to the cluster it was submitted to.** `submit` records the kubeconfig
@@ -62,7 +64,8 @@ with a **BREAKING** entry and an upgrade note.
   still inside its grace after the cancel's 60 s wait is recorded `in_progress` (new
   `GpuRelease` outcome, with `expected_by` = cancel + the schedule's grace + 60 s) and is no
   problem until then; status/wait reads of the cancelled job refresh it from the controller's
-  record until it is confirmed (or the controller's own verdict stands).
+  record until it is confirmed (or the controller's own verdict stands), asking at most once a
+  minute (once every ten after the allowance: `OpenShiftRuntime.releases_checked_at`).
 - **A segment Job the cluster refuses to create is no longer retried silently.** The refusal is the
   job's `waiting_reason` at once; a definitive one (an admission webhook, RBAC, an invalid object)
   on four consecutive ticks fails the job with it; a 5xx, no answer, throttling or a full quota
@@ -78,8 +81,9 @@ with a **BREAKING** entry and an upgrade note.
   `count/jobs.batch` / `count/pods` quota of 0 (every slot in use now only warns).
 - `LAB_OCP_IMAGE` defaults to `ghcr.io/astral-sh/uv:python3.12-bookworm` **pinned to a digest**
   (the one the sandbox ran), so an upstream re-tag cannot change jobs' environment.
-- **`lab reconcile` no longer alarms on finished segment Jobs.** A provably-ours Job of a terminal
-  job with no Pending/Running pod (awaiting its TTL) is listed under the new `openshift_leftovers`,
+- **`lab reconcile` no longer alarms on finished segment Jobs.** A provably-ours, *finished* Job
+  of a terminal job with no Pending/Running pod (awaiting its TTL) is listed under the new
+  `openshift_leftovers`,
   cleaned by `--apply` (after the confirmation), and does not make a dry run exit 3.
 - **Windows too short to start anything are called out.** `lab openshift window set` warns (stderr
   and a `warnings` list) for every range shorter than the minimum slice (grace + 10 min), and
