@@ -249,10 +249,10 @@ only). An unrecognised outcome reads as `unknown`, never `confirmed`.
   said on stderr too: cancel again once it is back (or after `oc login`).
 - `lab reconcile [--apply]` has an OpenShift pass (`openshift_*` keys): segment Jobs still holding
   GPUs for a terminal job (`openshift_orphans`: a Pending or Running pod, pods that cannot be
-  listed, or a Job not finished yet, which can still make one). A finished segment Job with no live pod holds nothing: it is listed under
-  `openshift_leftovers`, cleaned by `--apply` like an orphan, and never a dry run's exit 3.
-  Ownership is **proved** (label `lab-runs-dir` plus this job store or the
-  user-global index); other projects' and unprovable Jobs are reported under
+  listed, or a Job not finished yet, which can still make one). A finished segment Job with no
+  live pod holds nothing: it is listed under `openshift_leftovers`, cleaned by `--apply` like an
+  orphan, and never a dry run's exit 3. Ownership is **proved** (label `lab-runs-dir` plus this
+  job store or the user-global index); other projects' and unprovable Jobs are reported under
   `openshift_other_projects` / `openshift_unattributed` and never destroyed. A login problem skips
   the pass and says so. Each destroy first puts the job on the `lab-cancel` list: otherwise the
   controller, whose record may still be live, would start it again next window. If that mark
@@ -265,8 +265,9 @@ only). An unrecognised outcome reads as `unknown`, never `confirmed`.
   whose spec carries this `runs/`'s hash *and* whose outputs this machine has fetched since the
   controller ended it and confirmed its pods gone (the terminal `lab status` read does that; for a
   cancelled job, or one whose release was still pending then, run `lab fetch <job>` once the
-  release is confirmed). Everything else is listed, never deleted: `other_projects` (another runs dir:
-  another project, or a colleague's laptop), `unattributed` (no owner recorded), `unfetched`
+  release is confirmed). Everything else is listed, never deleted: `other_projects` (another
+  runs dir: another project, or a colleague's laptop), `unattributed` (no owner recorded),
+  `unfetched`
   (ours, but the volume holds the only copy of its outputs, with what to run first). It lists
   first, with each candidate's size (sizing walks their files, which takes a while on EFS: the
   listing waits up to 5 minutes), and asks; with no tty and no `--yes` it exits 4. Unfinished
@@ -282,8 +283,9 @@ BestEffort, so they must fit the namespace's quota for those scopes. `lab doctor
 submit (`--no-preflight` opts out). `ocp_quota` FAILs only a GPU request over an applicable
 quota's *hard* limit (it can never fit); GPUs other jobs use right now only WARN, since the job
 just waits for them. The same goes for the Job and pod counts a segment needs one of each
-(`count/jobs.batch`, `count/pods`): a quota of 0 fails, every slot in use now warns. `ocp_gpu` skips, rather than fails, when a matching node reports GPU capacity
-0 (its device plugin restarting).
+(`count/jobs.batch`, `count/pods`): a quota of 0 fails, every slot in use now warns. `ocp_gpu`
+skips, rather than fails, when a matching node reports GPU capacity 0 (its device plugin
+restarting).
 
 Pods need the image registry, PyPI and (for a `git+https` pin) GitHub. Where they are not reachable
 set `LAB_OCP_INDEX_URL` / `LAB_OCP_HTTPS_PROXY`, and ship the lab itself with `--lab-wheel`.
