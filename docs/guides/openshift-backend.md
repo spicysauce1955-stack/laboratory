@@ -136,9 +136,13 @@ uv run lab sweep   --backend openshift ...   # same flags; every shard is its ow
 ## Making an entrypoint pausable
 
 ```python
+import json
+import os
+
 from lab.experiment import checkpoint_dir, exit_paused, is_resume, stop_requested
 from lab.metrics import log_metric
 
+N = 1000
 state = checkpoint_dir() / "state.json"          # on the shared volume; survives a pause
 i = json.loads(state.read_text())["i"] if is_resume() and state.exists() else 0
 while i < N:
