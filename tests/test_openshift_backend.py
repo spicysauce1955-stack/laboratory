@@ -2062,3 +2062,14 @@ def test_a_cancel_records_the_segment_it_released_not_a_stale_count(tmp_path, mo
         {"segment": 2, "at": T0.isoformat(), "outcome": "confirmed"}])
     b.status(JID)
     assert store.read_manifest(JID).openshift.gpu_release[0].outcome == "in_progress"
+
+
+def test_an_in_progress_release_without_a_zone_never_crashes_the_problem_list():
+    from lab.core import gpu_release_problems
+
+    naive = datetime(2026, 12, 2, 20, 0)  # a hand-edited or foreign manifest: no zone
+    m = _ocp_manifest(status=JobState.cancelled).model_copy(update={"openshift": OpenShiftRuntime(
+        namespace=NS, gpu_release=[GpuRelease(segment=1, at=naive, outcome="in_progress")])})
+    [problem] = gpu_release_problems(m, at=datetime(2026, 12, 2, 21, 0, tzinfo=UTC))
+    assert problem["outcome"] == "in_progress"
+    assert gpu_release_problems(m, at=datetime(2026, 12, 2, 20, 5, tzinfo=UTC)) == []

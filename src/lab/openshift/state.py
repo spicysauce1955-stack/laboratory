@@ -156,18 +156,23 @@ class VolumeStore:
             if JOB_ID_RE.fullmatch(p.name) and (p / "state.json").is_file()
         )
 
-    def abandoned_uploads(self, *, older_than: float) -> list[str]:
+    def abandoned_uploads(self, *, older_than: float,
+                          known: Iterable[str] = ()) -> list[str]:
         """Job directories holding only an upload -- a ``code.tar.gz`` (or its temp file) but no
         ``spec.json`` and no ``state.json`` -- with nothing in them modified since the epoch
         second ``older_than``: a submit that died between its bundle and its spec (or whose spec
-        was refused). No record means no job, so nothing else would ever remove them."""
+        was refused). No record means no job, so nothing else would ever remove them. ``known``
+        (jobs with a record, already listed by the caller) are skipped without a look."""
         try:
             entries = list((self.root / "jobs").iterdir())
         except FileNotFoundError:
             return []
+        skip = set(known)
         out: list[str] = []
         for d in entries:
-            if JOB_ID_RE.fullmatch(d.name) is None or not d.is_dir() or d.is_symlink():
+            if d.name in skip or JOB_ID_RE.fullmatch(d.name) is None:
+                continue
+            if not d.is_dir() or d.is_symlink():
                 continue
             try:
                 names = os.listdir(d)

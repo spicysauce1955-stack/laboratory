@@ -358,7 +358,7 @@ class Controller:
 
         for jid in list(records):
             self._update(records, jid, lambda r: self._diagnose(r, specs[r.job_id], t), t)
-        self._gc(records, t)
+        self._gc(records, t, known)
         self.last_tick_at = now
         return out
 
@@ -828,8 +828,8 @@ class Controller:
         t.create_refused.add(rec.job_id)
         if not definitive:
             _clear_waiting(rec)
-            rec.waiting_reason = f"{CREATE_REFUSED} (retrying): {quota or f'{what}: {exc.message}'}"[
-                :WAITING_REASON_MAX]
+            why = quota or f"{what}: {exc.message}"
+            rec.waiting_reason = f"{CREATE_REFUSED} (retrying): {why}"[:WAITING_REASON_MAX]
             return
         previous, last = rec.waiting_reason, rec.definitive_seen_at
         consecutive = (
@@ -911,7 +911,7 @@ class Controller:
 
     # ------------------------------------------------------------------ GC
 
-    def _gc(self, records: dict[str, JobRecord], t: _Tick) -> None:
+    def _gc(self, records: dict[str, JobRecord], t: _Tick, known: list[str]) -> None:
         for jid, rec in records.items():
             if (
                 rec.state in TERMINAL
@@ -932,13 +932,13 @@ class Controller:
             if time.monotonic() >= until:
                 break  # the rest on later ticks
             self._update(records, jid, functools.partial(self._clean_workspace, t=t, until=until), t)
-        self._gc_abandoned_uploads(t)
+        self._gc_abandoned_uploads(t, known)
 
-    def _gc_abandoned_uploads(self, t: _Tick) -> None:
+    def _gc_abandoned_uploads(self, t: _Tick, known: list[str]) -> None:
         """Remove upload-only job directories untouched for :data:`ABANDONED_UPLOAD_S` (M7)."""
         try:
             stale = self.store.abandoned_uploads(
-                older_than=t.now.timestamp() - ABANDONED_UPLOAD_S)
+                older_than=t.now.timestamp() - ABANDONED_UPLOAD_S, known=known)
         except Exception as exc:  # noqa: BLE001 — best effort, retried next tick
             t.out.errors.append(f"listing abandoned uploads failed: {_describe(exc)}")
             return

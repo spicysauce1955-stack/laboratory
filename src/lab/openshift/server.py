@@ -372,8 +372,9 @@ def make_server(
 
         def _list_jobs(self, *, sizes: bool) -> None:
             """``GET /v1/jobs``: each job's ``{job_id, state, terminal_at, bytes, runs_dir_hash,
-            project, active_close_at}``. ``bytes`` is ``null`` unless the query asks ``sizes=1`` (`lab openshift
-            gc`), and then it is filled for *finished* jobs only -- the gc candidates -- without
+            project, active_close_at}``. ``bytes`` is ``null`` unless the query asks ``sizes=1``
+            (`lab openshift gc`), and then it is filled for *finished* jobs only -- the gc
+            candidates -- without
             ``venv/`` and ``code/``. Live (EFS): sizing every job directory, venvs included, took
             this past 60 s with 26 jobs. ``runs_dir_hash``/``project`` come from the job's spec
             (``null`` when it cannot be read): whose job it is, which ``gc`` must prove before it

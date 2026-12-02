@@ -3516,6 +3516,8 @@ def gpu_release_problems(m: JobManifest, *, at: datetime | None = None) -> list[
         if r.outcome != "in_progress":
             return False
         due = r.expected_by or r.at + timedelta(seconds=RELEASE_IN_PROGRESS_DEFAULT_S)
+        if due.tzinfo is None:  # a time without a zone is UTC: never a crash
+            due = due.replace(tzinfo=UTC)
         return bool(t < due)
 
     return [r.model_dump(mode="json") for r in o.gpu_release

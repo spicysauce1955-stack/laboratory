@@ -88,7 +88,9 @@ uv run lab openshift window show      # the stored windows, open now?, GPUs in u
 - **A range belongs to the day it starts on.** "Weeknights plus all weekend", running into Monday
   morning, is `sun,mon-fri 20:00-08:00, sat,sun 00:00-24:00` (Sunday night's 20:00-08:00 ends
   Monday). `00:00-24:00` is all day. Windows follow DST in `--tz`.
-- **The GPU cap is required, per model.** A model with no cap gets 0. Pending pods count toward
+- **The GPU cap is required, per model.** A model with no cap gets 0. Cap names are
+  case-insensitive: a raw product label (`--gpus NVIDIA-A100-80GB-PCIe=2`) matches a job asking
+  for it whatever its case. Pending pods count toward
   the cap. Admission is strictly oldest-first per model, with no backfill: a big job at the head
   of the line is not starved by small ones behind it.
 - `--grace` (default 10m) is how long a running job gets to checkpoint before a close.
@@ -232,14 +234,16 @@ only). An unrecognised outcome reads as `unknown`, never `confirmed`.
   ignoring SIGTERM) gets the schedule's whole grace, so a release not done by then is recorded
   `in_progress` with an `expected_by` (cancel time + grace + 60 s), not as a problem. Later
   `lab status`/`lab wait` reads of the cancelled job ask the controller until its own release
-  confirms it; only past `expected_by` does an unconfirmed one show in `gpu_release_problems`. For a job already finished *here* it still asks the controller: if the
+  confirms it; only past `expected_by` does an unconfirmed one show in `gpu_release_problems`.
+  For a job already finished *here* it still asks the controller: if the
   controller's own record is not finished (e.g. `paused`), that record is cancelled too, said on
   stderr; the local verdict does not change. If the controller cannot be asked (10 s), that is
   said on stderr too: cancel again once it is back (or after `oc login`).
 - `lab reconcile [--apply]` has an OpenShift pass (`openshift_*` keys): segment Jobs still holding
   GPUs for a terminal job (`openshift_orphans`: a Pending or Running pod, or pods that cannot be
   listed). A finished segment Job with no live pod holds nothing: it is listed under
-  `openshift_leftovers`, cleaned by `--apply` like an orphan, and never a dry run's exit 3. Ownership is **proved** (label `lab-runs-dir` plus this job store or the
+  `openshift_leftovers`, cleaned by `--apply` like an orphan, and never a dry run's exit 3.
+  Ownership is **proved** (label `lab-runs-dir` plus this job store or the
   user-global index); other projects' and unprovable Jobs are reported under
   `openshift_other_projects` / `openshift_unattributed` and never destroyed. A login problem skips
   the pass and says so. Each destroy first puts the job on the `lab-cancel` list: otherwise the
