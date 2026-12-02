@@ -1004,6 +1004,10 @@ def connect() -> Conn:
     return Conn(api, ocp_namespace(context), context, host)
 
 
+def _reason(exc: BaseException) -> str:
+    return str(getattr(exc, "reason", "") or type(exc).__name__)[:200]
+
+
 def self_subject_review(conn: Conn) -> str:
     """The username the cluster knows us as (SelfSubjectReview); raises :class:`OcpAuthError`
     when the login is missing or expired."""
@@ -1013,6 +1017,12 @@ def self_subject_review(conn: Conn) -> str:
         review = client.AuthenticationV1Api(conn.api).create_self_subject_review(
             client.V1SelfSubjectReview())
     except Exception as exc:  # noqa: BLE001
+        status = getattr(exc, "status", None)
+        if status == 401:  # the one answer that proves the login is bad
+            raise OcpAuthError(f"the cluster refused your login (HTTP 401): {_reason(exc)}"
+                               ) from None
+        if isinstance(status, int) and status > 0:  # 403 custom RBAC, 404 cluster < 1.27, ...
+            raise LabError(f"the cluster answered HTTP {status} to a SelfSubjectReview") from None
         raise _kube_call_error(exc, "asking who you are", needs="a valid login") from None
     user = getattr(getattr(getattr(review, "status", None), "user_info", None), "username", None)
     return str(user or "unknown")
@@ -1055,7 +1065,8 @@ def gpu_nodes(conn: Conn) -> list[tuple[str, int]]:
 
 
 def namespace_quotas(conn: Conn) -> list[dict[str, Any]]:
-    """The namespace's ResourceQuotas: ``{name, scoped, hard, used}`` (raw quantity strings)."""
+    """The namespace's ResourceQuotas: ``{name, scopes, selector, hard, used}`` (raw quantity
+    strings; ``selector`` is ``[{scope_name, operator}]``)."""
     from kubernetes import client
 
     try:
@@ -1069,7 +1080,12 @@ def namespace_quotas(conn: Conn) -> list[dict[str, Any]]:
         status = getattr(q, "status", None)
         out.append({
             "name": str(q.metadata.name),
-            "scoped": bool(getattr(spec, "scopes", None) or getattr(spec, "scope_selector", None)),
+            "scopes": [str(x) for x in getattr(spec, "scopes", None) or []],
+            "selector": [
+                {"scope_name": str(getattr(e, "scope_name", "")),
+                 "operator": str(getattr(e, "operator", ""))}
+                for e in getattr(getattr(spec, "scope_selector", None), "match_expressions", None)
+                or []],
             "hard": {str(k): str(v) for k, v in (getattr(status, "hard", None) or {}).items()},
             "used": {str(k): str(v) for k, v in (getattr(status, "used", None) or {}).items()},
         })
@@ -1084,10 +1100,10 @@ def pvc_phase(conn: Conn, name: str) -> tuple[str, list[str]] | None:
         pvc = client.CoreV1Api(conn.api).read_namespaced_persistent_volume_claim(
             name, conn.namespace)
     except Exception as exc:  # noqa: BLE001
-        err = _kube_call_error(exc, f"reading PVC {name}", needs="get on persistentvolumeclaims")
-        if isinstance(err, ControllerError) and err.status == 404:
-            return None
-        raise err from None
+        if getattr(exc, "status", None) == 404:  # before mapping: _error_from turns a Status 404
+            return None  # into "controller unavailable"
+        raise _kube_call_error(exc, f"reading PVC {name}",
+                               needs="get on persistentvolumeclaims") from None
     modes = list(getattr(getattr(pvc, "spec", None), "access_modes", None) or [])
     return str(getattr(getattr(pvc, "status", None), "phase", "") or ""), [str(m) for m in modes]
 

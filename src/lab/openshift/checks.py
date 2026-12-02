@@ -51,9 +51,17 @@ def _conn(ctx: dict[str, Any]) -> ocp.Conn:
 
 
 def _controller(ctx: dict[str, Any]) -> Any:
+    """The shared controller client. A *failed* connection is remembered too, so the three
+    controller checks do not each retry (and each wait out) the same dead tunnel."""
     c = ctx.get("ocp_controller")
     if c is None:
-        c = ctx["ocp_controller"] = ocp.controller_for(_conn(ctx))
+        try:
+            c = ctx["ocp_controller"] = ocp.controller_for(_conn(ctx))
+        except LabError as e:
+            ctx["ocp_controller"] = e
+            raise
+    if isinstance(c, BaseException):
+        raise c
     return c
 
 
@@ -68,12 +76,21 @@ def _accelerators(res: ResourceRequest) -> str | None:
 def check_ocp_login(res: ResourceRequest, ctx: dict[str, Any]) -> CheckResult:
     try:
         conn = _conn(ctx)
-        user = ocp.self_subject_review(conn)
-    except ocp.OcpAuthError as e:
+    except ocp.OcpAuthError as e:  # no kubeconfig / context: not logged in
         return _fail("ocp_login", f"the cluster does not accept your login: {e}",
                      "log in again: oc login")
-    where = f"context {conn.context or '(current)'}, API server {conn.host or '(unknown)'}"
+    except LabError as e:  # e.g. no namespace selected: not a verdict on the login
+        return _skip("ocp_login", f"cannot tell whether you are logged in ({e})")
+    # Known as soon as the namespace is: every later cache key must carry it, whatever happens next.
     ctx["project"] = f"{conn.context or '-'}/{conn.namespace}"
+    where = f"context {conn.context or '(current)'}, API server {conn.host or '(unknown)'}"
+    try:
+        user = ocp.self_subject_review(conn)
+    except ocp.OcpAuthError as e:  # only a 401 is raised as this: the login is bad
+        return _fail("ocp_login", f"the cluster does not accept your login: {e} ({where})",
+                     "log in again: oc login")
+    except LabError as e:  # 403 (custom RBAC), 404 (cluster < 1.27), unreachable: unanswered
+        return _skip("ocp_login", f"the login could not be verified ({e}; {where})")
     return _ok("ocp_login", f"logged in as {user} to namespace {conn.namespace} ({where})")
 
 
@@ -159,12 +176,33 @@ def check_ocp_schedule(res: ResourceRequest, ctx: dict[str, Any]) -> CheckResult
     return _ok("ocp_schedule", f"{choice.cap_key} cap is {cap}; this job asks for {choice.count}")
 
 
-def _remaining(q: dict[str, Any], keys: tuple[str, ...]) -> tuple[str, float] | None:
-    for key in keys:
-        if key in q["hard"]:
-            used = q["used"].get(key, "0")
-            return key, parse_quantity(q["hard"][key]) - parse_quantity(used)
-    return None
+# A segment pod is Terminating (it carries a pod-level activeDeadlineSeconds) and NotBestEffort
+# (it sets requests). A quota scope that matches is one that applies; one that cannot match is
+# ignored; anything else we cannot evaluate from here.
+_SCOPE_APPLIES = {"Terminating": True, "NotBestEffort": True,
+                  "NotTerminating": False, "BestEffort": False}
+
+
+def _applies(q: dict[str, Any]) -> bool | None:
+    """Does this quota count the job's pods? ``True``/``False``, or ``None`` when it uses a scope
+    (PriorityClass, ...) or a selector operator this cannot evaluate."""
+    scopes = [str(x) for x in q.get("scopes") or []]
+    unsure = False
+    for expr in q.get("selector") or []:
+        if str(expr.get("operator")) != "Exists":
+            unsure = True
+        else:
+            scopes.append(str(expr.get("scope_name")))
+    verdicts = [_SCOPE_APPLIES.get(sc) for sc in scopes]
+    if any(v is False for v in verdicts):
+        return False
+    return None if unsure or any(v is None for v in verdicts) else True
+
+
+def _left(q: dict[str, Any], keys: tuple[str, ...]) -> list[tuple[str, float]]:
+    """``(key, hard - used)`` for every key the quota sets. Raises ``ValueError`` on a bad value."""
+    return [(k, parse_quantity(q["hard"][k]) - parse_quantity(q["used"].get(k, "0")))
+            for k in keys if k in q["hard"]]
 
 
 def check_ocp_quota(res: ResourceRequest, ctx: dict[str, Any]) -> CheckResult:
@@ -192,31 +230,43 @@ def check_ocp_quota(res: ResourceRequest, ctx: dict[str, Any]) -> CheckResult:
     ns = conn.namespace
     fails: list[tuple[str, str]] = []
     warns: list[str] = []
-    try:
-        for q in quotas:
-            name = q["name"]
-            if want_gpus:
-                rem = _remaining(q, _GPU_QUOTA_KEYS)
-                if rem is not None and want_gpus > rem[1]:
-                    allows = int(max(rem[1], 0))
-                    msg = f"namespace quota allows {allows} more GPUs (quota {name})"
-                    if q.get("scoped"):  # may not apply to this job's pods: unsure is a warning
-                        warns.append(f"{msg}; it is scoped, so it may not apply to this job")
-                    else:
+    unreadable: list[str] = []
+    for q in quotas:
+        name = q["name"]
+        applies = _applies(q)
+        if applies is False:
+            continue
+        maybe = "" if applies else "; it is scoped in a way that cannot be evaluated here"
+        for label, want, keys in (("GPUs", want_gpus, _GPU_QUOTA_KEYS),
+                                  ("CPU", want_cpu, _CPU_QUOTA_KEYS),
+                                  ("memory", want_mem, _MEM_QUOTA_KEYS)):
+            if not want:
+                continue
+            try:
+                lefts = _left(q, keys)
+            except ValueError:
+                unreadable.append(name)  # one bad value must not hide another quota's verdict
+                continue
+            for _key, rem in lefts:
+                if want <= rem:
+                    continue
+                if label == "GPUs":
+                    msg = f"namespace quota allows {int(max(rem, 0))} more GPUs (quota {name})"
+                    if applies:
                         fails.append((msg, f"ask the cluster admins for a GPU quota in {ns}"))
-            for label, want, keys in (("CPU", want_cpu, _CPU_QUOTA_KEYS),
-                                      ("memory", want_mem, _MEM_QUOTA_KEYS)):
-                rem = _remaining(q, keys) if want else None
-                if rem is not None and want > rem[1]:
+                    else:
+                        warns.append(msg + maybe)
+                else:
                     warns.append(f"quota {name} has less {label} left than this job asks for "
                                  "(other jobs may finish)")
-    except ValueError as e:
-        return _skip("ocp_quota", f"a quota holds a value that cannot be read ({e})")
     if fails:
         return _fail("ocp_quota", fails[0][0], fails[0][1])
     if warns:
-        return _warn("ocp_quota", "; ".join(warns),
+        return _warn("ocp_quota", "; ".join(dict.fromkeys(warns)),
                      f"wait for running jobs in {ns} to finish, or ask for a bigger quota")
+    if unreadable:
+        return _skip("ocp_quota", f"quota {', '.join(dict.fromkeys(unreadable))} holds a value "
+                     "that cannot be read")
     return _ok("ocp_quota", f"the request fits what is left of {len(quotas)} quota(s) in {ns}")
 
 
@@ -268,7 +318,8 @@ def check_ocp_mounts(res: ResourceRequest, ctx: dict[str, Any]) -> CheckResult:
     except ocp.OcpAuthError:
         return _not_logged_in("ocp_mounts")
     problems: list[str] = []
-    rwo: list[str] = []
+    warns: list[str] = []
+    unknown: list[str] = []
     for m in mounts:
         try:
             pvc = parse_mount(m)[0]
@@ -282,16 +333,23 @@ def check_ocp_mounts(res: ResourceRequest, ctx: dict[str, Any]) -> CheckResult:
             problems.append(f"PVC {pvc} does not exist in {conn.namespace}")
             continue
         phase, modes = found
-        if phase != "Bound":
-            problems.append(f"PVC {pvc} is {phase or 'unknown'}, not Bound")
+        if phase == "Lost":
+            problems.append(f"PVC {pvc} is Lost: its volume is gone")
+        elif phase == "Pending":  # WaitForFirstConsumer classes stay Pending until a pod uses them
+            warns.append(f"PVC {pvc} is Pending -- fine for a WaitForFirstConsumer class, a "
+                         "problem if nothing can provision it")
+        elif phase != "Bound":
+            unknown.append(pvc)
         elif "ReadWriteOnce" in modes:
-            rwo.append(pvc)
+            warns.append(f"PVC {pvc} is ReadWriteOnce: it can attach to only one node, so the "
+                         "job may wait if another pod holds it")
     if problems:
         return _fail("ocp_mounts", "; ".join(problems),
-                     "create the PVC or wait for it to bind, then retry")
-    if rwo:
-        return _warn("ocp_mounts", f"PVC {', '.join(rwo)} is ReadWriteOnce: it can attach to only "
-                     "one node, so the job may wait if another pod holds it",
+                     "create the PVC or restore its volume, then retry")
+    if unknown:
+        return _skip("ocp_mounts", f"PVC {', '.join(unknown)} reports no usable phase")
+    if warns:
+        return _warn("ocp_mounts", "; ".join(warns),
                      "use a ReadWriteMany PVC if several jobs share it")
     return _ok("ocp_mounts", f"{len(mounts)} PVC(s) exist and are Bound")
 

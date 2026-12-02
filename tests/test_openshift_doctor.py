@@ -256,7 +256,8 @@ def test_mount_check_fails_for_missing_pvc_and_warns_rwo(world: World) -> None:
     world.pvcs = {"data": ("Bound", ["ReadWriteOnce"]), "pend": ("Pending", ["ReadWriteMany"])}
     r = _run("ocp_mounts", _mount_res("ghost:/mnt/g"))
     assert r.status == "fail" and "ghost" in r.detail
-    assert _run("ocp_mounts", _mount_res("pend:/mnt/p")).status == "fail"
+    pend = _run("ocp_mounts", _mount_res("pend:/mnt/p"))
+    assert pend.status == "warn" and "WaitForFirstConsumer" in pend.detail
     w = _run("ocp_mounts", _mount_res("data:/mnt/d"))
     assert w.status == "warn" and "ReadWriteOnce" in w.detail
     world.pvcs["data"] = ("Bound", ["ReadWriteMany"])
@@ -287,7 +288,7 @@ def test_egress_false_fails_with_index_url_fix(world: World) -> None:
 
 
 def test_quota_fails_when_gpu_request_exceeds_what_is_left(world: World) -> None:
-    world.quotas = [{"name": "gpu-quota", "scoped": False,
+    world.quotas = [{"name": "gpu-quota", 
                      "hard": {"requests.nvidia.com/gpu": "0"}, "used": {}}]
     r = _run("ocp_quota", _res("H100:1"))
     assert r.status == "fail"
@@ -296,7 +297,7 @@ def test_quota_fails_when_gpu_request_exceeds_what_is_left(world: World) -> None
 
 
 def test_quota_gpu_counts_used(world: World) -> None:
-    q = {"name": "q", "scoped": False, "hard": {"requests.nvidia.com/gpu": "4"},
+    q = {"name": "q", "hard": {"requests.nvidia.com/gpu": "4"},
          "used": {"requests.nvidia.com/gpu": "3"}}
     world.quotas = [q]
     assert _run("ocp_quota", _res("H100:1")).status == "ok"
@@ -305,13 +306,13 @@ def test_quota_gpu_counts_used(world: World) -> None:
 
 
 def test_quota_scoped_gpu_shortfall_only_warns(world: World) -> None:
-    world.quotas = [{"name": "q", "scoped": True, "hard": {"limits.nvidia.com/gpu": "0"},
+    world.quotas = [{"name": "q", "scopes": ["PriorityClass"], "hard": {"limits.nvidia.com/gpu": "0"},
                      "used": {}}]
     assert _run("ocp_quota", _res("H100:1")).status == "warn"
 
 
 def test_quota_cpu_over_remaining_warns_and_cpu_job_skips_gpu_part(world: World) -> None:
-    world.quotas = [{"name": "q", "scoped": False,
+    world.quotas = [{"name": "q", 
                      "hard": {"requests.cpu": "4", "requests.nvidia.com/gpu": "0"},
                      "used": {"requests.cpu": "3"}}]
     r = _run("ocp_quota", _res(cpus=2))
@@ -320,7 +321,7 @@ def test_quota_cpu_over_remaining_warns_and_cpu_job_skips_gpu_part(world: World)
 
 
 def test_quota_memory_over_remaining_warns(world: World) -> None:
-    world.quotas = [{"name": "q", "scoped": False, "hard": {"requests.memory": "16Gi"},
+    world.quotas = [{"name": "q", "hard": {"requests.memory": "16Gi"},
                      "used": {"requests.memory": "10Gi"}}]
     assert _run("ocp_quota", _res(memory="32GB")).status == "warn"
 
@@ -328,7 +329,7 @@ def test_quota_memory_over_remaining_warns(world: World) -> None:
 def test_quota_unreadable_is_skip(world: World) -> None:
     world.quotas = OcpAuthError("forbidden")
     assert _run("ocp_quota", _res("H100:1")).status == "skip"
-    world.quotas = [{"name": "q", "scoped": False, "hard": {"requests.nvidia.com/gpu": "??"},
+    world.quotas = [{"name": "q", "hard": {"requests.nvidia.com/gpu": "??"},
                      "used": {}}]
     assert _run("ocp_quota", _res("H100:1")).status == "skip"
 
@@ -433,3 +434,128 @@ def test_submit_preflight_blocks_over_cap_request(world: World, tmp_path: Path,
     with pytest.raises(LabError, match=r"(?s)preflight refused.*H100 cap is 4"):
         lab_.submit(JobSpec(command="python exp.py", resources=res))
     assert not list((home).glob("2*"))  # no job was ever created
+
+
+# ------------------------------------------------------------------ fix round 1
+
+
+def _fake_kube(monkeypatch: pytest.MonkeyPatch, core: Any = None, auth: Any = None) -> None:
+    from kubernetes import client as kc
+
+    if core is not None:
+        monkeypatch.setattr(kc, "CoreV1Api", lambda api: core)
+    if auth is not None:
+        monkeypatch.setattr(kc, "AuthenticationV1Api", lambda api: auth)
+
+
+def _api_exc(status: int) -> Exception:
+    from kubernetes.client.exceptions import ApiException
+
+    body = json.dumps({"kind": "Status", "message": "not found", "code": status})
+    return ApiException(status=status, reason="x", http_resp=type(
+        "R", (), {"status": status, "reason": "x", "data": body, "getheaders": lambda s: {}})())
+
+
+def test_pvc_phase_maps_a_status_404_to_absent_not_unavailable(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    class Core:
+        def read_namespaced_persistent_volume_claim(self, name: str, ns: str) -> Any:
+            raise _api_exc(404)
+
+    _fake_kube(monkeypatch, core=Core())
+    assert ocp.pvc_phase(CONN, "ghost") is None
+
+
+def test_pvc_phase_other_errors_still_raise(monkeypatch: pytest.MonkeyPatch) -> None:
+    class Core:
+        def read_namespaced_persistent_volume_claim(self, name: str, ns: str) -> Any:
+            raise _api_exc(500)
+
+    _fake_kube(monkeypatch, core=Core())
+    with pytest.raises(LabError):
+        ocp.pvc_phase(CONN, "x")
+
+
+def test_mount_lost_fails_unknown_phase_skips(world: World) -> None:
+    world.pvcs = {"lost": ("Lost", []), "blank": ("", [])}
+    assert _run("ocp_mounts", _mount_res("lost:/mnt/l")).status == "fail"
+    assert _run("ocp_mounts", _mount_res("blank:/mnt/b")).status == "skip"
+
+
+@pytest.mark.parametrize("status,kind", [(401, OcpAuthError), (403, LabError), (404, LabError)])
+def test_self_subject_review_distinguishes_401(monkeypatch: pytest.MonkeyPatch, status: int,
+                                               kind: type) -> None:
+    class Auth:
+        def create_self_subject_review(self, body: Any) -> Any:
+            raise _api_exc(status)
+
+    _fake_kube(monkeypatch, auth=Auth())
+    with pytest.raises(kind) as ei:
+        ocp.self_subject_review(CONN)
+    assert (type(ei.value) is OcpAuthError) == (status == 401)
+
+
+def test_login_403_or_404_is_skip_but_still_publishes_the_project(world: World) -> None:
+    world.review = LabError("the cluster answered HTTP 403 to a SelfSubjectReview")
+    ctx: dict[str, Any] = {}
+    r = _run("ocp_login", _res(), ctx)
+    assert r.status == "skip" and "403" in r.detail
+    assert ctx["project"] == f"ctx-1/{NS}"
+
+
+def test_login_401_fails_and_publishes_the_project(world: World) -> None:
+    world.review = OcpAuthError("HTTP 401")
+    ctx: dict[str, Any] = {}
+    assert _run("ocp_login", _res(), ctx).status == "fail"
+    assert ctx["project"] == f"ctx-1/{NS}"
+
+
+def test_quota_live_pair_terminating_plus_notterminating_fails_via_build(world: World) -> None:
+    world.quotas = [
+        {"name": "compute-build", "scopes": ["Terminating"],
+         "hard": {"requests.nvidia.com/gpu": "0"}, "used": {}},
+        {"name": "compute-deploy", "scopes": ["NotTerminating"],
+         "hard": {"requests.nvidia.com/gpu": "0"}, "used": {}},
+    ]
+    r = _run("ocp_quota", _res("H100:1"))
+    assert r.status == "fail" and "quota compute-build" in r.detail
+
+
+def test_quota_scope_evaluation(world: World) -> None:
+    gpu0 = {"requests.nvidia.com/gpu": "0"}
+    for scopes, selector, want in [
+        (["NotTerminating"], [], "ok"),            # segment pods are Terminating: not counted
+        (["BestEffort"], [], "ok"),                # they set requests
+        (["NotBestEffort", "Terminating"], [], "fail"),
+        (["Terminating", "PriorityClass"], [], "warn"),   # cannot evaluate
+        ([], [{"scope_name": "Terminating", "operator": "Exists"}], "fail"),
+        ([], [{"scope_name": "PriorityClass", "operator": "In"}], "warn"),
+        (["NotTerminating", "PriorityClass"], [], "ok"),  # one scope excludes it for certain
+    ]:
+        world.quotas = [{"name": "q", "scopes": scopes, "selector": selector,
+                         "hard": gpu0, "used": {}}]
+        assert _run("ocp_quota", _res("H100:1")).status == want, (scopes, selector)
+
+
+def test_quota_checks_limits_key_too_and_fail_beats_unreadable(world: World) -> None:
+    world.quotas = [
+        {"name": "bad", "hard": {"requests.nvidia.com/gpu": "??"}, "used": {}},
+        {"name": "lim", "hard": {"limits.nvidia.com/gpu": "0"}, "used": {}},
+    ]
+    r = _run("ocp_quota", _res("H100:1"))
+    assert r.status == "fail" and "quota lim" in r.detail
+
+
+def test_failed_controller_connection_is_tried_once(world: World,
+                                                    monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[int] = []
+
+    def boom(conn: Any) -> Any:
+        calls.append(1)
+        raise ControllerUnavailable("no pod")
+
+    monkeypatch.setattr(ocp, "controller_for", boom)
+    out = run_checks("openshift", _res(), quick=True)
+    assert {r.name: r.status for r in out}["ocp_controller"] == "skip"
+    assert {r.name: r.status for r in out}["ocp_storage"] == "skip"
+    assert len(calls) == 1
