@@ -65,6 +65,11 @@ _WARN_EVERY_S = 600.0
 #: the controller's log tail, cut like the local reader's (it reads at most 1 KiB).
 _LAST_LINE_TAIL = 5
 _LAST_LINE_MAX = 1024
+#: ...and asked with this timeout (s): a decoration must not cost `lab status` a full request's.
+_LAST_LINE_TIMEOUT_S = 5.0
+#: ``submit`` warns above this bundle size: it crosses the cluster tunnel slowly (live: 150 MB
+#: took 255 s through the port-forward).
+BUNDLE_WARN_BYTES = 50 << 20
 _SAFE_ENV_SUFFIXES = (".example", ".sample", ".template")
 
 _TERMINAL = TERMINAL_STATES
@@ -121,6 +126,20 @@ def _copy_bundle(src: Path, out: Path, *, sub: str) -> None:
             tout.addfile(member, tin.extractfile(member) if member.isfile() else None)
 
 
+def _size(n: int) -> str:
+    for unit, shift in (("GiB", 30), ("MiB", 20), ("KiB", 10)):
+        if n >= 1 << shift:
+            return f"{n / (1 << shift):.1f} {unit}"
+    return f"{n} B"
+
+
+def _largest(bundle: Path, k: int) -> list[tuple[str, int]]:
+    """The ``k`` largest files in the tar.gz ``bundle``: ``(path, bytes)``, largest first."""
+    with tarfile.open(bundle, "r:gz") as tar:
+        files = [(m.name.removeprefix("./"), m.size) for m in tar if m.isfile()]
+    return sorted(files, key=lambda f: (-f[1], f[0]))[:k]
+
+
 def _dt(value: Any) -> datetime | None:
     if not value:
         return None
@@ -172,6 +191,9 @@ class OpenShiftBackend:
         self._factory = client_factory
         self._client: ControllerClient | None = None
         self._warned: dict[tuple[str, str], float] = {}
+        # Jobs whose latest status read found the controller unavailable: `lab status` does not
+        # ask it again for the decoration (remote_last_log_line) in the same call.
+        self._unavailable: set[str] = set()
 
     # ------------------------------------------------------------ the client
 
@@ -323,6 +345,11 @@ class OpenShiftBackend:
                     f"most {ocp_client.MAX_BUNDLE_BYTES >> 20} MiB — keep data out of the repo "
                     "(git-ignore it, or read it from a --mount)"
                 )
+            if size > BUNDLE_WARN_BYTES:
+                biggest = ", ".join(f"{name} ({_size(n)})" for name, n in _largest(out, 3))
+                print(f"[lab] {manifest.job_id}: the code bundle is {_size(size)} (compressed) "
+                      f"and crosses the cluster tunnel slowly; largest files: {biggest} — "
+                      "git-ignore data (or read it from a --mount)", file=sys.stderr)
             return out.read_bytes()
 
     # ------------------------------------------------------------ status
@@ -358,11 +385,13 @@ class OpenShiftBackend:
 
     def status(self, job_id: str) -> JobState:
         m = self.store.read_manifest(job_id)
+        self._unavailable.discard(job_id)
         if m.status in _TERMINAL:
             return m.status
         try:
             rec: dict[str, Any] = self._with_client(lambda c: c.record(job_id))
         except ControllerUnavailable as exc:
+            self._unavailable.add(job_id)
             self._say(job_id, "unavailable", f"the OpenShift controller is unavailable ({exc}); "
                       f"showing the last recorded state ({m.status.value})")
             return m.status
@@ -444,9 +473,14 @@ class OpenShiftBackend:
         """The newest non-blank line of a job's log on the controller's volume, for ``lab
         status`` while the job runs (a finished job's log is local once its outputs are
         fetched). Best effort: any error -- the controller unreachable, an expired login -- is
-        ``None``, and never fails the status read it decorates."""
+        ``None``, and never fails the status read it decorates. It is not asked at all when this
+        backend's status read of the job just found the controller unavailable, and it is asked
+        with a short timeout: ``lab status`` must not pay a dead controller's timeout twice."""
+        if job_id in self._unavailable:
+            return None
         try:
-            lines: list[str] = self._with_client(lambda c: c.logs(job_id, _LAST_LINE_TAIL))
+            lines: list[str] = self._with_client(
+                lambda c: c.logs(job_id, _LAST_LINE_TAIL, timeout=_LAST_LINE_TIMEOUT_S))
         except Exception:  # noqa: BLE001 — decoration only; `status` already said what matters
             return None
         for line in reversed(lines):

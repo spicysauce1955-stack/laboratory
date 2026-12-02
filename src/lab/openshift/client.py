@@ -624,18 +624,20 @@ class PortForwardTransport:
                 return self._connect(cached, timeout)
             except ControllerUnavailable:
                 self._pod = None  # the pod may have been replaced: look it up again, once
-        pod = self._find_pod()
+        pod = self._find_pod(timeout)
         tunnel = self._connect(pod, timeout)
         self._pod = pod
         return tunnel
 
-    def _find_pod(self) -> str:
+    def _find_pod(self, timeout: float = _TIMEOUT) -> str:
+        """The Ready controller pod's name, listed within ``timeout`` (never longer than an
+        ordinary request: a transfer's long timeout is for its body, not for this)."""
         from kubernetes import client
 
         try:
             listed = client.CoreV1Api(self.api).list_namespaced_pod(
                 self.namespace, label_selector=self.selector,
-                _request_timeout=(_CONNECT_TIMEOUT, _TIMEOUT))
+                _request_timeout=(min(_CONNECT_TIMEOUT, timeout), min(_TIMEOUT, timeout)))
         except Exception as exc:  # noqa: BLE001 — mapped; never a controller-level answer
             if isinstance(exc, LabError):
                 raise  # already ours: unchanged
@@ -841,12 +843,15 @@ class ControllerClient:
                                          what=f"reading the state of {job_id}")
         return out
 
-    def logs(self, job_id: str, tail: int | None) -> list[str]:
+    def logs(self, job_id: str, tail: int | None, *, timeout: float = _TIMEOUT) -> list[str]:
+        """The last ``tail`` lines (all: ``None``). ``timeout`` bounds the whole request, the
+        transport's own setup included (``lab status`` asks for its last line with a short
+        one)."""
         n = MAX_LOG_TAIL if tail is None else max(0, min(int(tail), MAX_LOG_TAIL))
         if n == 0:
             return []
         out = self._json("GET", f"v1/jobs/{job_id}/logs", what=f"reading the logs of {job_id}",
-                         query=[("tail", str(n))])
+                         query=[("tail", str(n))], timeout=timeout)
         return [str(x) for x in (out or {}).get("lines", [])]
 
     def metrics(

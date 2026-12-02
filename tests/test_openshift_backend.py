@@ -13,6 +13,7 @@ import asyncio
 import hashlib
 import io
 import json
+import re
 import subprocess
 import sys
 import tarfile
@@ -91,6 +92,7 @@ class FakeControllerClient:
         self.lost_reply: set[str] = set()  # the call lands, then its reply is lost
         self.calls: list[str] = []
         self.hooks: dict[str, Any] = {}  # method -> callable run once when it is entered
+        self.log_timeouts: list[float | None] = []  # each logs() call's timeout (None: default)
 
     def _enter(self, method: str) -> None:
         self.calls.append(method)
@@ -123,8 +125,9 @@ class FakeControllerClient:
             raise ControllerError(404, "no such job")
         return dict(self.records[job_id])
 
-    def logs(self, job_id: str, tail: int | None) -> list[str]:
+    def logs(self, job_id: str, tail: int | None, *, timeout: float | None = None) -> list[str]:
         self._enter("logs")
+        self.log_timeouts.append(timeout)
         lines = self.log_lines.get(job_id, [])
         return list(lines if tail is None else lines[-tail:] if tail > 0 else [])
 
@@ -253,6 +256,50 @@ def test_submit_uploads_bundle_without_dotenv_and_records_zero_cost(tmp_path, mo
     assert m.openshift == OpenShiftRuntime(namespace=NS)
     assert abs(spec.expires_at - (m.created_at + timedelta(days=7))) < timedelta(seconds=5)
     assert fake.calls == ["upload_bundle", "put_spec"]
+
+
+def test_a_big_bundle_warns_with_its_largest_files(tmp_path, monkeypatch, capsys):
+    """P3 (live): a 150 MB bundle took 255 s through the tunnel. Over the warning size, one
+    stderr line names the bundle's size and its three largest files, and says to git-ignore
+    data; the job is still submitted."""
+    import os
+
+    import lab.backends.openshift as backend_mod
+
+    repo = make_repo(tmp_path, {"exp.py": "print(1)\n"})
+    data = repo / "data"
+    data.mkdir()
+    for name, size in (("a.bin", 30_000), ("b.bin", 20_000), ("c.bin", 10_000),
+                       ("d.bin", 5_000)):
+        (data / name).write_bytes(os.urandom(size))  # random: it does not compress away
+    monkeypatch.chdir(repo)
+    monkeypatch.setattr(backend_mod, "BUNDLE_WARN_BYTES", 40_000)
+    fake = FakeControllerClient()
+    home = repo / "runs"
+    lab = Lab(backend=OpenShiftBackend(home, repo, client_factory=lambda: fake), repo=repo,
+              home=home)
+    _, res = resolve_backend_profile("openshift", ResourceRequest())
+    job_id = lab.submit(JobSpec(command="python exp.py", resources=res), preflight=False)
+    assert job_id in fake.specs  # a warning, never a refusal
+    out = capsys.readouterr()
+    lines = [ln for ln in out.err.splitlines() if "code bundle" in ln]
+    assert len(lines) == 1, out.err
+    [line] = lines
+    assert line.startswith(f"[lab] {job_id}: ")
+    assert re.search(r"code bundle is [\d.]+ KiB", line), line
+    assert line.index("data/a.bin") < line.index("data/b.bin") < line.index("data/c.bin")
+    assert "d.bin" not in line and "git-ignore" in line
+    assert "code bundle" not in out.out
+
+    monkeypatch.setattr(backend_mod, "BUNDLE_WARN_BYTES", 50 << 20)  # the real threshold
+    lab.submit(JobSpec(command="python exp.py", resources=res), preflight=False)
+    assert "code bundle" not in capsys.readouterr().err
+
+
+def test_the_bundle_warning_threshold_is_50_mib():
+    import lab.backends.openshift as backend_mod
+
+    assert backend_mod.BUNDLE_WARN_BYTES == 50 << 20
 
 
 def test_submit_from_a_snapshot_directory_tars_it_without_dotenv(tmp_path):
@@ -1478,6 +1525,35 @@ def test_status_view_last_log_line_comes_from_the_controller_while_running(
     fake.errors["logs"] = [OcpAuthError("Unauthorized")]
     view = job_status_view(tmp_path / "runs", tmp_path, JID)
     assert view["state"] == "running" and view["last_log_line"] is None
+
+
+def test_status_does_not_pay_the_controller_timeout_twice(tmp_path, monkeypatch):
+    """Task 14 review: a controller that does not answer cost `lab status` its timeout twice --
+    the record read, then the `last_log_line` decoration. A status read that just got
+    "unavailable" skips the decoration, and the decoration asks with a short timeout."""
+    _store, fake, _ = _seeded(tmp_path, _ocp_manifest(status=JobState.running))
+    fake.records[JID] = _record(JID, "running", segments=1, started_at=T0.isoformat())
+    fake.log_lines[JID] = ["step 7"]
+    monkeypatch.setattr(ocp_client, "default_client", lambda: fake)
+
+    fake.errors["record"] = [ControllerUnavailable("the cluster did not answer: TimeoutError")]
+    view = job_status_view(tmp_path / "runs", tmp_path, JID)
+    assert view["state"] == "running" and view["last_log_line"] is None
+    assert "logs" not in fake.calls  # not asked a second time
+
+    view = job_status_view(tmp_path / "runs", tmp_path, JID)  # it answers again
+    assert view["last_log_line"] == "step 7"
+    [timeout] = fake.log_timeouts
+    assert timeout is not None and 0 < timeout <= 5
+
+
+def test_the_last_line_timeout_reaches_the_request():
+    api = _Api(_Resp(200, b'{"lines": ["x"]}'), _Resp(200, b'{"lines": ["y"]}'))
+    c = ControllerClient(api, NS, "t")
+    assert c.logs(JID, 5, timeout=5.0) == ["x"]
+    assert api.calls[0][2]["_request_timeout"] == (5.0, 5.0)
+    assert c.logs(JID, 5) == ["y"]
+    assert api.calls[1][2]["_request_timeout"] == (10.0, 60.0)  # the ordinary bound
 
 
 def test_status_view_last_log_line_of_a_terminal_job_is_local(tmp_path, monkeypatch):

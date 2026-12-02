@@ -531,6 +531,17 @@ def test_listing_pods_forbidden_names_its_permission(rig: Rig) -> None:
         rig.client().healthz()
 
 
+def test_a_short_request_bounds_finding_the_pod_too(rig: Rig) -> None:
+    """Task 14 review: `lab status`'s `last_log_line` asks with a short timeout, but the pod
+    listing in front of the tunnel used the ordinary 60 s regardless."""
+    with pytest.raises(ControllerError):  # no such job: the point is the listing before it
+        rig.client().logs("20261202-101500-a1b2c3", 5, timeout=5.0)
+    [(_ns, kw)] = rig.kube.lists
+    assert kw["_request_timeout"] == (5.0, 5.0)
+    rig.client().healthz()
+    assert rig.kube.lists[-1][1]["_request_timeout"] == (10.0, 60.0)  # ordinary: unchanged
+
+
 def test_a_replaced_controller_pod_is_found_again(rig: Rig) -> None:
     """The pod name is cached per client; when that pod is gone (a rollout), list once more."""
     rig.kube.pods = [[_pod(POD)], [_pod("lab-controller-new-x1")]]
