@@ -22,3 +22,6 @@ LAB_OCP_NAMESPACE=
 LAB_OCP_STORAGE_CLASS=
 # LAB_OCP_IMAGE=
 # LAB_OCP_INDEX_URL=
+# How the laptop reaches the controller: portforward (default; needs pods/portforward) or
+# proxy (the API server's service proxy; needs services/proxy and pod-IP reachability).
+# LAB_OCP_TRANSPORT=portforward

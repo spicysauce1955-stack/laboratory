@@ -1,18 +1,27 @@
 """The laptop's client for the in-cluster controller's HTTP API (:mod:`lab.openshift.server`).
 
-Requests go through the Kubernetes API server's **service proxy** with the researcher's own
-kubeconfig credentials — there is no Route or Ingress — and carry the controller's shared token
-in ``X-Lab-Token`` (read once per process from Secret ``lab-controller-token``). The generated
-``connect_*_service_proxy`` methods cannot carry a request body, so every call goes through
-``ApiClient.call_api`` with ``_preload_content=False`` and is decoded here.
+There is no Route or Ingress: requests travel over a :class:`Transport` with the researcher's own
+kubeconfig credentials, and carry the controller's shared token in ``X-Lab-Token`` (read once per
+process from Secret ``lab-controller-token``). ``LAB_OCP_TRANSPORT`` picks the transport:
 
-Errors come back as three :class:`~lab.core.LabError` kinds the backend acts on differently:
+* ``portforward`` (default) -- :class:`PortForwardTransport`: a ``pods/portforward`` tunnel to the
+  Running ``app=lab-controller`` pod, HTTP/1.1 spoken over the forwarded socket. It goes API
+  server -> kubelet -> the pod's network namespace, so it works where the API server cannot reach
+  pod IPs (a hosted control plane; a NetworkPolicy) -- the case that made it the default.
+* ``proxy`` -- :class:`ProxyTransport`: the API server's **service proxy**. The generated
+  ``connect_*_service_proxy`` methods cannot carry a request body, so it goes through
+  ``ApiClient.call_api`` with ``_preload_content=False``.
+
+Errors come back as three :class:`~lab.core.LabError` kinds the backend acts on differently, the
+same over either transport:
 
 * :class:`OcpAuthError` -- the API server refused us (401/403: the ``oc login`` token expired, or
-  the user lacks ``services/proxy``), or the controller refused the lab token. Always names
-  ``oc login``. A one-shot ``lab status`` reports it; ``lab wait`` treats it as "no news yet".
+  the user lacks ``services/proxy`` / ``pods/portforward``), or the controller refused the lab
+  token. Always names ``oc login``. A one-shot ``lab status`` reports it; ``lab wait`` treats it
+  as "no news yet".
 * :class:`ControllerUnavailable` -- the proxy answered 502/503/504, the ``lab-controller``
-  Service does not exist, or there was no answer at all. Status falls back to the recorded state.
+  Service or a Ready pod does not exist, a tunnel would not open or broke, or there was no answer
+  at all. Status falls back to the recorded state.
 * :class:`ControllerError` -- the controller answered with any other error (``status`` set).
 
 Like :mod:`lab.openshift.kube`, this module imports ``kubernetes`` only **inside function
@@ -23,15 +32,18 @@ an exception message, and never written anywhere.
 from __future__ import annotations
 
 import base64
+import http.client
 import json
 import os
+import re
 import tempfile
+import threading
 import time
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal, NamedTuple
-from urllib.parse import quote
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple, Protocol, TypeVar, cast
+from urllib.parse import parse_qsl, quote, urlencode
 
 from lab.core import LabError
 
@@ -47,9 +59,18 @@ CANCEL_CONFIGMAP = "lab-cancel"
 MAX_BUNDLE_BYTES = 512 << 20
 #: ``/logs?tail=`` is clamped to this by the controller; it is what "the whole log" can mean.
 MAX_LOG_TAIL = 100_000
-_TIMEOUT = (10.0, 60.0)  # (connect, read) seconds for an ordinary request
-_TRANSFER_TIMEOUT = (10.0, 900.0)  # bundle uploads and file downloads
+_TIMEOUT = 60.0  # read timeout (s) of an ordinary request
+_TRANSFER_TIMEOUT = 900.0  # bundle uploads and file downloads
+_CONNECT_TIMEOUT = 10.0  # the TCP connect to the API server (proxy; the pod listing)
+#: Bound on opening a port-forward (TLS + upgrade, the API server dialling the kubelet).
+_OPEN_TIMEOUT = 30.0
+#: How long closing a tunnel waits for kubernetes' proxy thread to finish the websocket close.
+_REAP_TIMEOUT = 5.0
 _CHUNK = 1 << 20
+#: ``LAB_OCP_TRANSPORT`` values; the first is the default.
+TRANSPORTS = ("portforward", "proxy")
+CONTROLLER_SELECTOR = "app=lab-controller"
+_NO_POD_HINT = "run `lab openshift setup` / check `oc get pods`"
 
 ReleaseOutcome = Literal["confirmed", "failed", "unknown"]
 
@@ -84,15 +105,30 @@ class CancelResult(NamedTuple):
 # ---------------------------------------------------------------- error mapping
 
 
+def _chain(exc: BaseException) -> list[BaseException]:
+    """``exc`` and what it was raised from or while handling, outermost first."""
+    out: list[BaseException] = []
+    cur: BaseException | None = exc
+    while cur is not None and len(out) < 8 and all(cur is not e for e in out):
+        out.append(cur)
+        cur = cur.__cause__ or cur.__context__
+    return out
+
+
 def _is_transport_error(exc: BaseException) -> bool:
-    """No HTTP answer at all: a socket/TLS/pool failure, or the client's status-0 ApiException."""
+    """No HTTP answer at all: a socket/TLS/pool failure, or the client's status-0 ApiException.
+
+    kubernetes (36) wraps a TLS or websocket failure as ``ApiException(status=0, reason=...)``
+    and then ``ApiClient.__call_api`` trips over that exception's empty body, so what reaches us
+    is an ``AttributeError`` raised while handling it: the ApiException is looked for along the
+    chain."""
     if isinstance(exc, (OSError, TimeoutError)):
         return True
     root = type(exc).__module__.split(".")[0]
     if root in ("urllib3", "http", "ssl", "socket", "requests"):
         return True
-    status = getattr(exc, "status", None)
-    return type(exc).__name__ == "ApiException" and not status
+    return any(type(e).__name__ == "ApiException" and not getattr(e, "status", None)
+               for e in _chain(exc))
 
 
 def _body_json(raw: Any) -> Any:
@@ -156,24 +192,472 @@ def _kube_call_error(exc: BaseException, what: str, *, needs: str) -> LabError:
     return LabError(f"{what} failed: {type(exc).__name__}: {exc}")
 
 
+# ---------------------------------------------------------------- transports
+
+_T = TypeVar("_T")
+
+
+class Response(Protocol):
+    """The controller's answer, whatever its status. ``read``/``stream`` consume the body;
+    ``close`` (idempotent) releases the response and whatever carried it, and callers call it in
+    a ``finally`` -- also when the body was not read to the end."""
+
+    status: int
+    reason: str
+    headers: Mapping[str, str]
+
+    def read(self) -> bytes: ...
+
+    def stream(self, chunk: int) -> Iterator[bytes]: ...
+
+    def close(self) -> None: ...
+
+
+class Transport(Protocol):
+    """How a request reaches the controller. ``path`` is controller-relative (``/v1/jobs/<id>``),
+    query string included. Any HTTP answer from the controller comes back as a
+    :class:`Response`; a :class:`~lab.core.LabError` raised here is the transport's own verdict;
+    any other exception means "no answer" and is classified by :class:`ControllerClient` (an
+    API-server refusal through :meth:`permission`)."""
+
+    def request(
+        self,
+        method: str,
+        path: str,
+        *,
+        body: bytes | None = None,
+        headers: dict[str, str] | None = None,
+        timeout: float = 60.0,
+    ) -> Response: ...
+
+    def permission(self, method: str) -> str:
+        """The RBAC permission a request with ``method`` needs, as a 403 should name it."""
+        ...
+
+
+def _close_quietly(*things: Any) -> None:
+    for thing in things:
+        close = getattr(thing, "close", None)
+        if callable(close):
+            try:
+                close()
+            except Exception:  # noqa: BLE001 — releasing is best-effort; nothing to report
+                pass
+
+
+class _ProxyResponse:
+    """A urllib3 response from ``call_api(..., _preload_content=False)``."""
+
+    def __init__(self, raw: Any) -> None:
+        self._raw = raw
+        self.status = int(getattr(raw, "status", 200) or 200)
+        self.reason = str(getattr(raw, "reason", "") or "")
+        self.headers: Mapping[str, str] = dict(getattr(raw, "headers", None) or {})
+
+    def read(self) -> bytes:
+        data = self._raw.data
+        return data.encode() if isinstance(data, str) else bytes(data or b"")
+
+    def stream(self, chunk: int) -> Iterator[bytes]:
+        return iter(self._raw.stream(chunk))
+
+    def close(self) -> None:
+        _release(self._raw)
+
+
+class ProxyTransport:
+    """Through the API server's service proxy (``LAB_OCP_TRANSPORT=proxy``): needs
+    ``services/proxy`` and an API server that can reach pod IPs."""
+
+    def __init__(self, api: Any, namespace: str) -> None:
+        self.api = api
+        self.namespace = namespace
+
+    def permission(self, method: str) -> str:
+        # The RBAC verb the API server checks on the proxy subresource for this HTTP method.
+        return f"{'update' if method == 'PUT' else method.lower()} on services/proxy"
+
+    def request(
+        self,
+        method: str,
+        path: str,
+        *,
+        body: bytes | None = None,
+        headers: dict[str, str] | None = None,
+        timeout: float = 60.0,
+    ) -> Response:
+        resource, _, qs = path.partition("?")
+        header_params = dict(headers or {})
+        payload: Any = body
+        if body is not None and "json" in header_params.get("Content-Type", "").lower():
+            payload = json.loads(body)  # call_api serialises a JSON body itself
+        raw = self.api.call_api(
+            f"/api/v1/namespaces/{quote(self.namespace, safe='')}/services/"
+            f"http:{SERVICE}:{PORT}/proxy{resource}",
+            method,
+            query_params=parse_qsl(qs, keep_blank_values=True),
+            header_params=header_params,
+            body=payload,
+            auth_settings=["BearerToken"],
+            _preload_content=False,
+            _request_timeout=(min(_CONNECT_TIMEOUT, timeout), timeout),
+        )
+        return _ProxyResponse(raw)
+
+
+def _proxy_thread(tunnel: Any) -> threading.Thread | None:
+    """The thread running ``tunnel``'s proxy loop; kubernetes keeps no handle to it, so it is
+    found by its target (a bound method of this very PortForward)."""
+    for t in threading.enumerate():
+        if getattr(getattr(t, "_target", None), "__self__", None) is tunnel:
+            return t
+    return None
+
+
+def _close_tunnel(tunnel: Any) -> None:
+    """Close a port-forward *completely*.
+
+    ``PortForward.close`` closes only our end of its socket pair; its proxy thread then closes
+    the websocket -- unless the far end closed first (it does, after ``Connection: close``), in
+    which case the thread just exits and leaves the websocket's TLS socket open in a reference
+    cycle until some later GC pass. So: close our end, let the proxy thread finish (at most
+    websocket-client's 3 s close handshake), then shut the websocket down if it is still open.
+    """
+    _close_quietly(tunnel)
+    proxy = _proxy_thread(tunnel)
+    if proxy is not None and proxy is not threading.current_thread():
+        proxy.join(_REAP_TIMEOUT)
+        if proxy.is_alive():
+            return  # still mid-close: never pull the socket out from under it
+    shutdown = getattr(getattr(tunnel, "websocket", None), "shutdown", None)
+    if callable(shutdown):
+        try:
+            shutdown()  # idempotent; a no-op when the proxy thread already closed it
+        except Exception:  # noqa: BLE001 — best-effort, like every release here
+            pass
+
+
+class _TunnelResponse:
+    """An ``http.client`` response read off a port-forward; owns the connection and the tunnel.
+
+    ``read(amt)`` in ``http.client`` ends a short Content-Length body *silently*, so
+    :meth:`stream` checks the length itself: a cut-off download is an error, never a short file.
+    """
+
+    def __init__(self, resp: http.client.HTTPResponse, conn: http.client.HTTPConnection,
+                 tunnel: Any) -> None:
+        self._resp = resp
+        self._conn = conn
+        self._tunnel = tunnel
+        self._closed = False
+        self.status = int(resp.status)
+        self.reason = str(resp.reason or "")
+        self.headers: Mapping[str, str] = {k.lower(): v for k, v in resp.getheaders()}
+
+    def read(self) -> bytes:
+        try:
+            return self._resp.read()  # no amt: a short body raises IncompleteRead
+        finally:
+            self.close()
+
+    def stream(self, chunk: int) -> Iterator[bytes]:
+        try:
+            while data := self._resp.read(chunk):
+                yield data
+            if self._resp.length:  # EOF with bytes still owed
+                raise http.client.IncompleteRead(b"", self._resp.length)
+        finally:
+            self.close()
+
+    def close(self) -> None:
+        if not self._closed:
+            self._closed = True
+            _close_quietly(self._resp, self._conn)
+            _close_tunnel(self._tunnel)
+
+
+def _bounded(fn: Callable[[], _T], timeout: float, *, discard: Callable[[_T], None]) -> _T:
+    """``fn()`` on a daemon thread, given up on after ``timeout`` s (:class:`TimeoutError`).
+
+    ``kubernetes.stream``'s port-forward builds its WebSocket with no timeout at all, so an API
+    server that accepts the connection and never answers the upgrade (a VPN dropping mid-
+    handshake) would otherwise hang the caller -- ``lab wait`` included -- forever. A result that
+    arrives after we gave up is ``discard``-ed on that thread, so abandoning it leaks nothing.
+    """
+    lock = threading.Lock()
+    done = threading.Event()
+    box: dict[str, Any] = {}
+
+    def run() -> None:
+        try:
+            out = fn()
+        except BaseException as exc:  # noqa: BLE001 — handed to the caller below
+            with lock:
+                box["exc"] = exc
+            done.set()
+            return
+        with lock:
+            late = bool(box.get("abandoned"))
+            if not late:
+                box["out"] = out
+        if late:
+            try:
+                discard(out)
+            except Exception:  # noqa: BLE001 — nobody is left to tell
+                pass
+        done.set()
+
+    threading.Thread(target=run, name="lab-ocp-portforward-open", daemon=True).start()
+    done.wait(timeout)
+    with lock:
+        if "out" in box:
+            return cast(_T, box["out"])
+        if "exc" in box:
+            raise box["exc"]
+        box["abandoned"] = True
+    raise TimeoutError(f"no answer within {timeout:g}s")
+
+
+_HANDSHAKE = re.compile(r"Handshake status (\d{3})")
+
+
+def _open_failure(exc: BaseException) -> tuple[int | None, str]:
+    """(HTTP status, reason text) of a failed port-forward open.
+
+    ``portforward_call`` wraps every failure as ``ApiException(status=0, reason=str(error))``,
+    so a refused upgrade's status lives only in that text (``Handshake status 403 ...``); and
+    what reaches us is an ``AttributeError`` raised while handling it (see
+    :func:`_is_transport_error`). Both are read off the chain."""
+    status: int | None = None
+    reason = ""
+    for e in _chain(exc):
+        for attr in ("status", "status_code"):  # ApiException; websocket-client's own
+            v = getattr(e, attr, None)
+            if status is None and isinstance(v, int) and not isinstance(v, bool) and v > 0:
+                status = v
+        r = getattr(e, "reason", None)
+        if not reason and isinstance(r, str):
+            reason = r
+    if status is None and (m := _HANDSHAKE.search(reason)):
+        status = int(m.group(1))
+    return status, reason
+
+
+def _failure_detail(reason: str) -> str:
+    """A short cause for a failed handshake: the status line plus the API server's ``message``,
+    or the underlying error's text (an errno, a TLS failure). Response headers are dropped."""
+    parts = reason.split(" -+-+- ")  # websocket-client: "<status> -+-+- <headers> -+-+- <body>"
+    detail = parts[0]
+    if len(parts) >= 3:
+        body = _body_json(parts[-1])
+        if isinstance(body, dict) and body.get("message"):
+            detail = f"{detail}: {body['message']}"
+    return detail[:300]
+
+
+def _pod_ready(pod: Any) -> bool:
+    """Running, not being deleted, and every container ready."""
+    meta, status = getattr(pod, "metadata", None), getattr(pod, "status", None)
+    if getattr(meta, "deletion_timestamp", None) or getattr(status, "phase", None) != "Running":
+        return False
+    containers = getattr(status, "container_statuses", None) or []
+    return bool(containers) and all(getattr(c, "ready", False) for c in containers)
+
+
+def _exchange(conn: http.client.HTTPConnection, method: str, path: str, body: bytes | None,
+              headers: dict[str, str]) -> http.client.HTTPResponse:
+    """One HTTP/1.1 request; the body goes with a Content-Length, written in ``_CHUNK`` pieces."""
+    conn.putrequest(method, path, skip_accept_encoding=True)
+    for name, value in headers.items():
+        conn.putheader(name, value)
+    conn.putheader("Connection", "close")
+    if body is not None:
+        conn.putheader("Content-Length", str(len(body)))
+    try:
+        conn.endheaders()
+        view = memoryview(body or b"")
+        for i in range(0, len(view), _CHUNK):
+            conn.send(view[i:i + _CHUNK])
+    except (BrokenPipeError, ConnectionResetError):
+        # The controller answers some refusals (409, 413) and closes before reading the body:
+        # its answer may already be here.
+        try:
+            return conn.getresponse()
+        except Exception:  # noqa: BLE001 — no answer after all: the write error stands
+            pass
+        raise
+    return conn.getresponse()
+
+
+class PortForwardTransport:
+    """Through a ``pods/portforward`` tunnel to the Running controller pod (the default).
+
+    API server -> kubelet -> the pod's network namespace: independent of whether the API server
+    can route to pod IPs, and of NetworkPolicy. Needs ``list`` on pods and ``create`` on
+    ``pods/portforward``. Each request opens its own tunnel and sends ``Connection: close`` --
+    one websocket handshake per request (TLS + upgrade + the kubelet dial, a few round trips),
+    which is noise next to ``lab``'s request rates and keeps a dead tunnel from ever being
+    reused. The pod's name is looked up once per transport and listed again, once, when a
+    tunnel to it will not open (a rollout replaced it).
+    """
+
+    def __init__(self, api: Any, namespace: str, *, selector: str = CONTROLLER_SELECTOR,
+                 port: int = PORT) -> None:
+        self.api = api
+        self.namespace = namespace
+        self.selector = selector
+        self.port = port
+        self._pod: str | None = None
+
+    def permission(self, method: str) -> str:
+        return "create on pods/portforward"
+
+    def request(
+        self,
+        method: str,
+        path: str,
+        *,
+        body: bytes | None = None,
+        headers: dict[str, str] | None = None,
+        timeout: float = 60.0,
+    ) -> Response:
+        tunnel = self._open(timeout)
+        conn: http.client.HTTPConnection | None = None
+        try:
+            sock = tunnel.socket(self.port)
+            sock.settimeout(timeout)
+            conn = http.client.HTTPConnection("lab-controller", self.port)  # never connects
+            conn.sock = sock
+            resp = _exchange(conn, method, path, body, dict(headers or {}))
+        except BaseException as exc:
+            _close_quietly(conn)
+            _close_tunnel(tunnel)
+            if isinstance(exc, Exception) and _is_transport_error(exc):
+                raise ControllerUnavailable(self._broke(tunnel, exc)) from None
+            raise
+        return _TunnelResponse(resp, conn, tunnel)
+
+    def _broke(self, tunnel: Any, exc: BaseException) -> str:
+        """The cause, with the kubelet's error-channel text when it sent one (``connection
+        refused``: nothing listens on the port)."""
+        try:
+            remote = tunnel.error(self.port)
+        except Exception:  # noqa: BLE001
+            remote = None
+        why = f"{type(exc).__name__}: {str(remote)[:200]}" if remote else type(exc).__name__
+        return f"the port-forward to the lab controller broke ({why})"
+
+    def _open(self, timeout: float) -> Any:
+        cached = self._pod
+        if cached is not None:
+            try:
+                return self._connect(cached, timeout)
+            except ControllerUnavailable:
+                self._pod = None  # the pod may have been replaced: look it up again, once
+        pod = self._find_pod()
+        tunnel = self._connect(pod, timeout)
+        self._pod = pod
+        return tunnel
+
+    def _find_pod(self) -> str:
+        from kubernetes import client
+
+        try:
+            listed = client.CoreV1Api(self.api).list_namespaced_pod(
+                self.namespace, label_selector=self.selector,
+                _request_timeout=(_CONNECT_TIMEOUT, _TIMEOUT))
+        except Exception as exc:  # noqa: BLE001 — mapped; never a controller-level answer
+            err = _kube_call_error(exc, "finding the lab-controller pod", needs="list on pods")
+            if isinstance(err, OcpAuthError):
+                raise err from None
+            raise ControllerUnavailable(str(err)) from None
+        ready = sorted(str(name) for p in (getattr(listed, "items", None) or [])
+                       if _pod_ready(p) and (name := getattr(p.metadata, "name", None)))
+        if not ready:
+            raise ControllerUnavailable(
+                f"no running lab-controller pod in {self.namespace} — {_NO_POD_HINT}")
+        return ready[0]
+
+    def _connect(self, pod: str, timeout: float) -> Any:
+        from kubernetes import client
+        from kubernetes.stream import portforward
+
+        def open_tunnel() -> Any:
+            # A throwaway ApiClient on the same configuration (same credentials):
+            # kubernetes.stream swaps the client's ``request`` for the length of the handshake,
+            # which would hijack any other call made on a shared one meanwhile.
+            core = client.CoreV1Api(client.ApiClient(configuration=self.api.configuration))
+            return portforward(core.connect_get_namespaced_pod_portforward, pod, self.namespace,
+                               ports=str(self.port))
+
+        limit = min(timeout, _OPEN_TIMEOUT)
+        try:
+            return _bounded(open_tunnel, limit, discard=_close_tunnel)
+        except Exception as exc:  # noqa: BLE001 — classified below
+            raise self._open_error(exc, pod, limit) from None
+
+    def _open_error(self, exc: BaseException, pod: str, limit: float) -> LabError:
+        if isinstance(exc, LabError):
+            return exc
+        status, reason = _open_failure(exc)
+        if status == 401:
+            return OcpAuthError("the cluster refused the port-forward to the lab controller "
+                                "(HTTP 401) -- your login is missing or has expired")
+        if status == 403:
+            return OcpAuthError(
+                "the cluster forbade the port-forward to the lab controller (HTTP 403) -- you "
+                f"need create on pods/portforward in namespace {self.namespace}")
+        if isinstance(exc, TimeoutError):
+            why = f"no answer within {limit:g}s"
+        elif reason:  # ApiException: a refused handshake, or the socket/TLS error's own text
+            why = _failure_detail(reason)
+            if status and not why.startswith("Handshake status"):
+                why = f"HTTP {status} {why}"
+        else:
+            why = f"{type(exc).__name__}: {str(exc)[:200]}" if str(exc) else type(exc).__name__
+        return ControllerUnavailable(
+            f"could not open a port-forward to the lab controller pod {pod} ({why})")
+
+
+def transport_kind() -> str:
+    """``LAB_OCP_TRANSPORT``: ``portforward`` (the default) or ``proxy``."""
+    raw = (os.environ.get("LAB_OCP_TRANSPORT") or "").strip()
+    kind = raw.lower() or TRANSPORTS[0]
+    if kind not in TRANSPORTS:
+        raise LabError(f"LAB_OCP_TRANSPORT={raw[:40]!r} is not a transport: use portforward "
+                       "(the default: a pods/portforward tunnel) or proxy (the API server's "
+                       "service proxy)")
+    return kind
+
+
+def make_transport(api: Any, namespace: str, kind: str | None = None) -> Transport:
+    """The transport ``LAB_OCP_TRANSPORT`` names (``kind`` overrides it), over ``api``."""
+    kind = kind or transport_kind()
+    if kind == "proxy":
+        return ProxyTransport(api, namespace)
+    return PortForwardTransport(api, namespace)
+
+
 # ---------------------------------------------------------------- the client
 
 
 class ControllerClient:
-    """One method per controller route. ``api`` is a ``kubernetes.client.ApiClient`` (or a test
-    stand-in with the same ``call_api``)."""
+    """One method per controller route, over a :class:`Transport`. ``api`` is a
+    ``kubernetes.client.ApiClient`` (or a test stand-in). Without a ``transport`` it uses the
+    service proxy, as it always did; :func:`default_client` and :func:`controller_client` pass
+    the one ``LAB_OCP_TRANSPORT`` picks."""
 
-    def __init__(self, api: Any, namespace: str, token: str) -> None:
+    def __init__(self, api: Any, namespace: str, token: str, *,
+                 transport: Transport | None = None) -> None:
         self.api = api
         self.namespace = namespace
         self._token = token
+        self.transport: Transport = (transport if transport is not None
+                                     else ProxyTransport(api, namespace))
 
     def __repr__(self) -> str:  # never the token
-        return f"ControllerClient(namespace={self.namespace!r})"
-
-    def _proxy_path(self, path: str) -> str:
-        return (f"/api/v1/namespaces/{quote(self.namespace, safe='')}/services/"
-                f"http:{SERVICE}:{PORT}/proxy/{path}")
+        return (f"ControllerClient(namespace={self.namespace!r}, "
+                f"transport={type(self.transport).__name__})")
 
     def _call(
         self,
@@ -182,45 +666,45 @@ class ControllerClient:
         *,
         what: str,
         query: list[tuple[str, str]] | None = None,
-        body: Any = None,
+        body: bytes | None = None,
         content_type: str | None = None,
-        timeout: tuple[float, float] = _TIMEOUT,
-    ) -> Any:
-        """One request; returns the raw (unread) response on 2xx, raises our error kinds."""
+        timeout: float = _TIMEOUT,
+    ) -> Response:
+        """One request; returns the (unread) response on 2xx, raises our error kinds."""
         headers = {"X-Lab-Token": self._token, "Accept": "application/json"}
-        # The RBAC verb the API server checks on the proxy subresource for this HTTP method.
-        needs = f"{'update' if method == 'PUT' else method.lower()} on services/proxy"
+        needs = self.transport.permission(method)
         if content_type is not None:
             headers["Content-Type"] = content_type
+        target = f"/{path}?{urlencode(query)}" if query else f"/{path}"
         try:
-            resp = self.api.call_api(
-                self._proxy_path(path),
-                method,
-                query_params=query or [],
-                header_params=headers,
-                body=body,
-                auth_settings=["BearerToken"],
-                _preload_content=False,
-                _request_timeout=timeout,
-            )
+            resp = self.transport.request(method, target, body=body, headers=headers,
+                                          timeout=timeout)
+        except (OcpAuthError, ControllerUnavailable) as exc:  # the transport's own verdict
+            raise type(exc)(f"{what}: {exc}") from None
+        except LabError:
+            raise
         except Exception as exc:  # noqa: BLE001 — mapped below; never re-raised raw
             raise _kube_call_error(exc, what, needs=needs) from None
-        status = int(getattr(resp, "status", 200) or 200)
+        status = resp.status
         if not 200 <= status < 300:
-            raw = getattr(resp, "data", None)
-            _release(resp)
-            raise _error_from(status, raw, "", what, needs=needs)
+            try:
+                raw: bytes | None = resp.read()
+            except Exception:  # noqa: BLE001 — the status alone still says what happened
+                raw = None
+            finally:
+                resp.close()
+            raise _error_from(status, raw, resp.reason, what, needs=needs)
         return resp
 
     def _json(self, method: str, path: str, *, what: str, **kw: Any) -> Any:
         resp = self._call(method, path, what=what, **kw)
         try:
-            raw = resp.data
+            raw = resp.read()
         except Exception as exc:  # noqa: BLE001 — a body cut off mid-read is no answer
             raise ControllerUnavailable(f"{what}: the reply was cut off "
                                         f"({type(exc).__name__})") from None
         finally:
-            _release(resp)
+            resp.close()
         if not raw:
             return None
         data = _body_json(raw)
@@ -237,9 +721,9 @@ class ControllerClient:
     def upload_bundle(self, job_id: str, data: bytes) -> None:
         """``PUT /v1/jobs/{id}/bundle`` with a Content-Length (the controller refuses chunked).
 
-        The kubernetes client cannot send a file object through ``call_api``, so the bundle is
-        sent from memory; it is capped at :data:`MAX_BUNDLE_BYTES` here, before anything is sent,
-        and the controller streams it to its volume. The controller may answer 409 (the job id
+        The bundle is sent from memory (the proxy's ``call_api`` cannot send a file object); it
+        is capped at :data:`MAX_BUNDLE_BYTES` here, before anything is sent, and the controller
+        streams it to its volume. The controller may answer 409 (the job id
         exists) before reading the body, which can reach us as a connection reset: so a
         transport failure re-reads the job — present means 409, absent means a real network
         blip, retried once.
@@ -273,7 +757,7 @@ class ControllerClient:
         """``PUT /v1/jobs/{id}/spec`` -- accepts the job (201)."""
         self._json("PUT", f"v1/jobs/{spec.job_id}/spec",
                    what=f"submitting the spec of {spec.job_id}",
-                   body=spec.model_dump(mode="json"), content_type="application/json")
+                   body=spec.model_dump_json().encode(), content_type="application/json")
 
     def record(self, job_id: str) -> dict[str, Any]:
         out: dict[str, Any] = self._json("GET", f"v1/jobs/{job_id}",
@@ -342,7 +826,7 @@ class ControllerClient:
                     os.unlink(tmp)
                 except OSError:
                     pass
-            _release(resp)
+            resp.close()  # also when the body was not read to the end
 
     def schedule(self) -> dict[str, Any]:
         out: dict[str, Any] = self._json("GET", "v1/schedule", what="reading the window schedule")
@@ -367,7 +851,7 @@ class ControllerClient:
         return out
 
 
-def _stream(resp: Any, what: str) -> Iterable[bytes]:
+def _stream(resp: Response, what: str) -> Iterable[bytes]:
     """The response body in chunks; a transfer that breaks is :class:`ControllerUnavailable`."""
     chunks = iter(resp.stream(_CHUNK))
     while True:
@@ -474,15 +958,19 @@ def read_token(api: Any, namespace: str) -> str:
 
 
 def controller_client(api: Any, namespace: str) -> ControllerClient:
-    """A client for ``namespace`` over an already-built ``api``; the token is read from its
-    Secret (uncached; the operator commands call this once)."""
-    return ControllerClient(api, namespace, read_token(api, namespace))
+    """A client for ``namespace`` over an already-built ``api``, on the transport
+    ``LAB_OCP_TRANSPORT`` picks; the token is read from its Secret (uncached; the operator
+    commands call this once)."""
+    transport = make_transport(api, namespace)  # a bad LAB_OCP_TRANSPORT fails before any call
+    return ControllerClient(api, namespace, read_token(api, namespace), transport=transport)
 
 
 def default_client() -> ControllerClient:
     """A client over the researcher's kubeconfig (``LAB_OCP_CONTEXT``, else the current one) and
-    namespace (``LAB_OCP_NAMESPACE``, else the context's). The controller token is read from its
-    Secret once per process and cached; it is never logged."""
+    namespace (``LAB_OCP_NAMESPACE``, else the context's), on the transport ``LAB_OCP_TRANSPORT``
+    picks (default: port-forward). The controller token is read from its Secret once per process
+    and cached; it is never logged."""
+    kind = transport_kind()  # a bad value fails before the kubeconfig is even read
     context = ocp_context()
     api = _api(context)
     namespace = ocp_namespace(context)
@@ -490,7 +978,8 @@ def default_client() -> ControllerClient:
     token = _TOKENS.get(key)
     if token is None:
         token = _TOKENS[key] = read_token(api, namespace)
-    return ControllerClient(api, namespace, token)
+    return ControllerClient(api, namespace, token,
+                            transport=make_transport(api, namespace, kind))
 
 
 # ---------------------------------------------------------------- cancel

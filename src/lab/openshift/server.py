@@ -1,5 +1,6 @@
-"""The controller's HTTP API (port 8080), reached from the laptop through the Kubernetes API
-server's service proxy -- there is no Route or Ingress.
+"""The controller's HTTP API (port 8080), reached from the laptop through a ``pods/portforward``
+tunnel to this pod (or, with ``LAB_OCP_TRANSPORT=proxy``, the API server's service proxy) --
+there is no Route or Ingress. See :mod:`lab.openshift.client`.
 
 Anything inside the cluster network can reach a ClusterIP Service directly, bypassing Kubernetes
 auth, so every route except ``/healthz`` requires the shared token (``X-Lab-Token``, constant-time
@@ -7,7 +8,8 @@ compare), and file access is confined to a job's own ``run/`` (and, where allowe
 directory: path traversal here would read other users' results or the controller's own files.
 
 The token is never logged or echoed: ``log_message`` keeps only the request line, and error bodies
-are built from our own text. Stdlib server only.
+are built from our own text. A successful ``/healthz`` is not logged at all: the readiness probe
+asks every few seconds. Stdlib server only.
 """
 
 from __future__ import annotations
@@ -146,6 +148,14 @@ def make_server(
         def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
             # The request line only -- never headers, which carry the token.
             sys.stderr.write(f"lab-controller http: {self.address_string()} {format % args}\n")
+
+        def log_request(self, code: int | str = "-", size: int | str = "-") -> None:
+            # The readiness probe asks every few seconds; a line each buried everything else. A
+            # health check that fails still logs (a non-2xx here, and log_error).
+            if (isinstance(code, int) and 200 <= code < 300
+                    and urlsplit(getattr(self, "path", "")).path == "/healthz"):
+                return
+            super().log_request(code, size)
 
         def _send(self, status: int, body: bytes, ctype: str = "application/json") -> None:
             self.send_response(status)

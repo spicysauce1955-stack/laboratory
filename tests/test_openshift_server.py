@@ -123,6 +123,21 @@ def test_token_never_echoed(rig: Rig) -> None:
         assert "error" in r.json()
 
 
+def test_healthz_requests_not_logged(rig: Rig, capsys: pytest.CaptureFixture[str]) -> None:
+    """The readiness probe hits /healthz every few seconds; a line each buried the real log."""
+    capsys.readouterr()
+    for _ in range(3):
+        assert rig.get("/healthz", token=None).status == 200
+    assert rig.get("/healthz?probe=1", token=None).status == 200
+    assert "healthz" not in capsys.readouterr().err
+    assert rig.get("/v1/schedule").status == 200
+    assert rig.get("/v1/storage", token="wrong").status == 401
+    err = capsys.readouterr().err
+    assert '"GET /v1/schedule HTTP/1.1" 200' in err
+    assert '"GET /v1/storage HTTP/1.1" 401' in err  # refusals still log
+    assert TOKEN not in err and "wrong" not in err
+
+
 def test_upload_then_spec_creates_queued_record(
         rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(rig.store, "free_bytes", lambda: 123456789)
