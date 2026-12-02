@@ -76,6 +76,7 @@ class World:
         self.nodes: list[tuple[str, int]] | BaseException = [("NVIDIA-H100-80GB-HBM3", 8)]
         self.quotas: list[dict[str, Any]] | BaseException = []
         self.pvcs: dict[str, tuple[str, list[str]]] = {}
+        self.secrets: dict[str, bool | BaseException] = {}  # name -> exists, or the error
         self.controller = FakeController()
         self.reads: list[str] = []
 
@@ -109,6 +110,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(ocp, "gpu_nodes", lambda conn: give(w.nodes))
     monkeypatch.setattr(ocp, "namespace_quotas", lambda conn: give(w.quotas))
     monkeypatch.setattr(ocp, "pvc_phase", pvc_phase)
+    monkeypatch.setattr(ocp, "secret_exists",
+                        lambda conn, name: give(w.secrets.get(name, False)))
     monkeypatch.setattr(ocp, "controller_for", lambda conn: w.controller)
     monkeypatch.delenv("LAB_OCP_TRANSPORT", raising=False)
     return w
@@ -344,11 +347,11 @@ def test_quota_none_is_ok(world: World) -> None:
 def test_registry_order_quick_and_cache_sets() -> None:
     names = [n for n, _ in checks.OPENSHIFT_CHECKS]
     assert names == ["ocp_login", "ocp_rights", "ocp_controller", "ocp_schedule", "ocp_quota",
-                     "ocp_storage", "ocp_gpu", "ocp_mounts", "ocp_egress"]
+                     "ocp_storage", "ocp_gpu", "ocp_mounts", "ocp_secrets", "ocp_egress"]
     assert "ocp_rights" not in QUICK_CHECKS and "ocp_egress" not in QUICK_CHECKS
     assert {"ocp_login", "ocp_controller", "ocp_schedule", "ocp_quota", "ocp_storage",
-            "ocp_gpu", "ocp_mounts"} <= set(QUICK_CHECKS)
-    assert {"ocp_schedule", "ocp_quota"} <= _NEVER_CACHE
+            "ocp_gpu", "ocp_mounts", "ocp_secrets"} <= set(QUICK_CHECKS)
+    assert {"ocp_schedule", "ocp_quota", "ocp_secrets"} <= _NEVER_CACHE
     assert {"ocp_schedule", "ocp_quota", "ocp_gpu", "ocp_mounts"} <= _SHAPE_DEPENDENT
     assert validate_doctor_cloud("openshift") == "openshift"
 
@@ -356,7 +359,7 @@ def test_registry_order_quick_and_cache_sets() -> None:
 def test_run_checks_quick_skips_rights_and_egress(world: World, tmp_path: Path) -> None:
     out = run_checks("openshift", _res("H100:1"), home=tmp_path, quick=True)
     assert [r.name for r in out] == ["ocp_login", "ocp_controller", "ocp_schedule", "ocp_quota",
-                                     "ocp_storage", "ocp_gpu", "ocp_mounts"]
+                                     "ocp_storage", "ocp_gpu", "ocp_mounts", "ocp_secrets"]
     assert all(r.status == "ok" for r in out), out
 
 
@@ -413,7 +416,7 @@ def test_doctor_mcp_matches_cli_for_openshift(world: World, tmp_path: Path,
 
     out = asyncio.run(go())
     assert out["cloud"] == "openshift" and out["ok"] is True
-    assert len(out["checks"]) == 9
+    assert len(out["checks"]) == len(checks.OPENSHIFT_CHECKS) == 10
 
 
 class _NoUpload:
@@ -559,3 +562,89 @@ def test_failed_controller_connection_is_tried_once(world: World,
     assert {r.name: r.status for r in out}["ocp_controller"] == "skip"
     assert {r.name: r.status for r in out}["ocp_storage"] == "skip"
     assert len(calls) == 1
+
+
+# ------------------------------------------------------------------ Task 13 fix round 1
+
+
+def _secret_res(*names: str) -> ResourceRequest:
+    return _res(openshift=OpenShiftRequest(secret_env=list(names)))
+
+
+def test_secrets_check_fails_for_a_missing_secret_and_skips_when_unreadable(world: World) -> None:
+    """C13-1: a --secret-env Secret that does not exist leaves the pod in
+    CreateContainerConfigError, holding its GPUs. Refuse before uploading anything."""
+    assert _run("ocp_secrets", _res()).status == "ok"  # none requested
+    world.secrets = {"hf-token": True}
+    assert _run("ocp_secrets", _secret_res("hf-token")).status == "ok"
+    r = _run("ocp_secrets", _secret_res("hf-token", "hf-tokn"))
+    assert r.status == "fail" and "hf-tokn" in r.detail and "hf-token" not in r.detail
+    assert NS in r.detail and "--secret-env" in (r.fix or "")
+    world.secrets = {"hf-token": OcpAuthError("the cluster forbade reading Secret hf-token")}
+    assert _run("ocp_secrets", _secret_res("hf-token")).status == "skip"  # 403: no verdict
+    world.secrets = {"hf-token": ControllerUnavailable("the cluster did not answer")}
+    assert _run("ocp_secrets", _secret_res("hf-token")).status == "skip"
+
+
+def test_submit_preflight_refuses_a_missing_secret(world: World, tmp_path: Path) -> None:
+    out = {r.name: r for r in run_checks("openshift", _secret_res("ghost"), home=tmp_path,
+                                         quick=True)}
+    assert out["ocp_secrets"].status == "fail"
+
+
+def test_secret_exists_reads_nothing_and_maps_404(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[tuple[str, str, dict[str, Any]]] = []
+    closed: list[bool] = []
+
+    class Raw:
+        def close(self) -> None:
+            closed.append(True)
+
+        def release_conn(self) -> None:
+            pass
+
+        @property
+        def data(self) -> bytes:
+            raise AssertionError("the Secret's body must never be read")
+
+    class Core:
+        reply: Any = Raw()
+
+        def read_namespaced_secret(self, name: str, ns: str, **kw: Any) -> Any:
+            calls.append((name, ns, kw))
+            if isinstance(self.reply, BaseException):
+                raise self.reply
+            return self.reply
+
+    core = Core()
+    _fake_kube(monkeypatch, core=core)
+    assert ocp.secret_exists(CONN, "hf-token") is True
+    assert calls == [("hf-token", NS, {"_preload_content": False})] and closed == [True]
+    core.reply = _api_exc(404)
+    assert ocp.secret_exists(CONN, "ghost") is False
+    core.reply = _api_exc(403)
+    with pytest.raises(OcpAuthError, match="get on secrets"):
+        ocp.secret_exists(CONN, "hf-token")
+    core.reply = _api_exc(500)
+    with pytest.raises(ControllerUnavailable):
+        ocp.secret_exists(CONN, "hf-token")
+
+
+def test_login_detail_shows_the_host_only(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    raw = ocp.Conn(api=object(), namespace=NS, context="ctx-1",
+                   host="https://alice:s3cret@api.cluster:6443/k8s/clusters/c-1?token=abc")
+    monkeypatch.setattr(ocp, "connect", lambda: raw)
+    r = _run("ocp_login", _res())
+    assert r.status == "ok" and "API server api.cluster:6443" in r.detail
+    assert "s3cret" not in r.detail and "token=" not in r.detail and "https://" not in r.detail
+
+
+def test_connect_stores_the_host_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    from types import SimpleNamespace
+
+    api = SimpleNamespace(configuration=SimpleNamespace(host="https://api.cluster:6443/"))
+    monkeypatch.setattr(ocp, "ocp_context", lambda: "ctx-1")
+    monkeypatch.setattr(ocp, "_api", lambda context: api)
+    monkeypatch.setattr(ocp, "ocp_namespace", lambda context=None: NS)
+    assert ocp.connect() == ocp.Conn(api, NS, "ctx-1", "api.cluster:6443")
+

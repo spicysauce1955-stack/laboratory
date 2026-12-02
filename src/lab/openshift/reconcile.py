@@ -16,7 +16,8 @@ An orphan is provably ours, **terminal** locally, and still has a Job. A provabl
 manifest is not terminal belongs to the controller and is left alone.
 
 Listing errors RAISE (:class:`LabError`): a leak-detection pass that swallows an error claims
-coverage it does not have. A *destroy* never raises; it reports ``confirmed|failed|unknown``
+coverage it does not have. A 401/403 raises :class:`~lab.openshift.client.OcpAuthError`, whose
+message names ``oc login``: that is how an expired login shows up. A *destroy* never raises; it reports ``confirmed|failed|unknown``
 through :func:`lab.openshift.controller.release`'s semantics.
 """
 
@@ -30,7 +31,8 @@ from typing import Any
 from lab.attribution import attribute_jobs
 from lab.core import LabError
 from lab.openshift.controller import release_detailed
-from lab.openshift.kube import KJob, KubeOps
+from lab.openshift.client import OcpAuthError
+from lab.openshift.kube import KJob, KubeError, KubeOps
 from lab.openshift.objects import runs_dir_hash
 from lab.store import TERMINAL_STATES, JobStore
 
@@ -72,6 +74,16 @@ def openshift_pass(
         return empty_report(skip_reason)
     try:
         jobs = kube.list_lab_jobs()
+    except KubeError as exc:
+        # An expired `oc login` surfaces here, not when the client is built: the token is just a
+        # string in the kubeconfig until the API server reads it. Say what fixes it.
+        if exc.status == 401:
+            raise OcpAuthError(f"could not list OpenShift segment Jobs: {exc} -- your login is "
+                               "missing or has expired") from exc
+        if exc.status == 403:
+            raise OcpAuthError(f"could not list OpenShift segment Jobs: {exc} -- you need list "
+                               "on jobs in this namespace") from exc
+        raise LabError(f"could not list OpenShift segment Jobs: {exc}") from exc
     except Exception as exc:  # noqa: BLE001 — any answer we cannot read is a blind pass
         raise LabError(f"could not list OpenShift segment Jobs: {exc}") from exc
 

@@ -25,7 +25,7 @@ from lab.models import JobState
 from lab.openshift import kube as kube_mod
 from lab.openshift.controller import Controller, TickSummary, release, run_forever
 from lab.openshift.gpus import FAMILY_PRODUCTS, GpuChoice
-from lab.openshift.kube import KPod, KubeError, job_phase, kjob_from
+from lab.openshift.kube import KPod, KubeError, PodIssue, job_phase, kjob_from
 from lab.openshift.objects import OcpJobSpec, OcpSettings, segment_job_name
 from lab.openshift.state import BundleMissing, JobExists, VolumeStore
 
@@ -1071,13 +1071,16 @@ def test_kjob_carries_labels_and_skips_non_segment_jobs() -> None:  # R4
 
 
 def test_real_cluster_clients_are_refused_in_tests(monkeypatch: pytest.MonkeyPatch) -> None:
-    for name in ("KUBECONFIG", "LAB_OCP_CONTEXT", "LAB_OCP_NAMESPACE"):
+    for name in ("LAB_OCP_CONTEXT", "LAB_OCP_NAMESPACE"):
         assert name not in os.environ
+    # Pointed at nothing, never unset: unset falls back to the developer's ~/.kube/config.
+    assert os.environ["KUBECONFIG"] and not os.path.exists(os.environ["KUBECONFIG"])
     with pytest.raises(AssertionError):
         kube_mod.real_kube_ops("ns1", in_cluster=False)
     with pytest.raises(AssertionError):
         kube_mod.api_client(in_cluster=True)
     monkeypatch.undo()  # what a careless test does: the session-wide refusal still holds
+    assert os.environ["KUBECONFIG"] and not os.path.exists(os.environ["KUBECONFIG"])
     with pytest.raises(AssertionError):
         kube_mod.real_kube_ops("ns1", in_cluster=True)
     with pytest.raises(AssertionError):
@@ -1197,7 +1200,7 @@ def test_real_pod_issue_reads_the_pod_then_the_jobs_events(monkeypatch: pytest.M
         pod("Pending", ("PodScheduled", "False", NO_GPU))])}
     calls = _stub_kubernetes(monkeypatch, replies)
     ops = kube_mod._RealKubeOps(object(), "ns1")
-    assert ops.pod_issue("lab-p-x-s1") == NO_GPU
+    assert ops.pod_issue("lab-p-x-s1") == PodIssue("Unschedulable", NO_GPU)
     assert calls == [("list_namespaced_pod", ("ns1",),
                       {"label_selector": "job-name=lab-p-x-s1"})]
 
@@ -1215,7 +1218,7 @@ def test_real_pod_issue_reads_the_pod_then_the_jobs_events(monkeypatch: pytest.M
         event("SuccessfulCreate", "newest but not a failure", last=OPEN + timedelta(minutes=5)),
         event("FailedCreate", "middle", last=OPEN + timedelta(minutes=1)),
     ])
-    assert ops.pod_issue("lab-p-x-s1") == "Error creating: " + QUOTA
+    assert ops.pod_issue("lab-p-x-s1") == PodIssue("FailedCreate", "Error creating: " + QUOTA)
     assert calls[1] == ("list_namespaced_event", ("ns1",), {
         "field_selector": "involvedObject.kind=Job,involvedObject.name=lab-p-x-s1"})
 
@@ -1225,6 +1228,100 @@ def test_real_pod_issue_reads_the_pod_then_the_jobs_events(monkeypatch: pytest.M
     assert ops.pod_issue("lab-p-x-s1") is None  # errors -> None: a diagnostic never raises
     replies["list_namespaced_pod"] = RuntimeError("connection reset")
     assert ops.pod_issue("lab-p-x-s1") is None
+
+
+# ------------------------------------------------------------------------------ stuck pods (C13-1)
+
+NO_SECRET = 'secret "hf-tokn" not found'
+
+
+def _container_pod(reason: str | None, message: str | None = None) -> SimpleNamespace:
+    """A scheduled Pending pod whose one container waits for ``reason``."""
+    waiting = None if reason is None else SimpleNamespace(reason=reason, message=message)
+    return SimpleNamespace(
+        metadata=SimpleNamespace(name="lab-p-x-s1-abcde"),
+        status=SimpleNamespace(
+            phase="Pending",
+            conditions=[SimpleNamespace(type="PodScheduled", status="True", message=None,
+                                        reason=None)],
+            init_container_statuses=None,
+            container_statuses=[SimpleNamespace(state=SimpleNamespace(waiting=waiting))]))
+
+
+@pytest.mark.parametrize("reason, message, text", [
+    ("CreateContainerConfigError", NO_SECRET, f"CreateContainerConfigError: {NO_SECRET}"),
+    ("ImagePullBackOff", 'Back-off pulling image "ghcr.io/x/y:nope"',
+     'ImagePullBackOff: Back-off pulling image "ghcr.io/x/y:nope"'),
+    ("ErrImagePull", None, "ErrImagePull: ErrImagePull"),
+    ("CreateContainerError", "context deadline exceeded",
+     "CreateContainerError: context deadline exceeded"),
+])
+def test_real_pod_issue_reports_a_scheduled_pods_stuck_container(
+    monkeypatch: pytest.MonkeyPatch, reason: str, message: str | None, text: str
+) -> None:
+    _stub_kubernetes(monkeypatch, {"list_namespaced_pod": SimpleNamespace(
+        items=[_container_pod(reason, message)])})
+    issue = kube_mod._RealKubeOps(object(), "ns1").pod_issue("lab-p-x-s1")
+    assert issue is not None and issue.reason == reason and issue.text == text
+    assert issue.definitive is (reason == "CreateContainerConfigError")
+
+
+def test_real_pod_issue_ignores_an_ordinary_wait(monkeypatch: pytest.MonkeyPatch) -> None:
+    _stub_kubernetes(monkeypatch, {"list_namespaced_pod": SimpleNamespace(
+        items=[_container_pod("ContainerCreating")])})
+    assert kube_mod._RealKubeOps(object(), "ns1").pod_issue("lab-p-x-s1") is None
+
+
+def test_missing_secret_on_two_ticks_fails_the_job_and_frees_its_gpus(w: World) -> None:
+    """C13-1: a mistyped --secret-env Secret leaves the pod scheduled -- holding its GPUs -- in
+    CreateContainerConfigError until the window closes. Seen twice, the lab stops it."""
+    submit(w.store)
+    w.tick(OPEN)
+    name = seg_name(JID, 1)
+    w.kube.stuck(name, "CreateContainerConfigError", NO_SECRET)
+    s = w.tick(OPEN + timedelta(seconds=30))
+    r = w.rec()
+    assert r.state == JobState.running and s.stopped == [] and w.kube.deleted == []
+    assert r.waiting_reason == f"CreateContainerConfigError: {NO_SECRET}"
+
+    s = w.tick(OPEN + timedelta(seconds=60))  # still there: definitive
+    r = w.rec()
+    assert r.state == JobState.failed and s.finished == [JID] and s.stopped == [JID]
+    assert r.end_reason == f"CreateContainerConfigError: {NO_SECRET}"
+    assert w.kube.deleted == [name] and name not in w.kube.jobs
+    assert r.active_job is None and r.waiting_reason is None
+    assert releases(w.store) == [(1, "confirmed")]
+    assert r.unsaved_pauses == 0
+
+
+def test_a_secret_created_in_time_is_not_a_failure(w: World) -> None:
+    submit(w.store)
+    w.tick(OPEN)
+    name = seg_name(JID, 1)
+    w.kube.stuck(name, "CreateContainerConfigError", NO_SECRET)
+    w.tick(OPEN + timedelta(seconds=30))
+    w.kube.waiting_containers.clear()  # the kubelet found the Secret on its retry
+    w.kube.set_phase(name, "running")
+    w.tick(OPEN + timedelta(seconds=60))
+    r = w.rec()
+    assert r.state == JobState.running and r.waiting_reason is None and w.kube.deleted == []
+    w.kube.set_phase(name, "pending")
+    w.kube.stuck(name, "CreateContainerConfigError", NO_SECRET)
+    w.tick(OPEN + timedelta(seconds=90))  # once again, but not on consecutive ticks
+    assert w.rec().state == JobState.running and w.kube.deleted == []
+
+
+@pytest.mark.parametrize("reason", ["ImagePullBackOff", "ErrImagePull", "CreateContainerError"])
+def test_a_transient_container_wait_is_only_a_waiting_reason(w: World, reason: str) -> None:
+    submit(w.store)
+    w.tick(OPEN)
+    name = seg_name(JID, 1)
+    w.kube.stuck(name, reason, "registry timeout")
+    for i in range(1, 5):
+        w.tick(OPEN + timedelta(seconds=30 * i))
+    r = w.rec()
+    assert r.state == JobState.running and w.kube.deleted == []
+    assert r.waiting_reason == f"{reason}: registry timeout"
 
 
 # ------------------------------------------------------------------------------ run_forever

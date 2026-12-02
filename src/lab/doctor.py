@@ -59,7 +59,7 @@ QUICK_CHECKS = (
     "adc", "project", "apis", "iam", "quota_cpu", "quota_gpu", "quota_disk", "catalog",
     # OpenShift: everything but the two that cost real round trips (rights reviews, egress probe).
     "ocp_login", "ocp_controller", "ocp_schedule", "ocp_quota", "ocp_storage", "ocp_gpu",
-    "ocp_mounts",
+    "ocp_mounts", "ocp_secrets",
 )
 
 # Checks that are never served from cache. Two reasons, both load-bearing:
@@ -69,8 +69,11 @@ QUICK_CHECKS = (
 #   * they are local anyway (a file read and a catalog lookup), so caching buys nothing.
 #   * the OpenShift schedule and quota change minute to minute (a window edit, a job finishing),
 #     and ``ocp_login`` publishes the namespace that keys every later OpenShift verdict.
+#   * ``ocp_secrets`` is one GET per Secret, and a Secret deleted after an ``ok`` must not ride
+#     a cached verdict to a pod that holds its GPUs and never starts.
 _NEVER_CACHE = frozenset(
-    {"adc", "project", "catalog", "local", "ocp_login", "ocp_schedule", "ocp_quota"}
+    {"adc", "project", "catalog", "local", "ocp_login", "ocp_schedule", "ocp_quota",
+     "ocp_secrets"}
 )
 
 # Checks whose verdict depends on the *shape* being launched, not just the account. Their cache

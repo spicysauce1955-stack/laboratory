@@ -153,11 +153,24 @@ def _is_transport_error(exc: BaseException) -> bool:
 _NETWORK_MODULES = frozenset({"websocket", "urllib3", "http", "ssl", "socket", "requests"})
 
 
+def _is_api_exception(exc: BaseException) -> bool:
+    """A kubernetes ``ApiException`` or a subclass of it: the client raises
+    ``ServiceException`` (5xx), ``NotFoundException``, ``UnauthorizedException`` and
+    ``ForbiddenException`` for those statuses, never the base class. Matched by name along the
+    class hierarchy, so this module needs no ``kubernetes`` import."""
+    return any(c.__name__ == "ApiException" for c in type(exc).__mro__)
+
+
 def _is_network_error(exc: BaseException) -> bool:
     """Whether ``exc`` -- or anything it was raised from *or* while handling -- is the network's
-    doing: a kubernetes ``ApiException`` (an answer from the API server, or the client's status-0
-    wrapper of a socket/TLS/websocket failure), an ``OSError`` (``TimeoutError`` and
-    ``socket.timeout`` included), or an exception of the websocket/HTTP stack itself.
+    doing: an answer from the API server (a kubernetes ``ApiException`` or subclass with an HTTP
+    status), an ``OSError`` (``TimeoutError`` and ``socket.timeout`` included), or an exception of
+    the websocket/HTTP stack itself.
+
+    A **status-0** ``ApiException`` is not an answer: it is how kubernetes wraps a failure that
+    had none (``portforward_call`` wraps whatever creating the websocket raised; ``rest.py`` a TLS
+    error), raised while handling that failure. It is judged by what it wraps: a socket or
+    websocket error is the network's, a ``TypeError`` is a bug.
 
     Both links are followed: urllib3's ``MaxRetryError`` is *caused by* a never-raised
     ``ProtocolError`` (a dead end) and carries the real ``RemoteDisconnected`` only as its
@@ -170,9 +183,13 @@ def _is_network_error(exc: BaseException) -> bool:
         if any(e is x for x in seen):
             continue
         seen.append(e)
-        if isinstance(e, OSError) or type(e).__name__ == "ApiException":
+        if isinstance(e, OSError):
             return True
-        if type(e).__module__.split(".")[0] in _NETWORK_MODULES:
+        if _is_api_exception(e):
+            status = getattr(e, "status", None)
+            if isinstance(status, int) and not isinstance(status, bool) and status > 0:
+                return True  # the API server answered
+        elif type(e).__module__.split(".")[0] in _NETWORK_MODULES:
             return True
         todo += [x for x in (e.__cause__, e.__context__) if x is not None]
     return False
@@ -967,10 +984,15 @@ def current_context() -> str | None:
 
 
 def api_host(api: Any) -> str:
-    """The API server's ``host[:port]`` from a client's configuration: no scheme, no path, no
-    query and no userinfo -- a kubeconfig server URL may carry credentials, and this is printed.
-    ``""`` when there is none or it does not parse."""
-    raw = str(getattr(getattr(api, "configuration", None), "host", "") or "").strip()
+    """The API server's ``host[:port]`` from a client's configuration (:func:`host_only`)."""
+    return host_only(str(getattr(getattr(api, "configuration", None), "host", "") or ""))
+
+
+def host_only(url: str) -> str:
+    """``host[:port]`` of an API server URL: no scheme, no path, no query and no userinfo -- a
+    kubeconfig server URL may carry credentials, and this is printed. Idempotent on a bare
+    ``host:port``; ``""`` when there is none or it does not parse."""
+    raw = url.strip()
     try:
         parts = urlsplit(raw if "://" in raw else f"//{raw}")
         host, port = parts.hostname, parts.port
@@ -1090,7 +1112,7 @@ class Conn(NamedTuple):
     api: Any
     namespace: str
     context: str | None
-    host: str  # the API server's host; never a token
+    host: str  # the API server's host[:port] (:func:`api_host`); never a token
 
 
 def connect() -> Conn:
@@ -1099,8 +1121,7 @@ def connect() -> Conn:
     checked even when ``LAB_OCP_CONTEXT`` is unset."""
     context = ocp_context() or current_context()
     api = _api(context)
-    host = str(getattr(getattr(api, "configuration", None), "host", "") or "")
-    return Conn(api, ocp_namespace(context), context, host)
+    return Conn(api, ocp_namespace(context), context, api_host(api))
 
 
 def _reason(exc: BaseException) -> str:
@@ -1205,6 +1226,24 @@ def pvc_phase(conn: Conn, name: str) -> tuple[str, list[str]] | None:
                                needs="get on persistentvolumeclaims") from None
     modes = list(getattr(getattr(pvc, "spec", None), "access_modes", None) or [])
     return str(getattr(getattr(pvc, "status", None), "phase", "") or ""), [str(m) for m in modes]
+
+
+def secret_exists(conn: Conn, name: str) -> bool:
+    """Whether Secret ``name`` exists in the namespace. Its data is never parsed or kept: the
+    reply is read unparsed (``_preload_content=False``) and released at once. ``False`` only for
+    a 404; any other failure raises."""
+    from kubernetes import client
+
+    try:
+        resp = client.CoreV1Api(conn.api).read_namespaced_secret(
+            name, conn.namespace, _preload_content=False)
+    except Exception as exc:  # noqa: BLE001
+        if getattr(exc, "status", None) == 404:  # before mapping, as pvc_phase does
+            return False
+        raise _kube_call_error(exc, f"reading Secret {name}", needs="get on secrets") from None
+    _close_quietly(resp)
+    _release(resp)
+    return True
 
 
 def read_configmap(conn: Conn, name: str) -> dict[str, str] | None:

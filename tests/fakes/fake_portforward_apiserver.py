@@ -63,6 +63,8 @@ class FakePortForwardApiServer:
         self.forward_port = port
         #: When set, the port-forward upgrade is refused with this HTTP status.
         self.refuse: int | None = None
+        #: When set, the pod listing is answered with this HTTP status (a Status body).
+        self.fail_list: int | None = None
         self.requests: list[str] = []  # request targets, in order
         self._lsock = socket.create_server(("127.0.0.1", 0))
         self.port = self._lsock.getsockname()[1]
@@ -104,6 +106,10 @@ class FakePortForwardApiServer:
             self.requests.append(path)
             headers = {k.strip().lower(): v.strip()
                        for k, _, v in (line.partition(":") for line in lines[1:])}
+            if "/portforward" not in path and self.fail_list is not None:
+                self._reply(conn, self.fail_list, {"kind": "Status", "code": self.fail_list,
+                                                   "message": "the API server is unwell"})
+                return
             if "/portforward" not in path:
                 container = {"name": "controller", "ready": True, "restartCount": 0,
                              "image": "img", "imageID": ""}

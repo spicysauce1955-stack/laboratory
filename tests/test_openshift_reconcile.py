@@ -25,7 +25,6 @@ from lab.backends.local import LocalBackend
 from lab.core import Lab, LabError
 from lab.models import JobState
 from lab.openshift import kube as kube_mod
-from lab.openshift.client import OcpAuthError
 from lab.openshift.kube import KubeError
 from lab.openshift.objects import runs_dir_hash
 from lab.openshift.reconcile import openshift_pass
@@ -211,10 +210,14 @@ def test_only_filter_limits_destroy_to_the_approved_set(
     assert b in kube.jobs
 
 
-def test_skipped_without_kube_config(lab: Lab) -> None:
-    rep = lab.reconcile(apply=True)  # no namespace, no kubeconfig in the test environment
-    assert rep["openshift_pass"].startswith("skipped: ")
-    assert rep["openshift_orphans"] == []
+def test_skipped_without_kube_config(lab: Lab, capsys: pytest.CaptureFixture[str]) -> None:
+    """The conftest points KUBECONFIG at nothing, so this is the same on every machine: no
+    kubeconfig is no cluster to cover -- skipped, and silently."""
+    rep = lab.reconcile(apply=True)
+    assert rep["openshift_pass"].startswith(
+        ("skipped: no kubeconfig", "skipped: the `openshift` extra is not installed"))
+    assert rep["openshift_orphans"] == [] and rep["pass_errors"] == {}
+    assert _pass_lines(capsys) == []
 
 
 def test_pass_skipped_when_no_kube_given(lab: Lab) -> None:
@@ -239,7 +242,8 @@ def test_list_error_raises_on_dry_run_and_is_unknown_on_apply(
 
 # ------------------------------------------------------------------ a skip that a login would fix
 
-SKIP_LINE = "[lab] openshift reconcile pass skipped: "
+PASS_LINE = "[lab] openshift reconcile pass "
+SKIP_LINE = PASS_LINE + "skipped: "
 HINT = " — log in again (oc login) to cover it"
 
 
@@ -247,22 +251,84 @@ class ConfigException(Exception):
     """Shaped like ``kubernetes.config.ConfigException`` (matched by name, as core does)."""
 
 
-def _skip_lines(capsys: pytest.CaptureFixture[str]) -> list[str]:
-    return [ln for ln in capsys.readouterr().err.splitlines() if ln.startswith(SKIP_LINE)]
+def _pass_lines(capsys: pytest.CaptureFixture[str]) -> list[str]:
+    return [ln for ln in capsys.readouterr().err.splitlines() if ln.startswith(PASS_LINE)]
+
+
+@pytest.mark.parametrize("status, says", [
+    (401, "your login is missing or has expired"),
+    (403, "list on jobs"),
+])
+def test_an_expired_login_at_listing_names_oc_login(
+    lab: Lab, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    status: int, says: str,
+) -> None:
+    """How an expired `oc login` really surfaces: building the client works (the token is just a
+    string in the kubeconfig), and the first call -- the Job listing -- answers 401. A dry run
+    still raises on a failed listing, now naming the fix; on apply the pass is recorded as blind
+    (exit 5) and stderr names the fix, once."""
+    kube = FakeKube()
+    kube.list_error = KubeError(status, "Unauthorized" if status == 401 else "jobs is forbidden")
+    _wire(monkeypatch, kube)
+
+    with pytest.raises(LabError) as dry:
+        lab.reconcile(apply=False)
+    assert f"HTTP {status}" in str(dry.value) and says in str(dry.value)
+    assert str(dry.value).count("oc login") == 1
+    [line] = _pass_lines(capsys)
+    assert line.endswith(HINT) and f"HTTP {status}" in line and line.count("oc login") == 1
+
+    rep = lab.reconcile(apply=True)
+    assert rep["openshift_pass"].startswith("failed") and "oc login" in rep["openshift_pass"]
+    assert rep["pass_errors"].keys() == {"openshift_orphans"}
+    assert any(o["pass"] == "openshift_orphans" and o["outcome"] == "unknown"
+               for o in rep["destroy_outcomes"])
+    err = capsys.readouterr().err
+    lines = [ln for ln in err.splitlines() if ln.startswith(PASS_LINE)]
+    assert len(lines) == 1 and lines[0].endswith(HINT) and lines[0].count("oc login") == 1
+    assert "[lab] reconcile openshift_orphans:" not in err  # one line, not two
+
+
+def test_a_listing_failure_that_is_not_a_login_problem_keeps_its_wording(
+    lab: Lab, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    kube = FakeKube()
+    kube.list_error = KubeError(500, "etcdserver: request timed out")
+    _wire(monkeypatch, kube)
+    with pytest.raises(LabError) as dry:
+        lab.reconcile(apply=False)
+    assert "oc login" not in str(dry.value) and _pass_lines(capsys) == []
+
+
+def test_a_malformed_kubeconfig_is_said_on_stderr(
+    lab: Lab, monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The real kubeconfig reader on a file that exists but does not parse: the machine is set
+    up for a cluster, and this pass covers nothing until it is fixed."""
+    kc = pytest.importorskip("kubernetes.config.kube_config")
+    kubeconfig = tmp_path / "kubeconfig"
+    kubeconfig.write_text("apiVersion: v1\nkind: Config\ncontexts: 7\n")
+    monkeypatch.setenv("KUBECONFIG", str(kubeconfig))
+    monkeypatch.setattr(kc, "KUBE_CONFIG_DEFAULT_LOCATION", str(kubeconfig))
+    monkeypatch.delenv("LAB_OCP_NAMESPACE", raising=False)
+    rep = lab.reconcile(apply=False)
+    assert rep["openshift_pass"].startswith("skipped: the kubeconfig cannot be used")
+    [line] = _pass_lines(capsys)
+    assert line.startswith(SKIP_LINE) and line.endswith(HINT) and line.count("oc login") == 1
 
 
 @pytest.mark.parametrize("error, says", [
-    (OcpAuthError("the cluster refused your login (HTTP 401): Unauthorized"), "HTTP 401"),
-    (ConfigException("Invalid kube-config file. Expected key current-context"),
+    (ConfigException("Invalid kube-config file. Expected key current-context in kubeconfig"),
      "Expected key current-context"),
-    (FileNotFoundError(2, "No such file", "/home/x/.kube/ca.crt"), "ca.crt"),
-], ids=["expired-login", "bad-kubeconfig", "missing-cert"])
-def test_a_skip_for_a_login_problem_is_said_on_stderr(
+    (ConfigException("File does not exist: /home/x/.kube/ca.crt"), "ca.crt"),
+], ids=["bad-context", "missing-cert"])
+def test_a_kubeconfig_that_cannot_build_a_client_is_said_on_stderr(
     lab: Lab, monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
     capsys: pytest.CaptureFixture[str], error: Exception, says: str,
 ) -> None:
-    """A machine set up for a cluster whose login expired: the pass covers nothing, so say so --
-    once, on stderr (stdout stays JSON), with what fixes it."""
+    """What ``kubernetes.config.new_client_from_config`` raises for a context that is not there
+    or a certificate file that is gone: the client cannot even be built."""
     kubeconfig = tmp_path / "kubeconfig"
     kubeconfig.write_text("apiVersion: v1\n")
     monkeypatch.setenv("KUBECONFIG", str(kubeconfig))
@@ -274,9 +340,8 @@ def test_a_skip_for_a_login_problem_is_said_on_stderr(
     monkeypatch.setattr(kube_mod, "real_kube_ops", broken)
     rep = lab.reconcile(apply=False)
     assert rep["openshift_pass"].startswith("skipped: ") and rep["openshift_orphans"] == []
-    [line] = _skip_lines(capsys)
-    assert line.endswith(HINT) and says in line
-    assert line.count("oc login") == 1  # the auth error's own hint is not repeated
+    [line] = _pass_lines(capsys)
+    assert line.startswith(SKIP_LINE) and line.endswith(HINT) and says in line
 
 
 @pytest.mark.parametrize("case", ["no-kubeconfig", "no-namespace", "no-extra"])
@@ -306,7 +371,7 @@ def test_a_skip_for_an_unconfigured_machine_stays_silent(
             LabError("no OpenShift namespace: set LAB_OCP_NAMESPACE in .env")))
     rep = lab.reconcile(apply=False)
     assert rep["openshift_pass"].startswith("skipped: ")
-    assert _skip_lines(capsys) == []
+    assert _pass_lines(capsys) == []
 
 
 def test_one_terminal_state_set_shared_with_the_store() -> None:

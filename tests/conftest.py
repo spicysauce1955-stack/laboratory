@@ -50,10 +50,29 @@ _CLOUD_ENV = (
     "GOOGLE_APPLICATION_CREDENTIALS",
     "GOOGLE_CLOUD_PROJECT",
     # OpenShift: with these a kubeconfig-loading client would reach the developer's cluster.
-    "KUBECONFIG",
+    # (`KUBECONFIG` is not unset but pointed at nothing: see `_point_kubeconfig_nowhere`.)
     "LAB_OCP_CONTEXT",
     "LAB_OCP_NAMESPACE",
 )
+
+
+def _point_kubeconfig_nowhere(path: Path, monkeypatch: pytest.MonkeyPatch | None = None) -> None:
+    """Point the Kubernetes client at a kubeconfig that does not exist.
+
+    *Unsetting* `KUBECONFIG` is not isolation: the client then falls back to the developer's
+    `~/.kube/config`, so a test that reads the kubeconfig (`ocp_namespace`, `current_context`)
+    saw whatever cluster and namespace this machine is logged in to. The client also fixes its
+    default path when it is first imported, so that module global is pointed nowhere too."""
+    target = str(path)
+    kube_config = sys.modules.get("kubernetes.config.kube_config")
+    if monkeypatch is None:
+        os.environ["KUBECONFIG"] = target
+        if kube_config is not None:
+            kube_config.KUBE_CONFIG_DEFAULT_LOCATION = target  # type: ignore[attr-defined]
+        return
+    monkeypatch.setenv("KUBECONFIG", target)
+    if kube_config is not None:
+        monkeypatch.setattr(kube_config, "KUBE_CONFIG_DEFAULT_LOCATION", target)
 
 
 #: The real functions the guards below replace, for the one kind of test that must call one: a
@@ -82,6 +101,7 @@ def pytest_configure(config: pytest.Config) -> None:
     os.environ["LAB_DOTENV"] = "0"
     for name in _CLOUD_ENV:
         os.environ.pop(name, None)
+    _point_kubeconfig_nowhere(root / "no-kubeconfig")
 
     from lab.backends import skypilot as _sp
     from lab.storage import R2Store as _R2Store
@@ -112,7 +132,8 @@ def pytest_configure(config: pytest.Config) -> None:
 
 
 @pytest.fixture(autouse=True)
-def _no_developer_dotenv(monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest) -> None:
+def _no_developer_dotenv(monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest,
+                         tmp_path: Path) -> None:
     """No test may pick up the developer's `.env` or cloud settings (incident 2026-11-19).
 
     `lab.cli`'s callback runs `load_lab_env(repo_root())`, so the first in-process CLI test used
@@ -124,6 +145,7 @@ def _no_developer_dotenv(monkeypatch: pytest.MonkeyPatch, request: pytest.Fixtur
         return  # explicitly opted in with LAB_TEST_LIVE=1; it needs the real settings
     for name in _CLOUD_ENV:
         monkeypatch.delenv(name, raising=False)
+    _point_kubeconfig_nowhere(tmp_path / "no-kubeconfig", monkeypatch)
     if request.node.module.__name__ == "test_env":
         monkeypatch.delenv("LAB_DOTENV", raising=False)  # the loader's own tests need it on
     else:

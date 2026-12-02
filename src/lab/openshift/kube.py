@@ -16,7 +16,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import Any, Literal, Protocol
+from typing import Any, Literal, NamedTuple, Protocol
 
 from lab.openshift.objects import MANAGED_BY
 
@@ -46,6 +46,40 @@ class KJob:
     uid: str | None = None
 
 
+class PodIssue(NamedTuple):
+    """Why a segment Job has no running pod, in the cluster's words (:meth:`KubeOps.pod_issue`).
+
+    ``reason`` is ``Unschedulable``, ``FailedCreate``, or a container's waiting reason
+    (:data:`CONTAINER_WAITING_REASONS`); ``message`` is what the cluster said."""
+
+    reason: str
+    message: str
+
+    @property
+    def text(self) -> str:
+        """What ``lab status`` shows. A scheduling or create message says what it is on its own
+        (``0/12 nodes are available: ...``, ``Error creating: ... exceeded quota``); a container's
+        does not (``secret "x" not found``), so it is prefixed with its reason."""
+        if self.reason in CONTAINER_WAITING_REASONS:
+            return f"{self.reason}: {self.message}"
+        return self.message
+
+    @property
+    def definitive(self) -> bool:
+        """A pod that cannot start as specified and will not by waiting (a Secret the job names
+        does not exist): it holds its GPUs for nothing until the window closes."""
+        return self.reason in DEFINITIVE_WAITING_REASONS
+
+
+#: Container waiting reasons that keep a *scheduled* pod -- holding its GPUs -- from running.
+CONTAINER_WAITING_REASONS = frozenset(
+    {"ImagePullBackOff", "ErrImagePull", "CreateContainerConfigError", "CreateContainerError"}
+)
+#: The ones that are the job's own mistake, not a passing condition: an image pull can recover (a
+#: registry blip), a missing Secret or ConfigMap reference does not.
+DEFINITIVE_WAITING_REASONS = frozenset({"CreateContainerConfigError"})
+
+
 @dataclass(frozen=True)
 class KPod:
     name: str
@@ -72,12 +106,13 @@ class KubeOps(Protocol):
         """A ``Warning`` Event on the Job (``uid``, when known, pins this very object)."""
         ...
 
-    def pod_issue(self, job_name: str) -> str | None:
+    def pod_issue(self, job_name: str) -> PodIssue | None:
         """Why the Job has no running pod, as the cluster words it: a Pending pod's
         ``PodScheduled=False`` message (``0/12 nodes are available: 12 Insufficient
-        nvidia.com/gpu``), or -- no pod at all -- the newest ``FailedCreate`` Event on the Job
-        (``exceeded quota: ...``). ``None`` otherwise, and on any error: a diagnostic never
-        raises."""
+        nvidia.com/gpu``); a scheduled Pending pod's container stuck waiting
+        (:data:`CONTAINER_WAITING_REASONS`: an image that won't pull, a Secret that doesn't
+        exist); or -- no pod at all -- the newest ``FailedCreate`` Event on the Job (``exceeded
+        quota: ...``). ``None`` otherwise, and on any error: a diagnostic never raises."""
         ...
 
 
@@ -144,15 +179,24 @@ def kube_error(exc: BaseException) -> KubeError:
     return KubeError(code, message[:500])
 
 
-def unschedulable_message(pod: Any) -> str | None:
-    """A ``Pending`` pod's ``PodScheduled=False`` message (its reason when it has none)."""
+def pending_pod_issue(pod: Any) -> PodIssue | None:
+    """Why a ``Pending`` pod is not running: its ``PodScheduled=False`` condition, else a
+    container (init or regular) waiting for a reason in :data:`CONTAINER_WAITING_REASONS`.
+    ``None`` for any other pod (running, finished, or Pending for an ordinary reason such as
+    ``ContainerCreating``)."""
     status = getattr(pod, "status", None)
     if getattr(status, "phase", None) != "Pending":
         return None
     for c in getattr(status, "conditions", None) or []:
         if getattr(c, "type", None) == "PodScheduled" and getattr(c, "status", None) == "False":
             text = getattr(c, "message", None) or getattr(c, "reason", None)
-            return str(text) if text else "the pod cannot be scheduled"
+            return PodIssue("Unschedulable", str(text) if text else "the pod cannot be scheduled")
+    for cs in [*(getattr(status, "init_container_statuses", None) or []),
+               *(getattr(status, "container_statuses", None) or [])]:
+        waiting = getattr(getattr(cs, "state", None), "waiting", None)
+        reason = getattr(waiting, "reason", None)
+        if reason in CONTAINER_WAITING_REASONS:
+            return PodIssue(str(reason), str(getattr(waiting, "message", None) or reason))
     return None
 
 
@@ -167,13 +211,13 @@ def _event_time(ev: Any) -> datetime:
     return datetime.min.replace(tzinfo=UTC)
 
 
-def newest_failed_create(events: Any) -> str | None:
-    """The message of the newest ``FailedCreate`` Event among ``events``."""
+def newest_failed_create(events: Any) -> PodIssue | None:
+    """The newest ``FailedCreate`` Event among ``events``."""
     failed = [e for e in events or [] if getattr(e, "reason", None) == "FailedCreate"]
     if not failed:
         return None
     newest = max(failed, key=_event_time)
-    return str(getattr(newest, "message", None) or "FailedCreate")
+    return PodIssue("FailedCreate", str(getattr(newest, "message", None) or "FailedCreate"))
 
 
 # ---------------------------------------------------------------- the real client
@@ -280,12 +324,12 @@ class _RealKubeOps:
         except Exception as exc:
             raise kube_error(exc) from exc
 
-    def pod_issue(self, job_name: str) -> str | None:
+    def pod_issue(self, job_name: str) -> PodIssue | None:
         try:
             core = self._core()
             pods = core.list_namespaced_pod(self.ns, label_selector=f"job-name={job_name}").items
             if pods:
-                return next((m for p in pods if (m := unschedulable_message(p))), None)
+                return next((i for p in pods if (i := pending_pod_issue(p))), None)
             events = core.list_namespaced_event(
                 self.ns,
                 field_selector=f"involvedObject.kind=Job,involvedObject.name={job_name}",

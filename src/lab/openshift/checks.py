@@ -83,7 +83,8 @@ def check_ocp_login(res: ResourceRequest, ctx: dict[str, Any]) -> CheckResult:
         return _skip("ocp_login", f"cannot tell whether you are logged in ({e})")
     # Known as soon as the namespace is: every later cache key must carry it, whatever happens next.
     ctx["project"] = f"{conn.context or '-'}/{conn.namespace}"
-    where = f"context {conn.context or '(current)'}, API server {conn.host or '(unknown)'}"
+    host = ocp.host_only(conn.host)  # never a scheme, path, query or credential
+    where = f"context {conn.context or '(current)'}, API server {host or '(unknown)'}"
     try:
         user = ocp.self_subject_review(conn)
     except ocp.OcpAuthError as e:  # only a 401 is raised as this: the login is bad
@@ -354,6 +355,36 @@ def check_ocp_mounts(res: ResourceRequest, ctx: dict[str, Any]) -> CheckResult:
     return _ok("ocp_mounts", f"{len(mounts)} PVC(s) exist and are Bound")
 
 
+def check_ocp_secrets(res: ResourceRequest, ctx: dict[str, Any]) -> CheckResult:
+    """Every ``--secret-env`` Secret exists. A missing one is definitive: the pod would be
+    scheduled -- holding its GPUs -- and never start (``CreateContainerConfigError``)."""
+    names = res.openshift.secret_env if res.openshift else []
+    if not names:
+        return _ok("ocp_secrets", "no --secret-env requested")
+    try:
+        conn = _conn(ctx)
+    except ocp.OcpAuthError:
+        return _not_logged_in("ocp_secrets")
+    except LabError as e:
+        return _skip("ocp_secrets", f"cannot reach the namespace ({e})")
+    missing: list[str] = []
+    for name in names:
+        try:
+            if not ocp.secret_exists(conn, name):
+                missing.append(name)
+        except LabError as e:  # 403 or no answer: not a verdict on the Secret
+            return _skip("ocp_secrets", f"cannot read Secret {name} ({e})")
+    if missing:
+        return _fail(
+            "ocp_secrets",
+            f"Secret {', '.join(missing)} does not exist in {conn.namespace}: the job's pod would "
+            "hold its GPUs and never start (CreateContainerConfigError)",
+            "fix the --secret-env name, or create it: oc create secret generic NAME "
+            "--from-literal=KEY=VALUE",
+        )
+    return _ok("ocp_secrets", f"{len(names)} Secret(s) exist")
+
+
 def check_ocp_egress(res: ResourceRequest, ctx: dict[str, Any]) -> CheckResult:
     try:
         out = _controller(ctx).egress()
@@ -375,5 +406,6 @@ OPENSHIFT_CHECKS: tuple[tuple[str, Any], ...] = (
     ("ocp_storage", check_ocp_storage),
     ("ocp_gpu", check_ocp_gpu),
     ("ocp_mounts", check_ocp_mounts),
+    ("ocp_secrets", check_ocp_secrets),
     ("ocp_egress", check_ocp_egress),
 )

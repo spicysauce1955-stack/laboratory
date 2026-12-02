@@ -10,8 +10,12 @@ A tick:
 3. runs :func:`~lab.openshift.decide.decide` and applies it: ``Start`` creates the next segment
    Job, ``Stop`` deletes it, ``Finish`` writes the terminal record; then the paused reasons;
 4. records why an active segment has no running pod (``waiting_reason``: a ``FailedCreate`` such
-   as "exceeded quota", or an unschedulable pod's "Insufficient nvidia.com/gpu") -- the cluster
-   says so only in its Events, and the lab would otherwise just show ``running``;
+   as "exceeded quota", an unschedulable pod's "Insufficient nvidia.com/gpu", a container stuck
+   in ``ImagePullBackOff``) -- the cluster says so only in its Events and pod status, and the lab
+   would otherwise just show ``running``. A pod that *cannot* start as specified
+   (``CreateContainerConfigError``: a ``--secret-env`` Secret that does not exist) on two
+   consecutive ticks is stopped and its job failed with that reason: it would hold its GPUs for
+   nothing until the window closes;
 5. deletes ``checkpoint/`` of jobs terminal for longer than ``LAB_OCP_CHECKPOINT_TTL_DAYS``.
 
 **GPU release is three-state and conservative** (:func:`release`): ``confirmed`` only once the
@@ -56,7 +60,7 @@ from typing import Any, Literal, NamedTuple
 
 from lab.models import GpuRelease, JobState
 from lab.openshift.decide import Finish, JobView, Start, Stop, decide
-from lab.openshift.kube import JobPhase, KJob, KPod, KubeError, KubeOps
+from lab.openshift.kube import JobPhase, KJob, KPod, KubeError, KubeOps, PodIssue
 from lab.openshift.objects import OcpJobSpec, OcpSettings, segment_job
 from lab.openshift.schedule import Interval, Schedule, open_interval, schedule_from_configmap
 from lab.openshift.state import TERMINAL, JobRecord, VolumeStore
@@ -263,7 +267,7 @@ class Controller:
             out.errors.append("cancel list unreadable: nothing started or stopped this tick")
 
         for jid in list(records):
-            self._update(records, jid, lambda r: self._diagnose(r, t), t)
+            self._update(records, jid, lambda r: self._diagnose(r, specs[r.job_id], t), t)
         self._gc(records, t)
         self.last_tick_at = now
         return out
@@ -651,11 +655,16 @@ class Controller:
 
     # ------------------------------------------------------------------ diagnose
 
-    def _diagnose(self, rec: JobRecord, t: _Tick) -> None:
+    def _diagnose(self, rec: JobRecord, spec: OcpJobSpec, t: _Tick) -> None:
         """Set ``waiting_reason``: why the active segment has no running pod (R31b). Asked only
         of a segment whose Job is listed without a ready pod; cleared once it runs, is being
         stopped, or ends. Runs after this tick's decisions, so it sees the record they left. A
-        question that cannot be answered keeps the last answer (no news), and never raises."""
+        question that cannot be answered keeps the last answer (no news), and never raises.
+
+        A *definitive* issue (:attr:`PodIssue.definitive`) seen on this tick and the one before
+        -- the previous ``waiting_reason`` is that memory -- stops the segment and fails the job
+        with it: such a pod would hold its GPUs for nothing until the window closes. One tick is
+        not enough: a Secret created moments after the submit is picked up by the kubelet."""
         name = rec.active_job
         if name is None or rec.state in TERMINAL or rec.release_started_at is not None:
             rec.waiting_reason = None
@@ -668,10 +677,20 @@ class Controller:
             rec.waiting_reason = None
             return
         try:
-            issue = self.kube.pod_issue(name)
+            issue: PodIssue | None = self.kube.pod_issue(name)
         except Exception:  # noqa: BLE001 — pod_issue never raises by contract; a breach is no news
             return
-        rec.waiting_reason = issue[:WAITING_REASON_MAX] if issue else None
+        previous = rec.waiting_reason
+        text = issue.text[:WAITING_REASON_MAX] if issue else None
+        if issue is not None and issue.definitive and previous is not None and (
+            previous.startswith(f"{issue.reason}: ")
+        ):
+            self._terminal(rec, JobState.failed, text or issue.reason, t)
+            rec.waiting_reason = None
+            t.out.stopped.append(rec.job_id)
+            self._release_active(rec, spec, t)  # the GPUs go now, not at the window's close
+            return
+        rec.waiting_reason = text
 
     # ------------------------------------------------------------------ GC
 

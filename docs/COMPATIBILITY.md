@@ -42,8 +42,12 @@ upgrade note.
   finished. The `openshift` block on `lab status` and the `openshift` manifest fields are additive
   (`null` / absent on other backends and on older manifests). Its `waiting_reason` says, in the
   cluster's own words, why a `running` job's segment has no running pod yet (a `FailedCreate` such
-  as `exceeded quota: …`, or an unschedulable pod's `Insufficient nvidia.com/gpu`); it is `null`
-  once the pod runs, and from a controller that predates the field.
+  as `exceeded quota: …`, an unschedulable pod's `Insufficient nvidia.com/gpu`, or a container
+  stuck in `ImagePullBackOff: …`); it is `null` once the pod runs, and from a controller that
+  predates the field. A pod that cannot start as specified — `CreateContainerConfigError`, e.g. a
+  `--secret-env` Secret that does not exist — on two consecutive controller ticks fails the job
+  (`end_reason` is that reason and message) instead of holding its GPUs until the window closes;
+  `lab doctor`'s new `ocp_secrets` check (also run at submit) refuses such a job up front.
 
   The console script's target changed from `lab.cli:app` to `lab.cli:main` (event-ledger work):
   `main()` wraps the typer `app` to record usage errors and crashes to the event ledger before

@@ -16,6 +16,7 @@ import hashlib
 import json
 import os
 import socket
+import ssl
 import sys
 import threading
 import time
@@ -59,10 +60,48 @@ class ApiException(Exception):
         self.status, self.reason, self.body = status, reason, body
 
 
+class ServiceException(ApiException):
+    """Shaped like kubernetes' own subclass for a 5xx (``rest.py`` never raises the base class
+    for 401/403/404/5xx)."""
+
+
+class WebSocketBadStatusException(Exception):
+    """Shaped like websocket-client's own (``websocket._exceptions``)."""
+
+    def __init__(self, message: str, status_code: int = 0) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+
+
+WebSocketBadStatusException.__module__ = "websocket._exceptions"
+
+
+def _status0(reason: str, wrapped: BaseException | None) -> ApiException:
+    """What kubernetes raises for a failure that had no HTTP answer: ``ApiException(status=0)``
+    raised *while handling* that failure (``portforward_call``, ``rest.py``), so the failure is
+    its ``__context__``. ``wrapped=None``: one raised from nowhere (``rest.py``'s "Cannot prepare
+    a request message")."""
+    if wrapped is None:
+        return ApiException(0, reason)
+    try:
+        raise wrapped
+    except BaseException:  # noqa: BLE001 — only to set __context__
+        try:
+            raise ApiException(0, reason)  # noqa: B904 — kubernetes raises it exactly like this
+        except ApiException as exc:
+            return exc
+    raise AssertionError("unreachable")
+
+
 def _handshake(status: int, phrase: str, message: str) -> ApiException:
     body = json.dumps({"kind": "Status", "status": "Failure", "message": message, "code": status})
-    return ApiException(0, f"Handshake status {status} {phrase} -+-+- {{'audit-id': 'a1'}} -+-+- "
-                           f"{body}")
+    reason = f"Handshake status {status} {phrase} -+-+- {{'audit-id': 'a1'}} -+-+- {body}"
+    return _status0(reason, WebSocketBadStatusException(reason, status))
+
+
+def _refused() -> ApiException:
+    return _status0("[Errno 111] Connection refused",
+                    ConnectionRefusedError(111, "Connection refused"))
 
 
 def _as_kubernetes_raises(exc: ApiException) -> BaseException:
@@ -453,10 +492,8 @@ def test_controller_answers_map_the_same_over_the_portforward(rig: Rig) -> None:
     (ApiException(401, "Unauthorized"), OcpAuthError, "expired"),
     (_handshake(500, "Internal Server Error", "error dialing backend: dial tcp: i/o timeout"),
      ControllerUnavailable, "error dialing backend"),
-    (ApiException(0, "[Errno 111] Connection refused"), ControllerUnavailable,
-     "Connection refused"),
-    (_as_kubernetes_raises(ApiException(0, "[Errno 111] Connection refused")),
-     ControllerUnavailable, "Connection refused"),
+    (_refused(), ControllerUnavailable, "Connection refused"),
+    (_as_kubernetes_raises(_refused()), ControllerUnavailable, "Connection refused"),
     (ConnectionResetError("reset"), ControllerUnavailable, "ConnectionResetError"),
 ])
 def test_portforward_handshake_failures(rig: Rig, error: BaseException, kind: type[LabError],
@@ -622,13 +659,6 @@ def test_no_answer_through_the_tunnel_is_unavailable_and_says_why(rig: Rig) -> N
 # ------------------------------------------------------------------ Task 13: error classification
 
 
-class WebSocketBadStatusException(Exception):
-    """Shaped like websocket-client's own (``websocket._exceptions``)."""
-
-
-WebSocketBadStatusException.__module__ = "websocket._exceptions"
-
-
 def _linked(outer: BaseException, *, cause: BaseException | None = None,
             context: BaseException | None = None) -> BaseException:
     outer.__cause__, outer.__context__ = cause, context
@@ -644,16 +674,37 @@ def _urllib3_disconnect() -> BaseException:
                    context=http.client.RemoteDisconnected("Remote end closed connection"))
 
 
+def _real_api_errors() -> list[BaseException]:
+    """The subclasses the locked kubernetes really raises for these statuses (the CI installs the
+    extra; without it the stand-in subclass above covers the shape)."""
+    try:
+        from kubernetes.client.exceptions import NotFoundException
+        from kubernetes.client.exceptions import ServiceException as RealServiceException
+    except ImportError:
+        return []
+    return [RealServiceException(status=503, reason="Service Unavailable"),
+            RealServiceException(status=500, reason="Internal Server Error"),
+            NotFoundException(status=404, reason="Not Found")]
+
+
 _BUGS = [
     TypeError("portforward() got an unexpected keyword argument 'ports'"),
     AttributeError("'NoneType' object has no attribute 'socket'"),
     KeyError("items"),
     _linked(RuntimeError("wrapped"), cause=ValueError("not a network error")),
+    # status 0 is no answer: judged by what it wraps
+    _status0("create_websocket() got an unexpected keyword argument 'x'",
+             TypeError("create_websocket() got an unexpected keyword argument 'x'")),
+    _as_kubernetes_raises(_status0("unexpected", KeyError("sec-websocket-protocol"))),
+    _status0("Cannot prepare a request message for provided arguments.", None),
 ]
 _NETWORK = [
-    ApiException(0, "[Errno 111] Connection refused"),
-    _as_kubernetes_raises(ApiException(0, "SSLError")),
+    _refused(),
+    _as_kubernetes_raises(_status0("SSLError", ssl.SSLError(1, "certificate verify failed"))),
+    _status0("Handshake status 502", WebSocketBadStatusException("Handshake status 502", 502)),
     ApiException(502, "Bad Gateway"),
+    ServiceException(503, "Service Unavailable"),
+    *_real_api_errors(),
     ConnectionRefusedError(111, "Connection refused"),
     TimeoutError("timed out"),
     socket.timeout("timed out"),
@@ -664,7 +715,7 @@ _NETWORK = [
 ]
 
 
-@pytest.mark.parametrize("error", _BUGS, ids=lambda e: type(e).__name__)
+@pytest.mark.parametrize("error", _BUGS, ids=lambda e: f"{type(e).__name__}-{str(e)[:20]}")
 def test_unexpected_open_error_is_a_lab_error_not_unavailable(rig: Rig, error: BaseException
                                                               ) -> None:
     """A bug in the port-forward open path or the pod lookup is not "the controller is down":
@@ -699,7 +750,7 @@ def test_a_lab_error_from_inside_is_re_raised_unchanged(rig: Rig) -> None:
     assert found.value is mine
 
 
-@pytest.mark.parametrize("error", _NETWORK, ids=lambda e: type(e).__name__)
+@pytest.mark.parametrize("error", _NETWORK, ids=lambda e: f"{type(e).__name__}-{str(e)[:20]}")
 def test_api_or_socket_error_is_unavailable(rig: Rig, error: BaseException) -> None:
     rig.kube.forward_error = lambda pod: error
     with pytest.raises(ControllerUnavailable, match="port-forward to the lab controller pod"):
@@ -813,6 +864,43 @@ def test_real_kubernetes_portforward_end_to_end(tmp_path: Path,
         assert len(lists) == 2  # once per client: the pod name is cached
         assert all("labelSelector=app%3Dlab-controller" in p for p in lists)
         assert f"/api/v1/namespaces/{NS}/pods/{POD}/portforward?ports=8080" in fake.requests
+    finally:
+        all_done = fake.close()
+        srv.shutdown()
+        srv.server_close()
+        serving.join(timeout=10)
+    assert all_done
+
+
+def test_real_kubernetes_5xx_and_404_while_finding_the_pod_are_unavailable(
+    tmp_path: Path,
+) -> None:
+    """The locked kubernetes raises ``ServiceException`` / ``NotFoundException`` -- subclasses,
+    never the base ``ApiException`` -- for these statuses. A 5xx blip while finding the
+    controller pod is "unavailable" (``lab wait`` keeps waiting), not a bug that aborts it."""
+    pytest.importorskip("kubernetes")
+    from fakes.fake_portforward_apiserver import FakePortForwardApiServer
+    from kubernetes import client as k8s
+
+    store = VolumeStore(tmp_path / "volume")
+    srv = make_server(store, token=TOKEN, schedule_reader=lambda: None, port=0,
+                      host="127.0.0.1")
+    serving = threading.Thread(target=srv.serve_forever, daemon=True)
+    serving.start()
+    fake = FakePortForwardApiServer(("127.0.0.1", srv.server_address[1]), pod=POD)
+    cfg = k8s.Configuration()
+    cfg.host = fake.url
+    api = k8s.ApiClient(configuration=cfg)
+    try:
+        for status in (503, 500, 404):
+            fake.fail_list = status
+            c = ControllerClient(api, NS, TOKEN, transport=PortForwardTransport(api, NS))
+            with pytest.raises(ControllerUnavailable) as e:
+                c.healthz()
+            assert TOKEN not in str(e.value)
+        fake.fail_list = None
+        c = ControllerClient(api, NS, TOKEN, transport=PortForwardTransport(api, NS))
+        assert c.healthz()["ok"] is True  # and back once the API server recovers
     finally:
         all_done = fake.close()
         srv.shutdown()

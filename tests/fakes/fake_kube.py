@@ -4,7 +4,8 @@ It models what the controller relies on: Jobs carry the labels of their manifest
 one ``pending`` pod; ``delete_job`` is a foreground delete, so a Job whose pods *linger* stays
 listed until the test drops them; and every call can be made to fail. Test helpers:
 ``set_phase``, ``drop_pods``, ``linger``, ``fail_delete``, ``fail_create``, and for
-``pod_issue``: ``unschedulable`` (a Pending pod with ``PodScheduled=False``) and
+``pod_issue``: ``unschedulable`` (a Pending pod with ``PodScheduled=False``), ``stuck`` (a
+scheduled Pending pod whose container waits, e.g. ``CreateContainerConfigError``) and
 ``fail_pod_create`` (no pod, a ``FailedCreate`` Event on the Job).
 """
 
@@ -14,7 +15,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
-from lab.openshift.kube import KJob, KPod, KubeError
+from lab.openshift.kube import KJob, KPod, KubeError, PodIssue
 
 
 @dataclass
@@ -47,6 +48,8 @@ class FakeKube:
     event_error: Exception | None = None
     # pod name -> its PodScheduled=False message (the pod is Pending and cannot be placed)
     unschedulable_pods: dict[str, str] = field(default_factory=dict)
+    # pod name -> its container's waiting (reason, message) (scheduled, but cannot start)
+    waiting_containers: dict[str, tuple[str, str]] = field(default_factory=dict)
     # Job name -> the Events the cluster recorded on it: (time, reason, message)
     job_events: dict[str, list[tuple[datetime, str, str]]] = field(default_factory=dict)
     pod_issue_error: Exception | None = None  # pod_issue raises (a contract breach) when set
@@ -122,20 +125,23 @@ class FakeKube:
         self.events.append((job_name, reason, message))
         self.event_uids.append(uid)
 
-    def pod_issue(self, job_name: str) -> str | None:
-        """Like the real one: a Pending pod's PodScheduled=False message; with no pod at all, the
-        newest FailedCreate Event on the Job; otherwise ``None``."""
+    def pod_issue(self, job_name: str) -> PodIssue | None:
+        """Like the real one: a Pending pod's PodScheduled=False message, else its container's
+        waiting reason; with no pod at all, the newest FailedCreate Event on the Job; otherwise
+        ``None``."""
         self.pod_issue_calls.append(job_name)
         if self.pod_issue_error is not None:
             raise self.pod_issue_error
         pods = self.pods.get(job_name, [])
         for p in pods:
             if p.phase == "pending" and p.name in self.unschedulable_pods:
-                return self.unschedulable_pods[p.name]
+                return PodIssue("Unschedulable", self.unschedulable_pods[p.name])
+            if p.phase == "pending" and p.name in self.waiting_containers:
+                return PodIssue(*self.waiting_containers[p.name])
         if pods:
             return None
         failed = [e for e in self.job_events.get(job_name, []) if e[1] == "FailedCreate"]
-        return max(failed, key=lambda e: e[0])[2] if failed else None
+        return PodIssue("FailedCreate", max(failed, key=lambda e: e[0])[2]) if failed else None
 
     # ------------------------------------------------------------------ test helpers
 
@@ -143,6 +149,11 @@ class FakeKube:
         """The Job's pod is Pending and the scheduler cannot place it."""
         for p in self.pods.get(name, []):
             self.unschedulable_pods[p.name] = message
+
+    def stuck(self, name: str, reason: str, message: str) -> None:
+        """The Job's pod is scheduled (it holds its GPUs) but its container cannot start."""
+        for p in self.pods.get(name, []):
+            self.waiting_containers[p.name] = (reason, message)
 
     def fail_pod_create(self, name: str, message: str, at: datetime) -> None:
         """The Job could not create its pod (e.g. over the namespace quota): no pod, an Event."""

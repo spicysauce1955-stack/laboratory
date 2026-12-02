@@ -2389,13 +2389,16 @@ class Lab:
         # a dry run raises on the first one; `apply` records them and carries on.
         pass_errors: dict[str, str] = {}
 
-        def _blind(pass_name: str, message: str, exc: BaseException) -> str:
+        def _blind(pass_name: str, message: str, exc: BaseException, *, say: bool = True) -> str:
             """A pass whose listing failed. Raises on a dry run; under `apply`, records it and
-            returns the ``*_pass`` value naming why the pass did not run."""
+            returns the ``*_pass`` value naming why the pass did not run. ``say=False`` when the
+            caller has already put a more specific line on stderr."""
             if not apply:
                 raise LabError(message) from exc
             pass_errors[pass_name] = message
-            print(f"[lab] reconcile {pass_name}: {message} — this pass did not run", file=sys.stderr)
+            if say:
+                print(f"[lab] reconcile {pass_name}: {message} — this pass did not run",
+                      file=sys.stderr)
             return f"failed ({message})"
 
         # Every provider snapshot is taken BEFORE the protected set is read below, never after.
@@ -2844,10 +2847,16 @@ class Lab:
         # Ownership is proved (label hash AND this store / the index), see lab.openshift.reconcile.
         from lab.openshift.reconcile import empty_report, openshift_pass
 
+        from lab.openshift.client import OcpAuthError, without_login_hint
+
+        def _relogin(outcome: str, why: str) -> None:
+            # Set up for a cluster, but this pass covers nothing until a fresh login.
+            print(f"[lab] openshift reconcile pass {outcome}: {without_login_hint(why)} — log in "
+                  "again (oc login) to cover it", file=sys.stderr)
+
         ocp_kube, ocp_why, ocp_login = self._openshift_kube()
-        if ocp_login:  # set up for a cluster, but this pass covers nothing until a fresh login
-            print(f"[lab] openshift reconcile pass skipped: {ocp_why} — log in again (oc login) "
-                  "to cover it", file=sys.stderr)
+        if ocp_login:
+            _relogin("skipped", ocp_why)
         try:
             ocp = openshift_pass(
                 ocp_kube,
@@ -2858,8 +2867,14 @@ class Lab:
                 skip_reason=ocp_why,
             )
         except LabError as e:
+            # The listing failed. An expired login lands here (a 401 from the API server, the
+            # first thing that reads the token): a dry run still raises, its message naming the
+            # fix; on apply the pass is recorded as blind -- and either way stderr says what to do.
+            auth = isinstance(e, OcpAuthError)
+            if auth:
+                _relogin("failed", str(e))
             ocp = empty_report("")
-            ocp["openshift_pass"] = _blind("openshift_orphans", str(e), e)
+            ocp["openshift_pass"] = _blind("openshift_orphans", str(e), e, say=not auth)
         destroy_outcomes.extend(ocp.pop("destroy_outcomes"))
 
         if apply and unsupervised:
@@ -2951,9 +2966,11 @@ class Lab:
 
         ``login`` separates the two kinds of skip. A machine with no kubeconfig, no namespace or
         no ``openshift`` extra has no cluster to cover: silent, as for every other provider. A
-        kubeconfig that exists but cannot be used -- an expired login, a broken context, a
-        missing certificate -- is a machine set up for a cluster whose pass covers nothing, and
-        the caller says so on stderr."""
+        kubeconfig that exists but cannot be used -- it does not parse, names a context that is
+        not there, or a certificate file that is gone -- is a machine set up for a cluster whose
+        pass covers nothing, and the caller says so on stderr. An *expired login* is not caught
+        here: building a client never contacts the cluster, so it surfaces as a 401 from the
+        pass's Job listing (``OcpAuthError``), which the caller reports the same way."""
         from lab.openshift import client as ocp
         from lab.openshift import kube as kube_mod
 
