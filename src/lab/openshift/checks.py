@@ -179,13 +179,15 @@ def check_ocp_controller(res: ResourceRequest, ctx: dict[str, Any]) -> CheckResu
 
 
 def check_ocp_schedule(res: ResourceRequest, ctx: dict[str, Any]) -> CheckResult:
+    """The windows exist and the job's model has a cap that fits it. A CPU-only job needs no cap
+    but is windowed like any other (M1): with no hours set it would wait forever too."""
     accel = _accelerators(res)
-    if accel is None:
-        return _ok("ocp_schedule", "a CPU-only job runs outside the GPU windows")
-    try:
-        choice = gpus.resolve(accel)
-    except ValueError as e:
-        return _skip("ocp_schedule", f"cannot read the request: {e}")
+    choice: gpus.GpuChoice | None = None
+    if accel is not None:
+        try:
+            choice = gpus.resolve(accel)
+        except ValueError as e:
+            return _skip("ocp_schedule", f"cannot read the request: {e}")
     try:
         data = ocp.read_configmap(_conn(ctx), SCHEDULE_CONFIGMAP)
     except ocp.OcpAuthError:
@@ -196,6 +198,12 @@ def check_ocp_schedule(res: ResourceRequest, ctx: dict[str, Any]) -> CheckResult
         sched = schedule_from_configmap(data or {})
     except ValueError as e:
         return _skip("ocp_schedule", f"{SCHEDULE_CONFIGMAP} is not a readable schedule: {e}")
+    if choice is None:
+        window = "lab openshift window set <hours> --tz <IANA zone> --gpus <MODEL>=<N>"
+        if sched is None:
+            return _fail("ocp_schedule", "no hours set: a CPU-only job still waits for a window",
+                         f"`{window}`")
+        return _ok("ocp_schedule", "a CPU-only job runs inside the windows (no GPU cap applies)")
     window = f"lab openshift window set <hours> --gpus {choice.cap_key}={choice.count}"
     if sched is None:
         return _fail("ocp_schedule", "no hours set: GPU jobs would wait forever", f"`{window}`")

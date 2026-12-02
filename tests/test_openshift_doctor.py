@@ -231,11 +231,18 @@ def test_schedule_check_fails_without_schedule(world: World) -> None:
     assert "lab openshift window set" in (r.fix or "")
 
 
-def test_schedule_ok_within_cap_and_cpu_only_passes_trivially(world: World) -> None:
+def test_schedule_ok_within_cap_and_cpu_only_needs_a_window_too(world: World) -> None:
+    """M1: a CPU-only job is windowed like any other (it needs no cap); with no hours set it
+    would wait forever, so it fails the same way -- the old message said it ran outside them."""
     assert _run("ocp_schedule", _res("H100:4")).status == "ok"
+    r = _run("ocp_schedule", _res())
+    assert r.status == "ok" and "outside" not in r.detail and "window" in r.detail
     world.configmap = None
-    assert _run("ocp_schedule", _res()).status == "ok"
-    assert world.reads == ["lab-schedule"]  # only the GPU call read it
+    r = _run("ocp_schedule", _res())
+    assert r.status == "fail"
+    assert r.detail == "no hours set: a CPU-only job still waits for a window"
+    assert "lab openshift window set" in (r.fix or "")
+    assert world.reads == ["lab-schedule"] * 3
 
 
 def test_schedule_unreadable_configmap_is_skip(world: World) -> None:
