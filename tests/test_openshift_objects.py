@@ -175,7 +175,7 @@ def test_extra_mounts_rendered_and_lab_data_reserved():
     assert {"datasets", "scratch", "lab-data"} == claims
     assert parse_mount("p:/x/y:ro") == ("p", "/x/y", True)
     assert parse_mount("p:/x") == ("p", "/x", False)
-    for bad in ("p:rel", "p:/lab-data", "p:/lab-data/sub", "p:/lab-wrapper", "p", "p:/x:rw", "p:/lab-data/../lab-data"):
+    for bad in ("p:rel", "p:/lab-data", "p:/lab-data/sub", "p:/lab-wrapper", "p", "p:/x:rw", "p:/lab-data/../lab-data", "p://lab-data", "p://lab-wrapper/x", "p:/", "p://", "Bad_Name:/x", "-a:/x", "a-:/x"):
         with pytest.raises(ValueError):
             parse_mount(bad)
 
@@ -270,3 +270,38 @@ def test_spec_round_trips_through_json():
     back = OcpJobSpec.model_validate_json(spec.model_dump_json())
     assert back == spec and isinstance(back.gpu, GpuChoice)
     assert back.gpu.products == gpus.FAMILY_PRODUCTS["H100"]
+
+
+def test_mount_hardening():
+    assert parse_mount("a.b-c:/x") == ("a.b-c", "/x", False)
+    assert parse_mount("p://x//y") == ("p", "/x/y", False)
+    with pytest.raises(ValueError, match="/data"):
+        segment_job(make_spec(mounts=["a:/data", "b:/data/"]), 1, 60, CLOSE, None, S)
+    with pytest.raises(ValueError):
+        parse_mount("a" * 254 + ":/x")
+
+
+def test_memory_units_validated():
+    from lab.openshift.objects import _k8s_memory
+
+    assert _k8s_memory("4.5GiB") == "4.5Gi" and _k8s_memory("512Mi") == "512Mi"
+    for bad in ("512MB", "1TB", "lots"):
+        with pytest.raises(ValueError, match="memory"):
+            _k8s_memory(bad)
+
+
+def test_gpu_job_without_products_refused():
+    with pytest.raises(ValueError, match="product"):
+        segment_job(make_spec(gpu=GpuChoice("H100", (), 1)), 1, 60, CLOSE, None, S)
+
+
+def test_no_proxy_set_with_https_proxy_on_both_containers():
+    s = S.model_copy(update={"https_proxy": "http://p:3128"})
+    want = "localhost,127.0.0.1,.svc,.cluster.local"
+    c = segment_job(SPEC, 1, 60, CLOSE, None, s)["spec"]["template"]["spec"]["containers"][0]
+    assert {e["name"]: e.get("value") for e in c["env"]}["NO_PROXY"] == want
+    dep = by_kind(namespace_objects(s, token="t", wrapper_source=""), "Deployment")[0]
+    cenv = dep["spec"]["template"]["spec"]["containers"][0]["env"]
+    assert {e["name"]: e.get("value") for e in cenv}["NO_PROXY"] == want
+    plain = segment_job(SPEC, 1, 60, CLOSE, None, S)["spec"]["template"]["spec"]["containers"][0]
+    assert "NO_PROXY" not in {e["name"] for e in plain["env"]}

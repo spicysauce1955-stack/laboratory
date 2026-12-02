@@ -30,6 +30,7 @@ DEFAULT_IMAGE = "ghcr.io/astral-sh/uv:python3.12-bookworm"
 JOB_NAME_MAX = 63
 CONTROLLER_PORT = 8080
 _GPU = "nvidia.com/gpu"
+NO_PROXY = "localhost,127.0.0.1,.svc,.cluster.local"
 
 
 def default_lab_spec() -> str:
@@ -93,6 +94,9 @@ def segment_job_name(job_id: str, segment: int, project: str | None) -> str:
     return name
 
 
+_DNS1123 = re.compile(r"^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$")
+
+
 def parse_mount(text: str) -> tuple[str, str, bool]:
     """Parse ``pvc:/abs/path[:ro]`` into ``(pvc, path, read_only)``."""
     parts = text.split(":")
@@ -103,21 +107,29 @@ def parse_mount(text: str) -> tuple[str, str, bool]:
     if len(parts) != 2 or not parts[0] or not parts[1]:
         raise ValueError(f"bad mount {text!r}: expected PVC:/abs/path[:ro]")
     pvc, path = parts
+    if len(pvc) > 253 or not _DNS1123.match(pvc):
+        raise ValueError(f"bad mount {text!r}: {pvc!r} is not a valid PVC name (DNS-1123)")
     if not path.startswith("/"):
         raise ValueError(f"mount path must be absolute: {text!r}")
-    norm = os.path.normpath(path)
-    if norm in (DATA_MOUNT, WRAPPER_MOUNT) or norm.startswith((DATA_MOUNT + "/", WRAPPER_MOUNT + "/")):
-        raise ValueError(f"mount path {path!r} is reserved by the lab")
+    # normpath keeps a leading "//" on POSIX, which the runtime resolves to "/": collapse first.
+    norm = os.path.normpath("/" + path.lstrip("/"))
+    if norm == "/":
+        raise ValueError(f"cannot mount over the root: {text!r}")
+    for reserved in (DATA_MOUNT, WRAPPER_MOUNT):
+        if norm == reserved or norm.startswith(reserved + "/"):
+            raise ValueError(f"mount path {path!r} is reserved by the lab")
     return pvc, norm, read_only
 
 
 def _k8s_memory(text: str) -> str:
-    """``"32GB"``/``"32G"``/``"32"``/``"32Gi"`` -> ``"32Gi"``; other Kubernetes units pass through."""
+    """``"32GB"``/``"32G"``/``"32"``/``"32Gi"`` -> ``"32Gi"``; ``Mi`` passes; others raise."""
     t = text.strip()
     m = re.fullmatch(r"([0-9]+(?:\.[0-9]+)?)\s*(?:[Gg][Bb]?|[Gg][Ii][Bb]?)?", t)
     if m:
         return f"{m.group(1)}Gi"
-    return t
+    if re.fullmatch(r"[0-9]+Mi", t):
+        return t
+    raise ValueError(f"unrecognised memory {text!r}: use a number of GB, e.g. 32GB or 32Gi")
 
 
 def _security_context() -> dict[str, Any]:
@@ -152,9 +164,17 @@ def segment_job(
     """The ``batch/v1`` Job for one run segment."""
     if close_at.tzinfo is None or close_at.utcoffset() is None:
         raise ValueError("close_at must be timezone-aware (the wrapper fails closed without it)")
+    gpu = spec.gpu
+    if gpu.count > 0 and not gpu.products:
+        raise ValueError("GPU job has no acceptable nvidia.com/gpu.product values")
+    parsed = [parse_mount(m) for m in spec.mounts]
+    seen: set[str] = set()
+    for _pvc, mpath, _ro in parsed:
+        if mpath in seen:
+            raise ValueError(f"two mounts resolve to the same path {mpath!r}")
+        seen.add(mpath)
     name = segment_job_name(spec.job_id, segment, spec.project)
     labels = _job_labels(spec, segment)
-    gpu = spec.gpu
     env: list[dict[str, Any]] = [
         {"name": "LAB_JOB_ID", "value": spec.job_id},
         {"name": "LAB_SEGMENT", "value": str(segment)},
@@ -174,6 +194,7 @@ def segment_job(
         env.append({"name": "UV_DEFAULT_INDEX", "value": settings.index_url})
     if settings.https_proxy:
         env.append({"name": "HTTPS_PROXY", "value": settings.https_proxy})
+        env.append({"name": "NO_PROXY", "value": NO_PROXY})
 
     cpu = str(spec.cpus) if spec.cpus else "1"
     mem = _k8s_memory(spec.memory) if spec.memory else "2Gi"
@@ -190,8 +211,7 @@ def segment_job(
         {"name": "lab-data", "persistentVolumeClaim": {"claimName": "lab-data"}},
         {"name": "lab-wrapper", "configMap": {"name": "lab-wrapper"}},
     ]
-    for i, text in enumerate(spec.mounts):
-        pvc, path, ro = parse_mount(text)
+    for i, (pvc, path, ro) in enumerate(parsed):
         vol = f"extra-{i}"
         mounts.append({"name": vol, "mountPath": path, "readOnly": ro})
         volumes.append(
@@ -280,6 +300,7 @@ def namespace_objects(
         ctrl_env.append({"name": "UV_DEFAULT_INDEX", "value": settings.index_url})
     if settings.https_proxy:
         ctrl_env.append({"name": "HTTPS_PROXY", "value": settings.https_proxy})
+        ctrl_env.append({"name": "NO_PROXY", "value": NO_PROXY})
     command = (
         'uv tool install "$LAB_OCP_LAB_SPEC" && '
         f"exec {DATA_MOUNT}/tools/bin/lab openshift controller --namespace {ns}"
