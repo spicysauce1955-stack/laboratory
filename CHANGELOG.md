@@ -34,6 +34,16 @@ with a **BREAKING** entry and an upgrade note.
 - **Upgrade note:** keep the in-cluster controller at the laptop's lab version (re-run `lab
   openshift setup`): an older one silently drops `OcpJobSpec.env` (`LAB_SEED`).
 
+### Fixed (final review, before release)
+
+- **`lab openshift gc` deletes only what is provably this project's and already fetched.** It used
+  to delete every finished job in the namespace, other projects' and unfetched results included.
+  Now a job is deleted only when its spec's runs-dir hash is this `runs/`'s and its outputs were
+  fetched here after it ended (`OpenShiftRuntime.outputs_fetched_at`); the rest is reported under
+  `other_projects` / `unattributed` / `unfetched`. `GET /v1/jobs` items gain `runs_dir_hash` and
+  `project`; `DELETE /v1/jobs/{id}` is refused (409) while a finished job's GPU release is
+  unconfirmed.
+
 ## v0.13.0 — 2026-11-19
 
 `lab.search` ships, and the whole lab went through a review, a fix round, a local stress run and a

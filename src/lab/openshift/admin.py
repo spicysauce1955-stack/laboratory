@@ -38,6 +38,7 @@ from lab.openshift.schedule import (
 )
 from lab.openshift.server import make_server
 from lab.openshift.state import TERMINAL, VolumeStore
+from lab.store import JobStore
 
 SCHEDULE_CONFIGMAP = "lab-schedule"
 MAX_WHEEL_BYTES = 900 * 1024  # a ConfigMap is capped at 1 MiB, base64 inflates by a third
@@ -333,35 +334,81 @@ def build_controller(
 GC_LIST_TIMEOUT_S = 300.0
 
 
+def _unfetched_reason(store: JobStore, job_id: str) -> str | None:
+    """Why this project's ``job_id`` must keep its files on the volume, or ``None`` when its
+    outputs are safely on this machine: a terminal local manifest whose outputs were fetched after
+    the controller recorded the end (``openshift.outputs_fetched_at``)."""
+    try:
+        m = store.read_manifest(job_id)
+    except FileNotFoundError:
+        return ("no manifest for it in this runs/ (another checkout or machine at the same "
+                "path?): run gc from the project that submitted it")
+    except Exception as e:  # noqa: BLE001 — unreadable: cannot tell fetched from not
+        return f"its manifest here cannot be read ({type(e).__name__}); fix it, then gc again"
+    if m.status not in TERMINAL:
+        return (f"it is {m.status.value} here: run `lab status {job_id}` first (it fetches the "
+                "outputs once the job has finished)")
+    if m.openshift is None or m.openshift.outputs_fetched_at is None:
+        return (f"it is {m.status.value} here but its outputs were never fetched after it "
+                f"finished: run `lab fetch {job_id}` first")
+    return None
+
+
 def gc(
     client: Any,
     *,
+    store: JobStore,
     yes: bool,
     is_tty: Callable[[], bool],
     confirm: Callable[[str], bool],
 ) -> dict[str, Any]:
-    """Remove finished jobs' directories from the volume. Lists first; deletes only after a
-    confirmation. With no terminal and no ``yes`` it refuses (``aborted``) and deletes nothing."""
+    """Remove *this job store's* finished jobs' directories from the volume (C1).
+
+    The controller lists every job in the namespace; ``gc`` deletes only those it can prove are
+    this store's (their spec's ``runs_dir_hash`` is ``store.home``'s) **and** whose outputs this
+    machine has fetched since they finished (:func:`_unfetched_reason`): the volume may hold the
+    only copy. Everything else is reported, never deleted -- ``other_projects`` (another hash),
+    ``unattributed`` (no hash readable), ``unfetched`` (ours, with the reason and what to run).
+    Lists first; deletes only after a confirmation. With no terminal and no ``yes`` it refuses
+    (``aborted``) and deletes nothing. The controller itself refuses a job whose segment's GPU
+    release is not confirmed (409), reported under ``failed``."""
+    from lab.openshift.objects import runs_dir_hash
+
+    mine = runs_dir_hash(store.home)
     terminal = {s.value for s in TERMINAL}
     rows = [r for r in client.list_jobs(sizes=True, timeout=GC_LIST_TIMEOUT_S)
             if r.get("state") in terminal]
     rows.sort(key=lambda r: str(r.get("job_id")))
+    ours: list[dict[str, Any]] = []
+    seen: dict[str, Any] = {"other_projects": [], "unattributed": [], "unfetched": []}
+    for r in rows:
+        jid, owner = str(r.get("job_id")), r.get("runs_dir_hash")
+        if not owner:
+            seen["unattributed"].append({"job_id": jid, "state": r["state"]})
+        elif owner != mine:
+            seen["other_projects"].append({"job_id": jid, "state": r["state"],
+                                           "project": r.get("project") or "unknown",
+                                           "runs_dir_hash": owner})
+        elif (why := _unfetched_reason(store, jid)) is not None:
+            seen["unfetched"].append({"job_id": jid, "state": r["state"], "reason": why})
+        else:
+            ours.append(r)
     listing = [{"job_id": r["job_id"], "state": r["state"], "bytes": r.get("bytes")}
-               for r in rows]
-    total = sum(int(r.get("bytes") or 0) for r in rows)
-    if not rows:
-        return {"deleted": [], "failed": [], "freed_bytes": 0}
+               for r in ours]
+    total = sum(int(r.get("bytes") or 0) for r in ours)
+    if not ours:
+        return {"deleted": [], "failed": [], "freed_bytes": 0, **seen}
     if not yes:
         if not is_tty():
             return {"aborted": True, "reason": "no tty", "would_delete": listing,
-                    "bytes": total}
-        if not confirm(f"delete {len(rows)} finished job(s), {total} bytes?"):
+                    "bytes": total, **seen}
+        if not confirm(f"delete {len(ours)} finished job(s) of this project, {total} bytes?"):
             return {"aborted": True, "reason": "declined", "would_delete": listing,
-                    "bytes": total}
+                    "bytes": total, **seen}
     deleted: list[str] = []
     failed: list[dict[str, str]] = []
     freed = 0
-    for r in rows:
+    for r in ours:
         try:
             client.delete_job(r["job_id"])
         except LabError as e:
@@ -369,4 +416,4 @@ def gc(
             continue
         deleted.append(r["job_id"])
         freed += int(r.get("bytes") or 0)
-    return {"deleted": deleted, "failed": failed, "freed_bytes": freed}
+    return {"deleted": deleted, "failed": failed, "freed_bytes": freed, **seen}

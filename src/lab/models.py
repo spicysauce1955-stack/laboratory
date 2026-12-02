@@ -67,6 +67,11 @@ class OpenShiftRuntime(BaseModel):
     # Why the active segment has no running pod, as the cluster says it ("exceeded quota ...",
     # "Insufficient nvidia.com/gpu"); None when it runs, or from a controller older than 0.14.0.
     waiting_reason: str | None = None
+    # When this machine last fetched the job's outputs *after* the controller recorded its end
+    # (the terminal status read, or `lab fetch` of a finished job). `lab openshift gc` deletes a
+    # job's files from the cluster volume only once this is set: until then that copy is the only
+    # one. None = never (a cancelled job's partial outputs stay there until `lab fetch`).
+    outputs_fetched_at: datetime | None = None
 
 
 class ResourceRequest(BaseModel):

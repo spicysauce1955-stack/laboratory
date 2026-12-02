@@ -327,13 +327,36 @@ def test_controller_cli_refuses_without_token(monkeypatch: pytest.MonkeyPatch,
 
 # ------------------------------------------------------------------ gc
 
+JOB_D = "20261201-131500-d4e5f6"
+JOB_E = "20261201-141500-e5f6a7"
+JOB_F = "20261201-151500-f6a7b8"
+
+
+def _gc_store(tmp_path: Path) -> Any:
+    """This project's job store: JOB_A and JOB_C finished here with their outputs fetched."""
+    from helpers import make_manifest
+
+    from lab.models import BackendInfo, OpenShiftRuntime
+    from lab.store import JobStore
+
+    store = JobStore(tmp_path / "runs")
+    for jid, state in ((JOB_A, JobState.succeeded), (JOB_C, JobState.failed)):
+        m = make_manifest(jid, "python exp.py").model_copy(update={
+            "backend": BackendInfo(provisioner="openshift"), "status": state,
+            "openshift": OpenShiftRuntime(namespace=NS, outputs_fetched_at=NOW)})
+        store.create(m)
+    return store
+
 
 class FakeGcClient:
-    def __init__(self) -> None:
+    def __init__(self, mine: str = "") -> None:
         self.rows = [
-            {"job_id": JOB_A, "state": "succeeded", "terminal_at": "x", "bytes": 1000},
-            {"job_id": JOB_B, "state": "running", "terminal_at": None, "bytes": 5},
-            {"job_id": JOB_C, "state": "failed", "terminal_at": "x", "bytes": 24},
+            {"job_id": JOB_A, "state": "succeeded", "terminal_at": "x", "bytes": 1000,
+             "runs_dir_hash": mine, "project": "proj"},
+            {"job_id": JOB_B, "state": "running", "terminal_at": None, "bytes": 5,
+             "runs_dir_hash": mine, "project": "proj"},
+            {"job_id": JOB_C, "state": "failed", "terminal_at": "x", "bytes": 24,
+             "runs_dir_hash": mine, "project": "proj"},
         ]
         self.deleted: list[str] = []
         self.refuse: set[str] = set()
@@ -349,18 +372,27 @@ class FakeGcClient:
         self.deleted.append(job_id)
 
 
-def test_gc_refuses_without_tty_or_yes() -> None:
-    c = FakeGcClient()
-    out = admin.gc(c, yes=False, is_tty=lambda: False, confirm=lambda q: True)
+def _gc_rig(tmp_path: Path) -> tuple[Any, FakeGcClient]:
+    from lab.openshift.objects import runs_dir_hash
+
+    store = _gc_store(tmp_path)
+    return store, FakeGcClient(runs_dir_hash(store.home))
+
+
+def test_gc_refuses_without_tty_or_yes(tmp_path: Path) -> None:
+    store, c = _gc_rig(tmp_path)
+    out = admin.gc(c, store=store, yes=False, is_tty=lambda: False, confirm=lambda q: True)
     assert out["aborted"] and out["reason"] == "no tty" and c.deleted == []
     assert [r["job_id"] for r in out["would_delete"]] == [JOB_A, JOB_C]  # never the running one
 
 
-def test_gc_cli_exits_4_without_tty_or_yes(monkeypatch: pytest.MonkeyPatch) -> None:
-    c = FakeGcClient()
+def test_gc_cli_exits_4_without_tty_or_yes(monkeypatch: pytest.MonkeyPatch,
+                                           tmp_path: Path) -> None:
+    store, c = _gc_rig(tmp_path)
     monkeypatch.setattr(cli, "_ocp_controller_client", lambda ns, ctx: c)
     monkeypatch.setattr(cli, "_ocp_target", lambda ns: (None, NS))
     monkeypatch.setattr(cli, "_ocp_cluster", lambda ctx: "")
+    monkeypatch.setattr(cli, "_ocp_job_store", lambda: store)
     monkeypatch.setattr(cli, "_stdin_is_a_tty", lambda: False)
     res = CliRunner().invoke(cli.app, ["openshift", "gc"])
     assert res.exit_code == 4 and c.deleted == []
@@ -369,35 +401,78 @@ def test_gc_cli_exits_4_without_tty_or_yes(monkeypatch: pytest.MonkeyPatch) -> N
     assert res.exit_code == 0 and c.deleted == [JOB_A, JOB_C]
 
 
-def test_gc_asks_for_sizes_with_a_long_timeout() -> None:
+def test_gc_asks_for_sizes_with_a_long_timeout(tmp_path: Path) -> None:
     """F6: only gc needs the bytes, and sizing finished jobs on EFS takes a while -- so it asks
     for them (``?sizes=1``) with a timeout far above an ordinary request's 60 s."""
-    c = FakeGcClient()
-    admin.gc(c, yes=False, is_tty=lambda: False, confirm=lambda q: True)
+    store, c = _gc_rig(tmp_path)
+    admin.gc(c, store=store, yes=False, is_tty=lambda: False, confirm=lambda q: True)
     [(sizes, timeout)] = c.listings
     assert sizes is True and timeout >= 300
 
 
-def test_gc_confirms_and_declines() -> None:
-    c = FakeGcClient()
-    out = admin.gc(c, yes=False, is_tty=lambda: True, confirm=lambda q: False)
+def test_gc_confirms_and_declines(tmp_path: Path) -> None:
+    store, c = _gc_rig(tmp_path)
+    out = admin.gc(c, store=store, yes=False, is_tty=lambda: True, confirm=lambda q: False)
     assert out["reason"] == "declined" and c.deleted == []
-    out = admin.gc(c, yes=False, is_tty=lambda: True, confirm=lambda q: True)
+    out = admin.gc(c, store=store, yes=False, is_tty=lambda: True, confirm=lambda q: True)
     assert out["deleted"] == [JOB_A, JOB_C] and out["freed_bytes"] == 1024
 
 
-def test_gc_reports_a_refused_delete() -> None:
-    c = FakeGcClient()
+def test_gc_reports_a_refused_delete(tmp_path: Path) -> None:
+    store, c = _gc_rig(tmp_path)
     c.refuse.add(JOB_A)
-    out = admin.gc(c, yes=True, is_tty=lambda: False, confirm=lambda q: True)
+    out = admin.gc(c, store=store, yes=True, is_tty=lambda: False, confirm=lambda q: True)
     assert out["deleted"] == [JOB_C] and out["failed"][0]["job_id"] == JOB_A
 
 
-def test_gc_with_nothing_terminal_deletes_nothing() -> None:
-    c = FakeGcClient()
+def test_gc_with_nothing_terminal_deletes_nothing(tmp_path: Path) -> None:
+    store, c = _gc_rig(tmp_path)
     c.rows = [c.rows[1]]
-    assert admin.gc(c, yes=False, is_tty=lambda: False, confirm=lambda q: True) == {
-        "deleted": [], "failed": [], "freed_bytes": 0}
+    out = admin.gc(c, store=store, yes=False, is_tty=lambda: False, confirm=lambda q: True)
+    assert (out["deleted"], out["failed"], out["freed_bytes"]) == ([], [], 0)
+
+
+def test_gc_never_deletes_another_projects_or_an_unattributed_job(tmp_path: Path) -> None:
+    """C1: the volume is namespace-wide; the job store is this project's. A finished job with
+    another runs-dir hash (another project, a colleague's laptop) or none at all is reported,
+    never deleted -- even with --yes, even when it is the only candidate."""
+    store, c = _gc_rig(tmp_path)
+    c.rows = [
+        {"job_id": JOB_D, "state": "succeeded", "terminal_at": "x", "bytes": 7,
+         "runs_dir_hash": "ffffffffffffffff", "project": "theirs"},
+        {"job_id": JOB_E, "state": "failed", "terminal_at": "x", "bytes": 9,
+         "runs_dir_hash": None, "project": None},
+    ]
+    out = admin.gc(c, store=store, yes=True, is_tty=lambda: False, confirm=lambda q: True)
+    assert c.deleted == [] and out["deleted"] == [] and out["freed_bytes"] == 0
+    assert out["other_projects"] == [{"job_id": JOB_D, "state": "succeeded", "project": "theirs",
+                                      "runs_dir_hash": "ffffffffffffffff"}]
+    assert out["unattributed"] == [{"job_id": JOB_E, "state": "failed"}]
+
+
+def test_gc_never_deletes_this_projects_unfetched_results(tmp_path: Path) -> None:
+    """C1: ours by hash, but its outputs never reached this machine -- no local manifest (another
+    clone at the same path), a manifest still running here, or one finished here without its
+    outputs (a cancel) -- the volume holds the only copy: reported, never deleted."""
+    from helpers import make_manifest
+
+    from lab.models import BackendInfo, OpenShiftRuntime
+
+    store, c = _gc_rig(tmp_path)
+    mine = c.rows[0]["runs_dir_hash"]
+    for jid, state in ((JOB_E, JobState.running), (JOB_F, JobState.cancelled)):
+        store.create(make_manifest(jid, "python exp.py").model_copy(update={
+            "backend": BackendInfo(provisioner="openshift"), "status": state,
+            "openshift": OpenShiftRuntime(namespace=NS)}))
+    c.rows = [{"job_id": jid, "state": "succeeded", "terminal_at": "x", "bytes": 3,
+               "runs_dir_hash": mine, "project": "proj"} for jid in (JOB_D, JOB_E, JOB_F)]
+    out = admin.gc(c, store=store, yes=True, is_tty=lambda: False, confirm=lambda q: True)
+    assert c.deleted == [] and out["deleted"] == []
+    unfetched = {u["job_id"]: u["reason"] for u in out["unfetched"]}
+    assert set(unfetched) == {JOB_D, JOB_E, JOB_F}
+    assert "no manifest" in unfetched[JOB_D]
+    assert f"lab status {JOB_E}" in unfetched[JOB_E]
+    assert f"lab fetch {JOB_F}" in unfetched[JOB_F]
 
 
 # ------------------------------------------------------------------ client routes
@@ -689,10 +764,11 @@ class _HealthyClient(FakeGcClient, FakeSchedClient):
     ["openshift", "gc", "--yes"],
 ], ids=["setup", "window-set", "window-show", "gc"])
 def test_setup_output_names_context_and_cluster(monkeypatch: pytest.MonkeyPatch,
-                                                argv: list[str]) -> None:
+                                                argv: list[str], tmp_path: Path) -> None:
     """R29: the machine-global current-context was switched by something else mid-test. Every
     operator command names what it acts on: in its JSON, and as the first line on stderr."""
     ops, client, asked = FakeAdminOps(), _HealthyClient(), []
+    monkeypatch.setattr(cli, "_ocp_job_store", lambda: _gc_store(tmp_path))
     monkeypatch.setattr(cli, "_ocp_target", lambda ns: ("ocp", NS))
     monkeypatch.setattr(cli, "_ocp_cluster", lambda ctx: (asked.append(ctx), HOST)[1])
     monkeypatch.setattr(cli, "_ocp_ops", lambda ns, ctx: ops)

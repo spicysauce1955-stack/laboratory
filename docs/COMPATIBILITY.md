@@ -68,6 +68,11 @@ upgrade note.
   new, and an older in-cluster controller silently drops it (and with it `LAB_SEED`): keep the
   controller at the same lab version as the laptop. `lab.experiment` gained `checkpoint_dir`,
   `stop_requested`, `is_resume`, `exit_paused` (exit code 75 = "saved, pause me").
+  `lab openshift gc` deletes only this project's jobs whose outputs were fetched here
+  (`OpenShiftRuntime.outputs_fetched_at`, additive) and reports the rest under the additive keys
+  `other_projects`, `unattributed` and `unfetched`; the controller's `GET /v1/jobs` items carry
+  `runs_dir_hash` and `project` (`null` when unreadable), and its `DELETE /v1/jobs/{id}` answers
+  409 for a finished job whose segment's GPU release is not confirmed yet.
 
   The console script's target changed from `lab.cli:app` to `lab.cli:main` (event-ledger work):
   `main()` wraps the typer `app` to record usage errors and crashes to the event ledger before

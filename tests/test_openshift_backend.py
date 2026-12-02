@@ -1655,3 +1655,53 @@ def test_status_view_last_log_line_of_a_terminal_job_is_local(tmp_path, monkeypa
     monkeypatch.setattr(ocp_client, "default_client", lambda: fake2)
     view = job_status_view(tmp_path / "b" / "runs", tmp_path, JID)
     assert view["last_log_line"] is None and fake2.calls == []
+
+
+# ------------------------------------------------------------------ C1: outputs fetched marker
+
+
+def test_a_clean_finish_records_that_its_outputs_were_fetched(tmp_path):
+    """C1: `lab openshift gc` deletes a job's files on the volume only once this machine holds
+    its outputs; the terminal status read that fetched them says so."""
+    store, fake, b = _seeded(tmp_path, _ocp_manifest(status=JobState.running))
+    assert store.read_manifest(JID).openshift.outputs_fetched_at is None
+    fake.records[JID] = _record(JID, "running")
+    b.status(JID)
+    assert store.read_manifest(JID).openshift.outputs_fetched_at is None  # still running
+    _finished(fake, __lab_success=b"", results__csv=b"seed\n0\n")
+    assert b.status(JID) is JobState.succeeded
+    assert store.read_manifest(JID).openshift.outputs_fetched_at is not None
+
+
+def test_fetch_of_a_cancelled_job_records_the_fetch_only_once_the_controller_has_ended_it(
+    tmp_path,
+):
+    """A cancel is recorded here at once, but its pod may still be saving into run/ on the
+    cluster: a fetch counts for gc only when the controller's own record is terminal."""
+    store, fake, b = _seeded(tmp_path, _ocp_manifest(status=JobState.cancelled))
+    fake.job_files[JID] = {"run/results.csv": b"seed\n0\n"}
+    fake.records[JID] = _record(JID, "running")
+    b.collect_artifacts(JID, str(store.job_dir(JID)))
+    assert store.read_manifest(JID).openshift.outputs_fetched_at is None
+    fake.records[JID] = _record(JID, "cancelled")
+    fake.job_files[JID]["run/results.csv"] = b"seed\n0\n1\n"  # saved during its grace
+    b.collect_artifacts(JID, str(store.job_dir(JID)))
+    m = store.read_manifest(JID)
+    assert m.openshift.outputs_fetched_at is not None
+    assert (store.output_dir(JID) / "results.csv").read_text() == "seed\n0\n1\n"
+    calls = list(fake.calls)
+    b.collect_artifacts(JID, str(store.job_dir(JID)))
+    assert fake.calls == calls  # fetched after the end: answered locally from now on
+
+
+def test_a_terminal_job_with_local_files_but_no_fetch_marker_is_fetched_again(tmp_path):
+    """A `lab fetch` while the job ran left partial files here; after its cancel, `lab fetch`
+    must go to the cluster again (the old local-files shortcut would keep the partial copy and
+    leave gc refusing the job forever)."""
+    store, fake, b = _seeded(tmp_path, _ocp_manifest(status=JobState.cancelled))
+    (store.output_dir(JID) / "results.csv").write_text("seed\n")
+    fake.job_files[JID] = {"run/results.csv": b"seed\n0\n"}
+    fake.records[JID] = _record(JID, "cancelled")
+    b.collect_artifacts(JID, str(store.job_dir(JID)))
+    assert (store.output_dir(JID) / "results.csv").read_text() == "seed\n0\n"
+    assert store.read_manifest(JID).openshift.outputs_fetched_at is not None

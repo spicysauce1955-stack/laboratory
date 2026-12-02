@@ -292,7 +292,9 @@ def make_server(
 
         def _delete(self, parts: list[str], query: dict[str, list[str]]) -> None:
             """``DELETE /v1/jobs/{id}``: remove a *terminal* job's directory (``lab openshift
-            gc``). A job that is not finished is never removed, whatever the caller says."""
+            gc``). A job that is not finished -- or finished with its segment's GPU release not
+            yet confirmed (``active_job``) -- is never removed, whatever the caller says. Whose
+            job it is, is the caller's to prove (``gc`` deletes only its own job store's)."""
             if len(parts) != 3 or parts[:2] != ["v1", "jobs"]:
                 raise _Refuse(404, "no such route")
             jid = self._job_id(parts[2])
@@ -300,11 +302,18 @@ def make_server(
             if not (job_dir / "state.json").is_file():
                 raise _Refuse(404, "no such job")
             try:
-                state = store.record(jid).state
+                rec = store.record(jid)
             except (OSError, ValueError):
                 raise _Refuse(409, "the job's record is unreadable; not removing it") from None
+            state = rec.state
             if state not in TERMINAL:
                 raise _Refuse(409, f"job is {state.value}, not finished")
+            if rec.active_job is not None:
+                # Finished, but its segment's GPUs are not confirmed released: the controller
+                # retries that release every tick, and the pod may still have this directory
+                # mounted. Never removed under it.
+                raise _Refuse(409, f"job is {state.value} but the GPU release of its segment "
+                                   f"{rec.active_job} is not confirmed yet; not removing it")
             # state.json goes last: a delete that could not finish leaves the job listed (and
             # retryable), never a half-removed directory that no listing will ever show again.
             for entry in job_dir.iterdir():
@@ -332,22 +341,32 @@ def make_server(
             self.end_headers()
 
         def _list_jobs(self, *, sizes: bool) -> None:
-            """``GET /v1/jobs``: each job's ``{job_id, state, terminal_at, bytes}``. ``bytes`` is
-            ``null`` unless the query asks ``sizes=1`` (`lab openshift gc`), and then it is filled
-            for *finished* jobs only -- the gc candidates -- without ``venv/`` and ``code/``. Live
-            (EFS): sizing every job directory, venvs included, took this past 60 s with 26 jobs."""
+            """``GET /v1/jobs``: each job's ``{job_id, state, terminal_at, bytes, runs_dir_hash,
+            project}``. ``bytes`` is ``null`` unless the query asks ``sizes=1`` (`lab openshift
+            gc`), and then it is filled for *finished* jobs only -- the gc candidates -- without
+            ``venv/`` and ``code/``. Live (EFS): sizing every job directory, venvs included, took
+            this past 60 s with 26 jobs. ``runs_dir_hash``/``project`` come from the job's spec
+            (``null`` when it cannot be read): whose job it is, which ``gc`` must prove before it
+            deletes anything (C1)."""
             out: list[dict[str, Any]] = []
             for jid in store.job_ids():
                 try:
                     rec = store.record(jid)
                 except (OSError, ValueError):
                     continue
+                try:
+                    spec = store.spec(jid)
+                    owner: dict[str, Any] = {"runs_dir_hash": spec.runs_dir_hash or None,
+                                             "project": spec.project or None}
+                except (OSError, ValueError):
+                    owner = {"runs_dir_hash": None, "project": None}
                 sized = sizes and rec.state in TERMINAL
                 out.append({
                     "job_id": jid,
                     "state": rec.state.value,
                     "terminal_at": rec.terminal_at.isoformat() if rec.terminal_at else None,
                     "bytes": _job_bytes(store.job_dir(jid)) if sized else None,
+                    **owner,
                 })
             self._json(200, out)
 

@@ -469,7 +469,8 @@ class OpenShiftBackend:
             exit_code=_opt_int(rec.get("exit_code")),
             end_reason=end_reason,
             started_at=started,
-            openshift=runtime,
+            # Fetched with the controller's record terminal: gc may now delete the volume's copy.
+            openshift=runtime.model_copy(update={"outputs_fetched_at": now()}),
             cost=CostInfo(
                 duration_seconds=run_s, hourly_usd=0.0, compute_hourly_usd=0.0,
                 hourly_basis=HOURLY_BASIS, estimated_usd=0.0, actual_usd=0.0,
@@ -616,16 +617,38 @@ class OpenShiftBackend:
         ``runs/<id>/checkpoint/``) plus the log, verify each file's sha256, and record the
         artifacts.
 
-        A terminal job whose outputs were already fetched (its terminal transition does that) is
-        answered from the local copy without a round trip, unless checkpoints are asked for.
-        A file that is already here with the listed sha256 is not downloaded again.
+        A terminal job whose outputs were fetched after the controller ended it
+        (``openshift.outputs_fetched_at``: its terminal status read does that) is answered from
+        the local copy without a round trip, unless checkpoints are asked for. Otherwise the
+        files are fetched -- one already here with the listed sha256 is not downloaded again --
+        and, for a job terminal here (a cancel), the fetch is recorded as complete only when the
+        controller's own record is terminal too: until then its pod may still be saving into
+        ``run/`` (best effort; a record that cannot be read leaves it unrecorded).
         """
         m = self.store.read_manifest(job_id)
-        out = self.store.output_dir(job_id)
-        have_local = out.exists() and any(out.iterdir())
-        if not (m.status in _TERMINAL and have_local and not include_checkpoints):
-            self._download_all(job_id, include_checkpoints=include_checkpoints)
-        return self._record_artifacts(job_id)
+        fetched = m.openshift is not None and m.openshift.outputs_fetched_at is not None
+        if m.status in _TERMINAL and fetched and not include_checkpoints:
+            return self._record_artifacts(job_id)
+        self._download_all(job_id, include_checkpoints=include_checkpoints)
+        records = self._record_artifacts(job_id)
+        if m.status in _TERMINAL and not fetched:
+            self._mark_fetched_if_ended(job_id)
+        return records
+
+    def _mark_fetched_if_ended(self, job_id: str) -> None:
+        """Set ``outputs_fetched_at`` when the controller's record of ``job_id`` is terminal."""
+        try:
+            rec: dict[str, Any] = self._with_client(
+                lambda c: c.record(job_id, timeout=_LIVE_RECORD_TIMEOUT_S))
+            ended = JobState(rec.get("state")) in _TERMINAL
+        except Exception:  # noqa: BLE001 — unread: not recorded, and gc keeps the volume's copy
+            return
+        if not ended:
+            return
+        latest = self.store.read_manifest(job_id)
+        runtime = latest.openshift or OpenShiftRuntime(namespace=self._namespace_hint())
+        self.store.update_manifest(
+            job_id, openshift=runtime.model_copy(update={"outputs_fetched_at": now()}))
 
     def _download_all(self, job_id: str, *, include_checkpoints: bool) -> None:
         listing: list[dict[str, Any]] = self._with_client(

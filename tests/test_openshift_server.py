@@ -562,3 +562,33 @@ def test_delete_that_cannot_finish_is_500_and_keeps_the_job(rig: Rig) -> None:
         stuck.chmod(0o700)
     assert rig.req("DELETE", f"/v1/jobs/{JID}").status == 204
     assert not rig.store.job_dir(JID).exists()
+
+
+# ------------------------------------------------------------------ C1: gc proves ownership
+
+
+def test_list_jobs_names_each_jobs_owner_from_its_spec(rig: Rig) -> None:
+    """C1: `lab openshift gc` may delete only this job store's jobs, so the listing says whose
+    each one is (the spec's ``runs_dir_hash`` and ``project``); ``null`` when it cannot tell."""
+    accept(rig, JID)
+    accept(rig, JID2)
+    (rig.store.job_dir(JID2) / "spec.json").write_text("{not json")
+    rows = {r["job_id"]: r for r in rig.get("/v1/jobs").json()}
+    assert rows[JID]["runs_dir_hash"] == "abcd1234abcd1234"
+    assert rows[JID]["project"] == "myproj"
+    assert rows[JID2]["runs_dir_hash"] is None and rows[JID2]["project"] is None
+
+
+def test_delete_refuses_a_terminal_job_whose_gpu_release_is_unconfirmed(rig: Rig) -> None:
+    """C1: a finished job whose segment's GPUs are not confirmed released keeps ``active_job``
+    (the controller retries the release every tick): its directory -- the segment's evidence and
+    the pod's mount -- is never removed under it."""
+    accept(rig, JID)
+    rec = rig.store.record(JID).model_copy(update={
+        "state": JobState.cancelled, "terminal_at": NOW, "active_job": "lab-x-s1"})
+    rig.store.write_record(rec)
+    r = rig.req("DELETE", f"/v1/jobs/{JID}")
+    assert r.status == 409 and "not confirmed" in r.json()["error"]
+    assert (rig.store.job_dir(JID) / "state.json").is_file()
+    rig.store.write_record(rec.model_copy(update={"active_job": None}))
+    assert rig.req("DELETE", f"/v1/jobs/{JID}").status == 204

@@ -2352,14 +2352,23 @@ def openshift_controller(
     run_forever(controller, server)
 
 
+def _ocp_job_store() -> JobStore:
+    """Test seam: this project's job store, whose jobs are the only ones ``gc`` may delete."""
+    return JobStore(repo_root() / "runs")
+
+
 @openshift_app.command(name="gc")
 def openshift_gc(
     yes: bool = typer.Option(False, "--yes", "-y", help="delete without asking"),
 ) -> None:
-    """Delete finished jobs' files (results, logs, checkpoints) from the shared volume.
+    """Delete this project's finished jobs' files (results, logs, checkpoints) from the shared
+    volume.
 
-    Lists them first and asks; with no terminal and no --yes it refuses and exits 4. Jobs that
-    are not finished are never touched.
+    It SEES every job in the namespace but deletes only this project's (the job's runs-dir hash
+    is this ``runs/``'s) whose outputs this machine has already fetched; other projects' jobs,
+    unattributable ones and unfetched results are listed (``other_projects``, ``unattributed``,
+    ``unfetched``) and never deleted. Lists first and asks; with no terminal and no --yes it
+    refuses and exits 4. Jobs that are not finished are never touched.
     """
     from lab.openshift import admin
 
@@ -2368,7 +2377,7 @@ def openshift_gc(
         target = _ocp_announce(context, ns)
         client = _ocp_controller_client(ns, context)
         report = admin.gc(
-            client, yes=yes, is_tty=_stdin_is_a_tty,
+            client, store=_ocp_job_store(), yes=yes, is_tty=_stdin_is_a_tty,
             confirm=lambda q: typer.confirm(q, err=True),
         )
         report.update({"namespace": ns, **target})
@@ -2376,6 +2385,16 @@ def openshift_gc(
         _emit({"error": str(e)})
         _fail(2, e)
     _emit(report)
+    kept = [(k, x) for k in ("other_projects", "unattributed", "unfetched")
+            for x in report.get(k) or []]
+    if kept:
+        # Informational: the volume is namespace-wide, the proof of ownership is this runs/.
+        typer.echo(f"note: {len(kept)} finished job(s) on the volume were kept (not provably "
+                   "this project's, or their outputs are not fetched here):", err=True)
+        for k, x in kept:
+            why = x.get("reason") or (f"project {x.get('project')}" if k == "other_projects"
+                                      else "no owner recorded")
+            typer.echo(f"  {k}: {x.get('job_id')} — {why}", err=True)
     if report.get("aborted"):
         _fail(4, f"not deleting ({report['reason']})")
     if report.get("failed"):
