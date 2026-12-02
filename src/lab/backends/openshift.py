@@ -629,8 +629,11 @@ class OpenShiftBackend:
         expected = None
         if result.outcome == "in_progress":
             expected = at + timedelta(seconds=self._release_allowance_s(job_id))
-        return GpuRelease(segment=segment, at=at, outcome=result.outcome,
-                          detail=detail[:1000], expected_by=expected)
+        # The segment the cancel really released, not the one the manifest last saw: a refresh
+        # matches the controller's verdict by it (a stale number would match an older release).
+        released = getattr(result, "segments", ()) or ()
+        return GpuRelease(segment=max(released) if released else segment, at=at,
+                          outcome=result.outcome, detail=detail[:1000], expected_by=expected)
 
     # ------------------------------------------------------------ logs / metrics
 

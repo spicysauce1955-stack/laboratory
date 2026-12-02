@@ -120,6 +120,9 @@ class ControllerError(LabError):
 class CancelResult(NamedTuple):
     outcome: ReleaseOutcome
     detail: str
+    #: The ``lab-segment`` numbers of the segment Jobs the cancel released (``()``: none, or
+    #: unlabelled): which segment a recorded release is about, whatever the manifest last saw.
+    segments: tuple[int, ...] = ()
 
 
 # ---------------------------------------------------------------- error mapping
@@ -1426,6 +1429,7 @@ def cancel_on_cluster(
     batch = client.BatchV1Api(api)
     deadline = time.monotonic() + max(0.0, wait_s)
     released: set[str] = set()
+    segments: set[int] = set()
     outcomes: list[ReleaseOutcome] = []
     details: list[str] = []
     for _ in range(3):  # the first listing, plus re-checks for a Job created during the cancel
@@ -1439,10 +1443,14 @@ def cancel_on_cluster(
             outcomes.append("unknown")
             details.append(str(err))
             break
-        names = sorted({str(j.metadata.name) for j in (getattr(resp, "items", None) or [])}
-                       - released)
+        items = list(getattr(resp, "items", None) or [])
+        names = sorted({str(j.metadata.name) for j in items} - released)
         if not names:
             break
+        for j in items:
+            raw = str((getattr(j.metadata, "labels", None) or {}).get("lab-segment", ""))
+            if str(j.metadata.name) in names and raw.isdigit():
+                segments.add(int(raw))
         for name in names:
             released.add(name)
             r = release_detailed(ops, name, wait_s=max(0.0, deadline - time.monotonic()),
@@ -1451,7 +1459,7 @@ def cancel_on_cluster(
             details.append(r.detail)
     if not released and not details:
         return CancelResult("confirmed", "no segment Job existed; nothing held a GPU")
-    return CancelResult(_worst(outcomes), "; ".join(details)[:1000])
+    return CancelResult(_worst(outcomes), "; ".join(details)[:1000], tuple(sorted(segments)))
 
 
 def cancel_via_api(job_id: str) -> ReleaseOutcome:

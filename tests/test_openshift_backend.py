@@ -1233,8 +1233,8 @@ def test_cancel_via_api_refused_mark_deletes_nothing(monkeypatch):
 
 def test_cancel_via_api_in_progress_when_pods_linger(monkeypatch):
     """I4: the deleted pod is inside its termination grace (saving, or ignoring SIGTERM): the
-    release is under way, not unknown."""
-    job = _ns(metadata=_ns(name="lab-x-s1", labels={"lab-job-id": JID}))
+    release is under way, not unknown. The result names the segment it released."""
+    job = _ns(metadata=_ns(name="lab-x-s3", labels={"lab-job-id": JID, "lab-segment": "3"}))
     pod = _ns(metadata=_ns(name="p1"), status=_ns(phase="Running"))
     _stub_kubernetes(monkeypatch, {
         "list_namespaced_job": _ns(items=[job]),
@@ -1242,6 +1242,7 @@ def test_cancel_via_api_in_progress_when_pods_linger(monkeypatch):
     })
     res = ocp_client.cancel_on_cluster(object(), NS, JID, wait_s=0, poll_s=0)
     assert res.outcome == "in_progress" and "still present" in res.detail
+    assert res.segments == (3,)
 
 
 def test_cancel_via_api_unknown_when_the_pods_cannot_be_listed(monkeypatch):
@@ -2044,3 +2045,20 @@ def test_a_release_refresh_the_controller_cannot_answer_is_not_retried_at_once(t
     b.status(JID)
     b.status(other)
     assert fake.calls.count("record") == 1
+
+
+def test_a_cancel_records_the_segment_it_released_not_a_stale_count(tmp_path, monkeypatch):
+    """The manifest last saw segment 2; the controller had started segment 3, whose pod the
+    cancel found lingering. The release is segment 3's -- so the controller's earlier
+    `confirmed` for segment 2 can never be taken for it."""
+    store, fake, b = _seeded(tmp_path, _ocp_manifest(status=JobState.running))
+    store.update_manifest(JID, openshift=OpenShiftRuntime(namespace=NS, segments=2))
+    monkeypatch.setattr(ocp_client, "cancel_via_api_detailed", lambda j: ocp_client.CancelResult(
+        "in_progress", "1 pod(s) still present", (3,)))
+    b.cancel(JID)
+    [rel] = store.read_manifest(JID).openshift.gpu_release
+    assert (rel.segment, rel.outcome) == (3, "in_progress")
+    fake.records[JID] = _record(JID, "cancelled", segments=3, active_job="lab-x-s3", gpu_release=[
+        {"segment": 2, "at": T0.isoformat(), "outcome": "confirmed"}])
+    b.status(JID)
+    assert store.read_manifest(JID).openshift.gpu_release[0].outcome == "in_progress"
