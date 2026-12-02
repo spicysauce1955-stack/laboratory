@@ -27,6 +27,8 @@ A tick:
    record (``workspace_cleaned``), so it is done once; at most :data:`WORKSPACE_BUDGET_S` a tick
    (an NFS-like volume removes a venv's thousands of files one round trip at a time, and the next
    tick's stops must not wait behind it); a removal that fails is reported and retried next tick.
+   A directory holding only an upload (a bundle, no spec, no record: a submit that died before
+   its spec) untouched for :data:`ABANDONED_UPLOAD_S` is removed too.
 
 **GPU release is three-state and conservative** (:func:`release`): ``confirmed`` only once the
 segment's pods are verifiably gone; ``failed`` only for a definitive refusal of the delete;
@@ -122,6 +124,8 @@ DEFINITIVE_SIGHTINGS = 4
 RECORD_GRACE_S = 120.0
 #: At most this long per tick removing finished jobs' workspaces; the rest waits for later ticks.
 WORKSPACE_BUDGET_S = 10.0
+#: A job directory with a bundle but no spec, untouched this long, is an abandoned upload (M7).
+ABANDONED_UPLOAD_S = 24 * 3600.0
 #: ``waiting_reason`` of a job whose segment Job the API server refused to create (I5).
 CREATE_REFUSED = "cannot create the segment Job"
 #: Create refusals that pass: throttling, a timeout, and 401 (the controller's own token, not the
@@ -210,9 +214,11 @@ class TickSummary:
     finished: list[str] = field(default_factory=list)  # job ids that became terminal
     released: list[str] = field(default_factory=list)  # segment Job names confirmed released
     errors: list[str] = field(default_factory=list)
+    removed_uploads: list[str] = field(default_factory=list)  # abandoned bundles removed (M7)
 
     def busy(self) -> bool:
-        return any((self.started, self.stopped, self.finished, self.released, self.errors))
+        return any((self.started, self.stopped, self.finished, self.released, self.errors,
+                    self.removed_uploads))
 
 
 @dataclass
@@ -898,6 +904,23 @@ class Controller:
             if time.monotonic() >= until:
                 break  # the rest on later ticks
             self._update(records, jid, functools.partial(self._clean_workspace, t=t, until=until), t)
+        self._gc_abandoned_uploads(t)
+
+    def _gc_abandoned_uploads(self, t: _Tick) -> None:
+        """Remove upload-only job directories untouched for :data:`ABANDONED_UPLOAD_S` (M7)."""
+        try:
+            stale = self.store.abandoned_uploads(
+                older_than=t.now.timestamp() - ABANDONED_UPLOAD_S)
+        except Exception as exc:  # noqa: BLE001 — best effort, retried next tick
+            t.out.errors.append(f"listing abandoned uploads failed: {_describe(exc)}")
+            return
+        for jid in stale:
+            try:
+                if self.store.remove_abandoned_upload(jid):
+                    t.out.removed_uploads.append(jid)
+            except Exception as exc:  # noqa: BLE001
+                t.out.errors.append(f"{jid}: removing an abandoned upload failed: "
+                                    f"{_describe(exc)}")
 
     def _clean_workspace(self, rec: JobRecord, *, t: _Tick, until: float) -> None:
         """Remove a finished job's ``venv/`` and ``code/`` (as much as fits before ``until``)."""

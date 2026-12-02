@@ -62,7 +62,8 @@ replica.
   and checkpoints live on it. A job's venv is built once and reused on resume (the first
   `uv sync` onto EFS took about 2 minutes). Venvs are hardlinked from the shared uv cache on the
   same volume, not copied; a finished job's `venv/` and `code/` are removed automatically (its
-  results, logs and checkpoint stay). On an *elastic* class (EFS) free space reads about
+  results, logs and checkpoint stay), and so is a code bundle whose spec never arrived (a submit
+  that died midway) once it is a day old. On an *elastic* class (EFS) free space reads about
   8 EiB, so the `storage_full` guard never triggers; watch usage yourself and run `lab openshift gc`.
 - **`--lab-wheel PATH`** ships a locally built wheel (at most 900 KiB) to the controller as a
   ConfigMap: for unreleased lab code and clusters without GitHub egress. A changed wheel or wrapper

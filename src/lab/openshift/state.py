@@ -156,6 +156,42 @@ class VolumeStore:
             if JOB_ID_RE.fullmatch(p.name) and (p / "state.json").is_file()
         )
 
+    def abandoned_uploads(self, *, older_than: float) -> list[str]:
+        """Job directories holding only an upload -- a ``code.tar.gz`` (or its temp file) but no
+        ``spec.json`` and no ``state.json`` -- with nothing in them modified since the epoch
+        second ``older_than``: a submit that died between its bundle and its spec (or whose spec
+        was refused). No record means no job, so nothing else would ever remove them."""
+        try:
+            entries = list((self.root / "jobs").iterdir())
+        except FileNotFoundError:
+            return []
+        out: list[str] = []
+        for d in entries:
+            if JOB_ID_RE.fullmatch(d.name) is None or not d.is_dir() or d.is_symlink():
+                continue
+            try:
+                names = os.listdir(d)
+                if "state.json" in names or "spec.json" in names:
+                    continue
+                if not any(n == "code.tar.gz" or n.startswith(".code.tar.gz.") for n in names):
+                    continue
+                newest = max([d.lstat().st_mtime, *((d / n).lstat().st_mtime for n in names)])
+            except OSError:
+                continue
+            if newest < older_than:
+                out.append(d.name)
+        return sorted(out)
+
+    def remove_abandoned_upload(self, job_id: str) -> bool:
+        """Remove ``job_id``'s upload-only directory; ``False`` (nothing removed) when a spec or
+        a record has appeared meanwhile -- checked under the lock ``put_spec`` takes."""
+        d = self.job_dir(job_id)
+        with self._lock:
+            if (d / "spec.json").exists() or (d / "state.json").exists():
+                return False
+            shutil.rmtree(d)
+        return True
+
     def free_bytes(self) -> int:
         st = os.statvfs(self.root)
         return st.f_bavail * st.f_frsize

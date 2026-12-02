@@ -2303,3 +2303,39 @@ def test_a_passing_create_refusal_keeps_retrying_with_a_reason(
     w.kube.create_errors.clear()
     w.tick(OPEN + timedelta(minutes=5))
     assert w.rec().state == JobState.running and w.rec().waiting_reason is None
+
+
+# ------------------------------------------------------------------------------ M7: lost uploads
+
+
+def _age(path: Path, at: datetime) -> None:
+    for p in [path, *path.rglob("*")]:
+        os.utime(p, (at.timestamp(), at.timestamp()), follow_symlinks=False)
+
+
+def test_an_upload_whose_spec_never_came_is_removed_after_a_day(w: World) -> None:
+    """M7: a submit that uploaded its bundle and died before the spec (or whose spec was
+    refused) left ``code.tar.gz`` on the volume forever -- no record, so no job, so nothing
+    ever removed it. After 24 h with nothing new in it, the controller does."""
+    old_jid, fresh_jid = "20261130-080000-0b0c0d", "20261202-200000-0c0d0e"
+    w.store.put_bundle(old_jid, b"x" * 1000)
+    (w.store.job_dir(old_jid) / ".code.tar.gz.abc.tmp").write_bytes(b"y")  # a torn retry
+    w.store.put_bundle(fresh_jid, b"x")
+    submit(w.store)  # a real job, its spec in place: never touched
+    _age(w.store.job_dir(old_jid), OPEN - timedelta(hours=25))
+    _age(w.store.job_dir(fresh_jid), OPEN - timedelta(hours=23))
+    _age(w.store.job_dir(JID), OPEN - timedelta(days=30))
+    s = w.tick(OPEN)
+    assert not w.store.job_dir(old_jid).exists()
+    assert s.removed_uploads == [old_jid] and s.errors == []
+    assert (w.store.job_dir(fresh_jid) / "code.tar.gz").exists()  # still within its day
+    assert (w.store.job_dir(JID) / "code.tar.gz").exists() and w.store.job_ids() == [JID]
+
+
+def test_an_abandoned_upload_with_a_spec_or_a_record_is_never_removed(w: World) -> None:
+    jid = "20261130-080000-0b0c0d"
+    w.store.put_bundle(jid, b"x")
+    (w.store.job_dir(jid) / "spec.json").write_text("{}")  # a put_spec that died midway
+    _age(w.store.job_dir(jid), OPEN - timedelta(days=3))
+    s = w.tick(OPEN)
+    assert (w.store.job_dir(jid) / "code.tar.gz").exists() and s.removed_uploads == []
