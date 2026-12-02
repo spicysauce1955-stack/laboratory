@@ -304,6 +304,26 @@ def test_timeout_escalates_to_sigkill(tmp_path: Path, monkeypatch: pytest.Monkey
     assert rec["run_seconds"] < 30
 
 
+@pytest.mark.parametrize("rc", [0, 75])
+def test_cap_hit_is_timed_out_whatever_the_exit_code(tmp_path: Path, rc: int) -> None:
+    # Traps the cap's SIGTERM and exits cleanly: still a cap hit, as GNU `timeout` reports it
+    # on the SkyPilot backend (124 once it fired).
+    run = run_wrapper(tmp_path, command=f"trap 'exit {rc}' TERM; sleep 600 & wait",
+                      timeout_remaining=1)
+    rec = last_segment(tmp_path)
+    assert run.rc == 124 and rec["outcome"] == "timed_out" and rec["exit_code"] == rc
+    run_dir = job_dir(tmp_path) / "run"
+    assert (run_dir / ".lab_timed_out").exists() and not (run_dir / ".lab_success").exists()
+
+
+def test_rc0_after_window_stop_is_still_finished(tmp_path: Path) -> None:
+    run = run_wrapper(tmp_path, command='while [ ! -f "$LAB_STOP_FILE" ]; do sleep 0.05; done',
+                      close_in=6, grace=3)
+    rec = last_segment(tmp_path)
+    assert run.rc == 0 and rec["outcome"] == "finished"
+    assert (job_dir(tmp_path) / "run" / ".lab_success").exists()
+
+
 def test_no_time_left_is_timed_out_without_running(tmp_path: Path) -> None:
     marker = tmp_path / "ran"
     run = run_wrapper(tmp_path, command=f"touch {marker}", timeout_remaining=0)

@@ -40,7 +40,8 @@ it does its part with no help from them:
 
 The **run-time cap** (``$LAB_TIMEOUT_REMAINING_S``, absent = no cap) counts from the entrypoint's
 start, like the SkyPilot backend's on-box ``timeout``: SIGTERM to the group at the cap, SIGKILL
-:data:`TIMEOUT_KILL_AFTER_S` later.
+:data:`TIMEOUT_KILL_AFTER_S` later. Once it has fired the segment is ``timed_out`` whatever the
+entrypoint exits with, as ``timeout`` reports 124 there.
 
 No threads: the main loop waits on the child's output pipe for at most :data:`POLL_S` (less when a
 deadline is nearer), so ``proc.poll()`` and every deadline are checked at least that often. The
@@ -378,14 +379,17 @@ class _Segment:
             self.outcome = SETUP_FAILED
             return
         self.exit_code = rc
-        if rc == 0:
+        if self.timeout_fired:
+            # A cap hit is a cap hit whatever the entrypoint exited with, as on the SkyPilot
+            # backend, where GNU `timeout` exits 124 once it fired. (A window stop is not: an
+            # rc 0 after the stop file appeared is a finished run.)
+            self.outcome = TIMED_OUT
+        elif rc == 0:
             self.outcome = FINISHED
         elif rc == PAUSED_EXIT_CODE:
             self.outcome, self.paused_with_save = PAUSED, True
         elif self.stop_begun_at is not None:
             self.outcome = PAUSED
-        elif self.timeout_fired:
-            self.outcome = TIMED_OUT
         else:
             self.outcome = FINISHED
 
