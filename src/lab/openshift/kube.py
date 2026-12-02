@@ -43,6 +43,7 @@ class KJob:
     segment: int
     phase: JobPhase
     labels: dict[str, str] = field(default_factory=dict)
+    uid: str | None = None
 
 
 @dataclass(frozen=True)
@@ -66,7 +67,10 @@ class KubeOps(Protocol):
         """The ConfigMap's data, ``None`` if it does not exist."""
         ...
 
-    def emit_event(self, job_name: str, reason: str, message: str) -> None: ...
+    def emit_event(self, job_name: str, reason: str, message: str, *,
+                   uid: str | None = None) -> None:
+        """A ``Warning`` Event on the Job (``uid``, when known, pins this very object)."""
+        ...
 
 
 # ---------------------------------------------------------------- pure mapping
@@ -102,18 +106,18 @@ def pod_phase(phase: str | None) -> JobPhase:
 
 
 def kjob_from(obj: Any) -> KJob | None:
-    """A listed Job -> :class:`KJob`; ``None`` for a lab object that is not a segment Job."""
+    """A listed Job -> :class:`KJob`; ``None`` for a lab object that is not a segment Job,
+    including one whose ``lab-segment`` is missing or not a number >= 1 (never a stray)."""
     meta = getattr(obj, "metadata", None)
     labels = {str(k): str(v) for k, v in (getattr(meta, "labels", None) or {}).items()}
     job_id = labels.get("lab-job-id")
     name = getattr(meta, "name", None)
-    if not job_id or not name:
+    raw = labels.get("lab-segment", "")
+    if not job_id or not name or not raw.isdigit() or int(raw) < 1:
         return None
-    try:
-        segment = int(labels.get("lab-segment", "0"))
-    except ValueError:
-        segment = 0
-    return KJob(str(name), job_id, segment, job_phase(getattr(obj, "status", None)), labels)
+    uid = getattr(meta, "uid", None)
+    return KJob(str(name), job_id, int(raw), job_phase(getattr(obj, "status", None)), labels,
+                str(uid) if uid else None)
 
 
 def kube_error(exc: BaseException) -> KubeError:
@@ -203,8 +207,12 @@ class _RealKubeOps:
             raise err from exc
         return {str(k): str(v) for k, v in (cm.data or {}).items()}
 
-    def emit_event(self, job_name: str, reason: str, message: str) -> None:
+    def emit_event(self, job_name: str, reason: str, message: str, *,
+                   uid: str | None = None) -> None:
         stamp = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        involved = {"apiVersion": "batch/v1", "kind": "Job", "name": job_name, "namespace": self.ns}
+        if uid:
+            involved["uid"] = uid
         body = {
             "apiVersion": "v1",
             "kind": "Event",
@@ -213,12 +221,7 @@ class _RealKubeOps:
                 "namespace": self.ns,
                 "labels": dict(MANAGED_BY),
             },
-            "involvedObject": {
-                "apiVersion": "batch/v1",
-                "kind": "Job",
-                "name": job_name,
-                "namespace": self.ns,
-            },
+            "involvedObject": involved,
             "reason": reason,
             "message": message[:1024],
             "type": "Warning",

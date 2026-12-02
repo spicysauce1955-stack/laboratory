@@ -91,11 +91,17 @@ def segment_job_name(job_id: str, segment: int, project: str | None) -> str:
     """``lab-<slug>-<job_id>-s<N>``, or ``lab-<job_id>-s<N>`` without a project.
 
     Derived from its arguments alone: ``None`` is passed on as an explicit empty project, never
-    as "ask ``current_project()``", which in the controller pod would be its own directory.
+    as "ask ``current_project()``", which in the controller pod would be its own directory. A
+    name too long for a Job drops the slug; the job id is never truncated (``ValueError``).
     """
-    name = f"{cluster_name_for(job_id, project=project or '')}-s{segment}"
+    suffix = f"-s{segment}"
+    name = f"{cluster_name_for(job_id, project=project or '')}{suffix}"
     if len(name) > JOB_NAME_MAX:
-        raise ValueError(f"segment job name {name!r} exceeds {JOB_NAME_MAX} characters")
+        name = f"{cluster_name_for(job_id, project='')}{suffix}"
+    if len(name) > JOB_NAME_MAX or not name[: -len(suffix)].endswith(job_id.lower()):
+        raise ValueError(
+            f"segment job name for {job_id!r} cannot fit {JOB_NAME_MAX} characters whole"
+        )
     return name
 
 

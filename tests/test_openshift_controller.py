@@ -244,6 +244,7 @@ def test_unconfirmed_release_emits_event(w: World) -> None:
     w.tick(STOP_AT)
     [(job, reason, message)] = w.kube.events
     assert job == name and reason == "LabGpuReleaseUnconfirmed"
+    assert w.kube.event_uids == [w.kube.jobs[name].uid]  # M5: the event names this Job object
     assert "segment 1" in message and "failed" in message
     w.tick(STOP_AT + timedelta(seconds=30))  # still refused: retried, but no second event
     assert w.kube.deleted.count(name) == 2
@@ -623,6 +624,157 @@ def test_terminal_job_with_a_live_segment_is_always_released(w: World) -> None:
     assert releases(w.store) == [(1, "confirmed")]
 
 
+def test_lost_write_after_stopping_a_pending_pod_is_still_a_pause(w: World) -> None:  # R25 (a)
+    submit(w.store)
+    w.tick(OPEN)  # the pod stays Pending all window
+    real_write = w.store.write_record
+
+    def lose(rec: Any) -> None:  # every write of this tick's stop is lost
+        if rec.release_started_at is not None or (rec.active_job is None and rec.segments == 1):
+            raise OSError("controller killed after the delete")
+        real_write(rec)
+
+    w.store.write_record = lose  # type: ignore[method-assign]
+    w.tick(STOP_AT)
+    assert seg_name(JID, 1) not in w.kube.jobs  # the delete still happened
+    w.store.write_record = real_write  # type: ignore[method-assign]
+    w.tick(STOP_AT + timedelta(seconds=30))  # gone, no record, at/after its deadline
+    r = w.rec()
+    assert (r.state, r.paused_reason, r.end_reason) == (JobState.paused, "window_closed", None)
+    assert r.unsaved_pauses == 0 and releases(w.store) == [(1, "confirmed")]
+
+
+def test_stop_is_recorded_before_the_delete(w: World) -> None:  # R25: mid-window, pre-deadline
+    submit(w.store)
+    name = w.start_running()
+    del w.kube.configmaps["lab-schedule"]  # the window was removed: stopped mid-window
+    real_write = w.store.write_record
+
+    def crash_after_delete(rec: Any) -> None:
+        if rec.active_job is None:
+            raise OSError("controller killed")
+        real_write(rec)
+
+    w.store.write_record = crash_after_delete  # type: ignore[method-assign]
+    w.tick(OPEN + timedelta(hours=1))
+    assert name not in w.kube.jobs
+    assert w.rec().release_started_at == OPEN + timedelta(hours=1)  # saved before the delete
+    w.store.write_record = real_write  # type: ignore[method-assign]
+    w.kube.configmaps["lab-schedule"] = sched_cm()
+    s = w.tick(OPEN + timedelta(hours=1, seconds=30))  # long before the deadline
+    r = w.rec()
+    assert r.end_reason is None and r.unsaved_pauses == 0 and s.finished == []  # not "pod lost"
+    assert releases(w.store) == [(1, "confirmed")]
+    assert s.started == [JID] and r.segments == 2  # paused, then resumed: the window is open
+
+
+def test_failed_step_is_reloaded_so_a_stale_copy_cannot_undo_the_saved_stop(w: World) -> None:
+    submit(w.store)
+    name = w.start_running()
+    w.kube.linger(name)
+    record_segment(w.store, JID, 1, "paused", started=OPEN, ended=OPEN + timedelta(minutes=59),
+                   saved=True)
+    w.kube.set_phase(name, "failed")
+    w.kube.configmaps["lab-cancel"] = {JID: ""}
+    real_write, writes = w.store.write_record, [0]
+
+    def second_write_fails(rec: Any) -> None:  # the stop is saved, the step's own write is not
+        writes[0] += 1
+        if writes[0] == 2:
+            raise OSError("No space left on device")
+        real_write(rec)
+
+    w.store.write_record = second_write_fails  # type: ignore[method-assign]
+    now = OPEN + timedelta(hours=1)
+    w.tick(now)  # ...and the cancel's Finish later in the tick writes on top of it
+    w.store.write_record = real_write  # type: ignore[method-assign]
+    r = w.rec()
+    assert r.state == JobState.cancelled and r.release_started_at == now
+    assert r.ingested_segments == 1 and r.ever_saved and r.active_job == name
+
+
+def test_controller_down_past_the_deadline_with_the_job_ttl_deleted_is_paused(
+    w: World,
+) -> None:  # R25 (b)
+    submit(w.store)
+    w.tick(OPEN)
+    assert w.rec().active_deadline_at == STOP_AT
+    name = seg_name(JID, 1)
+    w.kube.set_phase(name, "deadline_exceeded")
+    w.kube.remove_job(name)  # ttlSecondsAfterFinished removed it while we were down
+    w.kube.drop_pods(name)
+    s = w.tick(CLOSE + timedelta(hours=1, minutes=30))
+    r = w.rec()
+    assert (r.state, r.paused_reason, r.end_reason) == (JobState.paused, "window_closed", None)
+    assert s.finished == [] and releases(w.store) == [(1, "confirmed")]
+    assert r.active_deadline_at is None and r.active_job is None
+
+
+def test_unreadable_segments_file_defers_the_outcome_not_the_release(
+    w: World, monkeypatch: pytest.MonkeyPatch
+) -> None:  # M2
+    submit(w.store)
+    name = w.start_running()
+    record_segment(w.store, JID, 1, "finished", started=OPEN, ended=OPEN + timedelta(hours=1),
+                   exit_code=0)
+    w.kube.set_phase(name, "succeeded")
+    real_segments = w.store.segments
+
+    def eio(job_id: str) -> list[dict[str, Any]]:
+        raise OSError(5, "Input/output error")
+
+    monkeypatch.setattr(w.store, "segments", eio)
+    s = w.tick(OPEN + timedelta(hours=1, minutes=1))
+    assert any(JID in e and "Input/output error" in e for e in s.errors)
+    assert name not in w.kube.jobs and releases(w.store) == [(1, "confirmed")]  # released
+    r = w.rec()
+    assert r.state == JobState.running and r.active_job == name  # outcome still to come
+    assert r.ingested_segments == 0
+    monkeypatch.setattr(w.store, "segments", real_segments)
+    w.tick(OPEN + timedelta(hours=1, minutes=2))
+    r = w.rec()
+    assert r.state == JobState.succeeded and r.active_job is None
+    assert releases(w.store) == [(1, "confirmed")]  # still exactly one entry
+
+
+def test_pod_list_error_during_ingest_does_not_block_a_stops_retry(w: World) -> None:  # M2
+    submit(w.store)
+    name = w.start_running()
+    w.kube.linger(name)
+    w.kube.configmaps["lab-cancel"] = {JID: ""}
+    w.tick(OPEN + timedelta(hours=1))  # cancelled; its pod is still saving
+    w.kube.remove_job(name)  # the Job object went (background delete); the pod did not
+    w.kube.pods_errors[name] = KubeError(503, "unavailable")
+    before = w.kube.deleted.count(name)
+    s = w.tick(OPEN + timedelta(hours=1, seconds=30))  # in window: decide won't stop it
+    assert w.kube.deleted.count(name) == before + 1  # the release was still retried
+    assert any("unavailable" in e for e in s.errors)
+
+
+def test_unreadable_job_with_a_live_segment_holds_starts_not_stops(w: World) -> None:  # M3
+    submit(w.store)
+    w.start_running()
+    submit(w.store, JID2, minutes=1)
+    w.start_running(JID2, at=OPEN + timedelta(minutes=1))
+    (w.store.job_dir(JID) / "state.json").write_text("{torn")  # its GPUs can't be counted
+    submit(w.store, JID3, minutes=2)
+    s = w.tick(OPEN + timedelta(hours=1))
+    assert JID3 not in s.started and len(w.kube.created) == 2
+    assert any("start" in e and JID in e for e in s.errors)
+    s = w.tick(STOP_AT)  # stops still go ahead
+    assert s.stopped == [JID2] and seg_name(JID2, 1) in w.kube.deleted
+
+
+def test_lab_job_without_a_segment_label_is_never_a_stray(w: World) -> None:  # M6
+    submit(w.store)
+    w.store.write_record(w.rec().model_copy(update={
+        "state": JobState.cancelled, "terminal_at": OPEN, "ended_at": OPEN}))
+    w.kube.create_job({"metadata": {"name": "lab-myproj-other", "labels": {
+        "app.kubernetes.io/managed-by": "laboratory", "lab-job-id": JID}}})
+    w.tick(OPEN + timedelta(minutes=1))
+    assert w.kube.deleted == [] and releases(w.store) == []
+
+
 def test_late_record_does_not_override_a_cancel(w: World) -> None:
     submit(w.store)
     name = w.start_running()
@@ -904,7 +1056,15 @@ def test_kjob_carries_labels_and_skips_non_segment_jobs() -> None:  # R4
     k = kjob_from(obj)
     assert k is not None and (k.name, k.job_id, k.segment, k.phase) == (
         "lab-myproj-x-s3", JID, 3, "running")
-    assert k.labels == labels
+    assert k.labels == labels and k.uid is None
+    obj.metadata.uid = "0b1c-uid"
+    assert kjob_from(obj).uid == "0b1c-uid"  # type: ignore[union-attr]  # M5
+    for bad in (None, "", "x", "0", "-2"):  # M6: not a segment Job, never a stray
+        lab = {k: v for k, v in labels.items() if k != "lab-segment"}
+        if bad is not None:
+            lab["lab-segment"] = bad
+        odd = SimpleNamespace(metadata=SimpleNamespace(name="n", labels=lab), status=None)
+        assert kjob_from(odd) is None, bad
     other = SimpleNamespace(metadata=SimpleNamespace(name="lab-controller", labels={
         "app.kubernetes.io/managed-by": "laboratory"}), status=None)
     assert kjob_from(other) is None
@@ -963,3 +1123,101 @@ def test_run_forever_logs_a_failing_tick_and_continues(capsys: pytest.CaptureFix
     assert len(lines) == 2  # an idle tick logs nothing
     with pytest.raises((urllib.error.URLError, ConnectionError, OSError)):
         direct.open(f"http://127.0.0.1:{port}/healthz", timeout=1)
+
+
+# ------------------------------------------------------------------------------ _RealKubeOps (M10)
+
+
+class _ApiError(Exception):
+    def __init__(self, status: int, reason: str = "", body: str | None = None) -> None:
+        super().__init__(reason)
+        self.status, self.reason, self.body = status, reason, body
+
+
+class _Recorder:
+    def __init__(self, calls: list[tuple[str, tuple[Any, ...], dict[str, Any]]],
+                 replies: dict[str, Any]) -> None:
+        self._calls, self._replies = calls, replies
+
+    def __getattr__(self, method: str) -> Any:
+        def call(*args: Any, **kwargs: Any) -> Any:
+            self._calls.append((method, args, kwargs))
+            reply = self._replies.get(method)
+            if isinstance(reply, Exception):
+                raise reply
+            return reply
+
+        return call
+
+
+def _stub_kubernetes(monkeypatch: pytest.MonkeyPatch, replies: dict[str, Any]) -> list[Any]:
+    import sys
+    import types
+
+    calls: list[tuple[str, tuple[Any, ...], dict[str, Any]]] = []
+    pkg = types.ModuleType("kubernetes")
+    client = types.ModuleType("kubernetes.client")
+    config = types.ModuleType("kubernetes.config")
+    client.BatchV1Api = lambda api: _Recorder(calls, replies)  # type: ignore[attr-defined]
+    client.CoreV1Api = lambda api: _Recorder(calls, replies)  # type: ignore[attr-defined]
+    pkg.client, pkg.config = client, config  # type: ignore[attr-defined]
+    for name, mod in (("kubernetes", pkg), ("kubernetes.client", client),
+                      ("kubernetes.config", config)):
+        monkeypatch.setitem(sys.modules, name, mod)
+    return calls
+
+
+def test_real_kube_ops_call_shapes(monkeypatch: pytest.MonkeyPatch) -> None:
+    job = SimpleNamespace(
+        metadata=SimpleNamespace(name="lab-p-x-s1", uid="u-1", labels={
+            "app.kubernetes.io/managed-by": "laboratory", "lab-job-id": JID, "lab-segment": "1"}),
+        status=SimpleNamespace(conditions=None, active=1, ready=1),
+    )
+    pod = SimpleNamespace(metadata=SimpleNamespace(name="lab-p-x-s1-abcde"),
+                          status=SimpleNamespace(phase="Running"))
+    calls = _stub_kubernetes(monkeypatch, {
+        "list_namespaced_job": SimpleNamespace(items=[job]),
+        "list_namespaced_pod": SimpleNamespace(items=[pod]),
+        "read_namespaced_config_map": SimpleNamespace(data={JID: "x"}),
+    })
+    ops = kube_mod._RealKubeOps(object(), "ns1")
+    manifest = {"metadata": {"name": "lab-p-x-s1"}}
+    ops.create_job(manifest)
+    ops.delete_job("lab-p-x-s1")
+    assert ops.pods_for("lab-p-x-s1") == [KPod("lab-p-x-s1-abcde", "running")]
+    [k] = ops.list_lab_jobs()
+    assert (k.name, k.uid, k.segment, k.phase) == ("lab-p-x-s1", "u-1", 1, "running")
+    assert ops.read_configmap("lab-cancel") == {JID: "x"}
+    ops.emit_event("lab-p-x-s1", "LabGpuReleaseUnconfirmed", "segment 1: unknown", uid="u-1")
+    assert [(m, a, kw) for m, a, kw in calls[:5]] == [
+        ("create_namespaced_job", ("ns1",), {"body": manifest}),
+        ("delete_namespaced_job", ("lab-p-x-s1", "ns1"), {"propagation_policy": "Foreground"}),
+        ("list_namespaced_pod", ("ns1",), {"label_selector": "job-name=lab-p-x-s1"}),
+        ("list_namespaced_job", ("ns1",),
+         {"label_selector": "app.kubernetes.io/managed-by=laboratory"}),
+        ("read_namespaced_config_map", ("lab-cancel", "ns1"), {}),
+    ]
+    method, args, kwargs = calls[5]
+    assert method == "create_namespaced_event" and args[0] == "ns1" and kwargs == {}
+    body = args[1]
+    assert body["involvedObject"] == {"apiVersion": "batch/v1", "kind": "Job",
+                                      "name": "lab-p-x-s1", "namespace": "ns1", "uid": "u-1"}
+    assert body["reason"] == "LabGpuReleaseUnconfirmed" and body["type"] == "Warning"
+    assert body["firstTimestamp"].endswith("Z")
+
+
+def test_real_kube_ops_maps_api_errors(monkeypatch: pytest.MonkeyPatch) -> None:
+    _stub_kubernetes(monkeypatch, {
+        "read_namespaced_config_map": _ApiError(404, "Not Found"),
+        "delete_namespaced_job": _ApiError(403, "Forbidden", '{"message": "jobs is forbidden"}'),
+        "list_namespaced_job": RuntimeError("connection reset"),
+    })
+    ops = kube_mod._RealKubeOps(object(), "ns1")
+    assert ops.read_configmap("lab-schedule") is None
+    with pytest.raises(KubeError) as e403:
+        ops.delete_job("j")
+    assert e403.value.status == 403 and "jobs is forbidden" in str(e403.value)
+    with pytest.raises(KubeError) as enone:
+        ops.list_lab_jobs()
+    assert enone.value.status is None
+    assert release(ops, "j", wait_s=0, poll_s=0) == "failed"

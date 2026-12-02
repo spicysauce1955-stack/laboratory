@@ -325,3 +325,14 @@ def test_no_project_names_the_job_from_its_id_alone(tmp_path: Path, monkeypatch)
     job = segment_job(make_spec(project=None), 1, 60, CLOSE, None, S)
     assert job["metadata"]["name"] == f"lab-{JOB}-s1"
     assert "lab-project" not in job["metadata"]["labels"]
+
+
+
+def test_long_name_drops_the_slug_never_the_job_id():  # M4
+    real = segment_job_name(JOB, 12345, "a-very-long-project-name-that-needs-trimming-to-fit")
+    assert real.startswith("lab-a-very-") and real.endswith(f"-{JOB}-s12345")  # fits: slug kept
+    long_id = "x" * 44  # with the 11-char slug the cluster name is 60 chars; "-s10" makes 64
+    n = segment_job_name(long_id, 10, "a-very-long-project-name-that-needs-trimming-to-fit")
+    assert n == f"lab-{long_id}-s10" and len(n) <= 63
+    with pytest.raises(ValueError):
+        segment_job_name("y" * 58, 1, None)  # even without a slug it can't fit whole

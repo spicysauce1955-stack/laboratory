@@ -72,7 +72,8 @@ class JobRecord(BaseModel):
     # Controller bookkeeping, so a restarted controller carries on mid-segment.
     ingested_segments: int = 0  # the last segment whose outcome has been applied
     active_close_at: datetime | None = None  # the close of the window the active segment is in
-    release_started_at: datetime | None = None  # first delete of the active segment's Job
+    active_deadline_at: datetime | None = None  # its activeDeadlineSeconds, as a time
+    release_started_at: datetime | None = None  # first delete of its Job (saved before the delete)
 
 
 class VolumeStore:

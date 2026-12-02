@@ -19,6 +19,7 @@ class FakeJob:
     manifest: dict[str, Any]
     phase: str = "pending"
     deleting: bool = False
+    uid: str = ""
 
     @property
     def labels(self) -> dict[str, str]:
@@ -31,6 +32,7 @@ class FakeKube:
     pods: dict[str, list[KPod]] = field(default_factory=dict)
     configmaps: dict[str, dict[str, str]] = field(default_factory=dict)
     events: list[tuple[str, str, str]] = field(default_factory=list)
+    event_uids: list[str | None] = field(default_factory=list)
     created: list[dict[str, Any]] = field(default_factory=list)
     deleted: list[str] = field(default_factory=list)
     lingering: set[str] = field(default_factory=set)
@@ -51,8 +53,9 @@ class FakeKube:
             labels = job.labels
             if labels.get("app.kubernetes.io/managed-by") != "laboratory":
                 continue
-            if "lab-job-id" not in labels:
-                continue
+            seg = labels.get("lab-segment", "")
+            if "lab-job-id" not in labels or not seg.isdigit() or int(seg) < 1:
+                continue  # like kube.kjob_from: not a segment Job
             out.append(
                 KJob(
                     name=name,
@@ -60,6 +63,7 @@ class FakeKube:
                     segment=int(labels.get("lab-segment", "0")),
                     phase=job.phase,  # type: ignore[arg-type]
                     labels=labels,
+                    uid=job.uid,
                 )
             )
         return out
@@ -72,7 +76,7 @@ class FakeKube:
         name = manifest["metadata"]["name"]
         if name in self.jobs:
             raise KubeError(409, f'jobs.batch "{name}" already exists')
-        self.jobs[name] = FakeJob(manifest)
+        self.jobs[name] = FakeJob(manifest, uid=f"uid-{len(self.created) + 1}-{name}")
         self.pods[name] = [KPod(f"{name}-x7k2p", "pending")]
         self.created.append(manifest)
 
@@ -102,10 +106,12 @@ class FakeKube:
         data = self.configmaps.get(name)
         return None if data is None else dict(data)
 
-    def emit_event(self, job_name: str, reason: str, message: str) -> None:
+    def emit_event(self, job_name: str, reason: str, message: str, *,
+                   uid: str | None = None) -> None:
         if self.event_error is not None:
             raise self.event_error
         self.events.append((job_name, reason, message))
+        self.event_uids.append(uid)
 
     # ------------------------------------------------------------------ test helpers
 

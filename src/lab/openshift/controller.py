@@ -21,13 +21,19 @@ retry confirms. A deleted pod may legitimately live on for its grace while it sa
 in progress, not a problem; past it, or on ``failed``, the entry is written and a
 ``LabGpuReleaseUnconfirmed`` Event is emitted on the Job.
 
-**Crash safety.** A record is written whole after each step and only after the step's API calls;
-every call is idempotent except ``create_job``, and a Job created just before a crash (or whose
-create reply was lost) is adopted on the next tick from its labels or its ``409``. A job whose
-step raises keeps its last written record and is reported in ``TickSummary.errors``; one job's
-error never stops the others. A schedule or cancel list that cannot be read starts and stops
-nothing that tick (the pod wrapper and ``activeDeadlineSeconds`` still end every segment by the
-close).
+**Crash safety.** A record is written whole after each step. Every API call is idempotent except
+``create_job``: a Job created just before a crash (or whose create reply was lost) is adopted on
+the next tick from its labels or its ``409``. The evidence that a segment was ended *by us* is
+saved before it can be needed: the segment's deadline (``active_deadline_at``) with the record
+that starts it, and ``release_started_at`` with an atomic write **before** the first delete (if
+that write fails the delete still goes ahead -- the GPU comes first). So a segment later found
+gone without a record, at/after its deadline or after our delete, is ``paused``, never "pod
+lost". A job whose step raises is reloaded from its last written record and reported in
+``TickSummary.errors``; one job's error never stops the others. A segments file that cannot be
+read defers the segment's outcome (the segment stays active) but never its release. A schedule
+or cancel list that cannot be read starts and stops nothing that tick, and a job whose state is
+unreadable while one of its segment Jobs is live holds every start (its GPUs can't be counted);
+the pod wrapper and ``activeDeadlineSeconds`` still end every segment by the close.
 """
 
 from __future__ import annotations
@@ -64,6 +70,8 @@ RELEASE_SLACK_S = 60.0
 #: Not a definitive refusal, though 4xx: the server asks us to come back.
 _RETRYABLE_4XX = frozenset({408, 429})
 _STILL_RUNNING: frozenset[JobPhase] = frozenset({"pending", "running"})
+#: A listed Job in these phases may have pods holding GPUs (DeadlineExceeded pods still save).
+_MAY_HOLD_GPUS: frozenset[JobPhase] = frozenset({"pending", "running", "deadline_exceeded"})
 
 
 # ---------------------------------------------------------------- release
@@ -234,8 +242,16 @@ class Controller:
         for jid in list(records):
             self._update(records, jid, lambda r: self._observe(r, specs[r.job_id], t), t)
 
+        # A job we can't read whose segment Job is live holds GPUs we can't count: start nothing.
+        blind = sorted(
+            jid for jid in set(known) - set(records)
+            for k in (t.listed or {}).get(jid, []) if k.phase in _MAY_HOLD_GPUS
+        )
+        if blind:
+            out.errors.append(f"starts held: live segment job(s) of unreadable job(s) "
+                              f"{', '.join(dict.fromkeys(blind))} hold GPUs that can't be counted")
         if sched_ok and t.cancel is not None:
-            self._decide_and_apply(sched, records, specs, t)
+            self._decide_and_apply(sched, records, specs, t, allow_starts=not blind)
         elif sched_ok:
             out.errors.append("cancel list unreadable: nothing started or stopped this tick")
 
@@ -290,6 +306,10 @@ class Controller:
                 self.store.write_record(work)
         except Exception as exc:  # noqa: BLE001 — one job's error never stops the others
             t.out.errors.append(f"{jid}: {_describe(exc)}")
+            try:  # a step may have saved part of its work (the stop before a delete): use disk
+                records[jid] = self.store.record(jid)
+            except Exception:  # noqa: BLE001 — keep what we had; the error is reported above
+                pass
             return
         records[jid] = work
 
@@ -301,13 +321,15 @@ class Controller:
             self._adopt_or_release_strays(rec, listed, t)
         if rec.active_job is None:
             return
+        phase: JobPhase | None = None
+        unreadable = False
         if rec.ingested_segments < rec.segments:
-            phase: JobPhase | None = None
             if listed is not None:
                 phase = next((k.phase for k in listed if k.name == rec.active_job), "missing")
-            self._try_ingest(rec, spec, phase, t, pods_gone=False)
+            unreadable = self._try_ingest(rec, spec, phase, t, pods_gone=False) == "unreadable"
         if (
             rec.ingested_segments >= rec.segments  # over
+            or (unreadable and phase is not None and phase not in _STILL_RUNNING)  # over, unread
             or rec.release_started_at is not None  # being stopped
             or rec.state in TERMINAL  # a terminal job never keeps a segment, whatever was lost
         ):
@@ -322,7 +344,8 @@ class Controller:
                 rec.segments, rec.active_job, rec.state = k.segment, k.name, JobState.running
                 rec.active_started_at = t.now
                 rec.started_at = rec.started_at or t.now
-                rec.active_close_at = rec.release_started_at = rec.paused_reason = None
+                rec.active_close_at = rec.active_deadline_at = None
+                rec.release_started_at = rec.paused_reason = None
                 t.out.errors.append(f"{rec.job_id}: adopted segment job {k.name}, which was "
                                     "created but never recorded")
                 continue
@@ -336,23 +359,35 @@ class Controller:
                 t.out.released.append(k.name)
 
     def _try_ingest(self, rec: JobRecord, spec: OcpJobSpec, phase: JobPhase | None, t: _Tick,
-                    *, pods_gone: bool) -> None:
+                    *, pods_gone: bool) -> Literal["done", "pending", "unreadable"]:
         """Apply the active segment's outcome if it is over. Its record decides; with no record,
-        it is over only once the Job has ended and no pod of it can still write one."""
-        seg = self._segment_record(rec.job_id, rec.segments)
+        it is over only once the Job has ended and no pod of it can still write one. Never
+        raises for a read it can't make: the release must not depend on it."""
+        try:
+            seg = self._segment_record(rec.job_id, rec.segments)
+        except OSError as exc:
+            t.out.errors.append(f"{rec.job_id}: segments.jsonl unreadable, its outcome waits: "
+                                f"{_describe(exc)}")
+            return "unreadable"
         if seg is not None:
             self._apply_record(rec, spec, seg, t)
-            return
+            return "done"
         if pods_gone:
             phase = "missing"  # we deleted it and its pods are gone
         elif phase is None or phase in _STILL_RUNNING:
-            return
+            return "pending"
         else:
             assert rec.active_job is not None
-            pods: list[KPod] = self.kube.pods_for(rec.active_job)
+            try:
+                pods: list[KPod] = self.kube.pods_for(rec.active_job)
+            except Exception as exc:  # noqa: BLE001
+                t.out.errors.append(f"{rec.job_id}: could not check the pods of "
+                                    f"{rec.active_job}: {_describe(exc)}")
+                return "pending"
             if any(p.phase in _STILL_RUNNING for p in pods):
-                return  # terminating, e.g. saving after DeadlineExceeded: a record may still come
+                return "pending"  # terminating, e.g. saving after DeadlineExceeded
         self._apply_no_record(rec, phase, t)
+        return "done"
 
     def _segment_record(self, job_id: str, segment: int) -> dict[str, Any] | None:
         found = None
@@ -412,6 +447,9 @@ class Controller:
         if (
             phase == "deadline_exceeded"
             or rec.release_started_at is not None  # we stopped it (e.g. a Pending pod at close)
+            # at/after its deadline it was ended for the window, whatever the Job reads now
+            # (e.g. removed by ttlSecondsAfterFinished while the controller was down)
+            or (rec.active_deadline_at is not None and t.now >= rec.active_deadline_at)
             or t.cancelled(rec.job_id)
         ):
             rec.state, rec.paused_reason = JobState.paused, "window_closed"
@@ -439,15 +477,23 @@ class Controller:
         first = rec.release_started_at is None
         if first:
             rec.release_started_at = t.now
+            try:  # the evidence that *we* ended it, saved before the delete it explains
+                self.store.write_record(rec)
+            except Exception as exc:  # noqa: BLE001 — the GPU comes first: delete anyway
+                t.out.errors.append(f"{rec.job_id}: could not save the stop of {name} before "
+                                    f"deleting it (deleting anyway): {_describe(exc)}")
         res = release_detailed(self.kube, name, wait_s=self.release_wait_s if first else 0.0,
                                poll_s=self.release_poll_s)
         if res.outcome == "confirmed":
             self._record_release(rec, segment, name, res, t)
             t.out.released.append(name)
-            if rec.ingested_segments < segment:
-                self._try_ingest(rec, spec, "missing", t, pods_gone=True)
+            if (
+                rec.ingested_segments < segment
+                and self._try_ingest(rec, spec, "missing", t, pods_gone=True) == "unreadable"
+            ):
+                return  # the GPUs are free; the segment stays active until its record is read
             rec.active_job = rec.active_started_at = rec.active_close_at = None
-            rec.release_started_at = None
+            rec.active_deadline_at = rec.release_started_at = None
             return
         if res.outcome == "unknown" and t.now < self._release_allowance_end(rec, t):
             return  # the pod is still inside its grace: a release in progress, not a problem
@@ -488,10 +534,12 @@ class Controller:
         t.out.errors.append(f"{rec.job_id}: GPU release of {job_name} unconfirmed "
                             f"({res.outcome}): {res.detail}")
         if changed:
+            listed = (t.listed or {}).get(rec.job_id, [])
+            uid = next((k.uid for k in listed if k.name == job_name), None)
             try:
                 self.kube.emit_event(
                     job_name, UNCONFIRMED_EVENT,
-                    f"segment {segment}: GPU release {res.outcome}: {res.detail}",
+                    f"segment {segment}: GPU release {res.outcome}: {res.detail}", uid=uid,
                 )
             except Exception as exc:  # noqa: BLE001 — the record above is what matters
                 t.out.errors.append(f"{rec.job_id}: could not emit {UNCONFIRMED_EVENT} on "
@@ -500,7 +548,7 @@ class Controller:
     # ------------------------------------------------------------------ decide and apply
 
     def _decide_and_apply(self, sched: Schedule | None, records: dict[str, JobRecord],
-                          specs: dict[str, OcpJobSpec], t: _Tick) -> None:
+                          specs: dict[str, OcpJobSpec], t: _Tick, *, allow_starts: bool) -> None:
         views: list[JobView] = []
         for jid, rec in records.items():
             spec = specs[jid]
@@ -530,7 +578,7 @@ class Controller:
         for action in decision.actions:
             jid = action.job_id
             if isinstance(action, Start):
-                if sched is None or iv is None:  # decide never starts outside a window
+                if not allow_starts or sched is None or iv is None:
                     continue
                 s, i, a = sched, iv, action
                 self._update(records, jid, lambda r: self._start(r, specs[r.job_id], a, s, i, t), t)
@@ -568,6 +616,7 @@ class Controller:
         rec.segments, rec.active_job, rec.state = segment, name, JobState.running
         rec.active_started_at = t.now
         rec.active_close_at = iv.close_at
+        rec.active_deadline_at = t.now + timedelta(seconds=action.deadline_s)
         rec.started_at = rec.started_at or t.now
         rec.release_started_at = rec.paused_reason = None
         t.out.started.append(rec.job_id)
