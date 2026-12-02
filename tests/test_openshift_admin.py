@@ -358,6 +358,7 @@ def test_gc_cli_exits_4_without_tty_or_yes(monkeypatch: pytest.MonkeyPatch) -> N
     c = FakeGcClient()
     monkeypatch.setattr(cli, "_ocp_controller_client", lambda ns, ctx: c)
     monkeypatch.setattr(cli, "_ocp_target", lambda ns: (None, NS))
+    monkeypatch.setattr(cli, "_ocp_cluster", lambda ctx: "")
     monkeypatch.setattr(cli, "_stdin_is_a_tty", lambda: False)
     res = CliRunner().invoke(cli.app, ["openshift", "gc"])
     assert res.exit_code == 4 and c.deleted == []
@@ -631,3 +632,108 @@ def test_tick_skips_a_job_directory_removed_by_gc(tmp_path: Path,
     monkeypatch.setattr(store, "job_ids", lambda: [JOB_A])  # listed, then gone: dir never exists
     summary = Controller(store, FakeKube(), OcpSettings(namespace=NS, lab_spec="x")).tick(NOW)
     assert summary.errors == []
+
+
+# ------------------------------------------------------------------ naming the target (R29)
+
+HOST = "api.sandbox.example.com:6443"
+
+
+class _HealthyClient(FakeGcClient, FakeSchedClient):
+    """A controller client for every operator command: healthz, schedule, list/delete."""
+
+    def __init__(self) -> None:
+        FakeGcClient.__init__(self)
+        FakeSchedClient.__init__(self, {"H100": 1})
+
+    def healthz(self) -> dict[str, Any]:
+        return {"ok": True}
+
+
+@pytest.mark.parametrize("argv", [
+    ["openshift", "setup", "--storage-class", "cephfs"],
+    ["openshift", "window", "set", "20:00-08:00", "--tz", "UTC", "--gpus", "H100=4"],
+    ["openshift", "window", "show"],
+    ["openshift", "gc", "--yes"],
+], ids=["setup", "window-set", "window-show", "gc"])
+def test_setup_output_names_context_and_cluster(monkeypatch: pytest.MonkeyPatch,
+                                                argv: list[str]) -> None:
+    """R29: the machine-global current-context was switched by something else mid-test. Every
+    operator command names what it acts on: in its JSON, and as the first line on stderr."""
+    ops, client, asked = FakeAdminOps(), _HealthyClient(), []
+    monkeypatch.setattr(cli, "_ocp_target", lambda ns: ("ocp", NS))
+    monkeypatch.setattr(cli, "_ocp_cluster", lambda ctx: (asked.append(ctx), HOST)[1])
+    monkeypatch.setattr(cli, "_ocp_ops", lambda ns, ctx: ops)
+    monkeypatch.setattr(cli, "_ocp_controller_client", lambda ns, ctx: client)
+    res = CliRunner().invoke(cli.app, argv)
+    assert res.exit_code == 0, res.output
+    out = json.loads(res.stdout)
+    assert (out["context"], out["cluster"], out["namespace"]) == ("ocp", HOST, NS)
+    assert res.stderr.splitlines()[0] == f"[lab] target: context ocp ({HOST}), namespace {NS}"
+    assert asked == ["ocp"]
+
+
+def test_target_pins_the_current_context_by_name(monkeypatch: pytest.MonkeyPatch) -> None:
+    """With no LAB_OCP_CONTEXT the current-context is read once, by name, and used for every
+    later call: a switch of the machine-global kubeconfig mid-command cannot split it."""
+    import sys
+    import types
+
+    from lab.openshift import client as ocp_client
+
+    contexts = [
+        {"name": "ocp", "context": {"cluster": "sandbox", "namespace": "team-a"}},
+        {"name": "gcp-gpu", "context": {"cluster": "gke", "namespace": "gpu-ns"}},
+    ]
+    current = {"name": "ocp"}
+    config = types.ModuleType("kubernetes.config")
+    config.list_kube_config_contexts = (  # type: ignore[attr-defined]
+        lambda: (contexts, next(c for c in contexts if c["name"] == current["name"])))
+    pkg = types.ModuleType("kubernetes")
+    pkg.config = config  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "kubernetes", pkg)
+    monkeypatch.setitem(sys.modules, "kubernetes.config", config)
+    monkeypatch.delenv("LAB_OCP_CONTEXT", raising=False)
+    monkeypatch.delenv("LAB_OCP_NAMESPACE", raising=False)
+
+    assert cli._ocp_target(None) == ("ocp", "team-a")
+    current["name"] = "gcp-gpu"  # switched behind our back
+    assert ocp_client.ocp_namespace("ocp") == "team-a"  # the pinned name still means ocp
+    monkeypatch.setenv("LAB_OCP_CONTEXT", "ocp")
+    assert cli._ocp_target("explicit-ns") == ("ocp", "explicit-ns")
+    monkeypatch.delenv("LAB_OCP_CONTEXT")
+    assert cli._ocp_target(None) == ("gcp-gpu", "gpu-ns")
+
+
+@pytest.mark.parametrize("raw, host", [
+    ("https://api.sandbox.example.com:6443", "api.sandbox.example.com:6443"),
+    ("https://user:s3cret@api.x.example.com:6443/k8s/clusters/c-1?token=abc", "api.x.example.com:6443"),
+    ("https://api.x.example.com", "api.x.example.com"),
+    ("api.x.example.com:443", "api.x.example.com:443"),
+    ("https://[2001:db8::1]:6443", "[2001:db8::1]:6443"),
+    ("", ""),
+    ("https://api.x.example.com:notaport", ""),
+])
+def test_cluster_is_the_api_server_host_only(raw: str, host: str) -> None:
+    from types import SimpleNamespace
+
+    from lab.openshift.client import api_host
+
+    got = api_host(SimpleNamespace(configuration=SimpleNamespace(host=raw)))
+    assert got == host
+    assert "s3cret" not in got and "token" not in got and "/" not in got
+
+
+def test_cluster_host_reads_the_pinned_context(monkeypatch: pytest.MonkeyPatch) -> None:
+    import sys
+    import types
+    from types import SimpleNamespace
+
+    from lab.openshift import kube
+
+    seen: list[str | None] = []
+    monkeypatch.setitem(sys.modules, "kubernetes", types.ModuleType("kubernetes"))
+    monkeypatch.setattr(kube, "api_client", lambda *, context=None, in_cluster=False: (
+        seen.append(context), SimpleNamespace(configuration=SimpleNamespace(
+            host="https://api.sandbox.example.com:6443")))[1])
+    assert cli._ocp_cluster("ocp") == HOST and seen == ["ocp"]

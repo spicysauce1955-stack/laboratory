@@ -2196,12 +2196,31 @@ openshift_app.add_typer(openshift_window_app, name="window")
 
 
 def _ocp_target(namespace: str | None) -> tuple[str | None, str]:
-    """(kubeconfig context, namespace): the flag, else ``LAB_OCP_NAMESPACE``, else the
-    context's own."""
-    from lab.openshift.client import ocp_context, ocp_namespace
+    """(kubeconfig context, namespace). The context is pinned by name -- ``LAB_OCP_CONTEXT``,
+    else the kubeconfig's current one as of now -- so every call of the command goes to the same
+    cluster even if something switches the machine-global current-context meanwhile (R29). The
+    namespace: the flag, else ``LAB_OCP_NAMESPACE``, else the context's own."""
+    from lab.openshift.client import current_context, ocp_context, ocp_namespace
 
-    context = ocp_context()
+    context = ocp_context() or current_context()
     return context, (namespace or "").strip() or ocp_namespace(context)
+
+
+def _ocp_cluster(context: str | None) -> str:
+    """Test seam: the API server host ``context`` points at (host[:port]; never a credential)."""
+    from lab.openshift.client import cluster_host
+
+    return cluster_host(context)
+
+
+def _ocp_announce(context: str | None, namespace: str) -> dict[str, Any]:
+    """Name the cluster an operator command acts on -- first thing on stderr, and returned for
+    its JSON. The machine-global kubeconfig current-context can be switched by anything outside
+    this shell (R29); a command that writes to a cluster must make the target unmistakable."""
+    host = _ocp_cluster(context)
+    typer.echo(f"[lab] target: context {context or '(current)'} ({host or 'unknown host'}), "
+               f"namespace {namespace}", err=True)
+    return {"context": context, "cluster": host or None}
 
 
 def _ocp_ops(namespace: str, context: str | None) -> Any:
@@ -2250,6 +2269,7 @@ def openshift_setup(
 
     try:
         context, ns = _ocp_target(namespace)
+        target = _ocp_announce(context, ns)
         settings = OcpSettings.from_env(ns)
         if storage_class:
             settings = settings.model_copy(update={"storage_class": storage_class})
@@ -2257,6 +2277,7 @@ def openshift_setup(
             _ocp_ops(ns, context), settings, size=size, lab_wheel=lab_wheel,
             health=lambda: _ocp_controller_client(ns, context).healthz(),
         )
+        report.update(target)
     except LabError as e:
         _emit({"error": str(e)})
         _fail(2, e)
@@ -2284,8 +2305,10 @@ def openshift_window_set(
         raise typer.BadParameter("--gpus is required, e.g. --gpus H100=4", param_hint="--gpus")
     try:
         context, ns = _ocp_target(None)
+        target = _ocp_announce(context, ns)
         report = admin.set_window(_ocp_ops(ns, context), ns, ranges=ranges, tz=tz, gpus=gpus,
                                   grace=grace)
+        report.update(target)
     except LabError as e:
         _emit({"error": str(e)})
         _fail(2, e)
@@ -2300,11 +2323,13 @@ def openshift_window_show() -> None:
 
     try:
         context, ns = _ocp_target(None)
+        target = _ocp_announce(context, ns)
         try:
             client: Any = _ocp_controller_client(ns, context)
         except LabError:
             client = None  # no controller to ask; the ConfigMap is still the truth
         report = admin.show_window(_ocp_ops(ns, context), ns, client)
+        report.update(target)
     except LabError as e:
         _emit({"error": str(e)})
         _fail(2, e)
@@ -2340,11 +2365,13 @@ def openshift_gc(
 
     try:
         context, ns = _ocp_target(None)
+        target = _ocp_announce(context, ns)
         client = _ocp_controller_client(ns, context)
         report = admin.gc(
             client, yes=yes, is_tty=_stdin_is_a_tty,
             confirm=lambda q: typer.confirm(q, err=True),
         )
+        report.update({"namespace": ns, **target})
     except LabError as e:
         _emit({"error": str(e)})
         _fail(2, e)

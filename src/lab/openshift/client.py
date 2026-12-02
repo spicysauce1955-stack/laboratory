@@ -47,7 +47,7 @@ from collections.abc import Callable, Iterable, Iterator, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple, Protocol, TypeVar, cast
-from urllib.parse import parse_qsl, quote, urlencode
+from urllib.parse import parse_qsl, quote, urlencode, urlsplit
 
 from lab.core import LabError
 
@@ -936,6 +936,43 @@ def ocp_context() -> str | None:
     return (os.environ.get("LAB_OCP_CONTEXT") or "").strip() or None
 
 
+def current_context() -> str | None:
+    """The kubeconfig's current-context *name*, read now; ``None`` when it cannot be read (the
+    caller's next kubeconfig read reports why) or there is none. Commands pin it by name so that
+    a machine-global switch of the current context mid-command cannot split them (R29)."""
+    try:
+        from kubernetes import config
+    except ImportError:
+        return None  # _api() names the missing extra
+    try:
+        _contexts, active = config.list_kube_config_contexts()
+    except Exception:  # noqa: BLE001 — ConfigException and friends; reported by the next read
+        return None
+    name = (active or {}).get("name")
+    return str(name) if name else None
+
+
+def api_host(api: Any) -> str:
+    """The API server's ``host[:port]`` from a client's configuration: no scheme, no path, no
+    query and no userinfo -- a kubeconfig server URL may carry credentials, and this is printed.
+    ``""`` when there is none or it does not parse."""
+    raw = str(getattr(getattr(api, "configuration", None), "host", "") or "").strip()
+    try:
+        parts = urlsplit(raw if "://" in raw else f"//{raw}")
+        host, port = parts.hostname, parts.port
+    except ValueError:
+        return ""
+    if not host:
+        return ""
+    host = f"[{host}]" if ":" in host else host
+    return f"{host}:{port}" if port else host
+
+
+def cluster_host(context: str | None) -> str:
+    """The API server host the kubeconfig ``context`` points at (:func:`api_host`)."""
+    return api_host(_api(context))
+
+
 def _api(context: str | None) -> Any:
     """The kubeconfig's ApiClient. A missing kubeconfig or context means "not logged in"."""
     from lab.openshift import kube
@@ -1043,8 +1080,10 @@ class Conn(NamedTuple):
 
 
 def connect() -> Conn:
-    """The researcher's kubeconfig + namespace, without reading the controller token."""
-    context = ocp_context()
+    """The researcher's kubeconfig + namespace, without reading the controller token. The
+    context is pinned by name (:func:`current_context`), so ``lab doctor`` names the one it
+    checked even when ``LAB_OCP_CONTEXT`` is unset."""
+    context = ocp_context() or current_context()
     api = _api(context)
     host = str(getattr(getattr(api, "configuration", None), "host", "") or "")
     return Conn(api, ocp_namespace(context), context, host)
