@@ -1,7 +1,16 @@
 """Live OpenShift test: drives the real CLI against `LAB_OCP_CONTEXT`'s namespace.
 
-Skipped unless `LAB_TEST_LIVE=1` (and `LAB_OCP_CONTEXT` is set). Needs `lab openshift setup` to
-have been run there. CPU-only by default; `LAB_TEST_OCP_ACCELERATORS=H100:1` runs the GPU variant.
+Skipped unless `LAB_TEST_LIVE=1` and `LAB_OCP_CONTEXT` is set **in the environment** (`.env` is
+not read; `LAB_OCP_NAMESPACE` and `KUBECONFIG` are taken from there too). The test session scrubs
+those settings before any test module is imported; `tests/live_settings.py` keeps them for
+`live_cloud` tests only, so the skip reads them from there. Needs `lab openshift setup` to have
+been run there. CPU-only by default; `LAB_TEST_OCP_ACCELERATORS=H100:1` runs the GPU variant.
+
+**It submits from a throwaway project, never from this checkout** (whose untracked files would
+ride in the bundle): a fresh git repo in a temp directory that depends on `laboratory` through a
+wheel built from this checkout, with `experiments/example_checkpoint.py` copied in. Every `lab`
+command still runs this checkout's `lab` (`uv run --project <checkout> lab ...`), with that
+project as its working directory, so `runs/` is the project's.
 
 **It takes over the namespace's schedule.** It rewrites the namespace-wide `lab-schedule`
 ConfigMap to a short window with a cap of 1 for one GPU model (every other model gets cap 0), which
@@ -16,6 +25,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import time
 from collections.abc import Iterator
@@ -23,6 +33,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+import live_settings
 import pytest
 
 from lab.store import TERMINAL_STATES
@@ -30,21 +41,33 @@ from lab.store import TERMINAL_STATES
 pytestmark = [
     pytest.mark.live_cloud,
     pytest.mark.skipif(
-        os.environ.get("LAB_TEST_LIVE") != "1" or not os.environ.get("LAB_OCP_CONTEXT"),
+        not live_settings.live_requested() or not live_settings.saved("LAB_OCP_CONTEXT"),
         reason="live OpenShift test: opt in with LAB_TEST_LIVE=1 and LAB_OCP_CONTEXT",
     ),
 ]
 
 REPO = Path(__file__).resolve().parents[2]
+EXPERIMENT = "experiments/example_checkpoint.py"
 GRACE = "60s"
 SCHEDULE = "lab-schedule"
 ACCEL = os.environ.get("LAB_TEST_OCP_ACCELERATORS") or None
 MODEL = (ACCEL or "H100:1").split(":")[0]
+#: The throwaway project every `lab` command runs in (set by the `project` fixture).
+_project: list[Path] = []
+
+
+def run(cmd: list[str], cwd: Path, timeout: int = 600) -> None:
+    proc = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=timeout)
+    if proc.returncode != 0:
+        raise AssertionError(f"{' '.join(cmd)} -> {proc.returncode}\n{proc.stderr[-2000:]}")
 
 
 def lab(*args: str, check: bool = True, timeout: int = 300) -> Any:
-    proc = subprocess.run(["uv", "run", "lab", *args], cwd=REPO, capture_output=True, text=True,
-                          timeout=timeout)
+    """This checkout's `lab`, run in the throwaway project."""
+    assert _project, "the `project` fixture has not built the throwaway project"
+    env = {k: v for k, v in os.environ.items() if k != "LAB_REPO_DIR"}  # the cwd decides
+    proc = subprocess.run(["uv", "run", "--project", str(REPO), "lab", *args], cwd=_project[0],
+                          env=env, capture_output=True, text=True, timeout=timeout)
     if check and proc.returncode != 0:
         raise AssertionError(f"lab {' '.join(args)} -> {proc.returncode}\n{proc.stderr}")
     try:
@@ -54,14 +77,14 @@ def lab(*args: str, check: bool = True, timeout: int = 300) -> Any:
 
 
 @pytest.fixture(scope="module")
-def ns() -> str:
+def ns(live_module: None) -> str:
     from lab.openshift.client import ocp_context, ocp_namespace
 
     return ocp_namespace(ocp_context())
 
 
 @pytest.fixture(scope="module")
-def ops(ns: str) -> Any:
+def ops(ns: str, live_module: None) -> Any:
     from lab.openshift.client import ocp_context
     from lab.openshift.kube import admin_ops
 
@@ -69,7 +92,7 @@ def ops(ns: str) -> Any:
 
 
 @pytest.fixture(scope="module")
-def apis() -> tuple[Any, Any]:
+def apis(live_module: None) -> tuple[Any, Any]:
     from kubernetes import client as k
 
     from lab.openshift.client import ocp_context
@@ -84,7 +107,8 @@ TERMINAL = frozenset(s.value for s in TERMINAL_STATES)
 
 
 @pytest.fixture(scope="module", autouse=True)
-def own_the_namespace(ns: str, ops: Any, apis: tuple[Any, Any]) -> Iterator[None]:
+def own_the_namespace(ns: str, ops: Any, apis: tuple[Any, Any],
+                      live_module: None) -> Iterator[None]:
     """Refuse to start in a busy namespace; restore the schedule exactly on the way out."""
     from lab.openshift.client import ocp_context, controller_client
     from lab.openshift.kube import api_client, real_kube_ops_from
@@ -109,6 +133,41 @@ def own_the_namespace(ns: str, ops: Any, apis: tuple[Any, Any]) -> Iterator[None
         else:
             ops.replace({"apiVersion": "v1", "kind": "ConfigMap",
                          "metadata": {"name": SCHEDULE}, "data": before})
+
+
+@pytest.fixture(scope="module", autouse=True)
+def project(own_the_namespace: None, tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
+    """A fresh git project (after the namespace check: nothing is built for a busy namespace)
+    that depends on `laboratory` through a wheel built from this checkout -- the code a submit
+    bundles is exactly what is committed here, never this checkout's untracked files."""
+    root = tmp_path_factory.mktemp("ocp-live-project")
+    wheels = root / "wheels"
+    run(["uv", "build", "--wheel", "--out-dir", str(wheels), str(REPO)], cwd=REPO)
+    [wheel] = sorted(wheels.glob("laboratory-*.whl"))
+    (root / "pyproject.toml").write_text(
+        "[project]\n"
+        'name = "ocp-live-probe"\n'
+        'version = "0.0.0"\n'
+        'requires-python = ">=3.12"\n'
+        'dependencies = ["laboratory"]\n'
+        "\n"
+        "[tool.uv.sources]\n"
+        f'laboratory = {{ path = "wheels/{wheel.name}" }}\n'
+    )
+    (root / ".python-version").write_text("3.12\n")
+    (root / ".gitignore").write_text("runs/\n.venv/\n")
+    (root / EXPERIMENT).parent.mkdir(parents=True)
+    shutil.copy2(REPO / EXPERIMENT, root / EXPERIMENT)
+    run(["uv", "lock"], cwd=root)
+    run(["git", "init", "-q"], cwd=root)
+    run(["git", "add", "-A"], cwd=root)
+    run(["git", "-c", "user.email=lab-live@example.invalid", "-c", "user.name=lab live test",
+         "commit", "-qm", "throwaway project for the live OpenShift test"], cwd=root)
+    _project[:] = [root]
+    try:
+        yield root
+    finally:
+        _project.clear()
 
 
 def set_window(start: datetime, end: datetime | None) -> None:
@@ -145,7 +204,7 @@ def wait_for(pred: Any, what: str, timeout_s: float, every: float = 10.0) -> Any
 
 def submit(extra: str) -> str:
     args = ["submit", "--backend", "openshift", "--timeout", "1h", "--expires", "1d",
-            "-c", f"uv run python experiments/example_checkpoint.py {extra}"]
+            "-c", f"uv run python {EXPERIMENT} {extra}"]
     if ACCEL:
         args += ["--accelerators", ACCEL]
     return str(lab(*args)["job_id"])
@@ -163,7 +222,7 @@ def jobs() -> Iterator[list[str]]:
         lab("cancel", j, check=False)
 
 
-def test_pause_at_close_resume_then_succeed(ns: str, apis: tuple[Any, Any],
+def test_pause_at_close_resume_then_succeed(ns: str, apis: tuple[Any, Any], project: Path,
                                             jobs: list[str]) -> None:
     core, _ = apis
     now = datetime.now(UTC)
@@ -195,7 +254,7 @@ def test_pause_at_close_resume_then_succeed(ns: str, apis: tuple[Any, Any],
     assert "count" in json.dumps(lab("metrics", job))
     # Step 3: segment 2 resumed from the saved value, not from zero.
     lab("fetch", job)
-    row = (REPO / "runs" / job / "output" / "results.csv").read_text().splitlines()[1]
+    row = (project / "runs" / job / "output" / "results.csv").read_text().splitlines()[1]
     assert int(row.split(",")[2]) > 0, f"segment 2 started from 0: {row}"
 
 

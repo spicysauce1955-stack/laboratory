@@ -17,9 +17,11 @@ from __future__ import annotations
 import importlib
 import os
 import sys
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
+import live_settings
 import pytest
 
 # `lab.events.__init__` re-exports the `record` *function* under the name `record`, shadowing
@@ -99,6 +101,9 @@ def pytest_configure(config: pytest.Config) -> None:
     ):
         os.environ[name] = str(root / sub)
     os.environ["LAB_DOTENV"] = "0"
+    # A run that opted in to live tests keeps what it scrubs, for `live_cloud` tests only (F5:
+    # the scrub used to run before the live module read LAB_OCP_CONTEXT, so it always skipped).
+    live_settings.save(_CLOUD_ENV)
     for name in _CLOUD_ENV:
         os.environ.pop(name, None)
     _point_kubeconfig_nowhere(root / "no-kubeconfig")
@@ -146,8 +151,8 @@ def _no_developer_dotenv(monkeypatch: pytest.MonkeyPatch, request: pytest.Fixtur
     later test that mirrors to R2 wrote to the real bucket. `LAB_DOTENV=0` is inherited by the
     subprocess CLI tests too. `test_env` tests the loader itself and manages its own variables.
     """
-    if request.node.get_closest_marker("live_cloud"):
-        return  # explicitly opted in with LAB_TEST_LIVE=1; it needs the real settings
+    if live_settings.open_live(monkeypatch, request.node, {}):
+        return  # a `live_cloud` test: the real settings, when the run opted in (LAB_TEST_LIVE=1)
     for name in _CLOUD_ENV:
         monkeypatch.delenv(name, raising=False)
     _point_kubeconfig_nowhere(tmp_path / "no-kubeconfig", monkeypatch)
@@ -230,6 +235,17 @@ def _no_real_cloud_clients(monkeypatch, request: pytest.FixtureRequest):
     monkeypatch.setattr("lab.openshift.client.default_client", _refuse_controller)
     monkeypatch.setattr("lab.openshift.client.cancel_via_api", _refuse_controller)
     monkeypatch.setattr("lab.openshift.client.cancel_via_api_detailed", _refuse_controller)
+
+
+@pytest.fixture(scope="module")
+def live_module(request: pytest.FixtureRequest) -> Iterator[None]:
+    """For a ``live_cloud`` module's own module-scoped fixtures: they run before the per-test
+    autouse fixtures above, so they would see the scrubbed session and the refused clients.
+    This gives such a module the saved settings and the real OpenShift clients for its lifetime
+    (:func:`live_settings.open_live`); any other module gets nothing."""
+    with pytest.MonkeyPatch.context() as mp:
+        live_settings.open_live(mp, request.node, _UNGUARDED)
+        yield
 
 
 @pytest.fixture
