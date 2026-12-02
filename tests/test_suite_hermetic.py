@@ -37,7 +37,16 @@ def test_a_fake_client_is_still_allowed():
 
 
 def test_an_undone_monkeypatch_still_lands_in_isolated_dirs(monkeypatch):
-    """`monkeypatch.undo()` reverts conftest's per-test isolation; the session layer must hold."""
+    """`monkeypatch.undo()` reverts conftest's per-test isolation; the session layer must hold.
+
+    That includes the Kubernetes client's default kubeconfig path, which it fixes from
+    `KUBECONFIG` when first imported: imported in the middle of a test (as here) it used to keep
+    that test's pointer -- or, in a live test, the real kubeconfig -- for the rest of the run,
+    since nothing had patched it to undo. The session imports it before pointing it at nothing."""
+    try:
+        import kubernetes.config.kube_config as kube_config
+    except ImportError:  # the `openshift` extra is not installed: nothing to point anywhere
+        kube_config = None
     real = Path.home() / ".lab"
     monkeypatch.undo()
     for name in ("LAB_EVENTS_DIR", "LAB_JOBS_INDEX_DIR", "LAB_NOTES_DIR"):
@@ -46,3 +55,7 @@ def test_an_undone_monkeypatch_still_lands_in_isolated_dirs(monkeypatch):
     assert "LAB_R2_ENDPOINT" not in os.environ
     with pytest.raises(AssertionError, match="real"):
         R2Store("https://real.example", "real")
+    kubeconfig = os.environ["KUBECONFIG"]  # the session's pointer at nothing
+    assert not Path(kubeconfig).expanduser().exists()
+    if kube_config is not None:
+        assert kube_config.KUBE_CONFIG_DEFAULT_LOCATION == kubeconfig

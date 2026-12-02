@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import os
 import sys
+import types
 from pathlib import Path
 
 import live_settings
@@ -109,6 +110,24 @@ def test_a_live_test_with_no_saved_kubeconfig_uses_the_clients_default(
         live_settings.open_live(mp, _Node("live_cloud"), {})
         assert "KUBECONFIG" not in os.environ
     assert os.environ.get("KUBECONFIG")
+
+
+def test_a_live_test_puts_the_kube_clients_default_path_back(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The Kubernetes client's default kubeconfig path is pointed at the real kubeconfig for a
+    live test and put back after it -- the module is imported (``kube_config_module``) before it
+    is patched, never only looked up: imported later inside the live test, it would have fixed
+    the real path as its default for every test after."""
+    fake = types.SimpleNamespace(KUBE_CONFIG_DEFAULT_LOCATION="/nowhere/kubeconfig")
+    monkeypatch.setattr(live_settings, "kube_config_module", lambda: fake)
+    real_kubeconfig = tmp_path / "kubeconfig"
+    monkeypatch.setattr(live_settings, "SAVED", {"LAB_OCP_CONTEXT": "real-ctx",
+                                                 "KUBECONFIG": str(real_kubeconfig)})
+    with pytest.MonkeyPatch.context() as mp:
+        live_settings.open_live(mp, _Node("live_cloud"), {})
+        assert fake.KUBE_CONFIG_DEFAULT_LOCATION == str(real_kubeconfig)
+    assert fake.KUBE_CONFIG_DEFAULT_LOCATION == "/nowhere/kubeconfig"
 
 
 def test_a_live_test_of_a_run_that_did_not_opt_in_never_sees_a_leaked_setting(

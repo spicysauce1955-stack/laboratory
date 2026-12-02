@@ -106,6 +106,12 @@ def pytest_configure(config: pytest.Config) -> None:
     live_settings.save(_CLOUD_ENV)
     for name in _CLOUD_ENV:
         os.environ.pop(name, None)
+    # The Kubernetes client fixes its default kubeconfig path when first imported. Imported here,
+    # before the pointer below, every run order has it pointing at nothing -- and every test's
+    # patch of it (`_point_kubeconfig_nowhere`, `live_settings.open_live`) has it to undo back to.
+    # Left to a test to import first, it kept that test's pointer, or a live test's real
+    # kubeconfig, for the rest of the run.
+    live_settings.kube_config_module()
     _point_kubeconfig_nowhere(root / "no-kubeconfig")
 
     from lab.backends import skypilot as _sp

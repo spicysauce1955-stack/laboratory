@@ -13,7 +13,6 @@ them by then.
 from __future__ import annotations
 
 import os
-import sys
 from typing import Any
 
 import pytest
@@ -26,6 +25,18 @@ SCRUBBED: tuple[str, ...] = ()
 #: absent (for ``KUBECONFIG``: the client's own default, ``~/.kube/config``).
 SAVED: dict[str, str] = {}
 _DEFAULT_KUBECONFIG = "~/.kube/config"
+
+
+def kube_config_module() -> Any:
+    """``kubernetes.config.kube_config``, imported if the ``openshift`` extra is installed (else
+    ``None``). It fixes its default kubeconfig path (``KUBE_CONFIG_DEFAULT_LOCATION``) from
+    ``KUBECONFIG`` when first imported, so it must be imported *before* anything points that
+    somewhere for a while: then the patch of it has a value to undo back to."""
+    try:
+        import kubernetes.config.kube_config as kube_config
+    except ImportError:
+        return None
+    return kube_config
 
 
 def live_requested() -> bool:
@@ -59,6 +70,10 @@ def open_live(mp: pytest.MonkeyPatch, node: Any, real: dict[str, Any]) -> bool:
     for any other node nothing is touched."""
     if node.get_closest_marker("live_cloud") is None:
         return False
+    # Imported now (normally already, by the session), under the pointer at nothing: imported
+    # later inside the live test it would fix the *real* kubeconfig as its default for the rest
+    # of the run, with nothing to undo it. The patch below is undone with ``mp``.
+    kube_config = kube_config_module()
     for key, fn in real.items():
         if "." in key:
             mp.setattr(key, fn)
@@ -74,7 +89,6 @@ def open_live(mp: pytest.MonkeyPatch, node: Any, real: dict[str, Any]) -> bool:
         mp.delenv("KUBECONFIG", raising=False)
     else:
         mp.setenv("KUBECONFIG", kubeconfig)
-    kube_config = sys.modules.get("kubernetes.config.kube_config")
     if kube_config is not None:
         mp.setattr(kube_config, "KUBE_CONFIG_DEFAULT_LOCATION",
                    kubeconfig or _DEFAULT_KUBECONFIG)
