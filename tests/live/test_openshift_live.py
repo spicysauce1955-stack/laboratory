@@ -116,7 +116,9 @@ def own_the_namespace(ns: str, ops: Any, apis: tuple[Any, Any],
     core, _ = apis
     api = api_client(context=ocp_context())
     client = controller_client(api, ns)
-    busy = [j["job_id"] for j in client.list_jobs() if j.get("state") not in TERMINAL]
+    # The plain listing (no sizes): sizing walks every job directory on the volume (F6).
+    busy = [j["job_id"] for j in client.list_jobs(sizes=False)
+            if j.get("state") not in TERMINAL]
     # Any lab segment Job, finished or not: one whose pod is gone still belongs to someone's job.
     seg_jobs = [k.name for k in real_kube_ops_from(api, ns).list_lab_jobs()]
     pods = lab_pods(core, ns)

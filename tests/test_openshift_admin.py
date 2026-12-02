@@ -337,8 +337,10 @@ class FakeGcClient:
         ]
         self.deleted: list[str] = []
         self.refuse: set[str] = set()
+        self.listings: list[tuple[bool, float]] = []  # (sizes, timeout) of each list_jobs
 
-    def list_jobs(self) -> list[dict[str, Any]]:
+    def list_jobs(self, *, sizes: bool = False, timeout: float = 60.0) -> list[dict[str, Any]]:
+        self.listings.append((sizes, timeout))
         return list(self.rows)
 
     def delete_job(self, job_id: str) -> None:
@@ -365,6 +367,15 @@ def test_gc_cli_exits_4_without_tty_or_yes(monkeypatch: pytest.MonkeyPatch) -> N
     assert json.loads(res.stdout)["aborted"] is True
     res = CliRunner().invoke(cli.app, ["openshift", "gc", "--yes"])
     assert res.exit_code == 0 and c.deleted == [JOB_A, JOB_C]
+
+
+def test_gc_asks_for_sizes_with_a_long_timeout() -> None:
+    """F6: only gc needs the bytes, and sizing finished jobs on EFS takes a while -- so it asks
+    for them (``?sizes=1``) with a timeout far above an ordinary request's 60 s."""
+    c = FakeGcClient()
+    admin.gc(c, yes=False, is_tty=lambda: False, confirm=lambda q: True)
+    [(sizes, timeout)] = c.listings
+    assert sizes is True and timeout >= 300
 
 
 def test_gc_confirms_and_declines() -> None:
@@ -414,6 +425,27 @@ def test_controller_client_list_and_delete_routes() -> None:
     c.delete_job(JOB_A)
     assert seen[0][0] == "GET" and seen[0][1].endswith("/proxy/v1/jobs")
     assert seen[1][0] == "DELETE" and seen[1][1].endswith(f"/proxy/v1/jobs/{JOB_A}")
+
+
+def test_list_jobs_asks_for_sizes_only_when_told() -> None:
+    """F6: the plain listing sends no ``sizes`` and keeps the ordinary timeout; ``sizes=True``
+    sends ``sizes=1`` with the caller's (long) timeout."""
+    from lab.openshift.client import ControllerClient
+
+    seen: list[tuple[str, Any, Any]] = []
+
+    class Api:
+        def call_api(self, path: str, method: str, **kw: Any) -> _Resp:
+            seen.append((path, kw.get("query_params"), kw.get("_request_timeout")))
+            return _Resp(200, b"[]")
+
+    c = ControllerClient(Api(), NS, "t")
+    assert c.list_jobs() == []
+    assert c.list_jobs(sizes=True, timeout=300.0) == []
+    (p0, q0, t0), (p1, q1, t1) = seen
+    assert p0.endswith("/proxy/v1/jobs") and p1.endswith("/proxy/v1/jobs")
+    assert not q0 and t0[1] == 60.0
+    assert q1 == [("sizes", "1")] and t1[1] == 300.0
 
 
 def test_job_state_values_are_what_gc_treats_as_terminal() -> None:

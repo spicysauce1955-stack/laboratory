@@ -463,11 +463,70 @@ def test_list_jobs_reports_state_terminal_at_and_bytes(rig: Rig) -> None:
     (rig.store.job_dir(JID) / "run").mkdir()
     (rig.store.job_dir(JID) / "run" / "big.bin").write_bytes(b"x" * 1000)
     assert rig.get("/v1/jobs", token=None).status == 401
-    rows = {r["job_id"]: r for r in rig.get("/v1/jobs").json()}
+    assert rig.get("/v1/jobs?sizes=1", token=None).status == 401
+    rows = {r["job_id"]: r for r in rig.get("/v1/jobs?sizes=1").json()}
     assert set(rows) == {JID, JID2}
     assert rows[JID]["state"] == "succeeded" and rows[JID]["terminal_at"] == NOW.isoformat()
     assert rows[JID]["bytes"] >= 1000
     assert rows[JID2]["state"] == "queued" and rows[JID2]["terminal_at"] is None
+
+
+def test_list_jobs_without_sizes_never_walks_a_job_dir(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """F6 (live): sizing every job directory -- its venv included, ~5,400 entries each on EFS --
+    took the listing past 60 s with 26 jobs, so the live test's precheck and `lab openshift gc`
+    both timed out. The plain listing reads each job's record and nothing else."""
+    accept(rig, JID)
+    accept(rig, JID2)
+    _set_state(rig, JID, JobState.succeeded)
+    (rig.store.job_dir(JID) / "run").mkdir()
+    (rig.store.job_dir(JID) / "run" / "big.bin").write_bytes(b"x" * 1000)
+    walked: list[Any] = []
+
+    def no_walk(*a: Any, **k: Any) -> Any:
+        walked.append(a)
+        raise AssertionError("the plain listing sized a job directory")
+
+    monkeypatch.setattr(server_mod, "_job_bytes", no_walk)
+    monkeypatch.setattr(server_mod.os, "walk", no_walk)
+    for path in ("/v1/jobs", "/v1/jobs?sizes=0"):
+        r = rig.get(path)
+        assert r.status == 200, r.body
+        rows = {row["job_id"]: row for row in r.json()}
+        assert set(rows) == {JID, JID2}
+        assert rows[JID]["state"] == "succeeded" and rows[JID]["terminal_at"] == NOW.isoformat()
+        assert all(row["bytes"] is None for row in rows.values())
+    assert walked == []
+
+
+def test_list_jobs_with_sizes_sizes_only_terminal_jobs_and_skips_venv_and_code(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``?sizes=1`` (`lab openshift gc`) sizes the gc candidates only -- finished jobs -- and
+    leaves out ``venv/`` and ``code/``, which the controller removes when a job finishes (F7)."""
+    accept(rig, JID)
+    accept(rig, JID2)
+    _set_state(rig, JID, JobState.succeeded)
+    for jid in (JID, JID2):
+        d = rig.store.job_dir(jid)
+        (d / "run").mkdir()
+        (d / "run" / "big.bin").write_bytes(b"x" * 1000)
+        for sub in ("venv/lib", "code"):
+            (d / sub).mkdir(parents=True)
+            (d / sub / "f.bin").write_bytes(b"y" * 100_000)
+    sized: list[str] = []
+    real = server_mod._job_bytes
+
+    def counting(job_dir: Path) -> int | None:
+        sized.append(job_dir.name)
+        return real(job_dir)
+
+    monkeypatch.setattr(server_mod, "_job_bytes", counting)
+    rows = {r["job_id"]: r for r in rig.get("/v1/jobs?sizes=1").json()}
+    assert sized == [JID]  # the running job is never walked
+    assert 1000 <= rows[JID]["bytes"] < 100_000
+    assert rows[JID2]["bytes"] is None
 
 
 def test_delete_removes_a_terminal_job_only(rig: Rig) -> None:

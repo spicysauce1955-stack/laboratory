@@ -331,24 +331,29 @@ def make_server(
             self.send_header("Content-Length", "0")
             self.end_headers()
 
-        def _list_jobs(self) -> None:
+        def _list_jobs(self, *, sizes: bool) -> None:
+            """``GET /v1/jobs``: each job's ``{job_id, state, terminal_at, bytes}``. ``bytes`` is
+            ``null`` unless the query asks ``sizes=1`` (`lab openshift gc`), and then it is filled
+            for *finished* jobs only -- the gc candidates -- without ``venv/`` and ``code/``. Live
+            (EFS): sizing every job directory, venvs included, took this past 60 s with 26 jobs."""
             out: list[dict[str, Any]] = []
             for jid in store.job_ids():
                 try:
                     rec = store.record(jid)
                 except (OSError, ValueError):
                     continue
+                sized = sizes and rec.state in TERMINAL
                 out.append({
                     "job_id": jid,
                     "state": rec.state.value,
                     "terminal_at": rec.terminal_at.isoformat() if rec.terminal_at else None,
-                    "bytes": _dir_bytes(store.job_dir(jid)),
+                    "bytes": _job_bytes(store.job_dir(jid)) if sized else None,
                 })
             self._json(200, out)
 
         def _get(self, parts: list[str], query: dict[str, list[str]]) -> None:
             if parts == ["v1", "jobs"]:
-                self._list_jobs()
+                self._list_jobs(sizes=(query.get("sizes") or ["0"])[0] == "1")
             elif parts == ["v1", "schedule"]:
                 self._schedule()
             elif parts == ["v1", "storage"]:
@@ -471,11 +476,19 @@ def make_server(
     return srv
 
 
-def _dir_bytes(root: Path) -> int | None:
-    """Total size of the regular files under ``root``; ``None`` when it cannot be read."""
+#: Left out of a job's size: the controller removes them when the job finishes (they are the
+#: bulk of an unfinished one, and walking a venv on an NFS-like volume is what made sizing slow).
+_UNSIZED = frozenset({"venv", "code"})
+
+
+def _job_bytes(root: Path) -> int | None:
+    """Total size of the regular files under the job directory ``root``, its top-level ``venv/``
+    and ``code/`` left out; ``None`` when it cannot be read."""
     total = 0
     try:
-        for dirpath, _dirs, files in os.walk(root):
+        for dirpath, dirs, files in os.walk(root):
+            if dirpath == os.fspath(root):
+                dirs[:] = [d for d in dirs if d not in _UNSIZED]
             for name in files:
                 try:
                     st = os.lstat(os.path.join(dirpath, name))

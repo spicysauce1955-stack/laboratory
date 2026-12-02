@@ -328,6 +328,10 @@ def build_controller(
 
 # ---------------------------------------------------------------- gc
 
+#: ``gc``'s listing sizes every finished job's files on the volume (an NFS-like one answers a
+#: stat at a time), so it gets far longer than an ordinary request's 60 s.
+GC_LIST_TIMEOUT_S = 300.0
+
 
 def gc(
     client: Any,
@@ -339,7 +343,8 @@ def gc(
     """Remove finished jobs' directories from the volume. Lists first; deletes only after a
     confirmation. With no terminal and no ``yes`` it refuses (``aborted``) and deletes nothing."""
     terminal = {s.value for s in TERMINAL}
-    rows = [r for r in client.list_jobs() if r.get("state") in terminal]
+    rows = [r for r in client.list_jobs(sizes=True, timeout=GC_LIST_TIMEOUT_S)
+            if r.get("state") in terminal]
     rows.sort(key=lambda r: str(r.get("job_id")))
     listing = [{"job_id": r["job_id"], "state": r["state"], "bytes": r.get("bytes")}
                for r in rows]

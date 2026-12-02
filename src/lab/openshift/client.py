@@ -919,9 +919,13 @@ class ControllerClient:
                                          what="reading the volume's free space")
         return out
 
-    def list_jobs(self) -> list[dict[str, Any]]:
-        """Every job on the volume: ``{job_id, state, terminal_at, bytes}`` (``lab openshift gc``)."""
-        out: list[dict[str, Any]] = self._json("GET", "v1/jobs", what="listing the volume's jobs")
+    def list_jobs(self, *, sizes: bool = False, timeout: float = _TIMEOUT) -> list[dict[str, Any]]:
+        """Every job on the volume: ``{job_id, state, terminal_at, bytes}``. ``bytes`` is ``None``
+        unless ``sizes`` (``lab openshift gc``), and then only finished jobs are sized -- which
+        walks their files on the volume, so that caller passes a long ``timeout``."""
+        out: list[dict[str, Any]] = self._json(
+            "GET", "v1/jobs", what="listing the volume's jobs",
+            query=[("sizes", "1")] if sizes else None, timeout=timeout)
         return out
 
     def delete_job(self, job_id: str) -> None:
