@@ -40,10 +40,11 @@ upgrade note.
   window is checkpointed and alive, and `lab wait` reports it under `pending`. A caller that
   enumerates job states must learn it; treat any unrecognised state as non-terminal, never as
   finished. The `openshift` block on `lab status` and the `openshift` manifest fields are additive
-  (`null` / absent on other backends and on older manifests). Its `waiting_reason` says, in the
-  cluster's own words, why a `running` job's segment has no running pod yet (a `FailedCreate` such
-  as `exceeded quota: …`, an unschedulable pod's `Insufficient nvidia.com/gpu`, or a container
-  stuck in `ImagePullBackOff: …`); it is `null` once the pod runs, and from a controller that
+  (`null` / absent on other backends and on older manifests). Its `waiting_reason` says why a
+  `running` job's segment has no running pod yet, summarised from the cluster's message (a quota
+  refusal as `exceeded quota NAME: RESOURCE requested X, used Y/LIMIT`, an unschedulable pod's
+  `… Insufficient nvidia.com/gpu`, or a container stuck in `ImagePullBackOff: …`); free text for
+  people, not a format to parse. It is `null` once the pod runs, and from a controller that
   predates the field. A pod that cannot start as specified — `CreateContainerConfigError`, e.g. a
   `--secret-env` Secret that does not exist — on four consecutive controller ticks (about two
   minutes) fails the job (`end_reason` is that reason and message) instead of holding its GPUs

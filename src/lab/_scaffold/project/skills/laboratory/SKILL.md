@@ -759,7 +759,11 @@ uv run lab submit --backend openshift --accelerators H100:2 --timeout 6h --expir
 - The window close is enforced four ways (controller, in-pod wrapper, Job and pod deadlines): a
   stuck entrypoint is gone by the close. `lab fetch --include-checkpoints` copies checkpoints.
 - Keep the in-cluster controller at your lab version (re-run `lab openshift setup` after upgrading).
-- `lab reconcile` only destroys what it can prove is this project's; the rest is reported.
+- `lab reconcile` only destroys what it can prove is this project's; the rest is reported. Its
+  destroy (and `lab cancel`, even of a job already finished locally) also marks the job cancelled
+  on the cluster, so the controller never restarts it next window.
+- A submit bundles untracked (not ignored) files too, through a slow tunnel: over 50 MiB it warns
+  on stderr with the largest files — git-ignore data or read it from a `--mount`.
 
 ## 8. Reproducibility & manifests
 

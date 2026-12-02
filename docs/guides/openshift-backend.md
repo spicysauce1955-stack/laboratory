@@ -92,6 +92,10 @@ uv run lab sweep   --backend openshift ...   # same flags; every shard is its ow
   the calendar limit from submit; a job that has not finished by then is failed.
 - `lab register` refuses `openshift`: a plain `submit` already waits for the window.
 - `lab fetch <job> --include-checkpoints` also copies `checkpoint/` (warns above 5 GiB).
+- **Keep data out of the code bundle.** A submit ships what git would hand over, untracked
+  (not ignored) files included, and the bundle crosses a slow tunnel (live: 150 MB took 255 s).
+  Above 50 MiB, `submit` names the bundle's size and its three largest files on stderr: git-ignore
+  data, or read it from a `--mount`. Over 512 MiB it is refused.
 - `lab status`, `lab wait`, `lab cancel` (works without the controller), `lab reconcile` behave as
   for other backends; see the sections below for what differs.
 
@@ -132,11 +136,14 @@ no checkpoint after 2 windows" rather than starting from zero forever.
 `volume_free_bytes`, `gpu_release_problems` and `waiting_reason`. `paused` is **non-terminal**:
 `lab wait` lists it under `pending` and keeps waiting.
 
-`waiting_reason` says, in the cluster's words, why a `running` job has no running pod yet:
-`exceeded quota: ...`, `Insufficient nvidia.com/gpu`, `ImagePullBackOff: ...`. A pod stuck on a
-missing Secret (`CreateContainerConfigError`) on four consecutive controller ticks (about two
-minutes: the kubelet's retry can lag a Secret created just after the submit) is failed so it does
-not hold GPUs until the close. `last_log_line` of a running job is read from the controller's log
+`waiting_reason` says why a `running` job has no running pod yet, summarised from the cluster's
+message (at most 300 characters, the useful part first): a quota refusal reads `exceeded quota
+compute: requests.nvidia.com/gpu requested 2, used 3/4`; an unschedulable pod, the scheduler's
+`0/12 nodes are available: 12 Insufficient nvidia.com/gpu`; a stuck container, `ImagePullBackOff:
+...`. A pod stuck on a missing Secret (`CreateContainerConfigError`) on four consecutive ticks of
+the controller (about two minutes: the kubelet's retry can lag a Secret created just after the
+submit; a restarted controller starts counting again) is failed so it does not hold GPUs until the
+close. `last_log_line` of a running job is read from the controller's log
 tail (best effort: `null` when the controller cannot answer).
 
 A segment's outcome comes from the record the in-pod wrapper appends to the shared volume. On an
@@ -144,7 +151,10 @@ NFS-like volume (EFS, CephFS) that file can take up to a minute to show on the c
 so a segment that has ended with no record visible is given two minutes for it (the job reads
 `running` meanwhile, and its GPUs count toward the cap), then the copy the wrapper printed to the
 pod log; only then is it judged by how the pod ended (e.g. `pod lost: ...`). A finished verdict
-can therefore land up to two minutes after the pod ended.
+can therefore land up to two minutes after the pod ended. The entrypoint shares the pod's stdout
+with the wrapper, so it could print a forged `[lab-wrapper] record:` line; that is the same trust
+boundary as the entrypoint writing `segments.jsonl` itself (it runs as the job, with the volume
+mounted), not a new one: a job can misreport only its own outcome.
 
 ## How a window close is enforced
 
@@ -166,13 +176,21 @@ only). An unrecognised outcome reads as `unknown`, never `confirmed`.
 
 ## Cancel, reconcile, gc
 
-- `lab cancel <job>` deletes the segment Job and records the cancel; it works through the
-  Kubernetes API if the controller is down.
+- `lab cancel <job>` puts the job on the `lab-cancel` list (so the controller never starts it
+  again), then deletes the segment Job and records the cancel; it works through the Kubernetes API
+  if the controller is down. For a job already finished *here* it still asks the controller: if the
+  controller's own record is not finished (e.g. `paused`), that record is cancelled too, said on
+  stderr; the local verdict does not change.
 - `lab reconcile [--apply]` has an OpenShift pass (`openshift_*` keys): segment Jobs still holding
   GPUs for a terminal job. Ownership is **proved** (label `lab-runs-dir` plus this job store or the
   user-global index); other projects' and unprovable Jobs are reported under
   `openshift_other_projects` / `openshift_unattributed` and never destroyed. A login problem skips
-  the pass and says so.
+  the pass and says so. Each destroy first puts the job on the `lab-cancel` list: otherwise the
+  controller, whose record may still be live, would start it again next window. If that mark
+  fails the Job is still deleted (the GPUs first), but the destroy is reported `unknown`
+  ("controller not told; it may restart the job") and the command exits 5. `lab reconcile` also
+  runs the other providers' passes this machine is set up for; there is no OpenShift-only filter
+  yet.
 - `lab openshift gc [--yes]` deletes *finished* jobs' files (results, logs, checkpoints) from the
   volume. It lists first and asks; with no tty and no `--yes` it exits 4. Unfinished jobs are never
   touched.
