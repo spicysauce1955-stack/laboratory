@@ -1,0 +1,391 @@
+"""The controller's HTTP API (port 8080), reached from the laptop through the Kubernetes API
+server's service proxy -- there is no Route or Ingress.
+
+Anything inside the cluster network can reach a ClusterIP Service directly, bypassing Kubernetes
+auth, so every route except ``/healthz`` requires the shared token (``X-Lab-Token``, constant-time
+compare), and file access is confined to a job's own ``run/`` (and, where allowed, ``checkpoint/``)
+directory: path traversal here would read other users' results or the controller's own files.
+
+The token is never logged or echoed: ``log_message`` keeps only the request line, and error bodies
+are built from our own text. Stdlib server only.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+import os
+import sys
+import urllib.request
+from collections.abc import Callable
+from datetime import UTC, datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+from urllib.parse import parse_qs, unquote, urlsplit
+
+from pydantic import ValidationError
+
+import lab
+from lab.backends.local import tail_lines
+from lab.metrics import read_points
+from lab.openshift.objects import OcpJobSpec, OcpSettings
+from lab.openshift.schedule import Schedule, next_open, open_interval
+from lab.openshift.state import BundleMissing, JobExists, VolumeStore
+from lab.openshift.wrapper import JOB_ID_RE
+
+MAX_BUNDLE_BYTES = 512 << 20
+MAX_SPEC_BYTES = 1 << 20
+CHUNK = 1 << 20
+DEFAULT_INDEX = "https://pypi.org/simple/"
+EGRESS_TIMEOUT_S = 10.0
+DEFAULT_TAIL = 200
+MAX_TAIL = 100_000
+
+EgressFetch = Callable[[str, float], int]
+
+
+def _http_get_status(url: str, timeout: float) -> int:
+    req = urllib.request.Request(url, method="GET")  # noqa: S310 — operator-configured index
+    with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310
+        return int(resp.status)
+
+
+class _Refuse(Exception):
+    def __init__(self, status: int, message: str) -> None:
+        super().__init__(message)
+        self.status = status
+        self.message = message
+
+
+def _confined(job_dir: Path, rel: str, *, allow_checkpoint: bool = True) -> Path:
+    """The file ``rel`` (relative to ``job_dir``, already URL-decoded once) names, or a refusal.
+
+    Only ``run/...`` (and ``checkpoint/...``) qualify; ``..``, empty, absolute and NUL-bearing
+    paths are refused before touching the disk, and the resolved path (symlinks followed) must
+    still lie under the allowed directory.
+    """
+    if "\x00" in rel or "\\" in rel:
+        raise _Refuse(400, "invalid path")
+    parts = rel.split("/")
+    if any(p in ("", ".", "..") for p in parts):
+        raise _Refuse(400, "invalid path")
+    allowed = {"run"} | ({"checkpoint"} if allow_checkpoint else set())
+    if parts[0] not in allowed:
+        raise _Refuse(404, "no such file")
+    base = (job_dir / parts[0]).resolve()
+    target = (job_dir / rel).resolve()
+    if not target.is_relative_to(base):
+        raise _Refuse(404, "no such file")
+    return target
+
+
+def _file_in_job(job_dir: Path, name: str) -> Path | None:
+    """``job_dir/name`` if it is a regular file that resolves inside ``job_dir``, else None."""
+    p = (job_dir / name).resolve()
+    if p.is_relative_to(job_dir.resolve()) and p.is_file():
+        return p
+    return None
+
+
+def _sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        while chunk := f.read(CHUNK):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _list_files(job_dir: Path, *, include_checkpoints: bool) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    for top in ("run", "checkpoint") if include_checkpoints else ("run",):
+        base = job_dir / top
+        if not base.is_dir():
+            continue
+        root = base.resolve()
+        for p in sorted(base.rglob("*")):
+            try:
+                real = p.resolve()
+                if not real.is_relative_to(root) or not real.is_file():
+                    continue
+                out.append({"path": p.relative_to(job_dir).as_posix(),
+                            "bytes": real.stat().st_size, "sha256": _sha256(real)})
+            except OSError:
+                continue
+    return out
+
+
+def make_server(
+    store: VolumeStore,
+    *,
+    token: str,
+    schedule_reader: Callable[[], Schedule | None],
+    port: int = 8080,
+    last_tick_reader: Callable[[], datetime | None] = lambda: None,
+    settings: OcpSettings | None = None,
+    egress_fetch: EgressFetch = _http_get_status,
+    now: Callable[[], datetime] = lambda: datetime.now(UTC),
+    host: str = "",
+) -> ThreadingHTTPServer:
+    if not token:
+        raise ValueError("the controller API needs a non-empty token")
+    token_b = token.encode()
+
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+        server_version = "lab-controller"
+
+        # -------------------------------------------------------------- plumbing
+        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+            # The request line only -- never headers, which carry the token.
+            sys.stderr.write(f"lab-controller http: {self.address_string()} {format % args}\n")
+
+        def _send(self, status: int, body: bytes, ctype: str = "application/json") -> None:
+            self.send_response(status)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            if self.command != "HEAD":
+                self.wfile.write(body)
+
+        def _json(self, status: int, obj: Any) -> None:
+            self._send(status, json.dumps(obj, default=str).encode())
+
+        def _error(self, status: int, message: str, *, close: bool = False) -> None:
+            if close:
+                self.close_connection = True
+            self._json(status, {"error": message})
+
+        def send_error(self, code: int, message: str | None = None,
+                       explain: str | None = None) -> None:
+            self.close_connection = True
+            self._json(code, {"error": message or "error"})
+
+        def _authed(self) -> bool:
+            given = (self.headers.get("X-Lab-Token") or "").encode()
+            return hmac.compare_digest(given, token_b)
+
+        def _dispatch(self, routes: Callable[[list[str], dict[str, list[str]]], None]) -> None:
+            try:
+                split = urlsplit(self.path)
+                query = parse_qs(split.query)
+                path = unquote(split.path)  # decoded exactly once
+                if path == "/healthz" and self.command == "GET":
+                    ticked = last_tick_reader()
+                    self._json(200, {"ok": True, "lab_version": lab.__version__,
+                                     "last_tick_at": ticked.isoformat() if ticked else None})
+                    return
+                if not self._authed():
+                    self._error(401, "missing or invalid token", close=True)
+                    return
+                routes(path.split("/")[1:] if path.startswith("/") else [], query)
+            except _Refuse as r:
+                self._error(r.status, r.message, close=self.command == "PUT")
+            except BrokenPipeError:
+                self.close_connection = True
+            except Exception:  # noqa: BLE001 — a 500 with no detail beats a dropped connection
+                self._error(500, "internal error", close=True)
+
+        def _job_id(self, raw: str) -> str:
+            if JOB_ID_RE.fullmatch(raw) is None:
+                raise _Refuse(400, "not a job id")
+            return raw
+
+        def _body(self, limit: int) -> bytes:
+            raw_len = self.headers.get("Content-Length")
+            if raw_len is None or self.headers.get("Transfer-Encoding"):
+                raise _Refuse(411, "Content-Length required")
+            try:
+                length = int(raw_len)
+            except ValueError:
+                raise _Refuse(400, "bad Content-Length") from None
+            if length < 0:
+                raise _Refuse(400, "bad Content-Length")
+            if length > limit:
+                raise _Refuse(413, f"body exceeds {limit} bytes")
+            chunks: list[bytes] = []
+            got = 0
+            while got < length:
+                chunk = self.rfile.read(min(CHUNK, length - got))
+                if not chunk:
+                    raise _Refuse(400, "body shorter than Content-Length")
+                got += len(chunk)
+                if got > limit:  # defence in depth; the declared length was already checked
+                    raise _Refuse(413, f"body exceeds {limit} bytes")
+                chunks.append(chunk)
+            return b"".join(chunks)
+
+        # ---------------------------------------------------------------- verbs
+        def do_GET(self) -> None:  # noqa: N802
+            self._dispatch(self._get)
+
+        def do_PUT(self) -> None:  # noqa: N802
+            self._dispatch(self._put)
+
+        def _method_not_allowed(self) -> None:
+            self._dispatch(lambda _p, _q: self._error(405, "method not allowed"))
+
+        do_POST = do_DELETE = do_PATCH = _method_not_allowed  # noqa: N815
+
+        # --------------------------------------------------------------- routes
+        def _put(self, parts: list[str], query: dict[str, list[str]]) -> None:
+            if len(parts) == 4 and parts[:2] == ["v1", "jobs"] and parts[3] in ("bundle", "spec"):
+                jid = self._job_id(parts[2])
+                if parts[3] == "bundle":
+                    data = self._body(MAX_BUNDLE_BYTES)
+                    try:
+                        store.put_bundle(jid, data)
+                    except JobExists as e:
+                        raise _Refuse(409, str(e)) from None
+                    self.send_response(204)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                data = self._body(MAX_SPEC_BYTES)
+                try:
+                    spec = OcpJobSpec.model_validate_json(data)
+                except ValidationError as e:
+                    msg = "; ".join(f"{'.'.join(map(str, x['loc']))}: {x['msg']}"
+                                    for x in e.errors())
+                    raise _Refuse(400, f"invalid spec: {msg}") from None
+                if spec.job_id != jid:
+                    raise _Refuse(400, "spec.job_id does not match the URL")
+                try:
+                    store.put_spec(spec)
+                except JobExists as e:
+                    raise _Refuse(409, str(e)) from None
+                except BundleMissing as e:
+                    raise _Refuse(412, str(e)) from None
+                self._json(201, {"job_id": jid, "state": "queued"})
+                return
+            raise _Refuse(404, "no such route")
+
+        def _get(self, parts: list[str], query: dict[str, list[str]]) -> None:
+            if parts == ["v1", "schedule"]:
+                self._schedule()
+            elif parts == ["v1", "storage"]:
+                st = os.statvfs(store.root)
+                self._json(200, {"free_bytes": st.f_bavail * st.f_frsize,
+                                 "total_bytes": st.f_blocks * st.f_frsize})
+            elif parts == ["v1", "probe", "egress"]:
+                self._egress()
+            elif len(parts) >= 3 and parts[:2] == ["v1", "jobs"]:
+                self._job_get(self._job_id(parts[2]), parts[3:], query)
+            else:
+                raise _Refuse(404, "no such route")
+
+        def _job_get(self, jid: str, rest: list[str], query: dict[str, list[str]]) -> None:
+            job_dir = store.job_dir(jid)
+            if not (job_dir / "state.json").is_file():
+                raise _Refuse(404, "no such job")
+            if not rest:
+                rec = store.record(jid).model_dump(mode="json")
+                rec["volume_free_bytes"] = store.free_bytes()
+                rec["next_window_at"] = self._next_window()
+                self._json(200, rec)
+            elif rest == ["logs"]:
+                n = _int(query, "tail", DEFAULT_TAIL, 0, MAX_TAIL)
+                log = _file_in_job(job_dir, "logs.txt")
+                self._json(200, {"lines": tail_lines(log, n) if log else []})
+            elif rest == ["metrics"]:
+                since = _int(query, "since_step", None, None, None)
+                names = [x for x in (query.get("names") or [""])[0].split(",") if x] or None
+                mf = _file_in_job(job_dir, "run/metrics.jsonl")
+                points = read_points(mf, names=names, since_step=since) if mf else []
+                self._json(200, {"points": points})
+            elif rest == ["files"]:
+                inc = (query.get("include_checkpoints") or ["0"])[0] == "1"
+                self._json(200, _list_files(job_dir, include_checkpoints=inc))
+            elif rest[0] == "files" and len(rest) > 1:
+                # Re-join the already-decoded components; an encoded "/" stays one component.
+                self._serve_file(_confined(job_dir, "/".join(rest[1:])))
+            else:
+                raise _Refuse(404, "no such route")
+
+        def _serve_file(self, path: Path) -> None:
+            try:
+                f = path.open("rb")
+            except (FileNotFoundError, IsADirectoryError, PermissionError):
+                raise _Refuse(404, "no such file") from None
+            with f:
+                size = os.fstat(f.fileno()).st_size
+                if not path.is_file():
+                    raise _Refuse(404, "no such file")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("Content-Length", str(size))
+                self.end_headers()
+                left = size
+                while left > 0:
+                    chunk = f.read(min(CHUNK, left))
+                    if not chunk:
+                        self.close_connection = True  # file shrank; the length is now a lie
+                        break
+                    self.wfile.write(chunk)
+                    left -= len(chunk)
+
+        def _next_window(self) -> str | None:
+            sched = schedule_reader()
+            if sched is None:
+                return None
+            t = now()
+            if open_interval(sched, t) is not None:
+                return None
+            nxt = next_open(sched, t)
+            return nxt.isoformat() if nxt else None
+
+        def _schedule(self) -> None:
+            sched = schedule_reader()
+            if sched is None:
+                self._json(200, {"schedule": None})
+                return
+            t = now()
+            iv = open_interval(sched, t)
+            nxt = next_open(sched, t)
+            in_use: dict[str, int] = {}
+            for jid in store.job_ids():
+                try:
+                    if store.record(jid).active_job is None:
+                        continue
+                    gpu = store.spec(jid).gpu
+                except (OSError, ValueError):
+                    continue
+                in_use[gpu.cap_key] = in_use.get(gpu.cap_key, 0) + gpu.count
+            self._json(200, {
+                "schedule": sched.model_dump(mode="json"),
+                "open": None if iv is None else {"open_at": iv.open_at.isoformat(),
+                                                 "close_at": iv.close_at.isoformat()},
+                "next_open": nxt.isoformat() if nxt else None,
+                "gpus_in_use": in_use,
+            })
+
+        def _egress(self) -> None:
+            url = (settings.index_url if settings and settings.index_url else DEFAULT_INDEX)
+            try:
+                status = egress_fetch(url, EGRESS_TIMEOUT_S)
+            except Exception as exc:  # noqa: BLE001 — any failure is the answer
+                self._json(200, {"index": False, "detail": f"{url}: {type(exc).__name__}: {exc}"})
+                return
+            ok = 200 <= status < 400
+            self._json(200, {"index": ok, "detail": f"{url}: HTTP {status}"})
+
+    srv = ThreadingHTTPServer((host, port), Handler)
+    srv.daemon_threads = True
+    return srv
+
+
+def _int(query: dict[str, list[str]], key: str, default: int | None,
+         lo: int | None, hi: int | None) -> int | None:
+    raw = (query.get(key) or [""])[0]
+    if raw == "":
+        return default
+    try:
+        v = int(raw)
+    except ValueError:
+        raise _Refuse(400, f"{key} must be an integer") from None
+    if lo is not None:
+        v = max(lo, v)
+    if hi is not None:
+        v = min(hi, v)
+    return v
