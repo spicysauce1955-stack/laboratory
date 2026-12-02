@@ -106,7 +106,11 @@ def kubeconfig_present() -> bool:
 
 
 class ControllerUnavailable(LabError):
-    """The controller could not be reached (502/503/504, no Service, no answer)."""
+    """The controller could not be reached (502/503/504, no Service, no answer). ``reply`` is
+    the answer's JSON object when there was one (a stalled controller's 503 ``/healthz`` says
+    since when it has not ticked)."""
+
+    reply: dict[str, Any] | None = None
 
 
 class ControllerError(LabError):
@@ -245,9 +249,11 @@ def _error_from(status: int, raw_body: Any, reason: str, what: str, *, needs: st
     if status == 429:  # the API server throttling us: come back later, nothing is wrong
         return ControllerUnavailable(f"the cluster is throttling requests ({what}: HTTP 429)")
     if status >= 500:  # the proxy's 502/503/504, or the controller's own 500
-        return ControllerUnavailable(
+        down = ControllerUnavailable(
             f"the lab controller is unavailable ({what}: HTTP {status} {message})"
         )
+        down.reply = body if isinstance(body, dict) else None
+        return down
     if status == 404 and from_api_server:
         return ControllerUnavailable(
             f"no lab controller answers in this namespace ({what}: {message}); "
@@ -530,12 +536,18 @@ def _failure_detail(reason: str) -> str:
     return detail[:300]
 
 
+def _pod_running(pod: Any) -> bool:
+    """Running and not being deleted, Ready or not."""
+    meta, status = getattr(pod, "metadata", None), getattr(pod, "status", None)
+    return not getattr(meta, "deletion_timestamp", None) and (
+        getattr(status, "phase", None) == "Running")
+
+
 def _pod_ready(pod: Any) -> bool:
     """Running, not being deleted, and every container ready."""
-    meta, status = getattr(pod, "metadata", None), getattr(pod, "status", None)
-    if getattr(meta, "deletion_timestamp", None) or getattr(status, "phase", None) != "Running":
+    if not _pod_running(pod):
         return False
-    containers = getattr(status, "container_statuses", None) or []
+    containers = getattr(getattr(pod, "status", None), "container_statuses", None) or []
     return bool(containers) and all(getattr(c, "ready", False) for c in containers)
 
 
@@ -577,11 +589,14 @@ class PortForwardTransport:
     """
 
     def __init__(self, api: Any, namespace: str, *, selector: str = CONTROLLER_SELECTOR,
-                 port: int = PORT) -> None:
+                 port: int = PORT, ready_only: bool = True) -> None:
         self.api = api
         self.namespace = namespace
         self.selector = selector
         self.port = port
+        # False: any Running pod not being deleted, Ready or not (the doctor's health read: a
+        # stalled controller is NotReady because its /healthz is 503).
+        self.ready_only = ready_only
         self._pod: str | None = None
 
     def permission(self, method: str) -> str:
@@ -653,8 +668,9 @@ class PortForwardTransport:
             if not _is_network_error(exc):
                 raise _bug(what, exc) from None
             raise ControllerUnavailable(str(err)) from None
+        usable = _pod_ready if self.ready_only else _pod_running
         ready = sorted(str(name) for p in (getattr(listed, "items", None) or [])
-                       if _pod_ready(p) and (name := getattr(p.metadata, "name", None)))
+                       if usable(p) and (name := getattr(p.metadata, "name", None)))
         if not ready:
             raise ControllerUnavailable(
                 f"no running lab-controller pod in {self.namespace} — {_NO_POD_HINT}")
@@ -1359,6 +1375,30 @@ def read_configmap(conn: Conn, name: str) -> dict[str, str] | None:
     from lab.openshift import kube
 
     return kube.real_kube_ops_from(conn.api, conn.namespace).read_configmap(name)
+
+
+def controller_health(conn: Conn, *, timeout: float = 15.0) -> tuple[int, dict[str, Any] | None]:
+    """``(HTTP status, JSON body)`` of ``/healthz`` on a Running ``lab-controller`` pod, Ready or
+    not, through a port-forward (no token: ``/healthz`` needs none). For ``lab doctor``: a
+    controller whose tick has stalled answers 503 and is NotReady, so the ordinary client --
+    Ready pods only -- cannot ask it why. Raises our error kinds when it cannot be asked."""
+    transport = PortForwardTransport(conn.api, conn.namespace, ready_only=False)
+    what = "asking the lab controller's /healthz"
+    try:
+        resp = transport.request("GET", "/healthz", headers={"Accept": "application/json"},
+                                 timeout=timeout)
+    except LabError:
+        raise
+    except Exception as exc:  # noqa: BLE001 — mapped, as ControllerClient does
+        raise _kube_call_error(exc, what, needs=transport.permission("GET")) from None
+    try:
+        raw: bytes | None = resp.read()
+    except Exception:  # noqa: BLE001 — the status alone still says something
+        raw = None
+    finally:
+        resp.close()
+    body = _body_json(raw)
+    return resp.status, body if isinstance(body, dict) else None
 
 
 def controller_for(conn: Conn) -> ControllerClient:

@@ -918,3 +918,52 @@ def test_real_kubernetes_5xx_and_404_while_finding_the_pod_are_unavailable(
         srv.server_close()
         serving.join(timeout=10)
     assert all_done
+
+
+# ------------------------------------------------------------------ Task 18 #3: a stalled controller
+
+
+def test_controller_health_reaches_a_not_ready_pod_and_reads_its_503(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A controller whose tick has stalled answers /healthz with 503, so its readiness probe
+    fails and it is NotReady -- the ordinary client skips it ("no running pod"). The doctor's
+    health read goes to a Running pod whether Ready or not, and gets the 503's body."""
+    from datetime import UTC, datetime, timedelta
+
+    stale = datetime.now(UTC) - timedelta(hours=1)
+    srv = make_server(VolumeStore(tmp_path), token=TOKEN, schedule_reader=lambda: None, port=0,
+                      host="127.0.0.1", last_tick_reader=lambda: stale)
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    kube = StubKube(("127.0.0.1", srv.server_address[1]))
+    kube.install(monkeypatch)
+    kube.pods = [_pod(POD, ready=False)]
+    api = types.SimpleNamespace(configuration=object())
+    try:
+        with pytest.raises(ControllerUnavailable, match="no running lab-controller pod"):
+            ControllerClient(api, NS, TOKEN, transport=PortForwardTransport(api, NS)).healthz()
+        status, body = ocp_client.controller_health(ocp_client.Conn(api, NS, None, ""))
+        assert status == 503 and body is not None
+        assert body["reason"] == "tick stale" and body["last_tick_at"] == stale.isoformat()
+        assert [f[1] for f in kube.forwards] == [POD]
+        kube.pods = [_pod(POD, ready=False, deleting=True), _pod("x", phase="Pending",
+                                                                  ready=False)]
+        with pytest.raises(ControllerUnavailable):
+            ocp_client.controller_health(ocp_client.Conn(api, NS, None, ""))
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        t.join(timeout=10)
+        assert kube.all_closed()
+
+
+def test_a_503_from_the_controller_keeps_its_reply_for_the_caller() -> None:
+    err = ocp_client._error_from(503, json.dumps({"ok": False, "reason": "tick stale",
+                                                  "last_tick_at": "2026-12-02T10:00:00+00:00",
+                                                  "error": "tick stale: ..."}),
+                                 "Service Unavailable", "the controller health check",
+                                 needs="create on pods/portforward")
+    assert isinstance(err, ControllerUnavailable)
+    assert err.reply == {"ok": False, "reason": "tick stale",
+                         "last_tick_at": "2026-12-02T10:00:00+00:00", "error": "tick stale: ..."}

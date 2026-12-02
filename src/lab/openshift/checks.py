@@ -140,6 +140,29 @@ def check_ocp_rights(res: ResourceRequest, ctx: dict[str, Any]) -> CheckResult:
 STALE_TICKS_WARN = 3
 
 
+_STALLED_FIX = ("oc logs deploy/lab-controller  (it restarts itself after ~10 ticks; "
+                "`oc rollout restart deploy/lab-controller` sooner)")
+
+
+def _stale_since(reply: Any) -> str | None:
+    """From a 503 ``/healthz`` body: since when the controller has not ticked (``"it started"``
+    before its first tick); ``None`` when the body is not a stalled tick's."""
+    if not isinstance(reply, dict) or reply.get("reason") != "tick stale":
+        return None
+    at = reply.get("last_tick_at")
+    return str(at) if isinstance(at, str) and at else "it started"
+
+
+def _stale_since_any_pod(ctx: dict[str, Any]) -> str | None:
+    """Ask ``/healthz`` of a Running controller pod, Ready or not: a stalled one is NotReady
+    (its readiness probe is the same 503), so the ordinary client never reaches it."""
+    try:
+        status, body = ocp.controller_health(_conn(ctx))
+    except LabError:
+        return None
+    return _stale_since(body) if status == 503 else None
+
+
 def _tick_age_s(health: dict[str, Any]) -> float | None:
     """Seconds since the controller's last completed tick, by this machine's clock; ``None``
     when it has not ticked yet or the time is unreadable."""
@@ -161,7 +184,15 @@ def check_ocp_controller(res: ResourceRequest, ctx: dict[str, Any]) -> CheckResu
     fix = "lab openshift setup"
     try:
         health = _controller(ctx).healthz()
-    except LabError as e:  # unreachable, no token Secret, not logged in: none is a verdict
+    except LabError as e:  # unreachable, no token Secret, not logged in: none is a verdict...
+        since = _stale_since(getattr(e, "reply", None))
+        if since is None and not isinstance(e, ocp.OcpAuthError):
+            since = _stale_since_any_pod(ctx)
+        if since is not None:  # ...unless it is up and its tick loop has stalled
+            return _warn("ocp_controller",
+                         f"the controller is up but has not completed a tick since {since}: "
+                         "nothing starts or stops meanwhile (the pod's own deadlines still end "
+                         "every segment)", _STALLED_FIX)
         return _skip("ocp_controller", f"the lab controller did not answer ({e}); fix: {fix}")
     remote = health.get("lab_version")
     local = lab.__version__
@@ -171,8 +202,7 @@ def check_ocp_controller(res: ResourceRequest, ctx: dict[str, Any]) -> CheckResu
                      f"the controller answers, but its last tick was {age:.0f}s ago (it ticks "
                      f"every {TICK_S:g}s): it may have stalled -- nothing starts or stops "
                      "meanwhile (the pod's own deadlines still end every segment)",
-                     "oc logs deploy/lab-controller  (it restarts itself after ~10 ticks; "
-                     "`oc rollout restart deploy/lab-controller` sooner)")
+                     _STALLED_FIX)
     if isinstance(remote, str) and remote and remote != local:
         return _warn("ocp_controller",
                      f"controller runs lab {remote}; this client is {local}",

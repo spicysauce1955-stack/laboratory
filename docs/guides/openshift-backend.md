@@ -74,7 +74,9 @@ replica.
   connect, 30 s read), and `/healthz` answers 503 once no tick has completed for ten tick
   intervals (5 minutes; before the first tick, 5 minutes after start); the Deployment's liveness
   probe restarts the container after 5 more minutes of that. `lab doctor`'s `ocp_controller`
-  warns once the last tick is three ticks old, and `lab status` shows `controller_last_tick_at`.
+  warns once the last tick is three ticks old -- and, past ten, "the controller is up but has not
+  completed a tick since ..." (it reads the NotReady pod's 503 itself) -- and `lab status` shows
+  `controller_last_tick_at`.
   Meanwhile nothing starts or stops, but the wrapper and the deadlines still end every running
   segment by the close.
 

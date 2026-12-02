@@ -79,6 +79,9 @@ class World:
         self.secrets: dict[str, bool | BaseException] = {}  # name -> exists, or the error
         self.controller = FakeController()
         self.reads: list[str] = []
+        # /healthz of any Running controller pod, Ready or not (ocp.controller_health)
+        self.health_any: tuple[int, dict[str, Any] | None] | BaseException = ControllerUnavailable(
+            "no running lab-controller pod")
 
 
 @pytest.fixture
@@ -113,6 +116,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(ocp, "secret_exists",
                         lambda conn, name: give(w.secrets.get(name, False)))
     monkeypatch.setattr(ocp, "controller_for", lambda conn: w.controller)
+    monkeypatch.setattr(ocp, "controller_health", lambda conn: give(w.health_any))
     monkeypatch.delenv("LAB_OCP_TRANSPORT", raising=False)
     return w
 
@@ -192,6 +196,35 @@ def test_rights_denied_names_verb_and_resource(world: World) -> None:
 
 def test_controller_unreachable_is_skip_not_fail(world: World) -> None:
     world.controller.health = ControllerUnavailable("no pod")
+    r = _run("ocp_controller", _res())
+    assert r.status == "skip" and "lab openshift setup" in r.detail
+
+
+STALE_BODY = {"ok": False, "reason": "tick stale", "last_tick_at": "2026-12-02T10:00:00+00:00",
+              "error": "tick stale: no tick completed since 2026-12-02T10:00:00+00:00"}
+
+
+def test_a_controller_whose_tick_is_stale_is_a_warning_not_a_skip(world: World) -> None:
+    """Task 18 #3: past ten ticks /healthz is 503 and the pod NotReady, so the client cannot
+    reach it -- which read as "did not answer ... fix: lab openshift setup", milder than the
+    3-tick warning and pointing at the wrong fix. The worst stall is now the clearest warning."""
+    world.controller.health = ControllerUnavailable("the lab controller is unavailable (HTTP 503)")
+    world.controller.health.reply = STALE_BODY  # type: ignore[union-attr]
+    r = _run("ocp_controller", _res())
+    assert r.status == "warn"
+    assert r.detail.startswith("the controller is up but has not completed a tick since "
+                               "2026-12-02T10:00:00+00:00")
+    assert "setup" not in (r.fix or "") and "oc logs" in (r.fix or "")
+
+    world.controller.health = ControllerUnavailable("no running lab-controller pod in ns")
+    world.health_any = (503, STALE_BODY)  # NotReady: reached by the doctor's own health read
+    r = _run("ocp_controller", _res())
+    assert r.status == "warn" and "2026-12-02T10:00:00+00:00" in r.detail
+
+    world.health_any = (503, {"ok": False, "reason": "tick stale", "last_tick_at": None})
+    assert "since it started" in _run("ocp_controller", _res()).detail
+
+    world.health_any = ControllerUnavailable("no running lab-controller pod")  # really down
     r = _run("ocp_controller", _res())
     assert r.status == "skip" and "lab openshift setup" in r.detail
 
