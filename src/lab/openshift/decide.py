@@ -26,6 +26,7 @@ class JobView:
     unsaved_pauses: int  # paused segments while no checkpoint was EVER saved
     last_checkpoint_bytes: int
     cancel_requested: bool
+    timeout_s: int | None = None  # the run-time cap, for the end_reason
 
 
 @dataclass(frozen=True)
@@ -82,9 +83,8 @@ def decide(
                 actions.append(Finish(j.job_id, JobState.failed, "expired before finishing"))
                 continue
             if j.timeout_remaining_s is not None and j.timeout_remaining_s <= 0:
-                actions.append(
-                    Finish(j.job_id, JobState.timed_out, "timed out after run-time cap")
-                )
+                what = "run-time cap" if j.timeout_s is None else f"{j.timeout_s}s run-time cap"
+                actions.append(Finish(j.job_id, JobState.timed_out, f"timed out after {what}"))
                 continue
             if j.unsaved_pauses >= RUNAWAY_UNSAVED_PAUSES:
                 actions.append(
@@ -107,13 +107,14 @@ def decide(
     )
     blocked: set[str] = set()
     for j in sorted(candidates, key=lambda v: v.submitted_at):
+        if s is not None and j.gpu_count > s.gpu_caps.get(j.cap_key, 0):
+            reasons[j.job_id] = "over_cap"  # can never fit, in or out of a window
+            continue
         if not slice_ok or s is None or stop_at is None:
             reasons[j.job_id] = "window_closed" if j.state == JobState.paused else "waiting_for_window"
             continue
         cap = s.gpu_caps.get(j.cap_key, 0)
-        if j.gpu_count > cap:
-            reasons[j.job_id] = "over_cap"
-        elif free_bytes is not None and free_bytes < j.last_checkpoint_bytes + STORAGE_MARGIN_BYTES:
+        if free_bytes is not None and free_bytes < j.last_checkpoint_bytes + STORAGE_MARGIN_BYTES:
             reasons[j.job_id] = "storage_full"
         elif j.cap_key in blocked or used.get(j.cap_key, 0) + j.gpu_count > cap:
             blocked.add(j.cap_key)

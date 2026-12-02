@@ -150,3 +150,25 @@ def test_expiry_and_timeout_finish_only_inactive_jobs() -> None:
         (tmo.job_id, JobState.timed_out),
     ]
     assert ids(d, Stop) == []
+
+
+def test_timeout_reason_carries_cap_when_known() -> None:
+    j = view(1, timeout_remaining_s=0, timeout_s=7200)
+    d = decide(sched(), IN_WINDOW, [j], free_bytes=None)
+    assert d.actions == [Finish(j.job_id, JobState.timed_out, "timed out after 7200s run-time cap")]
+    j = view(1, timeout_remaining_s=0)
+    d = decide(sched(), IN_WINDOW, [j], free_bytes=None)
+    assert d.actions == [Finish(j.job_id, JobState.timed_out, "timed out after run-time cap")]
+
+
+def test_over_cap_reported_outside_window_and_beats_waiting() -> None:
+    now = datetime(2026, 12, 2, 15, 0, tzinfo=UTC)  # closed
+    big, unk = view(1, gpu_count=8), view(2, cap_key="A100", state=JobState.paused)
+    ok = view(3)
+    d = decide(sched(), now, [big, unk, ok], free_bytes=None)
+    assert d.actions == []
+    assert d.paused_reasons == {
+        big.job_id: "over_cap",
+        unk.job_id: "over_cap",
+        ok.job_id: "waiting_for_window",
+    }
