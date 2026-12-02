@@ -65,6 +65,8 @@ ACCEL = os.environ.get("LAB_TEST_OCP_ACCELERATORS") or None
 MODEL = (ACCEL or "H100:1").split(":")[0]
 #: The throwaway project every `lab` command runs in (set by the `project` fixture).
 _project: list[Path] = []
+#: Every job this module submitted, for the project fixture's cleanup (F9).
+_submitted: list[str] = []
 
 
 def run(cmd: list[str], cwd: Path, timeout: int = 600) -> None:
@@ -186,7 +188,20 @@ def project(own_the_namespace: None, tmp_path_factory: pytest.TempPathFactory) -
     try:
         yield root
     finally:
-        _project.clear()
+        # F9: gc deletes only jobs provably this project's (runs-dir hash) whose outputs were
+        # fetched, and this project's runs dir is a pytest tmp dir -- once it is gone no project
+        # can ever clean these jobs off the shared volume. So fetch them and gc from here.
+        try:
+            for j in _submitted:
+                lab("fetch", j, check=False, timeout=600)
+            out = lab("openshift", "gc", "--yes", check=False, timeout=900)
+            kept = {k: out.get(k) for k in ("unfetched", "other_projects", "unattributed",
+                                            "failed") if isinstance(out, dict) and out.get(k)}
+            if kept or not isinstance(out, dict) or "deleted" not in out:
+                print(f"[live] cleanup gc did not remove everything: {kept or out}")
+        finally:
+            _submitted.clear()
+            _project.clear()
 
 
 def set_window(start: datetime, end: datetime | None) -> None:
@@ -264,6 +279,7 @@ def jobs() -> Iterator[list[str]]:
     yield made
     for j in made:
         lab("cancel", j, check=False)
+    _submitted.extend(made)
 
 
 def test_pause_at_close_resume_then_succeed(ns: str, apis: tuple[Any, Any], project: Path,
