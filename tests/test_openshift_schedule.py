@@ -177,4 +177,6 @@ def test_open_interval_is_fast() -> None:
     )
     t0 = _t.perf_counter()
     open_interval(s, NOW)
-    assert _t.perf_counter() - t0 < 0.05
+    # A bound on accidental blow-ups (it expands a year of ranges), not a benchmark: a loaded CI
+    # machine must not fail it (triage: < 50 ms was flaky).
+    assert _t.perf_counter() - t0 < 2.0

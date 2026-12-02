@@ -137,7 +137,8 @@ def segment_job_name(job_id: str, segment: int, project: str | None) -> str:
     return name
 
 
-_DNS1123 = re.compile(r"^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$")
+#: Used with ``fullmatch``: ``match`` with a ``$`` anchor accepts a trailing newline.
+_DNS1123 = re.compile(r"[a-z0-9]([a-z0-9.-]*[a-z0-9])?")
 
 
 def parse_mount(text: str) -> tuple[str, str, bool]:
@@ -150,7 +151,7 @@ def parse_mount(text: str) -> tuple[str, str, bool]:
     if len(parts) != 2 or not parts[0] or not parts[1]:
         raise ValueError(f"bad mount {text!r}: expected PVC:/abs/path[:ro]")
     pvc, path = parts
-    if len(pvc) > 253 or not _DNS1123.match(pvc):
+    if len(pvc) > 253 or not _DNS1123.fullmatch(pvc):
         raise ValueError(f"bad mount {text!r}: {pvc!r} is not a valid PVC name (DNS-1123)")
     if not path.startswith("/"):
         raise ValueError(f"mount path must be absolute: {text!r}")

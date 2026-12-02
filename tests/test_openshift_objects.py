@@ -299,6 +299,8 @@ def test_mount_hardening():
         segment_job(make_spec(mounts=["a:/data", "b:/data/"]), 1, 60, CLOSE, None, S)
     with pytest.raises(ValueError):
         parse_mount("a" * 254 + ":/x")
+    with pytest.raises(ValueError, match="DNS-1123"):  # `$` matched before a trailing newline
+        parse_mount("data\n:/x")
 
 
 def test_memory_units_validated():
