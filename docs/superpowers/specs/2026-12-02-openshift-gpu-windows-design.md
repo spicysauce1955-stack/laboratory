@@ -213,8 +213,9 @@ rejected with `--backend openshift`, the same way the cpu profile rejects `--acc
 
 Everything lives on the shared volume under `jobs/<job_id>/`, appended across segments, so a resumed
 job's logs and metrics read as one run. The laptop reads them through the controller's small
-read-only HTTP API, reached via the API server's service proxy with the researcher's own token: no
-Route or Ingress, and nothing new exposed. `lab metrics` keeps its incremental read; `lab fetch`
+read-only HTTP API, reached through the API server with the researcher's own login -- a
+`pods/portforward` tunnel by default (see *Left to the builder*): no Route or Ingress, and nothing
+new exposed. `lab metrics` keeps its incremental read; `lab fetch`
 copies to `runs/<job_id>/` as today.
 
 ### Input data and checkpoint size
@@ -286,8 +287,17 @@ These are facts, not decisions, and some change the plan:
 
 ## Left to the builder
 
-- How the laptop uploads the bundle and reads files: the controller's HTTP API via the service proxy,
-  or `exec`.
+- How the laptop uploads the bundle and reads files. **Decided (R30, after a live test on a
+  hosted-control-plane cluster):** the controller's HTTP API, reached over a `pods/portforward`
+  tunnel to the Running `app=lab-controller` pod by default; `LAB_OCP_TRANSPORT=proxy` uses the API
+  server's service proxy instead. The service proxy was the first choice, but on a hosted control
+  plane the API server cannot reach pod IPs (`dial tcp <podIP>:8080: i/o timeout`, NetworkPolicy
+  ruled out), while a port-forward goes API server -> kubelet and does not depend on that route.
+  The laptop's login therefore needs, in the namespace: `get` on secrets (the controller token),
+  `patch` on configmaps (`lab-cancel`), `delete` on jobs (cancel without the controller), `list` on
+  pods (to find the controller pod) and `create` on `pods/portforward` (`get`/`create` on
+  `services/proxy` instead with `LAB_OCP_TRANSPORT=proxy`). `lab doctor --cloud openshift` checks
+  these.
 - Whether one lab job is one Kubernetes Job (suspend/resume) or one Job per segment. Layer 3 forces
   a new Job after a hard stop either way.
 - The exact default image and how the wrapper is packaged into it.
