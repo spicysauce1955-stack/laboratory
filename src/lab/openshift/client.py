@@ -451,7 +451,7 @@ def ocp_namespace(context: str | None = None) -> str:
     return str(ns)
 
 
-def _read_token(api: Any, namespace: str) -> str:
+def read_token(api: Any, namespace: str) -> str:
     from kubernetes import client
 
     try:
@@ -473,6 +473,12 @@ def _read_token(api: Any, namespace: str) -> str:
                        ) from None
 
 
+def controller_client(api: Any, namespace: str) -> ControllerClient:
+    """A client for ``namespace`` over an already-built ``api``; the token is read from its
+    Secret (uncached; the operator commands call this once)."""
+    return ControllerClient(api, namespace, read_token(api, namespace))
+
+
 def default_client() -> ControllerClient:
     """A client over the researcher's kubeconfig (``LAB_OCP_CONTEXT``, else the current one) and
     namespace (``LAB_OCP_NAMESPACE``, else the context's). The controller token is read from its
@@ -483,7 +489,7 @@ def default_client() -> ControllerClient:
     key = (context, namespace)
     token = _TOKENS.get(key)
     if token is None:
-        token = _TOKENS[key] = _read_token(api, namespace)
+        token = _TOKENS[key] = read_token(api, namespace)
     return ControllerClient(api, namespace, token)
 
 

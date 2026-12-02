@@ -1302,7 +1302,7 @@ def test_token_and_cancel_403s_name_their_permissions(monkeypatch):
         "patch_namespaced_config_map": ApiException(403, "Forbidden", body),
     })
     with pytest.raises(OcpAuthError, match="get on secrets"):
-        ocp_client._read_token(object(), NS)
+        ocp_client.read_token(object(), NS)
     with pytest.raises(OcpAuthError, match="patch on configmaps"):
         ocp_client.cancel_on_cluster(object(), NS, JID, poll_s=0)
 

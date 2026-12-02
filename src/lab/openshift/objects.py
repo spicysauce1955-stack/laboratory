@@ -317,6 +317,7 @@ def _meta(name: str, ns: str) -> dict[str, Any]:
     return {"name": name, "namespace": ns, "labels": dict(MANAGED_BY)}
 
 
+CONFIG_HASH_ANNOTATION = "laboratory/config-sha256"
 WHEEL_MOUNT = "/lab-wheel"
 WHEEL_CONFIGMAP = "lab-wheel"
 
@@ -363,6 +364,12 @@ def namespace_objects(
         f"exec {DATA_MOUNT}/tools/bin/lab openshift controller --namespace {ns}"
     )
     ctrl_labels = {**MANAGED_BY, "app": "lab-controller"}
+    # The pod only reads its wrapper and wheel at start: a rebuilt one with the same file name
+    # must change the pod template, or nothing rolls the controller.
+    digest = hashlib.sha256()
+    digest.update(wrapper_source.encode())
+    if lab_wheel is not None:
+        digest.update(b"\0" + lab_wheel[0].encode() + b"\0" + lab_wheel[1])
     mounts: list[dict[str, Any]] = [{"name": "lab-data", "mountPath": DATA_MOUNT}]
     volumes: list[dict[str, Any]] = [
         {"name": "lab-data", "persistentVolumeClaim": {"claimName": "lab-data"}}
@@ -455,7 +462,10 @@ def namespace_objects(
                 "strategy": {"type": "Recreate"},
                 "selector": {"matchLabels": {"app": "lab-controller"}},
                 "template": {
-                    "metadata": {"labels": ctrl_labels},
+                    "metadata": {
+                        "labels": ctrl_labels,
+                        "annotations": {CONFIG_HASH_ANNOTATION: digest.hexdigest()},
+                    },
                     "spec": {
                         "serviceAccountName": "lab-controller",
                         "containers": [

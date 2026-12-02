@@ -19,6 +19,7 @@ from lab.models import JobState
 from lab.openshift import admin
 from lab.openshift.client import ControllerUnavailable
 from lab.openshift.objects import OcpSettings, namespace_objects
+from lab.openshift.kube import KubeError
 from lab.openshift.state import VolumeStore
 from fakes.fake_kube import FakeKube
 
@@ -37,6 +38,7 @@ class FakeAdminOps:
         self.log: list[tuple[str, str, str]] = []  # (verb, kind, name)
         self.default_sc = default_sc
         self.pvc: dict[str, str | None] | None = None
+        self.sc_error: KubeError | None = None
 
     def create(self, obj: dict[str, Any]) -> bool:
         key = (obj["kind"], obj["metadata"]["name"])
@@ -52,10 +54,21 @@ class FakeAdminOps:
         self.log.append(("patch", *key))
         self.objs[key] = json.loads(json.dumps(obj))
 
+    def replace(self, obj: dict[str, Any]) -> None:
+        key = (obj["kind"], obj["metadata"]["name"])
+        self.log.append(("replace", *key))
+        self.objs[key] = json.loads(json.dumps(obj))
+
+    def delete_configmap(self, name: str) -> bool:
+        self.log.append(("delete", "ConfigMap", name))
+        return self.objs.pop(("ConfigMap", name), None) is not None
+
     def read_pvc(self, name: str) -> dict[str, str | None] | None:
         return self.pvc
 
     def default_storage_class(self) -> tuple[str, str] | None:
+        if self.sc_error is not None:
+            raise self.sc_error
         return self.default_sc
 
     def read_configmap(self, name: str) -> dict[str, str] | None:
@@ -99,8 +112,10 @@ def test_setup_is_idempotent_and_never_rotates_token() -> None:
     assert {"Secret/lab-controller-token", "ConfigMap/lab-cancel",
             "PersistentVolumeClaim/lab-data"} == set(second["kept"])
     patched = {(k, n) for v, k, n in ops.log if v == "patch"}
-    assert ("Deployment", "lab-controller") in patched and ("ConfigMap", "lab-wrapper") in patched
-    assert not {k for k, _ in patched} & {"Secret", "PersistentVolumeClaim"}
+    assert ("ConfigMap", "lab-wrapper") in patched
+    assert ("Deployment", "lab-controller") in {(k, n) for v, k, n in ops.log if v == "replace"}
+    touched = {k for v, k, _ in ops.log if v in ("patch", "replace")}
+    assert not touched & {"Secret", "PersistentVolumeClaim"}
     assert first["applied"] and "Deployment/lab-controller" in second["applied"]
     assert "300Gi" in json.dumps(ops.objs[("PersistentVolumeClaim", "lab-data")])
 
@@ -406,3 +421,213 @@ def test_job_state_values_are_what_gc_treats_as_terminal() -> None:
     assert {s.value for s in TERMINAL} == {"succeeded", "failed", "cancelled", "timed_out",
                                            "preempted"}
     assert JobState.running not in TERMINAL
+
+
+# ------------------------------------------------------------------ fix round 1
+
+
+def _wheel(tmp_path: Path, name: str, body: bytes = b"PK") -> Path:
+    p = tmp_path / name
+    p.write_bytes(body)
+    return p
+
+
+def test_setup_replaces_lab_wheel_and_drops_it_when_rerun_without(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("LAB_OCP_LAB_SPEC", raising=False)
+    ops = FakeAdminOps()
+    admin.setup(ops, settings(), size="1Gi", lab_wheel=_wheel(tmp_path, "lab-1-py3-none-any.whl"))
+    ops.log.clear()
+    out = admin.setup(ops, settings(), size="1Gi",
+                      lab_wheel=_wheel(tmp_path, "lab-2-py3-none-any.whl"))
+    assert ("replace", "ConfigMap", "lab-wheel") in ops.log  # never merged into the old keys
+    assert set(ops.objs[("ConfigMap", "lab-wheel")]["binaryData"]) == {"lab-2-py3-none-any.whl"}
+    assert "ConfigMap/lab-wheel" in out["applied"] and "removed" not in out
+
+    ops.log.clear()
+    out = admin.setup(ops, settings(), size="1Gi")  # no --lab-wheel
+    assert ("ConfigMap", "lab-wheel") not in ops.objs and out["removed"] == ["ConfigMap/lab-wheel"]
+    spec = ops.objs[("Deployment", "lab-controller")]["spec"]["template"]["spec"]
+    assert all(v["name"] != "lab-wheel" for v in spec["volumes"])
+    assert all(m["name"] != "lab-wheel" for m in spec["containers"][0]["volumeMounts"])
+    assert ("replace", "Deployment", "lab-controller") in ops.log
+    out = admin.setup(ops, settings(), size="1Gi")
+    assert "removed" not in out  # already gone
+
+
+def test_config_hash_annotation_rolls_the_controller(tmp_path: Path) -> None:
+    from lab.openshift.objects import CONFIG_HASH_ANNOTATION
+
+    def ann(wrapper: str, wheel: tuple[str, bytes] | None) -> str:
+        items = namespace_objects(settings(), token="t", wrapper_source=wrapper, lab_wheel=wheel)
+        dep = [o for o in items if o["kind"] == "Deployment"][0]
+        return str(dep["spec"]["template"]["metadata"]["annotations"][CONFIG_HASH_ANNOTATION])
+
+    base = ann("w", ("a.whl", b"1"))
+    assert base == ann("w", ("a.whl", b"1"))
+    assert base != ann("w", ("a.whl", b"2"))  # same file name, rebuilt wheel
+    assert base != ann("w2", ("a.whl", b"1"))  # new wrapper
+    assert base != ann("w", None)
+
+
+def test_setup_says_when_storage_classes_cannot_be_listed() -> None:
+    ops = FakeAdminOps()
+    ops.sc_error = KubeError(403, "forbidden")
+    with pytest.raises(LabError, match="forbidden") as e:
+        admin.setup(ops, OcpSettings(namespace=NS, lab_spec="x"), size="1Gi")
+    assert "--storage-class" in str(e.value)
+    ops.sc_error = None
+    with pytest.raises(LabError) as e2:
+        admin.setup(ops, OcpSettings(namespace=NS, lab_spec="x"), size="1Gi")
+    assert "forbidden" not in str(e2.value)
+
+
+def test_pvc_drift_compares_quantities_not_strings() -> None:
+    ops = FakeAdminOps()
+    admin.setup(ops, settings(), size="1Ti")
+    ops.pvc = {"storage_class": "cephfs", "size": "1024Gi"}
+    assert "warnings" not in admin.setup(ops, settings(), size="1Ti")
+    ops.pvc = {"storage_class": "cephfs", "size": "512Gi"}
+    assert "warnings" in admin.setup(ops, settings(), size="1Ti")
+
+
+# --- _RealAdminOps against a stub `kubernetes.client`
+
+
+class _ApiErr(Exception):
+    def __init__(self, status: int, reason: str = "") -> None:
+        super().__init__(reason)
+        self.status, self.reason, self.body = status, reason, None
+
+
+def _stub(monkeypatch: pytest.MonkeyPatch, replies: dict[str, Any]) -> list[tuple[str, str, tuple, dict]]:
+    import sys
+    import types
+
+    calls: list[tuple[str, str, tuple, dict]] = []
+
+    class Group:
+        def __init__(self, name: str) -> None:
+            self._name = name
+
+        def __getattr__(self, method: str) -> Any:
+            def call(*a: Any, **kw: Any) -> Any:
+                calls.append((self._name, method, a, kw))
+                r = replies.get(method)
+                if isinstance(r, Exception):
+                    raise r
+                return r
+            return call
+
+    pkg = types.ModuleType("kubernetes")
+    client = types.ModuleType("kubernetes.client")
+    for g in ("CoreV1Api", "RbacAuthorizationV1Api", "AppsV1Api", "StorageV1Api"):
+        setattr(client, g, lambda api, g=g: Group(g))
+    pkg.client = client  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "kubernetes", pkg)
+    monkeypatch.setitem(sys.modules, "kubernetes.client", client)
+    return calls
+
+
+def test_real_admin_ops_dispatch_per_kind(monkeypatch: pytest.MonkeyPatch) -> None:
+    from types import SimpleNamespace as NS_
+
+    from lab.openshift import kube
+
+    calls = _stub(monkeypatch, {})
+    ops = kube._RealAdminOps(object(), "ns1")
+    kinds = {
+        "PersistentVolumeClaim": ("CoreV1Api", "persistent_volume_claim"),
+        "ServiceAccount": ("CoreV1Api", "service_account"),
+        "Secret": ("CoreV1Api", "secret"),
+        "ConfigMap": ("CoreV1Api", "config_map"),
+        "Service": ("CoreV1Api", "service"),
+        "Role": ("RbacAuthorizationV1Api", "role"),
+        "RoleBinding": ("RbacAuthorizationV1Api", "role_binding"),
+        "Deployment": ("AppsV1Api", "deployment"),
+    }
+    for kind, (group, noun) in kinds.items():
+        obj = {"kind": kind, "metadata": {"name": "n"}}
+        assert ops.create(obj) is True
+        ops.patch(obj)
+        ops.replace(obj)
+        assert calls[-3:] == [
+            (group, f"create_namespaced_{noun}", ("ns1",), {"body": obj}),
+            (group, f"patch_namespaced_{noun}", ("n", "ns1"), {"body": obj}),
+            (group, f"replace_namespaced_{noun}", ("n", "ns1"), {"body": obj}),
+        ]
+    del NS_
+
+
+def test_real_admin_ops_conflict_errors_and_configmaps(monkeypatch: pytest.MonkeyPatch) -> None:
+    from lab.openshift import kube
+
+    calls = _stub(monkeypatch, {"create_namespaced_secret": _ApiErr(409, "exists"),
+                                "patch_namespaced_role": _ApiErr(403, "Forbidden"),
+                                "delete_namespaced_config_map": _ApiErr(404, "gone")})
+    ops = kube._RealAdminOps(object(), "ns1")
+    assert ops.create({"kind": "Secret", "metadata": {"name": "s"}}) is False  # 409
+    with pytest.raises(KubeError) as e:
+        ops.patch({"kind": "Role", "metadata": {"name": "r"}})
+    assert e.value.status == 403
+    assert ops.delete_configmap("lab-wheel") is False  # already absent
+    assert calls[-1][:3] == ("CoreV1Api", "delete_namespaced_config_map", ("lab-wheel", "ns1"))
+
+
+def test_real_admin_ops_apply_configmap_create_then_patch(monkeypatch: pytest.MonkeyPatch) -> None:
+    from lab.openshift import kube
+
+    replies: dict[str, Any] = {}
+    calls = _stub(monkeypatch, replies)
+    ops = kube._RealAdminOps(object(), "ns1")
+    assert ops.apply_configmap("lab-schedule", {"tz": "UTC"}) == "created"
+    replies["create_namespaced_config_map"] = _ApiErr(409)
+    assert ops.apply_configmap("lab-schedule", {"tz": "UTC"}) == "patched"
+    assert calls[-1][1] == "patch_namespaced_config_map" and calls[-1][2] == ("lab-schedule", "ns1")
+
+
+def test_real_admin_ops_read_pvc_and_default_class(monkeypatch: pytest.MonkeyPatch) -> None:
+    from types import SimpleNamespace as S
+
+    from lab.openshift import kube
+
+    pvc = S(spec=S(storage_class_name="cephfs", resources=S(requests={"storage": "200Gi"})))
+
+    def sc(name: str, prov: str, ann: dict[str, str] | None) -> S:
+        return S(metadata=S(name=name, annotations=ann), provisioner=prov)
+
+    replies: dict[str, Any] = {
+        "read_namespaced_persistent_volume_claim": pvc,
+        "list_storage_class": S(items=[sc("a", "ebs", None),
+                                       sc("b", "cephfs.csi.ceph.com", {
+                                           "storageclass.kubernetes.io/is-default-class": "true"})]),
+    }
+    calls = _stub(monkeypatch, replies)
+    ops = kube._RealAdminOps(object(), "ns1")
+    assert ops.read_pvc("lab-data") == {"storage_class": "cephfs", "size": "200Gi"}
+    assert calls[-1][1:3] == ("read_namespaced_persistent_volume_claim", ("lab-data", "ns1"))
+    assert ops.default_storage_class() == ("b", "cephfs.csi.ceph.com")
+    replies["list_storage_class"] = S(items=[sc("legacy", "nfs", {
+        "storageclass.beta.kubernetes.io/is-default-class": "true"})])
+    assert ops.default_storage_class() == ("legacy", "nfs")
+    replies["list_storage_class"] = S(items=[sc("a", "ebs", None)])
+    assert ops.default_storage_class() is None
+    replies["list_storage_class"] = _ApiErr(403, "Forbidden")
+    with pytest.raises(KubeError) as e:
+        ops.default_storage_class()
+    assert e.value.status == 403
+    replies["read_namespaced_persistent_volume_claim"] = _ApiErr(404)
+    assert ops.read_pvc("lab-data") is None
+
+
+# --- the controller tolerates gc removing a job under it
+
+
+def test_tick_skips_a_job_directory_removed_by_gc(tmp_path: Path,
+                                                  monkeypatch: pytest.MonkeyPatch) -> None:
+    from lab.openshift.controller import Controller
+
+    store = VolumeStore(tmp_path)
+    monkeypatch.setattr(store, "job_ids", lambda: [JOB_A])  # listed, then gone: dir never exists
+    summary = Controller(store, FakeKube(), OcpSettings(namespace=NS, lab_spec="x")).tick(NOW)
+    assert summary.errors == []

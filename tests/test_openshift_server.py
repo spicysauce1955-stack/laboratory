@@ -468,3 +468,23 @@ def test_delete_removes_a_terminal_job_only(rig: Rig) -> None:
     assert not rig.store.job_dir(JID).exists()
     assert rig.req("DELETE", f"/v1/jobs/{JID}").status == 404
     assert rig.req("DELETE", "/v1/storage").status == 404
+
+
+def test_delete_that_cannot_finish_is_500_and_keeps_the_job(rig: Rig) -> None:
+    accept(rig, JID)
+    _set_state(rig, JID, JobState.succeeded)
+    stuck = rig.store.job_dir(JID) / "run" / "sub"
+    stuck.mkdir(parents=True)
+    (stuck / "f").write_text("x")
+    stuck.chmod(0o500)  # another UID's files: entries cannot be unlinked
+    try:
+        if os.access(stuck, os.W_OK):
+            pytest.skip("running with privileges that ignore directory permissions")
+        r = rig.req("DELETE", f"/v1/jobs/{JID}")
+        assert r.status == 500 and "kept" in r.json()["error"]
+        assert (rig.store.job_dir(JID) / "state.json").is_file()  # still listed, retryable
+        assert JID in rig.store.job_ids()
+    finally:
+        stuck.chmod(0o700)
+    assert rig.req("DELETE", f"/v1/jobs/{JID}").status == 204
+    assert not rig.store.job_dir(JID).exists()

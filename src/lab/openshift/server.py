@@ -295,7 +295,28 @@ def make_server(
                 raise _Refuse(409, "the job's record is unreadable; not removing it") from None
             if state not in TERMINAL:
                 raise _Refuse(409, f"job is {state.value}, not finished")
-            shutil.rmtree(job_dir, ignore_errors=True)
+            # state.json goes last: a delete that could not finish leaves the job listed (and
+            # retryable), never a half-removed directory that no listing will ever show again.
+            for entry in job_dir.iterdir():
+                if entry.name == "state.json":
+                    continue
+                if entry.is_dir() and not entry.is_symlink():
+                    shutil.rmtree(entry, ignore_errors=True)
+                else:
+                    try:
+                        entry.unlink()
+                    except OSError:
+                        pass
+            if any(e.name != "state.json" for e in job_dir.iterdir()):
+                raise _Refuse(500, "could not remove all of the job's files (not owned by the "
+                                   "controller?); the job was kept")
+            try:
+                (job_dir / "state.json").unlink()
+                job_dir.rmdir()
+            except FileNotFoundError:
+                pass
+            except OSError:
+                raise _Refuse(500, "could not remove the job's directory") from None
             self.send_response(204)
             self.send_header("Content-Length", "0")
             self.end_headers()

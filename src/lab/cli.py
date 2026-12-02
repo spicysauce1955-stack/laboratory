@@ -2210,11 +2210,10 @@ def _ocp_ops(namespace: str, context: str | None) -> Any:
 
 def _ocp_controller_client(namespace: str, context: str | None) -> Any:
     """Test seam: a controller client for ``namespace``; the token is read from its Secret."""
-    from lab.openshift import client as ocp_client
+    from lab.openshift.client import controller_client
     from lab.openshift.kube import api_client
 
-    api = api_client(context=context)
-    return ocp_client.ControllerClient(api, namespace, ocp_client._read_token(api, namespace))
+    return controller_client(api_client(context=context), namespace)
 
 
 def _ocp_real_kube(namespace: str) -> Any:

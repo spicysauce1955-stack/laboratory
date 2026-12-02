@@ -232,6 +232,8 @@ class Controller:
             try:
                 records[jid], specs[jid] = self.store.record(jid), self.store.spec(jid)
             except Exception as exc:  # noqa: BLE001 — one unreadable job never stops the others
+                if self._vanished(jid, exc):
+                    continue  # removed under us by `lab openshift gc`: gone, not broken
                 out.errors.append(f"{jid}: unreadable state, skipped: {_describe(exc)}")
         if t.listed is not None:
             for jid in sorted(set(t.listed) - set(known)):
@@ -292,6 +294,12 @@ class Controller:
         except OSError:
             return None
 
+    def _vanished(self, jid: str, exc: BaseException) -> bool:
+        """A job whose directory was removed under this tick (``DELETE /v1/jobs/<id>`` only
+        removes finished jobs): the file error is expected, not a failure."""
+        return isinstance(exc, FileNotFoundError) and not (
+            self.store.job_dir(jid) / "state.json").exists()
+
     def _update(self, records: dict[str, JobRecord], jid: str,
                 step: Callable[[JobRecord], None], t: _Tick) -> None:
         """Run ``step`` on a copy of the record and write it if it changed. If the step raises,
@@ -305,6 +313,9 @@ class Controller:
             if work != rec:
                 self.store.write_record(work)
         except Exception as exc:  # noqa: BLE001 — one job's error never stops the others
+            if self._vanished(jid, exc):
+                records.pop(jid, None)  # deleted by `lab openshift gc` mid-tick
+                return
             t.out.errors.append(f"{jid}: {_describe(exc)}")
             try:  # a step may have saved part of its work (the stop before a delete): use disk
                 records[jid] = self.store.record(jid)
@@ -644,6 +655,8 @@ class Controller:
                 try:
                     self.store.remove_checkpoint(jid)
                 except Exception as exc:  # noqa: BLE001
+                    if self._vanished(jid, exc):
+                        continue
                     t.out.errors.append(f"{jid}: checkpoint cleanup failed: {_describe(exc)}")
 
 

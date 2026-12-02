@@ -10,6 +10,7 @@ and nowhere else.
 from __future__ import annotations
 
 import os
+import re
 import secrets
 import time
 from collections.abc import Callable
@@ -22,7 +23,7 @@ from pydantic import ValidationError
 
 from lab._util import parse_duration
 from lab.core import LabError
-from lab.openshift.kube import AdminOps, KubeOps
+from lab.openshift.kube import AdminOps, KubeError, KubeOps
 from lab.openshift.objects import (
     OcpSettings,
     namespace_objects,
@@ -46,7 +47,29 @@ HEALTH_TIMEOUT_S = 300.0
 #: every job pod). Substring match on the lower-cased provisioner name.
 _RWX_PROVISIONERS = ("cephfs", "nfs", "efs.csi", "file.csi.azure", "filestore")
 
+#: Objects a merge patch would corrupt (it never drops a map key or a list entry): replaced.
+_REPLACED = {("ConfigMap", "lab-wheel"), ("Deployment", "lab-controller")}
+
 _KEPT_ALWAYS = {("Secret", "lab-controller-token"), ("ConfigMap", "lab-cancel")}
+
+
+_QUANTITY = re.compile(r"^(\d+(?:\.\d+)?)(Ki|Mi|Gi|Ti|Pi|Ei|k|M|G|T|P|E)?$")
+_SUFFIX = {"": 1, "k": 10**3, "M": 10**6, "G": 10**9, "T": 10**12, "P": 10**15, "E": 10**18,
+           "Ki": 2**10, "Mi": 2**20, "Gi": 2**30, "Ti": 2**40, "Pi": 2**50, "Ei": 2**60}
+
+
+def _bytes(q: str) -> float | None:
+    m = _QUANTITY.match(q.strip())
+    return float(m[1]) * _SUFFIX[m[2] or ""] if m else None
+
+
+def _same_quantity(have: str | None, want: str) -> bool:
+    """Kubernetes quantities compare by value: ``1Ti`` is ``1024Gi``. An unreadable size is
+    not drift (``None`` = the cluster did not say)."""
+    if have is None:
+        return True
+    a, b = _bytes(have), _bytes(want)
+    return have == want if a is None or b is None else a == b
 
 
 def _label(obj: dict[str, Any]) -> str:
@@ -59,10 +82,18 @@ def _label(obj: dict[str, Any]) -> str:
 def _storage_class(api: AdminOps, settings: OcpSettings) -> str:
     if settings.storage_class:
         return settings.storage_class
-    found = api.default_storage_class()
+    unreadable: str | None = None
+    found: tuple[str, str] | None = None
+    try:
+        found = api.default_storage_class()
+    except KubeError as e:
+        unreadable = ("listing StorageClasses is forbidden for this account" if e.status == 403
+                      else f"listing StorageClasses failed ({e})")
     if found is not None and any(p in found[1].lower() for p in _RWX_PROVISIONERS):
         return found[0]
     raise LabError(
+        (f"Could not discover a default storage class: {unreadable}. " if unreadable else "")
+        + 
         "no ReadWriteMany storage class: the lab's volume is shared by the controller and every "
         "job, so it needs one (CephFS, NFS, EFS, Azure Files, Filestore). Name it with "
         "`--storage-class NAME` (or LAB_OCP_STORAGE_CLASS)."
@@ -130,15 +161,21 @@ def setup(
             kept.append(label)
             have = api.read_pvc(name) or {}
             if (have.get("storage_class") not in (None, storage_class)
-                    or have.get("size") not in (None, size)):
+                    or not _same_quantity(have.get("size"), size)):
                 warnings.append(
                     f"{label} exists with storage class {have.get('storage_class')!r} and size "
                     f"{have.get('size')!r}, not {storage_class!r}/{size!r}; a claim's spec is "
                     "immutable, so it was left alone."
                 )
+        elif (kind, name) in _REPLACED:
+            api.replace(obj)
+            applied.append(label)
         else:
             api.patch(obj)
             applied.append(label)
+    removed: list[str] = []
+    if wheel is None and api.delete_configmap("lab-wheel"):
+        removed.append("ConfigMap/lab-wheel")  # the Deployment above no longer mounts it
 
     ready = "not ready"
     if health is not None:
@@ -157,6 +194,8 @@ def setup(
             sleep(poll_s)
     out: dict[str, Any] = {"applied": applied, "kept": kept, "controller": ready,
                            "namespace": settings.namespace}
+    if removed:
+        out["removed"] = removed
     if warnings:
         out["warnings"] = warnings
     return out

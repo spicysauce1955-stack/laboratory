@@ -250,13 +250,21 @@ class AdminOps(Protocol):
 
     def patch(self, obj: dict[str, Any]) -> None: ...
 
+    def replace(self, obj: dict[str, Any]) -> None:
+        """Replace ``obj`` wholesale (a merge patch cannot drop list entries or map keys)."""
+        ...
+
+    def delete_configmap(self, name: str) -> bool:
+        """Delete a ConfigMap; ``False`` when it was already absent."""
+        ...
+
     def read_pvc(self, name: str) -> dict[str, str | None] | None:
         """``{"storage_class", "size"}`` of the claim, ``None`` if absent."""
         ...
 
     def default_storage_class(self) -> tuple[str, str] | None:
-        """``(name, provisioner)`` of the cluster default; ``None`` when there is none or the
-        list is not ours to read."""
+        """``(name, provisioner)`` of the cluster default; ``None`` when there is none. Raises
+        :class:`KubeError` when the list cannot be read (403 = forbidden)."""
         ...
 
     def read_configmap(self, name: str) -> dict[str, str] | None: ...
@@ -277,6 +285,12 @@ _KIND_API: dict[str, tuple[str, str]] = {
     "RoleBinding": ("RbacAuthorizationV1Api", "role_binding"),
     "Deployment": ("AppsV1Api", "deployment"),
 }
+
+
+_DEFAULT_CLASS_ANNOTATIONS = (
+    "storageclass.kubernetes.io/is-default-class",
+    "storageclass.beta.kubernetes.io/is-default-class",  # legacy spelling, still honoured
+)
 
 
 def admin_ops(namespace: str, *, context: str | None = None) -> AdminOps:
@@ -310,6 +324,24 @@ class _RealAdminOps:
         except Exception as exc:
             raise kube_error(exc) from exc
 
+    def replace(self, obj: dict[str, Any]) -> None:
+        try:
+            self._method(obj["kind"], "replace")(obj["metadata"]["name"], self.ns, body=obj)
+        except Exception as exc:
+            raise kube_error(exc) from exc
+
+    def delete_configmap(self, name: str) -> bool:
+        from kubernetes import client
+
+        try:
+            client.CoreV1Api(self.api).delete_namespaced_config_map(name, self.ns)
+        except Exception as exc:
+            err = kube_error(exc)
+            if err.status == 404:
+                return False
+            raise err from exc
+        return True
+
     def read_pvc(self, name: str) -> dict[str, str | None] | None:
         from kubernetes import client
 
@@ -333,12 +365,12 @@ class _RealAdminOps:
 
         try:
             items = client.StorageV1Api(self.api).list_storage_class().items
-        except Exception:  # noqa: BLE001 — forbidden (cluster-scoped) or unreachable: no answer
-            return None
+        except Exception as exc:
+            raise kube_error(exc) from exc
         for sc in items:
             meta = sc.metadata
             ann = getattr(meta, "annotations", None) or {}
-            if ann.get("storageclass.kubernetes.io/is-default-class") == "true":
+            if any(ann.get(k) == "true" for k in _DEFAULT_CLASS_ANNOTATIONS):
                 return str(meta.name), str(getattr(sc, "provisioner", "") or "")
         return None
 
