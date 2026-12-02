@@ -2844,7 +2844,10 @@ class Lab:
         # Ownership is proved (label hash AND this store / the index), see lab.openshift.reconcile.
         from lab.openshift.reconcile import empty_report, openshift_pass
 
-        ocp_kube, ocp_why = self._openshift_kube()
+        ocp_kube, ocp_why, ocp_login = self._openshift_kube()
+        if ocp_login:  # set up for a cluster, but this pass covers nothing until a fresh login
+            print(f"[lab] openshift reconcile pass skipped: {ocp_why} — log in again (oc login) "
+                  "to cover it", file=sys.stderr)
         try:
             ocp = openshift_pass(
                 ocp_kube,
@@ -2941,25 +2944,37 @@ class Lab:
             "applied": apply,
         }
 
-    def _openshift_kube(self) -> tuple[Any, str]:
-        """``(KubeOps, "")`` for the configured cluster, or ``(None, why)`` when this machine has
-        none (no kubeconfig, no namespace, no ``openshift`` extra): the pass is then skipped and
-        says so. Only *building the client* may skip; whatever fails afterwards raises."""
+    def _openshift_kube(self) -> tuple[Any, str, bool]:
+        """``(KubeOps, "", False)`` for the configured cluster, or ``(None, why, login)`` when
+        the client cannot be built: the pass is then skipped and says so in its report. Only
+        *building the client* may skip; whatever fails afterwards raises.
+
+        ``login`` separates the two kinds of skip. A machine with no kubeconfig, no namespace or
+        no ``openshift`` extra has no cluster to cover: silent, as for every other provider. A
+        kubeconfig that exists but cannot be used -- an expired login, a broken context, a
+        missing certificate -- is a machine set up for a cluster whose pass covers nothing, and
+        the caller says so on stderr."""
         from lab.openshift import client as ocp
         from lab.openshift import kube as kube_mod
 
         try:
             context = ocp.ocp_context()
             ns = ocp.ocp_namespace(context)
-            return kube_mod.real_kube_ops(ns, in_cluster=False, context=context), ""
+            return kube_mod.real_kube_ops(ns, in_cluster=False, context=context), "", False
         except ImportError:
-            return None, "the `openshift` extra is not installed"
-        except (LabError, OSError) as e:
-            return None, f"no usable kubeconfig/namespace ({e})"
-        except Exception as e:  # noqa: BLE001 — kubernetes' ConfigException and friends
-            if type(e).__name__ == "ConfigException":
-                return None, f"no usable kubeconfig ({e})"
-            raise
+            return None, "the `openshift` extra is not installed", False
+        except Exception as e:  # noqa: BLE001 — classified below; anything else re-raises
+            config_error = type(e).__name__ == "ConfigException"
+            if not (config_error or isinstance(e, (LabError, OSError))):
+                raise
+            if not ocp.kubeconfig_present():
+                return None, f"no kubeconfig ({type(e).__name__})", False
+            if isinstance(e, LabError) and not isinstance(e, ocp.OcpAuthError):
+                return None, f"no usable namespace ({e})", False  # e.g. none configured
+            detail = ocp.without_login_hint(str(e))
+            if not isinstance(e, LabError):
+                detail = f"{type(e).__name__}: {detail}"
+            return None, f"the kubeconfig cannot be used ({detail})", True
 
     def _settle_teardown(
         self,

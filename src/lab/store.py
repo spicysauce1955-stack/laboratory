@@ -27,12 +27,15 @@ from lab.attribution import local_project, record_job
 from lab.metrics import snapshot_final_metrics
 from lab.models import JobManifest, JobState, SweepPlan
 
-_TERMINAL_STATES = frozenset(
+#: The job states a job never leaves. Public so the OpenShift controller, its reconcile pass and
+#: its backend share this one set instead of keeping copies that could drift apart.
+TERMINAL_STATES = frozenset(
     {
         JobState.succeeded, JobState.failed, JobState.cancelled,
         JobState.timed_out, JobState.preempted,
     }
 )
+_TERMINAL_STATES = TERMINAL_STATES
 
 
 def argv_override_keys(command: str) -> set[str]:

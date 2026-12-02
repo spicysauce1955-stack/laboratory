@@ -32,14 +32,10 @@ from lab.core import LabError
 from lab.openshift.controller import release_detailed
 from lab.openshift.kube import KJob, KubeOps
 from lab.openshift.objects import runs_dir_hash
-from lab.models import JobState
-from lab.store import JobStore
+from lab.store import TERMINAL_STATES, JobStore
 
 PASS = "openshift_orphans"
-_TERMINAL = frozenset(
-    {JobState.succeeded, JobState.failed, JobState.cancelled, JobState.timed_out,
-     JobState.preempted}
-)
+_TERMINAL = TERMINAL_STATES
 
 
 def _resolved(path: Path) -> Path:

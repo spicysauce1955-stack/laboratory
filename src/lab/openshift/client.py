@@ -89,6 +89,20 @@ class OcpAuthError(LabError):
         super().__init__(detail if _LOGIN_HINT in detail else f"{detail} ({_LOGIN_HINT})")
 
 
+def without_login_hint(message: str) -> str:
+    """``message`` without the ``(log in again: oc login)`` an :class:`OcpAuthError` appends, for
+    a caller that words the remedy itself."""
+    return message.replace(f" ({_LOGIN_HINT})", "")
+
+
+def kubeconfig_present() -> bool:
+    """Whether a kubeconfig file exists where the Kubernetes client looks (``KUBECONFIG``'s
+    paths, else ``~/.kube/config``), without reading it: "this machine has no cluster" and "its
+    cluster login is broken" are different news."""
+    raw = os.environ.get("KUBECONFIG", "~/.kube/config")
+    return any(Path(p).expanduser().is_file() for p in raw.split(os.pathsep) if p.strip())
+
+
 class ControllerUnavailable(LabError):
     """The controller could not be reached (502/503/504, no Service, no answer)."""
 

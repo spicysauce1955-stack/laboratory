@@ -52,7 +52,7 @@ from lab.models import (
 from lab.openshift import client as ocp_client
 from lab.openshift.client import ControllerClient, ControllerError, ControllerUnavailable
 from lab.openshift.client import OcpAuthError
-from lab.store import JobStore
+from lab.store import TERMINAL_STATES, JobStore
 
 HOURLY_BASIS = "openshift internal (not billed)"
 DEFAULT_EXPIRES = "7d"
@@ -63,10 +63,7 @@ CHECKPOINT_WARN_BYTES = 5 << 30
 _WARN_EVERY_S = 600.0
 _SAFE_ENV_SUFFIXES = (".example", ".sample", ".template")
 
-_TERMINAL = frozenset(
-    {JobState.succeeded, JobState.failed, JobState.cancelled, JobState.timed_out,
-     JobState.preempted}
-)
+_TERMINAL = TERMINAL_STATES
 
 
 def is_secret_file(name: str) -> bool:

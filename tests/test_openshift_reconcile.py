@@ -10,6 +10,7 @@ import json
 import sys
 import types
 from pathlib import Path
+from typing import Any
 
 import pytest
 from fakes.fake_kube import FakeKube
@@ -24,6 +25,7 @@ from lab.backends.local import LocalBackend
 from lab.core import Lab, LabError
 from lab.models import JobState
 from lab.openshift import kube as kube_mod
+from lab.openshift.client import OcpAuthError
 from lab.openshift.kube import KubeError
 from lab.openshift.objects import runs_dir_hash
 from lab.openshift.reconcile import openshift_pass
@@ -233,3 +235,92 @@ def test_list_error_raises_on_dry_run_and_is_unknown_on_apply(
     assert rep["pass_errors"].keys() == {"openshift_orphans"}
     assert any(o["pass"] == "openshift_orphans" and o["outcome"] == "unknown"
                for o in rep["destroy_outcomes"])
+
+
+# ------------------------------------------------------------------ a skip that a login would fix
+
+SKIP_LINE = "[lab] openshift reconcile pass skipped: "
+HINT = " — log in again (oc login) to cover it"
+
+
+class ConfigException(Exception):
+    """Shaped like ``kubernetes.config.ConfigException`` (matched by name, as core does)."""
+
+
+def _skip_lines(capsys: pytest.CaptureFixture[str]) -> list[str]:
+    return [ln for ln in capsys.readouterr().err.splitlines() if ln.startswith(SKIP_LINE)]
+
+
+@pytest.mark.parametrize("error, says", [
+    (OcpAuthError("the cluster refused your login (HTTP 401): Unauthorized"), "HTTP 401"),
+    (ConfigException("Invalid kube-config file. Expected key current-context"),
+     "Expected key current-context"),
+    (FileNotFoundError(2, "No such file", "/home/x/.kube/ca.crt"), "ca.crt"),
+], ids=["expired-login", "bad-kubeconfig", "missing-cert"])
+def test_a_skip_for_a_login_problem_is_said_on_stderr(
+    lab: Lab, monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+    capsys: pytest.CaptureFixture[str], error: Exception, says: str,
+) -> None:
+    """A machine set up for a cluster whose login expired: the pass covers nothing, so say so --
+    once, on stderr (stdout stays JSON), with what fixes it."""
+    kubeconfig = tmp_path / "kubeconfig"
+    kubeconfig.write_text("apiVersion: v1\n")
+    monkeypatch.setenv("KUBECONFIG", str(kubeconfig))
+    monkeypatch.setenv("LAB_OCP_NAMESPACE", "ns1")
+
+    def broken(ns: str, *, in_cluster: bool, context: str | None = None) -> Any:
+        raise error
+
+    monkeypatch.setattr(kube_mod, "real_kube_ops", broken)
+    rep = lab.reconcile(apply=False)
+    assert rep["openshift_pass"].startswith("skipped: ") and rep["openshift_orphans"] == []
+    [line] = _skip_lines(capsys)
+    assert line.endswith(HINT) and says in line
+    assert line.count("oc login") == 1  # the auth error's own hint is not repeated
+
+
+@pytest.mark.parametrize("case", ["no-kubeconfig", "no-namespace", "no-extra"])
+def test_a_skip_for_an_unconfigured_machine_stays_silent(
+    lab: Lab, monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+    capsys: pytest.CaptureFixture[str], case: str,
+) -> None:
+    from lab.openshift import client as ocp_client
+
+    kubeconfig = tmp_path / "kubeconfig"
+    if case != "no-kubeconfig":
+        kubeconfig.write_text("apiVersion: v1\n")
+    monkeypatch.setenv("KUBECONFIG", str(kubeconfig))
+    monkeypatch.setenv("LAB_OCP_NAMESPACE", "ns1")
+    errors: dict[str, Exception] = {
+        "no-kubeconfig": ConfigException("Invalid kube-config file. No configuration found."),
+        "no-extra": ImportError("No module named 'kubernetes'"),
+    }
+
+    def broken(ns: str, *, in_cluster: bool, context: str | None = None) -> Any:
+        raise errors[case]
+
+    monkeypatch.setattr(kube_mod, "real_kube_ops", broken)
+    if case == "no-namespace":
+        monkeypatch.delenv("LAB_OCP_NAMESPACE")
+        monkeypatch.setattr(ocp_client, "ocp_namespace", lambda context=None: (_ for _ in ()).throw(
+            LabError("no OpenShift namespace: set LAB_OCP_NAMESPACE in .env")))
+    rep = lab.reconcile(apply=False)
+    assert rep["openshift_pass"].startswith("skipped: ")
+    assert _skip_lines(capsys) == []
+
+
+def test_one_terminal_state_set_shared_with_the_store() -> None:
+    """The controller, the reconcile pass and the laptop backend judge "terminal" by the job
+    store's own set -- the same object, so they cannot drift apart."""
+    import lab.backends.openshift as backend_mod
+    import lab.openshift.reconcile as reconcile_mod
+    import lab.openshift.state as state_mod
+    import lab.store as store_mod
+
+    shared = store_mod.TERMINAL_STATES
+    assert shared is store_mod._TERMINAL_STATES
+    assert state_mod.TERMINAL is shared
+    assert reconcile_mod._TERMINAL is shared
+    assert backend_mod._TERMINAL is shared
+    assert {s.value for s in shared} == {"succeeded", "failed", "cancelled", "timed_out",
+                                         "preempted"}

@@ -31,11 +31,10 @@ from lab._util import atomic_write_text
 from lab.models import GpuRelease, JobState
 from lab.openshift.objects import OcpJobSpec
 from lab.openshift.wrapper import JOB_ID_RE
+from lab.store import TERMINAL_STATES
 
-TERMINAL = frozenset(
-    {JobState.succeeded, JobState.failed, JobState.cancelled, JobState.timed_out,
-     JobState.preempted}
-)
+#: The job store's own terminal set (one definition: the controller and the laptop must agree).
+TERMINAL = TERMINAL_STATES
 
 
 class StoreError(Exception):
