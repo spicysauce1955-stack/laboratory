@@ -76,3 +76,37 @@ def test_helpers_are_exported_from_the_module() -> None:
     for name in ("PAUSED_EXIT_CODE", "checkpoint_dir", "stop_requested", "is_resume",
                  "exit_paused"):
         assert hasattr(experiment, name)
+
+
+def test_the_checkpoint_fixture_saves_atomically(monkeypatch: pytest.MonkeyPatch,
+                                                 tmp_path: Path) -> None:
+    """M12: a SIGKILL at the close can land mid-write; a checkpoint written in place is then
+    torn, and the job resumes from garbage (or not at all). The contract fixture writes a temp
+    file and ``os.replace``-s it over the checkpoint, every save -- what the guide tells users."""
+    import importlib.util
+    import json
+    import os
+
+    repo = Path(__file__).resolve().parents[1]
+    spec = importlib.util.spec_from_file_location(
+        "example_checkpoint", repo / "experiments" / "example_checkpoint.py")
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    monkeypatch.setenv("LAB_RUN_DIR", str(tmp_path / "run"))
+    monkeypatch.setenv("LAB_CHECKPOINT_DIR", str(tmp_path / "ckpt"))
+    (tmp_path / "run").mkdir()
+    replaced: list[tuple[str, str]] = []
+    real = os.replace
+
+    def spy(src: str | os.PathLike[str], dst: str | os.PathLike[str]) -> None:
+        replaced.append((os.fspath(src), os.fspath(dst)))
+        real(src, dst)
+
+    monkeypatch.setattr(os, "replace", spy)
+    mod.main(["n=3", "sleep=0"])
+    state = tmp_path / "ckpt" / "state.json"
+    assert json.loads(state.read_text()) == {"i": 3}
+    assert [Path(d) for _s, d in replaced] == [state] * 3
+    assert all(Path(s).parent == state.parent and Path(s) != state for s, _d in replaced)
+    assert sorted(p.name for p in state.parent.iterdir()) == ["state.json"]  # no temp left

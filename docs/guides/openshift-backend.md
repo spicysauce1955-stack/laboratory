@@ -138,10 +138,16 @@ while i < N:
         exit_paused()                            # exit 75: "saved, pause me"
     i += 1
     log_metric("count", i, i)
-    state.write_text(json.dumps({"i": i}))       # save at every safe point
+    tmp = state.with_name(".state.json.tmp")     # save at every safe point -- atomically:
+    tmp.write_text(json.dumps({"i": i}))
+    os.replace(tmp, state)                       # the old checkpoint stays whole until this
 ```
 
-The full fixture is `experiments/example_checkpoint.py`. How a segment's exit is read:
+**Write every checkpoint atomically** -- a temp file in the same directory, then `os.replace` it
+over the old one (`torch.save(obj, tmp); os.replace(tmp, path)` for a model). The wrapper's
+SIGKILL at the close, a node loss or a full disk can land mid-write; a checkpoint written in place
+is then torn, and the next segment resumes from garbage or not at all. The full fixture is
+`experiments/example_checkpoint.py`. How a segment's exit is read:
 
 | What the entrypoint did | Recorded as |
 |---|---|

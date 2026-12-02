@@ -750,7 +750,8 @@ uv run lab submit --backend openshift --accelerators H100:2 --timeout 6h --expir
   No `--accelerators` = a CPU-only job, still windowed. `lab register` refuses openshift (a plain
   submit already waits for the window).
 - The entrypoint must be pausable: `from lab.experiment import checkpoint_dir, stop_requested,
-  is_resume, exit_paused`; save to `checkpoint_dir()`, check `stop_requested()` at safe points,
+  is_resume, exit_paused`; save to `checkpoint_dir()` **atomically** (temp file, then
+  `os.replace`: a kill mid-write must not tear it), check `stop_requested()` at safe points,
   then `exit_paused()` (exit 75). Exit 0 after only the stop file = finished; exit 0 after the
   wrapper's SIGTERM = paused, not success. Two pauses without a save fail the job ("cannot resume").
   Fixture: `experiments/example_checkpoint.py` in the lab repo.
