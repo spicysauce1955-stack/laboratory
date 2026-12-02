@@ -114,6 +114,11 @@ def pytest_configure(config: pytest.Config) -> None:
     from lab.openshift import client as _ocp_client
     from lab.openshift import kube as _kube
 
+    for _mod, _names in ((_kube, ("real_kube_ops", "api_client", "admin_ops")),
+                         (_ocp_client, ("default_client", "cancel_via_api",
+                                        "cancel_via_api_detailed"))):
+        for _n in _names:
+            _UNGUARDED.setdefault(f"{_mod.__name__}.{_n}", getattr(_mod, _n))
     _kube.real_kube_ops = _no_real_client  # type: ignore[assignment]
     _kube.api_client = _no_real_client  # type: ignore[assignment]
     _kube.admin_ops = _no_real_client  # type: ignore[assignment]
@@ -167,7 +172,7 @@ def _no_developer_dotenv(monkeypatch: pytest.MonkeyPatch, request: pytest.Fixtur
 
 
 @pytest.fixture(autouse=True)
-def _no_real_cloud_clients(monkeypatch):
+def _no_real_cloud_clients(monkeypatch, request: pytest.FixtureRequest):
     """No test may reach a real provider API by *omission*.
 
     This dev box has doctl configured, so an unpatched DO call in a test does not fail — it
@@ -202,6 +207,14 @@ def _no_real_cloud_clients(monkeypatch):
             "a test tried to build a real Kubernetes client — use tests/fakes/fake_kube.FakeKube"
         )
 
+    if request.node.get_closest_marker("live_cloud"):
+        # The one narrow opt-out: a `live_cloud` test (skipped unless LAB_TEST_LIVE=1) drives a
+        # real cluster, so it gets the real OpenShift clients back -- and only those. The DO and
+        # Vast refusals above stay on, and an unmarked test never gets here.
+        for _key, _real in _UNGUARDED.items():
+            if "." in _key:
+                monkeypatch.setattr(_key, _real)
+        return
     monkeypatch.setattr("lab.openshift.kube.real_kube_ops", _refuse_kube)
     monkeypatch.setattr("lab.openshift.kube.api_client", _refuse_kube)
     monkeypatch.setattr("lab.openshift.kube.admin_ops", _refuse_kube)

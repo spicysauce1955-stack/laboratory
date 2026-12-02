@@ -1,0 +1,198 @@
+# OpenShift GPU-window backend (`--backend openshift`)
+
+Run lab jobs on an OpenShift/Kubernetes cluster's GPUs that you may use only **inside daily
+windows** (say, weeknights and weekends). Jobs are checkpointed and paused when a window closes and
+resumed in the next one; nothing runs, and no GPU is held, outside a window. There is no per-hour
+bill: the cost is cluster time, bounded by `--timeout` (running time) and `--expires` (calendar).
+
+```bash
+uv add "laboratory[openshift] @ git+https://github.com/spicysauce1955-stack/laboratory@vX.Y.Z"
+
+# One time, per namespace (needs namespaced rights only):
+uv run lab openshift setup --storage-class <an-RWX-class> --size 200Gi
+uv run lab openshift window set "sun,mon-fri 20:00-08:00, sat,sun 00:00-24:00" \
+    --tz Europe/Berlin --gpus H100=4,A100=2 --grace 10m
+uv run lab doctor --cloud openshift --gpu H100:1
+
+# Every job:
+uv run lab submit --backend openshift --accelerators H100:2 --timeout 6h \
+    -c "uv run python experiments/train.py" --seed 0
+uv run lab wait <job_id>          # paused is non-terminal: wait keeps waiting through windows
+```
+
+## Pin the cluster
+
+The kubeconfig's `current-context` is **machine-global**: any other tool or session that runs
+`oc login`/`oc config use-context` switches it under you. Set `LAB_OCP_CONTEXT` (and
+`LAB_OCP_NAMESPACE`) in `.env`. Operator commands print the target first on stderr, so check it:
+
+```
+[lab] target: context <name> (<api host>), namespace <ns>
+```
+
+Settings (all optional except as noted; `lab init` scaffolds them into `.env.example`):
+
+| Variable | Meaning |
+|---|---|
+| `LAB_OCP_CONTEXT` | kubeconfig context to use (default: the current one, read once per command) |
+| `LAB_OCP_NAMESPACE` | namespace (default: the context's own) |
+| `LAB_OCP_STORAGE_CLASS` | the ReadWriteMany class for `setup` |
+| `LAB_OCP_IMAGE` | job and controller image; default `ghcr.io/astral-sh/uv:python3.12-bookworm`. Not the `-slim` one: projects pin `laboratory` via `git+https`, which needs `git` |
+| `LAB_OCP_LAB_SPEC` | the pip spec the controller installs (default: this lab's own version from GitHub) |
+| `LAB_OCP_INDEX_URL` / `LAB_OCP_HTTPS_PROXY` | package index mirror / egress proxy for the pods, for clusters without direct internet |
+| `LAB_OCP_TRANSPORT` | `portforward` (default) or `proxy`; see below |
+| `LAB_OCP_CHECKPOINT_TTL_DAYS` | how long a finished job's checkpoints stay on the volume (controller-side) |
+
+## Setup
+
+`lab openshift setup [--namespace] [--storage-class] [--size 200Gi] [--lab-wheel PATH]` creates the
+shared volume, RBAC, a token Secret, the **controller** Deployment and its Service, and waits up to
+5 minutes for `/healthz`. It is re-runnable: objects are created or patched; a re-run keeps the
+token, never touches the volume, the schedule or the cancel list, and resets the controller to one
+replica.
+
+- **Storage:** one ReadWriteMany claim, `lab-data` (EFS, CephFS, NFS). Job files, the shared project
+  venv and checkpoints live on it. The venv is built once and reused on resume (the first
+  `uv sync` onto EFS took about 2 minutes). On an *elastic* class (EFS) free space reads about
+  8 EiB, so the `storage_full` guard never triggers; watch usage yourself and run `lab openshift gc`.
+- **`--lab-wheel PATH`** ships a locally built wheel (at most 900 KiB) to the controller as a
+  ConfigMap: for unreleased lab code and clusters without GitHub egress. A changed wheel or wrapper
+  rolls the controller automatically (checksum annotation).
+- **Keep the controller at the same lab version as the laptop.** An older controller silently drops
+  job fields it does not know (it dropped `LAB_SEED` once). `setup` re-run after upgrading.
+
+## Windows
+
+```bash
+uv run lab openshift window set "<ranges>" --tz <IANA> --gpus H100=4[,A100=2] [--grace 10m]
+uv run lab openshift window show      # the stored windows, open now?, GPUs in use
+```
+
+- **A range belongs to the day it starts on.** "Weeknights plus all weekend", running into Monday
+  morning, is `sun,mon-fri 20:00-08:00, sat,sun 00:00-24:00` (Sunday night's 20:00-08:00 ends
+  Monday). `00:00-24:00` is all day. Windows follow DST in `--tz`.
+- **The GPU cap is required, per model.** A model with no cap gets 0. Pending pods count toward
+  the cap. Admission is strictly oldest-first per model, with no backfill: a big job at the head
+  of the line is not starved by small ones behind it.
+- `--grace` (default 10m) is how long a running job gets to checkpoint before a close.
+- No `--accelerators` means a **CPU-only job**, which is still windowed.
+
+## Submitting
+
+```bash
+uv run lab submit  --backend openshift [--accelerators H100:2] [--mount pvc:/path[:ro]] \
+    [--secret-env NAME] [--expires 7d] --timeout 6h -c "..."
+uv run lab sweep   --backend openshift ...   # same flags; every shard is its own job
+```
+
+- `--mount PVC:/abs/path[:ro]` mounts an existing claim (repeatable), e.g. a dataset volume.
+- `--secret-env NAME` exposes a Kubernetes Secret's keys as env vars. `lab doctor`'s
+  `ocp_secrets` check (also run at submit) refuses a Secret that does not exist.
+- `--timeout` counts **running time only**, summed over segments. `--expires` (default **7d**) is
+  the calendar limit from submit; a job that has not finished by then is failed.
+- `lab register` refuses `openshift`: a plain `submit` already waits for the window.
+- `lab fetch <job> --include-checkpoints` also copies `checkpoint/` (warns above 5 GiB).
+- `lab status`, `lab wait`, `lab cancel` (works without the controller), `lab reconcile` behave as
+  for other backends; see the sections below for what differs.
+
+## Making an entrypoint pausable
+
+```python
+from lab.experiment import checkpoint_dir, exit_paused, is_resume, stop_requested
+from lab.metrics import log_metric
+
+state = checkpoint_dir() / "state.json"          # on the shared volume; survives a pause
+i = json.loads(state.read_text())["i"] if is_resume() and state.exists() else 0
+while i < N:
+    if stop_requested():                         # the window is closing (or the job was cancelled)
+        exit_paused()                            # exit 75: "saved, pause me"
+    i += 1
+    log_metric("count", i, i)
+    state.write_text(json.dumps({"i": i}))       # save at every safe point
+```
+
+The full fixture is `experiments/example_checkpoint.py`. How a segment's exit is read:
+
+| What the entrypoint did | Recorded as |
+|---|---|
+| exit 75 (`exit_paused()`) | paused, resumes next window |
+| exit 0 after only the stop file appeared | **finished** (it noticed the stop and was done) |
+| exit 0 after the wrapper's SIGTERM | **paused**, not success: the results are likely partial |
+| still running at the close (SIGKILL) | paused; resumes from whatever it last saved, if it ever saved |
+| the `--timeout` running-time cap hit | `timed_out`, whatever the exit code |
+| non-zero exit | `failed` |
+
+**Runaway guard:** a job paused twice without ever saving a checkpoint fails with "cannot resume:
+no checkpoint after 2 windows" rather than starting from zero forever.
+
+## What pause and resume look like
+
+`lab status <job>` shows `state: paused` and an `openshift` block (`null` on other backends):
+`segments`, `run_seconds`, `gpu_seconds`, `paused_reason` (`window_closed`), `next_window_at`,
+`volume_free_bytes`, `gpu_release_problems` and `waiting_reason`. `paused` is **non-terminal**:
+`lab wait` lists it under `pending` and keeps waiting.
+
+`waiting_reason` says, in the cluster's words, why a `running` job has no running pod yet:
+`exceeded quota: ...`, `Insufficient nvidia.com/gpu`, `ImagePullBackOff: ...`. A pod stuck on a
+missing Secret (`CreateContainerConfigError`) is failed within two controller ticks so it does not
+hold GPUs until the close.
+
+## How a window close is enforced
+
+Four independent layers, so that no single failed component leaves a pod holding a GPU:
+
+1. **The controller** deletes the segment Job at `close - grace`.
+2. **The in-pod wrapper** writes the stop file at `close - grace`, sends SIGTERM to the
+   entrypoint's process group 30 s before the end, and SIGKILL 10 s before it.
+3. **The Job's `activeDeadlineSeconds`**.
+4. **The pod's own `activeDeadlineSeconds`**.
+
+Live-verified: with the controller scaled to 0 before the close, an entrypoint that ignored SIGTERM
+and never saved was gone before the close. (It then resumes from nothing, so layers 2-4 are the
+backstop, not the plan: write `stop_requested()` checks.) A GPU that cannot be confirmed released
+after a close is recorded per segment as `gpu_release` (`confirmed` | `failed` | `unknown`) and
+surfaced as `gpu_release_problems` on `lab status` and in `lab wait`'s summary (openshift jobs
+only). An unrecognised outcome reads as `unknown`, never `confirmed`.
+
+## Cancel, reconcile, gc
+
+- `lab cancel <job>` deletes the segment Job and records the cancel; it works through the
+  Kubernetes API if the controller is down.
+- `lab reconcile [--apply]` has an OpenShift pass (`openshift_*` keys): segment Jobs still holding
+  GPUs for a terminal job. Ownership is **proved** (label `lab-runs-dir` plus this job store or the
+  user-global index); other projects' and unprovable Jobs are reported under
+  `openshift_other_projects` / `openshift_unattributed` and never destroyed. A login problem skips
+  the pass and says so.
+- `lab openshift gc [--yes]` deletes *finished* jobs' files (results, logs, checkpoints) from the
+  volume. It lists first and asks; with no tty and no `--yes` it exits 4. Unfinished jobs are never
+  touched.
+
+## Quotas and egress
+
+Segment pods are `Terminating` (they carry a pod-level `activeDeadlineSeconds`) and are not
+BestEffort, so they must fit the namespace's quota for those scopes. `lab doctor --cloud openshift
+[--gpu H100:1]` runs `ocp_login`, `ocp_rights`, `ocp_controller`, `ocp_schedule`, `ocp_quota` (FAILs
+a GPU request the quota cannot fit), `ocp_storage`, `ocp_gpu`, `ocp_mounts`, `ocp_secrets` and
+`ocp_egress`. The cheap subset runs on submit (`--no-preflight` opts out).
+
+Pods need the image registry, PyPI and (for a `git+https` pin) GitHub. Where they are not reachable
+set `LAB_OCP_INDEX_URL` / `LAB_OCP_HTTPS_PROXY`, and ship the lab itself with `--lab-wheel`.
+
+## Laptop to controller
+
+The laptop talks to the controller's HTTP API with the lab token (from the `lab-controller-token`
+Secret). The default transport is a **`pods/portforward` tunnel** to the controller pod, because on
+hosted-control-plane clusters the API server's service proxy cannot reach pod IPs
+(`dial tcp <podIP>:8080: i/o timeout`, live-verified). Each call opens a tunnel (about 1 s).
+`LAB_OCP_TRANSPORT=proxy` uses the service proxy instead. The laptop's login needs, in the
+namespace: `get` on secrets, `patch` on configmaps, `delete` on jobs, `list` on pods and `create` on
+`pods/portforward` (`get`/`create` on `services/proxy` for `proxy`); `lab doctor`'s `ocp_rights`
+checks them. An expired `oc login` is reported as such, never as a dead controller.
+
+## Limitations
+
+- **Single node per job**: no multi-node training.
+- **The deferred R2 queue is not used**: the cluster's own controller does the waiting.
+- The schedule is one set of windows and one cap per model for the namespace.
+- No spot/price logic and no dollar figure: these jobs are never flagged `teardown_unconfirmed` and
+  are not counted as a paid machine in `lab list`'s `spend`.

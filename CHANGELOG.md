@@ -18,6 +18,22 @@ with a **BREAKING** entry and an upgrade note.
 - Teardown and spend logic keys on `has_paid_teardown` / `is_unbilled`: an OpenShift job is never
   flagged `teardown_unconfirmed` and is not counted as a paid machine.
 
+### Added
+
+- **OpenShift GPU-window backend** (`--backend openshift`, `pip install "laboratory[openshift]"`):
+  jobs run only inside daily windows, checkpoint and `paused` at the close, resume at the next.
+  New commands: `lab openshift setup | window set | window show | gc | controller`, `lab doctor
+  --cloud openshift` (`ocp_*` checks); new flags on submit/sweep `--mount`, `--secret-env`,
+  `--expires`, on `lab fetch` `--include-checkpoints`. Experiment helpers
+  `lab.experiment.checkpoint_dir/stop_requested/is_resume/exit_paused`. `lab reconcile` gains an
+  ownership-proved OpenShift pass (`openshift_*` keys). `lab wait` summaries carry
+  `gpu_release_problems` for openshift jobs. Settings `LAB_OCP_*`. Guide:
+  `docs/guides/openshift-backend.md`.
+- `experiments/example_checkpoint.py` (contract fixture) and `tests/live/test_openshift_live.py`
+  (`live_cloud`; the conftest opts only marked tests out of the real-Kubernetes-client refusal).
+- **Upgrade note:** keep the in-cluster controller at the laptop's lab version (re-run `lab
+  openshift setup`): an older one silently drops `OcpJobSpec.env` (`LAB_SEED`).
+
 ## v0.13.0 — 2026-11-19
 
 `lab.search` ships, and the whole lab went through a review, a fix round, a local stress run and a

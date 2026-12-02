@@ -49,6 +49,20 @@ upgrade note.
   (`end_reason` is that reason and message) instead of holding its GPUs until the window closes;
   `lab doctor`'s new `ocp_secrets` check (also run at submit) refuses such a job up front.
 
+  **OpenShift backend (v0.14.0), all additive.** New commands `lab openshift setup | window set |
+  window show | gc | controller`; new flags `--mount`, `--secret-env`, `--expires` on `submit` and
+  `sweep` (and the MCP tools), `--include-checkpoints` on `fetch`; `lab doctor --cloud openshift`
+  and its `ocp_*` checks (`ocp_login`, `ocp_rights`, `ocp_controller`, `ocp_schedule`,
+  `ocp_quota`, `ocp_storage`, `ocp_gpu`, `ocp_mounts`, `ocp_secrets`, `ocp_egress`); `lab reconcile`
+  keys `openshift_orphans`, `openshift_destroyed`, `openshift_other_projects`,
+  `openshift_unattributed`, `openshift_pass`; `gpu_release_problems` on the `lab status` `openshift`
+  block and in `lab wait`'s summary (openshift jobs only). `gpu_release` outcomes may grow:
+  treat an unrecognised one as `unknown`. `lab register` refuses `--backend openshift`. The
+  `openshift` extra (`kubernetes`) is optional: everything imports without it. `OcpJobSpec.env` is
+  new, and an older in-cluster controller silently drops it (and with it `LAB_SEED`): keep the
+  controller at the same lab version as the laptop. `lab.experiment` gained `checkpoint_dir`,
+  `stop_requested`, `is_resume`, `exit_paused` (exit code 75 = "saved, pause me").
+
   The console script's target changed from `lab.cli:app` to `lab.cli:main` (event-ledger work):
   `main()` wraps the typer `app` to record usage errors and crashes to the event ledger before
   exiting. Frozen means the `lab` command's names, flags and exit codes — not this import path.

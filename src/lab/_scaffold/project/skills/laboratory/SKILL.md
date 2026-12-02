@@ -37,6 +37,8 @@ Invoke this skill when the user asks (in any phrasing):
 - "Export these results so they can be committed / cited" (`lab export`).
 - Anything that wants a remote GPU (Vast.ai or GCP) or a cheap remote CPU box,
   or a cost-bounded job, or a manifest-tracked run.
+- "Run this on the cluster's GPUs in the night/weekend windows" / "pause at the window close and
+  resume" (OpenShift backend, §7b).
 - "What have I already tried?" / "why did that submit fail?" / "what keeps
   breaking and what has it cost me?" — the event ledger (§4b, §6 I).
 
@@ -709,6 +711,7 @@ only where something failed.
 |---------|-------------|-----------------|
 | `local` | Dev, smoke tests, CPU experiments on the local machine. Free. | none |
 | `skypilot` | GPU work, parallel jobs, anything that shouldn't tie up the local machine. Costs money. | `accelerators` (e.g. `"RTX4090:1"` on Vast, `"T4:1"`/`"L4:1"` on GCP) AND `timeout` (e.g. `"30m"`) |
+| `openshift` | Cluster GPUs usable only in daily windows; checkpoint/pause/resume (§7b). | window set + `setup` done once; `timeout` |
 | `cpu` | Remote CPU work on a cheap on-demand box: **4 vCPU + 50 GB volume** default (DigitalOcean), up to 48 vCPU. | none (accelerators rejected) |
 
 The **cloud** is orthogonal: `--cloud vast|do|gcp` (default `vast`) on
@@ -726,6 +729,37 @@ volume GB).
 If `accelerators` is omitted on `skypilot`, SkyPilot may land you on a non-GPU
 host — pass it explicitly. `timeout` is a hard wall-clock cap; the job is killed
 and marked `timed_out` if it overruns, and the machine is torn down.
+
+## 7b. OpenShift GPU windows (`--backend openshift`)
+
+For a cluster whose GPUs you may use only in daily windows. Needs the `openshift` extra and a
+one-time `uv run lab openshift setup` (operator task). Full guide:
+[OpenShift backend](https://github.com/spicysauce1955-stack/laboratory/blob/main/docs/guides/openshift-backend.md).
+
+```bash
+uv run lab openshift window set "sun,mon-fri 20:00-08:00, sat,sun 00:00-24:00" --tz Europe/Berlin --gpus H100=4
+uv run lab doctor --cloud openshift --gpu H100:1
+uv run lab submit --backend openshift --accelerators H100:2 --timeout 6h --expires 7d -c "uv run python experiments/train.py"
+```
+
+- **Pin `LAB_OCP_CONTEXT`**; kubeconfig's current-context is machine-global. Operator commands
+  print `[lab] target: context ... namespace ...` — read it.
+- A day range belongs to the day it **starts** on. The GPU cap per model is required (no cap = 0).
+  No `--accelerators` = a CPU-only job, still windowed. `lab register` refuses openshift (a plain
+  submit already waits for the window).
+- The entrypoint must be pausable: `from lab.experiment import checkpoint_dir, stop_requested,
+  is_resume, exit_paused`; save to `checkpoint_dir()`, check `stop_requested()` at safe points,
+  then `exit_paused()` (exit 75). Exit 0 after only the stop file = finished; exit 0 after the
+  wrapper's SIGTERM = paused, not success. Two pauses without a save fail the job ("cannot resume").
+  Fixture: `experiments/example_checkpoint.py` in the lab repo.
+- `paused` is **non-terminal** (`lab wait` lists it under `pending`). `--timeout` counts running
+  time only; `--expires` (default 7d) is the calendar limit. `lab status` has an `openshift` block:
+  `segments`, `paused_reason`, `next_window_at`, `waiting_reason` (why no pod runs: quota, no free
+  GPU, image pull), `gpu_release_problems` (non-empty = a GPU was not confirmed released; verify).
+- The window close is enforced four ways (controller, in-pod wrapper, Job and pod deadlines): a
+  stuck entrypoint is gone by the close. `lab fetch --include-checkpoints` copies checkpoints.
+- Keep the in-cluster controller at your lab version (re-run `lab openshift setup` after upgrading).
+- `lab reconcile` only destroys what it can prove is this project's; the rest is reported.
 
 ## 8. Reproducibility & manifests
 
