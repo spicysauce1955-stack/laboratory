@@ -99,6 +99,11 @@ _RELEASE_SLACK_S = 60.0
 #: After a release refresh the controller could not answer, this backend asks again only this
 #: much later (s): each ask may wait out a short timeout, and a wait may cover many jobs.
 _REFRESH_QUIET_S = 60.0
+#: A terminal job's unsettled releases are asked about again at most this often (s), recorded in
+#: its manifest (``releases_checked_at``) so separate `lab status` calls share it: while one is
+#: still inside its allowance, then once its allowance has passed (Task 18 #5).
+_RECHECK_PENDING_S = 60.0
+_RECHECK_SETTLED_S = 600.0
 
 _TERMINAL = TERMINAL_STATES
 
@@ -192,6 +197,25 @@ def _opt_int(value: Any) -> int | None:
 def _opt_str(value: Any, limit: int = 300) -> str | None:
     """A non-empty string from the controller's record, capped; anything else is ``None``."""
     return value[:limit] if isinstance(value, str) and value.strip() else None
+
+
+def _recheck_due(o: OpenShiftRuntime, t: datetime) -> bool:
+    """Whether a terminal job's unsettled GPU releases may be asked about again: never asked,
+    or asked longer ago than :data:`_RECHECK_PENDING_S` while a release is still inside its
+    allowance (it should confirm any moment), else :data:`_RECHECK_SETTLED_S` (the controller
+    retries; a status read must not pay a port-forward each time to hear the same answer)."""
+    if o.releases_checked_at is None:
+        return True
+    pending = False
+    for g in o.gpu_release:
+        if g.outcome == "in_progress":
+            due = g.expected_by or g.at + timedelta(seconds=_DEFAULT_GRACE_S + _RELEASE_SLACK_S)
+            due = due if due.tzinfo is not None else due.replace(tzinfo=UTC)
+            pending = pending or t < due
+    checked = o.releases_checked_at
+    checked = checked if checked.tzinfo is not None else checked.replace(tzinfo=UTC)
+    wait = _RECHECK_PENDING_S if pending else _RECHECK_SETTLED_S
+    return (t - checked).total_seconds() >= wait or t < checked
 
 
 def _released(rec: dict[str, Any]) -> bool:
@@ -579,14 +603,17 @@ class OpenShiftBackend:
             return
         if time.monotonic() < self._refresh_quiet_until:
             return  # the controller just could not answer: a `wait` over many jobs asks once
+        if not _recheck_due(o, now()):
+            return  # asked lately (recorded in the manifest): a status read stays local
         job_id = m.job_id
         try:
             rec: dict[str, Any] = self._with_client(
                 lambda c: c.record(job_id, timeout=_LIVE_RECORD_TIMEOUT_S), job_id)
             ended = JobState(rec.get("state")) in _TERMINAL
-        except Exception as exc:  # noqa: BLE001 — no news; a later read asks again
+        except Exception as exc:  # noqa: BLE001 — no news; asked again after the quiet window
             if not (isinstance(exc, ControllerError) and exc.status == 404):
                 self._refresh_quiet_until = time.monotonic() + _REFRESH_QUIET_S
+            self._releases_checked(job_id, o)  # a record gone (404) has nothing newer either
             return
         theirs = {g.segment: g for g in _releases(rec.get("gpu_release"))}
         idle = ended and not rec.get("active_job") and all(
@@ -612,9 +639,15 @@ class OpenShiftBackend:
         latest = self.store.read_manifest(job_id)
         runtime = latest.openshift or o
         new = [settled(g) for g in runtime.gpu_release]
-        if new != runtime.gpu_release:
-            self.store.update_manifest(
-                job_id, openshift=runtime.model_copy(update={"gpu_release": new}))
+        self.store.update_manifest(job_id, openshift=runtime.model_copy(
+            update={"gpu_release": new, "releases_checked_at": when}))
+
+    def _releases_checked(self, job_id: str, fallback: OpenShiftRuntime) -> None:
+        """Record that the controller was asked about this job's releases just now."""
+        latest = self.store.read_manifest(job_id)
+        runtime = latest.openshift or fallback
+        self.store.update_manifest(
+            job_id, openshift=runtime.model_copy(update={"releases_checked_at": now()}))
 
     def _release_allowance_s(self, job_id: str) -> float:
         """How long a cancelled segment's pod may take to go: the schedule's grace (from the

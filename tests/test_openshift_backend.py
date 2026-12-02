@@ -1928,6 +1928,7 @@ def test_cancel_of_a_term_ignoring_job_is_in_progress_and_later_confirmed(tmp_pa
     fake.records[JID] = _record(JID, "cancelled", segments=1, active_job="lab-x-s1")
     assert b.status(JID) is JobState.cancelled
     assert store.read_manifest(JID).openshift.gpu_release[0].outcome == "in_progress"
+    _age_release_check(store, timedelta(seconds=61))  # a minute later: asked again
     # The pod is gone and the controller confirmed it.
     fake.records[JID] = _record(JID, "cancelled", segments=1, gpu_release=[
         {"segment": 1, "at": T0.isoformat(), "outcome": "confirmed", "detail": "no pods left"}])
@@ -2099,3 +2100,43 @@ def test_a_terminal_read_whose_release_is_unconfirmed_does_not_mark_the_fetch(tm
     fake.records[JID]["active_job"] = None
     b.collect_artifacts(JID, str(store.job_dir(JID)))
     assert store.read_manifest(JID).openshift.outputs_fetched_at is not None
+
+
+def _age_release_check(store: JobStore, by: timedelta) -> None:
+    """Move the job's last release check back by ``by`` (time passing)."""
+    o = store.read_manifest(JID).openshift
+    assert o is not None and o.releases_checked_at is not None
+    store.update_manifest(JID, openshift=o.model_copy(
+        update={"releases_checked_at": o.releases_checked_at - by}))
+
+
+@pytest.mark.parametrize("answer", ["same unknown", "record gone"])
+def test_a_release_the_controller_has_nothing_newer_on_is_not_asked_on_every_read(
+    tmp_path, answer
+):
+    """Task 18 #5: a finished job whose release stays `unknown` on both sides -- or whose record
+    is gone from the controller (404) -- paid a port-forward and a record read on every `lab
+    status`. The check is recorded in the manifest, so separate CLI calls share it: asked again
+    after ten minutes (one minute while a release is still inside its allowance)."""
+    old = datetime.now(UTC) - timedelta(hours=2)
+    rel = GpuRelease(segment=1, at=old, outcome="unknown", detail="pods linger")
+    store, fake, b = _seeded(tmp_path, _ocp_manifest(status=JobState.cancelled).model_copy(
+        update={"openshift": OpenShiftRuntime(namespace=NS, segments=1, gpu_release=[rel])}))
+    if answer == "same unknown":
+        fake.records[JID] = _record(JID, "cancelled", segments=1, active_job="lab-x-s1",
+                                    gpu_release=[{"segment": 1, "at": T0.isoformat(),
+                                                  "outcome": "unknown"}])
+    b.status(JID)
+    assert fake.calls.count("record") == 1
+    assert store.read_manifest(JID).openshift.releases_checked_at is not None
+    fresh = OpenShiftBackend(tmp_path / "runs", tmp_path, client_factory=lambda: fake)
+    fresh.status(JID)  # another `lab status` process: still no call
+    b.status(JID)
+    assert fake.calls.count("record") == 1
+    _age_release_check(store, timedelta(minutes=9))
+    b.status(JID)
+    assert fake.calls.count("record") == 1
+    _age_release_check(store, timedelta(minutes=2))
+    fresh.status(JID)
+    assert fake.calls.count("record") == 2
+    assert store.read_manifest(JID).openshift.gpu_release[0].outcome == "unknown"

@@ -85,7 +85,8 @@ upgrade note.
   kubeconfig no longer reaches that cluster. Older manifests keep using the current context.
   `GpuRelease.outcome` gained `in_progress` (a cancelled segment's pod still inside its grace)
   with an additive `expected_by`; it counts in `gpu_release_problems` only once `expected_by`
-  has passed. An unrecognised outcome still reads `unknown`.
+  has passed. An unrecognised outcome still reads `unknown`. `OpenShiftRuntime.releases_checked_at`
+  (additive) records when a finished job's unsettled releases were last asked about.
   The controller's `GET /v1/jobs/{id}/metrics` answers in pages (`max_points`, default 5000,
   at most 20000; `offset`), adding `truncated` and, when it is true, `next_offset` and
   `next_since_step`; the laptop's client follows them, so `lab metrics`' output is unchanged. An

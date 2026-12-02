@@ -236,7 +236,9 @@ only). An unrecognised outcome reads as `unknown`, never `confirmed`.
   ignoring SIGTERM) gets the schedule's whole grace, so a release not done by then is recorded
   `in_progress` with an `expected_by` (cancel time + grace + 60 s), not as a problem. Later
   `lab status`/`lab wait` reads of the cancelled job ask the controller until its own release
-  confirms it; only past `expected_by` does an unconfirmed one show in `gpu_release_problems`.
+  confirms it -- at most once a minute while inside that allowance, once every ten minutes after
+  (`releases_checked_at`) -- and only past `expected_by` does an unconfirmed one show in
+  `gpu_release_problems`.
   For a job already finished *here* it still asks the controller: if the
   controller's own record is not finished (e.g. `paused`), that record is cancelled too, said on
   stderr; the local verdict does not change. If the controller cannot be asked (10 s), that is
