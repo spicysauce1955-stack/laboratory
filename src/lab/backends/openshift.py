@@ -1,0 +1,545 @@
+"""OpenShift backend: jobs run on a cluster's GPUs only inside the researcher's daily windows.
+
+The laptop never creates a Kubernetes object that runs code. ``submit`` uploads a code bundle and
+an :class:`~lab.openshift.objects.OcpJobSpec` to the in-cluster controller, which starts one
+segment Job per window and pauses/resumes the job across windows; everything else here reads the
+controller's record, logs, metrics and files back through :mod:`lab.openshift.client`.
+
+**State comes from the controller's record** (it already maps the entrypoint's exit code to
+``succeeded``/``failed``/``timed_out``). Each status read copies the record's runtime facts into
+``manifest.openshift``. On a terminal record the outputs are fetched into ``runs/<id>/output/``
+**before** the terminal status is written, so the store's succeeded-transition audit
+(``effective_config.json``) and the success-sentinel check see the files; a fetch that fails
+leaves the job non-terminal for the next read to retry, never a terminal state on missing
+evidence.
+
+**Nothing is billed.** ``CostInfo`` is a real zero (``hourly_basis`` says why), there is no
+machine to tear down (``teardown_status`` stays ``None``, and :func:`lab.core.has_paid_teardown`
+is false), and GPU release is reported per segment in ``manifest.openshift.gpu_release``.
+
+``client_factory`` defaults to :func:`lab.openshift.client.default_client`, looked up **at call
+time**, so ``tests/conftest.py``'s refusal of it holds for every backend a test builds.
+"""
+
+from __future__ import annotations
+
+import math
+import os
+import sys
+import tarfile
+import tempfile
+import time
+from collections.abc import Callable, Iterable
+from datetime import UTC, datetime, timedelta
+from pathlib import Path, PurePosixPath
+from typing import Any
+
+import lab
+from lab._util import atomic_write_text, infer_artifact_type, now, parse_duration
+from lab.backends.local import tail_lines
+from lab.core import LabError
+from lab.manifest import git_work_tree, sha256_file
+from lab.metrics import METRICS_FILE, read_points
+from lab.models import (
+    ArtifactRecord,
+    CostInfo,
+    GpuRelease,
+    JobManifest,
+    JobState,
+    OpenShiftRequest,
+    OpenShiftRuntime,
+)
+from lab.openshift import client as ocp_client
+from lab.openshift.client import ControllerClient, ControllerError, ControllerUnavailable
+from lab.openshift.client import OcpAuthError
+from lab.store import JobStore
+
+HOURLY_BASIS = "openshift internal (not billed)"
+DEFAULT_EXPIRES = "7d"
+#: ``lab fetch --include-checkpoints`` warns above this: every byte crosses the API proxy.
+CHECKPOINT_WARN_BYTES = 5 << 30
+#: A repeated "controller unavailable" for one job is said at most this often per backend.
+_UNAVAILABLE_WARN_EVERY_S = 600.0
+_SAFE_ENV_SUFFIXES = (".example", ".sample", ".template")
+
+_TERMINAL = frozenset(
+    {JobState.succeeded, JobState.failed, JobState.cancelled, JobState.timed_out,
+     JobState.preempted}
+)
+
+
+def is_secret_file(name: str) -> bool:
+    """``.env`` and ``.env.*`` (but not a placeholder ``.env.example``) at any depth: FR-J1 says
+    a secret never reaches a bundle, and the cluster is someone else's machine."""
+    base = PurePosixPath(name).name
+    if base == ".env":
+        return True
+    return base.startswith(".env.") and not base.endswith(_SAFE_ENV_SUFFIXES)
+
+
+def expires_at(text: str | None, *, start: datetime) -> datetime:
+    """``--expires``: a duration from ``start`` (``7d``, ``+36h``) or an ISO instant (UTC if it
+    names no zone). Raises ``ValueError``."""
+    raw = (text or DEFAULT_EXPIRES).strip()
+    rel = raw[1:] if raw.startswith("+") else raw
+    try:
+        secs = parse_duration(rel)
+    except ValueError:
+        secs = None
+    if secs is not None:
+        return start + timedelta(seconds=secs)
+    try:
+        when = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        raise ValueError(
+            f"bad --expires {text!r}: use a duration (7d, +36h) or an ISO time"
+        ) from None
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=UTC)
+    if when <= start:
+        raise ValueError(f"--expires {text!r} is already in the past")
+    return when
+
+
+def _dt(value: Any) -> datetime | None:
+    if not value:
+        return None
+    try:
+        return datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
+def _num(value: Any, default: float = 0.0) -> float:
+    try:
+        out = float(value)
+    except (TypeError, ValueError):
+        return default
+    return out if math.isfinite(out) else default
+
+
+def _opt_int(value: Any) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def _releases(raw: Any) -> list[GpuRelease]:
+    out: list[GpuRelease] = []
+    for item in raw or []:
+        try:
+            out.append(GpuRelease.model_validate(item))
+        except ValueError:
+            continue  # an entry we cannot read is not evidence of anything
+    return out
+
+
+class OpenShiftBackend:
+    name = "openshift"
+
+    def __init__(
+        self,
+        home: Path,
+        repo: Path | None = None,
+        *,
+        client_factory: Callable[[], ControllerClient] | None = None,
+    ) -> None:
+        self.store = JobStore(Path(home))
+        self.repo = Path(repo) if repo else Path.cwd()
+        self._factory = client_factory
+        self._client: ControllerClient | None = None
+        self._unavailable_warned: dict[str, float] = {}
+
+    # ------------------------------------------------------------ the client
+
+    def _ctl(self) -> ControllerClient:
+        if self._client is None:
+            factory = self._factory or ocp_client.default_client
+            self._client = factory()
+        return self._client
+
+    def _with_client(self, call: Callable[[ControllerClient], Any]) -> Any:
+        """``call(client)``. An auth error drops the client (and the cached controller token), so
+        the next call re-reads the kubeconfig: a fresh ``oc login`` mid-wait is picked up."""
+        try:
+            return call(self._ctl())
+        except OcpAuthError:
+            self._client = None
+            ocp_client.forget_token()
+            raise
+
+    # ------------------------------------------------------------ submit
+
+    def submit(self, manifest: JobManifest) -> str:
+        """Bundle the code, upload it, then the spec. Any failure after the manifest exists
+        leaves it ``failed`` with the reason, never stuck ``queued``."""
+        job_id = manifest.job_id
+        try:
+            spec = self._spec(manifest)
+            data = self._bundle(manifest)
+            ctl = self._ctl()
+            ctl.upload_bundle(job_id, data)
+            self._put_spec(ctl, spec)
+        except BaseException as exc:
+            if isinstance(exc, OcpAuthError):
+                self._client = None
+                ocp_client.forget_token()
+            reason = f"openshift submit failed before the controller accepted the job: {exc}"
+            self.store.update_manifest(
+                job_id, only_if_active=True, status=JobState.failed, ended_at=now(),
+                end_reason=reason[:300],
+            )
+            if isinstance(exc, Exception):
+                raise LabError(f"job {job_id}: {reason}") from exc
+            raise  # KeyboardInterrupt and friends: recorded above, then on their way
+        self.store.update_manifest(
+            job_id,
+            openshift=OpenShiftRuntime(namespace=ctl.namespace),
+            cost=CostInfo(hourly_usd=0.0, compute_hourly_usd=0.0, hourly_basis=HOURLY_BASIS),
+        )
+        return job_id
+
+    def _put_spec(self, ctl: ControllerClient, spec: Any) -> None:
+        """PUT the spec. A reply that never came back (the spec may have landed) is settled by
+        reading the job back: present means accepted. Failing it here instead would leave a job
+        on the cluster that nothing on this machine tracks — so when the read-back cannot answer
+        either, the job is also marked cancelled on the cluster (best effort) before it is
+        recorded as failed here, and can then never start."""
+        try:
+            ctl.put_spec(spec)
+        except ControllerError:
+            raise  # a definitive refusal (400/409/412): not accepted
+        except ControllerUnavailable as lost:
+            try:
+                ctl.record(spec.job_id)
+            except ControllerError as absent:
+                if absent.status == 404:
+                    raise lost from None  # definitively not accepted
+                raise ControllerUnavailable(f"{lost}; {self._cancel_in_doubt(spec.job_id)}"
+                                            ) from None
+            except Exception:  # noqa: BLE001 — unreadable: the spec may or may not have landed
+                raise ControllerUnavailable(f"{lost}; {self._cancel_in_doubt(spec.job_id)}"
+                                            ) from None
+
+    def _cancel_in_doubt(self, job_id: str) -> str:
+        try:
+            outcome = ocp_client.cancel_via_api_detailed(job_id).outcome
+        except Exception as exc:  # noqa: BLE001 — best effort; said, never raised
+            return (f"the spec may have reached the controller and the job could not be marked "
+                    f"cancelled ({type(exc).__name__}: {exc}); `lab reconcile` lists it if it runs")
+        return f"the spec may have reached the controller, so the job was marked cancelled there " \
+               f"(release {outcome})"
+
+    def _spec(self, manifest: JobManifest) -> Any:
+        from lab.backends.skypilot import current_project
+        from lab.openshift.gpus import resolve
+        from lab.openshift.objects import OcpJobSpec, runs_dir_hash
+
+        res = manifest.resources
+        req = res.openshift or OpenShiftRequest()
+        timeout = parse_duration(res.timeout)
+        # The experiment contract's env (LAB_SEED, LAB_RUN_ID), as every other backend gives it;
+        # the pod wrapper runs `bash -c "$LAB_COMMAND"`, so an export prefix reaches the whole
+        # command line, compound commands included.
+        command = (
+            f"export LAB_RUN_ID={manifest.job_id} LAB_SEED={int(manifest.run.seed)}; "
+            f"{manifest.run.entrypoint_command}"
+        )
+        return OcpJobSpec(
+            job_id=manifest.job_id,
+            project=current_project() or "",  # R24: always set, "" when unknowable
+            runs_dir_hash=runs_dir_hash(self.store.home),
+            command=command,
+            gpu=resolve(res.accelerators),
+            cpus=res.cpus,
+            memory=res.memory,
+            timeout_s=None if timeout is None else int(math.ceil(timeout)),
+            expires_at=expires_at(req.expires, start=manifest.created_at),
+            mounts=list(req.mounts),
+            secret_env=list(req.secret_env),
+            submitted_at=manifest.created_at,
+            lab_version=lab.__version__,
+        )
+
+    def _bundle(self, manifest: JobManifest) -> bytes:
+        """The code as a tar.gz, with every ``.env`` file left out (FR-J1).
+
+        A git work tree whose root *is* ``self.repo`` is bundled with ``create_bundle`` (the
+        committed tree, plus the dirty diff and untracked files when the manifest recorded a dirty
+        tree), and the commit must still be the one the manifest pinned. Anything else — the
+        extracted tree a pinned ``code_ref`` runs from, which sits *inside* the project's work
+        tree — is tarred as a directory.
+        """
+        from lab.scheduler.bundle import create_bundle
+
+        with tempfile.TemporaryDirectory(prefix="lab-ocp-bundle-") as td:
+            out = Path(td) / "bundle.tar.gz"
+            root = git_work_tree(self.repo)
+            if root is not None and root.resolve() == self.repo.resolve():
+                src, code = create_bundle(self.repo, Path(td) / "src",
+                                          include_dirty=manifest.code.git_dirty)
+                if code.git_commit != manifest.code.git_commit:
+                    raise LabError(
+                        f"HEAD moved during submit ({manifest.code.git_commit[:12]} -> "
+                        f"{code.git_commit[:12]}); retry"
+                    )
+                with tarfile.open(src, "r:gz") as tin, tarfile.open(out, "w:gz") as tout:
+                    for member in tin:
+                        if is_secret_file(member.name):
+                            continue
+                        tout.addfile(member, tin.extractfile(member) if member.isfile() else None)
+            else:
+                with tarfile.open(out, "w:gz") as tout:
+                    tout.add(self.repo, arcname=".",
+                             filter=lambda ti: None if is_secret_file(ti.name) else ti)
+            size = out.stat().st_size
+            if size > ocp_client.MAX_BUNDLE_BYTES:
+                raise LabError(
+                    f"the code bundle is {size / (1 << 20):.0f} MiB; the controller accepts at "
+                    f"most {ocp_client.MAX_BUNDLE_BYTES >> 20} MiB — keep data out of the repo "
+                    "(git-ignore it, or read it from a --mount)"
+                )
+            return out.read_bytes()
+
+    # ------------------------------------------------------------ status
+
+    def _say_unavailable(self, job_id: str, state: JobState, exc: BaseException) -> None:
+        t = time.monotonic()
+        last = self._unavailable_warned.get(job_id)
+        if last is not None and t - last < _UNAVAILABLE_WARN_EVERY_S:
+            return
+        self._unavailable_warned[job_id] = t
+        print(
+            f"[lab] {job_id}: the OpenShift controller is unavailable ({exc}); showing the last "
+            f"recorded state ({state.value})",
+            file=sys.stderr,  # stdout carries only JSON
+        )
+
+    def _runtime(self, m: JobManifest, rec: dict[str, Any]) -> OpenShiftRuntime:
+        base = m.openshift or OpenShiftRuntime(namespace=self._namespace_hint())
+        return base.model_copy(update={
+            "segments": _opt_int(rec.get("segments")) or 0,
+            "run_seconds": _num(rec.get("run_seconds")),
+            "gpu_seconds": _num(rec.get("gpu_seconds")),
+            "paused_reason": rec.get("paused_reason") or None,
+            "next_window_at": _dt(rec.get("next_window_at")),
+            "checkpoint_bytes": _opt_int(rec.get("last_checkpoint_bytes")),
+            "volume_free_bytes": _opt_int(rec.get("volume_free_bytes")),
+            "gpu_release": _releases(rec.get("gpu_release")),
+        })
+
+    def _namespace_hint(self) -> str:
+        if self._client is not None:
+            return self._client.namespace
+        return (os.environ.get("LAB_OCP_NAMESPACE") or "").strip()
+
+    def status(self, job_id: str) -> JobState:
+        m = self.store.read_manifest(job_id)
+        if m.status in _TERMINAL:
+            return m.status
+        try:
+            rec: dict[str, Any] = self._with_client(lambda c: c.record(job_id))
+        except ControllerUnavailable as exc:
+            self._say_unavailable(job_id, m.status, exc)
+            return m.status
+        runtime = self._runtime(m, rec)
+        started = m.started_at or _dt(rec.get("started_at"))
+        try:
+            state: JobState | None = JobState(rec.get("state"))
+        except ValueError:
+            state = None  # a newer controller's state: keep ours, which is non-terminal
+        if state is None or state not in _TERMINAL:
+            update: dict[str, Any] = {"openshift": runtime, "started_at": started}
+            if state is not None:
+                update["status"] = state
+            return self.store.update_manifest(job_id, **update).status
+        return self._finish(m, rec, state, runtime, started)
+
+    def _finish(
+        self,
+        m: JobManifest,
+        rec: dict[str, Any],
+        state: JobState,
+        runtime: OpenShiftRuntime,
+        started: datetime | None,
+    ) -> JobState:
+        """Outputs first, then the terminal status (see the module docstring)."""
+        from lab.backends.skypilot import confirm_success, promote_timeout
+
+        job_id = m.job_id
+        try:
+            self.collect_artifacts(job_id, str(self.store.job_dir(job_id)))
+        except OcpAuthError:
+            raise
+        except Exception as exc:  # noqa: BLE001 — not terminal until the evidence is here
+            print(
+                f"[lab] {job_id}: finished on the cluster as {state.value}, but its outputs could "
+                f"not be fetched yet ({type(exc).__name__}: {exc}); the next status read retries",
+                file=sys.stderr,
+            )
+            return self.store.update_manifest(job_id, openshift=runtime,
+                                              started_at=started).status
+        out = self.store.output_dir(job_id)
+        final = confirm_success(promote_timeout(state, out), out)
+        end_reason = rec.get("end_reason") or None
+        if state is JobState.succeeded and final is JobState.failed:
+            end_reason = (
+                "the controller reported success, but the run's success sentinel (.lab_success) "
+                "was not among its outputs"
+            )
+        run_s = _num(rec.get("run_seconds"))
+        return self.store.update_manifest(
+            job_id,
+            status=final,
+            ended_at=_dt(rec.get("ended_at")) or now(),
+            exit_code=_opt_int(rec.get("exit_code")),
+            end_reason=end_reason,
+            started_at=started,
+            openshift=runtime,
+            cost=CostInfo(
+                duration_seconds=run_s, hourly_usd=0.0, compute_hourly_usd=0.0,
+                hourly_basis=HOURLY_BASIS, estimated_usd=0.0, actual_usd=0.0,
+            ),
+        ).status
+
+    # ------------------------------------------------------------ logs / metrics
+
+    def tail_logs(
+        self, job_id: str, tail: int | None = None, follow: bool = False
+    ) -> Iterable[str]:
+        if tail is not None and tail <= 0:
+            return []
+        m = self.store.read_manifest(job_id)
+        local = self.store.logs_path(job_id)
+        if m.status in _TERMINAL and local.exists() and local.stat().st_size > 0:
+            return tail_lines(local, tail)
+        lines: list[str] = self._with_client(lambda c: c.logs(job_id, tail))
+        return lines
+
+    def read_metrics(
+        self, job_id: str, names: Iterable[str] | None = None, since_step: int | None = None
+    ) -> list[dict[str, Any]]:
+        m = self.store.read_manifest(job_id)
+        local = self.store.output_dir(job_id) / METRICS_FILE
+        if m.status in _TERMINAL and local.exists():
+            return read_points(local, names=names, since_step=since_step)
+        wanted = list(names) if names is not None else None
+        points: list[dict[str, Any]] = self._with_client(
+            lambda c: c.metrics(job_id, wanted, since_step)
+        )
+        return points
+
+    # ------------------------------------------------------------ cancel
+
+    def cancel(self, job_id: str) -> JobState:
+        """Mark the job cancelled on the cluster and free its GPUs through the Kubernetes API
+        (works with the controller down), then record ``cancelled`` plus a :class:`GpuRelease`
+        for the segment that was live. If the cluster refuses the cancel, the job is left as it
+        was and the error propagates."""
+        m = self.store.read_manifest(job_id)
+        if m.status in _TERMINAL:
+            return m.status
+        result = ocp_client.cancel_via_api_detailed(job_id)
+        runtime = m.openshift or OpenShiftRuntime(namespace=self._namespace_hint())
+        release = GpuRelease(segment=runtime.segments, at=now(), outcome=result.outcome,
+                             detail=f"cancel: {result.detail}"[:1000])
+        runtime = runtime.model_copy(update={"gpu_release": [*runtime.gpu_release, release]})
+        return self.store.update_manifest(
+            job_id, status=JobState.cancelled, ended_at=now(), end_reason="cancelled by user",
+            openshift=runtime,
+        ).status
+
+    # ------------------------------------------------------------ artifacts
+
+    def collect_artifacts(
+        self, job_id: str, dest: str, *, include_checkpoints: bool = False
+    ) -> list[ArtifactRecord]:
+        """Download ``run/`` into ``runs/<id>/output/`` (and, opted in, ``checkpoint/`` into
+        ``runs/<id>/checkpoint/``) plus the log, verify each file's sha256, and record the
+        artifacts.
+
+        A terminal job whose outputs were already fetched (its terminal transition does that) is
+        answered from the local copy without a round trip, unless checkpoints are asked for.
+        A file that is already here with the listed sha256 is not downloaded again.
+        """
+        m = self.store.read_manifest(job_id)
+        out = self.store.output_dir(job_id)
+        have_local = out.exists() and any(out.iterdir())
+        if not (m.status in _TERMINAL and have_local and not include_checkpoints):
+            self._download_all(job_id, include_checkpoints=include_checkpoints)
+        return self._record_artifacts(job_id)
+
+    def _download_all(self, job_id: str, *, include_checkpoints: bool) -> None:
+        listing: list[dict[str, Any]] = self._with_client(
+            lambda c: c.files(job_id, include_checkpoints)
+        )
+        ckpt_bytes = sum(int(f.get("bytes") or 0) for f in listing
+                         if str(f.get("path", "")).startswith("checkpoint/"))
+        if include_checkpoints and ckpt_bytes > CHECKPOINT_WARN_BYTES:
+            print(
+                f"[lab] {job_id}: fetching {ckpt_bytes / (1 << 30):.1f} GiB of checkpoint files "
+                "through the Kubernetes API proxy — this can take a long time",
+                file=sys.stderr,
+            )
+        job_dir = self.store.job_dir(job_id)
+        for entry in listing:
+            dest = self._local_path(job_dir, str(entry.get("path", "")))
+            if dest is None:
+                continue
+            want = str(entry.get("sha256") or "")
+            if dest.is_file() and want and sha256_file(dest) == want:
+                continue
+            self._download_one(job_id, str(entry["path"]), dest, want)
+        lines: list[str] = self._with_client(lambda c: c.logs(job_id, None))
+        if lines:
+            atomic_write_text(self.store.logs_path(job_id), "\n".join(lines) + "\n")
+
+    @staticmethod
+    def _local_path(job_dir: Path, remote: str) -> Path | None:
+        """``run/x`` -> ``output/x``; ``checkpoint/x`` -> ``checkpoint/x``; anything else, or a
+        path that would leave its directory, is skipped."""
+        parts = PurePosixPath(remote).parts
+        if len(parts) < 2 or any(p in ("", ".", "..") for p in parts) or remote.startswith("/"):
+            return None
+        top = {"run": "output", "checkpoint": "checkpoint"}.get(parts[0])
+        if top is None:
+            return None
+        return job_dir.joinpath(top, *parts[1:])
+
+    def _download_one(self, job_id: str, remote: str, dest: Path, want: str) -> None:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        for _attempt in (1, 2):
+            fd, tmp_name = tempfile.mkstemp(dir=dest.parent, prefix=f".{dest.name}.",
+                                            suffix=".part")
+            os.close(fd)
+            tmp = Path(tmp_name)
+            try:
+                self._with_client(lambda c: c.download(job_id, remote, tmp))
+                got = sha256_file(tmp)
+                if not want or got == want:
+                    os.replace(tmp, dest)
+                    return
+            finally:
+                if tmp.exists():
+                    tmp.unlink()
+        raise LabError(
+            f"{job_id}: {remote} arrived with a different sha256 than the controller listed, "
+            "twice; not kept (run `lab fetch` again)"
+        )
+
+    def _record_artifacts(self, job_id: str) -> list[ArtifactRecord]:
+        job_dir = self.store.job_dir(job_id)
+        records: list[ArtifactRecord] = []
+        for base, prefix in ((self.store.output_dir(job_id), ""),
+                             (job_dir / "checkpoint", "checkpoint/")):
+            if not base.is_dir():
+                continue
+            for f in sorted(base.rglob("*")):
+                if not f.is_file() or f.name.startswith("."):  # sentinels, partial downloads
+                    continue
+                rel = prefix + f.relative_to(base).as_posix()
+                kind = "checkpoint" if prefix else infer_artifact_type(rel)
+                records.append(ArtifactRecord(
+                    name=rel, type=kind,  # type: ignore[arg-type]
+                    path=str(f), sha256=sha256_file(f), bytes=f.stat().st_size,
+                ))
+        self.store.update_manifest(job_id, artifacts=records)
+        return records

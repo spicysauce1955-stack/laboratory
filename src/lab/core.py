@@ -59,6 +59,7 @@ from lab.models import (
     JobManifest,
     JobSpec,
     JobState,
+    OpenShiftRequest,
     ResourceRequest,
     RunSpec,
     SweepCell,
@@ -538,6 +539,9 @@ def build_sweep_point_spec(
 
 SUPPORTED_CLOUDS: tuple[str, ...] = ("vast", "do", "gcp")
 
+# `lab wait` repeats an OpenShift login-expiry warning at most this often per job.
+_AUTH_WARN_EVERY_S = 600.0
+
 # How long a non-terminal skypilot job may lack a live supervisor pid before `reconcile` stops
 # treating its cluster as protected (covers the submit->runtime-write race on fresh jobs).
 UNSUPERVISED_GRACE_S = 300.0
@@ -556,7 +560,22 @@ default_disk_gb = placement.effective_disk_gb
 
 # Every name `build_backend` maps; `cpu` is resolve_backend_profile's sugar over skypilot. Exact,
 # case-sensitive names: `Local` is a typo, not a spelling of `local`.
-SUPPORTED_BACKENDS: tuple[str, ...] = ("local", "skypilot", "cpu")
+SUPPORTED_BACKENDS: tuple[str, ...] = ("local", "skypilot", "cpu", "openshift")
+
+# Cloud/placement fields that mean nothing on an internal OpenShift cluster, with the flag each
+# one is spelled as — a refused flag must be named, or the caller cannot tell what to drop.
+_OPENSHIFT_REFUSED: tuple[tuple[str, str], ...] = (
+    ("cloud", "--cloud"),
+    ("region", "--region"),
+    ("zone", "--zone"),
+    ("use_spot", "--spot"),
+    ("max_hourly_usd", "--price-cap"),
+    ("price_cap_strict", "--price-cap-strict"),
+    ("accelerator_pool", "--accelerator-pool"),
+    ("max_launch_attempts", "--max-launch-attempts"),
+    ("provision_timeout", "--provision-timeout"),
+    ("disk_size", "--disk-size"),
+)
 
 
 def validate_backend(name: str) -> str:
@@ -615,6 +634,14 @@ def resolve_backend_profile(
     spot job's bill. Pure; no I/O. An unknown ``backend`` is refused (:func:`validate_backend`).
     """
     validate_backend(backend)
+    if backend == "openshift":
+        return backend, _resolve_openshift_profile(resources)
+    req = resources.openshift
+    if req is not None and (req.mounts or req.secret_env or req.expires):
+        raise LabError(
+            "--mount, --secret-env and --expires are --backend openshift options; drop them, "
+            f"or use --backend openshift (got --backend {backend})"
+        )
     validate_cloud(resources.cloud)
     validate_durations(resources)
     if backend != "cpu":
@@ -636,6 +663,101 @@ def resolve_backend_profile(
         update["use_spot"] = False
         update["spot_fallback"] = False
     return "skypilot", resources.model_copy(update=update)
+
+
+def _resolve_openshift_profile(resources: ResourceRequest) -> ResourceRequest:
+    """The ``openshift`` profile: refuse what cannot apply, validate what can, default
+    ``--expires`` to 7 days. Pure; no cluster call (``lab doctor`` checks the cluster).
+
+    ``--accelerators`` is optional: without it the job is CPU-only (still windowed). ``--gpus``
+    alone is refused rather than guessed at — a GPU count without a model names nothing the
+    cluster can schedule.
+    """
+    from lab.backends.openshift import DEFAULT_EXPIRES, expires_at
+    from lab.openshift import gpus
+    from lab.openshift.objects import _DNS1123, _k8s_memory, parse_mount
+
+    for field, flag in _OPENSHIFT_REFUSED:
+        value = getattr(resources, field)
+        if value not in (None, False):
+            raise LabError(
+                f"{flag} does not apply to --backend openshift (an internal cluster: no cloud, "
+                f"placement, price or disk to choose); drop {flag}"
+            )
+    validate_durations(resources)
+    try:
+        choice = gpus.resolve(resources.accelerators)
+    except ValueError as e:
+        raise LabError(f"--accelerators: {e}") from e
+    if resources.gpus is not None:
+        if not resources.accelerators:
+            raise LabError(
+                "--gpus without a GPU model: name the model: --accelerators H100:N "
+                "(no --accelerators at all runs a CPU-only job)"
+            )
+        if resources.gpus != choice.count:
+            raise LabError(
+                f"--gpus {resources.gpus} disagrees with --accelerators "
+                f"{resources.accelerators}; drop --gpus (the count goes in --accelerators)"
+            )
+    if resources.memory is not None:
+        try:
+            _k8s_memory(resources.memory)
+        except ValueError as e:
+            raise LabError(f"--memory: {e}") from e
+    req = resources.openshift or OpenShiftRequest()
+    paths: set[str] = set()
+    for text in req.mounts:
+        try:
+            _pvc, path, _ro = parse_mount(text)
+        except ValueError as e:
+            raise LabError(f"--mount: {e}") from e
+        if path in paths:
+            raise LabError(f"--mount: two mounts resolve to the same path {path!r}")
+        paths.add(path)
+    for name in req.secret_env:
+        if len(name) > 253 or not _DNS1123.fullmatch(name):
+            raise LabError(
+                f"--secret-env {name!r} is not a Secret name (lowercase letters, digits, '-' "
+                "and '.'); pass the Secret's name, never its value"
+            )
+    expires = req.expires or DEFAULT_EXPIRES
+    try:
+        expires_at(expires, start=now())
+    except ValueError as e:
+        raise LabError(str(e)) from e
+    return resources.model_copy(update={"openshift": req.model_copy(update={"expires": expires})})
+
+
+def openshift_request(
+    mounts: Iterable[str] | None, secret_env: Iterable[str] | None, expires: str | None
+) -> OpenShiftRequest | None:
+    """The submit/sweep ``--mount``/``--secret-env``/``--expires`` options as a request, or
+    ``None`` when none was given (shared by both shells, so they cannot drift)."""
+    m, s = list(mounts or []), list(secret_env or [])
+    if not m and not s and expires is None:
+        return None
+    return OpenShiftRequest(mounts=m, secret_env=s, expires=expires)
+
+
+def refuse_register_backend(backend: str | None) -> None:
+    """``lab register`` / ``register-sweep`` take no backend: the scheduler host launches every
+    registration with its own. The option exists so ``--backend openshift`` gets an answer that
+    says what to do instead (R6): an OpenShift job already waits for its GPU window on the
+    cluster, and the scheduler host cannot reach the cluster anyway."""
+    if backend is None:
+        return
+    if backend == "openshift":
+        raise LabError(
+            "--backend openshift cannot be registered for later: run `lab submit --backend "
+            "openshift` now instead — the job already waits on the cluster for its GPU window "
+            "(and the deferred queue's scheduler host cannot reach the cluster)"
+        )
+    validate_backend(backend)
+    raise LabError(
+        f"registrations take no --backend (got {backend!r}): the scheduler host launches every "
+        "registration with its own backend; pick the cloud with --cloud"
+    )
 
 
 def _vast_price_feed() -> Any | None:
@@ -725,7 +847,9 @@ class Lab:
             return
         from lab.doctor import format_report, preflight
 
-        blocking = preflight(spec.resources.cloud, spec.resources, home=self.home)
+        # An OpenShift job has no cloud: its checks are the cluster's (login, schedule, GPUs).
+        where = "openshift" if self.backend.name == "openshift" else spec.resources.cloud
+        blocking = preflight(where, spec.resources, home=self.home)
         if not blocking:
             return
         raise LabError(
@@ -1520,9 +1644,32 @@ class Lab:
         """The bounded payload `lab metrics` and the MCP `metrics` tool both return (FR-D2):
         ``{series, max_points, truncated}`` — see :func:`lab.metrics.series_view`. Reads the
         same ``output/metrics.jsonl`` every backend's ``read_metrics`` reads, but from the end,
-        so a capped read or a ``since_step`` poll does not parse the whole file."""
+        so a capped read or a ``since_step`` poll does not parse the whole file.
+
+        A live OpenShift job's metrics are on the cluster until its outputs are fetched, so they
+        are read through its backend (the controller filters ``names``/``since_step``) and then
+        shaped by the very same :func:`series_view`."""
+        path = self.store.output_dir(job_id) / METRICS_FILE
+        try:
+            m: JobManifest | None = self.manifest(job_id)
+        except FileNotFoundError:
+            m = None
+        if m is not None and m.backend.provisioner == "openshift" and (
+            m.status not in _TERMINAL_STATES or not path.exists()
+        ):
+            wanted = list(names) if names is not None else None
+            points = self._backend_for("openshift").read_metrics(
+                job_id, names=wanted, since_step=since_step
+            )
+            with tempfile.TemporaryDirectory(prefix="lab-metrics-") as td:
+                live = Path(td) / METRICS_FILE
+                live.write_text("".join(json.dumps(p) + "\n" for p in points))
+                return series_view(
+                    live, names=wanted, since_step=since_step, max_points=max_points,
+                    downsample=downsample,
+                )
         return series_view(
-            self.store.output_dir(job_id) / METRICS_FILE,
+            path,
             names=names,
             since_step=since_step,
             max_points=max_points,
@@ -1532,12 +1679,31 @@ class Lab:
     def cancel(self, job_id: str) -> JobState:
         return self.backend.cancel(job_id)
 
-    def fetch_artifacts(self, job_id: str, dest: str | None = None) -> list[ArtifactRecord]:
+    def fetch_artifacts(
+        self, job_id: str, dest: str | None = None, *, include_checkpoints: bool = False
+    ) -> list[ArtifactRecord]:
+        """Collect a job's outputs into ``runs/<job_id>/`` (FR-E2).
+
+        ``include_checkpoints`` is OpenShift-only (its ``checkpoint/`` stays on the cluster's
+        volume unless asked for); any other backend refuses it rather than silently ignoring it.
+        """
+        target = dest or str(self.store.job_dir(job_id))
+        if include_checkpoints:
+            from lab.backends.openshift import OpenShiftBackend
+
+            provisioner = self.manifest(job_id).backend.provisioner
+            backend = self._backend_for(provisioner)
+            if not isinstance(backend, OpenShiftBackend):
+                raise LabError(
+                    f"--include-checkpoints is for --backend openshift jobs; {job_id} ran on "
+                    f"{provisioner!r}, whose outputs (checkpoints included) are all fetched anyway"
+                )
+            return backend.collect_artifacts(job_id, target, include_checkpoints=True)
         out = self.store.output_dir(job_id)
         has_local = out.exists() and any(out.iterdir())
         if not has_local and r2_enabled():  # local copy gone — pull the durable copy from R2
             self._r2_fallback(job_id, out)
-        return self.backend.collect_artifacts(job_id, dest or str(self.store.job_dir(job_id)))
+        return self.backend.collect_artifacts(job_id, target)
 
     def _r2_fallback(self, job_id: str, out: Path) -> None:
         """Best-effort recovery of a job's outputs from R2 when the local copy is missing.
@@ -1553,7 +1719,9 @@ class Lab:
         then there *is* something to fetch, whoever launched it.
         """
         manifest = self.store.read_manifest(job_id)
-        local = manifest.backend.provisioner == "local"
+        # Neither a local nor an OpenShift job uploads to R2 (the cluster cannot reach it): its
+        # only copy is this machine's, or the cluster volume its own backend fetches from.
+        local = manifest.backend.provisioner in ("local", "openshift")
         if local and not manifest.artifacts_uri:
             return
         try:
@@ -1817,6 +1985,10 @@ class Lab:
             if manifest.status in _TERMINAL_STATES:
                 continue
             supervised = "n/a"
+            if manifest.backend.provisioner == "openshift":
+                # No process on this machine supervises it: the in-cluster controller does, and
+                # it keeps going (and enforces the windows) with this laptop closed.
+                supervised = "cluster"
             # A local job's runner is its supervisor just as a skypilot job's is: when it dies,
             # nothing enforces the wall-clock cap and nothing will record a verdict. `ps` used to
             # check skypilot only, so such a job read `running`/`n/a`. Read-only here, as for
@@ -2984,6 +3156,8 @@ class Lab:
         (``FileNotFoundError``), so an id neither the store nor the mirror knows still fails loudly
         instead of hanging until the deadline.
         """
+        from lab.openshift.client import OcpAuthError  # no kubernetes import; just the type
+
         deadline = time.monotonic() + timeout if timeout is not None else None
         pending = list(job_ids)
         effective_interval = interval
@@ -2991,6 +3165,7 @@ class Lab:
         first_poll = True
         last_seen: dict[str, JobManifest] = {}  # freshest manifest ever resolved, per job
         unreadable: set[str] = set()  # jobs currently degraded (warned about once each)
+        auth_warned_at: dict[str, float] = {}  # OpenShift login expiries, warned per job
         while pending:
             still_pending: list[str] = []
             tripwire = False
@@ -3001,6 +3176,21 @@ class Lab:
                 # finalizing write), so the extra manifest read the callback used to make is gone.
                 try:
                     m, mirrored = self._resolve_manifest(j, refresh=True)
+                except OcpAuthError as e:
+                    # An `oc login` token expiring mid-wait (Review Focus #5) is "no news yet",
+                    # exactly like a mirror blip: the wait must neither exit early nor report a
+                    # state it did not see. The job's recorded state stands (the refresh raised
+                    # before writing anything), and the warning repeats at most every 10 min.
+                    events.note("wait.openshift_auth", job_id=j, error=str(e))
+                    t = time.monotonic()
+                    if t - auth_warned_at.get(j, -math.inf) >= _AUTH_WARN_EVERY_S:
+                        auth_warned_at[j] = t
+                        print(
+                            f"[lab] {j}: {e} — still waiting; its state is refreshed again as "
+                            "soon as the cluster accepts the login",
+                            file=sys.stderr,  # stdout carries only JSON, which callers parse
+                        )
+                    m, mirrored = self.manifest(j), False
                 except (MirrorReadError, FileNotFoundError) as e:
                     if isinstance(e, FileNotFoundError) and first_poll:
                         raise  # an id in neither place is a caller error, not a hiccup
@@ -3098,6 +3288,10 @@ def build_backend(name: str, *, home: Path, repo: Path) -> Backend:
         from lab.backends.skypilot import SkyPilotBackend  # optional extra; import lazily
 
         return SkyPilotBackend(home=home, repo=repo)
+    if name == "openshift":
+        from lab.backends.openshift import OpenShiftBackend  # kubernetes stays lazy inside
+
+        return OpenShiftBackend(home=home, repo=repo)
     return LocalBackend(home=home, repo=repo)
 
 

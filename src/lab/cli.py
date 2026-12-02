@@ -36,7 +36,9 @@ from lab.core import (
     default_lab,
     default_disk_gb,
     job_status_view,
+    openshift_request,
     orphan_key,
+    refuse_register_backend,
     resolve_backend_profile,
 )
 from lab.env import load_lab_env
@@ -431,7 +433,7 @@ def _parse_grid(items: list[str]) -> dict[str, list[str]]:
 @app.command()
 def submit(
     command: str = typer.Option(..., "--command", "-c", help="entrypoint, e.g. 'python experiments/x.py'"),
-    backend: str = typer.Option("local", "--backend", help="local | skypilot | cpu"),
+    backend: str = typer.Option("local", "--backend", help="local | skypilot | cpu | openshift"),
     cloud: str | None = typer.Option(None, "--cloud", help="vast | do | gcp (default vast; --backend cpu defaults to do)"),
     cache: bool = typer.Option(False, "--cache", help="reuse a prior succeeded identical job (FR-B5)"),
     seed: int | None = typer.Option(None, help="explicit seed (recorded in the manifest)"),
@@ -470,6 +472,20 @@ def submit(
         False, "--allow-unknown-config",
         help="don't fail the job when the entrypoint reports it ignored some config keys",
     ),
+    mount: list[str] = typer.Option(
+        None, "--mount",
+        help="openshift: mount an existing PVC into the job, PVC:/abs/path[:ro] (repeatable)",
+    ),
+    secret_env: list[str] = typer.Option(
+        None, "--secret-env",
+        help="openshift: expose a Kubernetes Secret's keys as env vars, by Secret NAME "
+        "(repeatable; the values never leave the cluster)",
+    ),
+    expires: str | None = typer.Option(
+        None, "--expires",
+        help="openshift: fail the job if it has not finished by then — a duration from submit "
+        "(7d, +36h) or an ISO time (default 7d)",
+    ),
 ) -> None:
     """Submit a job without blocking; prints {job_id, cached, status} (FR-A1).
 
@@ -485,6 +501,7 @@ def submit(
         accelerator_pool=accelerator_pool, max_launch_attempts=max_launch_attempts,
         timeout=timeout, provision_timeout=provision_timeout, use_spot=spot,
         spot_fallback=not no_fallback,
+        openshift=openshift_request(mount, secret_env, expires),
     )
     try:
         provisioner, resources = resolve_backend_profile(backend, resources)
@@ -549,7 +566,7 @@ def confirm(
 def sweep(
     command: str = typer.Option(..., "--command", "-c", help="entrypoint, e.g. 'python experiments/x.py'"),
     grid: list[str] = typer.Option([], "--grid", "-g", help="key=v1,v2,... (repeatable; optional when --seeds is given)"),
-    backend: str = typer.Option("local", "--backend", help="local | skypilot | cpu"),
+    backend: str = typer.Option("local", "--backend", help="local | skypilot | cpu | openshift"),
     cloud: str | None = typer.Option(None, "--cloud", help="vast | do | gcp (default vast; --backend cpu defaults to do)"),
     seed: int | None = typer.Option(None),
     cpus: int | None = typer.Option(None),
@@ -585,6 +602,20 @@ def sweep(
         False, "--allow-unknown-config",
         help="don't fail jobs when the entrypoint reports it ignored some config keys",
     ),
+    mount: list[str] = typer.Option(
+        None, "--mount",
+        help="openshift: mount an existing PVC into the job, PVC:/abs/path[:ro] (repeatable)",
+    ),
+    secret_env: list[str] = typer.Option(
+        None, "--secret-env",
+        help="openshift: expose a Kubernetes Secret's keys as env vars, by Secret NAME "
+        "(repeatable; the values never leave the cluster)",
+    ),
+    expires: str | None = typer.Option(
+        None, "--expires",
+        help="openshift: fail the job if it has not finished by then — a duration from submit "
+        "(7d, +36h) or an ISO time (default 7d)",
+    ),
 ) -> None:
     """Submit a parameter-grid sweep: one job per point under a sweep_id (FR-A5). A seeds-only
     sweep (no --grid) is one cell sharded over --seeds."""
@@ -595,6 +626,7 @@ def sweep(
         accelerator_pool=accelerator_pool, max_launch_attempts=max_launch_attempts,
         timeout=timeout, provision_timeout=provision_timeout, use_spot=spot,
         spot_fallback=not no_fallback,
+        openshift=openshift_request(mount, secret_env, expires),
     )
     try:
         provisioner, resources = resolve_backend_profile(backend, resources)
@@ -766,13 +798,22 @@ def status(job_id: str) -> None:
         msg = f"unknown job id {job_id!r}"
         _emit({"error": msg})
         _fail(2, msg)
+    except LabError as e:  # e.g. an expired OpenShift login: "log in again: oc login"
+        _emit({"error": str(e)})
+        typer.echo(f"lab status: {e}", err=True)
+        _fail(1, e)
 
 
 @app.command()
 def logs(job_id: str, tail: int = typer.Option(100, help="last N lines (0 = none)")) -> None:
     """Tail a job's logs (FR-D1); scheduler-launched jobs fall back to the mirrored manifest
     (spec §4.3), same as `lab status`."""
-    for line in _lab_for_mirrored_or_fail(job_id).logs(job_id, tail=tail):
+    try:
+        lines = _lab_for_mirrored_or_fail(job_id).logs(job_id, tail=tail)
+    except LabError as e:  # e.g. an OpenShift controller that cannot be reached
+        typer.echo(f"lab logs: {e}", err=True)
+        _fail(1, e)
+    for line in lines:
         typer.echo(line)
 
 
@@ -1026,16 +1067,26 @@ def metrics(
     `truncated` names every series that had more ({returned, omitted}). Poll with --since-step
     for what's new; --downsample for the shape of a whole run; --max-points 0 for everything.
     """
-    _emit(
-        _lab_for_mirrored_or_fail(job_id).metrics_view(
+    try:
+        view = _lab_for_mirrored_or_fail(job_id).metrics_view(
             job_id, names=name or None, since_step=since_step,
             max_points=max_points, downsample=downsample,
         )
-    )
+    except LabError as e:  # e.g. an OpenShift controller that cannot be reached
+        _emit({"error": str(e)})
+        _fail(1, e)
+    _emit(view)
 
 
 @app.command()
-def fetch(job_id: str) -> None:
+def fetch(
+    job_id: str,
+    include_checkpoints: bool = typer.Option(
+        False, "--include-checkpoints",
+        help="openshift: also copy the job's checkpoint/ (warns above 5 GiB: it crosses the "
+        "Kubernetes API proxy)",
+    ),
+) -> None:
     """Collect artifacts into runs/<job_id>/; prints local paths (FR-E2). Artifacts live in R2
     regardless of which machine ran the job, so scheduler-launched jobs fall back to the
     mirrored manifest (spec §4.3), same as `lab status`.
@@ -1050,7 +1101,13 @@ def fetch(job_id: str) -> None:
     unsupervised-job pass start treating this job as locally supervised; see
     `_lab_for_mirrored`) into the real `runs/<job_id>/output/` before the paths are reported.
     """
-    arts = _lab_for_mirrored_or_fail(job_id).fetch_artifacts(job_id)
+    try:
+        arts = _lab_for_mirrored_or_fail(job_id).fetch_artifacts(
+            job_id, include_checkpoints=include_checkpoints
+        )
+    except LabError as e:  # --include-checkpoints off openshift; an unreachable controller
+        _emit({"error": str(e)})
+        _fail(1, e)
     real_runs = (repo_root() / "runs").resolve()
     real_out = real_runs / job_id / "output"
     local_paths: list[str] = []
@@ -1085,7 +1142,12 @@ def cancel(job_id: str) -> None:
         msg = _cancel_redirect_message(job_id)
         _emit({"error": msg})
         _fail(2, msg)
-    _emit({"job_id": job_id, "state": the_lab.cancel(job_id).value})
+    try:
+        state = the_lab.cancel(job_id)
+    except LabError as e:  # e.g. the cluster refused the cancel: the job was left as it was
+        _emit({"error": str(e)})
+        _fail(1, e)
+    _emit({"job_id": job_id, "state": state.value})
 
 
 def _cancel_redirect_message(job_id: str) -> str:
@@ -1620,6 +1682,12 @@ def register(
         None, "--after", help="reg_id(s) that must succeed first (repeatable)"
     ),
     hold: bool = typer.Option(False, "--hold", help="register held; release with `lab queue release`"),
+    backend: str | None = typer.Option(
+        None, "--backend",
+        help="not a choice here: the scheduler host launches registrations with its own "
+        "backend. `openshift` is refused — `lab submit --backend openshift` already waits for "
+        "the GPU window",
+    ),
     spot: bool = typer.Option(False, "--spot", help="use spot/interruptible instances (skypilot)"),
     no_fallback: bool = typer.Option(
         False, "--no-fallback", "--spot-only",
@@ -1627,6 +1695,11 @@ def register(
     ),
 ) -> None:
     """Register a deferred job; the scheduler launches it when all triggers hold (spec §6)."""
+    try:
+        refuse_register_backend(backend)
+    except LabError as e:  # R6: an OpenShift job waits for its window on the cluster
+        _emit({"error": str(e)})
+        _fail(1, e)
     if accelerators and timeout is None:
         msg = "--timeout is required for GPU registrations (it is the cost bound)"
         _emit({"error": msg})
@@ -1741,8 +1814,19 @@ def register_sweep(
         False, "--no-fallback", "--spot-only",
         help="with --spot, do NOT fall back to on-demand if spot is scarce (wait/skip instead)",
     ),
+    backend: str | None = typer.Option(
+        None, "--backend",
+        help="not a choice here: the scheduler host launches registrations with its own "
+        "backend. `openshift` is refused — `lab submit --backend openshift` already waits for "
+        "the GPU window",
+    ),
 ) -> None:
     """Register a grid as N deferred points sharing one sweep_id + ceiling; the scheduler paces them."""
+    try:
+        refuse_register_backend(backend)
+    except LabError as e:  # R6: an OpenShift job waits for its window on the cluster
+        _emit({"error": str(e)})
+        _fail(1, e)
     if accelerators and timeout is None:
         msg = "--timeout is required for GPU registrations (it is the cost bound)"
         _emit({"error": msg})

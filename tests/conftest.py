@@ -84,10 +84,14 @@ def pytest_configure(config: pytest.Config) -> None:
 
     _sp._get_do_client = _no_real_client  # type: ignore[assignment]
     _sp._get_vast_client = _no_real_client  # type: ignore[assignment]
+    from lab.openshift import client as _ocp_client
     from lab.openshift import kube as _kube
 
     _kube.real_kube_ops = _no_real_client  # type: ignore[assignment]
     _kube.api_client = _no_real_client  # type: ignore[assignment]
+    _ocp_client.default_client = _no_real_client  # type: ignore[assignment]
+    _ocp_client.cancel_via_api = _no_real_client  # type: ignore[assignment]
+    _ocp_client.cancel_via_api_detailed = _no_real_client  # type: ignore[assignment]
     _real_r2_init = _R2Store.__init__
 
     def _r2_fakes_only(self, endpoint, bucket="lab-artifacts", client=None):  # type: ignore[no-untyped-def]
@@ -169,6 +173,18 @@ def _no_real_cloud_clients(monkeypatch):
 
     monkeypatch.setattr("lab.openshift.kube.real_kube_ops", _refuse_kube)
     monkeypatch.setattr("lab.openshift.kube.api_client", _refuse_kube)
+
+    def _refuse_controller(*a, **k):
+        # The laptop's controller client and its Kubernetes-API cancel: a backend a test builds
+        # without a `client_factory` must not reach the developer's logged-in cluster.
+        raise AssertionError(
+            "a test tried to reach a real OpenShift controller — pass a FakeControllerClient "
+            "as client_factory, or monkeypatch lab.openshift.client.default_client"
+        )
+
+    monkeypatch.setattr("lab.openshift.client.default_client", _refuse_controller)
+    monkeypatch.setattr("lab.openshift.client.cancel_via_api", _refuse_controller)
+    monkeypatch.setattr("lab.openshift.client.cancel_via_api_detailed", _refuse_controller)
 
 
 @pytest.fixture(autouse=True)
