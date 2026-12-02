@@ -1,0 +1,400 @@
+"""Render the Kubernetes objects the OpenShift backend applies, as plain dicts. Pure.
+
+Two families: :func:`segment_job` (one ``batch/v1`` Job per run segment) and
+:func:`namespace_objects` (the namespace's one-time setup). No ``kubernetes`` import, no I/O.
+
+Secrets never reach a manifest: ``--secret-env`` names render as ``envFrom`` secretRefs, the
+controller token only via ``secretKeyRef``, and the token *value* appears solely in the Secret
+object's ``stringData``. No ``runAsUser`` anywhere -- OpenShift's restricted-v2 assigns the UID.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import os
+import re
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+from pydantic import BaseModel
+
+import lab
+from lab.backends.skypilot import cluster_name_for, project_slug
+from lab.openshift.gpus import GpuChoice
+
+MANAGED_BY = {"app.kubernetes.io/managed-by": "laboratory"}
+DATA_MOUNT = "/lab-data"
+WRAPPER_MOUNT = "/lab-wrapper"
+DEFAULT_IMAGE = "ghcr.io/astral-sh/uv:python3.12-bookworm"
+JOB_NAME_MAX = 63
+CONTROLLER_PORT = 8080
+_GPU = "nvidia.com/gpu"
+
+
+def default_lab_spec() -> str:
+    return (
+        "laboratory[openshift] @ "
+        f"git+https://github.com/spicysauce1955-stack/laboratory@v{lab.__version__}"
+    )
+
+
+class OcpJobSpec(BaseModel):
+    """The laptop -> controller contract, stored as ``jobs/<id>/spec.json``."""
+
+    job_id: str
+    project: str | None = None
+    runs_dir_hash: str
+    command: str
+    gpu: GpuChoice
+    cpus: int | None = None
+    memory: str | None = None
+    timeout_s: int | None = None
+    expires_at: datetime
+    mounts: list[str] = []
+    secret_env: list[str] = []
+    submitted_at: datetime
+    lab_version: str
+
+
+class OcpSettings(BaseModel):
+    namespace: str
+    image: str = DEFAULT_IMAGE
+    lab_spec: str = ""
+    storage_class: str | None = None
+    volume_size: str = "200Gi"
+    index_url: str | None = None
+    https_proxy: str | None = None
+    grace_s: int = 600
+
+    @classmethod
+    def from_env(cls, namespace: str) -> OcpSettings:
+        def get(name: str) -> str | None:
+            return (os.environ.get(name) or "").strip() or None
+
+        return cls(
+            namespace=namespace,
+            image=get("LAB_OCP_IMAGE") or DEFAULT_IMAGE,
+            lab_spec=get("LAB_OCP_LAB_SPEC") or default_lab_spec(),
+            storage_class=get("LAB_OCP_STORAGE_CLASS"),
+            index_url=get("LAB_OCP_INDEX_URL"),
+            https_proxy=get("LAB_OCP_HTTPS_PROXY"),
+        )
+
+
+def runs_dir_hash(runs_dir: Path) -> str:
+    return hashlib.sha256(str(runs_dir.resolve()).encode()).hexdigest()[:16]
+
+
+def segment_job_name(job_id: str, segment: int, project: str | None) -> str:
+    name = f"{cluster_name_for(job_id, project=project)}-s{segment}"
+    if len(name) > JOB_NAME_MAX:
+        raise ValueError(f"segment job name {name!r} exceeds {JOB_NAME_MAX} characters")
+    return name
+
+
+def parse_mount(text: str) -> tuple[str, str, bool]:
+    """Parse ``pvc:/abs/path[:ro]`` into ``(pvc, path, read_only)``."""
+    parts = text.split(":")
+    read_only = False
+    if len(parts) == 3 and parts[2] == "ro":
+        read_only = True
+        parts = parts[:2]
+    if len(parts) != 2 or not parts[0] or not parts[1]:
+        raise ValueError(f"bad mount {text!r}: expected PVC:/abs/path[:ro]")
+    pvc, path = parts
+    if not path.startswith("/"):
+        raise ValueError(f"mount path must be absolute: {text!r}")
+    norm = os.path.normpath(path)
+    if norm in (DATA_MOUNT, WRAPPER_MOUNT) or norm.startswith((DATA_MOUNT + "/", WRAPPER_MOUNT + "/")):
+        raise ValueError(f"mount path {path!r} is reserved by the lab")
+    return pvc, norm, read_only
+
+
+def _k8s_memory(text: str) -> str:
+    """``"32GB"``/``"32G"``/``"32"``/``"32Gi"`` -> ``"32Gi"``; other Kubernetes units pass through."""
+    t = text.strip()
+    m = re.fullmatch(r"([0-9]+(?:\.[0-9]+)?)\s*(?:[Gg][Bb]?|[Gg][Ii][Bb]?)?", t)
+    if m:
+        return f"{m.group(1)}Gi"
+    return t
+
+
+def _security_context() -> dict[str, Any]:
+    return {
+        "allowPrivilegeEscalation": False,
+        "capabilities": {"drop": ["ALL"]},
+        "runAsNonRoot": True,
+        "seccompProfile": {"type": "RuntimeDefault"},
+    }
+
+
+def _job_labels(spec: OcpJobSpec, segment: int) -> dict[str, str]:
+    labels = {
+        **MANAGED_BY,
+        "lab-job-id": spec.job_id,
+        "lab-runs-dir": spec.runs_dir_hash,
+        "lab-segment": str(segment),
+    }
+    if spec.project:
+        labels["lab-project"] = project_slug(spec.project)
+    return labels
+
+
+def segment_job(
+    spec: OcpJobSpec,
+    segment: int,
+    deadline_s: int,
+    close_at: datetime,
+    timeout_remaining_s: int | None,
+    settings: OcpSettings,
+) -> dict[str, Any]:
+    """The ``batch/v1`` Job for one run segment."""
+    if close_at.tzinfo is None or close_at.utcoffset() is None:
+        raise ValueError("close_at must be timezone-aware (the wrapper fails closed without it)")
+    name = segment_job_name(spec.job_id, segment, spec.project)
+    labels = _job_labels(spec, segment)
+    gpu = spec.gpu
+    env: list[dict[str, Any]] = [
+        {"name": "LAB_JOB_ID", "value": spec.job_id},
+        {"name": "LAB_SEGMENT", "value": str(segment)},
+        {"name": "LAB_DATA", "value": DATA_MOUNT},
+        {"name": "LAB_WINDOW_CLOSE_AT", "value": close_at.isoformat()},
+        {"name": "LAB_GRACE_S", "value": str(settings.grace_s)},
+    ]
+    if timeout_remaining_s is not None:
+        env.append({"name": "LAB_TIMEOUT_REMAINING_S", "value": str(timeout_remaining_s)})
+    env += [
+        {"name": "LAB_COMMAND", "value": spec.command},
+        {"name": "HOME", "value": "/tmp/home"},
+        {"name": "UV_CACHE_DIR", "value": f"{DATA_MOUNT}/uv-cache"},
+        {"name": "UV_LINK_MODE", "value": "copy"},
+    ]
+    if settings.index_url:
+        env.append({"name": "UV_DEFAULT_INDEX", "value": settings.index_url})
+    if settings.https_proxy:
+        env.append({"name": "HTTPS_PROXY", "value": settings.https_proxy})
+
+    cpu = str(spec.cpus) if spec.cpus else "1"
+    mem = _k8s_memory(spec.memory) if spec.memory else "2Gi"
+    requests: dict[str, Any] = {"cpu": cpu, "memory": mem}
+    if gpu.count > 0:
+        requests[_GPU] = gpu.count
+    limits = dict(requests)
+
+    mounts = [
+        {"name": "lab-data", "mountPath": DATA_MOUNT},
+        {"name": "lab-wrapper", "mountPath": WRAPPER_MOUNT, "readOnly": True},
+    ]
+    volumes: list[dict[str, Any]] = [
+        {"name": "lab-data", "persistentVolumeClaim": {"claimName": "lab-data"}},
+        {"name": "lab-wrapper", "configMap": {"name": "lab-wrapper"}},
+    ]
+    for i, text in enumerate(spec.mounts):
+        pvc, path, ro = parse_mount(text)
+        vol = f"extra-{i}"
+        mounts.append({"name": vol, "mountPath": path, "readOnly": ro})
+        volumes.append(
+            {"name": vol, "persistentVolumeClaim": {"claimName": pvc, "readOnly": ro}}
+        )
+
+    container: dict[str, Any] = {
+        "name": "run",
+        "image": settings.image,
+        "command": ["python", f"{WRAPPER_MOUNT}/wrapper.py"],
+        "env": env,
+        "resources": {"requests": requests, "limits": limits},
+        "volumeMounts": mounts,
+        "securityContext": _security_context(),
+    }
+    if spec.secret_env:
+        container["envFrom"] = [{"secretRef": {"name": n}} for n in spec.secret_env]
+
+    pod: dict[str, Any] = {
+        "restartPolicy": "Never",
+        "automountServiceAccountToken": False,
+        "terminationGracePeriodSeconds": settings.grace_s,
+        "containers": [container],
+        "volumes": volumes,
+    }
+    if gpu.count > 0:
+        pod["tolerations"] = [{"key": _GPU, "operator": "Exists", "effect": "NoSchedule"}]
+        pod["affinity"] = {
+            "nodeAffinity": {
+                "requiredDuringSchedulingIgnoredDuringExecution": {
+                    "nodeSelectorTerms": [
+                        {
+                            "matchExpressions": [
+                                {
+                                    "key": "nvidia.com/gpu.product",
+                                    "operator": "In",
+                                    "values": list(gpu.products),
+                                }
+                            ]
+                        }
+                    ]
+                }
+            }
+        }
+    return {
+        "apiVersion": "batch/v1",
+        "kind": "Job",
+        "metadata": {"name": name, "namespace": settings.namespace, "labels": dict(labels)},
+        "spec": {
+            "activeDeadlineSeconds": deadline_s,
+            "backoffLimit": 0,
+            "ttlSecondsAfterFinished": 3600,
+            "template": {"metadata": {"labels": dict(labels)}, "spec": pod},
+        },
+    }
+
+
+def _meta(name: str, ns: str) -> dict[str, Any]:
+    return {"name": name, "namespace": ns, "labels": dict(MANAGED_BY)}
+
+
+def namespace_objects(
+    settings: OcpSettings, *, token: str, wrapper_source: str
+) -> list[dict[str, Any]]:
+    """The namespace's one-time setup. ``lab-schedule`` is deliberately absent (``window set``)."""
+    ns = settings.namespace
+    pvc_spec: dict[str, Any] = {
+        "accessModes": ["ReadWriteMany"],
+        "resources": {"requests": {"storage": settings.volume_size}},
+    }
+    if settings.storage_class:
+        pvc_spec["storageClassName"] = settings.storage_class
+
+    ctrl_env: list[dict[str, Any]] = [
+        {"name": "HOME", "value": "/tmp/home"},
+        {"name": "UV_CACHE_DIR", "value": f"{DATA_MOUNT}/uv-cache"},
+        {"name": "UV_TOOL_DIR", "value": f"{DATA_MOUNT}/tools/envs"},
+        {"name": "UV_TOOL_BIN_DIR", "value": f"{DATA_MOUNT}/tools/bin"},
+        {"name": "LAB_OCP_LAB_SPEC", "value": settings.lab_spec},
+        {
+            "name": "LAB_OCP_TOKEN",
+            "valueFrom": {"secretKeyRef": {"name": "lab-controller-token", "key": "token"}},
+        },
+    ]
+    if settings.index_url:
+        ctrl_env.append({"name": "UV_DEFAULT_INDEX", "value": settings.index_url})
+    if settings.https_proxy:
+        ctrl_env.append({"name": "HTTPS_PROXY", "value": settings.https_proxy})
+    command = (
+        'uv tool install "$LAB_OCP_LAB_SPEC" && '
+        f"exec {DATA_MOUNT}/tools/bin/lab openshift controller --namespace {ns}"
+    )
+    ctrl_labels = {**MANAGED_BY, "app": "lab-controller"}
+
+    return [
+        {
+            "apiVersion": "v1",
+            "kind": "PersistentVolumeClaim",
+            "metadata": _meta("lab-data", ns),
+            "spec": pvc_spec,
+        },
+        {"apiVersion": "v1", "kind": "ServiceAccount", "metadata": _meta("lab-controller", ns)},
+        {
+            "apiVersion": "rbac.authorization.k8s.io/v1",
+            "kind": "Role",
+            "metadata": _meta("lab-controller", ns),
+            "rules": [
+                {
+                    "apiGroups": ["batch"],
+                    "resources": ["jobs"],
+                    "verbs": ["get", "list", "watch", "create", "delete", "patch"],
+                },
+                {
+                    "apiGroups": [""],
+                    "resources": ["pods", "pods/log"],
+                    "verbs": ["get", "list", "watch"],
+                },
+                {
+                    "apiGroups": [""],
+                    "resources": ["configmaps"],
+                    "verbs": ["get", "list", "watch", "create", "update", "patch"],
+                },
+                {"apiGroups": [""], "resources": ["events"], "verbs": ["get", "list", "watch"]},
+            ],
+        },
+        {
+            "apiVersion": "rbac.authorization.k8s.io/v1",
+            "kind": "RoleBinding",
+            "metadata": _meta("lab-controller", ns),
+            "roleRef": {
+                "apiGroup": "rbac.authorization.k8s.io",
+                "kind": "Role",
+                "name": "lab-controller",
+            },
+            "subjects": [{"kind": "ServiceAccount", "name": "lab-controller", "namespace": ns}],
+        },
+        {
+            "apiVersion": "v1",
+            "kind": "Secret",
+            "metadata": _meta("lab-controller-token", ns),
+            "type": "Opaque",
+            "stringData": {"token": token},
+        },
+        {
+            "apiVersion": "v1",
+            "kind": "ConfigMap",
+            "metadata": _meta("lab-wrapper", ns),
+            "data": {"wrapper.py": wrapper_source},
+        },
+        {
+            "apiVersion": "v1",
+            "kind": "ConfigMap",
+            "metadata": _meta("lab-cancel", ns),
+            "data": {},
+        },
+        {
+            "apiVersion": "apps/v1",
+            "kind": "Deployment",
+            "metadata": _meta("lab-controller", ns),
+            "spec": {
+                "replicas": 1,
+                "strategy": {"type": "Recreate"},
+                "selector": {"matchLabels": {"app": "lab-controller"}},
+                "template": {
+                    "metadata": {"labels": ctrl_labels},
+                    "spec": {
+                        "serviceAccountName": "lab-controller",
+                        "containers": [
+                            {
+                                "name": "controller",
+                                "image": settings.image,
+                                "command": ["sh", "-c", command],
+                                "env": ctrl_env,
+                                "ports": [{"containerPort": CONTROLLER_PORT}],
+                                "readinessProbe": {
+                                    "httpGet": {"path": "/healthz", "port": CONTROLLER_PORT},
+                                    "periodSeconds": 10,
+                                },
+                                "resources": {
+                                    "requests": {"cpu": "100m", "memory": "256Mi"},
+                                    "limits": {"cpu": "500m", "memory": "512Mi"},
+                                },
+                                "volumeMounts": [{"name": "lab-data", "mountPath": DATA_MOUNT}],
+                                "securityContext": _security_context(),
+                            }
+                        ],
+                        "volumes": [
+                            {
+                                "name": "lab-data",
+                                "persistentVolumeClaim": {"claimName": "lab-data"},
+                            }
+                        ],
+                    },
+                },
+            },
+        },
+        {
+            "apiVersion": "v1",
+            "kind": "Service",
+            "metadata": _meta("lab-controller", ns),
+            "spec": {
+                "selector": {"app": "lab-controller"},
+                "ports": [{"port": CONTROLLER_PORT, "targetPort": CONTROLLER_PORT}],
+            },
+        },
+    ]

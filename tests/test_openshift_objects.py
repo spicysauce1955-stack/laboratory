@@ -1,0 +1,272 @@
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime
+from pathlib import Path
+
+import pytest
+
+from lab.backends.skypilot import project_slug
+from lab.openshift import gpus
+from lab.openshift.gpus import GpuChoice
+from lab.openshift.objects import (
+    OcpJobSpec,
+    OcpSettings,
+    namespace_objects,
+    parse_mount,
+    runs_dir_hash,
+    segment_job,
+    segment_job_name,
+)
+
+JOB = "20261202-101500-a1b2c3"
+CLOSE = datetime(2026, 12, 2, 18, 0, tzinfo=UTC)
+NOW = datetime(2026, 12, 2, 9, 0, tzinfo=UTC)
+S = OcpSettings(namespace="ns1", lab_spec="laboratory @ git+https://x@v1")
+
+
+def make_spec(**kw):
+    base = dict(
+        job_id=JOB,
+        project="tempotron-capacity",
+        runs_dir_hash="abcd1234abcd1234",
+        command="uv run python train.py",
+        gpu=GpuChoice("H100", gpus.FAMILY_PRODUCTS["H100"], 2),
+        cpus=None,
+        memory=None,
+        timeout_s=None,
+        expires_at=NOW,
+        mounts=[],
+        secret_env=[],
+        submitted_at=NOW,
+        lab_version="0.13.0",
+    )
+    base.update(kw)
+    return OcpJobSpec(**base)
+
+
+SPEC = make_spec()
+
+
+def test_resolve_family_and_raw_label_and_unknown():
+    c = gpus.resolve("H100:2")
+    assert (c.cap_key, c.count) == ("H100", 2)
+    assert c.products == gpus.FAMILY_PRODUCTS["H100"]
+    r = gpus.resolve("NVIDIA-H100-80GB-HBM3:1")
+    assert r.cap_key == "NVIDIA-H100-80GB-HBM3" and r.products == ("NVIDIA-H100-80GB-HBM3",)
+    assert gpus.resolve("L4").count == 1
+    with pytest.raises(ValueError):
+        gpus.resolve("Z9:1")
+    with pytest.raises(ValueError):
+        gpus.resolve("H100:0")
+
+
+def test_resolve_narrows_to_known_products():
+    known = {"NVIDIA-H100-PCIe", "NVIDIA-L4"}
+    assert gpus.resolve("H100:1", known).products == ("NVIDIA-H100-PCIe",)
+    with pytest.raises(ValueError, match="NVIDIA-L4"):
+        gpus.resolve("T4:1", known)
+
+
+def test_resolve_cpu_only():
+    for v in (None, "", "  "):
+        assert gpus.resolve(v) == GpuChoice("CPU", (), 0)
+
+
+def test_segment_job_enforces_window_and_gpu():
+    job = segment_job(SPEC, 3, 3600, CLOSE, None, S)
+    pod = job["spec"]["template"]["spec"]
+    assert job["spec"]["activeDeadlineSeconds"] == 3600
+    assert job["spec"]["backoffLimit"] == 0 and pod["restartPolicy"] == "Never"
+    assert job["spec"]["ttlSecondsAfterFinished"] == 3600
+    assert pod["terminationGracePeriodSeconds"] == 600
+    assert pod["automountServiceAccountToken"] is False
+    assert "serviceAccountName" not in pod
+    c = pod["containers"][0]
+    assert c["command"] == ["python", "/lab-wrapper/wrapper.py"]
+    assert c["resources"]["limits"]["nvidia.com/gpu"] == 2
+    assert c["resources"]["requests"]["nvidia.com/gpu"] == 2
+    assert {"key": "nvidia.com/gpu", "operator": "Exists", "effect": "NoSchedule"} in pod[
+        "tolerations"
+    ]
+    terms = pod["affinity"]["nodeAffinity"]["requiredDuringSchedulingIgnoredDuringExecution"]
+    assert terms["nodeSelectorTerms"][0]["matchExpressions"][0]["values"] == list(SPEC.gpu.products)
+    assert "runAsUser" not in json.dumps(pod)
+    env = {e["name"]: e.get("value") for e in c["env"]}
+    assert env["LAB_WINDOW_CLOSE_AT"] == CLOSE.isoformat() and env["LAB_SEGMENT"] == "3"
+    assert env["LAB_GRACE_S"] == "600" and env["LAB_DATA"] == "/lab-data"
+    assert "LAB_TIMEOUT_REMAINING_S" not in env
+    assert env["LAB_COMMAND"] == SPEC.command and env["UV_LINK_MODE"] == "copy"
+    assert "UV_DEFAULT_INDEX" not in env and "HTTPS_PROXY" not in env
+
+
+def test_timeout_index_proxy_env():
+    s = S.model_copy(update={"index_url": "https://idx/simple", "https_proxy": "http://p:3128"})
+    job = segment_job(SPEC, 1, 60, CLOSE, 900, s)
+    env = {e["name"]: e.get("value") for e in job["spec"]["template"]["spec"]["containers"][0]["env"]}
+    assert env["LAB_TIMEOUT_REMAINING_S"] == "900"
+    assert env["UV_DEFAULT_INDEX"] == "https://idx/simple" and env["HTTPS_PROXY"] == "http://p:3128"
+
+
+def test_naive_close_at_refused():
+    with pytest.raises(ValueError):
+        segment_job(SPEC, 1, 60, CLOSE.replace(tzinfo=None), None, S)
+
+
+def test_cpu_only_job_has_no_gpu_bits():
+    spec = make_spec(gpu=gpus.resolve(None))
+    job = segment_job(spec, 1, 60, CLOSE, None, S)
+    pod = job["spec"]["template"]["spec"]
+    text = json.dumps(job)
+    assert "nvidia" not in text
+    assert "tolerations" not in pod and "affinity" not in pod
+    c = pod["containers"][0]
+    assert c["resources"]["requests"] == {"cpu": "1", "memory": "2Gi"}
+    assert c["resources"]["limits"] == c["resources"]["requests"]
+
+
+def test_resources_from_spec_cpus_memory():
+    for mem in ("32GB", "32", "32Gi"):
+        job = segment_job(make_spec(cpus=8, memory=mem), 1, 60, CLOSE, None, S)
+        r = job["spec"]["template"]["spec"]["containers"][0]["resources"]
+        assert r["requests"]["cpu"] == "8" and r["requests"]["memory"] == "32Gi"
+        assert r["limits"] == r["requests"]
+        assert r["limits"]["nvidia.com/gpu"] == 2
+
+
+def test_labels_prove_ownership():
+    job = segment_job(SPEC, 3, 60, CLOSE, None, S)
+    for labels in (job["metadata"]["labels"], job["spec"]["template"]["metadata"]["labels"]):
+        assert labels["lab-job-id"] == JOB
+        assert labels["lab-project"] == project_slug("tempotron-capacity")
+        assert labels["lab-runs-dir"] == SPEC.runs_dir_hash
+        assert labels["lab-segment"] == "3"
+        assert labels["app.kubernetes.io/managed-by"] == "laboratory"
+    anon = segment_job(make_spec(project=None), 1, 60, CLOSE, None, S)
+    assert "lab-project" not in anon["metadata"]["labels"]
+
+
+def test_runs_dir_hash_is_stable_16_hex(tmp_path: Path):
+    h = runs_dir_hash(tmp_path)
+    assert len(h) == 16 and h == runs_dir_hash(tmp_path / ".")
+    int(h, 16)
+
+
+def test_job_name_fits_63():
+    n = segment_job_name(JOB, 12, "a-very-long-project-name-that-needs-trimming-to-fit")
+    assert len(n) <= 63 and n.endswith("-s12") and JOB in n
+    assert segment_job(SPEC, 12, 60, CLOSE, None, S)["metadata"]["name"].endswith("-s12")
+
+
+def test_secret_env_uses_envfrom_not_values():
+    spec = make_spec(secret_env=["wandb-creds", "hf"])
+    c = segment_job(spec, 1, 60, CLOSE, None, S)["spec"]["template"]["spec"]["containers"][0]
+    assert c["envFrom"] == [{"secretRef": {"name": "wandb-creds"}}, {"secretRef": {"name": "hf"}}]
+    assert all("secret" not in json.dumps(e).lower() for e in c["env"])
+
+
+def test_extra_mounts_rendered_and_lab_data_reserved():
+    spec = make_spec(mounts=["datasets:/data:ro", "scratch:/scratch"])
+    pod = segment_job(spec, 1, 60, CLOSE, None, S)["spec"]["template"]["spec"]
+    mounts = {m["mountPath"]: m for m in pod["containers"][0]["volumeMounts"]}
+    assert mounts["/data"]["readOnly"] is True and mounts["/scratch"]["readOnly"] is False
+    assert {"/lab-data", "/lab-wrapper"} <= set(mounts)
+    claims = {v["persistentVolumeClaim"]["claimName"] for v in pod["volumes"] if "persistentVolumeClaim" in v}
+    assert {"datasets", "scratch", "lab-data"} == claims
+    assert parse_mount("p:/x/y:ro") == ("p", "/x/y", True)
+    assert parse_mount("p:/x") == ("p", "/x", False)
+    for bad in ("p:rel", "p:/lab-data", "p:/lab-data/sub", "p:/lab-wrapper", "p", "p:/x:rw", "p:/lab-data/../lab-data"):
+        with pytest.raises(ValueError):
+            parse_mount(bad)
+
+
+def objs(token="tok-SECRET-123"):
+    return namespace_objects(S, token=token, wrapper_source="print('hi')\n")
+
+
+def by_kind(items, kind, name=None):
+    return [
+        o for o in items if o["kind"] == kind and (name is None or o["metadata"]["name"] == name)
+    ]
+
+
+def test_namespace_objects_have_no_route_and_pvc_is_rwx():
+    items = objs()
+    kinds = {o["kind"] for o in items}
+    assert not kinds & {"Route", "Ingress", "ClusterRole", "ClusterRoleBinding"}
+    assert {"PersistentVolumeClaim", "ServiceAccount", "Role", "RoleBinding", "Secret",
+            "ConfigMap", "Deployment", "Service"} <= kinds
+    pvc = by_kind(items, "PersistentVolumeClaim", "lab-data")[0]
+    assert pvc["spec"]["accessModes"] == ["ReadWriteMany"]
+    assert pvc["spec"]["resources"]["requests"]["storage"] == "200Gi"
+    assert "storageClassName" not in pvc["spec"]
+    assert {o["metadata"]["name"] for o in by_kind(items, "ConfigMap")} == {"lab-wrapper", "lab-cancel"}
+    assert by_kind(items, "ConfigMap", "lab-wrapper")[0]["data"]["wrapper.py"] == "print('hi')\n"
+    assert by_kind(items, "Service", "lab-controller")[0]["spec"]["ports"][0]["port"] == 8080
+    for o in items:
+        assert o["metadata"]["labels"]["app.kubernetes.io/managed-by"] == "laboratory"
+        assert o["metadata"]["namespace"] == "ns1"
+    sc = namespace_objects(S.model_copy(update={"storage_class": "cephfs"}), token="t", wrapper_source="")
+    assert by_kind(sc, "PersistentVolumeClaim")[0]["spec"]["storageClassName"] == "cephfs"
+
+
+def test_role_grants_only_namespaced_resources():
+    items = objs()
+    assert not by_kind(items, "ClusterRole")
+    role = by_kind(items, "Role")[0]
+    res = {r for rule in role["rules"] for r in rule["resources"]}
+    assert res <= {"jobs", "pods", "pods/log", "configmaps", "events"}
+    assert by_kind(items, "RoleBinding")[0]["roleRef"]["kind"] == "Role"
+
+
+def test_controller_deployment_and_token_only_in_secret():
+    items = objs()
+    dep = by_kind(items, "Deployment", "lab-controller")[0]
+    assert dep["spec"]["strategy"]["type"] == "Recreate" and dep["spec"]["replicas"] == 1
+    pod = dep["spec"]["template"]["spec"]
+    assert pod["serviceAccountName"] == "lab-controller"
+    c = pod["containers"][0]
+    assert c["readinessProbe"]["httpGet"] == {"path": "/healthz", "port": 8080}
+    assert c["resources"] == {
+        "requests": {"cpu": "100m", "memory": "256Mi"},
+        "limits": {"cpu": "500m", "memory": "512Mi"},
+    }
+    cmd = c["command"][-1]
+    assert "--tool-dir" not in cmd
+    assert "exec /lab-data/tools/bin/lab openshift controller --namespace ns1" in cmd
+    env = {e["name"]: e for e in c["env"]}
+    assert env["UV_TOOL_DIR"]["value"] == "/lab-data/tools/envs"
+    assert env["UV_TOOL_BIN_DIR"]["value"] == "/lab-data/tools/bin"
+    assert env["HOME"]["value"] == "/tmp/home"
+    assert env["UV_CACHE_DIR"]["value"] == "/lab-data/uv-cache"
+    assert env["LAB_OCP_LAB_SPEC"]["value"] == S.lab_spec
+    ref = next(e for e in c["env"] if "valueFrom" in e)["valueFrom"]["secretKeyRef"]
+    assert ref == {"name": "lab-controller-token", "key": "token"}
+    assert c["volumeMounts"] == [{"name": "lab-data", "mountPath": "/lab-data"}]
+    assert "runAsUser" not in json.dumps(items)
+    secret = by_kind(items, "Secret", "lab-controller-token")[0]
+    assert secret["stringData"] == {"token": "tok-SECRET-123"}
+    rest = [o for o in items if o is not secret]
+    assert "tok-SECRET-123" not in json.dumps(rest)
+
+
+def test_settings_from_env(monkeypatch):
+    for k in ("LAB_OCP_IMAGE", "LAB_OCP_LAB_SPEC", "LAB_OCP_STORAGE_CLASS",
+              "LAB_OCP_INDEX_URL", "LAB_OCP_HTTPS_PROXY"):
+        monkeypatch.delenv(k, raising=False)
+    d = OcpSettings.from_env("n")
+    assert d.image == "ghcr.io/astral-sh/uv:python3.12-bookworm"
+    assert d.lab_spec.startswith("laboratory[openshift] @ git+https://github.com/")
+    assert d.storage_class is None and d.index_url is None and d.https_proxy is None
+    monkeypatch.setenv("LAB_OCP_IMAGE", "img:1")
+    monkeypatch.setenv("LAB_OCP_STORAGE_CLASS", "  ")
+    monkeypatch.setenv("LAB_OCP_HTTPS_PROXY", "http://p")
+    s = OcpSettings.from_env("n")
+    assert s.image == "img:1" and s.storage_class is None and s.https_proxy == "http://p"
+
+
+def test_spec_round_trips_through_json():
+    spec = make_spec()
+    back = OcpJobSpec.model_validate_json(spec.model_dump_json())
+    assert back == spec and isinstance(back.gpu, GpuChoice)
+    assert back.gpu.products == gpus.FAMILY_PRODUCTS["H100"]
