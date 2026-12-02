@@ -158,7 +158,7 @@ def unschedulable_message(pod: Any) -> str | None:
 
 def _event_time(ev: Any) -> datetime:
     """When an Event last happened: ``lastTimestamp``, else ``eventTime`` (events.k8s.io), else
-    its first or creation time; the epoch when it carries none."""
+    its first or creation time; the earliest possible time when it carries none."""
     meta = getattr(ev, "metadata", None)
     for value in (getattr(ev, "last_timestamp", None), getattr(ev, "event_time", None),
                   getattr(ev, "first_timestamp", None), getattr(meta, "creation_timestamp", None)):

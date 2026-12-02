@@ -2967,13 +2967,13 @@ class Lab:
             config_error = type(e).__name__ == "ConfigException"
             if not (config_error or isinstance(e, (LabError, OSError))):
                 raise
-            if not ocp.kubeconfig_present():
-                return None, f"no kubeconfig ({type(e).__name__})", False
-            if isinstance(e, LabError) and not isinstance(e, ocp.OcpAuthError):
-                return None, f"no usable namespace ({e})", False  # e.g. none configured
-            detail = ocp.without_login_hint(str(e))
+            detail = ocp.without_login_hint(str(e)) or type(e).__name__
             if not isinstance(e, LabError):
                 detail = f"{type(e).__name__}: {detail}"
+            if not ocp.kubeconfig_present():
+                return None, f"no kubeconfig ({detail})", False
+            if isinstance(e, LabError) and not isinstance(e, ocp.OcpAuthError):
+                return None, f"no usable namespace ({detail})", False  # e.g. none configured
             return None, f"the kubeconfig cannot be used ({detail})", True
 
     def _settle_teardown(
