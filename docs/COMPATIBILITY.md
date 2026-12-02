@@ -98,7 +98,7 @@ upgrade note.
   controller cannot be asked).
   `lab reconcile` gains `openshift_leftovers` (finished segment Jobs with no live pod; cleaned by
   `--apply`, listed in its confirmation, never a dry-run exit 3): `openshift_orphans` now means a
-  Job with a Pending/Running pod (or pods that cannot be listed).
+  Job with a Pending/Running pod, pods that cannot be listed, or a Job not finished yet.
   `lab openshift window set` adds `warnings` (only when non-empty) naming each range shorter
   than the minimum slice (grace + 10 min); `ocp_schedule` warns when no window in the next 7 days
   is that long, and fails a CPU-only job when no hours are set (it is windowed too).

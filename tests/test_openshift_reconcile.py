@@ -497,7 +497,8 @@ def test_a_finished_segment_job_with_no_live_pod_is_a_leftover_not_an_orphan(
     for jid in (JOB, JOB2, STRANGER):
         _job(lab, jid, JobState.succeeded)
     gone = _seg(kube, JOB, runs_dir_hash(lab.home))
-    kube.drop_pods(gone)
+    kube.set_phase(gone, "failed")
+    kube.drop_pods(gone)  # finished, and its pod already removed
     done = _seg(kube, JOB2, runs_dir_hash(lab.home))
     kube.set_phase(done, "succeeded")
     live = _seg(kube, STRANGER, runs_dir_hash(lab.home))  # its pod is Pending: holds GPUs
@@ -535,3 +536,26 @@ def test_a_segment_job_whose_pods_cannot_be_listed_stays_an_orphan(
     rep = lab.reconcile(apply=False)
     assert [o["name"] for o in rep["openshift_orphans"]] == [name]
     assert rep["openshift_leftovers"] == []
+
+
+@pytest.mark.parametrize("phase", ["pending", "running"])
+def test_an_unfinished_segment_job_with_no_pod_yet_stays_an_orphan(
+    lab: Lab, monkeypatch: pytest.MonkeyPatch, phase: str
+) -> None:
+    """Task 18 #2: a Job that is still active with no pod yet (its pod create refused by a quota,
+    retried) can still make a GPU pod before its deadline: an orphan, never a quiet leftover.
+    Only a *finished* Job with no Pending/Running pod is a leftover."""
+    kube = FakeKube()
+    _job(lab, JOB, JobState.cancelled)
+    name = _seg(kube, JOB, runs_dir_hash(lab.home))
+    kube.set_phase(name, phase)
+    kube.pods[name] = []  # no pod at all (FailedCreate)
+    _wire(monkeypatch, kube)
+    rep = lab.reconcile(apply=False)
+    assert [o["name"] for o in rep["openshift_orphans"]] == [name]
+    assert rep["openshift_leftovers"] == []
+    kube.set_phase(name, "deadline_exceeded")  # finished: over its deadline
+    kube.pods[name] = []
+    rep = lab.reconcile(apply=False)
+    assert rep["openshift_orphans"] == [] and [x["name"] for x in rep["openshift_leftovers"]] == [
+        name]

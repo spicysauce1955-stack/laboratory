@@ -13,8 +13,9 @@ so a label match without store proof is ``openshift_unattributed``. A different 
 ``openshift_other_projects``; missing labels are unattributed. Neither is ever touched.
 
 An orphan is provably ours, **terminal** locally, and still has a Job with a Pending or Running pod
-(or pods that cannot be listed): it holds GPUs. One whose pods are all gone or finished
-(Succeeded/Failed) holds none -- a finished Job awaiting its TTL -- and is a *leftover*
+(or pods that cannot be listed), or a Job that has not finished (it can still make a pod): it may
+hold GPUs. A *finished* Job whose pods are all gone or finished (Succeeded/Failed) holds none -- a
+Job awaiting its TTL -- and is a *leftover*
 (``openshift_leftovers``): cleaned up on ``apply`` the same way, but no alarm (M11). A
 provably-ours Job whose manifest is not terminal belongs to the controller and is left alone.
 
@@ -145,7 +146,7 @@ def openshift_pass(
                 local_state[job.name] = status.value
                 item: dict[str, Any] = {"name": job.name, "job_id": job.job_id,
                                         "segment": job.segment, "phase": job.phase}
-                (orphans if _may_hold_gpus(kube, job.name) else report[LEFTOVERS]).append(item)
+                (orphans if _may_hold_gpus(kube, job) else report[LEFTOVERS]).append(item)
 
     if apply:
         doomed = [(PASS, o, approved) for o in orphans]
@@ -181,12 +182,19 @@ def openshift_pass(
     return report
 
 
-def _may_hold_gpus(kube: KubeOps, job_name: str) -> bool:
-    """Whether a segment Job may still hold GPUs: a Pending or Running pod (a pod in an unknown
-    phase reads as running), or pods that cannot be listed. Only none left, or only finished
-    ones, is a leftover."""
+#: A segment Job in these phases has ended: it makes no new pod.
+_FINISHED_JOB: frozenset[str] = frozenset({"succeeded", "failed", "deadline_exceeded"})
+
+
+def _may_hold_gpus(kube: KubeOps, job: KJob) -> bool:
+    """Whether a segment Job may hold GPUs, now or before its deadline: a Pending or Running pod
+    (a pod in an unknown phase reads as running), pods that cannot be listed, or a Job that has
+    not finished -- one still active with no pod yet (its pod create refused and retried) can
+    still make one. Only a finished Job whose pods are gone or finished is a leftover."""
+    if job.phase not in _FINISHED_JOB:
+        return True
     try:
-        pods = kube.pods_for(job_name)
+        pods = kube.pods_for(job.name)
     except Exception:  # noqa: BLE001 — cannot tell: treat it as holding them
         return True
     return any(p.phase in ("pending", "running") for p in pods)
