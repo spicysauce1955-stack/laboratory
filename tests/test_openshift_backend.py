@@ -2028,3 +2028,19 @@ def test_submit_of_a_gpu_job_without_cpus_or_memory_names_the_defaults_once(tmp_
                home=home)
     lab2.submit(JobSpec(command="python exp.py", resources=sized), preflight=False)
     assert "CPUs and" not in capsys.readouterr().err  # CPU-only, or both given: nothing to say
+
+
+def test_a_release_refresh_the_controller_cannot_answer_is_not_retried_at_once(tmp_path):
+    """A `wait` over many cancelled jobs with a dead controller must not pay each refresh's
+    timeout in turn: after one failure the backend leaves the refreshes for a minute."""
+    late = datetime.now(UTC)
+    rel = GpuRelease(segment=1, at=late, outcome="in_progress", expected_by=late)
+    store, fake, b = _seeded(tmp_path, _ocp_manifest(status=JobState.cancelled).model_copy(
+        update={"openshift": OpenShiftRuntime(namespace=NS, gpu_release=[rel])}))
+    other = "20261202-101600-d4e5f6"
+    store.create(_ocp_manifest(other, status=JobState.cancelled).model_copy(
+        update={"openshift": OpenShiftRuntime(namespace=NS, gpu_release=[rel])}))
+    fake.errors["record"] = [ControllerUnavailable("no running lab-controller pod")]
+    b.status(JID)
+    b.status(other)
+    assert fake.calls.count("record") == 1

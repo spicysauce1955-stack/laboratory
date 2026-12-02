@@ -96,6 +96,9 @@ _UNSETTLED = frozenset({"in_progress", "unknown"})
 #: read) plus the slack the controller gives its own (``RELEASE_SLACK_S``).
 _DEFAULT_GRACE_S = 600.0
 _RELEASE_SLACK_S = 60.0
+#: After a release refresh the controller could not answer, this backend asks again only this
+#: much later (s): each ask may wait out a short timeout, and a wait may cover many jobs.
+_REFRESH_QUIET_S = 60.0
 
 _TERMINAL = TERMINAL_STATES
 
@@ -219,6 +222,7 @@ class OpenShiftBackend:
         self._client: ControllerClient | None = None
         self._job_clients: dict[JobTarget, ControllerClient] = {}
         self._said_defaults = False  # the GPU pod defaults are named once per backend (a sweep)
+        self._refresh_quiet_until = 0.0  # monotonic: no release refresh before (_REFRESH_QUIET_S)
         self._warned: dict[tuple[str, str], float] = {}
         # Jobs whose latest status read found the controller unavailable: `lab status` does not
         # ask it again for the decoration (remote_last_log_line) in the same call.
@@ -565,12 +569,16 @@ class OpenShiftBackend:
         o = m.openshift
         if o is None or not any(g.outcome in _UNSETTLED for g in o.gpu_release):
             return
+        if time.monotonic() < self._refresh_quiet_until:
+            return  # the controller just could not answer: a `wait` over many jobs asks once
         job_id = m.job_id
         try:
             rec: dict[str, Any] = self._with_client(
                 lambda c: c.record(job_id, timeout=_LIVE_RECORD_TIMEOUT_S), job_id)
             ended = JobState(rec.get("state")) in _TERMINAL
-        except Exception:  # noqa: BLE001 — no news; the next read asks again
+        except Exception as exc:  # noqa: BLE001 — no news; a later read asks again
+            if not (isinstance(exc, ControllerError) and exc.status == 404):
+                self._refresh_quiet_until = time.monotonic() + _REFRESH_QUIET_S
             return
         theirs = {g.segment: g for g in _releases(rec.get("gpu_release"))}
         idle = ended and not rec.get("active_job") and all(

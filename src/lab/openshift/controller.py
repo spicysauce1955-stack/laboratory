@@ -315,7 +315,8 @@ class Controller:
         records: dict[str, JobRecord] = {}
         specs: dict[str, OcpJobSpec] = {}
         known = self.store.job_ids()
-        self._settled = {j: at for j, at in self._settled.items() if j in set(known)}
+        present = set(known)
+        self._settled = {j: at for j, at in self._settled.items() if j in present}
         resting: set[str] = set()  # settled, and not read this tick (M8)
         for jid in known:
             if self._resting(jid, t):
