@@ -180,3 +180,38 @@ def test_open_interval_is_fast() -> None:
     # A bound on accidental blow-ups (it expands a year of ranges), not a benchmark: a loaded CI
     # machine must not fail it (triage: < 50 ms was flaky).
     assert _t.perf_counter() - t0 < 2.0
+
+
+# ------------------------------------------------------------------ F8b: windows too short to use
+
+
+def test_short_ranges_names_each_range_no_job_could_start_in() -> None:
+    """F8b: a segment starts only with the minimum slice (grace + 10 min) left. A range shorter
+    than that -- unless it merges with a neighbour into a longer interval -- can never run
+    anything."""
+    from lab.openshift.schedule import short_ranges
+
+    s = Schedule(tz="Europe/Berlin", ranges=parse_ranges("20:00-20:15, 06:00-06:30, 21:00-23:00"),
+                 gpu_caps={}, grace_s=600)  # minimum slice 20 min
+    assert short_ranges(s, NOW) == ["20:00-20:15"]
+    merged = Schedule(tz="UTC", ranges=parse_ranges("20:00-20:15, 20:15-22:00"), gpu_caps={})
+    assert short_ranges(merged, NOW) == []  # together one long interval
+    weekly = Schedule(tz="UTC", ranges=parse_ranges("sat 10:00-10:05"), gpu_caps={}, grace_s=60)
+    assert short_ranges(weekly, NOW) == ["sat 10:00-10:05"]
+
+
+def test_usable_within_seven_days() -> None:
+    from lab.openshift.schedule import usable_within
+
+    week = timedelta(days=7)
+    assert usable_within(_night(), NOW, week)
+    tiny = Schedule(tz="UTC", ranges=parse_ranges("20:00-20:15"), gpu_caps={}, grace_s=600)
+    assert not usable_within(tiny, NOW, week)
+    rare = Schedule(tz="UTC", ranges=parse_ranges("sun 00:00-24:00"), gpu_caps={})
+    assert usable_within(rare, NOW, week)  # NOW is a Wednesday: Sunday is within the week
+    # open now, but too little left of it; the next one is long enough
+    late = datetime(2026, 12, 2, 7, 55, tzinfo=UTC)
+    assert usable_within(Schedule(tz="UTC", ranges=parse_ranges("20:00-08:00"), gpu_caps={}),
+                         late, week)
+    assert not usable_within(Schedule(tz="UTC", ranges=parse_ranges("20:00-08:00"),
+                                      gpu_caps={}), late, timedelta(hours=1))

@@ -230,6 +230,50 @@ def next_open(s: Schedule, now: datetime) -> datetime | None:
     return None
 
 
+def _range_occurrences(s: Schedule, r: WindowRange, now: datetime, days: int) -> list[datetime]:
+    """The UTC starts of ``r`` on the ``days`` local days from ``now``'s."""
+    tz = ZoneInfo(s.tz)
+    today = now.astimezone(tz).date()
+    out: list[datetime] = []
+    for off in range(days):
+        d = today + timedelta(days=off)
+        if r.days is None or d.weekday() in r.days:
+            out.append(_local_to_utc(datetime.combine(d, r.start), tz))
+    return out
+
+
+def short_ranges(s: Schedule, now: datetime) -> list[str]:
+    """The ranges (as ``window set`` reads them) in which no segment could ever start: every
+    occurrence in the next week lies in a merged interval shorter than ``s.min_slice_s`` (the
+    controller starts nothing with less left). A short range that merges with a neighbour into
+    a long enough interval is fine (F8b)."""
+    merged = _merged(s, now)
+    out: list[str] = []
+    for r in s.ranges:
+        usable = False
+        for start in _range_occurrences(s, r, now, 8):
+            iv = next((i for i in merged if i.open_at <= start < i.close_at), None)
+            if iv is not None and (iv.close_at - iv.open_at).total_seconds() >= s.min_slice_s:
+                usable = True
+                break
+        if not usable:
+            out.append(_format_range(r))
+    return out
+
+
+def usable_within(s: Schedule, now: datetime, horizon: timedelta) -> bool:
+    """Whether some window from ``now`` to ``now + horizon`` lets a segment start: one open now
+    with at least ``s.min_slice_s`` left, or one opening in the horizon at least that long."""
+    end = now + horizon
+    for iv in _merged(s, now):
+        if iv.close_at <= now or iv.open_at >= end:
+            continue
+        left_from = max(iv.open_at, now)
+        if (iv.close_at - left_from).total_seconds() >= s.min_slice_s:
+            return True
+    return False
+
+
 # ---------------------------------------------------------------- configmap
 
 

@@ -319,6 +319,33 @@ def test_window_set_lists_running_segments_that_keep_a_later_close(
         ops, NS, ranges="20:00-02:00", tz="UTC", gpus="H100=4", now=lambda: at)
 
 
+def test_window_set_warns_about_ranges_too_short_to_start_anything(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """F8b (live): a 7-minute window with a 60 s grace was accepted silently, and no job could
+    ever start in it (the minimum slice is grace + 10 min). Each such range is a warning in the
+    JSON and on stderr; the schedule is still written (the operator may mean it)."""
+    ops = FakeAdminOps()
+    out = admin.set_window(ops, NS, ranges="20:00-20:07, 22:00-23:00", tz="UTC", gpus="H100=1",
+                           grace="60s", now=lambda: NOW)
+    [w] = out["warnings"]
+    assert "20:00-20:07" in w and "11 min" in w and "no job can start" in w
+    assert ops.read_configmap("lab-schedule")["windows"] == "20:00-20:07, 22:00-23:00"
+    fine = admin.set_window(ops, NS, ranges="20:00-08:00", tz="UTC", gpus="H100=1",
+                            now=lambda: NOW)
+    assert "warnings" not in fine
+
+    monkeypatch.setattr(cli, "_ocp_target", lambda ns: ("ocp", NS))
+    monkeypatch.setattr(cli, "_ocp_cluster", lambda ctx: "")
+    monkeypatch.setattr(cli, "_ocp_ops", lambda ns, ctx: ops)
+    monkeypatch.setattr(cli, "_ocp_controller_client", lambda ns, ctx: FakeListClient([]))
+    res = CliRunner().invoke(cli.app, ["openshift", "window", "set", "20:00-20:07", "--tz", "UTC",
+                                       "--gpus", "H100=1", "--grace", "60s"])
+    assert res.exit_code == 0, res.output
+    assert len(json.loads(res.stdout)["warnings"]) == 1
+    assert "warning: window range 20:00-20:07" in res.stderr
+
+
 # ------------------------------------------------------------------ controller wiring
 
 

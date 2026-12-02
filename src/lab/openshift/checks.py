@@ -14,7 +14,7 @@ into every later cache key -- two clusters (or namespaces) must not share a cach
 from __future__ import annotations
 
 import re
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import lab
@@ -25,7 +25,7 @@ from lab.openshift import client as ocp
 from lab.openshift import gpus
 from lab.openshift.admin import SCHEDULE_CONFIGMAP
 from lab.openshift.objects import _k8s_memory, default_resources, parse_mount
-from lab.openshift.schedule import schedule_from_configmap
+from lab.openshift.schedule import Schedule, schedule_from_configmap, usable_within
 
 _LOW_FREE_FRACTION = 0.10
 _GPU_QUOTA_KEYS = ("requests.nvidia.com/gpu", "limits.nvidia.com/gpu")
@@ -205,6 +205,8 @@ def check_ocp_schedule(res: ResourceRequest, ctx: dict[str, Any]) -> CheckResult
         if sched is None:
             return _fail("ocp_schedule", "no hours set: a CPU-only job still waits for a window",
                          f"`{window}`")
+        if (short := _no_usable_window(sched)) is not None:
+            return _warn("ocp_schedule", short, f"`{window}` with longer hours")
         return _ok("ocp_schedule", "a CPU-only job runs inside the windows (no GPU cap applies)")
     window = f"lab openshift window set <hours> --gpus {choice.cap_key}={choice.count}"
     if sched is None:
@@ -215,7 +217,17 @@ def check_ocp_schedule(res: ResourceRequest, ctx: dict[str, Any]) -> CheckResult
             "ocp_schedule",
             f"{choice.cap_key} cap is {cap}; this job asks for {choice.count} -- it could never "
             "start", f"`{window}`")
+    if (short := _no_usable_window(sched)) is not None:
+        return _warn("ocp_schedule", short, f"`{window}` with longer hours")
     return _ok("ocp_schedule", f"{choice.cap_key} cap is {cap}; this job asks for {choice.count}")
+
+
+def _no_usable_window(sched: Schedule) -> str | None:
+    """Why no job could start in the next 7 days (F8b), or ``None`` when one could."""
+    if usable_within(sched, datetime.now(UTC), timedelta(days=7)):
+        return None
+    return (f"no window in the next 7 days is at least {sched.min_slice_s // 60} min long "
+            "(grace + 10 min, the least a segment starts with): no job can start")
 
 
 # A segment pod is Terminating (it carries a pod-level activeDeadlineSeconds) and NotBestEffort

@@ -2322,6 +2322,8 @@ def openshift_window_set(
         _emit({"error": str(e)})
         _fail(2, e)
     _emit(report)
+    for warning in report.get("warnings") or []:
+        typer.echo(f"warning: {warning}", err=True)
     for seg in report.get("segments_past_new_close") or []:
         # Their pods keep the close they started with: only the controller stops them earlier.
         typer.echo(f"warning: running job {seg['job_id']} keeps its segment's close "

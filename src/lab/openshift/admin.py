@@ -35,6 +35,7 @@ from lab.openshift.schedule import (
     parse_caps,
     parse_ranges,
     schedule_to_configmap,
+    short_ranges,
 )
 from lab.openshift.server import make_server
 from lab.openshift.state import TERMINAL, VolumeStore
@@ -258,6 +259,12 @@ def set_window(
     t = now()
     out = _report(sched, t)
     out["namespace"] = namespace
+    minimum = sched.min_slice_s // 60
+    warnings = [
+        f"window range {r} is shorter than the minimum slice of {minimum} min (grace + 10 min): "
+        "no job can start in it" for r in short_ranges(sched, t)]
+    if warnings:
+        out["warnings"] = warnings
     if client is not None:
         out["segments_past_new_close"] = _segments_past(client, sched, t)
     return out

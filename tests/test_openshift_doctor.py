@@ -256,6 +256,19 @@ def test_schedule_ok_within_cap_and_cpu_only_needs_a_window_too(world: World) ->
     assert world.reads == ["lab-schedule"] * 3
 
 
+def test_schedule_warns_when_no_window_in_the_next_week_is_long_enough(world: World) -> None:
+    """F8b: windows that exist but are all shorter than the minimum slice (grace + 10 min) start
+    nothing, ever: the job would wait until --expires. A warning, not a refusal -- the operator
+    may be about to change them."""
+    sched = Schedule(tz="UTC", ranges=[WindowRange(start="20:00", end="20:05")],
+                     gpu_caps={"H100": 4}, grace_s=600)
+    world.configmap = schedule_to_configmap(sched)
+    for res in (_res("H100:1"), _res()):
+        r = _run("ocp_schedule", res)
+        assert r.status == "warn" and "20 min" in r.detail and "7 days" in r.detail
+        assert "lab openshift window set" in (r.fix or "")
+
+
 def test_schedule_unreadable_configmap_is_skip(world: World) -> None:
     world.configmap = ControllerUnavailable("api down")
     assert _run("ocp_schedule", _res("H100:1")).status == "skip"

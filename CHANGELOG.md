@@ -80,6 +80,10 @@ with a **BREAKING** entry and an upgrade note.
 - **`lab reconcile` no longer alarms on finished segment Jobs.** A provably-ours Job of a terminal
   job with no Pending/Running pod (awaiting its TTL) is listed under the new `openshift_leftovers`,
   cleaned by `--apply` (after the confirmation), and does not make a dry run exit 3.
+- **Windows too short to start anything are called out.** `lab openshift window set` warns (stderr
+  and a `warnings` list) for every range shorter than the minimum slice (grace + 10 min), and
+  `ocp_schedule` warns when no window in the next 7 days is long enough (live: a 7-minute window
+  with a 60 s grace was accepted silently and never ran a job).
 
 ## v0.13.0 — 2026-11-19
 
