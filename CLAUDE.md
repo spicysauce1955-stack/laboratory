@@ -191,7 +191,8 @@ agent-usable **MCP** interface + a CLI, live observability, and cost-bounded aut
   the pod's own deadline counts from pod start; a scheduled-but-not-running pod has only the
   controller and the Job deadline. Live-verified with the controller at 0 replicas. `lab openshift
   gc` deletes only this project's (runs-dir hash) fetched jobs; a job's commands go to the
-  context/API host recorded at submit. `gpu_release` is per segment and an unrecognised outcome reads `unknown`; `has_paid_
+  context/API host recorded at submit. `gpu_release` is per segment (`in_progress` while a
+  cancelled pod is in its grace) and an unrecognised outcome reads `unknown`; `has_paid_
   teardown`/`is_unbilled` keep these jobs out of paid-machine logic. **Pin `LAB_OCP_CONTEXT`**
   (kubeconfig current-context is machine-global; operator commands print their target, R29). The
   controller must match the laptop's lab version (an older one silently drops `OcpJobSpec.env`,
