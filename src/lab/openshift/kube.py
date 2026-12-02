@@ -30,6 +30,8 @@ LAB_SELECTOR = ",".join(f"{k}={v}" for k, v in MANAGED_BY.items())
 POD_LOG_TAIL_LINES = 200
 #: A log read that hangs must not stall the controller's tick.
 POD_LOG_TIMEOUT_S = 30
+#: The cancel list: the controller never starts (again) a job whose id is one of its keys.
+CANCEL_CONFIGMAP = "lab-cancel"
 
 
 class KubeError(Exception):
@@ -38,6 +40,20 @@ class KubeError(Exception):
     def __init__(self, status: int | None, message: str) -> None:
         super().__init__(message if status is None else f"HTTP {status}: {message}")
         self.status = status
+        self.message = message
+
+
+class CancelMarkError(KubeError):
+    """Writing a job's cancel mark failed (:func:`write_cancel_mark`). ``verb`` is the call that
+    failed (``patch`` or ``create``) and ``cause`` the client's own exception, for a caller that
+    maps errors its own way (:func:`lab.openshift.client.cancel_on_cluster`)."""
+
+    def __init__(self, verb: str, cause: BaseException) -> None:
+        mapped = kube_error(cause)
+        super().__init__(mapped.status,
+                         f"{verb} of ConfigMap {CANCEL_CONFIGMAP} failed: {mapped.message}")
+        self.verb = verb
+        self.cause = cause
 
 
 @dataclass(frozen=True)
@@ -110,6 +126,12 @@ class KubeOps(Protocol):
     def emit_event(self, job_name: str, reason: str, message: str, *,
                    uid: str | None = None) -> None:
         """A ``Warning`` Event on the Job (``uid``, when known, pins this very object)."""
+        ...
+
+    def mark_cancelled(self, job_id: str, value: str) -> None:
+        """Add ``job_id: value`` to ConfigMap :data:`CANCEL_CONFIGMAP` (created if missing), so
+        the controller never starts the job again: what makes deleting its Job final. Raises
+        :class:`CancelMarkError` (a :class:`KubeError`). See :func:`write_cancel_mark`."""
         ...
 
     def pod_issue(self, job_name: str) -> PodIssue | None:
@@ -191,6 +213,40 @@ def kube_error(exc: BaseException) -> KubeError:
         except (ValueError, TypeError, AttributeError):
             pass
     return KubeError(code, message[:500])
+
+
+def write_cancel_mark(core: Any, namespace: str, job_id: str, value: str) -> None:
+    """Add ``job_id: value`` to ConfigMap :data:`CANCEL_CONFIGMAP` with the ``CoreV1Api``
+    ``core``: a merge patch, a create when the ConfigMap is missing, and the patch again when a
+    concurrent create won the race. The one writer of a cancel mark -- ``lab cancel``
+    (:func:`lab.openshift.client.cancel_on_cluster`) and ``lab reconcile``
+    (:meth:`KubeOps.mark_cancelled`) both go through it. Raises :class:`CancelMarkError`.
+
+    "Missing" is judged on the client exception's own status, before any mapping: a real API
+    server answers it with a ``Status`` body, which the controller client's mapping reads as "no
+    controller answers here"."""
+    body = {"data": {job_id: value}}
+    try:
+        core.patch_namespaced_config_map(CANCEL_CONFIGMAP, namespace, body)
+        return
+    except Exception as exc:  # noqa: BLE001 — classified on its raw status
+        if getattr(exc, "status", None) != 404:
+            raise CancelMarkError("patch", exc) from exc
+    try:
+        core.create_namespaced_config_map(namespace, {
+            "apiVersion": "v1", "kind": "ConfigMap",
+            "metadata": {"name": CANCEL_CONFIGMAP, "namespace": namespace,
+                         "labels": dict(MANAGED_BY)},
+            "data": {job_id: value},
+        })
+        return
+    except Exception as exc:  # noqa: BLE001 — classified on its raw status
+        if getattr(exc, "status", None) != 409:
+            raise CancelMarkError("create", exc) from exc
+    try:
+        core.patch_namespaced_config_map(CANCEL_CONFIGMAP, namespace, body)
+    except Exception as exc:  # noqa: BLE001
+        raise CancelMarkError("patch", exc) from exc
 
 
 def pending_pod_issue(pod: Any) -> PodIssue | None:
@@ -375,6 +431,9 @@ class _RealKubeOps:
             self._core().create_namespaced_event(self.ns, body)
         except Exception as exc:
             raise kube_error(exc) from exc
+
+    def mark_cancelled(self, job_id: str, value: str) -> None:
+        write_cancel_mark(self._core(), self.ns, job_id, value)
 
     def pod_issue(self, job_name: str) -> PodIssue | None:
         try:

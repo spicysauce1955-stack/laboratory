@@ -485,9 +485,13 @@ class OpenShiftBackend:
         """Mark the job cancelled on the cluster and free its GPUs through the Kubernetes API
         (works with the controller down), then record ``cancelled`` plus a :class:`GpuRelease`
         for the segment that was live. If the cluster refuses the cancel, the job is left as it
-        was and the error propagates."""
+        was and the error propagates.
+
+        A job already terminal *here* keeps its verdict, but the controller is still asked about
+        it (best effort, :meth:`_cancel_live_record`): its own record may be live."""
         m = self.store.read_manifest(job_id)
         if m.status in _TERMINAL:
+            self._cancel_live_record(m)
             return m.status
         result = ocp_client.cancel_via_api_detailed(job_id)
         # Re-read after the (up to a minute) round trip, so a status write in the meantime is
@@ -511,6 +515,46 @@ class OpenShiftBackend:
         return self.store.update_manifest(
             job_id, openshift=with_release(self.store.read_manifest(job_id))
         ).status
+
+    def _cancel_live_record(self, m: JobManifest) -> None:
+        """Live finding F3: a job terminal here can still be live on the controller (a local
+        verdict the cluster never saw; a ``paused`` record whose Job ``lab reconcile`` deleted),
+        and the controller would start it again at the next window. Ask for its record; if that
+        is not terminal, send the cancel (the mark, then the Job delete) and say so on stderr,
+        keeping the release next to the job's others. Best effort throughout: a controller that
+        cannot answer, or a cancel the cluster refuses, is said (or not), never raised, and the
+        local verdict never changes."""
+        job_id = m.job_id
+        try:
+            rec: dict[str, Any] = self._with_client(lambda c: c.record(job_id))
+        except Exception:  # noqa: BLE001 — no answer, or no record at all: nothing to cancel
+            return
+        raw = rec.get("state")
+        try:
+            if JobState(raw) in _TERMINAL:
+                return
+        except ValueError:
+            pass  # a state this lab does not know: cancel -- what the user asked for
+        theirs = str(raw)[:40]
+        try:
+            result = ocp_client.cancel_via_api_detailed(job_id)
+        except Exception as exc:  # noqa: BLE001 — said; the local verdict stands either way
+            print(f"[lab] {job_id}: already {m.status.value} here, but the controller's record "
+                  f"is {theirs} and could not be cancelled ({type(exc).__name__}: {exc}); it may "
+                  "start again in the next window — retry `lab cancel`", file=sys.stderr)
+            return
+        print(f"[lab] {job_id}: already {m.status.value} here, but the controller's record was "
+              f"{theirs}; cancelled it on the cluster (GPU release {result.outcome})",
+              file=sys.stderr)
+        latest = self.store.read_manifest(job_id)
+        runtime = latest.openshift or OpenShiftRuntime(namespace=self._namespace_hint())
+        release = GpuRelease(
+            segment=_opt_int(rec.get("segments")) or runtime.segments, at=now(),
+            outcome=result.outcome,
+            detail=f"cancel of a controller record still {theirs}: {result.detail}"[:1000],
+        )
+        self.store.update_manifest(job_id, openshift=runtime.model_copy(
+            update={"gpu_release": [*runtime.gpu_release, release]}))
 
     # ------------------------------------------------------------ artifacts
 

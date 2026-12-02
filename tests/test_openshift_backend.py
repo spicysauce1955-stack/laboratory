@@ -566,6 +566,62 @@ def test_cancel_records_release_outcome(tmp_path, monkeypatch):
     assert b.cancel(JID) is JobState.cancelled and asked == [JID]  # terminal: idempotent
 
 
+def test_cancel_of_locally_terminal_job_still_cancels_a_live_controller_record(
+    tmp_path, monkeypatch, capsys
+):
+    """F3: `lab cancel` of a job already terminal here returned at once -- while the controller's
+    own record of it could still be live (e.g. `paused` after a reconcile deleted its Job), and
+    would have been started again at the next window. It now asks the controller, cancels a live
+    record there, and says so on stderr; the local verdict never changes."""
+    store, fake, b = _seeded(tmp_path, _ocp_manifest(status=JobState.failed))
+    store.update_manifest(JID, end_reason="pod lost: failed",
+                          openshift=OpenShiftRuntime(namespace=NS, segments=2))
+    fake.records[JID] = _record(JID, "paused", segments=2, paused_reason="window_closed")
+    asked: list[str] = []
+
+    def fake_cancel(job_id: str) -> ocp_client.CancelResult:
+        asked.append(job_id)
+        return ocp_client.CancelResult("confirmed", "no segment Job existed; nothing held a GPU")
+
+    monkeypatch.setattr(ocp_client, "cancel_via_api_detailed", fake_cancel)
+    assert b.cancel(JID) is JobState.failed
+    assert asked == [JID]
+    m = store.read_manifest(JID)
+    assert (m.status, m.end_reason) == (JobState.failed, "pod lost: failed")  # unchanged
+    [rel] = m.openshift.gpu_release  # type: ignore[union-attr]
+    assert (rel.segment, rel.outcome) == (2, "confirmed") and "paused" in (rel.detail or "")
+    err = capsys.readouterr().err
+    assert f"[lab] {JID}:" in err and "paused" in err and "cancelled it on the cluster" in err
+    assert capsys.readouterr().out == ""  # stdout carries only JSON
+
+    # The controller's record is terminal too: nothing to send.
+    fake.records[JID] = _record(JID, "cancelled")
+    assert b.cancel(JID) is JobState.failed and asked == [JID]
+    # The controller cannot answer: best effort -- nothing sent, nothing raised.
+    fake.errors["record"] = [ControllerUnavailable("no running lab-controller pod")]
+    assert b.cancel(JID) is JobState.failed and asked == [JID]
+    fake.errors["record"] = [OcpAuthError("HTTP 401")]
+    assert b.cancel(JID) is JobState.failed and asked == [JID]
+    # No record at all (another namespace, a wiped volume): nothing to send.
+    del fake.records[JID]
+    assert b.cancel(JID) is JobState.failed and asked == [JID]
+    assert len(store.read_manifest(JID).openshift.gpu_release) == 1  # type: ignore[union-attr]
+
+
+def test_a_late_cancel_the_cluster_refuses_is_said_not_raised(tmp_path, monkeypatch, capsys):
+    store, fake, b = _seeded(tmp_path, _ocp_manifest(status=JobState.succeeded))
+    fake.records[JID] = _record(JID, "running", segments=1)
+
+    def refused(job_id: str) -> ocp_client.CancelResult:
+        raise OcpAuthError("the cluster forbade recording the cancel (HTTP 403)")
+
+    monkeypatch.setattr(ocp_client, "cancel_via_api_detailed", refused)
+    assert b.cancel(JID) is JobState.succeeded
+    err = capsys.readouterr().err
+    assert "running" in err and "HTTP 403" in err and "could not" in err
+    assert store.read_manifest(JID).status is JobState.succeeded
+
+
 def test_a_cancel_the_cluster_refuses_leaves_the_job_alone(tmp_path, monkeypatch):
     store, fake, b = _seeded(tmp_path, _ocp_manifest(status=JobState.running))
 
@@ -1052,6 +1108,55 @@ def test_cancel_via_api_unknown_when_pods_linger(monkeypatch):
     })
     res = ocp_client.cancel_on_cluster(object(), NS, JID, wait_s=0, poll_s=0)
     assert res.outcome == "unknown" and "still present" in res.detail
+
+
+_K8S_CM_404 = json.dumps({"kind": "Status", "apiVersion": "v1", "status": "Failure", "code": 404,
+                          "reason": "NotFound", "message": 'configmaps "lab-cancel" not found'})
+
+
+def test_cancel_via_api_creates_the_cancel_configmap_on_an_api_servers_404(monkeypatch):
+    """What a real API server answers for a missing ConfigMap: a 404 with a ``Status`` body --
+    which the controller-error mapping reads as "no controller answers here". The ConfigMap's
+    absence is judged on the raw status, before any mapping, so the mark is created."""
+    calls = _stub_kubernetes(monkeypatch, {
+        "patch_namespaced_config_map": ApiException(404, "Not Found", _K8S_CM_404),
+        "list_namespaced_job": _ns(items=[]),
+    })
+    res = ocp_client.cancel_on_cluster(object(), NS, JID, poll_s=0)
+    assert res.outcome == "confirmed"
+    assert [c[0] for c in calls][:2] == ["patch_namespaced_config_map",
+                                         "create_namespaced_config_map"]
+
+
+def test_real_kube_ops_mark_cancelled_is_the_cancels_own_mark(monkeypatch):
+    """F3: reconcile marks a job cancelled through ``KubeOps.mark_cancelled`` -- the same code
+    ``cancel_on_cluster`` writes its mark with: patch, create when missing, patch again when a
+    concurrent create won the race; a refusal is a ``KubeError`` carrying the status."""
+    from lab.openshift import kube as kube_mod
+    from lab.openshift.kube import KubeError
+
+    ops = kube_mod._RealKubeOps(object(), NS)
+    calls = _stub_kubernetes(monkeypatch, {})
+    ops.mark_cancelled(JID, "reconcile: local manifest is failed")
+    assert calls == [("patch_namespaced_config_map",
+                      ("lab-cancel", NS, {"data": {JID: "reconcile: local manifest is failed"}}),
+                      {})]
+
+    calls = _stub_kubernetes(monkeypatch, {
+        "patch_namespaced_config_map": [ApiException(404, "Not Found", _K8S_CM_404), None],
+        "create_namespaced_config_map": ApiException(409, "Conflict"),
+    })
+    ops.mark_cancelled(JID, "v")
+    assert [c[0] for c in calls] == ["patch_namespaced_config_map", "create_namespaced_config_map",
+                                     "patch_namespaced_config_map"]
+    created = calls[1][1][1]
+    assert created["metadata"]["name"] == "lab-cancel" and created["data"] == {JID: "v"}
+
+    _stub_kubernetes(monkeypatch, {"patch_namespaced_config_map": ApiException(
+        403, "Forbidden", json.dumps({"kind": "Status", "message": "configmaps is forbidden"}))})
+    with pytest.raises(KubeError) as e:
+        ops.mark_cancelled(JID, "v")
+    assert e.value.status == 403 and "configmaps is forbidden" in str(e.value)
 
 
 # ------------------------------------------------------------------ packaging

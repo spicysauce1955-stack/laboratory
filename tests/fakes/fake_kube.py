@@ -6,9 +6,10 @@ listed until the test drops them; and every call can be made to fail. Test helpe
 ``set_phase``, ``drop_pods``, ``linger``, ``fail_delete``, ``fail_create``, and for
 ``pod_issue``: ``unschedulable`` (a Pending pod with ``PodScheduled=False``), ``stuck`` (a
 scheduled Pending pod whose container waits, e.g. ``CreateContainerConfigError``) and
-``fail_pod_create`` (no pod, a ``FailedCreate`` Event on the Job); and ``pod_logs`` for
+``fail_pod_create`` (no pod, a ``FailedCreate`` Event on the Job); ``pod_logs`` for
 ``segment_record_from_log`` (the wrapper's ``[lab-wrapper] record:`` line, readable only while the
-Job's pods exist).
+Job's pods exist); and ``mark_error`` for ``mark_cancelled``. ``history`` lists the cancel marks and
+Job deletes in the order they were made.
 """
 
 from __future__ import annotations
@@ -60,6 +61,9 @@ class FakeKube:
     pod_logs: dict[str, str] = field(default_factory=dict)
     pod_log_error: Exception | None = None  # segment_record_from_log raises (a breach) when set
     log_reads: list[tuple[str, int]] = field(default_factory=list)
+    mark_error: Exception | None = None  # mark_cancelled raises it (nothing is written) when set
+    # ("mark", job_id) and ("delete", job name), in call order
+    history: list[tuple[str, str]] = field(default_factory=list)
 
     # ------------------------------------------------------------------ KubeOps
 
@@ -100,6 +104,7 @@ class FakeKube:
 
     def delete_job(self, name: str) -> None:
         self.deleted.append(name)
+        self.history.append(("delete", name))
         err = self.delete_errors.get(name)
         if err is not None:
             raise err
@@ -123,6 +128,13 @@ class FakeKube:
             raise err
         data = self.configmaps.get(name)
         return None if data is None else dict(data)
+
+    def mark_cancelled(self, job_id: str, value: str) -> None:
+        """Like the real one: ``job_id: value`` into ConfigMap ``lab-cancel``, created if missing."""
+        self.history.append(("mark", job_id))
+        if self.mark_error is not None:
+            raise self.mark_error
+        self.configmaps.setdefault("lab-cancel", {})[job_id] = value
 
     def emit_event(self, job_name: str, reason: str, message: str, *,
                    uid: str | None = None) -> None:

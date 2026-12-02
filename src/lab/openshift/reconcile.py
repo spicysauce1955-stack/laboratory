@@ -15,6 +15,14 @@ so a label match without store proof is ``openshift_unattributed``. A different 
 An orphan is provably ours, **terminal** locally, and still has a Job. A provably-ours Job whose
 manifest is not terminal belongs to the controller and is left alone.
 
+**A destroy tells the controller first** (live finding F3). The controller's record of an orphan's
+job can still be live (the local verdict is this machine's, e.g. a cancel the cluster never saw):
+deleting its Job alone left that record ``paused``, started again at the next window -- and found
+again by the next reconcile, a loop that holds GPUs every window. So the job id goes into the
+``lab-cancel`` ConfigMap (:meth:`~lab.openshift.kube.KubeOps.mark_cancelled`) before the Job is
+deleted. If the mark fails the Job is still deleted -- the GPUs come first -- but the destroy is
+reported ``unknown`` (``failed`` if the delete was refused too): the controller may restart it.
+
 Listing errors RAISE (:class:`LabError`): a leak-detection pass that swallows an error claims
 coverage it does not have. A 401/403 raises :class:`~lab.openshift.client.OcpAuthError`, whose
 message names ``oc login``: that is how an expired login shows up. A *destroy* never raises; it reports ``confirmed|failed|unknown``
@@ -97,6 +105,8 @@ def openshift_pass(
     report["openshift_pass"] = "ran"
     orphans: list[dict[str, Any]] = report["openshift_orphans"]
 
+    local_state: dict[str, str] = {}  # orphan name -> its job's local (terminal) state
+
     def _ours(job: KJob) -> bool:
         if job.job_id in local_ids:
             return True
@@ -125,6 +135,7 @@ def openshift_pass(
                 report["openshift_unattributed"].append(job.name)
                 continue
             if status in _TERMINAL:
+                local_state[job.name] = status.value
                 orphans.append(
                     {"name": job.name, "job_id": job.job_id, "segment": job.segment,
                      "phase": job.phase}
@@ -134,19 +145,43 @@ def openshift_pass(
         for item in orphans:
             if approved is not None and not approved(item):
                 continue
-            res = release_detailed(kube, item["name"], wait_s=wait_s)
-            if res.outcome == "confirmed":
-                report["openshift_destroyed"].append(item["name"])
+            name = item["name"]
+            untold = _mark_cancelled(kube, item["job_id"],
+                                     f"reconcile: local manifest is {local_state[name]}")
+            res = release_detailed(kube, name, wait_s=wait_s)
+            if res.outcome == "confirmed" and untold is None:
+                report["openshift_destroyed"].append(name)
                 continue
+            details, errors = [], [res.detail]
+            if untold is not None:
+                details.append(UNTOLD)
+                errors.insert(0, f"cancel mark: {untold}")
+            if res.outcome != "confirmed":
+                details.append("the Job may still hold GPUs — verify with `oc get pods`")
+            outcome = "failed" if res.outcome == "failed" else "unknown"
             report["destroy_outcomes"].append(
                 {
                     "pass": PASS,
-                    "resource": item["name"],
-                    "outcome": res.outcome,
-                    "detail": "the Job may still hold GPUs — verify with `oc get pods`",
-                    "error": res.detail,
+                    "resource": name,
+                    "outcome": outcome,
+                    "detail": "; ".join(details),
+                    "error": "; ".join(errors),
                 }
             )
-            print(f"[lab] reconcile {PASS} {item['name']}: {res.outcome} — {res.detail}",
+            print(f"[lab] reconcile {PASS} {name}: {outcome} — {'; '.join([*details, *errors])}",
                   file=sys.stderr)
     return report
+
+
+#: A destroy whose job could not be marked cancelled: its Job is gone, but not for good.
+UNTOLD = "controller not told; it may restart the job"
+
+
+def _mark_cancelled(kube: KubeOps, job_id: str, reason: str) -> str | None:
+    """Put ``job_id`` on the controller's cancel list; ``None`` when done, else why not. Never
+    raises: a failed mark must not stop the delete that frees the GPUs."""
+    try:
+        kube.mark_cancelled(job_id, reason)
+    except Exception as exc:  # noqa: BLE001 — reported as the destroy's outcome
+        return str(exc) if isinstance(exc, KubeError) else f"{type(exc).__name__}: {exc}"
+    return None

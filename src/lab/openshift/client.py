@@ -58,7 +58,7 @@ SERVICE = "lab-controller"
 PORT = 8080
 TOKEN_SECRET = "lab-controller-token"
 TOKEN_KEY = "token"
-CANCEL_CONFIGMAP = "lab-cancel"
+CANCEL_CONFIGMAP = "lab-cancel"  # == lab.openshift.kube.CANCEL_CONFIGMAP (pinned by a test)
 #: The controller refuses a larger bundle (``server.MAX_BUNDLE_BYTES``); refuse it before sending.
 MAX_BUNDLE_BYTES = 512 << 20
 #: ``/logs?tail=`` is clamped to this by the controller; it is what "the whole log" can mean.
@@ -1288,9 +1288,10 @@ def cancel_on_cluster(
 ) -> CancelResult:
     """Cancel through the Kubernetes API, so it works with the controller down.
 
-    1. Add ``job_id`` to ConfigMap ``lab-cancel`` (created if missing) -- **first**, so the
-       controller can never start the job again. If this fails nothing else is done, and the
-       error propagates: the job is not cancelled.
+    1. Add ``job_id`` to ConfigMap ``lab-cancel`` (created if missing;
+       :func:`lab.openshift.kube.write_cancel_mark`) -- **first**, so the controller can never
+       start the job again. If this fails nothing else is done, and the error propagates: the job
+       is not cancelled.
     2. Delete every Job labelled ``lab-job-id=<job_id>`` (foreground) and wait, within ``wait_s``
        in total, for their pods to go -- :func:`lab.openshift.controller.release_detailed`'s
        three-state semantics per Job; the worst outcome wins. A Job that appears after the
@@ -1303,26 +1304,14 @@ def cancel_on_cluster(
     from lab.openshift import kube
     from lab.openshift.controller import release_detailed
 
-    core = client.CoreV1Api(api)
     stamp = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-    try:
-        core.patch_namespaced_config_map(CANCEL_CONFIGMAP, namespace, {"data": {job_id: stamp}})
-    except Exception as exc:  # noqa: BLE001
-        err = _kube_call_error(exc, f"recording the cancel of {job_id}",
-                               needs="patch on configmaps")
-        if not (isinstance(err, ControllerError) and err.status == 404):
-            raise err from None
-        try:
-            core.create_namespaced_config_map(namespace, {
-                "apiVersion": "v1", "kind": "ConfigMap",
-                "metadata": {"name": CANCEL_CONFIGMAP, "namespace": namespace},
-                "data": {job_id: stamp},
-            })
-        except Exception as exc2:  # noqa: BLE001
-            raise _kube_call_error(exc2, f"recording the cancel of {job_id}",
-                                   needs="create on configmaps") from None
-
     ops = kube._RealKubeOps(api, namespace)
+    try:
+        ops.mark_cancelled(job_id, stamp)
+    except kube.CancelMarkError as exc:
+        raise _kube_call_error(exc.cause, f"recording the cancel of {job_id}",
+                               needs=f"{exc.verb} on configmaps") from None
+
     batch = client.BatchV1Api(api)
     deadline = time.monotonic() + max(0.0, wait_s)
     released: set[str] = set()

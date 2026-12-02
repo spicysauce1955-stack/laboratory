@@ -74,7 +74,15 @@ from typing import Any, Literal, NamedTuple
 
 from lab.models import GpuRelease, JobState
 from lab.openshift.decide import Finish, JobView, Start, Stop, decide
-from lab.openshift.kube import JobPhase, KJob, KPod, KubeError, KubeOps, PodIssue
+from lab.openshift.kube import (
+    CANCEL_CONFIGMAP,
+    JobPhase,
+    KJob,
+    KPod,
+    KubeError,
+    KubeOps,
+    PodIssue,
+)
 from lab.openshift.objects import OcpJobSpec, OcpSettings, segment_job
 from lab.openshift.schedule import Interval, Schedule, open_interval, schedule_from_configmap
 from lab.openshift.state import TERMINAL, JobRecord, VolumeStore
@@ -83,7 +91,6 @@ from lab.openshift.wrapper import DISK_FULL_BELOW_BYTES, TIMEOUT_EXIT_CODE
 ReleaseOutcome = Literal["confirmed", "failed", "unknown"]
 
 SCHEDULE_CONFIGMAP = "lab-schedule"
-CANCEL_CONFIGMAP = "lab-cancel"
 UNCONFIRMED_EVENT = "LabGpuReleaseUnconfirmed"
 DEFAULT_CHECKPOINT_TTL_DAYS = 7.0
 #: How long past a pod's own deadline its release may still be in progress before it is reported.

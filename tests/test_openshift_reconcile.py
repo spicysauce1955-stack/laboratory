@@ -94,6 +94,66 @@ def test_terminal_ours_with_live_pod_is_orphan_and_destroyed_on_apply(
     assert name not in kube.jobs
 
 
+def test_reconcile_destroy_marks_cancel_before_deleting(
+    lab: Lab, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """F3 (live): reconcile deleted a provable orphan's segment Job, but the controller's record
+    of the job was not terminal -- it recorded the job `paused` and would have started it again
+    at the next window (and reconcile would have fired again: GPUs held every window). The job id
+    now goes into `lab-cancel` first, so the controller can never restart it."""
+    kube = FakeKube(configmaps={"lab-cancel": {"20261201-080000-ffffff": "kept"}})
+    _job(lab, JOB, JobState.succeeded)
+    name = _seg(kube, JOB, runs_dir_hash(lab.home))
+    _wire(monkeypatch, kube)
+
+    lab.reconcile(apply=False)
+    assert kube.history == []  # a dry run marks nothing either
+
+    done = lab.reconcile(apply=True)
+    assert kube.history == [("mark", JOB), ("delete", name)]  # the mark comes first
+    assert kube.configmaps["lab-cancel"] == {"20261201-080000-ffffff": "kept",
+                                             JOB: "reconcile: local manifest is succeeded"}
+    assert done["openshift_destroyed"] == [name] and done["destroy_outcomes"] == []
+
+
+def test_reconcile_destroy_when_cancel_mark_fails_is_unknown(
+    lab: Lab, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The GPUs come first: a mark that fails still destroys the Job, but the controller was not
+    told and may start the job again, so the destroy is not a clean one (exit 5)."""
+    kube = FakeKube()
+    _job(lab, JOB, JobState.failed)
+    name = _seg(kube, JOB, runs_dir_hash(lab.home))
+    kube.mark_error = KubeError(403, "configmaps \"lab-cancel\" is forbidden")
+    _wire(monkeypatch, kube)
+    monkeypatch.setattr(cli_mod, "_lab", lambda backend="local": lab)
+
+    res = runner.invoke(cli_mod.app, ["reconcile", "--apply", "--yes"])
+    assert res.exit_code == 5, res.output
+    assert kube.history == [("mark", JOB), ("delete", name)] and name not in kube.jobs
+    out = json.loads(res.stdout)
+    assert out["openshift_destroyed"] == []
+    [o] = out["destroy_outcomes"]
+    assert (o["pass"], o["resource"], o["outcome"]) == ("openshift_orphans", name, "unknown")
+    assert o["detail"] == "controller not told; it may restart the job"
+    assert "is forbidden" in o["error"] and "no pods left" in o["error"]
+    assert f"[lab] reconcile openshift_orphans {name}: unknown" in res.stderr
+
+
+def test_reconcile_mark_failure_and_refused_delete_is_failed(
+    lab: Lab, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    kube = FakeKube()
+    _job(lab, JOB, JobState.failed)
+    name = _seg(kube, JOB, runs_dir_hash(lab.home))
+    kube.mark_error = KubeError(None, "connection reset")
+    kube.fail_delete(name, 403, "forbidden")
+    _wire(monkeypatch, kube)
+    [o] = lab.reconcile(apply=True)["destroy_outcomes"]
+    assert o["outcome"] == "failed"  # the worse of the two: the Job may still hold GPUs
+    assert "controller not told" in o["detail"] and "may still hold GPUs" in o["detail"]
+
+
 def test_label_hash_match_without_store_proof_is_unattributed(
     lab: Lab, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -208,6 +268,7 @@ def test_only_filter_limits_destroy_to_the_approved_set(
     rep = lab.reconcile(apply=True, only={f"openshift_orphans:{a}"})
     assert rep["openshift_destroyed"] == [a]
     assert b in kube.jobs
+    assert set(kube.configmaps["lab-cancel"]) == {JOB}  # only the approved job is marked
 
 
 def test_skipped_without_kube_config(lab: Lab, capsys: pytest.CaptureFixture[str]) -> None:
@@ -389,3 +450,12 @@ def test_one_terminal_state_set_shared_with_the_store() -> None:
     assert backend_mod._TERMINAL is shared
     assert {s.value for s in shared} == {"succeeded", "failed", "cancelled", "timed_out",
                                          "preempted"}
+
+
+def test_one_cancel_configmap_name() -> None:
+    """The cancel list the laptop writes is the one the controller reads."""
+    from lab.openshift import client as ocp_client
+    from lab.openshift import controller
+
+    assert ocp_client.CANCEL_CONFIGMAP == kube_mod.CANCEL_CONFIGMAP == "lab-cancel"
+    assert controller.CANCEL_CONFIGMAP is kube_mod.CANCEL_CONFIGMAP
