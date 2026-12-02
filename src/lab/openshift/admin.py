@@ -390,8 +390,9 @@ def _unfetched_reason(store: JobStore, job_id: str) -> str | None:
         return (f"it is {m.status.value} here: run `lab status {job_id}` first (it fetches the "
                 "outputs once the job has finished)")
     if m.openshift is None or m.openshift.outputs_fetched_at is None:
-        return (f"it is {m.status.value} here but its outputs were never fetched after it "
-                f"finished: run `lab fetch {job_id}` first")
+        return (f"it is {m.status.value} here but its outputs were not fetched after it finished "
+                f"and its pods were gone: run `lab fetch {job_id}` first (once the controller has "
+                "confirmed its GPU release)")
     return None
 
 

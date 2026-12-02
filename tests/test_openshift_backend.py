@@ -1692,13 +1692,25 @@ def test_fetch_of_a_cancelled_job_records_the_fetch_only_once_the_controller_has
     tmp_path,
 ):
     """A cancel is recorded here at once, but its pod may still be saving into run/ on the
-    cluster: a fetch counts for gc only when the controller's own record is terminal."""
+    cluster. The controller marks the record `cancelled` in the same tick it stops the segment,
+    with ``active_job`` still set while the pod saves inside its grace (Task 17 re-review): a
+    fetch counts for gc only once the record is terminal *and* its release is confirmed (no
+    ``active_job``) -- read before the download, so nothing written after it can be missed."""
     store, fake, b = _seeded(tmp_path, _ocp_manifest(status=JobState.cancelled))
     fake.job_files[JID] = {"run/results.csv": b"seed\n0\n"}
     fake.records[JID] = _record(JID, "running")
     b.collect_artifacts(JID, str(store.job_dir(JID)))
     assert store.read_manifest(JID).openshift.outputs_fetched_at is None
-    fake.records[JID] = _record(JID, "cancelled")
+    fake.records[JID] = _record(JID, "cancelled", active_job="lab-x-s1")  # pod in its grace
+    b.collect_artifacts(JID, str(store.job_dir(JID)))
+    assert store.read_manifest(JID).openshift.outputs_fetched_at is None
+
+    def released_mid_download() -> None:  # the release lands while the files come down
+        fake.records[JID] = _record(JID, "cancelled")
+
+    fake.hooks["files"] = released_mid_download
+    b.collect_artifacts(JID, str(store.job_dir(JID)))
+    assert store.read_manifest(JID).openshift.outputs_fetched_at is None  # read before: busy
     fake.job_files[JID]["run/results.csv"] = b"seed\n0\n1\n"  # saved during its grace
     b.collect_artifacts(JID, str(store.job_dir(JID)))
     m = store.read_manifest(JID)
@@ -2073,3 +2085,17 @@ def test_an_in_progress_release_without_a_zone_never_crashes_the_problem_list():
     [problem] = gpu_release_problems(m, at=datetime(2026, 12, 2, 21, 0, tzinfo=UTC))
     assert problem["outcome"] == "in_progress"
     assert gpu_release_problems(m, at=datetime(2026, 12, 2, 20, 5, tzinfo=UTC)) == []
+
+
+def test_a_terminal_read_whose_release_is_unconfirmed_does_not_mark_the_fetch(tmp_path):
+    """The terminal status read fetches the outputs too; when the controller's record still
+    holds the segment (``active_job``: its pod not confirmed gone), that fetch may be partial and
+    gc must keep the volume's copy. A later `lab fetch` once released marks it."""
+    store, fake, b = _seeded(tmp_path, _ocp_manifest(status=JobState.running))
+    _finished(fake, __lab_success=b"", results__csv=b"seed\n0\n")
+    fake.records[JID]["active_job"] = "lab-x-s2"
+    assert b.status(JID) is JobState.succeeded
+    assert store.read_manifest(JID).openshift.outputs_fetched_at is None
+    fake.records[JID]["active_job"] = None
+    b.collect_artifacts(JID, str(store.job_dir(JID)))
+    assert store.read_manifest(JID).openshift.outputs_fetched_at is not None

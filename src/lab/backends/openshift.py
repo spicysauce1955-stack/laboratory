@@ -194,6 +194,11 @@ def _opt_str(value: Any, limit: int = 300) -> str | None:
     return value[:limit] if isinstance(value, str) and value.strip() else None
 
 
+def _released(rec: dict[str, Any]) -> bool:
+    """The controller's record holds no segment: every pod of the job is confirmed gone."""
+    return not rec.get("active_job")
+
+
 def _releases(raw: Any) -> list[GpuRelease]:
     out: list[GpuRelease] = []
     for item in raw or []:
@@ -551,8 +556,11 @@ class OpenShiftBackend:
             exit_code=_opt_int(rec.get("exit_code")),
             end_reason=end_reason,
             started_at=started,
-            # Fetched with the controller's record terminal: gc may now delete the volume's copy.
-            openshift=runtime.model_copy(update={"outputs_fetched_at": now()}),
+            # Fetched with the controller's record terminal and its pods confirmed gone (read
+            # before the download): gc may now delete the volume's copy. A record still holding a
+            # segment (``active_job``) may have a pod saving into run/ -- `lab fetch` marks it later.
+            openshift=(runtime.model_copy(update={"outputs_fetched_at": now()})
+                       if _released(rec) else runtime),
             cost=CostInfo(
                 duration_seconds=run_s, hourly_usd=0.0, compute_hourly_usd=0.0,
                 hourly_basis=HOURLY_BASIS, estimated_usd=0.0, actual_usd=0.0,
@@ -785,22 +793,28 @@ class OpenShiftBackend:
         fetched = m.openshift is not None and m.openshift.outputs_fetched_at is not None
         if m.status in _TERMINAL and fetched and not include_checkpoints:
             return self._record_artifacts(job_id)
+        # Asked *before* the download: only a record that was already over and released then
+        # proves nothing was written into run/ after these files came down.
+        done = m.status in _TERMINAL and not fetched and self._ended_and_released(job_id)
         self._download_all(job_id, include_checkpoints=include_checkpoints)
         records = self._record_artifacts(job_id)
-        if m.status in _TERMINAL and not fetched:
-            self._mark_fetched_if_ended(job_id)
+        if done:
+            self._mark_fetched(job_id)
         return records
 
-    def _mark_fetched_if_ended(self, job_id: str) -> None:
-        """Set ``outputs_fetched_at`` when the controller's record of ``job_id`` is terminal."""
+    def _ended_and_released(self, job_id: str) -> bool:
+        """Whether the controller's record of ``job_id`` is terminal with its GPU release
+        confirmed (no ``active_job``: no pod of it left to write). ``False`` when it cannot be
+        read -- then gc keeps the volume's copy."""
         try:
             rec: dict[str, Any] = self._with_client(
                 lambda c: c.record(job_id, timeout=_LIVE_RECORD_TIMEOUT_S), job_id)
-            ended = JobState(rec.get("state")) in _TERMINAL
-        except Exception:  # noqa: BLE001 — unread: not recorded, and gc keeps the volume's copy
-            return
-        if not ended:
-            return
+            return JobState(rec.get("state")) in _TERMINAL and _released(rec)
+        except Exception:  # noqa: BLE001 — unread: not recorded
+            return False
+
+    def _mark_fetched(self, job_id: str) -> None:
+        """Set ``outputs_fetched_at``: this machine holds the job's final outputs."""
         latest = self.store.read_manifest(job_id)
         runtime = latest.openshift or OpenShiftRuntime(namespace=self._namespace_hint())
         self.store.update_manifest(

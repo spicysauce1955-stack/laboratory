@@ -255,8 +255,9 @@ only). An unrecognised outcome reads as `unknown`, never `confirmed`.
 - `lab openshift gc [--yes]` deletes *this project's* finished jobs' files (results, logs,
   checkpoints) from the volume. It **sees** every job in the namespace but **deletes** only a job
   whose spec carries this `runs/`'s hash *and* whose outputs this machine has fetched since the
-  controller ended it (the terminal `lab status` read does that; for a cancelled job run `lab
-  fetch <job>`). Everything else is listed, never deleted: `other_projects` (another runs dir:
+  controller ended it and confirmed its pods gone (the terminal `lab status` read does that; for a
+  cancelled job, or one whose release was still pending then, run `lab fetch <job>` once the
+  release is confirmed). Everything else is listed, never deleted: `other_projects` (another runs dir:
   another project, or a colleague's laptop), `unattributed` (no owner recorded), `unfetched`
   (ours, but the volume holds the only copy of its outputs, with what to run first). It lists
   first, with each candidate's size (sizing walks their files, which takes a while on EFS: the
