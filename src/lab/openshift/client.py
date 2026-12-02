@@ -353,6 +353,15 @@ class ControllerClient:
                                          what="reading the volume's free space")
         return out
 
+    def list_jobs(self) -> list[dict[str, Any]]:
+        """Every job on the volume: ``{job_id, state, terminal_at, bytes}`` (``lab openshift gc``)."""
+        out: list[dict[str, Any]] = self._json("GET", "v1/jobs", what="listing the volume's jobs")
+        return out
+
+    def delete_job(self, job_id: str) -> None:
+        """Remove a *finished* job's directory; the controller refuses (409) any other."""
+        self._json("DELETE", f"v1/jobs/{quote(job_id, safe='')}", what=f"deleting job {job_id}")
+
     def egress(self) -> dict[str, Any]:
         out: dict[str, Any] = self._json("GET", "v1/probe/egress", what="running the egress probe")
         return out

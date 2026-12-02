@@ -234,3 +234,122 @@ class _RealKubeOps:
             self._core().create_namespaced_event(self.ns, body)
         except Exception as exc:
             raise kube_error(exc) from exc
+
+
+# ---------------------------------------------------------------- the operator's calls
+#
+# What ``lab openshift setup`` / ``window set`` need from the API, in plain values. Everything
+# is namespaced: nothing here needs cluster-admin, and listing StorageClasses (cluster-scoped)
+# is allowed to be forbidden.
+
+
+class AdminOps(Protocol):
+    def create(self, obj: dict[str, Any]) -> bool:
+        """Create ``obj``; ``False`` (not an error) when it already exists."""
+        ...
+
+    def patch(self, obj: dict[str, Any]) -> None: ...
+
+    def read_pvc(self, name: str) -> dict[str, str | None] | None:
+        """``{"storage_class", "size"}`` of the claim, ``None`` if absent."""
+        ...
+
+    def default_storage_class(self) -> tuple[str, str] | None:
+        """``(name, provisioner)`` of the cluster default; ``None`` when there is none or the
+        list is not ours to read."""
+        ...
+
+    def read_configmap(self, name: str) -> dict[str, str] | None: ...
+
+    def apply_configmap(self, name: str, data: dict[str, str]) -> str:
+        """Create or patch a ConfigMap; returns ``"created"`` or ``"patched"``."""
+        ...
+
+
+# kind -> (api group class, snake-case noun in the client's method names)
+_KIND_API: dict[str, tuple[str, str]] = {
+    "PersistentVolumeClaim": ("CoreV1Api", "persistent_volume_claim"),
+    "ServiceAccount": ("CoreV1Api", "service_account"),
+    "Secret": ("CoreV1Api", "secret"),
+    "ConfigMap": ("CoreV1Api", "config_map"),
+    "Service": ("CoreV1Api", "service"),
+    "Role": ("RbacAuthorizationV1Api", "role"),
+    "RoleBinding": ("RbacAuthorizationV1Api", "role_binding"),
+    "Deployment": ("AppsV1Api", "deployment"),
+}
+
+
+def admin_ops(namespace: str, *, context: str | None = None) -> AdminOps:
+    return _RealAdminOps(api_client(context=context), namespace)
+
+
+class _RealAdminOps:
+    def __init__(self, api: Any, namespace: str) -> None:
+        self.api = api
+        self.ns = namespace
+
+    def _method(self, kind: str, verb: str) -> Any:
+        from kubernetes import client
+
+        group, noun = _KIND_API[kind]
+        return getattr(getattr(client, group)(self.api), f"{verb}_namespaced_{noun}")
+
+    def create(self, obj: dict[str, Any]) -> bool:
+        try:
+            self._method(obj["kind"], "create")(self.ns, body=obj)
+        except Exception as exc:
+            err = kube_error(exc)
+            if err.status == 409:
+                return False
+            raise err from exc
+        return True
+
+    def patch(self, obj: dict[str, Any]) -> None:
+        try:
+            self._method(obj["kind"], "patch")(obj["metadata"]["name"], self.ns, body=obj)
+        except Exception as exc:
+            raise kube_error(exc) from exc
+
+    def read_pvc(self, name: str) -> dict[str, str | None] | None:
+        from kubernetes import client
+
+        try:
+            pvc = client.CoreV1Api(self.api).read_namespaced_persistent_volume_claim(name, self.ns)
+        except Exception as exc:
+            err = kube_error(exc)
+            if err.status == 404:
+                return None
+            raise err from exc
+        spec = getattr(pvc, "spec", None)
+        requests = getattr(getattr(spec, "resources", None), "requests", None) or {}
+        size = requests.get("storage")
+        return {
+            "storage_class": getattr(spec, "storage_class_name", None),
+            "size": str(size) if size else None,
+        }
+
+    def default_storage_class(self) -> tuple[str, str] | None:
+        from kubernetes import client
+
+        try:
+            items = client.StorageV1Api(self.api).list_storage_class().items
+        except Exception:  # noqa: BLE001 — forbidden (cluster-scoped) or unreachable: no answer
+            return None
+        for sc in items:
+            meta = sc.metadata
+            ann = getattr(meta, "annotations", None) or {}
+            if ann.get("storageclass.kubernetes.io/is-default-class") == "true":
+                return str(meta.name), str(getattr(sc, "provisioner", "") or "")
+        return None
+
+    def read_configmap(self, name: str) -> dict[str, str] | None:
+        return _RealKubeOps(self.api, self.ns).read_configmap(name)
+
+    def apply_configmap(self, name: str, data: dict[str, str]) -> str:
+        obj = {"apiVersion": "v1", "kind": "ConfigMap",
+               "metadata": {"name": name, "namespace": self.ns, "labels": dict(MANAGED_BY)},
+               "data": data}
+        if self.create(obj):
+            return "created"
+        self.patch(obj)
+        return "patched"

@@ -20,6 +20,7 @@ import pytest
 from test_openshift_controller import JID, JID2, make_spec
 
 import lab
+from lab.models import JobState
 from lab.openshift import server as server_mod
 from lab.openshift.objects import OcpSettings
 from lab.openshift.schedule import Schedule, WindowRange
@@ -430,3 +431,40 @@ def test_content_length_shorter_than_body_stores_only_declared(rig: Rig) -> None
     out = raw(rig, put_head(5), b"0123456789")
     assert out.startswith(b"HTTP/1.1 204")
     assert (rig.store.job_dir(JID) / "code.tar.gz").read_bytes() == b"01234"
+
+
+# ------------------------------------------------------------------ job list / delete (gc)
+
+
+def _set_state(rig: Rig, jid: str, state: JobState) -> None:
+    rec = rig.store.record(jid).model_copy(update={"state": state, "terminal_at": NOW})
+    rig.store.write_record(rec)
+
+
+def test_list_jobs_reports_state_terminal_at_and_bytes(rig: Rig) -> None:
+    accept(rig, JID)
+    accept(rig, JID2)
+    _set_state(rig, JID, JobState.succeeded)
+    (rig.store.job_dir(JID) / "run").mkdir()
+    (rig.store.job_dir(JID) / "run" / "big.bin").write_bytes(b"x" * 1000)
+    assert rig.get("/v1/jobs", token=None).status == 401
+    rows = {r["job_id"]: r for r in rig.get("/v1/jobs").json()}
+    assert set(rows) == {JID, JID2}
+    assert rows[JID]["state"] == "succeeded" and rows[JID]["terminal_at"] == NOW.isoformat()
+    assert rows[JID]["bytes"] >= 1000
+    assert rows[JID2]["state"] == "queued" and rows[JID2]["terminal_at"] is None
+
+
+def test_delete_removes_a_terminal_job_only(rig: Rig) -> None:
+    accept(rig, JID)
+    accept(rig, JID2)
+    _set_state(rig, JID, JobState.failed)
+    assert rig.req("DELETE", f"/v1/jobs/{JID}", token=None).status == 401
+    assert rig.req("DELETE", f"/v1/jobs/{JID}", token="wrong").status == 401
+    assert rig.req("DELETE", f"/v1/jobs/{JID2}").status == 409  # queued: never removed
+    assert rig.store.job_dir(JID2).exists()
+    assert rig.req("DELETE", "/v1/jobs/20261202-000000-ffffff").status == 404
+    assert rig.req("DELETE", f"/v1/jobs/{JID}").status == 204
+    assert not rig.store.job_dir(JID).exists()
+    assert rig.req("DELETE", f"/v1/jobs/{JID}").status == 404
+    assert rig.req("DELETE", "/v1/storage").status == 404

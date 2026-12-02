@@ -10,6 +10,7 @@ object's ``stringData``. No ``runAsUser`` anywhere -- OpenShift's restricted-v2 
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import os
 import re
@@ -316,10 +317,23 @@ def _meta(name: str, ns: str) -> dict[str, Any]:
     return {"name": name, "namespace": ns, "labels": dict(MANAGED_BY)}
 
 
+WHEEL_MOUNT = "/lab-wheel"
+WHEEL_CONFIGMAP = "lab-wheel"
+
+
 def namespace_objects(
-    settings: OcpSettings, *, token: str, wrapper_source: str
+    settings: OcpSettings,
+    *,
+    token: str,
+    wrapper_source: str,
+    lab_wheel: tuple[str, bytes] | None = None,
 ) -> list[dict[str, Any]]:
-    """The namespace's one-time setup. ``lab-schedule`` is deliberately absent (``window set``)."""
+    """The namespace's one-time setup. ``lab-schedule`` is deliberately absent (``window set``).
+
+    ``lab_wheel`` is ``(file name, bytes)`` of a locally built lab wheel: it ships as ConfigMap
+    ``lab-wheel`` (``binaryData``) mounted read-only at ``/lab-wheel`` in the controller, which is
+    how unreleased code (or a cluster with no GitHub egress) gets the lab. Pointing
+    ``settings.lab_spec`` at it is the caller's choice."""
     ns = settings.namespace
     pvc_spec: dict[str, Any] = {
         "accessModes": ["ReadWriteMany"],
@@ -349,6 +363,21 @@ def namespace_objects(
         f"exec {DATA_MOUNT}/tools/bin/lab openshift controller --namespace {ns}"
     )
     ctrl_labels = {**MANAGED_BY, "app": "lab-controller"}
+    mounts: list[dict[str, Any]] = [{"name": "lab-data", "mountPath": DATA_MOUNT}]
+    volumes: list[dict[str, Any]] = [
+        {"name": "lab-data", "persistentVolumeClaim": {"claimName": "lab-data"}}
+    ]
+    wheel_cm: list[dict[str, Any]] = []
+    if lab_wheel is not None:
+        fname, blob = lab_wheel
+        mounts.append({"name": WHEEL_CONFIGMAP, "mountPath": WHEEL_MOUNT, "readOnly": True})
+        volumes.append({"name": WHEEL_CONFIGMAP, "configMap": {"name": WHEEL_CONFIGMAP}})
+        wheel_cm.append({
+            "apiVersion": "v1",
+            "kind": "ConfigMap",
+            "metadata": _meta(WHEEL_CONFIGMAP, ns),
+            "binaryData": {fname: base64.b64encode(blob).decode("ascii")},
+        })
 
     return [
         {
@@ -416,6 +445,7 @@ def namespace_objects(
             "metadata": _meta("lab-cancel", ns),
             "data": {},
         },
+        *wheel_cm,
         {
             "apiVersion": "apps/v1",
             "kind": "Deployment",
@@ -443,16 +473,11 @@ def namespace_objects(
                                     "requests": {"cpu": "100m", "memory": "256Mi"},
                                     "limits": {"cpu": "500m", "memory": "512Mi"},
                                 },
-                                "volumeMounts": [{"name": "lab-data", "mountPath": DATA_MOUNT}],
+                                "volumeMounts": mounts,
                                 "securityContext": _security_context(),
                             }
                         ],
-                        "volumes": [
-                            {
-                                "name": "lab-data",
-                                "persistentVolumeClaim": {"claimName": "lab-data"},
-                            }
-                        ],
+                        "volumes": volumes,
                     },
                 },
             },

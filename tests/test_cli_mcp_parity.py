@@ -71,6 +71,16 @@ CLI_ONLY_COMMANDS: dict[str, str] = {
     "raise its own budget would defeat it",
     "queue wait-drain": "the redeploy safety gate run by deploy/scheduler/deploy.sh",
     "scheduler tick": "run by the always-on host's systemd timer, never by a client",
+    "openshift setup": "one-time cluster provisioning (volume, RBAC, token, controller) run by "
+    "an operator with namespace rights; an agent must not create cluster objects",
+    "openshift window set": "the daily GPU windows and per-model cap are a human's limit on "
+    "agents, the same reason as `queue budget`",
+    "openshift window show": "an agent already sees `next_window_at` in `status`; the full "
+    "schedule is an operator's view",
+    "openshift controller": "the in-cluster entry point of the lab-controller Deployment, never "
+    "run by a client",
+    "openshift gc": "deletes finished jobs' files from the shared volume; operator-only, like "
+    "`queue gc`",
 }
 
 # One setting spelled differently on the two surfaces: (tool or "*", MCP name) -> (CLI name,
@@ -120,14 +130,18 @@ def _cli_root() -> Any:
 
 
 def _cli_commands() -> dict[str, Any]:
-    """Every leaf CLI command, keyed by its path (`queue list`)."""
+    """Every leaf CLI command, keyed by its path (`queue list`, `openshift window set`)."""
     out: dict[str, Any] = {}
-    for name, cmd in _cli_root().commands.items():
-        sub = getattr(cmd, "commands", None)
-        if sub:
-            out.update({f"{name} {leaf}": c for leaf, c in sub.items()})
-        else:
-            out[name] = cmd
+
+    def walk(prefix: str, group: Any) -> None:
+        for name, cmd in group.commands.items():
+            path = f"{prefix} {name}".strip()
+            if getattr(cmd, "commands", None):
+                walk(path, cmd)
+            else:
+                out[path] = cmd
+
+    walk("", _cli_root())
     return out
 
 

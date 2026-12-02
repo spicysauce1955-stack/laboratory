@@ -89,6 +89,7 @@ def pytest_configure(config: pytest.Config) -> None:
 
     _kube.real_kube_ops = _no_real_client  # type: ignore[assignment]
     _kube.api_client = _no_real_client  # type: ignore[assignment]
+    _kube.admin_ops = _no_real_client  # type: ignore[assignment]
     _ocp_client.default_client = _no_real_client  # type: ignore[assignment]
     _ocp_client.cancel_via_api = _no_real_client  # type: ignore[assignment]
     _ocp_client.cancel_via_api_detailed = _no_real_client  # type: ignore[assignment]
@@ -173,6 +174,7 @@ def _no_real_cloud_clients(monkeypatch):
 
     monkeypatch.setattr("lab.openshift.kube.real_kube_ops", _refuse_kube)
     monkeypatch.setattr("lab.openshift.kube.api_client", _refuse_kube)
+    monkeypatch.setattr("lab.openshift.kube.admin_ops", _refuse_kube)
 
     def _refuse_controller(*a, **k):
         # The laptop's controller client and its Kubernetes-API cancel: a backend a test builds

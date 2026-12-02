@@ -16,6 +16,7 @@ import hashlib
 import hmac
 import json
 import os
+import shutil
 import sys
 import traceback
 import stat
@@ -34,7 +35,7 @@ from lab.backends.local import tail_lines
 from lab.metrics import read_points
 from lab.openshift.objects import OcpJobSpec, OcpSettings
 from lab.openshift.schedule import Schedule, next_open, open_interval
-from lab.openshift.state import BundleMissing, JobExists, VolumeStore
+from lab.openshift.state import TERMINAL, BundleMissing, JobExists, VolumeStore
 from lab.openshift.wrapper import JOB_ID_RE
 
 MAX_BUNDLE_BYTES = 512 << 20
@@ -241,7 +242,10 @@ def make_server(
         def _method_not_allowed(self) -> None:
             self._dispatch(lambda _p, _q: self._error(405, "method not allowed"))
 
-        do_POST = do_DELETE = do_PATCH = _method_not_allowed  # noqa: N815
+        def do_DELETE(self) -> None:  # noqa: N802
+            self._dispatch(self._delete)
+
+        do_POST = do_PATCH = _method_not_allowed  # noqa: N815
 
         # --------------------------------------------------------------- routes
         def _put(self, parts: list[str], query: dict[str, list[str]]) -> None:
@@ -276,8 +280,45 @@ def make_server(
                 return
             raise _Refuse(404, "no such route")
 
+        def _delete(self, parts: list[str], query: dict[str, list[str]]) -> None:
+            """``DELETE /v1/jobs/{id}``: remove a *terminal* job's directory (``lab openshift
+            gc``). A job that is not finished is never removed, whatever the caller says."""
+            if len(parts) != 3 or parts[:2] != ["v1", "jobs"]:
+                raise _Refuse(404, "no such route")
+            jid = self._job_id(parts[2])
+            job_dir = store.job_dir(jid)
+            if not (job_dir / "state.json").is_file():
+                raise _Refuse(404, "no such job")
+            try:
+                state = store.record(jid).state
+            except (OSError, ValueError):
+                raise _Refuse(409, "the job's record is unreadable; not removing it") from None
+            if state not in TERMINAL:
+                raise _Refuse(409, f"job is {state.value}, not finished")
+            shutil.rmtree(job_dir, ignore_errors=True)
+            self.send_response(204)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def _list_jobs(self) -> None:
+            out: list[dict[str, Any]] = []
+            for jid in store.job_ids():
+                try:
+                    rec = store.record(jid)
+                except (OSError, ValueError):
+                    continue
+                out.append({
+                    "job_id": jid,
+                    "state": rec.state.value,
+                    "terminal_at": rec.terminal_at.isoformat() if rec.terminal_at else None,
+                    "bytes": _dir_bytes(store.job_dir(jid)),
+                })
+            self._json(200, out)
+
         def _get(self, parts: list[str], query: dict[str, list[str]]) -> None:
-            if parts == ["v1", "schedule"]:
+            if parts == ["v1", "jobs"]:
+                self._list_jobs()
+            elif parts == ["v1", "schedule"]:
                 self._schedule()
             elif parts == ["v1", "storage"]:
                 st = os.statvfs(store.root)
@@ -397,6 +438,23 @@ def make_server(
     srv = ThreadingHTTPServer((host, port), Handler)
     srv.daemon_threads = True
     return srv
+
+
+def _dir_bytes(root: Path) -> int | None:
+    """Total size of the regular files under ``root``; ``None`` when it cannot be read."""
+    total = 0
+    try:
+        for dirpath, _dirs, files in os.walk(root):
+            for name in files:
+                try:
+                    st = os.lstat(os.path.join(dirpath, name))
+                except OSError:
+                    continue
+                if stat.S_ISREG(st.st_mode):
+                    total += st.st_size
+    except OSError:
+        return None
+    return total
 
 
 def _int(query: dict[str, list[str]], key: str, default: int | None,

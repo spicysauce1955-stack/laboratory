@@ -2183,6 +2183,176 @@ def _capturing_usage_errors(sink: list[dict[str, Any]]) -> Iterator[None]:
             rich_utils.rich_format_error = orig_rich_format_error  # type: ignore[attr-defined]
 
 
+openshift_app = typer.Typer(
+    help="Operate the OpenShift GPU-window backend (one-time setup, windows, controller, gc).",
+    no_args_is_help=True,
+)
+app.add_typer(openshift_app, name="openshift")
+openshift_window_app = typer.Typer(help="The daily GPU windows.", no_args_is_help=True)
+openshift_app.add_typer(openshift_window_app, name="window")
+
+
+def _ocp_target(namespace: str | None) -> tuple[str | None, str]:
+    """(kubeconfig context, namespace): the flag, else ``LAB_OCP_NAMESPACE``, else the
+    context's own."""
+    from lab.openshift.client import ocp_context, ocp_namespace
+
+    context = ocp_context()
+    return context, (namespace or "").strip() or ocp_namespace(context)
+
+
+def _ocp_ops(namespace: str, context: str | None) -> Any:
+    """Test seam: the operator's cluster calls (``lab.openshift.kube.AdminOps``)."""
+    from lab.openshift.kube import admin_ops
+
+    return admin_ops(namespace, context=context)
+
+
+def _ocp_controller_client(namespace: str, context: str | None) -> Any:
+    """Test seam: a controller client for ``namespace``; the token is read from its Secret."""
+    from lab.openshift import client as ocp_client
+    from lab.openshift.kube import api_client
+
+    api = api_client(context=context)
+    return ocp_client.ControllerClient(api, namespace, ocp_client._read_token(api, namespace))
+
+
+def _ocp_real_kube(namespace: str) -> Any:
+    """Test seam: the controller's in-cluster Kubernetes access."""
+    from lab.openshift.kube import real_kube_ops
+
+    return real_kube_ops(namespace, in_cluster=True)
+
+
+@openshift_app.command(name="setup")
+def openshift_setup(
+    namespace: str | None = typer.Option(
+        None, "--namespace", help="target namespace (default: LAB_OCP_NAMESPACE, else the "
+        "kubeconfig context's)"),
+    storage_class: str | None = typer.Option(
+        None, "--storage-class", help="a ReadWriteMany StorageClass (default: "
+        "LAB_OCP_STORAGE_CLASS); required unless the cluster default is known to be RWX"),
+    size: str = typer.Option("200Gi", "--size", help="size of the shared volume"),
+    lab_wheel: Path | None = typer.Option(
+        None, "--lab-wheel", help="ship this locally built lab wheel (<= 900 KiB) to the "
+        "controller instead of installing a release from GitHub"),
+) -> None:
+    """One-time (and re-runnable) namespace setup: volume, RBAC, token, controller, service.
+
+    Idempotent: objects are created if absent and patched if present, except the token Secret
+    (a re-run keeps the token) and the volume claim (immutable). Needs namespaced rights only.
+    Waits up to 5 minutes for the controller's /healthz.
+    """
+    from lab.openshift import admin
+    from lab.openshift.objects import OcpSettings
+
+    try:
+        context, ns = _ocp_target(namespace)
+        settings = OcpSettings.from_env(ns)
+        if storage_class:
+            settings = settings.model_copy(update={"storage_class": storage_class})
+        report = admin.setup(
+            _ocp_ops(ns, context), settings, size=size, lab_wheel=lab_wheel,
+            health=lambda: _ocp_controller_client(ns, context).healthz(),
+        )
+    except LabError as e:
+        _emit({"error": str(e)})
+        _fail(2, e)
+    _emit(report)
+    if report["controller"] != "ready":
+        typer.echo("warning: the controller did not report ready within 5 minutes; check "
+                   "`oc get pods` / `oc logs deploy/lab-controller`", err=True)
+
+
+@openshift_window_app.command(name="set")
+def openshift_window_set(
+    ranges: str = typer.Argument(..., help='e.g. "20:00-08:00" or "mon-fri 20:00-08:00, sat '
+                                 'sun 00:00-24:00" (a range belongs to the day it starts on)'),
+    tz: str = typer.Option(..., "--tz", help="IANA timezone, e.g. Europe/Berlin"),
+    gpus: str | None = typer.Option(
+        None, "--gpus", help="per-model GPU cap inside a window, e.g. H100=4,A100=2 (required)"),
+    grace: str | None = typer.Option(
+        None, "--grace", help="time a running job gets to checkpoint before a window closes "
+        "(default 10m)"),
+) -> None:
+    """Set the daily windows in which the controller may run jobs, and the per-model GPU cap."""
+    from lab.openshift import admin
+
+    if not (gpus or "").strip():
+        raise typer.BadParameter("--gpus is required, e.g. --gpus H100=4", param_hint="--gpus")
+    try:
+        context, ns = _ocp_target(None)
+        report = admin.set_window(_ocp_ops(ns, context), ns, ranges=ranges, tz=tz, gpus=gpus,
+                                  grace=grace)
+    except LabError as e:
+        _emit({"error": str(e)})
+        _fail(2, e)
+    _emit(report)
+
+
+@openshift_window_app.command(name="show")
+def openshift_window_show() -> None:
+    """Show the windows, whether one is open now, and the GPUs in use (when the controller
+    answers)."""
+    from lab.openshift import admin
+
+    try:
+        context, ns = _ocp_target(None)
+        try:
+            client: Any = _ocp_controller_client(ns, context)
+        except LabError:
+            client = None  # no controller to ask; the ConfigMap is still the truth
+        report = admin.show_window(_ocp_ops(ns, context), ns, client)
+    except LabError as e:
+        _emit({"error": str(e)})
+        _fail(2, e)
+    _emit(report)
+
+
+@openshift_app.command(name="controller")
+def openshift_controller(
+    namespace: str = typer.Option(..., "--namespace", help="the namespace this pod runs in"),
+) -> None:
+    """In-cluster entry point (run by the lab-controller Deployment, not by a person)."""
+    from lab.openshift import admin
+    from lab.openshift.controller import run_forever
+
+    try:
+        controller, server = admin.build_controller(namespace, kube=_ocp_real_kube(namespace))
+    except LabError as e:
+        _emit({"error": str(e)})
+        _fail(2, e)
+    run_forever(controller, server)
+
+
+@openshift_app.command(name="gc")
+def openshift_gc(
+    yes: bool = typer.Option(False, "--yes", "-y", help="delete without asking"),
+) -> None:
+    """Delete finished jobs' files (results, logs, checkpoints) from the shared volume.
+
+    Lists them first and asks; with no terminal and no --yes it refuses and exits 4. Jobs that
+    are not finished are never touched.
+    """
+    from lab.openshift import admin
+
+    try:
+        context, ns = _ocp_target(None)
+        client = _ocp_controller_client(ns, context)
+        report = admin.gc(
+            client, yes=yes, is_tty=_stdin_is_a_tty,
+            confirm=lambda q: typer.confirm(q, err=True),
+        )
+    except LabError as e:
+        _emit({"error": str(e)})
+        _fail(2, e)
+    _emit(report)
+    if report.get("aborted"):
+        _fail(4, f"not deleting ({report['reason']})")
+    if report.get("failed"):
+        _fail(5, f"{len(report['failed'])} job(s) could not be deleted")
+
+
 def main(argv: list[str] | None = None) -> None:
     """Console entry point.
 

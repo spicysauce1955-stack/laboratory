@@ -15,3 +15,10 @@ LAB_R2_BUCKET=
 # the lab resolves the repo before it reads this file, so a value set here would move the runs/,
 # queue/ and pinned commit to that repo while still reading settings from this one.
 # LAB_REPO_DIR=
+
+# --- OpenShift GPU-window backend (`--backend openshift`; see `lab openshift setup`) ---
+LAB_OCP_CONTEXT=
+LAB_OCP_NAMESPACE=
+LAB_OCP_STORAGE_CLASS=
+# LAB_OCP_IMAGE=
+# LAB_OCP_INDEX_URL=
