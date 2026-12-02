@@ -143,7 +143,8 @@ Four independent layers, so that no single failed component leaves a pod holding
 
 1. **The controller** deletes the segment Job at `close - grace`.
 2. **The in-pod wrapper** writes the stop file at `close - grace`, sends SIGTERM to the
-   entrypoint's process group 30 s before the end, and SIGKILL 10 s before it.
+   entrypoint's process group 30 s before the end, and SIGKILL 10 s before it (both offsets scale
+   down when the stop window is short).
 3. **The Job's `activeDeadlineSeconds`**.
 4. **The pod's own `activeDeadlineSeconds`**.
 

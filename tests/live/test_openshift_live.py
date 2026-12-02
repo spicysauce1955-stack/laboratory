@@ -3,9 +3,13 @@
 Skipped unless `LAB_TEST_LIVE=1` (and `LAB_OCP_CONTEXT` is set). Needs `lab openshift setup` to
 have been run there. CPU-only by default; `LAB_TEST_OCP_ACCELERATORS=H100:1` runs the GPU variant.
 
-It rewrites the namespace's `lab-schedule` ConfigMap and restores the previous content (or removes
-it) afterwards; it cancels the jobs it submitted and scales the controller back. It never touches
-a job, pod or object it did not create.
+**It takes over the namespace's schedule.** It rewrites the namespace-wide `lab-schedule`
+ConfigMap to a short window with a cap of 1 for one GPU model (every other model gets cap 0), which
+closes the window for any other job in the namespace. So it REFUSES TO START (fails before touching
+anything) when the controller lists any non-terminal job it did not create, or any lab segment
+Job/pod exists. The schedule is restored exactly afterwards (the ConfigMap is replaced whole, or
+deleted if it did not exist) in a `finally`; the jobs it submitted are cancelled and the
+controller's replicas restored. It touches no job, pod or object it did not create.
 """
 
 from __future__ import annotations
@@ -73,14 +77,33 @@ def apis() -> tuple[Any, Any]:
     return k.CoreV1Api(api), k.AppsV1Api(api)
 
 
+TERMINAL = {"succeeded", "failed", "cancelled", "timed_out"}
+
+
 @pytest.fixture(scope="module", autouse=True)
-def restore_schedule(ops: Any) -> Iterator[None]:
+def own_the_namespace(ns: str, ops: Any, apis: tuple[Any, Any]) -> Iterator[None]:
+    """Refuse to start in a busy namespace; restore the schedule exactly on the way out."""
+    from lab.openshift.client import ocp_context, controller_client
+    from lab.openshift.kube import api_client
+
+    core, _ = apis
+    client = controller_client(api_client(context=ocp_context()), ns)
+    busy = [j["job_id"] for j in client.list_jobs() if j.get("state") not in TERMINAL]
+    pods = [p.metadata.name for p in core.list_namespaced_pod(
+        ns, label_selector="app.kubernetes.io/managed-by=laboratory").items
+        if (p.metadata.labels or {}).get("app") != "lab-controller"]
+    if busy or pods:
+        pytest.fail(f"refusing to run: namespace {ns} has live lab work (jobs {busy}, pods "
+                    f"{pods}); this test takes over lab-schedule and would pause it")
     before = ops.read_configmap(SCHEDULE)
-    yield
-    if before is not None:
-        ops.apply_configmap(SCHEDULE, before)
-    else:
-        ops.delete_configmap(SCHEDULE)
+    try:
+        yield
+    finally:
+        if before is None:
+            ops.delete_configmap(SCHEDULE)
+        else:
+            ops.replace({"apiVersion": "v1", "kind": "ConfigMap",
+                         "metadata": {"name": SCHEDULE}, "data": before})
 
 
 def set_window(start: datetime, end: datetime | None) -> None:
@@ -96,6 +119,13 @@ def minute(t: datetime) -> datetime:
 def pods_of(core: Any, ns: str, job_id: str) -> list[str]:
     ps = core.list_namespaced_pod(ns, label_selector=f"lab-job-id={job_id}")
     return [p.metadata.name for p in ps.items]
+
+
+def lab_pods(core: Any, ns: str) -> list[str]:
+    """Every lab segment pod in the namespace (the controller's own pod excluded)."""
+    ps = core.list_namespaced_pod(ns, label_selector="app.kubernetes.io/managed-by=laboratory")
+    return [p.metadata.name for p in ps.items
+            if (p.metadata.labels or {}).get("app") != "lab-controller"]
 
 
 def wait_for(pred: Any, what: str, timeout_s: float, every: float = 10.0) -> Any:
@@ -142,26 +172,33 @@ def test_pause_at_close_resume_then_succeed(ns: str, apis: tuple[Any, Any],
                       (close - datetime.now(UTC)).total_seconds() + 180)
     assert paused["openshift"]["paused_reason"] == "window_closed"
     assert datetime.now(UTC) < close + timedelta(minutes=2)
-    assert pods_of(core, ns, job) == [], "a lab pod outlived the window close"
+    assert lab_pods(core, ns) == [], "a lab pod outlived the window close"
 
     set_window(minute(datetime.now(UTC)), None)  # reopen
-    resumed = wait_for(lambda: state(job).get("state") == "running" and state(job),
-                       "running again", 300)
-    assert resumed["openshift"]["segments"] == 2
+    def second_segment() -> Any:
+        st = state(job)
+        seg = (st.get("openshift") or {}).get("segments")
+        return st if (st.get("state") == "running" or st.get("state") in TERMINAL) and seg == 2 \
+            else None
+
+    assert second_segment() or wait_for(second_segment, "segment 2", 300)
     done = wait_for(lambda: state(job).get("state") in ("succeeded", "failed", "timed_out")
                     and state(job), "a final state", 900)
     assert done["state"] == "succeeded", done.get("end_reason")
     assert done["openshift"]["segments"] == 2
     assert done["openshift"]["gpu_release_problems"] == []
-    metrics = lab("metrics", job)
-    assert "count" in json.dumps(metrics)
+    assert "count" in json.dumps(lab("metrics", job))
+    # Step 3: segment 2 resumed from the saved value, not from zero.
+    lab("fetch", job)
+    row = (REPO / "runs" / job / "output" / "results.csv").read_text().splitlines()[1]
+    assert int(row.split(",")[2]) > 0, f"segment 2 started from 0: {row}"
 
 
 def test_pods_gone_by_close_with_the_controller_down(ns: str, apis: tuple[Any, Any],
                                                      jobs: list[str]) -> None:
     core, apps = apis
     dep = apps.read_namespaced_deployment("lab-controller", ns)
-    replicas = dep.spec.replicas
+    replicas = dep.spec.replicas  # restored exactly, whatever it was (including 0)
     now = datetime.now(UTC)
     close = minute(now + timedelta(minutes=7))
     set_window(minute(now - timedelta(minutes=1)), close)
@@ -173,7 +210,7 @@ def test_pods_gone_by_close_with_the_controller_down(ns: str, apis: tuple[Any, A
             "lab-controller", ns, {"spec": {"replicas": 0}})
         wait_for(lambda: close <= datetime.now(UTC), "the window close", 900, every=5)
         time.sleep(15)
-        assert pods_of(core, ns, job) == [], "pods outlived the close with no controller"
+        assert lab_pods(core, ns) == [], "pods outlived the close with no controller"
     finally:
         apps.patch_namespaced_deployment_scale(
-            "lab-controller", ns, {"spec": {"replicas": replicas or 1}})
+            "lab-controller", ns, {"spec": {"replicas": replicas}})
