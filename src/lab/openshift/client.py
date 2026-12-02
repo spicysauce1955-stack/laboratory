@@ -982,6 +982,128 @@ def default_client() -> ControllerClient:
                             transport=make_transport(api, namespace, kind))
 
 
+# ---------------------------------------------------------------- preflight helpers
+#
+# Small, single-purpose kubernetes calls for ``lab doctor`` (``lab.openshift.checks``). Each takes
+# the connection :func:`connect` returns and raises our error kinds; the checks never import
+# ``kubernetes`` themselves, and tests stub these.
+
+
+class Conn(NamedTuple):
+    api: Any
+    namespace: str
+    context: str | None
+    host: str  # the API server's host; never a token
+
+
+def connect() -> Conn:
+    """The researcher's kubeconfig + namespace, without reading the controller token."""
+    context = ocp_context()
+    api = _api(context)
+    host = str(getattr(getattr(api, "configuration", None), "host", "") or "")
+    return Conn(api, ocp_namespace(context), context, host)
+
+
+def self_subject_review(conn: Conn) -> str:
+    """The username the cluster knows us as (SelfSubjectReview); raises :class:`OcpAuthError`
+    when the login is missing or expired."""
+    from kubernetes import client
+
+    try:
+        review = client.AuthenticationV1Api(conn.api).create_self_subject_review(
+            client.V1SelfSubjectReview())
+    except Exception as exc:  # noqa: BLE001
+        raise _kube_call_error(exc, "asking who you are", needs="a valid login") from None
+    user = getattr(getattr(getattr(review, "status", None), "user_info", None), "username", None)
+    return str(user or "unknown")
+
+
+def access_review(conn: Conn, verb: str, resource: str, *, group: str = "",
+                  subresource: str = "") -> bool:
+    """Whether the cluster would allow ``verb`` on ``resource`` in the namespace (SelfSubject
+    AccessReview). Raises when the review itself cannot be made."""
+    from kubernetes import client
+
+    attrs = client.V1ResourceAttributes(namespace=conn.namespace, verb=verb, group=group,
+                                        resource=resource, subresource=subresource or None)
+    body = client.V1SelfSubjectAccessReview(
+        spec=client.V1SelfSubjectAccessReviewSpec(resource_attributes=attrs))
+    try:
+        out = client.AuthorizationV1Api(conn.api).create_self_subject_access_review(body)
+    except Exception as exc:  # noqa: BLE001
+        raise _kube_call_error(exc, "checking your permissions", needs="a valid login") from None
+    return bool(getattr(getattr(out, "status", None), "allowed", False))
+
+
+def gpu_nodes(conn: Conn) -> list[tuple[str, int]]:
+    """``(nvidia.com/gpu.product, nvidia.com/gpu capacity)`` for every node that has the label."""
+    from kubernetes import client
+
+    try:
+        items = client.CoreV1Api(conn.api).list_node().items
+    except Exception as exc:  # noqa: BLE001
+        raise _kube_call_error(exc, "listing nodes", needs="list on nodes") from None
+    out: list[tuple[str, int]] = []
+    for node in items:
+        labels = getattr(node.metadata, "labels", None) or {}
+        product = labels.get("nvidia.com/gpu.product")
+        if not product:
+            continue
+        cap = str((getattr(node.status, "capacity", None) or {}).get("nvidia.com/gpu", "0"))
+        out.append((str(product), int(cap) if cap.isdigit() else 0))
+    return out
+
+
+def namespace_quotas(conn: Conn) -> list[dict[str, Any]]:
+    """The namespace's ResourceQuotas: ``{name, scoped, hard, used}`` (raw quantity strings)."""
+    from kubernetes import client
+
+    try:
+        items = client.CoreV1Api(conn.api).list_namespaced_resource_quota(conn.namespace).items
+    except Exception as exc:  # noqa: BLE001
+        raise _kube_call_error(exc, "reading resource quotas",
+                               needs="list on resourcequotas") from None
+    out: list[dict[str, Any]] = []
+    for q in items:
+        spec = getattr(q, "spec", None)
+        status = getattr(q, "status", None)
+        out.append({
+            "name": str(q.metadata.name),
+            "scoped": bool(getattr(spec, "scopes", None) or getattr(spec, "scope_selector", None)),
+            "hard": {str(k): str(v) for k, v in (getattr(status, "hard", None) or {}).items()},
+            "used": {str(k): str(v) for k, v in (getattr(status, "used", None) or {}).items()},
+        })
+    return out
+
+
+def pvc_phase(conn: Conn, name: str) -> tuple[str, list[str]] | None:
+    """``(phase, access_modes)`` of a PVC, ``None`` when it does not exist."""
+    from kubernetes import client
+
+    try:
+        pvc = client.CoreV1Api(conn.api).read_namespaced_persistent_volume_claim(
+            name, conn.namespace)
+    except Exception as exc:  # noqa: BLE001
+        err = _kube_call_error(exc, f"reading PVC {name}", needs="get on persistentvolumeclaims")
+        if isinstance(err, ControllerError) and err.status == 404:
+            return None
+        raise err from None
+    modes = list(getattr(getattr(pvc, "spec", None), "access_modes", None) or [])
+    return str(getattr(getattr(pvc, "status", None), "phase", "") or ""), [str(m) for m in modes]
+
+
+def read_configmap(conn: Conn, name: str) -> dict[str, str] | None:
+    """A ConfigMap's data, ``None`` if absent (read from the API server, not the controller)."""
+    from lab.openshift import kube
+
+    return kube.real_kube_ops_from(conn.api, conn.namespace).read_configmap(name)
+
+
+def controller_for(conn: Conn) -> ControllerClient:
+    """A controller client over an existing connection (reads the token Secret)."""
+    return controller_client(conn.api, conn.namespace)
+
+
 # ---------------------------------------------------------------- cancel
 
 

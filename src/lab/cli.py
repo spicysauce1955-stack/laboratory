@@ -1587,7 +1587,7 @@ def reconcile(
 @app.command()
 def doctor(
     cloud: str | None = typer.Option(
-        None, "--cloud", help="vast | do | gcp | local (default vast; local has nothing to check)"
+        None, "--cloud", help="vast | do | gcp | openshift | local (default vast; local has nothing to check)"
     ),
     accelerators: str | None = typer.Option(
         None, "--gpu", "--accelerators", help="check quota for this accelerator, e.g. T4:1"

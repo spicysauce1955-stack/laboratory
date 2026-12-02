@@ -1,0 +1,321 @@
+"""``lab doctor --cloud openshift``: what would stop an OpenShift job before it is uploaded.
+
+Every function has the doctor signature ``(res, ctx) -> CheckResult`` (see :mod:`lab.doctor`) and
+obeys its two rules: only a *definitive* negative is ``fail``; a check that cannot answer is
+``skip``. Every kubernetes call lives behind a small helper in :mod:`lab.openshift.client`, so this
+module imports no ``kubernetes`` and tests stub the helpers. Nothing here ever puts the controller
+token in a detail or a fix.
+
+The connection is built once and shared through ``ctx`` (``ocp_conn``, ``ocp_controller``).
+``ocp_login`` also publishes ``ctx["project"] = "<context>/<namespace>"``, which the doctor folds
+into every later cache key -- two clusters (or namespaces) must not share a cached verdict.
+"""
+
+from __future__ import annotations
+
+import re
+from typing import Any
+
+import lab
+from lab.core import LabError
+from lab.doctor import CheckResult, _fail, _ok, _skip, _warn
+from lab.models import ResourceRequest
+from lab.openshift import client as ocp
+from lab.openshift import gpus
+from lab.openshift.admin import SCHEDULE_CONFIGMAP
+from lab.openshift.objects import _k8s_memory, parse_mount
+from lab.openshift.schedule import schedule_from_configmap
+
+_LOW_FREE_FRACTION = 0.10
+_GPU_QUOTA_KEYS = ("requests.nvidia.com/gpu", "limits.nvidia.com/gpu")
+_CPU_QUOTA_KEYS = ("requests.cpu", "cpu")
+_MEM_QUOTA_KEYS = ("requests.memory", "memory")
+
+_UNITS = {"": 1.0, "m": 1e-3, "k": 1e3, "M": 1e6, "G": 1e9, "T": 1e12, "P": 1e15,
+          "Ki": 2.0**10, "Mi": 2.0**20, "Gi": 2.0**30, "Ti": 2.0**40, "Pi": 2.0**50}
+
+
+def parse_quantity(text: str) -> float:
+    """A Kubernetes quantity (``500m``, ``32Gi``, ``4``) as a float. Raises ``ValueError``."""
+    m = re.fullmatch(r"\s*([0-9]*\.?[0-9]+)\s*([A-Za-z]*)\s*", text)
+    if not m or m.group(2) not in _UNITS:
+        raise ValueError(f"unreadable quantity {text!r}")
+    return float(m.group(1)) * _UNITS[m.group(2)]
+
+
+def _conn(ctx: dict[str, Any]) -> ocp.Conn:
+    conn = ctx.get("ocp_conn")
+    if conn is None:
+        conn = ctx["ocp_conn"] = ocp.connect()
+    return conn
+
+
+def _controller(ctx: dict[str, Any]) -> Any:
+    c = ctx.get("ocp_controller")
+    if c is None:
+        c = ctx["ocp_controller"] = ocp.controller_for(_conn(ctx))
+    return c
+
+
+def _not_logged_in(name: str) -> CheckResult:
+    return _skip(name, "not logged in to the cluster (see ocp_login)")
+
+
+def _accelerators(res: ResourceRequest) -> str | None:
+    return (res.accelerators or "").strip() or None
+
+
+def check_ocp_login(res: ResourceRequest, ctx: dict[str, Any]) -> CheckResult:
+    try:
+        conn = _conn(ctx)
+        user = ocp.self_subject_review(conn)
+    except ocp.OcpAuthError as e:
+        return _fail("ocp_login", f"the cluster does not accept your login: {e}",
+                     "log in again: oc login")
+    where = f"context {conn.context or '(current)'}, API server {conn.host or '(unknown)'}"
+    ctx["project"] = f"{conn.context or '-'}/{conn.namespace}"
+    return _ok("ocp_login", f"logged in as {user} to namespace {conn.namespace} ({where})")
+
+
+def check_ocp_rights(res: ResourceRequest, ctx: dict[str, Any]) -> CheckResult:
+    # What the laptop needs under the transport it will actually use.
+    needs: list[tuple[str, str, str, str]] = [  # verb, resource, group, subresource
+        ("get", "secrets", "", ""),
+        ("patch", "configmaps", "", ""),
+        ("delete", "jobs", "batch", ""),
+        ("list", "pods", "", ""),
+    ]
+    if ocp.transport_kind() == "proxy":
+        needs += [("get", "services", "", "proxy"), ("create", "services", "", "proxy")]
+    else:
+        needs.append(("create", "pods", "", "portforward"))
+    try:
+        conn = _conn(ctx)
+    except ocp.OcpAuthError:
+        return _not_logged_in("ocp_rights")
+    denied: list[str] = []
+    unknown = 0
+    for verb, resource, group, sub in needs:
+        label = f"{verb} {resource}{'/' + sub if sub else ''}"
+        try:
+            allowed = ocp.access_review(conn, verb, resource, group=group, subresource=sub)
+        except LabError:
+            unknown += 1
+            continue
+        if not allowed:
+            denied.append(label)
+    if denied:
+        return _fail("ocp_rights", f"the cluster denies you: {', '.join(denied)} in "
+                     f"{conn.namespace}",
+                     f"ask a namespace admin to grant {', '.join(denied)} in {conn.namespace}")
+    if unknown:
+        return _skip("ocp_rights", f"{unknown} of {len(needs)} permission reviews could not be "
+                     "answered")
+    return _ok("ocp_rights", f"all {len(needs)} permissions the laptop needs are granted")
+
+
+def check_ocp_controller(res: ResourceRequest, ctx: dict[str, Any]) -> CheckResult:
+    fix = "lab openshift setup"
+    try:
+        health = _controller(ctx).healthz()
+    except LabError as e:  # unreachable, no token Secret, not logged in: none is a verdict
+        return _skip("ocp_controller", f"the lab controller did not answer ({e}); fix: {fix}")
+    remote = health.get("lab_version")
+    local = lab.__version__
+    if isinstance(remote, str) and remote and remote != local:
+        return _warn("ocp_controller",
+                     f"controller runs lab {remote}; this client is {local}",
+                     "lab openshift setup  (re-run to roll the controller to this version)")
+    return _ok("ocp_controller", f"the lab controller answers (lab {remote or 'unknown'})")
+
+
+def check_ocp_schedule(res: ResourceRequest, ctx: dict[str, Any]) -> CheckResult:
+    accel = _accelerators(res)
+    if accel is None:
+        return _ok("ocp_schedule", "a CPU-only job runs outside the GPU windows")
+    try:
+        choice = gpus.resolve(accel)
+    except ValueError as e:
+        return _skip("ocp_schedule", f"cannot read the request: {e}")
+    try:
+        data = ocp.read_configmap(_conn(ctx), SCHEDULE_CONFIGMAP)
+    except ocp.OcpAuthError:
+        return _not_logged_in("ocp_schedule")
+    except LabError as e:
+        return _skip("ocp_schedule", f"cannot read {SCHEDULE_CONFIGMAP} ({e})")
+    try:
+        sched = schedule_from_configmap(data or {})
+    except ValueError as e:
+        return _skip("ocp_schedule", f"{SCHEDULE_CONFIGMAP} is not a readable schedule: {e}")
+    window = f"lab openshift window set <hours> --gpus {choice.cap_key}={choice.count}"
+    if sched is None:
+        return _fail("ocp_schedule", "no hours set: GPU jobs would wait forever", f"`{window}`")
+    cap = sched.gpu_caps.get(choice.cap_key, 0)
+    if choice.count > cap:
+        return _fail(
+            "ocp_schedule",
+            f"{choice.cap_key} cap is {cap}; this job asks for {choice.count} -- it could never "
+            "start", f"`{window}`")
+    return _ok("ocp_schedule", f"{choice.cap_key} cap is {cap}; this job asks for {choice.count}")
+
+
+def _remaining(q: dict[str, Any], keys: tuple[str, ...]) -> tuple[str, float] | None:
+    for key in keys:
+        if key in q["hard"]:
+            used = q["used"].get(key, "0")
+            return key, parse_quantity(q["hard"][key]) - parse_quantity(used)
+    return None
+
+
+def check_ocp_quota(res: ResourceRequest, ctx: dict[str, Any]) -> CheckResult:
+    try:
+        conn = _conn(ctx)
+        quotas = ocp.namespace_quotas(conn)
+    except LabError as e:
+        return _skip("ocp_quota", f"cannot read the namespace's quotas ({e})")
+    if not quotas:
+        return _ok("ocp_quota", "the namespace has no ResourceQuota")
+    want_gpus = 0
+    accel = _accelerators(res)
+    if accel is not None:
+        try:
+            want_gpus = gpus.resolve(accel).count
+        except ValueError:
+            want_gpus = 0
+    want_cpu = float(res.cpus) if res.cpus else 0.0
+    want_mem = 0.0
+    if res.memory:
+        try:
+            want_mem = parse_quantity(_k8s_memory(res.memory))
+        except ValueError:
+            want_mem = 0.0
+    ns = conn.namespace
+    fails: list[tuple[str, str]] = []
+    warns: list[str] = []
+    try:
+        for q in quotas:
+            name = q["name"]
+            if want_gpus:
+                rem = _remaining(q, _GPU_QUOTA_KEYS)
+                if rem is not None and want_gpus > rem[1]:
+                    allows = int(max(rem[1], 0))
+                    msg = f"namespace quota allows {allows} more GPUs (quota {name})"
+                    if q.get("scoped"):  # may not apply to this job's pods: unsure is a warning
+                        warns.append(f"{msg}; it is scoped, so it may not apply to this job")
+                    else:
+                        fails.append((msg, f"ask the cluster admins for a GPU quota in {ns}"))
+            for label, want, keys in (("CPU", want_cpu, _CPU_QUOTA_KEYS),
+                                      ("memory", want_mem, _MEM_QUOTA_KEYS)):
+                rem = _remaining(q, keys) if want else None
+                if rem is not None and want > rem[1]:
+                    warns.append(f"quota {name} has less {label} left than this job asks for "
+                                 "(other jobs may finish)")
+    except ValueError as e:
+        return _skip("ocp_quota", f"a quota holds a value that cannot be read ({e})")
+    if fails:
+        return _fail("ocp_quota", fails[0][0], fails[0][1])
+    if warns:
+        return _warn("ocp_quota", "; ".join(warns),
+                     f"wait for running jobs in {ns} to finish, or ask for a bigger quota")
+    return _ok("ocp_quota", f"the request fits what is left of {len(quotas)} quota(s) in {ns}")
+
+
+def check_ocp_storage(res: ResourceRequest, ctx: dict[str, Any]) -> CheckResult:
+    try:
+        st = _controller(ctx).storage()
+        free, total = int(st["free_bytes"]), int(st["total_bytes"])
+    except (LabError, KeyError, TypeError, ValueError) as e:
+        return _skip("ocp_storage", f"cannot read the volume's free space ({e})")
+    if total <= 0:
+        return _skip("ocp_storage", "the volume reports no size")
+    gib = free / 2**30
+    if free / total < _LOW_FREE_FRACTION:
+        return _warn("ocp_storage", f"only {gib:.1f} GiB free ({free / total:.0%} of the volume)",
+                     "lab openshift gc  (remove finished jobs' directories)")
+    return _ok("ocp_storage", f"{gib:.1f} GiB free ({free / total:.0%} of the volume)")
+
+
+def check_ocp_gpu(res: ResourceRequest, ctx: dict[str, Any]) -> CheckResult:
+    accel = _accelerators(res)
+    if accel is None:
+        return _ok("ocp_gpu", "a CPU-only job needs no GPU node")
+    try:
+        nodes = ocp.gpu_nodes(_conn(ctx))
+    except LabError:
+        return _skip("ocp_gpu", "cannot list nodes; trusting the family table")
+    products = {p for p, _ in nodes}
+    if not products:
+        return _skip("ocp_gpu", "no node advertises nvidia.com/gpu.product; trusting the family "
+                     "table")
+    try:
+        choice = gpus.resolve(accel, products)
+    except ValueError as e:
+        return _fail("ocp_gpu", str(e), "pick a GPU the cluster has (--accelerators NAME:N)")
+    best = max((n for p, n in nodes if p in choice.products), default=0)
+    if choice.count > best:
+        return _fail("ocp_gpu", f"the largest {choice.cap_key} node has {best} GPUs; this job "
+                     f"asks for {choice.count} on one node",
+                     f"ask for at most {best}: --accelerators {choice.cap_key}:{best}")
+    return _ok("ocp_gpu", f"{choice.cap_key}: a node with {best} GPUs exists")
+
+
+def check_ocp_mounts(res: ResourceRequest, ctx: dict[str, Any]) -> CheckResult:
+    mounts = res.openshift.mounts if res.openshift else []
+    if not mounts:
+        return _ok("ocp_mounts", "no --mount requested")
+    try:
+        conn = _conn(ctx)
+    except ocp.OcpAuthError:
+        return _not_logged_in("ocp_mounts")
+    problems: list[str] = []
+    rwo: list[str] = []
+    for m in mounts:
+        try:
+            pvc = parse_mount(m)[0]
+        except ValueError as e:
+            return _skip("ocp_mounts", f"cannot read mount {m!r}: {e}")
+        try:
+            found = ocp.pvc_phase(conn, pvc)
+        except LabError as e:
+            return _skip("ocp_mounts", f"cannot read PVC {pvc} ({e})")
+        if found is None:
+            problems.append(f"PVC {pvc} does not exist in {conn.namespace}")
+            continue
+        phase, modes = found
+        if phase != "Bound":
+            problems.append(f"PVC {pvc} is {phase or 'unknown'}, not Bound")
+        elif "ReadWriteOnce" in modes:
+            rwo.append(pvc)
+    if problems:
+        return _fail("ocp_mounts", "; ".join(problems),
+                     "create the PVC or wait for it to bind, then retry")
+    if rwo:
+        return _warn("ocp_mounts", f"PVC {', '.join(rwo)} is ReadWriteOnce: it can attach to only "
+                     "one node, so the job may wait if another pod holds it",
+                     "use a ReadWriteMany PVC if several jobs share it")
+    return _ok("ocp_mounts", f"{len(mounts)} PVC(s) exist and are Bound")
+
+
+def check_ocp_egress(res: ResourceRequest, ctx: dict[str, Any]) -> CheckResult:
+    try:
+        out = _controller(ctx).egress()
+    except LabError as e:
+        return _skip("ocp_egress", f"the egress probe did not answer ({e})")
+    detail = str(out.get("detail") or "")
+    if out.get("index") is False:
+        return _fail("ocp_egress", f"the controller cannot reach the package index ({detail})",
+                     "set LAB_OCP_INDEX_URL to an internal mirror")
+    return _ok("ocp_egress", f"the package index is reachable ({detail})")
+
+
+OPENSHIFT_CHECKS: tuple[tuple[str, Any], ...] = (
+    ("ocp_login", check_ocp_login),
+    ("ocp_rights", check_ocp_rights),
+    ("ocp_controller", check_ocp_controller),
+    ("ocp_schedule", check_ocp_schedule),
+    ("ocp_quota", check_ocp_quota),
+    ("ocp_storage", check_ocp_storage),
+    ("ocp_gpu", check_ocp_gpu),
+    ("ocp_mounts", check_ocp_mounts),
+    ("ocp_egress", check_ocp_egress),
+)

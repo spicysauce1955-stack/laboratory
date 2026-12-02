@@ -55,19 +55,30 @@ _DEFAULT_TTL_S = 3600.0
 
 # Checks cheap and decisive enough to run automatically before every remote launch. `sky_daemon`
 # is excluded: it shells out to `sky check`, which takes seconds, and its finding is a warning.
-QUICK_CHECKS = ("adc", "project", "apis", "iam", "quota_cpu", "quota_gpu", "quota_disk", "catalog")
+QUICK_CHECKS = (
+    "adc", "project", "apis", "iam", "quota_cpu", "quota_gpu", "quota_disk", "catalog",
+    # OpenShift: everything but the two that cost real round trips (rights reviews, egress probe).
+    "ocp_login", "ocp_controller", "ocp_schedule", "ocp_quota", "ocp_storage", "ocp_gpu",
+    "ocp_mounts",
+)
 
 # Checks that are never served from cache. Two reasons, both load-bearing:
 #   * they publish into ``ctx`` (credentials, the project, the resolved instance type) that later
 #     checks read — a cached verdict carries the answer but not the side effect, which silently
 #     left every downstream check credential-less;
 #   * they are local anyway (a file read and a catalog lookup), so caching buys nothing.
-_NEVER_CACHE = frozenset({"adc", "project", "catalog", "local"})
+#   * the OpenShift schedule and quota change minute to minute (a window edit, a job finishing),
+#     and ``ocp_login`` publishes the namespace that keys every later OpenShift verdict.
+_NEVER_CACHE = frozenset(
+    {"adc", "project", "catalog", "local", "ocp_login", "ocp_schedule", "ocp_quota"}
+)
 
 # Checks whose verdict depends on the *shape* being launched, not just the account. Their cache
 # key carries a fingerprint of that shape; without it a `--cpus 4` run's disk verdict was served
 # to a later `--gpu T4:1` run, which asks about a different size in different regions.
-_SHAPE_DEPENDENT = frozenset({"quota_cpu", "quota_gpu", "quota_disk"})
+_SHAPE_DEPENDENT = frozenset(
+    {"quota_cpu", "quota_gpu", "quota_disk", "ocp_schedule", "ocp_quota", "ocp_gpu", "ocp_mounts"}
+)
 
 
 def _shape_key(res: ResourceRequest) -> str:
@@ -84,6 +95,7 @@ def _shape_key(res: ResourceRequest) -> str:
     return (
         f"{res.cpus}/{res.memory}/{res.gpus}/{res.disk_size}/{res.accelerators}/{res.region}"
         f"/{res.zone}/{res.use_spot}/{res.spot_fallback}/{res.max_hourly_usd}"
+        f"/{res.openshift.mounts if res.openshift else ''}"
     )
 
 
@@ -751,6 +763,16 @@ _REGISTRY: dict[str, tuple[tuple[str, Any], ...]] = {
 }
 
 
+def _checks_for(key: str) -> tuple[tuple[str, Any], ...] | None:
+    """A cloud's ordered checks. OpenShift's are imported on demand: its module needs
+    ``lab.core``/``lab.openshift``, which import this one."""
+    if key == "openshift":
+        from lab.openshift.checks import OPENSHIFT_CHECKS
+
+        return OPENSHIFT_CHECKS
+    return _REGISTRY.get(key)
+
+
 def check_local() -> CheckResult:
     """The whole report for the local backend: there is nothing that could fail."""
     return _ok(
@@ -762,9 +784,9 @@ def check_local() -> CheckResult:
 
 def validate_doctor_cloud(cloud: str | None) -> str | None:
     """The clouds `doctor` answers for: every launchable cloud (``validate_cloud``) plus
-    ``local``, the default backend — refusing it as "unknown" sent an agent asking a sensible
+    ``openshift`` (the cluster's own checks) and ``local``, the default backend — refusing it as "unknown" sent an agent asking a sensible
     question off to work around an error. Raises ``LabError`` for anything else."""
-    if cloud == "local":
+    if cloud in ("local", "openshift"):
         return cloud
     from lab.core import validate_cloud  # lab.core imports this module
 
@@ -786,7 +808,7 @@ def run_checks(
     check but still writes its fresh answers back, so the next cached run reads them.
     """
     key = cloud or "vast"
-    checks = _REGISTRY.get(key)
+    checks = _checks_for(key)
     if checks is None:
         return [_skip("cloud", f"no checks defined for {key!r}")]
     res = resources or ResourceRequest(cloud=cloud)

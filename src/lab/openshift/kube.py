@@ -153,6 +153,11 @@ def real_kube_ops(namespace: str, *, in_cluster: bool, context: str | None = Non
     return _RealKubeOps(api_client(context=context, in_cluster=in_cluster), namespace)
 
 
+def real_kube_ops_from(api: Any, namespace: str) -> KubeOps:
+    """Ops over an ApiClient the caller already built (``lab doctor`` reuses its connection)."""
+    return _RealKubeOps(api, namespace)
+
+
 class _RealKubeOps:
     def __init__(self, api: Any, namespace: str) -> None:
         self.api = api

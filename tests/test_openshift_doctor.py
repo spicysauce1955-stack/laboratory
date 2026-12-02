@@ -1,0 +1,435 @@
+"""`lab doctor --cloud openshift` and the submit-time preflight (Task 10).
+
+Nothing reaches a cluster: every kubernetes call sits behind a helper in ``lab.openshift.client``
+and the tests replace those helpers (``tests/conftest.py`` refuses the real clients anyway).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+from core_fixtures import make_repo
+from fastmcp import Client
+from typer.testing import CliRunner
+
+import lab
+from lab.backends.openshift import OpenShiftBackend
+from lab.cli import app
+from lab.core import Lab, LabError, resolve_backend_profile
+from lab.doctor import (
+    _NEVER_CACHE,
+    _SHAPE_DEPENDENT,
+    QUICK_CHECKS,
+    run_checks,
+    validate_doctor_cloud,
+)
+from lab.mcp_server import build_server
+from lab.models import JobSpec, OpenShiftRequest, ResourceRequest
+from lab.openshift import checks
+from lab.openshift import client as ocp
+from lab.openshift.client import ControllerUnavailable, OcpAuthError
+from lab.openshift.schedule import Schedule, WindowRange, schedule_to_configmap
+
+runner = CliRunner()
+NS = "lab-ns"
+CONN = ocp.Conn(api=object(), namespace=NS, context="ctx-1", host="https://api.cluster:6443")
+GIB = 2**30
+
+
+class FakeController:
+    def __init__(self) -> None:
+        self.health: dict[str, Any] | BaseException = {"ok": True, "lab_version": lab.__version__}
+        self.store: dict[str, Any] | BaseException = {"free_bytes": 50 * GIB,
+                                                      "total_bytes": 100 * GIB}
+        self.probe: dict[str, Any] | BaseException = {"index": True, "detail": "pypi: HTTP 200"}
+
+    @staticmethod
+    def _give(v: Any) -> Any:
+        if isinstance(v, BaseException):
+            raise v
+        return v
+
+    def healthz(self) -> dict[str, Any]:
+        return self._give(self.health)  # type: ignore[no-any-return]
+
+    def storage(self) -> dict[str, Any]:
+        return self._give(self.store)  # type: ignore[no-any-return]
+
+    def egress(self) -> dict[str, Any]:
+        return self._give(self.probe)  # type: ignore[no-any-return]
+
+
+class World:
+    """What the stubbed helpers answer; tests tweak the attributes."""
+
+    def __init__(self) -> None:
+        sched = Schedule(tz="UTC", ranges=[WindowRange(start="20:00", end="06:00")],
+                         gpu_caps={"H100": 4})
+        self.configmap: dict[str, str] | None | BaseException = schedule_to_configmap(sched)
+        self.review: str | BaseException = "alice"
+        self.allowed: set[tuple[str, str, str]] | None = None  # None = everything
+        self.reviews: list[tuple[str, str, str]] = []
+        self.nodes: list[tuple[str, int]] | BaseException = [("NVIDIA-H100-80GB-HBM3", 8)]
+        self.quotas: list[dict[str, Any]] | BaseException = []
+        self.pvcs: dict[str, tuple[str, list[str]]] = {}
+        self.controller = FakeController()
+        self.reads: list[str] = []
+
+
+@pytest.fixture
+def world(monkeypatch: pytest.MonkeyPatch) -> World:
+    w = World()
+
+    def give(v: Any) -> Any:
+        if isinstance(v, BaseException):
+            raise v
+        return v
+
+    def access_review(conn: Any, verb: str, resource: str, *, group: str = "",
+                      subresource: str = "") -> bool:
+        key = (verb, resource, subresource)
+        w.reviews.append(key)
+        return w.allowed is None or key in w.allowed
+
+    def read_configmap(conn: Any, name: str) -> Any:
+        w.reads.append(name)
+        return give(w.configmap)
+
+    def pvc_phase(conn: Any, name: str) -> Any:
+        return w.pvcs.get(name)
+
+    monkeypatch.setattr(ocp, "connect", lambda: CONN)
+    monkeypatch.setattr(ocp, "self_subject_review", lambda conn: give(w.review))
+    monkeypatch.setattr(ocp, "access_review", access_review)
+    monkeypatch.setattr(ocp, "read_configmap", read_configmap)
+    monkeypatch.setattr(ocp, "gpu_nodes", lambda conn: give(w.nodes))
+    monkeypatch.setattr(ocp, "namespace_quotas", lambda conn: give(w.quotas))
+    monkeypatch.setattr(ocp, "pvc_phase", pvc_phase)
+    monkeypatch.setattr(ocp, "controller_for", lambda conn: w.controller)
+    monkeypatch.delenv("LAB_OCP_TRANSPORT", raising=False)
+    return w
+
+
+def _res(accel: str | None = None, **kw: Any) -> ResourceRequest:
+    return ResourceRequest(accelerators=accel, cloud="openshift", **kw)
+
+
+def _run(name: str, res: ResourceRequest, ctx: dict[str, Any] | None = None):
+    fn = dict(checks.OPENSHIFT_CHECKS)[name]
+    return fn(res, {} if ctx is None else ctx)
+
+
+# ------------------------------------------------------------------ login
+
+
+def test_auth_error_is_fail_with_oc_login_fix(world: World) -> None:
+    world.review = OcpAuthError("HTTP 401")
+    r = _run("ocp_login", _res())
+    assert r.status == "fail" and "oc login" in (r.fix or "")
+
+
+def test_login_detail_names_context_and_host_never_a_token(world: World) -> None:
+    r = _run("ocp_login", _res())
+    assert r.status == "ok"
+    assert "ctx-1" in r.detail and "api.cluster:6443" in r.detail and "alice" in r.detail
+
+
+def test_login_publishes_the_project_that_keys_later_cache_entries(world: World) -> None:
+    ctx: dict[str, Any] = {}
+    _run("ocp_login", _res(), ctx)
+    assert ctx["project"] == f"ctx-1/{NS}"
+
+
+# ------------------------------------------------------------------ rights
+
+
+def test_rights_portforward_default_needs_portforward_not_proxy(world: World) -> None:
+    r = _run("ocp_rights", _res())
+    assert r.status == "ok"
+    assert ("create", "pods", "portforward") in world.reviews
+    assert not any(k[1] == "services" for k in world.reviews)
+    assert {("get", "secrets", ""), ("patch", "configmaps", ""), ("delete", "jobs", ""),
+            ("list", "pods", "")} <= set(world.reviews)
+
+
+def test_rights_proxy_transport_needs_services_proxy(world: World,
+                                                     monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("LAB_OCP_TRANSPORT", "proxy")
+    r = _run("ocp_rights", _res())
+    assert r.status == "ok"
+    assert ("get", "services", "proxy") in world.reviews
+    assert ("create", "services", "proxy") in world.reviews
+    assert ("create", "pods", "portforward") not in world.reviews
+
+
+def test_rights_denied_names_verb_and_resource(world: World) -> None:
+    world.allowed = {("get", "secrets", "")}
+    r = _run("ocp_rights", _res())
+    assert r.status == "fail"
+    assert "patch configmaps" in r.detail and "create pods/portforward" in r.detail
+
+
+# ------------------------------------------------------------------ controller
+
+
+def test_controller_unreachable_is_skip_not_fail(world: World) -> None:
+    world.controller.health = ControllerUnavailable("no pod")
+    r = _run("ocp_controller", _res())
+    assert r.status == "skip" and "lab openshift setup" in r.detail
+
+
+def test_controller_version_skew_warns(world: World) -> None:
+    world.controller.health = {"ok": True, "lab_version": "0.0.1"}
+    assert _run("ocp_controller", _res()).status == "warn"
+
+
+def test_controller_ok_when_versions_match(world: World) -> None:
+    assert _run("ocp_controller", _res()).status == "ok"
+
+
+# ------------------------------------------------------------------ schedule
+
+
+def test_schedule_check_fails_when_request_exceeds_cap(world: World) -> None:
+    r = _run("ocp_schedule", _res("H100:8"))
+    assert r.status == "fail"
+    assert "H100 cap is 4" in r.detail and "asks for 8" in r.detail
+    assert "--gpus H100=" in (r.fix or "")
+
+
+def test_schedule_check_fails_without_schedule(world: World) -> None:
+    world.configmap = None
+    r = _run("ocp_schedule", _res("H100:1"))
+    assert r.status == "fail" and "no hours set" in r.detail
+    assert "lab openshift window set" in (r.fix or "")
+
+
+def test_schedule_ok_within_cap_and_cpu_only_passes_trivially(world: World) -> None:
+    assert _run("ocp_schedule", _res("H100:4")).status == "ok"
+    world.configmap = None
+    assert _run("ocp_schedule", _res()).status == "ok"
+    assert world.reads == ["lab-schedule"]  # only the GPU call read it
+
+
+def test_schedule_unreadable_configmap_is_skip(world: World) -> None:
+    world.configmap = ControllerUnavailable("api down")
+    assert _run("ocp_schedule", _res("H100:1")).status == "skip"
+
+
+# ------------------------------------------------------------------ gpu
+
+
+def test_gpu_check_skips_when_nodes_forbidden(world: World) -> None:
+    world.nodes = OcpAuthError("forbidden")
+    r = _run("ocp_gpu", _res("H100:1"))
+    assert r.status == "skip" and "trusting the family table" in r.detail
+
+
+def test_gpu_check_fails_when_count_exceeds_largest_node(world: World) -> None:
+    r = _run("ocp_gpu", _res("H100:16"))
+    assert r.status == "fail" and "8" in r.detail and "16" in r.detail
+
+
+def test_gpu_check_fails_when_model_absent(world: World) -> None:
+    r = _run("ocp_gpu", _res("L4:1"))
+    assert r.status == "fail" and "L4" in r.detail
+
+
+def test_gpu_check_ok_and_cpu_only(world: World) -> None:
+    assert _run("ocp_gpu", _res("H100:8")).status == "ok"
+    world.nodes = OcpAuthError("forbidden")
+    assert _run("ocp_gpu", _res()).status == "ok"
+
+
+# ------------------------------------------------------------------ mounts
+
+
+def _mount_res(*mounts: str) -> ResourceRequest:
+    return _res(openshift=OpenShiftRequest(mounts=list(mounts)))
+
+
+def test_mount_check_fails_for_missing_pvc_and_warns_rwo(world: World) -> None:
+    world.pvcs = {"data": ("Bound", ["ReadWriteOnce"]), "pend": ("Pending", ["ReadWriteMany"])}
+    r = _run("ocp_mounts", _mount_res("ghost:/mnt/g"))
+    assert r.status == "fail" and "ghost" in r.detail
+    assert _run("ocp_mounts", _mount_res("pend:/mnt/p")).status == "fail"
+    w = _run("ocp_mounts", _mount_res("data:/mnt/d"))
+    assert w.status == "warn" and "ReadWriteOnce" in w.detail
+    world.pvcs["data"] = ("Bound", ["ReadWriteMany"])
+    assert _run("ocp_mounts", _mount_res("data:/mnt/d:ro")).status == "ok"
+    assert _run("ocp_mounts", _res()).status == "ok"
+
+
+# ------------------------------------------------------------------ storage, egress
+
+
+def test_storage_warns_below_ten_percent_and_skips_when_unreachable(world: World) -> None:
+    assert _run("ocp_storage", _res()).status == "ok"
+    world.controller.store = {"free_bytes": 5 * GIB, "total_bytes": 100 * GIB}
+    assert _run("ocp_storage", _res()).status == "warn"
+    world.controller.store = ControllerUnavailable("down")
+    assert _run("ocp_storage", _res()).status == "skip"
+
+
+def test_egress_false_fails_with_index_url_fix(world: World) -> None:
+    world.controller.probe = {"index": False, "detail": "pypi: timeout"}
+    r = _run("ocp_egress", _res())
+    assert r.status == "fail" and "LAB_OCP_INDEX_URL" in (r.fix or "")
+    world.controller.probe = ControllerUnavailable("down")
+    assert _run("ocp_egress", _res()).status == "skip"
+
+
+# ------------------------------------------------------------------ quota
+
+
+def test_quota_fails_when_gpu_request_exceeds_what_is_left(world: World) -> None:
+    world.quotas = [{"name": "gpu-quota", "scoped": False,
+                     "hard": {"requests.nvidia.com/gpu": "0"}, "used": {}}]
+    r = _run("ocp_quota", _res("H100:1"))
+    assert r.status == "fail"
+    assert "allows 0 more GPUs (quota gpu-quota)" in r.detail
+    assert f"ask the cluster admins for a GPU quota in {NS}" == r.fix
+
+
+def test_quota_gpu_counts_used(world: World) -> None:
+    q = {"name": "q", "scoped": False, "hard": {"requests.nvidia.com/gpu": "4"},
+         "used": {"requests.nvidia.com/gpu": "3"}}
+    world.quotas = [q]
+    assert _run("ocp_quota", _res("H100:1")).status == "ok"
+    r = _run("ocp_quota", _res("H100:2"))
+    assert r.status == "fail" and "allows 1 more GPUs" in r.detail
+
+
+def test_quota_scoped_gpu_shortfall_only_warns(world: World) -> None:
+    world.quotas = [{"name": "q", "scoped": True, "hard": {"limits.nvidia.com/gpu": "0"},
+                     "used": {}}]
+    assert _run("ocp_quota", _res("H100:1")).status == "warn"
+
+
+def test_quota_cpu_over_remaining_warns_and_cpu_job_skips_gpu_part(world: World) -> None:
+    world.quotas = [{"name": "q", "scoped": False,
+                     "hard": {"requests.cpu": "4", "requests.nvidia.com/gpu": "0"},
+                     "used": {"requests.cpu": "3"}}]
+    r = _run("ocp_quota", _res(cpus=2))
+    assert r.status == "warn" and "CPU" in r.detail  # GPU quota of 0 is irrelevant to a CPU job
+    assert _run("ocp_quota", _res(cpus=1)).status == "ok"
+
+
+def test_quota_memory_over_remaining_warns(world: World) -> None:
+    world.quotas = [{"name": "q", "scoped": False, "hard": {"requests.memory": "16Gi"},
+                     "used": {"requests.memory": "10Gi"}}]
+    assert _run("ocp_quota", _res(memory="32GB")).status == "warn"
+
+
+def test_quota_unreadable_is_skip(world: World) -> None:
+    world.quotas = OcpAuthError("forbidden")
+    assert _run("ocp_quota", _res("H100:1")).status == "skip"
+    world.quotas = [{"name": "q", "scoped": False, "hard": {"requests.nvidia.com/gpu": "??"},
+                     "used": {}}]
+    assert _run("ocp_quota", _res("H100:1")).status == "skip"
+
+
+def test_quota_none_is_ok(world: World) -> None:
+    assert _run("ocp_quota", _res("H100:1")).status == "ok"
+
+
+# ------------------------------------------------------------------ registry / doctor plumbing
+
+
+def test_registry_order_quick_and_cache_sets() -> None:
+    names = [n for n, _ in checks.OPENSHIFT_CHECKS]
+    assert names == ["ocp_login", "ocp_rights", "ocp_controller", "ocp_schedule", "ocp_quota",
+                     "ocp_storage", "ocp_gpu", "ocp_mounts", "ocp_egress"]
+    assert "ocp_rights" not in QUICK_CHECKS and "ocp_egress" not in QUICK_CHECKS
+    assert {"ocp_login", "ocp_controller", "ocp_schedule", "ocp_quota", "ocp_storage",
+            "ocp_gpu", "ocp_mounts"} <= set(QUICK_CHECKS)
+    assert {"ocp_schedule", "ocp_quota"} <= _NEVER_CACHE
+    assert {"ocp_schedule", "ocp_quota", "ocp_gpu", "ocp_mounts"} <= _SHAPE_DEPENDENT
+    assert validate_doctor_cloud("openshift") == "openshift"
+
+
+def test_run_checks_quick_skips_rights_and_egress(world: World, tmp_path: Path) -> None:
+    out = run_checks("openshift", _res("H100:1"), home=tmp_path, quick=True)
+    assert [r.name for r in out] == ["ocp_login", "ocp_controller", "ocp_schedule", "ocp_quota",
+                                     "ocp_storage", "ocp_gpu", "ocp_mounts"]
+    assert all(r.status == "ok" for r in out), out
+
+
+def test_run_checks_a_broken_check_is_skip(world: World, tmp_path: Path) -> None:
+    world.nodes = RuntimeError("boom")
+    out = {r.name: r for r in run_checks("openshift", _res("H100:1"), home=tmp_path, quick=True)}
+    assert out["ocp_gpu"].status == "skip"
+
+
+def test_schedule_verdict_is_not_served_from_cache(world: World, tmp_path: Path) -> None:
+    def verdict() -> str:
+        out = run_checks("openshift", _res("H100:4"), home=tmp_path, quick=True)
+        return {r.name: r for r in out}["ocp_schedule"].status
+
+    assert verdict() == "ok"
+    world.configmap = None  # someone cleared the window
+    assert verdict() == "fail"
+
+
+# ------------------------------------------------------------------ CLI / MCP / submit
+
+
+def test_doctor_cli_accepts_openshift(world: World, tmp_path: Path,
+                                      monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("LAB_REPO_DIR", str(tmp_path))
+    result = runner.invoke(app, ["doctor", "--cloud", "openshift", "--gpu", "H100:8", "--json"])
+    assert result.exit_code == 1, result.output  # over the cap of 4
+    view = json.loads(result.stdout)
+    assert view["cloud"] == "openshift" and not view["ok"]
+    assert [c["name"] for c in view["blocking"]] == ["ocp_schedule"]
+    names = [c["name"] for c in view["checks"]]
+    assert "ocp_rights" in names and "ocp_egress" in names  # the full run, not the quick subset
+
+    ok = runner.invoke(app, ["doctor", "--cloud", "openshift", "--gpu", "H100:2", "--json"])
+    assert ok.exit_code == 0, ok.output
+
+
+def test_doctor_mcp_matches_cli_for_openshift(world: World, tmp_path: Path,
+                                              monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("LAB_REPO_DIR", str(tmp_path))
+    from lab.backends.local import LocalBackend
+
+    home = tmp_path / "runs"
+    lab_ = Lab(backend=LocalBackend(home=home, repo=tmp_path), repo=tmp_path, home=home)
+
+    async def go() -> dict[str, Any]:
+        async with Client(build_server(lab_)) as c:
+            res = await c.call_tool("doctor", {"cloud": "openshift", "accelerators": "H100:2",
+                                               "use_cache": False})
+            assert res.structured_content is not None
+            return res.structured_content
+
+    out = asyncio.run(go())
+    assert out["cloud"] == "openshift" and out["ok"] is True
+    assert len(out["checks"]) == 9
+
+
+class _NoUpload:
+    """A controller client that fails the test if anything is uploaded."""
+
+    def __getattr__(self, name: str) -> Any:
+        raise AssertionError(f"controller call {name} after a refused preflight")
+
+
+def test_submit_preflight_blocks_over_cap_request(world: World, tmp_path: Path,
+                                                  monkeypatch: pytest.MonkeyPatch) -> None:
+    repo = make_repo(tmp_path, {"exp.py": "print(1)\n"})
+    monkeypatch.chdir(repo)
+    home = repo / "runs"
+    lab_ = Lab(backend=OpenShiftBackend(home, repo, client_factory=lambda: _NoUpload()),
+               repo=repo, home=home)
+    _, res = resolve_backend_profile("openshift", ResourceRequest(accelerators="H100:8"))
+    with pytest.raises(LabError, match=r"(?s)preflight refused.*H100 cap is 4"):
+        lab_.submit(JobSpec(command="python exp.py", resources=res))
+    assert not list((home).glob("2*"))  # no job was ever created
