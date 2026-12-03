@@ -19,7 +19,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, Literal, NamedTuple, Protocol
 
 from lab.openshift.objects import CONFIG_HASH_ANNOTATION, CONTROLLER_CONTAINER, MANAGED_BY
@@ -100,12 +100,14 @@ class PodIssue(NamedTuple):
 
     ``reason`` is ``Unschedulable``, ``FailedCreate``, or a container's waiting reason
     (:data:`CONTAINER_WAITING_REASONS`); ``message`` is what the cluster said. ``scale_up``: the
-    cluster autoscaler has said it is adding a node for the pod (a ``TriggeredScaleUp`` Event),
-    so a scheduling refusal is not the last word."""
+    cluster autoscaler has said, in the namespace's Events of the last
+    :data:`SCALE_UP_RECENT_S`, that it is adding a node (a ``TriggeredScaleUp`` on *any* pod: a
+    pod that fits a node already being added gets none of its own, I-1), so a scheduling refusal
+    is not the last word."""
 
     reason: str
     message: str
-    #: ``None``: the pod's Events could not be read, so whether a scale-up is under way is unknown.
+    #: ``None``: the Events could not be read, so whether a scale-up is under way is unknown.
     scale_up: bool | None = False
 
     @property
@@ -135,6 +137,16 @@ class PodIssue(NamedTuple):
         return None
 
     @property
+    def node_fit(self) -> bool:
+        """:attr:`never_fits` is about the *nodes* (``selector``/``taint``): a node that fits can
+        still arrive -- a pool scaled from zero riding another pod's scale-up, a replaced node,
+        a GPU operator still labelling a new one -- so the controller holds it for
+        :data:`~lab.openshift.controller.NODE_FIT_PATIENCE` before believing it (I-1). An
+        admission refusal (quota hard limit, LimitRange) cannot change by itself."""
+        never = self.never_fits
+        return never is not None and set(never.split("+")) <= NODE_FIT_KINDS
+
+    @property
     def definitive(self) -> bool:
         """A pod that cannot start as specified and will not by waiting: a Secret the job names
         does not exist; no node will ever take it (:attr:`never_fits`); admission will never let
@@ -144,6 +156,14 @@ class PodIssue(NamedTuple):
 
 #: The cluster autoscaler's Event on a pod it is adding a node for.
 SCALE_UP_EVENT = "TriggeredScaleUp"
+#: A ``TriggeredScaleUp`` anywhere in the namespace this recent means a node may be on its way
+#: for a pod refused only for its labels or a taint (I-1): the autoscaler gives a pod that fits
+#: an *upcoming* node no Event of its own.
+SCALE_UP_RECENT_S = 15 * 60
+#: :attr:`PodIssue.never_fits` kinds about the nodes, which a node that arrives can change.
+NODE_FIT_KINDS = frozenset({"selector", "taint"})
+#: At most this many ``TriggeredScaleUp`` Events are read; a longer list is itself evidence.
+SCALE_UP_EVENTS_LIMIT = 500
 #: Container waiting reasons that keep a *scheduled* pod -- holding its GPUs -- from running.
 CONTAINER_WAITING_REASONS = frozenset(
     {"ImagePullBackOff", "ErrImagePull", "CreateContainerConfigError", "CreateContainerError"}
@@ -649,6 +669,22 @@ def _event_time(ev: Any) -> datetime:
     return datetime.min.replace(tzinfo=UTC)
 
 
+def recent_scale_up(events: Any, now: datetime, *,
+                    within_s: float = SCALE_UP_RECENT_S) -> bool:
+    """Whether ``events`` (a namespace's) hold a ``TriggeredScaleUp`` from the last
+    ``within_s`` before ``now`` (I-1). Errs towards ``True`` -- that only keeps a job waiting:
+    an Event that carries no time, or one from "the future" (the API server's clock ahead of
+    ours), counts."""
+    horizon = now - timedelta(seconds=within_s)
+    for ev in events or []:
+        if getattr(ev, "reason", None) != SCALE_UP_EVENT:
+            continue
+        when = _event_time(ev)
+        if when == datetime.min.replace(tzinfo=UTC) or when >= horizon:
+            return True
+    return False
+
+
 def newest_failed_create(events: Any) -> PodIssue | None:
     """The newest ``FailedCreate`` Event among ``events``."""
     failed = [e for e in events or [] if getattr(e, "reason", None) == "FailedCreate"]
@@ -1001,20 +1037,22 @@ class _RealKubeOps:
                 found = next(((p, i) for p in pods if (i := pending_pod_issue(p))), None)
                 if found is None:
                     return None
-                pod, issue = found
+                _pod, issue = found
                 if issue.never_fits is not None and issue.reason == "Unschedulable":
                     # Every node refuses it as it is -- unless the autoscaler is adding one that
-                    # will not (a GPU pool scaled to zero): it says so on the pod. Unreadable:
-                    # unknown, which is never definitive.
+                    # will (a GPU pool scaled to zero). It says so on the pod that triggered it,
+                    # not on one that rides that scale-up (I-1): any in the namespace counts.
+                    # Unreadable: unknown, which is never definitive. Nodes are not read (the
+                    # controller's Role is namespaced): a visible node that is NotReady or
+                    # cordoned already reads as a passing condition in the scheduler's message.
                     try:
-                        pod_events = core.list_namespaced_event(
-                            self.ns, field_selector="involvedObject.kind=Pod,"
-                            f"involvedObject.name={pod.metadata.name}",
-                            _request_timeout=API_TIMEOUT).items
+                        reply = core.list_namespaced_event(
+                            self.ns, field_selector=f"reason={SCALE_UP_EVENT}",
+                            limit=SCALE_UP_EVENTS_LIMIT, _request_timeout=API_TIMEOUT)
                     except Exception:  # noqa: BLE001
                         return issue._replace(scale_up=None)
-                    if any(getattr(e, "reason", None) == SCALE_UP_EVENT
-                           for e in pod_events or []):
+                    more = getattr(getattr(reply, "metadata", None), "_continue", None)
+                    if more or recent_scale_up(reply.items, datetime.now(UTC)):
                         issue = issue._replace(scale_up=True)
                 return issue
             events = core.list_namespaced_event(

@@ -764,9 +764,10 @@ uv run lab submit --backend openshift --accelerators H100:2 --timeout 6h --expir
   to a tick and 20 s late, then the pod's grace) and the pod's own deadline are backstops. A pod
   not yet running has only the controller and the Job deadline. `lab fetch --include-checkpoints`
   copies checkpoints.
-- A pod the cluster can never run (no node has its GPU label, an untolerated taint, a quota's
-  hard limit or a LimitRange below it) fails its job after ~2 min, `can never start as specified
-  -- <hint>`; capacity in use just waits. Cluster-specific pod needs (a Kueue queue label,
+- A pod the cluster can never run fails its job, `can never start as specified -- <hint>`: a
+  quota's hard limit or a LimitRange below it after ~2 min; no node with its GPU label, or an
+  untolerated taint, after 15 min (a node may still be arriving: `waiting_reason` says when the
+  lab gives up). Capacity in use just waits. Cluster-specific pod needs (a Kueue queue label,
   tolerations, `-SHARED` GPU labels) go in `LAB_OCP_POD_OVERRIDES` at setup (allow-listed).
 - Keep the in-cluster controller at your lab version (re-run `lab openshift setup` after upgrading).
   `LAB_OCP_IMAGE` / `LAB_OCP_INDEX_URL` / `LAB_OCP_HTTPS_PROXY` reach job pods only through setup:

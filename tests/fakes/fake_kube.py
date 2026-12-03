@@ -88,6 +88,8 @@ class FakeKube:
     pod_issue_calls: list[str] = field(default_factory=list)
     #: pods the cluster autoscaler has said it is adding a node for (``TriggeredScaleUp``)
     scaling_up: set[str] = field(default_factory=set)
+    #: the namespace's Events cannot be read: whether a scale-up is under way is unknown
+    scale_up_unknown: bool = False
     # Job name -> its pod's log (readable only while the Job's pods exist, as on a cluster)
     pod_logs: dict[str, str] = field(default_factory=dict)
     pod_log_error: Exception | None = None  # segment_record_from_log raises (a breach) when set
@@ -189,7 +191,8 @@ class FakeKube:
         for p in pods:
             if p.phase == "pending" and p.name in self.unschedulable_pods:
                 return PodIssue("Unschedulable", self.unschedulable_pods[p.name],
-                                scale_up=p.name in self.scaling_up)
+                                scale_up=None if self.scale_up_unknown
+                                else p.name in self.scaling_up)
             if p.phase == "pending" and p.name in self.waiting_containers:
                 return PodIssue(*self.waiting_containers[p.name])
         if pods:

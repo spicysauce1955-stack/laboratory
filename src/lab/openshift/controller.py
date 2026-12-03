@@ -19,9 +19,12 @@ A tick:
    (~2 min, which rides out the kubelet's retry lag for a Secret created just after the submit)
    is stopped and its job failed with that reason: it would hold its GPUs for nothing until the
    window closes. So is one the cluster can *never* run as specified (:data:`NEVER_FITS`):
-   every node refuses it only for its labels or an untolerated taint (no node rejected for
-   capacity, none under a passing condition, no autoscaler scale-up under way), a quota whose
-   hard limit is below the request, a LimitRange -- each would otherwise hold its model's cap,
+   a quota whose hard limit is below the request, a LimitRange -- and every node refusing it
+   only for its labels or an untolerated taint (no node rejected for capacity, none under a
+   passing condition, no autoscaler scale-up in the namespace's last 15 min), but that one only
+   once it has lasted :data:`NODE_FIT_PATIENCE` of consecutive ticks, since a node that fits
+   can still arrive (I-1: a pool scaled from zero, a replaced node); meanwhile
+   ``waiting_reason`` says when the lab gives up. Each would otherwise hold its model's cap,
    and the head of that model's queue, until ``--expires``. A pod that waits for capacity, or
    for a quota that is only full now, keeps waiting (R36). A segment Job the API server refuses to create says so the same way
    (``cannot create the segment Job: ...``); a definitive refusal (an admission webhook, RBAC, an
@@ -147,6 +150,12 @@ WAITING_REASON_MAX = 300
 TICK_S = 30.0
 #: Consecutive ticks a definitive waiting reason must be seen on before the job is failed.
 DEFINITIVE_SIGHTINGS = 4
+#: How long a refusal only for the nodes' labels or taints (:attr:`PodIssue.node_fit`) must last,
+#: on consecutive ticks, before the job is failed (I-1): longer than a GPU node's boot plus its
+#: driver install and labelling, so a pool scaled from zero, a node being replaced, or a pod that
+#: rides another pod's scale-up (no Event of its own) is waited for -- yet the model's cap is
+#: still freed inside the window, not at ``--expires``.
+NODE_FIT_PATIENCE = timedelta(minutes=15)
 #: How long a finished segment's record may take to become readable on the volume.
 RECORD_GRACE_S = 120.0
 #: At most this long per tick removing finished jobs' workspaces; the rest waits for later ticks.
@@ -174,6 +183,9 @@ KUEUE_QUEUE_LABEL = "kueue.x-k8s.io/queue-name"
 #: ``waiting_reason`` (and, on the fourth sighting, ``end_reason``) of a segment the cluster can
 #: never run as specified (:attr:`PodIssue.never_fits`): followed by a hint and its own words.
 NEVER_FITS = "can never start as specified"
+#: ``waiting_reason`` of a segment no node takes now (:attr:`PodIssue.node_fit`) while the lab
+#: waits :data:`NODE_FIT_PATIENCE` for one to arrive; :data:`NEVER_FITS` once it gives up.
+NO_NODE_FITS = "no node can take it now"
 #: The hint for each :attr:`PodIssue.never_fits` kind -- short: the cluster's message follows,
 #: and the whole is cut at :data:`WAITING_REASON_MAX`.
 NEVER_FITS_HINTS = {
@@ -1081,14 +1093,25 @@ class Controller:
             _clear_waiting(rec)
             rec.waiting_reason = text
             return
-        same = NEVER_FITS if issue.never_fits is not None else f"{issue.reason}: "
+        node_fit = issue.node_fit
+        same = (NO_NODE_FITS if node_fit else NEVER_FITS if issue.never_fits is not None
+                else f"{issue.reason}: ")
         consecutive = (
             previous is not None and previous.startswith(same)
             and last is not None and t.prev_tick_at is not None and last == t.prev_tick_at
         )
         rec.definitive_sightings = rec.definitive_sightings + 1 if consecutive else 1
+        since = rec.definitive_since if consecutive and rec.definitive_since else t.now
+        rec.definitive_since = since
         rec.definitive_seen_at = t.now
         rec.waiting_reason = text
+        if node_fit:
+            # I-1: a node that fits may still arrive; believe "never" only once it has lasted.
+            left = NODE_FIT_PATIENCE - (t.now - since)
+            if left > timedelta(0) or rec.definitive_sightings < DEFINITIVE_SIGHTINGS:
+                rec.waiting_reason = node_fit_waiting_text(issue, left)
+                return
+            text = node_fit_end_text(issue)
         if rec.definitive_sightings >= DEFINITIVE_SIGHTINGS:
             self._terminal(rec, JobState.failed, text or issue.reason, t)
             _clear_waiting(rec)
@@ -1167,7 +1190,7 @@ def _workspace_due(rec: JobRecord, t: _Tick) -> bool:
 
 def _clear_waiting(rec: JobRecord) -> None:
     rec.waiting_reason = None
-    rec.definitive_sightings, rec.definitive_seen_at = 0, None
+    rec.definitive_sightings, rec.definitive_seen_at, rec.definitive_since = 0, None, None
 
 
 # The quota admission plugin's refusal: ``exceeded quota: NAME, requested: R=X[,R=X], used:
@@ -1229,10 +1252,34 @@ def waiting_text(issue: PodIssue) -> str:
         text = _POD_PREFIX.sub("", text, count=1) or text
     never = issue.never_fits
     if never is not None:
-        hints = "; ".join(NEVER_FITS_HINTS.get(k, k) for k in never.split("+"))
-        text = f"{NEVER_FITS} -- {hints}: {text}"
+        text = f"{NEVER_FITS} -- {_hints(never)}: {text}"
     elif issue.scale_up is True:
-        text = f"{text} (the cluster autoscaler is adding a node for it)"
+        text = f"{text} (the cluster autoscaler is adding a node)"
+    return text[:WAITING_REASON_MAX]
+
+
+def _hints(never: str) -> str:
+    return "; ".join(NEVER_FITS_HINTS.get(k, k) for k in never.split("+"))
+
+
+def _cluster_words(issue: PodIssue) -> str:
+    return _POD_PREFIX.sub("", issue.text, count=1) or issue.text
+
+
+def node_fit_waiting_text(issue: PodIssue, left: timedelta) -> str:
+    """``waiting_reason`` of a segment no node takes now (:attr:`PodIssue.node_fit`) while the lab
+    waits for one: the condition, and how long until it gives up (I-1)."""
+    mins = max(1, -(-int(left.total_seconds()) // 60))
+    text = (f"{NO_NODE_FITS}; the lab gives up in {mins} min unless one arrives -- "
+            f"{_hints(issue.never_fits or '')}: {_cluster_words(issue)}")
+    return text[:WAITING_REASON_MAX]
+
+
+def node_fit_end_text(issue: PodIssue) -> str:
+    """``end_reason`` of a job failed once no node took it for :data:`NODE_FIT_PATIENCE`."""
+    mins = int(NODE_FIT_PATIENCE.total_seconds() // 60)
+    text = (f"{NEVER_FITS} (no node took it for {mins} min) -- {_hints(issue.never_fits or '')}: "
+            f"{_cluster_words(issue)}")
     return text[:WAITING_REASON_MAX]
 
 

@@ -92,6 +92,9 @@ class JobRecord(BaseModel):
     # persisted before a controller restart (or a gap in the watching) does not count.
     definitive_sightings: int = 0
     definitive_seen_at: datetime | None = None
+    # The tick of the *first* of those consecutive sightings: a refusal only for the nodes'
+    # labels or taints must last ``NODE_FIT_PATIENCE`` from here before it is believed (I-1).
+    definitive_since: datetime | None = None
     # Since when the active segment has been over with no record readable: its outcome waits up
     # to ``RECORD_GRACE_S`` from here for the record to show (an NFS-like volume can hide a fresh
     # file for a minute), then reads the pod log, and only then decides from the Job's end.

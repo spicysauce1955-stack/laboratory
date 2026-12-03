@@ -3078,35 +3078,72 @@ def test_a_scale_up_under_way_or_unknown_is_never_definitive() -> None:
     assert not PodIssue("Unschedulable", ONLY_AFFINITY, scale_up=True).definitive
     assert not PodIssue("Unschedulable", ONLY_AFFINITY, scale_up=None).definitive
     assert waiting_text(PodIssue("Unschedulable", NO_GPU, scale_up=True)) == (
-        NO_GPU + " (the cluster autoscaler is adding a node for it)")
+        NO_GPU + " (the cluster autoscaler is adding a node)")
+    assert PodIssue("Unschedulable", ONLY_AFFINITY).node_fit
+    assert PodIssue("Unschedulable", GPU_TAINT).node_fit
+    assert not PodIssue("FailedCreate", QUOTA_OVER_HARD).node_fit
+    assert not PodIssue("FailedCreate", LIMIT_RANGE).node_fit
+    assert not PodIssue("Unschedulable", NO_GPU).node_fit
 
 
-def test_real_pod_issue_asks_the_pods_events_about_a_scale_up(
+def test_recent_scale_up_reads_the_namespaces_events_with_a_clock() -> None:
+    """I-1: a ``TriggeredScaleUp`` on *any* pod of the namespace in the last 15 min counts (a pod
+    that fits a node already being added gets none of its own); an older one does not. An
+    Event with no time, or one ahead of our clock, counts -- that only keeps a job waiting."""
+    from lab.openshift.kube import recent_scale_up
+
+    now = OPEN
+
+    def ev(reason: str, ago: timedelta | None) -> SimpleNamespace:
+        return SimpleNamespace(reason=reason, last_timestamp=None if ago is None else now - ago,
+                               event_time=None, first_timestamp=None, metadata=None)
+
+    assert recent_scale_up([ev("TriggeredScaleUp", timedelta(minutes=14))], now)
+    assert recent_scale_up([ev("TriggeredScaleUp", timedelta(minutes=15))], now)
+    assert not recent_scale_up([ev("TriggeredScaleUp", timedelta(minutes=16))], now)
+    assert not recent_scale_up([ev("NotTriggerScaleUp", timedelta(minutes=1))], now)
+    assert recent_scale_up([ev("TriggeredScaleUp", None)], now)  # no time: counts
+    assert recent_scale_up([ev("TriggeredScaleUp", -timedelta(minutes=2))], now)  # skew
+    assert not recent_scale_up([], now) and not recent_scale_up(None, now)
+
+
+def test_real_pod_issue_asks_the_namespaces_events_about_a_scale_up(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A static refusal on a cluster that autoscales a GPU pool from zero is not the last word:
-    the autoscaler's ``TriggeredScaleUp`` on the pod says a node that fits is coming. Only a
-    static refusal costs that one extra read; an unreadable answer is unknown (never
-    definitive)."""
+    a recent ``TriggeredScaleUp`` anywhere in the namespace says a node may be coming (I-1:
+    not only on this pod -- one riding another's scale-up gets none). Only a static refusal
+    costs that one extra read; an unreadable answer is unknown (never definitive); a list too
+    long to read whole is itself evidence."""
     pending = SimpleNamespace(
         metadata=SimpleNamespace(name="lab-p-x-s1-abcde"),
         status=SimpleNamespace(phase="Pending", conditions=[SimpleNamespace(
             type="PodScheduled", status="False", message=ONLY_AFFINITY, reason="Unschedulable")]))
     replies: dict[str, Any] = {
         "list_namespaced_pod": SimpleNamespace(items=[pending]),
-        "list_namespaced_event": SimpleNamespace(items=[SimpleNamespace(reason="FailedScheduling")]),
+        "list_namespaced_event": SimpleNamespace(items=[]),
     }
     calls = _stub_kubernetes(monkeypatch, replies)
     ops = kube_mod._RealKubeOps(object(), "ns1")
     issue = ops.pod_issue("lab-p-x-s1")
     assert issue == PodIssue("Unschedulable", ONLY_AFFINITY) and issue.definitive
     assert calls[1] == ("list_namespaced_event", ("ns1",), {
-        "field_selector": "involvedObject.kind=Pod,involvedObject.name=lab-p-x-s1-abcde",
+        "field_selector": "reason=TriggeredScaleUp", "limit": kube_mod.SCALE_UP_EVENTS_LIMIT,
         "_request_timeout": kube_mod.API_TIMEOUT})
-    replies["list_namespaced_event"] = SimpleNamespace(items=[
-        SimpleNamespace(reason="TriggeredScaleUp")])
+    just_now = datetime.now(UTC) - timedelta(minutes=3)
+    replies["list_namespaced_event"] = SimpleNamespace(items=[SimpleNamespace(
+        reason="TriggeredScaleUp", last_timestamp=just_now, involved_object=SimpleNamespace(
+            name="someone-elses-pod"))])
     issue = ops.pod_issue("lab-p-x-s1")
     assert issue is not None and issue.scale_up is True and not issue.definitive
+    replies["list_namespaced_event"] = SimpleNamespace(items=[SimpleNamespace(
+        reason="TriggeredScaleUp", last_timestamp=just_now - timedelta(hours=1))])
+    issue = ops.pod_issue("lab-p-x-s1")
+    assert issue is not None and issue.scale_up is False and issue.definitive  # stale
+    replies["list_namespaced_event"] = SimpleNamespace(
+        items=[], metadata=SimpleNamespace(_continue="more"))
+    issue = ops.pod_issue("lab-p-x-s1")
+    assert issue is not None and issue.scale_up is True  # truncated: errs towards waiting
     replies["list_namespaced_event"] = _ApiError(403, "Forbidden")
     issue = ops.pod_issue("lab-p-x-s1")
     assert issue is not None and issue.scale_up is None and not issue.definitive
@@ -3119,17 +3156,37 @@ def test_real_pod_issue_asks_the_pods_events_about_a_scale_up(
     assert [c[0] for c in calls] == ["list_namespaced_pod"]  # capacity: no extra read
 
 
-def _never_fits_fails_on_the_fourth_tick(w: World, shown: str) -> None:
-    for n in (1, 2, 3):
+NODE_FIT_TICKS = 30  # 15 min of 30 s ticks after the first sighting
+
+
+def _no_node_fails_after_fifteen_minutes(w: World, hint: str, message: str) -> datetime:
+    """I-1: a refusal only for the nodes' labels or taints is held 15 min of consecutive ticks
+    (not four), saying meanwhile how long until the lab gives up; then it fails. Returns the
+    failing tick's time."""
+    for n in range(1, NODE_FIT_TICKS + 1):
         s = w.tick(OPEN + timedelta(seconds=30 * n))
         r = w.rec()
         assert r.state == JobState.running and s.stopped == [], n
-        assert r.waiting_reason == shown[:300] and r.definitive_sightings == n
-    s = w.tick(OPEN + timedelta(seconds=120))
+        left = 15 - (n - 1) // 2  # minutes, rounded up
+        assert r.waiting_reason == (
+            f"no node can take it now; the lab gives up in {left} min unless one arrives -- "
+            f"{hint}: {message}")[:300], n
+        assert r.definitive_sightings == n and r.definitive_since == OPEN + timedelta(seconds=30)
+    at = OPEN + timedelta(seconds=30 * (NODE_FIT_TICKS + 1))
+    s = w.tick(at)
     r = w.rec()
     assert r.state == JobState.failed and s.finished == [JID] and s.stopped == [JID]
-    assert r.end_reason == shown[:300] and r.waiting_reason is None
+    assert r.end_reason == (f"can never start as specified (no node took it for 15 min) -- "
+                            f"{hint}: {message}")[:300]
+    assert r.waiting_reason is None and r.definitive_since is None
     assert releases(w.store) == [(1, "confirmed")]
+    return at
+
+
+SELECTOR_HINT = ("no node has the labels it needs (the GPU product label? `oc get nodes -L "
+                 "nvidia.com/gpu.product`; LAB_OCP_POD_OVERRIDES)")
+TAINT_HINT = ("every node it may use has a taint it does not tolerate (a toleration via "
+              "LAB_OCP_POD_OVERRIDES)")
 
 
 def test_a_pod_no_node_will_ever_take_fails_its_job_and_frees_the_cap(w: World) -> None:
@@ -3144,12 +3201,9 @@ def test_a_pod_no_node_will_ever_take_fails_its_job_and_frees_the_cap(w: World) 
     name = seg_name(JID, 1)
     assert w.rec(JID2).paused_reason == "gpu_cap"  # the head of the line holds the only GPU
     w.kube.unschedulable(name, ONLY_AFFINITY)
-    shown = ("can never start as specified -- no node has the labels it needs (the GPU product "
-             "label? `oc get nodes -L nvidia.com/gpu.product`; LAB_OCP_POD_OVERRIDES): "
-             + ONLY_AFFINITY)
-    _never_fits_fails_on_the_fourth_tick(w, shown)
-    w.tick(OPEN + timedelta(seconds=120) + GRACE)  # its record (none will come) is waited for
-    w.tick(OPEN + timedelta(seconds=150) + GRACE)
+    at = _no_node_fails_after_fifteen_minutes(w, SELECTOR_HINT, ONLY_AFFINITY)
+    w.tick(at + GRACE)  # its record (none will come) is waited for
+    w.tick(at + GRACE + timedelta(seconds=30))
     assert w.rec(JID2).state == JobState.running and w.rec(JID2).active_job == seg_name(JID2, 1)
 
 
@@ -3157,9 +3211,101 @@ def test_an_untolerated_taint_says_so(w: World) -> None:
     submit(w.store)
     w.tick(OPEN)
     w.kube.unschedulable(seg_name(JID, 1), GPU_TAINT)
-    _never_fits_fails_on_the_fourth_tick(
-        w, "can never start as specified -- every node it may use has a taint it does not "
-           "tolerate (a toleration via LAB_OCP_POD_OVERRIDES): " + GPU_TAINT)
+    _no_node_fails_after_fifteen_minutes(w, TAINT_HINT, GPU_TAINT)
+
+
+def test_a_node_that_arrives_inside_fifteen_minutes_is_waited_for(w: World) -> None:
+    """I-1, the scenario: a pool scaled to zero is growing for *another* pod's scale-up; this
+    pod rides it with no Event of its own. Fourteen minutes of "no node matches" is not a
+    failure; the node joins (NotReady first: a passing condition, which restarts the clock),
+    the GPU operator labels it, and the job runs."""
+    submit(w.store)
+    w.tick(OPEN)
+    name = seg_name(JID, 1)
+    w.kube.unschedulable(name, ONLY_AFFINITY)
+    for n in range(1, 29):  # 13.5 min since the first sighting
+        w.tick(OPEN + timedelta(seconds=30 * n))
+    r = w.rec()
+    assert r.state == JobState.running and r.waiting_reason is not None
+    assert r.waiting_reason.startswith("no node can take it now; the lab gives up in 2 min")
+    joining = ("0/13 nodes are available: 1 node(s) had untolerated taint "
+               "{node.kubernetes.io/not-ready: }, 12 node(s) didn't match Pod's node "
+               "affinity/selector.")
+    w.kube.unschedulable(name, joining)
+    w.tick(OPEN + timedelta(seconds=30 * 29))
+    r = w.rec()
+    assert r.state == JobState.running and r.definitive_sightings == 0
+    assert r.definitive_since is None and r.waiting_reason == joining
+    w.kube.unschedulable(name, ONLY_AFFINITY)  # Ready, but not yet labelled: the clock restarts
+    for n in range(30, 50):  # another 10 min
+        w.tick(OPEN + timedelta(seconds=30 * n))
+        assert w.rec().state == JobState.running, n
+    assert w.rec().definitive_since == OPEN + timedelta(seconds=30 * 30)
+    w.kube.unschedulable_pods.clear()  # labelled: scheduled
+    w.kube.set_phase(name, "running")
+    w.tick(OPEN + timedelta(seconds=30 * 50))
+    r = w.rec()
+    assert r.state == JobState.running and r.waiting_reason is None and w.kube.deleted == []
+
+
+def test_a_namespace_scale_up_resets_the_clock(w: World) -> None:
+    """Scale-up evidence in the namespace (``PodIssue.scale_up``) on any tick makes the refusal
+    not static: the count and the 15 min start again from the next sighting."""
+    submit(w.store)
+    w.tick(OPEN)
+    name = seg_name(JID, 1)
+    w.kube.unschedulable(name, ONLY_AFFINITY)
+    for n in range(1, 25):
+        w.tick(OPEN + timedelta(seconds=30 * n))
+    pod = w.kube.pods[name][0].name
+    w.kube.scaling_up.add(pod)
+    w.tick(OPEN + timedelta(seconds=30 * 25))
+    r = w.rec()
+    assert r.definitive_sightings == 0 and r.definitive_since is None
+    assert r.waiting_reason == ONLY_AFFINITY + " (the cluster autoscaler is adding a node)"
+    w.kube.scaling_up.discard(pod)
+    for n in range(26, 26 + NODE_FIT_TICKS):  # a full 15 min again, never failed
+        w.tick(OPEN + timedelta(seconds=30 * n))
+        assert w.rec().state == JobState.running, n
+    w.tick(OPEN + timedelta(seconds=30 * (26 + NODE_FIT_TICKS)))
+    assert w.rec().state == JobState.failed
+
+
+def test_an_unreadable_event_list_never_counts_toward_failing(w: World) -> None:
+    submit(w.store)
+    w.tick(OPEN)
+    name = seg_name(JID, 1)
+    w.kube.unschedulable(name, ONLY_AFFINITY)
+    w.kube.scale_up_unknown = True
+    for n in range(1, 3 * NODE_FIT_TICKS):
+        w.tick(OPEN + timedelta(seconds=30 * n))
+        r = w.rec()
+        assert r.state == JobState.running and r.definitive_sightings == 0, n
+        assert r.waiting_reason == ONLY_AFFINITY
+
+
+def test_node_fit_patience_starts_over_after_a_restart(w: World) -> None:
+    submit(w.store)
+    w.tick(OPEN)
+    w.kube.unschedulable(seg_name(JID, 1), ONLY_AFFINITY)
+    for n in range(1, 25):
+        w.tick(OPEN + timedelta(seconds=30 * n))
+    c2 = Controller(w.store, w.kube, SETTINGS, release_wait_s=0, release_poll_s=0)
+    c2.tick(OPEN + timedelta(seconds=30 * 25))
+    r = w.rec()
+    assert r.definitive_sightings == 1 and r.definitive_since == OPEN + timedelta(seconds=750)
+    assert r.waiting_reason is not None and "gives up in 15 min" in r.waiting_reason
+
+
+def test_admission_refusals_keep_the_four_tick_rule_beside_a_node_fit_one(w: World) -> None:
+    """Quota hard limits and LimitRanges cannot change by themselves: four ticks, as before."""
+    submit(w.store)
+    w.tick(OPEN)
+    w.kube.fail_pod_create(seg_name(JID, 1), QUOTA_OVER_HARD, OPEN)
+    for n in (1, 2, 3):
+        w.tick(OPEN + timedelta(seconds=30 * n))
+    w.tick(OPEN + timedelta(seconds=120))
+    assert w.rec().state == JobState.failed
 
 
 @pytest.mark.parametrize("message, hint", [
@@ -3219,7 +3365,7 @@ def test_a_scale_up_keeps_the_job_waiting(w: World) -> None:
         w.tick(OPEN + timedelta(seconds=30 * n))
         r = w.rec()
         assert r.state == JobState.running and r.definitive_sightings == 0
-        assert r.waiting_reason == ONLY_AFFINITY + " (the cluster autoscaler is adding a node for it)"
+        assert r.waiting_reason == ONLY_AFFINITY + " (the cluster autoscaler is adding a node)"
 
 
 def test_a_job_create_over_a_quotas_hard_limit_fails_on_the_fourth_tick(w: World) -> None:

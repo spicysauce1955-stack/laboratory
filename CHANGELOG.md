@@ -277,12 +277,20 @@ with a **BREAKING** entry and an upgrade note.
   a quota whose hard limit is below it: the pod stayed Pending every window, counted toward its
   model's cap and, being oldest, held the head of that model's queue for up to seven days. These
   are now definitive under the existing rule (four consecutive ticks, `waiting_reason`
-  meanwhile): a scheduling refusal in which every node is rejected only for its labels or an
-  untolerated taint (not a passing node condition, not when the autoscaler has said
-  `TriggeredScaleUp` on the pod), a quota refusal whose request exceeds the quota's hard limit
-  (on the pod or on the Job's own create), a quota that requires a limit the lab does not set,
-  and a LimitRange refusal. The job fails with `can never start as specified -- <hint>: <the
-  cluster's words>`. Capacity (`Insufficient ...`) and a quota full only now keep waiting (R36).
+  meanwhile): a quota refusal whose request exceeds the quota's hard limit (on the pod or on the
+  Job's own create), a quota that requires a limit the lab does not set, and a LimitRange
+  refusal. The job fails with `can never start as specified -- <hint>: <the cluster's words>`.
+  A scheduling refusal in which every node is rejected only for its labels or an untolerated
+  taint (not a passing node condition) is held longer, because a node that fits can still
+  arrive -- a pool scaled from zero growing for *another* pod's scale-up (the autoscaler gives a
+  pod riding it no Event of its own), a node being replaced, a new node the GPU operator has not
+  labelled yet: it must last **15 minutes of consecutive ticks**, with `waiting_reason` `no node
+  can take it now; the lab gives up in N min unless one arrives -- <hint>: <the cluster's
+  words>`, and any `TriggeredScaleUp` in the namespace's Events of the last 15 min (on any pod),
+  an Event list that cannot be read, or a passing node condition (a joining node's not-ready
+  taint) restarts the clock. It then fails with `can never start as specified (no node took it
+  for 15 min) -- ...`. Capacity (`Insufficient ...`) and a quota full only now keep waiting
+  (R36).
 - **`LAB_OCP_POD_OVERRIDES`: what a cluster needs a pod to carry, without a code change** (second
   final review, risk list). A JSON object read by `lab openshift setup` (validated there, carried
   to the controller like the other settings) and merged into every segment Job and pod, from an

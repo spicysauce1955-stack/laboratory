@@ -358,10 +358,21 @@ object, a request over a quota's hard limit) seen on four consecutive ticks fail
 that reason, while a 5xx, no answer, throttling or a quota that is only full now (`...
 (retrying): exceeded quota ...`) is retried for as long as it lasts.
 
-**A pod the cluster can never run as specified fails the same way** -- four consecutive ticks,
-`waiting_reason` meanwhile, then `failed` with `can never start as specified -- <hint>: <the
-cluster's words>` and its GPUs and cap freed (otherwise it would hold its model's cap, and the
-head of that model's queue, every window until `--expires`):
+**A pod the cluster can never run as specified fails the same way** -- `waiting_reason`
+meanwhile, then `failed` with `can never start as specified -- <hint>: <the cluster's words>` and
+its GPUs and cap freed (otherwise it would hold its model's cap, and the head of that model's
+queue, every window until `--expires`). An admission refusal (quota hard limit, LimitRange) fails
+after four consecutive ticks: it cannot change by itself. A refusal **by the nodes** (labels, a
+taint) is held for **15 minutes of consecutive ticks**, because a node that fits can still
+arrive: an autoscaled GPU pool growing from zero (a pod that fits a node already being added for
+*another* pod gets no `TriggeredScaleUp` of its own), a node being replaced (a MachineHealthCheck,
+a remediation), or a new node the GPU operator has not labelled yet. Meanwhile it reads `no node
+can take it now; the lab gives up in N min unless one arrives -- <hint>: ...`; any
+`TriggeredScaleUp` in the namespace's Events of the last 15 minutes (on any pod), an Event list
+the controller cannot read, or a passing node condition (a joining node's not-ready taint)
+restarts the clock; the end reason then reads `can never start as specified (no node took it for
+15 min) -- ...`. A node pool that takes longer than that to boot and label a node is not
+supported by this rule.
 
 | The cluster says | Hint |
 |---|---|
@@ -375,8 +386,8 @@ What keeps a job waiting instead, for as long as it lasts (R36): a node rejected
 (`Insufficient nvidia.com/gpu`, `Too many pods`) -- even one, beside others that mismatch; a node
 under a passing condition (not ready, cordoned, under pressure, being drained by the autoscaler);
 a quota full only now; a refusal in a shape the lab does not recognise; and a scale-up under way:
-when the cluster autoscaler has said on the pod it is adding a node for it (`TriggeredScaleUp`),
-the reason says so and nothing is counted. A Job an admission controller holds (`spec.suspend`,
+when the cluster autoscaler has said in the namespace's last 15 minutes of Events that it is
+adding a node (`TriggeredScaleUp`, on any pod), the reason says so and nothing is counted. A Job an admission controller holds (`spec.suspend`,
 Kueue's way: no pod exists) reads `the Job is suspended by the cluster's admission (Kueue?): set a
 queue label via LAB_OCP_POD_OVERRIDES` -- or, once it carries `kueue.x-k8s.io/queue-name`,
 `... waiting for its queue '<name>' to admit it` -- and waits like any waiting segment, holding

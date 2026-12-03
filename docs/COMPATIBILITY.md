@@ -109,10 +109,13 @@ upgrade note.
   `LAB_OCP_INDEX_URL`, `LAB_OCP_HTTPS_PROXY` or `LAB_OCP_LAB_SPEC` that carries credentials: a
   URL with `user@`/`user:password@` or a token-like query parameter (`token=`, `access_token=`,
   `password=`).
-  A segment the cluster can never run as specified (every node rejected only for its labels or an
-  untolerated taint, a request over a quota's hard limit, a LimitRange) now ends its job `failed`
-  after four consecutive ticks, `end_reason` beginning `can never start as specified` (free text);
-  capacity and a quota full only now still wait. Every segment pod mounts a memory-backed
+  A segment the cluster can never run as specified (a request over a quota's hard limit, a
+  LimitRange) now ends its job `failed` after four consecutive ticks; one every node rejects only
+  for its labels or an untolerated taint after 15 minutes of consecutive ticks with no
+  autoscaler scale-up in its namespace (`waiting_reason` `no node can take it now; the lab gives
+  up in N min ...` meanwhile). `end_reason` begins `can never start as specified` (free text);
+  capacity and a quota full only now still wait. The controller's job record gains
+  `definitive_since` (additive; ignored by an older laptop). Every segment pod mounts a memory-backed
   `emptyDir` at `/dev/shm` (sized to its memory limit), and `--mount` refuses that path.
   `LAB_OCP_POD_OVERRIDES` (v0.14.0, additive setting): a JSON object whose allowed keys are
   `labels`, `annotations`, `nodeSelector`, `tolerations`, `priorityClassName`,
