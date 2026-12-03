@@ -155,3 +155,51 @@ the harness took 116-127 s a seed at load ~3, about 40 min for all 20. 6 days me
    peak RSS reached 6.5 GiB over the 20 seeds at 5 days. Each raise now starts a fresh traceback,
    and the peak is 84 MiB at 5 days and 85 MiB at 6. The product is not affected: the real client
    raises a new exception each time.
+
+### Tick cost (`tests/test_openshift_stress.py::test_tick_cost`, `-m stress`)
+
+What one controller tick asks of the volume and the API at 100-2000 jobs, counted at the
+`VolumeStore` and `KubeOps` seams (`CountingStore`, `CountingKube` in `tests/fakes/ocp_sim.py`),
+not slept. Each case has the window open, a GPU cap equal to the active count, `queued` waiting
+jobs and `active` jobs with a segment, and takes the worst of 5 ticks per column. `cpu_s` is
+`time.process_time` over a tick; peak alloc is `tracemalloc` over 5 more ticks. The jobs are on a
+plain `make_world`, not a `SimCluster`, so the product's own schedule expansion is timed (not the
+sim's cache). `modeled_s` = `cpu_s` + file ops x 0.003 s (EFS-like small file) + API calls x
+0.03 s (hosted control plane); both are planning figures, to be recalibrated from the sandbox in
+Task 6.
+
+Conditions: one run on a 24-core x86-64 Linux machine, CPython 3.12, otherwise idle; a second run
+agreed to within 6 % on every column (counts were identical).
+
+Active pods `running` (the asserted cases):
+
+| queued | active | file ops | API calls | cpu_s | peak alloc | modeled_s | bound |
+|---:|---:|---:|---:|---:|---:|---:|---|
+| 100 | 8 | 225 | 3 | 0.010 | 0.55 MiB | 0.78 | none |
+| 500 | 30 | 1091 | 3 | 0.038 | 2.6 MiB | 3.40 | <= 10 s: met |
+| 2000 | 30 | 4091 | 3 | 0.15 | 10.0 MiB | 12.5 | <= 30 s: met; peak <= 64 MiB: met |
+
+Active pods `pending` (a tick calls `pod_issue` for each):
+
+| queued | active | file ops | API calls | cpu_s | peak alloc | modeled_s |
+|---:|---:|---:|---:|---:|---:|---:|
+| 100 | 8 | 225 | 11 | 0.010 | 0.55 MiB | 1.02 |
+| 500 | 30 | 1091 | 33 | 0.037 | 2.6 MiB | 4.30 |
+| 2000 | 30 | 4091 | 33 | 0.15 | 10.0 MiB | 13.4 |
+
+Findings:
+
+1. **No threshold missed.** But a modeled 12.5-13.4 s tick at 2000 jobs is a good part of the
+   30 s tick interval, and it is almost all volume latency: file ops are 98 % of `modeled_s`.
+   A tick of that length delays a window-close delete by the same amount (Review Focus 1), on top
+   of the up to one tick of wait that is already there.
+2. **File ops scale as 2 per job on the volume** (`state.json` + `spec.json`, 4091 for 2030 jobs),
+   whatever its state, queued jobs included. Reading the cap, the queue order or "nothing to do"
+   for a queued job needs both files every tick. CPU does not matter (0.15 s at 2000 jobs, with
+   the schedule expanded twice and a deep copy of each record).
+3. **API calls do not scale with jobs.** A tick makes 3 (the Job list and two ConfigMaps) plus
+   one `pod_issue` per *pending* active segment, not 3: `pod_issue` is asked only when the
+   segment's Job is listed as pending, and a running segment costs none. At 30 pending segments
+   that is 33 calls, 1 s modeled.
+4. **Memory is not a problem:** 10 MiB at 2000 jobs, about 5 KiB per job.
+

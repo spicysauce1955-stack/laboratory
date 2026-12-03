@@ -934,3 +934,106 @@ def explain(seed: int, found: list[Violation], *, replay: str = "") -> str:
     head = f"seed {seed}: {len(found)} violation(s)" + (f"; replay: {replay}" if replay else "")
     return "\n".join([head, *(f"  {v.at.isoformat()} {v.invariant} {v.job_id}: {v.detail}"
                               for v in found[:10])])
+
+
+# ---------------------------------------------------------------- tick-cost model
+
+#: Planning latencies for :func:`modeled_s`, recalibrated from the sandbox's measured tick.
+FILE_OP_S = 0.003  # one small-file operation on an EFS-like volume
+API_CALL_S = 0.03  # one call to a hosted control plane
+
+
+class CountingStore(VolumeStore):
+    """A :class:`VolumeStore` that counts the file operations the controller asks of it: one per
+    ``state.json``/``spec.json``/``segments.jsonl`` read, directory listing or record write."""
+
+    def __init__(self, root: Path) -> None:
+        super().__init__(root)
+        self.file_ops = 0
+
+    def job_ids(self) -> list[str]:
+        self.file_ops += 1
+        return super().job_ids()
+
+    def record(self, job_id: str) -> JobRecord:
+        self.file_ops += 1
+        return super().record(job_id)
+
+    def spec(self, job_id: str) -> OcpJobSpec:
+        self.file_ops += 1
+        return super().spec(job_id)
+
+    def segments(self, job_id: str) -> list[dict[str, Any]]:
+        self.file_ops += 1
+        return super().segments(job_id)
+
+    def write_record(self, rec: JobRecord) -> None:
+        self.file_ops += 1
+        super().write_record(rec)
+
+
+@dataclass
+class CountingKube(FakeKube):
+    """A :class:`FakeKube` that counts every :class:`~lab.openshift.kube.KubeOps` call, in total
+    (``api_calls``) and by method (``by_call``)."""
+
+    api_calls: int = 0
+    by_call: dict[str, int] = field(default_factory=dict)
+
+    def _count(self, what: str) -> None:
+        self.api_calls += 1
+        self.by_call[what] = self.by_call.get(what, 0) + 1
+
+    def list_lab_jobs(self) -> list[KJob]:
+        self._count("list_lab_jobs")
+        return super().list_lab_jobs()
+
+    def create_job(self, manifest: dict[str, Any]) -> None:
+        self._count("create_job")
+        super().create_job(manifest)
+
+    def delete_job(self, name: str) -> None:
+        self._count("delete_job")
+        super().delete_job(name)
+
+    def pods_for(self, job_name: str) -> list[KPod]:
+        self._count("pods_for")
+        return super().pods_for(job_name)
+
+    def read_configmap(self, name: str) -> dict[str, str] | None:
+        self._count("read_configmap")
+        return super().read_configmap(name)
+
+    def mark_cancelled(self, job_id: str, value: str) -> None:
+        self._count("mark_cancelled")
+        super().mark_cancelled(job_id, value)
+
+    def emit_event(self, job_name: str, reason: str, message: str, *,
+                   uid: str | None = None) -> None:
+        self._count("emit_event")
+        super().emit_event(job_name, reason, message, uid=uid)
+
+    def pod_issue(self, job_name: str) -> Any:
+        self._count("pod_issue")
+        return super().pod_issue(job_name)
+
+    def segment_record_from_log(self, job_name: str, segment: int) -> dict[str, Any] | None:
+        self._count("segment_record_from_log")
+        return super().segment_record_from_log(job_name, segment)
+
+
+@dataclass(frozen=True)
+class TickCost:
+    """What one controller tick asked of the volume and the API, and what it cost here."""
+
+    file_ops: int
+    api_calls: int
+    cpu_s: float
+    peak_alloc_bytes: int
+
+
+def modeled_s(cost: TickCost, *, file_op_s: float = FILE_OP_S,
+              api_call_s: float = API_CALL_S) -> float:
+    """One tick's modeled duration: its measured CPU plus every file op and API call at the given
+    latencies (a tick's operations are sequential)."""
+    return cost.cpu_s + cost.file_ops * file_op_s + cost.api_calls * api_call_s

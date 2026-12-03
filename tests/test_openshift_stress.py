@@ -26,19 +26,29 @@ Seeds rotate over three schedules, so the soak also covers two models and both D
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+import json
+import os
+import platform
+import time
+import tracemalloc
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
 from fakes.ocp_sim import (
     COMPRESSED,
     SOAK_START,
+    CountingKube,
+    CountingStore,
     SimCluster,
+    TickCost,
     explain,
     open_stretches,
     soak,
+    modeled_s,
     soak_faults,
 )
+from fakes.ocp_world import OPEN, make_world, sched_cm, submit
 
 from lab.models import JobState
 from lab.openshift.controller import UNCONFIRMED_EVENT
@@ -148,3 +158,85 @@ def test_long_soak(seed: int, tmp_path: Path) -> None:
     missed = missed_floors(sim, change)
     assert missed == [], "\n  ".join(
         [f"seed {seed} ({name}) exercised too little; replay: {replay}", *missed])
+
+
+#: (queued, active) job counts of the tick-cost cases, and the bounds on one tick's modeled time
+#: (cpu + file ops x ``file_op_s`` + API calls x ``api_call_s``) and peak allocation.
+TICK_CASES = [(100, 8), (500, 30), (2000, 30)]
+MODELED_MAX_S = {(500, 30): 10.0, (2000, 30): 30.0}
+PEAK_MAX_BYTES = {(2000, 30): 64 << 20}
+TICK_RUNS = 5
+
+
+def measure_tick_cost(queued: int, active: int, root: Path, phase: str = "running") -> tuple[TickCost, dict[str, int]]:
+    """Build ``queued`` waiting jobs and ``active`` ones whose pods are in ``phase`` (``running``,
+    or ``pending``: a tick asks ``pod_issue`` about each of those, and about no running one;
+    window open, the GPU cap equal to ``active``), tick :data:`TICK_RUNS` times and return the costliest tick on each axis.
+
+    Operations are counted at the store and kube seams the controller calls. CPU is
+    ``time.process_time`` over a tick with no tracing; the peak is a separate set of ticks under
+    ``tracemalloc``, which slows everything. This is a plain :func:`make_world`, not a
+    :class:`SimCluster`, so the product's own schedule computation is what is timed."""
+    store = CountingStore(root / "lab-data")
+    kube = CountingKube(configmaps={"lab-schedule": sched_cm(caps=f"H100={active}"),
+                                    "lab-cancel": {}})
+    world = make_world(root, kube=kube, store=store)
+    total = queued + active
+    for i in range(total):  # oldest first: the first ``active`` take the GPUs
+        submit(store, f"20261202-{i // 3600:02d}{i // 60 % 60:02d}{i % 60:02d}-{i:06x}", minutes=0)
+    ids = store.job_ids()
+    assert len(ids) == total
+    for _ in range(10):  # a tick starts as many as it may; ticks until the cap is full
+        world.tick(OPEN)
+        running = [j for j, k in kube.jobs.items() if k.phase == "pending"]
+        if len(running) >= active:
+            break
+    assert len(kube.jobs) == active, f"{len(kube.jobs)} segment Jobs for {active} active"
+    for name in list(kube.jobs):
+        kube.set_phase(name, phase)
+    now = OPEN + timedelta(seconds=30)
+    ops: list[tuple[int, int, float]] = []
+    for k in range(TICK_RUNS):
+        store.file_ops, kube.api_calls, kube.by_call = 0, 0, {}
+        t0 = time.process_time()
+        world.tick(now + timedelta(seconds=30 * k))
+        ops.append((store.file_ops, kube.api_calls, time.process_time() - t0))
+    by_call = dict(kube.by_call)
+    peak = 0
+    tracemalloc.start()
+    try:
+        for k in range(TICK_RUNS):
+            tracemalloc.reset_peak()
+            base = tracemalloc.get_traced_memory()[0]
+            world.tick(now + timedelta(seconds=30 * (TICK_RUNS + k)))
+            peak = max(peak, tracemalloc.get_traced_memory()[1] - base)
+    finally:
+        tracemalloc.stop()
+    cost = TickCost(file_ops=max(o[0] for o in ops), api_calls=max(o[1] for o in ops),
+                    cpu_s=max(o[2] for o in ops), peak_alloc_bytes=peak)
+    return cost, by_call
+
+
+@pytest.mark.parametrize("phase", ["running", "pending"])
+@pytest.mark.parametrize(("queued", "active"), TICK_CASES)
+def test_tick_cost(queued: int, active: int, phase: str, tmp_path: Path) -> None:
+    cost, by_call = measure_tick_cost(queued, active, tmp_path, phase)
+    modeled = modeled_s(cost)
+    line = {
+        "case": "tick_cost", "phase": phase, "queued": queued, "active": active, "file_ops": cost.file_ops,
+        "api_calls": cost.api_calls, "by_call": by_call, "cpu_s": round(cost.cpu_s, 4),
+        "peak_alloc_bytes": cost.peak_alloc_bytes, "modeled_s": round(modeled, 3),
+        "python": platform.python_version(), "cpus": os.cpu_count(),
+    }
+    print("TICK_COST " + json.dumps(line, sort_keys=True))
+    out = os.environ.get("LAB_STRESS_OUT")
+    if out:
+        with open(out, "a") as f:
+            f.write(json.dumps(line, sort_keys=True) + "\n")
+    cap = MODELED_MAX_S.get((queued, active))
+    assert cap is None or modeled <= cap, (
+        f"modeled tick {modeled:.2f}s > {cap}s at ({queued} queued, {active} active): "
+        f"{cost.file_ops} file ops, {cost.api_calls} API calls, cpu {cost.cpu_s:.3f}s")
+    peak_cap = PEAK_MAX_BYTES.get((queued, active))
+    assert peak_cap is None or cost.peak_alloc_bytes <= peak_cap, (
+        f"peak {cost.peak_alloc_bytes >> 20} MiB > {peak_cap >> 20} MiB at ({queued}, {active})")
