@@ -267,9 +267,11 @@ def segment_job(
     default_cpu, default_mem = default_resources(gpu.count)
     cpu = str(spec.cpus) if spec.cpus else str(default_cpu)
     mem = _k8s_memory(spec.memory) if spec.memory else default_mem
-    requests: dict[str, Any] = {"cpu": cpu, "memory": mem}
+    # Quantities are strings ("1", "16Gi"), as the API defines them -- typed so, since an int
+    # here is refused by kubernetes >= 37 inside the controller, before anything is sent (F13).
+    requests: dict[str, str] = {"cpu": cpu, "memory": mem}
     if gpu.count > 0:
-        requests[_GPU] = gpu.count
+        requests[_GPU] = str(gpu.count)
     limits = dict(requests)
 
     mounts = [

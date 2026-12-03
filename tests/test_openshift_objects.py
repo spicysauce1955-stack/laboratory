@@ -84,8 +84,8 @@ def test_segment_job_enforces_window_and_gpu():
     assert "serviceAccountName" not in pod
     c = pod["containers"][0]
     assert c["command"] == ["python", "/lab-wrapper/wrapper.py"]
-    assert c["resources"]["limits"]["nvidia.com/gpu"] == 2
-    assert c["resources"]["requests"]["nvidia.com/gpu"] == 2
+    assert c["resources"]["limits"]["nvidia.com/gpu"] == "2"
+    assert c["resources"]["requests"]["nvidia.com/gpu"] == "2"
     assert {"key": "nvidia.com/gpu", "operator": "Exists", "effect": "NoSchedule"} in pod[
         "tolerations"
     ]
@@ -149,7 +149,7 @@ def test_resources_from_spec_cpus_memory():
         r = job["spec"]["template"]["spec"]["containers"][0]["resources"]
         assert r["requests"]["cpu"] == "8" and r["requests"]["memory"] == "32Gi"
         assert r["limits"] == r["requests"]
-        assert r["limits"]["nvidia.com/gpu"] == 2
+        assert r["limits"]["nvidia.com/gpu"] == "2"
 
 
 def test_labels_prove_ownership():
@@ -451,10 +451,48 @@ def test_gpu_pods_default_to_4_cpus_and_16_gib_per_gpu():
 
     r = segment_job(SPEC, 1, 60, CLOSE, None, S)["spec"]["template"]["spec"]["containers"][0][
         "resources"]
-    assert r["requests"] == {"cpu": "8", "memory": "32Gi", "nvidia.com/gpu": 2}
+    assert r["requests"] == {"cpu": "8", "memory": "32Gi", "nvidia.com/gpu": "2"}
     assert r["limits"] == r["requests"]
     one = make_spec(gpu=GpuChoice("H100", gpus.FAMILY_PRODUCTS["H100"], 1), cpus=6)
     r = segment_job(one, 1, 60, CLOSE, None, S)["spec"]["template"]["spec"]["containers"][0][
         "resources"]
     assert (r["requests"]["cpu"], r["requests"]["memory"]) == ("6", "16Gi")
     assert default_resources(0) == (1, "2Gi") and default_resources(3) == (12, "48Gi")
+
+
+def _quantity_maps(obj, path=""):
+    """Every ``requests``/``limits`` map under a ``resources`` key, anywhere in ``obj``."""
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            if k == "resources" and isinstance(v, dict):
+                for kind in ("requests", "limits"):
+                    if isinstance(v.get(kind), dict):
+                        yield f"{path}.resources.{kind}", v[kind]
+            yield from _quantity_maps(v, f"{path}.{k}")
+    elif isinstance(obj, list):
+        for i, v in enumerate(obj):
+            yield from _quantity_maps(v, f"{path}.{i}")
+
+
+def test_every_resource_quantity_is_a_string():
+    """F13 (live, CRITICAL): ``nvidia.com/gpu: 1`` (an int) -- the API server would have taken
+    it, but kubernetes 37 validates every call client-side and refuses anything but a string
+    for a quantity, so the controller (installed unlocked: it got 37) could never create a GPU
+    segment Job. Every quantity the lab renders is a string, whatever the job asks for."""
+    full = S.model_copy(update={"storage_class": "cephfs", "index_url": "https://i/simple",
+                                "https_proxy": "http://p:3128"})
+    bodies = [
+        segment_job(make_spec(gpu=gpus.resolve(None)), 1, 60, CLOSE, None, S),
+        segment_job(make_spec(gpu=gpus.resolve("H100:1")), 1, 60, CLOSE, None, S),
+        segment_job(make_spec(cpus=16, memory="128GB", mounts=["d:/data:ro"],
+                              secret_env=["hf"], env={"LAB_SEED": "1"}), 2, 60, CLOSE, 90, full),
+        *namespace_objects(full, token="t", wrapper_source="",
+                           lab_wheel=("laboratory-0.14.0-py3-none-any.whl", b"PK")),
+    ]
+    found = [(p, m) for b in bodies for p, m in _quantity_maps(b)]
+    assert len(found) == 3 * 2 + 2 + 1  # each Job's two, the controller's two, the PVC's
+    for where, quantities in found:
+        for name, value in quantities.items():
+            assert type(value) is str, f"{where}.{name} = {value!r} ({type(value).__name__})"
+    gpu = bodies[1]["spec"]["template"]["spec"]["containers"][0]["resources"]
+    assert gpu["requests"]["nvidia.com/gpu"] == gpu["limits"]["nvidia.com/gpu"] == "1"
