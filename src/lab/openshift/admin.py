@@ -16,7 +16,7 @@ import secrets
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from importlib import resources
 from pathlib import Path
 from typing import Any
@@ -129,17 +129,37 @@ def _read_wheel(path: Path) -> tuple[str, bytes]:
 # F18: setup used to wait 5 silent minutes and say "not ready". The first setup on a new cluster
 # is where it differs most from any test (an image mirror, the RWX class and its permissions, a
 # quota): while waiting, setup reads the controller as the cluster shows it
-# (:meth:`AdminOps.controller_view`) and stops at once on a condition waiting cannot fix.
+# (:meth:`AdminOps.controller_view`) and stops at once on a condition waiting cannot fix -- or,
+# for one that can clear on its own, once it has lasted PERSIST_S (R10: an alarm that is usually
+# wrong teaches people to ignore it).
 
 #: How many of the controller's last log lines a not-ready setup shows.
 SETUP_LOG_TAIL = 20
 _LOG_LINE_MAX = 500
 _MESSAGE_MAX = 1000
+#: Free text is cut to this many times its shown length *before* it is masked (Task 27 M3): a
+#: multi-MB log line is never masked whole.
+_PRE_MASK_FACTOR = 4
 #: Container waiting reasons that mean the controller's image cannot be pulled, or its container
-#: created as specified: definitive for setup (a wrong image, mirror or pull secret), whatever a
-#: job's segment would do with a passing registry blip.
+#: created as specified: a wrong image, mirror or pull secret.
 CANNOT_START = frozenset({"ImagePullBackOff", "ErrImagePull", "InvalidImageName",
                           "CreateContainerConfigError", "CreateContainerError"})
+#: ...of which these also come and go on their own -- a registry blip (``ErrImagePull`` is the
+#: kubelet's first, pre-back-off reading of any failed pull), a slow node's CRI-O ("failed to
+#: reserve container name"): definitive only once seen for PERSIST_S. The others, and a
+#: ``CrashLoopBackOff``, are definitive at once.
+TRANSIENT_CANNOT_START = frozenset({"ErrImagePull", "CreateContainerError"})
+#: How long a condition that can clear on its own must have been seen, without a break, before
+#: setup calls it definitive: two sightings at least this far apart while it waits.
+PERSIST_S = 60.0
+#: A scheduler's "Insufficient cpu/memory/nvidia.com/gpu" can clear on its own (pods finishing, a
+#: cluster autoscaler adding a node): one of the conditions held to PERSIST_S.
+_INSUFFICIENT = re.compile(r"\bInsufficient \S")
+#: A ``ReplicaFailure`` set more than this long before setup's apply (by this machine's clock,
+#: compared with the cluster's) is from before it: stale until the ReplicaSet retries.
+_CLOCK_SKEW_S = 10.0
+_MOUNT_HINT = ("claim lab-data must be a ReadWriteMany volume this node can mount -- an NFS "
+               "export may refuse it: `oc describe pod {pod}`, `oc describe pvc lab-data`")
 _IMAGE_HINT = ("check LAB_OCP_IMAGE (a mirror of it, if the cluster pulls from one) and that the "
                "namespace's pull secret can pull it, then re-run `lab openshift setup`")
 _STORAGE_HINT = ("`--storage-class` must name a ReadWriteMany class; a claim's class cannot "
@@ -155,7 +175,9 @@ class _Finding:
     message: str
     exit_code: int | None = None
     log: bool = False  # show the log tail
-    previous: bool = False  # ...of the container instance before the running one
+    #: Can clear on its own: definitive only once the same ``persist`` key has been seen for
+    #: PERSIST_S without a break (``""``: definitive at once).
+    persist: str = ""
 
 
 def _nonzero(t: Termination | None) -> bool:
@@ -190,7 +212,14 @@ def container_state(view: ControllerView | None) -> str | None:
 
 def _crash(view: ControllerView) -> _Finding | None:
     """A container that keeps exiting: ``CrashLoopBackOff``, or a non-zero exit seen more than
-    once (it ended non-zero and has restarted since, or ended non-zero after two restarts)."""
+    once (it ended non-zero and has restarted since, or ended non-zero after two restarts).
+
+    A container that runs now -- Ready, or running at all -- is never one (Task 27 review I1): a
+    pod's restart count and last termination last its whole life, so a long-lived controller
+    restarted twice last week read as a crash loop on any one failed health poll (a tunnel
+    blip), and setup exited 5 with a stale log while the controller was fine."""
+    if view.ready or view.running:
+        return None
     looping = view.waiting is not None and view.waiting[0] == "CrashLoopBackOff"
     again = ((_nonzero(view.terminated) and view.restarts >= 1)
              or (_nonzero(view.last_terminated) and view.restarts >= 2))
@@ -202,21 +231,33 @@ def _crash(view: ControllerView) -> _Finding | None:
     message = (f"the controller keeps exiting: exit code "
                f"{'unknown' if code is None else code}{why}, {view.restarts} "
                f"restart{'s' if view.restarts != 1 else ''}; the last lines of its log say why")
-    # Running again after a crash: the crash's log is the previous instance's. Otherwise the
-    # kubelet serves the last terminated instance's log as the current one.
-    return _Finding("crash_loop", message, exit_code=code, log=True,
-                    previous=view.running and view.last_terminated is not None)
+    # Not running (above): the kubelet serves the last terminated instance's log as the current
+    # one, so the log tail is the crash's.
+    return _Finding("crash_loop", message, exit_code=code, log=True)
 
 
-def controller_finding(view: ControllerView) -> _Finding | None:
-    """A definitive reason the controller will not come up by waiting; ``None`` while it still
-    may (no pod yet, ``ContainerCreating``, ``uv tool install`` running, running but not ready)."""
+def _fresh(at: datetime | None, applied_at: datetime | None) -> bool:
+    """Whether a condition set ``at`` (the cluster's clock) is from this setup's apply on."""
+    if applied_at is None:
+        return True  # nothing to compare with: judged as before
+    return at is not None and at >= applied_at - timedelta(seconds=_CLOCK_SKEW_S)
+
+
+def controller_finding(view: ControllerView, *,
+                       applied_at: datetime | None = None) -> _Finding | None:
+    """Why the controller will not come up by waiting; ``None`` while it still may (no pod yet,
+    ``ContainerCreating``, ``uv tool install`` running, running but not ready). A finding with
+    ``persist`` set can still clear on its own: the caller holds it to :data:`PERSIST_S`.
+
+    ``applied_at`` is when setup applied the objects (UTC): a ``ReplicaFailure`` set before it is
+    not judged (a quota fixed since keeps the old condition until the ReplicaSet retries)."""
     if view.pvc_failure is not None and view.pvc_phase != "Bound":
         return _Finding("volume_not_provisioned",
                         f"volume lab-data cannot be provisioned: {view.pvc_failure} "
                         f"({_STORAGE_HINT})")
     if view.pod is None:
-        if view.deployment_observed and view.replica_failure is not None:
+        if (view.deployment_observed and view.replica_failure is not None
+                and _fresh(view.replica_failure_at, applied_at)):
             return _Finding("pod_not_created", "the controller pod cannot be created: "
                             f"{view.replica_failure} (a namespace quota or a security policy "
                             "refused it)")
@@ -224,7 +265,9 @@ def controller_finding(view: ControllerView) -> _Finding | None:
     if view.waiting is not None and view.waiting[0] in CANNOT_START:
         reason, text = view.waiting
         return _Finding("cannot_start", "the controller image cannot be pulled/started: "
-                        f"{reason}: {text or reason} ({_IMAGE_HINT})")
+                        f"{reason}: {text or reason} ({_IMAGE_HINT})",
+                        persist=(f"cannot_start:{view.pod}:{reason}"
+                                 if reason in TRANSIENT_CANNOT_START else ""))
     crash = _crash(view)
     if crash is not None:
         return crash
@@ -233,12 +276,30 @@ def controller_finding(view: ControllerView) -> _Finding | None:
                      and view.pvc_phase != "Bound")):
         return _Finding("unschedulable", f"the controller pod cannot be scheduled: "
                         f"{view.unschedulable} (a quota, node selector or taint; "
-                        f"`oc describe pod {view.pod}`)")
+                        f"`oc describe pod {view.pod}`)",
+                        persist=(f"unschedulable:{view.pod}"
+                                 if _INSUFFICIENT.search(view.unschedulable) else ""))
+    if view.mount_failure is not None and view.pod_phase == "Pending" and not view.running:
+        return _Finding("volume_not_mounted", "the controller pod cannot mount its volume: "
+                        f"{view.mount_failure} ({_MOUNT_HINT.format(pod=view.pod)})",
+                        persist=f"volume_not_mounted:{view.pod}")
     return None
 
 
+def _stale_replica_failure(view: ControllerView, applied_at: datetime | None) -> str | None:
+    if (view.pod is not None or view.replica_failure is None
+            or _fresh(view.replica_failure_at, applied_at)):
+        return None
+    at = view.replica_failure_at
+    since = f" (since {at.astimezone(UTC).isoformat()})" if at is not None else ""
+    return (f"the Deployment still reports a ReplicaFailure set before this setup{since}, which "
+            f"may be stale until its ReplicaSet retries: {view.replica_failure}")
+
+
 def _timeout_finding(view: ControllerView | None, timeout_s: float,
-                     health_error: str | None) -> _Finding:
+                     health_error: str | None, *, pending: _Finding | None = None,
+                     pending_s: float = 0.0,
+                     applied_at: datetime | None = None) -> _Finding:
     if view is None:
         where = "the cluster could not be read"
     elif view.pod is None:
@@ -253,6 +314,12 @@ def _timeout_finding(view: ControllerView | None, timeout_s: float,
         parts.append("it may still be starting (`uv tool install` runs first and can take "
                      "minutes on a slow index): `lab doctor --cloud openshift` says when it "
                      "answers")
+    if pending is not None:
+        parts.append(f"for the last {pending_s:.0f} s (less than the {PERSIST_S:g} s that makes "
+                     f"it definitive) the cluster said: {pending.message}")
+    stale = _stale_replica_failure(view, applied_at) if view is not None else None
+    if stale is not None:
+        parts.append(stale)
     if health_error:
         parts.append(f"the last health check said: {health_error}")
     if view is not None and view.unreadable:
@@ -277,18 +344,32 @@ def _problem(api: AdminOps, view: ControllerView | None, finding: _Finding) -> d
     if finding.log and view is not None and view.pod is not None:
         try:
             lines = api.controller_log_tail(view.pod, lines=SETUP_LOG_TAIL,
-                                            previous=finding.previous)
+                                            previous=False)
         except Exception:  # noqa: BLE001 — a diagnostic never fails setup
             lines = None
-        tail = [mask_text(str(line))[:_LOG_LINE_MAX] for line in (lines or [])][-SETUP_LOG_TAIL:]
+        tail = [_masked(str(line), _LOG_LINE_MAX) for line in (lines or [])][-SETUP_LOG_TAIL:]
+    state = container_state(view)
     return {
         "reason": finding.reason,
-        "message": mask_text(finding.message)[:_MESSAGE_MAX],
+        "message": _masked(finding.message, _MESSAGE_MAX),
         "log_tail": tail,
         "pod_phase": view.pod_phase if view is not None else None,
-        "container_state": container_state(view),
+        # kubelet reason codes only, today; masked anyway (Task 27 M4)
+        "container_state": None if state is None else _masked(state, _MESSAGE_MAX),
         "exit_code": finding.exit_code,
     }
+
+
+def _masked(text: str, cap: int) -> str:
+    """``text`` masked (FR-J1) and cut to ``cap`` characters -- cut to a bound first, so a
+    multi-MB log line is never masked whole (Task 27 M3). That first cut drops the word it
+    splits: half a secret is no longer recognisable as one, and must not survive as text."""
+    bound = cap * _PRE_MASK_FACTOR
+    if len(text) > bound:
+        text = text[:bound]
+        cut = max(text.rfind(" "), text.rfind("\t"))
+        text = text[:cut] if cut > 0 else ""
+    return mask_text(text)[:cap]
 
 
 def _health_error(exc: BaseException) -> str:
@@ -343,6 +424,7 @@ def setup(
     poll_s: float = 5.0,
     sleep: Callable[[float], None] = time.sleep,
     clock: Callable[[], float] = time.monotonic,
+    wall: Callable[[], datetime] = lambda: datetime.now(UTC),
 ) -> dict[str, Any]:
     """Create or update the namespace's objects; idempotent.
 
@@ -351,7 +433,9 @@ def setup(
     PVC (its spec is immutable; a mismatch is reported). ``lab-schedule`` is not touched.
     ``health`` is polled up to ``health_timeout_s`` for the controller's ``/healthz``; meanwhile
     the controller is watched (:meth:`AdminOps.controller_view`) and the wait ends early on a
-    condition waiting cannot fix (:func:`controller_finding`). ``controller_problem`` says why
+    condition waiting cannot fix (:func:`controller_finding`; one that can clear on its own once
+    it has lasted :data:`PERSIST_S`; ``wall`` dates the apply, so a condition the cluster set
+    before it is not judged). ``controller_problem`` says why
     it is not ready -- ``reason``, ``message``, ``log_tail``, ``pod_phase``,
     ``container_state``, ``exit_code`` -- or is ``None`` when it is. What was applied stays
     applied either way: setup is re-runnable.
@@ -380,6 +464,7 @@ def setup(
     applied: list[str] = []
     kept: list[str] = []
     warnings: list[str] = []
+    applied_at = wall().astimezone(UTC).replace(microsecond=0)  # the cluster stamps whole seconds
     for obj in objects:
         label = _label(obj)
         if api.create(obj):
@@ -417,6 +502,7 @@ def setup(
         template = _template_hash(objects)
         deadline = clock() + health_timeout_s
         last_error: str | None = None
+        since: dict[str, float] = {}  # a `persist` key -> when first seen, without a break
         while True:
             try:
                 health()
@@ -425,9 +511,23 @@ def setup(
             except Exception as exc:  # noqa: BLE001 — not answering yet; the cluster says why
                 last_error = _health_error(exc)
             view = _watch(api, template)
-            finding = controller_finding(view) if view is not None else None
-            if finding is None and clock() >= deadline:
-                finding = _timeout_finding(view, health_timeout_s, last_error)
+            finding = (controller_finding(view, applied_at=applied_at) if view is not None
+                       else None)
+            now = clock()
+            pending: _Finding | None = None
+            if finding is not None and finding.persist:
+                # One that can clear on its own: definitive once seen for PERSIST_S unbroken.
+                first = since.get(finding.persist, now)
+                since = {finding.persist: first}
+                if now - first < PERSIST_S:
+                    pending, finding = finding, None
+            elif view is not None:
+                since = {}  # a readable view without it: the next sighting starts afresh
+            if finding is None and now >= deadline:
+                finding = _timeout_finding(
+                    view, health_timeout_s, last_error, pending=pending,
+                    pending_s=now - since[pending.persist] if pending is not None else 0.0,
+                    applied_at=applied_at)
             if finding is not None:
                 problem = _problem(api, view, finding)
                 break

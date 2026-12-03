@@ -2270,7 +2270,8 @@ def openshift_setup(
     (a re-run keeps the token) and the volume claim (immutable). Needs namespaced rights only.
     Waits up to 5 minutes for the controller's /healthz, watching its pod meanwhile: an image
     that cannot be pulled, a crash loop, an unschedulable pod, a volume that cannot be
-    provisioned or a pod that cannot be created ends the wait at once.
+    provisioned or mounted, or a pod that cannot be created ends the wait early (at once, or
+    after a minute for what can clear on its own: a pull error, Insufficient resources, a mount).
 
     Exit codes: 0 the controller is ready; 2 refused or failed before or while applying;
     5 applied, but the controller is not ready -- `controller_problem` in the JSON (and stderr)

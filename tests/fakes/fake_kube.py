@@ -244,6 +244,9 @@ class FakeKube:
 # ---------------------------------------------------------------------- the controller, for setup
 
 _T0 = datetime(2026, 12, 3, 9, 0, tzinfo=UTC)
+#: When setup applied its objects, by the cluster's clock in these fakes: pass it as setup's
+#: ``wall`` (a ``ReplicaFailure`` set before it is stale, after it is this setup's).
+APPLIED_AT = _T0
 
 
 @dataclass
@@ -258,10 +261,13 @@ class FakeControllerCluster:
     generation: int = 1
     observed_generation: int | None = 1
     replica_failure_message: str | None = None
+    replica_failure_at: datetime | None = None
     pods: list[dict[str, Any]] = field(default_factory=list)
     pvc_phase: str | None = "Bound"
     pvc_uid: str = "uid-lab-data-1"
     pvc_events: list[dict[str, Any]] = field(default_factory=list)
+    #: The pods' Events, ``{pod, reason, message, age_s}`` (``uid`` of another pod: not this one's).
+    pod_events: list[dict[str, Any]] = field(default_factory=list)
     logs: dict[tuple[str, bool], str] = field(default_factory=dict)
     unreadable: tuple[str, ...] = ()
     view_error: Exception | None = None
@@ -280,7 +286,7 @@ class FakeControllerCluster:
         return controller_view_from(self._deployment(), [self._pod(p, template_hash)
                                                          for p in self.pods],
                                     self._pvc(), self._events(), template_hash=template_hash,
-                                    unreadable=self.unreadable)
+                                    unreadable=self.unreadable, pod_events=self._pod_events())
 
     def controller_log_tail(self, pod: str, *, lines: int, previous: bool) -> list[str] | None:
         self.log_reads.append((pod, lines, previous))
@@ -331,17 +337,29 @@ class FakeControllerCluster:
         self.pvc_events.append({"reason": "ProvisioningFailed", "message": message,
                                 "uid": uid or self.pvc_uid, "age_s": age_s})
 
-    def replica_failure(self, message: str) -> None:
-        """No pod: the ReplicaSet cannot create one (the Deployment's ReplicaFailure)."""
+    def replica_failure(self, message: str, *, at: datetime | None = None) -> None:
+        """No pod: the ReplicaSet cannot create one (the Deployment's ReplicaFailure), set at
+        ``at`` (default: a second after setup's apply, i.e. this setup's)."""
         self.pods = []
         self.replica_failure_message = message
+        self.replica_failure_at = at or APPLIED_AT + timedelta(seconds=1)
+
+    def mount_failed(self, message: str, *, reason: str = "FailedMount",
+                     pod: str = "lab-controller-7d9f8-abcde", uid: str | None = None,
+                     age_s: int = 5) -> None:
+        """The pod waits in ContainerCreating: its volume cannot be mounted (an Event on it)."""
+        if not any(p["name"] == pod for p in self.pods):
+            self.pod(pod, waiting=("ContainerCreating", ""))
+        self.pod_events.append({"pod": pod, "reason": reason, "message": message,
+                                "uid": uid or f"uid-{pod}", "age_s": age_s})
 
     # ------------------------------------------------------------------ stand-ins
 
     def _deployment(self) -> Any:
         conditions = [] if self.replica_failure_message is None else [
             _Obj(type="ReplicaFailure", status="True", reason="FailedCreate",
-                 message=self.replica_failure_message)]
+                 message=self.replica_failure_message, last_update_time=self.replica_failure_at,
+                 last_transition_time=self.replica_failure_at)]
         return _Obj(metadata=_Obj(name="lab-controller", generation=self.generation),
                     status=_Obj(observed_generation=self.observed_generation,
                                 conditions=conditions))
@@ -364,7 +382,7 @@ class FakeControllerCluster:
             last_state=state(terminated=p["last_terminated"]))
         statuses = None if p["unschedulable"] is not None else [container]
         return _Obj(
-            metadata=_Obj(name=p["name"],
+            metadata=_Obj(name=p["name"], uid=f"uid-{p['name']}",
                           annotations={CONFIG_HASH_ANNOTATION: template_hash if p["current"]
                                        else "an-older-template"},
                           creation_timestamp=_T0 - timedelta(seconds=p["age_s"]),
@@ -374,6 +392,13 @@ class FakeControllerCluster:
     def _pvc(self) -> Any:
         return _Obj(metadata=_Obj(name="lab-data", uid=self.pvc_uid),
                     status=_Obj(phase=self.pvc_phase))
+
+    def _pod_events(self) -> list[Any]:
+        return [_Obj(reason=e["reason"], message=e["message"],
+                     involved_object=_Obj(kind="Pod", name=e["pod"], uid=e["uid"]),
+                     last_timestamp=_T0 - timedelta(seconds=e["age_s"]), event_time=None,
+                     first_timestamp=None, metadata=_Obj(creation_timestamp=None))
+                for e in self.pod_events]
 
     def _events(self) -> list[Any]:
         return [_Obj(reason=e["reason"], message=e["message"],

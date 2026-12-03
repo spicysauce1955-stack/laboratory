@@ -22,7 +22,7 @@ from lab.openshift.client import ControllerUnavailable
 from lab.openshift.objects import OcpSettings, namespace_objects
 from lab.openshift.kube import KubeError
 from lab.openshift.state import VolumeStore
-from fakes.fake_kube import FakeControllerCluster, FakeKube
+from fakes.fake_kube import APPLIED_AT, FakeControllerCluster, FakeKube
 
 NS = "lab-ns"
 JOB_A = "20261201-101500-a1b2c3"
@@ -568,7 +568,7 @@ def _wait(ops: FakeAdminOps, *, timeout: float = 300.0, poll: float = 5.0,
 
     out = admin.setup(ops, settings(), size="1Gi", health=health or never,
                       health_timeout_s=timeout, poll_s=poll, sleep=sleep,
-                      clock=lambda: clock[0])
+                      clock=lambda: clock[0], wall=lambda: APPLIED_AT)
     return out, sleeps
 
 
@@ -579,7 +579,7 @@ def _problem_keys(problem: dict[str, Any]) -> set[str]:
 PROBLEM_KEYS = {"reason", "message", "log_tail", "pod_phase", "container_state", "exit_code"}
 
 
-@pytest.mark.parametrize("reason", sorted(admin.CANNOT_START))
+@pytest.mark.parametrize("reason", sorted(admin.CANNOT_START - admin.TRANSIENT_CANNOT_START))
 def test_setup_stops_at_once_when_the_controller_image_cannot_be_pulled_or_started(
         reason: str) -> None:
     """F18: an image the cluster cannot pull (no mirror, no pull secret) used to mean 5 silent
@@ -629,16 +629,90 @@ def test_setup_shows_a_crash_loops_exit_code_and_its_masked_log_tail() -> None:
                                     "4 restarts")
 
 
-def test_a_controller_running_again_after_crashes_shows_the_crashed_instances_log() -> None:
+def test_a_crashed_controller_in_back_off_names_the_crash() -> None:
     ops = FakeAdminOps()
-    ops.cluster.pod(phase="Running", running=True, restarts=2,
-                    last_terminated=("OOMKilled", 137))
-    ops.cluster.logs[(POD, True)] = "loading\nKilled"
+    ops.cluster.crash_loop(exit_code=137, restarts=2, reason="OOMKilled")
+    ops.cluster.logs[(POD, False)] = "loading\nKilled"
     out, sleeps = _wait(ops)
     p = out["controller_problem"]
     assert sleeps == [] and p["reason"] == "crash_loop" and p["exit_code"] == 137
     assert "exit code 137 (OOMKilled), 2 restarts" in p["message"]
-    assert ops.cluster.log_reads == [(POD, 20, True)] and p["log_tail"] == ["loading", "Killed"]
+    assert ops.cluster.log_reads == [(POD, 20, False)] and p["log_tail"] == ["loading", "Killed"]
+
+
+def test_a_ready_controller_with_past_restarts_is_never_a_crash_loop() -> None:
+    """Task 27 review I1: a long-lived pod keeps its restart count and last termination for
+    life. Ready and running, one failed health poll (a tunnel blip) used to read as a crash loop
+    -- exit 5 with a stale log tail -- although the controller was fine."""
+    ops = FakeAdminOps()
+    ops.cluster.pod(phase="Running", running=True, ready=True, restarts=2,
+                    last_terminated=("Error", 1), age_s=7 * 86400)
+    answers = [False, True]  # the tunnel blips once, then the controller answers
+
+    def health() -> dict[str, Any]:
+        if not answers.pop(0):
+            raise ControllerUnavailable("reading the controller's health: the tunnel closed")
+        return {"ok": True}
+
+    out, sleeps = _wait(ops, health=health)
+    assert out["controller"] == "ready" and out["controller_problem"] is None
+    assert sleeps == [5.0] and ops.cluster.log_reads == []
+    assert admin.controller_finding(ops.cluster.controller_view(None)) is None
+
+
+def test_a_huge_log_line_is_cut_before_it_is_masked_and_never_leaves_half_a_secret(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """Task 27 M3: the log read is not preloaded, so one line can be megabytes: it is cut to a
+    bound before masking (never masked whole), and the word that cut splits is dropped -- a
+    secret cut in half no longer looks like one to the masker."""
+    masked_lengths: list[int] = []
+    real = admin.mask_text
+
+    def recording(text: str) -> str:
+        masked_lengths.append(len(text))
+        return real(text)
+
+    monkeypatch.setattr(admin, "mask_text", recording)
+    secret = "Zk4" * 12
+    # A long masked value first (it shrinks to a placeholder), then a URL whose password the
+    # 2000-character bound cuts in half, then megabytes.
+    line = ("password=" + "Q" * 1950 + f" https://bob:{secret}@pypi.mirror.invalid/simple/ "
+            + "y" * 3_000_000)
+    half = line[:2000]
+    assert half.endswith(secret[:28]) and secret[:28] in real(half)[:500]  # the hazard
+    ops = FakeAdminOps()
+    ops.cluster.crash_loop()
+    ops.cluster.logs[(POD, False)] = line
+    out, _ = _wait(ops)
+    [shown] = out["controller_problem"]["log_tail"]
+    assert len(shown) <= 500 and max(masked_lengths) <= 2000
+    assert shown.startswith("password=") and "https://bob:" not in shown
+    assert secret[:6] not in json.dumps(out)
+
+
+def test_the_container_state_is_masked() -> None:
+    """Task 27 M4: built from kubelet reason codes today -- masked anyway."""
+    secret = "ghp_" + "A1b2C3d4" * 5
+    ops = FakeAdminOps()
+    ops.cluster.pod(waiting=(f"Odd token={secret}", ""))
+    out, _ = _wait(ops, timeout=10)
+    assert out["controller_problem"]["container_state"].startswith("waiting: Odd token=")
+    assert secret not in json.dumps(out)
+
+
+def test_a_controller_running_again_after_crashes_is_waited_for() -> None:
+    """Running (not yet Ready) after two crashes: no verdict while it runs -- a third crash puts
+    it in back-off, which is one; else the deadline says where it stood."""
+    ops = FakeAdminOps()
+    ops.cluster.pod(phase="Running", running=True, restarts=2,
+                    last_terminated=("OOMKilled", 137))
+    ops.cluster.logs[(POD, False)] = "Resolved 61 packages"
+    out, sleeps = _wait(ops, timeout=20)
+    p = out["controller_problem"]
+    assert sum(sleeps) >= 20 and p["reason"] == "timeout" and p["exit_code"] == 137
+    assert p["container_state"] == ("running, not ready; last terminated (OOMKilled, exit 137); "
+                                    "2 restarts")
+    assert p["log_tail"] == ["Resolved 61 packages"]
 
 
 def test_two_non_zero_exits_are_a_crash_loop_and_one_is_not_yet() -> None:
@@ -657,14 +731,72 @@ def test_two_non_zero_exits_are_a_crash_loop_and_one_is_not_yet() -> None:
 
 def test_setup_names_the_schedulers_reason_for_a_pod_it_cannot_place() -> None:
     ops = FakeAdminOps()
-    why = ("0/6 nodes are available: 3 Insufficient cpu, 3 node(s) didn't match Pod's node "
-           "affinity/selector.")
+    why = ("0/6 nodes are available: 3 node(s) had untolerated taint {gpu: true}, 3 node(s) "
+           "didn't match Pod's node affinity/selector.")
     ops.cluster.unschedulable(why)
     out, sleeps = _wait(ops)
     p = out["controller_problem"]
     assert sleeps == [] and p["reason"] == "unschedulable" and p["pod_phase"] == "Pending"
     assert p["message"].startswith(f"the controller pod cannot be scheduled: {why} (a quota")
     assert f"oc describe pod {POD}" in p["message"]
+
+
+#: Conditions that can clear on their own (Task 27 concern 1 / review I2): a registry blip, a
+#: slow node's CRI-O, a cluster autoscaler adding the CPU.
+_TRANSIENT = {
+    "ErrImagePull": lambda c: c.cannot_start("ErrImagePull", "rpc error: i/o timeout"),
+    "CreateContainerError": lambda c: c.cannot_start(
+        "CreateContainerError", 'failed to reserve container name "controller": name is '
+        "reserved"),
+    "Insufficient": lambda c: c.unschedulable(
+        "0/6 nodes are available: 3 Insufficient cpu, 3 node(s) didn't match Pod's node "
+        "affinity/selector."),
+}
+
+
+@pytest.mark.parametrize("kind", sorted(_TRANSIENT))
+def test_a_condition_that_can_clear_is_definitive_only_after_a_minute(kind: str) -> None:
+    """R10: seen once, it is not a verdict -- setup keeps waiting; seen without a break for 60 s
+    (two sightings that far apart), it is."""
+    ops = FakeAdminOps()
+    _TRANSIENT[kind](ops.cluster)
+    out, sleeps = _wait(ops, poll=5)
+    p = out["controller_problem"]
+    assert sum(sleeps) == admin.PERSIST_S == 60  # the 13th read, 60 s after the first
+    assert len(ops.cluster.view_reads) == 13
+    assert p["reason"] == ("unschedulable" if kind == "Insufficient" else "cannot_start")
+
+
+@pytest.mark.parametrize("kind", sorted(_TRANSIENT))
+def test_a_condition_that_clears_is_never_reported(kind: str) -> None:
+    """Seen for 40 s, then the pod moves on (pulled, created, scheduled): no verdict, and a
+    later sighting starts its minute afresh. The controller then comes up."""
+    ops = FakeAdminOps()
+    _TRANSIENT[kind](ops.cluster)
+    ops.cluster.on_read = [lambda c: None] * 9 + [lambda c: c.starting()] + [
+        lambda c: _TRANSIENT[kind](c)] * 12 + [lambda c: c.installing()]
+    answers = [False] * 23 + [True]
+
+    def health() -> dict[str, Any]:
+        if not answers.pop(0):
+            raise ControllerUnavailable("no ready controller pod")
+        return {"ok": True}
+
+    out, sleeps = _wait(ops, health=health)
+    assert out["controller"] == "ready" and out["controller_problem"] is None
+    assert len(sleeps) == 23  # 9 + 1 + 12 + 1 reads, none of them a verdict
+
+
+def test_a_condition_that_can_clear_is_named_at_the_deadline() -> None:
+    ops = FakeAdminOps()
+    _TRANSIENT["ErrImagePull"](ops.cluster)
+    out, sleeps = _wait(ops, timeout=20)
+    p = out["controller_problem"]
+    assert sum(sleeps) == 20 and p["reason"] == "timeout"
+    assert ("for the last 20 s (less than the 60 s that makes it definitive) the cluster said: "
+            "the controller image cannot be pulled/started: ErrImagePull: rpc error: i/o "
+            "timeout") in p["message"]
+    assert p["container_state"] == "waiting: ErrImagePull"
 
 
 def test_a_pod_waiting_for_its_claim_to_bind_is_waited_for() -> None:
@@ -695,9 +827,12 @@ def test_setup_says_the_volume_cannot_be_provisioned() -> None:
                                    "must name a ReadWriteMany class")
 
 
+QUOTA = ('pods "lab-controller-7d9f8-x2k4p" is forbidden: exceeded quota: compute, '
+         "requested: requests.cpu=100m, used: requests.cpu=4, limited: requests.cpu=4")
+
+
 def test_setup_says_the_controller_pod_cannot_be_created() -> None:
-    quota = ('pods "lab-controller-7d9f8-x2k4p" is forbidden: exceeded quota: compute, '
-             "requested: requests.cpu=100m, used: requests.cpu=4, limited: requests.cpu=4")
+    quota = QUOTA
     ops = FakeAdminOps()
     ops.cluster.replica_failure(quota)
     out, sleeps = _wait(ops)
@@ -713,6 +848,66 @@ def test_setup_says_the_controller_pod_cannot_be_created() -> None:
     assert sum(sleeps) >= 10 and out["controller_problem"]["reason"] == "timeout"
     assert "the Deployment has not acted on the new spec yet" in \
         out["controller_problem"]["message"]
+
+
+def test_a_replica_failure_from_before_this_setup_is_not_reported_as_news() -> None:
+    """Item 8: a re-run right after fixing a quota. The Deployment keeps the old ReplicaFailure
+    (set minutes before this apply) until its ReplicaSet retries: not judged -- setup waits, and
+    the pod comes up; or, at the deadline, it is named as possibly stale."""
+    ops = FakeAdminOps()
+    ops.cluster.replica_failure(QUOTA, at=APPLIED_AT - timedelta(minutes=4))
+    answers = [False, False, True]
+
+    def health() -> dict[str, Any]:
+        if not answers.pop(0):
+            raise ControllerUnavailable("no ready controller pod")
+        return {"ok": True}
+
+    ops.cluster.on_read = [lambda c: None, lambda c: c.installing()]
+    out, sleeps = _wait(ops, health=health)
+    assert out["controller"] == "ready" and len(sleeps) == 2
+
+    ops = FakeAdminOps()  # the ReplicaSet has not retried yet within the deadline
+    ops.cluster.replica_failure(QUOTA, at=APPLIED_AT - timedelta(minutes=4))
+    out, sleeps = _wait(ops, timeout=20)
+    p = out["controller_problem"]
+    assert sum(sleeps) == 20 and p["reason"] == "timeout"
+    assert ("the Deployment still reports a ReplicaFailure set before this setup (since "
+            "2026-12-03T08:56:00+00:00), which may be stale until its ReplicaSet retries: "
+            f"{QUOTA}") in p["message"]
+
+    ops = FakeAdminOps()  # a few seconds of clock skew still count as this setup's
+    ops.cluster.replica_failure(QUOTA, at=APPLIED_AT - timedelta(seconds=5))
+    out, sleeps = _wait(ops)
+    assert sleeps == [] and out["controller_problem"]["reason"] == "pod_not_created"
+
+
+def test_setup_says_the_controller_pod_cannot_mount_its_volume() -> None:
+    """Item 7: a pod stuck in ContainerCreating says why only in its Events. A FailedMount (or
+    FailedAttachVolume) seen for a minute ends the wait, with the Event's message and where to
+    look; another pod's Events are not this one's."""
+    ops = FakeAdminOps()
+    ops.cluster.mount_failed("an older pod's mount failure", pod=POD, uid="uid-another-pod")
+    ops.cluster.mount_failed(
+        "MountVolume.SetUp failed for volume \"pvc-1\" : mount failed: exit status 32 ... "
+        "mount.nfs: access denied by server while mounting nfs.example.invalid:/export",
+        age_s=3)
+    out, sleeps = _wait(ops)
+    p = out["controller_problem"]
+    assert sum(sleeps) == 60 and p["reason"] == "volume_not_mounted"
+    assert p["message"] == (
+        "the controller pod cannot mount its volume: MountVolume.SetUp failed for volume "
+        '"pvc-1" : mount failed: exit status 32 ... mount.nfs: access denied by server while '
+        "mounting nfs.example.invalid:/export (claim lab-data must be a ReadWriteMany volume "
+        f"this node can mount -- an NFS export may refuse it: `oc describe pod {POD}`, "
+        "`oc describe pvc lab-data`)")
+    assert (p["pod_phase"], p["container_state"]) == ("Pending", "waiting: ContainerCreating")
+
+    ops = FakeAdminOps()  # FailedAttachVolume, and a pod that then starts: no verdict
+    ops.cluster.mount_failed("AttachVolume.Attach failed: timed out", reason="FailedAttachVolume")
+    ops.cluster.on_read = [lambda c: None] * 3 + [lambda c: c.installing()]
+    out, sleeps = _wait(ops, timeout=30)
+    assert out["controller_problem"]["reason"] == "timeout" and sum(sleeps) == 30
 
 
 def test_an_older_templates_crashing_pod_is_not_the_news() -> None:

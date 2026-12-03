@@ -499,6 +499,8 @@ DATA_CLAIM = "lab-data"
 #: ``_request_timeout`` of setup's reads: shorter than :data:`API_TIMEOUT`, since setup re-reads
 #: every few seconds against its own deadline.
 VIEW_TIMEOUT = (5, 10)
+#: At most this many of a waiting pod's Events are read (one pod has a handful).
+POD_EVENTS_LIMIT = 100
 
 
 @dataclass(frozen=True)
@@ -519,10 +521,15 @@ class ControllerView:
     a crash-looping pod of the previous template on its way out is never the news. The container
     fields are its controller container's; ``deployment_observed`` says the Deployment
     controller has acted on the applied spec (only then is its ``replica_failure`` -- the
-    ``ReplicaFailure`` condition: pods cannot be created -- about it)."""
+    ``ReplicaFailure`` condition: pods cannot be created -- about it), and
+    ``replica_failure_at`` is when that condition was last set (a condition set before setup's
+    apply may be stale: it stays until the ReplicaSet retries). ``mount_failure`` is the newest
+    ``FailedMount``/``FailedAttachVolume`` Event's message of a current pod still ``Pending``
+    (its volumes cannot be mounted: it waits in ``ContainerCreating``)."""
 
     deployment_observed: bool = False
     replica_failure: str | None = None
+    replica_failure_at: datetime | None = None
     pod: str | None = None
     pod_phase: str | None = None
     unschedulable: str | None = None
@@ -534,6 +541,7 @@ class ControllerView:
     last_terminated: Termination | None = None  # the previous instance
     pvc_phase: str | None = None
     pvc_failure: str | None = None  # the newest ProvisioningFailed Event's message
+    mount_failure: str | None = None
     unreadable: tuple[str, ...] = ()
 
 
@@ -556,12 +564,46 @@ def _observed(deployment: Any) -> bool:
     return seen >= generation
 
 
-def _replica_failure(deployment: Any) -> str | None:
+def _replica_failure(deployment: Any) -> tuple[str | None, datetime | None]:
+    """The ``ReplicaFailure=True`` condition's message and when it was last set (its
+    ``lastUpdateTime``, else ``lastTransitionTime``; ``None`` when it says neither)."""
     for c in getattr(getattr(deployment, "status", None), "conditions", None) or []:
         if getattr(c, "type", None) == "ReplicaFailure" and getattr(c, "status", None) == "True":
             text = getattr(c, "message", None) or getattr(c, "reason", None)
-            return str(text) if text else "ReplicaFailure"
-    return None
+            at = None
+            for value in (getattr(c, "last_update_time", None),
+                          getattr(c, "last_transition_time", None)):
+                if isinstance(value, datetime):
+                    at = value if value.tzinfo is not None else value.replace(tzinfo=UTC)
+                    break
+            return (str(text) if text else "ReplicaFailure"), at
+    return None, None
+
+
+#: A pod's Events that say its volumes cannot be mounted (it then waits in ``ContainerCreating``).
+MOUNT_FAILURES = frozenset({"FailedMount", "FailedAttachVolume"})
+
+
+def _newest_mount_failure(events: Any, uid: str | None) -> str | None:
+    """The newest ``FailedMount``/``FailedAttachVolume`` Event's message -- of the pod ``uid``
+    when known."""
+    found = [e for e in events or [] if getattr(e, "reason", None) in MOUNT_FAILURES
+             and (uid is None or getattr(getattr(e, "involved_object", None), "uid", None)
+                  in (None, uid))]
+    if not found:
+        return None
+    newest = max(found, key=_event_time)
+    return str(getattr(newest, "message", None) or getattr(newest, "reason", None))
+
+
+def _not_started(pod: Any) -> bool:
+    """A pod still ``Pending`` with no container running: what a volume that cannot be mounted
+    leaves (``ContainerCreating``). Only then are its Events read."""
+    status = getattr(pod, "status", None)
+    if getattr(status, "phase", None) != "Pending":
+        return False
+    return not any(getattr(getattr(c, "state", None), "running", None) is not None
+                   for c in getattr(status, "container_statuses", None) or [])
 
 
 def _current_pod(pods: Any, template_hash: str | None) -> Any:
@@ -592,15 +634,19 @@ def _newest_provisioning_failure(events: Any, uid: str | None) -> str | None:
 
 def controller_view_from(deployment: Any, pods: Any, pvc: Any, pvc_events: Any, *,
                          template_hash: str | None,
-                         unreadable: tuple[str, ...] = ()) -> ControllerView:
+                         unreadable: tuple[str, ...] = (),
+                         pod_events: Any = None) -> ControllerView:
     """Read the client's objects (by attribute, defensively: any field may be ``None``) into a
-    :class:`ControllerView`. ``deployment``/``pvc`` are ``None`` when they could not be read."""
+    :class:`ControllerView`. ``deployment``/``pvc`` are ``None`` when they could not be read;
+    ``pod_events`` are the current pod's Events (read only while it has not started)."""
     pvc_status = getattr(pvc, "status", None)
     pvc_phase = getattr(pvc_status, "phase", None)
     pvc_uid = getattr(getattr(pvc, "metadata", None), "uid", None)
+    replica_failure, replica_failure_at = _replica_failure(deployment)
     fields: dict[str, Any] = {
         "deployment_observed": _observed(deployment),
-        "replica_failure": _replica_failure(deployment),
+        "replica_failure": replica_failure,
+        "replica_failure_at": replica_failure_at,
         "pvc_phase": str(pvc_phase) if pvc_phase else None,
         "pvc_failure": (None if pvc is None or pvc_phase == "Bound"
                         else _newest_provisioning_failure(pvc_events,
@@ -624,8 +670,12 @@ def controller_view_from(deployment: Any, pods: Any, pvc: Any, pvc_events: Any, 
     waiting = getattr(state, "waiting", None)
     reason = getattr(waiting, "reason", None)
     restarts = getattr(main, "restart_count", None)
+    pod_uid = getattr(getattr(pod, "metadata", None), "uid", None)
+    mount_failure = (_newest_mount_failure(pod_events, str(pod_uid) if pod_uid else None)
+                     if _not_started(pod) else None)
     return ControllerView(
         **fields,
+        mount_failure=mount_failure,
         pod=str(getattr(getattr(pod, "metadata", None), "name", None) or "") or None,
         pod_phase=str(phase) if phase else None,
         unschedulable=unschedulable,
@@ -993,10 +1043,24 @@ class _RealAdminOps:
                           lambda: core.list_namespaced_event(
                               self.ns, field_selector=selector,
                               _request_timeout=VIEW_TIMEOUT).items)
+        pod_events = None
+        try:
+            current = _current_pod(pods, template_hash)
+            name = getattr(getattr(current, "metadata", None), "name", None)
+            waiting = name if current is not None and _not_started(current) else None
+        except Exception:  # noqa: BLE001 — a reply shaped unlike its model: judged below
+            waiting = None
+        if waiting:
+            # A pod stuck in ContainerCreating says why only in its Events (FailedMount).
+            on_pod = f"involvedObject.kind=Pod,involvedObject.name={waiting}"
+            pod_events = read(f"the Events of pod {waiting}",
+                              lambda: core.list_namespaced_event(
+                                  self.ns, field_selector=on_pod, limit=POD_EVENTS_LIMIT,
+                                  _request_timeout=VIEW_TIMEOUT).items)
         try:
             return controller_view_from(deployment, pods, pvc, events,
                                         template_hash=template_hash,
-                                        unreadable=tuple(unreadable))
+                                        unreadable=tuple(unreadable), pod_events=pod_events)
         except Exception as exc:  # noqa: BLE001 — a reply shaped unlike its model: unknown
             return ControllerView(unreadable=(*unreadable, f"the replies ({type(exc).__name__})"))
 

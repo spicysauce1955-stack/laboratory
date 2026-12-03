@@ -133,25 +133,37 @@ the cancel list, and resets the controller to one replica.
 applying, and **5** when everything was applied but the controller is not ready. Then its JSON
 carries `controller_problem` -- `reason`, `message`, `log_tail` (the controller's last 20 log
 lines, masked), `pod_phase`, `container_state`, `exit_code` -- and stderr says the same. What was
-applied stays applied: fix the cause and re-run `setup`. It stops waiting at once on:
+applied stays applied: fix the cause and re-run `setup`. It stops waiting early on:
 
 | `reason` | What the cluster says | What to check |
 |---|---|---|
-| `cannot_start` | the container waits in `ImagePullBackOff`, `ErrImagePull`, `InvalidImageName`, `CreateContainerConfigError` or `CreateContainerError` | `LAB_OCP_IMAGE` (a mirror, behind a registry proxy), the namespace's pull secret |
-| `crash_loop` | `CrashLoopBackOff`, or a non-zero exit more than once; `exit_code` and `log_tail` say why | the log tail: an unwritable volume (`cannot write to /lab-data ...`, see *Storage*), a `LAB_OCP_LAB_SPEC` or index the install cannot resolve, a proxy |
-| `unschedulable` | the pod is Pending and the scheduler cannot place it | a namespace quota, a node selector or taint: `oc describe pod <pod>` |
+| `cannot_start` | the container waits in `ImagePullBackOff`, `InvalidImageName` or `CreateContainerConfigError` -- or in `ErrImagePull` / `CreateContainerError` for a minute | `LAB_OCP_IMAGE` (a mirror, behind a registry proxy), the namespace's pull secret |
+| `crash_loop` | `CrashLoopBackOff`, or a non-zero exit more than once, while the container is not running; `exit_code` and `log_tail` say why | the log tail: an unwritable volume (`cannot write to /lab-data ...`, see *Storage*), a `LAB_OCP_LAB_SPEC` or index the install cannot resolve, a proxy |
+| `unschedulable` | the pod is Pending and the scheduler cannot place it (for a minute when it says `Insufficient <resource>`) | a namespace quota, a node selector or taint: `oc describe pod <pod>` |
+| `volume_not_mounted` | the pod waits in `ContainerCreating` and its Events have said `FailedMount` / `FailedAttachVolume` for a minute | claim `lab-data` must be ReadWriteMany and mountable on the node (an NFS export may refuse it): `oc describe pod <pod>`, `oc describe pvc lab-data` |
 | `volume_not_provisioned` | claim `lab-data` is not bound and its provisioner says `ProvisioningFailed` | `--storage-class` must name a ReadWriteMany class; a claim's class cannot change, so delete a wrongly made, still empty `lab-data` before re-running |
-| `pod_not_created` | the Deployment reports `ReplicaFailure` (no pod could be created) | a quota (`exceeded quota: ...`) or a security policy refusing the pod |
+| `pod_not_created` | the Deployment reports `ReplicaFailure` (no pod could be created), set since this setup applied | a quota (`exceeded quota: ...`) or a security policy refusing the pod |
+
+**Some of these clear on their own**, so they end the wait only once the cluster has said them for
+a minute without a break (two reads at least 60 s apart): `ErrImagePull` (a registry blip; the
+kubelet's first reading of any failed pull), `CreateContainerError` (a slow node), `Insufficient
+cpu/memory/...` (pods finishing, an autoscaler adding a node) and a volume that cannot be mounted.
+The rest end it at the first read. A container that runs -- Ready, or running at all -- is never a
+crash loop, whatever its restart count says about its past. A `ReplicaFailure` set before this
+setup applied is not judged: after a quota fix it stays until the ReplicaSet retries (on its own
+back-off), so a re-run right after the fix waits for the pod, and at the deadline the message
+names the condition as possibly stale.
 
 A pod that is merely starting -- no pod yet, `ContainerCreating`, `uv tool install` running
 (Running, not Ready) -- is waited for to the 5-minute deadline as before; then `reason` is
-`timeout` and the message names the pod's phase, its container's state and the last health
-check's error, with the log tail. An install on a slow index can outlast the deadline: `lab doctor
---cloud openshift` says when the controller answers. Only the pod made from the template setup
-just applied is judged, so an older pod still crash-looping on its way out is not reported after a
-fix. Setup reads with namespaced, read-only calls (the Deployment, the controller's pods and their
-log, the claim and its Events); one it may not make leaves that part unknown and is named in the
-timeout message.
+`timeout` and the message names the pod's phase, its container's state, the last health check's
+error and any condition seen for less than a minute, with the log tail. An install on a slow index
+can outlast the deadline: `lab doctor --cloud openshift` says when the controller answers. Only
+the pod made from the template setup just applied is judged, so an older pod still crash-looping
+on its way out is not reported after a fix. Setup reads with namespaced, read-only calls (the
+Deployment, the controller's pods and their log, the claim and its Events, and a pod's own Events
+while it waits to start); one it may not make leaves that part unknown and is named in the
+timeout message. Every message and log line is masked, each line cut before it is masked.
 
 ## Windows
 

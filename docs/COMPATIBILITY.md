@@ -153,8 +153,9 @@ upgrade note.
   not become ready -- it used to exit 0 with `"controller": "not ready"` -- and its JSON gains
   `controller_problem`: `null` when ready, else `{reason, message, log_tail, pod_phase,
   container_state, exit_code}` (`reason` one of `cannot_start`, `crash_loop`, `unschedulable`,
-  `volume_not_provisioned`, `pod_not_created`, `timeout`; treat another as `timeout`; `message`
-  and `log_tail` are masked free text for people). A definitive cause ends its wait early. The
+  `volume_not_mounted`, `volume_not_provisioned`, `pod_not_created`, `timeout`; treat another as
+  `timeout`; `message` and `log_tail` are masked free text for people). A definitive cause ends
+  its wait early -- one that can clear on its own only once seen for a minute. The
   controller pod template's `laboratory/config-sha256` annotation now digests the whole template
   (it digested the wrapper and wheel only): unchanged settings still roll nothing.
 

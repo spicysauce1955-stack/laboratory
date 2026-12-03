@@ -664,6 +664,76 @@ def test_setup_watches_the_controller_through_the_client(api: Any, wire: Wire) -
     assert sorted(query.split("&")) == ["container=controller", "previous=true", "tailLines=20"]
 
 
+def test_setup_reads_a_waiting_pods_events_and_when_a_replica_failure_was_set(
+        api: Any, wire: Wire) -> None:
+    """Items 7 and 8, through the installed client: a current pod still Pending (its volume
+    cannot be mounted: ContainerCreating) has its own Events read -- one bounded list, by its
+    name -- and the newest FailedMount of *its* uid is the view's ``mount_failure``; the
+    Deployment's ReplicaFailure carries the time it was set."""
+    from lab.openshift.objects import CONFIG_HASH_ANNOTATION
+
+    ops = kube._RealAdminOps(api, NS)
+    deployment = {
+        "apiVersion": "apps/v1", "kind": "Deployment",
+        "metadata": {"name": "lab-controller", "namespace": NS, "generation": 2},
+        "spec": {"selector": {"matchLabels": {"app": "lab-controller"}},
+                 "template": {"metadata": {"labels": {"app": "lab-controller"}},
+                              "spec": {"containers": [{"name": "controller", "image": "uv"}]}}},
+        "status": {"observedGeneration": 2, "conditions": [
+            {"type": "ReplicaFailure", "status": "True", "reason": "FailedCreate",
+             "message": "exceeded quota", "lastUpdateTime": "2026-12-03T08:56:00Z",
+             "lastTransitionTime": "2026-12-03T08:55:00Z"}]},
+    }
+    pods = {"apiVersion": "v1", "kind": "PodList", "metadata": {}, "items": [
+        {"metadata": {"name": "lab-controller-new", "namespace": NS, "uid": "uid-new",
+                      "creationTimestamp": "2026-12-03T09:00:00Z",
+                      "annotations": {CONFIG_HASH_ANNOTATION: "h-new"}},
+         "status": {"phase": "Pending",
+                    "conditions": [{"type": "PodScheduled", "status": "True"}],
+                    "containerStatuses": [_container_status(
+                        state={"waiting": {"reason": "ContainerCreating"}})]}}]}
+    bound = {"apiVersion": "v1", "kind": "PersistentVolumeClaim",
+             "metadata": {"name": "lab-data", "namespace": NS, "uid": "uid-1"},
+             "spec": {}, "status": {"phase": "Bound"}}
+
+    def event(n: int, uid: str, reason: str, message: str, at: str) -> dict[str, Any]:
+        return {"metadata": {"name": f"lab-controller-new.{n}", "namespace": NS},
+                "involvedObject": {"kind": "Pod", "name": "lab-controller-new",
+                                   "namespace": NS, "uid": uid},
+                "reason": reason, "message": message, "type": "Warning", "lastTimestamp": at}
+
+    events = {"apiVersion": "v1", "kind": "EventList", "metadata": {}, "items": [
+        event(1, "uid-new", "Scheduled", "assigned to node-1", "2026-12-03T09:00:01Z"),
+        event(2, "uid-new", "FailedMount", "mount.nfs: access denied by server",
+              "2026-12-03T09:02:00Z"),
+        event(3, "uid-new", "FailedMount", "an older failure", "2026-12-03T09:01:00Z"),
+        event(4, "uid-gone", "FailedMount", "a deleted pod's", "2026-12-03T09:03:00Z"),
+    ]}
+    wire.answers = [reply(200, deployment, "OK"), reply(200, pods, "OK"),
+                    reply(200, bound, "OK"), reply(200, events, "OK")]
+    view = ops.controller_view("h-new")
+    assert view.unreadable == ()
+    assert view.replica_failure == "exceeded quota"
+    assert view.replica_failure_at == datetime(2026, 12, 3, 8, 56, tzinfo=UTC)
+    assert (view.pod, view.pod_phase, view.waiting) == ("lab-controller-new", "Pending",
+                                                        ("ContainerCreating", ""))
+    assert view.mount_failure == "mount.nfs: access denied by server"
+    *_, listed = wire.sent
+    assert len(wire.sent) == 4  # deployment, pods, claim (Bound: no claim Events), pod Events
+    path, _, query = listed.url.partition("?")
+    assert path == f"{HOST}/api/v1/namespaces/{NS}/events"
+    assert sorted(query.split("&")) == [
+        "fieldSelector=involvedObject.kind%3DPod%2CinvolvedObject.name%3Dlab-controller-new",
+        f"limit={kube.POD_EVENTS_LIMIT}"]
+
+    wire.answers = [reply(200, deployment, "OK"), reply(200, pods, "OK"),
+                    reply(200, bound, "OK"), 403]  # the Events refused: unknown, named
+    n = len(wire.sent)
+    view = ops.controller_view("h-new")
+    assert view.mount_failure is None and len(wire.sent) == n + 4
+    assert [u.split(" (")[0] for u in view.unreadable] == ["the Events of pod lab-controller-new"]
+
+
 def test_setups_watch_never_raises(api: Any, wire: Wire) -> None:
     """Every read refused or unanswered: the view is all unknown, each failure named; a log that
     cannot be read is ``None``. A bound claim's Events are not read."""

@@ -210,6 +210,18 @@ with a **BREAKING** entry and an upgrade note.
   reported with its phase, container state and log tail. Only the pod of the template just applied
   is judged: the controller's `laboratory/config-sha256` annotation now covers its whole pod
   template.
+- **setup's early stop no longer cries wolf** (Task 27 follow-ups). Conditions that clear on
+  their own -- `ErrImagePull`, `CreateContainerError`, a scheduler's `Insufficient <resource>` --
+  end the wait only once seen for a minute without a break (two reads 60 s apart); the rest stay
+  immediate. A Ready or running controller is never a `crash_loop`: its lifetime restart count
+  made one tunnel blip on a long-lived pod read as a crash loop, exit 5, with a stale log. A
+  `ReplicaFailure` set before this setup's apply (a quota fixed since, waiting for the
+  ReplicaSet's next retry) is not judged; at the deadline it is named as possibly stale. New
+  reason `volume_not_mounted`: a pod stuck in `ContainerCreating` whose own Events have said
+  `FailedMount` / `FailedAttachVolume` for a minute (setup reads that pod's Events, read-only and
+  bounded, only while it waits to start). Log lines are cut to a bound before they are masked
+  (never a multi-MB line masked whole; the word the cut splits is dropped), and
+  `container_state` is masked too.
 - **A controller that cannot write its volume says so in one line.** A random OpenShift UID on
   an NFS export owned by someone else made the controller's first write fail inside `uv tool
   install` (uv's own words) or, past it, with a traceback on its first job. The container command
