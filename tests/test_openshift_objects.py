@@ -304,12 +304,12 @@ def test_mount_hardening():
 
 
 def test_memory_units_validated():
-    from lab.openshift.objects import _k8s_memory
+    from lab.openshift.objects import k8s_memory
 
-    assert _k8s_memory("4.5GiB") == "4.5Gi" and _k8s_memory("512Mi") == "512Mi"
+    assert k8s_memory("4.5GiB") == "4.5Gi" and k8s_memory("512Mi") == "512Mi"
     for bad in ("512MB", "1TB", "lots"):
         with pytest.raises(ValueError, match="memory"):
-            _k8s_memory(bad)
+            k8s_memory(bad)
 
 
 def test_gpu_job_without_products_refused():

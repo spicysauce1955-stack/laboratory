@@ -101,7 +101,7 @@ from lab.openshift.kube import (
 from lab.openshift.objects import (
     OcpJobSpec,
     OcpSettings,
-    _k8s_memory,
+    k8s_memory,
     default_resources,
     segment_job,
 )
@@ -652,7 +652,8 @@ class Controller:
                              else f"{ended.reason}, exit {ended.exit_code}")
             what = f"{phase} ({'; '.join(notes)})" if notes else phase
             self._terminal(rec, JobState.failed, f"pod lost: {what}", t, ended_at=seen,
-                           exit_code=ended.exit_code if ended is not None else None)
+                           exit_code=ended.exit_code if ended is not None and ended.exit_code
+                           else None)  # a 0 on a failed job would only mislead
 
     def _terminal(self, rec: JobRecord, state: JobState, reason: str, t: _Tick, *,
                   ended_at: datetime | None = None, exit_code: int | None = None) -> None:
@@ -1080,7 +1081,7 @@ def _oom_reason(spec: OcpJobSpec, segment: int) -> str:
     the default for its GPUs), and what the job asked for."""
     default = default_resources(spec.gpu.count)[1]
     try:
-        limit = _k8s_memory(spec.memory) if spec.memory else default
+        limit = k8s_memory(spec.memory) if spec.memory else default
     except ValueError:
         limit = str(spec.memory)
     asked = spec.memory if spec.memory else f"no --memory: {default} is the default"

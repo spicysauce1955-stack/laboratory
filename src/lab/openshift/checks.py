@@ -24,7 +24,7 @@ from lab.models import ResourceRequest
 from lab.openshift import client as ocp
 from lab.openshift import gpus
 from lab.openshift.admin import SCHEDULE_CONFIGMAP
-from lab.openshift.objects import _k8s_memory, default_resources, parse_mount
+from lab.openshift.objects import k8s_memory, default_resources, parse_mount
 from lab.openshift.schedule import Schedule, schedule_from_configmap, usable_within
 
 _LOW_FREE_FRACTION = 0.10
@@ -322,7 +322,7 @@ def check_ocp_quota(res: ResourceRequest, ctx: dict[str, Any]) -> CheckResult:
     default_cpu, default_mem = default_resources(want_gpus)
     want_cpu = float(res.cpus) if res.cpus else float(default_cpu)
     try:
-        want_mem = parse_quantity(_k8s_memory(res.memory) if res.memory else default_mem)
+        want_mem = parse_quantity(k8s_memory(res.memory) if res.memory else default_mem)
     except ValueError:
         want_mem = 0.0
     ns = conn.namespace

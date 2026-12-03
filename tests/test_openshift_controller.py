@@ -2542,19 +2542,49 @@ def test_another_terminated_reason_is_named_in_pod_lost(w: World) -> None:
                                                     "pod lost: failed (Error, exit 2)", 2)
 
 
-def test_an_oom_kill_during_a_window_close_stop_still_pauses(w: World) -> None:
-    """F12 item 4: a stop first. The window was closing (the controller deleted the Job at
-    close - grace) when the kernel killed it: paused, as before, not failed."""
+def test_an_oom_kill_under_the_jobs_deadline_still_pauses(w: World) -> None:
+    """F12 item 4: a stop first. The Job's own deadline ended the segment (it reads
+    ``deadline_exceeded``) and its pod, still listed, was OOMKilled on the way out: paused for
+    the window, never failed "out of memory"."""
+    submit(w.store)
+    name = w.start_running()
+    w.kube.set_phase(name, "deadline_exceeded")
+    w.kube.terminate(name, "OOMKilled", 137)
+    assert w.kube.pods[name], "the OOMKilled pod must still be listed or the test proves nothing"
+    w.tick(STOP_AT + timedelta(minutes=1))
+    w.tick(STOP_AT + timedelta(minutes=1) + GRACE)
+    r = w.rec()
+    assert r.state == JobState.paused and r.paused_reason == "window_closed", r.end_reason
+
+
+def test_an_oom_kill_during_a_controller_stop_still_pauses(w: World) -> None:
+    """The controller deleted the Job at close - grace (``release_started_at`` set); the pod,
+    still listed, then reads OOMKilled: our stop, so paused, not out of memory."""
     submit(w.store)
     name = w.start_running()
     w.kube.linger(name)
     w.tick(STOP_AT)  # the stop: the delete is sent
+    assert w.rec().release_started_at is not None
+    w.kube.set_phase(name, "failed")
     w.kube.terminate(name, "OOMKilled", 137)
-    w.kube.drop_pods(name)
+    assert w.kube.pods[name]
     w.tick(STOP_AT + timedelta(minutes=1))
     w.tick(STOP_AT + timedelta(minutes=1) + GRACE)
     r = w.rec()
     assert r.state == JobState.paused and r.paused_reason == "window_closed"
+
+
+def test_an_oom_kill_of_a_cancelled_job_stays_cancelled(w: World) -> None:
+    submit(w.store)
+    name = w.start_running()
+    w.kube.linger(name)
+    _terminated(w, name, "OOMKilled", 137)
+    w.kube.configmaps["lab-cancel"] = {JID: ""}
+    now = OPEN + timedelta(hours=1)
+    w.tick(now)
+    w.tick(now + GRACE)
+    r = w.rec()
+    assert r.state == JobState.cancelled and r.end_reason == "cancelled by user"
 
 
 def test_a_wrapper_record_of_an_oom_kill_says_out_of_memory(w: World) -> None:
@@ -2609,3 +2639,18 @@ def test_real_pods_for_reads_the_run_containers_terminated_state(
     assert got == [KPod("p-oom", "failed", "OOMKilled", 137), KPod("p-last", "failed", "Error", 1),
                    KPod("p-deadline", "failed", "DeadlineExceeded", None),
                    KPod("p-run", "running", None, None)]
+
+
+def test_a_completed_pod_with_no_record_leaves_the_exit_code_unset(w: World) -> None:
+    """A pod reading ``Completed`` (exit 0) with no segment record is a failed job; an exit
+    code 0 on it would contradict that, so none is recorded."""
+    submit(w.store)
+    name = w.start_running()
+    w.kube.set_phase(name, "succeeded")
+    w.kube.terminate(name, "Completed", 0)
+    w.kube.set_phase(name, "succeeded")
+    w.tick(OPEN + timedelta(hours=1))
+    w.tick(OPEN + timedelta(hours=1) + GRACE)
+    r = w.rec()
+    assert r.state == JobState.failed and r.exit_code is None
+    assert r.end_reason is not None and "no segment record" in r.end_reason

@@ -676,7 +676,7 @@ def _resolve_openshift_profile(resources: ResourceRequest) -> ResourceRequest:
     """
     from lab.backends.openshift import DEFAULT_EXPIRES, expires_at
     from lab.openshift import gpus
-    from lab.openshift.objects import _DNS1123, _k8s_memory, parse_mount
+    from lab.openshift.objects import _DNS1123, k8s_memory, parse_mount
 
     for field, flag in _OPENSHIFT_REFUSED:
         value = getattr(resources, field)
@@ -703,7 +703,7 @@ def _resolve_openshift_profile(resources: ResourceRequest) -> ResourceRequest:
             )
     if resources.memory is not None:
         try:
-            _k8s_memory(resources.memory)
+            k8s_memory(resources.memory)
         except ValueError as e:
             raise LabError(f"--memory: {e}") from e
     req = resources.openshift or OpenShiftRequest()
