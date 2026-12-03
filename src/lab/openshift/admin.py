@@ -352,7 +352,8 @@ def build_controller(
         raise LabError("LAB_OCP_TOKEN is not set: the controller will not serve an API without "
                        "a token (it comes from Secret lab-controller-token)")
     store = VolumeStore(Path(env.get("LAB_OCP_DATA") or "/lab-data"))
-    settings = OcpSettings.from_env(namespace)
+    # What setup rendered into the Deployment's env: every segment Job is built with it (F17).
+    settings = OcpSettings.from_env(namespace, environ=env)
     controller = Controller(store, kube, settings)
 
     def schedule() -> Schedule | None:

@@ -538,8 +538,11 @@ def check_ocp_egress(res: ResourceRequest, ctx: dict[str, Any]) -> CheckResult:
         return _skip("ocp_egress", f"the egress probe did not answer ({e})")
     detail = str(out.get("detail") or "")
     if out.get("index") is False:
+        # The controller probes the index setup rendered into its Deployment (F17), which is
+        # also every job pod's: a change takes a re-run of setup.
         return _fail("ocp_egress", f"the controller cannot reach the package index ({detail})",
-                     "set LAB_OCP_INDEX_URL to an internal mirror")
+                     "set LAB_OCP_INDEX_URL to an internal mirror (or LAB_OCP_HTTPS_PROXY to an "
+                     "egress proxy) and re-run `lab openshift setup`")
     return _ok("ocp_egress", f"the package index is reachable ({detail})")
 
 

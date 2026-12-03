@@ -14,6 +14,7 @@ import base64
 import hashlib
 import os
 import re
+from collections.abc import Mapping
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -96,6 +97,20 @@ def check_spec_env_name(name: str) -> None:
         )
 
 
+#: Every :class:`OcpSettings` field read from the environment, and its variable. ``lab openshift
+#: setup`` reads them on the laptop and renders each one it has into the controller's Deployment
+#: (:func:`namespace_objects`), so the controller -- which builds every segment Job from
+#: :meth:`OcpSettings.from_env` in its own pod -- uses the image, index and proxy setup was given
+#: (F17: it used to read none of them there, and every job pod got the public defaults).
+SETTINGS_ENV: dict[str, str] = {
+    "image": "LAB_OCP_IMAGE",
+    "lab_spec": "LAB_OCP_LAB_SPEC",
+    "storage_class": "LAB_OCP_STORAGE_CLASS",
+    "index_url": "LAB_OCP_INDEX_URL",
+    "https_proxy": "LAB_OCP_HTTPS_PROXY",
+}
+
+
 class OcpSettings(BaseModel):
     namespace: str
     image: str = DEFAULT_IMAGE
@@ -107,18 +122,17 @@ class OcpSettings(BaseModel):
     grace_s: int = 600
 
     @classmethod
-    def from_env(cls, namespace: str) -> OcpSettings:
-        def get(name: str) -> str | None:
-            return (os.environ.get(name) or "").strip() or None
-
-        return cls(
-            namespace=namespace,
-            image=get("LAB_OCP_IMAGE") or DEFAULT_IMAGE,
-            lab_spec=get("LAB_OCP_LAB_SPEC") or default_lab_spec(),
-            storage_class=get("LAB_OCP_STORAGE_CLASS"),
-            index_url=get("LAB_OCP_INDEX_URL"),
-            https_proxy=get("LAB_OCP_HTTPS_PROXY"),
-        )
+    def from_env(cls, namespace: str, environ: Mapping[str, str] | None = None) -> OcpSettings:
+        """The settings in ``environ`` (default: the process's), by :data:`SETTINGS_ENV`; a blank
+        value is unset. The laptop's at ``setup``; in the controller, what setup rendered."""
+        env = os.environ if environ is None else environ
+        values: dict[str, str] = {}
+        for field, var in SETTINGS_ENV.items():
+            value = (env.get(var) or "").strip()
+            if value:
+                values[field] = value
+        values.setdefault("lab_spec", default_lab_spec())
+        return cls.model_validate({"namespace": namespace, **values})
 
 
 def runs_dir_hash(runs_dir: Path) -> str:
@@ -388,12 +402,19 @@ def namespace_objects(
         {"name": "UV_CACHE_DIR", "value": f"{DATA_MOUNT}/uv-cache"},
         {"name": "UV_TOOL_DIR", "value": f"{DATA_MOUNT}/tools/envs"},
         {"name": "UV_TOOL_BIN_DIR", "value": f"{DATA_MOUNT}/tools/bin"},
-        {"name": "LAB_OCP_LAB_SPEC", "value": settings.lab_spec},
         {
             "name": "LAB_OCP_TOKEN",
             "valueFrom": {"secretKeyRef": {"name": "lab-controller-token", "key": "token"}},
         },
     ]
+    # What the controller's own OcpSettings.from_env reads back: the settings every segment Job
+    # is built with (the image always -- the resolved one, a mirror included; `lab_spec` is also
+    # what the command below installs). Unset ones are left out, so a re-run of setup without
+    # one drops it (the Deployment is replaced, never merged).
+    for field, var in SETTINGS_ENV.items():
+        value = getattr(settings, field)
+        if value is not None:
+            ctrl_env.append({"name": var, "value": str(value)})
     if settings.index_url:
         ctrl_env.append({"name": "UV_DEFAULT_INDEX", "value": settings.index_url})
     if settings.https_proxy:

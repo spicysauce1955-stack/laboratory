@@ -416,6 +416,132 @@ def test_controller_cli_refuses_without_token(monkeypatch: pytest.MonkeyPatch,
     assert res.exit_code == 2 and "LAB_OCP_TOKEN" in res.output
 
 
+# ------------------------------------------------------------------ F17: setup's settings reach the pods
+
+#: A cluster with no internet: an image mirror, an internal index (no credentials), a proxy.
+MIRROR = ("registry.mirror.invalid/astral-sh/uv:python3.12-bookworm@sha256:"
+          "85d4cb1afa769a7338e095b927bee941cf5ec92266c7424b3f6c0f2748567248")
+MIRROR_2 = "registry.mirror.invalid/astral-sh/uv:python3.12-bookworm-v2"
+INDEX = "https://pypi.mirror.invalid/simple/"
+PROXY = "http://proxy.mirror.invalid:3128"
+WINDOW_OPEN = datetime(2026, 12, 2, 21, 0, tzinfo=UTC)  # inside 20:00-08:00 UTC
+
+
+def deployment_env(ops: FakeAdminOps) -> dict[str, str]:
+    """The applied controller Deployment's literal env (the token is a ``valueFrom``)."""
+    dep = ops.objs[("Deployment", "lab-controller")]
+    [c] = dep["spec"]["template"]["spec"]["containers"]
+    return {e["name"]: e["value"] for e in c["env"] if "value" in e}
+
+
+def test_rerunning_setup_updates_the_settings_and_drops_an_unset_one() -> None:
+    """Changing the image, index or proxy means re-running setup: the re-run must change the
+    existing Deployment's env -- and a setting given the first time but not the second must be
+    gone, which only a wholesale replace does (a merge patch keeps every old env entry by name;
+    the real ``replace`` is a PUT: ``test_real_admin_ops_dispatch_per_kind``)."""
+    ops = FakeAdminOps()
+    admin.setup(ops, settings(image=MIRROR, index_url=INDEX, https_proxy=PROXY), size="1Gi")
+    env = deployment_env(ops)
+    assert (env["LAB_OCP_IMAGE"], env["LAB_OCP_INDEX_URL"], env["LAB_OCP_HTTPS_PROXY"]) == (
+        MIRROR, INDEX, PROXY)
+    assert (env["UV_DEFAULT_INDEX"], env["HTTPS_PROXY"]) == (INDEX, PROXY)  # its own install
+
+    ops.log.clear()
+    admin.setup(ops, settings(image=MIRROR_2), size="1Gi")
+    assert ("replace", "Deployment", "lab-controller") in ops.log
+    assert not {v for v, k, _ in ops.log if k == "Deployment"} & {"patch"}
+    env = deployment_env(ops)
+    assert env["LAB_OCP_IMAGE"] == MIRROR_2
+    gone = {"LAB_OCP_INDEX_URL", "LAB_OCP_HTTPS_PROXY", "UV_DEFAULT_INDEX", "HTTPS_PROXY",
+            "NO_PROXY"}
+    assert not gone & set(env), gone & set(env)
+    back = OcpSettings.from_env(NS, environ=env)
+    assert (back.image, back.index_url, back.https_proxy) == (MIRROR_2, None, None)
+
+
+class _EgressOf:
+    """``lab doctor``'s controller client, answering with what the real server said."""
+
+    def __init__(self, body: dict[str, Any]) -> None:
+        self.body = body
+
+    def egress(self) -> dict[str, Any]:
+        return self.body
+
+
+@pytest.mark.parametrize("status", [200, 503])
+def test_a_controller_set_up_behind_a_mirror_uses_it_for_jobs_and_the_egress_probe(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, status: int) -> None:
+    """F17 end to end, through the controller's own wiring: setup renders the Deployment, the
+    controller is built from exactly that env (``lab openshift controller`` ->
+    ``build_controller``), and its tick creates a segment Job with setup's image, index and
+    proxy. ``lab doctor``'s ``ocp_egress`` asks that controller, so it probes -- and names -- the
+    configured index, not pypi.org (it used to check public PyPI behind an internal index)."""
+    from lab.models import ResourceRequest
+    from lab.openshift.checks import check_ocp_egress
+    from lab.openshift.gpus import FAMILY_PRODUCTS, GpuChoice
+    from lab.openshift.objects import NO_PROXY, SETTINGS_ENV, OcpJobSpec
+
+    for var in SETTINGS_ENV.values():
+        monkeypatch.delenv(var, raising=False)  # the controller gets only what the Deployment has
+    ops = FakeAdminOps()
+    admin.setup(ops, settings(image=MIRROR, index_url=INDEX, https_proxy=PROXY), size="1Gi")
+    env = {**deployment_env(ops), "LAB_OCP_TOKEN": "tok-123", "LAB_OCP_DATA": str(tmp_path)}
+
+    fetched: list[str] = []
+
+    def fetch(url: str, timeout: float) -> int:
+        fetched.append(url)
+        return status
+
+    real_make_server = admin.make_server
+    monkeypatch.setattr(admin, "make_server",
+                        lambda *a, **kw: real_make_server(*a, egress_fetch=fetch, **kw))
+    kube = FakeKube(configmaps={"lab-schedule": {"tz": "UTC", "windows": "20:00-08:00",
+                                                 "gpu_caps": "H100=4", "grace_s": "600"},
+                                "lab-cancel": {}})
+    controller, server = admin.build_controller(NS, kube=kube, environ=env, port=0,
+                                                host="127.0.0.1")
+    s = controller.settings
+    assert (s.image, s.index_url, s.https_proxy, s.lab_spec) == (MIRROR, INDEX, PROXY,
+                                                                 "laboratory @ x")
+
+    store = controller.store
+    store.free_bytes = lambda: 100 << 30  # type: ignore[method-assign]
+    store.put_bundle(JOB_A, b"code bundle")
+    store.put_spec(OcpJobSpec(
+        job_id=JOB_A, project="myproj", runs_dir_hash="abcd1234abcd1234",
+        command="uv run python train.py", gpu=GpuChoice("H100", FAMILY_PRODUCTS["H100"], 1),
+        expires_at=WINDOW_OPEN + timedelta(days=7), submitted_at=WINDOW_OPEN - timedelta(hours=1),
+        lab_version="0.14.0"))
+    assert JOB_A in controller.tick(WINDOW_OPEN).started
+    [job] = kube.created
+    [run] = job["spec"]["template"]["spec"]["containers"]
+    jenv = {e["name"]: e.get("value") for e in run["env"]}
+    assert run["image"] == MIRROR
+    assert jenv["UV_DEFAULT_INDEX"] == INDEX
+    assert (jenv["HTTPS_PROXY"], jenv["NO_PROXY"]) == (PROXY, NO_PROXY)
+
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{server.server_address[1]}/v1/probe/egress",
+            headers={"X-Lab-Token": "tok-123"})
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            body = json.loads(resp.read())
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert fetched == [INDEX]
+    r = check_ocp_egress(ResourceRequest(cloud="openshift"),
+                         {"ocp_controller": _EgressOf(body)})
+    assert INDEX in r.detail and "pypi.org" not in r.detail
+    if status == 200:
+        assert r.status == "ok"
+    else:
+        assert r.status == "fail" and "lab openshift setup" in (r.fix or "")
+
+
 # ------------------------------------------------------------------ gc
 
 JOB_D = "20261201-131500-d4e5f6"

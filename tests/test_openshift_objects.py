@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -10,6 +11,7 @@ from lab.backends.skypilot import project_slug
 from lab.openshift import gpus
 from lab.openshift.gpus import GpuChoice
 from lab.openshift.objects import (
+    NO_PROXY,
     OcpJobSpec,
     OcpSettings,
     namespace_objects,
@@ -498,3 +500,93 @@ def test_every_resource_quantity_is_a_string():
             assert type(value) is str, f"{where}.{name} = {value!r} ({type(value).__name__})"
     gpu = bodies[1]["spec"]["template"]["spec"]["containers"][0]["resources"]
     assert gpu["requests"]["nvidia.com/gpu"] == gpu["limits"]["nvidia.com/gpu"] == "1"
+
+
+# ------------------------------------------------------------------ F17: setup's settings reach the pods
+
+#: Settings of a cluster with no internet: an image mirror, an internal index (no credentials:
+#: they render as plain env) and an egress proxy. Every host is ``.invalid``.
+MIRROR = ("registry.mirror.invalid/astral-sh/uv:python3.12-bookworm@sha256:"
+          "85d4cb1afa769a7338e095b927bee941cf5ec92266c7424b3f6c0f2748567248")
+INDEX = "https://pypi.mirror.invalid/simple/"
+PROXY = "http://proxy.mirror.invalid:3128"
+AIRGAPPED = OcpSettings(namespace="ns1", image=MIRROR,
+                        lab_spec="laboratory[openshift] @ file:///lab-wheel/lab.whl",
+                        storage_class="cephfs", index_url=INDEX, https_proxy=PROXY)
+
+
+def controller_env(items) -> dict[str, str]:
+    """The controller container's literal env, as its process reads it (the token is a
+    ``valueFrom`` of its Secret, not a setting)."""
+    [c] = by_kind(items, "Deployment", "lab-controller")[0]["spec"]["template"]["spec"]["containers"]
+    return {e["name"]: e["value"] for e in c["env"] if "value" in e}
+
+
+def container_env(job) -> dict[str, str]:
+    [c] = job["spec"]["template"]["spec"]["containers"]
+    return {e["name"]: e.get("value") for e in c["env"]}
+
+
+@pytest.mark.parametrize("given", [AIRGAPPED, S], ids=["mirror-index-proxy", "defaults"])
+def test_the_controller_reads_back_the_settings_setup_rendered(given: OcpSettings):
+    """F17 (live): set up with ``LAB_OCP_HTTPS_PROXY``, a job printing its env showed
+    ``HTTPS_PROXY None``. The controller builds every segment Job from ``OcpSettings.from_env`` in
+    its own pod, and its Deployment set none of the image/index/proxy variables -- so behind a
+    mirror, an internal index or a proxy the controller came up (its own install had them) and
+    every job pod got the public image, the public index and no proxy. Now the settings ``setup``
+    renders are exactly what the controller reads back; and a segment Job built from what it
+    read has setup's image, index and proxy."""
+    env = controller_env(namespace_objects(given, token="t", wrapper_source=""))
+    back = OcpSettings.from_env("ns1", environ=env)
+    for field in ("image", "index_url", "https_proxy", "lab_spec"):
+        assert getattr(back, field) == getattr(given, field), field
+    assert back == given  # and nothing else setup knew is lost on the way
+    assert env["LAB_OCP_IMAGE"] == given.image  # always: the resolved one, never left to a default
+
+    job = segment_job(SPEC, 1, 3600, CLOSE, None, back)
+    jenv = container_env(job)
+    assert job["spec"]["template"]["spec"]["containers"][0]["image"] == given.image
+    if given.index_url is None:
+        assert not {"LAB_OCP_INDEX_URL", "LAB_OCP_HTTPS_PROXY"} & set(env)
+        assert not {"UV_DEFAULT_INDEX", "HTTPS_PROXY", "NO_PROXY"} & set(jenv)
+    else:
+        assert jenv["UV_DEFAULT_INDEX"] == INDEX
+        assert jenv["HTTPS_PROXY"] == PROXY and jenv["NO_PROXY"] == NO_PROXY
+
+
+class _RecordingEnv(dict[str, str]):
+    """An environment that remembers every name read from it."""
+
+    def __init__(self, *args: Any, **kw: Any) -> None:
+        super().__init__(*args, **kw)
+        self.read: set[str] = set()
+
+    def get(self, key: str, default: Any = None) -> Any:  # type: ignore[override]
+        self.read.add(key)
+        return super().get(key, default)
+
+    def __getitem__(self, key: str) -> str:
+        self.read.add(key)
+        return super().__getitem__(key)
+
+    def __contains__(self, key: object) -> bool:
+        self.read.add(str(key))
+        return super().__contains__(key)
+
+
+def test_every_setting_the_controller_reads_from_its_env_is_carried_by_setup():
+    """Whatever ``OcpSettings.from_env`` reads -- found by watching it read, not from a list the
+    code keeps -- the controller's Deployment carries, with the value setup had: a setting added
+    later that setup does not render fails here, not on an air-gapped cluster."""
+    probe = _RecordingEnv()
+    OcpSettings.from_env("ns1", environ=probe)
+    read = probe.read
+    assert {"LAB_OCP_IMAGE", "LAB_OCP_INDEX_URL", "LAB_OCP_HTTPS_PROXY",
+            "LAB_OCP_LAB_SPEC"} <= read  # the watch works
+
+    laptop = _RecordingEnv({name: f"setting-{name.lower()}" for name in read})
+    given = OcpSettings.from_env("ns1", environ=laptop)
+    env = controller_env(namespace_objects(given, token="t", wrapper_source=""))
+    missing = sorted(name for name in read if env.get(name) != laptop[name])
+    assert not missing, f"set at setup, not carried to the controller: {missing}"
+    assert OcpSettings.from_env("ns1", environ=env) == given
