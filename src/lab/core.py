@@ -3369,8 +3369,24 @@ class Lab:
                 continue
             if mirrored and mirrored_out is not None:
                 mirrored_out.add(j)
+            if not mirrored and _unsettled_release(m):
+                m = self._settle_closing(m)
             out.append(m)
         return out
+
+    def _settle_closing(self, m: JobManifest) -> JobManifest:
+        """The closing read of an OpenShift job that finished during this wait with a GPU
+        release still ``in_progress``/``unknown``: the loop stopped polling it when it turned
+        terminal, so ask its backend once more -- bounded by the backend's own quiet window --
+        before the summary judges the release. Without this, a placeholder the controller
+        confirmed seconds later read as "not confirmed" once the other jobs in the wait outlived
+        its allowance (a false alarm on a clean finish). Best effort: any error keeps ``m``."""
+        try:
+            self._backend_for(m.backend.provisioner).status(m.job_id)
+            return self.manifest(m.job_id)
+        except Exception as e:  # noqa: BLE001 — the summary still answers from what it has
+            events.note("wait.final_release_refresh_failed", job_id=m.job_id, error=str(e))
+            return m
 
 
 def build_backend(name: str, *, home: Path, repo: Path) -> Backend:
@@ -3501,6 +3517,15 @@ def has_paid_teardown(m: JobManifest) -> bool:
 #: An ``in_progress`` GPU release with no ``expected_by`` is given this long from its time: the
 #: default 10-minute grace plus a minute.
 RELEASE_IN_PROGRESS_DEFAULT_S = 660.0
+
+
+def _unsettled_release(m: JobManifest) -> bool:
+    """A finished OpenShift job whose GPU release is still ``in_progress`` or ``unknown`` here."""
+    return (
+        m.openshift is not None
+        and m.status in _TERMINAL_STATES
+        and any(r.outcome in ("in_progress", "unknown") for r in m.openshift.gpu_release)
+    )
 
 
 def gpu_release_problems(m: JobManifest, *, at: datetime | None = None) -> list[dict[str, Any]]:

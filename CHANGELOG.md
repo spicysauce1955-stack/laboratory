@@ -71,7 +71,8 @@ with a **BREAKING** entry and an upgrade note.
   before it deletes the segment Job and records the release; a read in between now records that
   segment's release `in_progress`, and later status/wait reads take the controller's verdict and,
   once released, download the outputs again and mark them fetched (also for any finished job
-  left unmarked), at most once per quiet window.
+  left unmarked), at most once per quiet window. `lab wait`'s closing read settles such a release
+  too, so a multi-job wait never reports it "not confirmed" after the controller confirmed it.
 - **A segment Job the cluster refuses to create is no longer retried silently.** The refusal is the
   job's `waiting_reason` at once; a definitive one (an admission webhook, RBAC, an invalid object)
   on four consecutive ticks fails the job with it; a 5xx, no answer, throttling or a full quota

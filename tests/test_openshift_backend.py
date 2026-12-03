@@ -2268,3 +2268,47 @@ def test_a_cancelled_record_still_holding_its_segment_never_marks_the_fetch(tmp_
     fake.records[JID] = _record(JID, "cancelled", segments=1)
     b.status(JID)
     assert store.read_manifest(JID).openshift.outputs_fetched_at is not None
+
+
+# ------------------------------------------------------------------ Task 20 fix round 1
+
+JOB_B = "20261202-101600-d4e5f6"
+
+
+def test_a_sweep_wait_settles_a_placeholder_before_its_summary(tmp_path, monkeypatch, capsys):
+    """Review I1: `lab wait` drops a job from its polls once it is terminal, and its closing read
+    did not ask again -- so an F11 `in_progress` placeholder, confirmed by the controller seconds
+    later, became a false "GPU release not confirmed" once the other jobs ran past its allowance.
+    The closing read now settles a finished openshift job's unsettled release (bounded by the
+    quiet window); local/skypilot jobs are untouched."""
+    import lab.backends.openshift as ocp_backend
+
+    monkeypatch.setattr(ocp_backend, "_RELEASE_SLACK_S", 0.0)  # with grace 0: the allowance
+    store, fake, b = _seeded(tmp_path, _ocp_manifest(status=JobState.running))  # passes at once
+    store.create(_ocp_manifest(JOB_B, status=JobState.running))
+    fake.schedule = lambda timeout=None: {"schedule": {"grace_s": 0}}  # type: ignore[method-assign]
+    _between_saves(fake)
+    fake.records[JOB_B] = _record(JOB_B, "running", segments=1)
+    fake.job_files[JOB_B] = {"run/.lab_success": b""}
+    polls = {"b": 0}
+    real_record = fake.record
+
+    def record(job_id: str, *, timeout: float | None = None) -> dict[str, Any]:
+        if job_id == JOB_B:
+            polls["b"] += 1
+            if polls["b"] == 2:
+                _released_now(fake)  # the controller confirms the first job's release
+            if polls["b"] == 3:  # the second job finishes, well past the first's allowance
+                fake.records[JOB_B] = _record(JOB_B, "succeeded", exit_code=0, segments=1,
+                                              gpu_release=[{"segment": 1, "at": T0.isoformat(),
+                                                            "outcome": "confirmed"}])
+        return real_record(job_id, timeout=timeout)
+
+    fake.record = record  # type: ignore[method-assign]
+    lab = Lab(backend=b, repo=tmp_path, home=tmp_path / "runs")
+    summary = lab.wait_summary([JID, JOB_B], interval=0.01, timeout=10)
+    assert summary["all_terminal"]
+    jobs = {j["job_id"]: j for j in summary["jobs"]}
+    assert jobs[JID]["gpu_release_problems"] == [] and jobs[JOB_B]["gpu_release_problems"] == []
+    [rel] = store.read_manifest(JID).openshift.gpu_release
+    assert rel.outcome == "confirmed"
