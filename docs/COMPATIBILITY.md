@@ -109,6 +109,11 @@ upgrade note.
   `LAB_OCP_INDEX_URL`, `LAB_OCP_HTTPS_PROXY` or `LAB_OCP_LAB_SPEC` that carries credentials: a
   URL with `user@`/`user:password@` or a token-like query parameter (`token=`, `access_token=`,
   `password=`).
+  A segment the cluster can never run as specified (every node rejected only for its labels or an
+  untolerated taint, a request over a quota's hard limit, a LimitRange) now ends its job `failed`
+  after four consecutive ticks, `end_reason` beginning `can never start as specified` (free text);
+  capacity and a quota full only now still wait. Every segment pod mounts a memory-backed
+  `emptyDir` at `/dev/shm` (sized to its memory limit), and `--mount` refuses that path.
   A schedule the controller cannot read or parse is "unknown" on its HTTP API, never a 500: a
   job's record carries `next_window_at: null`, and `GET /v1/schedule` answers `schedule: null`
   with an additive `schedule_error` (masked, at most 300 characters; absent otherwise); `lab

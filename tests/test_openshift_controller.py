@@ -30,6 +30,7 @@ from lab.openshift.controller import (
     TickSummary,
     release,
     run_forever,
+    waiting_text,
 )
 from lab.openshift.gpus import FAMILY_PRODUCTS, GpuChoice
 from lab.openshift.kube import KPod, KubeError, PodIssue, job_phase, kjob_from
@@ -1510,7 +1511,9 @@ GPU_QUOTA = ('Error creating: pods "lab-myproj-20261202-090000-a1b2c3-s1-x7k2p" 
      "used 16Gi/16Gi"),
     (PodIssue("FailedCreate", 'Error creating: pods "p" is forbidden: exceeded quota: q, '
               "requested: pods=1, used: , limited: pods=0"),
-     "exceeded quota q: pods requested 1, used 0/0"),
+     "can never start as specified -- a request is over a quota's hard limit (lower --cpus/"
+     "--memory/--accelerators, or ask for more quota): exceeded quota q: pods requested 1, "
+     "used 0/0"),
     # a quota message in a shape we don't know: the raw text, cut
     (PodIssue("FailedCreate", "Error creating: exceeded quota: odd wording " + "x" * 400),
      ("Error creating: exceeded quota: odd wording " + "x" * 400)[:300]),
@@ -2975,3 +2978,256 @@ def test_an_unreadable_pod_list_keeps_todays_rule_past_the_expiry(w: World) -> N
     r = w.rec()
     assert r.state == JobState.failed and r.end_reason == "expired before finishing"
     assert w.kube.deleted == [name]
+
+
+# ------------------------------------------------------------------------------ C8: never schedulable
+
+AFFINITY = ("0/12 nodes are available: 4 node(s) didn't match Pod's node affinity/selector, 8 "
+            "node(s) had untolerated taint {node-role.kubernetes.io/infra: }. preemption: 0/12 "
+            "nodes are available: 12 Preemption is not helpful for scheduling.")
+ONLY_AFFINITY = ("0/12 nodes are available: 12 node(s) didn't match Pod's node affinity/selector."
+                 " preemption: 0/12 nodes are available: 12 Preemption is not helpful for "
+                 "scheduling.")
+GPU_TAINT = ("0/3 nodes are available: 3 node(s) had untolerated taint {dedicated: gpu}. "
+             "preemption: 0/3 nodes are available: 3 Preemption is not helpful for scheduling.")
+QUOTA_OVER_HARD = ('Error creating: pods "lab-myproj-x-s1-abcde" is forbidden: exceeded quota: '
+                   'gpu-quota, requested: requests.nvidia.com/gpu=8, used: '
+                   'requests.nvidia.com/gpu=0, limited: requests.nvidia.com/gpu=4')
+LIMIT_RANGE = ('Error creating: pods "lab-myproj-x-s1-abcde" is forbidden: [maximum cpu usage '
+               'per Container is 4, but limit is 8, maximum memory usage per Container is 16Gi, '
+               'but limit is 32Gi]')
+
+
+@pytest.mark.parametrize("message, kinds", [
+    (ONLY_AFFINITY, ["selector"]),
+    (AFFINITY, ["selector", "taint"]),
+    (GPU_TAINT, ["taint"]),
+    # the pre-1.25 wordings
+    ("0/3 nodes are available: 3 node(s) didn't match node selector.", ["selector"]),
+    ("0/3 nodes are available: 1 node(s) had taint {gpu: true}, that the pod didn't tolerate, 2 "
+     "node(s) didn't match Pod's node affinity.", ["selector", "taint"]),
+    # capacity -- the job waits (R36)
+    (NO_GPU, None),
+    ("0/5 nodes are available: 2 Insufficient cpu, 3 node(s) didn't match Pod's node "
+     "affinity/selector.", None),
+    ("0/5 nodes are available: 1 Too many pods, 4 node(s) didn't match Pod's node "
+     "affinity/selector.", None),
+    # a passing condition on a node that could take it: not ready, cordoned, draining
+    ("0/5 nodes are available: 1 node(s) had untolerated taint {node.kubernetes.io/not-ready: }, "
+     "4 node(s) didn't match Pod's node affinity/selector.", None),
+    ("0/5 nodes are available: 1 node(s) had untolerated taint "
+     "{node.kubernetes.io/unschedulable: }, 4 node(s) didn't match Pod's node affinity/selector.",
+     None),
+    ("0/5 nodes are available: 1 node(s) were unschedulable, 4 node(s) didn't match Pod's node "
+     "affinity/selector.", None),
+    ("0/5 nodes are available: 1 node(s) had untolerated taint {ToBeDeletedByClusterAutoscaler: "
+     "1700000000}, 4 node(s) didn't match Pod's node affinity/selector.", None),
+    # anything else, or no nodes at all (a pool scaled to zero): not ours to call
+    ("0/5 nodes are available: 5 node(s) had volume node affinity conflict.", None),
+    ("0/0 nodes are available: .", None),
+    ("no nodes available to schedule pods", None),
+    ("pod has unbound immediate PersistentVolumeClaims", None),
+])
+def test_a_scheduling_refusal_is_static_only_when_no_node_could_ever_take_the_pod(
+    message: str, kinds: list[str] | None,
+) -> None:
+    """C8 (final2 I4): every node rejected only for its labels or an untolerated taint is a
+    static fact; any node rejected for capacity, a passing condition, or a reason not known here
+    keeps the job waiting."""
+    from lab.openshift.kube import static_scheduling_refusal
+
+    assert static_scheduling_refusal(message) == kinds
+    assert static_scheduling_refusal('pods "lab-x-s1-abcde" ' + message) == kinds
+
+
+@pytest.mark.parametrize("message, kind", [
+    (QUOTA_OVER_HARD, "quota"),
+    ('exceeded quota: q, requested: limits.memory=32Gi, used: limits.memory=0, limited: '
+     'limits.memory=16Gi', "quota"),
+    ('exceeded quota: q, requested: limits.cpu=500m, used: limits.cpu=7600m, limited: '
+     'limits.cpu=8', None),  # only full now: it frees as other pods end (R36)
+    (GPU_QUOTA, None),  # requested 2, used 3, limited 4: full now
+    ('Error creating: pods "p" is forbidden: failed quota: storage: must specify '
+     'limits.ephemeral-storage,requests.ephemeral-storage', "quota_must_specify"),
+    (LIMIT_RANGE, "limitrange"),
+    ('pods "p" is forbidden: minimum cpu usage per Container is 2, but request is 1', "limitrange"),
+    ('pods "p" is forbidden: cpu max limit to request ratio per Container is 1, but provided '
+     'ratio is 2.000000', "limitrange"),
+    ('exceeded quota: q, requested: limits.cpu=lots, used: , limited: limits.cpu=8', None),
+    ("Error creating: pods is forbidden: unable to validate against any security context "
+     "constraint", None),
+])
+def test_an_admission_refusal_is_static_only_when_policy_can_never_admit_the_pod(
+    message: str, kind: str | None,
+) -> None:
+    from lab.openshift.kube import static_admission_refusal
+
+    assert static_admission_refusal(message) == kind
+    assert PodIssue("FailedCreate", message).definitive is (kind is not None)
+
+
+def test_a_scale_up_under_way_or_unknown_is_never_definitive() -> None:
+    assert PodIssue("Unschedulable", ONLY_AFFINITY).definitive
+    assert not PodIssue("Unschedulable", ONLY_AFFINITY, scale_up=True).definitive
+    assert not PodIssue("Unschedulable", ONLY_AFFINITY, scale_up=None).definitive
+    assert waiting_text(PodIssue("Unschedulable", NO_GPU, scale_up=True)) == (
+        NO_GPU + " (the cluster autoscaler is adding a node for it)")
+
+
+def test_real_pod_issue_asks_the_pods_events_about_a_scale_up(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A static refusal on a cluster that autoscales a GPU pool from zero is not the last word:
+    the autoscaler's ``TriggeredScaleUp`` on the pod says a node that fits is coming. Only a
+    static refusal costs that one extra read; an unreadable answer is unknown (never
+    definitive)."""
+    pending = SimpleNamespace(
+        metadata=SimpleNamespace(name="lab-p-x-s1-abcde"),
+        status=SimpleNamespace(phase="Pending", conditions=[SimpleNamespace(
+            type="PodScheduled", status="False", message=ONLY_AFFINITY, reason="Unschedulable")]))
+    replies: dict[str, Any] = {
+        "list_namespaced_pod": SimpleNamespace(items=[pending]),
+        "list_namespaced_event": SimpleNamespace(items=[SimpleNamespace(reason="FailedScheduling")]),
+    }
+    calls = _stub_kubernetes(monkeypatch, replies)
+    ops = kube_mod._RealKubeOps(object(), "ns1")
+    issue = ops.pod_issue("lab-p-x-s1")
+    assert issue == PodIssue("Unschedulable", ONLY_AFFINITY) and issue.definitive
+    assert calls[1] == ("list_namespaced_event", ("ns1",), {
+        "field_selector": "involvedObject.kind=Pod,involvedObject.name=lab-p-x-s1-abcde",
+        "_request_timeout": kube_mod.API_TIMEOUT})
+    replies["list_namespaced_event"] = SimpleNamespace(items=[
+        SimpleNamespace(reason="TriggeredScaleUp")])
+    issue = ops.pod_issue("lab-p-x-s1")
+    assert issue is not None and issue.scale_up is True and not issue.definitive
+    replies["list_namespaced_event"] = _ApiError(403, "Forbidden")
+    issue = ops.pod_issue("lab-p-x-s1")
+    assert issue is not None and issue.scale_up is None and not issue.definitive
+    calls.clear()
+    replies["list_namespaced_pod"] = SimpleNamespace(items=[SimpleNamespace(
+        metadata=pending.metadata, status=SimpleNamespace(phase="Pending", conditions=[
+            SimpleNamespace(type="PodScheduled", status="False", message=NO_GPU,
+                            reason="Unschedulable")]))])
+    assert ops.pod_issue("lab-p-x-s1") == PodIssue("Unschedulable", NO_GPU)
+    assert [c[0] for c in calls] == ["list_namespaced_pod"]  # capacity: no extra read
+
+
+def _never_fits_fails_on_the_fourth_tick(w: World, shown: str) -> None:
+    for n in (1, 2, 3):
+        s = w.tick(OPEN + timedelta(seconds=30 * n))
+        r = w.rec()
+        assert r.state == JobState.running and s.stopped == [], n
+        assert r.waiting_reason == shown[:300] and r.definitive_sightings == n
+    s = w.tick(OPEN + timedelta(seconds=120))
+    r = w.rec()
+    assert r.state == JobState.failed and s.finished == [JID] and s.stopped == [JID]
+    assert r.end_reason == shown[:300] and r.waiting_reason is None
+    assert releases(w.store) == [(1, "confirmed")]
+
+
+def test_a_pod_no_node_will_ever_take_fails_its_job_and_frees_the_cap(w: World) -> None:
+    """C8 (final2 I4): a GPU product label no node carries (``-SHARED``, MIG, NVL) left the
+    segment Pending every window -- holding its model's cap and, oldest, the head of that model's
+    queue -- until ``--expires`` (7 d). On four consecutive ticks it now fails, in the
+    scheduler's words with a hint, and a newer job of the same model starts."""
+    w.kube.configmaps["lab-schedule"] = sched_cm(caps="H100=1")
+    submit(w.store)
+    submit(w.store, JID2, minutes=5)
+    w.tick(OPEN)
+    name = seg_name(JID, 1)
+    assert w.rec(JID2).paused_reason == "gpu_cap"  # the head of the line holds the only GPU
+    w.kube.unschedulable(name, ONLY_AFFINITY)
+    shown = ("can never start as specified -- no node has the labels it needs (the GPU product "
+             "label? `oc get nodes -L nvidia.com/gpu.product`; LAB_OCP_POD_OVERRIDES): "
+             + ONLY_AFFINITY)
+    _never_fits_fails_on_the_fourth_tick(w, shown)
+    w.tick(OPEN + timedelta(seconds=120) + GRACE)  # its record (none will come) is waited for
+    w.tick(OPEN + timedelta(seconds=150) + GRACE)
+    assert w.rec(JID2).state == JobState.running and w.rec(JID2).active_job == seg_name(JID2, 1)
+
+
+def test_an_untolerated_taint_says_so(w: World) -> None:
+    submit(w.store)
+    w.tick(OPEN)
+    w.kube.unschedulable(seg_name(JID, 1), GPU_TAINT)
+    _never_fits_fails_on_the_fourth_tick(
+        w, "can never start as specified -- every node it may use has a taint it does not "
+           "tolerate (a toleration via LAB_OCP_POD_OVERRIDES): " + GPU_TAINT)
+
+
+@pytest.mark.parametrize("message, hint", [
+    (QUOTA_OVER_HARD, "a request is over a quota's hard limit"),
+    (LIMIT_RANGE, "a LimitRange forbids its size"),
+])
+def test_an_admission_that_will_never_admit_the_pod_fails_its_job(
+    w: World, message: str, hint: str,
+) -> None:
+    submit(w.store)
+    w.tick(OPEN)
+    w.kube.fail_pod_create(seg_name(JID, 1), message, OPEN)
+    w.tick(OPEN + timedelta(seconds=30))
+    r = w.rec()
+    assert r.waiting_reason is not None and r.waiting_reason.startswith(
+        f"can never start as specified -- {hint}")
+    for n in (2, 3):
+        w.tick(OPEN + timedelta(seconds=30 * n))
+    s = w.tick(OPEN + timedelta(seconds=120))
+    r = w.rec()
+    assert r.state == JobState.failed and s.finished == [JID]
+    assert r.end_reason is not None and hint in r.end_reason
+
+
+@pytest.mark.parametrize("issue", [
+    ("unschedulable", NO_GPU),
+    ("unschedulable", "0/5 nodes are available: 1 node(s) had untolerated taint "
+                      "{node.kubernetes.io/not-ready: }, 4 node(s) didn't match Pod's node "
+                      "affinity/selector."),
+    ("fail_pod_create", GPU_QUOTA),
+])
+def test_capacity_and_a_quota_full_now_keep_waiting(w: World, issue: tuple[str, str]) -> None:
+    """R36: Insufficient resources, a node under a passing condition, a quota that is full only
+    now -- the job waits, shown, never counted, for as long as it takes."""
+    submit(w.store)
+    w.tick(OPEN)
+    name = seg_name(JID, 1)
+    how, message = issue
+    if how == "unschedulable":
+        w.kube.unschedulable(name, message)
+    else:
+        w.kube.fail_pod_create(name, message, OPEN)
+    for n in range(1, 12):
+        w.tick(OPEN + timedelta(seconds=30 * n))
+        r = w.rec()
+        assert r.state == JobState.running and r.definitive_sightings == 0, n
+        assert r.waiting_reason and not r.waiting_reason.startswith("can never")
+
+
+def test_a_scale_up_keeps_the_job_waiting(w: World) -> None:
+    submit(w.store)
+    w.tick(OPEN)
+    name = seg_name(JID, 1)
+    w.kube.unschedulable(name, ONLY_AFFINITY)
+    w.kube.scaling_up.update(p.name for p in w.kube.pods[name])
+    for n in range(1, 8):
+        w.tick(OPEN + timedelta(seconds=30 * n))
+        r = w.rec()
+        assert r.state == JobState.running and r.definitive_sightings == 0
+        assert r.waiting_reason == ONLY_AFFINITY + " (the cluster autoscaler is adding a node for it)"
+
+
+def test_a_job_create_over_a_quotas_hard_limit_fails_on_the_fourth_tick(w: World) -> None:
+    """The Job create itself refused by a quota whose hard limit is below the request (a
+    ``count/jobs.batch`` of 0): no Job could ever be created. A quota only full now retries
+    (``test_a_passing_create_refusal_keeps_retrying_with_a_reason``)."""
+    submit(w.store)
+    w.kube.create_errors[JID] = KubeError(
+        403, 'jobs.batch "x" is forbidden: exceeded quota: jobs, requested: count/jobs.batch=1, '
+             'used: count/jobs.batch=0, limited: count/jobs.batch=0', reason="Forbidden")
+    shown = ("cannot create the segment Job: 403 Forbidden: a request is over a quota's hard "
+             "limit (lower --cpus/--memory/--accelerators, or ask for more quota): exceeded quota "
+             "jobs: count/jobs.batch requested 1, used 0/0")
+    for n in range(3):
+        w.tick(OPEN + timedelta(seconds=30 * n))
+        assert w.rec().waiting_reason == shown and w.rec().definitive_sightings == n + 1
+    w.tick(OPEN + timedelta(seconds=90))
+    assert w.rec().state == JobState.failed and w.rec().end_reason == shown

@@ -306,10 +306,30 @@ the controller (about two minutes: the kubelet's retry can lag a Secret created 
 submit; a restarted controller starts counting again) is failed so it does not hold GPUs until the
 close. A segment Job the cluster refuses to create shows as `cannot create the segment Job:
 <status> <reason>: <message>`; a definitive refusal (an admission webhook, RBAC, an invalid
-object) seen on four consecutive ticks fails the job with that reason, while a 5xx, no answer,
-throttling or a full quota (`... (retrying): exceeded quota ...`) is retried for as long as it
-lasts. `last_log_line` of a running job is read from the controller's log
-tail (best effort: `null` when the controller cannot answer).
+object, a request over a quota's hard limit) seen on four consecutive ticks fails the job with
+that reason, while a 5xx, no answer, throttling or a quota that is only full now (`...
+(retrying): exceeded quota ...`) is retried for as long as it lasts.
+
+**A pod the cluster can never run as specified fails the same way** -- four consecutive ticks,
+`waiting_reason` meanwhile, then `failed` with `can never start as specified -- <hint>: <the
+cluster's words>` and its GPUs and cap freed (otherwise it would hold its model's cap, and the
+head of that model's queue, every window until `--expires`):
+
+| The cluster says | Hint |
+|---|---|
+| every node rejected only for its labels (`didn't match Pod's node affinity/selector`) | the GPU product label: `oc get nodes -L nvidia.com/gpu.product`; time-slicing adds `-SHARED`, MIG relabels, `H100-NVL` is its own family -- pass the raw label in `--accelerators`, or `gpuProductLabelValues` in `LAB_OCP_POD_OVERRIDES` |
+| every node rejected only for a taint the pod does not tolerate | a toleration in `LAB_OCP_POD_OVERRIDES` |
+| a quota whose **hard** limit is below the request (`requested 8, used 0/4`) | lower `--cpus`/`--memory`/`--accelerators`, or ask for more quota |
+| a quota that requires a limit the lab does not set (`must specify limits.ephemeral-storage`) | ask for a LimitRange default |
+| a LimitRange's per-container/pod maximum, minimum or ratio | `oc get limitrange -o yaml`; set `--cpus`/`--memory` within it |
+
+What keeps a job waiting instead, for as long as it lasts (R36): a node rejected for capacity
+(`Insufficient nvidia.com/gpu`, `Too many pods`) -- even one, beside others that mismatch; a node
+under a passing condition (not ready, cordoned, under pressure, being drained by the autoscaler);
+a quota full only now; a refusal in a shape the lab does not recognise; and a scale-up under way:
+when the cluster autoscaler has said on the pod it is adding a node for it (`TriggeredScaleUp`),
+the reason says so and nothing is counted. `last_log_line` of a running job is read from the
+controller's log tail (best effort: `null` when the controller cannot answer).
 
 A segment's outcome comes from the record the in-pod wrapper appends to the shared volume. On an
 NFS-like volume (EFS, CephFS) that file can take up to a minute to show on the controller's node,

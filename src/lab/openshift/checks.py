@@ -13,7 +13,6 @@ into every later cache key -- two clusters (or namespaces) must not share a cach
 
 from __future__ import annotations
 
-import re
 import tomllib
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -27,6 +26,7 @@ from lab.models import ResourceRequest
 from lab.openshift import client as ocp
 from lab.openshift import gpus
 from lab.openshift.admin import SCHEDULE_CONFIGMAP
+from lab.openshift.kube import parse_quantity
 from lab.openshift.objects import k8s_memory, default_resources, parse_mount
 from lab.openshift.schedule import Schedule, schedule_from_configmap, usable_within
 
@@ -37,16 +37,6 @@ _MEM_QUOTA_KEYS = ("requests.memory", "memory")
 #: Object-count quotas a segment uses one of each of: (key, what it counts).
 _SLOT_QUOTA_KEYS = (("count/jobs.batch", "Job"), ("count/pods", "pod"), ("pods", "pod"))
 
-_UNITS = {"": 1.0, "m": 1e-3, "k": 1e3, "M": 1e6, "G": 1e9, "T": 1e12, "P": 1e15,
-          "Ki": 2.0**10, "Mi": 2.0**20, "Gi": 2.0**30, "Ti": 2.0**40, "Pi": 2.0**50}
-
-
-def parse_quantity(text: str) -> float:
-    """A Kubernetes quantity (``500m``, ``32Gi``, ``4``) as a float. Raises ``ValueError``."""
-    m = re.fullmatch(r"\s*([0-9]*\.?[0-9]+)\s*([A-Za-z]*)\s*", text)
-    if not m or m.group(2) not in _UNITS:
-        raise ValueError(f"unreadable quantity {text!r}")
-    return float(m.group(1)) * _UNITS[m.group(2)]
 
 
 def _conn(ctx: dict[str, Any]) -> ocp.Conn:

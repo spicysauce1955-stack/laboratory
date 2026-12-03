@@ -90,10 +90,14 @@ class PodIssue(NamedTuple):
     """Why a segment Job has no running pod, in the cluster's words (:meth:`KubeOps.pod_issue`).
 
     ``reason`` is ``Unschedulable``, ``FailedCreate``, or a container's waiting reason
-    (:data:`CONTAINER_WAITING_REASONS`); ``message`` is what the cluster said."""
+    (:data:`CONTAINER_WAITING_REASONS`); ``message`` is what the cluster said. ``scale_up``: the
+    cluster autoscaler has said it is adding a node for the pod (a ``TriggeredScaleUp`` Event),
+    so a scheduling refusal is not the last word."""
 
     reason: str
     message: str
+    #: ``None``: the pod's Events could not be read, so whether a scale-up is under way is unknown.
+    scale_up: bool | None = False
 
     @property
     def text(self) -> str:
@@ -105,12 +109,32 @@ class PodIssue(NamedTuple):
         return self.message
 
     @property
+    def never_fits(self) -> str | None:
+        """What makes this pod impossible as specified -- ``"selector"``/``"taint"`` (joined by
+        ``+``) for a scheduling refusal in which every node is rejected only for its labels or
+        an untolerated taint (:func:`static_scheduling_refusal`), ``"quota"``/``"limitrange"``/
+        ``"quota_must_specify"`` for an admission refusal (:func:`static_admission_refusal`) --
+        or ``None``: a condition that can pass (capacity in use, a node not ready, preemption,
+        a scale-up under way)."""
+        if self.reason in ("Unschedulable", "FailedScheduling"):
+            if self.scale_up is not False:
+                return None
+            kinds = static_scheduling_refusal(self.message)
+            return "+".join(kinds) if kinds else None
+        if self.reason == "FailedCreate":
+            return static_admission_refusal(self.message)
+        return None
+
+    @property
     def definitive(self) -> bool:
-        """A pod that cannot start as specified and will not by waiting (a Secret the job names
-        does not exist): it holds its GPUs for nothing until the window closes."""
-        return self.reason in DEFINITIVE_WAITING_REASONS
+        """A pod that cannot start as specified and will not by waiting: a Secret the job names
+        does not exist; no node will ever take it (:attr:`never_fits`); admission will never let
+        it be created. It holds its model's cap (and, scheduled, its GPUs) for nothing."""
+        return self.reason in DEFINITIVE_WAITING_REASONS or self.never_fits is not None
 
 
+#: The cluster autoscaler's Event on a pod it is adding a node for.
+SCALE_UP_EVENT = "TriggeredScaleUp"
 #: Container waiting reasons that keep a *scheduled* pod -- holding its GPUs -- from running.
 CONTAINER_WAITING_REASONS = frozenset(
     {"ImagePullBackOff", "ErrImagePull", "CreateContainerConfigError", "CreateContainerError"}
@@ -118,6 +142,118 @@ CONTAINER_WAITING_REASONS = frozenset(
 #: The ones that are the job's own mistake, not a passing condition: an image pull can recover (a
 #: registry blip), a missing Secret or ConfigMap reference does not.
 DEFINITIVE_WAITING_REASONS = frozenset({"CreateContainerConfigError"})
+
+# The scheduler's ``PodScheduled=False`` / ``FailedScheduling`` message: ``0/N nodes are
+# available: <count> <why>, <count> <why>. preemption: ...`` -- each ``why`` one filter's verdict
+# on that many nodes. Only the part before ``preemption:`` says why the nodes refused.
+_SCHED_HEAD = re.compile(r"(?s)\b0/(?P<nodes>\d+) nodes are available:\s*(?P<why>.*)")
+_SCHED_SPLIT = re.compile(r",\s*(?=\d+\s)")
+_SCHED_SELECTOR = re.compile(r"\d+ node\(s\) didn't match (?:Pod's |pod's )?node "
+                             r"(?:affinity/selector|selector|affinity)\.?$")
+_SCHED_TAINT = re.compile(r"\d+ node\(s\) had (?:untolerated taint\(?s?\)?|taint) "
+                          r"\{(?P<key>[^:}]*)")
+#: Taints a node carries while a condition lasts (not ready, cordoned, under pressure, being
+#: drained by the autoscaler): a pod refused for one of them can be placed once it clears.
+_PASSING_TAINT_PREFIXES = ("node.kubernetes.io/", "node.cloudprovider.kubernetes.io/",
+                           "node.cluster.x-k8s.io/", "node.openshift.io/")
+_PASSING_TAINTS = frozenset({"ToBeDeletedByClusterAutoscaler",
+                             "DeletionCandidateOfClusterAutoscaler"})
+
+
+def static_scheduling_refusal(message: str) -> list[str] | None:
+    """``["selector"]``, ``["taint"]`` or both when the scheduler rejected *every* node only for
+    its labels (node affinity / selector) or for a taint the pod does not tolerate -- a static
+    fact no amount of waiting changes -- else ``None``: any node rejected for capacity
+    (``Insufficient ...``, ``Too many pods``), for a passing condition (a not-ready, cordoned or
+    draining node's taint, ``were unschedulable``), for anything this does not recognise, or a
+    message in another shape. Errs towards ``None``: that only keeps the job waiting."""
+    m = _SCHED_HEAD.search(message)
+    if m is None or int(m["nodes"]) == 0:
+        return None
+    why = m["why"].split("preemption:", 1)[0].strip().rstrip(".").strip()
+    kinds: set[str] = set()
+    for part in filter(None, (p.strip() for p in _SCHED_SPLIT.split(why))):
+        if _SCHED_SELECTOR.match(part):
+            kinds.add("selector")
+            continue
+        taint = _SCHED_TAINT.match(part)
+        if taint is None:
+            return None
+        key = taint["key"].strip()
+        if key in _PASSING_TAINTS or key.startswith(_PASSING_TAINT_PREFIXES):
+            return None
+        kinds.add("taint")
+    return sorted(kinds) or None
+
+
+# The quota admission plugin's refusal (``exceeded quota: NAME, requested: R=X[,...], used:
+# R=Y[,...], limited: R=Z[,...]``) and a quota that tracks a resource the pod does not set.
+_QUOTA_REFUSAL = re.compile(r"exceeded quota: (?P<name>[^,\s]+), requested: (?P<requested>\S+), "
+                            r"used: (?P<used>\S*), limited: (?P<limited>\S+)")
+_QUOTA_MUST_SPECIFY = re.compile(r"failed quota: [^:\s]+: must specify ")
+# The LimitRanger admission plugin's refusal: ``maximum cpu usage per Container is 4, but limit
+# is 8``, ``minimum memory usage per Pod is ...``, ``cpu max limit to request ratio per ...``.
+_LIMIT_RANGE = re.compile(r"(?:maximum|minimum) \S+ usage per (?:Container|Pod) is "
+                          r"|max limit to request ratio per (?:Container|Pod) is ")
+
+_QUANTITY = re.compile(r"\s*([0-9]*\.?[0-9]+)\s*([A-Za-z]*)\s*")
+_QUANTITY_UNITS = {"": 1.0, "m": 1e-3, "k": 1e3, "M": 1e6, "G": 1e9, "T": 1e12, "P": 1e15,
+                   "E": 1e18, "Ki": 2.0**10, "Mi": 2.0**20, "Gi": 2.0**30, "Ti": 2.0**40,
+                   "Pi": 2.0**50, "Ei": 2.0**60}
+
+
+def parse_quantity(text: str) -> float:
+    """A Kubernetes quantity (``500m``, ``32Gi``, ``4``) as a float. Raises ``ValueError``."""
+    m = _QUANTITY.fullmatch(text)
+    if not m or m.group(2) not in _QUANTITY_UNITS:
+        raise ValueError(f"unreadable quantity {text!r}")
+    return float(m.group(1)) * _QUANTITY_UNITS[m.group(2)]
+
+
+def _quota_items(text: str) -> dict[str, str] | None:
+    out: dict[str, str] = {}
+    for item in filter(None, text.split(",")):
+        key, sep, value = item.partition("=")
+        if not sep or not key:
+            return None
+        out[key] = value
+    return out
+
+
+def quota_over_hard(message: str) -> list[str] | None:
+    """The resources a quota refusal says were requested *above the quota's hard limit* --
+    ``limited``, not what is in use -- so the pod can never fit while that quota stands; ``None``
+    when none was (the quota is merely full now: it frees as other pods end) or ``message`` is
+    not such a refusal in a shape this reads."""
+    m = _QUOTA_REFUSAL.search(message)
+    if m is None:
+        return None
+    requested, limited = _quota_items(m["requested"]), _quota_items(m["limited"])
+    if not requested or limited is None:
+        return None
+    over: list[str] = []
+    for res, asked in requested.items():
+        try:
+            if res in limited and parse_quantity(asked) > parse_quantity(limited[res]):
+                over.append(res)
+        except ValueError:
+            return None
+    return over or None
+
+
+def static_admission_refusal(message: str) -> str | None:
+    """``"quota"`` (a request over a quota's hard limit, :func:`quota_over_hard`),
+    ``"quota_must_specify"`` (a quota tracking a resource the pod does not set: ``must specify
+    limits.ephemeral-storage``) or ``"limitrange"`` (a LimitRange's per-Container/Pod minimum,
+    maximum or ratio) for a create refusal that will be repeated for as long as the namespace's
+    policy stands; ``None`` for anything else, a quota that is only full now included."""
+    if quota_over_hard(message):
+        return "quota"
+    if _QUOTA_MUST_SPECIFY.search(message):
+        return "quota_must_specify"
+    if _LIMIT_RANGE.search(message):
+        return "limitrange"
+    return None
 
 
 @dataclass(frozen=True)
@@ -825,7 +961,25 @@ class _RealKubeOps:
             pods = core.list_namespaced_pod(self.ns, label_selector=f"job-name={job_name}",
                                             _request_timeout=API_TIMEOUT).items
             if pods:
-                return next((i for p in pods if (i := pending_pod_issue(p))), None)
+                found = next(((p, i) for p in pods if (i := pending_pod_issue(p))), None)
+                if found is None:
+                    return None
+                pod, issue = found
+                if issue.never_fits is not None and issue.reason == "Unschedulable":
+                    # Every node refuses it as it is -- unless the autoscaler is adding one that
+                    # will not (a GPU pool scaled to zero): it says so on the pod. Unreadable:
+                    # unknown, which is never definitive.
+                    try:
+                        pod_events = core.list_namespaced_event(
+                            self.ns, field_selector="involvedObject.kind=Pod,"
+                            f"involvedObject.name={pod.metadata.name}",
+                            _request_timeout=API_TIMEOUT).items
+                    except Exception:  # noqa: BLE001
+                        return issue._replace(scale_up=None)
+                    if any(getattr(e, "reason", None) == SCALE_UP_EVENT
+                           for e in pod_events or []):
+                        issue = issue._replace(scale_up=True)
+                return issue
             events = core.list_namespaced_event(
                 self.ns,
                 field_selector=f"involvedObject.kind=Job,involvedObject.name={job_name}",

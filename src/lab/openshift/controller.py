@@ -18,7 +18,12 @@ A tick:
    that does not exist) on :data:`DEFINITIVE_SIGHTINGS` consecutive ticks of this controller
    (~2 min, which rides out the kubelet's retry lag for a Secret created just after the submit)
    is stopped and its job failed with that reason: it would hold its GPUs for nothing until the
-   window closes. A segment Job the API server refuses to create says so the same way
+   window closes. So is one the cluster can *never* run as specified (:data:`NEVER_FITS`):
+   every node refuses it only for its labels or an untolerated taint (no node rejected for
+   capacity, none under a passing condition, no autoscaler scale-up under way), a quota whose
+   hard limit is below the request, a LimitRange -- each would otherwise hold its model's cap,
+   and the head of that model's queue, until ``--expires``. A pod that waits for capacity, or
+   for a quota that is only full now, keeps waiting (R36). A segment Job the API server refuses to create says so the same way
    (``cannot create the segment Job: ...``); a definitive refusal (an admission webhook, RBAC, an
    invalid object, a request the client itself will not send) on as many consecutive ticks fails
    the job, anything passing is retried;
@@ -100,6 +105,7 @@ from lab.openshift.decide import Finish, JobView, Start, Stop, decide
 from lab.openshift.kube import (
     CANCEL_CONFIGMAP,
     CONTAINER_WAITING_REASONS,
+    quota_over_hard,
     JobPhase,
     KJob,
     KPod,
@@ -155,6 +161,23 @@ CREATE_REFUSED = "cannot create the segment Job"
 #: Create refusals that pass: throttling, a timeout, and 401 (the controller's own token, not the
 #: job's doing). A 409 is not a refusal: the Job exists (adopted).
 _PASSING_CREATE_4XX = frozenset({401, 408, 429})
+#: ``waiting_reason`` (and, on the fourth sighting, ``end_reason``) of a segment the cluster can
+#: never run as specified (:attr:`PodIssue.never_fits`): followed by a hint and its own words.
+NEVER_FITS = "can never start as specified"
+#: The hint for each :attr:`PodIssue.never_fits` kind -- short: the cluster's message follows,
+#: and the whole is cut at :data:`WAITING_REASON_MAX`.
+NEVER_FITS_HINTS = {
+    "selector": "no node has the labels it needs (the GPU product label? `oc get nodes -L "
+                "nvidia.com/gpu.product`; LAB_OCP_POD_OVERRIDES)",
+    "taint": "every node it may use has a taint it does not tolerate (a toleration via "
+             "LAB_OCP_POD_OVERRIDES)",
+    "quota": "a request is over a quota's hard limit (lower --cpus/--memory/--accelerators, or "
+             "ask for more quota)",
+    "quota_must_specify": "a quota needs a limit the lab does not set (ask the admins for a "
+                          "LimitRange default)",
+    "limitrange": "a LimitRange forbids its size (`oc get limitrange -o yaml`; set "
+                  "--cpus/--memory within it)",
+}
 
 
 # ---------------------------------------------------------------- release
@@ -920,9 +943,13 @@ class Controller:
         else:
             what = f"{exc.status} {exc.reason}".strip() if exc.status is not None else "no answer"
         quota = None if exc.invalid else _quota_summary(exc.message)
+        # A quota that is full *now* passes; one whose hard limit is below the request does not.
+        over_hard = quota is not None and bool(quota_over_hard(exc.message))
         definitive = exc.invalid or (exc.status is not None and 400 <= exc.status < 500
-                                     and exc.status not in _PASSING_CREATE_4XX and quota is None)
-        text = f"{CREATE_REFUSED}: {what}: {exc.message}"
+                                     and exc.status not in _PASSING_CREATE_4XX
+                                     and (quota is None or over_hard))
+        text = (f"{CREATE_REFUSED}: {what}: {NEVER_FITS_HINTS['quota']}: {quota}" if over_hard
+                else f"{CREATE_REFUSED}: {what}: {exc.message}")
         t.out.errors.append(f"{rec.job_id}: {text}")
         t.create_refused.add(rec.job_id)
         if not definitive:
@@ -995,8 +1022,9 @@ class Controller:
             _clear_waiting(rec)
             rec.waiting_reason = text
             return
+        same = NEVER_FITS if issue.never_fits is not None else f"{issue.reason}: "
         consecutive = (
-            previous is not None and previous.startswith(f"{issue.reason}: ")
+            previous is not None and previous.startswith(same)
             and last is not None and t.prev_tick_at is not None and last == t.prev_tick_at
         )
         rec.definitive_sightings = rec.definitive_sightings + 1 if consecutive else 1
@@ -1129,15 +1157,23 @@ def waiting_text(issue: PodIssue) -> str:
     * a scheduling message (``Unschedulable``/``FailedScheduling``) -> the scheduler's message
       without its ``pods "<name>"`` prefix;
     * a container's wait -> ``<Reason>: <message>`` (:attr:`PodIssue.text`);
-    * anything else -> the cluster's message as it is."""
+    * anything else -> the cluster's message as it is.
+
+    A pod that can never start as specified (:attr:`PodIssue.never_fits`) reads
+    ``can never start as specified -- <hint>: <the above>``; a scheduling refusal the cluster
+    autoscaler is acting on says so."""
     if issue.reason in CONTAINER_WAITING_REASONS:
         return issue.text[:WAITING_REASON_MAX]
     quota = _quota_summary(issue.message)
-    if quota is not None:
-        return quota[:WAITING_REASON_MAX]
-    text = issue.text
+    text = quota if quota is not None else issue.text
     if issue.reason in ("Unschedulable", "FailedScheduling"):
         text = _POD_PREFIX.sub("", text, count=1) or text
+    never = issue.never_fits
+    if never is not None:
+        hints = "; ".join(NEVER_FITS_HINTS.get(k, k) for k in never.split("+"))
+        text = f"{NEVER_FITS} -- {hints}: {text}"
+    elif issue.scale_up is True:
+        text = f"{text} (the cluster autoscaler is adding a node for it)"
     return text[:WAITING_REASON_MAX]
 
 

@@ -269,6 +269,18 @@ with a **BREAKING** entry and an upgrade note.
   a job could not fix it. Every segment pod now mounts an `emptyDir` (`medium: Memory`,
   `sizeLimit` = the pod's memory limit) at `/dev/shm`; its pages count against `--memory`.
   `--mount` refuses `/dev/shm`.
+- **A segment the cluster can never run fails instead of holding its model's cap until
+  `--expires`** (second final review, I4). A GPU product label no node carries (time-slicing's
+  `-SHARED`, MIG, `H100-NVL`), a taint the pod does not tolerate, a LimitRange below the request,
+  a quota whose hard limit is below it: the pod stayed Pending every window, counted toward its
+  model's cap and, being oldest, held the head of that model's queue for up to seven days. These
+  are now definitive under the existing rule (four consecutive ticks, `waiting_reason`
+  meanwhile): a scheduling refusal in which every node is rejected only for its labels or an
+  untolerated taint (not a passing node condition, not when the autoscaler has said
+  `TriggeredScaleUp` on the pod), a quota refusal whose request exceeds the quota's hard limit
+  (on the pod or on the Job's own create), a quota that requires a limit the lab does not set,
+  and a LimitRange refusal. The job fails with `can never start as specified -- <hint>: <the
+  cluster's words>`. Capacity (`Insufficient ...`) and a quota full only now keep waiting (R36).
 
 ## v0.13.0 — 2026-11-19
 
