@@ -172,6 +172,11 @@ uv run lab openshift window set "<ranges>" --tz <IANA> --gpus H100=4[,A100=2] [-
 uv run lab openshift window show      # the stored windows, open now?, GPUs in use
 ```
 
+`window show` reads `lab-schedule` itself, and also asks the controller: when the controller
+cannot read or parse the schedule (its API calls failing, or an older controller), its JSON
+carries the controller's `schedule_error` (masked) and stderr warns -- that controller starts and
+stops nothing until it can, however good the schedule looks from the laptop.
+
 - **A range belongs to the day it starts on.** "Weeknights plus all weekend", running into Monday
   morning, is `sun,mon-fri 20:00-08:00, sat,sun 00:00-24:00` (Sunday night's 20:00-08:00 ends
   Monday). `00:00-24:00` is all day. Windows follow DST in `--tz`.

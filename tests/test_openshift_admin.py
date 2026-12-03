@@ -286,6 +286,51 @@ def test_window_show_reads_the_configmap_and_the_controller() -> None:
     assert shown["next_open"] == "2026-12-02T20:00:00+00:00"
     down = admin.show_window(ops, NS, FakeSchedClient(None, fail=True), now=lambda: NOW)
     assert down["gpus_in_use"] is None and down["schedule"]["tz"] == "UTC"
+    assert shown["schedule_error"] is None and down["schedule_error"] is None
+
+
+class _UnreadableSchedule:
+    """A controller at this version whose own read of the schedule fails (F19's 200 + error)."""
+
+    def __init__(self, error: str) -> None:
+        self.error = error
+
+    def schedule(self) -> dict[str, Any]:
+        return {"schedule": None, "schedule_error": self.error, "open": None,
+                "next_open": None, "gpus_in_use": {"H100": 1}}
+
+    def healthz(self) -> dict[str, Any]:
+        return {"ok": True}
+
+
+def test_window_show_says_when_the_controller_cannot_use_the_schedule(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """Task 27 M5: the laptop reads a good lab-schedule, but the controller cannot (its API
+    calls failing, or an older controller's parser): `window show` used to print the schedule
+    as if all were well. It now carries the controller's `schedule_error` (masked again) and
+    warns on stderr -- the controller starts and stops nothing meanwhile."""
+    secret = "ghp_" + "A1b2C3d4" * 5
+    error = (f"schedule unreadable: Unable to connect to proxy http://bob:{secret}@proxy.invalid "
+             "(403)")
+    ops = FakeAdminOps()
+    admin.set_window(ops, NS, ranges="20:00-08:00", tz="UTC", gpus="H100=4", now=lambda: NOW)
+    shown = admin.show_window(ops, NS, _UnreadableSchedule(error), now=lambda: NOW)
+    assert shown["schedule"]["tz"] == "UTC" and shown["gpus_in_use"] == {"H100": 1}
+    assert shown["schedule_error"].startswith("schedule unreadable: Unable to connect to proxy")
+    assert secret not in shown["schedule_error"]
+
+    monkeypatch.setattr(cli, "_ocp_target", lambda ns: ("ocp", NS))
+    monkeypatch.setattr(cli, "_ocp_cluster", lambda ctx: "api.cluster.invalid:6443")
+    monkeypatch.setattr(cli, "_ocp_ops", lambda ns, ctx: ops)
+    monkeypatch.setattr(cli, "_ocp_controller_client",
+                        lambda ns, ctx: _UnreadableSchedule(error))
+    res = CliRunner().invoke(cli.app, ["openshift", "window", "show"])
+    assert res.exit_code == 0, res.output
+    assert json.loads(res.stdout)["schedule_error"] == shown["schedule_error"]
+    [warning] = [line for line in res.stderr.splitlines() if line.startswith("warning:")]
+    assert warning.startswith("warning: the controller cannot use the schedule: schedule "
+                              "unreadable: Unable to connect to proxy")
+    assert "starts and stops nothing" in warning and secret not in res.output
 
 
 class FakeListClient:

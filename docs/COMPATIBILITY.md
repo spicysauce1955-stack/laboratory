@@ -99,7 +99,9 @@ upgrade note.
   `hosts: [{host, reachable, detail}]`; without it the reply is `{index, detail}` as before.
   A schedule the controller cannot read or parse is "unknown" on its HTTP API, never a 500: a
   job's record carries `next_window_at: null`, and `GET /v1/schedule` answers `schedule: null`
-  with an additive `schedule_error` (masked, at most 300 characters; absent otherwise).
+  with an additive `schedule_error` (masked, at most 300 characters; absent otherwise); `lab
+  openshift window show` repeats it as an additive `schedule_error` (`null` when the controller
+  reads the schedule, or does not answer) and warns on stderr.
   `OpenShiftRuntime.context` / `api_host` (additive, `null` on older manifests) record the
   kubeconfig context and API host a job was submitted through; that job's `status`, `logs`,
   `metrics`, `fetch` and `cancel` use them, and refuse (an error naming both hosts) when the

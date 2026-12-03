@@ -237,7 +237,9 @@ with a **BREAKING** entry and an upgrade note.
   (`controller_problem`) that name the cause. A schedule that cannot be read or parsed is now
   "unknown": the record answers 200 with `next_window_at: null` and its usual fields, and
   `GET /v1/schedule` answers 200 with `schedule: null` plus an additive `schedule_error` (masked,
-  at most 300 characters) instead of a 500 too.
+  at most 300 characters) instead of a 500 too. `lab openshift window show`, which reads the
+  ConfigMap itself, now repeats that `schedule_error` (additive; `null` otherwise) and warns on
+  stderr: a schedule the laptop reads fine is no use while the controller cannot.
 
 ## v0.13.0 — 2026-11-19
 

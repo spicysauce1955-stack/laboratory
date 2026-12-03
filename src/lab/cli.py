@@ -2356,7 +2356,7 @@ def openshift_window_set(
 @openshift_window_app.command(name="show")
 def openshift_window_show() -> None:
     """Show the windows, whether one is open now, and the GPUs in use (when the controller
-    answers)."""
+    answers) -- and `schedule_error` when the controller cannot read or parse them."""
     from lab.openshift import admin
 
     try:
@@ -2372,6 +2372,11 @@ def openshift_window_show() -> None:
         _emit({"error": str(e)})
         _fail(2, e)
     _emit(report)
+    if report.get("schedule_error"):
+        typer.echo(f"warning: the controller cannot use the schedule: {report['schedule_error']} "
+                   "-- it starts and stops nothing until it can (a controller older than this "
+                   "lab: re-run `lab openshift setup`; else `lab doctor --cloud openshift`, "
+                   "`oc logs deploy/lab-controller`)", err=True)
 
 
 @openshift_app.command(name="controller")

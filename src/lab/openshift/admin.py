@@ -644,7 +644,10 @@ def show_window(
     now: Callable[[], datetime] = lambda: datetime.now(UTC),
 ) -> dict[str, Any]:
     """The schedule from its ConfigMap, plus ``gpus_in_use`` from the controller when it
-    answers (``None`` otherwise: the ConfigMap is the truth, the controller a bonus)."""
+    answers (``None`` otherwise: the ConfigMap is the truth, the controller a bonus), and
+    ``schedule_error``: why the *controller* cannot read or parse the schedule (F19's
+    ``schedule_error``, masked; ``None`` when it can, or does not answer). The controller then
+    starts and stops nothing, however good the ConfigMap looks from here (Task 27 M5)."""
     from lab.openshift.schedule import schedule_from_configmap
 
     data = api.read_configmap(SCHEDULE_CONFIGMAP)
@@ -659,14 +662,20 @@ def show_window(
     else:
         out = _report(sched, now())
     out["namespace"] = namespace
-    in_use: Any = None
+    reply: dict[str, Any] = {}
     if client is not None:
         try:
-            in_use = (client.schedule() or {}).get("gpus_in_use")
+            reply = client.schedule() or {}
         except LabError:
-            in_use = None
-    out["gpus_in_use"] = in_use
+            reply = {}
+    out["gpus_in_use"] = reply.get("gpus_in_use")
+    error = reply.get("schedule_error")
+    out["schedule_error"] = _masked(str(error), SCHEDULE_ERROR_SHOWN) if error else None
     return out
+
+
+#: How much of the controller's ``schedule_error`` ``window show`` repeats (its own cap).
+SCHEDULE_ERROR_SHOWN = 300
 
 
 # ---------------------------------------------------------------- controller
