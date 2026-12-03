@@ -324,6 +324,13 @@ with a **BREAKING** entry and an upgrade note.
   machine-global context switch in between cannot check one cluster and submit to another (M9).
   `lab openshift setup` re-run without `--storage-class` takes the existing `lab-data` claim's
   class instead of refusing when the cluster default is not ReadWriteMany (M12).
+  An adopted segment (its create reply lost; more reachable since every create carries a 30 s
+  read timeout) takes its close and deadline from the Job it adopts -- its `LAB_WINDOW_CLOSE_AT`
+  and its creation time plus `activeDeadlineSeconds` -- instead of none, so `window set` sees it,
+  its release allowance is capped by the close and a TTL-deleted Job reads as its deadline, not a
+  lost pod (M5). The controller's first-release waits share one budget per tick (20 s): at a
+  close with many segments still saving, every delete is issued in the same tick instead of up to
+  10 s apart, one after another (M6); a release cut short reads in progress and is retried.
 
 ## v0.13.0 — 2026-11-19
 

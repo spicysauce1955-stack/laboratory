@@ -3324,3 +3324,77 @@ def test_kjob_from_reads_a_suspended_job() -> None:
     cond = SimpleNamespace(type="Suspended", status="True", reason="JobSuspended")
     assert kjob_from(job(None, [cond])).suspended is True  # type: ignore[union-attr]
     assert kjob_from(job(True)).phase == "pending"  # type: ignore[union-attr]
+
+
+# ------------------------------------------------------------------------------ M5, M6
+
+
+def test_an_adopted_segment_keeps_the_close_and_deadline_it_was_created_with(w: World) -> None:
+    """final2 M5: adoption (a create whose reply was lost) left the segment without a close or a
+    deadline -- no ``segments_past_new_close``, no deadline evidence, an uncapped release
+    allowance. They come from the adopted Job itself now."""
+    submit(w.store)
+    real_write = w.store.write_record
+
+    def killed_after_create(rec: Any) -> None:
+        if rec.active_job:
+            raise OSError("controller killed")
+        real_write(rec)
+
+    w.store.write_record = killed_after_create  # type: ignore[method-assign]
+    w.tick(OPEN)
+    [created] = w.kube.created
+    name = seg_name(JID, 1)
+    w.kube.jobs[name].created_at = OPEN
+    w.store.write_record = real_write  # type: ignore[method-assign]
+    w.tick(OPEN + timedelta(seconds=30))
+    r = w.rec()
+    assert r.active_job == name
+    assert r.active_close_at == CLOSE
+    assert r.active_deadline_at == OPEN + timedelta(seconds=created["spec"]["activeDeadlineSeconds"])
+    assert r.active_deadline_at == STOP_AT  # close - grace, as at a normal start
+
+
+def test_kjob_from_reads_what_the_job_was_created_with() -> None:
+    job = SimpleNamespace(
+        metadata=SimpleNamespace(name="lab-p-x-s1", uid="u1", creation_timestamp=OPEN,
+                                 labels={"lab-job-id": JID, "lab-segment": "1"}),
+        spec=SimpleNamespace(suspend=None, active_deadline_seconds=3600, template=SimpleNamespace(
+            spec=SimpleNamespace(containers=[SimpleNamespace(name="run", env=[
+                SimpleNamespace(name="LAB_JOB_ID", value=JID),
+                SimpleNamespace(name="LAB_WINDOW_CLOSE_AT", value=CLOSE.isoformat())])]))),
+        status=SimpleNamespace(conditions=None, ready=0))
+    k = kjob_from(job)
+    assert k is not None and (k.created_at, k.deadline_s, k.close_at) == (OPEN, 3600, CLOSE)
+    bare = SimpleNamespace(metadata=job.metadata, spec=None, status=job.status)
+    k = kjob_from(bare)
+    assert k is not None and (k.deadline_s, k.close_at) == (None, None)
+
+
+def test_first_release_waits_share_one_budget_per_tick(tmp_path: Path) -> None:
+    """final2 M6: every first release waited up to 10 s, one after another: at a close with N
+    segments still saving, the last delete went out about N x 10 s late. The waits now share one
+    budget per tick; past it every remaining delete is still issued in the same tick, without
+    waiting, and its release -- unknown inside its grace -- is retried next tick."""
+    clock = [0.0]
+    slept: list[float] = []
+
+    def sleep(sec: float) -> None:
+        slept.append(sec)
+        clock[0] += sec
+
+    kube = FakeKube(configmaps={"lab-schedule": sched_cm(caps="H100=4"), "lab-cancel": {}})
+    w = make_world(tmp_path, kube, release_wait_s=10.0, release_poll_s=5.0,
+                   monotonic=lambda: clock[0], sleep=sleep)
+    jids = [JID, JID2, JID3]
+    for i, jid in enumerate(jids):
+        submit(w.store, jid, minutes=i)
+    w.tick(OPEN)
+    for jid in jids:
+        w.kube.set_phase(seg_name(jid, 1), "running")
+        w.kube.linger(seg_name(jid, 1))  # each pod saves inside its grace
+    s = w.tick(STOP_AT)
+    assert sorted(s.stopped) == sorted(jids)
+    assert sorted(w.kube.deleted) == sorted(seg_name(j, 1) for j in jids)  # all in this tick
+    assert sum(slept) == pytest.approx(c := 20.0) and c == w.c.release_budget_s
+    assert all(releases(w.store, j) == [] for j in jids)  # in progress, not a problem yet

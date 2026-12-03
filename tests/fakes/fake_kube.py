@@ -37,6 +37,17 @@ from lab.openshift.kube import (
 from lab.openshift.objects import CONFIG_HASH_ANNOTATION, CONTROLLER_CONTAINER
 
 
+def _close_of(manifest: dict[str, Any]) -> datetime | None:
+    """``LAB_WINDOW_CLOSE_AT`` of a segment manifest's ``run`` container (like the real one)."""
+    containers = (manifest.get("spec", {}).get("template", {}).get("spec", {})
+                  .get("containers") or [])
+    for c in containers:
+        for e in c.get("env") or []:
+            if c.get("name") == "run" and e.get("name") == "LAB_WINDOW_CLOSE_AT":
+                return datetime.fromisoformat(e["value"])
+    return None
+
+
 @dataclass
 class FakeJob:
     manifest: dict[str, Any]
@@ -44,6 +55,7 @@ class FakeJob:
     deleting: bool = False
     uid: str = ""
     suspended: bool = False  # an admission controller (Kueue) holds it: no pod
+    created_at: datetime | None = None  # its creationTimestamp, when a test sets one
 
     @property
     def labels(self) -> dict[str, str]:
@@ -106,6 +118,9 @@ class FakeKube:
                     labels=labels,
                     uid=job.uid,
                     suspended=job.suspended,
+                    created_at=job.created_at,
+                    deadline_s=job.manifest.get("spec", {}).get("activeDeadlineSeconds"),
+                    close_at=_close_of(job.manifest),
                 )
             )
         return out

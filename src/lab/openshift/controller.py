@@ -151,6 +151,9 @@ DEFINITIVE_SIGHTINGS = 4
 RECORD_GRACE_S = 120.0
 #: At most this long per tick removing finished jobs' workspaces; the rest waits for later ticks.
 WORKSPACE_BUDGET_S = 10.0
+#: At most this long per tick waiting for released pods to go (each first release waits up to
+#: ``release_wait_s``); past it the remaining deletes are issued without waiting (M6).
+RELEASE_WAIT_BUDGET_S = 20.0
 #: A job directory with a bundle but no spec, untouched this long, is an abandoned upload (M7).
 ABANDONED_UPLOAD_S = 24 * 3600.0
 #: A settled job (finished, no segment, workspace removed) is read again at most this often: all
@@ -303,6 +306,8 @@ class _Tick:
     listed: dict[str, list[KJob]] | None  # by job id; None: unreadable this tick
     prev_tick_at: datetime | None = None  # this controller's previous tick; None: its first
     began: float = 0.0  # Controller.monotonic() when the tick began (see Controller._fresh_now)
+    #: what is left of this tick's budget for first-release waits (:data:`RELEASE_WAIT_BUDGET_S`)
+    release_wait_left: float = 0.0
     attempted: set[str] = field(default_factory=set)  # job ids whose release was tried this tick
     # job ids whose finished segment (no pod left to hold a GPU) awaits its record: kept, not
     # deleted, while the pod log is still the fallback
@@ -357,6 +362,8 @@ class Controller:
         checkpoint_ttl_days: float | None = None,
         workspace_budget_s: float = WORKSPACE_BUDGET_S,
         monotonic: Callable[[], float] = time.monotonic,
+        release_budget_s: float = RELEASE_WAIT_BUDGET_S,
+        sleep: Callable[[float], None] = time.sleep,
     ) -> None:
         self.store = store
         self.kube = kube
@@ -376,6 +383,8 @@ class Controller:
         self.pod_overrides = pod_overrides_from_setting(settings.pod_overrides)
         self.workspace_budget_s = workspace_budget_s
         self.monotonic = monotonic
+        self.release_budget_s = release_budget_s
+        self.sleep = sleep
         # Reported by /healthz; and what makes a definitive sighting "consecutive" (_diagnose).
         # In memory only: a restarted controller has not been watching.
         self.last_tick_at: datetime | None = None
@@ -404,6 +413,7 @@ class Controller:
             cancel=self._read_cancel(wide),
             listed=self._list_jobs(wide),
             prev_tick_at=self.last_tick_at,
+            release_wait_left=self.release_budget_s,
         )
         out.errors.extend(wide)
         records: dict[str, JobRecord] = {}
@@ -569,7 +579,13 @@ class Controller:
                 rec.segments, rec.active_job, rec.state = k.segment, k.name, JobState.running
                 rec.active_started_at = t.now
                 rec.started_at = rec.started_at or t.now
-                rec.active_close_at = rec.active_deadline_at = None
+                # What it was created with (M5): its close (``window set``'s
+                # segments_past_new_close, the release allowance) and its deadline (the no-record
+                # evidence that the deadline, not a lost pod, ended it).
+                rec.active_close_at = k.close_at
+                rec.active_deadline_at = (
+                    k.created_at + timedelta(seconds=k.deadline_s)
+                    if k.created_at is not None and k.deadline_s is not None else None)
                 rec.release_started_at = rec.paused_reason = rec.record_wait_since = None
                 t.out.errors.append(f"{rec.job_id}: adopted segment job {k.name}, which was "
                                     "created but never recorded")
@@ -768,8 +784,15 @@ class Controller:
             except Exception as exc:  # noqa: BLE001 — the GPU comes first: delete anyway
                 t.out.errors.append(f"{rec.job_id}: could not save the stop of {name} before "
                                     f"deleting it (deleting anyway): {_describe(exc)}")
-        res = release_detailed(self.kube, name, wait_s=self.release_wait_s if first else 0.0,
-                               poll_s=self.release_poll_s)
+        # Only a first release waits, and all of a tick's first releases share one budget
+        # (M6): N segments still saving at a close no longer push the last delete N x 10 s late.
+        # A release cut short reads `unknown` inside its grace and is retried next tick.
+        wait = min(self.release_wait_s, t.release_wait_left) if first else 0.0
+        began = self.monotonic()
+        res = release_detailed(self.kube, name, wait_s=max(0.0, wait),
+                               poll_s=self.release_poll_s, clock=self.monotonic,
+                               sleep=self.sleep)
+        t.release_wait_left -= max(0.0, self.monotonic() - began)
         if res.outcome == "confirmed":
             if self._record_release(rec, segment, name, res, t):
                 t.out.released.append(name)  # once: a retry while the record is awaited is quiet

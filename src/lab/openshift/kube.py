@@ -87,6 +87,12 @@ class KJob:
     #: ``spec.suspend`` (or a ``Suspended=True`` condition): an admission controller such as
     #: Kueue holds the Job -- no pod exists until it lets it go. The lab never suspends one.
     suspended: bool = False
+    #: What the Job was created with (final2 M5: an adopted segment's close and deadline):
+    #: ``metadata.creationTimestamp``, ``spec.activeDeadlineSeconds`` and its ``run``
+    #: container's ``LAB_WINDOW_CLOSE_AT``. ``None`` when not readable.
+    created_at: datetime | None = None
+    deadline_s: int | None = None
+    close_at: datetime | None = None
 
 
 class PodIssue(NamedTuple):
@@ -360,8 +366,32 @@ def kjob_from(obj: Any) -> KJob | None:
     suspended = getattr(getattr(obj, "spec", None), "suspend", None) is True or any(
         getattr(c, "type", None) == "Suspended" and getattr(c, "status", None) == "True"
         for c in (getattr(status, "conditions", None) or []))
+    spec = getattr(obj, "spec", None)
+    created = getattr(meta, "creation_timestamp", None)
+    deadline = getattr(spec, "active_deadline_seconds", None)
     return KJob(str(name), job_id, int(raw), job_phase(status), labels,
-                str(uid) if uid else None, suspended)
+                str(uid) if uid else None, suspended,
+                created_at=_aware(created) if isinstance(created, datetime) else None,
+                deadline_s=deadline if type(deadline) is int else None,
+                close_at=_close_of(getattr(getattr(spec, "template", None), "spec", None)))
+
+
+def _aware(t: datetime) -> datetime:
+    return t if t.tzinfo is not None else t.replace(tzinfo=UTC)
+
+
+def _close_of(pod_spec: Any) -> datetime | None:
+    """``LAB_WINDOW_CLOSE_AT`` of a segment pod template's ``run`` container, parsed."""
+    for c in getattr(pod_spec, "containers", None) or []:
+        if getattr(c, "name", None) != RUN_CONTAINER:
+            continue
+        for e in getattr(c, "env", None) or []:
+            if getattr(e, "name", None) == "LAB_WINDOW_CLOSE_AT":
+                try:
+                    return _aware(datetime.fromisoformat(str(getattr(e, "value", ""))))
+                except ValueError:
+                    return None
+    return None
 
 
 #: Where an exception means the request went out (or tried to): the HTTP stack under the client,
