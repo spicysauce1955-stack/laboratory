@@ -698,6 +698,9 @@ def test_the_cgroup_v1_counter_is_read_too(tmp_path: Path) -> None:
     (tmp_path / "garbled").write_text("oom_kill many\n")
     assert wrapper.oom_kills((str(tmp_path / "garbled"),)) is None
     assert wrapper.oom_kills(()) is None
+    (tmp_path / "binary").write_bytes(b"oom_kill \xff\xfe\n")
+    assert wrapper.oom_kills((str(tmp_path / "binary"),)) is None  # invalid UTF-8: no claim
+    assert wrapper.oom_kills((str(tmp_path / "binary"), str(v1))) == 5  # falls to the next
 
 
 def test_a_kill_by_the_wrappers_own_stop_is_never_called_oom(

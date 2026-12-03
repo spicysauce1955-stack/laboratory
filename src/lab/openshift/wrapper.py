@@ -235,7 +235,7 @@ def oom_kills(paths: tuple[str, ...]) -> int | None:
     for path in paths:
         try:
             text = Path(path).read_text()
-        except OSError:
+        except (OSError, ValueError):  # incl. UnicodeDecodeError: never crash on a cgroup file
             continue
         for line in text.splitlines():
             key, _, value = line.partition(" ")
