@@ -194,7 +194,7 @@ and pod -- covers those, and only those. The allow-list:
 | `imagePullSecrets` | appended (`["name"]` or `[{"name": "name"}]`) |
 | `priorityClassName`, `runtimeClassName`, `schedulerName` | set on the pod |
 | `gpuProductLabelValues` | per model as in `--accelerators` (`{"H100": [...]}`): the `nvidia.com/gpu.product` values a GPU pod of that model may land on, instead of the lab's table |
-| `nodeAffinity` | a Kubernetes `NodeAffinity` that replaces the lab's GPU affinity wholesale (GPU pods only; not with `gpuProductLabelValues`) |
+| `nodeAffinity` | a Kubernetes `NodeAffinity` that replaces the lab's GPU affinity wholesale (GPU pods only; not with `gpuProductLabelValues`). It applies to **every** model: an `A100:1` job may then land on an H100 node -- the caps still count per model as submitted, but which GPU a job gets is the override's choice, not the model's. Prefer `gpuProductLabelValues`, which keeps the choice per model (it works for the families in the lab's table: an unknown model is refused at submit) |
 
 Anything else is refused at setup (exit 2, nothing applied), naming the allowed keys -- above all
 what bounds a segment by the window's close (`activeDeadlineSeconds`,
