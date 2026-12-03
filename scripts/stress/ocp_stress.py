@@ -39,6 +39,10 @@ Safety, in the order it applies:
   timeouts while a restore holds them (a few minutes at worst). Until a restore is confirmed a
   marker stays under DIR (``<scenario>/schedule-restore.pending``,
   ``controller-scaled-down.pending``), and later runs refuse while one exists.
+* **Samples are stamped on the cluster's clock**: each scenario first measures this machine's
+  clock against the cluster's, from the controller's pod (preflight reports it too), records the
+  skew and applies it -- a laptop off by more than P1's 10 s at-close window cannot fail P1. A
+  skew it cannot measure to within that window is a refusal.
 * **No Secret or token is read, printed or written.** The controller is asked only for
   ``/healthz`` (no token) and for its volume's job records, both from inside its pod
   (``kubectl exec``); ``lab`` reads its own token as it always does.
@@ -93,7 +97,8 @@ SANDBOX_CAPS = "H100=1"  # `window set` needs a cap; the sandbox's CPU jobs are 
 PROJECT_META = ".stress-project.json"
 
 #: Sampling (the plan's cadences): pods/Jobs every 10 s, every 2 s from close - grace - 60 s to
-#: close + 60 s; /healthz every 30 s. "At the close" is the first sample starting within 10 s of it.
+#: close + 60 s; /healthz every 30 s. "At the close" is the first sample starting within 10 s of it
+#: -- on the cluster's clock, which every sample is stamped with (:func:`apply_skew`).
 POD_EVERY_S, DENSE_EVERY_S, HEALTH_EVERY_S = 10.0, 2.0, 30.0
 DENSE_BEFORE_S, DENSE_AFTER_S, AT_CLOSE_WITHIN_S = 60.0, 60.0, 10.0
 #: Pass thresholds (plan, "What it must prove"). P5/P6 are planning calls: a miss is a finding.
@@ -152,6 +157,10 @@ for name in sorted(os.listdir(jobs)) if out["jobs_root"] else []:
 print(json.dumps(out))
 """
 #: The installed lab's file hashes, digested exactly as :func:`record_digest` digests the wheel's.
+#: The cluster's clock, read in the controller's pod (stdlib; no token involved).
+CLOCK_PY = 'import json, time\nprint(json.dumps({"t": time.time()}))\n'
+#: Reads of the cluster's clock per measurement; the one with the shortest round trip is kept.
+SKEW_TRIES = 3
 RECORD_PY = """import glob, hashlib, json
 paths = sorted(glob.glob("/lab-data/tools/envs/*/lib/python*/site-packages/laboratory-*.dist-info/RECORD"))
 out = {"found": len(paths)}
@@ -888,7 +897,10 @@ class Ctx:
         self.dir = self.out / self.name
         self.project = self.out / "project"
         self.terms = private_terms(target)
-        self.sink = Sink(self.dir / "samples.jsonl", self.terms, now, self.prepare_dir)
+        #: The cluster's clock minus this machine's (:func:`apply_skew`); 0 until measured.
+        self.skew_s = 0.0
+        self.sink = Sink(self.dir / "samples.jsonl", self.terms, self.cluster_now,
+                         self.prepare_dir)
         self.jobs: dict[str, dict[str, Any]] = {}  # this run's, in submit order
         self.closes: list[tuple[datetime, int]] = []
         self.planned_restarts = 0
@@ -915,16 +927,27 @@ class Ctx:
         self._lock = threading.Lock()
         self._prepared = False
 
+    def cluster_now(self) -> datetime:
+        """The cluster's clock as far as it is known: this machine's plus the measured skew.
+        Samples are stamped with it -- windows close, and the API server stamps deletions, on
+        that clock."""
+        return self.now() + timedelta(seconds=self.skew_s)
+
     def prepare_dir(self) -> None:
         """Before this run's first file: an earlier run's DIR/<scenario> is kept beside it as
-        ``<scenario>.prev-<UTC time>`` (its samples would otherwise mix with these)."""
+        ``<scenario>.prev-<UTC time>`` (its samples would otherwise mix with these), with a
+        ``-<n>`` suffix when a run of the same second already took that name."""
         if self._prepared:
             return
-        self._prepared = True
         if self.dir.exists():
             stamp = datetime.fromtimestamp(self.started_wall, UTC).strftime("%Y%m%dT%H%M%SZ")
-            self.dir.rename(self.dir.with_name(f"{self.name}.prev-{stamp}"))
+            keep, n = self.dir.with_name(f"{self.name}.prev-{stamp}"), 1
+            while keep.exists():
+                n += 1
+                keep = self.dir.with_name(f"{self.name}.prev-{stamp}-{n}")
+            self.dir.rename(keep)
         self.dir.mkdir(parents=True, exist_ok=True)
+        self._prepared = True  # only now: a failed rename must not leave us writing into it
 
     # -- commands
     def kubectl(self, *args: str, stdin: str | None = None, timeout: float = 120.0) -> Result:
@@ -1007,7 +1030,7 @@ class Ctx:
 
     # -- samplers
     def sample_pods(self) -> None:
-        t = self.now()
+        t = self.cluster_now()
         r = self.kubectl("get", "pods,jobs", "-l", SELECTOR, "-o", "json", timeout=60)
         if r.rc != 0:
             self.sink.write("sample_error", what="pods", error=first_line(r.err))
@@ -1016,7 +1039,7 @@ class Ctx:
         self.sink.write("pods", t=t.isoformat(), **view)
 
     def sample_health(self) -> None:
-        t = self.now()
+        t = self.cluster_now()
         try:
             h = self.exec_py(HEALTH_PY, timeout=60)
         except (ClusterError, ValueError, IndexError) as e:
@@ -1039,7 +1062,8 @@ class Ctx:
         """What an aborted run can still be judged on from its samples: P1 at every close it
         saw through, and (drills) P2."""
         out: list[dict[str, Any]] = []
-        seen = [c for c in self.closes if c[0] + timedelta(seconds=DENSE_AFTER_S) <= self.now()]
+        seen = [c for c in self.closes
+                if c[0] + timedelta(seconds=DENSE_AFTER_S) <= self.cluster_now()]
         if seen:
             out.append(p1_criterion(self.sink.lines, seen, lateness=self.p1_lateness,
                                     excused=self.outages()))
@@ -1351,6 +1375,50 @@ def ensure_project(cx: Ctx, *, torch: bool) -> dict[str, Any]:
 # ---------------------------------------------------------------- building blocks
 
 
+def measure_skew(cx: Ctx) -> dict[str, float]:
+    """The cluster's clock minus this machine's, read in the controller's pod and bracketed by
+    the call: the read lies somewhere inside the round trip, so the skew (taken against the
+    round trip's middle) is known to within half of it, ``uncertainty_s``. The best of
+    SKEW_TRIES reads by round trip."""
+    best: dict[str, float] | None = None
+    why = "no answer"
+    for _ in range(SKEW_TRIES):
+        t0 = cx.now()
+        try:
+            remote = float(cx.exec_py(CLOCK_PY, timeout=60)["t"])
+        except (ClusterError, ValueError, IndexError, KeyError, TypeError) as e:
+            why = str(e) or type(e).__name__
+            continue
+        rtt = (cx.now() - t0).total_seconds()
+        skew = remote - (t0.timestamp() + rtt / 2)
+        if not math.isfinite(skew):
+            continue
+        m = {"skew_s": round(skew, 3), "rtt_s": round(rtt, 3), "uncertainty_s": round(rtt / 2, 3)}
+        if best is None or m["rtt_s"] < best["rtt_s"]:
+            best = m
+    if best is None:
+        raise ClusterError(f"cannot read the cluster's clock ({why})")
+    return best
+
+
+def apply_skew(cx: Ctx) -> dict[str, float]:
+    """At the start of every scenario: measure the skew, record it, and stamp every sample on the
+    cluster's clock from then on (m-5.5: a laptop more than AT_CLOSE_WITHIN_S fast left P1 no
+    sample "at the close"). A skew not known to within that window is a refusal."""
+    try:
+        m = measure_skew(cx)
+    except ClusterError as e:
+        raise Refused(f"cannot measure this machine's clock against the cluster's: {e}") from None
+    if m["uncertainty_s"] > AT_CLOSE_WITHIN_S:
+        raise Refused(f"reading the cluster's clock took {m['rtt_s']:g} s: the skew is not known "
+                      f"to within P1's {AT_CLOSE_WITHIN_S:g} s at-close window")
+    cx.skew_s = m["skew_s"]
+    cx.notes["clock_skew"] = {**m, "applied": "samples are stamped on the cluster's clock"}
+    say(f"clock: the cluster is {m['skew_s']:+.1f} s from this machine (+-"
+        f"{m['uncertainty_s']:.1f} s); samples are stamped on the cluster's clock")
+    return m
+
+
 def refuse_if_busy(cx: Ctx) -> None:
     try:
         listing = cx.listing()
@@ -1424,13 +1492,16 @@ def session(cx: Ctx, *, manage: bool) -> Iterator[None]:
     """Busy check, then schedule backup (``manage``), then samplers. On the way out, however it
     goes -- an interrupt while the samplers stop or during cleanup included -- the samplers stop,
     this run's jobs are cancelled, and the schedule is restored last, in the outermost
-    ``finally``. An interrupt during that shutdown is re-raised after the restore."""
+    ``finally``. An interrupt during that shutdown is re-raised after the restore. First of all,
+    the clock skew is measured and applied (:func:`apply_skew`)."""
+    skew = apply_skew(cx)
     refuse_if_busy(cx)
     guard = ScheduleGuard(cx) if manage else None
     if guard is not None:
         guard.backup()
     cx.acted = True
-    samplers = [Every(cx, "pods", cx.sample_pods, lambda: cadence(cx.now(), cx.closes)),
+    cx.sink.write("clock_skew", **skew)
+    samplers = [Every(cx, "pods", cx.sample_pods, lambda: cadence(cx.cluster_now(), cx.closes)),
                 Every(cx, "health", cx.sample_health, lambda: HEALTH_EVERY_S)]
     interrupted: KeyboardInterrupt | None = None
     quick = True
@@ -1709,6 +1780,13 @@ def preflight(cx: Ctx) -> int:
         say(f"the controller is not at HEAD: from {cx.project} run `LAB_OCP_CONTEXT="
             f"{cx.target.context} uv run --no-sync lab openshift setup --lab-wheel "
             f"wheels/{meta.get('wheel')}` (plus your usual --storage-class), then re-run")
+    window = (f"measured to within +-{AT_CLOSE_WITHIN_S:g} s (every scenario measures it again "
+              "and stamps its samples on the cluster's clock)")
+    try:
+        m = measure_skew(cx)
+        crit.append(criterion("clock_skew", m["uncertainty_s"] <= AT_CLOSE_WITHIN_S, m, window))
+    except ClusterError as e:
+        crit.append(criterion("clock_skew", False, str(e), window))
     args = ["doctor", "--cloud", "openshift", "--json"]
     if cx.args.gpu_model:
         args += ["--gpu", f"{cx.args.gpu_model}:1"]
@@ -1844,7 +1922,7 @@ def s3_chaos_soak(cx: Ctx) -> int:
             cx.sleep(min(60.0, max(1.0, ((plan[0] if plan else end) - cx.now())
                                    .total_seconds())))
         cx.notes["controller_deletions"] = cx.planned_restarts
-    seen = [c for c in cx.closes if c[0] + timedelta(seconds=DENSE_AFTER_S) <= cx.now()]
+    seen = [c for c in cx.closes if c[0] + timedelta(seconds=DENSE_AFTER_S) <= cx.cluster_now()]
     outages = [(t, t + CONTROLLER_RESTART_ALLOWANCE) for t in
                (_at(x) for x in cx.sink.of("chaos") if x.get("rc") == 0)]
     return cx.finish([submits_criterion("S3-submits", res, len(kinds)),

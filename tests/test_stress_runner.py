@@ -66,7 +66,8 @@ class FakeWorld:
                  listing: dict[str, Any] | None = None,
                  records_fail: Callable[[], bool] | None = None,
                  window: dict[str, Any] | None = None, replace_rc: int = 0,
-                 scale_rc: int = 0, submit_ok: Callable[[int], bool] | None = None) -> None:
+                 scale_rc: int = 0, submit_ok: Callable[[int], bool] | None = None,
+                 skew: float = 0.0, clock_rtt: float = 0.0, clock_fails: bool = False) -> None:
         self.clock = clock
         self.calls: list[tuple[list[str], str | None]] = []
         self.timeouts: list[tuple[list[str], float | None]] = []
@@ -80,6 +81,8 @@ class FakeWorld:
         self.replace_rc, self.scale_rc, self.replicas = replace_rc, scale_rc, "1"
         self.submit_ok = submit_ok  # the nth submit (0-based) is accepted while this says so
         self.submit_calls = 0
+        # The cluster's clock: `skew` s ahead of the runner's, read in a call taking `clock_rtt`.
+        self.skew, self.clock_rtt, self.clock_fails = skew, clock_rtt, clock_fails
         self._lock = threading.Lock()
 
     def __call__(self, cmd: list[str], *, env: dict[str, str] | None = None,
@@ -117,6 +120,12 @@ class FakeWorld:
                     "unreadable": []}))
             if "RECORD" in code:
                 return ok(0, json.dumps({"digest": "d" * 64}))
+            if "time.time()" in code:
+                if self.clock_fails:
+                    return ok(1, "", "error: unable to upgrade connection: pod not ready")
+                if self.clock_rtt:
+                    self.clock.sleep(self.clock_rtt)  # the read lands at the round trip's end
+                return ok(0, json.dumps({"t": self.clock.now().timestamp() + self.skew}))
             raise AssertionError(f"unexpected exec: {args}")
         if args[:2] == ["get", "configmap"]:
             if self.schedule is None:
@@ -302,7 +311,7 @@ def test_preflight_reads_but_never_writes(tmp_path: Path) -> None:
     summary = json.loads((tmp_path / "preflight" / "summary.json").read_text())
     assert [(c["id"], c["pass"]) for c in summary["criteria"]] == [
         ("not_busy", True), ("schedule_backed_up", True), ("controller_at_head", True),
-        ("doctor_ok", True)]
+        ("clock_skew", True), ("doctor_ok", True)]
     backup = json.loads((tmp_path / "schedule-backup.json").read_text())
     assert backup["data"] == SCHEDULE["data"] and "resourceVersion" not in backup["metadata"]
     assert world.schedule_writes() == [] and world.submitted == []
@@ -1313,3 +1322,86 @@ def test_s4_must_break_a_tunnel_and_see_every_job(tmp_path: Path) -> None:
     short = s4(tmp_path / "c", WaitWorld(Clock(), schedule=SCHEDULE, omit=True))
     assert short["S4-waits-agree"]["pass"] is False, "four views that agree but miss a job"
     assert short["S4-waits-agree"]["measured"]["views_missing_jobs"] == 4
+
+
+# ---------------------------------------------------------------- final fix wave: clock skew
+
+
+def test_clock_skew_is_measured_and_samples_stamped_on_the_cluster_clock(tmp_path: Path) -> None:
+    """m-5.5: P1's at-close sample is the first within 10 s of the close, and the close is the
+    cluster's. A laptop 15 s fast stamped every sample 15 s late: no sample "at the close", a
+    false P1 FAIL. The skew is measured (bracketed by the call's round trip), recorded, and
+    every sample is stamped on the cluster's clock."""
+    clock = Clock()
+    world = FakeWorld(clock, skew=-15.0)
+    cx = make_cx(tmp_path, world, clock, "s2-open-storm")
+    m = ocp_stress.apply_skew(cx)
+    assert m == {"skew_s": -15.0, "rtt_s": 0.0, "uncertainty_s": 0.0}
+    assert cx.notes["clock_skew"]["skew_s"] == -15.0
+    close = clock.now() + timedelta(minutes=5)
+    clock.t = close + timedelta(seconds=16)  # the runner's clock: the cluster's says close + 1
+    for _ in range(7):
+        cx.sample_pods()
+        clock.sleep(10)
+    pods = cx.sink.of("pods")
+    assert ocp_stress._at(pods[0]) == close + timedelta(seconds=1)
+    assert ocp_stress.p1_criterion(pods, [(close, 120)])["pass"] is True
+    raw = [{**x, "t": (ocp_stress._at(x) + timedelta(seconds=15)).isoformat()} for x in pods]
+    assert ocp_stress.p1_criterion(raw, [(close, 120)])["pass"] is False  # what it used to judge
+
+
+def test_skew_measurement_keeps_the_best_round_trip(tmp_path: Path) -> None:
+    clock = Clock()
+    world = FakeWorld(clock, skew=4.0, clock_rtt=6.0)
+    cx = make_cx(tmp_path, world, clock, "s1-queue-scale")
+    m = ocp_stress.measure_skew(cx)
+    # The read lands at the end of a 6 s call; its middle is 3 s earlier: 4 + 3, +-3.
+    assert m == {"skew_s": 7.0, "rtt_s": 6.0, "uncertainty_s": 3.0}
+
+
+@pytest.mark.parametrize("trouble", ["slow", "fails"])
+def test_a_skew_that_cannot_be_known_is_a_refusal(trouble: str, tmp_path: Path) -> None:
+    """m-5.5: a skew read whose round trip is so slow that the skew is not known to within the
+    10 s at-close window -- or that cannot be read at all -- refuses the scenario before it
+    touches anything."""
+    clock = Clock()
+    project(tmp_path)
+    world = FakeWorld(clock, schedule=SCHEDULE, clock_rtt=30.0 if trouble == "slow" else 0.0,
+                      clock_fails=trouble == "fails")
+    assert run_main(s1_argv(tmp_path), world, clock) == 3
+    assert world.schedule_writes() == [] and world.submitted == []
+    assert not (tmp_path / "s1-queue-scale").exists(), "refused before it acted: nothing written"
+
+
+def test_every_scenario_records_its_skew(tmp_path: Path) -> None:
+    clock = Clock()
+    project(tmp_path)
+    world = FakeWorld(clock, schedule=SCHEDULE, skew=2.5)
+    run_main(s1_argv(tmp_path), world, clock)
+    summary = json.loads((tmp_path / "s1-queue-scale" / "summary.json").read_text())
+    assert summary["notes"]["clock_skew"]["skew_s"] == 2.5
+    lines = [json.loads(x) for x in
+             (tmp_path / "s1-queue-scale" / "samples.jsonl").read_text().splitlines()]
+    assert [x["skew_s"] for x in lines if x["kind"] == "clock_skew"] == [2.5]
+    world2 = FakeWorld(clock, schedule=SCHEDULE, clock_rtt=30.0)
+    project(tmp_path / "p")
+    assert run_main(["--context", "ctx", "--out", str(tmp_path / "p"), "preflight"], world2,
+                    clock) == 1
+    pre = json.loads((tmp_path / "p" / "preflight" / "summary.json").read_text())
+    [skew] = [c for c in pre["criteria"] if c["id"] == "clock_skew"]
+    assert skew["pass"] is False and skew["measured"]["uncertainty_s"] == 15.0
+
+
+def test_runs_in_the_same_second_keep_every_earlier_output(tmp_path: Path) -> None:
+    """Two runs of a scenario that start in the same second (a quick refusal, re-run at once)
+    used to collide on the earlier output's ``.prev-<time>`` name: the rename failed, and the
+    run then wrote into the earlier run's directory. Each is kept under its own name."""
+    clock = Clock()
+    for k in range(3):
+        cx = make_cx(tmp_path, FakeWorld(clock), clock, "s2-open-storm")
+        cx.started_wall = 1_796_000_000.0  # one second for all three
+        cx.sink.write("note", k=k)
+    kept = sorted(p.name for p in tmp_path.iterdir() if p.name.startswith("s2-open-storm"))
+    assert len(kept) == 3, kept
+    firsts = [json.loads((tmp_path / n / "samples.jsonl").read_text())["k"] for n in kept]
+    assert sorted(firsts) == [0, 1, 2], "every run's samples in a directory of its own"
