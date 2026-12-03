@@ -195,9 +195,26 @@ def test_extra_mounts_rendered_and_lab_data_reserved():
     assert {"datasets", "scratch", "lab-data"} == claims
     assert parse_mount("p:/x/y:ro") == ("p", "/x/y", True)
     assert parse_mount("p:/x") == ("p", "/x", False)
-    for bad in ("p:rel", "p:/lab-data", "p:/lab-data/sub", "p:/lab-wrapper", "p", "p:/x:rw", "p:/lab-data/../lab-data", "p://lab-data", "p://lab-wrapper/x", "p:/", "p://", "Bad_Name:/x", "-a:/x", "a-:/x"):
+    for bad in ("p:rel", "p:/lab-data", "p:/lab-data/sub", "p:/lab-wrapper", "p", "p:/x:rw", "p:/lab-data/../lab-data", "p://lab-data", "p://lab-wrapper/x", "p:/", "p://", "Bad_Name:/x", "-a:/x", "a-:/x", "p:/dev/shm", "p:/dev/shm/x", "p://dev//shm"):
         with pytest.raises(ValueError):
             parse_mount(bad)
+
+
+@pytest.mark.parametrize(("gpu", "memory", "size"), [
+    (GpuChoice("H100", ("NVIDIA-H100-80GB-HBM3",), 2), None, "32Gi"),  # the GPU default
+    (GpuChoice("H100", ("NVIDIA-H100-80GB-HBM3",), 1), "64GB", "64Gi"),
+    (GpuChoice("CPU", (), 0), None, "2Gi"),  # a CPU-only job too
+])
+def test_every_segment_pod_gets_a_memory_backed_dev_shm(gpu, memory, size):
+    """final2 I2: the runtime's default /dev/shm is 64 MiB -- NCCL (torch DDP) and DataLoader
+    workers die on it. A memory-backed emptyDir at /dev/shm, as large as the pod's memory limit
+    (its pages count against that limit), on every segment pod."""
+    pod = segment_job(make_spec(gpu=gpu, memory=memory), 1, 60, CLOSE, None,
+                      S)["spec"]["template"]["spec"]
+    [run] = pod["containers"]
+    assert {"name": "dshm", "mountPath": "/dev/shm"} in run["volumeMounts"]
+    assert {"name": "dshm", "emptyDir": {"medium": "Memory", "sizeLimit": size}} in pod["volumes"]
+    assert run["resources"]["limits"]["memory"] == size
 
 
 def objs(token="tok-SECRET-123"):

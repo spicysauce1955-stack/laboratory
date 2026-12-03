@@ -263,6 +263,12 @@ with a **BREAKING** entry and an upgrade note.
   and the remedy names the cause: a proxy's policy for a 403/407, a CA bundle for a certificate,
   a mirror readable without credentials for an index's 401/403. A newer laptop reads an older
   controller's unclassified negative as indeterminate.
+- **Segment pods get a memory-backed `/dev/shm`** (second final review, I2). The container
+  runtime's default is 64 MiB, on which `--accelerators H100:2` with torch DDP fails at NCCL init
+  and a `DataLoader(num_workers>0)` dies with "bus error" -- and `--mount` takes only a claim, so
+  a job could not fix it. Every segment pod now mounts an `emptyDir` (`medium: Memory`,
+  `sizeLimit` = the pod's memory limit) at `/dev/shm`; its pages count against `--memory`.
+  `--mount` refuses `/dev/shm`.
 
 ## v0.13.0 — 2026-11-19
 

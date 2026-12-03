@@ -30,6 +30,10 @@ from lab.openshift.gpus import GpuChoice
 MANAGED_BY = {"app.kubernetes.io/managed-by": "laboratory"}
 DATA_MOUNT = "/lab-data"
 WRAPPER_MOUNT = "/lab-wrapper"
+#: Every segment pod mounts a memory-backed ``emptyDir`` here: the runtime's default is 64 MiB,
+#: which kills torch DDP (NCCL's shared-memory segments) and any ``DataLoader(num_workers>0)``
+#: with real batches ("bus error"). Its pages count against the container's memory limit.
+SHM_MOUNT = "/dev/shm"
 #: The job and controller image, pinned to the digest the sandbox pulled (M9): a moving tag would
 #: change every job's environment under it. Override with ``LAB_OCP_IMAGE`` (e.g. a mirror).
 DEFAULT_IMAGE = (
@@ -210,7 +214,7 @@ def parse_mount(text: str) -> tuple[str, str, bool]:
     norm = os.path.normpath("/" + path.lstrip("/"))
     if norm == "/":
         raise ValueError(f"cannot mount over the root: {text!r}")
-    for reserved in (DATA_MOUNT, WRAPPER_MOUNT):
+    for reserved in (DATA_MOUNT, WRAPPER_MOUNT, SHM_MOUNT):
         if norm == reserved or norm.startswith(reserved + "/"):
             raise ValueError(f"mount path {path!r} is reserved by the lab")
     return pvc, norm, read_only
@@ -328,10 +332,14 @@ def segment_job(
     mounts = [
         {"name": "lab-data", "mountPath": DATA_MOUNT},
         {"name": "lab-wrapper", "mountPath": WRAPPER_MOUNT, "readOnly": True},
+        {"name": "dshm", "mountPath": SHM_MOUNT},
     ]
     volumes: list[dict[str, Any]] = [
         {"name": "lab-data", "persistentVolumeClaim": {"claimName": "lab-data"}},
         {"name": "lab-wrapper", "configMap": {"name": "lab-wrapper"}},
+        # tmpfs, bounded by the pod's memory limit (and counted against it): never more shared
+        # memory than the container may use, never the runtime's 64 MiB (final2 I2).
+        {"name": "dshm", "emptyDir": {"medium": "Memory", "sizeLimit": mem}},
     ]
     for i, (pvc, path, ro) in enumerate(parsed):
         vol = f"extra-{i}"

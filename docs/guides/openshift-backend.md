@@ -214,7 +214,12 @@ uv run lab sweep   --backend openshift ...   # same flags; every shard is its ow
   once on stderr) and a CPU-only job's for 1 CPU and 2 GiB. `ocp_quota` checks what the pod will
   really ask for and fails a submit that exceeds a quota's hard limit (pass a smaller
   `--cpus`/`--memory`).
-- `--mount PVC:/abs/path[:ro]` mounts an existing claim (repeatable), e.g. a dataset volume.
+- **`/dev/shm` is memory-backed and as large as the pod's memory limit** (the container
+  runtime's default is 64 MiB, on which torch DDP's NCCL and a `DataLoader` with workers die).
+  What the job keeps in it counts against `--memory`: a job that fills it is OOM-killed like
+  one that allocates too much -- raise `--memory`.
+- `--mount PVC:/abs/path[:ro]` mounts an existing claim (repeatable), e.g. a dataset volume
+  (not at `/lab-data`, `/lab-wrapper` or `/dev/shm`, which the lab mounts itself).
 - `--secret-env NAME` exposes a Kubernetes Secret's keys as env vars. `lab doctor`'s
   `ocp_secrets` check (also run at submit) refuses a Secret that does not exist.
 - `--timeout` counts **running time only**, summed over segments. `--expires` (default **7d**) is
