@@ -216,9 +216,11 @@ with a **BREAKING** entry and an upgrade note.
   template.
 - **setup's early stop no longer cries wolf** (Task 27 follow-ups). Conditions that clear on
   their own -- `ErrImagePull`, `CreateContainerError`, a scheduler's `Insufficient <resource>` --
-  end the wait only once seen for a minute without a break (two reads 60 s apart); the rest stay
-  immediate. A Ready or running controller is never a `crash_loop`: its lifetime restart count
-  made one tunnel blip on a long-lived pod read as a crash loop, exit 5, with a stale log. A
+  end the wait only once seen on two reads 60 s apart, with no gap of a minute between sightings
+  (a shorter break, e.g. the kubelet's retry showing `ContainerCreating`, does not restart the
+  minute); the rest stay immediate. A Ready controller is never a `crash_loop`: its lifetime
+  restart count made one tunnel blip on a long-lived pod read as a crash loop, exit 5, with a
+  stale log. A
   `ReplicaFailure` set before this setup's apply (a quota fixed since, waiting for the
   ReplicaSet's next retry) is not judged; at the deadline it is named as possibly stale. New
   reason `volume_not_mounted`: a pod stuck in `ContainerCreating` whose own Events have said
@@ -299,6 +301,15 @@ with a **BREAKING** entry and an upgrade note.
   with a `kueue.x-k8s.io/queue-name` label, that it waits for that queue) and keeps waiting like
   any waiting segment, never failed for it. The guide notes that resuming a suspended Job resets
   its deadline.
+- **setup diagnoses a controller that runs, then crashes** (Task 28 review I2). `uv tool install`
+  against an index it cannot reach runs tens of seconds before it exits non-zero, so most polls
+  saw it running and setup waited to its deadline, then showed the log of the instance that had
+  just started again. Running but not Ready after two or more non-zero exits is now a
+  `crash_loop` once seen on two reads a minute apart, and its `log_tail` -- like the deadline's,
+  when the container is running or restarting after a non-zero exit -- is the previous
+  instance's log (the crash's), falling back to the current one's. A hand-edited
+  `LAB_OCP_CHECKPOINT_TTL_DAYS` over the 3650-day cap is now clamped to 3650 by the controller
+  (it used to fall back to 7: deleting checkpoints sooner than asked).
 
 ## v0.13.0 — 2026-11-19
 

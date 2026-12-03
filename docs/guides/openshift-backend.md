@@ -49,7 +49,7 @@ Settings (all optional except as noted; `lab init` scaffolds them into `.env.exa
 | `LAB_OCP_INDEX_URL` / `LAB_OCP_HTTPS_PROXY` | package index mirror / egress proxy for the controller and every job pod, for clusters without direct internet; read by `setup` (re-run it after a change). Rendered as plain pod env: no credentials in them -- `setup` refuses a URL with `user@` or `user:password@` (an unencoded `/` in the password included) or a `token=`/`access_token=`/`password=` query parameter (see *Quotas and egress*) |
 | `LAB_OCP_POD_OVERRIDES` | a JSON object of allow-listed additions to every segment Job and pod (Kueue labels, tolerations, a priority class, the GPU product labels...); read by `setup`, which refuses anything else -- see *Pod overrides* |
 | `LAB_OCP_TRANSPORT` | `portforward` (default) or `proxy`; see below |
-| `LAB_OCP_CHECKPOINT_TTL_DAYS` | days a finished job's checkpoints stay on the volume (default 7; a number from 0 to 3650, or `setup` refuses it -- a controller given another value some other way logs it and keeps 7); read by `setup`, which hands it to the controller |
+| `LAB_OCP_CHECKPOINT_TTL_DAYS` | days a finished job's checkpoints stay on the volume (default 7; a number from 0 to 3650, or `setup` refuses it -- a controller given another value some other way logs it and uses 3650 for a larger number, 7 for anything else); read by `setup`, which hands it to the controller |
 
 `LAB_OCP_IMAGE`, `LAB_OCP_LAB_SPEC`, `LAB_OCP_STORAGE_CLASS`, `LAB_OCP_INDEX_URL`,
 `LAB_OCP_HTTPS_PROXY`, `LAB_OCP_CHECKPOINT_TTL_DAYS` and `LAB_OCP_POD_OVERRIDES` act only
@@ -144,26 +144,31 @@ applied stays applied: fix the cause and re-run `setup`. It stops waiting early 
 | `reason` | What the cluster says | What to check |
 |---|---|---|
 | `cannot_start` | the container waits in `ImagePullBackOff`, `InvalidImageName` or `CreateContainerConfigError` -- or in `ErrImagePull` / `CreateContainerError` for a minute | `LAB_OCP_IMAGE` (a mirror, behind a registry proxy), the namespace's pull secret |
-| `crash_loop` | `CrashLoopBackOff`, or a non-zero exit more than once, while the container is not running; `exit_code` and `log_tail` say why | the log tail: an unwritable volume (`cannot write to /lab-data ...`, see *Storage*), a `LAB_OCP_LAB_SPEC` or index the install cannot resolve, a proxy |
+| `crash_loop` | `CrashLoopBackOff`, or a non-zero exit more than once, while the container is not running -- or, running but not Ready after two or more non-zero exits (it runs a while, then crashes: `uv tool install` against an index it cannot reach), for a minute; `exit_code` and `log_tail` (then the *previous* run's log, the crash's) say why | the log tail: an unwritable volume (`cannot write to /lab-data ...`, see *Storage*), a `LAB_OCP_LAB_SPEC` or index the install cannot resolve, a proxy |
 | `unschedulable` | the pod is Pending and the scheduler cannot place it (for a minute when it says `Insufficient <resource>`) | a namespace quota, a node selector or taint: `oc describe pod <pod>` |
 | `volume_not_mounted` | the pod waits in `ContainerCreating` and its Events have said `FailedMount` / `FailedAttachVolume` for a minute | claim `lab-data` must be ReadWriteMany and mountable on the node (an NFS export may refuse it): `oc describe pod <pod>`, `oc describe pvc lab-data` |
 | `volume_not_provisioned` | claim `lab-data` is not bound and its provisioner says `ProvisioningFailed` | `--storage-class` must name a ReadWriteMany class; a claim's class cannot change, so delete a wrongly made, still empty `lab-data` before re-running |
 | `pod_not_created` | the Deployment reports `ReplicaFailure` (no pod could be created), set since this setup applied | a quota (`exceeded quota: ...`) or a security policy refusing the pod |
 
-**Some of these clear on their own**, so they end the wait only once the cluster has said them for
-a minute without a break (two reads at least 60 s apart): `ErrImagePull` (a registry blip; the
-kubelet's first reading of any failed pull), `CreateContainerError` (a slow node), `Insufficient
-cpu/memory/...` (pods finishing, an autoscaler adding a node) and a volume that cannot be mounted.
-The rest end it at the first read. A container that runs -- Ready, or running at all -- is never a
-crash loop, whatever its restart count says about its past. A `ReplicaFailure` set before this
-setup applied is not judged: after a quota fix it stays until the ReplicaSet retries (on its own
-back-off), so a re-run right after the fix waits for the pod, and at the deadline the message
-names the condition as possibly stale.
+**Some of these clear on their own**, so they end the wait only once the cluster has said them on
+two reads at least 60 s apart, with no gap of a minute between sightings -- a shorter break (the
+kubelet's retry showing `ContainerCreating` in between, a read that failed) does not restart the
+minute, a longer one does: `ErrImagePull` (a registry blip; the kubelet's first reading of any
+failed pull), `CreateContainerError` (a slow node), `Insufficient cpu/memory/...` (pods finishing,
+an autoscaler adding a node), a volume that cannot be mounted, and a container running again after
+two crashes. The rest end it at the first read. A Ready container is never a crash loop, whatever
+its restart count says about its past. A `ReplicaFailure` set before this setup applied is not
+judged: after a quota fix it stays until the ReplicaSet retries (on its own back-off), so a re-run
+right after the fix waits for the pod, and at the deadline the message names the condition as
+possibly stale. "Before" compares the laptop's clock with the cluster's, allowing 10 s: keep the
+laptop's clock synchronised (NTP) -- one ahead by more delays a fresh failure to the deadline, one
+behind by more can take a stale one for fresh.
 
 A pod that is merely starting -- no pod yet, `ContainerCreating`, `uv tool install` running
 (Running, not Ready) -- is waited for to the 5-minute deadline as before; then `reason` is
 `timeout` and the message names the pod's phase, its container's state, the last health check's
-error and any condition seen for less than a minute, with the log tail. An install on a slow index
+error and any condition seen for less than a minute, with the log tail (the previous run's, when
+the container is running or restarting after a non-zero exit). An install on a slow index
 can outlast the deadline: `lab doctor --cloud openshift` says when the controller answers. Only
 the pod made from the template setup just applied is judged, so an older pod still crash-looping
 on its way out is not reported after a fix. Setup reads with namespaced, read-only calls (the

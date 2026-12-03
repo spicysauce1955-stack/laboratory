@@ -636,23 +636,30 @@ def test_checkpoint_ttl_comes_from_the_setting_setup_rendered(
     assert not (w.store.job_dir(JID) / "checkpoint").exists()
 
 
-_BAD_TTLS = ("abc", "-1", "inf", "nan", "3651", "1e9", "9999999999")
+_BAD_TTLS = ("abc", "-1", "nan")
+#: Over the cap ("keep forever"): clamped to the cap, never cut to the default (Task 28 m1).
+_OVER_CAP_TTLS = ("inf", "3651", "1e9", "9999999999")
 
 
 @pytest.mark.parametrize(("raw", "days"), [(None, 7.0), ("", 7.0), ("2.5", 2.5), ("0", 0.0),
                                            ("3650", 3650.0),
-                                           *((bad, 7.0) for bad in _BAD_TTLS)])
-def test_a_checkpoint_ttl_setup_would_refuse_falls_back_to_the_default(
+                                           *((bad, 7.0) for bad in _BAD_TTLS),
+                                           *((big, 3650.0) for big in _OVER_CAP_TTLS)])
+def test_a_checkpoint_ttl_setup_would_refuse_falls_back_or_is_clamped(
         raw: str | None, days: float, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    """Setup refuses a bad TTL; one in a hand-edited Deployment is logged and the default used
-    (a controller that will not start over it would stop every job). ``1e9`` and up used to
-    raise ``OverflowError`` in ``timedelta`` at start: a crash loop for the whole namespace."""
+    """Setup refuses a bad TTL; one in a hand-edited Deployment is logged, and the controller
+    starts (one that will not start over it would stop every job; ``1e9`` and up used to raise
+    ``OverflowError`` in ``timedelta`` at start: a crash loop for the whole namespace). A value
+    over the cap is clamped to 3650 days -- deleting checkpoints sooner than the operator asked
+    is the unsafe direction -- and anything else that is not a number gets the default."""
     c = Controller(VolumeStore(tmp_path), FakeKube(),
                    SETTINGS.model_copy(update={"checkpoint_ttl_days": raw}))
     assert c.checkpoint_ttl == timedelta(days=days)
     logged = capsys.readouterr().out
-    warned = f"LAB_OCP_CHECKPOINT_TTL_DAYS={raw!r} is " in logged and "; using 7" in logged
-    assert warned is (raw in _BAD_TTLS)
+    warned = f"LAB_OCP_CHECKPOINT_TTL_DAYS={raw!r} is " in logged
+    assert warned is (raw in _BAD_TTLS + _OVER_CAP_TTLS)
+    if warned:
+        assert f"; using {days:g}" in logged
 
 
 @pytest.mark.parametrize("days", [1e9, 1e12, float("nan")])

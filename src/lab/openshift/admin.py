@@ -151,14 +151,20 @@ CANNOT_START = frozenset({"ImagePullBackOff", "ErrImagePull", "InvalidImageName"
 #: reserve container name"): definitive only once seen for PERSIST_S. The others, and a
 #: ``CrashLoopBackOff``, are definitive at once.
 TRANSIENT_CANNOT_START = frozenset({"ErrImagePull", "CreateContainerError"})
-#: How long a condition that can clear on its own must have been seen, without a break, before
-#: setup calls it definitive: two sightings at least this far apart while it waits.
+#: How long a condition that can clear on its own must have been seen before setup calls it
+#: definitive: two sightings at least this far apart while it waits, with no gap this long
+#: between them (a shorter break -- the kubelet's retry showing ``ContainerCreating``, a read
+#: that failed -- does not restart the clock).
 PERSIST_S = 60.0
 #: A scheduler's "Insufficient cpu/memory/nvidia.com/gpu" can clear on its own (pods finishing, a
 #: cluster autoscaler adding a node): one of the conditions held to PERSIST_S.
 _INSUFFICIENT = re.compile(r"\bInsufficient \S")
 #: A ``ReplicaFailure`` set more than this long before setup's apply (by this machine's clock,
-#: compared with the cluster's) is from before it: stale until the ReplicaSet retries.
+#: compared with the cluster's) is from before it: stale until the ReplicaSet retries. Clock skew
+#: beyond it misjudges (Task 28 m3, documented, not fixed): a laptop *ahead* of the cluster reads a
+#: fresh failure as stale -- a delay: setup waits to its deadline and names it there; a laptop
+#: *behind* by more than the condition's age reads a stale one as fresh -- the false alarm this
+#: exists to avoid. Keep the laptop's clock synchronised (NTP).
 _CLOCK_SKEW_S = 10.0
 _MOUNT_HINT = ("claim lab-data must be a ReadWriteMany volume this node can mount -- an NFS "
                "export may refuse it: `oc describe pod {pod}`, `oc describe pvc lab-data`")
@@ -177,9 +183,12 @@ class _Finding:
     message: str
     exit_code: int | None = None
     log: bool = False  # show the log tail
-    #: Can clear on its own: definitive only once the same ``persist`` key has been seen for
-    #: PERSIST_S without a break (``""``: definitive at once).
+    #: Can clear on its own: definitive only once the same ``persist`` key has been seen on two
+    #: sightings at least PERSIST_S apart (``""``: definitive at once).
     persist: str = ""
+    #: The log tail is the *previous* container instance's (the one that crashed; the current
+    #: one is starting again), falling back to the current one's.
+    previous_log: bool = False
 
 
 def _nonzero(t: Termination | None) -> bool:
@@ -216,12 +225,27 @@ def _crash(view: ControllerView) -> _Finding | None:
     """A container that keeps exiting: ``CrashLoopBackOff``, or a non-zero exit seen more than
     once (it ended non-zero and has restarted since, or ended non-zero after two restarts).
 
-    A container that runs now -- Ready, or running at all -- is never one (Task 27 review I1): a
-    pod's restart count and last termination last its whole life, so a long-lived controller
-    restarted twice last week read as a crash loop on any one failed health poll (a tunnel
-    blip), and setup exited 5 with a stale log while the controller was fine."""
-    if view.ready or view.running:
+    A Ready container is never one (Task 27 review I1): a pod's restart count and last
+    termination last its whole life, so a long-lived controller restarted twice last week read
+    as a crash loop on any one failed health poll (a tunnel blip), and setup exited 5 with a
+    stale log while the controller was fine. One that is running but not Ready after two or more
+    non-zero exits is one that runs a while, then crashes -- ``uv tool install`` against an index
+    it cannot reach (Task 28 review I2) -- and is caught running at most polls: a crash loop once
+    seen on two sightings :data:`PERSIST_S` apart, its log tail the *previous* instance's (the
+    current one has just started again)."""
+    if view.ready:
         return None
+    if view.running:
+        last = view.last_terminated
+        if last is None or last.exit_code in (None, 0) or view.restarts < 2:
+            return None  # running after one crash: perhaps a blip, waited for
+        why = f" ({last.reason})" if last.reason not in (None, "Error") else ""
+        return _Finding(
+            "crash_loop", f"the controller runs, then exits: exit code "
+            f"{'unknown' if last.exit_code is None else last.exit_code}{why}, {view.restarts} "
+            "restarts; the last lines of its previous run's log say why",
+            exit_code=last.exit_code, log=True, persist=f"crash_loop:{view.pod}",
+            previous_log=True)
     looping = view.waiting is not None and view.waiting[0] == "CrashLoopBackOff"
     again = ((_nonzero(view.terminated) and view.restarts >= 1)
              or (_nonzero(view.last_terminated) and view.restarts >= 2))
@@ -327,9 +351,12 @@ def _timeout_finding(view: ControllerView | None, timeout_s: float,
     if view is not None and view.unreadable:
         parts.append("could not read: " + "; ".join(view.unreadable))
     last = (view.terminated or view.last_terminated) if view is not None else None
+    # Running or restarting after a non-zero exit: the crash's log is the previous instance's.
+    crashed = (view is not None and view.terminated is None and _nonzero(view.last_terminated)
+               and (view.running or view.waiting is not None))
     return _Finding("timeout", "; ".join(parts),
                     exit_code=last.exit_code if last is not None else None,
-                    log=view is not None and view.pod is not None)
+                    log=view is not None and view.pod is not None, previous_log=crashed)
 
 
 def _watch(api: AdminOps, template_hash: str | None) -> ControllerView | None:
@@ -344,11 +371,15 @@ def _problem(api: AdminOps, view: ControllerView | None, finding: _Finding) -> d
     """``controller_problem``: the finding, masked (FR-J1), with the log tail when it helps."""
     tail: list[str] = []
     if finding.log and view is not None and view.pod is not None:
-        try:
-            lines = api.controller_log_tail(view.pod, lines=SETUP_LOG_TAIL,
-                                            previous=False)
-        except Exception:  # noqa: BLE001 — a diagnostic never fails setup
-            lines = None
+        lines: list[str] | None = None
+        for previous in ((True, False) if finding.previous_log else (False,)):
+            try:
+                lines = api.controller_log_tail(view.pod, lines=SETUP_LOG_TAIL,
+                                                previous=previous)
+            except Exception:  # noqa: BLE001 — a diagnostic never fails setup
+                lines = None
+            if lines:
+                break
         tail = [_masked(str(line), _LOG_LINE_MAX) for line in (lines or [])][-SETUP_LOG_TAIL:]
     state = container_state(view)
     return {
@@ -544,7 +575,10 @@ def setup(
         template = _template_hash(objects)
         deadline = clock() + health_timeout_s
         last_error: str | None = None
-        since: dict[str, float] = {}  # a `persist` key -> when first seen, without a break
+        # a `persist` key -> (when first seen, when last seen). A break shorter than PERSIST_S
+        # does not restart its clock (Task 28 m4: a state alternating with ContainerCreating
+        # between the kubelet's retries never lasted a whole unbroken minute); a longer one does.
+        seen: dict[str, tuple[float, float]] = {}
         while True:
             try:
                 health()
@@ -558,17 +592,18 @@ def setup(
             now = clock()
             pending: _Finding | None = None
             if finding is not None and finding.persist:
-                # One that can clear on its own: definitive once seen for PERSIST_S unbroken.
-                first = since.get(finding.persist, now)
-                since = {finding.persist: first}
+                # One that can clear on its own: definitive once seen on two sightings at least
+                # PERSIST_S apart, with no gap of PERSIST_S or more between them.
+                first, last = seen.get(finding.persist, (now, now))
+                if now - last >= PERSIST_S:
+                    first = now  # gone for a minute or more: this is a new sighting
+                seen[finding.persist] = (first, now)
                 if now - first < PERSIST_S:
                     pending, finding = finding, None
-            elif view is not None:
-                since = {}  # a readable view without it: the next sighting starts afresh
             if finding is None and now >= deadline:
                 finding = _timeout_finding(
                     view, health_timeout_s, last_error, pending=pending,
-                    pending_s=now - since[pending.persist] if pending is not None else 0.0,
+                    pending_s=now - seen[pending.persist][0] if pending is not None else 0.0,
                     applied_at=applied_at)
             if finding is not None:
                 problem = _problem(api, view, finding)

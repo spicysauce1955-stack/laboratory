@@ -787,19 +787,49 @@ def test_the_container_state_is_masked() -> None:
     assert secret not in json.dumps(out)
 
 
-def test_a_controller_running_again_after_crashes_is_waited_for() -> None:
-    """Running (not yet Ready) after two crashes: no verdict while it runs -- a third crash puts
-    it in back-off, which is one; else the deadline says where it stood."""
+def test_a_controller_that_runs_then_crashes_is_a_crash_loop_with_its_previous_log() -> None:
+    """D11 (Task 28 review I2): running (not Ready) after two non-zero exits -- ``uv tool
+    install`` against an unreachable index runs tens of seconds, then exits -- is caught running
+    at most polls. Seen so on two sightings a minute apart, it is a crash loop, and its log tail
+    is the *previous* instance's (the crash), not the current one that has just started."""
     ops = FakeAdminOps()
     ops.cluster.pod(phase="Running", running=True, restarts=2,
                     last_terminated=("OOMKilled", 137))
-    ops.cluster.logs[(POD, False)] = "Resolved 61 packages"
-    out, sleeps = _wait(ops, timeout=20)
+    ops.cluster.logs[(POD, True)] = "Resolving laboratory[openshift]\nerror: index refused"
+    ops.cluster.logs[(POD, False)] = "Resolving laboratory[openshift]"
+    out, sleeps = _wait(ops)
     p = out["controller_problem"]
-    assert sum(sleeps) >= 20 and p["reason"] == "timeout" and p["exit_code"] == 137
+    assert sum(sleeps) == admin.PERSIST_S and p["reason"] == "crash_loop"
+    assert p["exit_code"] == 137 and p["message"] == (
+        "the controller runs, then exits: exit code 137 (OOMKilled), 2 restarts; the last lines "
+        "of its previous run's log say why")
+    assert p["log_tail"] == ["Resolving laboratory[openshift]", "error: index refused"]
+    assert ops.cluster.log_reads == [(POD, 20, True)]
     assert p["container_state"] == ("running, not ready; last terminated (OOMKilled, exit 137); "
                                     "2 restarts")
-    assert p["log_tail"] == ["Resolved 61 packages"]
+
+
+def test_a_crashed_runs_previous_log_falls_back_to_the_current_one() -> None:
+    """One crash, running again: perhaps a blip, so the wait goes on -- and at the deadline the
+    tail is still the crashed instance's (``previous``), or the current one's when that cannot
+    be read."""
+    ops = FakeAdminOps()
+    ops.cluster.pod(phase="Running", running=True, restarts=1, last_terminated=("Error", 1))
+    ops.cluster.logs[(POD, True)] = "crashed here"
+    out, sleeps = _wait(ops, timeout=20)
+    p = out["controller_problem"]
+    assert sum(sleeps) >= 20 and p["reason"] == "timeout" and p["log_tail"] == ["crashed here"]
+    ops = FakeAdminOps()
+    ops.cluster.pod(phase="Running", running=True, restarts=1, last_terminated=("Error", 1))
+    ops.cluster.logs[(POD, False)] = "Resolved 61 packages"  # no previous log readable
+    out, _ = _wait(ops, timeout=20)
+    assert out["controller_problem"]["log_tail"] == ["Resolved 61 packages"]
+    assert ops.cluster.log_reads == [(POD, 20, True), (POD, 20, False)]
+    ops = FakeAdminOps()  # never crashed: the current log, asked once
+    ops.cluster.installing()
+    ops.cluster.logs[(POD, False)] = "Resolved 61 packages"
+    out, _ = _wait(ops, timeout=20)
+    assert ops.cluster.log_reads == [(POD, 20, False)]
 
 
 def test_two_non_zero_exits_are_a_crash_loop_and_one_is_not_yet() -> None:
@@ -856,13 +886,13 @@ def test_a_condition_that_can_clear_is_definitive_only_after_a_minute(kind: str)
 
 @pytest.mark.parametrize("kind", sorted(_TRANSIENT))
 def test_a_condition_that_clears_is_never_reported(kind: str) -> None:
-    """Seen for 40 s, then the pod moves on (pulled, created, scheduled): no verdict, and a
-    later sighting starts its minute afresh. The controller then comes up."""
+    """Seen for 40 s, then the pod moves on (pulled, created, scheduled) and comes up: no
+    verdict."""
     ops = FakeAdminOps()
     _TRANSIENT[kind](ops.cluster)
     ops.cluster.on_read = [lambda c: None] * 9 + [lambda c: c.starting()] + [
-        lambda c: _TRANSIENT[kind](c)] * 12 + [lambda c: c.installing()]
-    answers = [False] * 23 + [True]
+        lambda c: c.installing()] * 3
+    answers = [False] * 12 + [True]
 
     def health() -> dict[str, Any]:
         if not answers.pop(0):
@@ -871,7 +901,33 @@ def test_a_condition_that_clears_is_never_reported(kind: str) -> None:
 
     out, sleeps = _wait(ops, health=health)
     assert out["controller"] == "ready" and out["controller_problem"] is None
-    assert len(sleeps) == 23  # 9 + 1 + 12 + 1 reads, none of them a verdict
+    assert len(sleeps) == 12
+
+
+@pytest.mark.parametrize("kind", sorted(_TRANSIENT))
+def test_a_flapping_condition_is_definitive_after_a_minute(kind: str) -> None:
+    """D12 (Task 28 m4): a state that alternates with ``ContainerCreating`` between the
+    kubelet's retries never lasted a whole unbroken minute, so it was never a verdict and setup
+    waited to its deadline. Two sightings 60 s apart, with no gap of a minute between them, are
+    one now -- however often it blinked."""
+    ops = FakeAdminOps()
+    _TRANSIENT[kind](ops.cluster)
+    ops.cluster.on_read = ([lambda c: None] * 3 + [lambda c: c.starting()]
+                           + [lambda c: _TRANSIENT[kind](c)] * 2) * 3
+    out, sleeps = _wait(ops, poll=5)
+    p = out["controller_problem"]
+    assert sum(sleeps) == 60 and p["reason"] == ("unschedulable" if kind == "Insufficient"
+                                                 else "cannot_start")
+
+
+def test_a_condition_gone_for_a_minute_starts_its_minute_afresh() -> None:
+    ops = FakeAdminOps()
+    _TRANSIENT["ErrImagePull"](ops.cluster)
+    ops.cluster.on_read = ([lambda c: None] * 2 + [lambda c: c.starting()] * 13
+                           + [lambda c: _TRANSIENT["ErrImagePull"](c)] * 13)
+    out, sleeps = _wait(ops, poll=5)
+    # first seen at 0-5 s; gone 10-70 s (a minute); seen again from 75 s: definitive at 135 s
+    assert sum(sleeps) == 135 and out["controller_problem"]["reason"] == "cannot_start"
 
 
 def test_a_condition_that_can_clear_is_named_at_the_deadline() -> None:

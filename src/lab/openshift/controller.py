@@ -118,6 +118,7 @@ from lab.openshift.objects import (
     OcpSettings,
     k8s_memory,
     default_resources,
+    MAX_CHECKPOINT_TTL_DAYS,
     parse_checkpoint_ttl_days,
     parse_pod_overrides,
     segment_job,
@@ -316,13 +317,20 @@ class _Tick:
 def checkpoint_ttl_from_setting(raw: str | None) -> float:
     """Days a finished job's checkpoints are kept: ``LAB_OCP_CHECKPOINT_TTL_DAYS`` as setup
     rendered it into the Deployment (``OcpSettings.checkpoint_ttl_days``), else the default. One
-    setup would have refused (a hand-edited Deployment) is logged, and the default used."""
+    setup would have refused (a hand-edited Deployment) is logged: a number over the cap (``1e9``,
+    ``inf``: "keep forever") is clamped to :data:`MAX_CHECKPOINT_TTL_DAYS` -- keeping checkpoints
+    longer than asked is the safe direction, deleting them sooner is not (Task 28 m1) -- and
+    anything else that is not a number of days >= 0 gets the default."""
     try:
         days = parse_checkpoint_ttl_days(raw)
     except ValueError as exc:
-        _log({"event": "config",
-              "warning": f"{exc}; using {DEFAULT_CHECKPOINT_TTL_DAYS:g}"})
-        return DEFAULT_CHECKPOINT_TTL_DAYS
+        try:
+            over = float((raw or "").strip()) > MAX_CHECKPOINT_TTL_DAYS  # nan compares False
+        except ValueError:
+            over = False
+        use = MAX_CHECKPOINT_TTL_DAYS if over else DEFAULT_CHECKPOINT_TTL_DAYS
+        _log({"event": "config", "warning": f"{exc}; using {use:g}"})
+        return use
     return DEFAULT_CHECKPOINT_TTL_DAYS if days is None else days
 
 
