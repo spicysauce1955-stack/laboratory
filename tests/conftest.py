@@ -271,6 +271,16 @@ def real_ocp_default_client() -> Any:
     return _UNGUARDED["ocp_default_client"]
 
 
+@pytest.fixture
+def real_kube_factories(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Puts the real ``lab.openshift.kube.api_client`` and ``real_kube_ops`` back for one test
+    (see :func:`real_ocp_default_client`): a test of how the client is *built* (its proxy, F14).
+    Such a test points everything they read at nothing -- the in-cluster service env and
+    ServiceAccount files, the kubeconfig -- and never sends a request through what they build."""
+    for name in ("api_client", "real_kube_ops"):
+        monkeypatch.setattr(f"lab.openshift.kube.{name}", _UNGUARDED[f"lab.openshift.kube.{name}"])
+
+
 @pytest.fixture(autouse=True)
 def _restore_tracebacklimit():
     """Undo a leaked ``sys.tracebacklimit`` after every test.

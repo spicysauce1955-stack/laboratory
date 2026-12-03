@@ -318,6 +318,11 @@ restarting).
 
 Pods need the image registry, PyPI and (for a `git+https` pin) GitHub. Where they are not reachable
 set `LAB_OCP_INDEX_URL` / `LAB_OCP_HTTPS_PROXY`, and ship the lab itself with `--lab-wheel`.
+With `LAB_OCP_HTTPS_PROXY` the pods also get
+`NO_PROXY=localhost,127.0.0.1,.svc,.cluster.local,kubernetes.default.svc,kubernetes.default`; the
+controller's own Kubernetes API calls bypass the proxy by design (in-cluster they dial the API
+server's service IP, `$KUBERNETES_SERVICE_HOST`, which no `NO_PROXY` entry matches), and anything
+else in a pod that calls the API by that IP needs it added to `NO_PROXY`.
 
 **Keep credentials out of those two.** Their values are rendered as plain environment variables
 (`UV_DEFAULT_INDEX`, `HTTPS_PROXY`) into the controller's Deployment and every segment Job, where

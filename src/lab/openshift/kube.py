@@ -436,12 +436,29 @@ def newest_failed_create(events: Any) -> PodIssue | None:
 
 
 def api_client(*, context: str | None = None, in_cluster: bool = False) -> Any:
-    """A ``kubernetes.client.ApiClient``: the pod's ServiceAccount, or a kubeconfig context."""
+    """A ``kubernetes.client.ApiClient``: the pod's ServiceAccount, or a kubeconfig context.
+
+    In-cluster, the API server is **never reached through a proxy** (F14). The client reads
+    ``HTTPS_PROXY``/``NO_PROXY`` from the environment, which is where a cluster that needs an
+    egress proxy for PyPI puts it (``LAB_OCP_HTTPS_PROXY``). But the in-cluster host is
+    ``https://$KUBERNETES_SERVICE_HOST:port``, a service *IP* that no ``NO_PROXY`` entry such as
+    ``.svc`` matches, so every call would go to the egress proxy, which typically cannot reach a
+    cluster-internal address: every call "no answer", no job ever started. The configuration is
+    therefore built here (never the process-wide default) and its ``proxy`` set to ``None`` before
+    the client (and its connection pool) is made from it. That one field means the same in
+    kubernetes 36 and 37: 36 reads the environment once into a plain attribute, 37 into a
+    property whose setter also stops it re-reading the environment when the host is set again (as
+    its token refresh does). Matching the host against ``no_proxy`` instead would depend on two
+    different matchers (36 uses ``requests``', 37 its own). The controller's own egress -- the
+    ``uv tool install`` its container command runs -- still uses the proxy. A kubeconfig context
+    (the laptop) keeps whatever proxy its environment or its ``proxy-url`` sets."""
     from kubernetes import client, config
 
     if in_cluster:
-        config.load_incluster_config()
-        return client.ApiClient()
+        cfg = client.Configuration()
+        config.load_incluster_config(client_configuration=cfg)
+        cfg.proxy = None  # the API server is in the cluster: never via the egress proxy
+        return client.ApiClient(cfg)
     return config.new_client_from_config(context=context)
 
 

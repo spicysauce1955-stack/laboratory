@@ -318,8 +318,10 @@ def test_gpu_job_without_products_refused():
 
 
 def test_no_proxy_set_with_https_proxy_on_both_containers():
+    # F14: the API server's in-pod names too (its service IP is the controller client's own
+    # business: kube.api_client never proxies it).
     s = S.model_copy(update={"https_proxy": "http://p:3128"})
-    want = "localhost,127.0.0.1,.svc,.cluster.local"
+    want = "localhost,127.0.0.1,.svc,.cluster.local,kubernetes.default.svc,kubernetes.default"
     c = segment_job(SPEC, 1, 60, CLOSE, None, s)["spec"]["template"]["spec"]["containers"][0]
     assert {e["name"]: e.get("value") for e in c["env"]}["NO_PROXY"] == want
     dep = by_kind(namespace_objects(s, token="t", wrapper_source=""), "Deployment")[0]

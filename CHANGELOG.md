@@ -114,6 +114,14 @@ with a **BREAKING** entry and an upgrade note.
   service-proxy transport (`LAB_OCP_TRANSPORT=proxy`) works on 37 too (it raised `TypeError`).
   The lock moves to kubernetes 37 (with pydantic 2.14) and a test sends every body the lab builds
   through the installed client's own validation.
+- **The controller never sends its Kubernetes API calls to the egress proxy.** With
+  `LAB_OCP_HTTPS_PROXY` set, the controller's pod has `HTTPS_PROXY`, which the `kubernetes` client
+  (36 and 37) reads from the environment; in-cluster it dials the API server's service IP, which
+  no `NO_PROXY` entry matched, so every call went to the proxy (which typically cannot reach it:
+  every call "no answer", no job ever started). The in-cluster client now never uses a proxy; the
+  controller's `uv tool install` and the laptop's own proxy settings (environment, a
+  kubeconfig's `proxy-url`) are unchanged. The pods' `NO_PROXY` also names
+  `kubernetes.default.svc` and `kubernetes.default`.
 - **The `openshift` extra is bounded: `kubernetes>=29,<38`.** The controller's environment is
   resolved unlocked; an untested major must not arrive there silently. Lifting the bound is a
   release task (test the new major, then raise it). `LAB_OCP_LAB_SPEC` pins the controller's whole

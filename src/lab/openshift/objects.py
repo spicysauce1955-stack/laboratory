@@ -36,7 +36,13 @@ DEFAULT_IMAGE = (
 JOB_NAME_MAX = 63
 CONTROLLER_PORT = 8080
 _GPU = "nvidia.com/gpu"
-NO_PROXY = "localhost,127.0.0.1,.svc,.cluster.local"
+#: Rendered beside ``HTTPS_PROXY`` (``LAB_OCP_HTTPS_PROXY``) into the controller and every segment
+#: pod. ``kubernetes.default.svc`` / ``kubernetes.default`` are the API server's names in the pod
+#: (F14). Its service *IP* -- what ``$KUBERNETES_SERVICE_HOST`` holds, and what in-cluster clients
+#: dial -- matches no entry here: the controller's client bypasses the proxy on its own
+#: (:func:`lab.openshift.kube.api_client`); anything else in a pod that calls the API by that IP
+#: needs it added to ``NO_PROXY`` itself.
+NO_PROXY = "localhost,127.0.0.1,.svc,.cluster.local,kubernetes.default.svc,kubernetes.default"
 #: The only ``LAB_*`` names a spec may add to the entrypoint's env: the experiment contract's own
 #: (every backend sets them). Every other ``LAB_*`` name is the wrapper's, and is refused.
 SPEC_ENV_LAB = frozenset({"LAB_SEED", "LAB_RUN_ID"})
