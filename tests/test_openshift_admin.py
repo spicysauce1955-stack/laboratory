@@ -1354,6 +1354,75 @@ def test_a_controller_set_up_behind_a_mirror_uses_it_for_jobs_and_the_egress_pro
         assert r.status == "fail" and "lab openshift setup" in (r.fix or "")
 
 
+class _LocalHttp:
+    """A :class:`~lab.openshift.client.Transport` straight to a controller on 127.0.0.1."""
+
+    def __init__(self, port: int) -> None:
+        self.port = port
+
+    def request(self, method: str, path: str, *, body: bytes | None = None,
+                headers: dict[str, str] | None = None, timeout: float = 60.0) -> Any:
+        import http.client
+
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=timeout)
+        conn.request(method, path, body=body, headers=headers or {})
+        return conn.getresponse()  # read() and close() are all the egress probe uses
+
+    def permission(self, method: str) -> str:
+        return "create pods/portforward"
+
+
+def test_a_lock_host_probe_round_trip_through_the_real_controller(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """E1 end to end: ``ocp_egress`` reads the project's uv.lock, the real ``ControllerClient``
+    asks the controller's real API (built by ``build_controller``) about each host, which asks
+    each host's root once (stubbed here: never the network), and the verdict names the one the
+    cluster cannot reach."""
+    from lab.models import ResourceRequest
+    from lab.openshift.checks import check_ocp_egress
+    from lab.openshift.client import ControllerClient
+
+    asked: list[str] = []
+
+    def reach(url: str, timeout: float) -> int:
+        asked.append(url)
+        if url == "https://files.pythonhosted.org/":
+            raise urllib.error.URLError(OSError("Tunnel connection failed: 403 Forbidden"))
+        return 404
+
+    real_make_server = admin.make_server
+    monkeypatch.setattr(admin, "make_server", lambda *a, **kw: real_make_server(
+        *a, egress_fetch=lambda url, timeout: 200, host_fetch=reach, **kw))
+    env = {"LAB_OCP_TOKEN": "tok-123", "LAB_OCP_DATA": str(tmp_path / "volume"),
+           "LAB_OCP_INDEX_URL": INDEX, "LAB_OCP_HTTPS_PROXY": PROXY}
+    _, server = admin.build_controller(NS, kube=FakeKube(), environ=env, port=0,
+                                       host="127.0.0.1")
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    repo = tmp_path / "proj"
+    repo.mkdir()
+    (repo / "uv.lock").write_text(
+        'version = 1\n\n[[package]]\nname = "idna"\nversion = "3.10"\n'
+        'source = { registry = "https://pypi.org/simple" }\n'
+        'wheels = [{ url = "https://files.pythonhosted.org/packages/idna-3.10-py3-none-any.whl" },'
+        ' { url = "https://files.pythonhosted.org/packages/idna-3.10-py2-none-any.whl" }]\n')
+    try:
+        client = ControllerClient(object(), NS, "tok-123",
+                                  transport=_LocalHttp(server.server_address[1]))
+        r = check_ocp_egress(ResourceRequest(cloud="openshift"),
+                             {"ocp_controller": client, "repo": repo})
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert sorted(asked) == ["https://files.pythonhosted.org/", "https://pypi.org/"]
+    assert r.status == "fail"
+    assert r.detail.startswith(
+        "the cluster cannot reach https://files.pythonhosted.org (wheel: URLError: <urlopen "
+        "error Tunnel connection failed: 403 Forbidden>) -- the project's uv.lock downloads "
+        "from there")
+    assert "pypi.org (" not in r.detail  # it answered (a 404 is an answer)
+    assert "LAB_OCP_HTTPS_PROXY" in (r.fix or "") and "uv lock" in (r.fix or "")
+
+
 # ------------------------------------------------------------------ gc
 
 JOB_D = "20261201-131500-d4e5f6"
