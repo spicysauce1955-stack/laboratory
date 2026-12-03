@@ -13,9 +13,9 @@ writes ``DIR/<scenario>/samples.jsonl`` and ``DIR/<scenario>/summary.json`` (``{
 ``DIR/report.md`` (and stdout). Exit codes:
 
 * 0 every criterion passed; 1 one did not (or the cluster failed us); 2 usage;
-* 3 refused: before any job was submitted or the schedule or the controller was changed (a
-  refusal once a scenario has passed its busy check still writes a summary, failing, that says
-  why; one before it writes nothing);
+* 3 refused: a precondition did not hold -- checked before the scenario submits or changes
+  anything, except a schedule found empty mid-drill. A refusal once a scenario has passed its busy
+  check still writes its summary, failing, with the reason; one before that writes nothing;
 * 4 something we changed on the cluster was not confirmed put back -- the schedule, or the
   controller's replicas (H5) -- which outranks every other code;
 * 130 interrupted (Ctrl-C, SIGTERM, SIGHUP), after the cleanup and the restores.
@@ -156,11 +156,11 @@ for name in sorted(os.listdir(jobs)) if out["jobs_root"] else []:
         out["unreadable"].append({"job_id": name, "why": type(e).__name__})
 print(json.dumps(out))
 """
-#: The installed lab's file hashes, digested exactly as :func:`record_digest` digests the wheel's.
 #: The cluster's clock, read in the controller's pod (stdlib; no token involved).
 CLOCK_PY = 'import json, time\nprint(json.dumps({"t": time.time()}))\n'
 #: Reads of the cluster's clock per measurement; the one with the shortest round trip is kept.
 SKEW_TRIES = 3
+#: The installed lab's file hashes, digested exactly as :func:`record_digest` digests the wheel's.
 RECORD_PY = """import glob, hashlib, json
 paths = sorted(glob.glob("/lab-data/tools/envs/*/lib/python*/site-packages/laboratory-*.dist-info/RECORD"))
 out = {"found": len(paths)}
@@ -219,8 +219,9 @@ def real_run(cmd: list[str], *, env: dict[str, str] | None = None, cwd: Path | N
 
 
 class Refused(Exception):
-    """Stop before submitting anything or changing the cluster (exit 3). Raised once a scenario
-    has passed its busy check, its summary is still written, failing, with the reason."""
+    """A precondition does not hold (exit 3): raised before the scenario submits or changes
+    anything (a schedule found empty mid-drill aside). Raised once a scenario has passed its busy
+    check, its summary is still written, failing, with the reason."""
 
 
 class ClusterError(Exception):
@@ -1813,7 +1814,7 @@ def s1_queue_scale(cx: Ctx) -> int:
         ids = [s.job for s in res if s.job]
         cx.notes["submits"] = {"accepted": len(ids), "failed": len(res) - len(ids),
                                "per_minute": round(len(ids) / minutes, 1)}
-        span.append(cx.now())
+        span.append(cx.cluster_now())  # the clock the health samples carry
         cx.sleep(90)  # three ticks at a full queue before the reads
         for j in random.Random(cx.args.seed).sample(ids, min(10, len(ids))):
             lat["status"].append(timed(cx, "status", j))
@@ -1821,7 +1822,7 @@ def s1_queue_scale(cx: Ctx) -> int:
             lat["list"].append(timed(cx, "list"))
         if ids:
             lat["wait"].append(timed(cx, "wait", "--timeout", "1", "--interval", "1", *ids))
-        span.append(cx.now())
+        span.append(cx.cluster_now())
     health = cx.sink.of("health", span[0], span[1]) if len(span) == 2 else []
     cx.notes["calibration"] = calibrate(health, queued=len(ids))
     return cx.finish([p5_criterion(health, cx.sink.of("pods"), cx.planned_restarts),
