@@ -766,8 +766,14 @@ uv run lab submit --backend openshift --accelerators H100:2 --timeout 6h --expir
   checkpoints.
 - Keep the in-cluster controller at your lab version (re-run `lab openshift setup` after upgrading).
   `LAB_OCP_IMAGE` / `LAB_OCP_INDEX_URL` / `LAB_OCP_HTTPS_PROXY` reach job pods only through setup:
-  re-run it after changing one. `--lab-wheel` covers only the controller; without GitHub egress a
-  job's `uv sync` of a `git+https` lab pin fails (serve the wheel from the index, or vendor it).
+  re-run it after changing one; neither may carry credentials (setup refuses `user:pw@`).
+  `--lab-wheel` covers only the controller; without GitHub egress a job's `uv sync` of a
+  `git+https` lab pin fails (serve the wheel from the index, or vendor it).
+- A job's `uv sync --frozen` downloads from the URLs in `uv.lock`, **not** from
+  `LAB_OCP_INDEX_URL`: on a cluster that reaches only a package mirror, lock the project against
+  it (`[[tool.uv.index]] name = "mirror" url = "<mirror>/simple" default = true`, then `uv lock`).
+  `ocp_egress` (`lab doctor --cloud openshift`, also on submit) probes every host in `uv.lock`
+  from inside the cluster and fails naming the ones it cannot reach.
 - `lab openshift setup` exits **5** when it applied everything but the controller is not ready:
   `controller_problem` (`reason`, `message`, `log_tail`) says why -- image pull, crash loop (e.g.
   `cannot write to /lab-data`), scheduling, volume, quota -- often without waiting the 5 minutes.

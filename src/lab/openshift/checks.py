@@ -14,8 +14,11 @@ into every later cache key -- two clusters (or namespaces) must not share a cach
 from __future__ import annotations
 
 import re
+import tomllib
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import lab
 from lab.core import LabError
@@ -531,19 +534,141 @@ def check_ocp_secrets(res: ResourceRequest, ctx: dict[str, Any]) -> CheckResult:
     return _ok("ocp_secrets", f"{len(names)} Secret(s) exist")
 
 
-def check_ocp_egress(res: ResourceRequest, ctx: dict[str, Any]) -> CheckResult:
+#: The most of ``uv.lock``'s hosts one probe asks about (the controller refuses more).
+MAX_LOCK_HOSTS = 10
+
+_INDEX_FIX = ("set LAB_OCP_INDEX_URL to an internal mirror (or LAB_OCP_HTTPS_PROXY to an egress "
+              "proxy) and re-run `lab openshift setup`")
+_LOCK_FIX = ("lock the project against the cluster's mirror -- in pyproject.toml "
+             '`[[tool.uv.index]] name = "mirror" url = "<mirror>/simple" default = true`, then '
+             "`uv lock`, so uv.lock records the mirror's URLs -- or set LAB_OCP_HTTPS_PROXY to an "
+             "egress proxy and re-run `lab openshift setup`")
+_GIT_FIX = ("; a git dependency is fetched from its own host whatever the index: publish it to the "
+            "mirror and depend on it by version, or vendor its wheel")
+
+
+def _origin(url: str) -> str | None:
+    """``scheme://host[:port]`` of an http(s) URL (a ``git+`` prefix dropped, never a user name
+    or password); ``None`` for anything else: a path, ``file:``, ``ssh``."""
+    text = url.strip()
+    if text.startswith("git+"):
+        text = text[len("git+"):]
     try:
-        out = _controller(ctx).egress()
+        sp = urlsplit(text)
+        port = sp.port
+    except ValueError:
+        return None
+    scheme, host = sp.scheme.lower(), sp.hostname
+    if scheme not in ("http", "https") or not host:
+        return None
+    if ":" in host:
+        host = f"[{host}]"
+    return f"{scheme}://{host}" + (f":{port}" if port is not None else "")
+
+
+def lock_hosts(text: str) -> list[tuple[str, tuple[str, ...]]]:
+    """The hosts a ``uv sync --frozen`` of this ``uv.lock`` may download from, as
+    ``(scheme://host[:port], what refers to it)``, the most referred-to first.
+
+    E1: a frozen sync fetches every package from the URL the lock recorded -- a ``wheels``/
+    ``sdist`` URL, a ``url`` or ``git`` source -- not from ``UV_DEFAULT_INDEX``; every package's
+    ``registry`` is included too. What refers to a host is any of ``registry``, ``wheel``,
+    ``sdist``, ``url``, ``git``. The whole lock counts (other platforms' wheels, dev groups): a
+    superset, from the same hosts in practice. Raises ``ValueError`` when it is not TOML."""
+    data = tomllib.loads(text)
+    counts: dict[str, int] = {}
+    kinds: dict[str, set[str]] = {}
+
+    def add(url: Any, kind: str) -> None:
+        origin = _origin(url) if isinstance(url, str) else None
+        if origin is not None:
+            counts[origin] = counts.get(origin, 0) + 1
+            kinds.setdefault(origin, set()).add(kind)
+
+    packages = data.get("package")
+    for pkg in packages if isinstance(packages, list) else []:
+        if not isinstance(pkg, dict):
+            continue
+        source = pkg.get("source")
+        if isinstance(source, dict):
+            for key in ("registry", "url", "git"):
+                add(source.get(key), key)
+        sdist = pkg.get("sdist")
+        if isinstance(sdist, dict):
+            add(sdist.get("url"), "sdist")
+        wheels = pkg.get("wheels")
+        for wheel in wheels if isinstance(wheels, list) else []:
+            if isinstance(wheel, dict):
+                add(wheel.get("url"), "wheel")
+    return [(o, tuple(sorted(kinds[o]))) for o in sorted(counts, key=lambda o: (-counts[o], o))]
+
+
+def _lock_of(ctx: dict[str, Any]) -> tuple[list[tuple[str, tuple[str, ...]]], list[str]]:
+    """The project's ``uv.lock`` hosts (``ctx["repo"]``'s; none without one) and any notes."""
+    repo = ctx.get("repo")
+    lock = Path(repo) / "uv.lock" if repo is not None else None
+    if lock is None or not lock.is_file():
+        return [], []
+    try:
+        return lock_hosts(lock.read_text(encoding="utf-8")), []
+    except (OSError, UnicodeDecodeError, ValueError) as e:
+        return [], [f"uv.lock could not be read ({type(e).__name__}), so the hosts it downloads "
+                    "from were not checked"]
+
+
+def check_ocp_egress(res: ResourceRequest, ctx: dict[str, Any]) -> CheckResult:
+    """The controller reaches the package index -- and, from inside the cluster, every host the
+    project's ``uv.lock`` downloads from (E1), which is what a job's ``uv sync --frozen`` really
+    fetches. No ``uv.lock`` (or an older controller): the index alone, as before."""
+    found, notes = _lock_of(ctx)
+    asked = [origin for origin, _ in found[:MAX_LOCK_HOSTS]]
+    if len(found) > MAX_LOCK_HOSTS:
+        notes.append(f"{len(found) - MAX_LOCK_HOSTS} more host(s) in uv.lock not probed: "
+                     + ", ".join(o for o, _ in found[MAX_LOCK_HOSTS:]))
+    try:
+        out = _controller(ctx).egress(asked) if asked else _controller(ctx).egress()
     except LabError as e:
         return _skip("ocp_egress", f"the egress probe did not answer ({e})")
     detail = str(out.get("detail") or "")
+    problems: list[str] = []
+    fixes: list[str] = []
     if out.get("index") is False:
         # The controller probes the index setup rendered into its Deployment (F17), which is
         # also every job pod's: a change takes a re-run of setup.
-        return _fail("ocp_egress", f"the controller cannot reach the package index ({detail})",
-                     "set LAB_OCP_INDEX_URL to an internal mirror (or LAB_OCP_HTTPS_PROXY to an "
-                     "egress proxy) and re-run `lab openshift setup`")
-    return _ok("ocp_egress", f"the package index is reachable ({detail})")
+        problems.append(f"the controller cannot reach the package index ({detail})")
+        fixes.append(_INDEX_FIX)
+    replies = out.get("hosts")
+    reached: list[str] = []
+    if asked and not isinstance(replies, list):
+        notes.append("the controller predates the uv.lock host probe, so the hosts uv.lock "
+                     "downloads from were not checked (re-run `lab openshift setup`)")
+    elif asked:
+        refers = dict(found)
+        down: list[str] = []
+        git = False
+        for r in replies if isinstance(replies, list) else []:
+            if not isinstance(r, dict):
+                continue
+            host = str(r.get("host") or "")
+            if r.get("reachable") is False:
+                what = ", ".join(refers.get(host, ()))
+                why = r.get("detail") or "no answer"
+                down.append(f"{host} ({what + ': ' if what else ''}{why})")
+                git = git or "git" in refers.get(host, ())
+            elif r.get("reachable") is True:
+                reached.append(host)
+        if down:
+            problems.append(
+                "the cluster cannot reach " + "; ".join(down) + " -- the project's uv.lock "
+                "downloads from there: `uv sync --frozen` fetches every package from the URL the "
+                "lock recorded, not from LAB_OCP_INDEX_URL")
+            fixes.append(_LOCK_FIX + (_GIT_FIX if git else ""))
+    if problems:
+        return _fail("ocp_egress", "; ".join(problems + notes), "; and ".join(fixes))
+    said = f"the package index is reachable ({detail})"
+    if reached:
+        said += f", and so is every host uv.lock downloads from ({', '.join(reached)})"
+    return _ok("ocp_egress", "; ".join([said, *notes]))
 
 
 OPENSHIFT_CHECKS: tuple[tuple[str, Any], ...] = (

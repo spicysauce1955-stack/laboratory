@@ -45,7 +45,9 @@ class FakeController:
         self.health: dict[str, Any] | BaseException = {"ok": True, "lab_version": lab.__version__}
         self.store: dict[str, Any] | BaseException = {"free_bytes": 50 * GIB,
                                                       "total_bytes": 100 * GIB}
-        self.probe: dict[str, Any] | BaseException = {"index": True, "detail": "pypi: HTTP 200"}
+        # The egress probe's reply: a dict, an error, or a function of the hosts asked (E1).
+        self.probe: Any = {"index": True, "detail": "pypi: HTTP 200"}
+        self.asked: list[list[str]] = []  # the hosts each egress probe was asked about
 
     @staticmethod
     def _give(v: Any) -> Any:
@@ -59,7 +61,10 @@ class FakeController:
     def storage(self) -> dict[str, Any]:
         return self._give(self.store)  # type: ignore[no-any-return]
 
-    def egress(self) -> dict[str, Any]:
+    def egress(self, hosts: Any = ()) -> dict[str, Any]:
+        self.asked.append(list(hosts))
+        if callable(self.probe):
+            return self.probe(list(hosts))  # type: ignore[no-any-return]
         return self._give(self.probe)  # type: ignore[no-any-return]
 
 
@@ -465,6 +470,237 @@ def test_egress_false_fails_with_index_url_fix(world: World) -> None:
     assert _run("ocp_egress", _res()).status == "skip"
 
 
+# ------------------------------------------------------------------ E1: uv.lock's hosts
+
+#: A uv.lock as uv writes it: PyPI-locked packages (registry + files.pythonhosted.org), a git
+#: dependency, a direct-URL one on its own port, and sources that fetch nothing (a path, the
+#: project itself).
+SAMPLE_LOCK = """\
+version = 1
+revision = 3
+requires-python = ">=3.12"
+
+[[package]]
+name = "anyio"
+version = "4.9.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [{ name = "idna" }]
+sdist = { url = "https://files.pythonhosted.org/packages/95/7d/anyio-4.9.0.tar.gz", size = 1 }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/a1/anyio-4.9.0-py3-none-any.whl" },
+]
+
+[[package]]
+name = "idna"
+version = "3.10"
+source = { registry = "https://pypi.org/simple" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/76/idna-3.10-py3-none-any.whl", size = 2 },
+]
+
+[[package]]
+name = "laboratory"
+version = "0.14.0"
+source = { git = "https://github.com/spicysauce1955-stack/laboratory?tag=v0.14.0#01234567" }
+
+[[package]]
+name = "localpkg"
+version = "0.1.0"
+source = { path = "wheels/localpkg-0.1.0-py3-none-any.whl" }
+wheels = [{ filename = "localpkg-0.1.0-py3-none-any.whl", hash = "sha256:dd" }]
+
+[[package]]
+name = "myproj"
+version = "0.1.0"
+source = { editable = "." }
+
+[[package]]
+name = "tool"
+version = "1.0"
+source = { url = "https://downloads.example.invalid:8443/tool-1.0-py3-none-any.whl" }
+wheels = [{ url = "https://downloads.example.invalid:8443/tool-1.0-py3-none-any.whl" }]
+"""
+LOCK_HOSTS = ["https://files.pythonhosted.org", "https://downloads.example.invalid:8443",
+              "https://pypi.org", "https://github.com"]
+MIRROR_INDEX = "https://pypi.mirror.invalid/simple/"
+
+
+def _lock_ctx(tmp_path: Path, text: str = SAMPLE_LOCK) -> dict[str, Any]:
+    (tmp_path / "uv.lock").write_text(text)
+    return {"repo": tmp_path}
+
+
+def _reach(down: dict[str, str], *, index: bool = True) -> Any:
+    """A controller at this version: the hosts in ``down`` do not answer (with that detail)."""
+    def probe(hosts: list[str]) -> dict[str, Any]:
+        out: dict[str, Any] = {"index": index, "detail": f"{MIRROR_INDEX}: HTTP 200"}
+        if hosts:
+            out["hosts"] = [{"host": h, "reachable": h not in down,
+                             "detail": down.get(h, "HTTP 200")} for h in hosts]
+        return out
+    return probe
+
+
+def test_lock_hosts_are_every_host_a_frozen_sync_may_fetch_from() -> None:
+    assert checks.lock_hosts(SAMPLE_LOCK) == [
+        ("https://files.pythonhosted.org", ("sdist", "wheel")),
+        ("https://downloads.example.invalid:8443", ("url", "wheel")),
+        ("https://pypi.org", ("registry",)),
+        ("https://github.com", ("git",)),
+    ]
+    assert checks.lock_hosts("version = 1\n") == []
+    with pytest.raises(ValueError):
+        checks.lock_hosts("lock\n")
+    # Never a user name or password, never a non-HTTP source; a git+ prefix is the same host.
+    odd = """\
+[[package]]
+name = "a"
+version = "1"
+source = { git = "ssh://git@github.com/o/a" }
+[[package]]
+name = "b"
+version = "1"
+source = { registry = "https://bob:pw@Mirror.Invalid/simple" }
+[[package]]
+name = "c"
+version = "1"
+source = { git = "git+https://git.mirror.invalid/o/c" }
+sdist = { path = "c-1.tar.gz" }
+"""
+    assert checks.lock_hosts(odd) == [("https://git.mirror.invalid", ("git",)),
+                                      ("https://mirror.invalid", ("registry",))]
+
+
+def test_egress_fails_when_the_cluster_cannot_reach_what_the_lock_fetches(
+        world: World, tmp_path: Path) -> None:
+    """E1 (measured: a PyPI-locked project behind a mirror-only cluster sent 136 requests to
+    files.pythonhosted.org, 12 to the mirror): the mirror answers, the lock's hosts do not. The
+    controller is asked about every host in uv.lock; the check fails naming each one it cannot
+    reach and what refers to it, and says both ways out."""
+    world.controller.probe = _reach({
+        "https://files.pythonhosted.org": "URLError: <urlopen error [Errno -2] Name or service "
+                                          "not known>",
+        "https://pypi.org": "URLError: <urlopen error timed out>"})
+    r = _run("ocp_egress", _res(), _lock_ctx(tmp_path))
+    assert world.controller.asked == [LOCK_HOSTS]
+    assert r.status == "fail"
+    assert r.detail == (
+        "the cluster cannot reach https://files.pythonhosted.org (sdist, wheel: URLError: "
+        "<urlopen error [Errno -2] Name or service not known>); https://pypi.org (registry: "
+        "URLError: <urlopen error timed out>) -- the project's uv.lock downloads from there: "
+        "`uv sync --frozen` fetches every package from the URL the lock recorded, not from "
+        "LAB_OCP_INDEX_URL")
+    assert r.fix == (
+        "lock the project against the cluster's mirror -- in pyproject.toml `[[tool.uv.index]] "
+        'name = "mirror" url = "<mirror>/simple" default = true`, then `uv lock`, so uv.lock '
+        "records the mirror's URLs -- or set LAB_OCP_HTTPS_PROXY to an egress proxy and re-run "
+        "`lab openshift setup`")
+
+    world.controller.probe = _reach({"https://github.com": "URLError: refused"})
+    r = _run("ocp_egress", _res(), _lock_ctx(tmp_path))
+    assert r.status == "fail" and r.detail.startswith(
+        "the cluster cannot reach https://github.com (git: URLError: refused)")
+    assert (r.fix or "").endswith("; a git dependency is fetched from its own host whatever the "
+                                  "index: publish it to the mirror and depend on it by version, "
+                                  "or vendor its wheel")
+
+
+def test_egress_is_ok_when_every_lock_host_answers(world: World, tmp_path: Path) -> None:
+    world.controller.probe = _reach({})
+    r = _run("ocp_egress", _res(), _lock_ctx(tmp_path))
+    assert r.status == "ok"
+    assert r.detail == (f"the package index is reachable ({MIRROR_INDEX}: HTTP 200), and so is "
+                        f"every host uv.lock downloads from ({', '.join(LOCK_HOSTS)})")
+
+
+def test_egress_without_a_lock_checks_the_index_as_before(world: World, tmp_path: Path) -> None:
+    world.controller.probe = _reach({})
+    r = _run("ocp_egress", _res(), {"repo": tmp_path})  # no uv.lock there
+    assert world.controller.asked == [[]]
+    assert (r.status, r.detail) == ("ok", f"the package index is reachable ({MIRROR_INDEX}: "
+                                          "HTTP 200)")
+    r = _run("ocp_egress", _res(), _lock_ctx(tmp_path, "lock\n"))  # not TOML: the index alone
+    assert world.controller.asked[-1] == [] and r.status == "ok"
+    assert r.detail.endswith("; uv.lock could not be read (TOMLDecodeError), so the hosts it "
+                             "downloads from were not checked")
+
+
+def test_egress_with_an_older_controller_checks_the_index_and_says_so(
+        world: World, tmp_path: Path) -> None:
+    """An older controller ignores the hosts and answers as it always did: the index's verdict
+    stands (pass or fail), with a note that the lock's hosts were not checked."""
+    world.controller.probe = {"index": True, "detail": f"{MIRROR_INDEX}: HTTP 200"}
+    r = _run("ocp_egress", _res(), _lock_ctx(tmp_path))
+    assert world.controller.asked == [LOCK_HOSTS] and r.status == "ok"
+    assert r.detail == (f"the package index is reachable ({MIRROR_INDEX}: HTTP 200); the "
+                        "controller predates the uv.lock host probe, so the hosts uv.lock "
+                        "downloads from were not checked (re-run `lab openshift setup`)")
+    world.controller.probe = {"index": False, "detail": f"{MIRROR_INDEX}: HTTP 503"}
+    r = _run("ocp_egress", _res(), _lock_ctx(tmp_path))
+    assert r.status == "fail" and "LAB_OCP_INDEX_URL" in (r.fix or "")
+
+
+def test_egress_index_and_lock_failures_are_both_said(world: World, tmp_path: Path) -> None:
+    world.controller.probe = _reach({"https://github.com": "URLError: refused"}, index=False)
+    r = _run("ocp_egress", _res(), _lock_ctx(tmp_path))
+    assert r.status == "fail"
+    assert r.detail.startswith("the controller cannot reach the package index (")
+    assert "; the cluster cannot reach https://github.com (git: URLError: refused)" in r.detail
+    assert (r.fix or "").startswith("set LAB_OCP_INDEX_URL to an internal mirror")
+    assert "; and lock the project against the cluster's mirror" in (r.fix or "")
+
+
+def test_egress_asks_about_ten_lock_hosts_at_most(world: World, tmp_path: Path) -> None:
+    lock = "".join(f'[[package]]\nname = "p{i:02d}"\nversion = "1"\n'
+                   f'source = {{ registry = "https://m{i:02d}.mirror.invalid/simple" }}\n'
+                   for i in range(12))
+    world.controller.probe = _reach({})
+    r = _run("ocp_egress", _res(), _lock_ctx(tmp_path, lock))
+    assert world.controller.asked == [[f"https://m{i:02d}.mirror.invalid" for i in range(10)]]
+    assert r.status == "ok" and r.detail.endswith(
+        "; 2 more host(s) in uv.lock not probed: https://m10.mirror.invalid, "
+        "https://m11.mirror.invalid")
+
+
+def test_submit_preflight_probes_the_lock_and_caches_a_pass_per_lock(
+        world: World, tmp_path: Path) -> None:
+    """``ocp_egress`` runs on submit (a job that cannot fetch its packages fails hours later, in
+    a window). A pass is cached for this uv.lock; a re-lock is asked again; a fail blocks."""
+    repo = tmp_path / "proj"
+    repo.mkdir()
+    (repo / "uv.lock").write_text(SAMPLE_LOCK)
+    world.controller.probe = _reach({})
+    for _ in range(2):
+        out = {r.name: r for r in run_checks("openshift", _res(), home=tmp_path, quick=True,
+                                             repo=repo)}
+        assert out["ocp_egress"].status == "ok"
+    assert world.controller.asked == [LOCK_HOSTS]  # the second run was served from the cache
+
+    (repo / "uv.lock").write_text(SAMPLE_LOCK.replace("https://github.com",
+                                                      "https://git.mirror.invalid"))
+    world.controller.probe = _reach({"https://git.mirror.invalid": "URLError: refused"})
+    from lab.doctor import preflight
+
+    blocking = preflight("openshift", _res(), home=tmp_path, repo=repo)
+    assert [r.name for r in blocking] == ["ocp_egress"]
+    assert world.controller.asked[-1][-1] == "https://git.mirror.invalid"
+
+
+def test_submit_is_refused_before_upload_when_the_lock_cannot_be_fetched(
+        world: World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    repo = make_repo(tmp_path, {"exp.py": "print(1)\n", "uv.lock": SAMPLE_LOCK})
+    monkeypatch.chdir(repo)
+    world.controller.probe = _reach({"https://files.pythonhosted.org": "URLError: timed out"})
+    home = repo / "runs"
+    lab_ = Lab(backend=OpenShiftBackend(home, repo, client_factory=lambda: _NoUpload()),
+               repo=repo, home=home)
+    _, res = resolve_backend_profile("openshift", ResourceRequest(accelerators="H100:1"))
+    with pytest.raises(LabError, match=r"(?s)preflight refused.*cannot reach "
+                                       r"https://files\.pythonhosted\.org"):
+        lab_.submit(JobSpec(command="python exp.py", resources=res))
+    assert not list(home.glob("2*")) and world.controller.asked == [LOCK_HOSTS]
+
+
 # ------------------------------------------------------------------ quota
 
 
@@ -581,18 +817,19 @@ def test_registry_order_quick_and_cache_sets() -> None:
     names = [n for n, _ in checks.OPENSHIFT_CHECKS]
     assert names == ["ocp_login", "ocp_rights", "ocp_controller", "ocp_schedule", "ocp_quota",
                      "ocp_storage", "ocp_gpu", "ocp_mounts", "ocp_secrets", "ocp_egress"]
-    assert "ocp_rights" not in QUICK_CHECKS and "ocp_egress" not in QUICK_CHECKS
+    assert "ocp_rights" not in QUICK_CHECKS
     assert {"ocp_login", "ocp_controller", "ocp_schedule", "ocp_quota", "ocp_storage",
-            "ocp_gpu", "ocp_mounts", "ocp_secrets"} <= set(QUICK_CHECKS)
+            "ocp_gpu", "ocp_mounts", "ocp_secrets", "ocp_egress"} <= set(QUICK_CHECKS)
     assert {"ocp_schedule", "ocp_quota", "ocp_secrets"} <= _NEVER_CACHE
     assert {"ocp_schedule", "ocp_quota", "ocp_gpu", "ocp_mounts"} <= _SHAPE_DEPENDENT
     assert validate_doctor_cloud("openshift") == "openshift"
 
 
-def test_run_checks_quick_skips_rights_and_egress(world: World, tmp_path: Path) -> None:
+def test_run_checks_quick_skips_the_rights_reviews(world: World, tmp_path: Path) -> None:
     out = run_checks("openshift", _res("H100:1"), home=tmp_path, quick=True)
     assert [r.name for r in out] == ["ocp_login", "ocp_controller", "ocp_schedule", "ocp_quota",
-                                     "ocp_storage", "ocp_gpu", "ocp_mounts", "ocp_secrets"]
+                                     "ocp_storage", "ocp_gpu", "ocp_mounts", "ocp_secrets",
+                                     "ocp_egress"]
     assert all(r.status == "ok" for r in out), out
 
 

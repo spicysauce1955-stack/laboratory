@@ -1040,8 +1040,13 @@ class ControllerClient:
         """Remove a *finished* job's directory; the controller refuses (409) any other."""
         self._json("DELETE", f"v1/jobs/{quote(job_id, safe='')}", what=f"deleting job {job_id}")
 
-    def egress(self) -> dict[str, Any]:
-        out: dict[str, Any] = self._json("GET", "v1/probe/egress", what="running the egress probe")
+    def egress(self, hosts: Iterable[str] = ()) -> dict[str, Any]:
+        """``{index, detail}``: whether the controller reaches its package index. With ``hosts``
+        (``scheme://host[:port]``, at most 10), also ``hosts: [{host, reachable, detail}]`` --
+        absent from an older controller's reply, which ignores the parameter."""
+        query = [("host", h) for h in hosts]
+        out: dict[str, Any] = self._json("GET", "v1/probe/egress", what="running the egress probe",
+                                         query=query or None)
         return out
 
 

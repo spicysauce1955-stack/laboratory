@@ -59,9 +59,11 @@ _DEFAULT_TTL_S = 3600.0
 # is excluded: it shells out to `sky check`, which takes seconds, and its finding is a warning.
 QUICK_CHECKS = (
     "adc", "project", "apis", "iam", "quota_cpu", "quota_gpu", "quota_disk", "catalog",
-    # OpenShift: everything but the two that cost real round trips (rights reviews, egress probe).
+    # OpenShift: everything but the rights reviews (a round trip each). The egress probe is in:
+    # a job whose uv.lock downloads from a host the cluster cannot reach fails its setup hours
+    # later, in a window (E1); its passing verdict is cached per uv.lock (_LOCK_DEPENDENT).
     "ocp_login", "ocp_controller", "ocp_schedule", "ocp_quota", "ocp_storage", "ocp_gpu",
-    "ocp_mounts", "ocp_secrets",
+    "ocp_mounts", "ocp_secrets", "ocp_egress",
 )
 
 # Checks that are never served from cache. Two reasons, both load-bearing:
@@ -84,6 +86,22 @@ _NEVER_CACHE = frozenset(
 _SHAPE_DEPENDENT = frozenset(
     {"quota_cpu", "quota_gpu", "quota_disk", "ocp_schedule", "ocp_quota", "ocp_gpu", "ocp_mounts"}
 )
+
+
+# Checks whose verdict depends on the project's ``uv.lock`` (the hosts it downloads from): their
+# cache key carries the lock's sha256, so a re-lock against another index is asked afresh.
+_LOCK_DEPENDENT = frozenset({"ocp_egress"})
+
+
+def _lock_key(repo: Path | None) -> str:
+    if repo is None:
+        return "-"
+    from lab.manifest import uv_lock_sha256
+
+    try:
+        return uv_lock_sha256(Path(repo) / "uv.lock")
+    except OSError:
+        return "no-lock"
 
 
 def _shape_key(res: ResourceRequest) -> str:
@@ -804,13 +822,16 @@ def run_checks(
     home: Path | None = None,
     quick: bool = False,
     use_cache: bool = True,
+    repo: Path | None = None,
 ) -> list[CheckResult]:
     """Run a cloud's preflight checks in order.
 
     ``quick`` restricts to :data:`QUICK_CHECKS` — the subset cheap and decisive enough to run on
     the submit path. Passing results are cached per (cloud, project, check) with per-check TTLs so
     the automatic preflight usually costs no API calls at all. ``use_cache=False`` re-asks every
-    check but still writes its fresh answers back, so the next cached run reads them.
+    check but still writes its fresh answers back, so the next cached run reads them. ``repo``
+    is the project a job would ship (its ``uv.lock`` is what ``ocp_egress`` checks); ``None``
+    leaves those parts out.
     """
     key = cloud or "vast"
     checks = _checks_for(key)
@@ -819,13 +840,15 @@ def run_checks(
     res = resources or ResourceRequest(cloud=cloud)
     cache = CheckCache.for_home(home) if home is not None else None
 
-    ctx: dict[str, Any] = {}
+    ctx: dict[str, Any] = {} if repo is None else {"repo": Path(repo)}
     out: list[CheckResult] = []
     for name, fn in checks:
         if quick and name not in QUICK_CHECKS:
             continue
         cacheable = cache if name not in _NEVER_CACHE else None
         shape = _shape_key(res) if name in _SHAPE_DEPENDENT else "-"
+        if name in _LOCK_DEPENDENT:
+            shape += f"/lock:{_lock_key(repo)}"
         cache_key = f"{key}|{ctx.get('project', '-')}|{name}|{shape}"
         cached = cacheable.get(cache_key) if (cacheable is not None and use_cache) else None
         if cached is not None:
@@ -850,12 +873,13 @@ def blocking_failures(results: list[CheckResult]) -> list[CheckResult]:
 
 
 def preflight(
-    cloud: str | None, resources: ResourceRequest, *, home: Path | None = None
+    cloud: str | None, resources: ResourceRequest, *, home: Path | None = None,
+    repo: Path | None = None,
 ) -> list[CheckResult]:
     """The automatic pre-launch pass. Returns the findings that should block; [] means proceed."""
     if (cloud or "vast") == "local":
         return []
-    return blocking_failures(run_checks(cloud, resources, home=home, quick=True))
+    return blocking_failures(run_checks(cloud, resources, home=home, quick=True, repo=repo))
 
 
 def doctor_view(cloud: str | None, results: list[CheckResult]) -> dict[str, Any]:

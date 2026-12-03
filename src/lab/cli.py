@@ -1631,7 +1631,8 @@ def doctor(
     # Apply the same disk defaults a real submit would, so the quota check asks about the size
     # that would actually be provisioned rather than the one the user happened to type.
     resources = resources.model_copy(update={"disk_size": default_disk_gb(resources)})
-    results = run_checks(cloud, resources, home=repo_root() / "runs", use_cache=not no_cache)
+    repo = repo_root()  # its uv.lock is what a job would fetch from (ocp_egress)
+    results = run_checks(cloud, resources, home=repo / "runs", use_cache=not no_cache, repo=repo)
     if as_json:
         _emit(doctor_view(cloud, results))
     else:

@@ -168,6 +168,22 @@ with a **BREAKING** entry and an upgrade note.
   `uv sync` of a project pinning the lab via `git+https` needs GitHub egress, an index serving the
   lab's wheel, or the wheel vendored in the project. **Upgrade note:** re-run `lab openshift
   setup` on a cluster set up with a mirror, index or proxy.
+- **`ocp_egress` checks what a job really downloads, and runs on submit** (E1, measured). Each
+  segment runs `uv sync --frozen`, which fetches every package from the URL `uv.lock` recorded,
+  not from `LAB_OCP_INDEX_URL`: a PyPI-locked project with an empty cache and `UV_DEFAULT_INDEX`
+  set to a mirror sent 136 requests to `files.pythonhosted.org` and 12 to the mirror. On a cluster
+  that reaches only a package mirror, every PyPI-locked job therefore failed its setup -- in a
+  window, hours after submit -- while `ocp_egress` passed (it probed the index alone). It now also
+  asks the controller to probe, from inside the cluster, every host the project's `uv.lock`
+  downloads from (registries, `sdist`/`wheels` URLs, `url` and `git` sources; at most 10; one
+  `HEAD` of each host's root, any answer counting as reached) and fails naming each host it
+  cannot reach, with both ways out: lock the project against the mirror (`[[tool.uv.index]]` with
+  `default = true`, then `uv lock`), or an egress proxy. It is part of the submit preflight now
+  (a pass is cached per `uv.lock`). The controller's `GET /v1/probe/egress` takes an optional,
+  repeatable `host` (`scheme://host[:port]`, at most 10; anything else is a 400) and then adds
+  `hosts: [{host, reachable, detail}]`; without it the reply is unchanged, and an older controller
+  ignores it (the check then judges the index alone and says the lock was not checked). The guide
+  (*Quotas and egress*) says how to lock against a mirror.
 - **`lab openshift setup` refuses credentials in `LAB_OCP_INDEX_URL` / `LAB_OCP_HTTPS_PROXY`.**
   Both are rendered as plain environment into the controller's Deployment and, since setup carries
   them (above), into every segment Job and pod, where anyone who can read those objects in the

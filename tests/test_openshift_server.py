@@ -11,7 +11,7 @@ import threading
 import urllib.error
 import urllib.request
 from collections.abc import Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -52,6 +52,10 @@ class Rig:
     store: VolumeStore
     base: str
     egress_calls: list[str]
+    #: The lock-host probe (E1): what each host's root answers (a status, or an exception it
+    #: raises), and the URLs asked. Never the network: an unlisted host is a test bug.
+    host_answers: dict[str, int | BaseException] = field(default_factory=dict)
+    host_calls: list[str] = field(default_factory=list)
 
     def req(self, method: str, path: str, data: bytes | None = None, *,
             token: str | None = TOKEN, headers: dict[str, str] | None = None) -> Resp:
@@ -82,13 +86,25 @@ def rig(tmp_path: Path) -> Iterator[Rig]:
         assert timeout == 10
         return 200
 
+    answers: dict[str, int | BaseException] = {}
+    host_calls: list[str] = []
+
+    def reach(url: str, timeout: float) -> int:
+        host_calls.append(url)
+        assert timeout == server_mod.HOST_PROBE_TIMEOUT_S
+        answer = answers[url]
+        if isinstance(answer, BaseException):
+            raise answer
+        return answer
+
     srv = make_server(store, token=TOKEN, schedule_reader=sched, port=0, host="127.0.0.1",
                       last_tick_reader=lambda: NOW, now=lambda: NOW, egress_fetch=fetch,
+                      host_fetch=reach,
                       settings=OcpSettings(namespace="ns", index_url="https://idx.example/simple/"))
     t = threading.Thread(target=srv.serve_forever, daemon=True)
     t.start()
     try:
-        yield Rig(store, f"http://127.0.0.1:{srv.server_address[1]}", calls)
+        yield Rig(store, f"http://127.0.0.1:{srv.server_address[1]}", calls, answers, host_calls)
     finally:
         srv.shutdown()
         srv.server_close()
@@ -284,6 +300,100 @@ def test_schedule_gpus_in_use_and_storage(rig: Rig) -> None:
 def test_egress_probe_uses_configured_index(rig: Rig) -> None:
     r = rig.get("/v1/probe/egress").json()
     assert r["index"] is True and rig.egress_calls == ["https://idx.example/simple/"]
+
+
+def test_egress_probe_without_hosts_answers_as_it_always_did(rig: Rig) -> None:
+    """An older laptop asks no hosts: the reply is exactly the old one, no host is asked."""
+    assert rig.get("/v1/probe/egress").json() == {
+        "index": True, "detail": "https://idx.example/simple/: HTTP 200"}
+    assert rig.host_calls == []
+
+
+def test_egress_probe_asks_each_lock_host_once_and_says_which_answered(rig: Rig) -> None:
+    """E1: the hosts a job's uv.lock downloads from, asked from inside the cluster. Any answer
+    is the host reached (a mirror's root may be a 404); no answer -- a proxy refusing the
+    tunnel, DNS -- is unreachable, with why. The index probe is unchanged beside it."""
+    rig.host_answers.update({
+        "https://files.pythonhosted.org/": urllib.error.URLError(
+            OSError("Tunnel connection failed: 403 Forbidden")),
+        "https://pypi.mirror.invalid/": 404,
+        "http://pypi.mirror.invalid:8080/": 200,
+    })
+    q = ("host=https://files.pythonhosted.org&host=https://PYPI.mirror.invalid/"
+         "&host=https://pypi.mirror.invalid&host=http://pypi.mirror.invalid:8080")
+    r = rig.get(f"/v1/probe/egress?{q}")
+    assert r.status == 200
+    body = r.json()
+    assert (body["index"], body["detail"]) == (True, "https://idx.example/simple/: HTTP 200")
+    assert body["hosts"] == [
+        {"host": "https://files.pythonhosted.org", "reachable": False,
+         "detail": "URLError: <urlopen error Tunnel connection failed: 403 Forbidden>"},
+        {"host": "https://pypi.mirror.invalid", "reachable": True, "detail": "HTTP 404"},
+        {"host": "http://pypi.mirror.invalid:8080", "reachable": True, "detail": "HTTP 200"},
+    ]
+    assert sorted(rig.host_calls) == sorted(rig.host_answers)  # each root once, deduplicated
+    assert rig.egress_calls == ["https://idx.example/simple/"]
+
+
+def test_a_host_probes_failure_is_masked(rig: Rig) -> None:
+    secret = "ghp_" + "A1b2C3d4" * 5
+    rig.host_answers["https://git.mirror.invalid/"] = OSError(
+        f"refused for https://bob:{secret}@git.mirror.invalid/ token={secret}")
+    body = rig.get("/v1/probe/egress?host=https://git.mirror.invalid").body
+    assert secret.encode() not in body and json.loads(body)["hosts"][0]["reachable"] is False
+
+
+@pytest.mark.parametrize("host", [
+    "ftp://mirror.invalid", "https://bob:pw@mirror.invalid", "https://bob@mirror.invalid",
+    "https://mirror.invalid/simple", "https://mirror.invalid/?a=1", "mirror.invalid",
+    "https://mirror.invalid:99999", "file:///etc/passwd",
+])
+def test_egress_probe_asks_only_a_hosts_root(rig: Rig, host: str) -> None:
+    """The controller fetches nothing a caller names but a host's root: anything else is 400."""
+    from urllib.parse import quote
+
+    r = rig.get(f"/v1/probe/egress?host={quote(host, safe='')}")
+    assert r.status == 400 and "invalid host" in r.json()["error"]
+    assert rig.host_calls == [] and rig.egress_calls == []
+
+
+def test_egress_probe_refuses_more_than_ten_hosts(rig: Rig) -> None:
+    q = "&".join(f"host=https://h{i}.mirror.invalid" for i in range(11))
+    r = rig.get(f"/v1/probe/egress?{q}")
+    assert r.status == 400 and "at most 10 hosts" in r.json()["error"]
+    assert rig.host_calls == []
+
+
+def test_http_reach_counts_any_answer_as_the_host_reached() -> None:
+    """The real probe against a local server: a 401 is an answer; a closed port is not."""
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    seen: list[str] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_HEAD(self) -> None:  # noqa: N802
+            seen.append(self.command)
+            self.send_response(401)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+            pass
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        port = srv.server_address[1]
+        assert server_mod._http_reach(f"http://127.0.0.1:{port}/", 5.0) == 401
+        assert seen == ["HEAD"]
+    finally:
+        srv.shutdown()
+        srv.server_close()
+    with socket.socket() as sock:  # a port nothing listens on
+        sock.bind(("127.0.0.1", 0))
+        closed = sock.getsockname()[1]
+    with pytest.raises(OSError):
+        server_mod._http_reach(f"http://127.0.0.1:{closed}/", 5.0)
 
 
 def test_egress_probe_failure_is_a_result(tmp_path: Path) -> None:

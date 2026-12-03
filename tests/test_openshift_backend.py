@@ -164,7 +164,7 @@ class FakeControllerClient:
     def storage(self) -> dict[str, Any]:
         return {"free_bytes": 1, "total_bytes": 2}
 
-    def egress(self) -> dict[str, Any]:
+    def egress(self, hosts: Any = ()) -> dict[str, Any]:
         return {"index": True, "detail": "ok"}
 
     def healthz(self) -> dict[str, Any]:
@@ -429,7 +429,8 @@ def test_a_lost_spec_reply_that_cannot_be_checked_is_cancelled_on_the_cluster(tm
 def test_submit_preflight_runs_the_openshift_checks_not_the_vast_ones(tmp_path, monkeypatch):
     seen: list[Any] = []
 
-    def fake_preflight(cloud: str | None, res: ResourceRequest, *, home: Path | None = None):
+    def fake_preflight(cloud: str | None, res: ResourceRequest, *, home: Path | None = None,
+                       repo: Path | None = None):
         seen.append(cloud)
         return []
 

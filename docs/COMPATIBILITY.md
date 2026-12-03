@@ -92,6 +92,11 @@ upgrade note.
   `controller_problem` (`OpenShiftRuntime.controller_problem`) holds that error -- `null`
   otherwise, from an older controller, and on a finished job; free text for people, not a format
   to parse.
+  `ocp_egress` (v0.14.0) is part of the submit preflight, and it also probes, from the cluster,
+  every host the project's `uv.lock` downloads from: a host the cluster cannot reach is a `fail`
+  (a blocking preflight finding). The controller's `GET /v1/probe/egress` takes an optional,
+  repeatable `host` query parameter (`scheme://host[:port]`, at most 10, else 400) and then adds
+  `hosts: [{host, reachable, detail}]`; without it the reply is `{index, detail}` as before.
   A schedule the controller cannot read or parse is "unknown" on its HTTP API, never a 500: a
   job's record carries `next_window_at: null`, and `GET /v1/schedule` answers `schedule: null`
   with an additive `schedule_error` (masked, at most 300 characters; absent otherwise).

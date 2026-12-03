@@ -850,7 +850,7 @@ class Lab:
 
         # An OpenShift job has no cloud: its checks are the cluster's (login, schedule, GPUs).
         where = "openshift" if self.backend.name == "openshift" else spec.resources.cloud
-        blocking = preflight(where, spec.resources, home=self.home)
+        blocking = preflight(where, spec.resources, home=self.home, repo=self.repo)
         if not blocking:
             return
         raise LabError(

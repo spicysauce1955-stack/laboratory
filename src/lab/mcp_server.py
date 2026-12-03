@@ -501,7 +501,8 @@ def build_server(lab: Lab) -> FastMCP:
             cloud=cloud, region=region, zone=zone, use_spot=use_spot,
         )
         resources = resources.model_copy(update={"disk_size": default_disk_gb(resources)})
-        return doctor_view(cloud, run_checks(cloud, resources, home=home, use_cache=use_cache))
+        return doctor_view(cloud, run_checks(cloud, resources, home=home, use_cache=use_cache,
+                                             repo=lab.repo))
 
     @mcp.tool
     def metrics(

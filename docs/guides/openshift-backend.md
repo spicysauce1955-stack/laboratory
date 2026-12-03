@@ -374,8 +374,8 @@ only). An unrecognised outcome reads as `unknown`, never `confirmed`.
 Segment pods are `Terminating` (they carry a pod-level `activeDeadlineSeconds`) and are not
 BestEffort, so they must fit the namespace's quota for those scopes. `lab doctor --cloud openshift
 [--gpu H100:1]` runs `ocp_login`, `ocp_rights`, `ocp_controller`, `ocp_schedule`, `ocp_quota`,
-`ocp_storage`, `ocp_gpu`, `ocp_mounts`, `ocp_secrets` and `ocp_egress`. The cheap subset runs on
-submit (`--no-preflight` opts out). `ocp_quota` FAILs only a GPU request over an applicable
+`ocp_storage`, `ocp_gpu`, `ocp_mounts`, `ocp_secrets` and `ocp_egress`. All but `ocp_rights` also
+run on submit (`--no-preflight` opts out). `ocp_quota` FAILs only a GPU request over an applicable
 quota's *hard* limit (it can never fit); GPUs other jobs use right now only WARN, since the job
 just waits for them. The same goes for the Job and pod counts a segment needs one of each
 (`count/jobs.batch`, `count/pods`): a quota of 0 fails, every slot in use now warns. `ocp_gpu`
@@ -385,9 +385,40 @@ restarting).
 Pods need the image registry, PyPI and (for a `git+https` pin) GitHub. Where they are not
 reachable set `LAB_OCP_IMAGE` (a mirror), `LAB_OCP_INDEX_URL` / `LAB_OCP_HTTPS_PROXY` before
 `lab openshift setup`: the image, index and proxy given at setup are what the controller and every
-job pod use, and changing them means re-running setup. `lab doctor`'s `ocp_egress` asks the
-controller to fetch the index it was set up with (`LAB_OCP_INDEX_URL`, else
-`https://pypi.org/simple/`), through its proxy.
+job pod use, and changing them means re-running setup.
+
+**A job installs from the URLs in its `uv.lock`, not from `LAB_OCP_INDEX_URL`.** Each segment runs
+`uv sync --frozen --no-default-groups`, and a frozen sync downloads every package from the URL the
+lock recorded. Measured (uv 0.11, empty cache, `UV_DEFAULT_INDEX` set to a mirror): a project
+locked against PyPI sent 136 requests to `https://files.pythonhosted.org` -- its lock's wheel URLs
+-- and 12 to the mirror (building an sdist, which then failed there too). So:
+
+- **Behind an egress proxy** (`LAB_OCP_HTTPS_PROXY`) nothing more is needed: the proxy reaches the
+  hosts the lock names.
+- **On a cluster that reaches only a package mirror**, lock the project against the mirror, so that
+  `uv.lock` records the mirror's URLs -- in the project's `pyproject.toml`:
+
+  ```toml
+  [[tool.uv.index]]
+  name = "mirror"
+  url = "https://<mirror>/simple"
+  default = true
+  ```
+
+  then `uv lock` (somewhere that reaches the mirror) and commit `uv.lock`. A `git+https`
+  dependency is still fetched from its own host (GitHub for the lab itself; see `--lab-wheel`
+  below).
+
+`lab doctor`'s `ocp_egress` -- also run on submit -- asks the controller, from inside the cluster
+and through its proxy, for the index it was set up with (`LAB_OCP_INDEX_URL`, else
+`https://pypi.org/simple/`) and for every host the project's `uv.lock` downloads from: each
+package's `registry`, `url` or `git` source and every `sdist`/`wheels` URL, at most 10 hosts (the
+most used first), one `HEAD` of each host's root with a 5 s timeout, any HTTP answer counting as
+reached. A host the cluster cannot reach fails the check, naming the host, what in the lock refers
+to it, and both ways out (lock against the mirror, or a proxy). A pass is cached for that
+`uv.lock` (an hour); re-locking asks again. Without a `uv.lock` -- or with a controller older than
+this probe, which ignores the hosts (re-run `setup`) -- only the index is checked, and the detail
+says so.
 
 With `LAB_OCP_HTTPS_PROXY` the pods also get
 `NO_PROXY=localhost,127.0.0.1,.svc,.cluster.local,kubernetes.default.svc,kubernetes.default`; the
@@ -421,7 +452,8 @@ has. Two ways out: publish the lab's wheel to the cluster's package index and de
 from there, or vendor the wheel in the project -- `[tool.uv.sources] laboratory = { path =
 "wheels/<wheel>" }`, with the wheel committed. `uv build --out-dir wheels` also writes a
 `wheels/.gitignore` that ignores everything in it: delete it, or the wheel is never committed and
-the job's `uv sync` cannot find it. `lab doctor`'s egress probe does not check GitHub.
+the job's `uv sync` cannot find it. `lab doctor`'s `ocp_egress` probes GitHub when `uv.lock` has a
+git dependency there.
 
 ## Laptop to controller
 

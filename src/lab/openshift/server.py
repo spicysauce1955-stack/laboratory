@@ -28,8 +28,11 @@ import shutil
 import sys
 import traceback
 import stat
+import urllib.error
 import urllib.request
 from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import wait as wait_futures
 from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -54,6 +57,10 @@ MAX_SPEC_BYTES = 1 << 20
 CHUNK = 1 << 20
 DEFAULT_INDEX = "https://pypi.org/simple/"
 EGRESS_TIMEOUT_S = 10.0
+#: ``GET /v1/probe/egress?host=...``: at most this many hosts a request, each asked once with this
+#: timeout, all at once (E1: the hosts a job's ``uv.lock`` downloads from).
+MAX_EGRESS_HOSTS = 10
+HOST_PROBE_TIMEOUT_S = 5.0
 DEFAULT_TAIL = 200
 MAX_TAIL = 100_000
 #: ``/v1/jobs/{id}/metrics`` returns at most this many points a page by default, and never more
@@ -76,6 +83,18 @@ def _http_get_status(url: str, timeout: float) -> int:
     req = urllib.request.Request(url, method="GET")  # noqa: S310 — operator-configured index
     with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310
         return int(resp.status)
+
+
+def _http_reach(url: str, timeout: float) -> int:
+    """The HTTP status ``url`` answers a ``HEAD`` with -- any status: an answer is the host
+    reached (an index's root may well be a 401 or a 404). Raises when nothing answered (DNS, a
+    refused connection, a proxy that refused the tunnel, TLS, a timeout)."""
+    req = urllib.request.Request(url, method="HEAD")  # noqa: S310 — a host from the job's lock
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310
+            return int(resp.status)
+    except urllib.error.HTTPError as exc:
+        return int(exc.code)
 
 
 class _Refuse(Exception):
@@ -151,6 +170,7 @@ def make_server(
     tick_health_reader: Callable[[], tuple[int, str | None]] = lambda: (0, None),
     settings: OcpSettings | None = None,
     egress_fetch: EgressFetch = _http_get_status,
+    host_fetch: EgressFetch = _http_reach,
     request_timeout: float | None = 60.0,
     now: Callable[[], datetime] = lambda: datetime.now(UTC),
     host: str = "",
@@ -425,7 +445,7 @@ def make_server(
                 self._json(200, {"free_bytes": st.f_bavail * st.f_frsize,
                                  "total_bytes": st.f_blocks * st.f_frsize})
             elif parts == ["v1", "probe", "egress"]:
-                self._egress()
+                self._egress(_egress_hosts(query.get("host") or []))
             elif len(parts) >= 3 and parts[:2] == ["v1", "jobs"]:
                 self._job_get(self._job_id(parts[2]), parts[3:], query)
             else:
@@ -530,20 +550,87 @@ def make_server(
                 "gpus_in_use": _gpus_in_use(store),
             })
 
-        def _egress(self) -> None:
+        def _egress(self, hosts: list[str]) -> None:
+            """``{index, detail}``: whether the configured index answers a ``GET`` with a 2xx/3xx.
+            With ``?host=<scheme://host[:port]>`` (repeatable, at most
+            :data:`MAX_EGRESS_HOSTS`), also ``hosts``: ``[{host, reachable, detail}]``, each
+            host's root asked once, all at once, through the pod's own proxy settings -- the
+            hosts a job's ``uv.lock`` downloads from (E1). Without it, the reply is what it
+            always was (an older laptop asks no hosts; an older controller ignores them)."""
             url = (settings.index_url if settings and settings.index_url else DEFAULT_INDEX)
             shown = _without_userinfo(url)
-            try:
-                status = egress_fetch(url, EGRESS_TIMEOUT_S)
-            except Exception as exc:  # noqa: BLE001 — any failure is the answer
-                self._json(200, {"index": False, "detail": f"{shown}: {type(exc).__name__}: {exc}"})
+
+            def index() -> dict[str, Any]:
+                try:
+                    status = egress_fetch(url, EGRESS_TIMEOUT_S)
+                except Exception as exc:  # noqa: BLE001 — any failure is the answer
+                    return {"index": False, "detail": f"{shown}: {type(exc).__name__}: {exc}"}
+                return {"index": 200 <= status < 400, "detail": f"{shown}: HTTP {status}"}
+
+            if not hosts:
+                self._json(200, index())
                 return
-            ok = 200 <= status < 400
-            self._json(200, {"index": ok, "detail": f"{shown}: HTTP {status}"})
+            self._json(200, _probe_hosts(index, shown, hosts, host_fetch))
 
     srv = ThreadingHTTPServer((host, port), Handler)
     srv.daemon_threads = True
     return srv
+
+
+def _egress_hosts(values: list[str]) -> list[str]:
+    """The ``host`` query values as ``scheme://host[:port]``, deduplicated in order; a refusal for
+    anything else: not http(s), a user name or password, a path, a query, more than
+    :data:`MAX_EGRESS_HOSTS`. The probe asks only a host's root, never a URL a caller chose."""
+    out: list[str] = []
+    for raw in values:
+        sp = urlsplit(raw.strip())
+        try:
+            sp.port  # noqa: B018 — validates it
+        except ValueError:
+            raise _Refuse(400, "invalid host: a bad port") from None
+        if (sp.scheme not in ("http", "https") or not sp.hostname or "@" in sp.netloc
+                or sp.path not in ("", "/") or sp.query or sp.fragment):
+            raise _Refuse(400, "invalid host: give scheme://host[:port] only")
+        origin = f"{sp.scheme}://{sp.netloc.lower()}"
+        if origin not in out:
+            out.append(origin)
+    if len(out) > MAX_EGRESS_HOSTS:
+        raise _Refuse(400, f"at most {MAX_EGRESS_HOSTS} hosts a probe")
+    return out
+
+
+#: How much of a host probe's failure the reply repeats (masked first).
+HOST_DETAIL_MAX = 300
+
+
+def _probe_hosts(index: Callable[[], dict[str, Any]], index_shown: str, hosts: list[str],
+                 fetch: EgressFetch) -> dict[str, Any]:
+    """The index probe and one request to each host's root, all at once; bounded as a whole
+    (a probe that has not answered by then is reported unreachable)."""
+
+    def reach(host: str) -> dict[str, Any]:
+        try:
+            status = fetch(f"{host}/", HOST_PROBE_TIMEOUT_S)
+        except Exception as exc:  # noqa: BLE001 — no answer is the answer
+            why = mask_text(f"{type(exc).__name__}: {exc}")[:HOST_DETAIL_MAX]
+            return {"host": host, "reachable": False, "detail": why}
+        return {"host": host, "reachable": True, "detail": f"HTTP {status}"}
+
+    pool = ThreadPoolExecutor(max_workers=len(hosts) + 1, thread_name_prefix="egress-probe")
+    try:
+        index_f = pool.submit(index)
+        host_fs = [pool.submit(reach, h) for h in hosts]
+        bound = max(EGRESS_TIMEOUT_S, HOST_PROBE_TIMEOUT_S) + 5.0
+        wait_futures([index_f, *host_fs], timeout=bound)
+        out = (index_f.result() if index_f.done() else
+               {"index": False, "detail": f"{index_shown}: no answer within {bound:g} s"})
+        out["hosts"] = [f.result() if f.done() else
+                        {"host": h, "reachable": False,
+                         "detail": f"no answer within {bound:g} s"}
+                        for h, f in zip(hosts, host_fs, strict=True)]
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
+    return out
 
 
 #: How much of an unreadable schedule's error ``GET /v1/schedule`` repeats (masked first).
