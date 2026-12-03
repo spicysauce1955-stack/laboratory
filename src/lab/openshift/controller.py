@@ -162,6 +162,11 @@ CREATE_REFUSED = "cannot create the segment Job"
 #: Create refusals that pass: throttling, a timeout, and 401 (the controller's own token, not the
 #: job's doing). A 409 is not a refusal: the Job exists (adopted).
 _PASSING_CREATE_4XX = frozenset({401, 408, 429})
+#: ``waiting_reason`` of a segment whose Job an admission controller holds (``spec.suspend``,
+#: e.g. Kueue's: a Job with no queue label it manages waits there forever).
+SUSPENDED = "the Job is suspended by the cluster's admission (Kueue?)"
+SUSPENDED_HINT = "set a queue label via LAB_OCP_POD_OVERRIDES"
+KUEUE_QUEUE_LABEL = "kueue.x-k8s.io/queue-name"
 #: ``waiting_reason`` (and, on the fourth sighting, ``end_reason``) of a segment the cluster can
 #: never run as specified (:attr:`PodIssue.never_fits`): followed by a hint and its own words.
 NEVER_FITS = "can never start as specified"
@@ -1021,7 +1026,16 @@ class Controller:
             return
         if t.listed is None:
             return  # the Jobs could not be listed this tick
-        phase = next((k.phase for k in t.listed.get(rec.job_id, []) if k.name == name), None)
+        listed = next((k for k in t.listed.get(rec.job_id, []) if k.name == name), None)
+        if listed is not None and listed.suspended:
+            # Held by an admission controller (Kueue): no pod exists to ask about. It waits like
+            # any waiting segment -- holding its place under the cap -- and says why.
+            _clear_waiting(rec)
+            queue = listed.labels.get(KUEUE_QUEUE_LABEL)
+            rec.waiting_reason = (f"{SUSPENDED}: waiting for its queue {queue!r} to admit it"
+                                  if queue else f"{SUSPENDED}: {SUSPENDED_HINT}")
+            return
+        phase = listed.phase if listed is not None else None
         if phase != "pending":
             # running; or over (its release is under way); or created after the listing
             _clear_waiting(rec)

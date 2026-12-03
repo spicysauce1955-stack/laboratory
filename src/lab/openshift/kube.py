@@ -84,6 +84,9 @@ class KJob:
     phase: JobPhase
     labels: dict[str, str] = field(default_factory=dict)
     uid: str | None = None
+    #: ``spec.suspend`` (or a ``Suspended=True`` condition): an admission controller such as
+    #: Kueue holds the Job -- no pod exists until it lets it go. The lab never suspends one.
+    suspended: bool = False
 
 
 class PodIssue(NamedTuple):
@@ -353,8 +356,12 @@ def kjob_from(obj: Any) -> KJob | None:
     if not job_id or not name or not raw.isdigit() or int(raw) < 1:
         return None
     uid = getattr(meta, "uid", None)
-    return KJob(str(name), job_id, int(raw), job_phase(getattr(obj, "status", None)), labels,
-                str(uid) if uid else None)
+    status = getattr(obj, "status", None)
+    suspended = getattr(getattr(obj, "spec", None), "suspend", None) is True or any(
+        getattr(c, "type", None) == "Suspended" and getattr(c, "status", None) == "True"
+        for c in (getattr(status, "conditions", None) or []))
+    return KJob(str(name), job_id, int(raw), job_phase(status), labels,
+                str(uid) if uid else None, suspended)
 
 
 #: Where an exception means the request went out (or tried to): the HTTP stack under the client,

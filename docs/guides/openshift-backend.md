@@ -370,8 +370,12 @@ What keeps a job waiting instead, for as long as it lasts (R36): a node rejected
 under a passing condition (not ready, cordoned, under pressure, being drained by the autoscaler);
 a quota full only now; a refusal in a shape the lab does not recognise; and a scale-up under way:
 when the cluster autoscaler has said on the pod it is adding a node for it (`TriggeredScaleUp`),
-the reason says so and nothing is counted. `last_log_line` of a running job is read from the
-controller's log tail (best effort: `null` when the controller cannot answer).
+the reason says so and nothing is counted. A Job an admission controller holds (`spec.suspend`,
+Kueue's way: no pod exists) reads `the Job is suspended by the cluster's admission (Kueue?): set a
+queue label via LAB_OCP_POD_OVERRIDES` -- or, once it carries `kueue.x-k8s.io/queue-name`,
+`... waiting for its queue '<name>' to admit it` -- and waits like any waiting segment, holding
+its place under its model's cap (see *Pod overrides*). `last_log_line` of a running job is read
+from the controller's log tail (best effort: `null` when the controller cannot answer).
 
 A segment's outcome comes from the record the in-pod wrapper appends to the shared volume. On an
 NFS-like volume (EFS, CephFS) that file can take up to a minute to show on the controller's node,
@@ -402,7 +406,11 @@ one of them stops a pod *by* the close:
 
 So a running segment is stopped by the close by the wrapper and by the Job's deadline; a pod that
 is scheduled but not running yet (pulling its image, waiting on a Secret) has only the controller
-and the Job's deadline. Live-verified: with the controller scaled to 0 before the close, an
+and the Job's deadline. **Under Kueue** (or another admission controller that creates Jobs
+suspended), the Job's deadline counts from when it is admitted, not created -- resuming a
+suspended Job resets it -- so a segment admitted late in a window has a Job deadline past the
+close: the wrapper (once its pod runs) and the controller's delete still bound it, and the pod's
+own deadline counts from its start. Live-verified: with the controller scaled to 0 before the close, an
 entrypoint that ignored SIGTERM and never saved was gone before the close. (It then resumes from
 nothing, so the signals and deadlines are the backstop, not the plan: write `stop_requested()`
 checks.) A GPU that cannot be confirmed released

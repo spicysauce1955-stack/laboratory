@@ -3260,3 +3260,60 @@ def test_a_pod_override_setup_would_refuse_is_logged_and_none_used(
     [job] = w.kube.created
     assert job == segment_job(make_spec(), 1, job["spec"]["activeDeadlineSeconds"], CLOSE, None,
                               SETTINGS.model_copy(update={"grace_s": 600}))
+
+
+# ------------------------------------------------------------------------------ C9: Kueue
+
+
+def test_a_job_suspended_by_admission_says_so_and_keeps_waiting(tmp_path: Path) -> None:
+    """C9: with Kueue managing the namespace, a segment Job is created ``suspend: true`` and has
+    no pod -- it read plain ``running``. Its ``waiting_reason`` says why now; it keeps waiting
+    (holding its place under the cap like any waiting segment, never failed for it), and once
+    admitted it runs."""
+    w = make_world(tmp_path, FakeKube(configmaps={"lab-schedule": sched_cm(caps="H100=1"),
+                                                  "lab-cancel": {}}))
+    submit(w.store)
+    submit(w.store, JID2, minutes=5)
+    w.tick(OPEN)
+    name = seg_name(JID, 1)
+    w.kube.suspend(name)
+    for n in range(1, 10):
+        w.tick(OPEN + timedelta(seconds=30 * n))
+        r = w.rec()
+        assert r.state == JobState.running and r.active_job == name, n
+        assert r.waiting_reason == ("the Job is suspended by the cluster's admission (Kueue?): "
+                                    "set a queue label via LAB_OCP_POD_OVERRIDES")
+        assert r.definitive_sightings == 0
+        assert w.rec(JID2).paused_reason == "gpu_cap"  # it counts like any waiting segment
+    assert w.kube.deleted == [] and w.kube.pod_issue_calls == []  # no pod to ask about
+    w.kube.suspend(name, False)  # admitted
+    w.kube.set_phase(name, "running")
+    w.tick(OPEN + timedelta(minutes=6))
+    assert w.rec().waiting_reason is None and w.rec().state == JobState.running
+
+
+def test_a_suspended_job_with_a_queue_label_waits_for_its_queue(tmp_path: Path) -> None:
+    ov = json.dumps({"labels": {"kueue.x-k8s.io/queue-name": "gpu-queue"}})
+    w = make_world(tmp_path, settings=SETTINGS.model_copy(update={"pod_overrides": ov}))
+    submit(w.store)
+    w.tick(OPEN)
+    w.kube.suspend(seg_name(JID, 1))
+    w.tick(OPEN + timedelta(seconds=30))
+    assert w.rec().waiting_reason == ("the Job is suspended by the cluster's admission (Kueue?): "
+                                      "waiting for its queue 'gpu-queue' to admit it")
+
+
+def test_kjob_from_reads_a_suspended_job() -> None:
+    def job(suspend: Any, conditions: list[Any] | None = None) -> SimpleNamespace:
+        return SimpleNamespace(
+            metadata=SimpleNamespace(name="lab-p-x-s1", uid="u1", labels={
+                "lab-job-id": JID, "lab-segment": "1"}),
+            spec=SimpleNamespace(suspend=suspend),
+            status=SimpleNamespace(conditions=conditions, ready=0))
+
+    assert kjob_from(job(True)).suspended is True  # type: ignore[union-attr]
+    assert kjob_from(job(None)).suspended is False  # type: ignore[union-attr]
+    assert kjob_from(job(False)).suspended is False  # type: ignore[union-attr]
+    cond = SimpleNamespace(type="Suspended", status="True", reason="JobSuspended")
+    assert kjob_from(job(None, [cond])).suspended is True  # type: ignore[union-attr]
+    assert kjob_from(job(True)).phase == "pending"  # type: ignore[union-attr]

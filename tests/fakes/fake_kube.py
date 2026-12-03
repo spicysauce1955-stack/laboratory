@@ -43,6 +43,7 @@ class FakeJob:
     phase: str = "pending"
     deleting: bool = False
     uid: str = ""
+    suspended: bool = False  # an admission controller (Kueue) holds it: no pod
 
     @property
     def labels(self) -> dict[str, str]:
@@ -104,6 +105,7 @@ class FakeKube:
                     phase=job.phase,  # type: ignore[arg-type]
                     labels=labels,
                     uid=job.uid,
+                    suspended=job.suspended,
                 )
             )
         return out
@@ -208,6 +210,11 @@ class FakeKube:
         """The Job could not create its pod (e.g. over the namespace quota): no pod, an Event."""
         self.pods[name] = []
         self.job_events.setdefault(name, []).append((at, "FailedCreate", message))
+
+    def suspend(self, name: str, suspended: bool = True) -> None:
+        """An admission controller (Kueue) holds the Job: ``spec.suspend``, no pod."""
+        self.jobs[name].suspended = suspended
+        self.pods[name] = [] if suspended else [KPod(f"{name}-x7k2p", "pending")]
 
     def set_phase(self, name: str, phase: str) -> None:
         """Set a Job's phase; its pods follow (``deadline_exceeded`` pods read as ``failed``)."""

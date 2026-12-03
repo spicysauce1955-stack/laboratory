@@ -292,6 +292,13 @@ with a **BREAKING** entry and an upgrade note.
   command, resources, env, volumes, security context and service account are never overridable.
   `ocp_gpu` reads the same mapping from the laptop's environment. Guide: *Pod overrides* (Kueue,
   time-sliced GPUs, a GPU pool's taint).
+- **A segment Job held by Kueue says so** (second final review, risk list). With Kueue (or
+  another admission controller) managing the namespace, a segment Job is created `suspend: true`
+  and has no pod: it read plain `running` with no `waiting_reason`. It now reads `the Job is
+  suspended by the cluster's admission (Kueue?): set a queue label via LAB_OCP_POD_OVERRIDES` (or,
+  with a `kueue.x-k8s.io/queue-name` label, that it waits for that queue) and keeps waiting like
+  any waiting segment, never failed for it. The guide notes that resuming a suspended Job resets
+  its deadline.
 
 ## v0.13.0 — 2026-11-19
 
