@@ -519,17 +519,30 @@ def _holding(pod: dict[str, Any]) -> bool:
     return pod.get("phase") not in ("Succeeded", "Failed")
 
 
-def delete_lateness(samples: list[dict[str, Any]], cutoff: datetime) -> dict[str, float | None]:
+def delete_lateness(
+    samples: list[dict[str, Any]], cutoff: datetime
+) -> tuple[dict[str, float | None], dict[str, float]]:
     """Per segment Job live (present, unfinished, not being deleted) at the last sample before
-    ``cutoff`` (close - grace): seconds from ``cutoff`` to its delete -- the request time when a
-    sample saw it, else the first sample it was gone from (an upper bound). ``None``: never
-    seen deleted."""
+    ``cutoff`` (close - grace): ``(lateness, ended_on_own)``.
+
+    ``lateness`` maps each such segment to the seconds from ``cutoff`` to its delete -- the
+    request time when a sample saw it, else the first sample it was gone from (an upper bound);
+    ``None``: never seen deleted.
+
+    ``ended_on_own`` maps the segments whose Job a later sample first showed as finished with no
+    pod of it holding (same ``job`` and ``seg``, phase not Succeeded/Failed), before any sample
+    showed it deleted or gone, to the seconds from ``cutoff`` to that sample. Such a Job ended
+    by its own deadline and holds nothing; the controller keeps a finished Job whose record is
+    not yet readable for RECORD_GRACE_S (its pod log is the record's fallback), so its delete
+    is late by design and the caller must not judge it. A finished Job whose pod still holds
+    (saving after DeadlineExceeded) is not in it."""
     before = [s for s in samples if _at(s) <= cutoff]
     if not before:
-        return {}
+        return {}, {}
     live = {(j["job"], j["seg"]) for j in before[-1].get("jobs") or []
             if not j.get("finished") and not j.get("delete_at")}
     out: dict[str, float | None] = {}
+    own: dict[str, float] = {}
     for job, seg in sorted(live, key=str):
         when: datetime | None = None
         for s in (s for s in samples if _at(s) > cutoff):
@@ -537,8 +550,12 @@ def delete_lateness(samples: list[dict[str, Any]], cutoff: datetime) -> dict[str
             if not hit or hit[0].get("delete_at"):
                 when = _dt(hit[0]["delete_at"]) if hit else _at(s)
                 break
+            if (hit[0].get("finished") and f"{job}/s{seg}" not in own
+                    and not any((p.get("job"), p.get("seg")) == (job, seg) and _holding(p)
+                                for p in s.get("pods") or [])):
+                own[f"{job}/s{seg}"] = round((_at(s) - cutoff).total_seconds(), 1)
         out[f"{job}/s{seg}"] = round((when - cutoff).total_seconds(), 1) if when else None
-    return out
+    return out, own
 
 
 def p1_criterion(samples: list[dict[str, Any]], closes: Sequence[tuple[datetime, int]], *,
@@ -548,7 +565,14 @@ def p1_criterion(samples: list[dict[str, Any]], closes: Sequence[tuple[datetime,
     AT_CLOSE_WITHIN_S of it, and every sample in the minute after), and the controller's delete
     of every segment live at close - grace within P1_LATENESS_S of it -- unless close - grace
     fell in an ``excused`` span (a controller outage we caused: its documented bound assumes a
-    running controller; the pods-at-close half still holds)."""
+    running controller; the pods-at-close half still holds).
+
+    A segment whose Job ended on its own (finished, nothing of it holding, before any delete) is
+    not judged on its delete: the controller keeps such a Job for RECORD_GRACE_S so its pod log
+    can serve as the record's fallback, and nothing was held meanwhile. Each row's
+    ``lateness_s`` still lists every segment; ``ended_on_own`` names those, with seconds from
+    close - grace to the sample that showed them finished; ``max_lateness_s`` covers the judged
+    ones only."""
     pods = sorted((s for s in samples if s.get("kind") == "pods"), key=_at)
     rows: list[dict[str, Any]] = []
     ok, worst, unjudged = bool(closes), None, None
@@ -564,8 +588,10 @@ def p1_criterion(samples: list[dict[str, Any]], closes: Sequence[tuple[datetime,
         good = first is not None and max(counts) == 0
         if lateness:
             cutoff = close - timedelta(seconds=grace)
-            late = delete_lateness(pods, cutoff)
-            row["lateness_s"] = late
+            all_late, own = delete_lateness(pods, cutoff)
+            row["lateness_s"] = all_late
+            row["ended_on_own"] = own
+            late = {k: v for k, v in all_late.items() if k not in own}
             seen = [v for v in late.values() if v is not None]
             judged = not any(a <= cutoff <= b for a, b in excused)
             row["lateness_judged"] = judged

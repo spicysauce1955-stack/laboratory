@@ -497,6 +497,75 @@ def test_p1_lateness_excused_only_in_an_outage_we_caused() -> None:
     assert ocp_stress.p1_criterion(stuck, [(close, grace)], excused=outage)["pass"] is False
 
 
+def _p1_world(jobs_later: list[tuple[float, list[dict[str, Any]], list[dict[str, Any]]]],
+              live: list[str], with_pod: frozenset[str] = frozenset()
+              ) -> tuple[list[dict[str, Any]], list[tuple[datetime, int]]]:
+    """Samples for one close: ``live`` Jobs unfinished at the cutoff (``with_pod`` also have a
+    Running pod), then (seconds past cutoff, pods, jobs) samples, then a clean minute after."""
+    close, grace = T0 + timedelta(hours=1), 120
+    cutoff = close - timedelta(seconds=grace)
+    samples = [pods_sample(cutoff - timedelta(seconds=2),
+                           [pod(j) for j in live if j in with_pod], [seg_job(j) for j in live])]
+    samples += [pods_sample(cutoff + timedelta(seconds=s), p, j) for s, p, j in jobs_later]
+    samples += [pods_sample(close + timedelta(seconds=s), []) for s in (1, 30, 59)]
+    return samples, [(close, grace)]
+
+
+def _finished(job: str) -> dict[str, Any]:
+    return {**seg_job(job), "finished": True}
+
+
+def test_p1_does_not_judge_the_delete_of_a_job_that_ended_on_its_own() -> None:
+    """R30 (S3 soak): a Job whose own deadline ended it holds nothing; the controller keeps it
+    for RECORD_GRACE_S, so its delete 120 s later is by design and not judged."""
+    ran = "20261203-170000-aaaaaa"
+    quota = [f"20261203-17000{i}-bbbbbb" for i in range(4)]
+    samples, closes = _p1_world(
+        [(0.1, [pod(ran)], [seg_job(ran), *map(_finished, quota)]),
+         (29.0, [], [*map(_finished, quota)]),
+         (120.2, [], [])], [ran, *quota], frozenset({ran}))
+    res = ocp_stress.p1_criterion(samples, closes)
+    row = res["measured"]["closes"][0]
+    assert res["pass"] is True, res
+    assert row["ended_on_own"] == {f"{j}/s1": 0.1 for j in quota}
+    assert set(row["lateness_s"]) == {f"{ran}/s1", *(f"{j}/s1" for j in quota)}
+    assert [row["lateness_s"][f"{j}/s1"] for j in quota] == [120.2] * 4
+    assert row["lateness_s"][f"{ran}/s1"] == 29.0
+    assert res["measured"]["max_lateness_s"] == 29.0  # judged segments only
+
+
+def test_p1_judges_a_finished_job_whose_pod_is_still_holding() -> None:
+    j = "20261203-170000-aaaaaa"
+    saving = {**pod(j), "deleting": True}
+    samples, closes = _p1_world(
+        [(0.1, [saving], [_finished(j)]), (50, [saving], [_finished(j)]), (95, [], [])],
+        [j], frozenset({j}))
+    res = ocp_stress.p1_criterion(samples, closes)
+    row = res["measured"]["closes"][0]
+    assert res["pass"] is False and row["ended_on_own"] == {}
+    assert row["lateness_s"] == {f"{j}/s1": 95.0} and res["measured"]["max_lateness_s"] == 95.0
+
+
+def test_p1_judges_an_unfinished_podless_job_deleted_late() -> None:
+    j = "20261203-170000-aaaaaa"  # quota-blocked, still unfinished: the controller was late
+    samples, closes = _p1_world([(60, [], [seg_job(j)]), (95, [], [])], [j])
+    res = ocp_stress.p1_criterion(samples, closes)
+    assert res["pass"] is False
+    assert res["measured"]["closes"][0]["ended_on_own"] == {}
+    assert res["measured"]["max_lateness_s"] == 95.0
+
+
+def test_p1_a_job_with_a_succeeded_pod_ended_on_its_own() -> None:
+    j = "20261203-170000-aaaaaa"
+    done = pod(j, phase="Succeeded")
+    samples, closes = _p1_world(
+        [(3, [done], [_finished(j)]), (95, [], [])], [j], frozenset({j}))
+    res = ocp_stress.p1_criterion(samples, closes)
+    row = res["measured"]["closes"][0]
+    assert res["pass"] is True and row["ended_on_own"] == {f"{j}/s1": 3.0}
+    assert row["lateness_s"] == {f"{j}/s1": 95.0} and res["measured"]["max_lateness_s"] is None
+
+
 def test_resume_points_from_the_fixtures_logs() -> None:
     counter = ("start at i=0 resume=False\nstop requested at i=137; saved\n[lab-wrapper] x\n"
                "start at i=137 resume=True\ndone i=1200\n")
