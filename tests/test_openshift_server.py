@@ -627,6 +627,26 @@ def test_egress_probe_failure_is_a_result(tmp_path: Path) -> None:
         srv.server_close()
 
 
+def test_healthz_carries_tick_stats(tmp_path: Path) -> None:
+    stats = {"last_tick_duration_s": 1.5, "max_tick_duration_s": 4.0, "peak_rss_bytes": 123}
+    for reader, expect in ((lambda: stats, stats), (None, {})):
+        kw: dict[str, Any] = {} if reader is None else {"tick_stats_reader": reader}
+        srv = make_server(VolumeStore(tmp_path), token=TOKEN, schedule_reader=lambda: None,
+                          port=0, host="127.0.0.1", **kw)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            r = Rig(VolumeStore(tmp_path), f"http://127.0.0.1:{srv.server_address[1]}", [])
+            h = r.get("/healthz", token=None)
+            assert h.status == 200
+            body = h.json()
+            assert {k: body.get(k) for k in stats} == (stats if expect else {k: None for k in stats})
+            assert expect or set(body) == {"ok", "lab_version", "last_tick_at",
+                                           "consecutive_failed_ticks", "last_tick_error"}
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+
 def test_empty_token_refused(tmp_path: Path) -> None:
     with pytest.raises(ValueError):
         make_server(VolumeStore(tmp_path), token="", schedule_reader=lambda: None, port=0)

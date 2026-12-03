@@ -887,7 +887,8 @@ def build_controller(
 
     server = make_server(store, token=token, schedule_reader=schedule, port=port, host=host,
                          last_tick_reader=lambda: controller.last_tick_at,
-                         tick_health_reader=lambda: controller.tick_health, settings=settings,
+                         tick_health_reader=lambda: controller.tick_health,
+                         tick_stats_reader=controller.tick_stats, settings=settings,
                          tick_interval_s=TICK_S,
                          ca_bundle_reader=lambda: controller.ca_bundle_missing)
     return controller, server

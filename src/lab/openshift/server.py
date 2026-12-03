@@ -261,6 +261,7 @@ def make_server(
     port: int = 8080,
     last_tick_reader: Callable[[], datetime | None] = lambda: None,
     tick_health_reader: Callable[[], tuple[int, str | None]] = lambda: (0, None),
+    tick_stats_reader: Callable[[], dict[str, float | int | None]] = lambda: {},
     settings: OcpSettings | None = None,
     egress_fetch: EgressFetch = _http_get_status,
     host_fetch: EgressFetch = _http_reach,
@@ -284,6 +285,7 @@ def make_server(
         body: dict[str, Any] = {"ok": True, "lab_version": lab.__version__,
                                 "last_tick_at": ticked.isoformat() if ticked else None,
                                 "consecutive_failed_ticks": failed, "last_tick_error": error}
+        body.update(tick_stats_reader())  # additive: tick duration / peak RSS (may be empty)
         missing = ca_bundle_reader()
         if missing:  # additive (m-5): LAB_OCP_CA_BUNDLE_CONFIGMAP's name, gone since setup
             body["ca_bundle_missing"] = missing

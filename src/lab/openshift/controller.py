@@ -289,6 +289,7 @@ class TickSummary:
     released: list[str] = field(default_factory=list)  # segment Job names confirmed released
     errors: list[str] = field(default_factory=list)
     removed_uploads: list[str] = field(default_factory=list)  # abandoned bundles removed (M7)
+    duration_s: float = 0.0  # Controller.monotonic() across the whole tick
 
     def busy(self) -> bool:
         return any((self.started, self.stopped, self.finished, self.released, self.errors,
@@ -407,6 +408,9 @@ class Controller:
         self.last_tick_at: datetime | None = None
         # Reported by /healthz and on a job's record (F16). In memory, like last_tick_at.
         self.tick_health = TickHealth()
+        # Tick duration, reported by /healthz (stress-test telemetry). In memory, like the above.
+        self.last_tick_duration_s: float | None = None
+        self.max_tick_duration_s: float = 0.0
         # Settled jobs -> when their record was last read (M8). In memory: a restart reads all.
         self._settled: dict[str, datetime] = {}
         # LAB_OCP_CA_BUNDLE_CONFIGMAP's name when the last read found it absent (m-5); reported
@@ -488,7 +492,24 @@ class Controller:
             TickHealth() if not wide else
             TickHealth(self.tick_health.consecutive_failed_ticks + 1, tick_error_text(wide[0])))
         self.last_tick_at = now
+        out.duration_s = self.monotonic() - began
+        self.last_tick_duration_s = out.duration_s
+        self.max_tick_duration_s = max(self.max_tick_duration_s, out.duration_s)
         return out
+
+    def tick_stats(self) -> dict[str, float | int | None]:
+        """What ``/healthz`` reports about tick cost: last/max duration and the process's peak
+        RSS (Linux ``ru_maxrss`` is KiB; omitted where ``resource`` is unavailable)."""
+        stats: dict[str, float | int | None] = {
+            "last_tick_duration_s": self.last_tick_duration_s,
+            "max_tick_duration_s": self.max_tick_duration_s}
+        try:
+            import resource
+
+            stats["peak_rss_bytes"] = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024
+        except ImportError:
+            pass
+        return stats
 
     def _resting(self, jid: str, t: _Tick) -> bool:
         """Whether a settled job (:func:`_settled`) can go unread this tick: read within
@@ -1405,6 +1426,8 @@ def run_forever(
             else:
                 if summary.busy():
                     _log({"event": "tick", **asdict(summary)})
+                if summary.duration_s > TICK_S / 2:
+                    _log({"event": "slow_tick", "duration_s": summary.duration_s})
             halt.wait(max(0.0, interval_s - (time.monotonic() - began)))
     finally:
         server.shutdown()

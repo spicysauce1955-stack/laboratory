@@ -3610,3 +3610,12 @@ def test_no_ca_bundle_configured_reads_nothing(w: World) -> None:
     submit(w.store)
     w.tick(OPEN)
     assert w.c.ca_bundle_missing is None and w.rec().waiting_reason is None
+
+
+def test_tick_reports_its_duration(tmp_path: Path) -> None:
+    clock = iter([100.0, 102.5])  # began, then every later read
+    w = make_world(tmp_path, monotonic=lambda: next(clock, 102.5))
+    out = w.tick(OPEN)
+    assert out.duration_s == 2.5
+    assert w.c.last_tick_duration_s == 2.5
+    assert w.c.max_tick_duration_s == 2.5
