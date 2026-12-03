@@ -31,10 +31,11 @@ from __future__ import annotations
 
 import functools
 import inspect
+import math
 import random
 import re
 import tempfile
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal
@@ -232,6 +233,7 @@ class SimJob:
     cancel_effective_at: datetime | None = None  # the end of the first tick that acted on it
     terminal: tuple[JobState, str | None] | None = None  # the first terminal record written
     segments: dict[int, str] = field(default_factory=dict)  # segment -> its Job's name
+    created: dict[int, datetime] = field(default_factory=dict)  # segment -> its Job's create
     bad_release_reported: bool = False
 
 
@@ -325,11 +327,14 @@ class SimKube(FakeKube):
 
     sim: SimCluster | None = field(default=None, repr=False, compare=False)
     failed_reads: set[str] = field(default_factory=set)  # ConfigMaps unreadable this tick
+    api_errors: int = 0  # simulated API errors raised so far
+    lost_replies: int = 0  # creates stored whose reply was then lost
 
     def _flaky(self, what: str) -> None:
         sim = self.sim
         if (sim is not None and sim._ticking and sim.faults.api_error_rate > 0
                 and sim.rng.random() < sim.faults.api_error_rate):
+            self.api_errors += 1
             raise KubeError(503, f"simulated API error ({what})")
 
     def list_lab_jobs(self) -> list[KJob]:
@@ -357,6 +362,7 @@ class SimKube(FakeKube):
                 and sim.rng.random() < sim.faults.lost_create_reply_rate
                 and jid not in self.create_then_raise)
         if lost:
+            self.lost_replies += 1
             self.create_then_raise.add(jid)
         try:
             super().create_job(manifest)
@@ -640,7 +646,7 @@ class SimCluster:
         if job is None:
             return  # not ours: nothing runs it (no_stray says so)
         segment = int(labels["lab-segment"])
-        job.segments[segment] = name
+        job.segments[segment], job.created[segment] = name, at
         deadline_s = manifest["spec"].get("activeDeadlineSeconds")
         self._live[name] = _Pod(
             job, name, self.kube.pods[name][0].name, segment, close_at,
@@ -793,16 +799,64 @@ class SimCluster:
 
 #: A Monday, 00:00 UTC.
 SOAK_START = datetime(2026, 12, 7, tzinfo=UTC)
+#: Four 3-hour windows a day, one model: many closes, so many stops, restarts and resumes.
+COMPRESSED = {"tz": "UTC", "windows": "00:00-03:00, 06:00-09:00, 12:00-15:00, 18:00-21:00",
+              "gpu_caps": "H100=4", "grace_s": "600"}
+#: The fault rates of every faulty soak.
+FAULT_RATES: dict[str, Any] = {"api_error_rate": 0.05, "lost_create_reply_rate": 0.1,
+                               "stale_record_reads": 2}
+#: Work of a job whose deletes are refused (:func:`soak`'s ``refused``): well inside any slice a
+#: start leaves (>= 600 s before the stop, >= 300 s on a controller clock 300 s slow), since a
+#: refused job that needs a second segment can never resume (its GPUs are never confirmed free).
+#: Its GPU stays out of its model's cap for the rest of the soak (a delete that was not accepted
+#: never confirms), so it goes to the model with the largest cap: on a cap of 2, a 2-GPU job at
+#: the head of that model's queue (strict oldest-first) would block the whole queue for good.
+REFUSED_WORK_S = 120.0
 _MIX: list[tuple[Kind, float]] = [("cooperative", 0.5), ("uncooperative", 0.12), ("fails", 0.13),
                                   ("oom", 0.13), ("never_schedules", 0.12)]
+#: A job's GPU-seconds of work are its model's share of the open GPU time (open time x cap x
+#: models / jobs), times a draw from this range (the mean is the load the soak puts on its
+#: windows).
+_LOAD = (0.2, 1.5)
+#: Hours from submit a ``never_schedules`` job expires in: it holds a cap slot in every window
+#: it is started in until then, yet must outlast some of the queue to be started at all.
+_NEVER_EXPIRES_H = (4.0, 16.0)
+#: The share of jobs cancelled at a seeded time (mostly still queued), and the share of extra
+#: cancels aimed, inside an open window, at a job whose pod is running then (a stop under way).
+_CANCEL_RATE = 0.1
+_LIVE_CANCEL_RATE = 0.1
 
 
-def run_soak(seed: int, *, days: float, jobs: int, faults: Faults, schedule: dict[str, str],
-             start: datetime | None = None) -> list[Violation]:
-    """``jobs`` seeded jobs (mixed behaviors, 1-2 GPUs, staggered submits, a few cancels) over
-    ``days`` of ``schedule``: every violation, the final ones included. Replays exactly for a
-    seed. Each job expires early enough to be over by the end (its last stretch closed), so an
-    unfinished job is a violation, never the soak's length; job ids are :func:`sim_job_id`."""
+def soak_faults(seed: int, *, schedule: dict[str, str], days: float,
+                start: datetime | None = None) -> Faults:
+    """Every fault kind at once over a soak (``refused`` deletes are :func:`soak`'s): the
+    :data:`FAULT_RATES`, a controller restart one tick (30 s) before and one after every
+    ``close - grace``, and each sim day one clock step back of 300 s at a seeded tick, undone
+    2 h later (so the controller's clock is never more than 300 s off)."""
+    start = (start or SOAK_START).astimezone(UTC)
+    end = start + timedelta(days=days)
+    grace = timedelta(seconds=int(schedule.get("grace_s") or 600))
+    tick = timedelta(seconds=30)
+    restarts = tuple(t for _, c in open_stretches(schedule, start, end)
+                     for t in (c - grace - tick, c - grace + tick) if start < t < end)
+    rng = random.Random(f"soak-clock-{seed}")
+    steps: list[tuple[datetime, float]] = []
+    for day in range(math.ceil(days)):
+        at = start + timedelta(days=day) + tick * rng.randrange(0, 22 * 120)  # a tick, 00-22h
+        steps += [(at, -300.0), (at + timedelta(hours=2), 300.0)]
+    return Faults(**FAULT_RATES, restart_at=restarts,
+                  clock_steps=tuple((t, s) for t, s in steps if t < end))
+
+
+def soak(seed: int, root: Path, *, days: float, jobs: int, faults: Faults,
+         schedule: dict[str, str], start: datetime | None = None, refused: int = 0) -> SimCluster:
+    """``jobs`` seeded jobs (mixed behaviors, 1-2 GPUs, staggered submits, a few cancels: of a
+    job then queued or running) over ``days`` of ``schedule``, on a :class:`SimCluster` at
+    ``root``, returned for inspection. Replays exactly for a seed. Each job expires early enough
+    to be over by the end (its last stretch closed), so an unfinished job is a violation, never
+    the soak's length; job ids are :func:`sim_job_id`. ``refused`` more jobs (cooperative,
+    1 GPU of the model with the largest cap, :data:`REFUSED_WORK_S`) are submitted first, at
+    ``start``, with their deletes refused (added to ``faults``)."""
     start = (start or SOAK_START).astimezone(UTC)
     end = start + timedelta(days=days)
     mix = random.Random(f"soak-mix-{seed}")
@@ -818,23 +872,63 @@ def run_soak(seed: int, *, days: float, jobs: int, faults: Faults, schedule: dic
         kind = mix.choices([k for k, _ in _MIX], [w for _, w in _MIX])[0]
         model = mix.choice(sorted(caps))
         gpus = mix.randint(1, min(2, caps[model]))
-        work = max(60.0, open_s * caps[model] / max(1, jobs) * mix.uniform(0.2, 1.5) / gpus)
+        # About 1/len(caps) of the jobs go to each model and share its cap's open time.
+        work = max(60.0, open_s * caps[model] * len(caps) / max(1, jobs) * mix.uniform(*_LOAD)
+                   / gpus)
         expires = last_end - at
         if kind == "never_schedules":
-            expires = min(expires, timedelta(hours=mix.uniform(2, 8)))
+            expires = min(expires, timedelta(hours=mix.uniform(*_NEVER_EXPIRES_H)))
         behavior = Behavior(kind, work, save_s=mix.uniform(1.0, 60.0))
         events.append((at, i, "submit", (behavior, gpus, model, expires)))
-        if mix.random() < 0.1:
+        if mix.random() < _CANCEL_RATE:
             events.append((at + (last_end - at) * mix.uniform(0.0, 0.5), i, "cancel", None))
+    live = random.Random(f"soak-live-cancel-{seed}")  # its own draws: the mix above is unchanged
+    grace = timedelta(seconds=int(schedule.get("grace_s") or 600))
+    busy = start + (last_end - start) * 0.8
+    slots = [(max(o, start), c - grace) for o, c in stretches  # open, before its stop
+             if o < busy and c - grace > max(o, start)]
+    for k in range(round(jobs * _LIVE_CANCEL_RATE) if slots else 0):
+        o, stop = live.choice(slots)
+        events.append((o + (stop - o) * live.uniform(0.05, 0.95), -1 - k, "cancel_live",
+                       live.random()))
+    widest = max(sorted(caps), key=lambda m: caps[m])  # see REFUSED_WORK_S
+    for k in range(refused):  # at `start`, so they are the first submitted: ids 1..refused
+        events.append((start, jobs + k, "submit",
+                       (Behavior("cooperative", REFUSED_WORK_S), 1, widest, last_end - start)))
+    events.sort(key=lambda e: (e[0], e[1], e[2]))
+    submits = [e[1] for e in events if e[2] == "submit"]
+    refused_ids = {sim_job_id(start, n + 1) for n, i in enumerate(submits) if i >= jobs}
+    faults = replace(faults, delete_refusals=faults.delete_refusals | refused_ids)
+    sim = SimCluster(root, schedule, start=start, seed=seed, faults=faults)
+    ids: dict[int, str] = {}
+    for at, i, what, arg in events:
+        sim.run_until(at)
+        if what == "submit":
+            behavior, gpus, model, expires = arg
+            ids[i] = sim.submit(behavior, gpus=gpus, model=model, expires=expires)
+        elif what == "cancel_live":  # a job whose pod runs now, chosen by the draw in `arg`
+            running = sorted({p.job.job_id for p in sim._live.values() if p.state == "running"
+                              and p.job.terminal is None and p.job.cancelled_at is None}
+                             - faults.delete_refusals)
+            if running:
+                sim.cancel(running[int(arg * len(running))])
+        elif i in ids:
+            sim.cancel(ids[i])
+    sim.run_until(end)
+    return sim
+
+
+def run_soak(seed: int, *, days: float, jobs: int, faults: Faults, schedule: dict[str, str],
+             start: datetime | None = None, refused: int = 0) -> list[Violation]:
+    """:func:`soak` on a temporary volume: every violation, the final ones included."""
     with tempfile.TemporaryDirectory(prefix="lab-soak-") as tmp:
-        sim = SimCluster(Path(tmp), schedule, start=start, seed=seed, faults=faults)
-        ids: dict[int, str] = {}
-        for at, i, what, arg in sorted(events, key=lambda e: (e[0], e[1], e[2])):
-            sim.run_until(at)
-            if what == "submit":
-                behavior, gpus, model, expires = arg
-                ids[i] = sim.submit(behavior, gpus=gpus, model=model, expires=expires)
-            elif i in ids:
-                sim.cancel(ids[i])
-        sim.run_until(end)
+        sim = soak(seed, Path(tmp), days=days, jobs=jobs, faults=faults, schedule=schedule,
+                   start=start, refused=refused)
         return sim.violations + sim.final_violations()
+
+
+def explain(seed: int, found: list[Violation], *, replay: str = "") -> str:
+    """A failing soak's message: its seed, how to replay it, and its first 10 violations."""
+    head = f"seed {seed}: {len(found)} violation(s)" + (f"; replay: {replay}" if replay else "")
+    return "\n".join([head, *(f"  {v.at.isoformat()} {v.invariant} {v.job_id}: {v.detail}"
+                              for v in found[:10])])
