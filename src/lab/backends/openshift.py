@@ -200,10 +200,11 @@ def _opt_str(value: Any, limit: int = 300) -> str | None:
 
 
 def _recheck_due(o: OpenShiftRuntime, t: datetime) -> bool:
-    """Whether a terminal job's unsettled GPU releases may be asked about again: never asked,
-    or asked longer ago than :data:`_RECHECK_PENDING_S` while a release is still inside its
-    allowance (it should confirm any moment), else :data:`_RECHECK_SETTLED_S` (the controller
-    retries; a status read must not pay a port-forward each time to hear the same answer)."""
+    """Whether a terminal job's controller record may be asked about again (its unsettled GPU
+    releases, or its outputs not yet marked fetched): never asked, or asked longer ago than
+    :data:`_RECHECK_PENDING_S` while a release is still inside its allowance (it should confirm
+    any moment), else :data:`_RECHECK_SETTLED_S` (the controller retries; a status read must not
+    pay a port-forward each time to hear the same answer)."""
     if o.releases_checked_at is None:
         return True
     pending = False
