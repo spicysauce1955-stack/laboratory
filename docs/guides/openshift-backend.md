@@ -59,9 +59,10 @@ nothing on the cluster until setup is re-run.
 
 `lab openshift setup [--namespace] [--storage-class] [--size 200Gi] [--lab-wheel PATH]` creates the
 shared volume, RBAC, a token Secret, the **controller** Deployment and its Service, and waits up to
-5 minutes for `/healthz`. It is re-runnable: objects are created or patched; a re-run keeps the
-token, never touches the volume, the schedule or the cancel list, and resets the controller to one
-replica.
+5 minutes for `/healthz` -- watching the controller's pod meanwhile, and stopping early when the
+cluster says it will not come up (see *When the controller does not come up*). It is re-runnable:
+objects are created or patched; a re-run keeps the token, never touches the volume, the schedule or
+the cancel list, and resets the controller to one replica.
 
 - **Storage:** one ReadWriteMany claim, `lab-data` (EFS, CephFS, NFS). Job files, each job's venv
   and checkpoints live on it. A job's venv is built once and reused on resume (the first
@@ -125,6 +126,32 @@ replica.
   with `lab openshift window show` and rewrite it with `window set` (meanwhile a job's
   `next_window_at` reads `null`: unknown). Otherwise `kubectl logs deploy/lab-controller` has
   every tick's errors. The error is masked before it is shown or stored.
+
+### When the controller does not come up
+
+`setup` exits **0** once the controller answers, **2** when it refused or failed before or while
+applying, and **5** when everything was applied but the controller is not ready. Then its JSON
+carries `controller_problem` -- `reason`, `message`, `log_tail` (the controller's last 20 log
+lines, masked), `pod_phase`, `container_state`, `exit_code` -- and stderr says the same. What was
+applied stays applied: fix the cause and re-run `setup`. It stops waiting at once on:
+
+| `reason` | What the cluster says | What to check |
+|---|---|---|
+| `cannot_start` | the container waits in `ImagePullBackOff`, `ErrImagePull`, `InvalidImageName`, `CreateContainerConfigError` or `CreateContainerError` | `LAB_OCP_IMAGE` (a mirror, behind a registry proxy), the namespace's pull secret |
+| `crash_loop` | `CrashLoopBackOff`, or a non-zero exit more than once; `exit_code` and `log_tail` say why | the log tail: an unwritable volume (`cannot write to /lab-data ...`, see *Storage*), a `LAB_OCP_LAB_SPEC` or index the install cannot resolve, a proxy |
+| `unschedulable` | the pod is Pending and the scheduler cannot place it | a namespace quota, a node selector or taint: `oc describe pod <pod>` |
+| `volume_not_provisioned` | claim `lab-data` is not bound and its provisioner says `ProvisioningFailed` | `--storage-class` must name a ReadWriteMany class; a claim's class cannot change, so delete a wrongly made, still empty `lab-data` before re-running |
+| `pod_not_created` | the Deployment reports `ReplicaFailure` (no pod could be created) | a quota (`exceeded quota: ...`) or a security policy refusing the pod |
+
+A pod that is merely starting -- no pod yet, `ContainerCreating`, `uv tool install` running
+(Running, not Ready) -- is waited for to the 5-minute deadline as before; then `reason` is
+`timeout` and the message names the pod's phase, its container's state and the last health
+check's error, with the log tail. An install on a slow index can outlast the deadline: `lab doctor
+--cloud openshift` says when the controller answers. Only the pod made from the template setup
+just applied is judged, so an older pod still crash-looping on its way out is not reported after a
+fix. Setup reads with namespaced, read-only calls (the Deployment, the controller's pods and their
+log, the claim and its Events); one it may not make leaves that part unknown and is named in the
+timeout message.
 
 ## Windows
 

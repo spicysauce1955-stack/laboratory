@@ -11,15 +11,30 @@ container ended for a reason, e.g. ``OOMKilled``); ``pod_logs`` for
 ``segment_record_from_log`` (the wrapper's ``[lab-wrapper] record:`` line, readable only while the
 Job's pods exist); and ``mark_error`` for ``mark_cancelled``. ``history`` lists the cancel marks and
 Job deletes in the order they were made.
+
+:class:`FakeControllerCluster` is the other side: the controller as ``lab openshift setup``
+watches it (``AdminOps.controller_view`` / ``controller_log_tail``). It holds stand-ins shaped
+like the client's API objects and reads them with the real
+:func:`lab.openshift.kube.controller_view_from`, so the tests drive the real mapping.
 """
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace as _Obj
 from typing import Any
 
-from lab.openshift.kube import KJob, KPod, KubeError, PodIssue
+from lab.openshift.kube import (
+    ControllerView,
+    KJob,
+    KPod,
+    KubeError,
+    PodIssue,
+    controller_view_from,
+)
+from lab.openshift.objects import CONFIG_HASH_ANNOTATION, CONTROLLER_CONTAINER
 
 
 @dataclass
@@ -224,3 +239,146 @@ class FakeKube:
     def remove_job(self, name: str) -> None:
         """The Job object vanishes (e.g. someone deleted it in the background)."""
         self.jobs.pop(name, None)
+
+
+# ---------------------------------------------------------------------- the controller, for setup
+
+_T0 = datetime(2026, 12, 3, 9, 0, tzinfo=UTC)
+
+
+@dataclass
+class FakeControllerCluster:
+    """The controller's Deployment, pods and volume claim, as ``lab openshift setup`` reads them.
+
+    A pod is ``current`` when it was made from the template setup asks about (its
+    ``CONFIG_HASH_ANNOTATION`` is the hash setup passes); an old one carries another hash.
+    ``on_read`` callables run one per ``controller_view`` call, in order (the cluster moving on
+    while setup waits); ``logs`` is keyed by ``(pod, previous)``."""
+
+    generation: int = 1
+    observed_generation: int | None = 1
+    replica_failure_message: str | None = None
+    pods: list[dict[str, Any]] = field(default_factory=list)
+    pvc_phase: str | None = "Bound"
+    pvc_uid: str = "uid-lab-data-1"
+    pvc_events: list[dict[str, Any]] = field(default_factory=list)
+    logs: dict[tuple[str, bool], str] = field(default_factory=dict)
+    unreadable: tuple[str, ...] = ()
+    view_error: Exception | None = None
+    on_read: list[Callable[[FakeControllerCluster], None]] = field(default_factory=list)
+    view_reads: list[str | None] = field(default_factory=list)  # the template hash asked about
+    log_reads: list[tuple[str, int, bool]] = field(default_factory=list)
+
+    # ------------------------------------------------------------------ AdminOps
+
+    def controller_view(self, template_hash: str | None) -> ControllerView:
+        self.view_reads.append(template_hash)
+        if self.on_read:
+            self.on_read.pop(0)(self)
+        if self.view_error is not None:
+            raise self.view_error
+        return controller_view_from(self._deployment(), [self._pod(p, template_hash)
+                                                         for p in self.pods],
+                                    self._pvc(), self._events(), template_hash=template_hash,
+                                    unreadable=self.unreadable)
+
+    def controller_log_tail(self, pod: str, *, lines: int, previous: bool) -> list[str] | None:
+        self.log_reads.append((pod, lines, previous))
+        text = self.logs.get((pod, previous))
+        return None if text is None else text.splitlines()[-lines:]
+
+    # ------------------------------------------------------------------ states
+
+    def pod(self, name: str = "lab-controller-7d9f8-abcde", *, current: bool = True,
+            phase: str = "Pending", ready: bool = False, restarts: int = 0,
+            waiting: tuple[str, str] | None = None, running: bool = False,
+            terminated: tuple[str, int] | None = None,
+            last_terminated: tuple[str, int] | None = None,
+            unschedulable: str | None = None, deleting: bool = False,
+            age_s: int = 60) -> None:
+        """Replace any pod of that name with one in the given state."""
+        self.pods = [p for p in self.pods if p["name"] != name]
+        self.pods.append(dict(name=name, current=current, phase=phase, ready=ready,
+                              restarts=restarts, waiting=waiting, running=running,
+                              terminated=terminated, last_terminated=last_terminated,
+                              unschedulable=unschedulable, deleting=deleting, age_s=age_s))
+
+    def starting(self) -> None:
+        """Scheduled, its container being created."""
+        self.pod(waiting=("ContainerCreating", ""))
+
+    def installing(self) -> None:
+        """Running `uv tool install`: no server yet, so not ready."""
+        self.pod(phase="Running", running=True)
+
+    def cannot_start(self, reason: str, message: str) -> None:
+        self.pod(waiting=(reason, message))
+
+    def crash_loop(self, exit_code: int = 1, *, restarts: int = 3,
+                   reason: str = "Error") -> None:
+        """In back-off after its latest crash (the kubelet's own reading of it)."""
+        self.pod(phase="Running", waiting=("CrashLoopBackOff", "back-off 40s restarting failed "
+                                           "container"), restarts=restarts,
+                 last_terminated=(reason, exit_code))
+
+    def unschedulable(self, message: str) -> None:
+        self.pod(unschedulable=message)
+
+    def provisioning_failed(self, message: str, *, uid: str | None = None,
+                            age_s: int = 10) -> None:
+        """The claim is not bound and its provisioner said why (an Event)."""
+        self.pvc_phase = "Pending"
+        self.pvc_events.append({"reason": "ProvisioningFailed", "message": message,
+                                "uid": uid or self.pvc_uid, "age_s": age_s})
+
+    def replica_failure(self, message: str) -> None:
+        """No pod: the ReplicaSet cannot create one (the Deployment's ReplicaFailure)."""
+        self.pods = []
+        self.replica_failure_message = message
+
+    # ------------------------------------------------------------------ stand-ins
+
+    def _deployment(self) -> Any:
+        conditions = [] if self.replica_failure_message is None else [
+            _Obj(type="ReplicaFailure", status="True", reason="FailedCreate",
+                 message=self.replica_failure_message)]
+        return _Obj(metadata=_Obj(name="lab-controller", generation=self.generation),
+                    status=_Obj(observed_generation=self.observed_generation,
+                                conditions=conditions))
+
+    def _pod(self, p: dict[str, Any], template_hash: str | None) -> Any:
+        def state(waiting: Any = None, running: bool = False, terminated: Any = None) -> Any:
+            return _Obj(
+                waiting=_Obj(reason=waiting[0], message=waiting[1] or None) if waiting else None,
+                running=_Obj(started_at=_T0) if running else None,
+                terminated=_Obj(reason=terminated[0], exit_code=terminated[1])
+                if terminated else None)
+
+        conditions = [_Obj(type="PodScheduled", status="True", reason=None, message=None)]
+        if p["unschedulable"] is not None:
+            conditions = [_Obj(type="PodScheduled", status="False", reason="Unschedulable",
+                               message=p["unschedulable"])]
+        container = _Obj(
+            name=CONTROLLER_CONTAINER, ready=p["ready"], restart_count=p["restarts"],
+            state=state(p["waiting"], p["running"], p["terminated"]),
+            last_state=state(terminated=p["last_terminated"]))
+        statuses = None if p["unschedulable"] is not None else [container]
+        return _Obj(
+            metadata=_Obj(name=p["name"],
+                          annotations={CONFIG_HASH_ANNOTATION: template_hash if p["current"]
+                                       else "an-older-template"},
+                          creation_timestamp=_T0 - timedelta(seconds=p["age_s"]),
+                          deletion_timestamp=_T0 if p["deleting"] else None),
+            status=_Obj(phase=p["phase"], conditions=conditions, container_statuses=statuses))
+
+    def _pvc(self) -> Any:
+        return _Obj(metadata=_Obj(name="lab-data", uid=self.pvc_uid),
+                    status=_Obj(phase=self.pvc_phase))
+
+    def _events(self) -> list[Any]:
+        return [_Obj(reason=e["reason"], message=e["message"],
+                     involved_object=_Obj(kind="PersistentVolumeClaim", name="lab-data",
+                                          uid=e["uid"]),
+                     last_timestamp=_T0 - timedelta(seconds=e["age_s"]), event_time=None,
+                     first_timestamp=None, metadata=_Obj(creation_timestamp=None))
+                for e in self.pvc_events]

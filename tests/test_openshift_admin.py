@@ -22,7 +22,7 @@ from lab.openshift.client import ControllerUnavailable
 from lab.openshift.objects import OcpSettings, namespace_objects
 from lab.openshift.kube import KubeError
 from lab.openshift.state import VolumeStore
-from fakes.fake_kube import FakeKube
+from fakes.fake_kube import FakeControllerCluster, FakeKube
 
 NS = "lab-ns"
 JOB_A = "20261201-101500-a1b2c3"
@@ -40,6 +40,13 @@ class FakeAdminOps:
         self.default_sc = default_sc
         self.pvc: dict[str, str | None] | None = None
         self.sc_error: KubeError | None = None
+        self.cluster = FakeControllerCluster()  # what setup watches while it waits (F18)
+
+    def controller_view(self, template_hash: str | None) -> Any:
+        return self.cluster.controller_view(template_hash)
+
+    def controller_log_tail(self, pod: str, *, lines: int, previous: bool) -> list[str] | None:
+        return self.cluster.controller_log_tail(pod, lines=lines, previous=previous)
 
     def create(self, obj: dict[str, Any]) -> bool:
         key = (obj["kind"], obj["metadata"]["name"])
@@ -539,6 +546,293 @@ def test_the_volume_check_says_why_in_one_line_and_exits_1(tmp_path: Path) -> No
                         capture_output=True, text=True, timeout=30)
     assert (ok.returncode, ok.stdout, ok.stderr) == (0, "installing\n", "")
     assert list(tmp_path.iterdir()) == [ro]  # no probe left behind
+
+
+# ------------------------------------------------------------------ F18: why it is not ready
+
+POD = "lab-controller-7d9f8-abcde"
+
+
+def _wait(ops: FakeAdminOps, *, timeout: float = 300.0, poll: float = 5.0,
+          health: Any = None) -> tuple[dict[str, Any], list[float]]:
+    """Run setup against a controller that never answers (unless ``health`` does), on a fake
+    clock: returns the report and the sleeps setup took (their sum is the time it waited)."""
+    clock, sleeps = [0.0], []
+
+    def sleep(s: float) -> None:
+        sleeps.append(s)
+        clock[0] += s
+
+    def never() -> dict[str, Any]:
+        raise ControllerUnavailable("reading the controller's health: no ready controller pod")
+
+    out = admin.setup(ops, settings(), size="1Gi", health=health or never,
+                      health_timeout_s=timeout, poll_s=poll, sleep=sleep,
+                      clock=lambda: clock[0])
+    return out, sleeps
+
+
+def _problem_keys(problem: dict[str, Any]) -> set[str]:
+    return set(problem)
+
+
+PROBLEM_KEYS = {"reason", "message", "log_tail", "pod_phase", "container_state", "exit_code"}
+
+
+@pytest.mark.parametrize("reason", sorted(admin.CANNOT_START))
+def test_setup_stops_at_once_when_the_controller_image_cannot_be_pulled_or_started(
+        reason: str) -> None:
+    """F18: an image the cluster cannot pull (no mirror, no pull secret) used to mean 5 silent
+    minutes and "not ready". The first read that shows it ends the wait, naming the cluster's
+    reason and message and what to check -- no sleep at all."""
+    ops = FakeAdminOps()
+    pulled = (f'Back-off pulling image "registry.mirror.invalid/uv@sha256:{"ab" * 32}": '
+              "pull access denied")
+    ops.cluster.cannot_start(reason, pulled)
+    out, sleeps = _wait(ops)
+    assert sleeps == []  # returned on the first read, long before the 300 s deadline
+    p = out["controller_problem"]
+    assert out["controller"] == "not ready" and _problem_keys(p) == PROBLEM_KEYS
+    assert p["reason"] == "cannot_start"
+    assert p["message"].startswith(
+        f"the controller image cannot be pulled/started: {reason}: {pulled} (check LAB_OCP_IMAGE")
+    assert "pull secret" in p["message"]
+    assert (p["pod_phase"], p["container_state"], p["exit_code"]) == (
+        "Pending", f"waiting: {reason}", None)
+    assert p["log_tail"] == [] and ops.cluster.log_reads == []  # nothing ran: no log to read
+    assert ops.cluster.view_reads[0] == admin._template_hash(  # asked about what it applied
+        [o for o in ops.objs.values() if o["kind"] == "Deployment"])
+
+
+def test_setup_shows_a_crash_loops_exit_code_and_its_masked_log_tail() -> None:
+    """A controller that keeps exiting: its exit code and the last 20 lines of its log (the
+    crashed instance's), masked (FR-J1) -- e.g. the volume it cannot write (item 4's line)."""
+    ops = FakeAdminOps()
+    ops.cluster.crash_loop(exit_code=1, restarts=4)
+    secret = "Zk4" * 12
+    lines = [f"Resolved {i} packages" for i in range(28)] + [
+        f"error: GET https://bob:{secret}@pypi.mirror.invalid/simple/ refused",
+        "cannot write to /lab-data (Permission denied): " + UNWRITABLE_HINT + " (uid 1000680000, "
+        "gid 0)"]
+    ops.cluster.logs[(POD, False)] = "\n".join(lines)
+    out, sleeps = _wait(ops)
+    p = out["controller_problem"]
+    assert sleeps == [] and p["reason"] == "crash_loop" and p["exit_code"] == 1
+    assert p["message"] == ("the controller keeps exiting: exit code 1, 4 restarts; the last "
+                            "lines of its log say why")
+    assert ops.cluster.log_reads == [(POD, admin.SETUP_LOG_TAIL, False)]
+    assert len(p["log_tail"]) == 20 and p["log_tail"][0] == "Resolved 10 packages"
+    assert p["log_tail"][-1].startswith("cannot write to /lab-data (Permission denied): the RWX "
+                                        "volume must be writable by the pod's UID/GID 0")
+    assert secret not in json.dumps(out) and "error: GET" in p["log_tail"][-2]
+    assert p["container_state"] == ("waiting: CrashLoopBackOff; last terminated (Error, exit 1); "
+                                    "4 restarts")
+
+
+def test_a_controller_running_again_after_crashes_shows_the_crashed_instances_log() -> None:
+    ops = FakeAdminOps()
+    ops.cluster.pod(phase="Running", running=True, restarts=2,
+                    last_terminated=("OOMKilled", 137))
+    ops.cluster.logs[(POD, True)] = "loading\nKilled"
+    out, sleeps = _wait(ops)
+    p = out["controller_problem"]
+    assert sleeps == [] and p["reason"] == "crash_loop" and p["exit_code"] == 137
+    assert "exit code 137 (OOMKilled), 2 restarts" in p["message"]
+    assert ops.cluster.log_reads == [(POD, 20, True)] and p["log_tail"] == ["loading", "Killed"]
+
+
+def test_two_non_zero_exits_are_a_crash_loop_and_one_is_not_yet() -> None:
+    ops = FakeAdminOps()  # ended non-zero, restarted, ended non-zero again: not waiting it out
+    ops.cluster.pod(phase="Running", terminated=("Error", 2), last_terminated=("Error", 2),
+                    restarts=1)
+    out, sleeps = _wait(ops)
+    assert sleeps == [] and out["controller_problem"]["reason"] == "crash_loop"
+    assert out["controller_problem"]["exit_code"] == 2
+
+    ops = FakeAdminOps()  # one crash, running again: maybe a blip, so the wait goes on
+    ops.cluster.pod(phase="Running", running=True, restarts=1, last_terminated=("Error", 1))
+    out, sleeps = _wait(ops, timeout=20)
+    assert sum(sleeps) >= 20 and out["controller_problem"]["reason"] == "timeout"
+
+
+def test_setup_names_the_schedulers_reason_for_a_pod_it_cannot_place() -> None:
+    ops = FakeAdminOps()
+    why = ("0/6 nodes are available: 3 Insufficient cpu, 3 node(s) didn't match Pod's node "
+           "affinity/selector.")
+    ops.cluster.unschedulable(why)
+    out, sleeps = _wait(ops)
+    p = out["controller_problem"]
+    assert sleeps == [] and p["reason"] == "unschedulable" and p["pod_phase"] == "Pending"
+    assert p["message"].startswith(f"the controller pod cannot be scheduled: {why} (a quota")
+    assert f"oc describe pod {POD}" in p["message"]
+
+
+def test_a_pod_waiting_for_its_claim_to_bind_is_waited_for() -> None:
+    """A fresh claim binds within seconds: "unbound immediate PersistentVolumeClaims" while it
+    is provisioned is no verdict (the claim's own Events are)."""
+    ops = FakeAdminOps()
+    ops.cluster.unschedulable("0/6 nodes are available: pod has unbound immediate "
+                              "PersistentVolumeClaims. preemption: 0/6 nodes are available")
+    ops.cluster.pvc_phase = "Pending"
+    out, sleeps = _wait(ops, timeout=30)
+    assert sum(sleeps) >= 30 and out["controller_problem"]["reason"] == "timeout"
+
+
+def test_setup_says_the_volume_cannot_be_provisioned() -> None:
+    ops = FakeAdminOps()
+    ops.cluster.unschedulable("0/6 nodes are available: pod has unbound immediate "
+                              "PersistentVolumeClaims.")
+    ops.cluster.provisioning_failed("an earlier claim's failure", uid="uid-of-a-deleted-claim",
+                                    age_s=5)
+    ops.cluster.provisioning_failed("failed to provision volume with StorageClass \"gp3\": "
+                                    "ReadWriteMany is not supported", age_s=30)
+    ops.cluster.provisioning_failed("rpc error: ReadWriteMany is not supported by gp3", age_s=20)
+    out, sleeps = _wait(ops)
+    p = out["controller_problem"]
+    assert sleeps == [] and p["reason"] == "volume_not_provisioned"
+    assert p["message"].startswith("volume lab-data cannot be provisioned: rpc error: "
+                                   "ReadWriteMany is not supported by gp3 (`--storage-class` "
+                                   "must name a ReadWriteMany class")
+
+
+def test_setup_says_the_controller_pod_cannot_be_created() -> None:
+    quota = ('pods "lab-controller-7d9f8-x2k4p" is forbidden: exceeded quota: compute, '
+             "requested: requests.cpu=100m, used: requests.cpu=4, limited: requests.cpu=4")
+    ops = FakeAdminOps()
+    ops.cluster.replica_failure(quota)
+    out, sleeps = _wait(ops)
+    p = out["controller_problem"]
+    assert sleeps == [] and p["reason"] == "pod_not_created"
+    assert p["message"].startswith(f"the controller pod cannot be created: {quota}")
+    assert (p["pod_phase"], p["container_state"]) == (None, None)
+
+    ops = FakeAdminOps()  # the Deployment has not acted on the new spec: its condition is stale
+    ops.cluster.replica_failure(quota)
+    ops.cluster.generation, ops.cluster.observed_generation = 2, 1
+    out, sleeps = _wait(ops, timeout=10)
+    assert sum(sleeps) >= 10 and out["controller_problem"]["reason"] == "timeout"
+    assert "the Deployment has not acted on the new spec yet" in \
+        out["controller_problem"]["message"]
+
+
+def test_an_older_templates_crashing_pod_is_not_the_news() -> None:
+    """A re-run after a fix: the previous template's pod still crash-loops on its way out. Only
+    a pod of the template just applied is judged; the fixed one comes up and setup is ready."""
+    ops = FakeAdminOps()
+    ops.cluster.pod("lab-controller-old-11111", current=False, phase="Running",
+                    waiting=("CrashLoopBackOff", "back-off"), restarts=9,
+                    last_terminated=("Error", 1))
+    ops.cluster.pod("lab-controller-old-22222", current=True, deleting=True,
+                    waiting=("ImagePullBackOff", "an earlier attempt"))
+    answers = [False, False, True]
+
+    def health() -> dict[str, Any]:
+        if not answers.pop(0):
+            raise ControllerUnavailable("no ready controller pod")
+        return {"ok": True}
+
+    ops.cluster.on_read = [lambda c: None, lambda c: c.installing()]
+    out, sleeps = _wait(ops, health=health)
+    assert out["controller"] == "ready" and out["controller_problem"] is None
+    assert len(sleeps) == 2 and ops.cluster.log_reads == []
+
+
+@pytest.mark.parametrize("state", ["no pod", "creating", "installing"])
+def test_a_controller_that_is_merely_starting_is_waited_for_until_the_deadline(
+        state: str) -> None:
+    """No pod yet, its container being created, or `uv tool install` running (Running, not
+    Ready): the wait goes on to the deadline as before -- then the report says where it stood:
+    the pod phase, the container's state and the log tail."""
+    ops = FakeAdminOps()
+    if state == "creating":
+        ops.cluster.starting()
+    elif state == "installing":
+        ops.cluster.installing()
+        ops.cluster.logs[(POD, False)] = "Resolved 61 packages in 2.10s\nDownloading torch"
+    out, sleeps = _wait(ops, timeout=20, poll=5)
+    p = out["controller_problem"]
+    assert sum(sleeps) == 20 and len(ops.cluster.view_reads) == 5
+    assert p["reason"] == "timeout" and p["exit_code"] is None
+    assert p["message"].startswith("the controller did not become ready within 20 s: ")
+    assert p["message"].endswith("the last health check said: reading the controller's "
+                                 "health: no ready controller pod")
+    if state == "no pod":
+        assert "no controller pod exists yet" in p["message"]
+        assert (p["pod_phase"], p["container_state"], p["log_tail"]) == (None, None, [])
+    elif state == "creating":
+        assert f"pod {POD} is Pending (waiting: ContainerCreating)" in p["message"]
+        assert (p["pod_phase"], p["container_state"]) == ("Pending", "waiting: ContainerCreating")
+    else:
+        assert f"pod {POD} is Running (running, not ready)" in p["message"]
+        assert "it may still be starting" in p["message"]
+        assert p["log_tail"] == ["Resolved 61 packages in 2.10s", "Downloading torch"]
+        assert ops.cluster.log_reads == [(POD, 20, False)]  # the current instance's
+
+
+def test_a_cluster_that_cannot_be_read_never_fails_setup() -> None:
+    ops = FakeAdminOps()
+    ops.cluster.view_error = RuntimeError("boom")
+    out, _ = _wait(ops, timeout=10)
+    assert out["controller_problem"]["reason"] == "timeout"
+    assert "the cluster could not be read" in out["controller_problem"]["message"]
+
+    ops = FakeAdminOps()  # some reads refused: said, on the timeout path
+    ops.cluster.unreadable = ("the controller's pods (HTTP 403: pods is forbidden)",)
+    out, _ = _wait(ops, timeout=10)
+    assert "could not read: the controller's pods (HTTP 403: pods is forbidden)" in \
+        out["controller_problem"]["message"]
+
+    class Bare(FakeAdminOps):  # an AdminOps with no watch at all: setup as before
+        controller_view = None  # type: ignore[assignment]
+
+    out, _ = _wait(Bare(), timeout=10)
+    assert out["controller_problem"]["reason"] == "timeout"
+
+
+def test_a_ready_controller_has_no_problem_and_no_watch() -> None:
+    ops = FakeAdminOps()
+    out, sleeps = _wait(ops, health=lambda: {"ok": True})
+    assert out["controller"] == "ready" and out["controller_problem"] is None
+    assert sleeps == [] and ops.cluster.view_reads == []
+    out = admin.setup(FakeAdminOps(), settings(), size="1Gi")  # not asked to wait at all
+    assert out["controller"] == "not ready"
+    assert out["controller_problem"]["reason"] == "not_checked"
+
+
+def test_setup_cli_exits_5_and_says_why_on_stderr(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Applied, but the controller is not ready: exit 5 (not 0), `controller_problem` in the
+    JSON, and the diagnosis -- the log tail included -- on stderr. A ready controller exits 0
+    with `controller_problem: null`."""
+    ops = FakeAdminOps()
+    ops.cluster.crash_loop(exit_code=1, restarts=2)
+    ops.cluster.logs[(POD, False)] = "installing\ncannot write to /lab-data (Permission denied)"
+
+    class Down(_HealthyClient):
+        def healthz(self) -> dict[str, Any]:
+            raise ControllerUnavailable("no ready controller pod")
+
+    monkeypatch.setattr(cli, "_ocp_target", lambda ns: ("ocp", NS))
+    monkeypatch.setattr(cli, "_ocp_cluster", lambda ctx: "api.cluster.invalid:6443")
+    monkeypatch.setattr(cli, "_ocp_ops", lambda ns, ctx: ops)
+    monkeypatch.setattr(cli, "_ocp_controller_client", lambda ns, ctx: Down())
+    res = CliRunner().invoke(cli.app, ["openshift", "setup", "--storage-class", "cephfs"])
+    assert res.exit_code == 5, res.output
+    out = json.loads(res.stdout)
+    assert out["controller"] == "not ready" and "Deployment/lab-controller" in out["applied"]
+    assert out["controller_problem"]["reason"] == "crash_loop"
+    err = res.stderr.splitlines()
+    assert err[1] == ("error: the controller is not ready: the controller keeps exiting: exit "
+                      "code 1, 2 restarts; the last lines of its log say why")
+    assert err[2] == ("  pod: Running; container: waiting: CrashLoopBackOff; last terminated "
+                      "(Error, exit 1); 2 restarts")
+    assert err[3:6] == ["  last 2 line(s) of its log:", "    installing",
+                        "    cannot write to /lab-data (Permission denied)"]
+    assert "stays applied" in err[6] and "re-run `lab openshift setup`" in err[6]
+
+    monkeypatch.setattr(cli, "_ocp_controller_client", lambda ns, ctx: _HealthyClient())
+    res = CliRunner().invoke(cli.app, ["openshift", "setup", "--storage-class", "cephfs"])
+    assert res.exit_code == 0, res.output
+    assert json.loads(res.stdout)["controller_problem"] is None
 
 
 # ------------------------------------------------------------------ F17: setup's settings reach the pods

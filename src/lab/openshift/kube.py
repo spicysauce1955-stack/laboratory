@@ -22,7 +22,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, Literal, NamedTuple, Protocol
 
-from lab.openshift.objects import MANAGED_BY
+from lab.openshift.objects import CONFIG_HASH_ANNOTATION, CONTROLLER_CONTAINER, MANAGED_BY
 from lab.openshift.wrapper import RECORD_LOG_PREFIX
 
 JobPhase = Literal["pending", "running", "succeeded", "failed", "deadline_exceeded", "missing"]
@@ -485,6 +485,160 @@ def newest_failed_create(events: Any) -> PodIssue | None:
     return PodIssue("FailedCreate", str(getattr(newest, "message", None) or "FailedCreate"))
 
 
+# ---------------------------------------------------------------- the controller, seen by setup
+#
+# What ``lab openshift setup`` reads while it waits for the controller to answer (F18): enough to
+# say *why* it is not ready -- and to stop waiting the moment the cluster says it never will.
+# Read-only calls only, each bounded; a read that fails is a field left unknown, never an error.
+
+#: The controller's Deployment, the selector of its pods, and the shared volume's claim
+#: (:func:`lab.openshift.objects.namespace_objects`).
+CONTROLLER_DEPLOYMENT = "lab-controller"
+CONTROLLER_PODS = "app=lab-controller"
+DATA_CLAIM = "lab-data"
+#: ``_request_timeout`` of setup's reads: shorter than :data:`API_TIMEOUT`, since setup re-reads
+#: every few seconds against its own deadline.
+VIEW_TIMEOUT = (5, 10)
+
+
+@dataclass(frozen=True)
+class Termination:
+    """How a container instance ended: its reason (``Error``, ``OOMKilled``...) and exit code."""
+
+    reason: str | None
+    exit_code: int | None
+
+
+@dataclass(frozen=True)
+class ControllerView:
+    """The controller as the cluster shows it, in plain values (``None``: not said, or the read
+    failed -- named in ``unreadable``).
+
+    ``pod`` is the newest *current* controller pod: not being deleted, and made from the
+    template setup just applied (its :data:`~lab.openshift.objects.CONFIG_HASH_ANNOTATION`), so
+    a crash-looping pod of the previous template on its way out is never the news. The container
+    fields are its controller container's; ``deployment_observed`` says the Deployment
+    controller has acted on the applied spec (only then is its ``replica_failure`` -- the
+    ``ReplicaFailure`` condition: pods cannot be created -- about it)."""
+
+    deployment_observed: bool = False
+    replica_failure: str | None = None
+    pod: str | None = None
+    pod_phase: str | None = None
+    unschedulable: str | None = None
+    ready: bool = False
+    restarts: int = 0
+    waiting: tuple[str, str] | None = None  # (reason, message)
+    running: bool = False
+    terminated: Termination | None = None  # the current state
+    last_terminated: Termination | None = None  # the previous instance
+    pvc_phase: str | None = None
+    pvc_failure: str | None = None  # the newest ProvisioningFailed Event's message
+    unreadable: tuple[str, ...] = ()
+
+
+def _termination(state: Any) -> Termination | None:
+    term = getattr(state, "terminated", None)
+    if term is None:
+        return None
+    reason = getattr(term, "reason", None)
+    code = getattr(term, "exit_code", None)
+    return Termination(str(reason) if reason else None,
+                       code if isinstance(code, int) and not isinstance(code, bool) else None)
+
+
+def _observed(deployment: Any) -> bool:
+    """Whether the Deployment controller has acted on the Deployment's current spec."""
+    generation = getattr(getattr(deployment, "metadata", None), "generation", None)
+    seen = getattr(getattr(deployment, "status", None), "observed_generation", None)
+    if not isinstance(generation, int) or not isinstance(seen, int):
+        return False
+    return seen >= generation
+
+
+def _replica_failure(deployment: Any) -> str | None:
+    for c in getattr(getattr(deployment, "status", None), "conditions", None) or []:
+        if getattr(c, "type", None) == "ReplicaFailure" and getattr(c, "status", None) == "True":
+            text = getattr(c, "message", None) or getattr(c, "reason", None)
+            return str(text) if text else "ReplicaFailure"
+    return None
+
+
+def _current_pod(pods: Any, template_hash: str | None) -> Any:
+    """The newest pod not being deleted and (with ``template_hash``) made from that template."""
+    current = []
+    for p in pods or []:
+        meta = getattr(p, "metadata", None)
+        if getattr(meta, "deletion_timestamp", None) is not None:
+            continue
+        annotations = getattr(meta, "annotations", None) or {}
+        if template_hash is not None and annotations.get(CONFIG_HASH_ANNOTATION) != template_hash:
+            continue
+        current.append(p)
+    return max(current, key=_created) if current else None
+
+
+def _newest_provisioning_failure(events: Any, uid: str | None) -> str | None:
+    """The newest ``ProvisioningFailed`` Event's message -- of the claim ``uid`` when known (an
+    earlier claim of the same name has other Events)."""
+    found = [e for e in events or [] if getattr(e, "reason", None) == "ProvisioningFailed"
+             and (uid is None or getattr(getattr(e, "involved_object", None), "uid", None)
+                  in (None, uid))]
+    if not found:
+        return None
+    newest = max(found, key=_event_time)
+    return str(getattr(newest, "message", None) or "ProvisioningFailed")
+
+
+def controller_view_from(deployment: Any, pods: Any, pvc: Any, pvc_events: Any, *,
+                         template_hash: str | None,
+                         unreadable: tuple[str, ...] = ()) -> ControllerView:
+    """Read the client's objects (by attribute, defensively: any field may be ``None``) into a
+    :class:`ControllerView`. ``deployment``/``pvc`` are ``None`` when they could not be read."""
+    pvc_status = getattr(pvc, "status", None)
+    pvc_phase = getattr(pvc_status, "phase", None)
+    pvc_uid = getattr(getattr(pvc, "metadata", None), "uid", None)
+    fields: dict[str, Any] = {
+        "deployment_observed": _observed(deployment),
+        "replica_failure": _replica_failure(deployment),
+        "pvc_phase": str(pvc_phase) if pvc_phase else None,
+        "pvc_failure": (None if pvc is None or pvc_phase == "Bound"
+                        else _newest_provisioning_failure(pvc_events,
+                                                          str(pvc_uid) if pvc_uid else None)),
+        "unreadable": unreadable,
+    }
+    pod = _current_pod(pods, template_hash)
+    if pod is None:
+        return ControllerView(**fields)
+    status = getattr(pod, "status", None)
+    phase = getattr(status, "phase", None)
+    unschedulable = None
+    for c in getattr(status, "conditions", None) or []:
+        if getattr(c, "type", None) == "PodScheduled" and getattr(c, "status", None) == "False":
+            text = getattr(c, "message", None) or getattr(c, "reason", None)
+            unschedulable = str(text) if text else "the pod cannot be scheduled"
+    statuses = list(getattr(status, "container_statuses", None) or [])
+    main = next((c for c in statuses if getattr(c, "name", None) == CONTROLLER_CONTAINER),
+                statuses[0] if statuses else None)
+    state = getattr(main, "state", None)
+    waiting = getattr(state, "waiting", None)
+    reason = getattr(waiting, "reason", None)
+    restarts = getattr(main, "restart_count", None)
+    return ControllerView(
+        **fields,
+        pod=str(getattr(getattr(pod, "metadata", None), "name", None) or "") or None,
+        pod_phase=str(phase) if phase else None,
+        unschedulable=unschedulable,
+        ready=getattr(main, "ready", None) is True,
+        restarts=restarts if isinstance(restarts, int) and not isinstance(restarts, bool) else 0,
+        waiting=(str(reason), str(getattr(waiting, "message", None) or ""))
+        if waiting is not None and reason else None,
+        running=getattr(state, "running", None) is not None,
+        terminated=_termination(state),
+        last_terminated=_termination(getattr(main, "last_state", None)),
+    )
+
+
 # ---------------------------------------------------------------- the real client
 
 
@@ -685,6 +839,18 @@ class AdminOps(Protocol):
         """Create or patch a ConfigMap; returns ``"created"`` or ``"patched"``."""
         ...
 
+    def controller_view(self, template_hash: str | None) -> ControllerView:
+        """The controller's Deployment, its current pod (made from ``template_hash``'s
+        template) and the volume's claim, read-only. Never raises: a read that fails leaves its
+        fields unknown and is named in ``unreadable``."""
+        ...
+
+    def controller_log_tail(self, pod: str, *, lines: int, previous: bool) -> list[str] | None:
+        """The last ``lines`` lines of the controller container's log in ``pod`` -- of its
+        previous instance with ``previous`` (the one that crashed, once it runs again). ``None``
+        when it cannot be read; never raises."""
+        ...
+
 
 # kind -> (api group class, snake-case noun in the client's method names)
 _KIND_API: dict[str, tuple[str, str]] = {
@@ -797,3 +963,50 @@ class _RealAdminOps:
             return "created"
         self.patch(obj)
         return "patched"
+
+    def controller_view(self, template_hash: str | None) -> ControllerView:
+        from kubernetes import client
+
+        core, apps = client.CoreV1Api(self.api), client.AppsV1Api(self.api)
+        unreadable: list[str] = []
+
+        def read(what: str, call: Any) -> Any:
+            try:
+                return call()
+            except Exception as exc:  # noqa: BLE001 — a diagnostic never raises
+                unreadable.append(f"{what} ({kube_error(exc)})")
+                return None
+
+        deployment = read(f"Deployment {CONTROLLER_DEPLOYMENT}",
+                          lambda: apps.read_namespaced_deployment(
+                              CONTROLLER_DEPLOYMENT, self.ns, _request_timeout=VIEW_TIMEOUT))
+        pods = read("the controller's pods",
+                    lambda: core.list_namespaced_pod(self.ns, label_selector=CONTROLLER_PODS,
+                                                     _request_timeout=VIEW_TIMEOUT).items)
+        pvc = read(f"PersistentVolumeClaim {DATA_CLAIM}",
+                   lambda: core.read_namespaced_persistent_volume_claim(
+                       DATA_CLAIM, self.ns, _request_timeout=VIEW_TIMEOUT))
+        events = None
+        if pvc is not None and getattr(getattr(pvc, "status", None), "phase", None) != "Bound":
+            selector = f"involvedObject.kind=PersistentVolumeClaim,involvedObject.name={DATA_CLAIM}"
+            events = read(f"the Events of {DATA_CLAIM}",
+                          lambda: core.list_namespaced_event(
+                              self.ns, field_selector=selector,
+                              _request_timeout=VIEW_TIMEOUT).items)
+        try:
+            return controller_view_from(deployment, pods, pvc, events,
+                                        template_hash=template_hash,
+                                        unreadable=tuple(unreadable))
+        except Exception as exc:  # noqa: BLE001 — a reply shaped unlike its model: unknown
+            return ControllerView(unreadable=(*unreadable, f"the replies ({type(exc).__name__})"))
+
+    def controller_log_tail(self, pod: str, *, lines: int, previous: bool) -> list[str] | None:
+        from kubernetes import client
+
+        try:
+            reply = client.CoreV1Api(self.api).read_namespaced_pod_log(
+                pod, self.ns, container=CONTROLLER_CONTAINER, tail_lines=lines,
+                previous=previous, _preload_content=False, _request_timeout=POD_LOG_TIMEOUT_S)
+            return _log_text(reply).splitlines()[-lines:]
+        except Exception:  # noqa: BLE001 — a diagnostic never raises
+            return None

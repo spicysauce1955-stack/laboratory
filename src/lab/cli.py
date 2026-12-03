@@ -2267,7 +2267,13 @@ def openshift_setup(
 
     Idempotent: objects are created if absent and patched if present, except the token Secret
     (a re-run keeps the token) and the volume claim (immutable). Needs namespaced rights only.
-    Waits up to 5 minutes for the controller's /healthz.
+    Waits up to 5 minutes for the controller's /healthz, watching its pod meanwhile: an image
+    that cannot be pulled, a crash loop, an unschedulable pod, a volume that cannot be
+    provisioned or a pod that cannot be created ends the wait at once.
+
+    Exit codes: 0 the controller is ready; 2 refused or failed before or while applying;
+    5 applied, but the controller is not ready -- `controller_problem` in the JSON (and stderr)
+    says why, with its log tail. What was applied stays applied: fix the cause and re-run.
     """
     from lab.openshift import admin
     from lab.openshift.objects import OcpSettings
@@ -2288,8 +2294,22 @@ def openshift_setup(
         _fail(2, e)
     _emit(report)
     if report["controller"] != "ready":
-        typer.echo("warning: the controller did not report ready within 5 minutes; check "
-                   "`oc get pods` / `oc logs deploy/lab-controller`", err=True)
+        problem = report.get("controller_problem") or {}
+        message = problem.get("message") or "the controller did not report ready"
+        typer.echo(f"error: the controller is not ready: {message}", err=True)
+        state = "; ".join(f"{label}: {problem[k]}" for k, label in (
+            ("pod_phase", "pod"), ("container_state", "container")) if problem.get(k))
+        if state:
+            typer.echo(f"  {state}", err=True)
+        tail = problem.get("log_tail") or []
+        if tail:
+            typer.echo(f"  last {len(tail)} line(s) of its log:", err=True)
+            for line in tail:
+                typer.echo(f"    {line}", err=True)
+        typer.echo("  everything listed under `applied` stays applied: fix the cause, then re-run "
+                   "`lab openshift setup` (`oc logs deploy/lab-controller` has the whole log)",
+                   err=True)
+        _fail(5, f"the controller is not ready: {message}")
 
 
 @openshift_window_app.command(name="set")

@@ -18,6 +18,7 @@ upgrade note.
   |---|---|---|---|---|---|---|---|
   | `lab wait` | clean | gave up on `--timeout` | bad args | teardown leaked — a paid machine may still be billing | `--fail-fast` tripped | — | teardown outcome **unknown** — verify against the provider |
   | `lab reconcile` | nothing to do | — | error | orphans found in dry-run (re-run with `--apply`) | declined the prompt, or no tty and no `--yes` — **nothing was destroyed** | a destroy did not confirm success | — |
+  | `lab openshift setup` | applied, controller ready | — | refused, or failed before/while applying | — | — | applied, but the controller is **not ready** (`controller_problem` says why; re-runnable) | — |
 
   `lab submit`/`lab sweep` gained a refusal path in v0.8.0: with `--price-cap` on Vast, a cap
   below the cheapest live offer fails the submit (exit 1) instead of launching a job that
@@ -142,6 +143,14 @@ upgrade note.
   pod from them: they take effect on the cluster only through setup, and a re-run removes one no
   longer set. `setup` refuses (exit 2) a `LAB_OCP_CHECKPOINT_TTL_DAYS` that is not a number of
   days >= 0.
+  `lab openshift setup` exits **5** (v0.14.0) when it applied everything but the controller did
+  not become ready -- it used to exit 0 with `"controller": "not ready"` -- and its JSON gains
+  `controller_problem`: `null` when ready, else `{reason, message, log_tail, pod_phase,
+  container_state, exit_code}` (`reason` one of `cannot_start`, `crash_loop`, `unschedulable`,
+  `volume_not_provisioned`, `pod_not_created`, `timeout`; treat another as `timeout`; `message`
+  and `log_tail` are masked free text for people). A definitive cause ends its wait early. The
+  controller pod template's `laboratory/config-sha256` annotation now digests the whole template
+  (it digested the wrapper and wheel only): unchanged settings still roll nothing.
 
   The console script's target changed from `lab.cli:app` to `lab.cli:main` (event-ledger work):
   `main()` wraps the typer `app` to record usage errors and crashes to the event ledger before

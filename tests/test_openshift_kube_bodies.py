@@ -588,6 +588,100 @@ def test_window_set_passes_the_client(api: Any, wire: Wire) -> None:
     assert sent_json(create)["data"] == data == sent_json(patch)["data"]
 
 
+def _container_status(**state: Any) -> dict[str, Any]:
+    return {"name": "controller", "image": "uv", "imageID": "", "ready": False, "restartCount": 3,
+            **state}
+
+
+def test_setup_watches_the_controller_through_the_client(api: Any, wire: Wire) -> None:
+    """F18: the reads ``lab openshift setup`` makes while it waits -- the Deployment, the
+    controller's pods, the claim and its Events, then a crashed pod's log -- go out through the
+    installed client and its replies, deserialized into its own models, are read back."""
+    from lab.openshift.objects import CONFIG_HASH_ANNOTATION
+
+    ops = kube._RealAdminOps(api, NS)
+    quota = 'pods "lab-controller-x" is forbidden: exceeded quota: compute'
+    deployment = {
+        "apiVersion": "apps/v1", "kind": "Deployment",
+        "metadata": {"name": "lab-controller", "namespace": NS, "generation": 3},
+        "spec": {"selector": {"matchLabels": {"app": "lab-controller"}},
+                 "template": {"metadata": {"labels": {"app": "lab-controller"}},
+                              "spec": {"containers": [{"name": "controller", "image": "uv"}]}}},
+        "status": {"observedGeneration": 3, "conditions": [
+            {"type": "ReplicaFailure", "status": "True", "reason": "FailedCreate",
+             "message": quota}]},
+    }
+
+    def pod(name: str, template: str, created: str, **status: Any) -> dict[str, Any]:
+        return {"metadata": {"name": name, "namespace": NS, "creationTimestamp": created,
+                             "annotations": {CONFIG_HASH_ANNOTATION: template}},
+                "status": status}
+
+    crashed = {"terminated": {"exitCode": 1, "reason": "Error"}}
+    pods = {"apiVersion": "v1", "kind": "PodList", "metadata": {}, "items": [
+        pod("lab-controller-new", "h-new", "2026-12-03T09:00:00Z", phase="Running",
+            conditions=[{"type": "PodScheduled", "status": "True"}],
+            containerStatuses=[_container_status(
+                state={"waiting": {"reason": "CrashLoopBackOff", "message": "back-off 40s"}},
+                lastState=crashed)]),
+        pod("lab-controller-old", "h-old", "2026-12-03T09:05:00Z", phase="Running",
+            containerStatuses=[_container_status(state={"running": {}})]),
+    ]}
+    pvc = {"apiVersion": "v1", "kind": "PersistentVolumeClaim",
+           "metadata": {"name": "lab-data", "namespace": NS, "uid": "uid-1"},
+           "spec": {"accessModes": ["ReadWriteMany"]}, "status": {"phase": "Pending"}}
+    event = {"metadata": {"name": "lab-data.1", "namespace": NS},
+             "involvedObject": {"kind": "PersistentVolumeClaim", "name": "lab-data",
+                                "namespace": NS, "uid": "uid-1"},
+             "reason": "ProvisioningFailed", "message": "ReadWriteMany is not supported",
+             "type": "Warning", "lastTimestamp": "2026-12-03T09:01:00Z"}
+    wire.answers = [reply(200, deployment, "OK"), reply(200, pods, "OK"), reply(200, pvc, "OK"),
+                    reply(200, {"apiVersion": "v1", "kind": "EventList", "metadata": {},
+                                "items": [event]}, "OK")]
+    view = ops.controller_view("h-new")
+    assert view.unreadable == ()
+    assert (view.deployment_observed, view.replica_failure) == (True, quota)
+    assert (view.pod, view.pod_phase, view.restarts) == ("lab-controller-new", "Running", 3)
+    assert view.waiting == ("CrashLoopBackOff", "back-off 40s") and not view.running
+    assert view.last_terminated == kube.Termination("Error", 1) and view.terminated is None
+    assert (view.pvc_phase, view.pvc_failure) == ("Pending", "ReadWriteMany is not supported")
+    dep, listed, claim, events = wire.sent
+    assert all(x.method == "GET" for x in wire.sent)
+    assert dep.url == f"{HOST}/apis/apps/v1/namespaces/{NS}/deployments/lab-controller"
+    assert listed.url == f"{HOST}/api/v1/namespaces/{NS}/pods?labelSelector=app%3Dlab-controller"
+    assert claim.url == f"{HOST}/api/v1/namespaces/{NS}/persistentvolumeclaims/lab-data"
+    path, _, query = events.url.partition("?")
+    assert path == f"{HOST}/api/v1/namespaces/{NS}/events"
+    assert query == ("fieldSelector=involvedObject.kind%3DPersistentVolumeClaim%2C"
+                     "involvedObject.name%3Dlab-data")
+
+    wire.answers = [reply(200, b"step 1\nTraceback\nPermissionError: /lab-data", "OK",
+                          "text/plain")]
+    assert ops.controller_log_tail("lab-controller-new", lines=20, previous=True) == [
+        "step 1", "Traceback", "PermissionError: /lab-data"]
+    path, _, query = wire.sent[-1].url.partition("?")
+    assert path == f"{HOST}/api/v1/namespaces/{NS}/pods/lab-controller-new/log"
+    assert sorted(query.split("&")) == ["container=controller", "previous=true", "tailLines=20"]
+
+
+def test_setups_watch_never_raises(api: Any, wire: Wire) -> None:
+    """Every read refused or unanswered: the view is all unknown, each failure named; a log that
+    cannot be read is ``None``. A bound claim's Events are not read."""
+    ops = kube._RealAdminOps(api, NS)
+    wire.answers = [403, None, 404]
+    view = ops.controller_view("h")
+    assert view.pod is None and view.pvc_phase is None and not view.deployment_observed
+    assert [u.split(" (")[0] for u in view.unreadable] == [
+        "Deployment lab-controller", "the controller's pods", "PersistentVolumeClaim lab-data"]
+    assert len(wire.sent) == 3
+    assert ops.controller_log_tail("p", lines=20, previous=False) is None
+    bound = {"apiVersion": "v1", "kind": "PersistentVolumeClaim", "metadata": {"name": "lab-data"},
+             "spec": {}, "status": {"phase": "Bound"}}
+    wire.answers = [None, None, reply(200, bound, "OK")]
+    n = len(wire.sent)
+    assert ops.controller_view("h").pvc_phase == "Bound" and len(wire.sent) == n + 3
+
+
 # ------------------------------------------------------------------ the laptop's calls
 
 

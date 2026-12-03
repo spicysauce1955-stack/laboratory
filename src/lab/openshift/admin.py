@@ -15,6 +15,7 @@ import re
 import secrets
 import time
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from importlib import resources
 from pathlib import Path
@@ -24,8 +25,10 @@ from pydantic import ValidationError
 
 from lab._util import parse_duration
 from lab.core import LabError
-from lab.openshift.kube import AdminOps, KubeError, KubeOps
+from lab.events.sanitize import mask_text
+from lab.openshift.kube import AdminOps, ControllerView, KubeError, KubeOps, Termination
 from lab.openshift.objects import (
+    CONFIG_HASH_ANNOTATION,
     OcpSettings,
     namespace_objects,
     parse_checkpoint_ttl_days,
@@ -121,6 +124,187 @@ def _read_wheel(path: Path) -> tuple[str, bytes]:
     return path.name, blob
 
 
+# ---------------------------------------------------------------- why the controller is not ready
+#
+# F18: setup used to wait 5 silent minutes and say "not ready". The first setup on a new cluster
+# is where it differs most from any test (an image mirror, the RWX class and its permissions, a
+# quota): while waiting, setup reads the controller as the cluster shows it
+# (:meth:`AdminOps.controller_view`) and stops at once on a condition waiting cannot fix.
+
+#: How many of the controller's last log lines a not-ready setup shows.
+SETUP_LOG_TAIL = 20
+_LOG_LINE_MAX = 500
+_MESSAGE_MAX = 1000
+#: Container waiting reasons that mean the controller's image cannot be pulled, or its container
+#: created as specified: definitive for setup (a wrong image, mirror or pull secret), whatever a
+#: job's segment would do with a passing registry blip.
+CANNOT_START = frozenset({"ImagePullBackOff", "ErrImagePull", "InvalidImageName",
+                          "CreateContainerConfigError", "CreateContainerError"})
+_IMAGE_HINT = ("check LAB_OCP_IMAGE (a mirror of it, if the cluster pulls from one) and that the "
+               "namespace's pull secret can pull it, then re-run `lab openshift setup`")
+_STORAGE_HINT = ("`--storage-class` must name a ReadWriteMany class; a claim's class cannot "
+                 "change, so a lab-data claim made with the wrong one must be deleted first")
+#: A Pending pod waits for its claim to bind (a passing state while it is provisioned): the claim's
+#: own Events decide, never this message.
+_WAITS_FOR_CLAIM = "unbound immediate persistentvolumeclaims"
+
+
+@dataclass(frozen=True)
+class _Finding:
+    reason: str
+    message: str
+    exit_code: int | None = None
+    log: bool = False  # show the log tail
+    previous: bool = False  # ...of the container instance before the running one
+
+
+def _nonzero(t: Termination | None) -> bool:
+    return t is not None and t.exit_code not in (None, 0)
+
+
+def _describe_termination(t: Termination) -> str:
+    code = "exit code unknown" if t.exit_code is None else f"exit {t.exit_code}"
+    return f"{t.reason}, {code}" if t.reason else code
+
+
+def container_state(view: ControllerView | None) -> str | None:
+    """The controller container's state in a few words (``waiting: ImagePullBackOff``,
+    ``running, not ready``, ``terminated (Error, exit 1)``), with its last termination and
+    restarts; ``None`` with no current pod."""
+    if view is None or view.pod is None:
+        return None
+    if view.waiting is not None:
+        now = f"waiting: {view.waiting[0]}"
+    elif view.running:
+        now = "running, ready" if view.ready else "running, not ready"
+    elif view.terminated is not None:
+        now = f"terminated ({_describe_termination(view.terminated)})"
+    else:
+        now = "not created yet"
+    if view.last_terminated is not None:
+        now += f"; last terminated ({_describe_termination(view.last_terminated)})"
+    if view.restarts:
+        now += f"; {view.restarts} restart{'s' if view.restarts != 1 else ''}"
+    return now
+
+
+def _crash(view: ControllerView) -> _Finding | None:
+    """A container that keeps exiting: ``CrashLoopBackOff``, or a non-zero exit seen more than
+    once (it ended non-zero and has restarted since, or ended non-zero after two restarts)."""
+    looping = view.waiting is not None and view.waiting[0] == "CrashLoopBackOff"
+    again = ((_nonzero(view.terminated) and view.restarts >= 1)
+             or (_nonzero(view.last_terminated) and view.restarts >= 2))
+    if not (looping or again):
+        return None
+    last = view.terminated or view.last_terminated
+    code = last.exit_code if last is not None else None
+    why = f" ({last.reason})" if last is not None and last.reason not in (None, "Error") else ""
+    message = (f"the controller keeps exiting: exit code "
+               f"{'unknown' if code is None else code}{why}, {view.restarts} "
+               f"restart{'s' if view.restarts != 1 else ''}; the last lines of its log say why")
+    # Running again after a crash: the crash's log is the previous instance's. Otherwise the
+    # kubelet serves the last terminated instance's log as the current one.
+    return _Finding("crash_loop", message, exit_code=code, log=True,
+                    previous=view.running and view.last_terminated is not None)
+
+
+def controller_finding(view: ControllerView) -> _Finding | None:
+    """A definitive reason the controller will not come up by waiting; ``None`` while it still
+    may (no pod yet, ``ContainerCreating``, ``uv tool install`` running, running but not ready)."""
+    if view.pvc_failure is not None and view.pvc_phase != "Bound":
+        return _Finding("volume_not_provisioned",
+                        f"volume lab-data cannot be provisioned: {view.pvc_failure} "
+                        f"({_STORAGE_HINT})")
+    if view.pod is None:
+        if view.deployment_observed and view.replica_failure is not None:
+            return _Finding("pod_not_created", "the controller pod cannot be created: "
+                            f"{view.replica_failure} (a namespace quota or a security policy "
+                            "refused it)")
+        return None
+    if view.waiting is not None and view.waiting[0] in CANNOT_START:
+        reason, text = view.waiting
+        return _Finding("cannot_start", "the controller image cannot be pulled/started: "
+                        f"{reason}: {text or reason} ({_IMAGE_HINT})")
+    crash = _crash(view)
+    if crash is not None:
+        return crash
+    if (view.pod_phase == "Pending" and view.unschedulable is not None
+            and not (_WAITS_FOR_CLAIM in view.unschedulable.lower()
+                     and view.pvc_phase != "Bound")):
+        return _Finding("unschedulable", f"the controller pod cannot be scheduled: "
+                        f"{view.unschedulable} (a quota, node selector or taint; "
+                        f"`oc describe pod {view.pod}`)")
+    return None
+
+
+def _timeout_finding(view: ControllerView | None, timeout_s: float,
+                     health_error: str | None) -> _Finding:
+    if view is None:
+        where = "the cluster could not be read"
+    elif view.pod is None:
+        where = ("no controller pod exists yet" if view.deployment_observed
+                 else "no controller pod was found" if view.unreadable
+                 else "the Deployment has not acted on the new spec yet")
+    else:
+        where = (f"pod {view.pod} is {view.pod_phase or 'in an unknown phase'} "
+                 f"({container_state(view)})")
+    parts = [f"the controller did not become ready within {timeout_s:g} s: {where}"]
+    if view is not None and view.pod is not None and view.running and not view.ready:
+        parts.append("it may still be starting (`uv tool install` runs first and can take "
+                     "minutes on a slow index): `lab doctor --cloud openshift` says when it "
+                     "answers")
+    if health_error:
+        parts.append(f"the last health check said: {health_error}")
+    if view is not None and view.unreadable:
+        parts.append("could not read: " + "; ".join(view.unreadable))
+    last = (view.terminated or view.last_terminated) if view is not None else None
+    return _Finding("timeout", "; ".join(parts),
+                    exit_code=last.exit_code if last is not None else None,
+                    log=view is not None and view.pod is not None)
+
+
+def _watch(api: AdminOps, template_hash: str | None) -> ControllerView | None:
+    try:
+        view = api.controller_view(template_hash)
+    except Exception:  # noqa: BLE001 — a diagnostic never fails setup
+        return None
+    return view if isinstance(view, ControllerView) else None
+
+
+def _problem(api: AdminOps, view: ControllerView | None, finding: _Finding) -> dict[str, Any]:
+    """``controller_problem``: the finding, masked (FR-J1), with the log tail when it helps."""
+    tail: list[str] = []
+    if finding.log and view is not None and view.pod is not None:
+        try:
+            lines = api.controller_log_tail(view.pod, lines=SETUP_LOG_TAIL,
+                                            previous=finding.previous)
+        except Exception:  # noqa: BLE001 — a diagnostic never fails setup
+            lines = None
+        tail = [mask_text(str(line))[:_LOG_LINE_MAX] for line in (lines or [])][-SETUP_LOG_TAIL:]
+    return {
+        "reason": finding.reason,
+        "message": mask_text(finding.message)[:_MESSAGE_MAX],
+        "log_tail": tail,
+        "pod_phase": view.pod_phase if view is not None else None,
+        "container_state": container_state(view),
+        "exit_code": finding.exit_code,
+    }
+
+
+def _health_error(exc: BaseException) -> str:
+    text = str(exc) if isinstance(exc, LabError) else f"{type(exc).__name__}: {exc}"
+    return mask_text(text)[:300]
+
+
+def _template_hash(objects: list[dict[str, Any]]) -> str | None:
+    for obj in objects:
+        if obj["kind"] == "Deployment":
+            value = obj["spec"]["template"]["metadata"].get("annotations", {}).get(
+                CONFIG_HASH_ANNOTATION)
+            return str(value) if value else None
+    return None
+
+
 def setup(
     api: AdminOps,
     settings: OcpSettings,
@@ -138,7 +322,12 @@ def setup(
     Created if absent; on a conflict the mutable kinds are patched. Never replaced: the token
     Secret (a re-run keeps the token) and ``lab-cancel`` (live cancel marks). Never patched: the
     PVC (its spec is immutable; a mismatch is reported). ``lab-schedule`` is not touched.
-    ``health`` is polled up to ``health_timeout_s`` for the controller's ``/healthz``.
+    ``health`` is polled up to ``health_timeout_s`` for the controller's ``/healthz``; meanwhile
+    the controller is watched (:meth:`AdminOps.controller_view`) and the wait ends early on a
+    condition waiting cannot fix (:func:`controller_finding`). ``controller_problem`` says why
+    it is not ready -- ``reason``, ``message``, ``log_tail``, ``pod_phase``,
+    ``container_state``, ``exit_code`` -- or is ``None`` when it is. What was applied stays
+    applied either way: setup is re-runnable.
 
     ``settings`` is what the controller will use too (its Deployment carries them, F17): a value
     the controller could not use is refused here, before anything is applied.
@@ -191,22 +380,31 @@ def setup(
         removed.append("ConfigMap/lab-wheel")  # the Deployment above no longer mounts it
 
     ready = "not ready"
-    if health is not None:
+    problem: dict[str, Any] | None
+    if health is None:
+        problem = _problem(api, None, _Finding("not_checked", "setup did not wait for the "
+                                               "controller (no health check)"))
+    else:
+        template = _template_hash(objects)
         deadline = clock() + health_timeout_s
+        last_error: str | None = None
         while True:
             try:
                 health()
-                ready = "ready"
+                ready, problem = "ready", None
                 break
-            except LabError:
-                pass
-            except Exception:  # noqa: BLE001 — the pod is still coming up
-                pass
-            if clock() >= deadline:
+            except Exception as exc:  # noqa: BLE001 — not answering yet; the cluster says why
+                last_error = _health_error(exc)
+            view = _watch(api, template)
+            finding = controller_finding(view) if view is not None else None
+            if finding is None and clock() >= deadline:
+                finding = _timeout_finding(view, health_timeout_s, last_error)
+            if finding is not None:
+                problem = _problem(api, view, finding)
                 break
             sleep(poll_s)
     out: dict[str, Any] = {"applied": applied, "kept": kept, "controller": ready,
-                           "namespace": settings.namespace}
+                           "controller_problem": problem, "namespace": settings.namespace}
     if removed:
         out["removed"] = removed
     if warnings:

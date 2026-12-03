@@ -166,6 +166,19 @@ with a **BREAKING** entry and an upgrade note.
   `uv sync` of a project pinning the lab via `git+https` needs GitHub egress, an index serving the
   lab's wheel, or the wheel vendored in the project. **Upgrade note:** re-run `lab openshift
   setup` on a cluster set up with a mirror, index or proxy.
+- **`lab openshift setup` says why the controller is not ready, and exits 5** (F18). It used to
+  wait a silent 5 minutes, print `"controller": "not ready"` with one generic line, and exit 0. It
+  now watches the controller's pod while it waits (read-only: the Deployment, its pods and their
+  log, the `lab-data` claim and its Events) and stops at once when the cluster says waiting will
+  not help -- an image that cannot be pulled or a container that cannot be created, a crash loop,
+  an unschedulable pod, a claim whose provisioning failed, a pod the Deployment cannot create. Its
+  JSON gains `controller_problem` (`reason`, `message`, `log_tail` -- the last 20 log lines,
+  masked -- `pod_phase`, `container_state`, `exit_code`; `null` when ready), and a not-ready
+  controller exits **5** with the diagnosis on stderr; the objects stay applied and setup is
+  re-runnable. A pod that is merely starting is waited for to the deadline as before, and then
+  reported with its phase, container state and log tail. Only the pod of the template just applied
+  is judged: the controller's `laboratory/config-sha256` annotation now covers its whole pod
+  template.
 - **A controller that cannot write its volume says so in one line.** A random OpenShift UID on
   an NFS export owned by someone else made the controller's first write fail inside `uv tool
   install` (uv's own words) or, past it, with a traceback on its first job. The container command

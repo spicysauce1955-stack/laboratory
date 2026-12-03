@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import json
 import math
 import os
 import re
@@ -391,7 +392,13 @@ def _meta(name: str, ns: str) -> dict[str, Any]:
     return {"name": name, "namespace": ns, "labels": dict(MANAGED_BY)}
 
 
+#: On the controller's pod template: a digest of the whole template (its wrapper and wheel
+#: included), so a pod's annotation names the template it was made from -- which is how ``lab
+#: openshift setup`` tells the controller pod it just applied from an older one still on its way
+#: out (F18), and what rolls the controller when only the wrapper or the wheel changed.
 CONFIG_HASH_ANNOTATION = "laboratory/config-sha256"
+#: The controller Deployment's one container.
+CONTROLLER_CONTAINER = "controller"
 WHEEL_MOUNT = "/lab-wheel"
 WHEEL_CONFIGMAP = "lab-wheel"
 
@@ -480,12 +487,6 @@ def namespace_objects(
         f"exec {DATA_MOUNT}/tools/bin/lab openshift controller --namespace {ns}"
     )
     ctrl_labels = {**MANAGED_BY, "app": "lab-controller"}
-    # The pod only reads its wrapper and wheel at start: a rebuilt one with the same file name
-    # must change the pod template, or nothing rolls the controller.
-    digest = hashlib.sha256()
-    digest.update(wrapper_source.encode())
-    if lab_wheel is not None:
-        digest.update(b"\0" + lab_wheel[0].encode() + b"\0" + lab_wheel[1])
     mounts: list[dict[str, Any]] = [{"name": "lab-data", "mountPath": DATA_MOUNT}]
     volumes: list[dict[str, Any]] = [
         {"name": "lab-data", "persistentVolumeClaim": {"claimName": "lab-data"}}
@@ -501,6 +502,52 @@ def namespace_objects(
             "metadata": _meta(WHEEL_CONFIGMAP, ns),
             "binaryData": {fname: base64.b64encode(blob).decode("ascii")},
         })
+
+    pod_spec: dict[str, Any] = {
+        "serviceAccountName": "lab-controller",
+        "containers": [
+            {
+                "name": CONTROLLER_CONTAINER,
+                "image": settings.image,
+                "command": ["sh", "-c", command],
+                "env": ctrl_env,
+                "ports": [{"containerPort": CONTROLLER_PORT}],
+                "readinessProbe": {
+                    "httpGet": {"path": "/healthz", "port": CONTROLLER_PORT},
+                    "periodSeconds": 10,
+                },
+                # /healthz is 503 once the tick loop has stalled (I2): restart it, after 5
+                # minutes of failures. The startup probe holds this off while `uv tool install`
+                # runs (no server yet) -- up to 30 minutes on a slow index.
+                "livenessProbe": {
+                    "httpGet": {"path": "/healthz", "port": CONTROLLER_PORT},
+                    "periodSeconds": 30,
+                    "failureThreshold": 10,
+                    "timeoutSeconds": 5,
+                },
+                "startupProbe": {
+                    "httpGet": {"path": "/healthz", "port": CONTROLLER_PORT},
+                    "periodSeconds": 10,
+                    "failureThreshold": 180,
+                },
+                "resources": {
+                    "requests": {"cpu": "100m", "memory": "256Mi"},
+                    "limits": {"cpu": "500m", "memory": "512Mi"},
+                },
+                "volumeMounts": mounts,
+                "securityContext": _security_context(),
+            }
+        ],
+        "volumes": volumes,
+    }
+    # The pod reads its wrapper and wheel only at start: a rebuilt one with the same file name
+    # must change the pod template, or nothing rolls the controller. The rest of the template is
+    # in the digest too, so the annotation names this exact template (CONFIG_HASH_ANNOTATION).
+    digest = hashlib.sha256()
+    digest.update(json.dumps({"labels": ctrl_labels, "spec": pod_spec}, sort_keys=True).encode())
+    digest.update(b"\0" + wrapper_source.encode())
+    if lab_wheel is not None:
+        digest.update(b"\0" + lab_wheel[0].encode() + b"\0" + lab_wheel[1])
 
     return [
         {
@@ -582,44 +629,7 @@ def namespace_objects(
                         "labels": ctrl_labels,
                         "annotations": {CONFIG_HASH_ANNOTATION: digest.hexdigest()},
                     },
-                    "spec": {
-                        "serviceAccountName": "lab-controller",
-                        "containers": [
-                            {
-                                "name": "controller",
-                                "image": settings.image,
-                                "command": ["sh", "-c", command],
-                                "env": ctrl_env,
-                                "ports": [{"containerPort": CONTROLLER_PORT}],
-                                "readinessProbe": {
-                                    "httpGet": {"path": "/healthz", "port": CONTROLLER_PORT},
-                                    "periodSeconds": 10,
-                                },
-                                # /healthz is 503 once the tick loop has stalled (I2): restart
-                                # it, after 5 minutes of failures. The startup probe holds this
-                                # off while `uv tool install` runs (no server yet) -- up to 30
-                                # minutes on a slow index.
-                                "livenessProbe": {
-                                    "httpGet": {"path": "/healthz", "port": CONTROLLER_PORT},
-                                    "periodSeconds": 30,
-                                    "failureThreshold": 10,
-                                    "timeoutSeconds": 5,
-                                },
-                                "startupProbe": {
-                                    "httpGet": {"path": "/healthz", "port": CONTROLLER_PORT},
-                                    "periodSeconds": 10,
-                                    "failureThreshold": 180,
-                                },
-                                "resources": {
-                                    "requests": {"cpu": "100m", "memory": "256Mi"},
-                                    "limits": {"cpu": "500m", "memory": "512Mi"},
-                                },
-                                "volumeMounts": mounts,
-                                "securityContext": _security_context(),
-                            }
-                        ],
-                        "volumes": volumes,
-                    },
+                    "spec": pod_spec,
                 },
             },
         },
