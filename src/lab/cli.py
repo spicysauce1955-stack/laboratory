@@ -2278,6 +2278,7 @@ def openshift_setup(
     says why, with its log tail. What was applied stays applied: fix the cause and re-run.
     """
     from lab.openshift import admin
+    from lab.openshift.kube import KubeError
     from lab.openshift.objects import OcpSettings
 
     try:
@@ -2293,6 +2294,10 @@ def openshift_setup(
         report.update(target)
     except LabError as e:
         _emit({"error": str(e)})
+        _fail(2, e)
+    except KubeError as e:  # a refused API call is a report, not a traceback
+        _emit({"error": str(e)})
+        typer.echo(f"error: {e}", err=True)
         _fail(2, e)
     _emit(report)
     if report["controller"] != "ready":

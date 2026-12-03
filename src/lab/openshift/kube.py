@@ -1121,6 +1121,12 @@ class AdminOps(Protocol):
         """Create ``obj``; ``False`` (not an error) when it already exists."""
         ...
 
+    def exists(self, kind: str, name: str) -> bool | None:
+        """Whether the namespaced ``kind``/``name`` exists; ``None`` when that cannot be read.
+        Never raises. Setup asks after a refused create: quota admission runs before the
+        AlreadyExists check, so creating an object that is there can answer 403, not 409."""
+        ...
+
     def patch(self, obj: dict[str, Any]) -> None: ...
 
     def replace(self, obj: dict[str, Any]) -> None:
@@ -1206,6 +1212,13 @@ class _RealAdminOps:
             if err.status == 409:
                 return False
             raise err from exc
+        return True
+
+    def exists(self, kind: str, name: str) -> bool | None:
+        try:
+            self._method(kind, "read")(name, self.ns)
+        except Exception as exc:  # noqa: BLE001 -- unreadable is "unknown", not an answer
+            return False if kube_error(exc).status == 404 else None
         return True
 
     def patch(self, obj: dict[str, Any]) -> None:

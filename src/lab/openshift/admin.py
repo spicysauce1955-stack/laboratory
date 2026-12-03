@@ -609,10 +609,19 @@ def setup(
     applied_at = wall().astimezone(UTC).replace(microsecond=0)  # the cluster stamps whole seconds
     for obj in objects:
         label = _label(obj)
-        if api.create(obj):
+        kind, name = obj["kind"], obj["metadata"]["name"]
+        try:
+            created = api.create(obj)
+        except KubeError as exc:
+            # Quota admission runs before the AlreadyExists check, so creating an object that is
+            # there can answer 403 where 409 is expected. Only a proven-present object is kept;
+            # a 403 on an absent (or unreadable) one is real (RBAC, a quota that refuses it).
+            if exc.status != 403 or api.exists(kind, name) is not True:
+                raise
+            created = False
+        if created:
             applied.append(label)
             continue
-        kind, name = obj["kind"], obj["metadata"]["name"]
         if (kind, name) in _KEPT_ALWAYS:
             kept.append(label)
         elif kind == "PersistentVolumeClaim":

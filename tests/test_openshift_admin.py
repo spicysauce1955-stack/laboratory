@@ -45,6 +45,8 @@ class FakeAdminOps:
         self.cluster = FakeControllerCluster()  # what setup watches while it waits (F18)
         # (kind, name) -> whether that PriorityClass/RuntimeClass exists (None: unreadable)
         self.classes: dict[tuple[str, str], bool | None] = {}
+        # (kind, name) -> the error create raises, whether or not the object exists
+        self.create_errors: dict[tuple[str, str], KubeError] = {}
 
     def controller_view(self, template_hash: str | None) -> Any:
         return self.cluster.controller_view(template_hash)
@@ -54,12 +56,18 @@ class FakeAdminOps:
 
     def create(self, obj: dict[str, Any]) -> bool:
         key = (obj["kind"], obj["metadata"]["name"])
+        if key in self.create_errors:
+            self.log.append(("refused", *key))
+            raise self.create_errors[key]
         if key in self.objs:
             self.log.append(("conflict", *key))
             return False
         self.objs[key] = json.loads(json.dumps(obj))
         self.log.append(("create", *key))
         return True
+
+    def exists(self, kind: str, name: str) -> bool | None:
+        return (kind, name) in self.objs
 
     def patch(self, obj: dict[str, Any]) -> None:
         key = (obj["kind"], obj["metadata"]["name"])
@@ -142,6 +150,56 @@ def test_setup_reports_pvc_mismatch_without_touching_it() -> None:
     out = admin.setup(ops, settings(), size="200Gi")
     assert any("immutable" in w for w in out["warnings"])
     assert ("patch", "PersistentVolumeClaim", "lab-data") not in ops.log
+
+
+QUOTA_403 = KubeError(403, 'persistentvolumeclaims "lab-data" is forbidden: exceeded quota: '
+                      "storage, requested: requests.storage=200Gi, used: requests.storage=5Gi, "
+                      "limited: requests.storage=80Gi", reason="Forbidden")
+
+
+def test_setup_rerun_keeps_an_existing_claim_a_quota_refuses_to_create() -> None:
+    ops = FakeAdminOps()
+    admin.setup(ops, settings(), size="5Gi")
+    ops.pvc = {"storage_class": "cephfs", "size": "5Gi"}
+    ops.create_errors[("PersistentVolumeClaim", "lab-data")] = QUOTA_403
+    ops.log.clear()
+    out = admin.setup(ops, settings(), size="200Gi")
+    assert "PersistentVolumeClaim/lab-data" in out["kept"]
+    assert any("immutable" in w and "'5Gi'" in w for w in out["warnings"])
+    assert not {v for v, k, _ in ops.log if k == "PersistentVolumeClaim"} - {"refused"}
+
+
+def test_setup_rerun_keeps_an_existing_secret_a_count_quota_refuses_to_create() -> None:
+    ops = FakeAdminOps()
+    admin.setup(ops, settings())
+    tok = token_of(ops)
+    ops.create_errors[("Secret", "lab-controller-token")] = KubeError(
+        403, "exceeded quota: count/secrets", reason="Forbidden")
+    out = admin.setup(ops, settings())
+    assert "Secret/lab-controller-token" in out["kept"] and token_of(ops) == tok
+
+
+def test_setup_still_fails_on_a_403_for_an_object_that_does_not_exist() -> None:
+    ops = FakeAdminOps()
+    ops.create_errors[("PersistentVolumeClaim", "lab-data")] = QUOTA_403
+    with pytest.raises(KubeError, match="exceeded quota"):
+        admin.setup(ops, settings(), size="200Gi")
+
+
+def test_setup_cli_turns_a_kube_error_into_one_stderr_line(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    ops = FakeAdminOps()
+    ops.create_errors[("PersistentVolumeClaim", "lab-data")] = QUOTA_403
+    monkeypatch.setattr(cli, "_ocp_target", lambda ns: ("ocp", NS))
+    monkeypatch.setattr(cli, "_ocp_cluster", lambda ctx: "api.cluster.invalid:6443")
+    monkeypatch.setattr(cli, "_ocp_ops", lambda ns, ctx: ops)
+    monkeypatch.setattr(cli, "_ocp_controller_client", lambda ns, ctx: _HealthyClient())
+    res = CliRunner().invoke(cli.app, ["openshift", "setup", "--storage-class", "cephfs"])
+    assert res.exit_code == 2, res.output
+    assert "Traceback" not in res.output and isinstance(res.exception, SystemExit)
+    assert json.loads(res.stdout)["error"].startswith("HTTP 403")
+    err = [ln for ln in res.stderr.splitlines() if ln.startswith("error:")]
+    assert len(err) == 1 and "exceeded quota" in err[0]
 
 
 def test_setup_refuses_without_rwx_storage_class() -> None:

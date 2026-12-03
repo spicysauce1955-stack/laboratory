@@ -36,6 +36,12 @@ with a **BREAKING** entry and an upgrade note.
 
 ### Fixed (final review, before release)
 
+- **`lab openshift setup` re-run keeps an existing claim under a storage quota.** Quota admission
+  runs before the AlreadyExists check, so creating the existing `lab-data` claim (or a token
+  Secret under a `count/secrets` quota) answered 403, not 409, and setup died with a traceback
+  unless `--size` matched the original. A refused create now looks the object up: if it exists it
+  is kept (the size/class mismatch warning still applies); a 403 on an object that is absent still
+  fails. A `KubeError` out of setup is now exit 2 with one `error:` line on stderr, not a traceback.
 - **`lab openshift gc` deletes only what is provably this project's and already fetched.** It used
   to delete every finished job in the namespace, other projects' and unfetched results included.
   Now a job is deleted only when its spec's runs-dir hash is this `runs/`'s and its outputs were
