@@ -164,9 +164,10 @@ with a **BREAKING** entry and an upgrade note.
   now takes effect from the laptop's settings, and `setup` refuses one that is not a number of
   days from 0 to 3650 (ten years): a larger one (`1e9`, "keep forever") made `timedelta` overflow
   when the controller started, a crash loop for every project in the namespace. The controller
-  itself logs a value it cannot use (a hand-edited Deployment) and keeps the default, 7. The guide also says that `--lab-wheel` covers only the controller: each job's
-  `uv sync` of a project pinning the lab via `git+https` needs GitHub egress, an index serving the
-  lab's wheel, or the wheel vendored in the project. **Upgrade note:** re-run `lab openshift
+  itself logs a value it cannot use (a hand-edited Deployment) and keeps the default, 7. The
+  guide also says that `--lab-wheel` covers only the controller: each job's `uv sync` of a
+  project pinning the lab via `git+https` needs GitHub egress, an index serving the lab's wheel,
+  or the wheel vendored in the project. **Upgrade note:** re-run `lab openshift
   setup` on a cluster set up with a mirror, index or proxy. A job that took `UV_DEFAULT_INDEX`,
   `HTTPS_PROXY` or `NO_PROXY` from its `--secret-env` Secret loses them once setup renders those
   names (a pod's `env` wins over its `envFrom`, silently): declare the private index by name in
