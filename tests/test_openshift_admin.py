@@ -6,7 +6,7 @@ import json
 import threading
 import urllib.error
 import urllib.request
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -378,6 +378,31 @@ def test_build_controller_serves_the_store_with_the_token(tmp_path: Path) -> Non
         assert _get(base + "/v1/schedule", None) == 401
         assert _get(base + "/v1/schedule", "tok-123") == 200
         assert isinstance(controller.store, VolumeStore) and controller.store.root == tmp_path
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_build_controller_serves_the_controllers_failing_ticks(tmp_path: Path) -> None:
+    """F16, wired end to end: the real controller's ticks that cannot read the schedule show on
+    its /healthz, which stays 200."""
+    kube = FakeKube()
+    kube.configmap_errors["lab-schedule"] = KubeError(None, "no answer: Unable to connect to proxy")
+    controller, server = admin.build_controller(
+        NS, kube=kube, environ={"LAB_OCP_TOKEN": "tok-123", "LAB_OCP_DATA": str(tmp_path)},
+        port=0, host="127.0.0.1")
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        t0 = datetime.now(UTC)
+        for n in range(3):
+            controller.tick(t0 + timedelta(seconds=n))
+        url = f"http://127.0.0.1:{server.server_address[1]}/healthz"
+        with urllib.request.urlopen(url, timeout=10) as resp:
+            assert resp.status == 200
+            body = json.loads(resp.read())
+        assert body["consecutive_failed_ticks"] == 3
+        assert body["last_tick_error"] == ("schedule unreadable: nothing started or stopped this "
+                                           "tick: no answer: Unable to connect to proxy")
     finally:
         server.shutdown()
         server.server_close()

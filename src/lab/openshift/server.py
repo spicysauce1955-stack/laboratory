@@ -10,7 +10,10 @@ directory: path traversal here would read other users' results or the controller
 The token is never logged or echoed: ``log_message`` keeps only the request line, and error bodies
 are built from our own text. A successful ``/healthz`` is not logged at all: the readiness probe
 asks every few seconds. ``/healthz`` is 503 once the tick loop has stalled (:data:`STALE_TICKS`),
-which is what the liveness probe restarts the controller on. Stdlib server only.
+which is what the liveness probe restarts the controller on. Ticks that complete but keep failing
+tick-wide (the schedule unreadable: an API server the controller cannot reach) are reported in its
+body -- ``consecutive_failed_ticks``, ``last_tick_error`` -- and on a job's record, never as a 503:
+a restart cannot fix an outside fault (F16). Stdlib server only.
 """
 
 from __future__ import annotations
@@ -141,6 +144,7 @@ def make_server(
     schedule_reader: Callable[[], Schedule | None],
     port: int = 8080,
     last_tick_reader: Callable[[], datetime | None] = lambda: None,
+    tick_health_reader: Callable[[], tuple[int, str | None]] = lambda: (0, None),
     settings: OcpSettings | None = None,
     egress_fetch: EgressFetch = _http_get_status,
     request_timeout: float | None = 60.0,
@@ -154,11 +158,14 @@ def make_server(
     served_since = now()
 
     def health() -> tuple[int, dict[str, Any]]:
-        """``/healthz``: 200, or 503 when the tick loop has stalled (see :data:`STALE_TICKS`)."""
+        """``/healthz``: 200, or 503 when the tick loop has stalled (see :data:`STALE_TICKS`).
+        Ticks that keep failing tick-wide are in the body and stay 200 (F16)."""
         ticked = last_tick_reader()
+        failed, error = tick_health_reader()
         t = now()
         body: dict[str, Any] = {"ok": True, "lab_version": lab.__version__,
-                                "last_tick_at": ticked.isoformat() if ticked else None}
+                                "last_tick_at": ticked.isoformat() if ticked else None,
+                                "consecutive_failed_ticks": failed, "last_tick_error": error}
         if ticked is None:
             stale = (t - served_since).total_seconds() > STARTUP_ALLOWANCE_S
             why = f"no tick completed in {STARTUP_ALLOWANCE_S:g}s since the server started"
@@ -430,6 +437,10 @@ def make_server(
                 rec["next_window_at"] = self._next_window()
                 ticked = last_tick_reader()  # a stalled controller shows on `lab status`
                 rec["controller_last_tick_at"] = ticked.isoformat() if ticked else None
+                # ...and so does one whose ticks complete but keep failing (F16)
+                failed, error = tick_health_reader()
+                rec["controller_consecutive_failed_ticks"] = failed
+                rec["controller_last_tick_error"] = error
                 self._json(200, rec)
             elif rest == ["logs"]:
                 n = _int(query, "tail", DEFAULT_TAIL, 0, MAX_TAIL)

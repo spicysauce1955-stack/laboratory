@@ -24,7 +24,13 @@ from pydantic import StrictStr, validate_call
 
 from lab.models import JobState
 from lab.openshift import kube as kube_mod
-from lab.openshift.controller import Controller, TickSummary, release, run_forever
+from lab.openshift.controller import (
+    TICK_ERROR_MAX,
+    Controller,
+    TickSummary,
+    release,
+    run_forever,
+)
 from lab.openshift.gpus import FAMILY_PRODUCTS, GpuChoice
 from lab.openshift.kube import KPod, KubeError, PodIssue, job_phase, kjob_from
 from lab.openshift.objects import OcpJobSpec, OcpSettings, segment_job, segment_job_name
@@ -1131,6 +1137,83 @@ def test_lab_job_of_an_unknown_job_id_is_reported_not_touched(w: World) -> None:
         "app.kubernetes.io/managed-by": "laboratory", "lab-job-id": other, "lab-segment": "1"}}})
     s = w.tick(OPEN)
     assert w.kube.deleted == [] and any(other in e for e in s.errors)
+
+
+# ------------------------------------------------------------------------------ F16: failing ticks
+
+#: The live F16 error: an egress proxy that refused the API server, on every tick.
+PROXY_REFUSED = KubeError(None, "no answer: ('Unable to connect to proxy', "
+                          "OSError('Tunnel connection failed: 403 Forbidden'))")
+
+
+def test_ticks_that_complete_but_cannot_read_the_schedule_are_counted(w: World) -> None:
+    """F16 (live): behind a proxy refusing the API server every tick failed to read its schedule
+    and completed anyway -- last_tick_at fresh, /healthz 200, nothing started or stopped. The
+    controller now counts such ticks and keeps the last one's error."""
+    submit(w.store)
+    assert w.c.tick_health == (0, None)
+    w.kube.configmap_errors["lab-schedule"] = PROXY_REFUSED
+    w.kube.configmap_errors["lab-cancel"] = PROXY_REFUSED
+    for n in (1, 2, 3):
+        s = w.tick(OPEN + timedelta(seconds=30 * n))
+        assert w.kube.created == [] and w.c.last_tick_at == OPEN + timedelta(seconds=30 * n)
+        assert w.c.tick_health.consecutive_failed_ticks == n
+    # The tick's first tick-wide error is the one kept (the schedule, read first), whole.
+    assert w.c.tick_health.last_tick_error == s.errors[0] == (
+        "schedule unreadable: nothing started or stopped this tick: no answer: ('Unable to "
+        "connect to proxy', OSError('Tunnel connection failed: 403 Forbidden'))")
+    assert any(e.startswith("cancel list unreadable") for e in s.errors)
+
+    w.kube.configmap_errors.clear()  # a clean tick ends the run
+    s = w.tick(OPEN + timedelta(minutes=5))
+    assert s.started == [JID] and w.c.tick_health == (0, None)
+
+
+@pytest.mark.parametrize("broken", ["cancel", "listing", "bad schedule"])
+def test_every_tick_wide_failure_counts(w: World, broken: str) -> None:
+    if broken == "cancel":
+        w.kube.configmap_errors["lab-cancel"] = KubeError(None, "connection refused")
+        first = "cancel list unreadable: "
+    elif broken == "listing":
+        w.kube.list_error = KubeError(500, "etcdserver: request timed out")
+        first = "lab jobs unlistable: "
+    else:  # unreadable as a schedule: it starts and stops nothing either
+        w.kube.configmaps["lab-schedule"] = {"tz": "Mars/Olympus", "windows": "20:00-08:00"}
+        first = "schedule unreadable: nothing started or stopped this tick: "
+    w.tick(OPEN)
+    w.tick(OPEN + timedelta(seconds=30))
+    assert w.c.tick_health.consecutive_failed_ticks == 2
+    assert (w.c.tick_health.last_tick_error or "").startswith(first)
+
+
+def test_one_jobs_errors_are_not_a_failed_tick(w: World) -> None:
+    """Only the reads every start and stop depends on count: a job's own create retry, an
+    unreadable record, a stray Job are reported in the tick's errors as before, not as a sick
+    controller."""
+    submit(w.store)
+    submit(w.store, JID2)
+    w.kube.create_errors[JID] = KubeError(500, "internal error")
+    (w.store.job_dir(JID2) / "state.json").write_text("{not json")
+    other = "20261130-000000-ffffff"
+    w.kube.create_job({"metadata": {"name": "lab-x-" + other + "-s1", "labels": {
+        "app.kubernetes.io/managed-by": "laboratory", "lab-job-id": other, "lab-segment": "1"}}})
+    for n in range(4):
+        s = w.tick(OPEN + timedelta(seconds=30 * n))
+        assert any(JID in e for e in s.errors) and any(JID2 in e for e in s.errors)
+        assert any(other in e for e in s.errors)
+        assert w.c.tick_health == (0, None)
+
+
+def test_a_failed_ticks_error_is_masked_and_cut(w: World) -> None:
+    secret = "s3cr3t-proxy-pw"
+    w.kube.configmap_errors["lab-schedule"] = KubeError(
+        None, f"no answer: ProxyError('Unable to connect to proxy "
+              f"http://alice:{secret}@proxy.corp:3128') " + "and then retried " * 60)
+    s = w.tick(OPEN)
+    assert secret in s.errors[0]  # the pod's own log keeps the whole text, as before
+    err = w.c.tick_health.last_tick_error or ""
+    assert err.startswith("schedule unreadable") and secret not in err
+    assert len(err) == TICK_ERROR_MAX
 
 
 # ------------------------------------------------------------------------------ release()

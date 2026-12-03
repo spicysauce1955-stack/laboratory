@@ -363,7 +363,8 @@ def build_controller(
     from lab.openshift.controller import TICK_S
 
     server = make_server(store, token=token, schedule_reader=schedule, port=port, host=host,
-                         last_tick_reader=lambda: controller.last_tick_at, settings=settings,
+                         last_tick_reader=lambda: controller.last_tick_at,
+                         tick_health_reader=lambda: controller.tick_health, settings=settings,
                          tick_interval_s=TICK_S)
     return controller, server
 

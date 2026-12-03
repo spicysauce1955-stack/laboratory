@@ -68,6 +68,15 @@ read defers the segment's outcome (the segment stays active) but never its relea
 or cancel list that cannot be read starts and stops nothing that tick, and a job whose state is
 unreadable while one of its segment Jobs is live holds every start (its GPUs can't be counted);
 the pod wrapper and ``activeDeadlineSeconds`` still end every segment by the close.
+
+**A tick that completes is not a healthy tick** (F16). Behind a proxy that refused the API server
+every tick failed to read its schedule -- and completed, so ``last_tick_at`` stayed fresh and
+``/healthz`` read healthy while nothing started or stopped. :attr:`Controller.tick_health` counts
+the consecutive ticks that hit a *tick-wide* failure (schedule or cancel list unreadable, lab Jobs
+unlistable -- never one job's error) and keeps the first such error of the last one (masked,
+cut to :data:`TICK_ERROR_MAX`); ``/healthz`` and a job's record carry both. It never makes
+``/healthz`` 503: restarting cannot fix an outside fault (the proxy, the API server), so only a
+stale tick does that.
 """
 
 from __future__ import annotations
@@ -86,6 +95,7 @@ from datetime import UTC, datetime, timedelta
 from http.server import ThreadingHTTPServer
 from typing import Any, Literal, NamedTuple
 
+from lab.events.sanitize import mask_text
 from lab.models import GpuRelease, JobState
 from lab.openshift.decide import Finish, JobView, Start, Stop, decide
 from lab.openshift.kube import (
@@ -138,6 +148,8 @@ ABANDONED_UPLOAD_S = 24 * 3600.0
 #: A settled job (finished, no segment, workspace removed) is read again at most this often: all
 #: that is left for it is its checkpoint TTL (M8).
 SETTLED_RESCAN = timedelta(hours=1)
+#: ``TickHealth.last_tick_error`` (``/healthz``'s ``last_tick_error``) is cut to this length.
+TICK_ERROR_MAX = 300
 #: ``waiting_reason`` of a job whose segment Job the API server refused to create (I5).
 CREATE_REFUSED = "cannot create the segment Job"
 #: Create refusals that pass: throttling, a timeout, and 401 (the controller's own token, not the
@@ -233,6 +245,22 @@ class TickSummary:
                     self.removed_uploads))
 
 
+class TickHealth(NamedTuple):
+    """The controller's tick-wide failures as ``/healthz`` reports them (F16): how many ticks in a
+    row could not read what every start and stop depends on, and the first such error of the last
+    tick (``None`` when the last tick was clean). One value, swapped whole, so the HTTP thread
+    never reads a count from one tick with the text of another."""
+
+    consecutive_failed_ticks: int = 0
+    last_tick_error: str | None = None
+
+
+def tick_error_text(error: str) -> str:
+    """A tick error as ``/healthz`` shows it: likely secrets masked (a proxy URL's userinfo, a
+    bearer token in an echoed request), cut to :data:`TICK_ERROR_MAX`."""
+    return mask_text(error)[:TICK_ERROR_MAX]
+
+
 @dataclass
 class _Tick:
     """One tick's inputs, shared by the per-job steps."""
@@ -298,6 +326,8 @@ class Controller:
         # Reported by /healthz; and what makes a definitive sighting "consecutive" (_diagnose).
         # In memory only: a restarted controller has not been watching.
         self.last_tick_at: datetime | None = None
+        # Reported by /healthz and on a job's record (F16). In memory, like last_tick_at.
+        self.tick_health = TickHealth()
         # Settled jobs -> when their record was last read (M8). In memory: a restart reads all.
         self._settled: dict[str, datetime] = {}
 
@@ -308,17 +338,21 @@ class Controller:
             raise ValueError("tick requires a tz-aware datetime")
         began = self.monotonic()
         out = TickSummary()
-        sched_ok, sched = self._read_schedule(out)
+        # Tick-wide failures: the reads every start and stop depends on (F16). The first errors
+        # of the tick, in this order, and the only ones tick_health counts.
+        wide: list[str] = []
+        sched_ok, sched = self._read_schedule(wide)
         t = _Tick(
             now=now,
             began=began,
             out=out,
             grace_s=sched.grace_s if sched is not None else self.settings.grace_s,
             free=self._free_bytes(),
-            cancel=self._read_cancel(out),
-            listed=self._list_jobs(out),
+            cancel=self._read_cancel(wide),
+            listed=self._list_jobs(wide),
             prev_tick_at=self.last_tick_at,
         )
+        out.errors.extend(wide)
         records: dict[str, JobRecord] = {}
         specs: dict[str, OcpJobSpec] = {}
         known = self.store.job_ids()
@@ -366,6 +400,9 @@ class Controller:
         for jid in list(records):
             self._update(records, jid, lambda r: self._diagnose(r, specs[r.job_id], t), t)
         self._gc(records, t, known)
+        self.tick_health = (
+            TickHealth() if not wide else
+            TickHealth(self.tick_health.consecutive_failed_ticks + 1, tick_error_text(wide[0])))
         self.last_tick_at = now
         return out
 
@@ -378,27 +415,27 @@ class Controller:
             return False
         return t.listed is not None and not t.listed.get(jid)
 
-    def _read_schedule(self, out: TickSummary) -> tuple[bool, Schedule | None]:
+    def _read_schedule(self, errors: list[str]) -> tuple[bool, Schedule | None]:
         try:
             return True, schedule_from_configmap(self.kube.read_configmap(SCHEDULE_CONFIGMAP) or {})
         except Exception as exc:  # noqa: BLE001
-            out.errors.append(
+            errors.append(
                 f"schedule unreadable: nothing started or stopped this tick: {_describe(exc)}"
             )
             return False, None
 
-    def _read_cancel(self, out: TickSummary) -> set[str] | None:
+    def _read_cancel(self, errors: list[str]) -> set[str] | None:
         try:
             return set(self.kube.read_configmap(CANCEL_CONFIGMAP) or {})
         except Exception as exc:  # noqa: BLE001
-            out.errors.append(f"cancel list unreadable: {_describe(exc)}")
+            errors.append(f"cancel list unreadable: {_describe(exc)}")
             return None
 
-    def _list_jobs(self, out: TickSummary) -> dict[str, list[KJob]] | None:
+    def _list_jobs(self, errors: list[str]) -> dict[str, list[KJob]] | None:
         try:
             jobs = self.kube.list_lab_jobs()
         except Exception as exc:  # noqa: BLE001
-            out.errors.append(f"lab jobs unlistable: {_describe(exc)}")
+            errors.append(f"lab jobs unlistable: {_describe(exc)}")
             return None
         by_id: dict[str, list[KJob]] = {}
         for k in jobs:

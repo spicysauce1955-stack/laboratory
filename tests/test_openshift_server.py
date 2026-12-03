@@ -107,7 +107,8 @@ def test_auth_required_except_healthz(rig: Rig) -> None:
     h = rig.get("/healthz", token=None)
     assert h.status == 200
     assert h.json() == {"ok": True, "lab_version": lab.__version__,
-                        "last_tick_at": NOW.isoformat()}
+                        "last_tick_at": NOW.isoformat(), "consecutive_failed_ticks": 0,
+                        "last_tick_error": None}
     for path in ["/v1/storage", "/v1/schedule", f"/v1/jobs/{JID}", "/v1/probe/egress"]:
         assert rig.get(path, token=None).status == 401
         assert rig.get(path, token="wrong").status == 401
@@ -597,9 +598,12 @@ def test_delete_refuses_a_terminal_job_whose_gpu_release_is_unconfirmed(rig: Rig
 # ------------------------------------------------------------------ I2: a stalled controller
 
 
-def _health_rig(tmp_path: Path, clock: list[datetime], ticked: list[datetime | None]) -> Any:
+def _health_rig(tmp_path: Path, clock: list[datetime], ticked: list[datetime | None],
+                health: list[tuple[int, str | None]] | None = None) -> Any:
+    failing = health if health is not None else [(0, None)]
     srv = make_server(VolumeStore(tmp_path), token=TOKEN, schedule_reader=sched, port=0,
                       host="127.0.0.1", last_tick_reader=lambda: ticked[0],
+                      tick_health_reader=lambda: failing[0],
                       now=lambda: clock[0], tick_interval_s=30.0)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     return srv
@@ -645,6 +649,57 @@ def test_healthz_before_the_first_tick_gets_a_startup_allowance(tmp_path: Path) 
         clock[0] = NOW + timedelta(minutes=5, seconds=1)
         r = _healthz(srv)
         assert r.status == 503 and r.json()["last_tick_at"] is None
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+# ------------------------------------------------------------------ F16: ticks that keep failing
+
+PROXY_ERROR = ("schedule unreadable: nothing started or stopped this tick: no answer: ('Unable "
+               "to connect to proxy', OSError('Tunnel connection failed: 403 Forbidden'))")
+
+
+def test_healthz_reports_failing_ticks_and_stays_200(tmp_path: Path) -> None:
+    """F16: ticks that complete but cannot read the schedule kept /healthz a bare 200. The body
+    now says how many in a row failed and why -- still 200: the liveness probe must not restart
+    a controller for a fault outside it (a proxy, the API server) that a restart cannot fix."""
+    clock, ticked, health = [NOW], [NOW], [(0, None)]
+    srv = _health_rig(tmp_path, clock, ticked, health)
+    try:
+        body = _healthz(srv).json()
+        assert body["consecutive_failed_ticks"] == 0 and body["last_tick_error"] is None
+        health[0] = (40, PROXY_ERROR)
+        r = _healthz(srv)
+        assert r.status == 200 and r.json()["ok"] is True
+        assert r.json()["consecutive_failed_ticks"] == 40
+        assert r.json()["last_tick_error"] == PROXY_ERROR
+        clock[0] = NOW + timedelta(seconds=301)  # only a stale tick is a 503; the body says both
+        r = _healthz(srv)
+        assert r.status == 503 and r.json()["reason"] == "tick stale"
+        assert r.json()["consecutive_failed_ticks"] == 40
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_a_jobs_record_carries_the_controllers_failing_ticks(tmp_path: Path) -> None:
+    """`lab status` reads the job's record anyway: the failing ticks ride on it (no extra round
+    trip), as controller_last_tick_at does."""
+    clock, ticked, health = [NOW], [NOW], [(3, PROXY_ERROR)]
+    store = VolumeStore(tmp_path)
+    srv = _health_rig(tmp_path, clock, ticked, health)
+    try:
+        r = Rig(store, f"http://127.0.0.1:{srv.server_address[1]}", [])
+        accept(r)
+        d = r.get(f"/v1/jobs/{JID}").json()
+        assert d["controller_last_tick_at"] == NOW.isoformat()
+        assert d["controller_consecutive_failed_ticks"] == 3
+        assert d["controller_last_tick_error"] == PROXY_ERROR
+        health[0] = (0, None)
+        d = r.get(f"/v1/jobs/{JID}").json()
+        assert d["controller_consecutive_failed_ticks"] == 0
+        assert d["controller_last_tick_error"] is None
     finally:
         srv.shutdown()
         srv.server_close()
