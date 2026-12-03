@@ -470,6 +470,33 @@ def test_setup_refuses_a_checkpoint_ttl_the_controller_could_not_use(raw: str) -
     assert ops.objs == {} and ops.log == []
 
 
+def test_setup_cli_reads_the_settings_from_the_laptop_and_refuses_a_bad_ttl(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """``lab openshift setup`` takes the settings from the laptop's env into the Deployment; a
+    TTL it would refuse exits 2 with nothing applied."""
+    ops = FakeAdminOps()
+    monkeypatch.setattr(cli, "_ocp_target", lambda ns: ("ocp", NS))
+    monkeypatch.setattr(cli, "_ocp_cluster", lambda ctx: "api.cluster.invalid:6443")
+    monkeypatch.setattr(cli, "_ocp_ops", lambda ns, ctx: ops)
+    monkeypatch.setattr(cli, "_ocp_controller_client", lambda ns, ctx: _HealthyClient())
+    for var, value in (("LAB_OCP_IMAGE", MIRROR), ("LAB_OCP_INDEX_URL", INDEX),
+                       ("LAB_OCP_HTTPS_PROXY", PROXY), ("LAB_OCP_STORAGE_CLASS", "cephfs"),
+                       ("LAB_OCP_CHECKPOINT_TTL_DAYS", "seven")):
+        monkeypatch.setenv(var, value)
+    res = CliRunner().invoke(cli.app, ["openshift", "setup"])
+    assert res.exit_code == 2 and "LAB_OCP_CHECKPOINT_TTL_DAYS" in res.stdout
+    assert ops.objs == {}
+
+    monkeypatch.setenv("LAB_OCP_CHECKPOINT_TTL_DAYS", "14")
+    res = CliRunner().invoke(cli.app, ["openshift", "setup"])
+    assert res.exit_code == 0, res.output
+    env = deployment_env(ops)
+    assert {k: env[k] for k in ("LAB_OCP_IMAGE", "LAB_OCP_INDEX_URL", "LAB_OCP_HTTPS_PROXY",
+                                "LAB_OCP_CHECKPOINT_TTL_DAYS")} == {
+        "LAB_OCP_IMAGE": MIRROR, "LAB_OCP_INDEX_URL": INDEX, "LAB_OCP_HTTPS_PROXY": PROXY,
+        "LAB_OCP_CHECKPOINT_TTL_DAYS": "14"}
+
+
 def test_setup_carries_the_checkpoint_ttl_and_a_rerun_without_it_drops_it() -> None:
     ops = FakeAdminOps()
     admin.setup(ops, settings(checkpoint_ttl_days="14"), size="1Gi")
