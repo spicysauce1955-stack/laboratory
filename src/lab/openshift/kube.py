@@ -113,6 +113,10 @@ DEFINITIVE_WAITING_REASONS = frozenset({"CreateContainerConfigError"})
 class KPod:
     name: str
     phase: JobPhase  # pending | running | succeeded | failed
+    # How the ``run`` container last terminated (``OOMKilled``, ``Error``, ``Completed``...) and
+    # its exit code; else the pod's own reason (``DeadlineExceeded``). ``None`` when it has not.
+    reason: str | None = None
+    exit_code: int | None = None
 
 
 class KubeOps(Protocol):
@@ -281,6 +285,29 @@ def pending_pod_issue(pod: Any) -> PodIssue | None:
     return None
 
 
+#: The segment pod's main container (:func:`lab.openshift.objects.segment_job`).
+RUN_CONTAINER = "run"
+
+
+def pod_termination(pod: Any) -> tuple[str | None, int | None]:
+    """``(reason, exit code)`` of how a pod's ``run`` container last terminated -- its current
+    ``state.terminated``, else ``lastState.terminated`` -- else ``(pod status reason, None)`` (a
+    pod ended by its deadline reads ``DeadlineExceeded``); ``(None, None)`` when nothing says."""
+    status = getattr(pod, "status", None)
+    statuses = list(getattr(status, "container_statuses", None) or [])
+    main = next((c for c in statuses if getattr(c, "name", None) == RUN_CONTAINER),
+                statuses[0] if statuses else None)
+    for state in (getattr(main, "state", None), getattr(main, "last_state", None)):
+        term = getattr(state, "terminated", None)
+        if term is not None:
+            reason = getattr(term, "reason", None)
+            code = getattr(term, "exit_code", None)
+            return (str(reason) if reason else None,
+                    code if isinstance(code, int) and not isinstance(code, bool) else None)
+    reason = getattr(status, "reason", None)
+    return (str(reason) if isinstance(reason, str) and reason else None), None
+
+
 def record_from_log(text: str, segment: int) -> dict[str, Any] | None:
     """The last whole record of ``segment`` in a pod log: a line carrying
     :data:`~lab.openshift.wrapper.RECORD_LOG_PREFIX` followed by a JSON object whose ``segment``
@@ -405,7 +432,8 @@ class _RealKubeOps:
         except Exception as exc:
             raise kube_error(exc) from exc
         return [
-            KPod(str(p.metadata.name), pod_phase(getattr(p.status, "phase", None)))
+            KPod(str(p.metadata.name), pod_phase(getattr(p.status, "phase", None)),
+                 *pod_termination(p))
             for p in resp.items
         ]
 

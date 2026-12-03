@@ -6,7 +6,8 @@ listed until the test drops them; and every call can be made to fail. Test helpe
 ``set_phase``, ``drop_pods``, ``linger``, ``fail_delete``, ``fail_create``, and for
 ``pod_issue``: ``unschedulable`` (a Pending pod with ``PodScheduled=False``), ``stuck`` (a
 scheduled Pending pod whose container waits, e.g. ``CreateContainerConfigError``) and
-``fail_pod_create`` (no pod, a ``FailedCreate`` Event on the Job); ``pod_logs`` for
+``fail_pod_create`` (no pod, a ``FailedCreate`` Event on the Job); ``terminate`` (a pod's
+container ended for a reason, e.g. ``OOMKilled``); ``pod_logs`` for
 ``segment_record_from_log`` (the wrapper's ``[lab-wrapper] record:`` line, readable only while the
 Job's pods exist); and ``mark_error`` for ``mark_cancelled``. ``history`` lists the cancel marks and
 Job deletes in the order they were made.
@@ -194,7 +195,13 @@ class FakeKube:
         """Set a Job's phase; its pods follow (``deadline_exceeded`` pods read as ``failed``)."""
         self.jobs[name].phase = phase
         pod_phase = "failed" if phase == "deadline_exceeded" else phase
-        self.pods[name] = [KPod(p.name, pod_phase) for p in self.pods.get(name, [])]  # type: ignore[arg-type]
+        self.pods[name] = [KPod(p.name, pod_phase, p.reason, p.exit_code)  # type: ignore[arg-type]
+                           for p in self.pods.get(name, [])]
+
+    def terminate(self, name: str, reason: str, exit_code: int | None) -> None:
+        """The Job's pods' ``run`` container terminated for ``reason`` (e.g. ``OOMKilled``)."""
+        self.pods[name] = [KPod(p.name, "failed", reason, exit_code)
+                           for p in self.pods.get(name, [])]
 
     def drop_pods(self, name: str) -> None:
         """The pods are gone; a Job being deleted in the foreground goes with them."""

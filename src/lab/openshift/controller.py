@@ -97,7 +97,13 @@ from lab.openshift.kube import (
     KubeOps,
     PodIssue,
 )
-from lab.openshift.objects import OcpJobSpec, OcpSettings, segment_job
+from lab.openshift.objects import (
+    OcpJobSpec,
+    OcpSettings,
+    _k8s_memory,
+    default_resources,
+    segment_job,
+)
 from lab.openshift.schedule import Interval, Schedule, open_interval, schedule_from_configmap
 from lab.openshift.state import TERMINAL, JobRecord, VolumeStore
 from lab.openshift.wrapper import DISK_FULL_BELOW_BYTES, TIMEOUT_EXIT_CODE
@@ -506,6 +512,7 @@ class Controller:
         if seg is not None:
             self._apply_record(rec, spec, seg, t)
             return "done"
+        pods: list[KPod] = []  # how its pods ended, when they are still there to say (F12)
         if pods_gone:
             phase = "missing"  # we deleted it and its pods are gone
         elif phase is None or phase in _STILL_RUNNING:
@@ -514,7 +521,7 @@ class Controller:
         else:
             assert rec.active_job is not None
             try:
-                pods: list[KPod] = self.kube.pods_for(rec.active_job)
+                pods = self.kube.pods_for(rec.active_job)
             except Exception as exc:  # noqa: BLE001
                 t.out.errors.append(f"{rec.job_id}: could not check the pods of "
                                     f"{rec.active_job}: {_describe(exc)}")
@@ -533,7 +540,7 @@ class Controller:
             if logged is not None:
                 self._apply_record(rec, spec, logged, t)
                 return "done"
-        self._apply_no_record(rec, phase, t)
+        self._apply_no_record(rec, spec, phase, t, pods)
         return "done"
 
     def _record_from_log(self, rec: JobRecord, t: _Tick) -> dict[str, Any] | None:
@@ -594,6 +601,9 @@ class Controller:
             rec.paused_reason = "storage_full" if disk_full else "window_closed"
         elif outcome == "finished" and rc == 0:
             self._terminal(rec, JobState.succeeded, "completed", t, ended_at=end, exit_code=0)
+        elif outcome == "finished" and seg.get("oom_killed") is True:  # the cgroup said so
+            self._terminal(rec, JobState.failed, _oom_reason(spec, rec.segments), t,
+                           ended_at=end, exit_code=rc if rc is not None else OOM_EXIT_CODE)
         elif outcome == "finished":
             self._terminal(rec, JobState.failed, f"exit code {rc}", t, ended_at=end, exit_code=rc)
         elif outcome == "timed_out":
@@ -606,10 +616,14 @@ class Controller:
             self._terminal(rec, JobState.failed, f"unrecognised segment outcome {outcome!r}", t,
                            ended_at=end, exit_code=rc)
 
-    def _apply_no_record(self, rec: JobRecord, phase: JobPhase, t: _Tick) -> None:
+    def _apply_no_record(self, rec: JobRecord, spec: OcpJobSpec, phase: JobPhase, t: _Tick,
+                         pods: list[KPod]) -> None:
         """The segment is over and no record of it was found, judged as of when it was first
         seen over (the grace in between is ours, not the job's). No record is no evidence about
-        saving, so none of these pauses counts toward the runaway guard."""
+        saving, so none of these pauses counts toward the runaway guard. A stop (ours, the
+        deadline, a cancel) comes first; otherwise the pods' own terminated reason is named --
+        an OOM kill (which on cgroup v2 takes the wrapper too, so no record) as "out of
+        memory" (F12)."""
         seen = rec.record_wait_since or t.now
         rec.ingested_segments = rec.segments
         rec.record_wait_since = None
@@ -626,9 +640,18 @@ class Controller:
             rec.state, rec.paused_reason = JobState.paused, "window_closed"
         elif t.free is not None and t.free < DISK_FULL_BELOW_BYTES:
             rec.state, rec.paused_reason = JobState.paused, "storage_full"  # the record was lost
+        elif (oom := next((p for p in pods if p.reason == OOM_KILLED), None)) is not None:
+            self._terminal(rec, JobState.failed, _oom_reason(spec, rec.segments), t,
+                           ended_at=seen, exit_code=oom.exit_code or OOM_EXIT_CODE)
         else:
-            what = f"{phase} (no segment record)" if phase == "succeeded" else phase
-            self._terminal(rec, JobState.failed, f"pod lost: {what}", t, ended_at=seen)
+            notes = ["no segment record"] if phase == "succeeded" else []
+            ended = next((p for p in pods if p.reason), None)
+            if ended is not None and ended.reason:
+                notes.append(ended.reason if ended.exit_code is None
+                             else f"{ended.reason}, exit {ended.exit_code}")
+            what = f"{phase} ({'; '.join(notes)})" if notes else phase
+            self._terminal(rec, JobState.failed, f"pod lost: {what}", t, ended_at=seen,
+                           exit_code=ended.exit_code if ended is not None else None)
 
     def _terminal(self, rec: JobRecord, state: JobState, reason: str, t: _Tick, *,
                   ended_at: datetime | None = None, exit_code: int | None = None) -> None:
@@ -1040,6 +1063,24 @@ def waiting_text(issue: PodIssue) -> str:
     if issue.reason in ("Unschedulable", "FailedScheduling"):
         text = _POD_PREFIX.sub("", text, count=1) or text
     return text[:WAITING_REASON_MAX]
+
+
+#: The container status reason of a kernel OOM kill, and its exit status (128 + SIGKILL).
+OOM_KILLED = "OOMKilled"
+OOM_EXIT_CODE = 137
+
+
+def _oom_reason(spec: OcpJobSpec, segment: int) -> str:
+    """The end_reason of an OOM-killed segment: its memory limit as rendered (``--memory``, else
+    the default for its GPUs), and what the job asked for."""
+    default = default_resources(spec.gpu.count)[1]
+    try:
+        limit = _k8s_memory(spec.memory) if spec.memory else default
+    except ValueError:
+        limit = str(spec.memory)
+    asked = spec.memory if spec.memory else f"no --memory: {default} is the default"
+    return (f"out of memory: segment {segment} was OOM-killed at its {limit} memory limit -- "
+            f"raise --memory (the job asked for {asked})")
 
 
 def _set_paused_reason(rec: JobRecord, reason: str) -> None:

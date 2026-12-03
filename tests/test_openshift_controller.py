@@ -84,7 +84,8 @@ def env_of(manifest: dict[str, Any]) -> dict[str, str]:
 def record_segment(store: VolumeStore, jid: str, segment: int, outcome: str, *,
                    started: datetime, ended: datetime, entry_started: Any = _DEFAULT,
                    exit_code: int | None = None, saved: bool = False, ckpt_bytes: int = 0,
-                   run_seconds: float | None = None, disk_full: bool = False) -> None:
+                   run_seconds: float | None = None, disk_full: bool = False,
+                   extra: dict[str, Any] | None = None) -> None:
     """Append the one line the pod wrapper writes at the end of a segment."""
     entry = started + timedelta(seconds=60) if entry_started is _DEFAULT else entry_started
     if run_seconds is None:
@@ -100,6 +101,7 @@ def record_segment(store: VolumeStore, jid: str, segment: int, outcome: str, *,
         "checkpoint_bytes": ckpt_bytes,
         "run_seconds": run_seconds,
         "disk_full": disk_full,
+        **(extra or {}),
     }
     with (store.job_dir(jid) / "segments.jsonl").open("a") as f:
         f.write(json.dumps(line) + "\n")
@@ -2391,3 +2393,121 @@ def test_a_settled_job_with_a_live_segment_job_is_read_at_once(w: World) -> None
     w.kube.drop_pods(stray["metadata"]["name"])
     s = w.tick(BEFORE + timedelta(seconds=30))
     assert any("stray" in e for e in s.errors) and stray["metadata"]["name"] in w.kube.deleted
+
+
+# ------------------------------------------------------------------------------ F12: OOM kills
+
+
+def _terminated(w: World, name: str, reason: str, exit_code: int) -> None:
+    """The Job failed and its pod's container terminated for ``reason``."""
+    w.kube.set_phase(name, "failed")
+    w.kube.terminate(name, reason, exit_code)
+
+
+def test_an_oom_killed_pod_with_no_record_says_out_of_memory(w: World) -> None:
+    """F12 (live): a cgroup v2 OOM kill takes the whole container (memory.oom.group), wrapper
+    included: no record, and the job read "pod lost: failed" -- sending the researcher to the
+    cluster instead of to --memory. The pod's own terminated reason now says what happened."""
+    submit(w.store)  # an H100:1 job with no --memory: the 16Gi GPU default
+    name = w.start_running()
+    _terminated(w, name, "OOMKilled", 137)
+    now = OPEN + timedelta(hours=1)
+    w.tick(now)
+    s = w.tick(now + GRACE)
+    r = w.rec()
+    assert r.state == JobState.failed and s.finished == [JID] and r.exit_code == 137
+    assert r.end_reason == ("out of memory: segment 1 was OOM-killed at its 16Gi memory limit "
+                            "-- raise --memory (the job asked for no --memory: 16Gi is the "
+                            "default)")
+
+
+def test_an_oom_kill_names_the_memory_the_job_asked_for(tmp_path: Path) -> None:
+    w = make_world(tmp_path)
+    w.store.put_bundle(JID, b"code bundle")
+    w.store.put_spec(make_spec(JID).model_copy(update={"memory": "8GB"}))
+    name = w.start_running()
+    _terminated(w, name, "OOMKilled", 137)
+    w.tick(OPEN + timedelta(hours=1))
+    w.tick(OPEN + timedelta(hours=1) + GRACE)
+    assert w.rec().end_reason == ("out of memory: segment 1 was OOM-killed at its 8Gi memory "
+                                  "limit -- raise --memory (the job asked for 8GB)")
+
+
+def test_another_terminated_reason_is_named_in_pod_lost(w: World) -> None:
+    submit(w.store)
+    name = w.start_running()
+    _terminated(w, name, "Error", 2)
+    w.tick(OPEN + timedelta(hours=1))
+    w.tick(OPEN + timedelta(hours=1) + GRACE)
+    r = w.rec()
+    assert (r.state, r.end_reason, r.exit_code) == (JobState.failed,
+                                                    "pod lost: failed (Error, exit 2)", 2)
+
+
+def test_an_oom_kill_during_a_window_close_stop_still_pauses(w: World) -> None:
+    """F12 item 4: a stop first. The window was closing (the controller deleted the Job at
+    close - grace) when the kernel killed it: paused, as before, not failed."""
+    submit(w.store)
+    name = w.start_running()
+    w.kube.linger(name)
+    w.tick(STOP_AT)  # the stop: the delete is sent
+    w.kube.terminate(name, "OOMKilled", 137)
+    w.kube.drop_pods(name)
+    w.tick(STOP_AT + timedelta(minutes=1))
+    w.tick(STOP_AT + timedelta(minutes=1) + GRACE)
+    r = w.rec()
+    assert r.state == JobState.paused and r.paused_reason == "window_closed"
+
+
+def test_a_wrapper_record_of_an_oom_kill_says_out_of_memory(w: World) -> None:
+    """F12 item 3: where only the entrypoint was killed (cgroup v1, or no memory.oom.group) the
+    wrapper writes its record with ``oom_killed: true`` -- from the cgroup's own counter -- and
+    the controller says "out of memory", not "exit code 137"."""
+    submit(w.store)
+    name = w.start_running()
+    ended = OPEN + timedelta(minutes=30)
+    record_segment(w.store, JID, 1, "finished", started=OPEN, ended=ended, exit_code=137,
+                   extra={"oom_killed": True})
+    w.kube.set_phase(name, "failed")
+    s = w.tick(ended + timedelta(seconds=30))
+    r = w.rec()
+    assert r.state == JobState.failed and s.finished == [JID] and r.exit_code == 137
+    assert r.end_reason is not None and r.end_reason.startswith(
+        "out of memory: segment 1 was OOM-killed at its 16Gi memory limit")
+
+
+def test_a_wrapper_record_without_the_oom_claim_keeps_its_exit_code(w: World) -> None:
+    submit(w.store)
+    name = w.start_running()
+    ended = OPEN + timedelta(minutes=30)
+    record_segment(w.store, JID, 1, "finished", started=OPEN, ended=ended, exit_code=137)
+    w.kube.set_phase(name, "failed")
+    w.tick(ended + timedelta(seconds=30))
+    assert w.rec().end_reason == "exit code 137"
+
+
+def test_real_pods_for_reads_the_run_containers_terminated_state(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    term = SimpleNamespace(reason="OOMKilled", exit_code=137)
+    pods = [
+        SimpleNamespace(metadata=SimpleNamespace(name="p-oom"), status=SimpleNamespace(
+            phase="Failed", reason=None, container_statuses=[SimpleNamespace(
+                name="run", state=SimpleNamespace(terminated=term, waiting=None, running=None),
+                last_state=None)])),
+        SimpleNamespace(metadata=SimpleNamespace(name="p-last"), status=SimpleNamespace(
+            phase="Failed", reason=None, container_statuses=[SimpleNamespace(
+                name="run", state=SimpleNamespace(terminated=None),
+                last_state=SimpleNamespace(terminated=SimpleNamespace(reason="Error",
+                                                                      exit_code=1)))])),
+        SimpleNamespace(metadata=SimpleNamespace(name="p-deadline"), status=SimpleNamespace(
+            phase="Failed", reason="DeadlineExceeded", container_statuses=None)),
+        SimpleNamespace(metadata=SimpleNamespace(name="p-run"), status=SimpleNamespace(
+            phase="Running", reason=None, container_statuses=[SimpleNamespace(
+                name="run", state=SimpleNamespace(terminated=None), last_state=None)])),
+    ]
+    _stub_kubernetes(monkeypatch, {"list_namespaced_pod": SimpleNamespace(items=pods)})
+    got = kube_mod._RealKubeOps(object(), "ns1").pods_for("lab-p-x-s1")
+    assert got == [KPod("p-oom", "failed", "OOMKilled", 137), KPod("p-last", "failed", "Error", 1),
+                   KPod("p-deadline", "failed", "DeadlineExceeded", None),
+                   KPod("p-run", "running", None, None)]
