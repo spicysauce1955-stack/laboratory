@@ -10,8 +10,15 @@ H100 drill) of docs/superpowers/plans/2026-12-03-openshift-stress-testing.md.
 ``--manage-schedule``: the researcher's windows are the schedule); and ``report``. Each scenario
 writes ``DIR/<scenario>/samples.jsonl`` and ``DIR/<scenario>/summary.json`` (``{"criteria":
 [{"id", "pass", "measured", "threshold"}], ...}``); ``report`` renders every summary into
-``DIR/report.md`` (and stdout). Exit codes: 0 every criterion passed, 1 one did not (or the
-cluster failed us), 2 usage, 3 refused before touching anything, 130 interrupted.
+``DIR/report.md`` (and stdout). Exit codes:
+
+* 0 every criterion passed; 1 one did not (or the cluster failed us); 2 usage;
+* 3 refused: before any job was submitted or the schedule or the controller was changed (a
+  refusal once a scenario has passed its busy check still writes a summary, failing, that says
+  why; one before it writes nothing);
+* 4 something we changed on the cluster was not confirmed put back -- the schedule, or the
+  controller's replicas (H5) -- which outranks every other code;
+* 130 interrupted (Ctrl-C, SIGTERM, SIGHUP), after the cleanup and the restores.
 
 Safety, in the order it applies:
 
@@ -26,7 +33,12 @@ Safety, in the order it applies:
 * **The schedule is touched only with --manage-schedule**: backed up first, restored exactly
   (``kubectl replace`` of the saved object, or a delete if there was none) on every exit, Ctrl-C
   included, after this run's jobs are cancelled -- never before, or the restored windows could
-  start them. The restore ignores a second Ctrl-C.
+  start them. A restore (of the schedule, or of H5's controller replicas) is never cut short: a
+  Ctrl-C, SIGTERM or SIGHUP meanwhile is held, its outcome is recorded, and then the run ends on
+  it. kubectl runs in its own session, out of reach of the terminal's signals, with short
+  timeouts while a restore holds them (a few minutes at worst). Until a restore is confirmed a
+  marker stays under DIR (``<scenario>/schedule-restore.pending``,
+  ``controller-scaled-down.pending``), and later runs refuse while one exists.
 * **No Secret or token is read, printed or written.** The controller is asked only for
   ``/healthz`` (no token) and for its volume's job records, both from inside its pod
   (``kubectl exec``); ``lab`` reads its own token as it always does.
@@ -182,10 +194,14 @@ class Run(Protocol):
 
 def real_run(cmd: list[str], *, env: dict[str, str] | None = None, cwd: Path | None = None,
              stdin: str | None = None, timeout: float | None = None) -> Result:
-    """A child in our process group: Ctrl-C ends it too (an in-flight submit dies with it)."""
+    """``lab``, ``uv`` and ``git`` run in our process group: a terminal's Ctrl-C ends them too
+    (an in-flight submit dies with the run). kubectl runs in its own session: the terminal's
+    Ctrl-C or hang-up must not cut a restore's replace or scale short -- the runner's own
+    handler decides when to stop, and every kubectl call has a timeout."""
     try:
         p = subprocess.run(cmd, env=env, cwd=cwd, input=stdin if stdin is not None else "",
-                           capture_output=True, text=True, timeout=timeout, check=False)
+                           capture_output=True, text=True, timeout=timeout, check=False,
+                           start_new_session=cmd[:1] == ["kubectl"])
     except subprocess.TimeoutExpired:
         return Result(124, "", f"{cmd[0]} timed out after {timeout or 0:.0f}s")
     except OSError as e:
@@ -194,7 +210,8 @@ def real_run(cmd: list[str], *, env: dict[str, str] | None = None, cwd: Path | N
 
 
 class Refused(Exception):
-    """Stop before touching anything (exit 3)."""
+    """Stop before submitting anything or changing the cluster (exit 3). Raised once a scenario
+    has passed its busy check, its summary is still written, failing, with the reason."""
 
 
 class ClusterError(Exception):
@@ -803,7 +820,8 @@ class Ctx:
         self.notes: dict[str, Any] = {}
         self.meta: dict[str, Any] = {}
         #: Set once a scenario has passed its busy check: from then on a summary is always
-        #: written (an aborted run's carries the error and fails).
+        #: written -- an aborted or refused run's carries the error and fails (exit 1, 3 or 130;
+        #: 4 if a restore failed). Refused before this, a run writes nothing.
         self.acted = False
         #: Drills: the caps P2 is judged against (an aborted drill is still judged on them).
         self.caps: dict[str, int] | None = None
@@ -1010,20 +1028,49 @@ class Every(threading.Thread):
 
 #: Signals that would cut a restore (of the schedule, of the controller's replicas) short.
 _MASKED = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+#: The timeout of each kubectl call made while signals are held: a restore that keeps failing
+#: then holds them for RESTORE_ATTEMPTS x (at most 3 calls) x this + the backoffs, under five
+#: minutes -- not the half hour that invites a ``kill -9``.
+MASKED_KUBECTL_TIMEOUT_S = 15.0
+
+
+class _Held:
+    """The handler of a masked region: it only notes the signal, for a re-raise at its end."""
+
+    def __init__(self) -> None:
+        self.got: list[int] = []
+
+    def __call__(self, signum: int, frame: Any) -> None:
+        self.got.append(signum)
 
 
 @contextmanager
 def _signals_masked() -> Iterator[None]:
-    """Ctrl-C, SIGTERM and SIGHUP are ignored while something we changed is put back; children
-    started meanwhile (kubectl) inherit the ignore, so the signal cannot kill them either. A
-    signal arriving meanwhile is dropped: the run carries on to its end."""
+    """Ctrl-C, SIGTERM and SIGHUP are held while something we changed is put back: a signal
+    arriving meanwhile is only noted, and once the block is done -- its outcome recorded inside
+    it -- the first one is raised again, to the handler in force before, so the run stops
+    promptly after the restore and never in the middle of it. kubectl is out of the terminal's
+    reach (:func:`real_run`). The block must not raise: a held signal would be lost with it."""
     main = threading.current_thread() is threading.main_thread()
-    old = {sig: signal.signal(sig, signal.SIG_IGN) for sig in _MASKED} if main else {}
+    held = _Held()
+    old = {sig: signal.signal(sig, held) for sig in _MASKED} if main else {}
     try:
         yield
     finally:
         for sig, handler in old.items():
             signal.signal(sig, handler)
+    if held.got:
+        say(f"{signal.Signals(held.got[0]).name} arrived while a restore ran: it is done, so "
+            "the run stops now")
+        signal.raise_signal(held.got[0])
+
+
+def _note(cx: Ctx, kind: str, **fields: Any) -> None:
+    """A sample line that must not undo what was recorded before it (a full disk, say)."""
+    try:
+        cx.sink.write(kind, **fields)
+    except Exception as e:  # noqa: BLE001 -- the outcome is in cx.safety already
+        say(f"could not write the {kind} sample line ({type(e).__name__}: {e})")
 
 
 def exact_configmap(cm: dict[str, Any]) -> dict[str, Any]:
@@ -1058,8 +1105,8 @@ class ScheduleGuard:
         self.attempted = False  # a restore began (masked): an interrupt cannot have cut it short
         self.confirmed = False
 
-    def read(self) -> dict[str, Any] | None:
-        r = self.cx.kubectl("get", "configmap", SCHEDULE_CM, "-o", "json")
+    def read(self, timeout: float = 120.0) -> dict[str, Any] | None:
+        r = self.cx.kubectl("get", "configmap", SCHEDULE_CM, "-o", "json", timeout=timeout)
         if r.rc != 0 and "NotFound" in r.err:
             return None
         if r.rc != 0:
@@ -1083,23 +1130,27 @@ class ScheduleGuard:
         self.saved, self.taken, self.cx.guard = saved, True, self
 
     def _once(self) -> tuple[bool, str]:
+        t = MASKED_KUBECTL_TIMEOUT_S
         if self.saved is None:
-            r = self.cx.kubectl("delete", "configmap", SCHEDULE_CM, "--ignore-not-found")
+            r = self.cx.kubectl("delete", "configmap", SCHEDULE_CM, "--ignore-not-found",
+                                timeout=t)
         else:
             body = json.dumps(self.saved)
-            r = self.cx.kubectl("replace", "-f", "-", stdin=body)
+            r = self.cx.kubectl("replace", "-f", "-", stdin=body, timeout=t)
             if r.rc != 0 and "NotFound" in r.err:
-                r = self.cx.kubectl("create", "-f", "-", stdin=body)
+                r = self.cx.kubectl("create", "-f", "-", stdin=body, timeout=t)
         if r.rc != 0:
             return False, first_line(r.err)
         try:
-            back = self.read()
+            back = self.read(timeout=t)
         except (ClusterError, ValueError) as e:
             return False, f"read-back failed: {e}"
         return (True, "") if back == self.saved else (False, "read-back differs from the backup")
 
     def restore(self) -> bool:
-        """Idempotent: once confirmed, a later call is a no-op."""
+        """Idempotent: once confirmed, a later call is a no-op. Its outcome -- the criterion, the
+        marker, the loud message -- is recorded before the mask lifts: a held signal re-raised
+        then (KeyboardInterrupt out of here), or a sample line that fails, cannot lose it."""
         if not self.taken or self.confirmed:
             return True
         ok, why, tried = False, "", 0
@@ -1115,18 +1166,22 @@ class ScheduleGuard:
                 say(f"schedule restore attempt {tried}/{RESTORE_ATTEMPTS} failed: {why}")
                 if tried < RESTORE_ATTEMPTS:
                     self.cx.sleep(RESTORE_BACKOFF_S * tried)
-        self.confirmed = ok
-        self.cx.safety["schedule_restored"] = criterion(
-            "schedule_restored", ok, {"attempts": tried, "error": why or None},
-            "lab-schedule put back exactly (replace, or delete if it was absent) and read back")
-        self.cx.sink.write("schedule_restored", ok=ok, attempts=tried)
-        if ok:
-            (self.cx.dir / PENDING).unlink(missing_ok=True)
-            say("schedule restored exactly")
-        else:
-            say(f"SCHEDULE NOT RESTORED after {tried} attempts ({why}): put back "
-                f"{self.cx.dir / 'schedule-backup.json'} by hand (kubectl replace -f, or delete "
-                f"{SCHEDULE_CM} if the backup says absent), then delete {self.cx.dir / PENDING}")
+            self.confirmed = ok
+            self.cx.safety["schedule_restored"] = criterion(
+                "schedule_restored", ok, {"attempts": tried, "error": why or None},
+                "lab-schedule put back exactly (replace, or delete if it was absent) and read back")
+            if ok:
+                try:
+                    (self.cx.dir / PENDING).unlink(missing_ok=True)
+                except OSError as e:  # it stays: a later run refuses, the safe way to be wrong
+                    say(f"could not remove {self.cx.dir / PENDING}: {e}")
+                say("schedule restored exactly")
+            else:
+                say(f"SCHEDULE NOT RESTORED after {tried} attempts ({why}): put back "
+                    f"{self.cx.dir / 'schedule-backup.json'} by hand (kubectl replace -f, or "
+                    f"delete {SCHEDULE_CM} if the backup says absent), then delete "
+                    f"{self.cx.dir / PENDING}")
+            _note(self.cx, "schedule_restored", ok=ok, attempts=tried)
         return ok
 
 
@@ -2001,8 +2056,8 @@ def h4_ddp(cx: Ctx) -> int:
         p4_criterion(cx.final_records, list(cx.jobs))])
 
 
-def read_replicas(cx: Ctx) -> str | None:
-    r = cx.kubectl("get", CONTROLLER, "-o", "jsonpath={.spec.replicas}")
+def read_replicas(cx: Ctx, timeout: float = 120.0) -> str | None:
+    r = cx.kubectl("get", CONTROLLER, "-o", "jsonpath={.spec.replicas}", timeout=timeout)
     v = r.out.strip()
     return v if r.rc == 0 and v.isdigit() else None
 
@@ -2015,28 +2070,71 @@ def controller_pods(cx: Ctx) -> int | None:
         return None
 
 
+#: Under DIR from just before H5 scales the controller to 0 until its scale-back is confirmed:
+#: every later run, any scenario, refuses while it exists (the controller may still be at 0).
+CONTROLLER_PENDING = "controller-scaled-down.pending"
+
+
+def mark_controller_down(cx: Ctx, replicas: str) -> None:
+    """The durable note, written before the scale-down (never naming the target: no file does)."""
+    cx.out.mkdir(parents=True, exist_ok=True)
+    (cx.out / CONTROLLER_PENDING).write_text(json.dumps({
+        "scenario": cx.name, "replicas": replicas, "scaling_down_at": cx.now().isoformat(),
+        "remedy": f"kubectl --context <the context {cx.name} ran against> -n <its namespace> "
+                  f"scale {CONTROLLER} --replicas={replicas}; read it back; then delete this "
+                  "file"}, indent=1) + "\n")
+
+
+def refuse_if_controller_down(out: Path, target: Target) -> None:
+    marker = out / CONTROLLER_PENDING
+    if not marker.exists():
+        return
+    try:
+        replicas = str(json.loads(marker.read_text()).get("replicas"))
+    except (OSError, ValueError, AttributeError):
+        replicas = "1"
+    replicas = replicas if replicas.isdigit() else "1"
+    raise Refused(f"an earlier h5-uncooperative run scaled the lab controller to 0 and never "
+                  f"confirmed it back ({marker}): on the cluster it ran against, run `kubectl "
+                  f"--context {target.context} -n {target.namespace} scale {CONTROLLER} "
+                  f"--replicas={replicas}` (this run's target: use H5's if it was another), "
+                  f"check that it reads back, then delete {marker}")
+
+
 def scale_back(cx: Ctx, replicas: str) -> None:
-    """Put the controller's replicas back: retried, read back, signals masked; the outcome is
-    the ``controller_restored`` safety criterion (a failure makes the exit code 4)."""
+    """Put the controller's replicas back: retried, read back, signals held; the outcome is the
+    ``controller_restored`` safety criterion (a failure makes the exit code 4), recorded -- with
+    the marker removed on success, the loud message on failure -- before the mask lifts."""
     ok, why, tried = False, "", 0
+    t = MASKED_KUBECTL_TIMEOUT_S
     with _signals_masked():
         for tried in range(1, RESTORE_ATTEMPTS + 1):
-            r = cx.kubectl("scale", CONTROLLER, f"--replicas={replicas}")
-            got = read_replicas(cx) if r.rc == 0 else None
-            ok = r.rc == 0 and got == replicas
+            try:
+                r = cx.kubectl("scale", CONTROLLER, f"--replicas={replicas}", timeout=t)
+                got = read_replicas(cx, timeout=t) if r.rc == 0 else None
+                ok = r.rc == 0 and got == replicas
+                why = "" if ok else (first_line(r.err) if r.rc != 0
+                                     else f"replicas read back as {got!r}")
+            except Exception as e:  # noqa: BLE001 -- an attempt must never escape
+                ok, why = False, f"{type(e).__name__}: {e}"
             if ok:
                 break
-            why = first_line(r.err) if r.rc != 0 else f"replicas read back as {got!r}"
             if tried < RESTORE_ATTEMPTS:
                 cx.sleep(RESTORE_BACKOFF_S * tried)
-    cx.sink.write("chaos", action="controller_scaled", replicas=replicas, ok=ok, attempts=tried)
-    cx.safety["controller_restored"] = criterion(
-        "controller_restored", ok, {"replicas": replicas, "attempts": tried, "error": why or None},
-        "lab-controller scaled back to its replicas and read back")
-    if not ok:
-        say(f"THE CONTROLLER IS STILL SCALED DOWN ({why}): kubectl --context "
-            f"{cx.target.context} -n {cx.target.namespace} scale {CONTROLLER} "
-            f"--replicas={replicas}")
+        cx.safety["controller_restored"] = criterion(
+            "controller_restored", ok,
+            {"replicas": replicas, "attempts": tried, "error": why or None},
+            "lab-controller scaled back to its replicas and read back")
+        if ok:
+            try:
+                (cx.out / CONTROLLER_PENDING).unlink(missing_ok=True)
+            except OSError as e:  # it stays: a later run refuses, the safe way to be wrong
+                say(f"could not remove {cx.out / CONTROLLER_PENDING}: {e}")
+        else:
+            say(f"THE CONTROLLER IS STILL SCALED DOWN ({why}): kubectl --context "
+                f"{cx.target.context} -n {cx.target.namespace} scale {CONTROLLER} "
+                f"--replicas={replicas}; then delete {cx.out / CONTROLLER_PENDING}")
+        _note(cx, "chaos", action="controller_scaled", replicas=replicas, ok=ok, attempts=tried)
 
 
 def h5_uncooperative(cx: Ctx) -> int:
@@ -2070,9 +2168,10 @@ def h5_uncooperative(cx: Ctx) -> int:
             return v
 
         replicas = retrying(cx, "reading the controller's replicas", replicas_now)
+        mark_controller_down(cx, replicas)  # before the change: a dead runner leaves it behind
         say(f"scaling the controller to 0; if this runner dies, restore it with: kubectl "
             f"--context {cx.target.context} -n {cx.target.namespace} scale {CONTROLLER} "
-            f"--replicas={replicas}")
+            f"--replicas={replicas}, then delete {cx.out / CONTROLLER_PENDING}")
         try:
             r = cx.kubectl("scale", CONTROLLER, "--replicas=0")
             cx.sink.write("chaos", action="controller_scaled", replicas=0, rc=r.rc)
@@ -2161,6 +2260,11 @@ def main(argv: Sequence[str] | None = None, *, run: Run = real_run,
         say(f"refusing: {e}")
         return REFUSED
     say(f"target: context {target.context} ({target.host}), namespace {target.namespace}")
+    try:
+        refuse_if_controller_down(Path(args.out).resolve(), target)
+    except Refused as e:
+        say(f"refusing: {e}")
+        return REFUSED
     # SIGTERM and SIGHUP (a closed terminal) end a run the way Ctrl-C does: through its cleanup.
     main_thread = threading.current_thread() is threading.main_thread()
     old = ({sig: signal.signal(sig, _as_interrupt) for sig in (signal.SIGTERM, signal.SIGHUP)}
@@ -2191,10 +2295,14 @@ def _as_interrupt(signum: int, frame: Any) -> None:
 
 def _aborted(cx: Ctx, error: BaseException, rc: int) -> int:
     """A run that did not reach its end: run a schedule restore an interrupt kept from starting
-    (one that ran and failed is not repeated: its criterion and the exit code say so), then -- once the scenario acted -- write its summary (the error, and
-    whatever its samples can still be judged on). 4 outranks every other code."""
+    (one that ran and failed is not repeated: its criterion and the exit code say so), then --
+    once the scenario acted -- write its summary (the error, and whatever its samples can still
+    be judged on). 4 outranks every other code; a signal held through that restore makes it 130."""
     if cx.guard is not None and not cx.guard.attempted:
-        cx.guard.restore()
+        try:
+            cx.guard.restore()
+        except KeyboardInterrupt:  # held through the restore, re-raised at its end
+            rc = INTERRUPTED
     if cx.acted:
         try:
             cx.abort(error)

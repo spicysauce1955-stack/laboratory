@@ -1,5 +1,6 @@
 """Stress fixture for the H100 drill (Tier 3): a small torch model on the GPU that checkpoints
-every N steps and honours the window the ``lab.experiment`` way (as example_checkpoint.py does).
+every ``ckpt_every_s`` seconds and honours the window the ``lab.experiment`` way (as
+example_checkpoint.py does).
 
 Overrides (``key=value``, all optional): steps=1000000 ckpt_every_s=60 hidden=4096 batch=256
 device=cuda uncooperative=0. The lines the stress runner reads (rank 0 only):

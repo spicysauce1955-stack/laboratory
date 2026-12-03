@@ -69,6 +69,7 @@ class FakeWorld:
                  scale_rc: int = 0) -> None:
         self.clock = clock
         self.calls: list[tuple[list[str], str | None]] = []
+        self.timeouts: list[tuple[list[str], float | None]] = []
         self.records = list(records or [])
         self.schedule = json.loads(json.dumps(schedule)) if schedule else None
         self.interrupt_on = interrupt_on
@@ -83,6 +84,7 @@ class FakeWorld:
                  cwd: Path | None = None, stdin: str | None = None,
                  timeout: float | None = None) -> Any:
         self.calls.append((list(cmd), stdin))
+        self.timeouts.append((list(cmd), timeout))
         if self.interrupt_on is not None and self.interrupt_on(cmd):
             raise KeyboardInterrupt
         if cmd[:3] == ["kubectl", "config", "view"]:
@@ -829,7 +831,7 @@ class SignalWorld(FakeWorld):
         return out
 
     def fire(self) -> None:
-        self.seen.append({name: h is signal.SIG_IGN for name, h in handlers().items()})
+        self.seen.append({name: isinstance(h, ocp_stress._Held) for name, h in handlers().items()})
         for sig in self.send:
             os.kill(os.getpid(), sig)
 
@@ -864,9 +866,11 @@ def test_signal_mid_run_ends_through_cleanup_and_restore(sig: signal.Signals, tm
         "completed": False, "schedule_restored": True}
 
 
-def test_restore_ignores_sigint_sigterm_sighup(tmp_path: Path, guarded: None) -> None:
-    """P2: while the schedule is put back, SIGINT, SIGTERM and SIGHUP are all ignored, and the
-    three sent mid-replace neither abort the restore nor end the run."""
+def test_restore_holds_sigint_sigterm_sighup_then_ends_the_run(tmp_path: Path,
+                                                               guarded: None) -> None:
+    """P2, m-5.6: while the schedule is put back, SIGINT, SIGTERM and SIGHUP are held -- noted,
+    not dropped. The three sent mid-replace do not cut the restore short; once it is confirmed the
+    first is re-raised and the run ends as interrupted (130), the outcome already recorded."""
     clock = Clock()
     project(tmp_path)
     world = SignalWorld(clock, match=is_replace, nth=1,
@@ -874,13 +878,13 @@ def test_restore_ignores_sigint_sigterm_sighup(tmp_path: Path, guarded: None) ->
     before = handlers()
     rc = run_main(s1_argv(tmp_path), world, clock)
     assert world.seen == [{"SIGINT": True, "SIGTERM": True, "SIGHUP": True}]
-    assert rc in (0, 1), "the run reached its own end: not interrupted (130), not unrestored (4)"
+    assert rc == 130, "the held signal ends the run after the restore, never silently dropped"
     assert handlers() == before
-    assert world.hits == 1
+    assert world.hits == 1, "one replace: the restore was not cut short or repeated"
     assert_restored(world)
     summary = json.loads((tmp_path / "s1-queue-scale" / "summary.json").read_text())
     ids = {c["id"]: c["pass"] for c in summary["criteria"]}
-    assert ids["schedule_restored"] is True and "completed" not in ids
+    assert ids["schedule_restored"] is True and ids["completed"] is False
 
 
 def test_sighup_during_a_failing_restore(tmp_path: Path, guarded: None) -> None:
@@ -900,3 +904,136 @@ def test_sighup_during_a_failing_restore(tmp_path: Path, guarded: None) -> None:
     summary = json.loads((d / "summary.json").read_text())
     [restored] = [c for c in summary["criteria"] if c["id"] == "schedule_restored"]
     assert restored["pass"] is False and restored["measured"]["attempts"] == 5
+    # The held SIGHUP ended the run once the restore had given up: 4 outranks the 130.
+    assert [c["pass"] for c in summary["criteria"] if c["id"] == "completed"] == [False]
+
+
+def test_restore_outcome_survives_a_failing_samples_file(tmp_path: Path,
+                                                         monkeypatch: pytest.MonkeyPatch,
+                                                         capsys: pytest.CaptureFixture[str]) -> None:
+    """m-5.10: the safety outcome is recorded before anything that can fail after it -- an
+    OSError writing its sample line used to lose the FAIL, the loud message and the exit 4."""
+    clock = Clock()
+    project(tmp_path)
+    real = ocp_stress.Sink.write
+
+    def write(self: Any, kind: str, **fields: Any) -> None:
+        if kind == "schedule_restored":
+            raise OSError(28, "No space left on device")
+        real(self, kind, **fields)
+
+    monkeypatch.setattr(ocp_stress.Sink, "write", write)
+    world = FakeWorld(clock, schedule=SCHEDULE, replace_rc=1)
+    assert run_main(s1_argv(tmp_path), world, clock) == 4
+    summary = json.loads((tmp_path / "s1-queue-scale" / "summary.json").read_text())
+    assert [c["pass"] for c in summary["criteria"] if c["id"] == "schedule_restored"] == [False]
+    assert "SCHEDULE NOT RESTORED" in capsys.readouterr().err
+
+
+def test_kubectl_runs_in_its_own_session(monkeypatch: pytest.MonkeyPatch) -> None:
+    """m-5.6: a terminal's Ctrl-C (or hang-up) goes to the foreground process group; kubectl is
+    kept out of it so it cannot cut a restore's replace or scale short. lab stays in the group:
+    an in-flight submit dies with the run."""
+    import subprocess
+
+    seen: list[tuple[str, bool]] = []
+
+    def fake_run(cmd: list[str], **kw: Any) -> Any:
+        seen.append((cmd[0], bool(kw.get("start_new_session"))))
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(ocp_stress.subprocess, "run", fake_run)
+    ocp_stress.real_run(["kubectl", "--context", "ctx", "get", "pods"])
+    ocp_stress.real_run(["uv", "run", "--no-sync", "lab", "submit"])
+    assert seen == [("kubectl", True), ("uv", False)]
+
+
+def test_masked_time_is_bounded_to_a_few_minutes(tmp_path: Path) -> None:
+    """m-5.6: every kubectl call made while signals are held has a short timeout, so a restore
+    that keeps failing holds them for minutes, not the ~31 (restore) or ~21 (scale-back) before."""
+    clock = Clock()
+    project(tmp_path)
+    world = FakeWorld(clock, schedule=SCHEDULE, replace_rc=1)
+    assert run_main(s1_argv(tmp_path), world, clock) == 4
+    masked = [t for c, t in world.timeouts if c[:1] == ["kubectl"] and (
+        c[5:8] == ["replace", "-f", "-"] or c[5:8] == ["get", "configmap", "lab-schedule"])]
+    assert len(masked) == 6  # the backup's read (not masked), then five refused replaces
+    assert all(t == ocp_stress.MASKED_KUBECTL_TIMEOUT_S for t in masked[1:])
+    worst = ocp_stress.RESTORE_ATTEMPTS * 3 * ocp_stress.MASKED_KUBECTL_TIMEOUT_S + sum(
+        ocp_stress.RESTORE_BACKOFF_S * k for k in range(1, ocp_stress.RESTORE_ATTEMPTS))
+    assert worst <= 5 * 60
+    world2 = FakeWorld(clock, scale_rc=1)
+    cx = make_cx(tmp_path / "b", world2, clock, "h5-uncooperative")
+    ocp_stress.scale_back(cx, "1")
+    scales = [t for c, t in world2.timeouts if c[5:6] == ["scale"] or c[5:7] == [
+        "get", "deploy/lab-controller"]]
+    assert len(scales) == 5 and all(t == ocp_stress.MASKED_KUBECTL_TIMEOUT_S for t in scales)
+
+
+def h5_argv(tmp_path: Path) -> list[str]:
+    return ["--context", "ctx", "--out", str(tmp_path), "--gpu-model", "H100",
+            "h5-uncooperative"]
+
+
+def is_scale_back(cmd: list[str]) -> bool:
+    return cmd[:1] == ["kubectl"] and cmd[5:6] == ["scale"] and cmd[-1] == "--replicas=1"
+
+
+def test_h5_marks_the_scale_down_until_its_scale_back_is_confirmed(
+        tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """m-5.10: H5's scale-to-0 leaves a durable marker under DIR, like the schedule's pending
+    file. A scale-back that never confirms keeps it, and every later run -- any scenario --
+    refuses while it exists, naming the kubectl remedy. A confirmed one removes it."""
+    clock = Clock()
+    project(tmp_path, torch=True)
+    world = FakeWorld(clock, schedule=SCHEDULE, window=drill_window({"H100": 1}), scale_rc=1)
+    assert run_main(h5_argv(tmp_path), world, clock) == 4
+    marker = tmp_path / ocp_stress.CONTROLLER_PENDING
+    assert json.loads(marker.read_text())["replicas"] == "1"
+    capsys.readouterr()
+    for argv in (["preflight"], ["--manage-schedule", "s1-queue-scale"], ["report"],
+                 ["--gpu-model", "H100", "h5-uncooperative"]):
+        later = FakeWorld(clock, schedule=SCHEDULE)
+        rc = run_main(["--context", "ctx", "--out", str(tmp_path), *argv], later, clock)
+        assert rc == 3, argv
+        assert [c for c, _ in later.calls if c[1:3] != ["config", "view"]] == [], argv
+        err = capsys.readouterr().err
+        assert (f"kubectl --context ctx -n {NAMESPACE} scale deploy/lab-controller "
+                "--replicas=1") in err and str(marker) in err
+    marker.unlink()  # the operator put it back by hand
+
+    clock = Clock()  # the drill's window again
+    ok = FakeWorld(clock, schedule=SCHEDULE, window=drill_window({"H100": 1}))
+    assert run_main(h5_argv(tmp_path), ok, clock) != 4
+    assert [c[-1] for c, _ in ok.calls if c[5:6] == ["scale"]] == ["--replicas=0",
+                                                                   "--replicas=1"]
+    assert not marker.exists(), "a confirmed scale-back removes the marker"
+
+
+@pytest.mark.parametrize("scale_rc", [0, 1], ids=["scale-back-ok", "scale-back-fails"])
+def test_signal_mid_scale_back_ends_the_run_after_it(scale_rc: int, tmp_path: Path,
+                                                     guarded: None) -> None:
+    """m-5.6/m-5.10: a SIGTERM while the controller's replicas are put back is held; the
+    outcome is recorded inside the masked block, then the run ends: 130, or 4 if it failed."""
+    clock = Clock()
+    project(tmp_path, torch=True)
+    world = SignalWorld(clock, match=is_scale_back, nth=1, send=[signal.SIGTERM],
+                        schedule=SCHEDULE, window=drill_window({"H100": 1}))
+    if scale_rc:
+        real_kubectl = world.kubectl
+
+        def kubectl(args: list[str], stdin: str | None) -> Any:
+            if args[0] == "scale" and args[-1] == "--replicas=1":
+                return ocp_stress.Result(1, "", "Error from server (Forbidden): scale denied")
+            return real_kubectl(args, stdin)
+
+        world.kubectl = kubectl  # type: ignore[method-assign]
+    before = handlers()
+    rc = run_main(h5_argv(tmp_path), world, clock)
+    assert rc == (4 if scale_rc else 130)
+    assert world.seen == [{"SIGINT": True, "SIGTERM": True, "SIGHUP": True}]
+    assert handlers() == before
+    summary = json.loads((tmp_path / "h5-uncooperative" / "summary.json").read_text())
+    ids = {c["id"]: c["pass"] for c in summary["criteria"]}
+    assert ids["controller_restored"] is (not scale_rc) and ids["completed"] is False
+    assert (tmp_path / ocp_stress.CONTROLLER_PENDING).exists() is bool(scale_rc)
