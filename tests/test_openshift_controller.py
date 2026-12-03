@@ -2307,6 +2307,104 @@ def test_a_passing_create_refusal_keeps_retrying_with_a_reason(
     assert w.rec().state == JobState.running and w.rec().waiting_reason is None
 
 
+# ------------------------------------------------------------------------------ F13: refused client-side
+
+
+def _validation_error() -> Exception:
+    """A call the client refuses before sending it, as kubernetes 37 does: a pydantic
+    ``ValidationError`` (two problems, like the live one: limits and requests)."""
+    from pydantic import BaseModel, StrictStr, ValidationError
+
+    class Resources(BaseModel):
+        limits: dict[str, StrictStr]
+        requests: dict[str, StrictStr]
+
+    try:
+        Resources.model_validate({"limits": {"nvidia.com/gpu": 1},
+                                  "requests": {"nvidia.com/gpu": 1}})
+    except ValidationError as e:
+        return e
+    raise AssertionError("the model accepted an int quantity")
+
+
+REFUSED = ("cannot create the segment Job: the request was invalid: "
+           "limits.`nvidia.com/gpu`: Input should be a valid string (and 1 more)")
+
+
+def test_kube_error_reads_a_client_side_refusal_as_invalid_not_no_answer() -> None:
+    """F13: the client's own refusal had no HTTP status, so it read "no answer" -- a passing
+    condition, retried forever with the job sitting ``queued``. It is a verdict on the request:
+    ``invalid``, with its first problem in one line."""
+    err = kube_mod.kube_error(_validation_error())
+    assert err.status is None and err.invalid is True
+    assert err.message == "limits.`nvidia.com/gpu`: Input should be a valid string (and 1 more)"
+    assert str(err) == f"the request was invalid: {err.message}"
+    for exc in (TypeError("create_namespaced_job() got an unexpected keyword argument 'x'\n.."),
+                ValueError("Invalid value for `name`, must not be `None`")):
+        e = kube_mod.kube_error(exc)
+        assert e.invalid is True and e.status is None
+        assert e.message == str(exc).splitlines()[0]
+    assert kube_mod.kube_error(KeyError("x")).invalid is False  # a bug elsewhere: unchanged
+    assert KubeError(422, "Invalid value").invalid is False
+
+
+class _Status0(Exception):
+    """kubernetes' answer-less ``ApiException(status=0)`` (a TLS or websocket failure)."""
+
+    status = 0
+
+
+def _raised_while_handling(cause: BaseException, exc: BaseException) -> BaseException:
+    try:
+        try:
+            raise cause
+        except BaseException:
+            raise exc  # noqa: B904 — implicit context, as the client's own handlers raise
+    except BaseException as e:  # noqa: BLE001
+        return e
+
+
+def test_kube_error_never_reads_the_network_as_invalid() -> None:
+    """A network failure is "no answer", whatever its class: urllib3 has ValueError subclasses
+    of its own, and a TypeError raised while handling a dropped connection (or the client's
+    answer-less status-0 ApiException) is that failure, not the request's."""
+    urllib3 = pytest.importorskip("urllib3")
+    cases: list[BaseException] = [
+        urllib3.exceptions.LocationValueError("No host specified."),  # a ValueError
+        urllib3.exceptions.ProtocolError("Connection aborted."),
+        urllib3.exceptions.MaxRetryError(None, "/apis/batch/v1", "timed out"),  # type: ignore[arg-type]
+        ConnectionResetError(104, "Connection reset by peer"),
+        TimeoutError("timed out"),
+        json.JSONDecodeError("Expecting value", "<html>", 0),  # a reply, never the request
+        _raised_while_handling(urllib3.exceptions.ProtocolError("aborted"),
+                               TypeError("'NoneType' object is not subscriptable")),
+        _raised_while_handling(ConnectionResetError(104, "reset"), ValueError("I/O on closed")),
+        _raised_while_handling(_Status0("SSLError"), TypeError("decode")),
+    ]
+    for exc in cases:
+        err = kube_mod.kube_error(exc)
+        assert err.invalid is False and err.status is None, repr(exc)
+
+
+def test_a_request_the_client_refuses_fails_the_job_saying_why(w: World) -> None:
+    """F13 (live): the controller's client refused every GPU segment Job (an int quantity) and
+    the job waited forever, "cannot create the segment Job (retrying): no answer:
+    ValidationError". A client-side refusal is definitive (I5's rule): shown at once, and the
+    job fails on the fourth consecutive tick with the problem named."""
+    submit(w.store)
+    w.kube.create_errors[JID] = kube_mod.kube_error(_validation_error())
+    for n in range(3):
+        s = w.tick(OPEN + timedelta(seconds=30 * n))
+        r = w.rec()
+        assert r.state == JobState.queued and w.kube.created == [], n
+        assert r.waiting_reason == REFUSED and r.definitive_sightings == n + 1
+        assert any(JID in e and "the request was invalid" in e for e in s.errors)
+    s = w.tick(OPEN + timedelta(seconds=90))
+    r = w.rec()
+    assert r.state == JobState.failed and s.finished == [JID] and r.end_reason == REFUSED
+    assert r.waiting_reason is None and w.kube.created == []
+
+
 # ------------------------------------------------------------------------------ M7: lost uploads
 
 

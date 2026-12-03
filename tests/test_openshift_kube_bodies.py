@@ -328,6 +328,80 @@ def test_the_laptops_cancel_mark_passes_the_client(api: Any, wire: Wire) -> None
     assert datetime.fromisoformat(sent_json(wire.sent[0])["data"][JID].replace("Z", "+00:00"))
 
 
+def _int_quantities(manifest: dict[str, Any]) -> dict[str, Any]:
+    """``manifest`` as the controller rendered it before F13: ``nvidia.com/gpu`` an int."""
+    bad = json.loads(json.dumps(manifest))
+    for c in bad["spec"]["template"]["spec"]["containers"]:
+        for kind in ("requests", "limits"):
+            if "nvidia.com/gpu" in c["resources"][kind]:
+                c["resources"][kind]["nvidia.com/gpu"] = int(c["resources"][kind]["nvidia.com/gpu"])
+    return bad
+
+
+def _refused_by_this_client(api: Any, wire: Wire) -> kube.KubeError:
+    """The live F13 call: an int quantity through the installed client. Skips on a client that
+    does not validate (it sends the body, and the API server would take it)."""
+    try:
+        kube._RealKubeOps(api, NS).create_job(_int_quantities(SEGMENT_JOBS["gpu"]))
+    except kube.KubeError as e:
+        if _reached(e):
+            pytest.skip("this kubernetes client does not validate calls (< 37)")
+        return e
+    raise AssertionError("the wire stub never answers")
+
+
+def test_a_body_the_client_refuses_is_invalid_not_no_answer(api: Any, wire: Wire) -> None:
+    """F13: on the controller this read "no answer: ValidationError" -- a passing condition,
+    retried forever. The client's refusal is a verdict on the request, named in one line."""
+    err = _refused_by_this_client(api, wire)
+    assert wire.sent == []  # refused before anything was sent
+    assert err.invalid is True and err.status is None
+    assert err.message == ("body.spec.template.spec.containers.0.resources.limits."
+                           "`nvidia.com/gpu`: Input should be a valid string (and 1 more)")
+
+
+def test_the_live_failure_now_fails_the_job_saying_why(
+    api: Any, wire: Wire, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """F13 end to end on the installed client: the controller creating a segment Job the
+    client refuses (rendered the pre-fix way) shows why at once and fails the job on the fourth
+    consecutive tick -- instead of "cannot create the segment Job (retrying): no answer:
+    ValidationError" until the job expired."""
+    from fakes.fake_kube import FakeKube
+
+    from lab.models import JobState
+    from lab.openshift import controller as ctl
+    from lab.openshift.state import VolumeStore
+
+    _refused_by_this_client(api, wire)
+    monkeypatch.setattr(ctl, "segment_job", lambda *a, **kw: _int_quantities(segment_job(*a, **kw)))
+
+    class Cluster(FakeKube):
+        def create_job(self, manifest: dict[str, Any]) -> None:
+            kube._RealKubeOps(api, NS).create_job(manifest)
+
+    store = VolumeStore(tmp_path / "lab-data")
+    store.free_bytes = lambda: 100 << 30  # type: ignore[method-assign]
+    cluster = Cluster(configmaps={"lab-cancel": {}, "lab-schedule": {
+        "tz": "UTC", "windows": "20:00-08:00", "gpu_caps": "H100=4", "grace_s": "600"}})
+    c = ctl.Controller(store, cluster, SETTINGS, release_wait_s=0, release_poll_s=0,
+                       monotonic=lambda: 0.0)
+    store.put_bundle(JID, b"code bundle")
+    store.put_spec(make_spec(gpu=gpus.resolve("H100:1"), expires_at=NOW + timedelta(days=7)))
+    shown = ("cannot create the segment Job: the request was invalid: body.spec.template.spec."
+             "containers.0.resources.limits.`nvidia.com/gpu`: Input should be a valid string "
+             "(and 1 more)")
+    opened = NOW.replace(hour=21)
+    for n in range(3):
+        c.tick(opened + timedelta(seconds=30 * n))
+        r = store.record(JID)
+        assert r.state == JobState.queued and r.waiting_reason == shown, n
+    c.tick(opened + timedelta(seconds=90))
+    r = store.record(JID)
+    assert r.state == JobState.failed and r.end_reason == shown
+    assert wire.sent == []  # nothing was ever sent
+
+
 # ------------------------------------------------------------------ the operator's calls
 
 

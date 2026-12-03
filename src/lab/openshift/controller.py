@@ -20,7 +20,8 @@ A tick:
    is stopped and its job failed with that reason: it would hold its GPUs for nothing until the
    window closes. A segment Job the API server refuses to create says so the same way
    (``cannot create the segment Job: ...``); a definitive refusal (an admission webhook, RBAC, an
-   invalid object) on as many consecutive ticks fails the job, anything passing is retried;
+   invalid object, a request the client itself will not send) on as many consecutive ticks fails
+   the job, anything passing is retried;
 5. deletes ``checkpoint/`` of jobs terminal for longer than ``LAB_OCP_CHECKPOINT_TTL_DAYS``, and
    a finished job's workspace (``venv/`` and ``code/``) once its pods are confirmed gone -- a
    paused job resumes into it, so a job that is not terminal never loses it. Recorded in the job's
@@ -835,17 +836,21 @@ class Controller:
         t.out.started.append(rec.job_id)
 
     def _create_refused(self, rec: JobRecord, exc: KubeError, t: _Tick) -> None:
-        """The API server refused the segment Job (I5). Said at once as ``waiting_reason``
-        (``lab status``), never only in the controller's log. A definitive refusal -- a 4xx but
-        401/408/429 that is not a quota's: an admission webhook, RBAC, an invalid object -- seen
-        on :data:`DEFINITIVE_SIGHTINGS` consecutive ticks (the rule of :meth:`_diagnose`) fails
-        the job with it. Anything else is waited out with the reason shown, uncounted: a 5xx or
-        no answer, throttling, and a quota that is full *now* (the namespace's Job count frees
-        as other Jobs end: failing the job on it would record an outcome that is not true)."""
-        what = (f"{exc.status} {exc.reason}".strip() if exc.status is not None else "no answer")
-        quota = _quota_summary(exc.message)
-        definitive = (exc.status is not None and 400 <= exc.status < 500
-                      and exc.status not in _PASSING_CREATE_4XX and quota is None)
+        """The segment Job was refused (I5). Said at once as ``waiting_reason`` (``lab
+        status``), never only in the controller's log. A definitive refusal -- a 4xx but
+        401/408/429 that is not a quota's: an admission webhook, RBAC, an invalid object; or a
+        request the client itself refused to send (``the request was invalid``, F13) -- seen on
+        :data:`DEFINITIVE_SIGHTINGS` consecutive ticks (the rule of :meth:`_diagnose`) fails the
+        job with it. Anything else is waited out with the reason shown, uncounted: a 5xx or no
+        answer, throttling, and a quota that is full *now* (the namespace's Job count frees as
+        other Jobs end: failing the job on it would record an outcome that is not true)."""
+        if exc.invalid:
+            what = "the request was invalid"
+        else:
+            what = f"{exc.status} {exc.reason}".strip() if exc.status is not None else "no answer"
+        quota = None if exc.invalid else _quota_summary(exc.message)
+        definitive = exc.invalid or (exc.status is not None and 400 <= exc.status < 500
+                                     and exc.status not in _PASSING_CREATE_4XX and quota is None)
         text = f"{CREATE_REFUSED}: {what}: {exc.message}"
         t.out.errors.append(f"{rec.job_id}: {text}")
         t.create_refused.add(rec.job_id)

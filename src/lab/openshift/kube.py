@@ -3,9 +3,10 @@
 This is the only module that touches the ``kubernetes`` client, and it imports it **inside
 function bodies**, so everything else (and this module) imports without the ``openshift`` extra.
 The controller sees plain values (:class:`KJob`, :class:`KPod`) and one exception type
-(:class:`KubeError`, carrying the HTTP status or ``None`` for "no answer"). Tests use an in-memory
-implementation (``tests/fakes/fake_kube.py``); ``tests/conftest.py`` refuses
-:func:`real_kube_ops` and :func:`api_client`, so no test reaches a real cluster by omission.
+(:class:`KubeError`, carrying the HTTP status, or ``None`` for "no answer" -- or, ``invalid``, for
+a request the client refused to send). Tests use an in-memory implementation
+(``tests/fakes/fake_kube.py``); ``tests/conftest.py`` refuses :func:`real_kube_ops` and
+:func:`api_client`, so no test reaches a real cluster by omission.
 
 The pure mapping helpers (:func:`job_phase`, :func:`kjob_from`, :func:`pod_phase`,
 :func:`kube_error`, :func:`record_from_log`) read the client's objects by attribute only and are
@@ -40,14 +41,19 @@ CANCEL_CONFIGMAP = "lab-cancel"
 
 
 class KubeError(Exception):
-    """An API call failed. ``status`` is the HTTP status, ``None`` when there was no answer;
-    ``reason`` the HTTP reason phrase when there was one (``Forbidden``)."""
+    """An API call failed. ``status`` is the HTTP status, ``None`` when there was none: no
+    answer -- or, with ``invalid``, a request the client itself refused to send (kubernetes >= 37
+    validates every call's arguments first), which no retry will change. ``reason`` is the HTTP
+    reason phrase when there was one (``Forbidden``)."""
 
-    def __init__(self, status: int | None, message: str, *, reason: str = "") -> None:
-        super().__init__(message if status is None else f"HTTP {status}: {message}")
+    def __init__(self, status: int | None, message: str, *, reason: str = "",
+                 invalid: bool = False) -> None:
+        super().__init__(f"the request was invalid: {message}" if invalid
+                         else message if status is None else f"HTTP {status}: {message}")
         self.status = status
         self.message = message
         self.reason = reason
+        self.invalid = invalid
 
 
 class CancelMarkError(KubeError):
@@ -210,10 +216,70 @@ def kjob_from(obj: Any) -> KJob | None:
                 str(uid) if uid else None)
 
 
+#: Where an exception means the request went out (or tried to): the HTTP stack under the client,
+#: and the JSON of a reply. Never the request's own fault.
+_NOT_THE_REQUEST = frozenset({"urllib3", "http", "ssl", "socket", "requests", "websocket",
+                              "aiohttp", "json"})
+
+
+def _chain(exc: BaseException) -> list[BaseException]:
+    """``exc`` and what it was raised from or while handling, outermost first."""
+    out: list[BaseException] = []
+    cur: BaseException | None = exc
+    while cur is not None and len(out) < 16 and all(cur is not e for e in out):
+        out.append(cur)
+        cur = cur.__cause__ or cur.__context__
+    return out
+
+
+def refused_by_client(exc: BaseException) -> bool:
+    """Whether the client refused to send the request at all: kubernetes >= 37 validates every
+    call's arguments (a pydantic ``ValidationError``, which is a ``ValueError``), and a
+    ``TypeError``/``ValueError`` of the client's own code (an argument it cannot take) is the
+    same verdict. Never anything of -- or raised while handling -- the network stack or an API
+    answer (an ``OSError``, a module of :data:`_NOT_THE_REQUEST`, anything carrying an HTTP
+    ``status``, the client's answer-less ``status=0`` included): urllib3 has ``ValueError``
+    subclasses of its own, and those are "no answer"."""
+    if not isinstance(exc, (TypeError, ValueError)):
+        return False
+    for e in _chain(exc):
+        if isinstance(e, OSError) or getattr(e, "status", None) is not None:
+            return False
+        if type(e).__module__.split(".")[0] in _NOT_THE_REQUEST:
+            return False
+    return True
+
+
+def _refusal_text(exc: BaseException) -> str:
+    """A client-side refusal in one line: a pydantic error's first problem as ``location:
+    message`` (``body.spec.template.spec.containers.0.resources.limits.`nvidia.com/gpu`: Input
+    should be a valid string``), with how many more; else the exception's first line."""
+    errors = getattr(exc, "errors", None)
+    found: list[Any] = []
+    if callable(errors):
+        try:
+            found = list(errors())
+        except Exception:  # noqa: BLE001 — not pydantic's after all: its text, below
+            found = []
+    if found and isinstance(found[0], dict):
+        first = found[0]
+        loc = ".".join(f"`{p}`" if isinstance(p, str) and "." in p else str(p)
+                       for p in first.get("loc") or ())
+        msg = str(first.get("msg") or type(exc).__name__)
+        more = f" (and {len(found) - 1} more)" if len(found) > 1 else ""
+        return f"{loc}: {msg}{more}" if loc else f"{msg}{more}"
+    lines = str(exc).strip().splitlines()
+    return lines[0] if lines else type(exc).__name__
+
+
 def kube_error(exc: BaseException) -> KubeError:
-    """Any client exception -> :class:`KubeError` (HTTP status when there was one)."""
+    """Any client exception -> :class:`KubeError`: the HTTP status when there was one;
+    ``invalid`` when the client refused to send the request (:func:`refused_by_client` --
+    definitive, never "no answer"); else no answer."""
     if isinstance(exc, KubeError):
         return exc
+    if refused_by_client(exc):
+        return KubeError(None, _refusal_text(exc)[:500], invalid=True)
     status = getattr(exc, "status", None)
     code = status if isinstance(status, int) and status > 0 else None
     raw_reason = getattr(exc, "reason", None)
