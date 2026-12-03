@@ -84,8 +84,8 @@ def test_soak_mixed_behaviors(tmp_path: Path) -> None:
 def test_soak_with_faults(tmp_path: Path) -> None:
     """The fault rates (API errors 5 %, lost create replies 10 %, records 2 reads stale), the
     controller restarted one tick before and one after a ``close - grace``, its clock stepped
-    300 s back one tick after a later ``close - grace`` (to before it), and one job whose deletes are
-    refused: its release is ``failed`` with a ``LabGpuReleaseUnconfirmed`` Event -- the only
+    300 s back one tick after a later ``close - grace`` (to before it), and one job whose deletes
+    are refused: its release is ``failed`` with a ``LabGpuReleaseUnconfirmed`` Event -- the only
     alarm -- and nothing else is a violation."""
     stop = SOAK_START + timedelta(hours=8, minutes=50)  # the second window's close - grace
     step_at = SOAK_START + timedelta(hours=20, minutes=50) + TICK

@@ -2,63 +2,149 @@
 seeded soak on the simulated cluster (``tests/fakes/ocp_sim.py``). A failure prints its seed, its
 first 10 violations and the one command that replays it.
 
-Size: **20 seeds x 5 sim days x 200 jobs**, plus one job whose deletes are refused, with every
+Size: **20 seeds x 6 sim days x 200 jobs**, plus one job whose deletes are refused, with every
 fault kind at once (:func:`~fakes.ocp_sim.soak_faults`): API errors 5 %, lost create replies 10 %,
 records 2 reads stale, a controller restart one tick before and one after every
 ``close - grace``, and a 300 s clock step back each sim day.
 
 The target was 7 sim days. At 7, the draft harness measured 116-127 s a seed at load ~3, about
-40 min for all 20. So the days were cut, keeping the seeds and both DST crossings. 6 days would
-take about 27 min on an idle machine (its first 7 seeds took 1.15x their 5-day time), which leaves
-no room for a loaded one. So the soak runs 5 days, the floor.
+40 min for all 20. So the days were cut to 6, keeping the seeds and both DST crossings.
 
-Measured at this size (2026-12-03, one core, load ~1): 52-92 s per seed (compressed 68-81 s,
-berlin-week 52-62 s, new-york 72-92 s), 23 min 20 s for all 20, peak RSS 84 MiB.
+Measured at this size, with the floors below in place (2026-12-03, one core, the machine
+otherwise idle): 57-112 s per seed (compressed 83-100 s, berlin-week 57-67 s, new-york 88-112 s),
+27 min 26 s for all 20, peak RSS 85 MiB. 5 days took 23 min 20 s.
 
-Seeds rotate over three schedules, so the soak also covers two models and both DST changes. Every
-berlin-week and new-york seed starts segments after its change (9-42 per seed), and in all but
-one (seed 11) pods run across the change itself."""
+No violation is not enough. A soak in which nothing starts has none either, because every job
+just expires. So each seed must also clear floors on what it exercised (:func:`missed_floors`):
+- every restart and clock step applied, and the API errors and lost replies fired;
+- segments run for every model, and most cooperative jobs succeed;
+- the refused delete is really tried;
+- on the two DST schedules, segments start inside the open stretch the change falls in, and
+  after it.
+
+Seeds rotate over three schedules, so the soak also covers two models and both DST changes."""
 
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from pathlib import Path
 
 import pytest
-from fakes.ocp_sim import COMPRESSED, SOAK_START, explain, run_soak, soak_faults
+from fakes.ocp_sim import (
+    COMPRESSED,
+    SOAK_START,
+    SimCluster,
+    explain,
+    open_stretches,
+    soak,
+    soak_faults,
+)
+
+from lab.models import JobState
+from lab.openshift.controller import UNCONFIRMED_EVENT
 
 pytestmark = pytest.mark.stress
 
-LONG_DAYS = 5
+LONG_DAYS = 6
 LONG_JOBS = 200
 LONG_SEEDS = range(20)
-#: (name, schedule, start): seed ``s`` soaks ``LONG_SCHEDULES[s % 3]``.
-LONG_SCHEDULES: list[tuple[str, dict[str, str], datetime]] = [
-    # Four 3-hour windows a day: 20 closes in 5 days, so 40 restarts.
-    ("compressed", COMPRESSED, SOAK_START),
+#: (name, schedule, start, its DST change or None): seed ``s`` soaks ``LONG_SCHEDULES[s % 3]``.
+LONG_SCHEDULES: list[tuple[str, dict[str, str], datetime, datetime | None]] = [
+    # Four 3-hour windows a day: 24 closes in 6 days, so 48 restarts.
+    ("compressed", COMPRESSED, SOAK_START, None),
     # Weeknights and the whole weekend, two models. It starts on a Friday inside Thursday's
     # night, so a weeknight close comes first, then the weekend stretch (Fri 20:00 CEST to
-    # Mon 00:00 CET, 53 h). The 2026-10-25 fall-back lies inside that stretch, and the jobs'
-    # last expiry (10-25 18:00 UTC) is after it.
+    # Mon 00:00 CET, 53 h). The 2026-10-25 fall-back (01:00 UTC) lies inside that stretch, and
+    # the jobs' last expiry (10-26 18:00 UTC) is after it.
     ("berlin-week", {"tz": "Europe/Berlin", "windows": "mon-fri 20:00-08:00, sat,sun 00:00-24:00",
                      "gpu_caps": "H100=4,A100=2", "grace_s": "600"},
-     datetime(2026, 10, 23, tzinfo=UTC)),
+     datetime(2026, 10, 23, tzinfo=UTC), datetime(2026, 10, 25, 1, tzinfo=UTC)),
     # Three short windows a day and a 300 s grace, across the 2027-03-14 US spring-forward
-    # (inside the 01:00-05:00 window: 3 h that night).
+    # (07:00 UTC, inside the 01:00-05:00 window: 3 h that night).
     ("new-york", {"tz": "America/New_York", "windows": "01:00-05:00, 09:00-12:00, 17:00-21:00",
                   "gpu_caps": "H100=3", "grace_s": "300"},
-     datetime(2027, 3, 10, tzinfo=UTC)),
+     datetime(2027, 3, 10, tzinfo=UTC), datetime(2027, 3, 14, 7, tzinfo=UTC)),
 ]
+
+#: What every seed must have exercised, besides having no violation. A soak that starts nothing,
+#: starves a model, never fires a fault or never crosses its DST change has no violation either
+#: (its jobs just expire, which is a correct outcome), so these floors are what catch it. Each is
+#: cleared with margin by every seed; the lowest seen over all 20 seeds at 5 and at 6 sim days
+#: (2026-12-03) is in brackets.
+MIN_API_ERRORS = 1000  # simulated API errors raised (2099)
+MIN_LOST_REPLIES = 3  # creates whose reply was lost, so the Job had to be adopted (9)
+MIN_SEGMENTS_PER_MODEL = 20  # segment Jobs created, for each model in the caps (76)
+MIN_COOPERATIVE_SUCCEEDED = 0.5  # share of the cooperative jobs nobody cancelled (0.703)
+MIN_DST_STRETCH_SEGMENTS = 3  # created in the open stretch the change falls in (6)
+MIN_DST_AFTER_SEGMENTS = 5  # created after the change (11)
+
+
+def missed_floors(sim: SimCluster, change: datetime | None) -> list[str]:
+    """The floors a soak fell under: besides the ``MIN_*`` above, every scheduled restart and
+    clock step applied, and each refused-delete job finished with a ``failed`` release and an
+    alarm (so its deletes were really tried)."""
+    out: list[str] = []
+
+    def need(ok: bool, what: str) -> None:
+        if not ok:
+            out.append(what)
+
+    faults = sim.faults
+    need(sim.restarts == len(faults.restart_at) > 0,
+         f"{sim.restarts} of {len(faults.restart_at)} controller restarts")
+    need(sim.clock_steps == len(faults.clock_steps) > 0,
+         f"{sim.clock_steps} of {len(faults.clock_steps)} clock steps")
+    need(sim.kube.api_errors >= MIN_API_ERRORS,
+         f"{sim.kube.api_errors} API errors (< {MIN_API_ERRORS})")
+    need(sim.kube.lost_replies >= MIN_LOST_REPLIES,
+         f"{sim.kube.lost_replies} lost create replies (< {MIN_LOST_REPLIES})")
+    per_model = {model: 0 for model, cap in sim.caps.items() if cap > 0}
+    for job in sim.jobs.values():
+        per_model[job.model] = per_model.get(job.model, 0) + len(job.segments)
+    for model, n in sorted(per_model.items()):
+        need(n >= MIN_SEGMENTS_PER_MODEL, f"{n} {model} segments (< {MIN_SEGMENTS_PER_MODEL})")
+    cooperative = [jid for jid, job in sim.jobs.items() if job.behavior.kind == "cooperative"
+                   and job.cancelled_at is None and jid not in faults.delete_refusals]
+    succeeded = sum(sim.store.record(jid).state == JobState.succeeded for jid in cooperative)
+    need(bool(cooperative) and succeeded >= MIN_COOPERATIVE_SUCCEEDED * len(cooperative),
+         f"{succeeded} of {len(cooperative)} uncancelled cooperative jobs succeeded "
+         f"(< {MIN_COOPERATIVE_SUCCEEDED:.0%})")
+    for jid in sorted(faults.delete_refusals):
+        rec, names = sim.store.record(jid), set(sim.jobs[jid].segments.values())
+        alarms = sum(1 for name, reason, _ in sim.kube.events
+                     if name in names and reason == UNCONFIRMED_EVENT)
+        releases = [g.outcome for g in rec.gpu_release]
+        need(rec.state == JobState.succeeded and releases == ["failed"] and alarms > 0,
+             f"refused-delete job {jid}: {rec.state.value}, releases {releases}, "
+             f"{alarms} {UNCONFIRMED_EVENT}")
+    if change is not None:
+        created = [at for job in sim.jobs.values() for at in job.created.values()]
+        stretch = next(((o, c) for o, c in open_stretches(sim.schedule, change, change)
+                        if o <= change < c), None)
+        inside = 0 if stretch is None else sum(stretch[0] <= at < stretch[1] for at in created)
+        after = sum(at >= change for at in created)
+        need(inside >= MIN_DST_STRETCH_SEGMENTS,
+             f"{inside} segments created in the open stretch of the {change.isoformat()} DST "
+             f"change (< {MIN_DST_STRETCH_SEGMENTS})")
+        need(after >= MIN_DST_AFTER_SEGMENTS,
+             f"{after} segments created after the {change.isoformat()} DST change "
+             f"(< {MIN_DST_AFTER_SEGMENTS})")
+    return out
 
 
 @pytest.mark.parametrize("seed", LONG_SEEDS)
-def test_long_soak(seed: int) -> None:
+def test_long_soak(seed: int, tmp_path: Path) -> None:
     which = seed % len(LONG_SCHEDULES)
-    name, schedule, start = LONG_SCHEDULES[which]
+    name, schedule, start, change = LONG_SCHEDULES[which]
     faults = soak_faults(seed, schedule=schedule, days=LONG_DAYS, start=start)
-    found = run_soak(seed, days=LONG_DAYS, jobs=LONG_JOBS, faults=faults, schedule=schedule,
-                     start=start, refused=1)
+    sim = soak(seed, tmp_path, days=LONG_DAYS, jobs=LONG_JOBS, faults=faults, schedule=schedule,
+               start=start, refused=1)
     replay = (f"uv run pytest -m stress 'tests/test_openshift_stress.py::test_long_soak[{seed}]'"
-              f" -- i.e. run_soak({seed}, days={LONG_DAYS}, jobs={LONG_JOBS}, faults=soak_faults("
+              f" -- i.e. soak({seed}, root, days={LONG_DAYS}, jobs={LONG_JOBS}, faults=soak_faults("
               f"{seed}, schedule=S, days={LONG_DAYS}, start=T), schedule=S, start=T, refused=1)"
-              f" with _, S, T = LONG_SCHEDULES[{which}] ({name})")
+              f" with _, S, T, _ = LONG_SCHEDULES[{which}] ({name})")
+    found = sim.violations + sim.final_violations()
     assert found == [], explain(seed, found, replay=replay)
+    missed = missed_floors(sim, change)
+    assert missed == [], "\n  ".join(
+        [f"seed {seed} ({name}) exercised too little; replay: {replay}", *missed])

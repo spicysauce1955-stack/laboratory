@@ -46,7 +46,7 @@ Violations: **none**.
 
 ### Long soak (`tests/test_openshift_stress.py`, `-m stress`)
 
-**Size: 20 seeds x 5 sim days x 200 jobs**, plus one job per seed whose deletes are refused.
+**Size: 20 seeds x 6 sim days x 200 jobs**, plus one job per seed whose deletes are refused.
 Every fault kind runs at once (`soak_faults`):
 - the CI fault rates;
 - a controller restart one tick before and one tick after every `close - grace`;
@@ -57,39 +57,69 @@ queued or running. Seeds rotate over three schedules:
 
 | Schedule | What it is | Starts |
 |---|---|---|
-| compressed | UTC, four 3-h windows a day, `H100=4`, grace 600. This gives 20 closes, so 40 restarts. | Mon 2026-12-07 |
-| berlin-week | Europe/Berlin, `mon-fri 20:00-08:00, sat,sun 00:00-24:00`, `H100=4,A100=2`, grace 600. The 2026-10-25 fall-back falls inside the 53-h weekend stretch. | Fri 2026-10-23 |
-| new-york | America/New_York, `01:00-05:00, 09:00-12:00, 17:00-21:00`, `H100=3`, grace 300. The 2027-03-14 spring-forward falls inside the 01:00-05:00 window. | Wed 2027-03-10 |
+| compressed | UTC, four 3-h windows a day, `H100=4`, grace 600. This gives 24 closes, so 48 restarts. | Mon 2026-12-07 |
+| berlin-week | Europe/Berlin, `mon-fri 20:00-08:00, sat,sun 00:00-24:00`, `H100=4,A100=2`, grace 600. The 2026-10-25 fall-back (01:00 UTC) falls inside the 53-h weekend stretch. | Fri 2026-10-23 |
+| new-york | America/New_York, `01:00-05:00, 09:00-12:00, 17:00-21:00`, `H100=3`, grace 300. The 2027-03-14 spring-forward (07:00 UTC) falls inside the 01:00-05:00 window. | Wed 2027-03-10 |
 
-**DST coverage.** Every berlin-week and new-york seed starts segments after its change (9-42 per
-seed). In all but one (new-york seed 11), pods also run across the change itself.
+**Floors.** A seed passes only if it has no violation *and* it clears every floor on what it
+exercised (`missed_floors`). No violation alone proves nothing. A controller that starts nothing
+has no violation either, because every job just expires, which is a correct outcome.
+
+The draft long soak had exactly this hole. Every A100 job in the berlin-week soak expired
+unrun, and the run still passed. The floors and their margins:
+
+| Floor | Value | Lowest seen, all 20 seeds at 6 days (and at 5) | Catches |
+|---|---|---|---|
+| controller restarts applied | all scheduled (> 0) | exact every seed (48 / 8 / 36) | a restart fault that never fires |
+| clock steps applied | all scheduled (> 0) | exact every seed (12: six back, six undone) | a clock fault that never fires |
+| API errors raised | ≥ 1000 | 2577 (2099) | an API-error injector that never fires |
+| create replies lost | ≥ 3 | 10 (9) | lost replies that never fire |
+| segment Jobs per model in the caps | ≥ 20 | 77 A100 / 84 H100 (76) | a controller that starts nothing, or starves a model |
+| uncancelled cooperative jobs `succeeded` | ≥ 50 % | 70.8 % (70.3 %) | starts nothing, or starves a model |
+| refused-delete job | `succeeded`, releases `["failed"]`, ≥ 1 `LabGpuReleaseUnconfirmed` | every seed | a refused delete never tried |
+| DST: segments created in the open stretch the change falls in | ≥ 3 | 6 (8) | a soak that does not cross its change |
+| DST: segments created after the change | ≥ 5 | 32 (11) | a soak that does not cross its change |
+
+**Each floor fires on a real regression.** Each was checked by injecting the regression in a
+scratch run only (not committed), on the committed seeds at 6 days:
+
+| Injected regression | Violations | Floors missed |
+|---|---|---|
+| none (seeds 1 and 2) | 0 | none |
+| the controller starts no segment (seed 1) | 0 | lost replies, both models' segments, cooperative share, refused job, both DST floors |
+| the controller never starts an A100 segment (seed 1) | 0 | A100 segments (0), cooperative share (37 of 90) |
+| the soak's faults dropped (seed 0) | 0 | restarts, clock steps, API errors, lost replies |
+| the API-error injector and lost replies broken (seed 0) | 0 | API errors, lost replies |
+| restarts never applied (seed 0) | 0 | restarts (0 of 48) |
+| no DST crossing: berlin from 10-18, new-york from 03-04 (seeds 1 and 2) | 0 | both DST floors (0 and 0) |
+
+Every row has 0 violations. None of these regressions would have failed the long soak before the
+floors.
 
 **Run:** `pytest -m stress tests/test_openshift_stress.py -k long_soak`, measured 2026-12-03 on
-one core with load ~1.
-- **Result: 20 passed, 0 violations.**
-- **Wall clock: 23 min 20 s for all 20.**
-- Peak RSS: 84 MiB.
+one core, the machine otherwise idle, with the floors in place.
+- **Result: 20 passed: 0 violations, every floor cleared.**
+- **Wall clock: 27 min 26 s for all 20.**
+- Peak RSS: 85 MiB.
 
 Per seed:
 
 | Schedule | Seeds | Per seed |
 |---|---|---|
-| compressed | 0, 3, 6, 9, 12, 15, 18 | 68-81 s |
-| berlin-week | 1, 4, 7, 10, 13, 16, 19 | 52-62 s |
-| new-york | 2, 5, 8, 11, 14, 17 | 72-92 s |
-| **all seeds** | | **52-92 s (mean 70 s)** |
+| compressed | 0, 3, 6, 9, 12, 15, 18 | 83-100 s |
+| berlin-week | 1, 4, 7, 10, 13, 16, 19 | 57-67 s |
+| new-york | 2, 5, 8, 11, 14, 17 | 88-112 s |
+| **all seeds** | | **57-112 s (mean 82 s)** |
 
-**Why 5 days.** The target was 7 sim days with a budget of about 30 min. At 7 days the first
-draft of the harness took 116-127 s a seed at load ~3, about 40 min for all 20. 6 days would take
-about 27 min on an idle machine (its first 7 seeds took 1.15x their 5-day time), with no room
-left for a loaded one. So the days were cut to the floor of 5, keeping all 20 seeds and both DST
-crossings.
+**Why 6 days.** The target was 7 sim days with a budget of 30 min. At 7 days the first draft of
+the harness took 116-127 s a seed at load ~3, about 40 min for all 20. 6 days measured
+27 min 26 s, as above, so the soak runs 6. For comparison, 5 days measured 23 min 20 s.
 
-**Violations: none.** That covers this run and every other run of the soaks on the final harness.
-These included:
-- a second full 20-seed run at 5 days, before a memory fix (the soak logic was unchanged);
-- a parallel coverage run of the 13 DST seeds;
-- the 6-day partial run.
+**Violations: none**, in this run or in any earlier one:
+- two full 20-seed runs at 5 days, one before the `FakeKube` memory fix and one after it;
+- a run of all 20 seeds at both 5 and 6 days in parallel processes, to collect the floor
+  statistics;
+- a 6-day run stopped after 7 seeds.
 
 ### Observations (not violations)
 
@@ -122,5 +152,6 @@ These included:
 3. **A test-fake memory bug was fixed.** `FakeKube` raised its stored `*_error` instance each time
    it was called. Every raise chained its frames onto that one instance's traceback. The
    controller retries a refused delete every tick, so each tick's records and specs stayed alive:
-   peak RSS reached 6.5 GiB over the 20 seeds. Each raise now starts a fresh traceback, and the
-   peak is 84 MiB. The product is not affected: the real client raises a new exception each time.
+   peak RSS reached 6.5 GiB over the 20 seeds at 5 days. Each raise now starts a fresh traceback,
+   and the peak is 84 MiB at 5 days and 85 MiB at 6. The product is not affected: the real client
+   raises a new exception each time.

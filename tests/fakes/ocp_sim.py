@@ -416,6 +416,7 @@ class SimCluster:
         self.violations: list[Violation] = []
         self.jobs: dict[str, SimJob] = {}
         self.restarts = 0
+        self.clock_steps = 0  # Faults.clock_steps applied so far
         self.store = SimStore(root / "lab-data", self)
         self.kube = SimKube(configmaps={"lab-schedule": dict(schedule), "lab-cancel": {}})
         self.kube.sim = self
@@ -501,6 +502,7 @@ class SimCluster:
             self.restarts += 1
         while self._steps and self._steps[0][0] <= self.now:
             self._offset += self._steps.pop(0)[1]
+            self.clock_steps += 1
         self._tick_true, self._tick_mono = self.now, self._mono
         self._tick_ctl = self.now + timedelta(seconds=self._offset)
         self.kube.failed_reads = set()
