@@ -92,6 +92,11 @@ upgrade note.
   again and set `outputs_fetched_at` (at most once per quiet window; above 200 MiB of new or
   changed files they only say to run `lab fetch`). `OpenShiftRuntime.controller_record_gone_at`
   (additive) records that the controller no longer has the job's record; it is not asked again.
+  A segment killed by the kernel's OOM killer ends `failed` with `end_reason` "out of memory:
+  segment N was OOM-killed at its <limit> memory limit -- raise --memory (...)" and exit code
+  137 (was "pod lost: failed" or "exit code 137"); another pod end without a record names its
+  reason (`pod lost: failed (Error, exit 2)`). The wrapper's segment record gains `oom_killed`
+  (additive; only true on the cgroup's own OOM-kill count).
   The controller's `GET /v1/jobs/{id}/metrics` answers in pages (`max_points`, default 5000,
   at most 20000; `offset`), adding `truncated` and, when it is true, `next_offset` and
   `next_since_step`; the laptop's client follows them, so `lab metrics`' output is unchanged. An

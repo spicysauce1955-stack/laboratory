@@ -34,7 +34,7 @@ from lab.openshift import wrapper
 JOB_ID = "20261202-120000-a1b2c3"
 RECORD_KEYS = {
     "segment", "started_at", "entry_started_at", "ended_at", "outcome", "exit_code",
-    "saved_checkpoint", "checkpoint_bytes", "run_seconds", "disk_full",
+    "saved_checkpoint", "checkpoint_bytes", "run_seconds", "disk_full", "oom_killed",
 }
 
 FAKE_UV = """#!/bin/sh
@@ -650,3 +650,63 @@ def test_record_also_printed_to_stdout(
     assert json.loads(file_line)["segment"] == 1
     assert not any("record:" in line for line in
                    (job_dir(tmp_path) / "logs.txt").read_text().splitlines())  # pod log only
+
+
+# ------------------------------------------------------------------------------ F12: OOM kills
+
+
+def _oom_counter(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, start: int | None) -> Path:
+    """A stand-in for the container's cgroup v2 ``memory.events`` (``None``: it does not exist,
+    as on a node that exposes no cgroup counters)."""
+    events = tmp_path / "memory.events"
+    if start is not None:
+        events.write_text(f"low 0\nhigh 0\nmax 4\noom {start}\noom_kill {start}\n")
+    monkeypatch.setattr(wrapper, "OOM_EVENT_FILES", (str(events), str(tmp_path / "nope")))
+    return events
+
+
+def test_an_entrypoint_killed_by_the_oom_killer_is_recorded_as_such(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """F12 item 3: where the kernel kills only the entrypoint (cgroup v1, or no oom.group), the
+    wrapper sees SIGKILL (exit 137) and the cgroup's own ``oom_kill`` counter went up since the
+    segment started: the record says ``oom_killed: true``, and the controller says "out of
+    memory" instead of "exit code 137"."""
+    events = _oom_counter(tmp_path, monkeypatch, 2)
+    run = run_wrapper(tmp_path, command=f"printf 'oom 3\\noom_kill 3\\n' > {events}; kill -KILL $$")
+    rec = last_segment(tmp_path)
+    assert rec["outcome"] == "finished" and rec["exit_code"] == 137 and run.rc != 0
+    assert rec["oom_killed"] is True
+
+
+@pytest.mark.parametrize("start", [None, 3], ids=["no-counter", "counter-unchanged"])
+def test_a_sigkill_without_the_cgroups_evidence_is_never_called_oom(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, start: int | None
+) -> None:
+    """No evidence, no claim: an unreadable counter, or one that did not move (someone else's
+    SIGKILL), leaves ``oom_killed`` false -- the job reads "exit code 137" as before."""
+    _oom_counter(tmp_path, monkeypatch, start)
+    run_wrapper(tmp_path, command="kill -KILL $$")
+    rec = last_segment(tmp_path)
+    assert rec["exit_code"] == 137 and rec["oom_killed"] is False
+
+
+def test_the_cgroup_v1_counter_is_read_too(tmp_path: Path) -> None:
+    v1 = tmp_path / "memory.oom_control"
+    v1.write_text("oom_kill_disable 0\nunder_oom 0\noom_kill 5\n")
+    assert wrapper.oom_kills((str(tmp_path / "absent"), str(v1))) == 5
+    (tmp_path / "garbled").write_text("oom_kill many\n")
+    assert wrapper.oom_kills((str(tmp_path / "garbled"),)) is None
+    assert wrapper.oom_kills(()) is None
+
+
+def test_a_kill_by_the_wrappers_own_stop_is_never_called_oom(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """F12 item 4: the stop first. The wrapper's own SIGKILL at a close is a pause, whatever the
+    counter did meanwhile."""
+    events = _oom_counter(tmp_path, monkeypatch, 0)
+    run_wrapper(tmp_path, command=f"trap '' TERM; printf 'oom_kill 1\\n' > {events}; sleep 30",
+                close_in=4, grace=3)
+    rec = last_segment(tmp_path)
+    assert rec["outcome"] == "paused" and rec["oom_killed"] is False

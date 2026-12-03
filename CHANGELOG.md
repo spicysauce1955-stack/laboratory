@@ -95,6 +95,11 @@ with a **BREAKING** entry and an upgrade note.
   of a terminal job with no Pending/Running pod (awaiting its TTL) is listed under the new
   `openshift_leftovers`,
   cleaned by `--apply` (after the confirmation), and does not make a dry run exit 3.
+- **An OOM-killed segment reads "out of memory", not "pod lost".** The controller reads the pod's
+  terminated reason (`OOMKilled`: "out of memory: segment N was OOM-killed at its <limit> memory
+  limit -- raise --memory", exit 137; any other reason is named in `pod lost: failed (<reason>,
+  exit <code>)`), and where only the entrypoint is killed the wrapper's record carries
+  `oom_killed` from the cgroup's own counter. A window close or cancel still pauses as before.
 - **Windows too short to start anything are called out.** `lab openshift window set` warns (stderr
   and a `warnings` list) for every range shorter than the minimum slice (grace + 10 min), and
   `ocp_schedule` warns when no window in the next 7 days is long enough (live: a 7-minute window

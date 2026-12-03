@@ -219,6 +219,34 @@ def _iso(t: float, timespec: str = "auto") -> str:
     return datetime.fromtimestamp(t, timezone.utc).isoformat(timespec=timespec)
 
 
+#: The container's cgroup OOM-kill counters: cgroup v2 ``memory.events``, then cgroup v1's
+#: ``memory.oom_control`` (whose ``oom_kill`` line newer kernels add). Read in this order.
+OOM_EVENT_FILES: tuple[str, ...] = (
+    "/sys/fs/cgroup/memory.events",
+    "/sys/fs/cgroup/memory/memory.oom_control",
+)
+#: A shell-style status of a process killed by SIGKILL (what the OOM killer sends).
+SIGKILL_STATUS = 128 + int(signal.SIGKILL)
+
+
+def oom_kills(paths: tuple[str, ...]) -> int | None:
+    """The cgroup's ``oom_kill`` counter from the first of ``paths`` that has one; ``None`` when
+    none can be read or parsed -- and then no OOM kill is ever claimed (F12)."""
+    for path in paths:
+        try:
+            text = Path(path).read_text()
+        except OSError:
+            continue
+        for line in text.splitlines():
+            key, _, value = line.partition(" ")
+            if key == "oom_kill":
+                try:
+                    return int(value.strip())
+                except ValueError:
+                    return None
+    return None
+
+
 def _normalize_rc(rc: int) -> int:
     """A shell-style status: killed by signal N reads as 128+N (Popen reports -N)."""
     return 128 - rc if rc < 0 else rc
@@ -291,6 +319,7 @@ class _Segment:
         self.outcome: str | None = None
         self.exit_code: int | None = None
         self.paused_with_save = False  # exited 75 with a non-empty checkpoint/
+        self.oom_killed = False  # SIGKILLed by the kernel's OOM killer, by the cgroup's count
         self.sigterm = sigterm
         self.sigterm_at: float | None = None
         self.stop_begun_at: float | None = None
@@ -410,6 +439,7 @@ class _Segment:
 
     def _run_entrypoint(self, cfg: Config) -> None:
         env = self._entry_env(resume=_holds_a_file(self.checkpoint_dir))
+        oom_before = oom_kills(OOM_EVENT_FILES)
         self.entry_started_at = self.clock()
         if cfg.timeout_remaining_s is not None:
             self.timeout_at = self.entry_started_at + cfg.timeout_remaining_s
@@ -422,6 +452,15 @@ class _Segment:
             return
         rc, self.entry_ended_at = self._wait(child)
         self.exit_code = rc
+        if (rc == SIGKILL_STATUS and child.killed_at is None and not self.timeout_fired
+                and self.stop_begun_at is None and oom_before is not None):
+            # A SIGKILL we did not send, and the cgroup counted an OOM kill since the start:
+            # the kernel's OOM killer. No counter, no claim.
+            after = oom_kills(OOM_EVENT_FILES)
+            self.oom_killed = after is not None and after > oom_before
+            if self.oom_killed:
+                self._note("the entrypoint was killed by the kernel's OOM killer (out of "
+                           "memory at its limit)")
         if self.timeout_fired:
             # A cap hit is a cap hit whatever the entrypoint exited with, as on the SkyPilot
             # backend, where GNU `timeout` exits 124 once it fired.
@@ -643,6 +682,7 @@ class _Segment:
                 else round(max(0.0, run_end - self.entry_started_at), 3)
             ),
             "disk_full": free is not None and free < DISK_FULL_BELOW_BYTES,
+            "oom_killed": self.oom_killed,
         }
         self._note(f"segment {self.segment} {self.outcome} (exit {self.exit_code})")
         text = json.dumps(record)

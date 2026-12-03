@@ -168,7 +168,12 @@ is then torn, and the next segment resumes from garbage or not at all. The full 
 | exit 0 after the wrapper's SIGTERM | **paused**, not success: the results are likely partial |
 | still running at the close (SIGKILL) | paused; resumes from whatever it last saved, if it ever saved |
 | the `--timeout` running-time cap hit | `timed_out`, whatever the exit code |
+| killed by the kernel's OOM killer | `failed`, "out of memory: segment N was OOM-killed at its <limit> memory limit -- raise --memory" (exit 137) |
 | non-zero exit | `failed` |
+
+**Out of memory?** An OOM kill reads "out of memory", not "pod lost": raise `--memory` (a GPU job
+gets 16 GiB per GPU by default, a CPU-only job 2 GiB). Any other way the pod ended without a
+record is named too, e.g. `pod lost: failed (Error, exit 2)`.
 
 **Runaway guard:** a job paused twice without ever saving a checkpoint fails with "cannot resume:
 no checkpoint after 2 windows" rather than starting from zero forever.
