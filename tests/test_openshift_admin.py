@@ -255,7 +255,9 @@ def test_window_set_requires_gpus() -> None:
     res = CliRunner().invoke(cli.app, ["openshift", "window", "set", "20:00-08:00",
                                        "--tz", "Europe/Berlin"])
     assert res.exit_code == 2
-    assert "--gpus" in res.output
+    # Typer forces color under GITHUB_ACTIONS/FORCE_COLOR and its highlighter splits an option
+    # name ("\x1b[1;36m-\x1b[0m\x1b[1;36m-gpus"), so match the text with the escapes removed.
+    assert "--gpus" in re.sub(r"\x1b\[[0-9;]*m", "", res.output)
     with pytest.raises(LabError, match="--gpus"):
         admin.set_window(FakeAdminOps(), NS, ranges="20:00-08:00", tz="UTC", gpus=None)
 
