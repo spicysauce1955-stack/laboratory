@@ -2332,6 +2332,7 @@ def openshift_window_set(
 ) -> None:
     """Set the daily windows in which the controller may run jobs, and the per-model GPU cap."""
     from lab.openshift import admin
+    from lab.openshift.kube import KubeError
 
     if not (gpus or "").strip():
         raise typer.BadParameter("--gpus is required, e.g. --gpus H100=4", param_hint="--gpus")
@@ -2340,13 +2341,17 @@ def openshift_window_set(
         target = _ocp_announce(context, ns)
         try:
             client: Any = _ocp_controller_client(ns, context)
-        except LabError:
+        except (LabError, KubeError):
             client = None  # the schedule is written either way; the running segments unknown
         report = admin.set_window(_ocp_ops(ns, context), ns, ranges=ranges, tz=tz, gpus=gpus,
                                   grace=grace, client=client)
         report.update(target)
     except LabError as e:
         _emit({"error": str(e)})
+        _fail(2, e)
+    except KubeError as e:  # a refused API call is a report, not a traceback
+        _emit({"error": str(e)})
+        typer.echo(f"error: {e}", err=True)
         _fail(2, e)
     _emit(report)
     for warning in report.get("warnings") or []:
@@ -2363,18 +2368,23 @@ def openshift_window_show() -> None:
     """Show the windows, whether one is open now, and the GPUs in use (when the controller
     answers) -- and `schedule_error` when the controller cannot read or parse them."""
     from lab.openshift import admin
+    from lab.openshift.kube import KubeError
 
     try:
         context, ns = _ocp_target(None)
         target = _ocp_announce(context, ns)
         try:
             client: Any = _ocp_controller_client(ns, context)
-        except LabError:
+        except (LabError, KubeError):
             client = None  # no controller to ask; the ConfigMap is still the truth
         report = admin.show_window(_ocp_ops(ns, context), ns, client)
         report.update(target)
     except LabError as e:
         _emit({"error": str(e)})
+        _fail(2, e)
+    except KubeError as e:  # a refused API call is a report, not a traceback
+        _emit({"error": str(e)})
+        typer.echo(f"error: {e}", err=True)
         _fail(2, e)
     _emit(report)
     if report.get("schedule_error"):
@@ -2421,6 +2431,7 @@ def openshift_gc(
     refuses and exits 4. Jobs that are not finished are never touched.
     """
     from lab.openshift import admin
+    from lab.openshift.kube import KubeError
 
     try:
         context, ns = _ocp_target(None)
@@ -2433,6 +2444,10 @@ def openshift_gc(
         report.update({"namespace": ns, **target})
     except LabError as e:
         _emit({"error": str(e)})
+        _fail(2, e)
+    except KubeError as e:  # a refused API call is a report, not a traceback
+        _emit({"error": str(e)})
+        typer.echo(f"error: {e}", err=True)
         _fail(2, e)
     _emit(report)
     kept = [(k, x) for k in ("other_projects", "unattributed", "unfetched")

@@ -2263,6 +2263,70 @@ def test_setup_output_names_context_and_cluster(monkeypatch: pytest.MonkeyPatch,
     assert asked == ["ocp"]
 
 
+class _RefusingOps(FakeAdminOps):
+    """The namespace refuses the operator's ConfigMap calls (RBAC, a quota, an admission hook)."""
+
+    def read_configmap(self, name: str) -> dict[str, str] | None:
+        raise KubeError(403, f'configmaps "{name}" is forbidden: User "bob" cannot get resource',
+                        reason="Forbidden")
+
+    def apply_configmap(self, name: str, data: dict[str, str]) -> str:
+        raise KubeError(403, f'configmaps "{name}" is forbidden: User "bob" cannot patch resource',
+                        reason="Forbidden")
+
+
+def _refusing_client(ns: str, ctx: str | None) -> Any:
+    raise KubeError(403, 'secrets "lab-controller-token" is forbidden: User "bob" cannot get '
+                    "resource", reason="Forbidden")
+
+
+@pytest.mark.parametrize(("argv", "ops", "client"), [
+    (["openshift", "window", "set", "20:00-08:00", "--tz", "UTC", "--gpus", "H100=4"],
+     _RefusingOps, None),
+    (["openshift", "window", "show"], _RefusingOps, None),
+    (["openshift", "gc", "--yes"], FakeAdminOps, _refusing_client),
+], ids=["window-set", "window-show", "gc"])
+def test_operator_commands_turn_a_kube_error_into_one_stderr_line(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path, argv: list[str], ops: type[FakeAdminOps],
+        client: Any) -> None:
+    """F-1's sibling commands: a refused API call used to escape as a traceback with an empty
+    stdout. It is the structured error setup gives: JSON on stdout, one `error:` line, exit 2."""
+    monkeypatch.setattr(cli, "_ocp_job_store", lambda: _gc_store(tmp_path))
+    monkeypatch.setattr(cli, "_ocp_target", lambda ns: ("ocp", NS))
+    monkeypatch.setattr(cli, "_ocp_cluster", lambda ctx: HOST)
+    monkeypatch.setattr(cli, "_ocp_ops", lambda ns, ctx: ops())
+    monkeypatch.setattr(cli, "_ocp_controller_client", client or (lambda ns, ctx: _HealthyClient()))
+    res = CliRunner().invoke(cli.app, argv)
+    assert res.exit_code == 2, res.output
+    assert "Traceback" not in res.output and isinstance(res.exception, SystemExit)
+    assert json.loads(res.stdout)["error"].startswith("HTTP 403")
+    err = [ln for ln in res.stderr.splitlines() if ln.startswith("error:")]
+    assert len(err) == 1 and "is forbidden" in err[0]
+
+
+@pytest.mark.parametrize("argv", [
+    ["openshift", "window", "set", "20:00-08:00", "--tz", "UTC", "--gpus", "H100=4"],
+    ["openshift", "window", "show"],
+], ids=["window-set", "window-show"])
+def test_window_commands_work_without_a_controller_client_the_cluster_refuses(
+        monkeypatch: pytest.MonkeyPatch, argv: list[str]) -> None:
+    """The controller is optional to `window set`/`show` (the ConfigMap is the truth): a client
+    the cluster refuses to build (no right to read its token Secret) is no controller, as an
+    unreachable one already was -- not a failed command."""
+    ops = FakeAdminOps()
+    admin.set_window(ops, NS, ranges="20:00-08:00", tz="UTC", gpus="H100=4", now=lambda: NOW)
+    monkeypatch.setattr(cli, "_ocp_target", lambda ns: ("ocp", NS))
+    monkeypatch.setattr(cli, "_ocp_cluster", lambda ctx: HOST)
+    monkeypatch.setattr(cli, "_ocp_ops", lambda ns, ctx: ops)
+    monkeypatch.setattr(cli, "_ocp_controller_client", _refusing_client)
+    res = CliRunner().invoke(cli.app, argv)
+    assert res.exit_code == 0, res.output
+    out = json.loads(res.stdout)
+    assert "error" not in out and out["schedule"]["tz"] == "UTC"
+    assert ops.read_configmap("lab-schedule") == {
+        "tz": "UTC", "windows": "20:00-08:00", "gpu_caps": "H100=4", "grace_s": "600"}
+
+
 def test_target_pins_the_current_context_by_name(monkeypatch: pytest.MonkeyPatch) -> None:
     """With no LAB_OCP_CONTEXT the current-context is read once, by name, and used for every
     later call: a switch of the machine-global kubeconfig mid-command cannot split it."""
