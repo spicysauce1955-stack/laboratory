@@ -66,6 +66,12 @@ with a **BREAKING** entry and an upgrade note.
   problem until then; status/wait reads of the cancelled job refresh it from the controller's
   record until it is confirmed (or the controller's own verdict stands), asking at most once a
   minute (once every ten after the allowance: `OpenShiftRuntime.releases_checked_at`).
+- **A terminal read between the controller's two saves is repaired** (live: 1 job in a 12-job
+  sweep kept `gpu_release: []` and an unmarked fetch forever). The controller saves a job's end
+  before it deletes the segment Job and records the release; a read in between now records that
+  segment's release `in_progress`, and later status/wait reads take the controller's verdict and,
+  once released, download the outputs again and mark them fetched (also for any finished job
+  left unmarked), at most once per quiet window.
 - **A segment Job the cluster refuses to create is no longer retried silently.** The refusal is the
   job's `waiting_reason` at once; a definitive one (an admission webhook, RBAC, an invalid object)
   on four consecutive ticks fails the job with it; a 5xx, no answer, throttling or a full quota

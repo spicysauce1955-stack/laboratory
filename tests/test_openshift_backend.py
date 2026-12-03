@@ -1665,11 +1665,15 @@ def test_status_view_last_log_line_of_a_terminal_job_is_local(tmp_path, monkeypa
     view = job_status_view(tmp_path / "runs", tmp_path, JID)
     assert view["last_log_line"] == "done" and fake.calls.count("logs") == logs_calls
 
-    # Terminal with no local log (cancelled from this machine): left null, still no call.
+    # Terminal with no local log (cancelled from this machine): left null, no log call. (Its
+    # outputs were never marked fetched, so the status read asks the controller's record once
+    # per quiet window whether it is over and released -- F11 -- but never for the log line.)
     store2, fake2, _ = _seeded(tmp_path / "b", _ocp_manifest(status=JobState.cancelled))
     monkeypatch.setattr(ocp_client, "default_client", lambda: fake2)
     view = job_status_view(tmp_path / "b" / "runs", tmp_path, JID)
-    assert view["last_log_line"] is None and fake2.calls == []
+    assert view["last_log_line"] is None and fake2.calls == ["record"]
+    job_status_view(tmp_path / "b" / "runs", tmp_path, JID)
+    assert fake2.calls == ["record"]  # inside the quiet window: nothing more
 
 
 # ------------------------------------------------------------------ C1: outputs fetched marker
@@ -2140,3 +2144,127 @@ def test_a_release_the_controller_has_nothing_newer_on_is_not_asked_on_every_rea
     fresh.status(JID)
     assert fake.calls.count("record") == 2
     assert store.read_manifest(JID).openshift.gpu_release[0].outcome == "unknown"
+
+
+# ------------------------------------------------------------------ F11: a read between two saves
+
+
+def _between_saves(fake: FakeControllerClient) -> None:
+    """The controller's record as it is between its two saves: terminal (the segment's outcome
+    applied) with ``active_job`` still set and no release yet -- `_release_active` saves it so
+    before it deletes the Job, and the release a few seconds later."""
+    _finished(fake, __lab_success=b"", results__csv=b"seed\n0\n")
+    fake.records[JID].update(segments=1, active_job="lab-x-s1", gpu_release=[])
+
+
+def _released_now(fake: FakeControllerClient) -> None:
+    fake.records[JID].update(active_job=None, gpu_release=[
+        {"segment": 1, "at": T0.isoformat(), "outcome": "confirmed", "detail": "no pods left"}])
+
+
+def test_a_terminal_read_between_the_controllers_two_saves_is_repaired(tmp_path):
+    """F11 (live, 1 job in 12): the terminal status read landed between the controller's save of
+    the terminal record (``active_job`` still set) and its save of the release. The job was
+    finalized with no release at all and its fetch unmarked, and nothing ever looked again. It now
+    records the segment's release as ``in_progress`` (no alarm inside its allowance); a later read
+    takes the controller's confirmation, downloads the outputs again (the pod may have written
+    more) and marks the fetch."""
+    store, fake, b = _seeded(tmp_path, _ocp_manifest(status=JobState.running))
+    fake.schedule = lambda timeout=None: {"schedule": {"grace_s": 60}}  # type: ignore[method-assign]
+    _between_saves(fake)
+    before = datetime.now(UTC)
+    assert b.status(JID) is JobState.succeeded
+    o = store.read_manifest(JID).openshift
+    [rel] = o.gpu_release
+    assert (rel.segment, rel.outcome) == (1, "in_progress")
+    assert rel.expected_by is not None and rel.expected_by >= before + timedelta(seconds=120)
+    assert o.outputs_fetched_at is None
+
+    _released_now(fake)
+    fake.job_files[JID]["run/results.csv"] = b"seed\n0\n1\n"  # written after the first copy
+    assert b.status(JID) is JobState.succeeded
+    o = store.read_manifest(JID).openshift
+    assert [(g.segment, g.outcome) for g in o.gpu_release] == [(1, "confirmed")]
+    assert o.outputs_fetched_at is not None
+    assert (store.output_dir(JID) / "results.csv").read_text() == "seed\n0\n1\n"
+    calls = list(fake.calls)
+    b.status(JID)
+    assert fake.calls == calls  # settled and fetched: no more round trips
+
+
+def test_a_terminal_read_whose_record_already_has_the_release_adds_none(tmp_path):
+    store, fake, b = _seeded(tmp_path, _ocp_manifest(status=JobState.running))
+    _between_saves(fake)
+    fake.records[JID]["gpu_release"] = [{"segment": 1, "at": T0.isoformat(), "outcome": "unknown",
+                                         "detail": "pods linger past the allowance"}]
+    b.status(JID)
+    assert [(g.segment, g.outcome) for g in store.read_manifest(JID).openshift.gpu_release] == [
+        (1, "unknown")]
+
+
+def test_lab_wait_on_a_job_read_between_the_saves_reports_no_release_problem(tmp_path,
+                                                                            monkeypatch):
+    """The in_progress entry is inside its allowance: no `gpu_release_problems`, no stderr
+    warning, exit 0 -- the job is not wrongly alarming while its controller finishes."""
+    store, fake, b = _seeded(tmp_path, _ocp_manifest(status=JobState.running))
+    _between_saves(fake)
+    summary = Lab(backend=b, repo=tmp_path, home=tmp_path / "runs").wait_summary(
+        [JID], interval=0.01, timeout=5)
+    assert summary["all_terminal"] and summary["jobs"][0]["state"] == "succeeded"
+    assert summary["jobs"][0]["gpu_release_problems"] == []
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("LAB_REPO_DIR", str(tmp_path))
+    monkeypatch.setattr(ocp_client, "default_client", lambda: fake)
+    result = runner.invoke(app, ["wait", JID, "--interval", "0.01"])
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout)["jobs"][0]["gpu_release_problems"] == []
+    assert "GPU release" not in result.stderr
+
+
+def test_a_refetch_that_fails_leaves_the_fetch_unmarked_and_says_so_once(tmp_path, capsys):
+    store, fake, b = _seeded(tmp_path, _ocp_manifest(status=JobState.running))
+    _between_saves(fake)
+    b.status(JID)
+    capsys.readouterr()
+    _released_now(fake)
+    fake.errors["files"] = [ControllerUnavailable("the port-forward broke")]
+    assert b.status(JID) is JobState.succeeded  # never fails the status read
+    o = store.read_manifest(JID).openshift
+    assert o.outputs_fetched_at is None
+    assert o.gpu_release[0].outcome == "confirmed"  # the release is still taken
+    err = capsys.readouterr().err
+    assert err.count(f"[lab] {JID}:") == 1 and f"lab fetch {JID}" in err
+    b.status(JID)  # inside the quiet window: no second try, no second line
+    assert capsys.readouterr().err == "" and fake.calls.count("files") == 2
+
+
+def test_a_terminal_job_unmarked_for_another_reason_is_refetched_once(tmp_path):
+    """F11 (3): a terminal job whose release is confirmed but whose fetch was never marked (here a
+    legacy manifest, finalized before the marker existed) is fetched again and marked by a status
+    read -- at most once per quiet window, never a call per read."""
+    m = _ocp_manifest(status=JobState.succeeded).model_copy(update={"openshift": OpenShiftRuntime(
+        namespace=NS, segments=1, gpu_release=[GpuRelease(segment=1, at=T0, outcome="confirmed")])})
+    store, fake, b = _seeded(tmp_path, m)
+    _finished(fake, __lab_success=b"", results__csv=b"seed\n0\n")
+    fake.records[JID]["active_job"] = None
+    b.status(JID)
+    assert store.read_manifest(JID).openshift.outputs_fetched_at is not None
+    assert (store.output_dir(JID) / "results.csv").read_text() == "seed\n0\n"
+    calls = list(fake.calls)
+    b.status(JID)
+    assert fake.calls == calls
+
+
+def test_a_cancelled_record_still_holding_its_segment_never_marks_the_fetch(tmp_path):
+    """Task 18 #1 unchanged by F11: the refresh re-fetches and marks only once the controller's
+    record is terminal *and* released."""
+    store, fake, b = _seeded(tmp_path, _ocp_manifest(status=JobState.cancelled))
+    fake.job_files[JID] = {"run/results.csv": b"seed\n0\n"}
+    fake.records[JID] = _record(JID, "cancelled", segments=1, active_job="lab-x-s1")
+    b.status(JID)
+    assert store.read_manifest(JID).openshift.outputs_fetched_at is None
+    assert "files" not in fake.calls  # nothing is downloaded while the pod may still write
+    _age_release_check(store, timedelta(minutes=11))
+    fake.records[JID] = _record(JID, "cancelled", segments=1)
+    b.status(JID)
+    assert store.read_manifest(JID).openshift.outputs_fetched_at is not None

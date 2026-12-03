@@ -242,7 +242,9 @@ only). An unrecognised outcome reads as `unknown`, never `confirmed`.
   `lab status`/`lab wait` reads of the cancelled job ask the controller until its own release
   confirms it -- at most once a minute while inside that allowance, once every ten minutes after
   (`releases_checked_at`) -- and only past `expected_by` does an unconfirmed one show in
-  `gpu_release_problems`.
+  `gpu_release_problems`. The same holds for any job whose terminal read found the controller
+  still holding its segment (it saves the job's end before it deletes the Job and records the
+  release): that segment's release reads `in_progress` until a later read confirms it.
   For a job already finished *here* it still asks the controller: if the
   controller's own record is not finished (e.g. `paused`), that record is cancelled too, said on
   stderr; the local verdict does not change. If the controller cannot be asked (10 s), that is
@@ -263,12 +265,13 @@ only). An unrecognised outcome reads as `unknown`, never `confirmed`.
 - `lab openshift gc [--yes]` deletes *this project's* finished jobs' files (results, logs,
   checkpoints) from the volume. It **sees** every job in the namespace but **deletes** only a job
   whose spec carries this `runs/`'s hash *and* whose outputs this machine has fetched since the
-  controller ended it and confirmed its pods gone (the terminal `lab status` read does that; for a
-  cancelled job, or one whose release was still pending then, run `lab fetch <job>` once the
-  release is confirmed). Everything else is listed, never deleted: `other_projects` (another
-  runs dir: another project, or a colleague's laptop), `unattributed` (no owner recorded),
-  `unfetched`
-  (ours, but the volume holds the only copy of its outputs, with what to run first). It lists
+  controller ended it and confirmed its pods gone (the terminal `lab status` read does that; when
+  the release was still pending then -- a cancel, or a read between the controller's two saves --
+  a later `lab status`/`lab wait` read fetches the outputs again and marks them once the release
+  is confirmed, at most once every ten minutes; `lab fetch <job>` does it at once). Everything
+  else is listed, never deleted: `other_projects` (another runs dir: another project, or a
+  colleague's laptop), `unattributed` (no owner recorded), `unfetched` (ours, but the volume
+  holds the only copy of its outputs, with what to run first). It lists
   first, with each candidate's size (sizing walks their files, which takes a while on EFS: the
   listing waits up to 5 minutes), and asks; with no tty and no `--yes` it exits 4. Unfinished
   jobs, and finished ones whose GPU release the controller has not confirmed yet, are never

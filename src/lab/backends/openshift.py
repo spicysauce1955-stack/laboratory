@@ -506,7 +506,7 @@ class OpenShiftBackend:
         m = self.store.read_manifest(job_id)
         self._unavailable.discard(job_id)
         if m.status in _TERMINAL:
-            self._refresh_releases(m)
+            self._settle_terminal(m)
             return m.status
         try:
             rec: dict[str, Any] = self._with_client(lambda c: c.record(job_id), job_id)
@@ -570,6 +570,8 @@ class OpenShiftBackend:
                 "was not among its outputs"
             )
         run_s = _num(rec.get("run_seconds"))
+        if not _released(rec):
+            runtime = self._with_pending_release(job_id, runtime, rec)
         # only_if_active: a cancel that landed while the outputs were fetched keeps its verdict and
         # its GPU-release record (the fetched files stay, and `lab fetch` lists them).
         return self.store.update_manifest(
@@ -591,15 +593,47 @@ class OpenShiftBackend:
             ),
         ).status
 
-    def _refresh_releases(self, m: JobManifest) -> None:
-        """A terminal job whose GPU release is ``in_progress`` or ``unknown`` here (a cancel
-        whose pod was still in its grace) asks the controller's record, best effort and briefly,
-        until it is settled (I4). For each such entry: the controller's own entry for that
-        segment, when it has one, is the verdict; else a record that is terminal, holds no
-        segment (``active_job``) and has no unconfirmed release confirms it. Otherwise nothing
-        changes. Never raises, never changes the job's state."""
+    def _with_pending_release(self, job_id: str, runtime: OpenShiftRuntime,
+                              rec: dict[str, Any]) -> OpenShiftRuntime:
+        """F11: the terminal record still holds its segment (``active_job``): the controller
+        saves the terminal state *before* it deletes the Job and saves the release (crash
+        safety), and a read can land between the two saves -- or the pod is still inside its
+        grace. Unless the record already carries a release for that segment, it is recorded
+        ``in_progress`` (expected by now + the schedule's grace + 60 s), which a later status
+        read settles from the controller (:meth:`_settle_terminal`)."""
+        segment = _opt_int(rec.get("segments")) or runtime.segments
+        if any(g.segment == segment for g in runtime.gpu_release):
+            return runtime
+        at = now()
+        pending = GpuRelease(
+            segment=segment, at=at, outcome="in_progress",
+            expected_by=at + timedelta(seconds=self._release_allowance_s(job_id)),
+            detail=(f"the controller's record was terminal with segment {segment}'s Job "
+                    f"({str(rec.get('active_job'))[:80]}) not yet released"))
+        return runtime.model_copy(update={"gpu_release": [*runtime.gpu_release, pending]})
+
+    def _settle_terminal(self, m: JobManifest) -> None:
+        """What a status read of a job that is terminal *here* still owes it, asked of the
+        controller's record best effort, briefly, and at most once per quiet window
+        (:func:`_recheck_due`, recorded in the manifest):
+
+        * a GPU release that is ``in_progress`` or ``unknown`` here (a cancel whose pod was in
+          its grace; a terminal read between the controller's two saves, F11): the controller's
+          own entry for that segment, when it has one, is the verdict; else a record that is
+          terminal, holds no segment (``active_job``) and has no unconfirmed release confirms it
+          (I4);
+        * outputs never marked fetched (``outputs_fetched_at``): when that same record -- read
+          before any download -- is terminal and released, the outputs are downloaded again (the
+          pod may have written more since the first copy) and marked; a failure is said once on
+          stderr and leaves the mark unset (F11).
+
+        Never raises, never changes the job's state."""
         o = m.openshift
-        if o is None or not any(g.outcome in _UNSETTLED for g in o.gpu_release):
+        if o is None:
+            return
+        unsettled = any(g.outcome in _UNSETTLED for g in o.gpu_release)
+        unfetched = o.outputs_fetched_at is None
+        if not (unsettled or unfetched):
             return
         if time.monotonic() < self._refresh_quiet_until:
             return  # the controller just could not answer: a `wait` over many jobs asks once
@@ -641,6 +675,25 @@ class OpenShiftBackend:
         new = [settled(g) for g in runtime.gpu_release]
         self.store.update_manifest(job_id, openshift=runtime.model_copy(
             update={"gpu_release": new, "releases_checked_at": when}))
+        if unfetched and ended and _released(rec):
+            self._refetch(job_id)
+
+    def _refetch(self, job_id: str) -> None:
+        """Download a finished job's outputs again and mark them fetched (the caller read the
+        controller's record as terminal and released *before* this). Best effort: a failure is
+        said on stderr (once per quiet window: the caller is bounded by it) and leaves the mark
+        unset, so gc keeps the volume's copy."""
+        try:
+            self._download_all(job_id, include_checkpoints=False)
+            self._record_artifacts(job_id)
+        except Exception as exc:  # noqa: BLE001 — never fails the status read it rides on
+            reason = (without_login_hint(str(exc)) if isinstance(exc, LabError)
+                      else f"{type(exc).__name__}: {exc}")
+            self._say(job_id, "refetch", f"its final outputs could not be fetched again "
+                      f"({reason}); `lab openshift gc` keeps the volume's copy -- run "
+                      f"`lab fetch {job_id}` (it is retried on a later status read)")
+            return
+        self._mark_fetched(job_id)
 
     def _releases_checked(self, job_id: str, fallback: OpenShiftRuntime) -> None:
         """Record that the controller was asked about this job's releases just now."""
