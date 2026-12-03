@@ -92,6 +92,12 @@ upgrade note.
   `controller_problem` (`OpenShiftRuntime.controller_problem`) holds that error -- `null`
   otherwise, from an older controller, and on a finished job; free text for people, not a format
   to parse.
+  `/healthz` also carries `last_tick_duration_s` (the last tick's seconds, a failed tick
+  included; `null` before the first), `max_tick_duration_s` (the most since the controller
+  started) and `peak_rss_bytes` (the process's peak RSS; absent where Python's `resource` module
+  is not available) -- in memory, so they restart with the pod. The controller's pod log gains
+  `slow_tick` lines (`duration_s`, a tick over half the tick interval) and its `tick_failed`
+  lines a `duration_s`: additive JSON keys in a log for people, not a format to parse.
   `ocp_egress` (v0.14.0) is part of the submit preflight, and it also probes, from the cluster,
   every host the project's `uv.lock` downloads from. On submit only a *definitive* negative is a
   `fail` (a blocking preflight finding): a name that does not exist, a refused connection, a

@@ -1416,26 +1416,30 @@ def run_forever(
     interval_s: float = TICK_S,
     stop: threading.Event | None = None,
     now: Callable[[], datetime] = _utcnow,
+    monotonic: Callable[[], float] = time.monotonic,
 ) -> None:
     """Serve ``server`` on a daemon thread and tick every ``interval_s`` until ``stop`` is set
-    (never, without one). A tick that raises is logged and the loop carries on; a tick that did
-    anything logs its summary."""
+    (never, without one). A tick that raises is logged with how long it ran and the loop carries
+    on; a tick that did anything logs its summary; one over half the tick interval, failed or
+    not, also logs ``slow_tick``."""
     threading.Thread(target=server.serve_forever, name="lab-controller-http", daemon=True).start()
     halt = stop if stop is not None else threading.Event()
     try:
         while not halt.is_set():
-            began = time.monotonic()
+            began = monotonic()
             try:
                 summary = controller.tick(now())
             except Exception as exc:  # noqa: BLE001 — the loop must outlive any one tick
-                _log({"event": "tick_failed", "error": _describe(exc),
+                took = monotonic() - began
+                _log({"event": "tick_failed", "error": _describe(exc), "duration_s": took,
                       "traceback": traceback.format_exc()})
             else:
+                took = summary.duration_s
                 if summary.busy():
                     _log({"event": "tick", **asdict(summary)})
-                if summary.duration_s > TICK_S / 2:
-                    _log({"event": "slow_tick", "duration_s": summary.duration_s})
-            halt.wait(max(0.0, interval_s - (time.monotonic() - began)))
+            if took > TICK_S / 2:
+                _log({"event": "slow_tick", "duration_s": took})
+            halt.wait(max(0.0, interval_s - (monotonic() - began)))
     finally:
         server.shutdown()
         server.server_close()

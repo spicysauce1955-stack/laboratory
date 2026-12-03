@@ -1775,6 +1775,40 @@ def test_run_forever_logs_a_failing_tick_and_continues(capsys: pytest.CaptureFix
         direct.open(f"http://127.0.0.1:{port}/healthz", timeout=1)
 
 
+def test_run_forever_log_lines_carry_tick_durations(capsys: pytest.CaptureFixture[str]) -> None:
+    """The pod log's tick lines, pinned: a failing tick logs how long it ran (the slowest tick is
+    often the one that fails), a busy tick its summary, and a tick over half the interval
+    ``slow_tick`` -- a failing one included, which used to log neither."""
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    stop = threading.Event()
+    clock = [100.0]
+    calls: list[int] = []
+
+    class Ticks:
+        last_tick_at = None
+
+        def tick(self, now: datetime) -> TickSummary:
+            calls.append(1)
+            if len(calls) == 1:
+                clock[0] += 2.5
+                raise RuntimeError("api server unreachable")
+            if len(calls) == 2:
+                clock[0] += 21.0
+                raise KubeError(504, "gateway timeout")
+            clock[0] += 18.0
+            stop.set()
+            return TickSummary(started=[JID], duration_s=18.0)
+
+    run_forever(Ticks(), server, interval_s=0.01, stop=stop,  # type: ignore[arg-type]
+                monotonic=lambda: clock[0])
+    lines = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert [(x["event"], x.get("duration_s")) for x in lines] == [
+        ("tick_failed", 2.5), ("tick_failed", 21.0), ("slow_tick", 21.0),
+        ("tick", 18.0), ("slow_tick", 18.0)]
+    assert lines[0]["error"] == "RuntimeError: api server unreachable"
+    assert lines[1]["error"].startswith("HTTP 504") and "traceback" in lines[1]
+
+
 # ------------------------------------------------------------------------------ _RealKubeOps (M10)
 
 

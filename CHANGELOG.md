@@ -33,6 +33,13 @@ with a **BREAKING** entry and an upgrade note.
   (`live_cloud`; the conftest opts only marked tests out of the real-Kubernetes-client refusal).
 - **Upgrade note:** keep the in-cluster controller at the laptop's lab version (re-run `lab
   openshift setup`): an older one silently drops `OcpJobSpec.env` (`LAB_SEED`).
+- **Controller tick telemetry** (for the stress runs): `/healthz` gains `last_tick_duration_s`
+  (seconds the last tick took, a failed one included; `null` before the first),
+  `max_tick_duration_s` (the most since the pod started) and `peak_rss_bytes` (the process's peak
+  resident memory; absent where Python's `resource` module is not available). All three are in
+  memory: a restarted controller starts again from none. The controller's pod log gains a
+  `{"event": "slow_tick", "duration_s": ...}` line for a tick over half the 30 s interval (failed
+  or not), and a `tick_failed` line now carries the failed tick's `duration_s`.
 
 ### Fixed (final review, before release)
 
