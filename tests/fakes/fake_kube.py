@@ -3,7 +3,8 @@
 It models what the controller relies on: Jobs carry the labels of their manifest; a new Job has
 one ``pending`` pod; ``delete_job`` is a foreground delete, so a Job whose pods *linger* stays
 listed until the test drops them; and every call can be made to fail. Test helpers:
-``set_phase``, ``drop_pods``, ``linger``, ``fail_delete``, ``fail_create``, and for
+``set_phase``, ``drop_pods``, ``linger``, ``fail_delete``, ``fail_create``,
+``create_then_raise`` (the Job is created, then the reply is lost), and for
 ``pod_issue``: ``unschedulable`` (a Pending pod with ``PodScheduled=False``), ``stuck`` (a
 scheduled Pending pod whose container waits, e.g. ``CreateContainerConfigError``) and
 ``fail_pod_create`` (no pod, a ``FailedCreate`` Event on the Job); ``terminate`` (a pod's
@@ -74,6 +75,8 @@ class FakeKube:
     lingering: set[str] = field(default_factory=set)
     delete_errors: dict[str, Exception] = field(default_factory=dict)
     create_errors: dict[str, Exception] = field(default_factory=dict)  # keyed by lab-job-id
+    #: lab-job-ids whose segment Job create is stored and *then* raises (the reply was lost)
+    create_then_raise: set[str] = field(default_factory=set)
     pods_errors: dict[str, Exception] = field(default_factory=dict)
     configmap_errors: dict[str, Exception] = field(default_factory=dict)
     list_error: Exception | None = None
@@ -138,6 +141,8 @@ class FakeKube:
         self.jobs[name] = FakeJob(manifest, uid=f"uid-{len(self.created) + 1}-{name}")
         self.pods[name] = [KPod(f"{name}-x7k2p", "pending")]
         self.created.append(manifest)
+        if labels.get("lab-job-id", "") in self.create_then_raise:
+            raise KubeError(None, f"creating {name}: connection reset; the reply was lost")
 
     def delete_job(self, name: str) -> None:
         self.deleted.append(name)
