@@ -77,6 +77,41 @@ def _point_kubeconfig_nowhere(path: Path, monkeypatch: pytest.MonkeyPatch | None
         monkeypatch.setattr(kube_config, "KUBE_CONFIG_DEFAULT_LOCATION", target)
 
 
+#: What an in-cluster Kubernetes client is built from: the service env the kubelet injects into
+#: every pod (``KUBERNETES_SERVICE_HOST``/``_PORT``) and the mounted ServiceAccount files.
+_IN_CLUSTER_ENV = ("KUBERNETES_SERVICE_HOST", "KUBERNETES_SERVICE_PORT")
+
+
+def _point_in_cluster_config_nowhere(path: Path,
+                                     monkeypatch: pytest.MonkeyPatch | None = None) -> None:
+    """Take away what an in-cluster Kubernetes client is built from (task 24 review m2).
+
+    On a CI runner that is itself a pod (actions-runner-controller, an OpenShift dev workspace)
+    the kubelet injects the service env and mounts a real ServiceAccount token, and
+    ``load_incluster_config()`` -- under ``kube.api_client(in_cluster=True)``, which the
+    ``real_kube_factories`` fixture gives back -- builds an authenticated client to *that*
+    cluster from them. Unset the env and point the client's ServiceAccount file names at a
+    directory that does not exist; a test that fakes a pod (``test_openshift_kube_proxy``'s
+    ``pod``) sets its own afterwards (autouse fixtures run first)."""
+    try:
+        from kubernetes.config import incluster_config
+    except ImportError:  # no `openshift` extra: there is no client to build
+        incluster_config = None
+    token, cert = str(path / "token"), str(path / "ca.crt")
+    if monkeypatch is None:
+        for name in _IN_CLUSTER_ENV:
+            os.environ.pop(name, None)
+        if incluster_config is not None:
+            incluster_config.SERVICE_TOKEN_FILENAME = token  # type: ignore[attr-defined]
+            incluster_config.SERVICE_CERT_FILENAME = cert  # type: ignore[attr-defined]
+        return
+    for name in _IN_CLUSTER_ENV:
+        monkeypatch.delenv(name, raising=False)
+    if incluster_config is not None:
+        monkeypatch.setattr(incluster_config, "SERVICE_TOKEN_FILENAME", token)
+        monkeypatch.setattr(incluster_config, "SERVICE_CERT_FILENAME", cert)
+
+
 #: The real functions the guards below replace, for the one kind of test that must call one: a
 #: wiring test that stubs every cluster-touching helper the function calls (fixture
 #: ``real_ocp_default_client``). Nothing else reads this; the guards stay on for every test.
@@ -113,6 +148,7 @@ def pytest_configure(config: pytest.Config) -> None:
     # kubeconfig, for the rest of the run.
     live_settings.kube_config_module()
     _point_kubeconfig_nowhere(root / "no-kubeconfig")
+    _point_in_cluster_config_nowhere(root / "no-serviceaccount")
 
     from lab.backends import skypilot as _sp
     from lab.storage import R2Store as _R2Store
@@ -163,6 +199,7 @@ def _no_developer_dotenv(monkeypatch: pytest.MonkeyPatch, request: pytest.Fixtur
     for name in _CLOUD_ENV:
         monkeypatch.delenv(name, raising=False)
     _point_kubeconfig_nowhere(tmp_path / "no-kubeconfig", monkeypatch)
+    _point_in_cluster_config_nowhere(tmp_path / "no-serviceaccount", monkeypatch)
     if request.node.module.__name__ == "test_env":
         monkeypatch.delenv("LAB_DOTENV", raising=False)  # the loader's own tests need it on
     else:
@@ -275,8 +312,10 @@ def real_ocp_default_client() -> Any:
 def real_kube_factories(monkeypatch: pytest.MonkeyPatch) -> None:
     """Puts the real ``lab.openshift.kube.api_client`` and ``real_kube_ops`` back for one test
     (see :func:`real_ocp_default_client`): a test of how the client is *built* (its proxy, F14).
-    Such a test points everything they read at nothing -- the in-cluster service env and
-    ServiceAccount files, the kubeconfig -- and never sends a request through what they build."""
+    Everything they read already points at nothing for every test -- the in-cluster service env
+    and ServiceAccount files, the kubeconfig (``_no_developer_dotenv``) -- so on a runner that is
+    itself a pod they cannot build a real in-cluster client; such a test fakes what it needs and
+    never sends a request through what they build."""
     for name in ("api_client", "real_kube_ops"):
         monkeypatch.setattr(f"lab.openshift.kube.{name}", _UNGUARDED[f"lab.openshift.kube.{name}"])
 
