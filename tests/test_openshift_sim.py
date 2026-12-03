@@ -132,6 +132,30 @@ def test_cancel_ends_a_running_job_cancelled(tmp_path: Path) -> None:
     assert sim.store.record(jid).state == JobState.cancelled
 
 
+def test_a_release_wait_advances_the_pods_it_waits_for(tmp_path: Path) -> None:
+    """The controller runs with the product's release waits: at the stop tick its first release
+    sleeps (the sim's clock and pods move on), the pod saves within its 3 s and goes, and the
+    release is confirmed in that same tick. With the unit tests' zero wait it would not be."""
+    stop = START.replace(hour=7, minute=50) + timedelta(days=1)
+    for wait, confirmed_at_stop in ((None, True), (0.0, False)):
+        kw = None if wait is None else {"release_wait_s": wait}
+        sim = SimCluster(tmp_path / str(wait), sched_cm(), start=START, seed=0, controller_kw=kw)
+        jid = sim.submit(Behavior("cooperative", work_s=1.5 * WINDOW_S, save_s=3.0))
+        sim.run_until(stop - timedelta(seconds=5))
+        assert sim.sleeps == 0 and sim.store.record(jid).gpu_release == []
+        sim.run_until(stop)  # the stop tick
+        rec = sim.store.record(jid)
+        assert sim.violations == []
+        if confirmed_at_stop:
+            assert 0 < sim.slept_s <= 10 and sim.sleeps >= 1
+            assert [(g.at, g.outcome) for g in rec.gpu_release] == [(stop, "confirmed")]
+            assert rec.active_job is None and rec.state == JobState.paused
+        else:
+            assert sim.sleeps == 0 and rec.gpu_release == [] and rec.active_job is not None
+        sim.run_until(stop + timedelta(minutes=5))
+        assert [g.outcome for g in sim.store.record(jid).gpu_release] == ["confirmed"]
+
+
 def test_faults_lost_reply_stale_records_refused_delete_restart_and_clock_step(
     tmp_path: Path,
 ) -> None:

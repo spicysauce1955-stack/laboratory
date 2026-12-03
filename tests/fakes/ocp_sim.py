@@ -7,7 +7,9 @@ an independent window oracle (:func:`oracle_open`, which never imports ``lab.ope
 move on; every ``tick_s`` the controller ticks with ``now`` = true time + its clock offset
 (:attr:`Faults.clock_steps`). Its monotonic clock advances with every step and with every ``sleep``
 it asks for (a release wait), and the pods move on during such a sleep -- so no wait can spin over
-a frozen clock.
+a frozen clock. The controller runs with the product's own release waits (``release_wait_s``,
+``release_poll_s``: :class:`Controller`'s defaults), not the unit tests' zeros, so a close's
+first releases really wait and share their budget; ``controller_kw`` overrides them.
 
 **Pods** (:class:`Behavior`) do what :mod:`lab.openshift.wrapper` would: a segment Job's pod runs
 from the step after its create (unless it never schedules), reads ``checkpoint/progress``, and
@@ -27,6 +29,7 @@ writes no record (cgroup v2 takes the wrapper too). A deleted Job's pod goes onc
 from __future__ import annotations
 
 import functools
+import inspect
 import random
 import re
 import tempfile
@@ -55,6 +58,11 @@ INSUFFICIENT = "0/4 nodes are available: 4 Insufficient nvidia.com/gpu."
 DEFAULT_EXPIRES = timedelta(days=7)  # the backend's --expires default
 SIGKILLED = 137  # 128 + SIGKILL: the entrypoint's status after the wrapper's (or the kernel's) kill
 _MERGED = schedule_mod._merged
+#: The product's release waits (:class:`Controller`'s own defaults; ``make_world`` zeroes them).
+PRODUCT_RELEASE_KW: dict[str, Any] = {
+    name: inspect.signature(Controller.__init__).parameters[name].default
+    for name in ("release_wait_s", "release_poll_s")
+}
 
 
 @dataclass(frozen=True)
@@ -389,7 +397,10 @@ class SimCluster:
         self.rng = random.Random(seed)
         self.caps = _caps(self.schedule)
         self.min_slice_s = int(self.schedule.get("grace_s") or 600) + 600
-        self.controller_kw = dict(controller_kw or {})  # for every (re)created Controller
+        # For every (re)created Controller, over the product's release waits.
+        self.controller_kw = {**PRODUCT_RELEASE_KW, **(controller_kw or {})}
+        self.slept_s = 0.0  # the controller's sleeps (release waits), summed
+        self.sleeps = 0
         # The controller re-expands ~375 days of windows twice a tick: most of a simulated tick's
         # cost. That expansion depends on the schedule and the local date only, so during a tick
         # it is memoised exactly (a cost measurement passes False to see the real one).
@@ -464,6 +475,8 @@ class SimCluster:
             self._advance_pods(self.now)
 
     def _sleep(self, seconds: float) -> None:
+        self.sleeps += 1
+        self.slept_s += max(0.0, seconds)
         self._mono += max(0.0, seconds)
         if self._ticking:
             self._advance_pods(self._instant())
