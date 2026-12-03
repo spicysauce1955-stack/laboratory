@@ -25,7 +25,7 @@ from pydantic import BaseModel, field_validator
 
 import lab
 from lab.backends.skypilot import cluster_name_for, project_slug
-from lab.openshift.gpus import GpuChoice
+from lab.openshift.gpus import GpuChoice, cap_key
 
 MANAGED_BY = {"app.kubernetes.io/managed-by": "laboratory"}
 DATA_MOUNT = "/lab-data"
@@ -115,6 +115,7 @@ SETTINGS_ENV: dict[str, str] = {
     "index_url": "LAB_OCP_INDEX_URL",
     "https_proxy": "LAB_OCP_HTTPS_PROXY",
     "checkpoint_ttl_days": "LAB_OCP_CHECKPOINT_TTL_DAYS",
+    "pod_overrides": "LAB_OCP_POD_OVERRIDES",
 }
 
 
@@ -130,6 +131,10 @@ class OcpSettings(BaseModel):
     #: ``LAB_OCP_CHECKPOINT_TTL_DAYS`` as given (``None``: the controller's default). Kept as text:
     #: setup refuses one :func:`parse_checkpoint_ttl_days` refuses, the controller parses it.
     checkpoint_ttl_days: str | None = None
+    #: ``LAB_OCP_POD_OVERRIDES`` as given (JSON text, ``None``: none): what every segment Job and
+    #: pod gets on top of the lab's own (:func:`parse_pod_overrides`). Setup refuses one that
+    #: does not parse; the controller logs such a one and uses none.
+    pod_overrides: str | None = None
 
     @classmethod
     def from_env(cls, namespace: str, environ: Mapping[str, str] | None = None) -> OcpSettings:
@@ -246,6 +251,188 @@ def default_resources(gpu_count: int) -> tuple[int, str]:
     return CPU_ONLY_CPUS, CPU_ONLY_MEMORY
 
 
+# ---------------------------------------------------------------- LAB_OCP_POD_OVERRIDES
+
+#: What ``LAB_OCP_POD_OVERRIDES`` may set -- an allow-list: labels and annotations (on the Job and
+#: its pods; merged, the lab's own keys win), ``nodeSelector`` (merged), ``tolerations`` and
+#: ``imagePullSecrets`` (appended), three pod-spec names, and the GPU node affinity (per model,
+#: ``gpuProductLabelValues``, or ``nodeAffinity`` wholesale). Never what bounds a segment by the
+#: close or what the pod runs: deadlines, grace, restart policy, backoff, containers, command,
+#: resources, env, volumes, security context, service account.
+POD_OVERRIDE_KEYS = ("labels", "annotations", "nodeSelector", "tolerations", "priorityClassName",
+                     "runtimeClassName", "schedulerName", "imagePullSecrets",
+                     "gpuProductLabelValues", "nodeAffinity")
+_NEVER_OVERRIDDEN = ("activeDeadlineSeconds, terminationGracePeriodSeconds, restartPolicy, "
+                     "backoffLimit, containers, command, resources, env, volumes, "
+                     "securityContext, serviceAccount")
+_LABEL_NAME = re.compile(r"[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?")
+_DNS_SUBDOMAIN = re.compile(r"[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*")
+_TOLERATION_KEYS = frozenset({"key", "operator", "value", "effect", "tolerationSeconds"})
+_AFFINITY_KEYS = frozenset({"requiredDuringSchedulingIgnoredDuringExecution",
+                            "preferredDuringSchedulingIgnoredDuringExecution"})
+_OVERRIDES = "LAB_OCP_POD_OVERRIDES"
+
+
+def _label_key(key: str, where: str) -> str:
+    prefix, sep, name = key.rpartition("/")
+    ok = (bool(name) and len(name) <= 63 and _LABEL_NAME.fullmatch(name) is not None
+          and (not sep or (0 < len(prefix) <= 253 and _DNS_SUBDOMAIN.fullmatch(prefix) is not None)))
+    if not ok:
+        raise ValueError(f"{_OVERRIDES}: {where} key {key!r} is not a valid label/annotation key")
+    return key
+
+
+def _label_value(value: Any, where: str) -> str:
+    if not isinstance(value, str) or len(value) > 63 or (
+            value and _LABEL_NAME.fullmatch(value) is None):
+        raise ValueError(f"{_OVERRIDES}: {where} value {value!r} is not a valid label value")
+    return value
+
+
+def _string_map(data: Any, where: str, *, labels: bool) -> dict[str, str]:
+    if not isinstance(data, dict):
+        raise ValueError(f"{_OVERRIDES}: {where} must be an object of strings")
+    out: dict[str, str] = {}
+    for k, v in data.items():
+        _label_key(str(k), where)
+        if labels:
+            out[k] = _label_value(v, where)
+        elif isinstance(v, str):
+            out[k] = v
+        else:
+            raise ValueError(f"{_OVERRIDES}: {where}[{k!r}] must be a string")
+    return out
+
+
+def _name(value: Any, where: str) -> str:
+    if not isinstance(value, str) or len(value) > 253 or not _DNS_SUBDOMAIN.fullmatch(value):
+        raise ValueError(f"{_OVERRIDES}: {where} must be a DNS-1123 name, not {value!r}")
+    return value
+
+
+def _toleration(t: Any) -> dict[str, Any]:
+    if not isinstance(t, dict) or not set(t) <= _TOLERATION_KEYS:
+        raise ValueError(f"{_OVERRIDES}: each toleration is an object of "
+                         f"{', '.join(sorted(_TOLERATION_KEYS))}")
+    if t.get("operator", "Equal") not in ("Equal", "Exists"):
+        raise ValueError(f"{_OVERRIDES}: a toleration's operator is Equal or Exists")
+    if t.get("effect", "") not in ("", "NoSchedule", "PreferNoSchedule", "NoExecute"):
+        raise ValueError(f"{_OVERRIDES}: a toleration's effect is NoSchedule, PreferNoSchedule "
+                         "or NoExecute")
+    for k in ("key", "value"):
+        if k in t and not isinstance(t[k], str):
+            raise ValueError(f"{_OVERRIDES}: a toleration's {k} must be a string")
+    seconds = t.get("tolerationSeconds")
+    if seconds is not None and (type(seconds) is not int or seconds < 0):
+        raise ValueError(f"{_OVERRIDES}: a toleration's tolerationSeconds is a whole number")
+    return dict(t)
+
+
+def parse_pod_overrides(text: str | None) -> dict[str, Any]:
+    """``LAB_OCP_POD_OVERRIDES`` (a JSON object) checked against :data:`POD_OVERRIDE_KEYS` and
+    each value's shape, normalised (``imagePullSecrets`` names as ``{"name": ...}``,
+    ``gpuProductLabelValues`` keyed by cap key). ``{}`` for none. Raises ``ValueError`` naming
+    the problem -- for a key outside the allow-list, listing the allowed ones."""
+    if text is None or not text.strip():
+        return {}
+    try:
+        data = json.loads(text)
+    except ValueError as e:
+        raise ValueError(f"{_OVERRIDES} is not JSON: {e}") from None
+    if not isinstance(data, dict):
+        raise ValueError(f"{_OVERRIDES} must be a JSON object")
+    refused = [k for k in data if k not in POD_OVERRIDE_KEYS]
+    if refused:
+        raise ValueError(
+            f"{_OVERRIDES} cannot set {', '.join(map(repr, refused))}: the allowed keys are "
+            f"{', '.join(POD_OVERRIDE_KEYS)} (never {_NEVER_OVERRIDDEN}: they bound a segment "
+            "by the window's close, or are what the pod runs)")
+    out: dict[str, Any] = {}
+    for key in ("labels", "annotations", "nodeSelector"):
+        if key in data:
+            out[key] = _string_map(data[key], key, labels=key != "annotations")
+    for key in ("tolerations", "imagePullSecrets"):
+        if key in data and not isinstance(data[key], list):
+            raise ValueError(f"{_OVERRIDES}: {key} must be a list")
+    if "tolerations" in data:
+        out["tolerations"] = [_toleration(t) for t in data["tolerations"]]
+    if "imagePullSecrets" in data:
+        out["imagePullSecrets"] = [
+            {"name": _name(e.get("name") if isinstance(e, dict) and set(e) == {"name"} else e,
+                           "an imagePullSecrets entry")} for e in data["imagePullSecrets"]]
+    for key in ("priorityClassName", "runtimeClassName", "schedulerName"):
+        if key in data:
+            out[key] = _name(data[key], key)
+    if "gpuProductLabelValues" in data and "nodeAffinity" in data:
+        raise ValueError(f"{_OVERRIDES}: give gpuProductLabelValues or nodeAffinity, not both")
+    if "gpuProductLabelValues" in data:
+        table = data["gpuProductLabelValues"]
+        if not isinstance(table, dict) or not all(
+                isinstance(v, list) and v and all(isinstance(x, str) for x in v)
+                for v in table.values()):
+            raise ValueError(f"{_OVERRIDES}: gpuProductLabelValues maps a GPU model (as in "
+                             "--accelerators) to a non-empty list of nvidia.com/gpu.product "
+                             "values")
+        out["gpuProductLabelValues"] = {
+            cap_key(str(model)): [_label_value(x, "gpuProductLabelValues") for x in values]
+            for model, values in table.items()}
+    if "nodeAffinity" in data:
+        aff = data["nodeAffinity"]
+        if not isinstance(aff, dict) or not aff or not set(aff) <= _AFFINITY_KEYS:
+            raise ValueError(f"{_OVERRIDES}: nodeAffinity is a Kubernetes NodeAffinity object "
+                             f"({' and/or '.join(sorted(_AFFINITY_KEYS))})")
+        out["nodeAffinity"] = aff
+    return out
+
+
+def _apply_overrides(job: dict[str, Any], gpu: GpuChoice, ov: Mapping[str, Any]) -> None:
+    """Merge the allow-listed ``ov`` into the segment Job ``job`` (in place). The lab's own
+    labels win over the overrides'; nothing that bounds the segment is touched."""
+    if not ov:
+        return
+    pod_meta = job["spec"]["template"]["metadata"]
+    pod = job["spec"]["template"]["spec"]
+    for meta in (job["metadata"], pod_meta):
+        if ov.get("labels"):
+            meta["labels"] = {**ov["labels"], **meta.get("labels", {})}
+        if ov.get("annotations"):
+            meta["annotations"] = {**ov["annotations"], **meta.get("annotations", {})}
+    if ov.get("nodeSelector"):
+        pod["nodeSelector"] = {**pod.get("nodeSelector", {}), **ov["nodeSelector"]}
+    if ov.get("tolerations"):
+        pod["tolerations"] = [*pod.get("tolerations", []), *ov["tolerations"]]
+    if ov.get("imagePullSecrets"):
+        pod["imagePullSecrets"] = [*pod.get("imagePullSecrets", []), *ov["imagePullSecrets"]]
+    for key in ("priorityClassName", "runtimeClassName", "schedulerName"):
+        if key in ov:
+            pod[key] = ov[key]
+    if gpu.count > 0:
+        if "nodeAffinity" in ov:
+            pod["affinity"] = {"nodeAffinity": ov["nodeAffinity"]}
+        elif gpu.cap_key in ov.get("gpuProductLabelValues", {}):
+            pod["affinity"] = _gpu_affinity(ov["gpuProductLabelValues"][gpu.cap_key])
+
+
+def _gpu_affinity(products: Any) -> dict[str, Any]:
+    return {
+        "nodeAffinity": {
+            "requiredDuringSchedulingIgnoredDuringExecution": {
+                "nodeSelectorTerms": [
+                    {
+                        "matchExpressions": [
+                            {
+                                "key": "nvidia.com/gpu.product",
+                                "operator": "In",
+                                "values": list(products),
+                            }
+                        ]
+                    }
+                ]
+            }
+        }
+    }
+
+
 def _security_context() -> dict[str, Any]:
     return {
         "allowPrivilegeEscalation": False,
@@ -274,8 +461,12 @@ def segment_job(
     close_at: datetime,
     timeout_remaining_s: int | None,
     settings: OcpSettings,
+    *,
+    overrides: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """The ``batch/v1`` Job for one run segment."""
+    """The ``batch/v1`` Job for one run segment. ``overrides`` (already parsed, the controller's)
+    or else ``settings.pod_overrides`` (parsed here; raises ``ValueError`` when it does not
+    parse) are merged in last (:func:`_apply_overrides`)."""
     if close_at.tzinfo is None or close_at.utcoffset() is None:
         raise ValueError("close_at must be timezone-aware (the wrapper fails closed without it)")
     gpu = spec.gpu
@@ -376,24 +567,8 @@ def segment_job(
     }
     if gpu.count > 0:
         pod["tolerations"] = [{"key": _GPU, "operator": "Exists", "effect": "NoSchedule"}]
-        pod["affinity"] = {
-            "nodeAffinity": {
-                "requiredDuringSchedulingIgnoredDuringExecution": {
-                    "nodeSelectorTerms": [
-                        {
-                            "matchExpressions": [
-                                {
-                                    "key": "nvidia.com/gpu.product",
-                                    "operator": "In",
-                                    "values": list(gpu.products),
-                                }
-                            ]
-                        }
-                    ]
-                }
-            }
-        }
-    return {
+        pod["affinity"] = _gpu_affinity(gpu.products)
+    job: dict[str, Any] = {
         "apiVersion": "batch/v1",
         "kind": "Job",
         "metadata": {"name": name, "namespace": settings.namespace, "labels": dict(labels)},
@@ -404,6 +579,9 @@ def segment_job(
             "template": {"metadata": {"labels": dict(labels)}, "spec": pod},
         },
     }
+    _apply_overrides(job, gpu, parse_pod_overrides(settings.pod_overrides)
+                     if overrides is None else overrides)
+    return job
 
 
 def _meta(name: str, ns: str) -> dict[str, Any]:

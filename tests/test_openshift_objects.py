@@ -607,3 +607,139 @@ def test_every_setting_the_controller_reads_from_its_env_is_carried_by_setup():
     missing = sorted(name for name in read if env.get(name) != laptop[name])
     assert not missing, f"set at setup, not carried to the controller: {missing}"
     assert OcpSettings.from_env("ns1", environ=env) == given
+
+
+# ------------------------------------------------------------------ C10: LAB_OCP_POD_OVERRIDES
+
+#: Every allowed key, as an operator would give them: a Kueue queue, a time-sliced GPU's product
+#: label, a GPU pool's own taint, a priority class, a private registry.
+OVERRIDES = {
+    "labels": {"kueue.x-k8s.io/queue-name": "gpu-queue", "lab-job-id": "forged"},
+    "annotations": {"team.example.com/owner": "ml research"},
+    "nodeSelector": {"node-pool": "gpu"},
+    "tolerations": [{"key": "dedicated", "operator": "Equal", "value": "gpu",
+                     "effect": "NoSchedule"}],
+    "priorityClassName": "research-low",
+    "runtimeClassName": "nvidia",
+    "schedulerName": "volcano",
+    "imagePullSecrets": ["registry-creds", {"name": "mirror-creds"}],
+    "gpuProductLabelValues": {"h100": ["NVIDIA-H100-80GB-HBM3-SHARED"]},
+}
+
+
+def _seg(spec=None, overrides=None, settings=S):
+    return segment_job(spec or make_spec(), 3, 1800, CLOSE, 5400, settings,
+                       **({} if overrides is None else {"overrides": overrides}))
+
+
+def test_every_allowed_override_lands():
+    """C10: each allow-listed key reaches the segment Job / pod: labels and annotations on both
+    (merged; the lab's own keys win), nodeSelector merged, tolerations and imagePullSecrets
+    appended, the three names set, and the GPU product list replaced for that model."""
+    from lab.openshift.objects import parse_pod_overrides
+
+    ov = parse_pod_overrides(json.dumps(OVERRIDES))
+    job = _seg(overrides=ov)
+    pod_meta, pod = job["spec"]["template"]["metadata"], job["spec"]["template"]["spec"]
+    for meta in (job["metadata"], pod_meta):
+        assert meta["labels"]["kueue.x-k8s.io/queue-name"] == "gpu-queue"
+        assert meta["labels"]["lab-job-id"] == JOB  # the lab's own key wins
+        assert meta["annotations"] == {"team.example.com/owner": "ml research"}
+    assert pod["nodeSelector"] == {"node-pool": "gpu"}
+    assert pod["tolerations"] == [
+        {"key": "nvidia.com/gpu", "operator": "Exists", "effect": "NoSchedule"},
+        {"key": "dedicated", "operator": "Equal", "value": "gpu", "effect": "NoSchedule"}]
+    assert (pod["priorityClassName"], pod["runtimeClassName"], pod["schedulerName"]) == (
+        "research-low", "nvidia", "volcano")
+    assert pod["imagePullSecrets"] == [{"name": "registry-creds"}, {"name": "mirror-creds"}]
+    [term] = pod["affinity"]["nodeAffinity"]["requiredDuringSchedulingIgnoredDuringExecution"][
+        "nodeSelectorTerms"]
+    assert term["matchExpressions"] == [{"key": "nvidia.com/gpu.product", "operator": "In",
+                                         "values": ["NVIDIA-H100-80GB-HBM3-SHARED"]}]
+    # The same, read from the settings the controller is built with.
+    from_settings = _seg(settings=S.model_copy(update={"pod_overrides": json.dumps(OVERRIDES)}))
+    assert from_settings == job
+
+
+def test_a_raw_node_affinity_replaces_the_gpu_affinity_only_on_a_gpu_pod():
+    from lab.openshift.objects import parse_pod_overrides
+
+    aff = {"requiredDuringSchedulingIgnoredDuringExecution": {"nodeSelectorTerms": [
+        {"matchExpressions": [{"key": "gpu.example.com/class", "operator": "In",
+                               "values": ["h100"]}]}]}}
+    ov = parse_pod_overrides(json.dumps({"nodeAffinity": aff}))
+    assert _seg(overrides=ov)["spec"]["template"]["spec"]["affinity"] == {"nodeAffinity": aff}
+    cpu = _seg(make_spec(gpu=GpuChoice("CPU", (), 0)), overrides=ov)
+    assert "affinity" not in cpu["spec"]["template"]["spec"]
+    # gpuProductLabelValues for another model leaves this one's affinity alone
+    other = parse_pod_overrides(json.dumps({"gpuProductLabelValues": {"A100": ["X-A100"]}}))
+    assert _seg(overrides=other) == _seg()
+
+
+@pytest.mark.parametrize("ov", [
+    OVERRIDES,
+    {"nodeAffinity": {"preferredDuringSchedulingIgnoredDuringExecution": []}},
+    {"labels": {"activeDeadlineSeconds": "1"}, "tolerations": []},
+])
+def test_window_close_fields_are_unchanged_under_any_override(ov):
+    """What bounds a segment by the close, and what the pod runs, is never overridable."""
+    from lab.openshift.objects import parse_pod_overrides
+
+    plain, over = _seg(), _seg(overrides=parse_pod_overrides(json.dumps(ov)))
+    for key in ("activeDeadlineSeconds", "backoffLimit", "ttlSecondsAfterFinished"):
+        assert over["spec"][key] == plain["spec"][key]
+    p0, p1 = plain["spec"]["template"]["spec"], over["spec"]["template"]["spec"]
+    for key in ("activeDeadlineSeconds", "terminationGracePeriodSeconds", "restartPolicy",
+                "automountServiceAccountToken", "containers", "volumes"):
+        assert p1[key] == p0[key], key
+    assert "serviceAccountName" not in p1 and "securityContext" not in p1
+
+
+@pytest.mark.parametrize("key", [
+    "activeDeadlineSeconds", "terminationGracePeriodSeconds", "restartPolicy", "backoffLimit",
+    "containers", "command", "resources", "env", "volumes", "securityContext",
+    "serviceAccount", "serviceAccountName", "affinity", "hostNetwork",
+])
+def test_a_key_outside_the_allow_list_is_refused_naming_the_allowed_ones(key):
+    from lab.openshift.objects import POD_OVERRIDE_KEYS, parse_pod_overrides
+
+    with pytest.raises(ValueError) as err:
+        parse_pod_overrides(json.dumps({"labels": {"a": "b"}, key: 1}))
+    text = str(err.value)
+    assert f"cannot set {key!r}" in text
+    assert "the allowed keys are " + ", ".join(POD_OVERRIDE_KEYS) in text
+
+
+@pytest.mark.parametrize("text, said", [
+    ("{not json", "is not JSON"),
+    ("[1, 2]", "must be a JSON object"),
+    ('{"labels": {"a": 1}}', "not a valid label value"),
+    ('{"labels": {"bad key!": "x"}}', "not a valid label/annotation key"),
+    ('{"labels": {"a": "' + "x" * 64 + '"}}', "not a valid label value"),
+    ('{"annotations": {"a": 1}}', "must be a string"),
+    ('{"nodeSelector": ["a"]}', "must be an object"),
+    ('{"tolerations": {"key": "a"}}', "must be a list"),
+    ('{"tolerations": [{"key": "a", "operator": "In"}]}', "operator is Equal or Exists"),
+    ('{"tolerations": [{"key": "a", "effect": "Never"}]}', "effect is NoSchedule"),
+    ('{"tolerations": [{"key": "a", "nodeName": "x"}]}', "each toleration is an object"),
+    ('{"tolerations": [{"key": "a", "tolerationSeconds": "5"}]}', "whole number"),
+    ('{"priorityClassName": "Not_A_Name"}', "DNS-1123"),
+    ('{"imagePullSecrets": [{"name": "a", "x": 1}]}', "DNS-1123"),
+    ('{"gpuProductLabelValues": {"H100": []}}', "non-empty list"),
+    ('{"gpuProductLabelValues": {"H100": "NVIDIA-H100"}}', "non-empty list"),
+    ('{"nodeAffinity": {"nodeSelectorTerms": []}}', "NodeAffinity object"),
+    ('{"gpuProductLabelValues": {"H100": ["x"]}, "nodeAffinity": '
+     '{"requiredDuringSchedulingIgnoredDuringExecution": {}}}', "not both"),
+])
+def test_a_malformed_override_is_refused(text, said):
+    from lab.openshift.objects import parse_pod_overrides
+
+    with pytest.raises(ValueError, match=said):
+        parse_pod_overrides(text)
+
+
+def test_no_overrides_is_the_lab_job_unchanged():
+    from lab.openshift.objects import parse_pod_overrides
+
+    assert parse_pod_overrides(None) == parse_pod_overrides("  ") == parse_pod_overrides("{}") == {}
+    assert _seg(overrides={}) == _seg()

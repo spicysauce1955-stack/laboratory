@@ -3231,3 +3231,32 @@ def test_a_job_create_over_a_quotas_hard_limit_fails_on_the_fourth_tick(w: World
         assert w.rec().waiting_reason == shown and w.rec().definitive_sightings == n + 1
     w.tick(OPEN + timedelta(seconds=90))
     assert w.rec().state == JobState.failed and w.rec().end_reason == shown
+
+
+# ------------------------------------------------------------------------------ C10: pod overrides
+
+
+def test_the_controller_applies_its_pod_overrides_to_every_segment(tmp_path: Path) -> None:
+    ov = json.dumps({"labels": {"kueue.x-k8s.io/queue-name": "q"},
+                     "nodeSelector": {"pool": "gpu"}})
+    w = make_world(tmp_path, settings=SETTINGS.model_copy(update={"pod_overrides": ov}))
+    submit(w.store)
+    w.tick(OPEN)
+    [job] = w.kube.created
+    assert job["metadata"]["labels"]["kueue.x-k8s.io/queue-name"] == "q"
+    assert job["spec"]["template"]["spec"]["nodeSelector"] == {"pool": "gpu"}
+
+
+def test_a_pod_override_setup_would_refuse_is_logged_and_none_used(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A hand-edited Deployment: never a crash loop over it (like the checkpoint TTL)."""
+    w = make_world(tmp_path, settings=SETTINGS.model_copy(
+        update={"pod_overrides": '{"activeDeadlineSeconds": 1}'}))
+    assert w.c.pod_overrides == {}
+    assert "using no pod overrides" in capsys.readouterr().out  # the controller logs JSON lines
+    submit(w.store)
+    w.tick(OPEN)
+    [job] = w.kube.created
+    assert job == segment_job(make_spec(), 1, job["spec"]["activeDeadlineSeconds"], CLOSE, None,
+                              SETTINGS.model_copy(update={"grace_s": 600}))

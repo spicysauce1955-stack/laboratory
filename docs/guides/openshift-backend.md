@@ -47,13 +47,14 @@ Settings (all optional except as noted; `lab init` scaffolds them into `.env.exa
 | `LAB_OCP_IMAGE` | job and controller image; default `ghcr.io/astral-sh/uv:python3.12-bookworm` pinned to the digest `sha256:85d4cb1afa769a7338e095b927bee941cf5ec92266c7424b3f6c0f2748567248` (a re-tag upstream changes nothing). Override with any image reference, e.g. a mirror of it or a newer digest (`<registry>/<image>:<tag>@sha256:...`), then re-run `lab openshift setup`: the controller and every job pod use the image setup was given. Not the `-slim` one: projects pin `laboratory` via `git+https`, which needs `git` |
 | `LAB_OCP_LAB_SPEC` | the pip spec the controller installs (default: this lab's own version from GitHub). Rendered as plain env into the controller's Deployment: no credentials -- `setup` refuses a URL in it with `user@`/`user:password@` or a token in its query (PEP 508's ` @ ` and a git `@ref` are fine). For a private lab repo use `--lab-wheel` |
 | `LAB_OCP_INDEX_URL` / `LAB_OCP_HTTPS_PROXY` | package index mirror / egress proxy for the controller and every job pod, for clusters without direct internet; read by `setup` (re-run it after a change). Rendered as plain pod env: no credentials in them -- `setup` refuses a URL with `user@` or `user:password@` (an unencoded `/` in the password included) or a `token=`/`access_token=`/`password=` query parameter (see *Quotas and egress*) |
+| `LAB_OCP_POD_OVERRIDES` | a JSON object of allow-listed additions to every segment Job and pod (Kueue labels, tolerations, a priority class, the GPU product labels...); read by `setup`, which refuses anything else -- see *Pod overrides* |
 | `LAB_OCP_TRANSPORT` | `portforward` (default) or `proxy`; see below |
 | `LAB_OCP_CHECKPOINT_TTL_DAYS` | days a finished job's checkpoints stay on the volume (default 7; a number from 0 to 3650, or `setup` refuses it -- a controller given another value some other way logs it and keeps 7); read by `setup`, which hands it to the controller |
 
 `LAB_OCP_IMAGE`, `LAB_OCP_LAB_SPEC`, `LAB_OCP_STORAGE_CLASS`, `LAB_OCP_INDEX_URL`,
-`LAB_OCP_HTTPS_PROXY` and `LAB_OCP_CHECKPOINT_TTL_DAYS` act only through `lab openshift setup`,
-which writes them into the controller's Deployment: a value set on the laptop afterwards changes
-nothing on the cluster until setup is re-run.
+`LAB_OCP_HTTPS_PROXY`, `LAB_OCP_CHECKPOINT_TTL_DAYS` and `LAB_OCP_POD_OVERRIDES` act only
+through `lab openshift setup`, which writes them into the controller's Deployment: a value set on
+the laptop afterwards changes nothing on the cluster until setup is re-run.
 
 ## Setup
 
@@ -169,6 +170,47 @@ on its way out is not reported after a fix. Setup reads with namespaced, read-on
 Deployment, the controller's pods and their log, the claim and its Events, and a pod's own Events
 while it waits to start); one it may not make leaves that part unknown and is named in the
 timeout message. Every message and log line is masked, each line cut before it is masked.
+
+## Pod overrides
+
+Clusters differ in what a pod needs to be scheduled at all: a Kueue queue label, a toleration for
+the GPU pool's own taint, a priority class, a runtime class, the product label a time-sliced or
+MIG GPU really carries. `LAB_OCP_POD_OVERRIDES` -- a JSON object, read by `lab openshift setup`
+like the other settings, written into the controller's Deployment, merged into every segment Job
+and pod -- covers those, and only those. The allow-list:
+
+| Key | Effect |
+|---|---|
+| `labels`, `annotations` | added to the Job and its pod template (merged: the lab's own keys -- `lab-*`, `app.kubernetes.io/managed-by` -- win) |
+| `nodeSelector` | merged into the pod's |
+| `tolerations` | appended after the lab's own (`nvidia.com/gpu` on a GPU pod) |
+| `imagePullSecrets` | appended (`["name"]` or `[{"name": "name"}]`) |
+| `priorityClassName`, `runtimeClassName`, `schedulerName` | set on the pod |
+| `gpuProductLabelValues` | per model as in `--accelerators` (`{"H100": [...]}`): the `nvidia.com/gpu.product` values a GPU pod of that model may land on, instead of the lab's table |
+| `nodeAffinity` | a Kubernetes `NodeAffinity` that replaces the lab's GPU affinity wholesale (GPU pods only; not with `gpuProductLabelValues`) |
+
+Anything else is refused at setup (exit 2, nothing applied), naming the allowed keys -- above all
+what bounds a segment by the window's close (`activeDeadlineSeconds`,
+`terminationGracePeriodSeconds`, `restartPolicy`, `backoffLimit`) and what the pod runs
+(containers, command, resources, env, volumes, security context, service account): no override
+can make a segment outlive its window. A label key or value, a toleration's shape and the names
+are checked at setup too; a `nodeAffinity` is checked only for its two top-level keys, so the API
+server judges the rest (a Job it refuses is a definitive create refusal: the job fails with the
+server's words after four ticks). Re-run `setup` after a change; a re-run without it removes it.
+`lab doctor`'s `ocp_gpu` reads the same variable from this machine's environment, so a
+`gpuProductLabelValues` mapping is checked against the nodes' labels (with `nodeAffinity` the
+check skips). The value is plain env in the Deployment: no secrets in it.
+
+```bash
+# Kueue manages the namespace: name the LocalQueue (`oc get localqueue`)
+LAB_OCP_POD_OVERRIDES='{"labels": {"kueue.x-k8s.io/queue-name": "gpu-queue"}}'
+
+# Time-sliced H100s are labelled NVIDIA-H100-80GB-HBM3-SHARED (`oc get nodes -L nvidia.com/gpu.product`)
+LAB_OCP_POD_OVERRIDES='{"gpuProductLabelValues": {"H100": ["NVIDIA-H100-80GB-HBM3-SHARED"]}}'
+
+# The GPU pool carries its own taint (`oc describe node <gpu node> | grep -A3 Taints`)
+LAB_OCP_POD_OVERRIDES='{"tolerations": [{"key": "dedicated", "operator": "Equal", "value": "gpu", "effect": "NoSchedule"}]}'
+```
 
 ## Windows
 

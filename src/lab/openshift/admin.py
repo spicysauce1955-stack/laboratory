@@ -32,6 +32,7 @@ from lab.openshift.objects import (
     OcpSettings,
     namespace_objects,
     parse_checkpoint_ttl_days,
+    parse_pod_overrides,
     unusable_message,
     unwritable_message,
 )
@@ -486,6 +487,10 @@ def setup(
     except ValueError as e:
         raise LabError(f"{e}: unset it, or give the days a finished job's checkpoints stay on "
                        "the volume") from None
+    try:
+        parse_pod_overrides(settings.pod_overrides)
+    except ValueError as e:
+        raise LabError(f"{e} -- see the OpenShift guide, 'Pod overrides'") from None
     _refuse_credentials(settings)
     storage_class = _storage_class(api, settings)
     s = settings.model_copy(update={"storage_class": storage_class, "volume_size": size})

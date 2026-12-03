@@ -13,6 +13,7 @@ into every later cache key -- two clusters (or namespaces) must not share a cach
 
 from __future__ import annotations
 
+import os
 import tomllib
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -27,10 +28,17 @@ from lab.openshift import client as ocp
 from lab.openshift import gpus
 from lab.openshift.admin import SCHEDULE_CONFIGMAP
 from lab.openshift.kube import parse_quantity
-from lab.openshift.objects import k8s_memory, default_resources, parse_mount
+from lab.openshift.objects import (
+    SETTINGS_ENV,
+    default_resources,
+    k8s_memory,
+    parse_mount,
+    parse_pod_overrides,
+)
 from lab.openshift.schedule import Schedule, schedule_from_configmap, usable_within
 
 _LOW_FREE_FRACTION = 0.10
+POD_OVERRIDES_ENV = SETTINGS_ENV["pod_overrides"]
 _GPU_QUOTA_KEYS = ("requests.nvidia.com/gpu", "limits.nvidia.com/gpu")
 _CPU_QUOTA_KEYS = ("requests.cpu", "cpu")
 _MEM_QUOTA_KEYS = ("requests.memory", "memory")
@@ -433,7 +441,24 @@ def check_ocp_gpu(res: ResourceRequest, ctx: dict[str, Any]) -> CheckResult:
         return _skip("ocp_gpu", "no node advertises nvidia.com/gpu.product; trusting the family "
                      "table")
     try:
-        choice = gpus.resolve(accel, products)
+        overrides = parse_pod_overrides(os.environ.get(POD_OVERRIDES_ENV))
+    except ValueError:
+        overrides = {}  # setup refuses it; the controller ignores it
+    if "nodeAffinity" in overrides:
+        return _skip("ocp_gpu", f"{POD_OVERRIDES_ENV} replaces the GPU node affinity: which "
+                     "nodes it admits is not checked")
+    try:
+        choice = gpus.resolve(accel)
+        mapped = overrides.get("gpuProductLabelValues", {}).get(choice.cap_key)
+        if mapped:  # the controller asks for these labels instead (this machine's setting)
+            present = tuple(p for p in mapped if p in products)
+            if not present:
+                raise ValueError(
+                    f"no node has {choice.cap_key!r} as {POD_OVERRIDES_ENV} maps it (looked for "
+                    f"{', '.join(mapped)}); products present: {', '.join(sorted(products))}")
+            choice = choice._replace(products=present)
+        else:
+            choice = gpus.resolve(accel, products)
     except ValueError as e:
         return _fail("ocp_gpu", str(e), "pick a GPU the cluster has (--accelerators NAME:N)")
     best = max((n for p, n in nodes if p in choice.products), default=0)

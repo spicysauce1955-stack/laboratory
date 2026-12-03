@@ -114,6 +114,12 @@ upgrade note.
   after four consecutive ticks, `end_reason` beginning `can never start as specified` (free text);
   capacity and a quota full only now still wait. Every segment pod mounts a memory-backed
   `emptyDir` at `/dev/shm` (sized to its memory limit), and `--mount` refuses that path.
+  `LAB_OCP_POD_OVERRIDES` (v0.14.0, additive setting): a JSON object whose allowed keys are
+  `labels`, `annotations`, `nodeSelector`, `tolerations`, `priorityClassName`,
+  `runtimeClassName`, `schedulerName`, `imagePullSecrets`, `gpuProductLabelValues`,
+  `nodeAffinity`; setup refuses any other key and a malformed value (exit 2). The list may grow;
+  it never takes a field that bounds a segment by the window's close. A controller older than
+  the setting ignores it (its Deployment env carries it unread).
   A schedule the controller cannot read or parse is "unknown" on its HTTP API, never a 500: a
   job's record carries `next_window_at: null`, and `GET /v1/schedule` answers `schedule: null`
   with an additive `schedule_error` (masked, at most 300 characters; absent otherwise); `lab

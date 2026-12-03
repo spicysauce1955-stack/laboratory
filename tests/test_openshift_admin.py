@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import os
 import shutil
 import threading
@@ -1308,6 +1309,30 @@ def test_a_pep508_at_and_a_git_ref_are_no_credential(spec: str) -> None:
     assert deployment_env(ops)["LAB_OCP_LAB_SPEC"] == spec
 
 
+@pytest.mark.parametrize("overrides, said", [
+    ('{"activeDeadlineSeconds": 99999}', "cannot set 'activeDeadlineSeconds': the allowed keys "
+                                         "are labels, annotations, nodeSelector"),
+    ('{"containers": []}', "cannot set 'containers'"),
+    ("{nope", "LAB_OCP_POD_OVERRIDES is not JSON"),
+])
+def test_setup_refuses_pod_overrides_outside_the_allow_list(overrides: str, said: str) -> None:
+    """C10: anything but the allow-list -- above all what bounds a segment by the close -- is
+    refused before anything is applied, listing the allowed keys."""
+    ops = FakeAdminOps()
+    with pytest.raises(LabError, match=re.escape(said)) as err:
+        admin.setup(ops, settings(pod_overrides=overrides), size="1Gi")
+    assert "Pod overrides" in str(err.value) and ops.objs == {} and ops.log == []
+
+
+def test_setup_carries_pod_overrides_and_a_rerun_without_them_drops_them() -> None:
+    ops = FakeAdminOps()
+    ov = '{"priorityClassName": "research-low"}'
+    admin.setup(ops, settings(pod_overrides=ov), size="1Gi")
+    assert deployment_env(ops)["LAB_OCP_POD_OVERRIDES"] == ov
+    admin.setup(ops, settings(), size="1Gi")
+    assert "LAB_OCP_POD_OVERRIDES" not in deployment_env(ops)
+
+
 def test_setup_cli_refuses_a_credentialed_index_with_exit_2(
         monkeypatch: pytest.MonkeyPatch) -> None:
     ops = FakeAdminOps()
@@ -1356,8 +1381,13 @@ def test_a_controller_set_up_behind_a_mirror_uses_it_for_jobs_and_the_egress_pro
     for var in SETTINGS_ENV.values():
         monkeypatch.delenv(var, raising=False)  # the controller gets only what the Deployment has
     ops = FakeAdminOps()
-    admin.setup(ops, settings(image=MIRROR, index_url=INDEX, https_proxy=PROXY), size="1Gi")
+    overrides = json.dumps({"labels": {"kueue.x-k8s.io/queue-name": "gpu-queue"},
+                            "tolerations": [{"key": "dedicated", "operator": "Exists"}],
+                            "gpuProductLabelValues": {"H100": ["NVIDIA-H100-80GB-HBM3-SHARED"]}})
+    admin.setup(ops, settings(image=MIRROR, index_url=INDEX, https_proxy=PROXY,
+                              pod_overrides=overrides), size="1Gi")
     env = {**deployment_env(ops), "LAB_OCP_TOKEN": "tok-123", "LAB_OCP_DATA": str(tmp_path)}
+    assert env["LAB_OCP_POD_OVERRIDES"] == overrides
 
     fetched: list[str] = []
 
@@ -1377,8 +1407,8 @@ def test_a_controller_set_up_behind_a_mirror_uses_it_for_jobs_and_the_egress_pro
     controller, server = admin.build_controller(NS, kube=kube, environ=env, port=0,
                                                 host="127.0.0.1")
     s = controller.settings
-    assert (s.image, s.index_url, s.https_proxy, s.lab_spec) == (MIRROR, INDEX, PROXY,
-                                                                 "laboratory @ x")
+    assert (s.image, s.index_url, s.https_proxy, s.lab_spec, s.pod_overrides) == (
+        MIRROR, INDEX, PROXY, "laboratory @ x", overrides)
 
     store = controller.store
     store.free_bytes = lambda: 100 << 30  # type: ignore[method-assign]
@@ -1395,6 +1425,13 @@ def test_a_controller_set_up_behind_a_mirror_uses_it_for_jobs_and_the_egress_pro
     assert run["image"] == MIRROR
     assert jenv["UV_DEFAULT_INDEX"] == INDEX
     assert (jenv["HTTPS_PROXY"], jenv["NO_PROXY"]) == (PROXY, NO_PROXY)
+    # C10: the overrides setup was given reach every segment Job and pod through the same path.
+    pod = job["spec"]["template"]["spec"]
+    assert job["metadata"]["labels"]["kueue.x-k8s.io/queue-name"] == "gpu-queue"
+    assert {"key": "dedicated", "operator": "Exists"} in pod["tolerations"]
+    [term] = pod["affinity"]["nodeAffinity"]["requiredDuringSchedulingIgnoredDuringExecution"][
+        "nodeSelectorTerms"]
+    assert term["matchExpressions"][0]["values"] == ["NVIDIA-H100-80GB-HBM3-SHARED"]
 
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:

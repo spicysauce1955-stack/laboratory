@@ -119,6 +119,7 @@ from lab.openshift.objects import (
     k8s_memory,
     default_resources,
     parse_checkpoint_ttl_days,
+    parse_pod_overrides,
     segment_job,
 )
 from lab.openshift.schedule import Interval, Schedule, open_interval, schedule_from_configmap
@@ -320,6 +321,17 @@ def checkpoint_ttl_from_setting(raw: str | None) -> float:
     return DEFAULT_CHECKPOINT_TTL_DAYS if days is None else days
 
 
+def pod_overrides_from_setting(raw: str | None) -> dict[str, Any]:
+    """``LAB_OCP_POD_OVERRIDES`` as setup rendered it, parsed (:func:`parse_pod_overrides`). One
+    setup would have refused (a hand-edited Deployment) is logged, and none used: never a crash
+    loop over it."""
+    try:
+        return parse_pod_overrides(raw)
+    except ValueError as exc:
+        _log({"event": "config", "warning": f"{exc}; using no pod overrides"})
+        return {}
+
+
 class Controller:
     def __init__(
         self,
@@ -348,6 +360,7 @@ class Controller:
             _log({"event": "config", "warning": f"checkpoint TTL {ttl!r} days is unusable "
                   f"({type(exc).__name__}); using {DEFAULT_CHECKPOINT_TTL_DAYS:g}"})
             self.checkpoint_ttl = timedelta(days=DEFAULT_CHECKPOINT_TTL_DAYS)
+        self.pod_overrides = pod_overrides_from_setting(settings.pod_overrides)
         self.workspace_budget_s = workspace_budget_s
         self.monotonic = monotonic
         # Reported by /healthz; and what makes a definitive sighting "consecutive" (_diagnose).
@@ -908,7 +921,8 @@ class Controller:
             return  # the slice went while this tick ran: nothing starts short
         deadline_s = int((stop_at - fresh).total_seconds())
         try:
-            manifest = segment_job(spec, segment, deadline_s, iv.close_at, remaining, settings)
+            manifest = segment_job(spec, segment, deadline_s, iv.close_at, remaining, settings,
+                                   overrides=self.pod_overrides)
         except ValueError as exc:  # the spec can never render: waiting would not help
             self._terminal(rec, JobState.failed, f"cannot render the segment job: {exc}", t)
             return

@@ -281,6 +281,17 @@ with a **BREAKING** entry and an upgrade note.
   (on the pod or on the Job's own create), a quota that requires a limit the lab does not set,
   and a LimitRange refusal. The job fails with `can never start as specified -- <hint>: <the
   cluster's words>`. Capacity (`Insufficient ...`) and a quota full only now keep waiting (R36).
+- **`LAB_OCP_POD_OVERRIDES`: what a cluster needs a pod to carry, without a code change** (second
+  final review, risk list). A JSON object read by `lab openshift setup` (validated there, carried
+  to the controller like the other settings) and merged into every segment Job and pod, from an
+  allow-list only: `labels`/`annotations` on the Job and pod (the lab's own keys win),
+  `nodeSelector` (merged), `tolerations` and `imagePullSecrets` (appended), `priorityClassName`,
+  `runtimeClassName`, `schedulerName`, and the GPU node affinity -- `gpuProductLabelValues` per
+  model (time-slicing's `-SHARED` labels, MIG) or a raw `nodeAffinity`. Anything else is refused
+  at setup, listing the allowed keys: the deadlines, grace, restart policy, backoff, containers,
+  command, resources, env, volumes, security context and service account are never overridable.
+  `ocp_gpu` reads the same mapping from the laptop's environment. Guide: *Pod overrides* (Kueue,
+  time-sliced GPUs, a GPU pool's taint).
 
 ## v0.13.0 — 2026-11-19
 

@@ -172,11 +172,24 @@ def same(obj: dict[str, Any]) -> Any:
 
 # ------------------------------------------------------------------ the lab's bodies
 
-SETTINGS = OcpSettings(namespace=NS, lab_spec="laboratory[openshift] @ git+https://github.invalid/o/laboratory@v0.14.0")
+SETTINGS = OcpSettings(namespace=NS, lab_spec="laboratory[openshift] @ "
+                       "git+https://github.invalid/o/laboratory@v0.14.0")
+#: C10: every allowed pod override at once -- they must pass the client's own checks too.
+POD_OVERRIDES = json.dumps({
+    "labels": {"kueue.x-k8s.io/queue-name": "gpu-queue"},
+    "annotations": {"team.example.com/owner": "ml research"},
+    "nodeSelector": {"node-pool": "gpu"},
+    "tolerations": [{"key": "dedicated", "operator": "Equal", "value": "gpu",
+                     "effect": "NoSchedule", "tolerationSeconds": 300}],
+    "priorityClassName": "research-low", "runtimeClassName": "nvidia",
+    "schedulerName": "default-scheduler", "imagePullSecrets": ["registry-creds"],
+    "gpuProductLabelValues": {"H100": ["NVIDIA-H100-80GB-HBM3-SHARED"]},
+})
 FULL_SETTINGS = SETTINGS.model_copy(update={
     "index_url": "https://pypi.example.org/simple",
     "https_proxy": "http://proxy.example.org:3128",
     "storage_class": "cephfs",
+    "pod_overrides": POD_OVERRIDES,
 })
 
 

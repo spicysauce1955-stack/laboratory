@@ -27,6 +27,10 @@ LAB_OCP_STORAGE_CLASS=
 # The same holds for LAB_OCP_LAB_SPEC: for a private lab repo use `setup --lab-wheel`.
 # LAB_OCP_INDEX_URL=
 # LAB_OCP_HTTPS_PROXY=
+# Allow-listed additions to every segment Job/pod (JSON; read by `lab openshift setup`):
+# a Kueue queue label, tolerations, a priority class, the GPU product labels. Guide:
+# 'Pod overrides'. E.g. {"labels": {"kueue.x-k8s.io/queue-name": "gpu-queue"}}
+# LAB_OCP_POD_OVERRIDES=
 # How the laptop reaches the controller: portforward (default; needs pods/portforward) or
 # proxy (the API server's service proxy; needs services/proxy and pod-IP reachability).
 # LAB_OCP_TRANSPORT=portforward

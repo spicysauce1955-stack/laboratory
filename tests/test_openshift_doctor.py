@@ -425,6 +425,25 @@ def test_gpu_check_skips_when_a_matching_node_reports_no_capacity(world: World) 
     assert _run("ocp_gpu", _res("H100:4")).status == "skip"  # the 0 one may be an 8 again
 
 
+def test_gpu_check_follows_this_machines_pod_overrides(
+        world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """C10: a time-sliced cluster labels its H100s ``...-SHARED``. With ``gpuProductLabelValues``
+    mapping H100 there, the controller asks for those labels -- and so does ``ocp_gpu`` (else it
+    would fail every submit for want of the plain label); a raw ``nodeAffinity`` is not judged."""
+    world.nodes = [("NVIDIA-H100-80GB-HBM3-SHARED", 8)]
+    assert _run("ocp_gpu", _res("H100:2")).status == "fail"  # without the override
+    monkeypatch.setenv("LAB_OCP_POD_OVERRIDES", json.dumps(
+        {"gpuProductLabelValues": {"H100": ["NVIDIA-H100-80GB-HBM3-SHARED"]}}))
+    r = _run("ocp_gpu", _res("H100:2"))
+    assert r.status == "ok" and "8 GPUs" in r.detail
+    world.nodes = [("NVIDIA-H100-80GB-HBM3", 8)]
+    r = _run("ocp_gpu", _res("H100:2"))
+    assert r.status == "fail" and "as LAB_OCP_POD_OVERRIDES maps it" in r.detail
+    monkeypatch.setenv("LAB_OCP_POD_OVERRIDES", json.dumps({"nodeAffinity": {
+        "requiredDuringSchedulingIgnoredDuringExecution": {"nodeSelectorTerms": []}}}))
+    assert _run("ocp_gpu", _res("H100:2")).status == "skip"
+
+
 def test_gpu_check_ok_and_cpu_only(world: World) -> None:
     assert _run("ocp_gpu", _res("H100:8")).status == "ok"
     world.nodes = OcpAuthError("forbidden")
