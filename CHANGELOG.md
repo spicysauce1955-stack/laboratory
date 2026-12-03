@@ -162,7 +162,9 @@ with a **BREAKING** entry and an upgrade note.
   `LAB_OCP_CHECKPOINT_TTL_DAYS` when set); a re-run updates them and removes one no longer set.
   `LAB_OCP_CHECKPOINT_TTL_DAYS`, read only from the controller pod's env where nothing put it,
   now takes effect from the laptop's settings, and `setup` refuses one that is not a number of
-  days >= 0. The guide also says that `--lab-wheel` covers only the controller: each job's
+  days from 0 to 3650 (ten years): a larger one (`1e9`, "keep forever") made `timedelta` overflow
+  when the controller started, a crash loop for every project in the namespace. The controller
+  itself logs a value it cannot use (a hand-edited Deployment) and keeps the default, 7. The guide also says that `--lab-wheel` covers only the controller: each job's
   `uv sync` of a project pinning the lab via `git+https` needs GitHub egress, an index serving the
   lab's wheel, or the wheel vendored in the project. **Upgrade note:** re-run `lab openshift
   setup` on a cluster set up with a mirror, index or proxy.

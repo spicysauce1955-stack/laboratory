@@ -141,9 +141,15 @@ class OcpSettings(BaseModel):
         return cls.model_validate({"namespace": namespace, **values})
 
 
+#: The longest checkpoint TTL the controller accepts (ten years). Far below what ``timedelta``
+#: can hold (999,999,999 days): an unbounded value such as ``1e9`` ("keep forever") made the
+#: controller raise ``OverflowError`` at start, and crash-loop for every project in the namespace.
+MAX_CHECKPOINT_TTL_DAYS = 3650.0
+
+
 def parse_checkpoint_ttl_days(raw: str | None) -> float | None:
     """``LAB_OCP_CHECKPOINT_TTL_DAYS`` in days; ``None`` when unset. ``ValueError`` unless it is
-    a finite number >= 0."""
+    a finite number from 0 to :data:`MAX_CHECKPOINT_TTL_DAYS`."""
     text = (raw or "").strip()
     if not text:
         return None
@@ -153,6 +159,10 @@ def parse_checkpoint_ttl_days(raw: str | None) -> float | None:
         days = -1.0
     if not (math.isfinite(days) and days >= 0):
         raise ValueError(f"LAB_OCP_CHECKPOINT_TTL_DAYS={raw!r} is not a number of days >= 0")
+    if days > MAX_CHECKPOINT_TTL_DAYS:
+        raise ValueError(f"LAB_OCP_CHECKPOINT_TTL_DAYS={raw!r} is more than "
+                         f"{MAX_CHECKPOINT_TTL_DAYS:g} days (ten years), the most the controller "
+                         "accepts")
     return days
 
 

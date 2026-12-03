@@ -142,7 +142,7 @@ upgrade note.
   `LAB_OCP_CHECKPOINT_TTL_DAYS` when set) into the controller's Deployment, which builds every job
   pod from them: they take effect on the cluster only through setup, and a re-run removes one no
   longer set. `setup` refuses (exit 2) a `LAB_OCP_CHECKPOINT_TTL_DAYS` that is not a number of
-  days >= 0.
+  days from 0 to 3650.
   `lab openshift setup` exits **5** (v0.14.0) when it applied everything but the controller did
   not become ready -- it used to exit 0 with `"controller": "not ready"` -- and its JSON gains
   `controller_problem`: `null` when ready, else `{reason, message, log_tail, pod_phase,

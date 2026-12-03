@@ -883,15 +883,27 @@ def test_rerunning_setup_updates_the_settings_and_drops_an_unset_one() -> None:
     assert (back.image, back.index_url, back.https_proxy) == (MIRROR_2, None, None)
 
 
-@pytest.mark.parametrize("raw", ["abc", "-1", "inf", "7d"])
+@pytest.mark.parametrize("raw", ["abc", "-1", "inf", "7d", "3651", "1e9", "9999999999"])
 def test_setup_refuses_a_checkpoint_ttl_the_controller_could_not_use(raw: str) -> None:
     """``LAB_OCP_CHECKPOINT_TTL_DAYS`` is read at setup and carried to the controller like the
     image (it used to be read only in the controller's pod, where setup never put it). A value
-    the controller would ignore is refused before anything is applied."""
+    the controller would ignore is refused before anything is applied -- and so is one above
+    ten years: ``1e9`` ("keep forever") used to pass here and crash the controller at start."""
     ops = FakeAdminOps(default_sc=("cephfs", "openshift-storage.cephfs.csi.ceph.com"))
-    with pytest.raises(LabError, match="LAB_OCP_CHECKPOINT_TTL_DAYS"):
+    with pytest.raises(LabError, match="LAB_OCP_CHECKPOINT_TTL_DAYS") as err:
         admin.setup(ops, settings(checkpoint_ttl_days=raw), size="1Gi")
     assert ops.objs == {} and ops.log == []
+    if raw in ("3651", "1e9", "9999999999"):
+        assert str(err.value) == (
+            f"LAB_OCP_CHECKPOINT_TTL_DAYS={raw!r} is more than 3650 days (ten years), the most "
+            "the controller accepts: unset it, or give the days a finished job's checkpoints "
+            "stay on the volume")
+
+
+def test_setup_accepts_a_checkpoint_ttl_of_ten_years() -> None:
+    ops = FakeAdminOps()
+    admin.setup(ops, settings(checkpoint_ttl_days="3650"), size="1Gi")
+    assert deployment_env(ops)["LAB_OCP_CHECKPOINT_TTL_DAYS"] == "3650"
 
 
 def test_setup_cli_reads_the_settings_from_the_laptop_and_refuses_a_bad_ttl(

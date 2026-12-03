@@ -635,19 +635,32 @@ def test_checkpoint_ttl_comes_from_the_setting_setup_rendered(
     assert not (w.store.job_dir(JID) / "checkpoint").exists()
 
 
+_BAD_TTLS = ("abc", "-1", "inf", "nan", "3651", "1e9", "9999999999")
+
+
 @pytest.mark.parametrize(("raw", "days"), [(None, 7.0), ("", 7.0), ("2.5", 2.5), ("0", 0.0),
-                                           ("abc", 7.0), ("-1", 7.0), ("inf", 7.0),
-                                           ("nan", 7.0)])
+                                           ("3650", 3650.0),
+                                           *((bad, 7.0) for bad in _BAD_TTLS)])
 def test_a_checkpoint_ttl_setup_would_refuse_falls_back_to_the_default(
         raw: str | None, days: float, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     """Setup refuses a bad TTL; one in a hand-edited Deployment is logged and the default used
-    (a controller that will not start over it would stop every job)."""
+    (a controller that will not start over it would stop every job). ``1e9`` and up used to
+    raise ``OverflowError`` in ``timedelta`` at start: a crash loop for the whole namespace."""
     c = Controller(VolumeStore(tmp_path), FakeKube(),
                    SETTINGS.model_copy(update={"checkpoint_ttl_days": raw}))
     assert c.checkpoint_ttl == timedelta(days=days)
-    logged = capsys.readouterr()
-    warned = "is not a number of days >= 0; using 7" in logged.out + logged.err
-    assert warned is (raw in ("abc", "-1", "inf", "nan"))
+    logged = capsys.readouterr().out
+    warned = f"LAB_OCP_CHECKPOINT_TTL_DAYS={raw!r} is " in logged and "; using 7" in logged
+    assert warned is (raw in _BAD_TTLS)
+
+
+@pytest.mark.parametrize("days", [1e9, 1e12, float("nan")])
+def test_a_ttl_timedelta_cannot_hold_never_stops_the_controller(
+        days: float, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """Whatever reaches the controller as days, it starts: the default, said in its log."""
+    c = Controller(VolumeStore(tmp_path), FakeKube(), SETTINGS, checkpoint_ttl_days=days)
+    assert c.checkpoint_ttl == timedelta(days=7)
+    assert "is unusable" in capsys.readouterr().out
 
 
 def test_pause_before_entrypoint_started_is_not_unsaved(w: World) -> None:  # R16

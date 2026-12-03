@@ -319,7 +319,12 @@ class Controller:
         self.release_poll_s = release_poll_s
         ttl = (checkpoint_ttl_from_setting(settings.checkpoint_ttl_days)
                if checkpoint_ttl_days is None else checkpoint_ttl_days)
-        self.checkpoint_ttl = timedelta(days=ttl)
+        try:
+            self.checkpoint_ttl = timedelta(days=ttl)
+        except (OverflowError, ValueError) as exc:  # never a crash loop over a TTL (m1)
+            _log({"event": "config", "warning": f"checkpoint TTL {ttl!r} days is unusable "
+                  f"({type(exc).__name__}); using {DEFAULT_CHECKPOINT_TTL_DAYS:g}"})
+            self.checkpoint_ttl = timedelta(days=DEFAULT_CHECKPOINT_TTL_DAYS)
         self.workspace_budget_s = workspace_budget_s
         self.monotonic = monotonic
         # Reported by /healthz; and what makes a definitive sighting "consecutive" (_diagnose).

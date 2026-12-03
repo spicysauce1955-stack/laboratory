@@ -48,7 +48,7 @@ Settings (all optional except as noted; `lab init` scaffolds them into `.env.exa
 | `LAB_OCP_LAB_SPEC` | the pip spec the controller installs (default: this lab's own version from GitHub) |
 | `LAB_OCP_INDEX_URL` / `LAB_OCP_HTTPS_PROXY` | package index mirror / egress proxy for the controller and every job pod, for clusters without direct internet; read by `setup` (re-run it after a change). Rendered as plain pod env: no credentials in them (see *Quotas and egress*) |
 | `LAB_OCP_TRANSPORT` | `portforward` (default) or `proxy`; see below |
-| `LAB_OCP_CHECKPOINT_TTL_DAYS` | days a finished job's checkpoints stay on the volume (default 7; a number >= 0, or `setup` refuses it); read by `setup`, which hands it to the controller |
+| `LAB_OCP_CHECKPOINT_TTL_DAYS` | days a finished job's checkpoints stay on the volume (default 7; a number from 0 to 3650, or `setup` refuses it -- a controller given another value some other way logs it and keeps 7); read by `setup`, which hands it to the controller |
 
 `LAB_OCP_IMAGE`, `LAB_OCP_LAB_SPEC`, `LAB_OCP_STORAGE_CLASS`, `LAB_OCP_INDEX_URL`,
 `LAB_OCP_HTTPS_PROXY` and `LAB_OCP_CHECKPOINT_TTL_DAYS` act only through `lab openshift setup`,
