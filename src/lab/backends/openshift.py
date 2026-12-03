@@ -103,9 +103,10 @@ _REFRESH_QUIET_S = 60.0
 #: data; more is left to `lab fetch` (live: 150 MB took 255 s through the port-forward, and an
 #: agent's `status` must not look hung for minutes).
 REFETCH_MAX_BYTES = 200 << 20
-#: A terminal job's unsettled releases are asked about again at most this often (s), recorded in
-#: its manifest (``releases_checked_at``) so separate `lab status` calls share it: while one is
-#: still inside its allowance, then once its allowance has passed (Task 18 #5).
+#: A finished job's controller record (its unsettled releases, its outputs not yet marked
+#: fetched: F11) is asked about again at most this often (s), recorded in its manifest
+#: (``releases_checked_at``) so separate `lab status` calls share it: while a release is still
+#: inside its allowance, then otherwise (Task 18 #5; :func:`_recheck_due`).
 _RECHECK_PENDING_S = 60.0
 _RECHECK_SETTLED_S = 600.0
 
@@ -657,8 +658,8 @@ class OpenShiftBackend:
             return
         unsettled = any(g.outcome in _UNSETTLED for g in o.gpu_release)
         unfetched = o.outputs_fetched_at is None
-        if not (unsettled or unfetched):
-            return
+        if not (unsettled or unfetched) or o.controller_record_gone_at is not None:
+            return  # nothing owed, or nothing left to ask (the controller has no record of it)
         if time.monotonic() < self._refresh_quiet_until:
             return  # the controller just could not answer: a `wait` over many jobs asks once
         if not _recheck_due(o, now()):
@@ -669,9 +670,12 @@ class OpenShiftBackend:
                 lambda c: c.record(job_id, timeout=_LIVE_RECORD_TIMEOUT_S), job_id)
             ended = JobState(rec.get("state")) in _TERMINAL
         except Exception as exc:  # noqa: BLE001 — no news; asked again after the quiet window
-            if not (isinstance(exc, ControllerError) and exc.status == 404):
+            gone = isinstance(exc, ControllerError) and exc.status == 404
+            if not gone:
                 self._refresh_quiet_until = time.monotonic() + _REFRESH_QUIET_S
-            self._releases_checked(job_id, o)  # a record gone (404) has nothing newer either
+            # A record the controller no longer has (a wiped volume; removed by hand) will
+            # never answer: recorded, so it is not asked again on every later read.
+            self._releases_checked(job_id, o, gone=gone)
             return
         theirs = {g.segment: g for g in _releases(rec.get("gpu_release"))}
         idle = ended and not rec.get("active_job") and all(
@@ -753,12 +757,17 @@ class OpenShiftBackend:
                   "for that -- check its outputs (the run itself likely succeeded) and re-run it "
                   "if you need the verdict", file=sys.stderr)
 
-    def _releases_checked(self, job_id: str, fallback: OpenShiftRuntime) -> None:
-        """Record that the controller was asked about this job's releases just now."""
+    def _releases_checked(self, job_id: str, fallback: OpenShiftRuntime, *,
+                          gone: bool = False) -> None:
+        """Record that the controller was asked about this finished job just now -- and, with
+        ``gone``, that it has no record of it any more (never asked again)."""
         latest = self.store.read_manifest(job_id)
         runtime = latest.openshift or fallback
-        self.store.update_manifest(
-            job_id, openshift=runtime.model_copy(update={"releases_checked_at": now()}))
+        t = now()
+        update: dict[str, Any] = {"releases_checked_at": t}
+        if gone:
+            update["controller_record_gone_at"] = t
+        self.store.update_manifest(job_id, openshift=runtime.model_copy(update=update))
 
     def _release_allowance_s(self, job_id: str) -> float:
         """How long a cancelled segment's pod may take to go: the schedule's grace (from the

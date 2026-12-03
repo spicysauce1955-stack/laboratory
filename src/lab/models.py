@@ -89,6 +89,9 @@ class OpenShiftRuntime(BaseModel):
     # When a status read of the finished job last asked the controller about its unsettled GPU
     # releases: re-asked at most every minute (one in its allowance) or ten (the rest).
     releases_checked_at: datetime | None = None
+    # When such a read found the controller has no record of the job any more (404: a wiped
+    # volume, removed by hand): there is nothing left to ask, so it is not asked again.
+    controller_record_gone_at: datetime | None = None
 
 
 class ResourceRequest(BaseModel):

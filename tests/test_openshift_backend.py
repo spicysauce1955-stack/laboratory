@@ -1914,6 +1914,7 @@ def test_cancel_of_a_term_ignoring_job_is_in_progress_and_later_confirmed(tmp_pa
     store.update_manifest(JID, openshift=OpenShiftRuntime(namespace=NS, segments=1))
     _cancel_in_progress(monkeypatch)
     fake.schedule = lambda timeout=None: {"schedule": {"grace_s": 120}}  # type: ignore[method-assign]
+    fake.records[JID] = _record(JID, "running", segments=1)  # the controller's record of it
     before = datetime.now(UTC)
     assert b.cancel(JID) is JobState.cancelled
     m = store.read_manifest(JID)
@@ -2142,8 +2143,12 @@ def test_a_release_the_controller_has_nothing_newer_on_is_not_asked_on_every_rea
     assert fake.calls.count("record") == 1
     _age_release_check(store, timedelta(minutes=2))
     fresh.status(JID)
-    assert fake.calls.count("record") == 2
-    assert store.read_manifest(JID).openshift.gpu_release[0].outcome == "unknown"
+    # The same answer is asked again after ten minutes; a record the controller no longer has
+    # (404) is never asked again (Task 20 M5).
+    assert fake.calls.count("record") == (2 if answer == "same unknown" else 1)
+    o = store.read_manifest(JID).openshift
+    assert o.gpu_release[0].outcome == "unknown"
+    assert (o.controller_record_gone_at is None) == (answer == "same unknown")
 
 
 # ------------------------------------------------------------------ F11: a read between two saves
@@ -2396,3 +2401,15 @@ def test_a_refetch_that_brings_a_missing_sentinel_says_so_and_keeps_the_verdict(
     assert m.status is JobState.failed and m.end_reason == reason
     err = capsys.readouterr().err
     assert ".lab_success" in err and "still recorded failed" in err
+
+
+def test_a_record_gone_from_the_controller_is_not_asked_again(tmp_path):
+    """Review M5: a finished, unfetched job whose record the controller no longer has (404: the
+    volume was wiped, or another tool removed it) was asked about every ten minutes forever."""
+    store, fake, b = _seeded(tmp_path, _ocp_manifest(status=JobState.cancelled))
+    b.status(JID)
+    assert fake.calls.count("record") == 1
+    assert store.read_manifest(JID).openshift.controller_record_gone_at is not None
+    _age_release_check(store, timedelta(hours=2))
+    b.status(JID)
+    assert fake.calls.count("record") == 1
