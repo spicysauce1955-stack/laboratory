@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import threading
 import urllib.error
 import urllib.request
@@ -504,6 +505,27 @@ def test_controller_refuses_a_volume_it_cannot_write(tmp_path: Path,
     assert json.loads(res.stdout)["error"] == want
 
 
+@pytest.mark.parametrize("name, text", [
+    ("EIO", "Input/output error"), ("ESTALE", "Stale file handle"),
+    ("EROFS", "Read-only file system"), ("ENOSPC", "No space left on device")])
+def test_a_volume_error_that_is_no_permission_problem_never_claims_ownership(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str, text: str) -> None:
+    """Task 27 M1: a soft NFS mount's EIO/ESTALE, a read-only or full volume. No UID/GID fix
+    cures those, so the line says the volume is not usable, with the errno -- never the
+    ownership advice (the controller retries on its next restart)."""
+    import errno
+
+    def failing(self: Path, data: bytes) -> int:
+        raise OSError(getattr(errno, name), text, str(self))
+
+    monkeypatch.setattr(Path, "write_bytes", failing)
+    with pytest.raises(LabError) as e:
+        admin.require_writable(tmp_path)
+    assert str(e.value) == (f"cannot write to {tmp_path}: the volume is not usable ({name}: "
+                            f"{text}) — see the guide's storage section")
+    assert "UID/GID" not in str(e.value) and "(uid " not in str(e.value)
+
+
 @pytest.mark.skipif(not hasattr(os, "geteuid") or os.geteuid() == 0,
                     reason="root writes through a read-only mode")
 def test_controller_refuses_a_read_only_directory(tmp_path: Path) -> None:
@@ -591,6 +613,25 @@ def test_the_volume_check_says_why_in_one_line_and_exits_1(tmp_path: Path) -> No
                         capture_output=True, text=True, timeout=30)
     assert (ok.returncode, ok.stdout, ok.stderr) == (0, "installing\n", "")
     assert list(tmp_path.iterdir()) == [ro]  # no probe left behind
+
+
+@pytest.mark.parametrize("shell", [s for s in ("sh", "dash", "bash") if shutil.which(s)])
+def test_the_volume_check_words_any_other_error_without_ownership(tmp_path: Path,
+                                                                    shell: str) -> None:
+    """Task 27 M1, in the shell check: an error that is not "Permission denied" (here the probe
+    path is a directory: "Is a directory") says the volume is not usable, in the system's words,
+    with no UID/GID advice."""
+    import subprocess
+
+    from lab.openshift.objects import write_check
+
+    (tmp_path / ".lab-write-probe").mkdir()
+    r = subprocess.run([shell, "-c", write_check(str(tmp_path)) + "; echo installing"],
+                       capture_output=True, text=True, timeout=30)
+    assert r.returncode == 1 and "installing" not in r.stdout
+    *_, last = r.stderr.strip().splitlines()
+    assert last == (f"cannot write to {tmp_path}: the volume is not usable (Is a directory) — "
+                    "see the guide's storage section")
 
 
 # ------------------------------------------------------------------ F18: why it is not ready

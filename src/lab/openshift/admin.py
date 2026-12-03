@@ -32,6 +32,7 @@ from lab.openshift.objects import (
     OcpSettings,
     namespace_objects,
     parse_checkpoint_ttl_days,
+    unusable_message,
     unwritable_message,
 )
 from lab.openshift.schedule import (
@@ -685,7 +686,9 @@ def require_writable(root: Path) -> None:
     """Refuse to start on a volume this process cannot write (F18): a random OpenShift UID on an
     NFS export owned by someone else. The controller writes every job's state there, so it would
     otherwise fail later, on the first job, with a traceback. Raises :class:`LabError` worded by
-    :func:`~lab.openshift.objects.unwritable_message`, plus this process's uid/gid."""
+    :func:`~lab.openshift.objects.unwritable_message`, plus this process's uid/gid, when the
+    volume refuses it (``EACCES``/``EPERM``); by :func:`~lab.openshift.objects.unusable_message`
+    for any other error (an NFS ``EIO``/``ESTALE``, ``EROFS``), which no ownership fix cures."""
     probe = root / ".lab-write-probe"
     try:
         root.mkdir(parents=True, exist_ok=True)
@@ -695,8 +698,10 @@ def require_writable(root: Path) -> None:
         name = errno.errorcode.get(e.errno) if e.errno is not None else None
         why = f"{name}: {e.strerror}" if name and e.strerror else (
             e.strerror or name or type(e).__name__)
-        raise LabError(f"{unwritable_message(str(root), why)} (uid {os.getuid()}, "
-                       f"gid {os.getgid()})") from None
+        if e.errno in (errno.EACCES, errno.EPERM):
+            raise LabError(f"{unwritable_message(str(root), why)} (uid {os.getuid()}, "
+                           f"gid {os.getgid()})") from None
+        raise LabError(unusable_message(str(root), why)) from None
 
 
 def build_controller(

@@ -420,13 +420,26 @@ UNWRITABLE_HINT = ("the RWX volume must be writable by the pod's UID/GID 0 — s
 
 
 def unwritable_message(path: str, why: str) -> str:
-    """``cannot write to <path> (<why>): <hint>`` -- the one line both checks print."""
+    """``cannot write to <path> (<why>): <hint>`` -- the one line both checks print when the
+    volume refuses this UID/GID (``EACCES``/``EPERM``)."""
     return f"cannot write to {path} ({why}): {UNWRITABLE_HINT}"
+
+
+#: What both checks say for any other error writing the volume (an NFS mount's ``EIO`` or
+#: ``ESTALE``, ``EROFS``, ``ENOSPC``): not an ownership problem, so no UID/GID advice (Task 27 M1).
+UNUSABLE_HINT = "see the guide's storage section"
+
+
+def unusable_message(path: str, why: str) -> str:
+    """``cannot write to <path>: the volume is not usable (<why>) -- <hint>``."""
+    return f"cannot write to {path}: the volume is not usable ({why}) — {UNUSABLE_HINT}"
 
 
 def write_check(path: str) -> str:
     """A POSIX ``sh`` snippet that exits 1 unless ``path`` is writable, printing the system's own
-    error and then :func:`unwritable_message` (with the pod's uid/gid) on stderr.
+    error and then one line on stderr: :func:`unwritable_message` (with the pod's uid/gid) when
+    the error is ``Permission denied``/``Operation not permitted``, else
+    :func:`unusable_message`.
 
     The controller's command runs it first: ``uv tool install`` writes its cache and tools to the
     volume before the controller's own check (:func:`lab.openshift.admin.require_writable`)
@@ -438,12 +451,15 @@ def write_check(path: str) -> str:
     substitution whose text is no env var's name."""
     if not re.fullmatch(r"[A-Za-z0-9/._-]+", path):
         raise ValueError(f"not a plain path: {path!r}")
-    line = unwritable_message(path, "${why:-unknown error}")
+    owned = unwritable_message(path, "${why:-unknown error}")
+    other = unusable_message(path, "${why:-unknown error}")
     return (
         f'probe="{path}/.lab-write-probe"; '
         f'if ! err=$( {{ : > "$probe" && rm -f "$probe"; }} 2>&1 ); then '
         "printf '%s\\n' \"$err\" >&2; why=${err##*: }; "
-        f'echo "{line} (uid $(id -u 2>/dev/null), gid $(id -g 2>/dev/null))" >&2; exit 1; fi'
+        'case "$why" in "Permission denied"*|"Operation not permitted"*) '
+        f'echo "{owned} (uid $(id -u 2>/dev/null), gid $(id -g 2>/dev/null))" >&2;; '
+        f'*) echo "{other}" >&2;; esac; exit 1; fi'
     )
 
 
