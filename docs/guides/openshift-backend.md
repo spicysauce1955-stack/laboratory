@@ -134,7 +134,9 @@ uv run lab sweep   --backend openshift ...   # same flags; every shard is its ow
 - `--secret-env NAME` exposes a Kubernetes Secret's keys as env vars. `lab doctor`'s
   `ocp_secrets` check (also run at submit) refuses a Secret that does not exist.
 - `--timeout` counts **running time only**, summed over segments. `--expires` (default **7d**) is
-  the calendar limit from submit; a job that has not finished by then is failed.
+  the calendar limit from submit; a job that has not finished by then is failed ("expired before
+  finishing"). A segment running at the expiry finishes its slice first; one no pod of which ever
+  ran (refused by a quota, unschedulable, an image that won't pull) is stopped at once.
 - `lab register` refuses `openshift`: a plain `submit` already waits for the window.
 - `lab fetch <job> --include-checkpoints` also copies `checkpoint/` (warns above 5 GiB).
 - **Keep data out of the code bundle.** A submit ships what git would hand over, untracked
@@ -202,7 +204,9 @@ no checkpoint after 2 windows" rather than starting from zero forever.
 `lab status <job>` shows `state: paused` and an `openshift` block (`null` on other backends):
 `segments`, `run_seconds`, `gpu_seconds`, `paused_reason` (`window_closed`), `next_window_at`,
 `volume_free_bytes`, `gpu_release_problems` and `waiting_reason`. `paused` is **non-terminal**:
-`lab wait` lists it under `pending` and keeps waiting.
+`lab wait` lists it under `pending` and keeps waiting. `gpu_seconds` is each segment's pod time x
+its GPUs, from the start of the segment's container (its setup included) to its end: time a
+segment waited for quota, scheduling or its image is not in it.
 
 `waiting_reason` says why a `running` job has no running pod yet, summarised from the cluster's
 message (at most 300 characters, the useful part first): a quota refusal reads `exceeded quota

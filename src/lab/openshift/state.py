@@ -68,7 +68,9 @@ class JobRecord(BaseModel):
     active_job: str | None = None  # the segment Job whose GPUs are not yet confirmed released
     active_started_at: datetime | None = None
     run_seconds: float = 0.0  # entrypoint time, summed: the run-time budget
-    gpu_seconds: float = 0.0  # pod time x GPUs, summed (setup holds the GPUs too)
+    # The wrapper's time in the pod x GPUs, summed from its records: from the run container's start
+    # (setup holds the GPUs too) to its end. A wait for quota, scheduling or an image is not in it.
+    gpu_seconds: float = 0.0
     ever_saved: bool = False
     unsaved_pauses: int = 0
     last_checkpoint_bytes: int = 0

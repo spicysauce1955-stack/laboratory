@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 from lab.models import JobState
@@ -209,3 +210,39 @@ def test_a_raw_product_labels_cap_matches_whatever_its_case() -> None:
     legacy = view(1, cap_key=label, gpu_count=2)  # a spec from before: mixed case on disk
     d = decide(sched(caps), IN_WINDOW, [legacy], free_bytes=None)
     assert ids(d, Start) == [legacy.job_id] and d.paused_reasons == {}
+
+
+def test_an_expired_job_whose_segment_never_ran_is_stopped_and_failed() -> None:
+    """F15 (live): a segment Job whose pod a quota refused for 12+ minutes held its cap slot past
+    the job's `--expires`, `running`, until the Job's deadline: expiry was checked only for jobs
+    with no segment. A segment that never got a pod is doing none of the job's work: past the
+    expiry it is stopped and the job failed -- in or out of a window. Its GPUs still count this
+    decision (a scheduled pod stuck on its image holds them until it is gone)."""
+    expired = IN_WINDOW - timedelta(seconds=1)
+    j = view(1, gpu_count=4, active=True, state=JobState.running, segment_started=False,
+             expires_at=expired)
+    q = view(2, gpu_count=4)
+    d = decide(sched(), IN_WINDOW, [j, q], free_bytes=None)
+    assert d.actions == [Stop(j.job_id, "expired"),
+                         Finish(j.job_id, JobState.failed, "expired before finishing")]
+    assert d.paused_reasons == {q.job_id: "gpu_cap"}
+    closed = datetime(2026, 12, 2, 15, 0, tzinfo=UTC)
+    d = decide(sched(), closed, [replace(j, expires_at=closed)], free_bytes=None)
+    assert d.actions == [Stop(j.job_id, "expired"),
+                         Finish(j.job_id, JobState.failed, "expired before finishing")]
+
+
+def test_a_started_segment_or_one_not_yet_expired_keeps_todays_rule() -> None:
+    """A segment that ran finishes its slice (the expiry applies at the next decision); one
+    that has not run but whose job has not expired keeps waiting, counted toward the cap; a
+    cancel says why it ended, expired or not."""
+    expired = IN_WINDOW - timedelta(seconds=1)
+    ran = view(1, active=True, state=JobState.running, expires_at=expired)
+    waiting = view(2, active=True, state=JobState.running, segment_started=False,
+                   expires_at=IN_WINDOW + timedelta(seconds=1))
+    d = decide(sched(), IN_WINDOW, [ran, waiting], free_bytes=None)
+    assert d.actions == [] and d.paused_reasons == {}
+    cancelled = replace(waiting, expires_at=expired, cancel_requested=True)
+    d = decide(sched(), IN_WINDOW, [cancelled], free_bytes=None)
+    assert d.actions == [Stop(cancelled.job_id, "cancelled"),
+                         Finish(cancelled.job_id, JobState.cancelled, "cancelled by user")]

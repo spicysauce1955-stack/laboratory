@@ -2744,3 +2744,81 @@ def test_a_completed_pod_with_no_record_leaves_the_exit_code_unset(w: World) -> 
     r = w.rec()
     assert r.state == JobState.failed and r.exit_code is None
     assert r.end_reason is not None and "no segment record" in r.end_reason
+
+
+# ------------------------------------------------------------------------------ F15: expiry of a segment that never ran
+
+
+def submit_expiring(store: VolumeStore, expires_at: datetime, jid: str = JID) -> None:
+    store.put_bundle(jid, b"code bundle")
+    store.put_spec(make_spec(jid).model_copy(update={"expires_at": expires_at}))
+
+
+@pytest.mark.parametrize("how", ["quota", "unschedulable", "image"])
+def test_an_expired_job_whose_segment_never_ran_is_stopped_and_failed(w: World, how: str) -> None:
+    """F15 (live): `--expires 6m`, the segment Job created, its pod refused by the quota for 12+
+    minutes -- the job stayed `running` past its expiry (waiting_reason "exceeded quota ..."),
+    holding its cap slot until the Job's deadline. Past the expiry a segment no pod of which
+    ever ran (none, or all still Pending) is stopped and the job failed; and since no wrapper
+    ever ran, no GPU time is booked for the wait."""
+    expires = OPEN + timedelta(minutes=6)
+    submit_expiring(w.store, expires)
+    w.tick(OPEN)
+    name = seg_name(JID, 1)
+    if how == "quota":
+        w.kube.fail_pod_create(name, GPU_QUOTA, OPEN + timedelta(seconds=5))
+    elif how == "unschedulable":
+        w.kube.unschedulable(name, NO_GPU)
+    else:  # scheduled, holding its GPUs, but its image will not pull
+        w.kube.stuck(name, "ImagePullBackOff", 'Back-off pulling image "x"')
+    w.tick(expires - timedelta(seconds=30))
+    r = w.rec()
+    assert r.state == JobState.running and r.waiting_reason is not None  # not expired yet
+    assert w.kube.deleted == []
+    s = w.tick(expires)
+    r = w.rec()
+    assert r.state == JobState.failed and r.end_reason == "expired before finishing"
+    assert s.finished == [JID] and w.kube.deleted == [name] and r.waiting_reason is None
+    assert r.gpu_seconds == 0.0 and r.run_seconds == 0.0
+    # Released as any stop is: its record is waited for (none comes), then the GPUs confirmed.
+    w.tick(expires + GRACE + timedelta(seconds=30))
+    r = w.rec()
+    assert r.active_job is None and releases(w.store) == [(1, "confirmed")]
+    assert r.state == JobState.failed and r.end_reason == "expired before finishing"
+    assert r.gpu_seconds == 0.0
+
+
+def test_an_expired_job_whose_segment_ran_finishes_its_slice(w: World) -> None:
+    """A segment that has run keeps today's rule past the expiry -- it may be saving, or
+    finishing, the job's work: it ends with its slice and the expiry applies then. Also when its
+    Job reads without a ready pod again (a node gone NotReady): a pod of it left Pending."""
+    expires = OPEN + timedelta(minutes=6)
+    submit_expiring(w.store, expires)
+    name = w.start_running()
+    w.tick(OPEN + timedelta(hours=1))
+    assert w.rec().state == JobState.running and w.kube.deleted == []
+    w.kube.jobs[name].phase = "pending"
+    w.tick(OPEN + timedelta(hours=2))
+    assert w.rec().state == JobState.running and w.kube.deleted == []
+    w.end_segment(JID, 1, "paused", at=STOP_AT, started=OPEN, saved=True)
+    r = w.rec()
+    assert r.state == JobState.failed and r.end_reason == "expired before finishing"
+    assert r.gpu_seconds > 0  # it did hold its GPU, from its wrapper's start
+
+
+def test_an_unreadable_pod_list_keeps_todays_rule_past_the_expiry(w: World) -> None:
+    """Whether a segment ever ran is only concluded from what the cluster says: a pod listing
+    that fails is "may have run" (reported), and the next tick that can read it decides."""
+    expires = OPEN + timedelta(minutes=6)
+    submit_expiring(w.store, expires)
+    w.tick(OPEN)
+    name = seg_name(JID, 1)
+    w.kube.pods_errors[name] = KubeError(None, "timed out")
+    s = w.tick(expires + timedelta(minutes=1))
+    assert w.rec().state == JobState.running and w.kube.deleted == []
+    assert any(f"could not check whether {name} ever ran" in e for e in s.errors), s.errors
+    del w.kube.pods_errors[name]
+    w.tick(expires + timedelta(minutes=2))
+    r = w.rec()
+    assert r.state == JobState.failed and r.end_reason == "expired before finishing"
+    assert w.kube.deleted == [name]

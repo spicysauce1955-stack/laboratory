@@ -771,6 +771,7 @@ class Controller:
                 last_checkpoint_bytes=rec.last_checkpoint_bytes,
                 cancel_requested=not terminal and t.cancelled(jid),
                 timeout_s=spec.timeout_s,
+                segment_started=not self._never_ran(rec, spec, t),
             ))
         decision = decide(sched, t.now, views, free_bytes=t.free)
         iv = open_interval(sched, t.now) if sched is not None else None
@@ -788,6 +789,28 @@ class Controller:
                 self._update(records, jid, lambda r: self._finish(r, f, t), t)
         for jid, reason in decision.paused_reasons.items():
             self._update(records, jid, functools.partial(_set_paused_reason, reason=reason), t)
+
+    def _never_ran(self, rec: JobRecord, spec: OcpJobSpec, t: _Tick) -> bool:
+        """Whether the active segment of a job past its ``--expires`` provably never ran (F15):
+        its Job is listed this tick with no ready pod, and none of its pods has left ``Pending``
+        (or it has none: the namespace quota refused it). decide() then stops it and fails the
+        job, instead of letting it hold its cap slot until the Job's deadline. Asked only of an
+        expired, non-terminal job with no stop under way, so it costs one pod listing per such
+        job. Anything unreadable counts as "may have run" -- today's rule, the slice waited out:
+        a segment that ran may be saving, or have finished, its work."""
+        name = rec.active_job
+        if (name is None or rec.state in TERMINAL or t.now < spec.expires_at
+                or rec.release_started_at is not None or t.listed is None):
+            return False
+        if next((k.phase for k in t.listed.get(rec.job_id, []) if k.name == name), None) != "pending":
+            return False
+        try:
+            pods = self.kube.pods_for(name)
+        except Exception as exc:  # noqa: BLE001 — unknown: today's rule
+            t.out.errors.append(f"{rec.job_id}: could not check whether {name} ever ran: "
+                                f"{_describe(exc)}")
+            return False
+        return all(p.phase == "pending" for p in pods)
 
     def _fresh_now(self, t: _Tick) -> datetime:
         """Now, read again: the tick's ``now`` plus the time the tick has taken so far (a

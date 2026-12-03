@@ -53,9 +53,12 @@ upgrade note.
   `(retrying)` and never fails the job); `lab doctor`'s new `ocp_secrets` check (also run at submit) refuses
   such a job up front. A segment that ends with no outcome record visible on the shared volume is
   given two minutes for it (then the pod log's copy) before it is judged, so an openshift job's
-  terminal state can arrive up to two minutes after its pod ended. `last_log_line` on
-  `lab status` is now filled for a running openshift job (from the controller; `null` when it
-  cannot answer).
+  terminal state can arrive up to two minutes after its pod ended. A job past its `--expires`
+  whose segment never got a running pod (none, or all still Pending) is now stopped and failed
+  ("expired before finishing") instead of staying `running` until the segment's deadline (close -
+  grace); one whose segment ran still finishes its slice. `gpu_seconds` never includes a segment's
+  wait for a pod. `last_log_line` on `lab status` is now filled for a running openshift job (from
+  the controller; `null` when it cannot answer).
 
   **OpenShift backend (v0.14.0), all additive.** New commands `lab openshift setup | window set |
   window show | gc | controller`; new flags `--mount`, `--secret-env`, `--expires` on `submit` and

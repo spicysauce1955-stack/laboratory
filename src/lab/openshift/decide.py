@@ -27,6 +27,10 @@ class JobView:
     last_checkpoint_bytes: int
     cancel_requested: bool
     timeout_s: int | None = None  # the run-time cap, for the end_reason
+    # False only when the controller knows no pod of the active segment ever ran (it has none, or
+    # none ever left Pending: a quota refused it, it cannot be scheduled, its image won't pull).
+    # Such a segment is doing none of the job's work, so its expiry is not waited out (F15).
+    segment_started: bool = True
 
 
 @dataclass(frozen=True)
@@ -82,6 +86,14 @@ def decide(
                 # Its pods keep the GPUs for up to the grace while they save: still counted.
                 used[j.cap_key] = used.get(j.cap_key, 0) + j.gpu_count
             actions.append(Finish(j.job_id, JobState.cancelled, "cancelled by user"))
+            continue
+        if j.active and not j.segment_started and now >= j.expires_at:
+            # F15: a segment that never got a pod held its cap slot past the job's expiry, until
+            # the Job's deadline (close - grace). One that ran finishes its slice (below): the
+            # expiry applies at the next decision, as it always did.
+            actions.append(Stop(j.job_id, "expired"))
+            used[j.cap_key] = used.get(j.cap_key, 0) + j.gpu_count  # until its pod is gone
+            actions.append(Finish(j.job_id, JobState.failed, "expired before finishing"))
             continue
         if not j.active:
             if now >= j.expires_at:

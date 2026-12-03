@@ -124,6 +124,13 @@ with a **BREAKING** entry and an upgrade note.
   controller's `uv tool install` and the laptop's own proxy settings (environment, a
   kubeconfig's `proxy-url`) are unchanged. The pods' `NO_PROXY` also names
   `kubernetes.default.svc` and `kubernetes.default`.
+- **`--expires` also ends a job whose segment never got a running pod** (live). Expiry was
+  checked only for a job with no segment, so a segment Job whose pod a quota refused (or that could
+  not be scheduled, or whose image would not pull) stayed `running` past `--expires`, holding its
+  GPU-cap slot until the Job's deadline (close - grace). Past the expiry such a segment -- no pod,
+  or every pod still Pending -- is now stopped and the job failed "expired before finishing"; a
+  segment that has run still finishes its slice. `gpu_seconds` counts from each segment's
+  container start, so such a wait books no GPU time.
 - **The `openshift` extra is bounded: `kubernetes>=29,<38`.** The controller's environment is
   resolved unlocked; an untested major must not arrive there silently. Lifting the bound is a
   release task (test the new major, then raise it). `LAB_OCP_LAB_SPEC` pins the controller's whole
