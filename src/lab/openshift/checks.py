@@ -205,6 +205,13 @@ def check_ocp_controller(res: ResourceRequest, ctx: dict[str, Any]) -> CheckResu
                      f"every {TICK_S:g}s): it may have stalled -- nothing starts or stops "
                      "meanwhile (the pod's own deadlines still end every segment)",
                      _STALLED_FIX)
+    failing = ocp.failing_ticks(health.get("consecutive_failed_ticks"),
+                                health.get("last_tick_error"))
+    if failing is not None:  # ticks that complete are not ticks that work (F16)
+        n, error = failing
+        return _warn("ocp_controller",
+                     f"the controller answers, but its last {n} ticks failed: {error}",
+                     ocp.tick_failure_hint(error))
     if isinstance(remote, str) and remote and remote != local:
         return _warn("ocp_controller",
                      f"controller runs lab {remote}; this client is {local}",

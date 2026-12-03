@@ -258,6 +258,52 @@ def test_controller_warns_when_its_last_tick_is_older_than_three_ticks(world: Wo
     assert "ocp_controller" in _NEVER_CACHE or _TTL_S["ocp_controller"] <= 60
 
 
+PROXY_TICK_ERROR = ("schedule unreadable: nothing started or stopped this tick: no answer: "
+                    "('Unable to connect to proxy', OSError('Tunnel connection failed: 403 "
+                    "Forbidden'))")
+
+
+def test_controller_whose_ticks_keep_failing_warns_with_the_error_and_a_hint(
+        world: World) -> None:
+    """F16 (live): every tick failed to read the schedule through a refusing proxy and still
+    completed, so last_tick_at stayed fresh and ocp_controller said ok. Three failed ticks in a
+    row warn, naming the error -- and the egress proxy when the error mentions one."""
+    from datetime import UTC, datetime
+
+    fresh = datetime.now(UTC).isoformat()
+    world.controller.health = {"ok": True, "lab_version": lab.__version__, "last_tick_at": fresh,
+                               "consecutive_failed_ticks": 2, "last_tick_error": PROXY_TICK_ERROR}
+    assert _run("ocp_controller", _res()).status == "ok"  # two could be a blip
+
+    world.controller.health["consecutive_failed_ticks"] = 3
+    r = _run("ocp_controller", _res())
+    assert r.status == "warn"
+    assert "last 3 ticks failed" in r.detail and PROXY_TICK_ERROR in r.detail
+    assert r.fix == ("the controller's API calls are going through the egress proxy — see "
+                     "LAB_OCP_HTTPS_PROXY / NO_PROXY in the guide")
+
+    world.controller.health.update(consecutive_failed_ticks=7,
+                                   last_tick_error="lab jobs unlistable: HTTP 500: etcd timeout")
+    r = _run("ocp_controller", _res())
+    assert r.status == "warn" and "etcd timeout" in r.detail
+    assert r.fix == "check the controller's logs: kubectl logs deploy/lab-controller"
+
+    # Failing ticks outrank a version skew (both warn; the one that stops every job is named).
+    world.controller.health["lab_version"] = "0.0.1"
+    assert "ticks failed" in _run("ocp_controller", _res()).detail
+    # A stalled tick loop is said as before: the counts are then as old as its last tick.
+    world.controller.health["last_tick_at"] = "2026-12-02T10:00:00+00:00"
+    assert "last tick was" in _run("ocp_controller", _res()).detail
+    world.controller.health["last_tick_at"] = fresh
+
+    # A clean last tick, or a controller older than the fields: no such warning.
+    world.controller.health = {"ok": True, "lab_version": lab.__version__, "last_tick_at": fresh,
+                               "consecutive_failed_ticks": 0, "last_tick_error": None}
+    assert _run("ocp_controller", _res()).status == "ok"
+    world.controller.health = {"ok": True, "lab_version": lab.__version__, "last_tick_at": fresh}
+    assert _run("ocp_controller", _res()).status == "ok"
+
+
 # ------------------------------------------------------------------ schedule
 
 

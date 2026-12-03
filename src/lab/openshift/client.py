@@ -97,6 +97,30 @@ def without_login_hint(message: str) -> str:
     return message.replace(f" ({_LOGIN_HINT})", "")
 
 
+#: ``lab doctor``'s ``ocp_controller`` and ``lab status`` call the controller's ticks failing once
+#: this many in a row hit a tick-wide failure: its schedule or cancel list unreadable, its Jobs
+#: unlistable (``consecutive_failed_ticks`` on ``/healthz`` and a job's record, F16).
+FAILED_TICKS_WARN = 3
+PROXY_TICK_HINT = ("the controller's API calls are going through the egress proxy — see "
+                   "LAB_OCP_HTTPS_PROXY / NO_PROXY in the guide")
+LOGS_TICK_HINT = "check the controller's logs: kubectl logs deploy/lab-controller"
+
+
+def failing_ticks(count: Any, error: Any) -> tuple[int, str] | None:
+    """``(count, last error)`` when the controller says its last ``count`` >=
+    :data:`FAILED_TICKS_WARN` ticks failed tick-wide; ``None`` otherwise -- and from a controller
+    older than these fields, which sends neither."""
+    if isinstance(count, bool) or not isinstance(count, int) or count < FAILED_TICKS_WARN:
+        return None
+    text = error if isinstance(error, str) and error.strip() else "the controller did not say why"
+    return count, text
+
+
+def tick_failure_hint(error: str) -> str:
+    """What to do about failing ticks whose last error is ``error``."""
+    return PROXY_TICK_HINT if "proxy" in error.lower() else LOGS_TICK_HINT
+
+
 def kubeconfig_present() -> bool:
     """Whether a kubeconfig file exists where the Kubernetes client looks (``KUBECONFIG``'s
     paths, else ``~/.kube/config``), without reading it: "this machine has no cluster" and "its
