@@ -830,13 +830,19 @@ class Controller:
         """Whether the active segment of a job past its ``--expires`` provably never ran (F15):
         its Job is listed this tick with no ready pod, and none of its pods has left ``Pending``
         (or it has none: the namespace quota refused it). decide() then stops it and fails the
-        job, instead of letting it hold its cap slot until the Job's deadline. Asked only of an
-        expired, non-terminal job with no stop under way, so it costs one pod listing per such
-        job. Anything unreadable counts as "may have run" -- today's rule, the slice waited out:
-        a segment that ran may be saving, or have finished, its work."""
+        job, instead of letting it hold its cap slot until the Job's deadline. Anything
+        unreadable counts as "may have run" -- today's rule, the slice waited out: a segment that
+        ran may be saving, or have finished, its work.
+
+        Cost: one pod listing a tick for each expired, non-terminal, not-cancelled job (decide()
+        cancels a cancelled one whatever this says) with no stop under way whose Job is listed
+        without a ready pod. Usually that is one tick: the answer is "never ran" and the job is
+        stopped. A segment one of whose pods did run but whose Job reads that way again (its
+        node gone NotReady) is listed every tick until its slice ends."""
         name = rec.active_job
         if (name is None or rec.state in TERMINAL or t.now < spec.expires_at
-                or rec.release_started_at is not None or t.listed is None):
+                or rec.release_started_at is not None or t.listed is None
+                or t.cancelled(rec.job_id)):
             return False
         if next((k.phase for k in t.listed.get(rec.job_id, []) if k.name == name), None) != "pending":
             return False

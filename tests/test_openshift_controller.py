@@ -2921,6 +2921,31 @@ def test_an_expired_job_whose_segment_ran_finishes_its_slice(w: World) -> None:
     assert r.gpu_seconds > 0  # it did hold its GPU, from its wrapper's start
 
 
+def test_a_cancelled_expired_job_is_not_asked_whether_its_segment_ran(
+        w: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """decide() cancels a cancelled job whatever ``segment_started`` says, so the F15 check
+    spends no pod listing on one: the only listings of the tick come after its stop (the
+    release check's)."""
+    expires = OPEN + timedelta(minutes=6)
+    submit_expiring(w.store, expires)
+    w.tick(OPEN)
+    name = seg_name(JID, 1)
+    w.kube.unschedulable(name, NO_GPU)  # its Job reads pending: an F15 candidate
+    w.kube.configmaps["lab-cancel"] = {JID: ""}
+    listed: list[bool] = []  # per listing: had the stop (the delete) happened yet?
+    real = w.kube.pods_for
+
+    def pods_for(job_name: str) -> list[KPod]:
+        listed.append(name in w.kube.deleted)
+        return real(job_name)
+
+    monkeypatch.setattr(w.kube, "pods_for", pods_for)
+    w.tick(expires + timedelta(minutes=1))
+    r = w.rec()
+    assert r.state == JobState.cancelled and w.kube.deleted == [name]
+    assert all(listed), "a pod listing before the cancel's stop: the F15 check ran"
+
+
 def test_an_unreadable_pod_list_keeps_todays_rule_past_the_expiry(w: World) -> None:
     """Whether a segment ever ran is only concluded from what the cluster says: a pod listing
     that fails is "may have run" (reported), and the next tick that can read it decides."""
