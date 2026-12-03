@@ -49,6 +49,7 @@ from lab.openshift.schedule import (  # noqa: E402
     parse_ranges,
     schedule_to_configmap,
 )
+from lab.openshift.wrapper import RECORD_LOG_PREFIX  # noqa: E402
 
 NS = "lab-ns"
 JID = "20261203-101500-a1b2c3"
@@ -93,6 +94,12 @@ class Wire:
 
     def request(self, method: str, url: str, body: Any = None, fields: Any = None,
                 headers: Any = None, **_kw: Any) -> Any:
+        if fields and method in ("GET", "HEAD", "DELETE", "OPTIONS"):
+            # Older clients hand a GET's query to the pool as ``fields``; urllib3 puts them in
+            # the URL (``request_encode_url``): recorded as they would go on the wire.
+            from urllib.parse import urlencode
+
+            url += ("&" if "?" in url else "?") + urlencode(fields)
         self.sent.append(Sent(method, url, dict(headers or {}), body))
         answer = self.answers.pop(0) if self.answers else None
         if answer is None or isinstance(answer, int):
@@ -263,6 +270,45 @@ def test_every_controller_call_passes_the_client(api: Any, wire: Wire) -> None:
     assert ops.pod_issue(job) is None  # a diagnostic never raises
     assert ops.segment_record_from_log(job, 1) is None
     assert [s.method for s in wire.sent[n:]] == ["GET", "GET"]
+
+
+def _pod_list(*names: str) -> dict[str, Any]:
+    return {"apiVersion": "v1", "kind": "PodList", "metadata": {}, "items": [
+        {"metadata": {"name": n, "namespace": NS, "creationTimestamp": "2026-12-03T09:00:00Z"},
+         "status": {"phase": "Succeeded"}} for n in names]}
+
+
+def test_the_diagnostics_second_calls_pass_the_client(api: Any, wire: Wire) -> None:
+    """M2: both diagnostics swallow every error, so a refused call would silently disable them
+    -- the pod log is the record's fallback that decides a segment's outcome. Each is answered as
+    a cluster would, far enough to send its second call through the client, and read back."""
+    ops = kube._RealKubeOps(api, NS)
+    job = "lab-tempotron-capacity-20261203-101500-a1b2c3-s1"
+    # No pod: the Job's own Events say why (the namespace quota refused the pod).
+    quota = 'Error creating: pods "x" is forbidden: exceeded quota: gpu, requested: 1, used: 4'
+    event = {"metadata": {"name": f"{job}.1", "namespace": NS},
+             "involvedObject": {"kind": "Job", "name": job, "namespace": NS},
+             "reason": "FailedCreate", "message": quota, "type": "Warning",
+             "lastTimestamp": "2026-12-03T09:00:00Z"}
+    wire.answers = [reply(200, _pod_list(), "OK"),
+                    reply(200, {"apiVersion": "v1", "kind": "EventList", "metadata": {},
+                                "items": [event]}, "OK")]
+    assert ops.pod_issue(job) == kube.PodIssue("FailedCreate", quota)
+    pods, events = wire.sent
+    assert pods.method == "GET" and f"/api/v1/namespaces/{NS}/pods?" in pods.url
+    path, _, query = events.url.partition("?")
+    assert events.method == "GET" and path == f"{HOST}/api/v1/namespaces/{NS}/events"
+    assert "fieldSelector=involvedObject.kind%3DJob%2CinvolvedObject.name%3D" + job in query
+    # One pod: its log is read raw (``_preload_content=False``) and its record found.
+    record = {"segment": 1, "outcome": "finished", "exit_code": 0}
+    log = f"step 9\n{RECORD_LOG_PREFIX}{json.dumps(record)}\n".encode()
+    wire.answers = [reply(200, _pod_list("pod-a"), "OK"), reply(200, log, "OK", "text/plain")]
+    assert ops.segment_record_from_log(job, 1) == record
+    path, _, query = wire.sent[-1].url.partition("?")
+    assert wire.sent[-1].method == "GET"
+    assert path == f"{HOST}/api/v1/namespaces/{NS}/pods/pod-a/log"
+    assert f"tailLines={kube.POD_LOG_TAIL_LINES}" in query
+    assert len(wire.sent) == 4
 
 
 def test_a_reply_the_client_cannot_read_is_no_answer_not_invalid(api: Any, wire: Wire) -> None:
@@ -581,6 +627,9 @@ def test_the_proxy_transport_passes_the_client(api: Any, wire: Wire) -> None:
     assert sent.url.startswith(
         f"{HOST}/api/v1/namespaces/{NS}/services/http:lab-controller:8080/proxy/v1/jobs")
     assert sent.headers["X-Lab-Token"] == "tok"
+    # The API server's own auth: ``auth_settings=["BearerToken"]``, whose convention changed in
+    # 37 -- dropped, every proxied request would be refused live while the rest stayed green.
+    assert sent.headers.get("authorization") == "Bearer not-a-token"
     assert sent_json(sent) == {"job_id": JID}
     raw = b"\x1f\x8b" + bytes(range(256))
     sent = out_through(wire, lambda: t.request(
