@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 from zoneinfo import ZoneInfo
 
 from fakes.ocp_sim import (
@@ -19,8 +20,9 @@ from fakes.ocp_sim import (
 from fakes.ocp_world import sched_cm, seg_name
 
 from lab.models import JobState
-from lab.openshift.kube import KPod
+from lab.openshift.kube import KPod, KubeError
 from lab.openshift.schedule import next_open, open_interval, schedule_from_configmap
+from lab.openshift.state import VolumeStore
 
 BERLIN = {"tz": "Europe/Berlin", "windows": "20:00-08:00", "gpu_caps": "H100=4", "grace_s": "600"}
 #: A Monday, an hour before the 20:00-08:00 UTC window of ``sched_cm()`` opens.
@@ -229,6 +231,134 @@ def test_invariant_terminal_stable_and_one_release_fire_on_a_bad_write(tmp_path:
     sim.store.write_record(rec.model_copy(update={
         "state": JobState.failed, "gpu_release": rec.gpu_release * 2}))
     assert sorted(kinds(sim)) == ["one_release", "terminal_stable"]
+
+
+def test_invariant_cap_is_checked_at_every_create(tmp_path: Path) -> None:
+    """An over-cap create is seen even when the excess is gone by the tick's end (a release wait
+    later in the same tick could otherwise hide it from the after-tick check)."""
+    sim = SimCluster(tmp_path, sched_cm(caps="H100=1"), start=START, seed=0)
+    sim.kube.configmaps["lab-schedule"] = sched_cm(caps="H100=2")  # the controller is told 2
+    first = sim.submit(Behavior("cooperative", work_s=3600))
+    second = sim.submit(Behavior("cooperative", work_s=3600))
+    create = sim.kube.create_job
+
+    def create_then_the_first_pod_goes(manifest: dict[str, Any]) -> None:
+        create(manifest)
+        if manifest["metadata"]["name"] == seg_name(second, 1):
+            sim.kube.drop_pods(seg_name(first, 1))  # gone before the tick ends
+
+    sim.kube.create_job = create_then_the_first_pod_goes  # type: ignore[method-assign]
+    sim.run_until(START + timedelta(hours=1))  # the 20:00 tick creates both
+    assert len(sim.kube.created) == 2
+    assert kinds(sim) == ["cap"] and sim.violations[0].detail == "H100: 2 GPUs in pods, cap 1"
+
+
+def test_invariant_window_fires_for_a_slice_too_short_by_the_oracle(tmp_path: Path) -> None:
+    """The controller is told a 60 s grace (min slice 660 s): it starts at 20:45:30 with 870 s
+    left, which the oracle's 600 s grace (min slice 1200 s) forbids. Same close: nothing else."""
+    sim = SimCluster(tmp_path, sched_cm(windows="20:00-21:00"), start=START, seed=0)
+    sim.kube.configmaps["lab-schedule"] = sched_cm(windows="20:00-21:00", grace=60)
+    sim.run_until(START + timedelta(hours=1, minutes=45))
+    jid = sim.submit(Behavior("cooperative", work_s=300))
+    sim.run_until(START + timedelta(hours=1, minutes=46))
+    assert [(v.invariant, v.job_id) for v in sim.violations] == [("window", jid)]
+    assert sim.violations[0].detail.endswith("created with 870s left (min slice 1200s)")
+
+
+def test_invariant_window_fires_for_a_wrong_window_close(tmp_path: Path) -> None:
+    sim = SimCluster(tmp_path, sched_cm(windows="20:00-08:00"), start=START, seed=0)
+    sim.kube.configmaps["lab-schedule"] = sched_cm(windows="20:00-09:00")  # closes an hour late
+    jid = sim.submit(Behavior("cooperative", work_s=600))
+    sim.run_until(START + timedelta(hours=1))
+    assert [(v.invariant, v.job_id) for v in sim.violations] == [("window", jid)]
+    assert "LAB_WINDOW_CLOSE_AT 2026-12-08T09:00:00+00:00, the oracle's close is " \
+           "2026-12-08T08:00:00+00:00" in sim.violations[0].detail
+
+
+def test_final_outcome_is_matched_exactly_not_by_substring(tmp_path: Path) -> None:
+    """``exit code 1`` is not ``exit code 137`` or ``exit code 10``; a wrong state is wrong too.
+    The bad records are written past the record hook, so only the final check can see them."""
+    sim = SimCluster(tmp_path, sched_cm(), start=START, seed=0)
+    fails = sim.submit(Behavior("fails", work_s=3600))
+    ok = sim.submit(Behavior("cooperative", work_s=600))
+    sim.run_until(START + timedelta(hours=3))
+    assert sim.violations == [] and sim.final_violations() == []
+    bad_fails = sim.store.record(fails)
+    assert bad_fails.end_reason == "exit code 1"
+    for wrong in ("exit code 137", "exit code 10", "an exit code 1"):
+        VolumeStore.write_record(sim.store, bad_fails.model_copy(update={"end_reason": wrong}))
+        found = sim.final_violations()
+        assert [(v.invariant, v.job_id) for v in found] == [("outcome", fails)], wrong
+        assert found[0].detail.startswith(f"fails: failed ({wrong}), expected failed (")
+    VolumeStore.write_record(sim.store, bad_fails)
+    good = sim.store.record(ok)
+    VolumeStore.write_record(sim.store, good.model_copy(update={"state": JobState.failed}))
+    assert [(v.invariant, v.job_id) for v in sim.final_violations()] == [("outcome", ok)]
+
+
+def test_final_release_check_fires_for_each_bad_release(tmp_path: Path) -> None:
+    sim = SimCluster(tmp_path, sched_cm(), start=START, seed=0)
+    jid = sim.submit(Behavior("cooperative", work_s=600))
+    sim.run_until(START + timedelta(hours=2))
+    rec = sim.store.record(jid)
+    assert rec.state == JobState.succeeded and sim.final_violations() == []
+    released = rec.gpu_release[0]
+    cases = {
+        "segment 1: releases ['unknown'], expected ['confirmed']":
+            {"gpu_release": [released.model_copy(update={"outcome": "unknown"})]},
+        "segment 1: releases [], expected ['confirmed']": {"gpu_release": []},
+        "segment 1: releases ['confirmed', 'confirmed'], expected ['confirmed']":
+            {"gpu_release": [released, released]},
+        "a release for segment 2, which had no Job":
+            {"gpu_release": [released, released.model_copy(update={"segment": 2})]},
+        f"terminal, yet still holds {seg_name(jid, 1)}": {"active_job": seg_name(jid, 1)},
+    }
+    for detail, update in cases.items():
+        VolumeStore.write_record(sim.store, rec.model_copy(update=update))
+        found = sim.final_violations()
+        assert [(v.invariant, v.job_id, v.detail) for v in found] == [("release", jid, detail)]
+
+
+def test_a_cancel_is_applied_at_the_first_tick_that_reads_it_even_with_listings_down(
+    tmp_path: Path,
+) -> None:
+    """The controller finishes a cancelled job on the first tick that reads the schedule and the
+    cancel list, whatever else fails then (the Job list, its pods): so that tick is when the
+    cancel takes effect, and only a natural end by then may win over it."""
+    sim = SimCluster(tmp_path, sched_cm(), start=START, seed=0)
+    jid = sim.submit(Behavior("cooperative", work_s=6 * 3600))
+    sim.run_until(START + timedelta(hours=2))  # running since 20:00
+    sim.cancel(jid)
+    sim.kube.list_error = KubeError(503, "simulated: lab jobs unlistable")
+    sim.kube.pods_errors[seg_name(jid, 1)] = KubeError(503, "simulated: pods unlistable")
+    sim.run_until(START + timedelta(hours=2, seconds=30))  # one tick
+    assert sim.store.record(jid).state == JobState.cancelled
+    assert sim.jobs[jid].cancel_effective_at is not None
+    sim.kube.list_error = None
+    sim.kube.pods_errors.clear()
+    sim.run_until(START + timedelta(hours=3))
+    assert sim.violations == [] and sim.final_violations() == []
+
+
+def test_a_natural_end_inside_the_cancel_tick_before_the_cancel_is_applied_is_right(
+    tmp_path: Path,
+) -> None:
+    """Two jobs cancelled together: the first one's release waits while its pod saves (8 s), and
+    the second one's pod finishes on its own 3 s into that tick -- before the controller reaches
+    its cancel. Succeeded is the right outcome for it, not a violation."""
+    sim = SimCluster(tmp_path, sched_cm(), start=START, seed=0)
+    slow = sim.submit(Behavior("cooperative", work_s=6 * 3600, save_s=8.0))
+    # Its pod runs from 20:00:05, so it is done at 21:00:03: 3 s into the 21:00 tick.
+    done = sim.submit(Behavior("cooperative", work_s=3600 - 2))
+    sim.run_until(START + timedelta(hours=1, minutes=59, seconds=30))
+    sim.cancel(slow)
+    sim.cancel(done)
+    sim.run_until(START + timedelta(hours=2))  # the 21:00 tick
+    assert sim.store.record(slow).state == JobState.cancelled
+    assert sim.store.record(done).state == JobState.succeeded
+    assert sim.jobs[done].natural_at == START + timedelta(hours=2, seconds=3)
+    sim.run_until(START + timedelta(hours=3))
+    assert sim.violations == [] and sim.final_violations() == []
 
 
 def test_final_violations_report_lost_progress_and_unfinished_jobs(tmp_path: Path) -> None:

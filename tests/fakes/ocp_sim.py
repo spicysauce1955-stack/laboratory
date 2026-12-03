@@ -21,8 +21,9 @@ cooperative pod (also ``fails``/``oom`` before midway) saves within ``save_s`` a
 writes no record (cgroup v2 takes the wrapper too). A deleted Job's pod goes once it has exited
 (at once when it was pending); a Job past its deadline loses its pods the same way.
 
-**Invariants** (:attr:`SimCluster.violations`): ``cap`` and ``no_stray`` after every tick,
-``window`` at every create, ``terminal_stable`` and ``one_release`` at every record write.
+**Invariants** (:attr:`SimCluster.violations`): ``cap`` after every tick and at every create,
+``no_stray`` after every tick, ``window`` at every create, ``terminal_stable`` and
+``one_release`` at every record write.
 :meth:`SimCluster.final_violations` adds ``outcome``, ``release`` and ``progress``.
 """
 
@@ -225,10 +226,10 @@ class SimJob:
     saved: float = 0.0  # the progress last written to checkpoint/progress
     starts: list[float] = field(default_factory=list)  # progress read at each segment's start
     regressions: list[tuple[int, float, float]] = field(default_factory=list)  # seg, read, saved
-    natural: tuple[JobState, str] | None = None  # how its pods ended it, when they did
+    natural: tuple[JobState, str] | None = None  # how its pods ended it (an end_reason regex)
     natural_at: datetime | None = None
     cancelled_at: datetime | None = None
-    cancel_effective_at: datetime | None = None  # the first tick that could act on the cancel
+    cancel_effective_at: datetime | None = None  # the end of the first tick that acted on it
     terminal: tuple[JobState, str | None] | None = None  # the first terminal record written
     segments: dict[int, str] = field(default_factory=dict)  # segment -> its Job's name
     bad_release_reported: bool = False
@@ -506,11 +507,16 @@ class SimCluster:
             self._violate("tick_raised", None, f"{type(exc).__name__}: {exc}")
         finally:
             schedule_mod._merged = _MERGED
+            ended = self._instant()  # the tick's release waits moved the pods on to here
             self._ticking = False
         if not self.kube.failed_reads & {"lab-schedule", "lab-cancel"}:  # decisions were made
+            # Such a tick finishes every cancelled job, whatever else failed (the Job list, its
+            # pods). A pod may end on its own during the tick -- in another job's release wait --
+            # before the controller reaches the cancel, and then its own end is right; so the
+            # cancel takes effect at the tick's *end*, not its start.
             for job in self.jobs.values():
                 if job.cancelled_at is not None and job.cancel_effective_at is None:
-                    job.cancel_effective_at = self.now
+                    job.cancel_effective_at = ended
         self._check_cluster()
 
     def _merged(self, s: schedule_mod.Schedule, now: datetime) -> list[schedule_mod.Interval]:
@@ -576,7 +582,8 @@ class SimCluster:
             (jdir / "checkpoint" / "progress").write_text(repr(e.progress))
             job.saved = e.progress
         if e.outcome == "oom":  # cgroup v2: the kill takes the wrapper too, so no record
-            job.natural, job.natural_at = (JobState.failed, "out of memory"), e.at
+            job.natural = (JobState.failed, rf"out of memory: segment {p.segment} was OOM-killed .+")
+            job.natural_at = e.at
             reason, code = "OOMKilled", SIGKILLED
         else:
             ckpt = jdir / "checkpoint" / "progress"
@@ -628,6 +635,7 @@ class SimCluster:
         if self._ticking:
             ctl = self._tick_ctl + timedelta(seconds=self._mono - self._tick_mono)
             self._check_window(name, jid, close_at, ctl)
+        self._check_cap()  # now, not only after the tick: a release wait could hide an excess
         job = self.jobs.get(jid or "")
         if job is None:
             return  # not ours: nothing runs it (no_stray says so)
@@ -678,7 +686,9 @@ class SimCluster:
             self._gpus[name] = (model, int(requests.get("nvidia.com/gpu", "0")))
         return self._gpus[name]
 
-    def _check_cluster(self) -> None:
+    def _check_cap(self) -> None:
+        """The GPUs of every pending or running pod of a Job, per model, against its cap: after
+        every tick and at every create. Reported once per over-cap episode."""
         used: dict[str, int] = {}
         for name, pods in self.kube.pods.items():
             alive = sum(1 for k in pods if k.phase in ("pending", "running"))
@@ -690,6 +700,9 @@ class SimCluster:
             self._violate("cap", None, f"{model}: {used[model]} GPUs in pods, cap "
                                        f"{self.caps.get(model, 0)}")
         self._over_cap = over
+
+    def _check_cluster(self) -> None:
+        self._check_cap()
         for name, kjob in self.kube.jobs.items():
             labels = kjob.labels
             if labels.get("app.kubernetes.io/managed-by") != "laboratory":
@@ -716,9 +729,10 @@ class SimCluster:
             self._violate("one_release", rec.job_id, f"GpuRelease segments {segments}")
 
     def _expected(self, job: SimJob) -> list[tuple[JobState, str]]:
-        """The terminal (state, end_reason fragment) pairs ``job`` may end in."""
+        """The terminal (state, end_reason) pairs ``job`` may end in; each end_reason is a regular
+        expression the whole of the record's must match (``exit code 1`` is not ``exit code 137``)."""
         if job.cancelled_at is not None:
-            ok = [(JobState.cancelled, "cancelled")]
+            ok = [(JobState.cancelled, "cancelled by user")]
             if job.natural is not None and job.natural_at is not None and (
                 job.cancel_effective_at is None or job.natural_at <= job.cancel_effective_at
             ):
@@ -728,9 +742,9 @@ class SimCluster:
             return [job.natural]
         ok = []
         if self.now >= job.expires_at:
-            ok.append((JobState.failed, "expired"))
-        if job.behavior.kind == "uncooperative":
-            ok.append((JobState.failed, "no checkpoint"))  # the runaway guard
+            ok.append((JobState.failed, "expired before finishing"))
+        if job.behavior.kind == "uncooperative":  # the runaway guard
+            ok.append((JobState.failed, r"cannot resume: no checkpoint after \d+ windows"))
         return ok
 
     def final_violations(self) -> list[Violation]:
@@ -749,7 +763,8 @@ class SimCluster:
                 bad("outcome", jid, f"not terminal: {rec.state.value} {why}".strip())
             else:
                 ok = self._expected(job)
-                if not any(rec.state == s and f in (rec.end_reason or "") for s, f in ok):
+                if not any(rec.state == s and re.fullmatch(f, rec.end_reason or "")
+                           for s, f in ok):
                     want = " or ".join(f"{s.value} ({f})" for s, f in ok) or "nothing"
                     bad("outcome", jid, f"{job.behavior.kind}: {rec.state.value} "
                                         f"({rec.end_reason}), expected {want}")
