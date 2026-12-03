@@ -10,6 +10,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import sys
+import threading
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -59,13 +60,22 @@ class FakeWorld:
 
     def __init__(self, clock: Clock, *, records: list[dict[str, Any]] | None = None,
                  schedule: dict[str, Any] | None = None,
-                 interrupt_on: Callable[[list[str]], bool] | None = None) -> None:
+                 interrupt_on: Callable[[list[str]], bool] | None = None,
+                 listing: dict[str, Any] | None = None,
+                 records_fail: Callable[[], bool] | None = None,
+                 window: dict[str, Any] | None = None, replace_rc: int = 0,
+                 scale_rc: int = 0) -> None:
         self.clock = clock
         self.calls: list[tuple[list[str], str | None]] = []
         self.records = list(records or [])
         self.schedule = json.loads(json.dumps(schedule)) if schedule else None
         self.interrupt_on = interrupt_on
         self.submitted: list[str] = []
+        self.listing = listing  # the records listing's whole answer, when given
+        self.records_fail = records_fail  # the records exec fails while this says so
+        self.window = window  # fixed drill windows: close, open2, caps, grace_s
+        self.replace_rc, self.scale_rc, self.replicas = replace_rc, scale_rc, "1"
+        self._lock = threading.Lock()
 
     def __call__(self, cmd: list[str], *, env: dict[str, str] | None = None,
                  cwd: Path | None = None, stdin: str | None = None,
@@ -94,7 +104,11 @@ class FakeWorld:
                     "ok": True, "lab_version": "0.13.0", "last_tick_duration_s": 0.4,
                     "max_tick_duration_s": 0.9, "peak_rss_bytes": 90 << 20}}))
             if "state.json" in code:
-                return ok(0, json.dumps(self.records))
+                if self.records_fail is not None and self.records_fail():
+                    return ok(1, "", "error: unable to upgrade connection: container not found")
+                return ok(0, json.dumps(self.listing if self.listing is not None else {
+                    "jobs_root": True, "volume_proven": True, "records": self.records,
+                    "unreadable": []}))
             if "RECORD" in code:
                 return ok(0, json.dumps({"digest": "d" * 64}))
             raise AssertionError(f"unexpected exec: {args}")
@@ -104,11 +118,20 @@ class FakeWorld:
             return ok(0, json.dumps(self.schedule))
         if args[:2] == ["replace", "-f"] or args[:2] == ["create", "-f"]:
             assert stdin is not None
+            if self.replace_rc:
+                return ok(self.replace_rc, "", "Error from server (InternalError): etcd timeout")
             self.schedule = json.loads(stdin)
             return ok(0, "configmap/lab-schedule replaced")
         if args[:2] == ["delete", "configmap"]:
             self.schedule = None
             return ok(0, "")
+        if args[:2] == ["get", "deploy/lab-controller"]:
+            return ok(0, self.replicas)
+        if args[0] == "scale":
+            if self.scale_rc:
+                return ok(self.scale_rc, "", "Error from server (Forbidden): scale denied")
+            self.replicas = args[-1].split("=")[1]
+            return ok(0, "deployment.apps/lab-controller scaled")
         if args[0] == "get":
             return ok(0, json.dumps({"items": []}))
         return ok(0, "")
@@ -121,14 +144,22 @@ class FakeWorld:
                              "data": {"tz": "UTC", "windows": args[3], "gpu_caps": "H100=1",
                                       "grace_s": "120"}}
             return ok(0, json.dumps({"open_now": False, "next_open": None, "next_close": None}))
+        if args[:3] == ["openshift", "window", "show"] and self.window is not None:
+            w, now = self.window, self.clock.now()
+            open_now = w["open1"] <= now < w["close"]
+            return ok(0, json.dumps({
+                "open_now": open_now, "next_open": w["open2"].isoformat(),
+                "next_close": (w["close"] if now < w["close"] else w["close2"]).isoformat(),
+                "schedule": {"tz": "UTC", "gpu_caps": w["caps"], "grace_s": w["grace_s"]}}))
         if args[:3] == ["openshift", "window", "show"]:
             return ok(0, json.dumps({
                 "open_now": True, "next_open": (close + timedelta(hours=12)).isoformat(),
                 "next_close": close.isoformat(),
                 "schedule": {"tz": "UTC", "gpu_caps": {"H100": 2}, "grace_s": 600}}))
         if args[0] == "submit":
-            job = f"20261203-18{len(self.submitted):04d}-{len(self.submitted):06x}"
-            self.submitted.append(job)
+            with self._lock:
+                job = f"20261203-18{len(self.submitted):04d}-{len(self.submitted):06x}"
+                self.submitted.append(job)
             self.records.append({"job_id": job, "state": "succeeded", "segments": 1,
                                  "end_reason": None,
                                  "gpu_release": [{"segment": 1, "outcome": "confirmed"}]})
@@ -197,7 +228,7 @@ def test_refuses_busy_namespace(tmp_path: Path) -> None:
         {"job_id": FOREIGN, "state": "paused", "segments": 1, "gpu_release": []}])
     rc = run_main(["--context", "ctx", "--out", str(tmp_path), "--manage-schedule",
                    "s1-queue-scale"], world, clock)
-    assert rc != 0
+    assert rc == 3
     assert not [c for c, _ in world.calls if c[4:5] == ["submit"]], "submitted into a busy ns"
     assert world.schedule_writes() == []
     assert world.schedule == SCHEDULE
@@ -338,6 +369,12 @@ def test_p2_from_samples() -> None:
     stray = [pods_sample(T0, [pod(FOREIGN, gpus=1, model="?")])]
     assert ocp_stress.p2_criterion(stray, {"H100": 2})["pass"] is False
     assert ocp_stress.p2_criterion([], {"H100": 2})["pass"] is False, "no samples, no pass"
+    # A drill whose samples never saw a GPU in use did not exercise P2 (I4).
+    idle = [pods_sample(T0, [pod(a, gpus=0)])]
+    assert ocp_stress.p2_criterion(idle, {"H100": 2})["pass"] is True
+    vacuous = ocp_stress.p2_criterion(idle, {"H100": 2}, require_gpu=True)
+    assert vacuous["pass"] is False and "not_exercised" in vacuous["measured"]
+    assert ocp_stress.p2_criterion(under, {"H100": 2}, require_gpu=True)["pass"] is True
 
 
 def test_report_has_no_hosts(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -373,7 +410,13 @@ def test_p1_lateness_excused_only_in_an_outage_we_caused() -> None:
     assert ocp_stress.p1_criterion(samples, [(close, grace)])["pass"] is False  # 95 s late
     outage = [(cutoff - timedelta(seconds=20), cutoff + timedelta(minutes=5))]
     ok = ocp_stress.p1_criterion(samples, [(close, grace)], excused=outage)
-    assert ok["pass"] is True and ok["measured"]["closes"][0]["lateness_excused"] is True
+    row = ok["measured"]["closes"][0]
+    assert ok["pass"] is True and row["lateness_excused"] is True
+    # R14: measured, not judged -- and the summary shows both halves.
+    assert row["lateness_judged"] is False and row["lateness_s"] == {f"{j}/s1": 95.0}
+    assert row["pods_at_close"] == 0
+    assert ok["measured"]["max_lateness_s"] is None
+    assert ok["measured"]["max_lateness_s_unjudged"] == 95.0
     # ...but never the pods at the close.
     stuck = samples[:2] + [pods_sample(close + timedelta(seconds=1), [pod(j)])]
     assert ocp_stress.p1_criterion(stuck, [(close, grace)], excused=outage)["pass"] is False
@@ -431,3 +474,255 @@ def test_scrub_keeps_file_names_and_versions() -> None:
                             "api.c1.example.test:6443 and 10.0.0.7", ["alice-dev"])
     assert "laboratory-0.13.0-py3-none-any.whl" in text and "0.13.0" in text
     assert "example.test" not in text and "10.0.0.7" not in text
+
+
+# ---------------------------------------------------------------- fix round 1
+
+
+def s1_argv(tmp_path: Path) -> list[str]:
+    return ["--context", "ctx", "--out", str(tmp_path), "--manage-schedule", "s1-queue-scale"]
+
+
+def assert_restored(world: FakeWorld) -> None:
+    writes = world.schedule_writes()
+    assert writes and writes[-1][5:8] == ["replace", "-f", "-"], writes[-1:]
+    assert world.schedule is not None and world.schedule["data"] == SCHEDULE["data"]
+
+
+def test_interrupt_while_stopping_samplers_still_restores(tmp_path: Path,
+                                                          monkeypatch: pytest.MonkeyPatch) -> None:
+    """I1: the reviewer's probe -- a Ctrl-C while the samplers stop used to skip cleanup and
+    the restore (rc 130, last write `window set`)."""
+    clock = Clock()
+    project(tmp_path)
+    world = FakeWorld(clock, schedule=SCHEDULE, interrupt_on=lambda c: c[4:5] == ["submit"])
+    real_stop = ocp_stress.Every.stop
+    hit: list[int] = []
+
+    def stop(self: Any) -> None:
+        real_stop(self)
+        if not hit:
+            hit.append(1)
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(ocp_stress.Every, "stop", stop)
+    assert run_main(s1_argv(tmp_path), world, clock) == 130
+    assert hit and world.schedule_writes()[0][4:7] == ["openshift", "window", "set"]
+    assert_restored(world)
+    assert not (tmp_path / "s1-queue-scale" / ocp_stress.PENDING).exists()
+
+
+def test_interrupt_during_cleanup_still_restores(tmp_path: Path) -> None:
+    clock = Clock()
+    project(tmp_path)
+    world = FakeWorld(clock, schedule=SCHEDULE, interrupt_on=lambda c: c[4:6] == ["openshift", "gc"])
+    assert run_main(s1_argv(tmp_path), world, clock) == 130
+    assert len(world.submitted) == 300, "the body ran to its end; cleanup was interrupted"
+    assert_restored(world)
+    summary = json.loads((tmp_path / "s1-queue-scale" / "summary.json").read_text())
+    ids = {c["id"]: c["pass"] for c in summary["criteria"]}
+    assert ids["completed"] is False and ids["schedule_restored"] is True
+
+
+def test_failed_restore_fails_and_exits_4(tmp_path: Path) -> None:
+    clock = Clock()
+    project(tmp_path)
+    world = FakeWorld(clock, schedule=SCHEDULE, replace_rc=1)
+    rc = run_main(s1_argv(tmp_path), world, clock)
+    assert rc == ocp_stress.NOT_RESTORED == 4
+    replaces = [c for c, _ in world.calls if c[5:8] == ["replace", "-f", "-"]]
+    assert len(replaces) == ocp_stress.RESTORE_ATTEMPTS, "the restore is retried"
+    summary = json.loads((tmp_path / "s1-queue-scale" / "summary.json").read_text())
+    [restored] = [c for c in summary["criteria"] if c["id"] == "schedule_restored"]
+    assert restored["pass"] is False and restored["measured"]["attempts"] == 5
+    # The backup it names stays, marked unconfirmed, and the next run will not clobber it.
+    d = tmp_path / "s1-queue-scale"
+    assert (d / ocp_stress.PENDING).exists()
+    assert json.loads((d / "schedule-backup.json").read_text())["data"] == SCHEDULE["data"]
+
+
+def test_unconfirmed_backup_is_not_clobbered(tmp_path: Path) -> None:
+    clock = Clock()
+    project(tmp_path)
+    d = tmp_path / "s2-open-storm"
+    d.mkdir()
+    (d / "schedule-backup.json").write_text('{"sentinel": 1}\n')
+    (d / ocp_stress.PENDING).write_text("x\n")
+    world = FakeWorld(clock, schedule=SCHEDULE)
+    assert run_main(s1_argv(tmp_path), world, clock) == 3
+    assert (d / "schedule-backup.json").read_text() == '{"sentinel": 1}\n'
+    assert world.schedule_writes() == [] and world.submitted == []
+    assert not (tmp_path / "s1-queue-scale" / "schedule-backup.json").exists()
+    # preflight will not take the "original" snapshot over it either.
+    assert run_main(["--context", "ctx", "--out", str(tmp_path), "preflight"], world, clock) == 1
+    pre = json.loads((tmp_path / "preflight" / "summary.json").read_text())
+    assert [c["pass"] for c in pre["criteria"] if c["id"] == "schedule_backed_up"] == [False]
+    assert not (tmp_path / "schedule-backup.json").exists()
+
+
+@pytest.mark.parametrize("trouble", ["exec_fails", "no_jobs_dir", "unreadable_entry",
+                                     "spec_without_state"])
+def test_unreadable_namespace_exits_3(trouble: str, tmp_path: Path) -> None:
+    """I2: the busy check fails closed."""
+    clock = Clock()
+    project(tmp_path)
+    listing: dict[str, Any] = {"jobs_root": True, "volume_proven": True, "records": [],
+                               "unreadable": []}
+    if trouble == "no_jobs_dir":
+        listing.update(jobs_root=False, volume_proven=False)
+    elif trouble == "unreadable_entry":
+        listing["unreadable"] = [{"job_id": FOREIGN, "why": "PermissionError"}]
+    elif trouble == "spec_without_state":
+        listing["unreadable"] = [{"job_id": FOREIGN, "why": "spec.json without state.json"}]
+    world = FakeWorld(clock, schedule=SCHEDULE, listing=listing,
+                      records_fail=(lambda: True) if trouble == "exec_fails" else None)
+    assert run_main(s1_argv(tmp_path), world, clock) == 3
+    assert world.schedule_writes() == [] and world.submitted == []
+    # A fresh volume (proven mounted, no jobs/ yet) is not busy.
+    if trouble == "no_jobs_dir":
+        listing["volume_proven"] = True
+        assert ocp_stress.busy_findings(listing["records"], [], set(),
+                                        listing["unreadable"]) == []
+
+
+def test_records_snippet_is_fail_closed(tmp_path: Path) -> None:
+    """RECORDS_PY itself, run here against a fake volume (it is stdlib and path-literal)."""
+    code = ocp_stress.RECORDS_PY.replace('"/lab-data"', repr(str(tmp_path)))
+    code = code.replace('"/lab-data/jobs"', repr(str(tmp_path / "jobs")))
+    jobs = tmp_path / "jobs"
+
+    def run() -> dict[str, Any]:
+        import contextlib
+        import io
+
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            exec(code, {})  # noqa: S102 -- our own snippet
+        return json.loads(buf.getvalue())
+
+    assert run()["jobs_root"] is False and run()["volume_proven"] is False  # not a mount point
+    ok, torn, mid, bundle = (jobs / FOREIGN, jobs / "20261203-101501-abc124",
+                             jobs / "20261203-101502-abc125", jobs / "20261203-101503-abc126")
+    for d in (ok, torn, mid, bundle):
+        d.mkdir(parents=True)
+    (ok / "state.json").write_text(json.dumps({"job_id": FOREIGN, "state": "paused"}))
+    (torn / "state.json").write_text("{not json")
+    (mid / "spec.json").write_text("{}")
+    (bundle / "code.tar.gz").write_bytes(b"x")
+    (jobs / "not-a-job").mkdir()
+    out = run()
+    assert [r["job_id"] for r in out["records"]] == [FOREIGN]
+    assert sorted(u["why"] for u in out["unreadable"]) == ["JSONDecodeError",
+                                                          "spec.json without state.json"]
+
+
+def test_p6_counts_only_answered_calls() -> None:
+    """I3: a fast call that failed is not a pass."""
+    good = {"status": [(1.0, True)] * 10, "list": [(0.5, True)] * 10, "wait": [(20.0, True)]}
+    assert ocp_stress.p6_criterion(good, 300)["pass"] is True
+    for op in ("status", "list", "wait"):
+        bad = {**good, op: [*good[op][:-1], (0.1, False)]}
+        crit = ocp_stress.p6_criterion(bad, 300)
+        assert crit["pass"] is False and crit["measured"][
+            "wait_refresh" if op == "wait" else op]["failed"] == 1
+
+
+def test_drill_budgets_fit_r13() -> None:
+    """R13: H3 C x 75, H4 60, H5 30 GPU-min -- worst cases at the cluster's grace."""
+    for c in (1, 2, 4):
+        h3 = ocp_stress.drill_budget("h3-close-drill", 600, c)
+        assert h3["worst_gpu_min"] <= h3["budget_gpu_min"] == 75 * c
+    h4 = ocp_stress.drill_budget("h4-ddp", 600)
+    assert h4["worst_gpu_min"] <= 60 and h4["lead_min"] == 22
+    assert ocp_stress.drill_budget("h4-ddp", 660)["worst_gpu_min"] > 60  # refused at 11 min
+    assert ocp_stress.drill_budget("h5-uncooperative", 600)["worst_gpu_min"] <= 30
+    assert ocp_stress.drill_budget("h5-uncooperative", 15 * 60)["worst_gpu_min"] > 30
+    assert ocp_stress.drill_budget("h1-ckpt", 600)["worst_gpu_min"] == 0
+
+
+def drill_window(caps: dict[str, int], grace_s: int = 600) -> dict[str, Any]:
+    close = T0 + timedelta(hours=2)
+    open2 = close + timedelta(hours=12)
+    return {"open1": T0 - timedelta(hours=1), "close": close, "open2": open2,
+            "close2": open2 + timedelta(hours=8), "caps": caps, "grace_s": grace_s}
+
+
+def test_h3_sizes_timeouts_and_expires_to_the_budget(tmp_path: Path,
+                                                     capsys: pytest.CaptureFixture[str]) -> None:
+    """I7: the oldest C may run 45 + 10 min, the younger C 10; all expire 40 min into the next
+    window -- so a dead runner cannot spend more than C x 75 GPU-min. Budget printed first."""
+    clock = Clock()
+    project(tmp_path, torch=True)
+    w = drill_window({"H100": 2})
+    world = FakeWorld(clock, schedule=SCHEDULE, window=w)
+    run_main(["--context", "ctx", "--out", str(tmp_path), "--gpu-model", "H100", "--cap", "2",
+              "h3-close-drill"], world, clock)
+    subs = [c for c, _ in world.calls if c[4:5] == ["submit"]]
+    assert len(subs) == 4
+    timeouts = [c[c.index("--timeout") + 1] for c in subs]
+    expires = {c[c.index("--expires") + 1] for c in subs}
+    assert timeouts == ["55m", "55m", "10m", "10m"]
+    assert expires == {(w["open2"] + timedelta(minutes=40)).isoformat()}
+    assert all(c[c.index("--accelerators") + 1] == "H100:1" for c in subs)
+    err = capsys.readouterr().err
+    assert "worst case 144 GPU-min" in err and "budget 150" in err
+    assert err.index("worst case") < err.index("waiting")  # printed before it acts
+    assert world.schedule_writes() == []
+
+
+def test_h4_refuses_a_grace_its_budget_cannot_fit(tmp_path: Path) -> None:
+    clock = Clock()
+    project(tmp_path, torch=True)
+    world = FakeWorld(clock, schedule=SCHEDULE, window=drill_window({"H100": 2}, grace_s=900))
+    assert run_main(["--context", "ctx", "--out", str(tmp_path), "--gpu-model", "H100",
+                     "h4-ddp"], world, clock) == 3
+    assert world.submitted == []
+
+
+def test_aborted_drill_still_writes_its_summary(tmp_path: Path) -> None:
+    """I6: reads that keep failing at close + 90 s end the drill, but its samples are judged
+    (P1, P2) and the summary carries the error."""
+    clock = Clock()
+    project(tmp_path, torch=True)
+    w = drill_window({"H100": 2})
+    world = FakeWorld(clock, schedule=SCHEDULE, window=w,
+                      records_fail=lambda: clock.now() > w["close"])
+    rc = run_main(["--context", "ctx", "--out", str(tmp_path), "--gpu-model", "H100", "--cap",
+                   "2", "h3-close-drill"], world, clock)
+    assert rc == 1
+    reads = [c for c, _ in world.calls if c[5:6] == ["exec"] and "state.json" in c[-1]]
+    assert len(reads) >= ocp_stress.READ_ATTEMPTS, "the read was retried"
+    summary = json.loads((tmp_path / "h3-close-drill" / "summary.json").read_text())
+    ids = [c["id"] for c in summary["criteria"]]
+    assert "P2" in ids and ids[-1] == "completed"
+    [done] = [c for c in summary["criteria"] if c["id"] == "completed"]
+    assert done["pass"] is False and "reading the job records" in done["measured"]
+    assert summary["notes"]["gpu_budget"]["worst_gpu_min"] == 144.0
+
+
+def make_cx(tmp_path: Path, world: FakeWorld, clock: Clock, scenario: str) -> Any:
+    args = ocp_stress.parse_args(["--context", "ctx", "--out", str(tmp_path), "--gpu-model",
+                                  "H100", scenario])
+    target = ocp_stress.resolve_target(world, "ctx")
+    return ocp_stress.Ctx(args, target, world, clock.now, clock.sleep)
+
+
+def test_h5_scale_back_is_retried_and_a_failure_is_loud(tmp_path: Path,
+                                                        capsys: pytest.CaptureFixture[str]) -> None:
+    """I5: putting the controller's replicas back retries, reads back, and a failure is a FAIL
+    safety criterion (exit 4) with the command to run by hand."""
+    clock = Clock()
+    world = FakeWorld(clock)
+    world.replicas = "0"
+    cx = make_cx(tmp_path, world, clock, "h5-uncooperative")
+    ocp_stress.scale_back(cx, "1")
+    assert cx.safety["controller_restored"]["pass"] is True and world.replicas == "1"
+
+    world2 = FakeWorld(clock, scale_rc=1)
+    world2.replicas = "0"
+    cx2 = make_cx(tmp_path / "b", world2, clock, "h5-uncooperative")
+    ocp_stress.scale_back(cx2, "1")
+    crit = cx2.safety["controller_restored"]
+    assert crit["pass"] is False and crit["measured"]["attempts"] == ocp_stress.RESTORE_ATTEMPTS
+    assert "THE CONTROLLER IS STILL SCALED DOWN" in capsys.readouterr().err
+    assert cx2.finish([ocp_stress.criterion("x", True, 1, 1)]) == 4

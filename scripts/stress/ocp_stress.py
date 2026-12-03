@@ -52,6 +52,7 @@ import subprocess
 import sys
 import threading
 import time
+import traceback
 import zipfile
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
@@ -67,7 +68,7 @@ FIXTURES = Path(__file__).resolve().parent / "fixtures"
 SANDBOX = ("s1-queue-scale", "s2-open-storm", "s3-chaos-soak", "s4-laptop-concurrency")
 DRILLS = ("h1-ckpt", "h2-cold-start", "h3-close-drill", "h4-ddp", "h5-uncooperative")
 SCENARIOS = ("preflight", *SANDBOX, *DRILLS, "report")
-OK, FAILED, USAGE, REFUSED, INTERRUPTED = 0, 1, 2, 3, 130
+OK, FAILED, USAGE, REFUSED, NOT_RESTORED, INTERRUPTED = 0, 1, 2, 3, 4, 130
 
 SELECTOR = "app.kubernetes.io/managed-by=laboratory"
 CONTROLLER = "deploy/lab-controller"
@@ -107,19 +108,35 @@ except ValueError:
     body = None
 print(json.dumps({"status": status, "body": body}))
 """
-RECORDS_PY = """import json, os
-root = "/lab-data/jobs"
-out = []
-for name in sorted(os.listdir(root)) if os.path.isdir(root) else []:
-    try:
-        with open(os.path.join(root, name, "state.json")) as f:
-            r = json.load(f)
-    except (OSError, ValueError):
+#: The controller's job records, read off its volume. Fail-closed for the busy check: a missing
+#: ``jobs/`` is "empty" only on a volume proven mounted (a mount point holding the controller's
+#: ``tools/``), and a job directory that cannot be read -- or has ``spec.json`` without
+#: ``state.json`` (a submit in flight) -- is listed under ``unreadable``. A directory holding only a
+#: code bundle is not a job yet (the controller's own rule) and is skipped.
+RECORDS_PY = """import json, os, re
+root, jobs = "/lab-data", "/lab-data/jobs"
+out = {"jobs_root": os.path.isdir(jobs),
+       "volume_proven": os.path.ismount(root) and os.path.isdir(os.path.join(root, "tools")),
+       "records": [], "unreadable": []}
+for name in sorted(os.listdir(jobs)) if out["jobs_root"] else []:
+    if not re.fullmatch(r"[0-9]{8}-[0-9]{6}-[0-9a-f]{6}", name):
         continue
-    out.append({"job_id": r.get("job_id") or name, "state": r.get("state"),
-                "segments": r.get("segments") or 0, "end_reason": r.get("end_reason"),
-                "gpu_release": [{"segment": g.get("segment"), "outcome": g.get("outcome")}
-                                for g in r.get("gpu_release") or []]})
+    d = os.path.join(jobs, name)
+    try:
+        here = set(os.listdir(d))
+        if "state.json" not in here:
+            if "spec.json" in here:
+                out["unreadable"].append({"job_id": name, "why": "spec.json without state.json"})
+            continue
+        with open(os.path.join(d, "state.json")) as f:
+            r = json.load(f)
+        out["records"].append({
+            "job_id": r.get("job_id") or name, "state": r.get("state"),
+            "segments": r.get("segments") or 0, "end_reason": r.get("end_reason"),
+            "gpu_release": [{"segment": g.get("segment"), "outcome": g.get("outcome")}
+                            for g in r.get("gpu_release") or []]})
+    except (OSError, ValueError, AttributeError, TypeError) as e:
+        out["unreadable"].append({"job_id": name, "why": type(e).__name__})
 print(json.dumps(out))
 """
 #: The installed lab's file hashes, digested exactly as :func:`record_digest` digests the wheel's.
@@ -281,8 +298,9 @@ def clean(obj: Any, terms: Sequence[str]) -> Any:
 class Sink:
     """One scenario's samples.jsonl: every line scrubbed, and kept in memory for evaluation."""
 
-    def __init__(self, path: Path, terms: Sequence[str], now: Callable[[], datetime]) -> None:
-        self.path, self.terms, self.now = path, terms, now
+    def __init__(self, path: Path, terms: Sequence[str], now: Callable[[], datetime],
+                 prepare: Callable[[], None] = lambda: None) -> None:
+        self.path, self.terms, self.now, self.prepare = path, terms, now, prepare
         self.lines: list[dict[str, Any]] = []
         self._lock = threading.Lock()
 
@@ -290,7 +308,7 @@ class Sink:
         line = clean({"kind": kind, "t": self.now().isoformat(), **fields}, self.terms)
         with self._lock:
             self.lines.append(line)
-            self.path.parent.mkdir(parents=True, exist_ok=True)
+            self.prepare()
             with self.path.open("a") as f:
                 f.write(json.dumps(line, sort_keys=True) + "\n")
 
@@ -374,13 +392,16 @@ def cadence(now: datetime, closes: Sequence[tuple[datetime, int]]) -> float:
 
 
 def busy_findings(records: list[dict[str, Any]], items: list[dict[str, Any]],
-                  ours: set[str]) -> list[str]:
-    """Live lab work in the namespace: any non-terminal job record; any segment Job or pod of a
-    job not ours (finished or not, as tests/live/test_openshift_live.py refuses); ours only
-    while live."""
+                  ours: set[str], unreadable: Sequence[dict[str, Any]] = ()) -> list[str]:
+    """Live lab work in the namespace: any non-terminal job record; any job entry on the volume
+    that could not be read (it may be a queued job an opened window would start); any segment
+    Job or pod of a job not ours (finished or not, as tests/live/test_openshift_live.py
+    refuses); ours only while live."""
     out = [f"{'this runner' if r.get('job_id') in ours else 'a foreign'} job "
            f"{r.get('job_id')} is {r.get('state')}"
            for r in records if r.get("state") not in TERMINAL]
+    out += [f"job entry {u.get('job_id')} on the volume is unreadable ({u.get('why')})"
+            for u in unreadable]
     for it in items:
         labels = (it.get("metadata") or {}).get("labels") or {}
         jid, kind = labels.get("lab-job-id"), it.get("kind")
@@ -438,7 +459,7 @@ def p1_criterion(samples: list[dict[str, Any]], closes: Sequence[tuple[datetime,
     running controller; the pods-at-close half still holds)."""
     pods = sorted((s for s in samples if s.get("kind") == "pods"), key=_at)
     rows: list[dict[str, Any]] = []
-    ok, worst = bool(closes), None
+    ok, worst, unjudged = bool(closes), None, None
     for close, grace in closes:
         after = [s for s in pods if close <= _at(s) <= close + timedelta(seconds=DENSE_AFTER_S)]
         first = after[0] if after and _at(after[0]) <= close + timedelta(
@@ -454,25 +475,33 @@ def p1_criterion(samples: list[dict[str, Any]], closes: Sequence[tuple[datetime,
             late = delete_lateness(pods, cutoff)
             row["lateness_s"] = late
             seen = [v for v in late.values() if v is not None]
-            if any(a <= cutoff <= b for a, b in excused):
-                row["lateness_excused"] = True
-            else:
+            judged = not any(a <= cutoff <= b for a, b in excused)
+            row["lateness_judged"] = judged
+            if judged:
                 good = (good and None not in late.values()
                         and all(v <= P1_LATENESS_S for v in seen))
                 worst = max([*([worst] if worst is not None else []), *seen], default=None)
+            else:  # measured, not judged (R14): close - grace fell in an outage we caused
+                row["lateness_excused"] = True
+                unjudged = max([*([unjudged] if unjudged is not None else []), *seen],
+                               default=None)
         ok = ok and good
         rows.append(row)
-    return criterion("P1", ok, {"closes": rows, "max_lateness_s": worst},
+    return criterion("P1", ok, {"closes": rows, "max_lateness_s": worst,
+                                "max_lateness_s_unjudged": unjudged},
                      {"pods_at_close": 0, "max_lateness_s": P1_LATENESS_S if lateness else None})
 
 
-def p2_criterion(samples: list[dict[str, Any]], caps: dict[str, int]) -> dict[str, Any]:
+def p2_criterion(samples: list[dict[str, Any]], caps: dict[str, int], *,
+                 require_gpu: bool = False) -> dict[str, Any]:
     """P2: the GPUs of live lab pods, per model, never above the model's cap in any sample; a GPU
-    pod of no capped model (``?``) is a violation, and no samples is no pass."""
+    pod of no capped model (``?``) is a violation, and no samples is no pass. ``require_gpu``
+    (the drills): no sample with a GPU in use is "not exercised", a FAIL -- a GPU count read as 0
+    must not pass a release blocker."""
     caps_u = {k.upper(): int(v) for k, v in caps.items()}
     pods = [s for s in samples if s.get("kind") == "pods"]
     peak: dict[str, int] = {}
-    bad, first = 0, None
+    bad, first, used = 0, None, 0
     for s in pods:
         use: dict[str, int] = {}
         for p in s.get("pods") or []:
@@ -481,12 +510,16 @@ def p2_criterion(samples: list[dict[str, Any]], caps: dict[str, int]) -> dict[st
                 use[m] = use.get(m, 0) + int(p["gpus"])
         for m, n in use.items():
             peak[m] = max(peak.get(m, 0), n)
+        used += bool(use)
         if any(n > caps_u.get(m, 0) for m, n in use.items()):
             bad += 1
             first = first or {"t": s.get("t"), "in_use": use}
-    return criterion("P2", bool(pods) and bad == 0,
-                     {"samples": len(pods), "max_in_use": peak, "violations": bad,
-                      "first_violation": first}, {"caps": caps_u})
+    exercised = used > 0 or not require_gpu
+    return criterion("P2", bool(pods) and bad == 0 and exercised,
+                     {"samples": len(pods), "samples_with_gpus": used, "max_in_use": peak,
+                      "violations": bad, "first_violation": first,
+                      **({} if exercised else {"not_exercised": "no sample saw a GPU in use"})},
+                     {"caps": caps_u, "gpus_seen": require_gpu})
 
 
 def percentile(values: Sequence[float], q: float) -> float | None:
@@ -537,14 +570,20 @@ def p5_criterion(health: list[dict[str, Any]], pods: list[dict[str, Any]],
          "unplanned_restarts": 0})
 
 
-def p6_criterion(lat: dict[str, list[float]], jobs: int) -> dict[str, Any]:
-    st, ls, wt = lat.get("status") or [], lat.get("list") or [], lat.get("wait") or []
-    ok = (bool(st) and max(st) <= P6_STATUS_S and bool(ls) and max(ls) <= P6_LIST_S
-          and bool(wt) and max(wt) <= P6_WAIT_S)
+def p6_criterion(lat: dict[str, list[tuple[float, bool]]], jobs: int) -> dict[str, Any]:
+    """P6 over ``(seconds, answered)`` samples: a call that did not answer as its contract says
+    (status/list: rc 0 and JSON; wait: rc 0 or 1 and a parsed summary) fails P6 however fast."""
+    limits = {"status": P6_STATUS_S, "list": P6_LIST_S, "wait": P6_WAIT_S}
+    ok = all(lat.get(op) and all(good for _, good in lat[op])
+             and max(t for t, _ in lat[op]) <= limit for op, limit in limits.items())
 
-    def view(xs: list[float]) -> dict[str, Any]:
-        return {"n": len(xs), "median_s": round(statistics.median(xs), 2) if xs else None,
+    def view(rows: list[tuple[float, bool]]) -> dict[str, Any]:
+        xs = [t for t, _ in rows]
+        return {"n": len(xs), "failed": sum(1 for _, good in rows if not good),
+                "median_s": round(statistics.median(xs), 2) if xs else None,
                 "max_s": round(max(xs), 2) if xs else None}
+
+    st, ls, wt = lat.get("status") or [], lat.get("list") or [], lat.get("wait") or []
 
     return criterion("P6", ok, {"jobs": jobs, "status": view(st), "list": view(ls),
                                 "wait_refresh": view(wt)},
@@ -684,6 +723,8 @@ def render_report(out: Path, terms: Sequence[str]) -> str:
     order = {s: i for i, s in enumerate(SCENARIOS)}
     summaries = []
     for path in sorted(out.glob("*/summary.json"), key=lambda p: order.get(p.parent.name, 99)):
+        if path.parent.name not in order:
+            continue  # an earlier run kept aside (<scenario>.prev-<time>)
         try:
             summaries.append((path.parent.name, json.loads(path.read_text())))
         except (OSError, ValueError):
@@ -744,7 +785,7 @@ class Ctx:
         self.dir = self.out / self.name
         self.project = self.out / "project"
         self.terms = private_terms(target)
-        self.sink = Sink(self.dir / "samples.jsonl", self.terms, now)
+        self.sink = Sink(self.dir / "samples.jsonl", self.terms, now, self.prepare_dir)
         self.jobs: dict[str, dict[str, Any]] = {}  # this run's, in submit order
         self.closes: list[tuple[datetime, int]] = []
         self.planned_restarts = 0
@@ -752,8 +793,31 @@ class Ctx:
         self.final_records: dict[str, dict[str, Any]] = {}
         self.notes: dict[str, Any] = {}
         self.meta: dict[str, Any] = {}
+        #: Set once a scenario has passed its busy check: from then on a summary is always
+        #: written (an aborted run's carries the error and fails).
+        self.acted = False
+        #: Drills: the caps P2 is judged against (an aborted drill is still judged on them).
+        self.caps: dict[str, int] | None = None
+        self.p1_lateness = True
+        #: What we changed on the cluster and must have put back (schedule, controller replicas):
+        #: criteria added to every summary; one that failed makes the exit code 4.
+        self.safety: dict[str, dict[str, Any]] = {}
+        self.guard: ScheduleGuard | None = None
         self.started = now()
+        self.started_wall = time.time()
         self._lock = threading.Lock()
+        self._prepared = False
+
+    def prepare_dir(self) -> None:
+        """Before this run's first file: an earlier run's DIR/<scenario> is kept beside it as
+        ``<scenario>.prev-<UTC time>`` (its samples would otherwise mix with these)."""
+        if self._prepared:
+            return
+        self._prepared = True
+        if self.dir.exists():
+            stamp = datetime.fromtimestamp(self.started_wall, UTC).strftime("%Y%m%dT%H%M%SZ")
+            self.dir.rename(self.dir.with_name(f"{self.name}.prev-{stamp}"))
+        self.dir.mkdir(parents=True, exist_ok=True)
 
     # -- commands
     def kubectl(self, *args: str, stdin: str | None = None, timeout: float = 120.0) -> Result:
@@ -789,8 +853,34 @@ class Ctx:
             else set()
         return found | set(self.jobs)
 
+    def created_since_start(self) -> set[str]:
+        """This project's job ids created since this run began (a submit interrupted after the
+        controller took it is in runs/ but not in ``self.jobs``)."""
+        runs = self.project / "runs"
+        if not runs.is_dir():
+            return set()
+        out = set()
+        for d in runs.iterdir():
+            try:
+                if JOB_ID.fullmatch(d.name) and d.stat().st_mtime >= self.started_wall - 5:
+                    out.add(d.name)
+            except OSError:
+                continue
+        return out
+
+    def listing(self) -> dict[str, Any]:
+        """RECORDS_PY's answer; a ``jobs/`` that is missing on a volume not proven mounted is
+        unreadable, never "no jobs"."""
+        out = self.exec_py(RECORDS_PY)
+        if not isinstance(out, dict) or not isinstance(out.get("records"), list):
+            raise ClusterError("the controller's job records came back in an unknown shape")
+        if not out.get("jobs_root") and not out.get("volume_proven"):
+            raise ClusterError("the volume has no jobs/ and is not proven mounted (no mount "
+                               "point holding the controller's tools/)")
+        return out
+
     def records(self) -> dict[str, dict[str, Any]]:
-        return {str(r.get("job_id")): r for r in self.exec_py(RECORDS_PY) or []}
+        return {str(r.get("job_id")): r for r in self.listing()["records"]}
 
     def objects(self) -> list[dict[str, Any]]:
         r = self.kubectl("get", "pods,jobs", "-l", SELECTOR, "-o", "json", timeout=60)
@@ -832,21 +922,57 @@ class Ctx:
                         **{k: body.get(k) for k in HEALTH_FIELDS})
 
     # -- output
+    def outages(self) -> list[tuple[datetime, datetime]]:
+        """The controller outages we caused (S3's deletions), for P1's lateness waiver."""
+        return [(t, t + CONTROLLER_RESTART_ALLOWANCE) for t in
+                (_at(x) for x in self.sink.of("chaos")
+                 if x.get("action") == "delete_controller_pod" and x.get("rc") == 0)]
+
+    def partial(self) -> list[dict[str, Any]]:
+        """What an aborted run can still be judged on from its samples: P1 at every close it
+        saw through, and (drills) P2."""
+        out: list[dict[str, Any]] = []
+        seen = [c for c in self.closes if c[0] + timedelta(seconds=DENSE_AFTER_S) <= self.now()]
+        if seen:
+            out.append(p1_criterion(self.sink.lines, seen, lateness=self.p1_lateness,
+                                    excused=self.outages()))
+        if self.caps is not None:
+            out.append(p2_criterion(self.sink.lines, self.caps, require_gpu=True))
+        return out
+
+    def safety_failed(self) -> bool:
+        return any(not c["pass"] for c in self.safety.values())
+
     def finish(self, criteria: list[dict[str, Any]]) -> int:
+        """Write summary.json: the scenario's criteria plus the safety ones. Exit 4 when we
+        left something changed on the cluster, else 0 only if every criterion passed."""
+        criteria = [*criteria, *self.safety.values()]
         summary = {"scenario": self.name, "started_at": self.started.isoformat(),
                    "ended_at": self.now().isoformat(), "jobs": len(self.jobs),
                    "lab": {k: self.meta.get(k) for k in ("wheel", "repo_head", "repo_dirty")},
                    "criteria": criteria, "notes": self.notes}
-        self.dir.mkdir(parents=True, exist_ok=True)
+        self.prepare_dir()
         (self.dir / "summary.json").write_text(json.dumps(clean(summary, self.terms), indent=1,
                                                           sort_keys=True) + "\n")
         for c in criteria:
             say(f"{self.name} {c['id']}: {'PASS' if c['pass'] else 'FAIL'}")
+        if self.safety_failed():
+            return NOT_RESTORED
         return OK if criteria and all(c["pass"] for c in criteria) else FAILED
+
+    def abort(self, error: BaseException) -> None:
+        """The summary of a run that did not reach its end: what it can still be judged on, and
+        a failing ``completed`` criterion carrying the error."""
+        what = f"{type(error).__name__}: {error}" if str(error) else type(error).__name__
+        self.finish([*self.partial(), criterion("completed", False, what,
+                                                "the scenario ran to its end")])
 
 
 def say(text: str) -> None:
-    print(f"[ocp_stress] {text}", file=sys.stderr, flush=True)
+    try:
+        print(f"[ocp_stress] {text}", file=sys.stderr, flush=True)
+    except (OSError, ValueError):
+        pass  # the terminal is gone (SIGHUP): a message must never abort a restore
 
 
 class Every(threading.Thread):
@@ -869,19 +995,26 @@ class Every(threading.Thread):
 
     def stop(self) -> None:
         self.halt.set()
-        self.join(timeout=120)
+        if self.is_alive():
+            self.join(timeout=120)
+
+
+#: Signals that would cut a restore (of the schedule, of the controller's replicas) short.
+_MASKED = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
 
 
 @contextmanager
-def _sigint_ignored() -> Iterator[None]:
-    """A second Ctrl-C must not cut a restore short (children inherit the ignore)."""
+def _signals_masked() -> Iterator[None]:
+    """Ctrl-C, SIGTERM and SIGHUP are ignored while something we changed is put back; children
+    started meanwhile (kubectl) inherit the ignore, so the signal cannot kill them either. A
+    signal arriving meanwhile is dropped: the run carries on to its end."""
     main = threading.current_thread() is threading.main_thread()
-    old = signal.signal(signal.SIGINT, signal.SIG_IGN) if main else None
+    old = {sig: signal.signal(sig, signal.SIG_IGN) for sig in _MASKED} if main else {}
     try:
         yield
     finally:
-        if main:
-            signal.signal(signal.SIGINT, old)
+        for sig, handler in old.items():
+            signal.signal(sig, handler)
 
 
 def exact_configmap(cm: dict[str, Any]) -> dict[str, Any]:
@@ -899,13 +1032,22 @@ def exact_configmap(cm: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+#: Beside a scenario's schedule-backup.json while its restore is not confirmed: a later run
+#: refuses to back up (and so to clobber that file) until someone has dealt with it.
+PENDING = "schedule-restore.pending"
+RESTORE_ATTEMPTS, RESTORE_BACKOFF_S = 5, 5.0
+
+
 class ScheduleGuard:
-    """Backs up ``lab-schedule`` and puts it back exactly: replaced whole, or deleted if absent."""
+    """Backs up ``lab-schedule`` and puts it back exactly: replaced whole, or deleted if absent;
+    retried, verified by reading it back, and recorded as the ``schedule_restored`` criterion."""
 
     def __init__(self, cx: Ctx) -> None:
         self.cx = cx
         self.saved: dict[str, Any] | None = None
         self.taken = False
+        self.attempted = False  # a restore began (masked): an interrupt cannot have cut it short
+        self.confirmed = False
 
     def read(self) -> dict[str, Any] | None:
         r = self.cx.kubectl("get", "configmap", SCHEDULE_CM, "-o", "json")
@@ -915,39 +1057,76 @@ class ScheduleGuard:
             raise ClusterError(f"cannot read {SCHEDULE_CM}: {first_line(r.err)}")
         return exact_configmap(json.loads(r.out))
 
-    def backup(self, path: Path) -> None:
+    def backup(self) -> None:
+        refuse_if_unrestored(self.cx.out)
         try:
-            self.saved = self.read()
-        except ClusterError as e:
+            saved = self.read()
+        except (ClusterError, ValueError) as e:
             raise Refused(f"cannot back up the schedule: {e}") from None
-        self.taken = True
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(self.saved or {"absent": True}, indent=1) + "\n")
+        self.cx.prepare_dir()
+        (self.cx.dir / "schedule-backup.json").write_text(
+            json.dumps(saved or {"absent": True}, indent=1) + "\n")
+        (self.cx.dir / PENDING).write_text(
+            "the schedule was changed by this scenario and its restore is not confirmed: compare "
+            "lab-schedule with schedule-backup.json beside this file, put it back by hand if "
+            "needed (kubectl replace -f it, or delete lab-schedule if it says absent), then "
+            "delete this file\n")
+        self.saved, self.taken, self.cx.guard = saved, True, self
+
+    def _once(self) -> tuple[bool, str]:
+        if self.saved is None:
+            r = self.cx.kubectl("delete", "configmap", SCHEDULE_CM, "--ignore-not-found")
+        else:
+            body = json.dumps(self.saved)
+            r = self.cx.kubectl("replace", "-f", "-", stdin=body)
+            if r.rc != 0 and "NotFound" in r.err:
+                r = self.cx.kubectl("create", "-f", "-", stdin=body)
+        if r.rc != 0:
+            return False, first_line(r.err)
+        try:
+            back = self.read()
+        except (ClusterError, ValueError) as e:
+            return False, f"read-back failed: {e}"
+        return (True, "") if back == self.saved else (False, "read-back differs from the backup")
 
     def restore(self) -> bool:
-        if not self.taken:
+        """Idempotent: once confirmed, a later call is a no-op."""
+        if not self.taken or self.confirmed:
             return True
-        with _sigint_ignored():
-            try:
-                if self.saved is None:
-                    r = self.cx.kubectl("delete", "configmap", SCHEDULE_CM, "--ignore-not-found")
-                else:
-                    body = json.dumps(self.saved)
-                    r = self.cx.kubectl("replace", "-f", "-", stdin=body)
-                    if r.rc != 0 and "NotFound" in r.err:
-                        r = self.cx.kubectl("create", "-f", "-", stdin=body)
-                ok = r.rc == 0 and self.read() == self.saved
-            except (ClusterError, ValueError) as e:
-                r, ok = Result(1, "", str(e)), False
-        self.cx.notes["schedule_restored"] = ok
-        self.cx.sink.write("schedule_restored", ok=ok)
+        ok, why, tried = False, "", 0
+        with _signals_masked():
+            self.attempted = True
+            for tried in range(1, RESTORE_ATTEMPTS + 1):
+                try:
+                    ok, why = self._once()
+                except Exception as e:  # noqa: BLE001 -- a restore attempt must never escape
+                    ok, why = False, f"{type(e).__name__}: {e}"
+                if ok:
+                    break
+                say(f"schedule restore attempt {tried}/{RESTORE_ATTEMPTS} failed: {why}")
+                if tried < RESTORE_ATTEMPTS:
+                    self.cx.sleep(RESTORE_BACKOFF_S * tried)
+        self.confirmed = ok
+        self.cx.safety["schedule_restored"] = criterion(
+            "schedule_restored", ok, {"attempts": tried, "error": why or None},
+            "lab-schedule put back exactly (replace, or delete if it was absent) and read back")
+        self.cx.sink.write("schedule_restored", ok=ok, attempts=tried)
         if ok:
+            (self.cx.dir / PENDING).unlink(missing_ok=True)
             say("schedule restored exactly")
         else:
-            say(f"SCHEDULE NOT RESTORED ({first_line(r.err)}): put back "
+            say(f"SCHEDULE NOT RESTORED after {tried} attempts ({why}): put back "
                 f"{self.cx.dir / 'schedule-backup.json'} by hand (kubectl replace -f, or delete "
-                f"{SCHEDULE_CM} if the backup says absent)")
+                f"{SCHEDULE_CM} if the backup says absent), then delete {self.cx.dir / PENDING}")
         return ok
+
+
+def refuse_if_unrestored(out: Path) -> None:
+    left = sorted(out.glob(f"*/{PENDING}"))
+    if left:
+        raise Refused("an earlier run's schedule restore was never confirmed ("
+                      + ", ".join(str(p.parent) for p in left) + "): see the "
+                      f"{PENDING} file there before running anything that backs up the schedule")
 
 
 # ---------------------------------------------------------------- the scratch project
@@ -1030,8 +1209,10 @@ def ensure_project(cx: Ctx, *, torch: bool) -> dict[str, Any]:
 
 def refuse_if_busy(cx: Ctx) -> None:
     try:
-        found = busy_findings(list(cx.records().values()), cx.objects(), cx.our_ids())
-    except (ClusterError, ValueError, IndexError) as e:
+        listing = cx.listing()
+        found = busy_findings(listing["records"], cx.objects(), cx.our_ids(),
+                              listing.get("unreadable") or [])
+    except (ClusterError, ValueError, IndexError, AttributeError, TypeError) as e:
         raise Refused(f"cannot tell whether the namespace is busy ({e})") from None
     if found:
         raise Refused("the namespace has live lab work: " + "; ".join(found[:10])
@@ -1064,13 +1245,16 @@ def cleanup(cx: Ctx, *, quick: bool) -> None:
     """Cancel this run's live jobs; unless interrupted, wait for every job's terminal read, keep
     the controller's final records (P4) and gc what was fetched."""
     ids = list(cx.jobs)
-    if not ids:
+    orphans = sorted(cx.created_since_start() - set(ids))  # submits we never heard back from
+    if not ids and not orphans:
         return
     try:
         recs = cx.records()
     except (ClusterError, ValueError, IndexError):
         recs = {}
-    live = [j for j in ids if (recs.get(j) or {}).get("state") not in TERMINAL]
+    live = [j for j in [*ids, *orphans] if (recs.get(j) or {}).get("state") not in TERMINAL]
+    if orphans:
+        cx.notes["orphan_submits"] = orphans
     cx.notes["cancelled_by_cleanup"] = len(live)
     if live:
         say(f"cancelling {len(live)} job(s) of this run")
@@ -1090,31 +1274,44 @@ def cleanup(cx: Ctx, *, quick: bool) -> None:
 
 @contextmanager
 def session(cx: Ctx, *, manage: bool) -> Iterator[None]:
-    """Busy check, schedule backup (``manage``), samplers; on the way out -- however it goes --
-    samplers stop, this run's jobs are cancelled, then the schedule is restored."""
+    """Busy check, then schedule backup (``manage``), then samplers. On the way out, however it
+    goes -- an interrupt while the samplers stop or during cleanup included -- the samplers stop,
+    this run's jobs are cancelled, and the schedule is restored last, in the outermost
+    ``finally``. An interrupt during that shutdown is re-raised after the restore."""
     refuse_if_busy(cx)
     guard = ScheduleGuard(cx) if manage else None
     if guard is not None:
-        guard.backup(cx.dir / "schedule-backup.json")
+        guard.backup()
+    cx.acted = True
     samplers = [Every(cx, "pods", cx.sample_pods, lambda: cadence(cx.now(), cx.closes)),
                 Every(cx, "health", cx.sample_health, lambda: HEALTH_EVERY_S)]
-    for s in samplers:
-        s.start()
+    interrupted: KeyboardInterrupt | None = None
     quick = True
     try:
-        yield
-        quick = False
-    finally:
-        for s in samplers:
-            s.stop()
         try:
-            cleanup(cx, quick=quick)
-        except KeyboardInterrupt:
-            say("cleanup interrupted: cancel this run's jobs by hand (`lab list` in "
-                f"{cx.project}); restoring the schedule")
+            for s in samplers:
+                s.start()
+            yield
+            quick = False
         finally:
-            if guard is not None:
-                guard.restore()
+            try:
+                for s in samplers:
+                    s.halt.set()
+                for s in samplers:
+                    s.stop()
+            except KeyboardInterrupt as e:
+                interrupted, quick = e, True
+            try:
+                cleanup(cx, quick=quick)
+            except KeyboardInterrupt as e:
+                say(f"cleanup interrupted: cancel this run's jobs by hand (`lab list` in "
+                    f"{cx.project})")
+                interrupted = e
+    finally:
+        if guard is not None:
+            guard.restore()
+    if interrupted is not None:
+        raise interrupted
 
 
 def sleep_until(cx: Ctx, t: datetime, what: str) -> None:
@@ -1144,7 +1341,24 @@ def set_window(cx: Ctx, ranges: list[tuple[datetime, datetime]] | None, grace_s:
     cx.sink.write("window_set", ranges=text, grace_s=grace_s)
 
 
-def show_window(cx: Ctx) -> Window:
+READ_ATTEMPTS, READ_EVERY_S = 5, 15.0
+
+
+def retrying(cx: Ctx, what: str, fn: Callable[[], T]) -> T:
+    """A read that one transient failure must not turn into a lost run: tried READ_ATTEMPTS
+    times, READ_EVERY_S apart (a refusal is never retried)."""
+    for k in range(1, READ_ATTEMPTS + 1):
+        try:
+            return fn()
+        except (ClusterError, ValueError, IndexError, KeyError, TypeError) as e:
+            if k == READ_ATTEMPTS:
+                raise ClusterError(f"{what}: {e} (after {k} tries)") from None
+            say(f"{what} failed ({e}); retrying")
+            cx.sleep(READ_EVERY_S)
+    raise AssertionError("unreachable")
+
+
+def _show_window_once(cx: Ctx) -> Window:
     r, data = cx.lab("openshift", "window", "show", timeout=300)
     if r.rc != 0 or not isinstance(data, dict):
         raise ClusterError(f"lab openshift window show failed: {first_line(r.err)}")
@@ -1154,6 +1368,10 @@ def show_window(cx: Ctx) -> Window:
     return Window(bool(data.get("open_now")), _dt(data.get("next_open")),
                   _dt(data.get("next_close")), int(sched.get("grace_s") or 600),
                   {str(k).upper(): int(v) for k, v in (sched.get("gpu_caps") or {}).items()})
+
+
+def show_window(cx: Ctx) -> Window:
+    return retrying(cx, "lab openshift window show", lambda: _show_window_once(cx))
 
 
 def wait_open(cx: Ctx, need: timedelta) -> Window:
@@ -1207,17 +1425,27 @@ def submit_many(cx: Ctx, subs: Sequence[Sub], parallel: int) -> list[Submitted]:
     return pmap(lambda s: submit(cx, s), list(subs), parallel)
 
 
-def timed(cx: Ctx, op: str, *args: str) -> float:
+def timed(cx: Ctx, op: str, *args: str) -> tuple[float, bool]:
+    """(seconds, answered): status/list must exit 0 with JSON; one `lab wait` refresh exits 0
+    or 1 (gave up at --timeout, as asked) with a parsed summary."""
     t0 = time.monotonic()
-    r, _ = cx.lab(op, *args, timeout=1800)
+    r, data = cx.lab(op, *args, timeout=1800)
     dt = time.monotonic() - t0
-    cx.sink.write("latency", op=op, s=round(dt, 3), rc=r.rc)
-    return dt
+    good = isinstance(data, dict) and (
+        r.rc in (0, 1) and isinstance(data.get("jobs"), list) if op == "wait" else r.rc == 0)
+    cx.sink.write("latency", op=op, s=round(dt, 3), rc=r.rc, ok=good)
+    return dt, good
 
 
 def logs(cx: Ctx, job: str) -> str:
-    r, _ = cx.lab("logs", job, "--tail", "100000", timeout=300)
-    return r.out if r.rc == 0 else ""
+    """The job's whole log; "" when three tries could not read it (a check then fails on it)."""
+    for k in range(3):
+        r, _ = cx.lab("logs", job, "--tail", "100000", timeout=300)
+        if r.rc == 0:
+            return r.out
+        if k < 2:
+            cx.sleep(READ_EVERY_S)
+    return ""
 
 
 def resume_check(cx: Ctx, job: str, need: int) -> dict[str, Any]:
@@ -1273,13 +1501,17 @@ def preflight(cx: Ctx) -> int:
         cx.finish(crit)
         raise
     crit.append(criterion("not_busy", True, "no live lab work", "no live lab work"))
-    guard = ScheduleGuard(cx)
-    try:
-        guard.backup(cx.out / "schedule-backup.json")
-        crit.append(criterion("schedule_backed_up", True,
-                              "absent" if guard.saved is None else "saved", "readable"))
-    except Refused as e:
-        crit.append(criterion("schedule_backed_up", False, str(e), "readable"))
+    try:  # the original schedule, never over a scenario's unconfirmed restore
+        refuse_if_unrestored(cx.out)
+        saved = ScheduleGuard(cx).read()
+        cx.out.mkdir(parents=True, exist_ok=True)
+        (cx.out / "schedule-backup.json").write_text(
+            json.dumps(saved or {"absent": True}, indent=1) + "\n")
+        crit.append(criterion("schedule_backed_up", True, "absent" if saved is None else "saved",
+                              "readable, and no scenario's restore left unconfirmed"))
+    except (Refused, ClusterError, ValueError) as e:
+        crit.append(criterion("schedule_backed_up", False, str(e),
+                              "readable, and no scenario's restore left unconfirmed"))
     meta = ensure_project(cx, torch=False)
     try:
         installed = cx.exec_py(RECORD_PY)
@@ -1323,7 +1555,7 @@ def s1_queue_scale(cx: Ctx) -> int:
     """S1: window closed, 300 counter jobs from 8 parallel submitters; tick and RSS at 300
     queued, `lab status`/`list` latency x10, one `lab wait` refresh over all; then cancel + gc."""
     ensure_project(cx, torch=False)
-    lat: dict[str, list[float]] = {"status": [], "list": [], "wait": []}
+    lat: dict[str, list[tuple[float, bool]]] = {"status": [], "list": [], "wait": []}
     ids: list[str] = []
     span: list[datetime] = []
     with session(cx, manage=True):
@@ -1498,6 +1730,78 @@ def need_gpu(cx: Ctx, *, cap: bool = False) -> str:
     return str(cx.args.gpu_model).upper()
 
 
+#: GPU time a segment holds outside the entrypoint's running time, which is all --timeout counts:
+#: the first segment builds the job's venv on the volume, a resumed one reuses it. Planning
+#: numbers (H2 measures the real first one), printed with every budget line.
+SETUP_FIRST_MIN, SETUP_RESUME_MIN = 3.0, 1.0
+#: A segment starts only with grace + 10 min of its window left; the submit and a controller tick
+#: come first, so a drill submits this much earlier still.
+SUBMIT_MARGIN_MIN = 2.0
+H3_LEAD_MIN, H3_RESUME_MIN, H3_YOUNGER_MIN = 45.0, 10.0, 10.0
+H4_RESUME_MIN = 4.0
+#: --expires: this long after the next window opens, so no job of a drill can start a third
+#: segment (or, never started, start at all) if the runner dies across the gap.
+EXPIRES_AFTER_OPEN = {"h3-close-drill": timedelta(minutes=40), "h4-ddp": timedelta(minutes=25),
+                      "h5-uncooperative": timedelta(minutes=30)}
+
+
+def drill_budget(name: str, grace_s: int, cap: int = 0) -> dict[str, Any]:
+    """R13: a drill's worst case in GPU-minutes if the runner dies right after submitting, and
+    its budget -- H3 C x 75 (plan), H4 2 GPUs x 30 min (plan), H5 1 GPU x 30 min (R13). A job's
+    GPU time is at most its --timeout (running time) plus each segment's setup; --expires caps
+    it at two segments. H3's younger C never run while the runner lives (the cap is full);
+    with it dead, each can take a slot an oldest job's timeout frees, for its own timeout."""
+    lead = grace_s / 60 + 10 + SUBMIT_MARGIN_MIN
+    two_setups = SETUP_FIRST_MIN + SETUP_RESUME_MIN
+    if name == "h3-close-drill":
+        oldest = H3_LEAD_MIN + H3_RESUME_MIN
+        worst = cap * ((oldest + two_setups) + (H3_YOUNGER_MIN + SETUP_FIRST_MIN))
+        return {"worst_gpu_min": worst, "budget_gpu_min": 75.0 * cap,
+                "budget": f"C x 75 GPU-min (plan), C={cap}", "lead_min": H3_LEAD_MIN,
+                "timeout_min": {"oldest": oldest, "younger": H3_YOUNGER_MIN}}
+    if name == "h4-ddp":
+        t = lead + H4_RESUME_MIN
+        return {"worst_gpu_min": 2 * (t + two_setups), "budget_gpu_min": 60.0,
+                "budget": "2 GPUs x 30 min (plan)", "lead_min": lead, "timeout_min": {"job": t}}
+    if name == "h5-uncooperative":
+        return {"worst_gpu_min": 1 * (lead + two_setups), "budget_gpu_min": 30.0,
+                "budget": "1 GPU x 30 min (R13)", "lead_min": lead, "timeout_min": {"job": lead}}
+    return {"worst_gpu_min": 0.0, "budget_gpu_min": 0.0, "budget": "CPU pods only"}
+
+
+def budget_gate(cx: Ctx, b: dict[str, Any], grace_s: int | None = None) -> None:
+    """Print the drill's worst case and budget line before it acts; refuse when it cannot fit."""
+    at = "" if grace_s is None else f" at grace {grace_s}s"
+    say(f"{cx.name}: worst case {b['worst_gpu_min']:.0f} GPU-min if this runner dies{at}; "
+        f"budget {b['budget_gpu_min']:.0f} ({b['budget']}); setup assumed "
+        f"{SETUP_FIRST_MIN:g}+{SETUP_RESUME_MIN:g} min per job")
+    cx.notes["gpu_budget"] = {**b, "grace_s": grace_s,
+                              "setup_min": [SETUP_FIRST_MIN, SETUP_RESUME_MIN]}
+    if b["worst_gpu_min"] > b["budget_gpu_min"] + 1e-9:
+        raise Refused(f"{cx.name} cannot fit its budget{at}: worst case "
+                      f"{b['worst_gpu_min']:.0f} > {b['budget_gpu_min']:.0f} GPU-min")
+
+
+def need_close(w: Window) -> datetime:
+    if w.next_close is None:
+        raise ClusterError("no window close ahead")
+    return w.next_close
+
+
+def drill_expires(cx: Ctx, close: datetime) -> str:
+    """--expires for a drill's jobs: a while after the window that follows ``close`` opens. The
+    drill's window must be open at submit, so the schedule names that next window."""
+    w = show_window(cx)
+    if not w.open_now or w.next_close != close or w.next_open is None:
+        raise Refused("the drill's window must be open when it submits, with a next window "
+                      "after it (a window shorter than the drill's lead cannot be used)")
+    return (w.next_open + EXPIRES_AFTER_OPEN[cx.name]).isoformat()
+
+
+def _minutes(m: float) -> str:
+    return f"{max(1, math.floor(m))}m"
+
+
 _CKPT = re.compile(r"wrote (\d+) MiB checkpoint in ([\d.]+) s")
 
 
@@ -1510,6 +1814,7 @@ def h1_ckpt(cx: Ctx) -> int:
     saves: list[float] = []
     grace = 0
     with session(cx, manage=False):
+        budget_gate(cx, drill_budget(cx.name, 0))
         w = wait_open(cx, timedelta(minutes=30))
         grace = w.grace_s
         for _ in range(3):
@@ -1539,6 +1844,7 @@ def h2_cold_start(cx: Ctx) -> int:
     ensure_project(cx, torch=True)
     got: dict[str, dict[str, Any]] = {}
     with session(cx, manage=False):
+        budget_gate(cx, drill_budget(cx.name, 0))
         wait_open(cx, timedelta(minutes=45))
         for label in ("cold", "warm"):
             s = submit(cx, Sub("gpu_train_cpu", "uv run python experiments/gpu_train.py "
@@ -1557,10 +1863,12 @@ def h2_cold_start(cx: Ctx) -> int:
                       for k in ("cold", "warm")])
 
 
-GPU_TRAIN_CMD = "uv run python experiments/gpu_train.py steps=1000000 ckpt_every=200"
+#: Checkpoints every 60 s of training (and at the stop), never per N steps: an H100 does 200 steps
+#: of the default model in well under a second, which would stream ~1 TB a job onto the volume.
+GPU_TRAIN_CMD = "uv run python experiments/gpu_train.py steps=1000000 ckpt_every_s=60"
 #: torchrun turns a worker's exit 75 into its own failure: gpu_train leaves a marker instead.
 DDP_CMD = ('rm -f "$LAB_CHECKPOINT_DIR/.paused"; uv run torchrun --standalone --nproc_per_node 2 '
-           'experiments/gpu_train.py steps=1000000 ckpt_every=200; rc=$?; '
+           'experiments/gpu_train.py steps=1000000 ckpt_every_s=60; rc=$?; '
            '[ -f "$LAB_CHECKPOINT_DIR/.paused" ] && exit 75; exit $rc')
 
 
@@ -1594,26 +1902,30 @@ def h3_close_drill(cx: Ctx) -> int:
     resumed: dict[str, dict[str, Any]] = {}
     open2: datetime | None = None
     with session(cx, manage=False):
-        w, target = drill_target(cx, timedelta(minutes=45))
+        w = show_window(cx)
         if w.caps.get(model) != c:
             raise Refused(f"the schedule caps {model} at {w.caps.get(model)}, not --cap {c}")
-        if w.next_close is None:
-            raise ClusterError("no close ahead")
-        cx.closes[:] = [(w.next_close, w.grace_s)]
+        b = drill_budget(cx.name, w.grace_s, c)
+        budget_gate(cx, b, w.grace_s)
+        w, target = drill_target(cx, timedelta(minutes=H3_LEAD_MIN))
+        close = need_close(w)
+        cx.caps, cx.closes[:] = w.caps, [(close, w.grace_s)]
         sleep_until(cx, target, "45 min before the close")
-        for _ in range(2 * c):  # one at a time: submit order is age
-            submit(cx, Sub("gpu_train", GPU_TRAIN_CMD, accelerators=f"{model}:1", timeout="3h",
-                           expires="3d"))
-        ids = list(cx.jobs)
-        oldest = ids[:c]
-        sleep_until(cx, w.next_close + timedelta(seconds=90), "the close")
-        recs = cx.records()
+        expires = drill_expires(cx, close)
+        for k in range(2 * c):  # one at a time: submit order is age
+            t = b["timeout_min"]["oldest" if k < c else "younger"]
+            submit(cx, Sub("gpu_train", GPU_TRAIN_CMD, accelerators=f"{model}:1",
+                           timeout=_minutes(t), expires=expires))
+            if k == c - 1 and len(cx.jobs) < c:
+                raise ClusterError(f"only {len(cx.jobs)} of the oldest {c} jobs were accepted")
+        oldest = list(cx.jobs)[:c]
+        sleep_until(cx, close + timedelta(seconds=90), "the close")
+        recs = retrying(cx, "reading the job records", cx.records)
         for j in oldest:
             segs = resume_points(logs(cx, j))
             paused[j] = {"state": (recs.get(j) or {}).get("state"),
                          "saved": segs[-1]["saved"] if segs else None}
-        w2 = show_window(cx)
-        open2 = w2.next_open
+        open2 = show_window(cx).next_open
         if open2 is None:
             raise ClusterError("no next window to resume in")
         sleep_until(cx, open2, "the next window")
@@ -1625,7 +1937,8 @@ def h3_close_drill(cx: Ctx) -> int:
             if p.get("gpus") and p.get("job") not in order:
                 order.append(str(p.get("job")))
     return cx.finish([
-        p1_criterion(cx.sink.lines, cx.closes), p2_criterion(cx.sink.lines, {model: c}),
+        p1_criterion(cx.sink.lines, cx.closes),
+        p2_criterion(cx.sink.lines, cx.caps or {}, require_gpu=True),
         criterion("H3-paused", bool(paused) and all(v["state"] == "paused" and v["saved"]
                                                     for v in paused.values()),
                   paused, "the oldest C paused at the close with a saved step"),
@@ -1648,82 +1961,140 @@ def h4_ddp(cx: Ctx) -> int:
     model = need_gpu(cx)
     ensure_project(cx, torch=True)
     resumed: dict[str, dict[str, Any]] = {}
-    job, caps = None, {model: 0}
+    job = None
     with session(cx, manage=False):
-        w, _ = drill_target(cx, timedelta(minutes=12))
-        caps = w.caps
+        w = show_window(cx)
         if w.caps.get(model, 0) < 2:
             raise Refused(f"the schedule caps {model} at {w.caps.get(model)}: H4 needs 2")
-        w, target = drill_target(cx, timedelta(seconds=w.grace_s + 12 * 60))
-        if w.next_close is None:
-            raise ClusterError("no close ahead")
-        cx.closes[:] = [(w.next_close, w.grace_s)]
+        b = drill_budget(cx.name, w.grace_s)
+        budget_gate(cx, b, w.grace_s)
+        w, target = drill_target(cx, timedelta(minutes=b["lead_min"]))
+        close = need_close(w)
+        cx.caps, cx.closes[:] = w.caps, [(close, w.grace_s)]
         sleep_until(cx, target, "grace + 12 min before the close")
-        job = submit(cx, Sub("gpu_ddp", DDP_CMD, accelerators=f"{model}:2", timeout="3h",
-                             expires="3d")).job
-        sleep_until(cx, w.next_close + timedelta(seconds=90), "the close")
-        w2 = show_window(cx)
-        if job and w2.next_open:
-            sleep_until(cx, w2.next_open, "the next window")
+        expires = drill_expires(cx, close)
+        job = submit(cx, Sub("gpu_ddp", DDP_CMD, accelerators=f"{model}:2",
+                             timeout=_minutes(b["timeout_min"]["job"]), expires=expires)).job
+        sleep_until(cx, close + timedelta(seconds=90), "the close")
+        open2 = show_window(cx).next_open
+        if job and open2:
+            sleep_until(cx, open2, "the next window")
             resumed = _resumed(cx, [job], timedelta(minutes=20))
     text = (resumed.get(job or "") or {}).get("log") or (logs(cx, job) if job else "")
     bad = sorted({m[0] for m in _NCCL_BAD.finditer(text)})
     res = (resumed.get(job or "") or {}).get("resume")
     return cx.finish([
-        p1_criterion(cx.sink.lines, cx.closes), p2_criterion(cx.sink.lines, caps),
+        p1_criterion(cx.sink.lines, cx.closes),
+        p2_criterion(cx.sink.lines, cx.caps or {}, require_gpu=True),
         criterion("P3", bool(res and res["ok"]), res, "resumed at >= the saved step"),
         criterion("H4-nccl", bool(job) and not bad and bool(resumed), {"errors": bad,
                   "stepped_after_resume": bool(resumed)}, "no bus/NCCL error; steps after resume"),
         p4_criterion(cx.final_records, list(cx.jobs))])
 
 
+def read_replicas(cx: Ctx) -> str | None:
+    r = cx.kubectl("get", CONTROLLER, "-o", "jsonpath={.spec.replicas}")
+    v = r.out.strip()
+    return v if r.rc == 0 and v.isdigit() else None
+
+
+def controller_pods(cx: Ctx) -> int | None:
+    r = cx.kubectl("get", "pods", "-l", "app=lab-controller", "-o", "json")
+    try:
+        return len(json.loads(r.out).get("items") or []) if r.rc == 0 else None
+    except (ValueError, AttributeError):
+        return None
+
+
+def scale_back(cx: Ctx, replicas: str) -> None:
+    """Put the controller's replicas back: retried, read back, signals masked; the outcome is
+    the ``controller_restored`` safety criterion (a failure makes the exit code 4)."""
+    ok, why, tried = False, "", 0
+    with _signals_masked():
+        for tried in range(1, RESTORE_ATTEMPTS + 1):
+            r = cx.kubectl("scale", CONTROLLER, f"--replicas={replicas}")
+            got = read_replicas(cx) if r.rc == 0 else None
+            ok = r.rc == 0 and got == replicas
+            if ok:
+                break
+            why = first_line(r.err) if r.rc != 0 else f"replicas read back as {got!r}"
+            if tried < RESTORE_ATTEMPTS:
+                cx.sleep(RESTORE_BACKOFF_S * tried)
+    cx.sink.write("chaos", action="controller_scaled", replicas=replicas, ok=ok, attempts=tried)
+    cx.safety["controller_restored"] = criterion(
+        "controller_restored", ok, {"replicas": replicas, "attempts": tried, "error": why or None},
+        "lab-controller scaled back to its replicas and read back")
+    if not ok:
+        say(f"THE CONTROLLER IS STILL SCALED DOWN ({why}): kubectl --context "
+            f"{cx.target.context} -n {cx.target.namespace} scale {CONTROLLER} "
+            f"--replicas={replicas}")
+
+
 def h5_uncooperative(cx: Ctx) -> int:
     """H5: gpu_train uncooperative=1 holds a GPU and ignores SIGTERM and the stop file; with the
-    controller scaled to 0 from close - grace - 60 s, the wrapper and the deadlines alone must
-    have the pod gone by the close; once the controller is back the release is confirmed."""
+    controller scaled to 0 -- confirmed: replicas 0 and no controller pod -- before close - grace,
+    the wrapper and the deadlines alone must have the pod gone by the close; once the controller
+    is back the release is confirmed. Its replicas are put back whatever happens."""
     model = need_gpu(cx)
     ensure_project(cx, torch=True)
-    caps = {model: 0}
+    cx.p1_lateness = False  # the controller is down by design: its delete is not judged
+    down: dict[str, Any] = {}
     with session(cx, manage=False):
-        w, _ = drill_target(cx, timedelta(minutes=12))
-        w, target = drill_target(cx, timedelta(seconds=w.grace_s + 12 * 60))
-        caps = w.caps
-        if w.next_close is None:
-            raise ClusterError("no close ahead")
-        close = w.next_close
-        cx.closes[:] = [(close, w.grace_s)]
+        w = show_window(cx)
+        b = drill_budget(cx.name, w.grace_s)
+        budget_gate(cx, b, w.grace_s)
+        w, target = drill_target(cx, timedelta(minutes=b["lead_min"]))
+        close = need_close(w)
+        cutoff = close - timedelta(seconds=w.grace_s)
+        cx.caps, cx.closes[:] = w.caps, [(close, w.grace_s)]
         sleep_until(cx, target, "grace + 12 min before the close")
+        expires = drill_expires(cx, close)
         submit(cx, Sub("gpu_uncooperative", "uv run python experiments/gpu_train.py "
-                       "uncooperative=1", accelerators=f"{model}:1", timeout="3h", expires="3d"))
-        sleep_until(cx, close - timedelta(seconds=w.grace_s + 60), "close - grace - 60 s")
-        r = cx.kubectl("get", CONTROLLER, "-o", "jsonpath={.spec.replicas}")
-        replicas = r.out.strip() if r.rc == 0 and r.out.strip().isdigit() else "1"
+                       "uncooperative=1", accelerators=f"{model}:1",
+                       timeout=_minutes(b["timeout_min"]["job"]), expires=expires))
+        sleep_until(cx, cutoff - timedelta(seconds=60), "close - grace - 60 s")
+
+        def replicas_now() -> str:
+            v = read_replicas(cx)
+            if v is None:
+                raise ClusterError("the controller's replicas are unreadable")
+            return v
+
+        replicas = retrying(cx, "reading the controller's replicas", replicas_now)
         say(f"scaling the controller to 0; if this runner dies, restore it with: kubectl "
             f"--context {cx.target.context} -n {cx.target.namespace} scale {CONTROLLER} "
             f"--replicas={replicas}")
         try:
-            cx.kubectl("scale", CONTROLLER, "--replicas=0")
-            cx.sink.write("chaos", action="controller_scaled", replicas=0)
+            r = cx.kubectl("scale", CONTROLLER, "--replicas=0")
+            cx.sink.write("chaos", action="controller_scaled", replicas=0, rc=r.rc)
+            down = {"scale_rc": r.rc, "confirmed_down_at": None, "cutoff": cutoff.isoformat()}
+            while r.rc == 0 and cx.now() < cutoff:
+                if read_replicas(cx) == "0" and controller_pods(cx) == 0:
+                    down["confirmed_down_at"] = cx.now().isoformat()
+                    break
+                cx.sleep(5)
             sleep_until(cx, close + timedelta(seconds=DENSE_AFTER_S), "the close")
         finally:
-            with _sigint_ignored():
-                back = cx.kubectl("scale", CONTROLLER, f"--replicas={replicas}")
-            cx.sink.write("chaos", action="controller_scaled", replicas=replicas, rc=back.rc)
+            scale_back(cx, replicas)
         end = cx.now() + timedelta(minutes=10)
         while cx.now() < end:  # back up, and the segment's release on its record
             try:
-                rel = [g for r in cx.records().values() if r.get("job_id") in cx.jobs
-                       for g in r.get("gpu_release") or []]
-                if rel:
+                if any(r.get("gpu_release") for j, r in cx.records().items() if j in cx.jobs):
                     break
             except (ClusterError, ValueError, IndexError):
                 pass
             cx.sleep(15)
+    through = cx.sink.of("pods", cutoff, close)
+    down["no_controller_pod_from_cutoff_to_close"] = bool(through) and not any(
+        s.get("controller") for s in through)
     rel = [g.get("outcome") for r in cx.final_records.values() for g in r.get("gpu_release") or []]
     return cx.finish([
         p1_criterion(cx.sink.lines, cx.closes, lateness=False),
+        criterion("H5-controller-down", bool(down.get("confirmed_down_at"))
+                  and down["no_controller_pod_from_cutoff_to_close"], down,
+                  "replicas 0 and no controller pod before close - grace, and none until the close"),
         criterion("H5-release", rel[:1] == ["confirmed"], rel, "segment 1 release confirmed"),
-        p2_criterion(cx.sink.lines, caps),
+        p2_criterion(cx.sink.lines, cx.caps or {}, require_gpu=True),
         p4_criterion(cx.final_records, list(cx.jobs))])
 
 
@@ -1781,22 +2152,46 @@ def main(argv: Sequence[str] | None = None, *, run: Run = real_run,
         say(f"refusing: {e}")
         return REFUSED
     say(f"target: context {target.context} ({target.host}), namespace {target.namespace}")
+    # SIGTERM and SIGHUP (a closed terminal) end a run the way Ctrl-C does: through its cleanup.
     main_thread = threading.current_thread() is threading.main_thread()
-    old_term = signal.signal(signal.SIGTERM, signal.default_int_handler) if main_thread else None
+    old = ({sig: signal.signal(sig, _as_interrupt) for sig in (signal.SIGTERM, signal.SIGHUP)}
+           if main_thread else {})
+    cx = Ctx(args, target, run, now, sleep)
     try:
-        return RUNNERS[args.scenario](Ctx(args, target, run, now, sleep))
+        return RUNNERS[args.scenario](cx)
     except Refused as e:
         say(f"refusing: {e}")
-        return REFUSED
+        return _aborted(cx, e, REFUSED)
     except ClusterError as e:
         say(f"failed: {e}")
-        return FAILED
-    except KeyboardInterrupt:
+        return _aborted(cx, e, FAILED)
+    except KeyboardInterrupt as e:
         say("interrupted")
-        return INTERRUPTED
+        return _aborted(cx, e, INTERRUPTED)
+    except Exception as e:  # noqa: BLE001 -- a bug must still leave a summary and a restore
+        traceback.print_exc()
+        return _aborted(cx, e, FAILED)
     finally:
-        if main_thread:
-            signal.signal(signal.SIGTERM, old_term)
+        for sig, handler in old.items():
+            signal.signal(sig, handler)
+
+
+def _as_interrupt(signum: int, frame: Any) -> None:
+    raise KeyboardInterrupt(f"signal {signum}")
+
+
+def _aborted(cx: Ctx, error: BaseException, rc: int) -> int:
+    """A run that did not reach its end: run a schedule restore an interrupt kept from starting
+    (one that ran and failed is not repeated: its criterion and the exit code say so), then -- once the scenario acted -- write its summary (the error, and
+    whatever its samples can still be judged on). 4 outranks every other code."""
+    if cx.guard is not None and not cx.guard.attempted:
+        cx.guard.restore()
+    if cx.acted:
+        try:
+            cx.abort(error)
+        except Exception as e:  # noqa: BLE001
+            say(f"could not write the summary: {e}")
+    return NOT_RESTORED if cx.safety_failed() else rc
 
 
 if __name__ == "__main__":

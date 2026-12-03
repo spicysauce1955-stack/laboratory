@@ -1,7 +1,7 @@
 """Stress fixture for the H100 drill (Tier 3): a small torch model on the GPU that checkpoints
 every N steps and honours the window the ``lab.experiment`` way (as example_checkpoint.py does).
 
-Overrides (``key=value``, all optional): steps=1000000 ckpt_every=200 hidden=4096 batch=256
+Overrides (``key=value``, all optional): steps=1000000 ckpt_every_s=60 hidden=4096 batch=256
 device=cuda uncooperative=0. The lines the stress runner reads (rank 0 only):
 
     gpu_train boot wall=<epoch s>                first line, before torch is imported (H2)
@@ -9,6 +9,10 @@ device=cuda uncooperative=0. The lines the stress runner reads (rank 0 only):
     gpu_train start step=<n> resume=<True|False>
     gpu_train step=<n> loss=<x>                  every 50 steps (also the metric ``step``)
     gpu_train saved step=<n> in <s> s            every checkpoint: temp file + os.replace
+
+Checkpoints are time-based -- every ``ckpt_every_s`` seconds of training, and always when the stop
+is requested -- never every N steps: an H100 runs hundreds of steps of the default ~268 MB model a
+second, and a per-step cadence would stream about a terabyte a job onto the shared volume.
 
 ``uncooperative=1`` holds the GPU, ignores SIGTERM and the stop file and never saves (H5).
 
@@ -43,13 +47,13 @@ from lab.experiment import (  # noqa: E402
 )
 from lab.metrics import log_metric  # noqa: E402
 
-KNOWN = {"steps", "ckpt_every", "hidden", "batch", "device", "uncooperative"}
+KNOWN = {"steps", "ckpt_every_s", "hidden", "batch", "device", "uncooperative"}
 
 
 def main(argv: list[str]) -> None:
     cfg = get_overrides(KNOWN, argv=argv)
     steps = int(cfg.get("steps", 1_000_000))
-    every = max(1, int(cfg.get("ckpt_every", 200)))
+    every_s = max(1.0, float(cfg.get("ckpt_every_s", 60)))
     hidden, batch = int(cfg.get("hidden", 4096)), int(cfg.get("batch", 256))
     uncooperative = cfg.get("uncooperative", "0") == "1"
     world = int(os.environ.get("WORLD_SIZE", "1"))
@@ -102,6 +106,7 @@ def main(argv: list[str]) -> None:
         dist.all_reduce(flag, op=dist.ReduceOp.MAX)
         return bool(flag.item())
 
+    last_save = time.monotonic()
     while step < steps:
         if stop_now():
             save(step)
@@ -124,8 +129,9 @@ def main(argv: list[str]) -> None:
                 log_metric("step", step, step)
                 log_metric("loss", value, step)
             say(f"gpu_train step={step} loss={value:.4f}")
-        if step % every == 0:
+        if time.monotonic() - last_save >= every_s:
             save(step)
+            last_save = time.monotonic()
     save(step)
     say(f"gpu_train done step={step}")
     if world > 1:
