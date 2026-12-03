@@ -168,35 +168,40 @@ sim's cache). `modeled_s` = `cpu_s` + file ops x 0.003 s (EFS-like small file) +
 0.03 s (hosted control plane); both are planning figures, to be recalibrated from the sandbox in
 Task 6.
 
-Conditions: one run on a 24-core x86-64 Linux machine, CPython 3.12, otherwise idle; a second run
-agreed to within 6 % on every column (counts were identical).
+File ops count a metadata round trip like a read: `job_ids` is one listing plus one
+`state.json` stat per job, `record` and `spec` one read each, `segments` two (the directory
+listing, then the read).
+
+Conditions: one run on a 24-core x86-64 Linux machine, CPython 3.12, otherwise idle; counts are
+exact, and `cpu_s` varies by under 10 % between runs.
 
 Active pods `running` (the asserted cases):
 
 | queued | active | file ops | API calls | cpu_s | peak alloc | modeled_s | bound |
 |---:|---:|---:|---:|---:|---:|---:|---|
-| 100 | 8 | 225 | 3 | 0.010 | 0.55 MiB | 0.78 | none |
-| 500 | 30 | 1091 | 3 | 0.038 | 2.6 MiB | 3.40 | <= 10 s: met |
-| 2000 | 30 | 4091 | 3 | 0.15 | 10.0 MiB | 12.5 | <= 30 s: met; peak <= 64 MiB: met |
+| 100 | 8 | 341 | 3 | 0.011 | 0.55 MiB | 1.12 | none |
+| 500 | 30 | 1651 | 3 | 0.039 | 2.6 MiB | 5.08 | <= 10 s: met |
+| 2000 | 30 | 6151 | 3 | 0.16 | 10.0 MiB | 18.7 | <= 30 s: met; peak <= 64 MiB: met |
 
 Active pods `pending` (a tick calls `pod_issue` for each):
 
 | queued | active | file ops | API calls | cpu_s | peak alloc | modeled_s |
 |---:|---:|---:|---:|---:|---:|---:|
-| 100 | 8 | 225 | 11 | 0.010 | 0.55 MiB | 1.02 |
-| 500 | 30 | 1091 | 33 | 0.037 | 2.6 MiB | 4.30 |
-| 2000 | 30 | 4091 | 33 | 0.15 | 10.0 MiB | 13.4 |
+| 100 | 8 | 341 | 11 | 0.011 | 0.55 MiB | 1.36 |
+| 500 | 30 | 1651 | 33 | 0.038 | 2.6 MiB | 5.98 |
+| 2000 | 30 | 6151 | 33 | 0.16 | 10.0 MiB | 19.6 |
 
 Findings:
 
-1. **No threshold missed.** But a modeled 12.5-13.4 s tick at 2000 jobs is a good part of the
+1. **No threshold missed.** But a modeled 18.7-19.6 s tick at 2000 jobs is about two thirds of the
    30 s tick interval, and it is almost all volume latency: file ops are 98 % of `modeled_s`.
    A tick of that length delays a window-close delete by the same amount (Review Focus 1), on top
    of the up to one tick of wait that is already there.
-2. **File ops scale as 2 per job on the volume** (`state.json` + `spec.json`, 4091 for 2030 jobs),
-   whatever its state, queued jobs included. Reading the cap, the queue order or "nothing to do"
-   for a queued job needs both files every tick. CPU does not matter (0.15 s at 2000 jobs, with
-   the schedule expanded twice and a deep copy of each record).
+2. **File ops scale as 3 per job on the volume**: the `state.json` stat in `job_ids`, then the
+   `state.json` and `spec.json` reads (6151 for 2030 jobs), whatever the job's state, queued jobs
+   included. The controller needs both files for every job every tick, to decide the cap and the
+   queue order. CPU does not matter (0.16 s at 2000 jobs, with the schedule expanded twice and a
+   deep copy of each record).
 3. **API calls do not scale with jobs.** A tick makes 3 (the Job list and two ConfigMaps) plus
    one `pod_issue` per *pending* active segment, not 3: `pod_issue` is asked only when the
    segment's Job is listed as pending, and a running segment costs none. At 30 pending segments

@@ -233,6 +233,13 @@ def test_tick_cost(queued: int, active: int, phase: str, tmp_path: Path) -> None
     if out:
         with open(out, "a") as f:
             f.write(json.dumps(line, sort_keys=True) + "\n")
+    # The counters must have counted: a seam the controller stopped using would read near 0 and
+    # leave every upper bound green. Per job: job_ids' state.json stat, then record and spec reads.
+    jobs = queued + active
+    assert cost.file_ops >= 3 * jobs + 1, f"{cost.file_ops} file ops for {jobs} jobs"
+    assert by_call.get("list_lab_jobs") == 1, by_call
+    assert by_call.get("read_configmap") == 2, by_call
+    assert by_call.get("pod_issue", 0) == (active if phase == "pending" else 0), by_call
     cap = MODELED_MAX_S.get((queued, active))
     assert cap is None or modeled <= cap, (
         f"modeled tick {modeled:.2f}s > {cap}s at ({queued} queued, {active} active): "

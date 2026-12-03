@@ -50,7 +50,7 @@ from lab.openshift.controller import Controller
 from lab.openshift.gpus import FAMILY_PRODUCTS, GpuChoice, cap_key
 from lab.openshift.kube import JobPhase, KJob, KPod, KubeError
 from lab.openshift.objects import OcpJobSpec
-from lab.openshift.state import TERMINAL, JobRecord, VolumeStore
+from lab.openshift.state import JOB_ID_RE, TERMINAL, JobRecord, VolumeStore
 from lab.openshift.wrapper import PAUSED_EXIT_CODE, RECORD_LOG_PREFIX, RECORDS_FILE, \
     stop_signal_times
 
@@ -944,15 +944,19 @@ API_CALL_S = 0.03  # one call to a hosted control plane
 
 
 class CountingStore(VolumeStore):
-    """A :class:`VolumeStore` that counts the file operations the controller asks of it: one per
-    ``state.json``/``spec.json``/``segments.jsonl`` read, directory listing or record write."""
+    """A :class:`VolumeStore` that counts the file operations the controller asks of it, a
+    metadata round trip being one like a read: one per ``state.json``/``spec.json`` read or record
+    write; two per ``segments`` call (the listing of the job directory, then the read); and for
+    ``job_ids`` one listing plus one ``state.json`` stat per job-id-shaped entry."""
 
     def __init__(self, root: Path) -> None:
         super().__init__(root)
         self.file_ops = 0
 
     def job_ids(self) -> list[str]:
-        self.file_ops += 1
+        jobs = self.root / "jobs"
+        stats = sum(1 for p in jobs.iterdir() if JOB_ID_RE.fullmatch(p.name)) if jobs.exists() else 0
+        self.file_ops += 1 + stats
         return super().job_ids()
 
     def record(self, job_id: str) -> JobRecord:
@@ -964,7 +968,7 @@ class CountingStore(VolumeStore):
         return super().spec(job_id)
 
     def segments(self, job_id: str) -> list[dict[str, Any]]:
-        self.file_ops += 1
+        self.file_ops += 2
         return super().segments(job_id)
 
     def write_record(self, rec: JobRecord) -> None:
