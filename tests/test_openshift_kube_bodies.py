@@ -1,0 +1,547 @@
+"""Every body the lab sends, through the REAL installed ``kubernetes`` client's own checks (F13).
+
+kubernetes 37 validates every API call's arguments with pydantic before it sends anything:
+resource quantities are strict strings, unknown fields are refused. 36 did not validate. The
+repo's lock pinned 36, the controller's unlocked install resolved 37, and a segment Job asking
+for ``nvidia.com/gpu: 1`` (an int) was refused inside the controller pod on every tick -- every
+GPU job waited forever, while every unit test (fakes) and every CPU-only live run passed.
+
+So here each call goes through the generated API methods of the installed client, on an
+``ApiClient`` whose connection pool -- the one object that would open a connection -- records the
+request and raises :class:`Reached` instead. Reaching it means the client validated, serialized
+and encoded the call; the recorded body is what would have gone on the wire, and must be exactly
+what the lab built (a body the client quietly reshaped would be a bug too). No network, no
+kubeconfig: the configuration is built here, its host does not resolve (``.invalid``), and
+nothing goes through the factories ``tests/conftest.py`` refuses (the API classes are built
+directly). With a client that does not validate (< 37) these still run -- they cannot fail on
+types then -- and :func:`assert_quantities_are_strings` holds the structural rule on every body
+sent, regardless of the client.
+"""
+
+from __future__ import annotations
+
+import base64
+import io
+import json
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+pytest.importorskip("kubernetes")
+
+from kubernetes import client as k8s  # noqa: E402
+
+from lab.openshift import admin, gpus, kube  # noqa: E402
+from lab.openshift import client as ocp  # noqa: E402
+from lab.openshift.gpus import GpuChoice  # noqa: E402
+from lab.openshift.objects import (  # noqa: E402
+    OcpJobSpec,
+    OcpSettings,
+    segment_job,
+)
+from lab.openshift.schedule import (  # noqa: E402
+    Schedule,
+    parse_caps,
+    parse_ranges,
+    schedule_to_configmap,
+)
+
+NS = "lab-ns"
+JID = "20261203-101500-a1b2c3"
+NOW = datetime(2026, 12, 3, 9, 0, tzinfo=UTC)
+CLOSE = NOW + timedelta(hours=8)
+HOST = "https://api.sentinel.invalid:6443"
+
+
+# ------------------------------------------------------------------ the wire stub
+
+
+class Reached(Exception):
+    """The request got past the client's validation and serialization to the wire.
+
+    ``status`` is a scripted answer (``404``, ``409``) for code that branches on it: the lab's
+    mapping (:func:`lab.openshift.kube.kube_error`) reads the attribute as an API server's."""
+
+    def __init__(self, status: int | None = None) -> None:
+        super().__init__(f"reached the wire (scripted status {status})")
+        self.status = status
+
+
+@dataclass
+class Sent:
+    method: str
+    url: str
+    headers: dict[str, Any]
+    body: Any
+
+
+@dataclass
+class Wire:
+    """Stands in for the ``urllib3.PoolManager`` under ``ApiClient.rest_client``: the one object
+    that opens connections. Everything above it -- the generated method's validation, the
+    serialization, the REST layer's choice of content type and its JSON encoding -- is the
+    installed client's own."""
+
+    sent: list[Sent] = field(default_factory=list)
+    #: Consumed in order, then ``None``: a status (or ``None``) raises :class:`Reached` with it;
+    #: an ``urllib3.HTTPResponse`` is returned, as the pool would (:func:`reply`).
+    answers: list[Any] = field(default_factory=list)
+
+    def request(self, method: str, url: str, body: Any = None, fields: Any = None,
+                headers: Any = None, **_kw: Any) -> Any:
+        self.sent.append(Sent(method, url, dict(headers or {}), body))
+        answer = self.answers.pop(0) if self.answers else None
+        if answer is None or isinstance(answer, int):
+            raise Reached(answer)
+        return answer
+
+    def clear(self) -> None:  # what closing the REST client does to its pool
+        pass
+
+
+@pytest.fixture
+def wire() -> Wire:
+    return Wire()
+
+
+@pytest.fixture
+def api(wire: Wire) -> Any:
+    cfg = k8s.Configuration()
+    cfg.host = HOST
+    cfg.api_key = {"authorization": "Bearer not-a-token"}
+    api = k8s.ApiClient(configuration=cfg)
+    api.rest_client.pool_manager = wire
+    return api
+
+
+def _chain(exc: BaseException) -> list[BaseException]:
+    out: list[BaseException] = []
+    cur: BaseException | None = exc
+    while cur is not None and all(cur is not e for e in out):
+        out.append(cur)
+        cur = cur.__cause__ or cur.__context__
+    return out
+
+
+def _reached(exc: BaseException) -> bool:
+    return any(isinstance(e, Reached) for e in _chain(exc))
+
+
+def _refusal(exc: BaseException) -> str:
+    """The client's refusal, whole (a pydantic ValidationError names the field and the type)."""
+    return "the client refused the request before sending it:\n" + "\n---\n".join(
+        f"{type(e).__name__}: {e}" for e in _chain(exc))
+
+
+def out_through(wire: Wire, call: Callable[[], Any]) -> Sent:
+    """Run ``call``: it must end in :class:`Reached` (its request left the client), raised
+    straight or as the cause of whatever the lab maps it to. Returns what was sent."""
+    n = len(wire.sent)
+    try:
+        call()
+    except Exception as exc:  # noqa: BLE001 — judged below
+        assert _reached(exc), _refusal(exc)
+    else:
+        raise AssertionError("the wire stub never answers: the call cannot have returned")
+    assert len(wire.sent) == n + 1, [s.url for s in wire.sent[n:]]
+    return wire.sent[-1]
+
+
+def sent_json(sent: Sent) -> Any:
+    """The JSON body as encoded for the wire (``None``: there was none)."""
+    if sent.body is None:
+        return None
+    raw = sent.body.decode() if isinstance(sent.body, bytes) else sent.body
+    return json.loads(raw)
+
+
+def same(obj: dict[str, Any]) -> Any:
+    return json.loads(json.dumps(obj))
+
+
+# ------------------------------------------------------------------ the lab's bodies
+
+SETTINGS = OcpSettings(namespace=NS, lab_spec="laboratory[openshift] @ git+https://x@v0.14.0")
+FULL_SETTINGS = SETTINGS.model_copy(update={
+    "index_url": "https://pypi.example.org/simple",
+    "https_proxy": "http://proxy.example.org:3128",
+    "storage_class": "cephfs",
+})
+
+
+def make_spec(**kw: Any) -> OcpJobSpec:
+    base: dict[str, Any] = dict(
+        job_id=JID, project="tempotron-capacity", runs_dir_hash="abcd1234abcd1234",
+        command="uv run python train.py", gpu=gpus.resolve(None), expires_at=NOW + timedelta(1),
+        submitted_at=NOW, lab_version="0.14.0",
+    )
+    base.update(kw)
+    return OcpJobSpec(**base)
+
+
+#: Every shape a segment Job takes: CPU-only; one GPU on defaults; several GPUs with every
+#: optional piece (explicit cpus/memory, mounts rw and ro, --secret-env, the contract's env, a
+#: remaining timeout, a package index and a proxy).
+SEGMENT_JOBS: dict[str, dict[str, Any]] = {
+    "cpu": segment_job(make_spec(), 1, 3600, CLOSE, None, SETTINGS),
+    "gpu": segment_job(make_spec(gpu=gpus.resolve("H100:1")), 1, 3600, CLOSE, None, SETTINGS),
+    "gpu-everything": segment_job(
+        make_spec(gpu=GpuChoice("H100", gpus.FAMILY_PRODUCTS["H100"], 4), cpus=16,
+                  memory="128GB", timeout_s=7200,
+                  mounts=["datasets:/data:ro", "scratch:/scratch"],
+                  secret_env=["hf-token", "wandb"],
+                  env={"LAB_SEED": "7", "LAB_RUN_ID": "run-7"}),
+        3, 1800, CLOSE, 5400, FULL_SETTINGS),
+}
+GPUS = {"cpu": None, "gpu": "1", "gpu-everything": "4"}
+
+
+def _quantity_maps(obj: Any, path: str = "") -> Iterator[tuple[str, dict[str, Any]]]:
+    """Every ``requests``/``limits`` map under a ``resources`` key, anywhere in ``obj``."""
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            if k == "resources" and isinstance(v, dict):
+                for kind in ("requests", "limits"):
+                    if isinstance(v.get(kind), dict):
+                        yield f"{path}.resources.{kind}", v[kind]
+            yield from _quantity_maps(v, f"{path}.{k}")
+    elif isinstance(obj, list):
+        for i, v in enumerate(obj):
+            yield from _quantity_maps(v, f"{path}.{i}")
+
+
+def assert_quantities_are_strings(body: Any) -> int:
+    """The structural rule, whatever client is installed: every quantity in a body as sent
+    (``"1"``, ``"16Gi"``) is a string -- the API server parses it; kubernetes 37 refuses
+    anything else. Returns how many quantity maps there were."""
+    found = list(_quantity_maps(body))
+    for where, quantities in found:
+        assert quantities, where
+        for name, value in quantities.items():
+            assert type(value) is str, f"{where}.{name} = {value!r} ({type(value).__name__})"
+    return len(found)
+
+
+# ------------------------------------------------------------------ the controller's calls
+
+
+@pytest.mark.parametrize("variant", sorted(SEGMENT_JOBS))
+def test_segment_jobs_pass_the_client(api: Any, wire: Wire, variant: str) -> None:
+    """``create_namespaced_job`` of every segment Job shape -- the call that refused every GPU
+    job on the live controller (kubernetes 37.0.3)."""
+    manifest = SEGMENT_JOBS[variant]
+    sent = out_through(wire, lambda: kube._RealKubeOps(api, NS).create_job(manifest))
+    assert sent.method == "POST" and sent.url == f"{HOST}/apis/batch/v1/namespaces/{NS}/jobs"
+    assert sent_json(sent) == same(manifest)
+    assert assert_quantities_are_strings(sent_json(sent)) == 2
+    container = sent_json(sent)["spec"]["template"]["spec"]["containers"][0]
+    assert container["resources"]["limits"].get("nvidia.com/gpu") == GPUS[variant]
+
+
+def test_every_controller_call_passes_the_client(api: Any, wire: Wire) -> None:
+    """The rest of :class:`~lab.openshift.kube._RealKubeOps`: the tick's reads, the delete of a
+    segment Job, the diagnostics (they swallow every error -- the wire still saw them)."""
+    ops = kube._RealKubeOps(api, NS)
+    job = "lab-tempotron-capacity-20261203-101500-a1b2c3-s1"
+    sent = out_through(wire, ops.list_lab_jobs)
+    assert sent.method == "GET"
+    assert sent.url.startswith(f"{HOST}/apis/batch/v1/namespaces/{NS}/jobs")
+    sent = out_through(wire, lambda: ops.delete_job(job))
+    path, _, query = sent.url.partition("?")
+    assert sent.method == "DELETE" and path.endswith(f"/namespaces/{NS}/jobs/{job}")
+    # Foreground: the Job outlives its pods, so a listed Job still means pods may hold GPUs.
+    body = sent_json(sent) or {}
+    assert "propagationPolicy=Foreground" in query or body.get("propagationPolicy") == "Foreground"
+    assert out_through(wire, lambda: ops.pods_for(job)).method == "GET"
+    sent = out_through(wire, lambda: ops.read_configmap("lab-schedule"))
+    assert sent.url.endswith(f"/api/v1/namespaces/{NS}/configmaps/lab-schedule")
+    n = len(wire.sent)
+    assert ops.pod_issue(job) is None  # a diagnostic never raises
+    assert ops.segment_record_from_log(job, 1) is None
+    assert [s.method for s in wire.sent[n:]] == ["GET", "GET"]
+
+
+@pytest.mark.parametrize("uid", [None, "0b7c8a3e-1f2d-4c5b-9a8e-7d6c5b4a3f21"])
+def test_the_controllers_event_passes_the_client(api: Any, wire: Wire, uid: str | None) -> None:
+    """``LabGpuReleaseUnconfirmed`` on the Job: the one object the controller writes besides
+    segment Jobs. Its timestamps may be re-rendered by the client; the instant may not."""
+    ops = kube._RealKubeOps(api, NS)
+    job = "lab-tempotron-capacity-20261203-101500-a1b2c3-s2"
+    sent = out_through(wire, lambda: ops.emit_event(job, "LabGpuReleaseUnconfirmed",
+                                                   "segment 2: GPU release unknown: x" * 50,
+                                                   uid=uid))
+    assert sent.method == "POST" and sent.url == f"{HOST}/api/v1/namespaces/{NS}/events"
+    body = sent_json(sent)
+    assert body["involvedObject"] == {"apiVersion": "batch/v1", "kind": "Job", "name": job,
+                                      "namespace": NS, **({"uid": uid} if uid else {})}
+    assert body["reason"] == "LabGpuReleaseUnconfirmed" and body["type"] == "Warning"
+    assert body["count"] == 1 and body["source"] == {"component": "lab-controller"}
+    assert len(body["message"]) == 1024
+    assert body["metadata"]["generateName"] == f"{job}." and body["metadata"]["namespace"] == NS
+    first = datetime.fromisoformat(body["firstTimestamp"].replace("Z", "+00:00"))
+    assert first.tzinfo is not None and abs(datetime.now(UTC) - first) < timedelta(minutes=5)
+    assert body["lastTimestamp"] == body["firstTimestamp"]
+
+
+def _cancel_mark_calls(wire: Wire) -> None:
+    patch, create, again = wire.sent[-3:]
+    url = f"{HOST}/api/v1/namespaces/{NS}/configmaps"
+    assert (patch.method, patch.url) == ("PATCH", f"{url}/lab-cancel")
+    assert (create.method, create.url) == ("POST", url)
+    assert (again.method, again.url) == ("PATCH", f"{url}/lab-cancel")
+    mark = sent_json(patch)["data"]
+    assert list(mark) == [JID] and isinstance(mark[JID], str)
+    assert sent_json(again) == sent_json(patch)
+    assert sent_json(create) == {
+        "apiVersion": "v1", "kind": "ConfigMap",
+        "metadata": {"name": "lab-cancel", "namespace": NS,
+                     "labels": {"app.kubernetes.io/managed-by": "laboratory"}},
+        "data": mark}
+    # A dict patch goes as a strategic merge patch (a JSON Patch would need a list of ops).
+    assert "json-patch" not in str(patch.headers.get("Content-Type", ""))
+
+
+def test_the_controllers_cancel_mark_passes_the_client(api: Any, wire: Wire) -> None:
+    """``lab reconcile``'s mark (:meth:`KubeOps.mark_cancelled`): all three calls of
+    :func:`~lab.openshift.kube.write_cancel_mark` -- the patch, the create after its 404, the
+    patch again after the create's 409."""
+    wire.answers = [404, 409, None]
+    with pytest.raises(kube.CancelMarkError) as e:
+        kube._RealKubeOps(api, NS).mark_cancelled(JID, "reconcile: local manifest is failed")
+    assert _reached(e.value), _refusal(e.value)
+    assert len(wire.sent) == 3
+    _cancel_mark_calls(wire)
+
+
+def test_the_laptops_cancel_mark_passes_the_client(api: Any, wire: Wire) -> None:
+    """``lab cancel``'s mark (:func:`lab.openshift.client.cancel_on_cluster`), written first
+    and alone: with it refused, nothing else is sent."""
+    wire.answers = [404, 409, None]
+    with pytest.raises(ocp.LabError):
+        ocp.cancel_on_cluster(api, NS, JID, wait_s=0, poll_s=0)
+    assert len(wire.sent) == 3
+    _cancel_mark_calls(wire)
+    assert datetime.fromisoformat(sent_json(wire.sent[0])["data"][JID].replace("Z", "+00:00"))
+
+
+# ------------------------------------------------------------------ the operator's calls
+
+
+@dataclass
+class Through:
+    """:class:`~lab.openshift.kube.AdminOps` over the real ``_RealAdminOps``: every call goes
+    out through the real client (to the wire stub), then this answers as a namespace where
+    nothing (``exists=False``) or everything (``exists=True``) is already there would."""
+
+    real: Any
+    wire: Wire
+    exists: bool
+    calls: list[tuple[str, Any, Sent]] = field(default_factory=list)
+
+    def _out(self, verb: str, arg: Any, call: Callable[[], Any]) -> None:
+        self.calls.append((verb, arg, out_through(self.wire, call)))
+
+    def create(self, obj: dict[str, Any]) -> bool:
+        self._out("create", obj, lambda: self.real.create(obj))
+        return not self.exists
+
+    def patch(self, obj: dict[str, Any]) -> None:
+        self._out("patch", obj, lambda: self.real.patch(obj))
+
+    def replace(self, obj: dict[str, Any]) -> None:
+        self._out("replace", obj, lambda: self.real.replace(obj))
+
+    def delete_configmap(self, name: str) -> bool:
+        self._out("delete_configmap", name, lambda: self.real.delete_configmap(name))
+        return self.exists
+
+    def read_pvc(self, name: str) -> dict[str, str | None] | None:
+        self._out("read_pvc", name, lambda: self.real.read_pvc(name))
+        return {"storage_class": "cephfs", "size": "200Gi"} if self.exists else None
+
+    def default_storage_class(self) -> tuple[str, str] | None:
+        self._out("default_storage_class", None, self.real.default_storage_class)
+        return ("cephfs", "cephfs.csi.ceph.com")
+
+    def read_configmap(self, name: str) -> dict[str, str] | None:
+        self._out("read_configmap", name, lambda: self.real.read_configmap(name))
+        return None
+
+    def apply_configmap(self, name: str, data: dict[str, str]) -> str:
+        raise AssertionError("not used by setup")
+
+
+@pytest.mark.parametrize("exists", [False, True], ids=["fresh", "rerun"])
+@pytest.mark.parametrize("wheel", [False, True], ids=["released", "wheel"])
+def test_setup_sends_every_object_through_the_client(
+    api: Any, wire: Wire, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    exists: bool, wheel: bool,
+) -> None:
+    """Every create/patch/replace ``lab openshift setup`` makes, driven by ``admin.setup``
+    itself: on a fresh namespace (every object created) and on a re-run (everything exists:
+    the mutable kinds patched, the wheel ConfigMap and the Deployment replaced, the PVC read)."""
+    monkeypatch.delenv("LAB_OCP_LAB_SPEC", raising=False)
+    path = None
+    if wheel:
+        path = tmp_path / "laboratory-0.14.0-py3-none-any.whl"
+        path.write_bytes(b"PK\x03\x04" + bytes(range(256)) * 4)
+    ops = Through(kube._RealAdminOps(api, NS), wire, exists=exists)
+    out = admin.setup(ops, FULL_SETTINGS, size="200Gi", lab_wheel=path)
+    assert out["namespace"] == NS and "warnings" not in out
+    created = [(arg, s) for verb, arg, s in ops.calls if verb == "create"]
+    kinds = {(o["kind"], o["metadata"]["name"]) for o, _ in created}
+    assert {("Deployment", "lab-controller"), ("Secret", "lab-controller-token"),
+            ("PersistentVolumeClaim", "lab-data"), ("Role", "lab-controller"),
+            ("RoleBinding", "lab-controller"), ("ServiceAccount", "lab-controller"),
+            ("Service", "lab-controller"), ("ConfigMap", "lab-wrapper"),
+            ("ConfigMap", "lab-cancel")} <= kinds
+    assert (("ConfigMap", "lab-wheel") in kinds) is wheel
+    quantity_maps = 0
+    for verb, arg, sent in ops.calls:
+        if verb in ("create", "patch", "replace"):
+            assert sent_json(sent) == same(arg), f"{verb} {arg['kind']}/{arg['metadata']['name']}"
+            quantity_maps += assert_quantities_are_strings(sent_json(sent))
+            assert sent.method == {"create": "POST", "patch": "PATCH", "replace": "PUT"}[verb]
+        if verb == "patch":
+            assert "json-patch" not in str(sent.headers.get("Content-Type", ""))
+    assert quantity_maps >= 3  # the controller's requests and limits, the PVC's storage
+    verbs = [(v, a["kind"] if isinstance(a, dict) else a) for v, a, _ in ops.calls]
+    if exists:
+        assert ("replace", "Deployment") in verbs and ("patch", "Role") in verbs
+        assert ("read_pvc", "lab-data") in verbs
+        assert (("replace", "ConfigMap") in verbs) is wheel
+    else:
+        assert {v for v, _ in verbs} <= {"create", "delete_configmap"}
+    if wheel:
+        [(cm, sent)] = [(o, s) for o, s in created if o["metadata"]["name"] == "lab-wheel"]
+        encoded = sent_json(sent)["binaryData"][path.name]  # type: ignore[union-attr]
+        assert base64.b64decode(encoded) == path.read_bytes()  # type: ignore[union-attr]
+
+
+def test_the_storage_class_lookup_passes_the_client(api: Any, wire: Wire) -> None:
+    ops = Through(kube._RealAdminOps(api, NS), wire, exists=False)
+    ops.default_storage_class()
+    assert ops.calls[-1][2].url == f"{HOST}/apis/storage.k8s.io/v1/storageclasses"
+
+
+def test_window_set_passes_the_client(api: Any, wire: Wire) -> None:
+    """``lab openshift window set``: ConfigMap ``lab-schedule`` created, or patched when it
+    exists (the create's 409)."""
+    sched = Schedule(tz="Europe/Berlin",
+                     ranges=parse_ranges("mon-fri 20:00-08:00, sat 00:00-23:59"),
+                     gpu_caps=parse_caps("H100=4,A100=2"), grace_s=900)
+    data = schedule_to_configmap(sched)
+    wire.answers = [409, None]
+    with pytest.raises(kube.KubeError) as e:
+        kube._RealAdminOps(api, NS).apply_configmap("lab-schedule", data)
+    assert _reached(e.value), _refusal(e.value)
+    create, patch = wire.sent
+    assert (create.method, patch.method) == ("POST", "PATCH")
+    assert sent_json(create)["data"] == data == sent_json(patch)["data"]
+
+
+# ------------------------------------------------------------------ the laptop's calls
+
+
+def test_the_doctors_reviews_and_reads_pass_the_client(api: Any, wire: Wire) -> None:
+    """``lab doctor``'s SelfSubjectReview and SelfSubjectAccessReviews (bodies built from the
+    client's own model classes), and its reads."""
+    conn = ocp.Conn(api, NS, "ctx", "api.sentinel.invalid:6443")
+    sent = out_through(wire, lambda: ocp.self_subject_review(conn))
+    assert sent.url == f"{HOST}/apis/authentication.k8s.io/v1/selfsubjectreviews"
+    assert sent_json(sent) in ({}, {"apiVersion": "authentication.k8s.io/v1",
+                                    "kind": "SelfSubjectReview"})
+    for verb, resource, group, sub in (("create", "pods", "", "portforward"),
+                                       ("get", "secrets", "", ""),
+                                       ("create", "jobs", "batch", "")):
+        sent = out_through(wire, lambda: ocp.access_review(conn, verb, resource, group=group,
+                                                           subresource=sub))
+        assert sent.url == f"{HOST}/apis/authorization.k8s.io/v1/selfsubjectaccessreviews"
+        attrs = sent_json(sent)["spec"]["resourceAttributes"]
+        assert attrs["namespace"] == NS and attrs["verb"] == verb
+        assert attrs["resource"] == resource and attrs.get("subresource") == (sub or None)
+    for read in (lambda: ocp.gpu_nodes(conn), lambda: ocp.namespace_quotas(conn),
+                 lambda: ocp.pvc_phase(conn, "lab-data"),
+                 lambda: ocp.secret_exists(conn, "hf-token"),
+                 lambda: ocp.read_token(api, NS)):
+        assert out_through(wire, read).method == "GET"
+
+
+def test_the_proxy_transport_passes_the_client(api: Any, wire: Wire) -> None:
+    """``LAB_OCP_TRANSPORT=proxy``: a controller request through the API server's service proxy,
+    sent with the client's own request machinery (whose calling convention changed in 37)."""
+    t = ocp.ProxyTransport(api, NS)
+    payload = json.dumps({"job_id": JID}).encode()
+    sent = out_through(wire, lambda: t.request(
+        "POST", "/v1/jobs?dry=1&x=a%20b", body=payload,
+        headers={"X-Lab-Token": "tok", "Content-Type": "application/json"}, timeout=12.0))
+    assert sent.method == "POST"
+    assert sent.url.startswith(
+        f"{HOST}/api/v1/namespaces/{NS}/services/http:lab-controller:8080/proxy/v1/jobs")
+    assert sent.headers["X-Lab-Token"] == "tok"
+    assert sent_json(sent) == {"job_id": JID}
+    raw = b"\x1f\x8b" + bytes(range(256))
+    sent = out_through(wire, lambda: t.request(
+        "PUT", f"/v1/jobs/{JID}/bundle", body=raw,
+        headers={"X-Lab-Token": "tok", "Content-Type": "application/octet-stream"}))
+    assert sent.method == "PUT" and sent.body == raw
+    sent = out_through(wire, lambda: t.request("GET", "/healthz", headers={"Accept": "a/b"}))
+    assert sent.method == "GET" and sent.url.endswith("/proxy/healthz")
+
+
+def reply(status: int, body: dict[str, Any], reason: str) -> Any:
+    """An HTTP answer, as the connection pool hands it to the client (unread)."""
+    import urllib3
+
+    return urllib3.HTTPResponse(body=io.BytesIO(json.dumps(body).encode()), status=status,
+                                reason=reason, headers={"Content-Type": "application/json"},
+                                preload_content=False)
+
+
+def test_the_proxy_transport_reads_the_answers(api: Any, wire: Wire) -> None:
+    """The proxy's answers, through the installed client's response handling (37 returns a
+    non-2xx; older clients raise it): the controller's 2xx is read, its own 404 is a controller
+    error, and the API server's refusal of the proxy names the permission."""
+    c = ocp.ControllerClient(api, NS, "tok")
+    assert isinstance(c.transport, ocp.ProxyTransport)
+    wire.answers = [reply(200, {"ok": True, "lab_version": "0.14.0"}, "OK")]
+    assert c.healthz() == {"ok": True, "lab_version": "0.14.0"}
+    assert wire.sent[-1].headers["X-Lab-Token"] == "tok"
+    wire.answers = [reply(404, {"error": f"no job {JID}"}, "Not Found")]
+    with pytest.raises(ocp.ControllerError) as e:
+        c.record(JID)
+    assert e.value.status == 404 and f"no job {JID}" in str(e.value)
+    forbidden = {"kind": "Status", "code": 403, "status": "Failure",
+                 "message": 'services "lab-controller" is forbidden'}
+    wire.answers = [reply(403, forbidden, "Forbidden")]
+    with pytest.raises(ocp.OcpAuthError, match="get on services/proxy"):
+        c.healthz()
+
+
+def test_the_port_forward_transport_passes_the_client(
+    api: Any, wire: Wire, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The default transport: the controller pod's listing, then the ``pods/portforward``
+    websocket, whose creation is stubbed -- reaching it means the generated
+    ``connect_get_namespaced_pod_portforward`` call validated."""
+    from kubernetes.stream import ws_client
+
+    t = ocp.PortForwardTransport(api, NS)
+    sent = out_through(wire, lambda: t._find_pod(5.0))
+    assert sent.method == "GET" and sent.url.startswith(f"{HOST}/api/v1/namespaces/{NS}/pods")
+    opened: list[str] = []
+
+    def create_websocket(configuration: Any, url: str, headers: Any = None) -> Any:
+        opened.append(url)
+        raise Reached()
+
+    monkeypatch.setattr(ws_client, "create_websocket", create_websocket)
+    with pytest.raises(ocp.LabError) as e:
+        t._connect("lab-controller-7d9f8-abcde", 5.0)
+    assert opened, _refusal(e.value)
+    assert f"/api/v1/namespaces/{NS}/pods/lab-controller-7d9f8-abcde/portforward" in opened[0]
+    assert "ports=8080" in opened[0] and opened[0].startswith("wss://")

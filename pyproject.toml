@@ -125,10 +125,13 @@ line-length = 100
 strict = true
 files = ["src/lab"]
 
-# The `openshift` extra's client, imported lazily and only in lab/openshift/kube.py.
+# The `openshift` extra's client, imported lazily and only in lab/openshift/kube.py and
+# client.py. It ships types from 37 on (py.typed) and none before; the lab reads its objects by
+# attribute and passes plain dicts, so it is `Any` whichever version is installed (skip).
 [[tool.mypy.overrides]]
 module = ["kubernetes.*"]
 ignore_missing_imports = true
+follow_imports = "skip"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

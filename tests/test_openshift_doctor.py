@@ -604,9 +604,12 @@ def _fake_kube(monkeypatch: pytest.MonkeyPatch, core: Any = None, auth: Any = No
 def _api_exc(status: int) -> Exception:
     from kubernetes.client.exceptions import ApiException
 
-    body = json.dumps({"kind": "Status", "message": "not found", "code": status})
+    body = json.dumps({"kind": "Status", "message": "not found", "code": status}).encode()
+    # The response as either client reads it: kubernetes 37 takes `headers` and decodes `data`
+    # (bytes), older clients call `getheaders()`.
     return ApiException(status=status, reason="x", http_resp=type(
-        "R", (), {"status": status, "reason": "x", "data": body, "getheaders": lambda s: {}})())
+        "R", (), {"status": status, "reason": "x", "data": body, "headers": {},
+                  "getheaders": lambda s: {}})())
 
 
 def test_pvc_phase_maps_a_status_404_to_absent_not_unavailable(
