@@ -41,7 +41,7 @@ import time
 from collections.abc import Callable, Iterable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import Any, NamedTuple
 
 import lab
 from lab._util import atomic_write_text, infer_artifact_type, now, parse_duration
@@ -99,6 +99,10 @@ _RELEASE_SLACK_S = 60.0
 #: After a release refresh the controller could not answer, this backend asks again only this
 #: much later (s): each ask may wait out a short timeout, and a wait may cover many jobs.
 _REFRESH_QUIET_S = 60.0
+#: A status read re-fetches a finished job's outputs (F11) only up to this much new or changed
+#: data; more is left to `lab fetch` (live: 150 MB took 255 s through the port-forward, and an
+#: agent's `status` must not look hung for minutes).
+REFETCH_MAX_BYTES = 200 << 20
 #: A terminal job's unsettled releases are asked about again at most this often (s), recorded in
 #: its manifest (``releases_checked_at``) so separate `lab status` calls share it: while one is
 #: still inside its allowance, then once its allowance has passed (Task 18 #5).
@@ -197,6 +201,17 @@ def _opt_int(value: Any) -> int | None:
 def _opt_str(value: Any, limit: int = 300) -> str | None:
     """A non-empty string from the controller's record, capped; anything else is ``None``."""
     return value[:limit] if isinstance(value, str) and value.strip() else None
+
+
+class _Pull(NamedTuple):
+    """One file to download: its path on the controller, where it lands, its listed sha256 and
+    size, and whether it is new here (else it differs from the copy already here)."""
+
+    remote: str
+    dest: Path
+    sha256: str
+    bytes: int
+    new: bool
 
 
 def _recheck_due(o: OpenShiftRuntime, t: datetime) -> bool:
@@ -685,11 +700,28 @@ class OpenShiftBackend:
 
     def _refetch(self, job_id: str) -> None:
         """Download a finished job's outputs again and mark them fetched (the caller read the
-        controller's record as terminal and released *before* this). Best effort: a failure is
-        said on stderr (once per quiet window: the caller is bounded by it) and leaves the mark
-        unset, so gc keeps the volume's copy."""
+        controller's record as terminal and released *before* this). Only what is new or changed
+        since the first copy is pulled; when that is anything, one stderr line says how much
+        first (a status read that downloads must not look hung), and above
+        :data:`REFETCH_MAX_BYTES` nothing is pulled: it says to run `lab fetch` instead. Best
+        effort: a failure is said on stderr (once per quiet window: the caller is bounded by it)
+        and leaves the mark unset, so gc keeps the volume's copy."""
         try:
-            self._download_all(job_id, include_checkpoints=False)
+            listing: list[dict[str, Any]] = self._with_client(
+                lambda c: c.files(job_id, False), job_id)
+            plan = self._plan(job_id, listing)
+            size = sum(item.bytes for item in plan)
+            if size > REFETCH_MAX_BYTES:
+                self._say(job_id, "refetch", f"its final outputs on the cluster have {len(plan)} "
+                          f"new or changed file(s) ({_size(size)}), more than a status read "
+                          f"fetches: run `lab fetch {job_id}`")
+                return
+            if plan:
+                print(f"[lab] {job_id}: fetching {len(plan)} file(s) ({_size(size)}) of its "
+                      f"final outputs from the cluster -- ^C is safe; `lab fetch {job_id}` "
+                      "resumes", file=sys.stderr)
+            self._pull(job_id, plan)
+            self._pull_logs(job_id)
             self._record_artifacts(job_id)
         except Exception as exc:  # noqa: BLE001 — never fails the status read it rides on
             reason = (without_login_hint(str(exc)) if isinstance(exc, LabError)
@@ -923,15 +955,30 @@ class OpenShiftBackend:
                 "through the Kubernetes API proxy — this can take a long time",
                 file=sys.stderr,
             )
+        self._pull(job_id, self._plan(job_id, listing))
+        self._pull_logs(job_id)
+
+    def _plan(self, job_id: str, listing: list[dict[str, Any]]) -> list[_Pull]:
+        """The listed files that are not already here with the listed sha256."""
         job_dir = self.store.job_dir(job_id)
+        plan: list[_Pull] = []
         for entry in listing:
             dest = self._local_path(job_dir, str(entry.get("path", "")))
             if dest is None:
                 continue
             want = str(entry.get("sha256") or "")
-            if dest.is_file() and want and sha256_file(dest) == want:
+            here = dest.is_file()
+            if here and want and sha256_file(dest) == want:
                 continue
-            self._download_one(job_id, str(entry["path"]), dest, want)
+            plan.append(_Pull(str(entry["path"]), dest, want, _opt_int(entry.get("bytes")) or 0,
+                              not here))
+        return plan
+
+    def _pull(self, job_id: str, plan: list[_Pull]) -> None:
+        for item in plan:
+            self._download_one(job_id, item.remote, item.dest, item.sha256)
+
+    def _pull_logs(self, job_id: str) -> None:
         lines: list[str] = self._with_client(lambda c: c.logs(job_id, None), job_id)
         if lines:
             atomic_write_text(self.store.logs_path(job_id), "\n".join(lines) + "\n")

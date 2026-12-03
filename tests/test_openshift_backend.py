@@ -2327,3 +2327,41 @@ def test_a_due_check_when_an_in_progress_allowance_ran_out_since_the_last_ask():
     assert _recheck_due(o, t)  # expected_by fell between the last ask and now
     later = o.model_copy(update={"releases_checked_at": t - timedelta(seconds=0.5)})
     assert not _recheck_due(later, t)  # asked after it passed: the 10-minute cadence holds
+
+
+def _unfetched_finished(tmp_path: Path, **files: bytes) -> tuple[JobStore, Any, Any]:
+    """A finished job whose fetch was never marked; the controller's record is released."""
+    m = _ocp_manifest(status=JobState.succeeded).model_copy(update={"openshift": OpenShiftRuntime(
+        namespace=NS, segments=1, gpu_release=[GpuRelease(segment=1, at=T0, outcome="confirmed")])})
+    store, fake, b = _seeded(tmp_path, m)
+    _finished(fake, **files)
+    fake.records[JID]["active_job"] = None
+    return store, fake, b
+
+
+def test_a_refetch_with_nothing_new_is_quiet(tmp_path, capsys):
+    store, fake, b = _unfetched_finished(tmp_path, results__csv=b"seed\n0\n")
+    (store.output_dir(JID) / "results.csv").write_text("seed\n0\n")
+    b.status(JID)
+    assert capsys.readouterr().err == ""
+    assert store.read_manifest(JID).openshift.outputs_fetched_at is not None
+
+
+def test_a_big_refetch_is_left_to_lab_fetch(tmp_path, monkeypatch, capsys):
+    """Review M1: above the threshold a status read does not download at all (an agent's MCP
+    `status` must not look hung for minutes): it names the size and says to run `lab fetch`."""
+    import lab.backends.openshift as ocp_backend
+
+    monkeypatch.setattr(ocp_backend, "REFETCH_MAX_BYTES", 10)
+    store, fake, b = _unfetched_finished(tmp_path, results__csv=b"x" * 100)
+    b.status(JID)
+    assert "download" not in fake.calls
+    assert store.read_manifest(JID).openshift.outputs_fetched_at is None
+    err = capsys.readouterr().err
+    assert f"run `lab fetch {JID}`" in err and "100 B" in err
+
+
+def test_the_default_refetch_threshold_is_200_mib():
+    import lab.backends.openshift as ocp_backend
+
+    assert ocp_backend.REFETCH_MAX_BYTES == 200 << 20

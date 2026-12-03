@@ -267,8 +267,9 @@ only). An unrecognised outcome reads as `unknown`, never `confirmed`.
   whose spec carries this `runs/`'s hash *and* whose outputs this machine has fetched since the
   controller ended it and confirmed its pods gone (the terminal `lab status` read does that; when
   the release was still pending then -- a cancel, or a read between the controller's two saves --
-  a later `lab status`/`lab wait` read fetches the outputs again and marks them once the release
-  is confirmed, at most once every ten minutes; `lab fetch <job>` does it at once). Everything
+  a later `lab status`/`lab wait` read fetches what is new or changed and marks them once the
+  release is confirmed -- saying first how many files and how much, up to 200 MiB (more is left to
+  `lab fetch <job>`, which does it at once)). Everything
   else is listed, never deleted: `other_projects` (another runs dir: another project, or a
   colleague's laptop), `unattributed` (no owner recorded), `unfetched` (ours, but the volume
   holds the only copy of its outputs, with what to run first). It lists
