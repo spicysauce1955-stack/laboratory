@@ -405,8 +405,11 @@ def test_idle_connection_is_dropped(quick_rig: Rig) -> None:
     assert time.monotonic() - t0 < 5
 
 
-def test_forced_500_logs_type_not_token(quick_rig: Rig, capfd: pytest.CaptureFixture[str]) -> None:
-    r = quick_rig.get("/v1/schedule")
+def test_forced_500_logs_type_not_token(quick_rig: Rig, capfd: pytest.CaptureFixture[str],
+                                        monkeypatch: pytest.MonkeyPatch) -> None:
+    # A schedule that cannot be read is no longer a 500 (F19): the job listing is forced to fail.
+    monkeypatch.setattr(quick_rig.store, "job_ids", lambda: 1 / 0)
+    r = quick_rig.get("/v1/jobs")
     assert r.status == 500 and r.json() == {"error": "internal error"}
     err = capfd.readouterr().err
     assert "ZeroDivisionError" in err and "Traceback" in err and TOKEN not in err
@@ -700,6 +703,76 @@ def test_a_jobs_record_carries_the_controllers_failing_ticks(tmp_path: Path) -> 
         d = r.get(f"/v1/jobs/{JID}").json()
         assert d["controller_consecutive_failed_ticks"] == 0
         assert d["controller_last_tick_error"] is None
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+# ------------------------------------------------------------------ F19: an unreadable schedule
+
+BAD_SCHEDULE_TICK = ("schedule unreadable: nothing started or stopped this tick: ValueError: bad "
+                     "window item '25:99-nonsense'")
+
+
+def _bad_schedule_rig(tmp_path: Path, exc: Exception,
+                      health: tuple[int, str | None] = (3, BAD_SCHEDULE_TICK)) -> Any:
+    def reader() -> Schedule | None:
+        raise exc
+
+    srv = make_server(VolumeStore(tmp_path), token=TOKEN, schedule_reader=reader, port=0,
+                      host="127.0.0.1", last_tick_reader=lambda: NOW,
+                      tick_health_reader=lambda: health, now=lambda: NOW)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv
+
+
+@pytest.mark.parametrize("exc", [
+    ValueError("bad window item '25:99-nonsense'"),
+    pytest.param("kube", id="KubeError"),
+], ids=["ValueError", "KubeError"])
+def test_an_unreadable_schedule_is_unknown_never_a_500(tmp_path: Path, exc: Any) -> None:
+    """F19 (live): `lab-schedule` patched to nonsense made every job's record a 500 (the schedule
+    parse escaped `_next_window`), so `lab status` said "the controller is unavailable" and never
+    showed the failing ticks that name the cause. The record is a 200 with `next_window_at` null
+    and the controller's failing-tick fields; `/v1/schedule` says the schedule is unknown, and
+    why, instead of a 500 too."""
+    from lab.openshift.kube import KubeError
+
+    if exc == "kube":
+        exc = KubeError(None, "no answer: ('Unable to connect to proxy', ...)")
+    store = VolumeStore(tmp_path)
+    srv = _bad_schedule_rig(tmp_path, exc)
+    try:
+        r = Rig(store, f"http://127.0.0.1:{srv.server_address[1]}", [])
+        accept(r)
+        got = r.get(f"/v1/jobs/{JID}")
+        assert got.status == 200, got.body
+        d = got.json()
+        assert d["next_window_at"] is None and d["state"] == "queued" and d["job_id"] == JID
+        assert d["controller_consecutive_failed_ticks"] == 3
+        assert d["controller_last_tick_error"] == BAD_SCHEDULE_TICK
+        assert d["controller_last_tick_at"] == NOW.isoformat()
+        sch = r.get("/v1/schedule")
+        assert sch.status == 200, sch.body
+        body = sch.json()
+        assert body["schedule"] is None and body["open"] is None and body["next_open"] is None
+        assert body["gpus_in_use"] == {}
+        assert body["schedule_error"].startswith("schedule unreadable: ")
+        assert ("25:99-nonsense" if isinstance(exc, ValueError) else "Unable to connect") in \
+            body["schedule_error"]
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_an_unreadable_schedules_error_is_masked_and_capped(tmp_path: Path) -> None:
+    """The ConfigMap's text is whatever someone typed into it: masked (FR-J1), at most 300."""
+    secret = "hunter2-" + "Zx9" * 20
+    srv = _bad_schedule_rig(tmp_path, ValueError(f"bad item 'password={secret}' " + "x" * 600))
+    try:
+        r = Rig(VolumeStore(tmp_path), f"http://127.0.0.1:{srv.server_address[1]}", [])
+        err = r.get("/v1/schedule").json()["schedule_error"]
+        assert secret not in err and len(err) <= server_mod.SCHEDULE_ERROR_MAX
     finally:
         srv.shutdown()
         srv.server_close()

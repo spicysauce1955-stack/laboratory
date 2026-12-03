@@ -1817,6 +1817,59 @@ def test_a_finished_job_carries_no_controller_problem(tmp_path):
     assert _openshift_view(m)["controller_problem"] == TICK_ERROR  # type: ignore[index]
 
 
+BAD_SCHEDULE_TICK = ("schedule unreadable: nothing started or stopped this tick: ValueError: bad "
+                     "window item '25:99-nonsense'")
+
+
+def test_status_shows_controller_problem_while_the_schedule_is_unreadable(tmp_path, monkeypatch,
+                                                                         capsys):
+    """F19 (live): with `lab-schedule` unparseable, the controller's record route answered 500,
+    so `lab status` said the controller was unavailable and never showed the failing ticks. The
+    record now comes from the controller's REAL HTTP server (a schedule reader that raises),
+    through a client whose record() asks it: `lab status` shows `controller_problem`."""
+    import threading
+    import urllib.request
+
+    from lab.openshift.server import make_server
+    from lab.openshift.state import VolumeStore
+
+    def unreadable() -> Any:
+        raise ValueError("bad window item '25:99-nonsense'")
+
+    volume = VolumeStore(tmp_path / "volume")
+    volume.write_record(JobRecord(job_id=JID, state=JobState.queued))
+    srv = make_server(volume, token="t0ken-value", schedule_reader=unreadable, port=0,
+                      host="127.0.0.1", last_tick_reader=lambda: T0,
+                      tick_health_reader=lambda: (3, BAD_SCHEDULE_TICK), now=lambda: T0)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+
+    class Through(FakeControllerClient):
+        def record(self, job_id: str, *, timeout: float | None = None) -> dict[str, Any]:
+            self._enter("record")
+            req = urllib.request.Request(
+                f"http://127.0.0.1:{srv.server_address[1]}/v1/jobs/{job_id}",
+                headers={"X-Lab-Token": "t0ken-value"})
+            with urllib.request.urlopen(req, timeout=10) as resp:  # an HTTPError fails the test
+                out: dict[str, Any] = json.loads(resp.read())
+            return out
+
+    try:
+        home = tmp_path / "runs"
+        JobStore(home).create(_ocp_manifest(status=JobState.queued))
+        fake = Through()
+        monkeypatch.setattr(ocp_client, "default_client", lambda: fake)
+        view = job_status_view(home, tmp_path, JID)
+        assert view["state"] == "queued"
+        assert view["openshift"]["controller_problem"] == BAD_SCHEDULE_TICK
+        assert view["openshift"]["next_window_at"] is None
+        err = capsys.readouterr().err
+        assert "the OpenShift controller's last 3 ticks failed: schedule unreadable" in err
+        assert "unavailable" not in err
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
 def test_a_manifest_without_controller_problem_still_loads():
     data = OpenShiftRuntime(namespace=NS).model_dump(mode="json")
     data.pop("controller_problem", None)

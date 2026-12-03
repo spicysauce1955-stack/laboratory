@@ -91,6 +91,9 @@ upgrade note.
   `controller_problem` (`OpenShiftRuntime.controller_problem`) holds that error -- `null`
   otherwise, from an older controller, and on a finished job; free text for people, not a format
   to parse.
+  A schedule the controller cannot read or parse is "unknown" on its HTTP API, never a 500: a
+  job's record carries `next_window_at: null`, and `GET /v1/schedule` answers `schedule: null`
+  with an additive `schedule_error` (masked, at most 300 characters; absent otherwise).
   `OpenShiftRuntime.context` / `api_host` (additive, `null` on older manifests) record the
   kubeconfig context and API host a job was submitted through; that job's `status`, `logs`,
   `metrics`, `fetch` and `cancel` use them, and refuse (an error naming both hosts) when the

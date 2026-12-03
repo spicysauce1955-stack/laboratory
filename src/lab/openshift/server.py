@@ -13,7 +13,9 @@ asks every few seconds. ``/healthz`` is 503 once the tick loop has stalled (:dat
 which is what the liveness probe restarts the controller on. Ticks that complete but keep failing
 tick-wide (the schedule unreadable: an API server the controller cannot reach) are reported in its
 body -- ``consecutive_failed_ticks``, ``last_tick_error`` -- and on a job's record, never as a 503:
-a restart cannot fix an outside fault (F16). Stdlib server only.
+a restart cannot fix an outside fault (F16). A schedule that cannot be read or parsed is
+"unknown" on every route that reads it, never a 500 (F19): the record is what shows those
+failing ticks. Stdlib server only.
 """
 
 from __future__ import annotations
@@ -38,8 +40,10 @@ from pydantic import ValidationError
 
 import lab
 from lab.backends.local import tail_lines
+from lab.events.sanitize import mask_text
 from lab.metrics import parse_point
 from lab.openshift.gpus import cap_key
+from lab.openshift.kube import KubeError
 from lab.openshift.objects import OcpJobSpec, OcpSettings
 from lab.openshift.schedule import Schedule, next_open, open_interval
 from lab.openshift.state import TERMINAL, BundleMissing, JobExists, VolumeStore
@@ -495,7 +499,9 @@ def make_server(
                     left -= len(chunk)
 
         def _next_window(self) -> str | None:
-            sched = schedule_reader()
+            """When the next window opens; ``None`` inside one, with no schedule, and when the
+            schedule cannot be read or parsed (unknown, F19): a job's record never fails on it."""
+            sched, _error = _read_schedule(schedule_reader)
             if sched is None:
                 return None
             t = now()
@@ -505,29 +511,23 @@ def make_server(
             return nxt.isoformat() if nxt else None
 
         def _schedule(self) -> None:
-            sched = schedule_reader()
+            sched, error = _read_schedule(schedule_reader)
+            if error is not None:  # unknown, said so: never a 500 (F19)
+                self._json(200, {"schedule": None, "schedule_error": error, "open": None,
+                                 "next_open": None, "gpus_in_use": _gpus_in_use(store)})
+                return
             if sched is None:
                 self._json(200, {"schedule": None})
                 return
             t = now()
             iv = open_interval(sched, t)
             nxt = next_open(sched, t)
-            in_use: dict[str, int] = {}
-            for jid in store.job_ids():
-                try:
-                    if store.record(jid).active_job is None:
-                        continue
-                    gpu = store.spec(jid).gpu
-                except (OSError, ValueError):
-                    continue
-                key = cap_key(gpu.cap_key)  # as the caps are keyed (M2)
-                in_use[key] = in_use.get(key, 0) + gpu.count
             self._json(200, {
                 "schedule": sched.model_dump(mode="json"),
                 "open": None if iv is None else {"open_at": iv.open_at.isoformat(),
                                                  "close_at": iv.close_at.isoformat()},
                 "next_open": nxt.isoformat() if nxt else None,
-                "gpus_in_use": in_use,
+                "gpus_in_use": _gpus_in_use(store),
             })
 
         def _egress(self) -> None:
@@ -544,6 +544,42 @@ def make_server(
     srv = ThreadingHTTPServer((host, port), Handler)
     srv.daemon_threads = True
     return srv
+
+
+#: How much of an unreadable schedule's error ``GET /v1/schedule`` repeats (masked first).
+SCHEDULE_ERROR_MAX = 300
+
+
+def _read_schedule(
+    reader: Callable[[], Schedule | None],
+) -> tuple[Schedule | None, str | None]:
+    """``(schedule, None)``, or ``(None, why)`` when it cannot be read or parsed (F19).
+
+    A ``lab-schedule`` someone edited by hand into nonsense, or an API server the controller
+    cannot reach, used to escape ``GET /v1/jobs/{id}`` as a 500: every ``lab status`` then said
+    "the controller is unavailable" and never showed the failing ticks that name the cause. The
+    reason is masked (FR-J1) and capped; the tick loop reports the same failure on its own."""
+    try:
+        return reader(), None
+    except Exception as exc:  # noqa: BLE001 — any failure to read it is "unknown"
+        what = str(exc) if isinstance(exc, KubeError) else f"{type(exc).__name__}: {exc}"
+        return None, mask_text(f"schedule unreadable: {what}")[:SCHEDULE_ERROR_MAX]
+
+
+def _gpus_in_use(store: VolumeStore) -> dict[str, int]:
+    """GPUs held by jobs with an active segment, per cap key (Pending counts: ``active_job`` is
+    set whatever the pod is doing)."""
+    in_use: dict[str, int] = {}
+    for jid in store.job_ids():
+        try:
+            if store.record(jid).active_job is None:
+                continue
+            gpu = store.spec(jid).gpu
+        except (OSError, ValueError):
+            continue
+        key = cap_key(gpu.cap_key)  # as the caps are keyed (M2)
+        in_use[key] = in_use.get(key, 0) + gpu.count
+    return in_use
 
 
 #: Left out of a job's size: the controller removes them when the job finishes (they are the

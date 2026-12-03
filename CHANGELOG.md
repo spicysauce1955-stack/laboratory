@@ -162,6 +162,14 @@ with a **BREAKING** entry and an upgrade note.
   `uv sync` of a project pinning the lab via `git+https` needs GitHub egress, an index serving the
   lab's wheel, or the wheel vendored in the project. **Upgrade note:** re-run `lab openshift
   setup` on a cluster set up with a mirror, index or proxy.
+- **An unreadable schedule no longer makes every job's record a 500** (live). With `lab-schedule`
+  edited into something that does not parse (`windows: 25:99-nonsense`), the controller's
+  `GET /v1/jobs/{id}` failed on computing `next_window_at`, so `lab status` of every job said "the
+  OpenShift controller is unavailable ... HTTP 500" and never showed the failing ticks
+  (`controller_problem`) that name the cause. A schedule that cannot be read or parsed is now
+  "unknown": the record answers 200 with `next_window_at: null` and its usual fields, and
+  `GET /v1/schedule` answers 200 with `schedule: null` plus an additive `schedule_error` (masked,
+  at most 300 characters) instead of a 500 too.
 
 ## v0.13.0 — 2026-11-19
 
