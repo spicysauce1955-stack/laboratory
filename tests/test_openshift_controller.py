@@ -3619,3 +3619,29 @@ def test_tick_reports_its_duration(tmp_path: Path) -> None:
     assert out.duration_s == 2.5
     assert w.c.last_tick_duration_s == 2.5
     assert w.c.max_tick_duration_s == 2.5
+
+
+def test_failing_tick_still_records_its_duration(tmp_path: Path) -> None:
+    clock = iter([10.0, 17.0])
+    w = make_world(tmp_path, monotonic=lambda: next(clock, 17.0))
+
+    def boom() -> int:
+        raise RuntimeError("volume gone")  # not an OSError: tick does not catch it
+
+    w.store.free_bytes = boom  # type: ignore[method-assign]
+    with pytest.raises(RuntimeError):
+        w.tick(OPEN)
+    assert w.c.last_tick_duration_s == 7.0
+    assert w.c.max_tick_duration_s == 7.0
+
+
+def test_tick_stats_contract(tmp_path: Path) -> None:
+    ticks = iter([0.0, 4.0, 10.0, 11.0])  # began/end of tick 1, then tick 2
+    w = make_world(tmp_path, monotonic=lambda: next(ticks, 11.0))
+    w.tick(OPEN)
+    w.tick(OPEN)
+    stats = w.c.tick_stats()
+    assert {"last_tick_duration_s", "max_tick_duration_s", "peak_rss_bytes"} <= set(stats)
+    rss = stats["peak_rss_bytes"]
+    assert isinstance(rss, int) and rss > 0
+    assert stats["last_tick_duration_s"] < stats["max_tick_duration_s"] == 4.0  # type: ignore[operator]

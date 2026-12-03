@@ -423,6 +423,16 @@ class Controller:
         if now.tzinfo is None:
             raise ValueError("tick requires a tz-aware datetime")
         began = self.monotonic()
+        try:
+            out = self._tick(now, began)
+        finally:  # a tick that raises is the slowest one a stress run most needs to see
+            d = self.monotonic() - began
+            self.last_tick_duration_s = d
+            self.max_tick_duration_s = max(self.max_tick_duration_s, d)
+        out.duration_s = d
+        return out
+
+    def _tick(self, now: datetime, began: float) -> TickSummary:
         out = TickSummary()
         # Tick-wide failures: the reads every start and stop depends on (F16). The first errors
         # of the tick, in this order, and the only ones tick_health counts.
@@ -492,9 +502,6 @@ class Controller:
             TickHealth() if not wide else
             TickHealth(self.tick_health.consecutive_failed_ticks + 1, tick_error_text(wide[0])))
         self.last_tick_at = now
-        out.duration_s = self.monotonic() - began
-        self.last_tick_duration_s = out.duration_s
-        self.max_tick_duration_s = max(self.max_tick_duration_s, out.duration_s)
         return out
 
     def tick_stats(self) -> dict[str, float | int | None]:
