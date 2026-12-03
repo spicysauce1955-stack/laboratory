@@ -187,7 +187,7 @@ and pod -- covers those, and only those. The allow-list:
 
 | Key | Effect |
 |---|---|
-| `labels`, `annotations` | added to the Job and its pod template (merged: the lab's own keys -- `lab-*`, `app.kubernetes.io/managed-by` -- win) |
+| `labels`, `annotations` | added to the Job and its pod template (merged: the lab's own `app.kubernetes.io/managed-by` wins). Refused at setup: keys Kubernetes owns -- `job-name`, `controller-uid`, the `kubernetes.io/` and `k8s.io/` prefixes and their subdomains (`batch.kubernetes.io/job-name`: a Job whose pod carries another value is refused, and so would every segment's be) -- except `app.kubernetes.io/*` and `cluster-autoscaler.kubernetes.io/*`; and `lab-*`, the lab's own. `kueue.x-k8s.io/queue-name` and your own prefixes are fine |
 | `nodeSelector` | merged into the pod's |
 | `tolerations` | appended after the lab's own (`nvidia.com/gpu` on a GPU pod) |
 | `imagePullSecrets` | appended (`["name"]` or `[{"name": "name"}]`) |

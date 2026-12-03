@@ -614,7 +614,7 @@ def test_every_setting_the_controller_reads_from_its_env_is_carried_by_setup():
 #: Every allowed key, as an operator would give them: a Kueue queue, a time-sliced GPU's product
 #: label, a GPU pool's own taint, a priority class, a private registry.
 OVERRIDES = {
-    "labels": {"kueue.x-k8s.io/queue-name": "gpu-queue", "lab-job-id": "forged"},
+    "labels": {"kueue.x-k8s.io/queue-name": "gpu-queue", "app.kubernetes.io/part-of": "ml"},
     "annotations": {"team.example.com/owner": "ml research"},
     "nodeSelector": {"node-pool": "gpu"},
     "tolerations": [{"key": "dedicated", "operator": "Equal", "value": "gpu",
@@ -643,7 +643,8 @@ def test_every_allowed_override_lands():
     pod_meta, pod = job["spec"]["template"]["metadata"], job["spec"]["template"]["spec"]
     for meta in (job["metadata"], pod_meta):
         assert meta["labels"]["kueue.x-k8s.io/queue-name"] == "gpu-queue"
-        assert meta["labels"]["lab-job-id"] == JOB  # the lab's own key wins
+        assert meta["labels"]["app.kubernetes.io/part-of"] == "ml"
+        assert meta["labels"]["lab-job-id"] == JOB
         assert meta["annotations"] == {"team.example.com/owner": "ml research"}
     assert pod["nodeSelector"] == {"node-pool": "gpu"}
     assert pod["tolerations"] == [
@@ -736,6 +737,43 @@ def test_a_malformed_override_is_refused(text, said):
 
     with pytest.raises(ValueError, match=said):
         parse_pod_overrides(text)
+
+
+@pytest.mark.parametrize("where", ["labels", "annotations"])
+@pytest.mark.parametrize("key", [
+    "job-name", "controller-uid", "batch.kubernetes.io/job-name",
+    "batch.kubernetes.io/controller-uid", "kubernetes.io/metadata.name", "k8s.io/x",
+    "node.kubernetes.io/instance-type", "sub.k8s.io/x", "lab-job-id", "lab-project",
+])
+def test_a_key_kubernetes_or_the_lab_owns_is_refused(where, key):
+    """m-1: a pod template whose ``job-name``/``controller-uid`` differs from the Job's is
+    refused by the API server -- every segment Job would be (and every job fail). The reserved
+    prefixes and the lab's own ``lab-*`` are refused with them, naming what is fine instead."""
+    from lab.openshift.objects import parse_pod_overrides
+
+    with pytest.raises(ValueError, match="is not ours to set") as err:
+        parse_pod_overrides(json.dumps({where: {key: "x"}}))
+    assert "kueue.x-k8s.io/queue-name" in str(err.value) and key in str(err.value)
+
+
+@pytest.mark.parametrize("key", [
+    "kueue.x-k8s.io/queue-name", "app.kubernetes.io/part-of", "example.com/team",
+    "cluster-autoscaler.kubernetes.io/safe-to-evict", "team", "x-k8s.io/y", "notkubernetes.io/z",
+])
+def test_a_key_nobody_else_owns_is_allowed(key):
+    from lab.openshift.objects import parse_pod_overrides
+
+    assert parse_pod_overrides(json.dumps({"labels": {key: "x"}}))["labels"] == {key: "x"}
+    # a nodeSelector may select on the reserved prefixes: it only reads them
+    sel = {"node.kubernetes.io/instance-type": "g5.xlarge"}
+    assert parse_pod_overrides(json.dumps({"nodeSelector": sel}))["nodeSelector"] == sel
+
+
+def test_the_lab_own_labels_win_a_merge_even_unvalidated():
+    """The merge itself still lets the lab's keys win, for a value setup never saw."""
+    job = _seg(overrides={"labels": {"lab-job-id": "forged"}})
+    assert job["metadata"]["labels"]["lab-job-id"] == JOB
+    assert job["spec"]["template"]["metadata"]["labels"]["lab-job-id"] == JOB
 
 
 def test_no_overrides_is_the_lab_job_unchanged():

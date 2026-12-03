@@ -120,7 +120,9 @@ upgrade note.
   `LAB_OCP_POD_OVERRIDES` (v0.14.0, additive setting): a JSON object whose allowed keys are
   `labels`, `annotations`, `nodeSelector`, `tolerations`, `priorityClassName`,
   `runtimeClassName`, `schedulerName`, `imagePullSecrets`, `gpuProductLabelValues`,
-  `nodeAffinity`; setup refuses any other key and a malformed value (exit 2). The list may grow;
+  `nodeAffinity`; setup refuses any other key, a malformed value, and a `labels`/`annotations`
+  key Kubernetes or the lab owns (`job-name`, `controller-uid`, `kubernetes.io/`/`k8s.io/` and
+  subdomains but `app.kubernetes.io/` and `cluster-autoscaler.kubernetes.io/`, `lab-*`) (exit 2). The list may grow;
   it never takes a field that bounds a segment by the window's close. A controller older than
   the setting ignores it (its Deployment env carries it unread).
   `lab openshift window set`'s `segments_past_new_close` is `null` (unknown) when the controller

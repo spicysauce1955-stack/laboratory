@@ -1395,6 +1395,8 @@ def test_a_pep508_at_and_a_git_ref_are_no_credential(spec: str) -> None:
                                          "are labels, annotations, nodeSelector"),
     ('{"containers": []}', "cannot set 'containers'"),
     ("{nope", "LAB_OCP_POD_OVERRIDES is not JSON"),
+    ('{"labels": {"batch.kubernetes.io/job-name": "x"}}',
+     "labels key 'batch.kubernetes.io/job-name' is not ours to set: Kubernetes owns job-name"),
 ])
 def test_setup_refuses_pod_overrides_outside_the_allow_list(overrides: str, said: str) -> None:
     """C10: anything but the allow-list -- above all what bounds a segment by the close -- is

@@ -329,12 +329,40 @@ def _label_value(value: Any, where: str) -> str:
     return value
 
 
+#: Label/annotation keys Kubernetes owns (m-1): ``job-name``/``controller-uid`` (the Job
+#: controller's; a pod template carrying another value is refused by the API server, so every
+#: segment Job would be) and the reserved ``kubernetes.io``/``k8s.io`` prefixes and their
+#: subdomains (``batch.kubernetes.io/job-name``...). Plus ``lab-*``: the lab's own, which it
+#: relies on even where it does not render one.
+_OWNED_KEYS = frozenset({"job-name", "controller-uid"})
+_OWNED_DOMAINS = ("kubernetes.io", "k8s.io")
+#: Subdomains of those meant for users and tools: the recommended app labels, and the
+#: autoscaler's pod annotations (``cluster-autoscaler.kubernetes.io/safe-to-evict``).
+_USER_DOMAINS = frozenset({"app.kubernetes.io", "cluster-autoscaler.kubernetes.io"})
+
+
+def _owned_key(key: str) -> bool:
+    prefix, sep, name = key.rpartition("/")
+    if not sep:
+        return name in _OWNED_KEYS or name.startswith("lab-")
+    if prefix in _USER_DOMAINS:
+        return False
+    return any(prefix == d or prefix.endswith("." + d) for d in _OWNED_DOMAINS)
+
+
 def _string_map(data: Any, where: str, *, labels: bool) -> dict[str, str]:
     if not isinstance(data, dict):
         raise ValueError(f"{_OVERRIDES}: {where} must be an object of strings")
     out: dict[str, str] = {}
     for k, v in data.items():
         _label_key(str(k), where)
+        if where in ("labels", "annotations") and _owned_key(str(k)):
+            raise ValueError(
+                f"{_OVERRIDES}: {where} key {k!r} is not ours to set: Kubernetes owns "
+                "job-name, controller-uid and the kubernetes.io/ and k8s.io/ prefixes (a Job "
+                "whose pod carries one can be refused -- every segment's would be), and lab-* "
+                "is the lab's. Use your own prefix (e.g. example.com/team); "
+                f"{', '.join(sorted(_USER_DOMAINS))} and kueue.x-k8s.io/queue-name are fine")
         if labels:
             out[k] = _label_value(v, where)
         elif isinstance(v, str):

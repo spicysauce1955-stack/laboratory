@@ -294,8 +294,11 @@ with a **BREAKING** entry and an upgrade note.
 - **`LAB_OCP_POD_OVERRIDES`: what a cluster needs a pod to carry, without a code change** (second
   final review, risk list). A JSON object read by `lab openshift setup` (validated there, carried
   to the controller like the other settings) and merged into every segment Job and pod, from an
-  allow-list only: `labels`/`annotations` on the Job and pod (the lab's own keys win),
-  `nodeSelector` (merged), `tolerations` and `imagePullSecrets` (appended), `priorityClassName`,
+  allow-list only: `labels`/`annotations` on the Job and pod (the lab's own keys win; keys
+  Kubernetes owns -- `job-name`, `controller-uid`, the `kubernetes.io/` and `k8s.io/` prefixes
+  and their subdomains, except `app.kubernetes.io/` and `cluster-autoscaler.kubernetes.io/` --
+  and `lab-*` are refused at setup: a pod template with another `job-name` makes the API server
+  refuse every segment Job), `nodeSelector` (merged), `tolerations` and `imagePullSecrets` (appended), `priorityClassName`,
   `runtimeClassName`, `schedulerName`, and the GPU node affinity -- `gpuProductLabelValues` per
   model (time-slicing's `-SHARED` labels, MIG) or a raw `nodeAffinity`. Anything else is refused
   at setup, listing the allowed keys: the deadlines, grace, restart policy, backoff, containers,
