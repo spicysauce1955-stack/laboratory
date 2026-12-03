@@ -57,6 +57,35 @@ Settings (all optional except as noted; `lab init` scaffolds them into `.env.exa
 `LAB_OCP_CA_BUNDLE_CONFIGMAP` act only through `lab openshift setup`, which writes them into the controller's Deployment: a value set on
 the laptop afterwards changes nothing on the cluster until setup is re-run.
 
+## First run on a new cluster
+
+Everything here was live-tested on a CPU-only test cluster with open internet. Before the first
+GPU job on a new cluster, check what that cluster does differently (most likely first):
+
+1. **GPU nodes:** `oc get nodes -L nvidia.com/gpu.product,nvidia.com/gpu.count` and the GPU
+   nodes' taints (`oc describe node <gpu node>`). Time-slicing adds `-SHARED` to the product,
+   MIG relabels it: use the raw label in `--accelerators` and `--gpus`, and put extra
+   tolerations / a `nodeSelector` in `LAB_OCP_POD_OVERRIDES` (see *Pod overrides*).
+2. **Kueue / admission:** `oc get localqueue` and the namespace's labels. If Jobs need a queue,
+   set `kueue.x-k8s.io/queue-name` through `LAB_OCP_POD_OVERRIDES`; a Job held `suspend: true`
+   reads as waiting, with the reason.
+3. **Pod sizing:** `oc get limitrange,resourcequota -o yaml`. GPU pods default to 4 CPUs and
+   16 GiB per GPU; a LimitRange maximum or a limits-only quota refuses them (the job fails with
+   the reason after four ticks), so pass `--cpus/--memory` to fit.
+4. **Storage:** the RWX class must be writable by the pod's random UID with GID 0, support file
+   locking (uv locks its shared cache) and have room for the shared uv cache (a CUDA stack is
+   several GB per version). `lab openshift setup` names a volume it cannot write.
+5. **Egress:** run `lab doctor --cloud openshift` from the project you will submit: it probes,
+   from the cluster, every host your `uv.lock` downloads from. Mirror-only clusters need the
+   project locked against the mirror; TLS-intercepting proxies need
+   `LAB_OCP_CA_BUNDLE_CONFIGMAP`; no GitHub means `--lab-wheel` for the controller and a lab
+   wheel served from your index (or vendored) for the jobs.
+6. **Image:** set `LAB_OCP_IMAGE` to the internal registry's copy if the cluster mirrors images.
+7. **Rights:** setup needs project-admin in the namespace (it creates a Role and RoleBinding).
+8. **A first GPU job:** a short `--accelerators <model>:1` job in an open window, then
+   `lab status` (watch `waiting_reason`), `lab logs`, and a cancel to see the GPU release
+   confirmed. Then the real work.
+
 ## Setup
 
 `lab openshift setup [--namespace] [--storage-class] [--size 200Gi] [--lab-wheel PATH]` creates the
