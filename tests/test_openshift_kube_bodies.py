@@ -534,6 +534,35 @@ class Through:
         raise AssertionError("not used by setup")
 
 
+@pytest.mark.parametrize(("answer", "expected"), [
+    (200, True),
+    (404, False),  # absent: the one answer that says so
+    (403, None),  # may not read it: unknown, never "absent" and never "present"
+    (500, None),
+    (503, None),
+    (None, None),  # no status at all
+])
+def test_exists_maps_the_answer_to_true_false_or_unknown(
+        api: Any, wire: Wire, answer: Any, expected: bool | None) -> None:
+    """Setup keeps an object after a refused create only on ``True``: a wrong ``True`` hides a
+    real 403, a wrong ``False``/``None`` re-breaks the quota'd re-run."""
+    wire.answers = [reply(200, {"apiVersion": "v1", "kind": "Secret",
+                                "metadata": {"name": "lab-controller-token"}}, "OK")
+                    if answer == 200 else answer]
+    assert kube._RealAdminOps(api, NS).exists("Secret", "lab-controller-token") is expected
+    assert len(wire.sent) == 1 and wire.sent[0].method == "GET"
+    assert wire.sent[0].url.endswith(f"/namespaces/{NS}/secrets/lab-controller-token")
+
+
+def test_exists_is_unknown_when_the_connection_fails(api: Any, wire: Wire,
+                                                     monkeypatch: pytest.MonkeyPatch) -> None:
+    def refuse(*_a: Any, **_kw: Any) -> Any:
+        raise ConnectionRefusedError("connection refused")
+
+    monkeypatch.setattr(wire, "request", refuse)
+    assert kube._RealAdminOps(api, NS).exists("PersistentVolumeClaim", "lab-data") is None
+
+
 @pytest.mark.parametrize("exists", [False, True], ids=["fresh", "rerun"])
 @pytest.mark.parametrize("wheel", [False, True], ids=["released", "wheel"])
 def test_setup_sends_every_object_through_the_client(
