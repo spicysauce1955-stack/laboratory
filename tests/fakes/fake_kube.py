@@ -65,6 +65,10 @@ class FakeJob:
 
 @dataclass
 class FakeKube:
+    """A stored ``*_error`` is raised with a fresh traceback each time: raising one instance again
+    chains every raise's frames onto it, so a soak that re-raises it each tick would keep every
+    tick's locals (its records and specs) alive for good."""
+
     jobs: dict[str, FakeJob] = field(default_factory=dict)
     pods: dict[str, list[KPod]] = field(default_factory=dict)
     configmaps: dict[str, dict[str, str]] = field(default_factory=dict)
@@ -105,7 +109,7 @@ class FakeKube:
 
     def list_lab_jobs(self) -> list[KJob]:
         if self.list_error is not None:
-            raise self.list_error
+            raise self.list_error.with_traceback(None)
         out = []
         for name, job in self.jobs.items():
             labels = job.labels
@@ -134,7 +138,7 @@ class FakeKube:
         labels = manifest["metadata"].get("labels") or {}
         err = self.create_errors.get(labels.get("lab-job-id", ""))
         if err is not None:
-            raise err
+            raise err.with_traceback(None)
         name = manifest["metadata"]["name"]
         if name in self.jobs:
             raise KubeError(409, f'jobs.batch "{name}" already exists')
@@ -149,7 +153,7 @@ class FakeKube:
         self.history.append(("delete", name))
         err = self.delete_errors.get(name)
         if err is not None:
-            raise err
+            raise err.with_traceback(None)
         if name not in self.jobs:
             raise KubeError(404, f'jobs.batch "{name}" not found')
         if name in self.lingering and self.pods.get(name):
@@ -161,13 +165,13 @@ class FakeKube:
     def pods_for(self, job_name: str) -> list[KPod]:
         err = self.pods_errors.get(job_name)
         if err is not None:
-            raise err
+            raise err.with_traceback(None)
         return list(self.pods.get(job_name, []))
 
     def read_configmap(self, name: str) -> dict[str, str] | None:
         err = self.configmap_errors.get(name)
         if err is not None:
-            raise err
+            raise err.with_traceback(None)
         data = self.configmaps.get(name)
         return None if data is None else dict(data)
 
@@ -175,13 +179,13 @@ class FakeKube:
         """Like the real one: ``job_id: value`` into ConfigMap ``lab-cancel``, created if missing."""
         self.history.append(("mark", job_id))
         if self.mark_error is not None:
-            raise self.mark_error
+            raise self.mark_error.with_traceback(None)
         self.configmaps.setdefault("lab-cancel", {})[job_id] = value
 
     def emit_event(self, job_name: str, reason: str, message: str, *,
                    uid: str | None = None) -> None:
         if self.event_error is not None:
-            raise self.event_error
+            raise self.event_error.with_traceback(None)
         self.events.append((job_name, reason, message))
         self.event_uids.append(uid)
 
@@ -191,7 +195,7 @@ class FakeKube:
         ``None``."""
         self.pod_issue_calls.append(job_name)
         if self.pod_issue_error is not None:
-            raise self.pod_issue_error
+            raise self.pod_issue_error.with_traceback(None)
         pods = self.pods.get(job_name, [])
         for p in pods:
             if p.phase == "pending" and p.name in self.unschedulable_pods:
@@ -212,7 +216,7 @@ class FakeKube:
 
         self.log_reads.append((job_name, segment))
         if self.pod_log_error is not None:
-            raise self.pod_log_error
+            raise self.pod_log_error.with_traceback(None)
         if not self.pods.get(job_name):
             return None
         return record_from_log(self.pod_logs.get(job_name, ""), segment)
@@ -315,7 +319,7 @@ class FakeControllerCluster:
         if self.on_read:
             self.on_read.pop(0)(self)
         if self.view_error is not None:
-            raise self.view_error
+            raise self.view_error.with_traceback(None)
         return controller_view_from(self._deployment(), [self._pod(p, template_hash)
                                                          for p in self.pods],
                                     self._pvc(), self._events(), template_hash=template_hash,

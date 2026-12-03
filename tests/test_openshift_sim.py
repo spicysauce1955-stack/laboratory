@@ -184,6 +184,22 @@ def test_faults_lost_reply_stale_records_refused_delete_restart_and_clock_step(
     assert any(e[1] == "LabGpuReleaseUnconfirmed" for e in sim.kube.events)
 
 
+def test_a_delete_refused_every_tick_pins_no_ticks_memory(tmp_path: Path) -> None:
+    """The controller retries a refused delete every tick, and FakeKube raises its stored 403 with
+    a fresh traceback each time. Raising one instance again chained every tick's frames onto it,
+    which kept each tick's records alive (6.5 GiB peak RSS over the long soak)."""
+    sim = SimCluster(tmp_path, sched_cm(), start=START, seed=0)
+    refused = sim.submit(Behavior("cooperative", work_s=600))
+    sim.faults.delete_refusals = frozenset({refused})
+    sim.run_until(START + timedelta(hours=6))
+    name = seg_name(refused, 1)
+    assert sim.kube.deleted.count(name) > 100  # retried every tick
+    depth, tb = 0, sim.kube.delete_errors[name].__traceback__
+    while tb is not None:
+        depth, tb = depth + 1, tb.tb_next
+    assert depth < 10
+
+
 # ------------------------------------------------------------------------------ the checkers
 
 
