@@ -675,16 +675,25 @@ def test_p6_counts_only_answered_calls() -> None:
 
 
 def test_drill_budgets_fit_r13() -> None:
-    """R13: H3 C x 75, H4 60, H5 30 GPU-min -- worst cases at the cluster's grace."""
+    """R13 + m-5.7: H3 C x 75, H4 60, H5 30 GPU-min -- worst cases at the cluster's grace, with
+    each job's 30 s kill-after counted and a margin left (strictly under the budget)."""
     for c in (1, 2, 4):
         h3 = ocp_stress.drill_budget("h3-close-drill", 600, c)
-        assert h3["worst_gpu_min"] <= h3["budget_gpu_min"] == 75 * c
+        assert h3["worst_gpu_min"] == 73 * c < h3["budget_gpu_min"] == 75 * c
     h4 = ocp_stress.drill_budget("h4-ddp", 600)
-    assert h4["worst_gpu_min"] <= 60 and h4["lead_min"] == 22
+    assert h4["worst_gpu_min"] == 59 < 60 and h4["lead_min"] == 22
     assert ocp_stress.drill_budget("h4-ddp", 660)["worst_gpu_min"] > 60  # refused at 11 min
-    assert ocp_stress.drill_budget("h5-uncooperative", 600)["worst_gpu_min"] <= 30
-    assert ocp_stress.drill_budget("h5-uncooperative", 15 * 60)["worst_gpu_min"] > 30
+    assert ocp_stress.drill_budget("h5-uncooperative", 600)["worst_gpu_min"] == 26.5
+    assert ocp_stress.drill_budget("h5-uncooperative", 14 * 60)["worst_gpu_min"] == 30.5
     assert ocp_stress.drill_budget("h1-ckpt", 600)["worst_gpu_min"] == 0
+    slow = ocp_stress.drill_budget("h4-ddp", 600, setup=(5.0, 1.5))
+    assert slow["worst_gpu_min"] == 64 and slow["setup_min"] == [5.0, 1.5]
+
+
+def test_kill_after_is_the_wrappers() -> None:
+    from lab.openshift.wrapper import TIMEOUT_KILL_AFTER_S
+
+    assert ocp_stress.KILL_AFTER_MIN * 60 == TIMEOUT_KILL_AFTER_S
 
 
 def drill_window(caps: dict[str, int], grace_s: int = 600) -> dict[str, Any]:
@@ -712,7 +721,7 @@ def test_h3_sizes_timeouts_and_expires_to_the_budget(tmp_path: Path,
     assert expires == {(w["open2"] + timedelta(minutes=40)).isoformat()}
     assert all(c[c.index("--accelerators") + 1] == "H100:1" for c in subs)
     err = capsys.readouterr().err
-    assert "worst case 144 GPU-min" in err and "budget 150" in err
+    assert "worst case 146 GPU-min" in err and "budget 150" in err
     assert err.index("worst case") < err.index("waiting")  # printed before it acts
     assert world.schedule_writes() == []
 
@@ -744,7 +753,88 @@ def test_aborted_drill_still_writes_its_summary(tmp_path: Path) -> None:
     assert "P2" in ids and ids[-1] == "completed"
     [done] = [c for c in summary["criteria"] if c["id"] == "completed"]
     assert done["pass"] is False and "reading the job records" in done["measured"]
-    assert summary["notes"]["gpu_budget"]["worst_gpu_min"] == 144.0
+    assert summary["notes"]["gpu_budget"]["worst_gpu_min"] == 146.0
+
+
+def h4_argv(tmp_path: Path, *extra: str) -> list[str]:
+    return ["--context", "ctx", "--out", str(tmp_path), "--gpu-model", "H100", *extra, "h4-ddp"]
+
+
+def test_a_drill_at_exactly_its_budget_is_refused(tmp_path: Path) -> None:
+    """m-5.7: H5 at a 13.5-min grace is 25.5 + 4 + 0.5 = 30 GPU-min, the whole budget: no margin
+    for what the formula does not count, so it is refused, not run."""
+    clock = Clock()
+    project(tmp_path, torch=True)
+    world = FakeWorld(clock, schedule=SCHEDULE, window=drill_window({"H100": 1}, grace_s=810))
+    assert run_main(["--context", "ctx", "--out", str(tmp_path), "--gpu-model", "H100",
+                     "h5-uncooperative"], world, clock) == 3
+    assert world.submitted == []
+
+
+def test_drill_setup_minutes_come_from_h2_or_the_flag(tmp_path: Path,
+                                                      capsys: pytest.CaptureFixture[str]) -> None:
+    """m-5.7: the setup minutes default to H2's measured cold and warm starts when
+    DIR/h2-cold-start/summary.json exists (else the planning 3+1), --setup-min overrides both,
+    and the budget line says which it used."""
+    project(tmp_path, torch=True)
+
+    def h4(*extra: str) -> tuple[int, FakeWorld]:
+        clock = Clock()
+        world = FakeWorld(clock, schedule=SCHEDULE, window=drill_window({"H100": 2}))
+        return run_main(h4_argv(tmp_path, *extra), world, clock), world
+
+    rc, world = h4()
+    err = capsys.readouterr().err
+    assert "setup assumed 3+1 min per job (planning default" in err and "30 s kill-after" in err
+    assert "worst case 59 GPU-min" in err and len(world.submitted) == 1
+
+    h2 = tmp_path / "h2-cold-start"
+    h2.mkdir()
+    (h2 / "summary.json").write_text(json.dumps({"criteria": [
+        {"id": "H2-cold", "pass": True, "measured": {"to_first_line_s": 300.0}},
+        {"id": "H2-warm", "pass": True, "measured": {"to_first_line_s": 85.0}}]}))
+    rc, world = h4()
+    err = capsys.readouterr().err
+    assert rc == 3 and world.submitted == [], "H2 measured 5 + 1.5 min: 64 GPU-min > 60"
+    assert "setup assumed 5+1.5 min per job (measured by H2, DIR/h2-cold-start/summary.json)" \
+        in err
+
+    rc, world = h4("--setup-min", "2,0.5")
+    err = capsys.readouterr().err
+    assert "setup assumed 2+0.5 min per job (--setup-min)" in err and len(world.submitted) == 1
+    summary = json.loads((tmp_path / "h4-ddp" / "summary.json").read_text())
+    assert summary["notes"]["gpu_budget"]["setup_min"] == [2.0, 0.5]
+    assert summary["notes"]["gpu_budget"]["setup_source"] == "--setup-min"
+
+    (h2 / "summary.json").write_text(json.dumps({"criteria": [
+        {"id": "H2-cold", "pass": False, "measured": None}]}))
+    rc, world = h4()
+    assert "planning default: DIR/h2-cold-start/summary.json has no usable H2 measurement" in \
+        capsys.readouterr().err
+    with pytest.raises(SystemExit):
+        ocp_stress.parse_args(h4_argv(tmp_path, "--setup-min", "3"))
+
+
+def test_h3_oldest_first_is_judged_before_the_oldest_jobs_timeouts() -> None:
+    """m-5.8: the oldest C's 55-min cap can end them 15-25 min into the next window, and the
+    younger C then take the GPUs -- the queue working, not a breach. Oldest-first is judged only
+    from samples before any oldest job can reach its timeout (H3_RESUME_MIN into the window)."""
+    open2 = T0
+    old = ["20261203-170000-aaaaaa", "20261203-170001-bbbbbb"]
+    young = ["20261203-170002-cccccc", "20261203-170003-dddddd"]
+
+    def gpu_pods(jobs: list[str]) -> list[dict[str, Any]]:
+        return [pod(j, gpus=1, model="H100") for j in jobs]
+
+    samples = [pods_sample(open2 + timedelta(minutes=1), gpu_pods(old)),
+               pods_sample(open2 + timedelta(minutes=20), gpu_pods(young))]
+    ok = ocp_stress.h3_oldest_first(samples, open2, old, 2)
+    assert ok["id"] == "H3-oldest-first" and ok["pass"] is True, ok
+    assert ok["measured"]["first_with_gpus"] == old
+    early = [pods_sample(open2 + timedelta(minutes=2), gpu_pods([old[0], young[0]]))]
+    assert ocp_stress.h3_oldest_first(early, open2, old, 2)["pass"] is False
+    assert ocp_stress.h3_oldest_first(samples[1:], open2, old, 2)["pass"] is False  # unseen
+    assert ocp_stress.h3_oldest_first(samples, None, old, 2)["pass"] is False
 
 
 def make_cx(tmp_path: Path, world: FakeWorld, clock: Clock, scenario: str) -> Any:

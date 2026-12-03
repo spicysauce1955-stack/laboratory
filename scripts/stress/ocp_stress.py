@@ -1796,54 +1796,97 @@ def need_gpu(cx: Ctx, *, cap: bool = False) -> str:
 
 #: GPU time a segment holds outside the entrypoint's running time, which is all --timeout counts:
 #: the first segment builds the job's venv on the volume, a resumed one reuses it. Planning
-#: numbers (H2 measures the real first one), printed with every budget line.
+#: numbers, used only when neither --setup-min nor H2's measurement (DIR/h2-cold-start) gives
+#: them (:func:`setup_minutes`); the budget line says which it used.
 SETUP_FIRST_MIN, SETUP_RESUME_MIN = 3.0, 1.0
+#: The wrapper's TIMEOUT_KILL_AFTER_S (src/lab/openshift/wrapper.py; a test pins it): once a job's
+#: --timeout fires, its process gets this long before the SIGKILL. Once per job.
+KILL_AFTER_MIN = 0.5
 #: A segment starts only with grace + 10 min of its window left; the submit and a controller tick
 #: come first, so a drill submits this much earlier still.
 SUBMIT_MARGIN_MIN = 2.0
 H3_LEAD_MIN, H3_RESUME_MIN, H3_YOUNGER_MIN = 45.0, 10.0, 10.0
-H4_RESUME_MIN = 4.0
+#: H4's running time past the lead. Its second segment still gets more than this: the first one
+#: cannot use the lead's submit margin or its own setup (59 GPU-min at grace 600, under 60).
+H4_RESUME_MIN = 3.0
 #: --expires: this long after the next window opens, so no job of a drill can start a third
 #: segment (or, never started, start at all) if the runner dies across the gap.
 EXPIRES_AFTER_OPEN = {"h3-close-drill": timedelta(minutes=40), "h4-ddp": timedelta(minutes=25),
                       "h5-uncooperative": timedelta(minutes=30)}
 
 
-def drill_budget(name: str, grace_s: int, cap: int = 0) -> dict[str, Any]:
+def drill_budget(name: str, grace_s: int, cap: int = 0,
+                 setup: tuple[float, float] = (SETUP_FIRST_MIN, SETUP_RESUME_MIN)
+                 ) -> dict[str, Any]:
     """R13: a drill's worst case in GPU-minutes if the runner dies right after submitting, and
     its budget -- H3 C x 75 (plan), H4 2 GPUs x 30 min (plan), H5 1 GPU x 30 min (R13). A job's
-    GPU time is at most its --timeout (running time) plus each segment's setup; --expires caps
-    it at two segments. H3's younger C never run while the runner lives (the cap is full);
-    with it dead, each can take a slot an oldest job's timeout frees, for its own timeout."""
+    GPU time is at most its --timeout (running time), plus the wrapper's kill-after once that
+    fires, plus each segment's ``setup`` (first, resumed) minutes; --expires caps it at two
+    segments. H3's younger C never run while the runner lives (the cap is full); with it dead,
+    each can take a slot an oldest job's timeout frees, for its own timeout."""
     lead = grace_s / 60 + 10 + SUBMIT_MARGIN_MIN
-    two_setups = SETUP_FIRST_MIN + SETUP_RESUME_MIN
+    first, resume = setup
+    two_setups = first + resume
+    counted = {"setup_min": [first, resume], "kill_after_min": KILL_AFTER_MIN}
     if name == "h3-close-drill":
         oldest = H3_LEAD_MIN + H3_RESUME_MIN
-        worst = cap * ((oldest + two_setups) + (H3_YOUNGER_MIN + SETUP_FIRST_MIN))
+        worst = cap * ((oldest + two_setups + KILL_AFTER_MIN)
+                       + (H3_YOUNGER_MIN + first + KILL_AFTER_MIN))
         return {"worst_gpu_min": worst, "budget_gpu_min": 75.0 * cap,
                 "budget": f"C x 75 GPU-min (plan), C={cap}", "lead_min": H3_LEAD_MIN,
-                "timeout_min": {"oldest": oldest, "younger": H3_YOUNGER_MIN}}
+                "timeout_min": {"oldest": oldest, "younger": H3_YOUNGER_MIN}, **counted}
     if name == "h4-ddp":
         t = lead + H4_RESUME_MIN
-        return {"worst_gpu_min": 2 * (t + two_setups), "budget_gpu_min": 60.0,
-                "budget": "2 GPUs x 30 min (plan)", "lead_min": lead, "timeout_min": {"job": t}}
+        return {"worst_gpu_min": 2 * (t + two_setups + KILL_AFTER_MIN), "budget_gpu_min": 60.0,
+                "budget": "2 GPUs x 30 min (plan)", "lead_min": lead, "timeout_min": {"job": t},
+                **counted}
     if name == "h5-uncooperative":
-        return {"worst_gpu_min": 1 * (lead + two_setups), "budget_gpu_min": 30.0,
-                "budget": "1 GPU x 30 min (R13)", "lead_min": lead, "timeout_min": {"job": lead}}
+        return {"worst_gpu_min": 1 * (lead + two_setups + KILL_AFTER_MIN), "budget_gpu_min": 30.0,
+                "budget": "1 GPU x 30 min (R13)", "lead_min": lead, "timeout_min": {"job": lead},
+                **counted}
     return {"worst_gpu_min": 0.0, "budget_gpu_min": 0.0, "budget": "CPU pods only"}
 
 
-def budget_gate(cx: Ctx, b: dict[str, Any], grace_s: int | None = None) -> None:
-    """Print the drill's worst case and budget line before it acts; refuse when it cannot fit."""
+def setup_minutes(cx: Ctx) -> tuple[tuple[float, float], str]:
+    """The (first, resumed) segment setup minutes a GPU drill's budget counts, and where they
+    came from: --setup-min; else H2's measured cold and warm starts (DIR/h2-cold-start, rounded
+    up to 0.1 min; a CPU pod's, and from submit, so they include a controller tick); else the
+    planning SETUP_FIRST_MIN/SETUP_RESUME_MIN."""
+    if cx.args.setup_min is not None:
+        first, resume = cx.args.setup_min
+        return (float(first), float(resume)), "--setup-min"
+    planning = (SETUP_FIRST_MIN, SETUP_RESUME_MIN)
+    path, shown = cx.out / "h2-cold-start" / "summary.json", "DIR/h2-cold-start/summary.json"
+    if not path.exists():
+        return planning, f"planning default: no {shown} yet"
+    try:
+        crit = {c.get("id"): c for c in json.loads(path.read_text()).get("criteria") or []}
+        cold, warm = (float(crit[k]["measured"]["to_first_line_s"])
+                      for k in ("H2-cold", "H2-warm"))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        cold = warm = math.nan
+    if not (math.isfinite(cold) and math.isfinite(warm) and cold > 0 and warm > 0):
+        return planning, f"planning default: {shown} has no usable H2 measurement"
+    return (math.ceil(cold / 6) / 10, math.ceil(warm / 6) / 10), f"measured by H2, {shown}"
+
+
+def budget_gate(cx: Ctx, b: dict[str, Any], grace_s: int | None = None,
+                setup_source: str | None = None) -> None:
+    """Print the drill's worst case and budget line before it acts; refuse unless the worst case
+    is strictly under the budget -- one at exactly the budget leaves no margin for what the
+    formula does not count."""
     at = "" if grace_s is None else f" at grace {grace_s}s"
-    say(f"{cx.name}: worst case {b['worst_gpu_min']:.0f} GPU-min if this runner dies{at}; "
-        f"budget {b['budget_gpu_min']:.0f} ({b['budget']}); setup assumed "
-        f"{SETUP_FIRST_MIN:g}+{SETUP_RESUME_MIN:g} min per job")
-    cx.notes["gpu_budget"] = {**b, "grace_s": grace_s,
-                              "setup_min": [SETUP_FIRST_MIN, SETUP_RESUME_MIN]}
-    if b["worst_gpu_min"] > b["budget_gpu_min"] + 1e-9:
+    setup = b.get("setup_min")
+    how = "" if not setup else (
+        f"; setup assumed {setup[0]:g}+{setup[1]:g} min per job ({setup_source}), plus the "
+        f"wrapper's {KILL_AFTER_MIN * 60:g} s kill-after")
+    say(f"{cx.name}: worst case {b['worst_gpu_min']:g} GPU-min if this runner dies{at}; "
+        f"budget {b['budget_gpu_min']:g} ({b['budget']}){how}")
+    cx.notes["gpu_budget"] = {**b, "grace_s": grace_s, "setup_source": setup_source}
+    if b["worst_gpu_min"] > 0 and b["worst_gpu_min"] >= b["budget_gpu_min"] - 1e-9:
         raise Refused(f"{cx.name} cannot fit its budget{at}: worst case "
-                      f"{b['worst_gpu_min']:.0f} > {b['budget_gpu_min']:.0f} GPU-min")
+                      f"{b['worst_gpu_min']:g} >= {b['budget_gpu_min']:g} GPU-min (it must be "
+                      "under it)")
 
 
 def need_close(w: Window) -> datetime:
@@ -1956,6 +1999,30 @@ def _resumed(cx: Ctx, ids: Sequence[str], within: timedelta) -> dict[str, dict[s
     return out
 
 
+def h3_oldest_first(samples: list[dict[str, Any]], open2: datetime | None,
+                    oldest: Sequence[str], c: int) -> dict[str, Any]:
+    """H3-oldest-first: in the next window the first jobs seen holding GPUs are exactly the
+    oldest C. Judged only from samples before any oldest job can reach its --timeout: its first
+    segment ran at most H3_LEAD_MIN of its H3_LEAD_MIN + H3_RESUME_MIN, so none can time out
+    before ``open2`` + H3_RESUME_MIN -- after that, a younger job on a freed GPU is the queue
+    working (m-5.8), not a breach."""
+    until = open2 + timedelta(minutes=H3_RESUME_MIN) if open2 else None
+    order: list[str] = []
+    if open2 is not None and until is not None:
+        span = sorted((x for x in samples if x.get("kind") == "pods"
+                       and open2 <= _at(x) < until), key=_at)
+        for x in span:
+            for p in x.get("pods") or []:
+                if p.get("gpus") and p.get("job") not in order:
+                    order.append(str(p.get("job")))
+    return criterion("H3-oldest-first", bool(order) and set(order[:c]) == set(oldest)
+                     and len(order) == c,
+                     {"first_with_gpus": order[: 2 * c],
+                      "judged_until": until.isoformat() if until else None},
+                     "next window, before any oldest job can time out: only the oldest C get "
+                     "GPUs")
+
+
 def h3_close_drill(cx: Ctx) -> int:
     """H3: 2C one-GPU gpu_train jobs 45 min before a close. P2 every sample, P1 at the close,
     the oldest C paused with saved progress, and resumed first at >= the saved step next window."""
@@ -1969,8 +2036,9 @@ def h3_close_drill(cx: Ctx) -> int:
         w = show_window(cx)
         if w.caps.get(model) != c:
             raise Refused(f"the schedule caps {model} at {w.caps.get(model)}, not --cap {c}")
-        b = drill_budget(cx.name, w.grace_s, c)
-        budget_gate(cx, b, w.grace_s)
+        setup, source = setup_minutes(cx)
+        b = drill_budget(cx.name, w.grace_s, c, setup)
+        budget_gate(cx, b, w.grace_s, source)
         w, target = drill_target(cx, timedelta(minutes=H3_LEAD_MIN))
         close = need_close(w)
         cx.caps, cx.closes[:] = w.caps, [(close, w.grace_s)]
@@ -1994,21 +2062,13 @@ def h3_close_drill(cx: Ctx) -> int:
             raise ClusterError("no next window to resume in")
         sleep_until(cx, open2, "the next window")
         resumed = _resumed(cx, oldest, timedelta(minutes=30))
-    after = cx.sink.of("pods", open2) if open2 else []
-    order: list[str] = []
-    for s in after:
-        for p in s.get("pods") or []:
-            if p.get("gpus") and p.get("job") not in order:
-                order.append(str(p.get("job")))
     return cx.finish([
         p1_criterion(cx.sink.lines, cx.closes),
         p2_criterion(cx.sink.lines, cx.caps or {}, require_gpu=True),
         criterion("H3-paused", bool(paused) and all(v["state"] == "paused" and v["saved"]
                                                     for v in paused.values()),
                   paused, "the oldest C paused at the close with a saved step"),
-        criterion("H3-oldest-first", bool(order) and set(order[:c]) == set(oldest)
-                  and len(order) == c, {"first_with_gpus": order[: 2 * c]},
-                  "next window: only the oldest C get GPUs"),
+        h3_oldest_first(cx.sink.lines, open2, oldest, c),
         criterion("H3-resume", len(resumed) == c and all(v["resume"]["ok"]
                                                          for v in resumed.values()),
                   {j: v["resume"] for j, v in resumed.items()}, "resumed at >= the saved step"),
@@ -2030,8 +2090,9 @@ def h4_ddp(cx: Ctx) -> int:
         w = show_window(cx)
         if w.caps.get(model, 0) < 2:
             raise Refused(f"the schedule caps {model} at {w.caps.get(model)}: H4 needs 2")
-        b = drill_budget(cx.name, w.grace_s)
-        budget_gate(cx, b, w.grace_s)
+        setup, source = setup_minutes(cx)
+        b = drill_budget(cx.name, w.grace_s, setup=setup)
+        budget_gate(cx, b, w.grace_s, source)
         w, target = drill_target(cx, timedelta(minutes=b["lead_min"]))
         close = need_close(w)
         cx.caps, cx.closes[:] = w.caps, [(close, w.grace_s)]
@@ -2148,8 +2209,9 @@ def h5_uncooperative(cx: Ctx) -> int:
     down: dict[str, Any] = {}
     with session(cx, manage=False):
         w = show_window(cx)
-        b = drill_budget(cx.name, w.grace_s)
-        budget_gate(cx, b, w.grace_s)
+        setup, source = setup_minutes(cx)
+        b = drill_budget(cx.name, w.grace_s, setup=setup)
+        budget_gate(cx, b, w.grace_s, source)
         w, target = drill_target(cx, timedelta(minutes=b["lead_min"]))
         close = need_close(w)
         cutoff = close - timedelta(seconds=w.grace_s)
@@ -2223,6 +2285,16 @@ RUNNERS: dict[str, Callable[[Ctx], int]] = {
 # ---------------------------------------------------------------- CLI
 
 
+def _setup_min(text: str) -> tuple[float, float]:
+    try:
+        first, resume = (float(x) for x in text.split(","))
+    except ValueError:
+        raise argparse.ArgumentTypeError("expected FIRST,RESUME minutes, e.g. 3,1") from None
+    if not all(math.isfinite(x) and x >= 0 for x in (first, resume)):
+        raise argparse.ArgumentTypeError("setup minutes must be finite and >= 0")
+    return first, resume
+
+
 def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     p = argparse.ArgumentParser(prog="ocp_stress.py", description=__doc__.split("\n\n")[0])
     p.add_argument("--context", required=True, help="kubeconfig context (required; the "
@@ -2233,6 +2305,10 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     p.add_argument("--gpu-model", help="drills: the GPU model (cap key), e.g. H100")
     p.add_argument("--cap", type=int, help="h3: the model's cap C in the schedule")
     p.add_argument("--ckpt-mb", type=int, help="h1: the researcher's checkpoint size in MiB")
+    p.add_argument("--setup-min", type=_setup_min, metavar="FIRST,RESUME",
+                   help="h3-h5: minutes a job's first and resumed segments hold a GPU before "
+                   "the entrypoint runs, for the GPU budget (default: h2-cold-start's measure "
+                   f"under --out, else {SETUP_FIRST_MIN:g},{SETUP_RESUME_MIN:g})")
     p.add_argument("--soak-hours", type=float, default=6.0, help="s3: soak length (default 6)")
     p.add_argument("--seed", type=int, default=0, help="seeded choices (job mix, chaos, samples)")
     p.add_argument("scenario", choices=SCENARIOS)
