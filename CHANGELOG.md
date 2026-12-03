@@ -131,6 +131,18 @@ with a **BREAKING** entry and an upgrade note.
   or every pod still Pending -- is now stopped and the job failed "expired before finishing"; a
   segment that has run still finishes its slice. `gpu_seconds` counts from each segment's
   container start, so such a wait books no GPU time.
+- **A controller whose every tick fails no longer looks healthy** (live). Behind an egress proxy
+  that refused the API server every tick failed to read its schedule ("schedule unreadable:
+  nothing started or stopped this tick: ... Unable to connect to proxy") and still completed, so
+  `last_tick_at` stayed fresh, `/healthz` answered 200 and `ocp_controller` said ok. The controller
+  now counts ticks in a row that hit a tick-wide failure (schedule or cancel list unreadable, its
+  Jobs unlistable; never one job's error) and keeps the last one's error, masked and cut to 300
+  characters: `/healthz` gains `consecutive_failed_ticks` and `last_tick_error` and stays 200 for
+  them (a restart cannot fix an outside fault; only a stale tick is a 503), and a job's record
+  carries them as `controller_consecutive_failed_ticks` / `controller_last_tick_error`. From three
+  failed ticks `lab doctor`'s `ocp_controller` warns with the error and a hint (the egress proxy
+  when the error mentions one, else `kubectl logs deploy/lab-controller`), and `lab status` of a
+  live job adds `controller_problem` to its `openshift` block and says so once on stderr.
 - **The `openshift` extra is bounded: `kubernetes>=29,<38`.** The controller's environment is
   resolved unlocked; an untested major must not arrive there silently. Lifting the bound is a
   release task (test the new major, then raise it). `LAB_OCP_LAB_SPEC` pins the controller's whole

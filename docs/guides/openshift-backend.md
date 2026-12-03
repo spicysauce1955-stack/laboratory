@@ -90,6 +90,15 @@ replica.
   `controller_last_tick_at`.
   Meanwhile nothing starts or stops, but the wrapper and the deadlines still end every running
   segment by the close.
+- **A controller that ticks but cannot work says so.** A tick that cannot read the schedule or
+  the cancel list, or list its Jobs, still completes -- so it is counted instead: `/healthz`
+  carries `consecutive_failed_ticks` and `last_tick_error` (and stays 200: a restart would not
+  fix an unreachable API server). From three in a row `ocp_controller` warns with the error, and
+  `lab status` of a live job shows it as `controller_problem` (plus one stderr line). An error
+  that mentions a proxy means the controller's API calls are going through the egress proxy: see
+  `LAB_OCP_HTTPS_PROXY` / `NO_PROXY` under *Quotas and egress* (a controller at this version
+  never proxies its own API calls; re-run `lab openshift setup`). Otherwise `kubectl logs
+  deploy/lab-controller` has every tick's errors.
 
 ## Windows
 

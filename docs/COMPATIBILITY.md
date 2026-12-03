@@ -82,6 +82,15 @@ upgrade note.
   `/healthz` answers 503 (`{"ok": false, "reason": "tick stale", ...}`) once its tick loop has
   stalled; the `lab status` `openshift` block gains `controller_last_tick_at` (`null` from an
   older controller).
+  `/healthz` also carries `consecutive_failed_ticks` (ticks in a row whose schedule or cancel list
+  could not be read, or whose Jobs could not be listed) and `last_tick_error` (that tick's first
+  such error, masked, at most 300 characters; `null` when the last tick was clean), and stays 200
+  for them; a job's `GET /v1/jobs/{id}` record carries the same as
+  `controller_consecutive_failed_ticks` / `controller_last_tick_error`. From three such ticks
+  `lab doctor`'s `ocp_controller` warns and the `lab status` `openshift` block's additive
+  `controller_problem` (`OpenShiftRuntime.controller_problem`) holds that error -- `null`
+  otherwise, from an older controller, and on a finished job; free text for people, not a format
+  to parse.
   `OpenShiftRuntime.context` / `api_host` (additive, `null` on older manifests) record the
   kubeconfig context and API host a job was submitted through; that job's `status`, `logs`,
   `metrics`, `fetch` and `cancel` use them, and refuse (an error naming both hosts) when the
