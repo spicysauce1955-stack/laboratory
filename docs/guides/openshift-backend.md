@@ -326,3 +326,10 @@ namespace: `get` on secrets, `patch` and `create` on configmaps, `list` and `del
 - The schedule is one set of windows and one cap per model for the namespace.
 - No spot/price logic and no dollar figure: these jobs are never flagged `teardown_unconfirmed` and
   are not counted as a paid machine in `lab list`'s `spend`.
+- **`log_metric` is a network write**: `$LAB_RUN_DIR` is on the shared volume, and each call opens,
+  appends to and closes `metrics.jsonl`. On the test cluster's EFS that cost about 10 ms per call
+  (30,000 points took 292 s), so in a tight training loop log every N steps rather than every step.
+- **Hardlink limits**: venvs hardlink files from the shared uv cache. Some NFS servers cap the
+  links one file can have (EFS's cap is reportedly about 177, unverified). uv falls back to copying
+  when it cannot hardlink, which should cost space and time, not correctness (not tested at that
+  scale: a sweep of hundreds of live jobs sharing one cache is where it would show).
