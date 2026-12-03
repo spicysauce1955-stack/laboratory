@@ -103,7 +103,7 @@ the cancel list, and resets the controller to one replica.
   (`laboratory[openshift] @ git+https://github.com/spicysauce1955-stack/laboratory@vX.Y.Z`, the
   default being the laptop's own version) or ship a wheel with `--lab-wheel`; the spec cannot pin
   a dependency tighter than the extra does -- for that, point `LAB_OCP_INDEX_URL` at a mirror
-  that serves only the versions you allow.
+  that serves only the versions you allow (it is every job pod's `UV_DEFAULT_INDEX` too).
 - **A stalled controller restarts itself.** Every Kubernetes call it makes is bounded (5 s
   connect, 30 s read), and `/healthz` answers 503 once no tick has completed for ten tick
   intervals (5 minutes; before the first tick, 5 minutes after start); the Deployment's liveness
@@ -429,15 +429,51 @@ else in a pod that calls the API by that IP needs it added to `NO_PROXY`.
 **Keep credentials out of those two.** Their values are rendered as plain environment variables
 (`UV_DEFAULT_INDEX`, `HTTPS_PROXY`; on the controller also `LAB_OCP_INDEX_URL`,
 `LAB_OCP_HTTPS_PROXY`) into the controller's Deployment and every segment Job, where
-anyone who can read those objects in the namespace sees them. For a job that needs a credentialed
-index or proxy:
+anyone who can read those objects in the namespace sees them; `setup` refuses a URL that carries
+`user@` or `user:password@`. A job that needs credentials gets them from a Secret
+(`--secret-env NAME`, rendered as the pod's `envFrom`), and two rules decide what works:
 
-- put the variables in a Secret (`oc create secret generic pip-auth
-  --from-literal=UV_DEFAULT_INDEX=https://user:token@mirror/simple`, or `HTTPS_PROXY=...`, or
-  `UV_INDEX_<NAME>_USERNAME`/`_PASSWORD`) and pass `--secret-env pip-auth`;
-- and **unset** `LAB_OCP_INDEX_URL` / `LAB_OCP_HTTPS_PROXY` (re-run `lab openshift setup` if they
-  were set). Kubernetes lets a pod's `env` win over its `envFrom`: if the lab also renders
-  `UV_DEFAULT_INDEX`/`HTTPS_PROXY`, the Secret's value for the same name is ignored.
+- **A pod's `env` wins over its `envFrom`.** On a cluster set up with `LAB_OCP_INDEX_URL`, every
+  job pod carries the lab's `UV_DEFAULT_INDEX`, and a Secret's `UV_DEFAULT_INDEX` is ignored
+  without a word; with `LAB_OCP_HTTPS_PROXY`, so are a Secret's `HTTPS_PROXY` and `NO_PROXY`. Only
+  a name the lab does not set reaches the job from a Secret.
+- **Packages come from the URLs in `uv.lock`** (above): a private index must be in the lock, not
+  only in the environment. And a job's own command cannot map a variable for the install: the
+  wrapper's `uv sync` runs before it, with the pod's environment.
+
+The recipe that works beside setup's index -- and the only one on a cluster without internet:
+
+1. Declare the private index **by name** in the project's `pyproject.toml` and lock against it:
+
+   ```toml
+   [[tool.uv.index]]
+   name = "private"
+   url = "https://<private-index>/simple"
+   ```
+
+   (`default = true` if it serves every package; or `explicit = true` plus `[tool.uv.sources]`
+   entries for the packages only it serves), then `uv lock` and commit `uv.lock`, which records
+   the index's URLs and never a credential.
+2. Put that index's credentials in a Secret under the names uv reads for a named index,
+   `UV_INDEX_<NAME>_USERNAME` and `UV_INDEX_<NAME>_PASSWORD` (`<NAME>` is the index's name in
+   upper case, every other character `_`), and pass it to the job:
+
+   ```bash
+   oc create secret generic pip-auth \
+       --from-literal=UV_INDEX_PRIVATE_USERNAME=<user> \
+       --from-literal=UV_INDEX_PRIVATE_PASSWORD=<token>
+   uv run lab submit --backend openshift --secret-env pip-auth ...
+   ```
+
+   The lab never sets those names, so nothing overrides them, and the wrapper's `uv sync` sees
+   them.
+
+The other way is a cluster set up **without** `LAB_OCP_INDEX_URL` (or `LAB_OCP_HTTPS_PROXY`):
+re-run `lab openshift setup` with it unset, which removes it from the controller and every pod,
+and a Secret's `UV_DEFAULT_INDEX` (or `HTTPS_PROXY`, with your own `NO_PROXY`) reaches the job.
+The controller's own install then goes without it too, so this works only where the cluster
+reaches PyPI (and GitHub, for the default `LAB_OCP_LAB_SPEC`) directly -- and a
+`UV_DEFAULT_INDEX` still does not change where `uv sync --frozen` downloads from.
 
 `--secret-env` delivers environment variables only, never files (no `pip.conf`, no `.netrc`).
 The controller's own `uv tool install` of the lab gets no `--secret-env` at all: it uses only

@@ -167,7 +167,12 @@ with a **BREAKING** entry and an upgrade note.
   itself logs a value it cannot use (a hand-edited Deployment) and keeps the default, 7. The guide also says that `--lab-wheel` covers only the controller: each job's
   `uv sync` of a project pinning the lab via `git+https` needs GitHub egress, an index serving the
   lab's wheel, or the wheel vendored in the project. **Upgrade note:** re-run `lab openshift
-  setup` on a cluster set up with a mirror, index or proxy.
+  setup` on a cluster set up with a mirror, index or proxy. A job that took `UV_DEFAULT_INDEX`,
+  `HTTPS_PROXY` or `NO_PROXY` from its `--secret-env` Secret loses them once setup renders those
+  names (a pod's `env` wins over its `envFrom`, silently): declare the private index by name in
+  the project and give the Secret `UV_INDEX_<NAME>_USERNAME` / `UV_INDEX_<NAME>_PASSWORD`, names
+  the lab never sets -- or set the cluster up without `LAB_OCP_INDEX_URL` / `LAB_OCP_HTTPS_PROXY`
+  (the guide's *Quotas and egress* has both recipes).
 - **`ocp_egress` checks what a job really downloads, and runs on submit** (E1, measured). Each
   segment runs `uv sync --frozen`, which fetches every package from the URL `uv.lock` recorded,
   not from `LAB_OCP_INDEX_URL`: a PyPI-locked project with an empty cache and `UV_DEFAULT_INDEX`
