@@ -264,11 +264,14 @@ def resolve_target(run: Run, context: str) -> Target:
 
 
 def private_terms(t: Target) -> list[str]:
-    """Strings no file may carry: the target's names and their parts, longest first."""
-    terms = {t.context, t.namespace, t.host, t.host.rsplit(":", 1)[0], t.user}
-    for s in (t.context, t.user):
-        terms.update(re.split(r"[/:@]", s))
-    return sorted((x for x in terms if len(x) >= 3), key=len, reverse=True)
+    """Strings no file may carry, longest first: the context, namespace, user and API host whole,
+    whatever their length (a namespace ``ml`` is a name too), and the parts of the context and
+    the user of 3+ characters -- never an all-digit part, which is a port (``443`` would turn a
+    measured ``0.443`` into ``0.<redacted>``; the host it belongs to is redacted whole)."""
+    whole = {t.context, t.namespace, t.host, t.host.rsplit(":", 1)[0], t.user}
+    parts = {p for s in (t.context, t.user) for p in re.split(r"[/:@]", s)
+             if len(p) >= 3 and not p.isdigit()}
+    return sorted((x for x in whole | parts if x.strip()), key=len, reverse=True)
 
 
 _URL = re.compile(r"\b[a-z][a-z0-9+.-]*://[^\s\"'|)>,]+", re.I)
@@ -278,18 +281,23 @@ _HOST = re.compile(r"\b[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*
                    r"[a-z]{2,63}(?::\d+)?\b", re.I)  # three labels or more; not a file name
 
 
-def scrub(text: str, terms: Sequence[str]) -> str:
+def scrub(text: str, terms: Sequence[str], *, lab_names: bool = False) -> str:
+    """Every term (standing alone: not inside a longer word), URL, IP and host name redacted.
+    ``lab_names``: a term glued into a snake_case name by ``_`` is part of that name -- lab's own
+    (``ocp_controller``, a doctor check, when the context is called ``ocp``) -- and is kept."""
+    edge = "A-Za-z0-9_" if lab_names else "A-Za-z0-9"
     for term in terms:
-        text = re.sub(rf"(?<![A-Za-z0-9]){re.escape(term)}(?![A-Za-z0-9])", "<redacted>", text,
+        text = re.sub(rf"(?<![{edge}]){re.escape(term)}(?![{edge}])", "<redacted>", text,
                       flags=re.I)
     return _HOST.sub("<host>", _IP.sub("<ip>", _URL.sub("<url>", text)))
 
 
 def clean(obj: Any, terms: Sequence[str]) -> Any:
+    """``obj`` with every string scrubbed; a dict key keeps lab's own names (``lab_names``)."""
     if isinstance(obj, str):
         return scrub(obj, terms)
     if isinstance(obj, dict):
-        return {scrub(str(k), terms): clean(v, terms) for k, v in obj.items()}
+        return {scrub(str(k), terms, lab_names=True): clean(v, terms) for k, v in obj.items()}
     if isinstance(obj, (list, tuple)):
         return [clean(v, terms) for v in obj]
     return obj
@@ -719,7 +727,8 @@ def _cell(v: Any, limit: int = 400) -> str:
 
 def render_report(out: Path, terms: Sequence[str]) -> str:
     """Every DIR/<scenario>/summary.json as one markdown table (+ each scenario's notes). Reads
-    summaries only -- never samples -- and scrubs the whole text once more on the way out."""
+    summaries only -- never samples -- and scrubs the whole text once more on the way out (keeping
+    lab's own names, as the summaries' keys do: their values were scrubbed strictly already)."""
     order = {s: i for i, s in enumerate(SCENARIOS)}
     summaries = []
     for path in sorted(out.glob("*/summary.json"), key=lambda p: order.get(p.parent.name, 99)):
@@ -742,7 +751,7 @@ def render_report(out: Path, terms: Sequence[str]) -> str:
             lines += ["", f"## {name}", ""]
             items = notes.items() if isinstance(notes, dict) else [("note", notes)]
             lines += [f"- {k}: {_cell(v, 1000)}" for k, v in items]
-    return scrub("\n".join(lines) + "\n", terms)
+    return scrub("\n".join(lines) + "\n", terms, lab_names=True)
 
 
 # ---------------------------------------------------------------- the runner's context

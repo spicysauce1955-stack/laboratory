@@ -471,6 +471,49 @@ def test_chaos_hits_two_close_cutoffs() -> None:
         assert len(plan) >= 5 and 30 - 1e-9 <= min(gaps) and max(gaps) <= 60 + 1e-9, (seed, gaps)
 
 
+def test_scrub_redacts_a_short_namespace_user_and_context() -> None:
+    """m-5.1: terms under 3 characters were dropped, so a namespace `ml` survived every file."""
+    t = ocp_stress.Target("ml", "ds", HOST, "me")
+    terms = ocp_stress.private_terms(t)
+    assert {"ml", "ds", "me"} <= set(terms)
+    text = ocp_stress.scrub("namespace ds, context ml, user me; html and dsl stay", terms)
+    assert text == ("namespace <redacted>, context <redacted>, user <redacted>; html and dsl "
+                    "stay")
+
+
+def test_scrub_never_takes_a_port_for_a_name() -> None:
+    """An all-digit part of the context (its API port) is not a term: `0.443` in a measured
+    value used to come out as `0.<redacted>`. The host as a whole is still redacted."""
+    t = ocp_stress.Target("default/api-c1-example-test:443/kube:admin", NAMESPACE,
+                          "api.c1.example.test:443", "kube:admin/api-c1-example-test:443")
+    terms = ocp_stress.private_terms(t)
+    assert not [x for x in terms if x.isdigit()], terms
+    text = ocp_stress.scrub("p95 0.443 s, 6443 ms; via api-c1-example-test", terms)
+    assert "0.443" in text and "6443" in text and "api-c1-example-test" not in text
+
+
+def test_lab_names_keep_a_context_named_like_their_prefix() -> None:
+    """m-6.1: with context `ocp`, preflight's doctor checks came out as `<redacted>_controller`.
+    lab's own snake_case names (dict keys, and the report's last pass) keep a term glued into
+    them; the term standing alone is still redacted, in keys and values alike."""
+    terms = ocp_stress.private_terms(ocp_stress.Target("ocp", NAMESPACE, HOST, "ocp-admin"))
+    out = ocp_stress.clean({"ocp_controller": "ok", "ocp": "ocp", "note": "context ocp",
+                            "checks": [{"ocp_quota": "warn"}]}, terms)
+    assert out == {"ocp_controller": "ok", "<redacted>": "<redacted>",
+                   "note": "context <redacted>", "checks": [{"ocp_quota": "warn"}]}
+
+
+def test_report_keeps_lab_names_and_still_scrubs(tmp_path: Path) -> None:
+    d = tmp_path / "preflight"
+    d.mkdir()
+    (d / "summary.json").write_text(json.dumps({"criteria": [
+        {"id": "doctor_ok", "pass": True, "measured": {"ocp_controller": "ok"},
+         "threshold": "no failing check"}], "notes": {"via": "ctx ocp"}}))
+    terms = ocp_stress.private_terms(ocp_stress.Target("ocp", NAMESPACE, HOST, "ocp-admin"))
+    text = ocp_stress.render_report(tmp_path, terms)
+    assert '"ocp_controller":"ok"' in text and "ctx <redacted>" in text
+
+
 def test_scrub_keeps_file_names_and_versions() -> None:
     text = ocp_stress.scrub("laboratory-0.13.0-py3-none-any.whl results.csv lab 0.13.0 via "
                             "api.c1.example.test:6443 and 10.0.0.7", ["alice-dev"])
