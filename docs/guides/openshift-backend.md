@@ -44,11 +44,16 @@ Settings (all optional except as noted; `lab init` scaffolds them into `.env.exa
 | `LAB_OCP_CONTEXT` | kubeconfig context to use (default: the current one, read once per command) |
 | `LAB_OCP_NAMESPACE` | namespace (default: the context's own) |
 | `LAB_OCP_STORAGE_CLASS` | the ReadWriteMany class for `setup` |
-| `LAB_OCP_IMAGE` | job and controller image; default `ghcr.io/astral-sh/uv:python3.12-bookworm` pinned to the digest `sha256:85d4cb1afa769a7338e095b927bee941cf5ec92266c7424b3f6c0f2748567248` (a re-tag upstream changes nothing). Override with any image reference, e.g. a mirror of it or a newer digest (`<registry>/<image>:<tag>@sha256:...`), then re-run `lab openshift setup` for the controller. Not the `-slim` one: projects pin `laboratory` via `git+https`, which needs `git` |
+| `LAB_OCP_IMAGE` | job and controller image; default `ghcr.io/astral-sh/uv:python3.12-bookworm` pinned to the digest `sha256:85d4cb1afa769a7338e095b927bee941cf5ec92266c7424b3f6c0f2748567248` (a re-tag upstream changes nothing). Override with any image reference, e.g. a mirror of it or a newer digest (`<registry>/<image>:<tag>@sha256:...`), then re-run `lab openshift setup`: the controller and every job pod use the image setup was given. Not the `-slim` one: projects pin `laboratory` via `git+https`, which needs `git` |
 | `LAB_OCP_LAB_SPEC` | the pip spec the controller installs (default: this lab's own version from GitHub) |
-| `LAB_OCP_INDEX_URL` / `LAB_OCP_HTTPS_PROXY` | package index mirror / egress proxy for the pods, for clusters without direct internet. Rendered as plain pod env: no credentials in them (see *Quotas and egress*) |
+| `LAB_OCP_INDEX_URL` / `LAB_OCP_HTTPS_PROXY` | package index mirror / egress proxy for the controller and every job pod, for clusters without direct internet; read by `setup` (re-run it after a change). Rendered as plain pod env: no credentials in them (see *Quotas and egress*) |
 | `LAB_OCP_TRANSPORT` | `portforward` (default) or `proxy`; see below |
-| `LAB_OCP_CHECKPOINT_TTL_DAYS` | how long a finished job's checkpoints stay on the volume (controller-side) |
+| `LAB_OCP_CHECKPOINT_TTL_DAYS` | days a finished job's checkpoints stay on the volume (default 7; a number >= 0, or `setup` refuses it); read by `setup`, which hands it to the controller |
+
+`LAB_OCP_IMAGE`, `LAB_OCP_LAB_SPEC`, `LAB_OCP_STORAGE_CLASS`, `LAB_OCP_INDEX_URL`,
+`LAB_OCP_HTTPS_PROXY` and `LAB_OCP_CHECKPOINT_TTL_DAYS` act only through `lab openshift setup`,
+which writes them into the controller's Deployment: a value set on the laptop afterwards changes
+nothing on the cluster until setup is re-run.
 
 ## Setup
 
@@ -66,8 +71,16 @@ replica.
   that died midway) once it is a day old. On an *elastic* class (EFS) free space reads about
   8 EiB, so the `storage_full` guard never triggers; watch usage yourself and run `lab openshift gc`.
 - **`--lab-wheel PATH`** ships a locally built wheel (at most 900 KiB) to the controller as a
-  ConfigMap: for unreleased lab code and clusters without GitHub egress. A changed wheel or wrapper
-  rolls the controller automatically (checksum annotation).
+  ConfigMap: for unreleased lab code and clusters without GitHub egress. It covers the
+  controller's install only; jobs install the lab from your project's lock (see *Quotas and
+  egress*). A changed wheel or wrapper rolls the controller automatically (checksum annotation).
+- **The image, index and proxy given at setup are what every job pod uses.** `setup` writes
+  `LAB_OCP_IMAGE` (the resolved image, a mirror included), `LAB_OCP_INDEX_URL` and
+  `LAB_OCP_HTTPS_PROXY` into the controller's Deployment, and the controller builds each
+  segment's pod from them, not from anything on the laptop at submit. Changing one means
+  re-running `lab openshift setup`: the Deployment is replaced, so a setting left unset on the
+  re-run is removed from the cluster too, and the controller restarts with the new values. A
+  running segment keeps the pod it started with; the next segment gets the new settings.
 - **Keep the controller at the same lab version as the laptop.** An older controller silently drops
   job fields it does not know (it dropped `LAB_SEED` once). `setup` re-run after upgrading.
 - **The controller's install is not locked.** It runs `uv tool install "$LAB_OCP_LAB_SPEC"`, which
@@ -213,9 +226,9 @@ no checkpoint after 2 windows" rather than starting from zero forever.
 `lab status <job>` shows `state: paused` and an `openshift` block (`null` on other backends):
 `segments`, `run_seconds`, `gpu_seconds`, `paused_reason` (`window_closed`), `next_window_at`,
 `volume_free_bytes`, `gpu_release_problems` and `waiting_reason`. `paused` is **non-terminal**:
-`lab wait` lists it under `pending` and keeps waiting. `gpu_seconds` is each segment's pod time x
-its GPUs, from the start of the segment's container (its setup included) to its end: time a
-segment waited for quota, scheduling or its image is not in it.
+`lab wait` lists it under `pending` and keeps waiting. `gpu_seconds` is each segment's container
+time x its GPUs: from the start of its container (its setup included) to its end. Time a segment
+waited for quota, scheduling or its image is not in it.
 
 `waiting_reason` says why a `running` job has no running pod yet, summarised from the cluster's
 message (at most 300 characters, the useful part first): a quota refusal reads `exceeded quota
@@ -329,8 +342,13 @@ just waits for them. The same goes for the Job and pod counts a segment needs on
 skips, rather than fails, when a matching node reports GPU capacity 0 (its device plugin
 restarting).
 
-Pods need the image registry, PyPI and (for a `git+https` pin) GitHub. Where they are not reachable
-set `LAB_OCP_INDEX_URL` / `LAB_OCP_HTTPS_PROXY`, and ship the lab itself with `--lab-wheel`.
+Pods need the image registry, PyPI and (for a `git+https` pin) GitHub. Where they are not
+reachable set `LAB_OCP_IMAGE` (a mirror), `LAB_OCP_INDEX_URL` / `LAB_OCP_HTTPS_PROXY` before
+`lab openshift setup`: the image, index and proxy given at setup are what the controller and every
+job pod use, and changing them means re-running setup. `lab doctor`'s `ocp_egress` asks the
+controller to fetch the index it was set up with (`LAB_OCP_INDEX_URL`, else
+`https://pypi.org/simple/`), through its proxy.
+
 With `LAB_OCP_HTTPS_PROXY` the pods also get
 `NO_PROXY=localhost,127.0.0.1,.svc,.cluster.local,kubernetes.default.svc,kubernetes.default`; the
 controller's own Kubernetes API calls bypass the proxy by design (in-cluster they dial the API
@@ -338,7 +356,8 @@ server's service IP, `$KUBERNETES_SERVICE_HOST`, which no `NO_PROXY` entry match
 else in a pod that calls the API by that IP needs it added to `NO_PROXY`.
 
 **Keep credentials out of those two.** Their values are rendered as plain environment variables
-(`UV_DEFAULT_INDEX`, `HTTPS_PROXY`) into the controller's Deployment and every segment Job, where
+(`UV_DEFAULT_INDEX`, `HTTPS_PROXY`; on the controller also `LAB_OCP_INDEX_URL`,
+`LAB_OCP_HTTPS_PROXY`) into the controller's Deployment and every segment Job, where
 anyone who can read those objects in the namespace sees them. For a job that needs a credentialed
 index or proxy:
 
@@ -354,6 +373,15 @@ The controller's own `uv tool install` of the lab gets no `--secret-env` at all:
 `LAB_OCP_INDEX_URL` / `LAB_OCP_HTTPS_PROXY` as `setup` rendered them (and `--lab-wheel` for the lab
 itself), so give the controller a mirror it can read without credentials. (`lab doctor`'s egress
 probe never echoes a URL's `user:password@`.)
+
+**`--lab-wheel` covers only the controller's install.** Each job's pod runs `uv sync` on your
+project's own lock, and a project that installed the lab as the README says pins `laboratory @
+git+https://github.com/...`: without GitHub egress every job's setup fails, whatever the controller
+has. Two ways out: publish the lab's wheel to the cluster's package index and depend on the lab
+from there, or vendor the wheel in the project -- `[tool.uv.sources] laboratory = { path =
+"wheels/<wheel>" }`, with the wheel committed. `uv build --out-dir wheels` also writes a
+`wheels/.gitignore` that ignores everything in it: delete it, or the wheel is never committed and
+the job's `uv sync` cannot find it. `lab doctor`'s egress probe does not check GitHub.
 
 ## Laptop to controller
 

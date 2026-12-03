@@ -765,6 +765,9 @@ uv run lab submit --backend openshift --accelerators H100:2 --timeout 6h --expir
   running has only the controller and the Job deadline. `lab fetch --include-checkpoints` copies
   checkpoints.
 - Keep the in-cluster controller at your lab version (re-run `lab openshift setup` after upgrading).
+  `LAB_OCP_IMAGE` / `LAB_OCP_INDEX_URL` / `LAB_OCP_HTTPS_PROXY` reach job pods only through setup:
+  re-run it after changing one. `--lab-wheel` covers only the controller; without GitHub egress a
+  job's `uv sync` of a `git+https` lab pin fails (serve the wheel from the index, or vendor it).
 - `lab reconcile` only destroys what it can prove is this project's; the rest is reported. Its
   destroy (and `lab cancel`, even of a job already finished locally) also marks the job cancelled
   on the cluster, so the controller never restarts it next window.

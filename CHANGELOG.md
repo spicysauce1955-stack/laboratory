@@ -147,6 +147,21 @@ with a **BREAKING** entry and an upgrade note.
   resolved unlocked; an untested major must not arrive there silently. Lifting the bound is a
   release task (test the new major, then raise it). `LAB_OCP_LAB_SPEC` pins the controller's whole
   install when a cluster needs more than the bound (see the guide's Setup).
+- **Job pods use the image, index and proxy given at setup** (live). The controller builds every
+  segment Job from `LAB_OCP_IMAGE` / `LAB_OCP_INDEX_URL` / `LAB_OCP_HTTPS_PROXY` as read in its
+  own pod, and its Deployment set none of them (only the values for its own install): behind an
+  image mirror, an internal index or an egress proxy the controller came up and every job pod got
+  the public image, the public index and no proxy (a job printed `HTTPS_PROXY None`), and `lab
+  doctor`'s `ocp_egress` probed public PyPI instead of the configured index. `setup` now writes
+  every setting the controller reads into its Deployment (`LAB_OCP_IMAGE` always, the resolved
+  one; `LAB_OCP_LAB_SPEC`, `LAB_OCP_STORAGE_CLASS`; `LAB_OCP_INDEX_URL`, `LAB_OCP_HTTPS_PROXY`,
+  `LAB_OCP_CHECKPOINT_TTL_DAYS` when set); a re-run updates them and removes one no longer set.
+  `LAB_OCP_CHECKPOINT_TTL_DAYS`, read only from the controller pod's env where nothing put it,
+  now takes effect from the laptop's settings, and `setup` refuses one that is not a number of
+  days >= 0. The guide also says that `--lab-wheel` covers only the controller: each job's
+  `uv sync` of a project pinning the lab via `git+https` needs GitHub egress, an index serving the
+  lab's wheel, or the wheel vendored in the project. **Upgrade note:** re-run `lab openshift
+  setup` on a cluster set up with a mirror, index or proxy.
 
 ## v0.13.0 — 2026-11-19
 

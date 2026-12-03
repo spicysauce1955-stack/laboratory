@@ -133,6 +133,12 @@ upgrade note.
   then. A segment Job the controller's client refuses to send now fails its job after four
   consecutive ticks with `end_reason` "cannot create the segment Job: the request was invalid:
   ..." (it used to retry as "no answer" until the job expired).
+  `lab openshift setup` writes the `LAB_OCP_*` settings the controller reads (`LAB_OCP_IMAGE`,
+  `LAB_OCP_LAB_SPEC`, `LAB_OCP_STORAGE_CLASS`, and `LAB_OCP_INDEX_URL` / `LAB_OCP_HTTPS_PROXY` /
+  `LAB_OCP_CHECKPOINT_TTL_DAYS` when set) into the controller's Deployment, which builds every job
+  pod from them: they take effect on the cluster only through setup, and a re-run removes one no
+  longer set. `setup` refuses (exit 2) a `LAB_OCP_CHECKPOINT_TTL_DAYS` that is not a number of
+  days >= 0.
 
   The console script's target changed from `lab.cli:app` to `lab.cli:main` (event-ledger work):
   `main()` wraps the typer `app` to record usage errors and crashes to the event ledger before
