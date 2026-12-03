@@ -187,13 +187,21 @@ agent-usable **MCP** interface + a CLI, live observability, and cost-bounded aut
   imports without the extra — `-m packaging` pins it), `src/lab/backends/openshift.py`. **A window
   close is enforced in layers, not all of them by the close:** the wrapper (stop file/SIGTERM/
   SIGKILL) and the Job's `activeDeadlineSeconds` stop a running segment by the close; the
-  controller's delete at close-grace may come a tick (30 s) late and the pod then gets its grace;
-  the pod's own deadline counts from pod start; a scheduled-but-not-running pod has only the
+  controller's delete at close-grace may come a tick (30 s) late -- plus up to 20 s of a tick's
+  shared release waits when many segments end at once -- and the pod then gets its grace; the
+  pod's own deadline counts from pod start; a scheduled-but-not-running pod has only the
   controller and the Job deadline. Live-verified with the controller at 0 replicas. `lab openshift
   gc` deletes only this project's (runs-dir hash) fetched jobs; a job's commands go to the
   context/API host recorded at submit. `gpu_release` is per segment (`in_progress` while a
-  cancelled pod is in its grace) and an unrecognised outcome reads `unknown`; `has_paid_
-  teardown`/`is_unbilled` keep these jobs out of paid-machine logic. **Pin `LAB_OCP_CONTEXT`**
+  cancelled pod is in its grace, or when a terminal read finds the controller's record still
+  holding its segment) and an unrecognised outcome reads `unknown`; `has_paid_teardown`/
+  `is_unbilled` keep these jobs out of paid-machine logic. A segment the cluster can never run
+  (labels/taints, a quota's hard limit, a LimitRange) fails after four ticks. **Everything setup is
+  given (image, index, proxy, lab spec, `LAB_OCP_POD_OVERRIDES`, `LAB_OCP_CA_BUNDLE_CONFIGMAP`) is
+  carried into the controller's env and from there into every job pod** -- the sandbox's open
+  internet hid that it once wasn't; live-test GPU, proxy and mirror paths explicitly. The dev lock
+  pins kubernetes-client 37 (pydantic-validated: quantities must be strings) and the extra is
+  bounded `<38`, because the controller's own install is unlocked. **Pin `LAB_OCP_CONTEXT`**
   (kubeconfig current-context is machine-global; operator commands print their target, R29). The
   controller must match the laptop's lab version (an older one silently drops `OcpJobSpec.env`,
   i.e. `LAB_SEED`). `lab reconcile`'s OpenShift pass proves ownership (`lab-runs-dir` label +
