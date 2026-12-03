@@ -32,3 +32,34 @@ def test_live_windows_exceed_the_minimum_slice() -> None:
     assert live.MIN_SLICE == min_slice
     assert live.WINDOW_1 >= timedelta(minutes=14) and live.WINDOW_1 > min_slice
     assert live.WINDOW_2 >= timedelta(minutes=12) and live.WINDOW_2 > min_slice
+
+
+def test_live_cleanup_waits_for_terminal_and_reports_only_this_runs_jobs() -> None:
+    """F20: the cleanup waits (one 120 s bound for all) for each submitted job to read terminal
+    on the controller before fetch + gc, and reports what gc left of *this run's* jobs only --
+    never another project's in the shared namespace."""
+    live = _live()
+    assert live.CLEANUP_WAIT_S <= 120
+    a, b = "20261203-101500-a1b2c3", "20261203-101600-b2c3d4"
+    reads = {a: ["running", "running", "cancelled"], b: ["running"] * 100}
+    clock = [0.0]
+
+    def sleep(s: float) -> None:
+        clock[0] += s
+
+    states = live.wait_terminal([a, b], 120.0, read=lambda j: reads[j].pop(0) if len(
+        reads[j]) > 1 else reads[j][0], clock=lambda: clock[0], sleep=sleep)
+    assert states == {a: "cancelled", b: "running"} and clock[0] == 120.0
+
+    other = "20261203-090000-0f0f0f"
+    out = {"deleted": [a], "failed": [], "freed_bytes": 1,
+           "other_projects": [{"job_id": other, "state": "succeeded", "project": "x"}],
+           "unattributed": [{"job_id": "20261203-080000-0e0e0e", "state": "failed"}],
+           "unfetched": []}
+    assert live.cleanup_problems(out, [a], {a: "cancelled"}) == {}
+    assert live.cleanup_problems(out, [a, b], states) == {
+        "not_deleted": [{"job_id": b, "state": "running"}]}
+    out["unfetched"] = [{"job_id": b, "state": "cancelled", "reason": "not fetched"}]
+    assert live.cleanup_problems(out, [a, b], states) == {"unfetched": out["unfetched"]}
+    assert live.cleanup_problems({"_raw": "boom", "_rc": 1}, [a], {}) == {
+        "gc": {"_raw": "boom", "_rc": 1}}

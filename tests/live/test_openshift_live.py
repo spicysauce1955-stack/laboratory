@@ -190,18 +190,62 @@ def project(own_the_namespace: None, tmp_path_factory: pytest.TempPathFactory) -
     finally:
         # F9: gc deletes only jobs provably this project's (runs-dir hash) whose outputs were
         # fetched, and this project's runs dir is a pytest tmp dir -- once it is gone no project
-        # can ever clean these jobs off the shared volume. So fetch them and gc from here.
+        # can ever clean these jobs off the shared volume. So fetch them and gc from here --
+        # once the controller reads them terminal (F20: a job cancelled a moment ago is still
+        # `running` there while its pod is in its grace, and gc then skips it as not finished).
         try:
+            states = wait_terminal(_submitted, CLEANUP_WAIT_S)
             for j in _submitted:
                 lab("fetch", j, check=False, timeout=600)
             out = lab("openshift", "gc", "--yes", check=False, timeout=900)
-            kept = {k: out.get(k) for k in ("unfetched", "other_projects", "unattributed",
-                                            "failed") if isinstance(out, dict) and out.get(k)}
-            if kept or not isinstance(out, dict) or "deleted" not in out:
-                print(f"[live] cleanup gc did not remove everything: {kept or out}")
+            problems = cleanup_problems(out, _submitted, states)
+            if problems:
+                print(f"[live] cleanup did not remove this run's jobs: {problems}")
         finally:
             _submitted.clear()
             _project.clear()
+
+
+#: How long cleanup waits, for all of this run's jobs together, for the controller to read them
+#: terminal before it fetches and gcs (F20).
+CLEANUP_WAIT_S = 120.0
+
+
+def wait_terminal(job_ids: list[str], within_s: float, *, read: Any = None,
+                  clock: Any = time.monotonic, sleep: Any = time.sleep,
+                  every: float = 5.0) -> dict[str, Any]:
+    """Each job's state once the controller reads it terminal, or the last one read when
+    ``within_s`` (one bound for all of them) runs out first."""
+    read = read or (lambda j: state(j).get("state"))
+    end = clock() + within_s
+    out: dict[str, Any] = {}
+    for j in job_ids:
+        while True:
+            out[j] = read(j)
+            if out[j] in TERMINAL or clock() >= end:
+                break
+            sleep(every)
+    return out
+
+
+def cleanup_problems(out: Any, job_ids: list[str], states: dict[str, Any]) -> dict[str, Any]:
+    """What gc left of *this run's* jobs, by gc's own key -- never another project's (a shared
+    namespace's other jobs are not this test's to report). A job of ours gc neither deleted nor
+    listed (not terminal on the controller yet) is ``not_deleted``, with its last state."""
+    if not isinstance(out, dict) or "deleted" not in out:
+        return {"gc": out}
+    mine = set(job_ids)
+    problems: dict[str, Any] = {}
+    named: set[str] = set(out.get("deleted") or [])
+    for key in ("unfetched", "failed", "other_projects", "unattributed"):
+        rows = [r for r in out.get(key) or [] if isinstance(r, dict) and r.get("job_id") in mine]
+        named |= {str(r["job_id"]) for r in rows}
+        if rows:
+            problems[key] = rows
+    left = [{"job_id": j, "state": states.get(j)} for j in job_ids if j not in named]
+    if left:
+        problems["not_deleted"] = left
+    return problems
 
 
 def set_window(start: datetime, end: datetime | None) -> None:
