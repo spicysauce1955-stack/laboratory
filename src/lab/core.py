@@ -848,9 +848,13 @@ class Lab:
             return
         from lab.doctor import format_report, preflight
 
-        # An OpenShift job has no cloud: its checks are the cluster's (login, schedule, GPUs).
+        # An OpenShift job has no cloud: its checks are the cluster's (login, schedule, GPUs) --
+        # on the context the submit will use, resolved once for both (final2 M9).
         where = "openshift" if self.backend.name == "openshift" else spec.resources.cloud
-        blocking = preflight(where, spec.resources, home=self.home, repo=self.repo)
+        pin = getattr(self.backend, "context_pin", None)
+        blocking = preflight(where, spec.resources, home=self.home, repo=self.repo,
+                             ocp_context=pin() if where == "openshift" and callable(pin)
+                             else None)
         if not blocking:
             return
         raise LabError(
@@ -3253,7 +3257,8 @@ class Lab:
         (``FileNotFoundError``), so an id neither the store nor the mirror knows still fails loudly
         instead of hanging until the deadline.
         """
-        from lab.openshift.client import OcpAuthError  # no kubernetes import; just the type
+        # no kubernetes import; just the types
+        from lab.openshift.client import OcpAuthError, OcpContextError
 
         deadline = time.monotonic() + timeout if timeout is not None else None
         pending = list(job_ids)
@@ -3273,18 +3278,23 @@ class Lab:
                 # finalizing write), so the extra manifest read the callback used to make is gone.
                 try:
                     m, mirrored = self._resolve_manifest(j, refresh=True)
-                except OcpAuthError as e:
-                    # An `oc login` token expiring mid-wait (Review Focus #5) is "no news yet",
+                except (OcpAuthError, OcpContextError) as e:
+                    # An `oc login` token expiring mid-wait (Review Focus #5) -- or a kubeconfig
+                    # that no longer reaches the job's cluster (final2 M3: it used to escape as a
+                    # traceback and exit 1, the "gave up on --timeout" code) -- is "no news yet",
                     # exactly like a mirror blip: the wait must neither exit early nor report a
                     # state it did not see. The job's recorded state stands (the refresh raised
                     # before writing anything), and the warning repeats at most every 10 min.
-                    events.note("wait.openshift_auth", job_id=j, error=str(e))
+                    auth = isinstance(e, OcpAuthError)
+                    events.note("wait.openshift_auth" if auth else "wait.openshift_context",
+                                job_id=j, error=str(e))
                     t = time.monotonic()
                     if t - auth_warned_at.get(j, -math.inf) >= _AUTH_WARN_EVERY_S:
                         auth_warned_at[j] = t
                         print(
                             f"[lab] {j}: {e} — still waiting; its state is refreshed again as "
-                            "soon as the cluster accepts the login",
+                            + ("soon as the cluster accepts the login" if auth else
+                               "soon as the kubeconfig reaches that cluster again"),
                             file=sys.stderr,  # stdout carries only JSON, which callers parse
                         )
                     m, mirrored = self.manifest(j), False

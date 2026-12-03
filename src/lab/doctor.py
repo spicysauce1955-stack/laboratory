@@ -828,6 +828,7 @@ def run_checks(
     quick: bool = False,
     use_cache: bool = True,
     repo: Path | None = None,
+    ocp_context: str | None = None,
 ) -> list[CheckResult]:
     """Run a cloud's preflight checks in order.
 
@@ -836,7 +837,8 @@ def run_checks(
     the automatic preflight usually costs no API calls at all. ``use_cache=False`` re-asks every
     check but still writes its fresh answers back, so the next cached run reads them. ``repo``
     is the project a job would ship (its ``uv.lock`` is what ``ocp_egress`` checks); ``None``
-    leaves those parts out.
+    leaves those parts out. ``ocp_context`` pins the OpenShift checks' kubeconfig context (the
+    one the submit will use: final2 M9); ``None`` resolves it as ``lab doctor`` always has.
     """
     key = cloud or "vast"
     checks = _checks_for(key)
@@ -848,8 +850,11 @@ def run_checks(
     # ``quick`` tells a check it is the submit's preflight: ``ocp_egress`` fails there only on
     # a definitive negative. A check names itself in ``NO_CACHE_CTX`` when this verdict, though
     # ``ok``/``warn``, must not be remembered (an indeterminate probe: the next run re-asks).
-    ctx: dict[str, Any] = {"quick": quick} if repo is None else {"quick": quick,
-                                                                 "repo": Path(repo)}
+    ctx: dict[str, Any] = {"quick": quick}
+    if repo is not None:
+        ctx["repo"] = Path(repo)
+    if ocp_context is not None:
+        ctx["ocp_context"] = ocp_context
     out: list[CheckResult] = []
     for name, fn in checks:
         if quick and name not in QUICK_CHECKS:
@@ -884,12 +889,13 @@ def blocking_failures(results: list[CheckResult]) -> list[CheckResult]:
 
 def preflight(
     cloud: str | None, resources: ResourceRequest, *, home: Path | None = None,
-    repo: Path | None = None,
+    repo: Path | None = None, ocp_context: str | None = None,
 ) -> list[CheckResult]:
     """The automatic pre-launch pass. Returns the findings that should block; [] means proceed."""
     if (cloud or "vast") == "local":
         return []
-    return blocking_failures(run_checks(cloud, resources, home=home, quick=True, repo=repo))
+    return blocking_failures(run_checks(cloud, resources, home=home, quick=True, repo=repo,
+                                        ocp_context=ocp_context))
 
 
 def doctor_view(cloud: str | None, results: list[CheckResult]) -> dict[str, Any]:

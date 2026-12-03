@@ -283,6 +283,8 @@ class OpenShiftBackend:
         self._factory = client_factory
         self._job_factory = job_client_factory
         self._client: ControllerClient | None = None
+        self._pin: str | None = None
+        self._pin_resolved = False
         self._job_clients: dict[JobTarget, ControllerClient] = {}
         self._said_defaults = False  # the GPU pod defaults are named once per backend (a sweep)
         self._refresh_quiet_until = 0.0  # monotonic: no release refresh before (_REFRESH_QUIET_S)
@@ -293,10 +295,26 @@ class OpenShiftBackend:
 
     # ------------------------------------------------------------ the client
 
+    def context_pin(self) -> str | None:
+        """The kubeconfig context this backend's submits go to (``LAB_OCP_CONTEXT``, else the
+        current one), resolved once and then kept: the submit's preflight is given the same
+        (:meth:`lab.core.Lab.preflight`), so a machine-global context switch in between cannot
+        check cluster A and submit to cluster B (final2 M9, R29). ``None`` when the kubeconfig
+        cannot be read (each then resolves for itself, and reports why)."""
+        if not self._pin_resolved:
+            self._pin = ocp_client.ocp_context() or ocp_client.current_context()
+            self._pin_resolved = True
+        return self._pin
+
     def _ctl(self) -> ControllerClient:
         if self._client is None:
-            factory = self._factory or ocp_client.default_client
-            self._client = factory()
+            pin = self.context_pin() if self._factory is None else None
+            if self._factory is not None:
+                self._client = self._factory()
+            elif pin is None:
+                self._client = ocp_client.default_client()  # it resolves (and reports) itself
+            else:
+                self._client = ocp_client.default_client(pin)
         return self._client
 
     @staticmethod

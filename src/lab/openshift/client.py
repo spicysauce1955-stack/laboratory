@@ -92,6 +92,12 @@ class OcpAuthError(LabError):
         super().__init__(detail if _LOGIN_HINT in detail else f"{detail} ({_LOGIN_HINT})")
 
 
+class OcpContextError(LabError):
+    """A job-scoped command refused because the kubeconfig no longer reaches the cluster the job
+    was submitted to (:func:`job_api`, R29/I3): a local configuration problem, fixable while a
+    ``lab wait`` waits -- never the job's news, never a timeout (final2 M3)."""
+
+
 def without_login_hint(message: str) -> str:
     """``message`` without the ``(log in again: oc login)`` an :class:`OcpAuthError` appends, for
     a caller that words the remedy itself."""
@@ -1219,14 +1225,16 @@ def _client_on(api: Any, context: str | None, namespace: str, kind: str) -> Cont
                             context=context, api_host=api_host(api))
 
 
-def default_client() -> ControllerClient:
-    """A client over the researcher's kubeconfig (``LAB_OCP_CONTEXT``, else the current one,
-    pinned by name) and namespace (``LAB_OCP_NAMESPACE``, else the context's), on the transport
-    ``LAB_OCP_TRANSPORT`` picks (default: port-forward). The controller token is read from its
-    Secret once per process and cached; it is never logged. It knows its ``context`` and
-    ``api_host``: a submit records them for the job's later commands (:func:`client_for_job`)."""
+def default_client(context: str | None = None) -> ControllerClient:
+    """A client over the researcher's kubeconfig (``context`` when given -- a context pinned
+    once for a whole command, so its preflight and its submit cannot split across a switch,
+    final2 M9 -- else ``LAB_OCP_CONTEXT``, else the current one, pinned by name) and namespace
+    (``LAB_OCP_NAMESPACE``, else the context's), on the transport ``LAB_OCP_TRANSPORT`` picks
+    (default: port-forward). The controller token is read from its Secret once per process and
+    cached; it is never logged. It knows its ``context`` and ``api_host``: a submit records them
+    for the job's later commands (:func:`client_for_job`)."""
     kind = transport_kind()  # a bad value fails before the kubeconfig is even read
-    context = ocp_context() or current_context()
+    context = context or ocp_context() or current_context()
     api = _api(context)
     return _client_on(api, context, ocp_namespace(context), kind)
 
@@ -1253,7 +1261,7 @@ def _kube_context_names() -> set[str]:
 def job_api(job_id: str, target: JobTarget) -> tuple[str, Any]:
     """``(context, ApiClient)`` for the cluster ``job_id`` was submitted to: the recorded
     context if it is still in the kubeconfig and still points at the recorded API host, else
-    ``LAB_OCP_CONTEXT`` if that one does. Anything else is refused (:class:`LabError`) before any
+    ``LAB_OCP_CONTEXT`` if that one does. Anything else is refused (:class:`OcpContextError`) before any
     call is made: a job-scoped command -- a cancel above all -- must never act on whatever
     cluster the machine-global current context points at now (R29/I3). With no host recorded
     the context alone is checked."""
@@ -1274,7 +1282,7 @@ def job_api(job_id: str, target: JobTarget) -> tuple[str, Any]:
             why.append(f"your kubeconfig context {ctx!r} now points at {host or 'an unknown host'}")
             continue
         return ctx, api
-    raise LabError(
+    raise OcpContextError(
         f"job {job_id} was submitted to {want or 'a cluster'} through kubeconfig context "
         f"{target.context!r}, namespace {target.namespace}; {'; '.join(why)} -- fix the "
         f"kubeconfig, or set LAB_OCP_CONTEXT to a context that points at "
@@ -1304,11 +1312,12 @@ class Conn(NamedTuple):
     host: str  # the API server's host[:port] (:func:`api_host`); never a token
 
 
-def connect() -> Conn:
+def connect(context: str | None = None) -> Conn:
     """The researcher's kubeconfig + namespace, without reading the controller token. The
-    context is pinned by name (:func:`current_context`), so ``lab doctor`` names the one it
-    checked even when ``LAB_OCP_CONTEXT`` is unset."""
-    context = ocp_context() or current_context()
+    context is ``context`` when given (pinned for the command: :func:`default_client`), else
+    pinned by name now (:func:`current_context`), so ``lab doctor`` names the one it checked
+    even when ``LAB_OCP_CONTEXT`` is unset."""
+    context = context or ocp_context() or current_context()
     api = _api(context)
     return Conn(api, ocp_namespace(context), context, api_host(api))
 

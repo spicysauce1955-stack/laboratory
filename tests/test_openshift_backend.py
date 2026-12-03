@@ -430,7 +430,7 @@ def test_submit_preflight_runs_the_openshift_checks_not_the_vast_ones(tmp_path, 
     seen: list[Any] = []
 
     def fake_preflight(cloud: str | None, res: ResourceRequest, *, home: Path | None = None,
-                       repo: Path | None = None):
+                       repo: Path | None = None, ocp_context: str | None = None):
         seen.append(cloud)
         return []
 
@@ -444,6 +444,43 @@ def test_submit_preflight_runs_the_openshift_checks_not_the_vast_ones(tmp_path, 
     _, res = resolve_backend_profile("openshift", ResourceRequest())
     lab.submit(JobSpec(command="python exp.py", resources=res))
     assert seen == ["openshift"]
+
+
+def test_preflight_and_submit_use_one_context_resolved_once(tmp_path, monkeypatch):
+    """final2 M9: with LAB_OCP_CONTEXT unset, preflight and submit each read the machine-global
+    current context -- a switch in between checked cluster A and submitted to cluster B. The
+    backend resolves it once; the preflight is given that context and the submit's client is
+    built on it, whatever the current context says by then."""
+    monkeypatch.delenv("LAB_OCP_CONTEXT", raising=False)
+    answers = iter(["ctx-a", "ctx-b", "ctx-b"])
+    monkeypatch.setattr(ocp_client, "current_context", lambda: next(answers))
+    seen: list[str | None] = []
+    monkeypatch.setattr("lab.doctor.preflight",
+                        lambda *a, ocp_context=None, **k: (seen.append(ocp_context), [])[1])
+    fake = FakeControllerClient()
+    built: list[str | None] = []
+    monkeypatch.setattr(ocp_client, "default_client",
+                        lambda context=None: (built.append(context), fake)[1])
+    repo = make_repo(tmp_path, {"exp.py": "print(1)\n"})
+    monkeypatch.chdir(repo)
+    home = repo / "runs"
+    lab = Lab(backend=OpenShiftBackend(home, repo), repo=repo, home=home)
+    _, res = resolve_backend_profile("openshift", ResourceRequest())
+    lab.submit(JobSpec(command="python exp.py", resources=res))
+    assert seen == ["ctx-a"] and built == ["ctx-a"]
+    monkeypatch.setenv("LAB_OCP_CONTEXT", "pinned")  # the setting wins, as it always has
+    assert OpenShiftBackend(home, repo).context_pin() == "pinned"
+
+
+def test_the_doctors_connection_uses_the_pinned_context(monkeypatch):
+    from lab.openshift import checks
+
+    asked: list[str | None] = []
+    monkeypatch.setattr(ocp_client, "connect",
+                        lambda context=None: (asked.append(context), "conn")[1])
+    assert checks._conn({"ocp_context": "ctx-a"}) == "conn"
+    assert checks._conn({}) == "conn"
+    assert asked == ["ctx-a", None]
 
 
 # ------------------------------------------------------------------ status
@@ -588,6 +625,26 @@ def test_wait_survives_auth_expiry(tmp_path, capsys):
     assert fake.calls.count("record") == 3
     err = capsys.readouterr().err
     assert err.count("oc login") == 1
+
+
+def test_wait_survives_a_kubeconfig_that_no_longer_reaches_the_jobs_cluster(tmp_path, capsys):
+    """final2 M3: the refusal of a job-scoped call whose recorded context is gone or repointed
+    (R29/I3) used to escape ``wait_summary`` -- a traceback and exit 1, the "gave up on
+    --timeout" code. It is "no news yet" now, like an expired login, said on stderr once per
+    10 minutes; the wait goes on and sees the job finish once the kubeconfig is fixed."""
+    store, fake, b = _seeded(tmp_path, _ocp_manifest(status=JobState.running))
+    _finished(fake, __lab_success=b"")
+    refusal = ocp_client.OcpContextError(
+        f"job {JID} was submitted to {HOST_A} through kubeconfig context 'ocp-a', namespace "
+        f"{NS}; your kubeconfig context 'ocp-a' now points at {HOST_B} -- fix the kubeconfig, "
+        f"or set LAB_OCP_CONTEXT to a context that points at {HOST_A}")
+    fake.errors["record"] = [refusal, refusal]
+    lab = Lab(backend=b, repo=tmp_path, home=tmp_path / "runs")
+    summary = lab.wait_summary([JID], interval=0.01, timeout=30)
+    assert summary["all_terminal"] and summary["jobs"][0]["state"] == "succeeded"
+    err = capsys.readouterr().err
+    assert err.count("now points at") == 1 and "kubeconfig reaches that cluster again" in err
+    assert isinstance(refusal, LabError)
 
 
 def test_cli_wait_survives_auth_expiry_and_exits_0(tmp_path, monkeypatch):
@@ -2018,7 +2075,7 @@ def test_the_job_target_check_that_guards_every_job_scoped_call(tmp_path, monkey
     else LAB_OCP_CONTEXT if that one does, else a refusal."""
     target = ocp_client.JobTarget("ocp-a", NS, HOST_A)
     _stub_kubeconfig(monkeypatch, {"ocp-a": HOST_B})
-    with pytest.raises(LabError, match="now points at"):
+    with pytest.raises(ocp_client.OcpContextError, match="now points at"):
         ocp_client.job_api(JID, target)
     _stub_kubeconfig(monkeypatch, {"ocp-a": HOST_A, "ocp-b": HOST_B}, current="ocp-b")
     ctx, api = ocp_client.job_api(JID, target)

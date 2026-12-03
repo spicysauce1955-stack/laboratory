@@ -152,6 +152,23 @@ def test_setup_refuses_without_rwx_storage_class() -> None:
     assert pvc["spec"]["storageClassName"] == "ocs-cephfs"
 
 
+def test_a_rerun_without_a_storage_class_keeps_the_existing_claims() -> None:
+    """final2 M12: the upgrade notes say "re-run setup" -- and a re-run without
+    ``--storage-class`` refused (exit 2) when the cluster default is not RWX, though lab-data
+    exists and is Bound. It takes the claim's own class now (which cannot change anyway)."""
+    bare = OcpSettings(namespace=NS, lab_spec="x")
+    ops = FakeAdminOps(default_sc=("gp3", "ebs.csi.aws.com"))
+    admin.setup(ops, bare.model_copy(update={"storage_class": "nfs-rwx"}), size="200Gi")
+    ops.pvc = {"storage_class": "nfs-rwx", "size": "200Gi"}  # made, and bound, by that setup
+    out = admin.setup(ops, bare, size="200Gi")
+    assert "warnings" not in out  # the claim matches what was rendered: nothing to say
+    assert "PersistentVolumeClaim/lab-data" in out["kept"]
+    assert deployment_env(ops)["LAB_OCP_STORAGE_CLASS"] == "nfs-rwx"
+    ops.pvc = None  # no claim yet (or it cannot be read): decided as a first setup is
+    with pytest.raises(LabError, match="--storage-class"):
+        admin.setup(FakeAdminOps(default_sc=("gp3", "ebs.csi.aws.com")), bare, size="200Gi")
+
+
 def test_setup_waits_for_health_then_reports_not_ready() -> None:
     ops = FakeAdminOps()
     clock = [0.0]
@@ -370,6 +387,14 @@ def test_window_set_lists_running_segments_that_keep_a_later_close(
     down = admin.set_window(ops, NS, ranges="20:00-02:00", tz="UTC", gpus="H100=4",
                             now=lambda: at, client=FakeListClient(None))
     assert down["segments_past_new_close"] is None  # unknown, never "none"
+    # final2 M1: a controller older than `active_close_at` cannot say -- unknown, not "none"
+    older = [{k: v for k, v in r.items() if k != "active_close_at"} for r in rows]
+    assert admin.set_window(ops, NS, ranges="20:00-02:00", tz="UTC", gpus="H100=4",
+                            now=lambda: at, client=FakeListClient(older)
+                            )["segments_past_new_close"] is None
+    assert admin.set_window(ops, NS, ranges="20:00-02:00", tz="UTC", gpus="H100=4",
+                            now=lambda: at, client=FakeListClient([])
+                            )["segments_past_new_close"] == []  # nothing listed: none
     assert "segments_past_new_close" not in admin.set_window(
         ops, NS, ranges="20:00-02:00", tz="UTC", gpus="H100=4", now=lambda: at)
 
@@ -1702,6 +1727,27 @@ def test_gc_never_deletes_another_projects_or_an_unattributed_job(tmp_path: Path
     assert out["other_projects"] == [{"job_id": JOB_D, "state": "succeeded", "project": "theirs",
                                       "runs_dir_hash": "ffffffffffffffff"}]
     assert out["unattributed"] == [{"job_id": JOB_E, "state": "failed"}]
+
+
+def test_gc_says_an_older_controller_is_why_nothing_is_attributed(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """final2 M2: a controller older than the ownership fields sends ``runs_dir_hash`` on no
+    row. Nothing is deleted (the safe direction), and the reason names the cause: its version,
+    not the jobs."""
+    store, c = _gc_rig(tmp_path)
+    c.rows = [{k: v for k, v in r.items() if k not in ("runs_dir_hash", "project")}
+              for r in c.rows]
+    out = admin.gc(c, store=store, yes=True, is_tty=lambda: False, confirm=lambda q: True)
+    assert c.deleted == [] and [u["job_id"] for u in out["unattributed"]] == [JOB_A, JOB_C]
+    assert {u["reason"] for u in out["unattributed"]} == {
+        "the controller predates ownership fields: re-run `lab openshift setup`"}
+    monkeypatch.setattr(cli, "_ocp_controller_client", lambda ns, ctx: c)
+    monkeypatch.setattr(cli, "_ocp_target", lambda ns: (None, NS))
+    monkeypatch.setattr(cli, "_ocp_cluster", lambda ctx: "")
+    monkeypatch.setattr(cli, "_ocp_job_store", lambda: store)
+    res = CliRunner().invoke(cli.app, ["openshift", "gc", "--yes"])
+    assert res.exit_code == 0
+    assert f"unattributed: {JOB_A} — the controller predates ownership fields" in res.stderr
 
 
 def test_gc_never_deletes_this_projects_unfetched_results(tmp_path: Path) -> None:

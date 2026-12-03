@@ -882,6 +882,23 @@ def test_quota_gpu_counts_used(world: World) -> None:
     assert r.status == "fail" and "at most 4 GPUs" in r.detail
 
 
+@pytest.mark.parametrize("key, res_kw, label", [
+    ("limits.cpu", {"cpus": 8}, "CPU"),
+    ("limits.memory", {"memory": "64GB"}, "memory"),
+])
+def test_quota_reads_a_limits_only_quota(world: World, key: str, res_kw: dict[str, Any],
+                                         label: str) -> None:
+    """final2 M4: a project template that sets only ``limits.cpu``/``limits.memory`` counts the
+    segment pod too (its requests equal its limits): over the hard limit fails, as for
+    ``requests.*``; within it, ok."""
+    world.quotas = [{"name": "limits-only", "hard": {key: "4" if label == "CPU" else "32Gi"},
+                     "used": {}}]
+    r = _run("ocp_quota", _res("H100:1", **res_kw))
+    assert r.status == "fail" and "quota limits-only allows at most" in r.detail, r.detail
+    assert label in r.detail
+    assert _run("ocp_quota", _res(None, cpus=1, memory="1GB")).status == "ok"
+
+
 def test_quota_fully_used_gpus_warn_and_the_submit_goes_ahead(world: World) -> None:
     """I1 (R32 revisited): hard 4, used 4 by other running jobs, request 1 -> WARN, so the
     preflight on submit does not refuse a job that only has to wait for a free GPU."""

@@ -310,6 +310,20 @@ with a **BREAKING** entry and an upgrade note.
   instance's log (the crash's), falling back to the current one's. A hand-edited
   `LAB_OCP_CHECKPOINT_TTL_DAYS` over the 3650-day cap is now clamped to 3650 by the controller
   (it used to fall back to 7: deleting checkpoints sooner than asked).
+- **Second final review, minors.** `window set`'s `segments_past_new_close` is `null` ("cannot
+  say"), not `[]`, against a controller older than `active_close_at` (M1). `lab openshift gc`
+  says why nothing is attributed when the controller sends no owner on any row: each
+  `unattributed` entry gains a `reason`, "the controller predates ownership fields: re-run `lab
+  openshift setup`" (M2). A job-scoped call refused because the kubeconfig no longer reaches the
+  job's cluster raises `OcpContextError` (a `LabError`), which `lab wait` treats like an expired
+  login -- no news, warned on stderr at most every 10 minutes -- instead of a traceback and exit 1,
+  the "gave up on `--timeout`" code (M3). `ocp_quota` reads `limits.cpu` / `limits.memory`
+  quotas too (a segment pod's requests equal its limits; a limits-only quota was never checked,
+  M4). A submit resolves its kubeconfig context once and gives the same one to its preflight
+  (`OpenShiftBackend.context_pin`; `lab.doctor.preflight`/`run_checks` gain `ocp_context`), so a
+  machine-global context switch in between cannot check one cluster and submit to another (M9).
+  `lab openshift setup` re-run without `--storage-class` takes the existing `lab-data` claim's
+  class instead of refusing when the cluster default is not ReadWriteMany (M12).
 
 ## v0.13.0 — 2026-11-19
 

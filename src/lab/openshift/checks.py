@@ -40,8 +40,10 @@ from lab.openshift.schedule import Schedule, schedule_from_configmap, usable_wit
 _LOW_FREE_FRACTION = 0.10
 POD_OVERRIDES_ENV = SETTINGS_ENV["pod_overrides"]
 _GPU_QUOTA_KEYS = ("requests.nvidia.com/gpu", "limits.nvidia.com/gpu")
-_CPU_QUOTA_KEYS = ("requests.cpu", "cpu")
-_MEM_QUOTA_KEYS = ("requests.memory", "memory")
+# A segment pod's requests equal its limits, so a quota on either counts it -- many project
+# templates set only ``limits.*`` (final2 M4: such a quota was never checked).
+_CPU_QUOTA_KEYS = ("requests.cpu", "cpu", "limits.cpu")
+_MEM_QUOTA_KEYS = ("requests.memory", "memory", "limits.memory")
 #: Object-count quotas a segment uses one of each of: (key, what it counts).
 _SLOT_QUOTA_KEYS = (("count/jobs.batch", "Job"), ("count/pods", "pod"), ("pods", "pod"))
 
@@ -50,7 +52,8 @@ _SLOT_QUOTA_KEYS = (("count/jobs.batch", "Job"), ("count/pods", "pod"), ("pods",
 def _conn(ctx: dict[str, Any]) -> ocp.Conn:
     conn = ctx.get("ocp_conn")
     if conn is None:
-        conn = ctx["ocp_conn"] = ocp.connect()
+        pin = ctx.get("ocp_context")  # the submit's own context (final2 M9)
+        conn = ctx["ocp_conn"] = ocp.connect() if pin is None else ocp.connect(context=pin)
     return conn
 
 

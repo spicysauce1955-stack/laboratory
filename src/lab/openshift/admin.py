@@ -90,8 +90,17 @@ def _label(obj: dict[str, Any]) -> str:
 
 
 def _storage_class(api: AdminOps, settings: OcpSettings) -> str:
+    """``--storage-class`` / ``LAB_OCP_STORAGE_CLASS``; else the existing ``lab-data`` claim's
+    own class (a re-run -- an upgrade -- needs no flag: a claim's class cannot change anyway,
+    final2 M12); else the cluster default, when its provisioner is known to be ReadWriteMany."""
     if settings.storage_class:
         return settings.storage_class
+    try:
+        existing = api.read_pvc("lab-data")
+    except KubeError:
+        existing = None  # unreadable: decided as for a first setup
+    if existing and existing.get("storage_class"):
+        return str(existing["storage_class"])
     unreadable: str | None = None
     found: tuple[str, str] | None = None
     try:
@@ -687,10 +696,14 @@ def set_window(
 
 def _segments_past(client: Any, sched: Schedule, t: datetime) -> list[dict[str, str]] | None:
     """Running segments whose fixed close is after ``sched``'s close as of ``t`` (now, when no
-    window is open). ``None`` when the controller cannot list them."""
+    window is open). ``None`` when the controller cannot list them -- or cannot say: a
+    controller older than ``active_close_at`` sends it on no row, and "none" then would be a
+    false all-clear (final2 M1)."""
     try:
         rows = client.list_jobs()
     except LabError:
+        return None
+    if rows and not any("active_close_at" in r for r in rows):
         return None
     iv = open_interval(sched, t)
     new_close = iv.close_at if iv is not None else t
@@ -847,6 +860,11 @@ def _unfetched_reason(store: JobStore, job_id: str) -> str | None:
     return None
 
 
+#: gc's ``reason`` for an unattributed job when the controller sends no owner on any row.
+OLD_CONTROLLER_OWNERSHIP = ("the controller predates ownership fields: re-run `lab openshift "
+                            "setup`")
+
+
 def gc(
     client: Any,
     *,
@@ -874,10 +892,15 @@ def gc(
     rows.sort(key=lambda r: str(r.get("job_id")))
     ours: list[dict[str, Any]] = []
     seen: dict[str, Any] = {"other_projects": [], "unattributed": [], "unfetched": []}
+    # No row carries the key at all: the controller predates ownership fields -- the cause is
+    # its version, not the jobs (final2 M2). Safe either way: unattributed is never deleted.
+    old_controller = bool(rows) and not any("runs_dir_hash" in r for r in rows)
     for r in rows:
         jid, owner = str(r.get("job_id")), r.get("runs_dir_hash")
         if not owner:
-            seen["unattributed"].append({"job_id": jid, "state": r["state"]})
+            seen["unattributed"].append(
+                {"job_id": jid, "state": r["state"], "reason": OLD_CONTROLLER_OWNERSHIP}
+                if old_controller else {"job_id": jid, "state": r["state"]})
         elif owner != mine:
             seen["other_projects"].append({"job_id": jid, "state": r["state"],
                                            "project": r.get("project") or "unknown",

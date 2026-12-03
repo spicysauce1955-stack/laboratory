@@ -120,6 +120,11 @@ upgrade note.
   `nodeAffinity`; setup refuses any other key and a malformed value (exit 2). The list may grow;
   it never takes a field that bounds a segment by the window's close. A controller older than
   the setting ignores it (its Deployment env carries it unread).
+  `lab openshift window set`'s `segments_past_new_close` is `null` (unknown) when the controller
+  sends `active_close_at` on no row (an older controller). `lab openshift gc`'s `unattributed`
+  entries may carry an additive `reason`. `lab.openshift.client.OcpContextError` (a `LabError`
+  subclass) is what a job-scoped command raises when the kubeconfig no longer reaches the job's
+  cluster; `lab wait` keeps waiting through it.
   A schedule the controller cannot read or parse is "unknown" on its HTTP API, never a 500: a
   job's record carries `next_window_at: null`, and `GET /v1/schedule` answers `schedule: null`
   with an additive `schedule_error` (masked, at most 300 characters; absent otherwise); `lab
