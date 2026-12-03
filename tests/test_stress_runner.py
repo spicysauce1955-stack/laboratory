@@ -66,7 +66,7 @@ class FakeWorld:
                  listing: dict[str, Any] | None = None,
                  records_fail: Callable[[], bool] | None = None,
                  window: dict[str, Any] | None = None, replace_rc: int = 0,
-                 scale_rc: int = 0) -> None:
+                 scale_rc: int = 0, submit_ok: Callable[[int], bool] | None = None) -> None:
         self.clock = clock
         self.calls: list[tuple[list[str], str | None]] = []
         self.timeouts: list[tuple[list[str], float | None]] = []
@@ -78,6 +78,8 @@ class FakeWorld:
         self.records_fail = records_fail  # the records exec fails while this says so
         self.window = window  # fixed drill windows: close, open2, caps, grace_s
         self.replace_rc, self.scale_rc, self.replicas = replace_rc, scale_rc, "1"
+        self.submit_ok = submit_ok  # the nth submit (0-based) is accepted while this says so
+        self.submit_calls = 0
         self._lock = threading.Lock()
 
     def __call__(self, cmd: list[str], *, env: dict[str, str] | None = None,
@@ -129,6 +131,8 @@ class FakeWorld:
         if args[:2] == ["delete", "configmap"]:
             self.schedule = None
             return ok(0, "")
+        if args[:2] == ["delete", "pod"]:
+            return ok(0, 'pod "lab-controller-5d9f-x2k" deleted\n')
         if args[:2] == ["get", "deploy/lab-controller"]:
             return ok(0, self.replicas)
         if args[0] == "scale":
@@ -162,6 +166,9 @@ class FakeWorld:
                 "schedule": {"tz": "UTC", "gpu_caps": {"H100": 2}, "grace_s": 600}}))
         if args[0] == "submit":
             with self._lock:
+                n, self.submit_calls = self.submit_calls, self.submit_calls + 1
+                if self.submit_ok is not None and not self.submit_ok(n):
+                    return ok(1, json.dumps({"error": "exceeded quota: count/configmaps"}))
                 job = f"20261203-18{len(self.submitted):04d}-{len(self.submitted):06x}"
                 self.submitted.append(job)
             self.records.append({"job_id": job, "state": "succeeded", "segments": 1,
@@ -369,9 +376,17 @@ def test_p2_from_samples() -> None:
     assert bad["measured"]["max_in_use"] == {"H100": 3}
     assert bad["measured"]["violations"] == 1
 
-    # A GPU pod the runner cannot attribute to a capped model is never assumed fine.
+    # A GPU pod whose model cannot be read from its spec is reported as unknown, not a breach:
+    # it is someone else's lab job (a teammate's submit mid-drill must not fail a release
+    # blocker). One whose model reads as uncapped is a breach (its cap is 0).
     stray = [pods_sample(T0, [pod(FOREIGN, gpus=1, model="?")])]
-    assert ocp_stress.p2_criterion(stray, {"H100": 2})["pass"] is False
+    odd = ocp_stress.p2_criterion(stray, {"H100": 2})
+    assert odd["pass"] is True and odd["measured"]["unknown_model_gpus_max"] == 1
+    assert odd["measured"]["samples_with_unknown_model"] == 1
+    uncapped = [pods_sample(T0, [pod(FOREIGN, gpus=1, model="A100")])]
+    assert ocp_stress.p2_criterion(uncapped, {"H100": 2})["pass"] is False
+    # ...and an unknown one alone does not exercise a drill's P2.
+    assert ocp_stress.p2_criterion(stray, {"H100": 2}, require_gpu=True)["pass"] is False
     assert ocp_stress.p2_criterion([], {"H100": 2})["pass"] is False, "no samples, no pass"
     # A drill whose samples never saw a GPU in use did not exercise P2 (I4).
     idle = [pods_sample(T0, [pod(a, gpus=0)])]
@@ -379,6 +394,53 @@ def test_p2_from_samples() -> None:
     vacuous = ocp_stress.p2_criterion(idle, {"H100": 2}, require_gpu=True)
     assert vacuous["pass"] is False and "not_exercised" in vacuous["measured"]
     assert ocp_stress.p2_criterion(under, {"H100": 2}, require_gpu=True)["pass"] is True
+
+
+def gpu_pod(job: str, *, products: list[str] | None = None, selector: str | None = None,
+            gpus: int = 1, phase: str = "Running") -> dict[str, Any]:
+    """A lab GPU pod as `kubectl get pods -o json` lists it."""
+    spec: dict[str, Any] = {"containers": [{"resources": {"requests": {"nvidia.com/gpu": str(gpus)}}}]}
+    if products is not None:
+        spec["affinity"] = {"nodeAffinity": {"requiredDuringSchedulingIgnoredDuringExecution": {
+            "nodeSelectorTerms": [{"matchExpressions": [
+                {"key": "nvidia.com/gpu.product", "operator": "In", "values": products}]}]}}}
+    if selector is not None:
+        spec["nodeSelector"] = {"nvidia.com/gpu.product": selector}
+    return {"kind": "Pod", "metadata": {"labels": {
+        "app.kubernetes.io/managed-by": "laboratory", "lab-job-id": job, "lab-segment": "1"}},
+        "spec": spec, "status": {"phase": phase}}
+
+
+def test_p2_reads_every_gpu_pods_model_from_its_spec() -> None:
+    """P2: other people's lab GPU pods used to count as model `?` -- a breach. Each is read from
+    its node affinity or nodeSelector as the controller made it (tests/fakes/ocp_sim.py's
+    _gpu_of): a family's products, a raw label, or values one of this runner's own pods with a
+    known model carries (an override's); only what none of these reads is unknown."""
+    from lab.openshift.gpus import FAMILY_PRODUCTS
+
+    mine, a, b, c, d = ("20261203-170000-aaaaaa", "20261203-170001-bbbbbb",
+                        "20261203-170002-cccccc", "20261203-170003-dddddd", FOREIGN)
+    custom = ["NVIDIA-H100-80GB-HBM3-SHARED"]
+    view = ocp_stress.reduce_objects([
+        gpu_pod(mine, products=custom),
+        gpu_pod(a, products=list(FAMILY_PRODUCTS["H100"])),
+        gpu_pod(b, selector="NVIDIA-RTX-A6000"),
+        gpu_pod(c, products=custom),
+        gpu_pod(d)], {mine: "H100"})
+    assert [p["model"] for p in view["pods"]] == ["H100", "H100", "NVIDIA-RTX-A6000", "H100", "?"]
+    sample = {"kind": "pods", "t": T0.isoformat(), **view}
+    crit = ocp_stress.p2_criterion([sample], {"H100": 3, "NVIDIA-RTX-A6000": 1})
+    assert crit["pass"] is True and crit["measured"]["max_in_use"] == {
+        "H100": 3, "NVIDIA-RTX-A6000": 1}
+    assert crit["measured"]["unknown_model_gpus_max"] == 1
+    # A teammate's H100 pod counts under H100: over the cap is still a breach.
+    assert ocp_stress.p2_criterion([sample], {"H100": 2, "NVIDIA-RTX-A6000": 1})["pass"] is False
+
+
+def test_runner_family_table_is_lab_s() -> None:
+    from lab.openshift.gpus import FAMILY_PRODUCTS
+
+    assert ocp_stress.FAMILY_PRODUCTS == FAMILY_PRODUCTS
 
 
 def test_report_has_no_hosts(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -1127,3 +1189,127 @@ def test_signal_mid_scale_back_ends_the_run_after_it(scale_rc: int, tmp_path: Pa
     ids = {c["id"]: c["pass"] for c in summary["criteria"]}
     assert ids["controller_restored"] is (not scale_rc) and ids["completed"] is False
     assert (tmp_path / ocp_stress.CONTROLLER_PENDING).exists() is bool(scale_rc)
+
+
+# ---------------------------------------------------------------- final fix wave: criteria
+
+
+def test_s3_job_count_scales_with_soak_hours(tmp_path: Path) -> None:
+    """FI-3 (R20): 20 jobs filled 6 h of windows; at 3 h they outran the capacity. The count is
+    round(20 x hours / 6) in S3_MIX's proportions, every kind at least once."""
+    from collections import Counter
+
+    assert Counter(ocp_stress.s3_kinds(6)) == {"counter": 8, "ckpt_speed": 4, "ignore_term": 2,
+                                               "oom": 2, "many_metrics": 2, "exit1": 2}
+    assert Counter(ocp_stress.s3_kinds(3)) == {"counter": 4, "ckpt_speed": 2, "ignore_term": 1,
+                                               "oom": 1, "many_metrics": 1, "exit1": 1}
+    assert set(Counter(ocp_stress.s3_kinds(0.5)).values()) == {1}
+    assert set(ocp_stress.s3_kinds(0.5)) == {k for k, _ in ocp_stress.S3_MIX}
+    clock = Clock()
+    project(tmp_path)
+    world = FakeWorld(clock, schedule=SCHEDULE)
+    run_main(["--context", "ctx", "--out", str(tmp_path), "--manage-schedule", "--soak-hours",
+              "3", "s3-chaos-soak"], world, clock)
+    assert len(world.submitted) == 10
+    summary = json.loads((tmp_path / "s3-chaos-soak" / "summary.json").read_text())
+    ids = {c["id"]: c["pass"] for c in summary["criteria"]}
+    assert ids["S3-submits"] is True and ids["all_jobs_finished"] is True
+
+
+def test_s3_judges_ended_jobs_and_fails_on_unfinished(tmp_path: Path) -> None:
+    """FI-3 (R20): a job the cleanup had to cancel at the soak's end is a capacity shortfall:
+    P3 leaves it out (it did not end in a wrong state), and `all_jobs_finished` FAILs on it."""
+    clock = Clock()
+    ended, left = "20261203-170000-aaaaaa", "20261203-170001-bbbbbb"
+    world = FakeWorld(clock, records=[
+        {"job_id": ended, "state": "succeeded", "segments": 1, "end_reason": None,
+         "gpu_release": [{"segment": 1, "outcome": "confirmed"}]},
+        {"job_id": left, "state": "paused", "segments": 2, "end_reason": None,
+         "gpu_release": [{"segment": 1, "outcome": "confirmed"}]}])
+    cx = make_cx(tmp_path, world, clock, "s3-chaos-soak")
+    cx.jobs = {ended: {"kind": "counter", "model": None, "order": 0},
+               left: {"kind": "oom", "model": None, "order": 1}}
+    ocp_stress.cleanup(cx, quick=False)
+    assert [c[5] for c, _ in world.calls if c[4:5] == ["cancel"]] == [left]
+    p3, finished = ocp_stress.ended_criteria(cx, ocp_stress.S3_EXPECT, frozenset())
+    assert p3["id"] == "P3" and p3["pass"] is True and p3["measured"]["jobs"] == 1
+    assert finished["id"] == "all_jobs_finished" and finished["pass"] is False
+    assert finished["measured"]["unfinished_ids"] == [left]
+    # Records that cannot be read at the end: nothing is left out, and the count is unknown.
+    blind = FakeWorld(clock, records_fail=lambda: True)
+    cx2 = make_cx(tmp_path / "b", blind, clock, "s3-chaos-soak")
+    cx2.jobs = dict(cx.jobs)
+    ocp_stress.cleanup(cx2, quick=False)
+    p3b, finished_b = ocp_stress.ended_criteria(cx2, ocp_stress.S3_EXPECT, frozenset())
+    assert p3b["measured"]["jobs"] == 2 and finished_b["pass"] is False
+    assert finished_b["measured"]["unfinished"] is None
+
+
+@pytest.mark.parametrize("scenario", ["s2-open-storm", "s3-chaos-soak"])
+def test_storm_and_soak_need_every_submit_accepted(scenario: str, tmp_path: Path) -> None:
+    """m-5.2: 10 accepted jobs out of 60 is not the storm S2 is judged as (nor S3's mix)."""
+    clock = Clock()
+    project(tmp_path)
+    world = FakeWorld(clock, schedule=SCHEDULE, submit_ok=lambda n: n % 6 == 0)
+    run_main(["--context", "ctx", "--out", str(tmp_path), "--manage-schedule", scenario],
+             world, clock)
+    summary = json.loads((tmp_path / scenario / "summary.json").read_text())
+    [sub] = [c for c in summary["criteria"] if c["id"].endswith("-submits")]
+    assert sub["id"] == ("S2-submits" if scenario == "s2-open-storm" else "S3-submits")
+    assert sub["pass"] is False and sub["measured"]["failed"] > 0
+    assert sub["measured"]["errors"] == ["exceeded quota: count/configmaps"]
+    if scenario == "s2-open-storm":
+        assert sub["measured"]["accepted"] == 10
+
+
+class WaitWorld(FakeWorld):
+    """S4's `lab wait`s block until the controller pod is deleted (a tunnel broken mid-wait),
+    and may leave a job out of their view."""
+
+    def __init__(self, clock: Clock, *, omit: bool = False, **kw: Any) -> None:
+        super().__init__(clock, **kw)
+        self.deleted = threading.Event()
+        self.omit = omit
+
+    def kubectl(self, args: list[str], stdin: str | None) -> Any:
+        if args[:2] == ["delete", "pod"]:
+            self.deleted.set()
+        return super().kubectl(args, stdin)
+
+    def lab(self, args: list[str]) -> Any:
+        if args[0] == "wait" and "1200" in args:
+            assert self.deleted.wait(timeout=20), "the controller pod was never deleted"
+            ids = [a for a in args[1:] if a[:8].isdigit()][: -1 if self.omit else None]
+            return ocp_stress.Result(0, json.dumps({
+                "all_terminal": True, "failed_fast": False, "pending": [], "teardown_leaks": [],
+                "teardown_unknown": [], "jobs": [{"job_id": j, "state": "succeeded"} for j in ids]}))
+        return super().lab(args)
+
+
+def s4(out: Path, world: FakeWorld) -> dict[str, Any]:
+    """One S4 run in its own --out (two runs of a scenario in one second would share the
+    ``.prev-<time>`` name its earlier output is kept under)."""
+    project(out)
+    clock = Clock()
+    run_main(["--context", "ctx", "--out", str(out), "--manage-schedule",
+              "s4-laptop-concurrency"], world, clock)
+    summary = json.loads((out / "s4-laptop-concurrency" / "summary.json").read_text())
+    return {c["id"]: c for c in summary["criteria"]}
+
+
+def test_s4_must_break_a_tunnel_and_see_every_job(tmp_path: Path) -> None:
+    """S4: the tunnel break is the point -- waits that ended before the controller pod's delete
+    did not exercise it, a FAIL as P2's `require_gpu` is (it used to be only a note). And every
+    wait must report every accepted job (m-5.2), not merely agree with the others."""
+    good = s4(tmp_path / "a", WaitWorld(Clock(), schedule=SCHEDULE))
+    assert good["S4-tunnels-broken"]["pass"] is True, good["S4-tunnels-broken"]
+    assert good["S4-tunnels-broken"]["measured"]["waits_running_at_delete"] == 4
+    assert good["S4-waits-agree"]["pass"] is True, good["S4-waits-agree"]
+
+    instant = s4(tmp_path / "b", FakeWorld(Clock(), schedule=SCHEDULE))
+    assert instant["S4-tunnels-broken"]["pass"] is False  # (a wait may still be returning)
+    assert instant["S4-tunnels-broken"]["measured"]["waits_running_at_delete"] < 4
+
+    short = s4(tmp_path / "c", WaitWorld(Clock(), schedule=SCHEDULE, omit=True))
+    assert short["S4-waits-agree"]["pass"] is False, "four views that agree but miss a job"
+    assert short["S4-waits-agree"]["measured"]["views_missing_jobs"] == 4

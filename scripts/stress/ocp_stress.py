@@ -352,6 +352,56 @@ def _at(line: dict[str, Any]) -> datetime:
 # ---------------------------------------------------------------- sampling (pure)
 
 
+#: lab.openshift.gpus.FAMILY_PRODUCTS, copied (the runner is stdlib only; a test pins that they
+#: agree): a GPU pod's model is the family whose ``nvidia.com/gpu.product`` values it may run on.
+FAMILY_PRODUCTS: dict[str, tuple[str, ...]] = {
+    "H100": ("NVIDIA-H100-80GB-HBM3", "NVIDIA-H100-PCIe", "NVIDIA-H100-SXM5-80GB"),
+    "H100-NVL": ("NVIDIA-H100-NVL",),
+    "H200": ("NVIDIA-H200", "NVIDIA-H200-141GB"),
+    "A100": ("NVIDIA-A100-SXM4-40GB", "NVIDIA-A100-PCIE-40GB"),
+    "A100-80GB": ("NVIDIA-A100-SXM4-80GB", "NVIDIA-A100-80GB-PCIe"),
+    "L40S": ("NVIDIA-L40S",),
+    "L4": ("NVIDIA-L4",),
+    "A10": ("NVIDIA-A10", "NVIDIA-A10G"),
+    "T4": ("Tesla-T4", "NVIDIA-T4"),
+}
+PRODUCT_LABEL = "nvidia.com/gpu.product"
+#: The model of a lab GPU pod whose spec says nothing readable about it.
+UNKNOWN_MODEL = "?"
+
+
+def pod_products(pod: dict[str, Any]) -> frozenset[str]:
+    """The ``nvidia.com/gpu.product`` values a pod may run on: its nodeSelector's, and the
+    ``In`` values of its required node affinity (the controller's, or an override's)."""
+    spec = pod.get("spec") or {}
+    out: set[str] = set()
+    sel = (spec.get("nodeSelector") or {}).get(PRODUCT_LABEL)
+    if isinstance(sel, str) and sel:
+        out.add(sel)
+    aff = (((spec.get("affinity") or {}).get("nodeAffinity") or {})
+           .get("requiredDuringSchedulingIgnoredDuringExecution") or {})
+    for term in aff.get("nodeSelectorTerms") or []:
+        for e in (term or {}).get("matchExpressions") or []:
+            if e.get("key") == PRODUCT_LABEL and e.get("operator") == "In":
+                out.update(str(v) for v in e.get("values") or [])
+    return frozenset(out)
+
+
+def model_of(products: frozenset[str], learned: Mapping[frozenset[str], str]) -> str:
+    """A GPU pod's cap key from its products, as tests/fakes/ocp_sim.py's ``_gpu_of`` reads it:
+    the model one of this runner's own pods with the same products has (``learned``: covers an
+    override's own values), else the family whose products they are, else a single raw label
+    upper-cased (``--gpus`` keys a raw label's cap so), else unknown."""
+    if products in learned:
+        return learned[products]
+    for family, ps in FAMILY_PRODUCTS.items():
+        if products == frozenset(ps):
+            return family
+    if len(products) == 1:
+        return next(iter(products)).strip().upper()
+    return UNKNOWN_MODEL
+
+
 def _gpus(pod: dict[str, Any]) -> int:
     n = 0
     for c in (pod.get("spec") or {}).get("containers") or []:
@@ -375,10 +425,16 @@ def _delete_requested(meta: dict[str, Any]) -> str | None:
 def reduce_objects(items: list[dict[str, Any]], models: dict[str, str]) -> dict[str, Any]:
     """A ``kubectl get pods,jobs -l <lab>`` listing, reduced to what the criteria need -- no
     names, nodes, IPs or namespaces. ``models`` maps this runner's GPU jobs to their cap key;
-    any other GPU pod's model is ``?``."""
+    every other GPU pod's model is read from its spec (:func:`model_of`), ``?`` only when it
+    cannot be."""
     pods: list[dict[str, Any]] = []
     jobs: list[dict[str, Any]] = []
     ctrl: list[dict[str, Any]] = []
+    learned: dict[frozenset[str], str] = {}
+    for it in items:
+        jid = ((it.get("metadata") or {}).get("labels") or {}).get("lab-job-id")
+        if it.get("kind") == "Pod" and jid in models and (prods := pod_products(it)):
+            learned[prods] = models[jid]
     for it in items:
         meta = it.get("metadata") or {}
         labels = meta.get("labels") or {}
@@ -393,7 +449,8 @@ def reduce_objects(items: list[dict[str, Any]], models: dict[str, str]) -> dict[
         elif it.get("kind") == "Pod":
             g = _gpus(it)
             pods.append({"job": jid, "seg": seg, "phase": status.get("phase"), "gpus": g,
-                         "model": models.get(jid or "", "?") if g else None,
+                         "model": (models.get(jid or "") or model_of(pod_products(it), learned))
+                         if g else None,
                          "deleting": bool(meta.get("deletionTimestamp"))})
         elif it.get("kind") == "Job":
             done = any(c.get("type") in ("Complete", "Failed") and c.get("status") == "True"
@@ -519,23 +576,30 @@ def p1_criterion(samples: list[dict[str, Any]], closes: Sequence[tuple[datetime,
 
 def p2_criterion(samples: list[dict[str, Any]], caps: dict[str, int], *,
                  require_gpu: bool = False) -> dict[str, Any]:
-    """P2: the GPUs of live lab pods, per model, never above the model's cap in any sample; a GPU
-    pod of no capped model (``?``) is a violation, and no samples is no pass. ``require_gpu``
-    (the drills): no sample with a GPU in use is "not exercised", a FAIL -- a GPU count read as 0
-    must not pass a release blocker."""
+    """P2: the GPUs of live lab pods, per model, never above the model's cap in any sample (a
+    model with no cap has 0); no samples is no pass. A GPU pod whose model cannot be read from
+    its spec (``?``: someone else's job, with an override this runner cannot see) is reported
+    as unknown, not counted as a breach -- a teammate's submit mid-drill must not fail a release
+    blocker. ``require_gpu`` (the drills): no sample with a known GPU in use is "not exercised",
+    a FAIL -- a GPU count read as 0 must not pass a release blocker."""
     caps_u = {k.upper(): int(v) for k, v in caps.items()}
     pods = [s for s in samples if s.get("kind") == "pods"]
     peak: dict[str, int] = {}
-    bad, first, used = 0, None, 0
+    bad, first, used, unknown_max, unknown_samples = 0, None, 0, 0, 0
     for s in pods:
         use: dict[str, int] = {}
+        unknown = 0
         for p in s.get("pods") or []:
             if _holding(p) and p.get("gpus"):
-                m = str(p.get("model") or "?").upper()
-                use[m] = use.get(m, 0) + int(p["gpus"])
+                m = str(p.get("model") or UNKNOWN_MODEL).upper()
+                if m == UNKNOWN_MODEL:
+                    unknown += int(p["gpus"])
+                else:
+                    use[m] = use.get(m, 0) + int(p["gpus"])
         for m, n in use.items():
             peak[m] = max(peak.get(m, 0), n)
         used += bool(use)
+        unknown_max, unknown_samples = max(unknown_max, unknown), unknown_samples + bool(unknown)
         if any(n > caps_u.get(m, 0) for m, n in use.items()):
             bad += 1
             first = first or {"t": s.get("t"), "in_use": use}
@@ -543,6 +607,8 @@ def p2_criterion(samples: list[dict[str, Any]], caps: dict[str, int], *,
     return criterion("P2", bool(pods) and bad == 0 and exercised,
                      {"samples": len(pods), "samples_with_gpus": used, "max_in_use": peak,
                       "violations": bad, "first_violation": first,
+                      "unknown_model_gpus_max": unknown_max,
+                      "samples_with_unknown_model": unknown_samples,
                       **({} if exercised else {"not_exercised": "no sample saw a GPU in use"})},
                      {"caps": caps_u, "gpus_seen": require_gpu})
 
@@ -651,6 +717,17 @@ def outcome_ok(o: dict[str, Any]) -> bool:
     if o.get("reason_has") and o["reason_has"].lower() not in (o.get("end_reason") or "").lower():
         return False
     return o.get("resume") is None or bool(o["resume"]["ok"])
+
+
+def submits_criterion(cid: str, results: Sequence[Submitted], want: int) -> dict[str, Any]:
+    """Every submit of the scenario's workload accepted (m-5.2): a storm of 10 jobs out of 60 is
+    not the storm the scenario is judged as."""
+    accepted = sum(1 for x in results if x.job)
+    errors = sorted({x.error or f"rc {x.rc}" for x in results if not x.job})
+    return criterion(cid, len(results) == want and accepted == want,
+                     {"accepted": accepted, "failed": len(results) - accepted,
+                      "errors": errors[:5]},
+                     f"all {want} submits accepted: the workload judged is the one planned")
 
 
 def p3_criterion(outcomes: list[dict[str, Any]]) -> dict[str, Any]:
@@ -823,6 +900,9 @@ class Ctx:
         #: written -- an aborted or refused run's carries the error and fails (exit 1, 3 or 130;
         #: 4 if a restore failed). Refused before this, a run writes nothing.
         self.acted = False
+        #: This run's jobs not terminal when the cleanup read their records, so it cancelled
+        #: them; None while unknown (not cleaned up yet, or the records were unreadable).
+        self.unfinished: list[str] | None = None
         #: Drills: the caps P2 is judged against (an aborted drill is still judged on them).
         self.caps: dict[str, int] | None = None
         self.p1_lateness = True
@@ -1311,12 +1391,15 @@ def cleanup(cx: Ctx, *, quick: bool) -> None:
     ids = list(cx.jobs)
     orphans = sorted(cx.created_since_start() - set(ids))  # submits we never heard back from
     if not ids and not orphans:
+        cx.unfinished = []
         return
-    try:
-        recs = cx.records()
+    read = True
+    try:  # interrupted, one try: the cancels must not wait behind retries
+        recs = cx.records() if quick else retrying(cx, "reading the job records", cx.records)
     except (ClusterError, ValueError, IndexError):
-        recs = {}
+        recs, read = {}, False
     live = [j for j in [*ids, *orphans] if (recs.get(j) or {}).get("state") not in TERMINAL]
+    cx.unfinished = [j for j in live if j in cx.jobs] if read else None
     if orphans:
         cx.notes["orphan_submits"] = orphans
     cx.notes["cancelled_by_cleanup"] = len(live)
@@ -1519,17 +1602,22 @@ def resume_check(cx: Ctx, job: str, need: int) -> dict[str, Any]:
             "saved": [s["saved"] for s in segs]}
 
 
-def delete_controller(cx: Ctx) -> None:
+def delete_controller(cx: Ctx) -> tuple[int, int]:
+    """Delete the controller's pod(s): (kubectl's rc, the pods it says it deleted)."""
     r = cx.kubectl("delete", "pod", "-l", "app=lab-controller", "--wait=false")
     n = r.out.count(" deleted") if r.rc == 0 else 0
     cx.planned_restarts += n
     cx.sink.write("chaos", action="delete_controller_pod", rc=r.rc, pods=n)
+    return r.rc, n
 
 
 def outcomes(cx: Ctx, expect: Mapping[str, tuple[tuple[str, ...], str | None]],
-             resume_kinds: frozenset[str] = frozenset()) -> list[dict[str, Any]]:
+             resume_kinds: frozenset[str] = frozenset(),
+             skip: frozenset[str] | set[str] = frozenset()) -> list[dict[str, Any]]:
     out = []
     for j, info in cx.jobs.items():
+        if j in skip:
+            continue
         states, reason = expect[info["kind"]]
         rec = cx.final_records.get(j) or {}
         o: dict[str, Any] = {"job": j, "kind": info["kind"],
@@ -1541,6 +1629,23 @@ def outcomes(cx: Ctx, expect: Mapping[str, tuple[tuple[str, ...], str | None]],
             o["resume"] = resume_check(cx, j, 1)
         out.append(o)
     return out
+
+
+def ended_criteria(cx: Ctx, expect: Mapping[str, tuple[tuple[str, ...], str | None]],
+                   resume_kinds: frozenset[str] = frozenset()) -> list[dict[str, Any]]:
+    """P3 over the jobs that ended on their own, and ``all_jobs_finished`` (R20): FAIL for any
+    job still running or queued at the end, which the cleanup cancelled -- a capacity shortfall,
+    reported as one, never read as a wrong outcome in P3. Records unreadable at the end: every
+    job is judged, and all_jobs_finished FAILs as unknown."""
+    left = cx.unfinished
+    judged = outcomes(cx, expect, resume_kinds, skip=set(left or ()))
+    return [p3_criterion(judged), criterion(
+        "all_jobs_finished", left == [],
+        {"jobs": len(cx.jobs), "ended": len(judged),
+         "unfinished": None if left is None else len(left), "unfinished_ids": (left or [])[:20],
+         **({"error": "the job records were unreadable at the end"} if left is None else {})},
+        "every job ended on its own by the end (one that did not is a capacity shortfall: "
+        "cancelled by the cleanup, left out of P3)")]
 
 
 def counter_cmd(n: int) -> str:
@@ -1655,7 +1760,7 @@ def s2_open_storm(cx: Ctx) -> int:
     ensure_project(cx, torch=False)
     with session(cx, manage=True):
         set_window(cx, None, S2_GRACE_S)
-        submit_many(cx, [Sub("counter", counter_cmd(S2_COUNT_TO))] * S2_JOBS, parallel=8)
+        res = submit_many(cx, [Sub("counter", counter_cmd(S2_COUNT_TO))] * S2_JOBS, parallel=8)
         o1 = minute_ceil(cx.now() + timedelta(minutes=1))
         c1 = o1 + timedelta(minutes=20)
         o2, c2 = c1 + timedelta(minutes=3), c1 + timedelta(minutes=16)
@@ -1671,14 +1776,16 @@ def s2_open_storm(cx: Ctx) -> int:
     for j in cx.jobs:
         cx.jobs[j]["kind"] = "ran" if j in ran else "never"
     storm = cx.sink.of("health", o1, c1 + timedelta(seconds=60))
-    return cx.finish([p1_criterion(cx.sink.lines, cx.closes),
+    return cx.finish([submits_criterion("S2-submits", res, S2_JOBS),
+                      p1_criterion(cx.sink.lines, cx.closes),
                       p5_criterion(storm, cx.sink.of("pods", o1, c1 + timedelta(seconds=60)),
                                    cx.planned_restarts),
                       p3_criterion(outcomes(cx, expect, frozenset({"ran"}))),
                       p4_criterion(cx.final_records, list(cx.jobs))])
 
 
-S3_JOBS, S3_WINDOW_MIN, S3_EVERY_MIN, S3_GRACE_S = 20, 25, 40, 120
+#: S3's jobs per 6 h of soak (R20: the count scales with --soak-hours, :func:`s3_kinds`).
+S3_JOBS_PER_6H, S3_WINDOW_MIN, S3_EVERY_MIN, S3_GRACE_S = 20, 25, 40, 120
 S3_MIX = (("counter", 0.4), ("ckpt_speed", 0.2), ("ignore_term", 0.1), ("oom", 0.1),
           ("many_metrics", 0.1), ("exit1", 0.1))
 S3_CMD = {"counter": counter_cmd(1500),
@@ -1695,16 +1802,24 @@ S3_EXPECT: dict[str, tuple[tuple[str, ...], str | None]] = {
     "exit1": (("failed",), None), "ignore_term": (("failed",), "no checkpoint")}
 
 
+def s3_kinds(hours: float) -> list[str]:
+    """S3's workload for a soak of ``hours``: round(20 x hours / 6) jobs in S3_MIX's proportions,
+    every kind at least once (R20). 20 jobs fill 6 h of windows; at 3 h they outran the 3-CPU
+    quota's capacity, and the cleanup's cancels at the end read as wrong outcomes."""
+    n = round(S3_JOBS_PER_6H * hours / 6)
+    return [k for k, share in S3_MIX for _ in range(max(1, round(n * share)))]
+
+
 def s3_chaos_soak(cx: Ctx) -> int:
     """S3: windows of 25 min every 40 min (grace 120 s) for --soak-hours, a mixed workload, and
     the controller pod deleted every 45 +- 15 min, twice just before a close - grace."""
     ensure_project(cx, torch=False)
     rng = random.Random(cx.args.seed)
-    kinds = [k for k, share in S3_MIX for _ in range(round(S3_JOBS * share))]
+    kinds = s3_kinds(cx.args.soak_hours)
     rng.shuffle(kinds)
     with session(cx, manage=True):
         set_window(cx, None, S3_GRACE_S)
-        submit_many(cx, [Sub(k, S3_CMD[k], timeout="6h") for k in kinds], parallel=8)
+        res = submit_many(cx, [Sub(k, S3_CMD[k], timeout="6h") for k in kinds], parallel=8)
         start = minute_ceil(cx.now() + timedelta(minutes=1))
         n = max(1, int(cx.args.soak_hours * 60 // S3_EVERY_MIN))
         wins = [(start + timedelta(minutes=S3_EVERY_MIN * k),
@@ -1720,8 +1835,9 @@ def s3_chaos_soak(cx: Ctx) -> int:
                 plan.remove(t)
                 delete_controller(cx)
             try:
-                if all(r.get("state") in TERMINAL for j, r in cx.records().items()
-                       if j in cx.jobs) and len(cx.jobs) == len(kinds):
+                recs = cx.records()
+                if cx.jobs and all((recs.get(j) or {}).get("state") in TERMINAL
+                                   for j in cx.jobs):
                     break
             except (ClusterError, ValueError, IndexError):
                 pass  # the controller may be the pod we just deleted
@@ -1731,8 +1847,9 @@ def s3_chaos_soak(cx: Ctx) -> int:
     seen = [c for c in cx.closes if c[0] + timedelta(seconds=DENSE_AFTER_S) <= cx.now()]
     outages = [(t, t + CONTROLLER_RESTART_ALLOWANCE) for t in
                (_at(x) for x in cx.sink.of("chaos") if x.get("rc") == 0)]
-    return cx.finish([p1_criterion(cx.sink.lines, seen, excused=outages),
-                      p3_criterion(outcomes(cx, S3_EXPECT, frozenset({"counter"}))),
+    return cx.finish([submits_criterion("S3-submits", res, len(kinds)),
+                      p1_criterion(cx.sink.lines, seen, excused=outages),
+                      *ended_criteria(cx, S3_EXPECT, frozenset({"counter"})),
                       p4_criterion(cx.final_records, list(cx.jobs)),
                       p5_criterion(cx.sink.of("health"), cx.sink.of("pods"),
                                    cx.planned_restarts)])
@@ -1747,6 +1864,9 @@ def s4_laptop_concurrency(cx: Ctx) -> int:
     the `lab` process itself: there is no separate local tunnel process to kill)."""
     ensure_project(cx, torch=False)
     results: list[tuple[int, Any]] = []
+    ids: list[str] = []
+    tunnel: dict[str, Any] = {"waits_running_at_delete": 0, "of": S4_WAITS,
+                              "controller_pods_deleted": 0}
     with session(cx, manage=True):
         o = cx.now().replace(second=0, microsecond=0) - timedelta(minutes=1)
         cx.closes[:] = [(o + timedelta(minutes=31), 120)]
@@ -1762,10 +1882,11 @@ def s4_laptop_concurrency(cx: Ctx) -> int:
         try:
             futures = [ex.submit(one_wait, k) for k in range(S4_WAITS)] if ids else []
             cx.sleep(120)
-            broke = bool(futures) and not all(f.done() for f in futures)
-            if broke:
-                delete_controller(cx)
-            cx.notes["tunnels_broken_mid_wait"] = broke
+            running = sum(1 for f in futures if not f.done())
+            tunnel["waits_running_at_delete"] = running
+            if running:
+                tunnel["delete_rc"], tunnel["controller_pods_deleted"] = delete_controller(cx)
+            cx.notes["tunnels_broken_mid_wait"] = tunnel
             results = [f.result() for f in futures]
         finally:
             ex.shutdown(wait=True, cancel_futures=True)
@@ -1773,15 +1894,21 @@ def s4_laptop_concurrency(cx: Ctx) -> int:
              if isinstance(d, dict) else None for _, d in results]
     accepted = sum(1 for s in res if s.job)
     clear = sum(1 for s in res if not s.job and s.error)
+    cover = [v is not None and set(ids) <= set(v) for v in views]
     return cx.finish([
         criterion("S4-submits", accepted + clear == len(res) and accepted > 0,
                   {"accepted": accepted, "refused_clearly": clear,
                    "unclear": len(res) - accepted - clear}, "each accepted or a clear error"),
-        criterion("S4-waits-agree", len(views) == S4_WAITS and all(
-            v is not None and v == views[0] for v in views),
-                  {"waits": len(views), "distinct_views": len({json.dumps(v, sort_keys=True)
-                                                               for v in views})},
-                  "every wait reports the same state for every job"),
+        criterion("S4-waits-agree", len(views) == S4_WAITS and all(cover) and all(
+            v == views[0] for v in views),
+                  {"waits": len(views), "accepted": len(ids),
+                   "views_missing_jobs": sum(1 for c in cover if not c),
+                   "distinct_views": len({json.dumps(v, sort_keys=True) for v in views})},
+                  "every wait reports every accepted job, and the same state for each"),
+        criterion("S4-tunnels-broken", tunnel["waits_running_at_delete"] == S4_WAITS
+                  and tunnel["controller_pods_deleted"] > 0, tunnel,
+                  "the controller pod deleted while every wait still ran (else the broken "
+                  "tunnel was not exercised)"),
         criterion("S4-exit-codes", bool(results) and all(rc == expected_exit(d)
                                                           for rc, d in results),
                   [{"rc": rc, "expected": expected_exit(d)} for rc, d in results],
