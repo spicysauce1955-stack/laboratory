@@ -484,6 +484,26 @@ def _refuse_credentials(settings: OcpSettings) -> None:
             "'Quotas and egress'")
 
 
+def _check_override_classes(api: AdminOps, overrides: dict[str, Any]) -> None:
+    """m-2: a ``priorityClassName``/``runtimeClassName`` override naming a class that does not
+    exist would have every segment pod refused by admission. Best effort and read-only: refused
+    only when the cluster says it is absent (404); one that cannot be read (403: the classes are
+    cluster-scoped) is not judged."""
+    for key, kind in (("priorityClassName", "PriorityClass"), ("runtimeClassName", "RuntimeClass")):
+        name = overrides.get(key)
+        if not name:
+            continue
+        try:
+            exists = api.cluster_class_exists(kind, name)
+        except Exception:  # noqa: BLE001 — never raises by contract; a breach is "not judged"
+            exists = None
+        if exists is False:
+            raise LabError(
+                f"LAB_OCP_POD_OVERRIDES: {key} {name!r} names a {kind} that does not exist on "
+                f"this cluster (`oc get {kind.lower()}`): admission would refuse every segment "
+                "pod -- see the OpenShift guide, 'Pod overrides'")
+
+
 def _check_ca_bundle(api: AdminOps, settings: OcpSettings) -> None:
     """``LAB_OCP_CA_BUNDLE_CONFIGMAP``, when set, must name a ConfigMap of this namespace that
     holds ``ca-bundle.crt``: every pod mounts it, and one that is missing leaves the controller
@@ -557,9 +577,10 @@ def setup(
         raise LabError(f"{e}: unset it, or give the days a finished job's checkpoints stay on "
                        "the volume") from None
     try:
-        parse_pod_overrides(settings.pod_overrides)
+        overrides = parse_pod_overrides(settings.pod_overrides)
     except ValueError as e:
         raise LabError(f"{e} -- see the OpenShift guide, 'Pod overrides'") from None
+    _check_override_classes(api, overrides)
     _check_ca_bundle(api, settings)
     _refuse_credentials(settings)
     storage_class = _storage_class(api, settings)

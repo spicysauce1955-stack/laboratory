@@ -224,6 +224,10 @@ _QUOTA_MUST_SPECIFY = re.compile(r"failed quota: [^:\s]+: must specify ")
 # is 8``, ``minimum memory usage per Pod is ...``, ``cpu max limit to request ratio per ...``.
 _LIMIT_RANGE = re.compile(r"(?:maximum|minimum) \S+ usage per (?:Container|Pod) is "
                           r"|max limit to request ratio per (?:Container|Pod) is ")
+# The Priority and RuntimeClass admission plugins' refusals of a name that exists nowhere
+# (``LAB_OCP_POD_OVERRIDES``' priorityClassName/runtimeClassName, m-2).
+_NO_PRIORITY_CLASS = re.compile(r"no PriorityClass with name \S+ was found")
+_NO_RUNTIME_CLASS = re.compile(r'RuntimeClass "[^"]*" not found')
 
 _QUANTITY = re.compile(r"\s*([0-9]*\.?[0-9]+)\s*([A-Za-z]*)\s*")
 _QUANTITY_UNITS = {"": 1.0, "m": 1e-3, "k": 1e3, "M": 1e6, "G": 1e9, "T": 1e12, "P": 1e15,
@@ -274,14 +278,20 @@ def static_admission_refusal(message: str) -> str | None:
     """``"quota"`` (a request over a quota's hard limit, :func:`quota_over_hard`),
     ``"quota_must_specify"`` (a quota tracking a resource the pod does not set: ``must specify
     limits.ephemeral-storage``) or ``"limitrange"`` (a LimitRange's per-Container/Pod minimum,
-    maximum or ratio) for a create refusal that will be repeated for as long as the namespace's
-    policy stands; ``None`` for anything else, a quota that is only full now included."""
+    maximum or ratio), ``"priority_class"``/``"runtime_class"`` (the pod names one that does not
+    exist: a ``LAB_OCP_POD_OVERRIDES`` mistake) for a create refusal that will be repeated for
+    as long as the namespace's policy stands; ``None`` for anything else, a quota that is only
+    full now included."""
     if quota_over_hard(message):
         return "quota"
     if _QUOTA_MUST_SPECIFY.search(message):
         return "quota_must_specify"
     if _LIMIT_RANGE.search(message):
         return "limitrange"
+    if _NO_PRIORITY_CLASS.search(message):
+        return "priority_class"
+    if _NO_RUNTIME_CLASS.search(message):
+        return "runtime_class"
     return None
 
 
@@ -584,10 +594,20 @@ def pending_pod_issue(pod: Any) -> PodIssue | None:
     status = getattr(pod, "status", None)
     if getattr(status, "phase", None) != "Pending":
         return None
-    for c in getattr(status, "conditions", None) or []:
+    conditions = getattr(status, "conditions", None) or []
+    for c in conditions:
         if getattr(c, "type", None) == "PodScheduled" and getattr(c, "status", None) == "False":
             text = getattr(c, "message", None) or getattr(c, "reason", None)
             return PodIssue("Unschedulable", str(text) if text else "the pod cannot be scheduled")
+    scheduler = getattr(getattr(pod, "spec", None), "scheduler_name", None)
+    if (isinstance(scheduler, str) and scheduler not in ("", DEFAULT_SCHEDULER)
+            and not any(getattr(c, "type", None) == "PodScheduled" for c in conditions)):
+        # m-2: no scheduler has looked at it -- one a schedulerName override names that nothing
+        # serves leaves it here with no condition at all. Not definitive: we cannot see whether
+        # that scheduler exists, and one being restarted comes back.
+        return PodIssue(NOT_PICKED_UP, f"no scheduler has picked the pod up yet: is "
+                        f"schedulerName {scheduler!r} served on this cluster? "
+                        "(LAB_OCP_POD_OVERRIDES)")
     for cs in [*(getattr(status, "init_container_statuses", None) or []),
                *(getattr(status, "container_statuses", None) or [])]:
         waiting = getattr(getattr(cs, "state", None), "waiting", None)
@@ -599,6 +619,10 @@ def pending_pod_issue(pod: Any) -> PodIssue | None:
 
 #: The segment pod's main container (:func:`lab.openshift.objects.segment_job`).
 RUN_CONTAINER = "run"
+#: The scheduler a pod with no ``schedulerName`` gets.
+DEFAULT_SCHEDULER = "default-scheduler"
+#: :attr:`PodIssue.reason` of a Pending pod no scheduler has looked at (``schedulerName``).
+NOT_PICKED_UP = "NotPickedUp"
 
 
 def pod_termination(pod: Any) -> tuple[str | None, int | None]:
@@ -1114,6 +1138,11 @@ class AdminOps(Protocol):
 
     def read_configmap(self, name: str) -> dict[str, str] | None: ...
 
+    def cluster_class_exists(self, kind: str, name: str) -> bool | None:
+        """Whether the cluster-scoped ``PriorityClass``/``RuntimeClass`` ``name`` exists (m-2);
+        ``None`` when that cannot be read (403: a namespaced operator may not). Never raises."""
+        ...
+
     def apply_configmap(self, name: str, data: dict[str, str]) -> str:
         """Create or patch a ConfigMap; returns ``"created"`` or ``"patched"``."""
         ...
@@ -1233,6 +1262,21 @@ class _RealAdminOps:
 
     def read_configmap(self, name: str) -> dict[str, str] | None:
         return _RealKubeOps(self.api, self.ns).read_configmap(name)
+
+    def cluster_class_exists(self, kind: str, name: str) -> bool | None:
+        from kubernetes import client
+
+        try:
+            if kind == "PriorityClass":
+                client.SchedulingV1Api(self.api).read_priority_class(
+                    name, _request_timeout=VIEW_TIMEOUT)
+            elif kind == "RuntimeClass":
+                client.NodeV1Api(self.api).read_runtime_class(name, _request_timeout=VIEW_TIMEOUT)
+            else:
+                return None
+        except Exception as exc:  # noqa: BLE001 — best effort: only a 404 is an answer
+            return False if getattr(exc, "status", None) == 404 else None
+        return True
 
     def apply_configmap(self, name: str, data: dict[str, str]) -> str:
         obj = {"apiVersion": "v1", "kind": "ConfigMap",

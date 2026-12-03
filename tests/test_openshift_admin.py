@@ -43,6 +43,8 @@ class FakeAdminOps:
         self.pvc: dict[str, str | None] | None = None
         self.sc_error: KubeError | None = None
         self.cluster = FakeControllerCluster()  # what setup watches while it waits (F18)
+        # (kind, name) -> whether that PriorityClass/RuntimeClass exists (None: unreadable)
+        self.classes: dict[tuple[str, str], bool | None] = {}
 
     def controller_view(self, template_hash: str | None) -> Any:
         return self.cluster.controller_view(template_hash)
@@ -75,6 +77,9 @@ class FakeAdminOps:
 
     def read_pvc(self, name: str) -> dict[str, str | None] | None:
         return self.pvc
+
+    def cluster_class_exists(self, kind: str, name: str) -> bool | None:
+        return self.classes.get((kind, name), True)
 
     def default_storage_class(self) -> tuple[str, str] | None:
         if self.sc_error is not None:
@@ -1434,6 +1439,67 @@ def test_setup_checks_the_ca_bundle_configmap_it_is_given() -> None:
             raise KubeError(403, "forbidden")
 
     admin.setup(Unreadable(), settings(ca_bundle_configmap="trusted-ca"), size="1Gi")
+
+
+@pytest.mark.parametrize("key, kind", [("priorityClassName", "PriorityClass"),
+                                       ("runtimeClassName", "RuntimeClass")])
+def test_setup_refuses_an_override_naming_a_class_that_does_not_exist(key: str, kind: str) -> None:
+    """m-2: admission would refuse every segment pod. Read-only and best effort: refused only
+    when the cluster says the class is absent; one it cannot read (403) is not judged."""
+    ov = json.dumps({key: "research-lo"})
+    ops = FakeAdminOps()
+    ops.classes[(kind, "research-lo")] = False
+    with pytest.raises(LabError, match=re.escape(
+            f"{key} 'research-lo' names a {kind} that does not exist on this cluster")):
+        admin.setup(ops, settings(pod_overrides=ov), size="1Gi")
+    assert ops.objs == {} and ops.log == []
+    for answer in (None, True):
+        ops = FakeAdminOps()
+        ops.classes[(kind, "research-lo")] = answer
+        admin.setup(ops, settings(pod_overrides=ov), size="1Gi")
+        assert any(k == "Deployment" for k, _ in ops.objs)
+
+
+def test_real_cluster_class_exists_reads_one_object_and_only_404_is_an_answer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import sys
+    import types
+
+    calls: list[tuple[str, str]] = []
+    answers: dict[str, Exception | None] = {}
+
+    class Api:
+        def __init__(self, api: Any) -> None: ...
+
+        def read_priority_class(self, name: str, **kw: Any) -> Any:
+            calls.append(("priority", name))
+            if answers.get(name):
+                raise answers[name]  # type: ignore[misc]
+
+        def read_runtime_class(self, name: str, **kw: Any) -> Any:
+            calls.append(("runtime", name))
+            if answers.get(name):
+                raise answers[name]  # type: ignore[misc]
+
+    class _Err(Exception):
+        def __init__(self, status: int) -> None:
+            self.status = status
+
+    pkg, client = types.ModuleType("kubernetes"), types.ModuleType("kubernetes.client")
+    client.SchedulingV1Api = client.NodeV1Api = Api  # type: ignore[attr-defined]
+    pkg.client = client  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "kubernetes", pkg)
+    monkeypatch.setitem(sys.modules, "kubernetes.client", client)
+    from lab.openshift.kube import _RealAdminOps
+
+    ops = _RealAdminOps(object(), "ns1")
+    answers.update({"gone": _Err(404), "hidden": _Err(403)})
+    assert ops.cluster_class_exists("PriorityClass", "there") is True
+    assert ops.cluster_class_exists("PriorityClass", "gone") is False
+    assert ops.cluster_class_exists("RuntimeClass", "hidden") is None
+    assert ops.cluster_class_exists("Other", "x") is None
+    assert calls == [("priority", "there"), ("priority", "gone"), ("runtime", "hidden")]
 
 
 def test_setup_carries_pod_overrides_and_a_rerun_without_them_drops_them() -> None:

@@ -199,6 +199,10 @@ NEVER_FITS_HINTS = {
                           "LimitRange default)",
     "limitrange": "a LimitRange forbids its size (`oc get limitrange -o yaml`; set "
                   "--cpus/--memory within it)",
+    "priority_class": "its priorityClassName names no PriorityClass (`oc get priorityclass`; "
+                      "fix LAB_OCP_POD_OVERRIDES and re-run setup)",
+    "runtime_class": "its runtimeClassName names no RuntimeClass (`oc get runtimeclass`; fix "
+                     "LAB_OCP_POD_OVERRIDES and re-run setup)",
 }
 
 

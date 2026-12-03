@@ -304,7 +304,12 @@ with a **BREAKING** entry and an upgrade note.
   at setup, listing the allowed keys: the deadlines, grace, restart policy, backoff, containers,
   command, resources, env, volumes, security context and service account are never overridable.
   `ocp_gpu` reads the same mapping from the laptop's environment. Guide: *Pod overrides* (Kueue,
-  time-sliced GPUs, a GPU pool's taint).
+  time-sliced GPUs, a GPU pool's taint). A `priorityClassName`/`runtimeClassName` naming no
+  class is refused at setup (a best-effort, read-only check, skipped when the cluster-scoped
+  class cannot be read); a segment pod admission refuses for it (`no PriorityClass with name ...
+  was found`, `RuntimeClass "..." not found`) fails its job after four ticks with a hint naming
+  `LAB_OCP_POD_OVERRIDES`. A `schedulerName` nothing serves now shows `no scheduler has picked
+  the pod up yet: ...` as `waiting_reason` (never failed).
 - **A segment Job held by Kueue says so** (second final review, risk list). With Kueue (or
   another admission controller) managing the namespace, a segment Job is created `suspend: true`
   and has no pod: it read plain `running` with no `waiting_reason`. It now reads `the Job is

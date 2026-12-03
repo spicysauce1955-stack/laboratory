@@ -3003,6 +3003,11 @@ QUOTA_OVER_HARD = ('Error creating: pods "lab-myproj-x-s1-abcde" is forbidden: e
 LIMIT_RANGE = ('Error creating: pods "lab-myproj-x-s1-abcde" is forbidden: [maximum cpu usage '
                'per Container is 4, but limit is 8, maximum memory usage per Container is 16Gi, '
                'but limit is 32Gi]')
+# The Priority / RuntimeClass admission plugins' words for a name that exists nowhere (m-2).
+NO_PRIORITY_CLASS = ('Error creating: pods "lab-myproj-x-s1-abcde" is forbidden: no PriorityClass '
+                     'with name research-lo was found')
+NO_RUNTIME_CLASS = ('Error creating: pods "lab-myproj-x-s1-abcde" is forbidden: pod rejected: '
+                    'RuntimeClass "nvidia-x" not found')
 
 
 @pytest.mark.parametrize("message, kinds", [
@@ -3061,6 +3066,8 @@ def test_a_scheduling_refusal_is_static_only_when_no_node_could_ever_take_the_po
     ('pods "p" is forbidden: cpu max limit to request ratio per Container is 1, but provided '
      'ratio is 2.000000', "limitrange"),
     ('exceeded quota: q, requested: limits.cpu=lots, used: , limited: limits.cpu=8', None),
+    (NO_PRIORITY_CLASS, "priority_class"),
+    (NO_RUNTIME_CLASS, "runtime_class"),
     ("Error creating: pods is forbidden: unable to validate against any security context "
      "constraint", None),
 ])
@@ -3071,6 +3078,27 @@ def test_an_admission_refusal_is_static_only_when_policy_can_never_admit_the_pod
 
     assert static_admission_refusal(message) == kind
     assert PodIssue("FailedCreate", message).definitive is (kind is not None)
+
+
+def test_a_pod_no_scheduler_has_looked_at_names_its_scheduler() -> None:
+    """m-2: a ``schedulerName`` nothing serves leaves the pod Pending with no ``PodScheduled``
+    condition at all -- it had no ``waiting_reason``. It says so now, never definitive (whether
+    that scheduler exists cannot be seen; one being restarted comes back)."""
+    from lab.openshift.kube import pending_pod_issue
+
+    def pod(scheduler: str | None, conditions: list[Any]) -> Any:
+        return SimpleNamespace(spec=SimpleNamespace(scheduler_name=scheduler), status=SimpleNamespace(
+            phase="Pending", conditions=conditions, container_statuses=None,
+            init_container_statuses=None))
+
+    issue = pending_pod_issue(pod("volcano", []))
+    assert issue is not None and issue.reason == "NotPickedUp" and not issue.definitive
+    assert waiting_text(issue) == ("no scheduler has picked the pod up yet: is schedulerName "
+                                   "'volcano' served on this cluster? (LAB_OCP_POD_OVERRIDES)")
+    assert pending_pod_issue(pod("default-scheduler", [])) is None
+    assert pending_pod_issue(pod(None, [])) is None
+    scheduled = SimpleNamespace(type="PodScheduled", status="True")
+    assert pending_pod_issue(pod("volcano", [scheduled])) is None  # placed: ContainerCreating
 
 
 def test_a_scale_up_under_way_or_unknown_is_never_definitive() -> None:
@@ -3311,6 +3339,10 @@ def test_admission_refusals_keep_the_four_tick_rule_beside_a_node_fit_one(w: Wor
 @pytest.mark.parametrize("message, hint", [
     (QUOTA_OVER_HARD, "a request is over a quota's hard limit"),
     (LIMIT_RANGE, "a LimitRange forbids its size"),
+    (NO_PRIORITY_CLASS, "its priorityClassName names no PriorityClass (`oc get priorityclass`; "
+                        "fix LAB_OCP_POD_OVERRIDES"),
+    (NO_RUNTIME_CLASS, "its runtimeClassName names no RuntimeClass (`oc get runtimeclass`; fix "
+                       "LAB_OCP_POD_OVERRIDES"),
 ])
 def test_an_admission_that_will_never_admit_the_pod_fails_its_job(
     w: World, message: str, hint: str,

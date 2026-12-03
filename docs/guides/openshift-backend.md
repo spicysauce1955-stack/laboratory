@@ -202,7 +202,14 @@ what bounds a segment by the window's close (`activeDeadlineSeconds`,
 can make a segment outlive its window. A label key or value, a toleration's shape and the names
 are checked at setup too; a `nodeAffinity` is checked only for its two top-level keys, so the API
 server judges the rest (a Job it refuses is a definitive create refusal: the job fails with the
-server's words after four ticks). Re-run `setup` after a change; a re-run without it removes it.
+server's words after four ticks). A `priorityClassName` or `runtimeClassName` that names no class
+is refused at setup when setup may read the (cluster-scoped) classes, and skipped silently when it
+may not; a segment pod admission then refuses for it (`no PriorityClass with name ... was found`,
+`RuntimeClass "..." not found`) fails its job after four ticks with a hint naming this setting. A
+`schedulerName` nothing serves leaves the pod Pending with no scheduling verdict at all: it reads
+`no scheduler has picked the pod up yet: is schedulerName '...' served on this cluster?` and keeps
+waiting (whether that scheduler exists cannot be seen, and one being restarted comes back). Re-run
+`setup` after a change; a re-run without it removes it.
 `lab doctor`'s `ocp_gpu` reads the same variable from this machine's environment, so a
 `gpuProductLabelValues` mapping is checked against the nodes' labels (with `nodeAffinity` the
 check skips). The value is plain env in the Deployment: no secrets in it.
