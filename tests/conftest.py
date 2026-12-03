@@ -16,8 +16,12 @@ from __future__ import annotations
 
 import importlib
 import os
+import sys
+from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
+import live_settings
 import pytest
 
 # `lab.events.__init__` re-exports the `record` *function* under the name `record`, shadowing
@@ -47,7 +51,71 @@ _CLOUD_ENV = (
     "DIGITALOCEAN_ACCESS_TOKEN",
     "GOOGLE_APPLICATION_CREDENTIALS",
     "GOOGLE_CLOUD_PROJECT",
+    # OpenShift: with these a kubeconfig-loading client would reach the developer's cluster.
+    # (`KUBECONFIG` is not unset but pointed at nothing: see `_point_kubeconfig_nowhere`.)
+    "LAB_OCP_CONTEXT",
+    "LAB_OCP_NAMESPACE",
 )
+
+
+def _point_kubeconfig_nowhere(path: Path, monkeypatch: pytest.MonkeyPatch | None = None) -> None:
+    """Point the Kubernetes client at a kubeconfig that does not exist.
+
+    *Unsetting* `KUBECONFIG` is not isolation: the client then falls back to the developer's
+    `~/.kube/config`, so a test that reads the kubeconfig (`ocp_namespace`, `current_context`)
+    saw whatever cluster and namespace this machine is logged in to. The client also fixes its
+    default path when it is first imported, so that module global is pointed nowhere too."""
+    target = str(path)
+    kube_config = sys.modules.get("kubernetes.config.kube_config")
+    if monkeypatch is None:
+        os.environ["KUBECONFIG"] = target
+        if kube_config is not None:
+            kube_config.KUBE_CONFIG_DEFAULT_LOCATION = target  # type: ignore[attr-defined]
+        return
+    monkeypatch.setenv("KUBECONFIG", target)
+    if kube_config is not None:
+        monkeypatch.setattr(kube_config, "KUBE_CONFIG_DEFAULT_LOCATION", target)
+
+
+#: What an in-cluster Kubernetes client is built from: the service env the kubelet injects into
+#: every pod (``KUBERNETES_SERVICE_HOST``/``_PORT``) and the mounted ServiceAccount files.
+_IN_CLUSTER_ENV = ("KUBERNETES_SERVICE_HOST", "KUBERNETES_SERVICE_PORT")
+
+
+def _point_in_cluster_config_nowhere(path: Path,
+                                     monkeypatch: pytest.MonkeyPatch | None = None) -> None:
+    """Take away what an in-cluster Kubernetes client is built from (task 24 review m2).
+
+    On a CI runner that is itself a pod (actions-runner-controller, an OpenShift dev workspace)
+    the kubelet injects the service env and mounts a real ServiceAccount token, and
+    ``load_incluster_config()`` -- under ``kube.api_client(in_cluster=True)``, which the
+    ``real_kube_factories`` fixture gives back -- builds an authenticated client to *that*
+    cluster from them. Unset the env and point the client's ServiceAccount file names at a
+    directory that does not exist; a test that fakes a pod (``test_openshift_kube_proxy``'s
+    ``pod``) sets its own afterwards (autouse fixtures run first)."""
+    try:
+        from kubernetes.config import incluster_config
+    except ImportError:  # no `openshift` extra: there is no client to build
+        incluster_config = None
+    token, cert = str(path / "token"), str(path / "ca.crt")
+    if monkeypatch is None:
+        for name in _IN_CLUSTER_ENV:
+            os.environ.pop(name, None)
+        if incluster_config is not None:
+            incluster_config.SERVICE_TOKEN_FILENAME = token  # type: ignore[attr-defined]
+            incluster_config.SERVICE_CERT_FILENAME = cert  # type: ignore[attr-defined]
+        return
+    for name in _IN_CLUSTER_ENV:
+        monkeypatch.delenv(name, raising=False)
+    if incluster_config is not None:
+        monkeypatch.setattr(incluster_config, "SERVICE_TOKEN_FILENAME", token)
+        monkeypatch.setattr(incluster_config, "SERVICE_CERT_FILENAME", cert)
+
+
+#: The real functions the guards below replace, for the one kind of test that must call one: a
+#: wiring test that stubs every cluster-touching helper the function calls (fixture
+#: ``real_ocp_default_client``). Nothing else reads this; the guards stay on for every test.
+_UNGUARDED: dict[str, Any] = {}
 
 
 def pytest_configure(config: pytest.Config) -> None:
@@ -68,8 +136,19 @@ def pytest_configure(config: pytest.Config) -> None:
     ):
         os.environ[name] = str(root / sub)
     os.environ["LAB_DOTENV"] = "0"
+    # A run that opted in to live tests keeps what it scrubs, for `live_cloud` tests only (F5:
+    # the scrub used to run before the live module read LAB_OCP_CONTEXT, so it always skipped).
+    live_settings.save(_CLOUD_ENV)
     for name in _CLOUD_ENV:
         os.environ.pop(name, None)
+    # The Kubernetes client fixes its default kubeconfig path when first imported. Imported here,
+    # before the pointer below, every run order has it pointing at nothing -- and every test's
+    # patch of it (`_point_kubeconfig_nowhere`, `live_settings.open_live`) has it to undo back to.
+    # Left to a test to import first, it kept that test's pointer, or a live test's real
+    # kubeconfig, for the rest of the run.
+    live_settings.kube_config_module()
+    _point_kubeconfig_nowhere(root / "no-kubeconfig")
+    _point_in_cluster_config_nowhere(root / "no-serviceaccount")
 
     from lab.backends import skypilot as _sp
     from lab.storage import R2Store as _R2Store
@@ -79,6 +158,22 @@ def pytest_configure(config: pytest.Config) -> None:
 
     _sp._get_do_client = _no_real_client  # type: ignore[assignment]
     _sp._get_vast_client = _no_real_client  # type: ignore[assignment]
+    from lab.openshift import client as _ocp_client
+    from lab.openshift import kube as _kube
+
+    for _mod, _names in ((_kube, ("real_kube_ops", "api_client", "admin_ops")),
+                         (_ocp_client, ("default_client", "cancel_via_api",
+                                        "cancel_via_api_detailed", "client_for_job"))):
+        for _n in _names:
+            _UNGUARDED.setdefault(f"{_mod.__name__}.{_n}", getattr(_mod, _n))
+    _kube.real_kube_ops = _no_real_client  # type: ignore[assignment]
+    _kube.api_client = _no_real_client  # type: ignore[assignment]
+    _kube.admin_ops = _no_real_client  # type: ignore[assignment]
+    _UNGUARDED.setdefault("ocp_default_client", _ocp_client.default_client)
+    _ocp_client.default_client = _no_real_client  # type: ignore[assignment]
+    _ocp_client.cancel_via_api = _no_real_client  # type: ignore[assignment]
+    _ocp_client.cancel_via_api_detailed = _no_real_client  # type: ignore[assignment]
+    _ocp_client.client_for_job = _no_real_client  # type: ignore[assignment]
     _real_r2_init = _R2Store.__init__
 
     def _r2_fakes_only(self, endpoint, bucket="lab-artifacts", client=None):  # type: ignore[no-untyped-def]
@@ -90,7 +185,8 @@ def pytest_configure(config: pytest.Config) -> None:
 
 
 @pytest.fixture(autouse=True)
-def _no_developer_dotenv(monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest) -> None:
+def _no_developer_dotenv(monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest,
+                         tmp_path: Path) -> None:
     """No test may pick up the developer's `.env` or cloud settings (incident 2026-11-19).
 
     `lab.cli`'s callback runs `load_lab_env(repo_root())`, so the first in-process CLI test used
@@ -98,10 +194,12 @@ def _no_developer_dotenv(monkeypatch: pytest.MonkeyPatch, request: pytest.Fixtur
     later test that mirrors to R2 wrote to the real bucket. `LAB_DOTENV=0` is inherited by the
     subprocess CLI tests too. `test_env` tests the loader itself and manages its own variables.
     """
-    if request.node.get_closest_marker("live_cloud"):
-        return  # explicitly opted in with LAB_TEST_LIVE=1; it needs the real settings
+    if live_settings.open_live(monkeypatch, request.node, {}):
+        return  # a `live_cloud` test: the real settings, when the run opted in (LAB_TEST_LIVE=1)
     for name in _CLOUD_ENV:
         monkeypatch.delenv(name, raising=False)
+    _point_kubeconfig_nowhere(tmp_path / "no-kubeconfig", monkeypatch)
+    _point_in_cluster_config_nowhere(tmp_path / "no-serviceaccount", monkeypatch)
     if request.node.module.__name__ == "test_env":
         monkeypatch.delenv("LAB_DOTENV", raising=False)  # the loader's own tests need it on
     else:
@@ -123,7 +221,7 @@ def _no_developer_dotenv(monkeypatch: pytest.MonkeyPatch, request: pytest.Fixtur
 
 
 @pytest.fixture(autouse=True)
-def _no_real_cloud_clients(monkeypatch):
+def _no_real_cloud_clients(monkeypatch, request: pytest.FixtureRequest):
     """No test may reach a real provider API by *omission*.
 
     This dev box has doctl configured, so an unpatched DO call in a test does not fail — it
@@ -150,6 +248,95 @@ def _no_real_cloud_clients(monkeypatch):
         )
 
     monkeypatch.setattr("lab.backends.skypilot._get_vast_client", _refuse_vast)
+
+    def _refuse_kube(*a, **k):
+        # The controller's code deletes Jobs and pods; a test must never point it at the
+        # developer's logged-in cluster. Tests use tests/fakes/fake_kube.py.
+        raise AssertionError(
+            "a test tried to build a real Kubernetes client — use tests/fakes/fake_kube.FakeKube"
+        )
+
+    if request.node.get_closest_marker("live_cloud"):
+        # The one narrow opt-out: a `live_cloud` test (skipped unless LAB_TEST_LIVE=1) drives a
+        # real cluster, so it gets the real OpenShift clients back -- and only those. The DO and
+        # Vast refusals above stay on, and an unmarked test never gets here.
+        for _key, _real in _UNGUARDED.items():
+            if "." in _key:
+                monkeypatch.setattr(_key, _real)
+        return
+    monkeypatch.setattr("lab.openshift.kube.real_kube_ops", _refuse_kube)
+    monkeypatch.setattr("lab.openshift.kube.api_client", _refuse_kube)
+    monkeypatch.setattr("lab.openshift.kube.admin_ops", _refuse_kube)
+
+    def _refuse_controller(*a, **k):
+        # The laptop's controller client and its Kubernetes-API cancel: a backend a test builds
+        # without a `client_factory` must not reach the developer's logged-in cluster.
+        raise AssertionError(
+            "a test tried to reach a real OpenShift controller — pass a FakeControllerClient "
+            "as client_factory, or monkeypatch lab.openshift.client.default_client"
+        )
+
+    monkeypatch.setattr("lab.openshift.client.default_client", _refuse_controller)
+    monkeypatch.setattr("lab.openshift.client.cancel_via_api", _refuse_controller)
+    monkeypatch.setattr("lab.openshift.client.cancel_via_api_detailed", _refuse_controller)
+    monkeypatch.setattr("lab.openshift.client.client_for_job", _refuse_controller)
+
+
+@pytest.fixture(scope="module")
+def live_module(request: pytest.FixtureRequest) -> Iterator[None]:
+    """For a ``live_cloud`` module's own module-scoped fixtures: they run before the per-test
+    autouse fixtures above, so they would see the scrubbed session and the refused clients.
+    This gives such a module the saved settings and the real OpenShift clients for its lifetime
+    (:func:`live_settings.open_live`); any other module gets nothing."""
+    with pytest.MonkeyPatch.context() as mp:
+        live_settings.open_live(mp, request.node, _UNGUARDED)
+        yield
+
+
+@pytest.fixture
+def real_ocp_cancel_via_api_detailed() -> Any:
+    """The real ``lab.openshift.client.cancel_via_api_detailed`` (see
+    :func:`real_ocp_default_client`): the test stubs every cluster call it reaches."""
+    return _UNGUARDED["lab.openshift.client.cancel_via_api_detailed"]
+
+
+@pytest.fixture
+def real_ocp_default_client() -> Any:
+    """The real ``lab.openshift.client.default_client``, which the guards replace in every test.
+    A test that takes it bypasses the refusal deliberately and must stub everything it reaches on
+    the way to a cluster (``lab.openshift.kube.api_client``, ``read_token``, the kubeconfig)."""
+    return _UNGUARDED["ocp_default_client"]
+
+
+@pytest.fixture
+def real_kube_factories(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Puts the real ``lab.openshift.kube.api_client`` and ``real_kube_ops`` back for one test
+    (see :func:`real_ocp_default_client`): a test of how the client is *built* (its proxy, F14).
+    Everything they read already points at nothing for every test -- the in-cluster service env
+    and ServiceAccount files, the kubeconfig (``_no_developer_dotenv``) -- so on a runner that is
+    itself a pod they cannot build a real in-cluster client; such a test fakes what it needs and
+    never sends a request through what they build."""
+    for name in ("api_client", "real_kube_ops"):
+        monkeypatch.setattr(f"lab.openshift.kube.{name}", _UNGUARDED[f"lab.openshift.kube.{name}"])
+
+
+@pytest.fixture(autouse=True)
+def _restore_tracebacklimit():
+    """Undo a leaked ``sys.tracebacklimit`` after every test.
+
+    SkyPilot's ``ux_utils.print_exception_no_traceback`` sets ``sys.tracebacklimit = 0`` and only
+    restores it when its body does *not* raise — and raising is its whole purpose. One test that
+    makes SkyPilot refuse something (``test_mcp_deferred_params``) therefore stripped the frames
+    from every later ``traceback.format_exc()`` in the session, failing a test far away that
+    asserts a logged traceback (``test_openshift_server``) only when the whole suite runs.
+    """
+    had = hasattr(sys, "tracebacklimit")
+    old = getattr(sys, "tracebacklimit", None)
+    yield
+    if had:
+        sys.tracebacklimit = old
+    elif hasattr(sys, "tracebacklimit"):
+        del sys.tracebacklimit
 
 
 @pytest.fixture(autouse=True)

@@ -22,6 +22,7 @@ import tempfile
 import time
 import uuid
 from collections.abc import Callable, Iterable
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -59,6 +60,7 @@ from lab.models import (
     JobManifest,
     JobSpec,
     JobState,
+    OpenShiftRequest,
     ResourceRequest,
     RunSpec,
     SweepCell,
@@ -538,6 +540,9 @@ def build_sweep_point_spec(
 
 SUPPORTED_CLOUDS: tuple[str, ...] = ("vast", "do", "gcp")
 
+# `lab wait` repeats an OpenShift login-expiry warning at most this often per job.
+_AUTH_WARN_EVERY_S = 600.0
+
 # How long a non-terminal skypilot job may lack a live supervisor pid before `reconcile` stops
 # treating its cluster as protected (covers the submit->runtime-write race on fresh jobs).
 UNSUPERVISED_GRACE_S = 300.0
@@ -556,7 +561,22 @@ default_disk_gb = placement.effective_disk_gb
 
 # Every name `build_backend` maps; `cpu` is resolve_backend_profile's sugar over skypilot. Exact,
 # case-sensitive names: `Local` is a typo, not a spelling of `local`.
-SUPPORTED_BACKENDS: tuple[str, ...] = ("local", "skypilot", "cpu")
+SUPPORTED_BACKENDS: tuple[str, ...] = ("local", "skypilot", "cpu", "openshift")
+
+# Cloud/placement fields that mean nothing on an internal OpenShift cluster, with the flag each
+# one is spelled as — a refused flag must be named, or the caller cannot tell what to drop.
+_OPENSHIFT_REFUSED: tuple[tuple[str, str], ...] = (
+    ("cloud", "--cloud"),
+    ("region", "--region"),
+    ("zone", "--zone"),
+    ("use_spot", "--spot"),
+    ("max_hourly_usd", "--price-cap"),
+    ("price_cap_strict", "--price-cap-strict"),
+    ("accelerator_pool", "--accelerator-pool"),
+    ("max_launch_attempts", "--max-launch-attempts"),
+    ("provision_timeout", "--provision-timeout"),
+    ("disk_size", "--disk-size"),
+)
 
 
 def validate_backend(name: str) -> str:
@@ -615,6 +635,14 @@ def resolve_backend_profile(
     spot job's bill. Pure; no I/O. An unknown ``backend`` is refused (:func:`validate_backend`).
     """
     validate_backend(backend)
+    if backend == "openshift":
+        return backend, _resolve_openshift_profile(resources)
+    req = resources.openshift
+    if req is not None and (req.mounts or req.secret_env or req.expires):
+        raise LabError(
+            "--mount, --secret-env and --expires are --backend openshift options; drop them, "
+            f"or use --backend openshift (got --backend {backend})"
+        )
     validate_cloud(resources.cloud)
     validate_durations(resources)
     if backend != "cpu":
@@ -636,6 +664,101 @@ def resolve_backend_profile(
         update["use_spot"] = False
         update["spot_fallback"] = False
     return "skypilot", resources.model_copy(update=update)
+
+
+def _resolve_openshift_profile(resources: ResourceRequest) -> ResourceRequest:
+    """The ``openshift`` profile: refuse what cannot apply, validate what can, default
+    ``--expires`` to 7 days. Pure; no cluster call (``lab doctor`` checks the cluster).
+
+    ``--accelerators`` is optional: without it the job is CPU-only (still windowed). ``--gpus``
+    alone is refused rather than guessed at — a GPU count without a model names nothing the
+    cluster can schedule.
+    """
+    from lab.backends.openshift import DEFAULT_EXPIRES, expires_at
+    from lab.openshift import gpus
+    from lab.openshift.objects import _DNS1123, k8s_memory, parse_mount
+
+    for field, flag in _OPENSHIFT_REFUSED:
+        value = getattr(resources, field)
+        if value not in (None, False):
+            raise LabError(
+                f"{flag} does not apply to --backend openshift (an internal cluster: no cloud, "
+                f"placement, price or disk to choose); drop {flag}"
+            )
+    validate_durations(resources)
+    try:
+        choice = gpus.resolve(resources.accelerators)
+    except ValueError as e:
+        raise LabError(f"--accelerators: {e}") from e
+    if resources.gpus is not None:
+        if not resources.accelerators:
+            raise LabError(
+                "--gpus without a GPU model: name the model: --accelerators H100:N "
+                "(no --accelerators at all runs a CPU-only job)"
+            )
+        if resources.gpus != choice.count:
+            raise LabError(
+                f"--gpus {resources.gpus} disagrees with --accelerators "
+                f"{resources.accelerators}; drop --gpus (the count goes in --accelerators)"
+            )
+    if resources.memory is not None:
+        try:
+            k8s_memory(resources.memory)
+        except ValueError as e:
+            raise LabError(f"--memory: {e}") from e
+    req = resources.openshift or OpenShiftRequest()
+    paths: set[str] = set()
+    for text in req.mounts:
+        try:
+            _pvc, path, _ro = parse_mount(text)
+        except ValueError as e:
+            raise LabError(f"--mount: {e}") from e
+        if path in paths:
+            raise LabError(f"--mount: two mounts resolve to the same path {path!r}")
+        paths.add(path)
+    for name in req.secret_env:
+        if len(name) > 253 or not _DNS1123.fullmatch(name):
+            raise LabError(
+                f"--secret-env {name!r} is not a Secret name (lowercase letters, digits, '-' "
+                "and '.'); pass the Secret's name, never its value"
+            )
+    expires = req.expires or DEFAULT_EXPIRES
+    try:
+        expires_at(expires, start=now())
+    except ValueError as e:
+        raise LabError(str(e)) from e
+    return resources.model_copy(update={"openshift": req.model_copy(update={"expires": expires})})
+
+
+def openshift_request(
+    mounts: Iterable[str] | None, secret_env: Iterable[str] | None, expires: str | None
+) -> OpenShiftRequest | None:
+    """The submit/sweep ``--mount``/``--secret-env``/``--expires`` options as a request, or
+    ``None`` when none was given (shared by both shells, so they cannot drift)."""
+    m, s = list(mounts or []), list(secret_env or [])
+    if not m and not s and expires is None:
+        return None
+    return OpenShiftRequest(mounts=m, secret_env=s, expires=expires)
+
+
+def refuse_register_backend(backend: str | None) -> None:
+    """``lab register`` / ``register-sweep`` take no backend: the scheduler host launches every
+    registration with its own. The option exists so ``--backend openshift`` gets an answer that
+    says what to do instead (R6): an OpenShift job already waits for its GPU window on the
+    cluster, and the scheduler host cannot reach the cluster anyway."""
+    if backend is None:
+        return
+    if backend == "openshift":
+        raise LabError(
+            "--backend openshift cannot be registered for later: run `lab submit --backend "
+            "openshift` now instead — the job already waits on the cluster for its GPU window "
+            "(and the deferred queue's scheduler host cannot reach the cluster)"
+        )
+    validate_backend(backend)
+    raise LabError(
+        f"registrations take no --backend (got {backend!r}): the scheduler host launches every "
+        "registration with its own backend; pick the cloud with --cloud"
+    )
 
 
 def _vast_price_feed() -> Any | None:
@@ -725,7 +848,13 @@ class Lab:
             return
         from lab.doctor import format_report, preflight
 
-        blocking = preflight(spec.resources.cloud, spec.resources, home=self.home)
+        # An OpenShift job has no cloud: its checks are the cluster's (login, schedule, GPUs) --
+        # on the context the submit will use, resolved once for both (final2 M9).
+        where = "openshift" if self.backend.name == "openshift" else spec.resources.cloud
+        pin = getattr(self.backend, "context_pin", None)
+        blocking = preflight(where, spec.resources, home=self.home, repo=self.repo,
+                             ocp_context=pin() if where == "openshift" and callable(pin)
+                             else None)
         if not blocking:
             return
         raise LabError(
@@ -1231,7 +1360,15 @@ class Lab:
                     continue
                 if m.unconsumed_config:
                     continue  # ran different config than requested — never aggregate its rows
-                self.fetch_artifacts(jid)  # ensure the local copy exists (R2 fallback inside)
+                try:
+                    self.fetch_artifacts(jid)  # ensure the local copy exists (R2 fallback inside)
+                except LabError as e:
+                    # The R2 fallback never raises; a cluster-backed shard's fetch can (controller
+                    # down, login expired). One shard must not abort the whole aggregate: carry on
+                    # with what is local, exactly as for an R2 failure.
+                    print(f"[lab] {jid}: could not fetch outputs ({e}); using local state only",
+                          file=sys.stderr)
+                    events.note("core.aggregate_fetch_failed", job_id=jid, error=str(e))
                 out = self.store.output_dir(jid)
                 rf, hf = out / cell.results_file, out / HITS_FILE
                 included.append(
@@ -1520,9 +1657,32 @@ class Lab:
         """The bounded payload `lab metrics` and the MCP `metrics` tool both return (FR-D2):
         ``{series, max_points, truncated}`` — see :func:`lab.metrics.series_view`. Reads the
         same ``output/metrics.jsonl`` every backend's ``read_metrics`` reads, but from the end,
-        so a capped read or a ``since_step`` poll does not parse the whole file."""
+        so a capped read or a ``since_step`` poll does not parse the whole file.
+
+        A live OpenShift job's metrics are on the cluster until its outputs are fetched, so they
+        are read through its backend (the controller filters ``names``/``since_step``) and then
+        shaped by the very same :func:`series_view`."""
+        path = self.store.output_dir(job_id) / METRICS_FILE
+        try:
+            m: JobManifest | None = self.manifest(job_id)
+        except FileNotFoundError:
+            m = None
+        if m is not None and m.backend.provisioner == "openshift" and (
+            m.status not in _TERMINAL_STATES or not path.exists()
+        ):
+            wanted = list(names) if names is not None else None
+            points = self._backend_for("openshift").read_metrics(
+                job_id, names=wanted, since_step=since_step
+            )
+            with tempfile.TemporaryDirectory(prefix="lab-metrics-") as td:
+                live = Path(td) / METRICS_FILE
+                live.write_text("".join(json.dumps(p) + "\n" for p in points))
+                return series_view(
+                    live, names=wanted, since_step=since_step, max_points=max_points,
+                    downsample=downsample,
+                )
         return series_view(
-            self.store.output_dir(job_id) / METRICS_FILE,
+            path,
             names=names,
             since_step=since_step,
             max_points=max_points,
@@ -1532,12 +1692,39 @@ class Lab:
     def cancel(self, job_id: str) -> JobState:
         return self.backend.cancel(job_id)
 
-    def fetch_artifacts(self, job_id: str, dest: str | None = None) -> list[ArtifactRecord]:
+    def fetch_artifacts(
+        self, job_id: str, dest: str | None = None, *, include_checkpoints: bool = False
+    ) -> list[ArtifactRecord]:
+        """Collect a job's outputs into ``runs/<job_id>/`` (FR-E2).
+
+        ``include_checkpoints`` is OpenShift-only (its ``checkpoint/`` stays on the cluster's
+        volume unless asked for); any other backend refuses it rather than silently ignoring it.
+
+        An OpenShift job is always collected through **its own** backend, whichever backend this
+        Lab was built over: ``sweep-aggregate`` and ``export`` run on a local-backend Lab, and a
+        local collect only lists ``output/`` — empty for a cancelled shard whose partial rows are
+        still on the cluster volume, which then read as missing seeds and were re-bought by
+        ``sweep-retry``.
+        """
+        target = dest or str(self.store.job_dir(job_id))
+        provisioner = self.manifest(job_id).backend.provisioner
+        if include_checkpoints or provisioner == "openshift":
+            from lab.backends.openshift import OpenShiftBackend
+
+            backend = self._backend_for(provisioner)
+            if not isinstance(backend, OpenShiftBackend):
+                raise LabError(
+                    f"--include-checkpoints is for --backend openshift jobs; {job_id} ran on "
+                    f"{provisioner!r}, whose outputs (checkpoints included) are all fetched anyway"
+                )
+            return backend.collect_artifacts(
+                job_id, target, include_checkpoints=include_checkpoints
+            )
         out = self.store.output_dir(job_id)
         has_local = out.exists() and any(out.iterdir())
         if not has_local and r2_enabled():  # local copy gone — pull the durable copy from R2
             self._r2_fallback(job_id, out)
-        return self.backend.collect_artifacts(job_id, dest or str(self.store.job_dir(job_id)))
+        return self.backend.collect_artifacts(job_id, target)
 
     def _r2_fallback(self, job_id: str, out: Path) -> None:
         """Best-effort recovery of a job's outputs from R2 when the local copy is missing.
@@ -1553,7 +1740,9 @@ class Lab:
         then there *is* something to fetch, whoever launched it.
         """
         manifest = self.store.read_manifest(job_id)
-        local = manifest.backend.provisioner == "local"
+        # Neither a local nor an OpenShift job uploads to R2 (the cluster cannot reach it): its
+        # only copy is this machine's, or the cluster volume its own backend fetches from.
+        local = manifest.backend.provisioner in ("local", "openshift")
         if local and not manifest.artifacts_uri:
             return
         try:
@@ -1817,6 +2006,10 @@ class Lab:
             if manifest.status in _TERMINAL_STATES:
                 continue
             supervised = "n/a"
+            if manifest.backend.provisioner == "openshift":
+                # No process on this machine supervises it: the in-cluster controller does, and
+                # it keeps going (and enforces the windows) with this laptop closed.
+                supervised = "cluster"
             # A local job's runner is its supervisor just as a skypilot job's is: when it dies,
             # nothing enforces the wall-clock cap and nothing will record a verdict. `ps` used to
             # check skypilot only, so such a job read `running`/`n/a`. Read-only here, as for
@@ -2201,13 +2394,16 @@ class Lab:
         # a dry run raises on the first one; `apply` records them and carries on.
         pass_errors: dict[str, str] = {}
 
-        def _blind(pass_name: str, message: str, exc: BaseException) -> str:
+        def _blind(pass_name: str, message: str, exc: BaseException, *, say: bool = True) -> str:
             """A pass whose listing failed. Raises on a dry run; under `apply`, records it and
-            returns the ``*_pass`` value naming why the pass did not run."""
+            returns the ``*_pass`` value naming why the pass did not run. ``say=False`` when the
+            caller has already put a more specific line on stderr."""
             if not apply:
                 raise LabError(message) from exc
             pass_errors[pass_name] = message
-            print(f"[lab] reconcile {pass_name}: {message} — this pass did not run", file=sys.stderr)
+            if say:
+                print(f"[lab] reconcile {pass_name}: {message} — this pass did not run",
+                      file=sys.stderr)
             return f"failed ({message})"
 
         # Every provider snapshot is taken BEFORE the protected set is read below, never after.
@@ -2652,6 +2848,41 @@ class Lab:
                     except Exception as e:  # noqa: BLE001
                         _unconfirmed("gcp_disk_orphans", disk, e)
 
+        # OpenShift pass: lab segment Jobs still holding GPUs for a job that is already terminal.
+        # Ownership is proved (label hash AND this store / the index), see lab.openshift.reconcile.
+        from lab.openshift.reconcile import empty_report, openshift_pass
+
+        from lab.openshift.client import OcpAuthError, without_login_hint
+
+        def _relogin(outcome: str, why: str) -> None:
+            # Set up for a cluster, but this pass covers nothing until a fresh login.
+            print(f"[lab] openshift reconcile pass {outcome}: {without_login_hint(why)} — log in "
+                  "again (oc login) to cover it", file=sys.stderr)
+
+        ocp_kube, ocp_why, ocp_login = self._openshift_kube()
+        if ocp_login:
+            _relogin("skipped", ocp_why)
+        try:
+            ocp = openshift_pass(
+                ocp_kube,
+                self.store,
+                self.home,
+                apply=apply,
+                approved=lambda item: _approved("openshift_orphans", item),
+                approved_leftover=lambda item: _approved("openshift_leftovers", item),
+                skip_reason=ocp_why,
+            )
+        except LabError as e:
+            # The listing failed. An expired login lands here (a 401 from the API server, the
+            # first thing that reads the token): a dry run still raises, its message naming the
+            # fix; on apply the pass is recorded as blind -- and either way stderr says what to do.
+            auth = isinstance(e, OcpAuthError)
+            if auth:
+                _relogin("failed", str(e))
+            ocp = empty_report("")
+            ocp["openshift_pass"] = _blind("openshift_orphans", str(e), e, say=not auth)
+        destroy_outcomes.extend(ocp.pop("destroy_outcomes"))
+
         if apply and unsupervised:
             # Detection without remediation is the actual gap (F3). The dry run already *reports*
             # these; flipping one to terminal and attempting its teardown used to require someone
@@ -2720,6 +2951,7 @@ class Lab:
             # with --apply" would be wrong advice (the reasoning `gcp_unmatched` already used).
             "other_projects": other_projects,
             "unattributed": unattributed,
+            **ocp,  # openshift_pass / _orphans / _destroyed / _other_projects / _unattributed
             # Every destroy that did NOT confirm success, across all passes. Empty on a dry run
             # (nothing was attempted) and on a fully-confirmed cleanup. Non-empty means the cloud
             # is in a state this tool cannot vouch for — the CLI exits 5 and says to verify.
@@ -2732,6 +2964,40 @@ class Lab:
             "pass_errors": pass_errors,
             "applied": apply,
         }
+
+    def _openshift_kube(self) -> tuple[Any, str, bool]:
+        """``(KubeOps, "", False)`` for the configured cluster, or ``(None, why, login)`` when
+        the client cannot be built: the pass is then skipped and says so in its report. Only
+        *building the client* may skip; whatever fails afterwards raises.
+
+        ``login`` separates the two kinds of skip. A machine with no kubeconfig, no namespace or
+        no ``openshift`` extra has no cluster to cover: silent, as for every other provider. A
+        kubeconfig that exists but cannot be used -- it does not parse, names a context that is
+        not there, or a certificate file that is gone -- is a machine set up for a cluster whose
+        pass covers nothing, and the caller says so on stderr. An *expired login* is not caught
+        here: building a client never contacts the cluster, so it surfaces as a 401 from the
+        pass's Job listing (``OcpAuthError``), which the caller reports the same way."""
+        from lab.openshift import client as ocp
+        from lab.openshift import kube as kube_mod
+
+        try:
+            context = ocp.ocp_context()
+            ns = ocp.ocp_namespace(context)
+            return kube_mod.real_kube_ops(ns, in_cluster=False, context=context), "", False
+        except ImportError:
+            return None, "the `openshift` extra is not installed", False
+        except Exception as e:  # noqa: BLE001 — classified below; anything else re-raises
+            config_error = type(e).__name__ == "ConfigException"
+            if not (config_error or isinstance(e, (LabError, OSError))):
+                raise
+            detail = ocp.without_login_hint(str(e)) or type(e).__name__
+            if not isinstance(e, LabError):
+                detail = f"{type(e).__name__}: {detail}"
+            if not ocp.kubeconfig_present():
+                return None, f"no kubeconfig ({detail})", False
+            if isinstance(e, LabError) and not isinstance(e, ocp.OcpAuthError):
+                return None, f"no usable namespace ({detail})", False  # e.g. none configured
+            return None, f"the kubeconfig cannot be used ({detail})", True
 
     def _settle_teardown(
         self,
@@ -2778,7 +3044,7 @@ class Lab:
                 m
                 for m in ms
                 if m.status in _TERMINAL_STATES  # only terminal jobs can settle; pending never will
-                and m.backend.provisioner != "local"
+                and has_paid_teardown(m)
                 and m.teardown_status is None
             ]
 
@@ -2848,7 +3114,7 @@ class Lab:
             m.job_id
             for m in manifests
             if m.status in _TERMINAL_STATES
-            and m.backend.provisioner != "local"
+            and has_paid_teardown(m)
             and m.teardown_status is None
         ]
         return {
@@ -2869,6 +3135,13 @@ class Lab:
                     "state": m.status.value,
                     "exit_code": m.exit_code,
                     "teardown_status": m.teardown_status,
+                    # OpenShift only: segments whose GPU release was not confirmed (the cluster
+                    # analogue of a teardown problem, but no paid machine: never exit 3/6).
+                    **(
+                        {"gpu_release_problems": gpu_release_problems(m)}
+                        if m.openshift is not None
+                        else {}
+                    ),
                 }
                 for m in manifests
             ],
@@ -2984,6 +3257,9 @@ class Lab:
         (``FileNotFoundError``), so an id neither the store nor the mirror knows still fails loudly
         instead of hanging until the deadline.
         """
+        # no kubernetes import; just the types
+        from lab.openshift.client import OcpAuthError, OcpContextError
+
         deadline = time.monotonic() + timeout if timeout is not None else None
         pending = list(job_ids)
         effective_interval = interval
@@ -2991,6 +3267,7 @@ class Lab:
         first_poll = True
         last_seen: dict[str, JobManifest] = {}  # freshest manifest ever resolved, per job
         unreadable: set[str] = set()  # jobs currently degraded (warned about once each)
+        auth_warned_at: dict[str, float] = {}  # OpenShift login expiries, warned per job
         while pending:
             still_pending: list[str] = []
             tripwire = False
@@ -3001,6 +3278,26 @@ class Lab:
                 # finalizing write), so the extra manifest read the callback used to make is gone.
                 try:
                     m, mirrored = self._resolve_manifest(j, refresh=True)
+                except (OcpAuthError, OcpContextError) as e:
+                    # An `oc login` token expiring mid-wait (Review Focus #5) -- or a kubeconfig
+                    # that no longer reaches the job's cluster (final2 M3: it used to escape as a
+                    # traceback and exit 1, the "gave up on --timeout" code) -- is "no news yet",
+                    # exactly like a mirror blip: the wait must neither exit early nor report a
+                    # state it did not see. The job's recorded state stands (the refresh raised
+                    # before writing anything), and the warning repeats at most every 10 min.
+                    auth = isinstance(e, OcpAuthError)
+                    events.note("wait.openshift_auth" if auth else "wait.openshift_context",
+                                job_id=j, error=str(e))
+                    t = time.monotonic()
+                    if t - auth_warned_at.get(j, -math.inf) >= _AUTH_WARN_EVERY_S:
+                        auth_warned_at[j] = t
+                        print(
+                            f"[lab] {j}: {e} — still waiting; its state is refreshed again as "
+                            + ("soon as the cluster accepts the login" if auth else
+                               "soon as the kubeconfig reaches that cluster again"),
+                            file=sys.stderr,  # stdout carries only JSON, which callers parse
+                        )
+                    m, mirrored = self.manifest(j), False
                 except (MirrorReadError, FileNotFoundError) as e:
                     if isinstance(e, FileNotFoundError) and first_poll:
                         raise  # an id in neither place is a caller error, not a hiccup
@@ -3082,8 +3379,24 @@ class Lab:
                 continue
             if mirrored and mirrored_out is not None:
                 mirrored_out.add(j)
+            if not mirrored and _unsettled_release(m):
+                m = self._settle_closing(m)
             out.append(m)
         return out
+
+    def _settle_closing(self, m: JobManifest) -> JobManifest:
+        """The closing read of an OpenShift job that finished during this wait with a GPU
+        release still ``in_progress``/``unknown``: the loop stopped polling it when it turned
+        terminal, so ask its backend once more -- bounded by the backend's own quiet window --
+        before the summary judges the release. Without this, a placeholder the controller
+        confirmed seconds later read as "not confirmed" once the other jobs in the wait outlived
+        its allowance (a false alarm on a clean finish). Best effort: any error keeps ``m``."""
+        try:
+            self._backend_for(m.backend.provisioner).status(m.job_id)
+            return self.manifest(m.job_id)
+        except Exception as e:  # noqa: BLE001 — the summary still answers from what it has
+            events.note("wait.final_release_refresh_failed", job_id=m.job_id, error=str(e))
+            return m
 
 
 def build_backend(name: str, *, home: Path, repo: Path) -> Backend:
@@ -3098,6 +3411,10 @@ def build_backend(name: str, *, home: Path, repo: Path) -> Backend:
         from lab.backends.skypilot import SkyPilotBackend  # optional extra; import lazily
 
         return SkyPilotBackend(home=home, repo=repo)
+    if name == "openshift":
+        from lab.backends.openshift import OpenShiftBackend  # kubernetes stays lazy inside
+
+        return OpenShiftBackend(home=home, repo=repo)
     return LocalBackend(home=home, repo=repo)
 
 
@@ -3127,7 +3444,7 @@ def job_status_view(home: Path, repo: Path, job_id: str) -> dict[str, Any]:
     lab = Lab(backend=build_backend(m.backend.provisioner, home=home, repo=repo), repo=repo, home=home)
     state = lab.status(job_id)
     m = store.read_manifest(job_id)  # re-read: status may have just finalized/torn down the job
-    return _status_fields(
+    view = _status_fields(
         m,
         state=state.value,
         mirrored=False,
@@ -3136,6 +3453,17 @@ def job_status_view(home: Path, repo: Path, job_id: str) -> dict[str, Any]:
         partials=store.read_runtime(job_id).get("partials"),
         notes=lab_notes.count_for_job(job_id, home=home),
     )
+    # A backend whose running job's log lives remotely (openshift: on the controller's volume)
+    # answers for it, one extra call per `lab status` -- only while the job runs and nothing is
+    # local: a finished job's log was fetched with its outputs.
+    remote = getattr(lab.backend, "remote_last_log_line", None)
+    if view["last_log_line"] is None and state not in _TERMINAL_STATES and callable(remote):
+        try:
+            line = remote(job_id)
+        except Exception:  # noqa: BLE001 — decoration; never fails `status`
+            line = None
+        view["last_log_line"] = line if isinstance(line, str) and line else None
+    return view
 
 
 _TERMINAL_VALUES = frozenset(s.value for s in _TERMINAL_STATES)
@@ -3188,6 +3516,69 @@ def _estimated_running_usd(m: JobManifest, state: str) -> float | None:
     if elapsed is None:
         return None
     return actual_cost(m.cost.hourly_usd, min(elapsed, pricing.live_ceiling_s(m)))
+
+
+def has_paid_teardown(m: JobManifest) -> bool:
+    """True only for a job whose machine the lab rents and must prove destroyed (skypilot).
+    Local and OpenShift jobs have nothing to tear down, so a null ``teardown_status`` is normal."""
+    return m.backend.provisioner == "skypilot"
+
+
+#: An ``in_progress`` GPU release with no ``expected_by`` is given this long from its time: the
+#: default 10-minute grace plus a minute.
+RELEASE_IN_PROGRESS_DEFAULT_S = 660.0
+
+
+def _unsettled_release(m: JobManifest) -> bool:
+    """A finished OpenShift job whose GPU release is still ``in_progress`` or ``unknown`` here."""
+    return (
+        m.openshift is not None
+        and m.status in _TERMINAL_STATES
+        and any(r.outcome in ("in_progress", "unknown") for r in m.openshift.gpu_release)
+    )
+
+
+def gpu_release_problems(m: JobManifest, *, at: datetime | None = None) -> list[dict[str, Any]]:
+    """An OpenShift job's segment GPU releases that are not ``confirmed`` (``[]`` otherwise).
+    An ``in_progress`` one is not a problem until its ``expected_by`` (else its time + 660 s)
+    has passed (``at``, default now): its pod is still inside its grace."""
+    o = m.openshift
+    if o is None:
+        return []
+    t = at or datetime.now(UTC)
+
+    def pending(r: Any) -> bool:
+        if r.outcome != "in_progress":
+            return False
+        due = r.expected_by or r.at + timedelta(seconds=RELEASE_IN_PROGRESS_DEFAULT_S)
+        if due.tzinfo is None:  # a time without a zone is UTC: never a crash
+            due = due.replace(tzinfo=UTC)
+        return bool(t < due)
+
+    return [r.model_dump(mode="json") for r in o.gpu_release
+            if r.outcome != "confirmed" and not pending(r)]
+
+
+def _openshift_view(m: JobManifest) -> dict[str, Any] | None:
+    o = m.openshift
+    if o is None:
+        return None
+    return {
+        "segments": o.segments,
+        "run_seconds": o.run_seconds,
+        "gpu_seconds": o.gpu_seconds,
+        "paused_reason": o.paused_reason,
+        "next_window_at": o.next_window_at,
+        "volume_free_bytes": o.volume_free_bytes,
+        "gpu_release_problems": gpu_release_problems(m),
+        "waiting_reason": o.waiting_reason,  # why no pod runs yet, in the cluster's words
+        # As of the latest read: minutes old = the controller's tick loop has stalled.
+        "controller_last_tick_at": o.controller_last_tick_at,
+        # Its ticks complete but keep failing (the last error), as of the latest read; a
+        # finished job's is no news.
+        "controller_problem": (o.controller_problem
+                               if m.status not in _TERMINAL_STATES else None),
+    }
 
 
 def _status_fields(
@@ -3250,7 +3641,7 @@ def _status_fields(
         # `cloud: "vast"`, as did a retried remote shard that ran locally carrying `cloud=do`).
         "placement": {
             "provisioner": m.backend.provisioner,
-            "cloud": None if m.backend.provisioner == "local" else (m.resources.cloud or "vast"),
+            "cloud": (m.resources.cloud or "vast") if has_paid_teardown(m) else None,
             "machine_type": m.backend.machine_type,
             "region": m.backend.region,
             "zone": m.backend.zone,
@@ -3269,6 +3660,7 @@ def _status_fields(
             "diff_ref": m.code.diff_ref,
         },
         "mirrored": mirrored,  # True = read from the scheduler mirror; may be a tick stale
+        "openshift": _openshift_view(m),
     }
 
 

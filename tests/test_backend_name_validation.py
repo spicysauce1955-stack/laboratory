@@ -43,7 +43,7 @@ def test_validate_backend_refuses_an_unknown_name(name: str) -> None:
         validate_backend(name)
 
 
-@pytest.mark.parametrize("name", ["local", "skypilot", "cpu"])
+@pytest.mark.parametrize("name", ["local", "skypilot", "cpu", "openshift"])
 def test_the_supported_names_pass(name: str) -> None:
     assert name in SUPPORTED_BACKENDS
     assert validate_backend(name) == name

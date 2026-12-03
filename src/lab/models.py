@@ -24,6 +24,78 @@ class JobState(str, Enum):
     cancelled = "cancelled"
     timed_out = "timed_out"
     preempted = "preempted"  # spot instance reclaimed mid-run (retryable, not a failure)
+    # OpenShift only: outside a GPU window, checkpointed and waiting for the next one. NON-terminal
+    # (the job is alive and will resume); a caller must treat it as "still pending".
+    paused = "paused"
+
+
+class OpenShiftRequest(BaseModel):
+    """What an OpenShift job asks for beyond the generic resources (additive; None elsewhere)."""
+
+    mounts: list[str] = Field(default_factory=list)
+    secret_env: list[str] = Field(default_factory=list)  # names only — never values (FR-J1)
+    expires: str | None = None
+
+
+class GpuRelease(BaseModel):
+    """Whether the GPU was confirmed handed back at the end of one run segment.
+
+    ``in_progress``: the segment was deleted and its pod is still inside its termination grace
+    (saving, or ignoring SIGTERM) -- expected gone by ``expected_by`` (a cancel's time + the
+    schedule's grace + 60 s). Not a problem until then; refreshed from the controller's record
+    until it is ``confirmed`` (or the controller's own verdict)."""
+
+    segment: int
+    at: datetime
+    outcome: Literal["confirmed", "failed", "unknown", "in_progress"]
+    detail: str | None = None
+    expected_by: datetime | None = None
+
+    @field_validator("outcome", mode="before")
+    @classmethod
+    def _unrecognised_is_unknown(cls, v: Any) -> Any:
+        # An outcome we cannot read must never read as success.
+        return v if v in ("confirmed", "failed", "unknown", "in_progress") else "unknown"
+
+
+class OpenShiftRuntime(BaseModel):
+    """Runtime record of an OpenShift job across its GPU-window segments."""
+
+    namespace: str
+    # The kubeconfig context and API server host (host[:port], never a credential) the job was
+    # submitted through: its later commands go back there, and refuse when the kubeconfig no
+    # longer reaches it (I3). None on a manifest from before they were recorded.
+    context: str | None = None
+    api_host: str | None = None
+    segments: int = 0
+    run_seconds: float = 0.0
+    gpu_seconds: float = 0.0
+    paused_reason: str | None = None
+    next_window_at: datetime | None = None
+    checkpoint_bytes: int | None = None
+    volume_free_bytes: int | None = None
+    gpu_release: list[GpuRelease] = Field(default_factory=list)
+    # Why the active segment has no running pod, as the cluster says it ("exceeded quota ...",
+    # "Insufficient nvidia.com/gpu"); None when it runs, or from a controller older than 0.14.0.
+    waiting_reason: str | None = None
+    # When this machine last fetched the job's outputs *after* the controller recorded its end
+    # and confirmed its pods gone (the terminal status read, or `lab fetch` of a finished job). `lab openshift gc` deletes a
+    # job's files from the cluster volume only once this is set: until then that copy is the only
+    # one. None = never (a cancelled job's partial outputs stay there until `lab fetch`).
+    outputs_fetched_at: datetime | None = None
+    # The controller's last completed tick as of the latest status read (None before 0.14.0's
+    # final controller, or before its first tick): minutes old means its tick loop has stalled.
+    controller_last_tick_at: datetime | None = None
+    # The controller's last tick error when, as of the latest status read, its last
+    # FAILED_TICKS_WARN (3) or more ticks failed tick-wide (schedule or cancel list unreadable,
+    # its Jobs unlistable): it may start and stop nothing. None otherwise, and from an older one.
+    controller_problem: str | None = None
+    # When a status read of the finished job last asked the controller about its unsettled GPU
+    # releases: re-asked at most every minute (one in its allowance) or ten (the rest).
+    releases_checked_at: datetime | None = None
+    # When such a read found the controller has no record of the job any more (404: a wiped
+    # volume, removed by hand): there is nothing left to ask, so it is not asked again.
+    controller_record_gone_at: datetime | None = None
 
 
 class ResourceRequest(BaseModel):
@@ -32,6 +104,7 @@ class ResourceRequest(BaseModel):
     memory: str | None = None  # e.g. "32GB"
     disk_size: int | None = None  # boot/attached volume size in GB (skypilot; DO volume size)
     accelerators: str | None = None  # SkyPilot accelerator spec, sky-catalog name e.g. "RTX4090:1" (remote)
+    openshift: OpenShiftRequest | None = None
     cloud: str | None = None  # SkyPilot cloud: "vast" (default) | "do" | "gcp"; None -> "vast"
     region: str | None = None  # pin the cloud region, e.g. "europe-west1"; None -> optimizer picks
     zone: str | None = None  # pin the zone, e.g. "europe-west1-b"; implies its region
@@ -176,6 +249,7 @@ class JobManifest(BaseModel):
     exit_code: int | None = None
     end_reason: str | None = None
     cost: CostInfo | None = None  # FR-I2
+    openshift: OpenShiftRuntime | None = None  # None for every other backend and legacy manifests
     # FR-C2 leak detection. "succeeded" = the machine is confirmed gone. "failed" = the
     # destroy was definitively refused, a real leak, `lab wait` exits 3. "unknown" = the
     # outcome could not be read and nothing could verify it — exits 6, go check the

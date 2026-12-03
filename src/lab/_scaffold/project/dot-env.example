@@ -15,3 +15,25 @@ LAB_R2_BUCKET=
 # the lab resolves the repo before it reads this file, so a value set here would move the runs/,
 # queue/ and pinned commit to that repo while still reading settings from this one.
 # LAB_REPO_DIR=
+
+# --- OpenShift GPU-window backend (`--backend openshift`; see `lab openshift setup`) ---
+LAB_OCP_CONTEXT=
+LAB_OCP_NAMESPACE=
+LAB_OCP_STORAGE_CLASS=
+# LAB_OCP_IMAGE=
+# Package index mirror and egress proxy for the controller and every job pod. NO credentials in
+# either (no user:password@, no ?token=): they are rendered as plain pod env, and `lab openshift
+# setup` refuses one that carries them -- a job's own credentials go in a Secret (--secret-env).
+# The same holds for LAB_OCP_LAB_SPEC: for a private lab repo use `setup --lab-wheel`.
+# LAB_OCP_INDEX_URL=
+# LAB_OCP_HTTPS_PROXY=
+# Allow-listed additions to every segment Job/pod (JSON; read by `lab openshift setup`):
+# a Kueue queue label, tolerations, a priority class, the GPU product labels. Guide:
+# 'Pod overrides'. E.g. {"labels": {"kueue.x-k8s.io/queue-name": "gpu-queue"}}
+# LAB_OCP_POD_OVERRIDES=
+# A ConfigMap whose ca-bundle.crt is the full trust bundle, for a TLS-intercepting proxy
+# (OpenShift: label one config.openshift.io/inject-trusted-cabundle=true).
+# LAB_OCP_CA_BUNDLE_CONFIGMAP=
+# How the laptop reaches the controller: portforward (default; needs pods/portforward) or
+# proxy (the API server's service proxy; needs services/proxy and pod-IP reachability).
+# LAB_OCP_TRANSPORT=portforward

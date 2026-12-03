@@ -103,6 +103,11 @@ def cap_admission_error(best_offer: float, cap: float, accelerators: str | None)
 # ---------------------------------------------------------------------------------------------
 
 
+def is_unbilled(m: JobManifest) -> bool:
+    """Runs on hardware nobody rents per job: the local machine or an OpenShift GPU window."""
+    return m.backend.provisioner in ("local", "openshift")
+
+
 def failed_launch_reason(m: JobManifest) -> str | None:
     """Why this job reached a terminal state without its workload ever running — or ``None``.
 
@@ -151,7 +156,7 @@ def failed_launch_reason(m: JobManifest) -> str | None:
     """
     if m.status not in _TERMINAL_STATES or m.status is JobState.succeeded:
         return None
-    if m.backend.provisioner == "local":
+    if is_unbilled(m):
         return None
     cost = m.cost
     # `enforce_price_cap` fires exactly on this pair (strict + a definitive over-cap verdict) and
@@ -276,7 +281,7 @@ def realized_spend(manifests: Iterable[JobManifest], *, at: datetime) -> dict[st
             total += cost.actual_usd
             counted += 1
             continue
-        if m.backend.provisioner == "local":
+        if is_unbilled(m):
             # Own machine, nothing rented — a known zero even mid-run, where the local runner has
             # not written its CostInfo yet. Listing a local job as "cost unknown" would put every
             # dev-loop run in the alarm list and teach people to ignore it (R10).

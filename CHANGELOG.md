@@ -4,6 +4,371 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning is 
 breaks the surface in [`docs/COMPATIBILITY.md`](docs/COMPATIBILITY.md); MINOR may, and says so
 with a **BREAKING** entry and an upgrade note.
 
+## 0.14.0 (unreleased)
+
+### BREAKING (additive state) — read before upgrading
+
+- **New job state `paused`** (OpenShift backend: outside a GPU window, checkpointed, waiting for
+  the next one). It is **non-terminal**: `lab wait` lists it under `pending`. A caller that
+  enumerates states must learn it; treat an unrecognised state as non-terminal.
+- Additive models: `ResourceRequest.openshift`, `JobManifest.openshift` (runtime record with a
+  per-segment `gpu_release` outcome; an unrecognised outcome reads as `unknown`, never
+  `confirmed`) and an `openshift` block in the `lab status` view (`null` for other backends).
+  Legacy manifests still load.
+- Teardown and spend logic keys on `has_paid_teardown` / `is_unbilled`: an OpenShift job is never
+  flagged `teardown_unconfirmed` and is not counted as a paid machine.
+
+### Added
+
+- **OpenShift GPU-window backend** (`--backend openshift`, `pip install "laboratory[openshift]"`):
+  jobs run only inside daily windows, checkpoint and `paused` at the close, resume at the next.
+  New commands: `lab openshift setup | window set | window show | gc | controller`, `lab doctor
+  --cloud openshift` (`ocp_*` checks); new flags on submit/sweep `--mount`, `--secret-env`,
+  `--expires`, on `lab fetch` `--include-checkpoints`. Experiment helpers
+  `lab.experiment.checkpoint_dir/stop_requested/is_resume/exit_paused`. `lab reconcile` gains an
+  ownership-proved OpenShift pass (`openshift_*` keys). `lab wait` summaries carry
+  `gpu_release_problems` for openshift jobs. Settings `LAB_OCP_*`. Guide:
+  `docs/guides/openshift-backend.md`.
+- `experiments/example_checkpoint.py` (contract fixture) and `tests/live/test_openshift_live.py`
+  (`live_cloud`; the conftest opts only marked tests out of the real-Kubernetes-client refusal).
+- **Upgrade note:** keep the in-cluster controller at the laptop's lab version (re-run `lab
+  openshift setup`): an older one silently drops `OcpJobSpec.env` (`LAB_SEED`).
+
+### Fixed (final review, before release)
+
+- **`lab openshift gc` deletes only what is provably this project's and already fetched.** It used
+  to delete every finished job in the namespace, other projects' and unfetched results included.
+  Now a job is deleted only when its spec's runs-dir hash is this `runs/`'s and its outputs were
+  fetched here after it ended and its pods were confirmed gone (`OpenShiftRuntime.
+  outputs_fetched_at`); the rest is reported under
+  `other_projects` / `unattributed` / `unfetched`. `GET /v1/jobs` items gain `runs_dir_hash` and
+  `project`; `DELETE /v1/jobs/{id}` is refused (409) while a finished job's GPU release is
+  unconfirmed.
+- **`ocp_quota` no longer refuses a submit because GPUs are in use right now.** Only a request over
+  an applicable quota's hard limit fails; one over what is free now warns ("the job will wait").
+  `ocp_gpu` skips when a matching node reports capacity 0 (a restarting device plugin).
+- **The controller cannot stall silently.** Every Kubernetes call it makes carries a request
+  timeout; `/healthz` turns 503 when no tick has completed for ten intervals and the Deployment
+  gained a liveness probe (5 minutes of tolerance) plus a startup probe; `lab doctor` warns after
+  three missed ticks (and, once `/healthz` is 503 and the pod NotReady, still says since when it
+  has not ticked) and `lab status` shows `controller_last_tick_at`. A segment is started with
+  the clock read again just before the create: a tick slowed past the minimum slice starts
+  nothing, and the Job's deadline counts from that fresh time, never past `close - grace`.
+- **A job's commands go to the cluster it was submitted to.** `submit` records the kubeconfig
+  context and API host (`OpenShiftRuntime.context` / `api_host`); `status`, `logs`, `metrics`,
+  `fetch` and `cancel` use them and refuse when the kubeconfig no longer reaches that cluster,
+  instead of acting on whatever the machine-global current context points at (a cancel on the
+  wrong cluster used to read "confirmed"). `LAB_OCP_CONTEXT` naming a context that points at the
+  recorded host is accepted. Older manifests keep the old behaviour.
+- **Cancelling a job that ignores SIGTERM no longer leaves a permanent `unknown` release.** A pod
+  still inside its grace after the cancel's 60 s wait is recorded `in_progress` (new
+  `GpuRelease` outcome, with `expected_by` = cancel + the schedule's grace + 60 s) and is no
+  problem until then; status/wait reads of the cancelled job refresh it from the controller's
+  record until it is confirmed (or the controller's own verdict stands), asking at most once a
+  minute (once every ten after the allowance: `OpenShiftRuntime.releases_checked_at`).
+- **A terminal read between the controller's two saves is repaired** (live: 1 job in a 12-job
+  sweep kept `gpu_release: []` and an unmarked fetch forever). The controller saves a job's end
+  before it deletes the segment Job and records the release; a read in between now records that
+  segment's release `in_progress`, and later status/wait reads take the controller's verdict and,
+  once released, download the outputs again and mark them fetched (also for any finished job
+  left unmarked), at most once per quiet window. Such a re-fetch says first on stderr how many
+  files it pulls, how big, and how many are new or changed since the first copy (above 200 MiB it
+  only says to run `lab fetch`), and says so when it brings a `.lab_success` whose absence failed
+  the job (the recorded state is not changed). `lab wait`'s closing read settles such a release
+  too, so a multi-job wait never reports it "not confirmed" after the controller confirmed it.
+- **A segment Job the cluster refuses to create is no longer retried silently.** The refusal is the
+  job's `waiting_reason` at once; a definitive one (an admission webhook, RBAC, an invalid object)
+  on four consecutive ticks fails the job with it; a 5xx, no answer, throttling or a full quota
+  keeps retrying with the reason shown.
+- **The controller serves a job's metrics in pages** (at most 5000 points by default, 20000 at
+  most) streamed from the file, instead of the whole file in memory (a large `metrics.jsonl` could
+  take the 512 MiB controller down). Pages follow a file offset, exact even when a resumed run logs
+  steps again; the laptop pages transparently and `lab metrics` is unchanged.
+- **GPU pods are sized for their GPUs.** With no `--cpus`/`--memory` a GPU segment pod asks for 4
+  CPUs and 16 GiB per GPU (requests = limits; was 1 CPU / 2 GiB, which a CPU-only job keeps), and
+  `submit` names the defaults once on stderr. `ocp_quota` checks the pod's real request and fails a
+  CPU or memory request over a quota's hard limit (it would otherwise wait forever), and a
+  `count/jobs.batch` / `count/pods` quota of 0 (every slot in use now only warns).
+- `LAB_OCP_IMAGE` defaults to `ghcr.io/astral-sh/uv:python3.12-bookworm` **pinned to a digest**
+  (the one the sandbox ran), so an upstream re-tag cannot change jobs' environment.
+- **`lab reconcile` no longer alarms on finished segment Jobs.** A provably-ours, *finished* Job
+  of a terminal job with no Pending/Running pod (awaiting its TTL) is listed under the new
+  `openshift_leftovers`,
+  cleaned by `--apply` (after the confirmation), and does not make a dry run exit 3.
+- **An OOM-killed segment reads "out of memory", not "pod lost".** The controller reads the pod's
+  terminated reason (`OOMKilled`: "out of memory: segment N was OOM-killed at its <limit> memory
+  limit -- raise --memory", exit 137; any other reason is named in `pod lost: failed (<reason>,
+  exit <code>)`), and where only the entrypoint is killed the wrapper's record carries
+  `oom_killed` from the cgroup's own counter. A window close or cancel still pauses as before.
+- **Windows too short to start anything are called out.** `lab openshift window set` warns (stderr
+  and a `warnings` list) for every range shorter than the minimum slice (grace + 10 min), and
+  `ocp_schedule` warns when no window in the next 7 days is long enough (live: a 7-minute window
+  with a 60 s grace was accepted silently and never ran a job).
+- **GPU jobs can start with kubernetes 37** (live, CRITICAL). The controller installs
+  `laboratory[openshift]` unlocked, so it got `kubernetes` 37.0.3, which validates every call
+  client-side and refused every GPU segment Job (`nvidia.com/gpu` was an int; quantities are now
+  strings): GPU jobs sat `queued` with "cannot create the segment Job (retrying): no answer:
+  ValidationError" until they expired, while the lock's 36 let every test pass. A request the
+  client refuses to send is now definitive, not "no answer": "cannot create the segment Job: the
+  request was invalid: <first problem>", and the job fails on the fourth consecutive tick (a 2xx
+  reply the client cannot read is not that: it reads "the server's reply could not be read: ..."
+  and stays "no answer", retried). The service-proxy transport (`LAB_OCP_TRANSPORT=proxy`) works
+  on 37 too (it raised `TypeError`).
+  The lock moves to kubernetes 37 (with pydantic 2.14) and a test sends every body the lab builds
+  through the installed client's own validation.
+- **The controller never sends its Kubernetes API calls to the egress proxy.** With
+  `LAB_OCP_HTTPS_PROXY` set, the controller's pod has `HTTPS_PROXY`, which the `kubernetes` client
+  (36 and 37) reads from the environment; in-cluster it dials the API server's service IP, which
+  no `NO_PROXY` entry matched, so every call went to the proxy (which typically cannot reach it:
+  every call "no answer", no job ever started). The in-cluster client now never uses a proxy; the
+  controller's `uv tool install` and the laptop's own proxy settings (environment, a
+  kubeconfig's `proxy-url`) are unchanged. The pods' `NO_PROXY` also names
+  `kubernetes.default.svc` and `kubernetes.default`.
+- **`--expires` also ends a job whose segment never got a running pod** (live). Expiry was
+  checked only for a job with no segment, so a segment Job whose pod a quota refused (or that could
+  not be scheduled, or whose image would not pull) stayed `running` past `--expires`, holding its
+  GPU-cap slot until the Job's deadline (close - grace). Past the expiry such a segment -- no pod,
+  or every pod still Pending -- is now stopped and the job failed "expired before finishing"; a
+  segment that has run still finishes its slice. `gpu_seconds` counts from each segment's
+  container start, so such a wait books no GPU time.
+- **A controller whose every tick fails no longer looks healthy** (live). Behind an egress proxy
+  that refused the API server every tick failed to read its schedule ("schedule unreadable:
+  nothing started or stopped this tick: ... Unable to connect to proxy") and still completed, so
+  `last_tick_at` stayed fresh, `/healthz` answered 200 and `ocp_controller` said ok. The controller
+  now counts ticks in a row that hit a tick-wide failure (schedule or cancel list unreadable, its
+  Jobs unlistable; never one job's error) and keeps the last one's error, masked and cut to 300
+  characters: `/healthz` gains `consecutive_failed_ticks` and `last_tick_error` and stays 200 for
+  them (a restart cannot fix an outside fault; only a stale tick is a 503), and a job's record
+  carries them as `controller_consecutive_failed_ticks` / `controller_last_tick_error`. From three
+  failed ticks `lab doctor`'s `ocp_controller` warns with the error and a hint (the egress proxy
+  when the error is a failed proxy connection -- "Unable to connect to proxy", `ProxyError`,
+  "Tunnel connection failed", not merely the word -- `lab openshift window show / window set`
+  when the schedule could not be read or parsed, else `kubectl logs deploy/lab-controller`), and
+  `lab status` of a live job adds `controller_problem` to its `openshift` block and says so once
+  on stderr. The laptop masks the controller's error again (and cuts it to 300 characters) before
+  it prints or stores it, whatever the controller did.
+- **The `openshift` extra is bounded: `kubernetes>=29,<38`.** The controller's environment is
+  resolved unlocked; an untested major must not arrive there silently. Lifting the bound is a
+  release task (test the new major, then raise it). `LAB_OCP_LAB_SPEC` pins the controller's whole
+  install when a cluster needs more than the bound (see the guide's Setup).
+- **Job pods use the image, index and proxy given at setup** (live). The controller builds every
+  segment Job from `LAB_OCP_IMAGE` / `LAB_OCP_INDEX_URL` / `LAB_OCP_HTTPS_PROXY` as read in its
+  own pod, and its Deployment set none of them (only the values for its own install): behind an
+  image mirror, an internal index or an egress proxy the controller came up and every job pod got
+  the public image, the public index and no proxy (a job printed `HTTPS_PROXY None`), and `lab
+  doctor`'s `ocp_egress` probed public PyPI instead of the configured index. `setup` now writes
+  every setting the controller reads into its Deployment (`LAB_OCP_IMAGE` always, the resolved
+  one; `LAB_OCP_LAB_SPEC`, `LAB_OCP_STORAGE_CLASS`; `LAB_OCP_INDEX_URL`, `LAB_OCP_HTTPS_PROXY`,
+  `LAB_OCP_CHECKPOINT_TTL_DAYS` when set); a re-run updates them and removes one no longer set.
+  `LAB_OCP_CHECKPOINT_TTL_DAYS`, read only from the controller pod's env where nothing put it,
+  now takes effect from the laptop's settings, and `setup` refuses one that is not a number of
+  days from 0 to 3650 (ten years): a larger one (`1e9`, "keep forever") made `timedelta` overflow
+  when the controller started, a crash loop for every project in the namespace. The controller
+  itself logs a value it cannot use (a hand-edited Deployment) and keeps the default, 7. The
+  guide also says that `--lab-wheel` covers only the controller: each job's `uv sync` of a
+  project pinning the lab via `git+https` needs GitHub egress, an index serving the lab's wheel,
+  or the wheel vendored in the project. **Upgrade note:** re-run `lab openshift
+  setup` on a cluster set up with a mirror, index or proxy. A job that took `UV_DEFAULT_INDEX`,
+  `HTTPS_PROXY` or `NO_PROXY` from its `--secret-env` Secret loses them once setup renders those
+  names (a pod's `env` wins over its `envFrom`, silently): declare the private index by name in
+  the project and give the Secret `UV_INDEX_<NAME>_USERNAME` / `UV_INDEX_<NAME>_PASSWORD`, names
+  the lab never sets -- or set the cluster up without `LAB_OCP_INDEX_URL` / `LAB_OCP_HTTPS_PROXY`
+  (the guide's *Quotas and egress* has both recipes).
+- **`ocp_egress` checks what a job really downloads, and runs on submit** (E1, measured). Each
+  segment runs `uv sync --frozen`, which fetches every package from the URL `uv.lock` recorded,
+  not from `LAB_OCP_INDEX_URL`: a PyPI-locked project with an empty cache and `UV_DEFAULT_INDEX`
+  set to a mirror sent 136 requests to `files.pythonhosted.org` and 12 to the mirror. On a cluster
+  that reaches only a package mirror, every PyPI-locked job therefore failed its setup -- in a
+  window, hours after submit -- while `ocp_egress` passed (it probed the index alone). It now also
+  asks the controller to probe, from inside the cluster, every host the project's `uv.lock`
+  downloads from (registries, `sdist`/`wheels` URLs, `url` and `git` sources; at most 10; one
+  `HEAD` of each host's root, any answer counting as reached) and fails naming each host it
+  cannot reach, with both ways out: lock the project against the mirror (`[[tool.uv.index]]` with
+  `default = true`, then `uv lock`), or an egress proxy. It is part of the submit preflight now
+  (a pass is cached per `uv.lock`). The controller's `GET /v1/probe/egress` takes an optional,
+  repeatable `host` (`scheme://host[:port]`, at most 10; anything else is a 400) and then adds
+  `hosts: [{host, reachable, detail}]`; without it the reply is unchanged, and an older controller
+  ignores it (the check then judges the index alone and says the lock was not checked). The guide
+  (*Quotas and egress*) says how to lock against a mirror.
+- **`lab openshift setup` refuses credentials in `LAB_OCP_INDEX_URL` / `LAB_OCP_HTTPS_PROXY` /
+  `LAB_OCP_LAB_SPEC`.** All three are rendered as plain environment into the controller's
+  Deployment and, the first two since setup carries them (above), into every segment Job and pod,
+  where anyone who can read those objects in the namespace sees them. A URL with `user@` or
+  `user:password@` (an unencoded `/` in the password included) or a token-like query parameter
+  (`token=`, `access_token=`, `password=`) is now refused (exit 2, nothing applied, the value never
+  repeated); in `LAB_OCP_LAB_SPEC` only a URL's authority counts (PEP 508's ` @ ` and a git `@ref`
+  are fine), and a private lab repo goes through `--lab-wheel`; a job's credentials belong in a Secret passed with
+  `--secret-env` (the guide's *Quotas and egress* has the recipe that works beside setup's index).
+  **Upgrade note:** a namespace set up with such a value keeps it until setup is re-run, and the
+  re-run refuses it: move the credential to a Secret first.
+- **`lab openshift setup` says why the controller is not ready, and exits 5** (F18). It used to
+  wait a silent 5 minutes, print `"controller": "not ready"` with one generic line, and exit 0. It
+  now watches the controller's pod while it waits (read-only: the Deployment, its pods and their
+  log, the `lab-data` claim and its Events) and stops at once when the cluster says waiting will
+  not help -- an image that cannot be pulled or a container that cannot be created, a crash loop,
+  an unschedulable pod, a claim whose provisioning failed, a pod the Deployment cannot create. Its
+  JSON gains `controller_problem` (`reason`, `message`, `log_tail` -- the last 20 log lines,
+  masked -- `pod_phase`, `container_state`, `exit_code`; `null` when ready), and a not-ready
+  controller exits **5** with the diagnosis on stderr; the objects stay applied and setup is
+  re-runnable. A pod that is merely starting is waited for to the deadline as before, and then
+  reported with its phase, container state and log tail. Only the pod of the template just applied
+  is judged: the controller's `laboratory/config-sha256` annotation now covers its whole pod
+  template.
+- **setup's early stop no longer cries wolf** (Task 27 follow-ups). Conditions that clear on
+  their own -- `ErrImagePull`, `CreateContainerError`, a scheduler's `Insufficient <resource>` --
+  end the wait only once seen on two reads 60 s apart, with no gap of a minute between sightings
+  (a shorter break, e.g. the kubelet's retry showing `ContainerCreating`, does not restart the
+  minute); the rest stay immediate. A Ready controller is never a `crash_loop`: its lifetime
+  restart count made one tunnel blip on a long-lived pod read as a crash loop, exit 5, with a
+  stale log. A
+  `ReplicaFailure` set before this setup's apply (a quota fixed since, waiting for the
+  ReplicaSet's next retry) is not judged; at the deadline it is named as possibly stale. New
+  reason `volume_not_mounted`: a pod stuck in `ContainerCreating` whose own Events have said
+  `FailedMount` / `FailedAttachVolume` for a minute (setup reads that pod's Events, read-only and
+  bounded, only while it waits to start). Log lines are cut to a bound before they are masked
+  (never a multi-MB line masked whole; the word the cut splits is dropped), and
+  `container_state` is masked too.
+- **A controller that cannot write its volume says so in one line.** A random OpenShift UID on
+  an NFS export owned by someone else made the controller's first write fail inside `uv tool
+  install` (uv's own words) or, past it, with a traceback on its first job. The container command
+  now checks the volume before anything else, and the controller again at start: either prints
+  `cannot write to /lab-data (<error>): the RWX volume must be writable by the pod's UID/GID 0 —
+  see the guide's storage section (uid <n>, gid <g>)` as its last log line and exits non-zero
+  (`lab openshift controller` exits 2 and repeats the line on stderr). Only a refusal
+  (`EACCES`/`EPERM`, "Permission denied") gets that ownership advice; any other error (an NFS
+  `EIO`/`ESTALE`, a read-only or full volume) reads `cannot write to /lab-data: the volume is not
+  usable (<error>)`. **Upgrade note:** the controller's command changed, so re-running `setup`
+  restarts the controller once.
+- **An unreadable schedule no longer makes every job's record a 500** (live). With `lab-schedule`
+  edited into something that does not parse (`windows: 25:99-nonsense`), the controller's
+  `GET /v1/jobs/{id}` failed on computing `next_window_at`, so `lab status` of every job said "the
+  OpenShift controller is unavailable ... HTTP 500" and never showed the failing ticks
+  (`controller_problem`) that name the cause. A schedule that cannot be read or parsed is now
+  "unknown": the record answers 200 with `next_window_at: null` and its usual fields, and
+  `GET /v1/schedule` answers 200 with `schedule: null` plus an additive `schedule_error` (masked,
+  at most 300 characters) instead of a 500 too. `lab openshift window show`, which reads the
+  ConfigMap itself, now repeats that `schedule_error` (additive; `null` otherwise) and warns on
+  stderr: a schedule the laptop reads fine is no use while the controller cannot.
+- **`ocp_egress` refuses a submit only on a definitive negative** (second final review, I1). Since
+  it joined the submit preflight, any failed probe -- one HEAD that took over 5 s through a
+  corporate proxy, one 503 from PyPI -- refused the submit with "lock the project against the
+  mirror", the only way past it being `--no-preflight`. The controller now classifies each probe
+  (additive reply fields `definitive`, `kind`, `attempts`, on the index answer and on each
+  `hosts` entry): definitive are a name that does not exist, a refused connection, a proxy that
+  refused the tunnel (403/407), a certificate that does not verify, and, for the index only, an
+  HTTP 401/403/404; everything else (a timeout, `EAI_AGAIN`, a reset, no route, a 5xx, a 429) is
+  asked once more 2 s later inside a 25 s bound and, still indeterminate, only warns (not cached).
+  An explicit `lab doctor` fails on one where nothing answered on both attempts -- a silent
+  firewall drop -- and says so. The probe no longer follows redirects (a mirror redirecting to an
+  unreachable login page used to read unreachable), a host `uv.lock` names only as a package
+  `registry` (pypi.org) is reported and never blocks (a frozen sync does not download from it),
+  and the remedy names the cause: a proxy's policy for a 403/407, a CA bundle for a certificate,
+  a mirror readable without credentials for an index's 401/403. A newer laptop reads an older
+  controller's unclassified negative as indeterminate.
+- **Segment pods get a memory-backed `/dev/shm`** (second final review, I2). The container
+  runtime's default is 64 MiB, on which `--accelerators H100:2` with torch DDP fails at NCCL init
+  and a `DataLoader(num_workers>0)` dies with "bus error" -- and `--mount` takes only a claim, so
+  a job could not fix it. Every segment pod now mounts an `emptyDir` (`medium: Memory`,
+  `sizeLimit` = the pod's memory limit) at `/dev/shm`; its pages count against `--memory`.
+  `--mount` refuses `/dev/shm`.
+- **A segment the cluster can never run fails instead of holding its model's cap until
+  `--expires`** (second final review, I4). A GPU product label no node carries (time-slicing's
+  `-SHARED`, MIG, `H100-NVL`), a taint the pod does not tolerate, a LimitRange below the request,
+  a quota whose hard limit is below it: the pod stayed Pending every window, counted toward its
+  model's cap and, being oldest, held the head of that model's queue for up to seven days. These
+  are now definitive under the existing rule (four consecutive ticks, `waiting_reason`
+  meanwhile): a quota refusal whose request exceeds the quota's hard limit (on the pod or on the
+  Job's own create), a quota that requires a limit the lab does not set, and a LimitRange
+  refusal. The job fails with `can never start as specified -- <hint>: <the cluster's words>`.
+  A scheduling refusal in which every node is rejected only for its labels or an untolerated
+  taint (not a passing node condition) is held longer, because a node that fits can still
+  arrive -- a pool scaled from zero growing for *another* pod's scale-up (the autoscaler gives a
+  pod riding it no Event of its own), a node being replaced, a new node the GPU operator has not
+  labelled yet: it must last **15 minutes of consecutive ticks**, with `waiting_reason` `no node
+  can take it now; the lab gives up in N min unless one arrives -- <hint>: <the cluster's
+  words>`, and any `TriggeredScaleUp` in the namespace's Events of the last 15 min (on any pod),
+  an Event list that cannot be read, or a passing node condition (a joining node's not-ready
+  taint) restarts the clock. It then fails with `can never start as specified (no node took it
+  for 15 min) -- ...`. Capacity (`Insufficient ...`) and a quota full only now keep waiting
+  (R36).
+- **`LAB_OCP_POD_OVERRIDES`: what a cluster needs a pod to carry, without a code change** (second
+  final review, risk list). A JSON object read by `lab openshift setup` (validated there, carried
+  to the controller like the other settings) and merged into every segment Job and pod, from an
+  allow-list only: `labels`/`annotations` on the Job and pod (the lab's own keys win; keys
+  Kubernetes owns -- `job-name`, `controller-uid`, the `kubernetes.io/` and `k8s.io/` prefixes
+  and their subdomains, except `app.kubernetes.io/` and `cluster-autoscaler.kubernetes.io/` --
+  and `lab-*` are refused at setup: a pod template with another `job-name` makes the API server
+  refuse every segment Job), `nodeSelector` (merged), `tolerations` and `imagePullSecrets` (appended), `priorityClassName`,
+  `runtimeClassName`, `schedulerName`, and the GPU node affinity -- `gpuProductLabelValues` per
+  model (time-slicing's `-SHARED` labels, MIG) or a raw `nodeAffinity`. Anything else is refused
+  at setup, listing the allowed keys: the deadlines, grace, restart policy, backoff, containers,
+  command, resources, env, volumes, security context and service account are never overridable.
+  `ocp_gpu` reads the same mapping from the laptop's environment. Guide: *Pod overrides* (Kueue,
+  time-sliced GPUs, a GPU pool's taint). A `priorityClassName`/`runtimeClassName` naming no
+  class is refused at setup (a best-effort, read-only check, skipped when the cluster-scoped
+  class cannot be read); a segment pod admission refuses for it (`no PriorityClass with name ...
+  was found`, `RuntimeClass "..." not found`) fails its job after four ticks with a hint naming
+  `LAB_OCP_POD_OVERRIDES`. A `schedulerName` nothing serves now shows `no scheduler has picked
+  the pod up yet: ...` as `waiting_reason` (never failed).
+- **A segment Job held by Kueue says so** (second final review, risk list). With Kueue (or
+  another admission controller) managing the namespace, a segment Job is created `suspend: true`
+  and has no pod: it read plain `running` with no `waiting_reason`. It now reads `the Job is
+  suspended by the cluster's admission (Kueue?): set a queue label via LAB_OCP_POD_OVERRIDES` (or,
+  with a `kueue.x-k8s.io/queue-name` label, that it waits for that queue) and keeps waiting like
+  any waiting segment, never failed for it. The guide notes that resuming a suspended Job resets
+  its deadline.
+- **setup diagnoses a controller that runs, then crashes** (Task 28 review I2). `uv tool install`
+  against an index it cannot reach runs tens of seconds before it exits non-zero, so most polls
+  saw it running and setup waited to its deadline, then showed the log of the instance that had
+  just started again. Running but not Ready after two or more non-zero exits is now a
+  `crash_loop` once seen on two reads a minute apart, and its `log_tail` -- like the deadline's,
+  when the container is running or restarting after a non-zero exit -- is the previous
+  instance's log (the crash's), falling back to the current one's -- unless that crash ended
+  (`finishedAt`) before this setup's apply: a long-lived controller with an old crash history
+  that is merely not Ready now is not a `crash_loop`, and its week-old log is never shown as
+  why (Task 29 re-review m-6). A hand-edited
+  `LAB_OCP_CHECKPOINT_TTL_DAYS` over the 3650-day cap is now clamped to 3650 by the controller
+  (it used to fall back to 7: deleting checkpoints sooner than asked).
+- **Second final review, minors.** `window set`'s `segments_past_new_close` is `null` ("cannot
+  say"), not `[]`, against a controller older than `active_close_at` (M1). `lab openshift gc`
+  says why nothing is attributed when the controller sends no owner on any row: each
+  `unattributed` entry gains a `reason`, "the controller predates ownership fields: re-run `lab
+  openshift setup`" (M2). A job-scoped call refused because the kubeconfig no longer reaches the
+  job's cluster raises `OcpContextError` (a `LabError`), which `lab wait` treats like an expired
+  login -- no news, warned on stderr at most every 10 minutes -- instead of a traceback and exit 1,
+  the "gave up on `--timeout`" code (M3). `ocp_quota` reads `limits.cpu` / `limits.memory`
+  quotas too (a segment pod's requests equal its limits; a limits-only quota was never checked,
+  M4). A submit resolves its kubeconfig context once and gives the same one to its preflight
+  (`OpenShiftBackend.context_pin`; `lab.doctor.preflight`/`run_checks` gain `ocp_context`), so a
+  machine-global context switch in between cannot check one cluster and submit to another (M9).
+  `lab openshift setup` re-run without `--storage-class` takes the existing `lab-data` claim's
+  class instead of refusing when the cluster default is not ReadWriteMany (M12).
+  An adopted segment (its create reply lost; more reachable since every create carries a 30 s
+  read timeout) takes its close and deadline from the Job it adopts -- its `LAB_WINDOW_CLOSE_AT`
+  and its creation time plus `activeDeadlineSeconds` -- instead of none, so `window set` sees it,
+  its release allowance is capped by the close and a TTL-deleted Job reads as its deadline, not a
+  lost pod (M5). The controller's first-release waits share one budget per tick (20 s): at a
+  close with many segments still saving, every delete is issued in the same tick instead of up to
+  10 s apart, one after another (M6); a release cut short reads in progress and is retried.
+  Documented, not changed (the guide's *Limitations*): setup is namespace-wide and the last
+  writer wins (M8); a status read may download up to 200 MiB of late outputs (M7); a project
+  pinning a Python other than the image's 3.12 downloads one from GitHub every segment (M11); the
+  controller's `DELETE` trusts its caller about ownership (M10). The design spec gained an *As
+  built* section where the build superseded it (one Job per segment, never suspended; no API
+  access in the pod; the close as enforced; four-state GPU release).
+- **`LAB_OCP_CA_BUNDLE_CONFIGMAP`: a TLS-intercepting proxy's CA** (second final review, risk
+  list). Behind a proxy that re-signs certificates neither the controller's install nor any job's
+  `uv sync` could verify one, and there was no way to give them a CA. Setup now takes the name of
+  a ConfigMap whose `ca-bundle.crt` is the whole trust bundle (OpenShift's
+  `inject-trusted-cabundle` label fills one in), refuses one that does not exist or is empty, and
+  mounts it read-only at `/lab-ca` in the controller and every segment pod with `SSL_CERT_FILE`,
+  `REQUESTS_CA_BUNDLE`, `GIT_SSL_CAINFO` and `UV_NATIVE_TLS=true`. `--mount` refuses `/lab-ca`.
+  The volume is `optional`: a ConfigMap deleted after setup no longer leaves every new pod in
+  `ContainerCreating` holding its GPUs with no reason. The controller reads it each tick; while
+  it is missing a waiting segment's `waiting_reason`, the controller's log, `/healthz`'s additive
+  `ca_bundle_missing` and `lab doctor`'s `ocp_controller` warning all say `LAB_OCP_CA_BUNDLE_CONFIGMAP
+  <name> is missing`.
+
 ## v0.13.0 — 2026-11-19
 
 `lab.search` ships, and the whole lab went through a review, a fix round, a local stress run and a

@@ -16,6 +16,11 @@ Adopting the convention is one call::
 Entrypoints that avoid importing ``lab`` may simply write the JSON file themselves — the store
 only looks at the file (same zero-coupling stance as ``metrics.log_metric``).
 
+Surviving a pause (the OpenShift backend's window close) is three more calls: check
+:func:`stop_requested` at safe points, save into :func:`checkpoint_dir` and :func:`exit_paused`;
+on start, load from there when :func:`is_resume`. Outside OpenShift nothing ever asks to stop and
+the checkpoint directory is ``$LAB_RUN_DIR/checkpoint``, so the same entrypoint runs anywhere.
+
 This module deliberately imports nothing from ``lab.store``/``lab.core``.
 """
 
@@ -26,9 +31,13 @@ import os
 import sys
 from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 
 EFFECTIVE_CONFIG_FILE = "effective_config.json"
+
+# The exit status that means "I saved a checkpoint and stopped; resume me later". The OpenShift
+# pod wrapper keeps its own copy of this literal (it imports only the standard library).
+PAUSED_EXIT_CODE = 75
 
 
 def parse_overrides(argv: Sequence[str]) -> dict[str, str]:
@@ -99,3 +108,31 @@ def unreferenced_keys(source: str, keys: Iterable[str]) -> list[str]:
     """Keys whose literal string never appears in ``source`` — the cheap pre-submit lint for
     legacy entrypoints that don't write ``effective_config.json``. Heuristic by design."""
     return sorted(k for k in keys if k not in source)
+
+
+def checkpoint_dir() -> Path:
+    """The directory that survives a pause: ``$LAB_CHECKPOINT_DIR`` (set by the OpenShift pod
+    wrapper, on the shared volume), else ``$LAB_RUN_DIR/checkpoint``. Created if missing."""
+    raw = os.environ.get("LAB_CHECKPOINT_DIR")
+    path = Path(raw) if raw else _resolve_run_dir(None) / "checkpoint"
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def stop_requested() -> bool:
+    """True once the lab has asked this run to stop (the window is closing, or the job was
+    cancelled): ``$LAB_STOP_FILE`` is set and the file exists. Check it at safe points; it is
+    always False outside OpenShift. Cheap enough to call every step (one ``stat``)."""
+    raw = os.environ.get("LAB_STOP_FILE")
+    return raw is not None and raw != "" and Path(raw).exists()
+
+
+def is_resume() -> bool:
+    """True when this run continues an earlier one that left a checkpoint (``LAB_RESUME=1``)."""
+    return os.environ.get("LAB_RESUME") == "1"
+
+
+def exit_paused() -> NoReturn:
+    """Exit with :data:`PAUSED_EXIT_CODE` after saving into :func:`checkpoint_dir` — the segment
+    is then recorded as paused with a save, and the job resumes at the next window."""
+    sys.exit(PAUSED_EXIT_CODE)

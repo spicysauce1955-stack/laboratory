@@ -50,24 +50,63 @@ _TTL_S: dict[str, float] = {
     "quota_cpu": 3600.0,
     "quota_gpu": 3600.0,
     "quota_disk": 3600.0,
+    # A verdict on the OpenShift controller's tick loop (stalled or not) is about right now.
+    "ocp_controller": 60.0,
 }
 _DEFAULT_TTL_S = 3600.0
 
 # Checks cheap and decisive enough to run automatically before every remote launch. `sky_daemon`
 # is excluded: it shells out to `sky check`, which takes seconds, and its finding is a warning.
-QUICK_CHECKS = ("adc", "project", "apis", "iam", "quota_cpu", "quota_gpu", "quota_disk", "catalog")
+QUICK_CHECKS = (
+    "adc", "project", "apis", "iam", "quota_cpu", "quota_gpu", "quota_disk", "catalog",
+    # OpenShift: everything but the rights reviews (a round trip each). The egress probe is in:
+    # a job whose uv.lock downloads from a host the cluster cannot reach fails its setup hours
+    # later, in a window (E1); its passing verdict is cached per uv.lock (_LOCK_DEPENDENT).
+    "ocp_login", "ocp_controller", "ocp_schedule", "ocp_quota", "ocp_storage", "ocp_gpu",
+    "ocp_mounts", "ocp_secrets", "ocp_egress",
+)
 
 # Checks that are never served from cache. Two reasons, both load-bearing:
 #   * they publish into ``ctx`` (credentials, the project, the resolved instance type) that later
 #     checks read — a cached verdict carries the answer but not the side effect, which silently
 #     left every downstream check credential-less;
 #   * they are local anyway (a file read and a catalog lookup), so caching buys nothing.
-_NEVER_CACHE = frozenset({"adc", "project", "catalog", "local"})
+#   * the OpenShift schedule and quota change minute to minute (a window edit, a job finishing),
+#     and ``ocp_login`` publishes the namespace that keys every later OpenShift verdict.
+#   * ``ocp_secrets`` is one GET per Secret, and a Secret deleted after an ``ok`` must not ride
+#     a cached verdict to a pod that holds its GPUs and never starts.
+_NEVER_CACHE = frozenset(
+    {"adc", "project", "catalog", "local", "ocp_login", "ocp_schedule", "ocp_quota",
+     "ocp_secrets"}
+)
 
 # Checks whose verdict depends on the *shape* being launched, not just the account. Their cache
 # key carries a fingerprint of that shape; without it a `--cpus 4` run's disk verdict was served
 # to a later `--gpu T4:1` run, which asks about a different size in different regions.
-_SHAPE_DEPENDENT = frozenset({"quota_cpu", "quota_gpu", "quota_disk"})
+_SHAPE_DEPENDENT = frozenset(
+    {"quota_cpu", "quota_gpu", "quota_disk", "ocp_schedule", "ocp_quota", "ocp_gpu", "ocp_mounts"}
+)
+
+
+# The ``ctx`` key under which a check lists itself (a set of names) when this verdict must not
+# be cached although its status is cacheable.
+NO_CACHE_CTX = "no_cache"
+
+
+# Checks whose verdict depends on the project's ``uv.lock`` (the hosts it downloads from): their
+# cache key carries the lock's sha256, so a re-lock against another index is asked afresh.
+_LOCK_DEPENDENT = frozenset({"ocp_egress"})
+
+
+def _lock_key(repo: Path | None) -> str:
+    if repo is None:
+        return "-"
+    from lab.manifest import uv_lock_sha256
+
+    try:
+        return uv_lock_sha256(Path(repo) / "uv.lock")
+    except OSError:
+        return "no-lock"
 
 
 def _shape_key(res: ResourceRequest) -> str:
@@ -84,6 +123,7 @@ def _shape_key(res: ResourceRequest) -> str:
     return (
         f"{res.cpus}/{res.memory}/{res.gpus}/{res.disk_size}/{res.accelerators}/{res.region}"
         f"/{res.zone}/{res.use_spot}/{res.spot_fallback}/{res.max_hourly_usd}"
+        f"/{res.openshift.mounts if res.openshift else ''}"
     )
 
 
@@ -751,6 +791,16 @@ _REGISTRY: dict[str, tuple[tuple[str, Any], ...]] = {
 }
 
 
+def _checks_for(key: str) -> tuple[tuple[str, Any], ...] | None:
+    """A cloud's ordered checks. OpenShift's are imported on demand: its module needs
+    ``lab.core``/``lab.openshift``, which import this one."""
+    if key == "openshift":
+        from lab.openshift.checks import OPENSHIFT_CHECKS
+
+        return OPENSHIFT_CHECKS
+    return _REGISTRY.get(key)
+
+
 def check_local() -> CheckResult:
     """The whole report for the local backend: there is nothing that could fail."""
     return _ok(
@@ -762,9 +812,9 @@ def check_local() -> CheckResult:
 
 def validate_doctor_cloud(cloud: str | None) -> str | None:
     """The clouds `doctor` answers for: every launchable cloud (``validate_cloud``) plus
-    ``local``, the default backend — refusing it as "unknown" sent an agent asking a sensible
+    ``openshift`` (the cluster's own checks) and ``local``, the default backend — refusing it as "unknown" sent an agent asking a sensible
     question off to work around an error. Raises ``LabError`` for anything else."""
-    if cloud == "local":
+    if cloud in ("local", "openshift"):
         return cloud
     from lab.core import validate_cloud  # lab.core imports this module
 
@@ -777,28 +827,42 @@ def run_checks(
     home: Path | None = None,
     quick: bool = False,
     use_cache: bool = True,
+    repo: Path | None = None,
+    ocp_context: str | None = None,
 ) -> list[CheckResult]:
     """Run a cloud's preflight checks in order.
 
     ``quick`` restricts to :data:`QUICK_CHECKS` — the subset cheap and decisive enough to run on
     the submit path. Passing results are cached per (cloud, project, check) with per-check TTLs so
     the automatic preflight usually costs no API calls at all. ``use_cache=False`` re-asks every
-    check but still writes its fresh answers back, so the next cached run reads them.
+    check but still writes its fresh answers back, so the next cached run reads them. ``repo``
+    is the project a job would ship (its ``uv.lock`` is what ``ocp_egress`` checks); ``None``
+    leaves those parts out. ``ocp_context`` pins the OpenShift checks' kubeconfig context (the
+    one the submit will use: final2 M9); ``None`` resolves it as ``lab doctor`` always has.
     """
     key = cloud or "vast"
-    checks = _REGISTRY.get(key)
+    checks = _checks_for(key)
     if checks is None:
         return [_skip("cloud", f"no checks defined for {key!r}")]
     res = resources or ResourceRequest(cloud=cloud)
     cache = CheckCache.for_home(home) if home is not None else None
 
-    ctx: dict[str, Any] = {}
+    # ``quick`` tells a check it is the submit's preflight: ``ocp_egress`` fails there only on
+    # a definitive negative. A check names itself in ``NO_CACHE_CTX`` when this verdict, though
+    # ``ok``/``warn``, must not be remembered (an indeterminate probe: the next run re-asks).
+    ctx: dict[str, Any] = {"quick": quick}
+    if repo is not None:
+        ctx["repo"] = Path(repo)
+    if ocp_context is not None:
+        ctx["ocp_context"] = ocp_context
     out: list[CheckResult] = []
     for name, fn in checks:
         if quick and name not in QUICK_CHECKS:
             continue
         cacheable = cache if name not in _NEVER_CACHE else None
         shape = _shape_key(res) if name in _SHAPE_DEPENDENT else "-"
+        if name in _LOCK_DEPENDENT:
+            shape += f"/lock:{_lock_key(repo)}"
         cache_key = f"{key}|{ctx.get('project', '-')}|{name}|{shape}"
         cached = cacheable.get(cache_key) if (cacheable is not None and use_cache) else None
         if cached is not None:
@@ -812,7 +876,8 @@ def run_checks(
             result = _skip(name, f"check errored: {str(e)[:160]}")
         out.append(result)
         events.note("doctor.check", name=name, status=result.status, detail=result.detail)
-        if cacheable is not None and result.status in _CACHEABLE:
+        if (cacheable is not None and result.status in _CACHEABLE
+                and name not in ctx.get(NO_CACHE_CTX, ())):
             cacheable.put(cache_key, result)
     return out
 
@@ -823,12 +888,14 @@ def blocking_failures(results: list[CheckResult]) -> list[CheckResult]:
 
 
 def preflight(
-    cloud: str | None, resources: ResourceRequest, *, home: Path | None = None
+    cloud: str | None, resources: ResourceRequest, *, home: Path | None = None,
+    repo: Path | None = None, ocp_context: str | None = None,
 ) -> list[CheckResult]:
     """The automatic pre-launch pass. Returns the findings that should block; [] means proceed."""
     if (cloud or "vast") == "local":
         return []
-    return blocking_failures(run_checks(cloud, resources, home=home, quick=True))
+    return blocking_failures(run_checks(cloud, resources, home=home, quick=True, repo=repo,
+                                        ocp_context=ocp_context))
 
 
 def doctor_view(cloud: str | None, results: list[CheckResult]) -> dict[str, Any]:

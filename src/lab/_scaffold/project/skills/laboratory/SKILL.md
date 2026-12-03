@@ -37,6 +37,8 @@ Invoke this skill when the user asks (in any phrasing):
 - "Export these results so they can be committed / cited" (`lab export`).
 - Anything that wants a remote GPU (Vast.ai or GCP) or a cheap remote CPU box,
   or a cost-bounded job, or a manifest-tracked run.
+- "Run this on the cluster's GPUs in the night/weekend windows" / "pause at the window close and
+  resume" (OpenShift backend, §7b).
 - "What have I already tried?" / "why did that submit fail?" / "what keeps
   breaking and what has it cost me?" — the event ledger (§4b, §6 I).
 
@@ -709,6 +711,7 @@ only where something failed.
 |---------|-------------|-----------------|
 | `local` | Dev, smoke tests, CPU experiments on the local machine. Free. | none |
 | `skypilot` | GPU work, parallel jobs, anything that shouldn't tie up the local machine. Costs money. | `accelerators` (e.g. `"RTX4090:1"` on Vast, `"T4:1"`/`"L4:1"` on GCP) AND `timeout` (e.g. `"30m"`) |
+| `openshift` | Cluster GPUs usable only in daily windows; checkpoint/pause/resume (§7b). | window set + `setup` done once; `timeout` |
 | `cpu` | Remote CPU work on a cheap on-demand box: **4 vCPU + 50 GB volume** default (DigitalOcean), up to 48 vCPU. | none (accelerators rejected) |
 
 The **cloud** is orthogonal: `--cloud vast|do|gcp` (default `vast`) on
@@ -726,6 +729,68 @@ volume GB).
 If `accelerators` is omitted on `skypilot`, SkyPilot may land you on a non-GPU
 host — pass it explicitly. `timeout` is a hard wall-clock cap; the job is killed
 and marked `timed_out` if it overruns, and the machine is torn down.
+
+## 7b. OpenShift GPU windows (`--backend openshift`)
+
+For a cluster whose GPUs you may use only in daily windows. Needs the `openshift` extra and a
+one-time `uv run lab openshift setup` (operator task). Full guide:
+[OpenShift backend](https://github.com/spicysauce1955-stack/laboratory/blob/main/docs/guides/openshift-backend.md).
+
+```bash
+uv run lab openshift window set "sun,mon-fri 20:00-08:00, sat,sun 00:00-24:00" --tz Europe/Berlin --gpus H100=4
+uv run lab doctor --cloud openshift --gpu H100:1
+uv run lab submit --backend openshift --accelerators H100:2 --timeout 6h --expires 7d -c "uv run python experiments/train.py"
+```
+
+- **Pin `LAB_OCP_CONTEXT`**; kubeconfig's current-context is machine-global. Operator commands
+  print `[lab] target: context ... namespace ...` — read it. A job's own commands (status, logs,
+  metrics, fetch, cancel) go to the context/API host recorded at submit and refuse if the
+  kubeconfig no longer reaches it.
+- A day range belongs to the day it **starts** on. The GPU cap per model is required (no cap = 0).
+  No `--accelerators` = a CPU-only job, still windowed. `lab register` refuses openshift (a plain
+  submit already waits for the window).
+- The entrypoint must be pausable: `from lab.experiment import checkpoint_dir, stop_requested,
+  is_resume, exit_paused`; save to `checkpoint_dir()` **atomically** (temp file, then
+  `os.replace`: a kill mid-write must not tear it), check `stop_requested()` at safe points,
+  then `exit_paused()` (exit 75). Exit 0 after only the stop file = finished; exit 0 after the
+  wrapper's SIGTERM = paused, not success. Two pauses without a save fail the job ("cannot resume").
+  Fixture: `experiments/example_checkpoint.py` in the lab repo.
+- `paused` is **non-terminal** (`lab wait` lists it under `pending`). `--timeout` counts running
+  time only; `--expires` (default 7d) is the calendar limit. `lab status` has an `openshift` block:
+  `segments`, `paused_reason`, `next_window_at`, `waiting_reason` (why no pod runs: quota, no free
+  GPU, image pull), `gpu_release_problems` (non-empty = a GPU was not confirmed released; verify).
+- A running segment is stopped by the close by the in-pod wrapper (stop file, SIGTERM, SIGKILL)
+  and the Job's deadline, so a stuck entrypoint is gone by the close; the controller's delete (up
+  to a tick and 20 s late, then the pod's grace) and the pod's own deadline are backstops. A pod
+  not yet running has only the controller and the Job deadline. `lab fetch --include-checkpoints`
+  copies checkpoints.
+- A pod the cluster can never run fails its job, `can never start as specified -- <hint>`: a
+  quota's hard limit or a LimitRange below it after ~2 min; no node with its GPU label, or an
+  untolerated taint, after 15 min (a node may still be arriving: `waiting_reason` says when the
+  lab gives up). Capacity in use just waits. Cluster-specific pod needs (a Kueue queue label,
+  tolerations, `-SHARED` GPU labels) go in `LAB_OCP_POD_OVERRIDES` at setup (allow-listed).
+- Keep the in-cluster controller at your lab version (re-run `lab openshift setup` after upgrading).
+  `LAB_OCP_IMAGE` / `LAB_OCP_INDEX_URL` / `LAB_OCP_HTTPS_PROXY` reach job pods only through setup:
+  re-run it after changing one; neither may carry credentials (setup refuses `user:pw@`).
+  `--lab-wheel` covers only the controller; without GitHub egress a job's `uv sync` of a
+  `git+https` lab pin fails (serve the wheel from the index, or vendor it).
+- A job's `uv sync --frozen` downloads from the URLs in `uv.lock`, **not** from
+  `LAB_OCP_INDEX_URL`: on a cluster that reaches only a package mirror, lock the project against
+  it (`[[tool.uv.index]] name = "mirror" url = "<mirror>/simple" default = true`, then `uv lock`).
+  `ocp_egress` (`lab doctor --cloud openshift`, also on submit) probes every host in `uv.lock`
+  from inside the cluster and fails naming the ones it definitively cannot reach (no such name,
+  refused, the proxy's 403/407, a certificate that does not verify); a timeout or a 5xx only
+  warns on submit (an explicit `lab doctor` fails one that repeated), and a `registry`-only host
+  (pypi.org) never blocks.
+- `lab openshift setup` exits **5** when it applied everything but the controller is not ready:
+  `controller_problem` (`reason`, `message`, `log_tail`) says why -- image pull, crash loop (e.g.
+  `cannot write to /lab-data`), scheduling, volume, quota -- often without waiting the 5 minutes.
+  The objects stay applied; fix the cause and re-run it.
+- `lab reconcile` only destroys what it can prove is this project's; the rest is reported. Its
+  destroy (and `lab cancel`, even of a job already finished locally) also marks the job cancelled
+  on the cluster, so the controller never restarts it next window.
+- A submit bundles untracked (not ignored) files too, through a slow tunnel: over 50 MiB it warns
+  on stderr with the largest files — git-ignore data or read it from a `--mount`.
 
 ## 8. Reproducibility & manifests
 

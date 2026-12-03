@@ -29,7 +29,15 @@ from mcp.types import CallToolRequestParams
 
 from lab import __version__, events
 from lab._util import parse_duration, unwritable_dest_message, wrap_with_extras
-from lab.core import Lab, LabError, default_lab, job_status_view, resolve_backend_profile
+from lab.core import (
+    Lab,
+    LabError,
+    default_lab,
+    job_status_view,
+    openshift_request,
+    refuse_register_backend,
+    resolve_backend_profile,
+)
 from lab.env import load_lab_env
 from lab.events import store as events_store
 from lab.events.annotate import digest_of, refs_from
@@ -268,8 +276,11 @@ def build_server(lab: Lab) -> FastMCP:
         allow_dirty: bool = True,
         allow_unknown_config: bool = False,
         preflight: bool = True,
+        mount: list[str] | None = None,
+        secret_env: list[str] | None = None,
+        expires: str | None = None,
     ) -> dict[str, Any]:
-        """Submit a job without blocking (backend local|skypilot); returns {job_id, cached, status} (FR-A1). cache=True reuses a prior identical succeeded job (FR-B5); with_pkg layers extra runtime packages via uv run --with. provision_timeout (skypilot, e.g. '10m'; per-cloud default: vast 8m, do 12m, gcp 20m; 15m when region/zone is pinned) aborts a host that never reaches UP. use_spot uses spot instances (skypilot); spot_fallback=False makes it spot-only. allow_dirty=False refuses a dirty working tree (default snapshots the diff, FR-B1). disk_size sizes the boot/attached volume in GB (skypilot; DO volume size). cloud picks the skypilot cloud: vast (default) | do | gcp — GCP runs both CPU and GPU jobs (accelerators e.g. 'T4:1'/'L4:1', spot allowed). backend="cpu" provisions a cheap CPU box (DigitalOcean by default, cloud="gcp" to override; default 4 vCPU + 50GB volume, up to 48; --accelerators rejected). region/zone pin where it lands (default: SkyPilot's optimizer picks the cheapest available). price_cap caps compute $/hr, but is NOT a hard ceiling on its own: the optimizer applies it to SkyPilot's catalog, which under-reports Vast ~4x, so a rental can bill above it. The cheapest live Vast offer is checked before launching (an impossible cap fails the submit) and the billed rate is checked after boot (recorded as cost.over_cap); pass price_cap_strict=True to destroy a machine that bills above the cap instead of warning. preflight=False skips the pre-launch credential/quota checks (see the doctor tool). accelerator_pool is a comma-separated fallback list of accelerators tried in order when a launch dies in provisioning (accelerators is attempt 1); max_launch_attempts bounds the attempts. Off by default, and it never raises price_cap — campaign data does not show rotation improving the landing rate, so it is an operator lever, not a default."""
+        """Submit a job without blocking (backend local|skypilot|cpu|openshift); returns {job_id, cached, status} (FR-A1). cache=True reuses a prior identical succeeded job (FR-B5); with_pkg layers extra runtime packages via uv run --with. provision_timeout (skypilot, e.g. '10m'; per-cloud default: vast 8m, do 12m, gcp 20m; 15m when region/zone is pinned) aborts a host that never reaches UP. use_spot uses spot instances (skypilot); spot_fallback=False makes it spot-only. allow_dirty=False refuses a dirty working tree (default snapshots the diff, FR-B1). disk_size sizes the boot/attached volume in GB (skypilot; DO volume size). cloud picks the skypilot cloud: vast (default) | do | gcp — GCP runs both CPU and GPU jobs (accelerators e.g. 'T4:1'/'L4:1', spot allowed). backend="cpu" provisions a cheap CPU box (DigitalOcean by default, cloud="gcp" to override; default 4 vCPU + 50GB volume, up to 48; --accelerators rejected). region/zone pin where it lands (default: SkyPilot's optimizer picks the cheapest available). price_cap caps compute $/hr, but is NOT a hard ceiling on its own: the optimizer applies it to SkyPilot's catalog, which under-reports Vast ~4x, so a rental can bill above it. The cheapest live Vast offer is checked before launching (an impossible cap fails the submit) and the billed rate is checked after boot (recorded as cost.over_cap); pass price_cap_strict=True to destroy a machine that bills above the cap instead of warning. preflight=False skips the pre-launch credential/quota checks (see the doctor tool). accelerator_pool is a comma-separated fallback list of accelerators tried in order when a launch dies in provisioning (accelerators is attempt 1); max_launch_attempts bounds the attempts. Off by default, and it never raises price_cap — campaign data does not show rotation improving the landing rate, so it is an operator lever, not a default. backend="openshift" submits to the researcher's OpenShift cluster, where the job runs only inside the daily GPU windows (pausing at a window's close and resuming at the next; status shows state "paused" with openshift.paused_reason/next_window_at; a "running" job whose pod cannot start yet says why in openshift.waiting_reason, e.g. a namespace quota or no free GPU). accelerators (e.g. 'H100:2') is optional there — without it the job is CPU-only — and the cloud/placement/price/disk options are refused. mount (['pvc:/abs/path[:ro]']) mounts existing PVCs, secret_env (Secret names, never values) exposes a Secret's keys as env vars, expires ('7d' default, '+36h' or ISO) fails a job not finished by then; these three are openshift-only. timeout there counts running time only. Nothing is billed: cost is a real 0."""
         resources = ResourceRequest(
             cpus=cpus, memory=memory, gpus=gpus, disk_size=disk_size, accelerators=accelerators,
             cloud=cloud, region=region, zone=zone, max_hourly_usd=price_cap,
@@ -277,6 +288,7 @@ def build_server(lab: Lab) -> FastMCP:
             accelerator_pool=accelerator_pool, max_launch_attempts=max_launch_attempts,
             timeout=timeout, provision_timeout=provision_timeout, use_spot=use_spot,
             spot_fallback=spot_fallback,
+            openshift=openshift_request(mount, secret_env, expires),
         )
         try:
             provisioner, resources = resolve_backend_profile(backend, resources)
@@ -358,8 +370,11 @@ def build_server(lab: Lab) -> FastMCP:
         seed_column: str = "seed",
         row_key: str | list[str] | None = None,
         allow_unknown_config: bool = False,
+        mount: list[str] | None = None,
+        secret_env: list[str] | None = None,
+        expires: str | None = None,
     ) -> dict[str, Any]:
-        """Submit a parameter-grid sweep (one job per point under a sweep_id); {sweep_id, job_ids} (FR-A5). with_pkg layers extra runtime packages via uv run --with. provision_timeout (skypilot, e.g. '10m'; per-cloud default: vast 8m, do 12m, gcp 20m; 15m when region/zone is pinned) aborts a host that never reaches UP. use_spot uses spot instances (skypilot); spot_fallback=False makes it spot-only. price_cap caps compute $/hr per job but is not a hard ceiling on Vast (see submit); price_cap_strict=True destroys a machine that bills above it. sweep_max_cost is an up-front admission cap: the sweep is refused if its total would exceed the daily budget (during-run enforcement is on register_sweep). disk_size sizes the boot/attached volume in GB (skypilot; DO volume size). cloud picks the skypilot cloud: vast (default) | do | gcp. backend="cpu" provisions a cheap CPU box (DigitalOcean by default, cloud="gcp" to override; default 4 vCPU + 50GB volume, up to 48; --accelerators rejected). With seeds + shard_size each cell's seeds are split into shards of at most shard_size, run as independent jobs (own timeout + teardown) and aggregated per cell; returns {sweep_id, cells:[{coords, shard_job_ids, aggregate_ref, seeds_expected, seeds_present, status}]}. results_file/seed_column name the per-run result table and its seed column; row_key (e.g. 'seed,alpha') names the columns identifying a row when an inner-loop axis writes multiple rows per seed."""
+        """Submit a parameter-grid sweep (one job per point under a sweep_id); {sweep_id, job_ids} (FR-A5). with_pkg layers extra runtime packages via uv run --with. provision_timeout (skypilot, e.g. '10m'; per-cloud default: vast 8m, do 12m, gcp 20m; 15m when region/zone is pinned) aborts a host that never reaches UP. use_spot uses spot instances (skypilot); spot_fallback=False makes it spot-only. price_cap caps compute $/hr per job but is not a hard ceiling on Vast (see submit); price_cap_strict=True destroys a machine that bills above it. sweep_max_cost is an up-front admission cap: the sweep is refused if its total would exceed the daily budget (during-run enforcement is on register_sweep). disk_size sizes the boot/attached volume in GB (skypilot; DO volume size). cloud picks the skypilot cloud: vast (default) | do | gcp. backend="cpu" provisions a cheap CPU box (DigitalOcean by default, cloud="gcp" to override; default 4 vCPU + 50GB volume, up to 48; --accelerators rejected). With seeds + shard_size each cell's seeds are split into shards of at most shard_size, run as independent jobs (own timeout + teardown) and aggregated per cell; returns {sweep_id, cells:[{coords, shard_job_ids, aggregate_ref, seeds_expected, seeds_present, status}]}. results_file/seed_column name the per-run result table and its seed column; row_key (e.g. 'seed,alpha') names the columns identifying a row when an inner-loop axis writes multiple rows per seed. backend="openshift" runs every point on the OpenShift cluster inside its GPU windows, with mount/secret_env/expires as on submit."""
         from lab.scheduler.queue import default_queue
 
         resources = ResourceRequest(
@@ -369,6 +384,7 @@ def build_server(lab: Lab) -> FastMCP:
             accelerator_pool=accelerator_pool, max_launch_attempts=max_launch_attempts,
             timeout=timeout, provision_timeout=provision_timeout, use_spot=use_spot,
             spot_fallback=spot_fallback,
+            openshift=openshift_request(mount, secret_env, expires),
         )
         try:
             provisioner, resources = resolve_backend_profile(backend, resources)
@@ -407,6 +423,8 @@ def build_server(lab: Lab) -> FastMCP:
             view = job_status_view(home, lab.repo, job_id)
         except FileNotFoundError as e:
             raise ToolError(f"job '{job_id}' not found (locally or in the scheduler mirror)") from e
+        except LabError as e:  # e.g. an expired OpenShift login: "log in again: oc login"
+            raise ToolError(str(e)) from e
         view["started_at"] = _iso(view["started_at"])
         view["ended_at"] = _iso(view["ended_at"])
         view["last_log_at"] = _iso(view["last_log_at"])
@@ -420,7 +438,7 @@ def build_server(lab: Lab) -> FastMCP:
         interval: float = 10,
         fail_fast: bool = False,
     ) -> dict[str, Any]:
-        """Block until the job(s) (or every job in a sweep) reach a terminal state, up to timeout (seconds or '10m'/'2h'), then return the FR-C2 verdict: {all_terminal, failed_fast, pending, mirrored, teardown_leaks, teardown_unknown, teardown_unconfirmed, jobs}. fail_fast=True returns as soon as any job is failed/timed_out; failed_fast=true whenever fail_fast was set and any job failed/timed_out, even if every job had already finished (offender listed first; pending names still-running — and still-billing — jobs; nothing is cancelled). Non-empty teardown_leaks = a paid machine may still be billing — call reconcile. teardown_unknown = the destroy's outcome could not be read; verify against the provider. teardown_unconfirmed = teardown never recorded either way; treat as suspect, not clean. Scheduler-launched (deferred) job ids work here: they are read from the mirrored manifest and listed in `mirrored` (state may be a scheduler tick stale, and such a wait polls no faster than every 30s)."""
+        """Block until the job(s) (or every job in a sweep) reach a terminal state, up to timeout (seconds or '10m'/'2h'), then return the FR-C2 verdict: {all_terminal, failed_fast, pending, mirrored, teardown_leaks, teardown_unknown, teardown_unconfirmed, jobs}. fail_fast=True returns as soon as any job is failed/timed_out; failed_fast=true whenever fail_fast was set and any job failed/timed_out, even if every job had already finished (offender listed first; pending names still-running — and still-billing — jobs; nothing is cancelled). Non-empty teardown_leaks = a paid machine may still be billing — call reconcile. teardown_unknown = the destroy's outcome could not be read; verify against the provider. teardown_unconfirmed = teardown never recorded either way; treat as suspect, not clean. An OpenShift job's entry also carries gpu_release_problems: run segments whose GPU release was not confirmed (failed/unknown) — not billed and never a leak alarm, but worth a `reconcile`. Scheduler-launched (deferred) job ids work here: they are read from the mirrored manifest and listed in `mirrored` (state may be a scheduler tick stale, and such a wait polls no faster than every 30s)."""
         try:
             timeout_s = parse_duration(timeout)
         except ValueError as e:
@@ -453,7 +471,7 @@ def build_server(lab: Lab) -> FastMCP:
 
     @mcp.tool
     def reconcile() -> dict[str, Any]:
-        """Dry-run cloud leak sweep (FR-C2): cross-checks provider instances (Vast rentals, SkyPilot-tracked clusters covering DO/GCP, GCE instances + unattached disks, DO volumes) against local jobs. Read-only — it never destroys anything; run `lab reconcile --apply --yes` at the CLI to clean up (`--apply` alone prompts, and refuses with exit 4 when there is no terminal). Non-empty orphans/sky_orphans/gcp_orphans/gcp_disk_orphans/do_volume_orphans/unsupervised means something may still be billing. `gcp_unmatched` lists `lab-*` GCE resources that did NOT match our node shape: they are never destroyed, but if they look like ours the leak passes have gone blind. `gcp_project` names the project actually swept — check it is the one SkyPilot launches into."""
+        """Dry-run cloud leak sweep (FR-C2): cross-checks provider instances (Vast rentals, SkyPilot-tracked clusters covering DO/GCP, GCE instances + unattached disks, DO volumes) against local jobs. Read-only — it never destroys anything; run `lab reconcile --apply --yes` at the CLI to clean up (`--apply` alone prompts, and refuses with exit 4 when there is no terminal). Non-empty orphans/sky_orphans/gcp_orphans/gcp_disk_orphans/do_volume_orphans/unsupervised means something may still be billing. Non-empty openshift_orphans is not money: those segment Jobs hold a shared cluster's GPUs -- other people's time -- so clean them up just as promptly. `gcp_unmatched` lists `lab-*` GCE resources that did NOT match our node shape: they are never destroyed, but if they look like ours the leak passes have gone blind. `openshift_orphans` are lab segment Jobs still holding GPUs (not billed; other people's GPU time) for a job that is already terminal (provably this project's only; `openshift_leftovers` are finished segment Jobs with no live pod, holding nothing -- cleaned by --apply, no alarm; `openshift_other_projects`/`openshift_unattributed` are reported, never destroyed; `openshift_pass` says ran or why skipped). `gcp_project` names the project actually swept — check it is the one SkyPilot launches into."""
         try:
             return _lab("skypilot").reconcile(apply=False)
         except LabError as e:
@@ -483,7 +501,8 @@ def build_server(lab: Lab) -> FastMCP:
             cloud=cloud, region=region, zone=zone, use_spot=use_spot,
         )
         resources = resources.model_copy(update={"disk_size": default_disk_gb(resources)})
-        return doctor_view(cloud, run_checks(cloud, resources, home=home, use_cache=use_cache))
+        return doctor_view(cloud, run_checks(cloud, resources, home=home, use_cache=use_cache,
+                                             repo=lab.repo))
 
     @mcp.tool
     def metrics(
@@ -523,7 +542,7 @@ def build_server(lab: Lab) -> FastMCP:
                 shutil.rmtree(tmp_home, ignore_errors=True)
 
     @mcp.tool
-    def fetch_artifacts(job_id: str) -> dict[str, Any]:
+    def fetch_artifacts(job_id: str, include_checkpoints: bool = False) -> dict[str, Any]:
         """Collect artifacts into runs/<job_id>/; returns {local_paths, artifacts} (FR-E2).
         Scheduler-launched (deferred) jobs fall back to the mirrored manifest (spec §4.3),
         matching `status`, and are first collected into a throwaway temp directory instead of
@@ -533,10 +552,16 @@ def build_server(lab: Lab) -> FastMCP:
         output/ (no manifest.json is written there, so cancel/reconcile still correctly treat
         the job as not locally supervised) so the returned local_paths remain valid once this
         call has returned — the server is long-lived and can never rely on process-exit cleanup
-        timing the way the CLI's one-shot `fetch` does."""
+        timing the way the CLI's one-shot `fetch` does. include_checkpoints=True (openshift
+        jobs only; refused for any other backend) also copies the job's checkpoint/ into
+        runs/<job_id>/checkpoint/ — it crosses the Kubernetes API proxy, so it warns above
+        5 GiB."""
         the_lab, tmp_home = _lab_for_any(job_id)
         try:
-            arts = the_lab.fetch_artifacts(job_id)
+            try:
+                arts = the_lab.fetch_artifacts(job_id, include_checkpoints=include_checkpoints)
+            except LabError as e:
+                raise ToolError(str(e)) from e
             if tmp_home is not None and arts:
                 # Mirrored job: `arts[*].path` points into `tmp_home`, which is deleted in the
                 # `finally` below — before the caller ever sees this call's return value. Copy
@@ -565,7 +590,10 @@ def build_server(lab: Lab) -> FastMCP:
     def cancel(job_id: str) -> dict[str, Any]:
         """Cancel a job and tear down its machine; returns {state} (FR-A3, FR-C2)."""
         _require(job_id)
-        return {"job_id": job_id, "state": _lab_for(job_id).cancel(job_id).value}
+        try:
+            return {"job_id": job_id, "state": _lab_for(job_id).cancel(job_id).value}
+        except LabError as e:  # e.g. the cluster refused an OpenShift cancel; job untouched
+            raise ToolError(str(e)) from e
 
     @mcp.tool
     def sweep_status(sweep_id: str) -> dict[str, Any]:
@@ -644,10 +672,15 @@ def build_server(lab: Lab) -> FastMCP:
         use_spot: bool = False,
         spot_fallback: bool = True,
         hold: bool = False,
+        backend: str | None = None,
     ) -> dict[str, Any]:
-        """Register a deferred job: launched by the scheduler when all triggers hold (time window HH:MM-HH:MM, Vast price <= max_hourly $/h, after=reg_ids succeeded). expires (+3d / ISO) is the required run-by guardrail; worst-case cost = max_hourly x timeout. cloud picks the skypilot cloud: vast (default) | do | gcp — max_hourly/offer_query gate on Vast offers and are rejected for other clouds. max_hourly is a wait-until trigger; price_cap is the ceiling on the launched machine's compute $/hr (same semantics as submit: not a hard ceiling on Vast, whose rentals can bill above SkyPilot's catalog), and price_cap_strict=True destroys a machine that bills above it — this matters most here, since a deferred job launches unattended and an unnoticed overrun bills longest. region/zone pin placement; use_spot uses spot instances and spot_fallback=False makes it spot-only; accelerator_pool/max_launch_attempts rotate accelerators on a launch that dies in provisioning (off by default, never raises price_cap). hold=True registers it held (state "held"; released with `lab queue release`)."""
+        """Register a deferred job: launched by the scheduler when all triggers hold (time window HH:MM-HH:MM, Vast price <= max_hourly $/h, after=reg_ids succeeded). expires (+3d / ISO) is the required run-by guardrail; worst-case cost = max_hourly x timeout. cloud picks the skypilot cloud: vast (default) | do | gcp — max_hourly/offer_query gate on Vast offers and are rejected for other clouds. max_hourly is a wait-until trigger; price_cap is the ceiling on the launched machine's compute $/hr (same semantics as submit: not a hard ceiling on Vast, whose rentals can bill above SkyPilot's catalog), and price_cap_strict=True destroys a machine that bills above it — this matters most here, since a deferred job launches unattended and an unnoticed overrun bills longest. region/zone pin placement; use_spot uses spot instances and spot_fallback=False makes it spot-only; accelerator_pool/max_launch_attempts rotate accelerators on a launch that dies in provisioning (off by default, never raises price_cap). hold=True registers it held (state "held"; released with `lab queue release`). backend is not a choice here (the scheduler host launches with its own); backend="openshift" is refused — submit it with backend="openshift" instead, which already waits for the GPU window."""
         from datetime import datetime
 
+        try:
+            refuse_register_backend(backend)
+        except LabError as e:
+            raise ToolError(str(e)) from e
         if accelerators and timeout is None:
             raise ToolError("timeout is required for GPU registrations (it is the cost bound)")
         try:
@@ -723,6 +756,7 @@ def build_server(lab: Lab) -> FastMCP:
         use_spot: bool = False,
         spot_fallback: bool = True,
         with_pkg: list[str] | None = None,
+        backend: str | None = None,
     ) -> dict[str, Any]:
         """Register a parameter grid as N deferred points sharing one sweep_id + ceiling + bundle;
         the always-on scheduler paces them (subject to triggers and the queue-wide max_concurrent
@@ -732,9 +766,14 @@ def build_server(lab: Lab) -> FastMCP:
         price_cap/price_cap_strict, region/zone, use_spot/spot_fallback,
         accelerator_pool/max_launch_attempts and gpus apply to every point, with the same
         semantics as on register; with_pkg layers extra runtime packages via uv run --with.
-        Returns {sweep_id, count, reg_ids}."""
+        backend="openshift" is refused (submit/sweep with it instead: it already waits for the
+        GPU window); no other backend is a choice here. Returns {sweep_id, count, reg_ids}."""
         from datetime import datetime
 
+        try:
+            refuse_register_backend(backend)
+        except LabError as e:
+            raise ToolError(str(e)) from e
         if accelerators and timeout is None:
             raise ToolError("timeout is required for GPU registrations (it is the cost bound)")
         try:

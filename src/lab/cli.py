@@ -36,7 +36,9 @@ from lab.core import (
     default_lab,
     default_disk_gb,
     job_status_view,
+    openshift_request,
     orphan_key,
+    refuse_register_backend,
     resolve_backend_profile,
 )
 from lab.env import load_lab_env
@@ -431,7 +433,7 @@ def _parse_grid(items: list[str]) -> dict[str, list[str]]:
 @app.command()
 def submit(
     command: str = typer.Option(..., "--command", "-c", help="entrypoint, e.g. 'python experiments/x.py'"),
-    backend: str = typer.Option("local", "--backend", help="local | skypilot | cpu"),
+    backend: str = typer.Option("local", "--backend", help="local | skypilot | cpu | openshift"),
     cloud: str | None = typer.Option(None, "--cloud", help="vast | do | gcp (default vast; --backend cpu defaults to do)"),
     cache: bool = typer.Option(False, "--cache", help="reuse a prior succeeded identical job (FR-B5)"),
     seed: int | None = typer.Option(None, help="explicit seed (recorded in the manifest)"),
@@ -470,6 +472,20 @@ def submit(
         False, "--allow-unknown-config",
         help="don't fail the job when the entrypoint reports it ignored some config keys",
     ),
+    mount: list[str] = typer.Option(
+        None, "--mount",
+        help="openshift: mount an existing PVC into the job, PVC:/abs/path[:ro] (repeatable)",
+    ),
+    secret_env: list[str] = typer.Option(
+        None, "--secret-env",
+        help="openshift: expose a Kubernetes Secret's keys as env vars, by Secret NAME "
+        "(repeatable; the values never leave the cluster)",
+    ),
+    expires: str | None = typer.Option(
+        None, "--expires",
+        help="openshift: fail the job if it has not finished by then — a duration from submit "
+        "(7d, +36h) or an ISO time (default 7d)",
+    ),
 ) -> None:
     """Submit a job without blocking; prints {job_id, cached, status} (FR-A1).
 
@@ -485,6 +501,7 @@ def submit(
         accelerator_pool=accelerator_pool, max_launch_attempts=max_launch_attempts,
         timeout=timeout, provision_timeout=provision_timeout, use_spot=spot,
         spot_fallback=not no_fallback,
+        openshift=openshift_request(mount, secret_env, expires),
     )
     try:
         provisioner, resources = resolve_backend_profile(backend, resources)
@@ -549,7 +566,7 @@ def confirm(
 def sweep(
     command: str = typer.Option(..., "--command", "-c", help="entrypoint, e.g. 'python experiments/x.py'"),
     grid: list[str] = typer.Option([], "--grid", "-g", help="key=v1,v2,... (repeatable; optional when --seeds is given)"),
-    backend: str = typer.Option("local", "--backend", help="local | skypilot | cpu"),
+    backend: str = typer.Option("local", "--backend", help="local | skypilot | cpu | openshift"),
     cloud: str | None = typer.Option(None, "--cloud", help="vast | do | gcp (default vast; --backend cpu defaults to do)"),
     seed: int | None = typer.Option(None),
     cpus: int | None = typer.Option(None),
@@ -585,6 +602,20 @@ def sweep(
         False, "--allow-unknown-config",
         help="don't fail jobs when the entrypoint reports it ignored some config keys",
     ),
+    mount: list[str] = typer.Option(
+        None, "--mount",
+        help="openshift: mount an existing PVC into the job, PVC:/abs/path[:ro] (repeatable)",
+    ),
+    secret_env: list[str] = typer.Option(
+        None, "--secret-env",
+        help="openshift: expose a Kubernetes Secret's keys as env vars, by Secret NAME "
+        "(repeatable; the values never leave the cluster)",
+    ),
+    expires: str | None = typer.Option(
+        None, "--expires",
+        help="openshift: fail the job if it has not finished by then — a duration from submit "
+        "(7d, +36h) or an ISO time (default 7d)",
+    ),
 ) -> None:
     """Submit a parameter-grid sweep: one job per point under a sweep_id (FR-A5). A seeds-only
     sweep (no --grid) is one cell sharded over --seeds."""
@@ -595,6 +626,7 @@ def sweep(
         accelerator_pool=accelerator_pool, max_launch_attempts=max_launch_attempts,
         timeout=timeout, provision_timeout=provision_timeout, use_spot=spot,
         spot_fallback=not no_fallback,
+        openshift=openshift_request(mount, secret_env, expires),
     )
     try:
         provisioner, resources = resolve_backend_profile(backend, resources)
@@ -766,13 +798,22 @@ def status(job_id: str) -> None:
         msg = f"unknown job id {job_id!r}"
         _emit({"error": msg})
         _fail(2, msg)
+    except LabError as e:  # e.g. an expired OpenShift login: "log in again: oc login"
+        _emit({"error": str(e)})
+        typer.echo(f"lab status: {e}", err=True)
+        _fail(1, e)
 
 
 @app.command()
 def logs(job_id: str, tail: int = typer.Option(100, help="last N lines (0 = none)")) -> None:
     """Tail a job's logs (FR-D1); scheduler-launched jobs fall back to the mirrored manifest
     (spec §4.3), same as `lab status`."""
-    for line in _lab_for_mirrored_or_fail(job_id).logs(job_id, tail=tail):
+    try:
+        lines = _lab_for_mirrored_or_fail(job_id).logs(job_id, tail=tail)
+    except LabError as e:  # e.g. an OpenShift controller that cannot be reached
+        typer.echo(f"lab logs: {e}", err=True)
+        _fail(1, e)
+    for line in lines:
         typer.echo(line)
 
 
@@ -1026,16 +1067,26 @@ def metrics(
     `truncated` names every series that had more ({returned, omitted}). Poll with --since-step
     for what's new; --downsample for the shape of a whole run; --max-points 0 for everything.
     """
-    _emit(
-        _lab_for_mirrored_or_fail(job_id).metrics_view(
+    try:
+        view = _lab_for_mirrored_or_fail(job_id).metrics_view(
             job_id, names=name or None, since_step=since_step,
             max_points=max_points, downsample=downsample,
         )
-    )
+    except LabError as e:  # e.g. an OpenShift controller that cannot be reached
+        _emit({"error": str(e)})
+        _fail(1, e)
+    _emit(view)
 
 
 @app.command()
-def fetch(job_id: str) -> None:
+def fetch(
+    job_id: str,
+    include_checkpoints: bool = typer.Option(
+        False, "--include-checkpoints",
+        help="openshift: also copy the job's checkpoint/ (warns above 5 GiB: it crosses the "
+        "Kubernetes API proxy)",
+    ),
+) -> None:
     """Collect artifacts into runs/<job_id>/; prints local paths (FR-E2). Artifacts live in R2
     regardless of which machine ran the job, so scheduler-launched jobs fall back to the
     mirrored manifest (spec §4.3), same as `lab status`.
@@ -1050,7 +1101,13 @@ def fetch(job_id: str) -> None:
     unsupervised-job pass start treating this job as locally supervised; see
     `_lab_for_mirrored`) into the real `runs/<job_id>/output/` before the paths are reported.
     """
-    arts = _lab_for_mirrored_or_fail(job_id).fetch_artifacts(job_id)
+    try:
+        arts = _lab_for_mirrored_or_fail(job_id).fetch_artifacts(
+            job_id, include_checkpoints=include_checkpoints
+        )
+    except LabError as e:  # --include-checkpoints off openshift; an unreachable controller
+        _emit({"error": str(e)})
+        _fail(1, e)
     real_runs = (repo_root() / "runs").resolve()
     real_out = real_runs / job_id / "output"
     local_paths: list[str] = []
@@ -1085,7 +1142,12 @@ def cancel(job_id: str) -> None:
         msg = _cancel_redirect_message(job_id)
         _emit({"error": msg})
         _fail(2, msg)
-    _emit({"job_id": job_id, "state": the_lab.cancel(job_id).value})
+    try:
+        state = the_lab.cancel(job_id)
+    except LabError as e:  # e.g. the cluster refused the cancel: the job was left as it was
+        _emit({"error": str(e)})
+        _fail(1, e)
+    _emit({"job_id": job_id, "state": state.value})
 
 
 def _cancel_redirect_message(job_id: str) -> str:
@@ -1293,6 +1355,15 @@ def wait(
             "--yes` if anything remains.",
             err=True,
         )
+    release_problems = [j["job_id"] for j in summary["jobs"] if j.get("gpu_release_problems")]
+    if release_problems:
+        typer.echo(
+            f"[lab] warning: GPU release not confirmed for some segment(s) of "
+            f"{release_problems} (see `gpu_release_problems`) — the controller keeps retrying and "
+            "each segment's activeDeadlineSeconds ends its pods regardless; nothing is billed. "
+            "`lab reconcile` lists any lab pods still present.",
+            err=True,
+        )
     if teardown_unconfirmed and not teardown_leaks and not teardown_unknown:
         typer.echo(
             f"[lab] warning: teardown not confirmed for {teardown_unconfirmed} "
@@ -1352,10 +1423,15 @@ _ORPHAN_FIELDS = (
     # run say "action required" — leaving it out meant a bare `lab reconcile --apply` with no other
     # orphans skipped the prompt and still killed machines.
     "unsupervised",
+    "openshift_orphans",  # lab segment Jobs still holding GPUs for a terminal job
 )
 # Deliberately NOT here: `gcp_unmatched` — `lab-*` GCE names that do not match our cluster-node
 # shape. It is advisory (something in this project is named like us but is not ours to destroy),
 # so it must not exit 3 and send the reader to `--apply` (GCP-LEAK-7).
+# Cleaned by `--apply`, so shown in its confirmation preview, but no leak: never a dry run's exit 3.
+_CLEANUP_FIELDS = (
+    "openshift_leftovers",  # finished segment Jobs (no live pod) awaiting their TTL (M11)
+)
 
 
 def _describe_orphan(item: Any) -> str:
@@ -1375,7 +1451,8 @@ def _describe_orphan(item: Any) -> str:
 
 def _doomed(report: dict[str, Any]) -> list[tuple[str, Any]]:
     """Every ``(pass, resource)`` `--apply` would destroy. Empty = nothing to confirm."""
-    return [(field, item) for field in _ORPHAN_FIELDS for item in report.get(field) or []]
+    return [(field, item) for field in (*_ORPHAN_FIELDS, *_CLEANUP_FIELDS)
+            for item in report.get(field) or []]
 
 
 def _lines(doomed: list[tuple[str, Any]]) -> list[str]:
@@ -1466,7 +1543,8 @@ def reconcile(
         )
         for name in unmatched:
             typer.echo(f"  {name}", err=True)
-    if foreign := report.get("other_projects"):
+    if foreign := [*(report.get("other_projects") or []),
+                   *(report.get("openshift_other_projects") or [])]:
         # Informational, not an alarm: these are almost always another project's *live* jobs.
         # Printed because the operator needs to see that the account holds lab resources this
         # sweep deliberately did not consider — silence there is what made destroying them
@@ -1478,7 +1556,8 @@ def reconcile(
             "there, run `lab reconcile` from that project — only it can tell leaked from live.",
             err=True,
         )
-    if unattributed := report.get("unattributed"):
+    if unattributed := [*(report.get("unattributed") or []),
+                        *(report.get("openshift_unattributed") or [])]:
         # Same treatment as `gcp_unmatched`, and for the same reason: not `--apply`-able, so
         # exit 3's "re-run with --apply" would be wrong advice. These are `lab-*` resources that
         # no *known* job store claims — which on a machine running several lab projects is the
@@ -1516,7 +1595,7 @@ def reconcile(
 @app.command()
 def doctor(
     cloud: str | None = typer.Option(
-        None, "--cloud", help="vast | do | gcp | local (default vast; local has nothing to check)"
+        None, "--cloud", help="vast | do | gcp | openshift | local (default vast; local has nothing to check)"
     ),
     accelerators: str | None = typer.Option(
         None, "--gpu", "--accelerators", help="check quota for this accelerator, e.g. T4:1"
@@ -1552,7 +1631,8 @@ def doctor(
     # Apply the same disk defaults a real submit would, so the quota check asks about the size
     # that would actually be provisioned rather than the one the user happened to type.
     resources = resources.model_copy(update={"disk_size": default_disk_gb(resources)})
-    results = run_checks(cloud, resources, home=repo_root() / "runs", use_cache=not no_cache)
+    repo = repo_root()  # its uv.lock is what a job would fetch from (ocp_egress)
+    results = run_checks(cloud, resources, home=repo / "runs", use_cache=not no_cache, repo=repo)
     if as_json:
         _emit(doctor_view(cloud, results))
     else:
@@ -1620,6 +1700,12 @@ def register(
         None, "--after", help="reg_id(s) that must succeed first (repeatable)"
     ),
     hold: bool = typer.Option(False, "--hold", help="register held; release with `lab queue release`"),
+    backend: str | None = typer.Option(
+        None, "--backend",
+        help="not a choice here: the scheduler host launches registrations with its own "
+        "backend. `openshift` is refused — `lab submit --backend openshift` already waits for "
+        "the GPU window",
+    ),
     spot: bool = typer.Option(False, "--spot", help="use spot/interruptible instances (skypilot)"),
     no_fallback: bool = typer.Option(
         False, "--no-fallback", "--spot-only",
@@ -1627,6 +1713,11 @@ def register(
     ),
 ) -> None:
     """Register a deferred job; the scheduler launches it when all triggers hold (spec §6)."""
+    try:
+        refuse_register_backend(backend)
+    except LabError as e:  # R6: an OpenShift job waits for its window on the cluster
+        _emit({"error": str(e)})
+        _fail(1, e)
     if accelerators and timeout is None:
         msg = "--timeout is required for GPU registrations (it is the cost bound)"
         _emit({"error": msg})
@@ -1741,8 +1832,19 @@ def register_sweep(
         False, "--no-fallback", "--spot-only",
         help="with --spot, do NOT fall back to on-demand if spot is scarce (wait/skip instead)",
     ),
+    backend: str | None = typer.Option(
+        None, "--backend",
+        help="not a choice here: the scheduler host launches registrations with its own "
+        "backend. `openshift` is refused — `lab submit --backend openshift` already waits for "
+        "the GPU window",
+    ),
 ) -> None:
     """Register a grid as N deferred points sharing one sweep_id + ceiling; the scheduler paces them."""
+    try:
+        refuse_register_backend(backend)
+    except LabError as e:  # R6: an OpenShift job waits for its window on the cluster
+        _emit({"error": str(e)})
+        _fail(1, e)
     if accelerators and timeout is None:
         msg = "--timeout is required for GPU registrations (it is the cost bound)"
         _emit({"error": msg})
@@ -2088,6 +2190,260 @@ def _capturing_usage_errors(sink: list[dict[str, Any]]) -> Iterator[None]:
         UsageError.show = orig_usage_show  # type: ignore[method-assign]
         if rich_utils is not None and orig_rich_format_error is not None:
             rich_utils.rich_format_error = orig_rich_format_error  # type: ignore[attr-defined]
+
+
+openshift_app = typer.Typer(
+    help="Operate the OpenShift GPU-window backend (one-time setup, windows, controller, gc).",
+    no_args_is_help=True,
+)
+app.add_typer(openshift_app, name="openshift")
+openshift_window_app = typer.Typer(help="The daily GPU windows.", no_args_is_help=True)
+openshift_app.add_typer(openshift_window_app, name="window")
+
+
+def _ocp_target(namespace: str | None) -> tuple[str | None, str]:
+    """(kubeconfig context, namespace). The context is pinned by name -- ``LAB_OCP_CONTEXT``,
+    else the kubeconfig's current one as of now -- so every call of the command goes to the same
+    cluster even if something switches the machine-global current-context meanwhile (R29). The
+    namespace: the flag, else ``LAB_OCP_NAMESPACE``, else the context's own."""
+    from lab.openshift.client import current_context, ocp_context, ocp_namespace
+
+    context = ocp_context() or current_context()
+    return context, (namespace or "").strip() or ocp_namespace(context)
+
+
+def _ocp_cluster(context: str | None) -> str:
+    """Test seam: the API server host ``context`` points at (host[:port]; never a credential)."""
+    from lab.openshift.client import cluster_host
+
+    return cluster_host(context)
+
+
+def _ocp_announce(context: str | None, namespace: str) -> dict[str, Any]:
+    """Name the cluster an operator command acts on -- first thing on stderr, and returned for
+    its JSON. The machine-global kubeconfig current-context can be switched by anything outside
+    this shell (R29); a command that writes to a cluster must make the target unmistakable."""
+    host = _ocp_cluster(context)
+    typer.echo(f"[lab] target: context {context or '(current)'} ({host or 'unknown host'}), "
+               f"namespace {namespace}", err=True)
+    return {"context": context, "cluster": host or None}
+
+
+def _ocp_ops(namespace: str, context: str | None) -> Any:
+    """Test seam: the operator's cluster calls (``lab.openshift.kube.AdminOps``)."""
+    from lab.openshift.kube import admin_ops
+
+    return admin_ops(namespace, context=context)
+
+
+def _ocp_controller_client(namespace: str, context: str | None) -> Any:
+    """Test seam: a controller client for ``namespace``; the token is read from its Secret."""
+    from lab.openshift.client import controller_client
+    from lab.openshift.kube import api_client
+
+    return controller_client(api_client(context=context), namespace)
+
+
+def _ocp_real_kube(namespace: str) -> Any:
+    """Test seam: the controller's in-cluster Kubernetes access."""
+    from lab.openshift.kube import real_kube_ops
+
+    return real_kube_ops(namespace, in_cluster=True)
+
+
+@openshift_app.command(name="setup")
+def openshift_setup(
+    namespace: str | None = typer.Option(
+        None, "--namespace", help="target namespace (default: LAB_OCP_NAMESPACE, else the "
+        "kubeconfig context's)"),
+    storage_class: str | None = typer.Option(
+        None, "--storage-class", help="a ReadWriteMany StorageClass (default: "
+        "LAB_OCP_STORAGE_CLASS); required unless the cluster default is known to be RWX"),
+    size: str = typer.Option("200Gi", "--size", help="size of the shared volume"),
+    lab_wheel: Path | None = typer.Option(
+        None, "--lab-wheel", help="ship this locally built lab wheel (<= 900 KiB) to the "
+        "controller instead of installing a release from GitHub"),
+) -> None:
+    """One-time (and re-runnable) namespace setup: volume, RBAC, token, controller, service.
+
+    Idempotent: objects are created if absent and patched if present, except the token Secret
+    (a re-run keeps the token) and the volume claim (immutable). Needs namespaced rights only.
+    Waits up to 5 minutes for the controller's /healthz, watching its pod meanwhile: an image
+    that cannot be pulled, a crash loop, an unschedulable pod, a volume that cannot be
+    provisioned or mounted, or a pod that cannot be created ends the wait early (at once, or
+    after a minute for what can clear on its own: a pull error, Insufficient resources, a mount).
+
+    Exit codes: 0 the controller is ready; 2 refused or failed before or while applying;
+    5 applied, but the controller is not ready -- `controller_problem` in the JSON (and stderr)
+    says why, with its log tail. What was applied stays applied: fix the cause and re-run.
+    """
+    from lab.openshift import admin
+    from lab.openshift.objects import OcpSettings
+
+    try:
+        context, ns = _ocp_target(namespace)
+        target = _ocp_announce(context, ns)
+        settings = OcpSettings.from_env(ns)
+        if storage_class:
+            settings = settings.model_copy(update={"storage_class": storage_class})
+        report = admin.setup(
+            _ocp_ops(ns, context), settings, size=size, lab_wheel=lab_wheel,
+            health=lambda: _ocp_controller_client(ns, context).healthz(),
+        )
+        report.update(target)
+    except LabError as e:
+        _emit({"error": str(e)})
+        _fail(2, e)
+    _emit(report)
+    if report["controller"] != "ready":
+        problem = report.get("controller_problem") or {}
+        message = problem.get("message") or "the controller did not report ready"
+        typer.echo(f"error: the controller is not ready: {message}", err=True)
+        state = "; ".join(f"{label}: {problem[k]}" for k, label in (
+            ("pod_phase", "pod"), ("container_state", "container")) if problem.get(k))
+        if state:
+            typer.echo(f"  {state}", err=True)
+        tail = problem.get("log_tail") or []
+        if tail:
+            typer.echo(f"  last {len(tail)} line(s) of its log:", err=True)
+            for line in tail:
+                typer.echo(f"    {line}", err=True)
+        typer.echo("  everything listed under `applied` stays applied: fix the cause, then re-run "
+                   "`lab openshift setup` (`oc logs deploy/lab-controller` has the whole log)",
+                   err=True)
+        _fail(5, f"the controller is not ready: {message}")
+
+
+@openshift_window_app.command(name="set")
+def openshift_window_set(
+    ranges: str = typer.Argument(..., help='e.g. "20:00-08:00" or "mon-fri 20:00-08:00, sat '
+                                 'sun 00:00-24:00" (a range belongs to the day it starts on)'),
+    tz: str = typer.Option(..., "--tz", help="IANA timezone, e.g. Europe/Berlin"),
+    gpus: str | None = typer.Option(
+        None, "--gpus", help="per-model GPU cap inside a window, e.g. H100=4,A100=2 (required)"),
+    grace: str | None = typer.Option(
+        None, "--grace", help="time a running job gets to checkpoint before a window closes "
+        "(default 10m)"),
+) -> None:
+    """Set the daily windows in which the controller may run jobs, and the per-model GPU cap."""
+    from lab.openshift import admin
+
+    if not (gpus or "").strip():
+        raise typer.BadParameter("--gpus is required, e.g. --gpus H100=4", param_hint="--gpus")
+    try:
+        context, ns = _ocp_target(None)
+        target = _ocp_announce(context, ns)
+        try:
+            client: Any = _ocp_controller_client(ns, context)
+        except LabError:
+            client = None  # the schedule is written either way; the running segments unknown
+        report = admin.set_window(_ocp_ops(ns, context), ns, ranges=ranges, tz=tz, gpus=gpus,
+                                  grace=grace, client=client)
+        report.update(target)
+    except LabError as e:
+        _emit({"error": str(e)})
+        _fail(2, e)
+    _emit(report)
+    for warning in report.get("warnings") or []:
+        typer.echo(f"warning: {warning}", err=True)
+    for seg in report.get("segments_past_new_close") or []:
+        # Their pods keep the close they started with: only the controller stops them earlier.
+        typer.echo(f"warning: running job {seg['job_id']} keeps its segment's close "
+                   f"{seg['segment_close_at']} (later than the new {seg['new_close_at']}); the "
+                   "controller alone stops it at the new close", err=True)
+
+
+@openshift_window_app.command(name="show")
+def openshift_window_show() -> None:
+    """Show the windows, whether one is open now, and the GPUs in use (when the controller
+    answers) -- and `schedule_error` when the controller cannot read or parse them."""
+    from lab.openshift import admin
+
+    try:
+        context, ns = _ocp_target(None)
+        target = _ocp_announce(context, ns)
+        try:
+            client: Any = _ocp_controller_client(ns, context)
+        except LabError:
+            client = None  # no controller to ask; the ConfigMap is still the truth
+        report = admin.show_window(_ocp_ops(ns, context), ns, client)
+        report.update(target)
+    except LabError as e:
+        _emit({"error": str(e)})
+        _fail(2, e)
+    _emit(report)
+    if report.get("schedule_error"):
+        typer.echo(f"warning: the controller cannot use the schedule: {report['schedule_error']} "
+                   "-- it starts and stops nothing until it can (a controller older than this "
+                   "lab: re-run `lab openshift setup`; else `lab doctor --cloud openshift`, "
+                   "`oc logs deploy/lab-controller`)", err=True)
+
+
+@openshift_app.command(name="controller")
+def openshift_controller(
+    namespace: str = typer.Option(..., "--namespace", help="the namespace this pod runs in"),
+) -> None:
+    """In-cluster entry point (run by the lab-controller Deployment, not by a person)."""
+    from lab.openshift import admin
+    from lab.openshift.controller import run_forever
+
+    try:
+        controller, server = admin.build_controller(namespace, kube=_ocp_real_kube(namespace))
+    except LabError as e:
+        _emit({"error": str(e)})
+        # ...and as one plain line, last: the pod log's tail is what `lab openshift setup` shows.
+        typer.echo(f"lab-controller: {e}", err=True)
+        _fail(2, e)
+    run_forever(controller, server)
+
+
+def _ocp_job_store() -> JobStore:
+    """Test seam: this project's job store, whose jobs are the only ones ``gc`` may delete."""
+    return JobStore(repo_root() / "runs")
+
+
+@openshift_app.command(name="gc")
+def openshift_gc(
+    yes: bool = typer.Option(False, "--yes", "-y", help="delete without asking"),
+) -> None:
+    """Delete this project's finished jobs' files (results, logs, checkpoints) from the shared
+    volume.
+
+    It SEES every job in the namespace but deletes only this project's (the job's runs-dir hash
+    is this ``runs/``'s) whose outputs this machine has already fetched; other projects' jobs,
+    unattributable ones and unfetched results are listed (``other_projects``, ``unattributed``,
+    ``unfetched``) and never deleted. Lists first and asks; with no terminal and no --yes it
+    refuses and exits 4. Jobs that are not finished are never touched.
+    """
+    from lab.openshift import admin
+
+    try:
+        context, ns = _ocp_target(None)
+        target = _ocp_announce(context, ns)
+        client = _ocp_controller_client(ns, context)
+        report = admin.gc(
+            client, store=_ocp_job_store(), yes=yes, is_tty=_stdin_is_a_tty,
+            confirm=lambda q: typer.confirm(q, err=True),
+        )
+        report.update({"namespace": ns, **target})
+    except LabError as e:
+        _emit({"error": str(e)})
+        _fail(2, e)
+    _emit(report)
+    kept = [(k, x) for k in ("other_projects", "unattributed", "unfetched")
+            for x in report.get(k) or []]
+    if kept:
+        # Informational: the volume is namespace-wide, the proof of ownership is this runs/.
+        typer.echo(f"note: {len(kept)} finished job(s) on the volume were kept (not provably "
+                   "this project's, or their outputs are not fetched here):", err=True)
+        for k, x in kept:
+            why = x.get("reason") or (f"project {x.get('project')}" if k == "other_projects"
+                                      else "no owner recorded")
+            typer.echo(f"  {k}: {x.get('job_id')} — {why}", err=True)
+    if report.get("aborted"):
+        _fail(4, f"not deleting ({report['reason']})")
+    if report.get("failed"):
+        _fail(5, f"{len(report['failed'])} job(s) could not be deleted")
 
 
 def main(argv: list[str] | None = None) -> None:

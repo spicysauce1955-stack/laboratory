@@ -105,6 +105,6 @@ def test_sweep_summary_counts_every_state_so_the_parts_sum_to_the_total(tmp_path
     assert s["total"] == len(states)
     assert {st.value: s[st.value] for st in JobState} == {
         "queued": 0, "running": 0, "succeeded": 2, "failed": 1, "cancelled": 2,
-        "timed_out": 1, "preempted": 1,
+        "timed_out": 1, "preempted": 1, "paused": 0,
     }
     assert sum(s[st.value] for st in JobState) == s["total"]

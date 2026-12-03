@@ -141,3 +141,32 @@ def test_built_artifacts_carry_the_skill_payload(tmp_path: Path) -> None:
     )
     assert examples, "the skill's examples/ walkthroughs are missing from the wheel"
     assert "mcp__lab__submit" in text, "the packaged SKILL.md is not the real skill"
+
+
+@pytest.mark.packaging
+def test_wheel_ships_the_openshift_wrapper_and_imports_without_the_extra(tmp_path: Path) -> None:
+    """The in-pod wrapper is read as a file (the controller mounts it as a ConfigMap), so it must
+    be in the wheel; and the laptop-side modules must import with no `kubernetes` installed --
+    `lab.openshift.client` and `lab.openshift.kube` import it only inside function bodies."""
+    import zipfile
+
+    dist = tmp_path / "dist"
+    _run(["uv", "build", "--wheel", "-o", str(dist)], cwd=REPO)
+    (wheel,) = list(dist.glob("*.whl"))
+    with zipfile.ZipFile(wheel) as zf:
+        assert "lab/openshift/wrapper.py" in zf.namelist()
+
+    venv = tmp_path / "venv"
+    _run(["uv", "venv", "--python", sys.executable, str(venv)], cwd=tmp_path)
+    py = str(venv / ("Scripts" if sys.platform == "win32" else "bin") / "python")
+    _run(["uv", "pip", "install", "--python", py, str(wheel)], cwd=tmp_path)
+    code = (
+        "import sys, importlib.util\n"
+        "assert importlib.util.find_spec('kubernetes') is None, 'extra must not be installed'\n"
+        "import lab.backends.openshift, lab.openshift.client, lab.openshift.kube\n"
+        "assert 'kubernetes' not in sys.modules, 'kubernetes imported at import time'\n"
+        "from lab.openshift import wrapper\n"
+        "print('ok')\n"
+    )
+    env = {k: v for k, v in os.environ.items() if k not in ("PYTHONPATH", "VIRTUAL_ENV")}
+    assert _run([py, "-I", "-c", code], cwd=tmp_path, env=env).strip() == "ok"

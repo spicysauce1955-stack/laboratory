@@ -176,6 +176,39 @@ agent-usable **MCP** interface + a CLI, live observability, and cost-bounded aut
   GCP GPU quota is checked at both levels Google enforces: a project can hold regional
   `NVIDIA_*_GPUS` and still be blocked by a global `GPUS_ALL_REGIONS` of 0. `PREEMPTIBLE_CPUS=0`
   is *not* a blocker (spot falls back to standard `CPUS` quota).
+- **OpenShift GPU-window backend (v0.14.0, `--backend openshift`, `openshift` extra):** jobs run
+  only in daily windows on a cluster, checkpoint and go `paused` (non-terminal) at the close, resume
+  at the next. An in-cluster **controller** (`lab openshift controller`, deployed by `lab openshift
+  setup`) owns the schedule (`lab-schedule` ConfigMap), per-model GPU caps (strict oldest-first, no
+  backfill) and segment Jobs on one RWX volume; the laptop's `lab.openshift.client` reaches it over a
+  **`pods/portforward` tunnel** (the service proxy cannot reach pod IPs on hosted control planes;
+  `LAB_OCP_TRANSPORT=proxy` opts back). Layout: `src/lab/openshift/` (pure `schedule`/`decide`/
+  `objects`/`state`, `kube` + `client` import `kubernetes` only inside function bodies so everything
+  imports without the extra — `-m packaging` pins it), `src/lab/backends/openshift.py`. **A window
+  close is enforced in layers, not all of them by the close:** the wrapper (stop file/SIGTERM/
+  SIGKILL) and the Job's `activeDeadlineSeconds` stop a running segment by the close; the
+  controller's delete at close-grace may come a tick (30 s) late -- plus up to 20 s of a tick's
+  shared release waits when many segments end at once -- and the pod then gets its grace; the
+  pod's own deadline counts from pod start; a scheduled-but-not-running pod has only the
+  controller and the Job deadline. Live-verified with the controller at 0 replicas. `lab openshift
+  gc` deletes only this project's (runs-dir hash) fetched jobs; a job's commands go to the
+  context/API host recorded at submit. `gpu_release` is per segment (`in_progress` while a
+  cancelled pod is in its grace, or when a terminal read finds the controller's record still
+  holding its segment) and an unrecognised outcome reads `unknown`; `has_paid_teardown`/
+  `is_unbilled` keep these jobs out of paid-machine logic. A segment the cluster can never run
+  (labels/taints, a quota's hard limit, a LimitRange) fails after four ticks. **Everything setup is
+  given (image, index, proxy, lab spec, `LAB_OCP_POD_OVERRIDES`, `LAB_OCP_CA_BUNDLE_CONFIGMAP`) is
+  carried into the controller's env and from there into every job pod** -- the sandbox's open
+  internet hid that it once wasn't; live-test GPU, proxy and mirror paths explicitly. The dev lock
+  pins kubernetes-client 37 (pydantic-validated: quantities must be strings) and the extra is
+  bounded `<38`, because the controller's own install is unlocked. **Pin `LAB_OCP_CONTEXT`**
+  (kubeconfig current-context is machine-global; operator commands print their target, R29). The
+  controller must match the laptop's lab version (an older one silently drops `OcpJobSpec.env`,
+  i.e. `LAB_SEED`). `lab reconcile`'s OpenShift pass proves ownership (`lab-runs-dir` label +
+  store/index) like every other. Tests use `tests/fakes/fake_kube.py`; conftest refuses real kube
+  clients except for `live_cloud`-marked tests (`tests/live/`, `LAB_TEST_LIVE=1`). Guide:
+  `docs/guides/openshift-backend.md`; spec: `docs/superpowers/specs/2026-12-02-openshift-gpu-
+  windows-design.md`.
 - **Sharded sweeps (FR P1-2):** `lab sweep --seeds 0-31 --shard-size 8` splits each grid cell's
   seeds into independently-bounded shard jobs (own timeout + teardown), then `lab sweep-aggregate`
   row-concatenates the succeeded shards into one per-cell `results.csv` (seed column overridable),
