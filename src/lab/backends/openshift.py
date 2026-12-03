@@ -170,6 +170,10 @@ def _size(n: int) -> str:
     return f"{n} B"
 
 
+def _files(n: int) -> str:
+    return f"{n} file" if n == 1 else f"{n} files"
+
+
 def _largest(bundle: Path, k: int) -> list[tuple[str, int]]:
     """The ``k`` largest files in the tar.gz ``bundle``: ``(path, bytes)``, largest first."""
     with tarfile.open(bundle, "r:gz") as tar:
@@ -712,17 +716,20 @@ class OpenShiftBackend:
             plan = self._plan(job_id, listing)
             size = sum(item.bytes for item in plan)
             if size > REFETCH_MAX_BYTES:
-                self._say(job_id, "refetch", f"its final outputs on the cluster have {len(plan)} "
-                          f"new or changed file(s) ({_size(size)}), more than a status read "
-                          f"fetches: run `lab fetch {job_id}`")
+                self._say(job_id, "refetch", f"its final outputs on the cluster have "
+                          f"{_files(len(plan))} new or changed ({_size(size)}), more than a status "
+                          f"read fetches: run `lab fetch {job_id}`")
                 return
             if plan:
-                print(f"[lab] {job_id}: fetching {len(plan)} file(s) ({_size(size)}) of its "
-                      f"final outputs from the cluster -- ^C is safe; `lab fetch {job_id}` "
+                added = sum(1 for item in plan if item.new)
+                print(f"[lab] {job_id}: fetching {_files(len(plan))} ({_size(size)}) of its "
+                      f"final outputs from the cluster, {added} added and {len(plan) - added} "
+                      f"changed since the first copy -- ^C is safe; `lab fetch {job_id}` "
                       "resumes", file=sys.stderr)
             self._pull(job_id, plan)
             self._pull_logs(job_id)
             self._record_artifacts(job_id)
+            self._say_late_sentinel(job_id, plan)
         except Exception as exc:  # noqa: BLE001 — never fails the status read it rides on
             reason = (without_login_hint(str(exc)) if isinstance(exc, LabError)
                       else f"{type(exc).__name__}: {exc}")
@@ -731,6 +738,20 @@ class OpenShiftBackend:
                       f"`lab fetch {job_id}` (it is retried on a later status read)")
             return
         self._mark_fetched(job_id)
+
+    def _say_late_sentinel(self, job_id: str, plan: list[_Pull]) -> None:
+        """The first copy of the outputs lacked ``.lab_success`` -- an NFS-like volume can hide
+        a just-written file -- so the job was recorded failed for it, and this re-fetch brought
+        it. The recorded outcome is never changed behind the user's back: it is said instead."""
+        m = self.store.read_manifest(job_id)
+        sentinel = self.store.output_dir(job_id) / ".lab_success"
+        if (m.status is JobState.failed and ".lab_success" in (m.end_reason or "")
+                and sentinel.is_file()
+                and any(item.dest == sentinel for item in plan)):
+            print(f"[lab] {job_id}: this re-fetch brought its success sentinel (.lab_success), "
+                  "which the first copy of its outputs lacked; the job is still recorded failed "
+                  "for that -- check its outputs (the run itself likely succeeded) and re-run it "
+                  "if you need the verdict", file=sys.stderr)
 
     def _releases_checked(self, job_id: str, fallback: OpenShiftRuntime) -> None:
         """Record that the controller was asked about this job's releases just now."""

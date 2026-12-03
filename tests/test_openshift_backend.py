@@ -2339,6 +2339,21 @@ def _unfetched_finished(tmp_path: Path, **files: bytes) -> tuple[JobStore, Any, 
     return store, fake, b
 
 
+def test_a_refetch_says_what_it_pulls_and_that_interrupting_it_is_safe(tmp_path, capsys):
+    """Review M1 + M4: a status read that downloads says so first -- how many files, how big,
+    which are new and which changed since the first copy, that ^C is safe and `lab fetch`
+    resumes."""
+    store, fake, b = _unfetched_finished(tmp_path, results__csv=b"seed\n0\n1\n", more__csv=b"x\n")
+    (store.output_dir(JID) / "results.csv").write_text("seed\n0\n")  # the first copy
+    b.status(JID)
+    err = capsys.readouterr().err
+    [line] = [x for x in err.splitlines() if x.startswith(f"[lab] {JID}:")]
+    assert "2 files" in line and "1 added" in line and "1 changed" in line
+    assert "^C" in line and f"lab fetch {JID}" in line
+    assert (store.output_dir(JID) / "results.csv").read_text() == "seed\n0\n1\n"
+    assert store.read_manifest(JID).openshift.outputs_fetched_at is not None
+
+
 def test_a_refetch_with_nothing_new_is_quiet(tmp_path, capsys):
     store, fake, b = _unfetched_finished(tmp_path, results__csv=b"seed\n0\n")
     (store.output_dir(JID) / "results.csv").write_text("seed\n0\n")
@@ -2365,3 +2380,19 @@ def test_the_default_refetch_threshold_is_200_mib():
     import lab.backends.openshift as ocp_backend
 
     assert ocp_backend.REFETCH_MAX_BYTES == 200 << 20
+
+
+def test_a_refetch_that_brings_a_missing_sentinel_says_so_and_keeps_the_verdict(tmp_path,
+                                                                               capsys):
+    """Review M4: the first copy missed `.lab_success` (an NFS-like volume can hide a fresh file)
+    and the job was recorded failed for it; the re-fetch brings it down. The recorded state never
+    flips silently -- it stays failed, and stderr says exactly that."""
+    store, fake, b = _unfetched_finished(tmp_path, __lab_success=b"", results__csv=b"seed\n0\n")
+    reason = ("the controller reported success, but the run's success sentinel (.lab_success) "
+              "was not among its outputs")
+    store.update_manifest(JID, status=JobState.failed, end_reason=reason)
+    b.status(JID)
+    m = store.read_manifest(JID)
+    assert m.status is JobState.failed and m.end_reason == reason
+    err = capsys.readouterr().err
+    assert ".lab_success" in err and "still recorded failed" in err
