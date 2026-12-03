@@ -3576,3 +3576,37 @@ def test_first_release_waits_share_one_budget_per_tick(tmp_path: Path) -> None:
     assert sorted(w.kube.deleted) == sorted(seg_name(j, 1) for j in jids)  # all in this tick
     assert sum(slept) == pytest.approx(c := 20.0) and c == w.c.release_budget_s
     assert all(releases(w.store, j) == [] for j in jids)  # in progress, not a problem yet
+
+
+# ------------------------------------------------------------------------------ m-5: CA bundle
+
+
+def test_a_ca_bundle_configmap_gone_since_setup_is_said_not_hung_on(tmp_path: Path) -> None:
+    """m-5: the CA volume is optional now, so a pod no longer waits in ContainerCreating -- with
+    no waiting_reason -- holding its GPUs. The controller reads the ConfigMap each tick: a
+    segment started without it says so, and /healthz carries its name until it is back."""
+    w = make_world(tmp_path, settings=SETTINGS.model_copy(
+        update={"ca_bundle_configmap": "trusted-ca"}))
+    submit(w.store)
+    s = w.tick(OPEN)
+    shown = ("LAB_OCP_CA_BUNDLE_CONFIGMAP trusted-ca is missing (or has no ca-bundle.crt): pods "
+             "start without the CA bundle, so TLS through an intercepting proxy fails -- "
+             "re-create it (`oc create configmap trusted-ca` and label it "
+             "config.openshift.io/inject-trusted-cabundle=true)")
+    assert w.c.ca_bundle_missing == "trusted-ca" and shown in s.errors
+    assert w.rec().state == JobState.running and w.rec().waiting_reason == shown
+    s = w.tick(OPEN + timedelta(seconds=30))  # pending with no other reason: still said
+    assert w.rec().waiting_reason == shown and shown not in s.errors  # logged once
+    w.kube.configmaps["trusted-ca"] = {"ca-bundle.crt": "-----BEGIN CERTIFICATE-----"}
+    w.tick(OPEN + timedelta(seconds=60))
+    assert w.c.ca_bundle_missing is None and w.rec().waiting_reason is None
+    w.kube.configmap_errors["trusted-ca"] = KubeError(None, "connection reset")
+    w.kube.configmaps.pop("trusted-ca")
+    w.tick(OPEN + timedelta(seconds=90))
+    assert w.c.ca_bundle_missing is None  # unreadable: no news, the last answer stands
+
+
+def test_no_ca_bundle_configured_reads_nothing(w: World) -> None:
+    submit(w.store)
+    w.tick(OPEN)
+    assert w.c.ca_bundle_missing is None and w.rec().waiting_reason is None

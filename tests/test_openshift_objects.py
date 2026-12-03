@@ -794,8 +794,11 @@ def test_a_ca_bundle_reaches_the_controller_and_every_segment_pod():
     want_env = {"SSL_CERT_FILE": "/lab-ca/ca-bundle.crt",
                 "REQUESTS_CA_BUNDLE": "/lab-ca/ca-bundle.crt",
                 "GIT_SSL_CAINFO": "/lab-ca/ca-bundle.crt", "UV_NATIVE_TLS": "true"}
+    # optional (m-5): a ConfigMap deleted after setup must not hang every pod in
+    # ContainerCreating -- TLS then fails loudly and the controller says why
     volume = {"name": "lab-ca", "configMap": {
-        "name": "trusted-ca", "items": [{"key": "ca-bundle.crt", "path": "ca-bundle.crt"}]}}
+        "name": "trusted-ca", "items": [{"key": "ca-bundle.crt", "path": "ca-bundle.crt"}],
+        "optional": True}}
     mount = {"name": "lab-ca", "mountPath": "/lab-ca", "readOnly": True}
     pod = segment_job(make_spec(), 1, 60, CLOSE, None, ca)["spec"]["template"]["spec"]
     [run] = pod["containers"]

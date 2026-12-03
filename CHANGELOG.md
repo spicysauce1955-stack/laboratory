@@ -360,6 +360,11 @@ with a **BREAKING** entry and an upgrade note.
   `inject-trusted-cabundle` label fills one in), refuses one that does not exist or is empty, and
   mounts it read-only at `/lab-ca` in the controller and every segment pod with `SSL_CERT_FILE`,
   `REQUESTS_CA_BUNDLE`, `GIT_SSL_CAINFO` and `UV_NATIVE_TLS=true`. `--mount` refuses `/lab-ca`.
+  The volume is `optional`: a ConfigMap deleted after setup no longer leaves every new pod in
+  `ContainerCreating` holding its GPUs with no reason. The controller reads it each tick; while
+  it is missing a waiting segment's `waiting_reason`, the controller's log, `/healthz`'s additive
+  `ca_bundle_missing` and `lab doctor`'s `ocp_controller` warning all say `LAB_OCP_CA_BUNDLE_CONFIGMAP
+  <name> is missing`.
 
 ## v0.13.0 — 2026-11-19
 

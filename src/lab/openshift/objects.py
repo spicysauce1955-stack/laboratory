@@ -286,8 +286,13 @@ def ca_bundle_parts(settings: OcpSettings) -> tuple[list[dict[str, Any]], dict[s
     env = [{"name": var, "value": path} for var in CA_ENV_FILE]
     env.append({"name": "UV_NATIVE_TLS", "value": "true"})
     mount = {"name": "lab-ca", "mountPath": CA_MOUNT, "readOnly": True}
+    # optional (m-5): a ConfigMap deleted after setup must not leave every new pod -- holding its
+    # GPUs -- in ContainerCreating until its deadline. Without it the bundle file is absent, TLS
+    # fails loudly (the job fails with a reason), and the controller says why (``/healthz``'s
+    # ``ca_bundle_missing``, a waiting segment's ``waiting_reason``).
     volume = {"name": "lab-ca", "configMap": {
-        "name": name, "items": [{"key": CA_BUNDLE_KEY, "path": CA_BUNDLE_KEY}]}}
+        "name": name, "items": [{"key": CA_BUNDLE_KEY, "path": CA_BUNDLE_KEY}],
+        "optional": True}}
     return env, mount, volume
 
 

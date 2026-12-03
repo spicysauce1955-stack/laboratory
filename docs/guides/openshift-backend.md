@@ -580,7 +580,12 @@ Setup refuses a ConfigMap that does not exist or has no `ca-bundle.crt` yet (the
 fills it within seconds). The controller and every segment pod mount it read-only at `/lab-ca`
 and get `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE` and `GIT_SSL_CAINFO` pointing at it, plus
 `UV_NATIVE_TLS=true`: Python's `ssl` (the egress probe), uv, `requests` and git trust it. A tool
-that keeps its own store (a JVM, conda) needs it configured by the job itself.
+that keeps its own store (a JVM, conda) needs it configured by the job itself. The mount is
+optional: if the ConfigMap is deleted after setup, pods still start (rather than wait in
+`ContainerCreating`, holding their GPUs, with nothing said) and their TLS fails loudly; the
+controller checks it every tick, a segment waiting to start reads `LAB_OCP_CA_BUNDLE_CONFIGMAP
+<name> is missing ...`, and `lab doctor`'s `ocp_controller` warns with the same words until it is
+re-created.
 
 With `LAB_OCP_HTTPS_PROXY` the pods also get
 `NO_PROXY=localhost,127.0.0.1,.svc,.cluster.local,kubernetes.default.svc,kubernetes.default`; the

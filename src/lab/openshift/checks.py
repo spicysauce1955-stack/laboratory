@@ -216,6 +216,14 @@ def check_ocp_controller(res: ResourceRequest, ctx: dict[str, Any]) -> CheckResu
         return _warn("ocp_controller",
                      f"the controller answers, but its last {n} ticks failed: {error}",
                      ocp.tick_failure_hint(error))
+    ca = health.get("ca_bundle_missing")
+    if isinstance(ca, str) and ca:  # m-5: pods start without it, so their TLS will fail
+        return _warn("ocp_controller",
+                     f"LAB_OCP_CA_BUNDLE_CONFIGMAP {ca} is missing (or has no ca-bundle.crt): "
+                     "every new pod starts without the CA bundle, so TLS through the "
+                     "intercepting proxy fails",
+                     f"oc create configmap {ca} && oc label configmap {ca} "
+                     "config.openshift.io/inject-trusted-cabundle=true")
     if isinstance(remote, str) and remote and remote != local:
         return _warn("ocp_controller",
                      f"controller runs lab {remote}; this client is {local}",

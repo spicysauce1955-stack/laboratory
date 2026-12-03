@@ -133,7 +133,9 @@ upgrade note.
   `LAB_OCP_CA_BUNDLE_CONFIGMAP` (v0.14.0, additive setting): the named ConfigMap's
   `ca-bundle.crt` is mounted at `/lab-ca` in the controller and every segment pod, with
   `SSL_CERT_FILE`/`REQUESTS_CA_BUNDLE`/`GIT_SSL_CAINFO` and `UV_NATIVE_TLS=true`; `--mount`
-  refuses `/lab-ca` (and `/dev/shm`) besides `/lab-data` and `/lab-wrapper`.
+  refuses `/lab-ca` (and `/dev/shm`) besides `/lab-data` and `/lab-wrapper`. The mount is
+  `optional`; the controller's `/healthz` gains an additive `ca_bundle_missing` (the ConfigMap's
+  name, present only while it is missing), which an older laptop ignores.
   A schedule the controller cannot read or parse is "unknown" on its HTTP API, never a 500: a
   job's record carries `next_window_at: null`, and `GET /v1/schedule` answers `schedule: null`
   with an additive `schedule_error` (masked, at most 300 characters; absent otherwise); `lab

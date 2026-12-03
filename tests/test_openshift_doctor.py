@@ -239,6 +239,17 @@ def test_controller_version_skew_warns(world: World) -> None:
     assert _run("ocp_controller", _res()).status == "warn"
 
 
+def test_controller_warns_when_its_ca_bundle_configmap_is_gone(world: World) -> None:
+    """m-5: the CA volume is optional, so a ConfigMap deleted after setup no longer hangs pods
+    -- their TLS fails instead. The controller reports it; the doctor names it."""
+    world.controller.health = {"ok": True, "lab_version": lab.__version__,
+                               "ca_bundle_missing": "trusted-ca"}
+    r = _run("ocp_controller", _res())
+    assert r.status == "warn"
+    assert "LAB_OCP_CA_BUNDLE_CONFIGMAP trusted-ca is missing" in r.detail
+    assert "inject-trusted-cabundle=true" in (r.fix or "")
+
+
 def test_controller_ok_when_versions_match(world: World) -> None:
     assert _run("ocp_controller", _res()).status == "ok"
 

@@ -268,6 +268,7 @@ def make_server(
     now: Callable[[], datetime] = lambda: datetime.now(UTC),
     host: str = "",
     tick_interval_s: float = 30.0,
+    ca_bundle_reader: Callable[[], str | None] = lambda: None,
 ) -> ThreadingHTTPServer:
     if not token:
         raise ValueError("the controller API needs a non-empty token")
@@ -283,6 +284,9 @@ def make_server(
         body: dict[str, Any] = {"ok": True, "lab_version": lab.__version__,
                                 "last_tick_at": ticked.isoformat() if ticked else None,
                                 "consecutive_failed_ticks": failed, "last_tick_error": error}
+        missing = ca_bundle_reader()
+        if missing:  # additive (m-5): LAB_OCP_CA_BUNDLE_CONFIGMAP's name, gone since setup
+            body["ca_bundle_missing"] = missing
         if ticked is None:
             stale = (t - served_since).total_seconds() > STARTUP_ALLOWANCE_S
             why = f"no tick completed in {STARTUP_ALLOWANCE_S:g}s since the server started"

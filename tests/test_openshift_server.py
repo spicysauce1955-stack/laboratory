@@ -925,12 +925,15 @@ def test_delete_refuses_a_terminal_job_whose_gpu_release_is_unconfirmed(rig: Rig
 
 
 def _health_rig(tmp_path: Path, clock: list[datetime], ticked: list[datetime | None],
-                health: list[tuple[int, str | None]] | None = None) -> Any:
+                health: list[tuple[int, str | None]] | None = None,
+                ca_missing: list[str | None] | None = None) -> Any:
     failing = health if health is not None else [(0, None)]
+    ca = ca_missing if ca_missing is not None else [None]
     srv = make_server(VolumeStore(tmp_path), token=TOKEN, schedule_reader=sched, port=0,
                       host="127.0.0.1", last_tick_reader=lambda: ticked[0],
                       tick_health_reader=lambda: failing[0],
-                      now=lambda: clock[0], tick_interval_s=30.0)
+                      now=lambda: clock[0], tick_interval_s=30.0,
+                      ca_bundle_reader=lambda: ca[0])
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     return srv
 
@@ -1200,3 +1203,17 @@ def test_list_jobs_reports_each_active_segments_fixed_close(rig: Rig) -> None:
     rows = {r["job_id"]: r for r in rig.get("/v1/jobs").json()}
     assert rows[JID]["active_close_at"] == close.isoformat()
     assert rows[JID2]["active_close_at"] is None
+
+
+def test_healthz_names_a_ca_bundle_configmap_gone_since_setup(tmp_path: Path) -> None:
+    """m-5: additive, and only when it is missing -- the body is unchanged otherwise."""
+    clock, ticked, ca = [NOW], [NOW], [None]
+    srv = _health_rig(tmp_path, clock, ticked, ca_missing=ca)
+    try:
+        assert "ca_bundle_missing" not in _healthz(srv).json()
+        ca[0] = "trusted-ca"
+        r = _healthz(srv)
+        assert r.status == 200 and r.json()["ca_bundle_missing"] == "trusted-ca"
+    finally:
+        srv.shutdown()
+        srv.server_close()

@@ -117,6 +117,7 @@ from lab.openshift.kube import (
     PodIssue,
 )
 from lab.openshift.objects import (
+    CA_BUNDLE_KEY,
     OcpJobSpec,
     OcpSettings,
     k8s_memory,
@@ -408,6 +409,9 @@ class Controller:
         self.tick_health = TickHealth()
         # Settled jobs -> when their record was last read (M8). In memory: a restart reads all.
         self._settled: dict[str, datetime] = {}
+        # LAB_OCP_CA_BUNDLE_CONFIGMAP's name when the last read found it absent (m-5); reported
+        # by /healthz and on a waiting segment. Unchanged by a read that fails (no news).
+        self.ca_bundle_missing: str | None = None
 
     # ------------------------------------------------------------------ tick
 
@@ -432,6 +436,7 @@ class Controller:
             release_wait_left=self.release_budget_s,
         )
         out.errors.extend(wide)
+        self._read_ca_bundle(out)
         records: dict[str, JobRecord] = {}
         specs: dict[str, OcpJobSpec] = {}
         known = self.store.job_ids()
@@ -493,6 +498,22 @@ class Controller:
         if seen is None or t.now - seen >= SETTLED_RESCAN or t.now < seen:
             return False
         return t.listed is not None and not t.listed.get(jid)
+
+    def _read_ca_bundle(self, out: TickSummary) -> None:
+        """Is ``LAB_OCP_CA_BUNDLE_CONFIGMAP`` (when set) still there, with its bundle? Its volume
+        is optional (m-5), so a deleted one no longer hangs a pod: this is what says so."""
+        name = self.settings.ca_bundle_configmap
+        if not name:
+            self.ca_bundle_missing = None
+            return
+        try:
+            data = self.kube.read_configmap(name)
+        except Exception:  # noqa: BLE001 — no news: keep the last answer
+            return
+        missing = data is None or not (data.get(CA_BUNDLE_KEY) or "").strip()
+        if missing and self.ca_bundle_missing is None:
+            out.errors.append(ca_missing_text(name))
+        self.ca_bundle_missing = name if missing else None
 
     def _read_schedule(self, errors: list[str]) -> tuple[bool, Schedule | None]:
         try:
@@ -1083,9 +1104,13 @@ class Controller:
                                   if queue else f"{SUSPENDED}: {SUSPENDED_HINT}")
             return
         phase = listed.phase if listed is not None else None
+        missing_ca = (ca_missing_text(self.ca_bundle_missing)
+                      if self.ca_bundle_missing is not None else None)
         if phase != "pending":
             # running; or over (its release is under way); or created after the listing
             _clear_waiting(rec)
+            if listed is None and missing_ca is not None:
+                rec.waiting_reason = missing_ca  # just started, without its CA bundle (m-5)
             return
         try:
             issue: PodIssue | None = self.kube.pod_issue(name)
@@ -1095,7 +1120,7 @@ class Controller:
         text = waiting_text(issue) if issue else None
         if issue is None or not issue.definitive:
             _clear_waiting(rec)
-            rec.waiting_reason = text
+            rec.waiting_reason = text if text is not None else missing_ca
             return
         node_fit = issue.node_fit
         same = (NO_NODE_FITS if node_fit else NEVER_FITS if issue.never_fits is not None
@@ -1190,6 +1215,15 @@ def _workspace_due(rec: JobRecord, t: _Tick) -> bool:
     if t.listed is None:
         return False
     return not any(k.phase in _MAY_HOLD_GPUS for k in t.listed.get(rec.job_id, []))
+
+
+def ca_missing_text(name: str) -> str:
+    """What says ``LAB_OCP_CA_BUNDLE_CONFIGMAP`` is gone (m-5): ``waiting_reason`` of a segment
+    started without it, the controller's log, ``/healthz``'s ``ca_bundle_missing`` (doctor)."""
+    return (f"LAB_OCP_CA_BUNDLE_CONFIGMAP {name} is missing (or has no {CA_BUNDLE_KEY}): pods "
+            "start without the CA bundle, so TLS through an intercepting proxy fails -- "
+            f"re-create it (`oc create configmap {name}` and label it "
+            "config.openshift.io/inject-trusted-cabundle=true)")[:WAITING_REASON_MAX]
 
 
 def _clear_waiting(rec: JobRecord) -> None:
