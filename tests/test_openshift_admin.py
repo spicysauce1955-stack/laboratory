@@ -1309,6 +1309,9 @@ def test_a_controller_set_up_behind_a_mirror_uses_it_for_jobs_and_the_egress_pro
     real_make_server = admin.make_server
     monkeypatch.setattr(admin, "make_server",
                         lambda *a, **kw: real_make_server(*a, egress_fetch=fetch, **kw))
+    from lab.openshift import server as server_mod
+
+    monkeypatch.setattr(server_mod, "EGRESS_RETRY_DELAY_S", 0.0)  # a 503 is asked twice
     kube = FakeKube(configmaps={"lab-schedule": {"tz": "UTC", "windows": "20:00-08:00",
                                                  "gpu_caps": "H100=4", "grace_s": "600"},
                                 "lab-cancel": {}})
@@ -1344,14 +1347,14 @@ def test_a_controller_set_up_behind_a_mirror_uses_it_for_jobs_and_the_egress_pro
     finally:
         server.shutdown()
         server.server_close()
-    assert fetched == [INDEX]
     r = check_ocp_egress(ResourceRequest(cloud="openshift"),
                          {"ocp_controller": _EgressOf(body)})
     assert INDEX in r.detail and "pypi.org" not in r.detail
     if status == 200:
-        assert r.status == "ok"
-    else:
-        assert r.status == "fail" and "lab openshift setup" in (r.fix or "")
+        assert fetched == [INDEX] and r.status == "ok"
+    else:  # a 503 is not a definitive answer: asked twice, then a warning, never a refusal
+        assert fetched == [INDEX, INDEX] and body["attempts"] == 2
+        assert r.status == "warn" and "doctor" in (r.fix or "")
 
 
 class _LocalHttp:
@@ -1420,7 +1423,8 @@ def test_a_lock_host_probe_round_trip_through_the_real_controller(
         "error Tunnel connection failed: 403 Forbidden>) -- the project's uv.lock downloads "
         "from there")
     assert "pypi.org (" not in r.detail  # it answered (a 404 is an answer)
-    assert "LAB_OCP_HTTPS_PROXY" in (r.fix or "") and "uv lock" in (r.fix or "")
+    # The proxy refused the tunnel: the remedy is the proxy's policy, not a re-lock (item 5).
+    assert (r.fix or "").startswith("the egress proxy refused the connection (403/407)")
 
 
 # ------------------------------------------------------------------ gc

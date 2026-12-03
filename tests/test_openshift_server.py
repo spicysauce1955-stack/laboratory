@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import hashlib
+import http.client
 import json
 import os
 import socket
+import ssl
 import time
 import threading
 import urllib.error
@@ -38,6 +40,20 @@ def sched() -> Schedule:
                     gpu_caps={"H100": 4})
 
 
+#: A developer's proxy settings would send the localhost requests below (the rig's own, and the
+#: real ``_http_reach``) through their proxy: every test here runs without them.
+PROXY_VARS = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy",
+              "all_proxy", "no_proxy")
+
+
+@pytest.fixture(autouse=True)
+def _no_proxy_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in PROXY_VARS:
+        monkeypatch.delenv(name, raising=False)
+    # An indeterminate probe is asked again EGRESS_RETRY_DELAY_S later: no real wait in a test.
+    monkeypatch.setattr(server_mod, "EGRESS_RETRY_DELAY_S", 0.0)
+
+
 @dataclass
 class Resp:
     status: int
@@ -54,7 +70,7 @@ class Rig:
     egress_calls: list[str]
     #: The lock-host probe (E1): what each host's root answers (a status, or an exception it
     #: raises), and the URLs asked. Never the network: an unlisted host is a test bug.
-    host_answers: dict[str, int | BaseException] = field(default_factory=dict)
+    host_answers: dict[str, Any] = field(default_factory=dict)
     host_calls: list[str] = field(default_factory=list)
 
     def req(self, method: str, path: str, data: bytes | None = None, *,
@@ -83,16 +99,18 @@ def rig(tmp_path: Path) -> Iterator[Rig]:
 
     def fetch(url: str, timeout: float) -> int:
         calls.append(url)
-        assert timeout == 10
+        assert timeout == server_mod.EGRESS_TIMEOUT_S
         return 200
 
-    answers: dict[str, int | BaseException] = {}
+    answers: dict[str, Any] = {}
     host_calls: list[str] = []
 
     def reach(url: str, timeout: float) -> int:
         host_calls.append(url)
         assert timeout == server_mod.HOST_PROBE_TIMEOUT_S
         answer = answers[url]
+        if isinstance(answer, list):  # one answer per attempt
+            answer = answer.pop(0)
         if isinstance(answer, BaseException):
             raise answer
         return answer
@@ -303,9 +321,11 @@ def test_egress_probe_uses_configured_index(rig: Rig) -> None:
 
 
 def test_egress_probe_without_hosts_answers_as_it_always_did(rig: Rig) -> None:
-    """An older laptop asks no hosts: the reply is exactly the old one, no host is asked."""
+    """An older laptop asks no hosts: the reply is the old one plus additive fields (which it
+    ignores), no ``hosts``, no host asked."""
     assert rig.get("/v1/probe/egress").json() == {
-        "index": True, "detail": "https://idx.example/simple/: HTTP 200"}
+        "index": True, "detail": "https://idx.example/simple/: HTTP 200",
+        "definitive": True, "kind": "reached", "attempts": 1}
     assert rig.host_calls == []
 
 
@@ -325,11 +345,15 @@ def test_egress_probe_asks_each_lock_host_once_and_says_which_answered(rig: Rig)
     assert r.status == 200
     body = r.json()
     assert (body["index"], body["detail"]) == (True, "https://idx.example/simple/: HTTP 200")
+    reached = {"definitive": True, "kind": "reached", "attempts": 1}
     assert body["hosts"] == [
         {"host": "https://files.pythonhosted.org", "reachable": False,
-         "detail": "URLError: <urlopen error Tunnel connection failed: 403 Forbidden>"},
-        {"host": "https://pypi.mirror.invalid", "reachable": True, "detail": "HTTP 404"},
-        {"host": "http://pypi.mirror.invalid:8080", "reachable": True, "detail": "HTTP 200"},
+         "detail": "URLError: <urlopen error Tunnel connection failed: 403 Forbidden>",
+         "definitive": True, "kind": "proxy_refused", "attempts": 1},
+        {"host": "https://pypi.mirror.invalid", "reachable": True, "detail": "HTTP 404",
+         **reached},
+        {"host": "http://pypi.mirror.invalid:8080", "reachable": True, "detail": "HTTP 200",
+         **reached},
     ]
     assert sorted(rig.host_calls) == sorted(rig.host_answers)  # each root once, deduplicated
     assert rig.egress_calls == ["https://idx.example/simple/"]
@@ -389,11 +413,200 @@ def test_http_reach_counts_any_answer_as_the_host_reached() -> None:
     finally:
         srv.shutdown()
         srv.server_close()
-    with socket.socket() as sock:  # a port nothing listens on
+    with socket.socket() as sock:  # bound, never listening: refused, and no one can take it
         sock.bind(("127.0.0.1", 0))
         closed = sock.getsockname()[1]
-    with pytest.raises(OSError):
-        server_mod._http_reach(f"http://127.0.0.1:{closed}/", 5.0)
+        with pytest.raises(OSError) as err:
+            server_mod._http_reach(f"http://127.0.0.1:{closed}/", 5.0)
+    assert server_mod.probe_failure(err.value) == (True, "refused")
+
+
+def _local_server(status: int, headers: dict[str, str] | None = None) -> Any:
+    """A localhost server answering every HEAD/GET with ``status`` (and ``headers``)."""
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    class Handler(BaseHTTPRequestHandler):
+        def _answer(self) -> None:
+            self.send_response(status)
+            for k, v in (headers or {}).items():
+                self.send_header(k, v)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        do_HEAD = _answer  # noqa: N815
+        do_GET = _answer  # noqa: N815
+
+        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+            pass
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv
+
+
+def test_http_reach_does_not_follow_a_redirect() -> None:
+    """Item 2: any HTTP answer from the host itself is the host reached -- a 301 pointing at
+    somewhere unreachable used to be judged by its target (``Connection refused``)."""
+    with socket.socket() as dead:  # the redirect's target: refused
+        dead.bind(("127.0.0.1", 0))
+        target = f"http://127.0.0.1:{dead.getsockname()[1]}/sso"
+        srv = _local_server(301, {"Location": target})
+        try:
+            url = f"http://127.0.0.1:{srv.server_address[1]}/"
+            assert server_mod._http_reach(url, 5.0) == 301
+            assert server_mod._http_get_status(url, 5.0) == 301  # the index probe: not followed
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+
+def test_http_probes_ignore_a_proxy_only_when_the_environment_has_none(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """The probe goes through the pod's proxy settings, read when it runs (the controller's own
+    proxy is the cluster's egress path) -- so a test's localhost probe must clear them, as the
+    autouse fixture does: with a dead proxy set, the same localhost request fails."""
+    srv = _local_server(204)
+    try:
+        url = f"http://127.0.0.1:{srv.server_address[1]}/"
+        assert server_mod._http_reach(url, 5.0) == 204
+        with socket.socket() as dead:
+            dead.bind(("127.0.0.1", 0))
+            monkeypatch.setenv("http_proxy", f"http://127.0.0.1:{dead.getsockname()[1]}")
+            with pytest.raises(OSError):
+                server_mod._http_reach(url, 5.0)
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def _gai(code: int) -> socket.gaierror:
+    return socket.gaierror(code, "name resolution")
+
+
+@pytest.mark.parametrize(("exc", "want"), [
+    (urllib.error.URLError(_gai(socket.EAI_NONAME)), (True, "dns")),
+    (urllib.error.URLError(_gai(getattr(socket, "EAI_NODATA", socket.EAI_NONAME))),
+     (True, "dns")),
+    (urllib.error.URLError(_gai(socket.EAI_AGAIN)), (False, "dns_temporary")),
+    (urllib.error.URLError(ConnectionRefusedError(111, "Connection refused")),
+     (True, "refused")),
+    (ConnectionRefusedError(111, "Connection refused"), (True, "refused")),
+    (urllib.error.URLError(OSError("Tunnel connection failed: 403 Forbidden")),
+     (True, "proxy_refused")),
+    (urllib.error.URLError(OSError("Tunnel connection failed: 407 Proxy Authentication "
+                                   "Required")), (True, "proxy_refused")),
+    (urllib.error.URLError(OSError("Tunnel connection failed: 502 Bad Gateway")),
+     (False, "proxy_error")),
+    (urllib.error.URLError(ssl.SSLCertVerificationError(1, "certificate verify failed")),
+     (True, "tls")),
+    (urllib.error.URLError(ssl.SSLError(1, "unexpected eof")), (False, "tls_error")),
+    (TimeoutError("timed out"), (False, "timeout")),
+    (urllib.error.URLError(TimeoutError("timed out")), (False, "timeout")),
+    (socket.timeout("timed out"), (False, "timeout")),
+    (ConnectionResetError(104, "reset"), (False, "reset")),
+    (http.client.RemoteDisconnected("closed"), (False, "reset")),
+    (urllib.error.URLError(OSError(113, "No route to host")), (False, "unreachable")),
+    (urllib.error.URLError(OSError(101, "Network is unreachable")), (False, "unreachable")),
+    (urllib.error.URLError("unknown url type"), (False, "unclassified")),
+    (ValueError("odd"), (False, "unclassified")),
+])
+def test_probe_failures_are_classified(exc: BaseException, want: tuple[bool, str]) -> None:
+    """Item 1: definitive -- NXDOMAIN/no-data (never EAI_AGAIN), refused, the proxy's CONNECT
+    refused (403/407), a certificate that does not verify; everything else is not."""
+    assert server_mod.probe_failure(exc) == want
+
+
+@pytest.mark.parametrize(("status", "want"), [
+    (200, (True, True, "reached")), (301, (True, True, "reached")),
+    (401, (False, True, "http_denied")), (403, (False, True, "http_denied")),
+    (404, (False, True, "http_not_found")), (407, (False, True, "proxy_refused")),
+    (429, (False, False, "http_error")), (500, (False, False, "http_error")),
+    (503, (False, False, "http_error")), (400, (False, False, "http_error")),
+])
+def test_the_index_probe_judges_its_status(status: int, want: tuple[bool, bool, str]) -> None:
+    assert server_mod._index_verdict(status) == want
+
+
+def test_an_indeterminate_host_is_asked_once_more_and_a_definitive_one_never(rig: Rig) -> None:
+    """Item 1: a timeout is asked again (here it then answers: reached, two attempts); one that
+    times out twice is reported indeterminate after both; a refusal is never asked twice."""
+    refused = urllib.error.URLError(ConnectionRefusedError(111, "Connection refused"))
+    timeout = urllib.error.URLError(TimeoutError("timed out"))
+    rig.host_answers.update({
+        "https://a.mirror.invalid/": [timeout, 200],
+        "https://b.mirror.invalid/": [timeout, TimeoutError("timed out")],
+        "https://c.mirror.invalid/": [refused],
+        "https://d.mirror.invalid/": [urllib.error.HTTPError("u", 407, "Proxy Auth", None, None)],
+    })
+    q = "&".join(f"host=https://{x}.mirror.invalid" for x in "abcd")
+    hosts = {h["host"]: h for h in rig.get(f"/v1/probe/egress?{q}").json()["hosts"]}
+    a, b, c, d = (hosts[f"https://{x}.mirror.invalid"] for x in "abcd")
+    assert (a["reachable"], a["kind"], a["attempts"]) == (True, "reached", 2)
+    assert (b["reachable"], b["definitive"], b["kind"], b["attempts"]) == (
+        False, False, "timeout", 2)
+    assert (c["reachable"], c["definitive"], c["kind"], c["attempts"]) == (
+        False, True, "refused", 1)
+    assert (d["reachable"], d["definitive"], d["kind"]) == (False, True, "proxy_refused")
+    assert sorted(rig.host_calls) == sorted(["https://a.mirror.invalid/"] * 2
+                                            + ["https://b.mirror.invalid/"] * 2
+                                            + ["https://c.mirror.invalid/",
+                                               "https://d.mirror.invalid/"])
+
+
+def test_the_retry_waits_and_stays_inside_the_bound(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The second attempt starts EGRESS_RETRY_DELAY_S after the first, with no more time than the
+    bound leaves; none at all when less than a second is left."""
+    monkeypatch.setattr(server_mod, "EGRESS_RETRY_DELAY_S", 2.0)
+    clock = [100.0]
+    slept: list[float] = []
+    monkeypatch.setattr(server_mod.time, "monotonic", lambda: clock[0])
+
+    def sleep(s: float) -> None:
+        slept.append(s)
+        clock[0] += s
+
+    monkeypatch.setattr(server_mod.time, "sleep", sleep)
+    timeouts: list[float] = []
+
+    def once(timeout: float) -> dict[str, Any]:
+        timeouts.append(timeout)
+        clock[0] += timeout  # it times out
+        return {"reachable": False, "definitive": False, "kind": "timeout"}
+
+    out = server_mod._retried(once, "reachable", 10.0, 100.0 + 20.0, [0])
+    assert (out["attempts"], slept, timeouts) == (2, [2.0], [10.0, 8.0])
+    timeouts.clear()
+    clock[0] = 100.0
+    out = server_mod._retried(once, "reachable", 10.0, 100.0 + 12.5, [0])
+    assert (out["attempts"], timeouts) == (1, [10.0])  # 0.5 s left after the delay: no retry
+
+
+def test_the_index_probe_is_classified_and_retried(tmp_path: Path) -> None:
+    answers: list[Any] = [urllib.error.HTTPError("u", 503, "busy", None, None), 200]
+    asked: list[str] = []
+
+    def fetch(url: str, timeout: float) -> int:
+        asked.append(url)
+        a = answers.pop(0)
+        if isinstance(a, BaseException):
+            raise a
+        return int(a)
+
+    srv = make_server(VolumeStore(tmp_path), token=TOKEN, schedule_reader=lambda: None, port=0,
+                      host="127.0.0.1", egress_fetch=fetch)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        r = Rig(VolumeStore(tmp_path), f"http://127.0.0.1:{srv.server_address[1]}", [])
+        d = r.get("/v1/probe/egress").json()
+        assert (d["index"], d["kind"], d["attempts"], len(asked)) == (True, "reached", 2, 2)
+        answers[:] = [404]
+        d = r.get("/v1/probe/egress").json()
+        assert (d["index"], d["definitive"], d["kind"], d["attempts"]) == (
+            False, True, "http_not_found", 1)
+        assert d["detail"] == "https://pypi.org/simple/: HTTP 404"
+    finally:
+        srv.shutdown()
+        srv.server_close()
 
 
 def test_egress_probe_failure_is_a_result(tmp_path: Path) -> None:

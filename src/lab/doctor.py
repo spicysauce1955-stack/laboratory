@@ -88,6 +88,11 @@ _SHAPE_DEPENDENT = frozenset(
 )
 
 
+# The ``ctx`` key under which a check lists itself (a set of names) when this verdict must not
+# be cached although its status is cacheable.
+NO_CACHE_CTX = "no_cache"
+
+
 # Checks whose verdict depends on the project's ``uv.lock`` (the hosts it downloads from): their
 # cache key carries the lock's sha256, so a re-lock against another index is asked afresh.
 _LOCK_DEPENDENT = frozenset({"ocp_egress"})
@@ -840,7 +845,11 @@ def run_checks(
     res = resources or ResourceRequest(cloud=cloud)
     cache = CheckCache.for_home(home) if home is not None else None
 
-    ctx: dict[str, Any] = {} if repo is None else {"repo": Path(repo)}
+    # ``quick`` tells a check it is the submit's preflight: ``ocp_egress`` fails there only on
+    # a definitive negative. A check names itself in ``NO_CACHE_CTX`` when this verdict, though
+    # ``ok``/``warn``, must not be remembered (an indeterminate probe: the next run re-asks).
+    ctx: dict[str, Any] = {"quick": quick} if repo is None else {"quick": quick,
+                                                                 "repo": Path(repo)}
     out: list[CheckResult] = []
     for name, fn in checks:
         if quick and name not in QUICK_CHECKS:
@@ -862,7 +871,8 @@ def run_checks(
             result = _skip(name, f"check errored: {str(e)[:160]}")
         out.append(result)
         events.note("doctor.check", name=name, status=result.status, detail=result.detail)
-        if cacheable is not None and result.status in _CACHEABLE:
+        if (cacheable is not None and result.status in _CACHEABLE
+                and name not in ctx.get(NO_CACHE_CTX, ())):
             cacheable.put(cache_key, result)
     return out
 

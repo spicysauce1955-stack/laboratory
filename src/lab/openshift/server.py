@@ -20,12 +20,18 @@ failing ticks. Stdlib server only.
 
 from __future__ import annotations
 
+import errno
+import functools
 import hashlib
 import hmac
 import json
 import os
+import re
 import shutil
+import socket
+import ssl
 import sys
+import time
 import traceback
 import stat
 import urllib.error
@@ -78,23 +84,110 @@ STARTUP_ALLOWANCE_S = 300.0
 
 EgressFetch = Callable[[str, float], int]
 
+#: The egress probe answers within this, the index and every host together, a retry included
+#: (s): the laptop's read timeout is 60 s.
+EGRESS_BOUND_S = 25.0
+#: A probe whose answer is indeterminate (a timeout, a reset, a 5xx) is asked once more, this long
+#: after the first (s), when the bound leaves room for it; a definitive one never is.
+EGRESS_RETRY_DELAY_S = 2.0
 
-def _http_get_status(url: str, timeout: float) -> int:
-    req = urllib.request.Request(url, method="GET")  # noqa: S310 — operator-configured index
-    with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310
-        return int(resp.status)
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """A 3xx is the answer: the probe judges the host it asked, never where it points (a mirror
+    whose root redirects to an SSO host the cluster cannot reach still answered)."""
+
+    def redirect_request(self, req: Any, fp: Any, code: int, msg: str, headers: Any,
+                         newurl: str) -> None:
+        return None
 
 
-def _http_reach(url: str, timeout: float) -> int:
-    """The HTTP status ``url`` answers a ``HEAD`` with -- any status: an answer is the host
-    reached (an index's root may well be a 401 or a 404). Raises when nothing answered (DNS, a
-    refused connection, a proxy that refused the tunnel, TLS, a timeout)."""
-    req = urllib.request.Request(url, method="HEAD")  # noqa: S310 — a host from the job's lock
+def _status(method: str, url: str, timeout: float) -> int:
+    """The HTTP status ``url`` answers ``method`` with, redirects not followed, through the pod's
+    own proxy settings (the opener reads them now). Raises only when no HTTP answer came."""
+    req = urllib.request.Request(url, method=method)  # noqa: S310 — the index / a lock host
+    opener = urllib.request.build_opener(_NoRedirect)
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310
+        with opener.open(req, timeout=timeout) as resp:
             return int(resp.status)
     except urllib.error.HTTPError as exc:
         return int(exc.code)
+
+
+def _http_get_status(url: str, timeout: float) -> int:
+    """The status the configured index answers a ``GET`` with (judged by :func:`_index_verdict`)."""
+    return _status("GET", url, timeout)
+
+
+def _http_reach(url: str, timeout: float) -> int:
+    """The HTTP status ``url`` answers a ``HEAD`` with -- any status, a 3xx included (not
+    followed): an answer is the host reached (an index's root may well be a 401 or a 404). Raises
+    when nothing answered (DNS, a refused connection, a proxy that refused the tunnel, TLS, a
+    timeout)."""
+    return _status("HEAD", url, timeout)
+
+
+#: ``getaddrinfo`` errors that mean the name does not exist (``EAI_AGAIN`` is a DNS blip).
+_GAI_DEFINITIVE = frozenset(
+    e for e in (getattr(socket, "EAI_NONAME", None), getattr(socket, "EAI_NODATA", None))
+    if e is not None)
+_UNREACHABLE = frozenset({errno.EHOSTUNREACH, errno.ENETUNREACH})
+_TUNNEL = re.compile(r"Tunnel connection failed: (\d{3})")
+
+
+def probe_failure(exc: BaseException) -> tuple[bool, str]:
+    """``(definitive, kind)`` for a probe that got no HTTP answer from the host.
+
+    Definitive -- the job would meet the same: ``dns`` (NXDOMAIN / no data, never ``EAI_AGAIN``),
+    ``refused``, ``proxy_refused`` (the proxy's CONNECT answered 403 or 407), ``tls`` (the
+    certificate failed verification). Everything else is not: ``timeout``, ``dns_temporary``,
+    ``reset``, ``unreachable`` (EHOSTUNREACH/ENETUNREACH), ``proxy_error`` (any other CONNECT
+    answer, a 5xx), ``tls_error`` (a handshake that broke), ``unclassified``."""
+    cause: BaseException = exc
+    for _ in range(4):  # urllib wraps the socket's error in a URLError's ``reason``
+        reason = getattr(cause, "reason", None)
+        if (isinstance(cause, urllib.error.URLError)
+                and not isinstance(cause, urllib.error.HTTPError)
+                and isinstance(reason, BaseException)):
+            cause = reason
+            continue
+        break
+    if isinstance(cause, ssl.SSLCertVerificationError):
+        return True, "tls"
+    if isinstance(cause, socket.gaierror):
+        if cause.errno in _GAI_DEFINITIVE:
+            return True, "dns"
+        return False, "dns_temporary"
+    if isinstance(cause, ConnectionRefusedError):
+        return True, "refused"
+    if isinstance(cause, TimeoutError):
+        return False, "timeout"
+    if isinstance(cause, ConnectionError):  # reset, aborted, a broken pipe, a remote close
+        return False, "reset"
+    if isinstance(cause, ssl.SSLError):
+        return False, "tls_error"
+    if isinstance(cause, OSError):
+        m = _TUNNEL.search(str(cause))
+        if m is not None:
+            return (True, "proxy_refused") if m.group(1) in ("403", "407") else (
+                False, "proxy_error")
+        if cause.errno in _UNREACHABLE:
+            return False, "unreachable"
+    return False, "unclassified"
+
+
+def _index_verdict(status: int) -> tuple[bool, bool, str]:
+    """``(reached, definitive, kind)`` for the index's HTTP answer: a 2xx/3xx is reached; a 401,
+    403 or 404 is definitive (a job's install would meet the same); a 407 is the proxy refusing;
+    anything else -- a 5xx, a 429 -- may pass."""
+    if 200 <= status < 400:
+        return True, True, "reached"
+    if status in (401, 403):
+        return False, True, "http_denied"
+    if status == 404:
+        return False, True, "http_not_found"
+    if status == 407:
+        return False, True, "proxy_refused"
+    return False, False, "http_error"
 
 
 class _Refuse(Exception):
@@ -551,25 +644,33 @@ def make_server(
             })
 
         def _egress(self, hosts: list[str]) -> None:
-            """``{index, detail}``: whether the configured index answers a ``GET`` with a 2xx/3xx.
-            With ``?host=<scheme://host[:port]>`` (repeatable, at most
-            :data:`MAX_EGRESS_HOSTS`), also ``hosts``: ``[{host, reachable, detail}]``, each
-            host's root asked once, all at once, through the pod's own proxy settings -- the
-            hosts a job's ``uv.lock`` downloads from (E1). Without it, the reply is what it
-            always was (an older laptop asks no hosts; an older controller ignores them)."""
+            """``{index, detail, definitive, kind, attempts}``: whether the configured index
+            answers a ``GET`` with a 2xx/3xx (redirects not followed). With
+            ``?host=<scheme://host[:port]>`` (repeatable, at most :data:`MAX_EGRESS_HOSTS`),
+            also ``hosts``: ``[{host, reachable, detail, definitive, kind, attempts}]``, each
+            host's root asked through the pod's own proxy settings, all at once -- the hosts a
+            job's ``uv.lock`` downloads from (E1). ``definitive``/``kind`` classify a negative
+            (:func:`probe_failure`, :func:`_index_verdict`); an indeterminate one is asked once
+            more, :data:`EGRESS_RETRY_DELAY_S` later, inside :data:`EGRESS_BOUND_S`. Every field
+            past ``index``/``detail``/``host``/``reachable`` is additive: an older laptop ignores
+            them, and asks no hosts (an older controller ignores them)."""
             url = (settings.index_url if settings and settings.index_url else DEFAULT_INDEX)
             shown = _without_userinfo(url)
 
-            def index() -> dict[str, Any]:
+            def index(timeout: float) -> dict[str, Any]:
                 try:
-                    status = egress_fetch(url, EGRESS_TIMEOUT_S)
+                    status = egress_fetch(url, timeout)
+                except urllib.error.HTTPError as exc:  # a fetch that raises for a 4xx/5xx
+                    status = int(exc.code)
                 except Exception as exc:  # noqa: BLE001 — any failure is the answer
-                    return {"index": False, "detail": f"{shown}: {type(exc).__name__}: {exc}"}
-                return {"index": 200 <= status < 400, "detail": f"{shown}: HTTP {status}"}
+                    definitive, kind = probe_failure(exc)
+                    why = mask_text(f"{shown}: {type(exc).__name__}: {exc}")[:HOST_DETAIL_MAX]
+                    return {"index": False, "detail": why, "definitive": definitive,
+                            "kind": kind}
+                reached, definitive, kind = _index_verdict(status)
+                return {"index": reached, "detail": f"{shown}: HTTP {status}",
+                        "definitive": definitive, "kind": kind}
 
-            if not hosts:
-                self._json(200, index())
-                return
             self._json(200, _probe_hosts(index, shown, hosts, host_fetch))
 
     srv = ThreadingHTTPServer((host, port), Handler)
@@ -603,31 +704,70 @@ def _egress_hosts(values: list[str]) -> list[str]:
 HOST_DETAIL_MAX = 300
 
 
-def _probe_hosts(index: Callable[[], dict[str, Any]], index_shown: str, hosts: list[str],
+def _host_once(fetch: EgressFetch, host: str, timeout: float) -> dict[str, Any]:
+    """One ``HEAD`` of ``host``'s root: any HTTP answer is the host reached, except a 407 (only a
+    proxy sends one: the proxy refused)."""
+    try:
+        status = fetch(f"{host}/", timeout)
+    except urllib.error.HTTPError as exc:  # a fetch that raises for a 4xx/5xx still answered
+        status = int(exc.code)
+    except Exception as exc:  # noqa: BLE001 — no answer is the answer
+        definitive, kind = probe_failure(exc)
+        why = mask_text(f"{type(exc).__name__}: {exc}")[:HOST_DETAIL_MAX]
+        return {"host": host, "reachable": False, "detail": why, "definitive": definitive,
+                "kind": kind}
+    if status == 407:
+        return {"host": host, "reachable": False, "detail": "HTTP 407 (from the proxy)",
+                "definitive": True, "kind": "proxy_refused"}
+    return {"host": host, "reachable": True, "detail": f"HTTP {status}", "definitive": True,
+            "kind": "reached"}
+
+
+def _retried(once: Callable[[float], dict[str, Any]], key: str, timeout: float,
+             deadline: float, tries: list[int]) -> dict[str, Any]:
+    """``once(timeout)``, asked again :data:`EGRESS_RETRY_DELAY_S` later when its answer was
+    neither reached nor definitive and ``deadline`` (monotonic) leaves at least a second for it.
+    ``attempts`` says how many were made; ``tries[0]`` counts them as they start."""
+    tries[0] = 1
+    out = once(timeout)
+    out["attempts"] = 1
+    if out.get(key) is True or out.get("definitive") is True:
+        return out
+    left = deadline - time.monotonic() - EGRESS_RETRY_DELAY_S
+    if left < 1.0:
+        return out
+    time.sleep(EGRESS_RETRY_DELAY_S)
+    tries[0] = 2
+    out = once(min(timeout, left))
+    out["attempts"] = 2
+    return out
+
+
+def _probe_hosts(index: Callable[[float], dict[str, Any]], index_shown: str, hosts: list[str],
                  fetch: EgressFetch) -> dict[str, Any]:
-    """The index probe and one request to each host's root, all at once; bounded as a whole
-    (a probe that has not answered by then is reported unreachable)."""
-
-    def reach(host: str) -> dict[str, Any]:
-        try:
-            status = fetch(f"{host}/", HOST_PROBE_TIMEOUT_S)
-        except Exception as exc:  # noqa: BLE001 — no answer is the answer
-            why = mask_text(f"{type(exc).__name__}: {exc}")[:HOST_DETAIL_MAX]
-            return {"host": host, "reachable": False, "detail": why}
-        return {"host": host, "reachable": True, "detail": f"HTTP {status}"}
-
+    """The index probe and one request to each host's root, all at once, each retried once when
+    indeterminate (:func:`_retried`); bounded as a whole by :data:`EGRESS_BOUND_S` (a probe that
+    has not answered by then is reported as an indeterminate timeout). No hosts: no ``hosts``."""
+    deadline = time.monotonic() + EGRESS_BOUND_S
+    index_tries = [0]
+    host_tries = [[0] for _ in hosts]
     pool = ThreadPoolExecutor(max_workers=len(hosts) + 1, thread_name_prefix="egress-probe")
     try:
-        index_f = pool.submit(index)
-        host_fs = [pool.submit(reach, h) for h in hosts]
-        bound = max(EGRESS_TIMEOUT_S, HOST_PROBE_TIMEOUT_S) + 5.0
-        wait_futures([index_f, *host_fs], timeout=bound)
+        index_f = pool.submit(_retried, index, "index", EGRESS_TIMEOUT_S, deadline, index_tries)
+        host_fs = [pool.submit(_retried, functools.partial(_host_once, fetch, h), "reachable",
+                               HOST_PROBE_TIMEOUT_S, deadline, n)
+                   for h, n in zip(hosts, host_tries, strict=True)]
+        wait_futures([index_f, *host_fs], timeout=EGRESS_BOUND_S + 1.0)
+        unanswered = {"definitive": False, "kind": "timeout"}
         out = (index_f.result() if index_f.done() else
-               {"index": False, "detail": f"{index_shown}: no answer within {bound:g} s"})
-        out["hosts"] = [f.result() if f.done() else
-                        {"host": h, "reachable": False,
-                         "detail": f"no answer within {bound:g} s"}
-                        for h, f in zip(hosts, host_fs, strict=True)]
+               {"index": False, "detail": f"{index_shown}: no answer within "
+                f"{EGRESS_BOUND_S:g} s", **unanswered, "attempts": index_tries[0]})
+        if hosts:
+            out["hosts"] = [f.result() if f.done() else
+                            {"host": h, "reachable": False,
+                             "detail": f"no answer within {EGRESS_BOUND_S:g} s",
+                             **unanswered, "attempts": n[0]}
+                            for h, f, n in zip(hosts, host_fs, host_tries, strict=True)]
     finally:
         pool.shutdown(wait=False, cancel_futures=True)
     return out

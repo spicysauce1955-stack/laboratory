@@ -773,7 +773,10 @@ uv run lab submit --backend openshift --accelerators H100:2 --timeout 6h --expir
   `LAB_OCP_INDEX_URL`: on a cluster that reaches only a package mirror, lock the project against
   it (`[[tool.uv.index]] name = "mirror" url = "<mirror>/simple" default = true`, then `uv lock`).
   `ocp_egress` (`lab doctor --cloud openshift`, also on submit) probes every host in `uv.lock`
-  from inside the cluster and fails naming the ones it cannot reach.
+  from inside the cluster and fails naming the ones it definitively cannot reach (no such name,
+  refused, the proxy's 403/407, a certificate that does not verify); a timeout or a 5xx only
+  warns on submit (an explicit `lab doctor` fails one that repeated), and a `registry`-only host
+  (pypi.org) never blocks.
 - `lab openshift setup` exits **5** when it applied everything but the controller is not ready:
   `controller_problem` (`reason`, `message`, `log_tail`) says why -- image pull, crash loop (e.g.
   `cannot write to /lab-data`), scheduling, volume, quota -- often without waiting the 5 minutes.

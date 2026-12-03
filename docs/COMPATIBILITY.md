@@ -93,10 +93,18 @@ upgrade note.
   otherwise, from an older controller, and on a finished job; free text for people, not a format
   to parse.
   `ocp_egress` (v0.14.0) is part of the submit preflight, and it also probes, from the cluster,
-  every host the project's `uv.lock` downloads from: a host the cluster cannot reach is a `fail`
-  (a blocking preflight finding). The controller's `GET /v1/probe/egress` takes an optional,
-  repeatable `host` query parameter (`scheme://host[:port]`, at most 10, else 400) and then adds
-  `hosts: [{host, reachable, detail}]`; without it the reply is `{index, detail}` as before.
+  every host the project's `uv.lock` downloads from. On submit only a *definitive* negative is a
+  `fail` (a blocking preflight finding): a name that does not exist, a refused connection, a
+  proxy that refused the tunnel (403/407), a certificate that does not verify, an index answering
+  401/403/404 -- for a host the lock downloads from (`wheel`/`sdist`/`url`/`git`); a host named
+  only as a `registry` never blocks. Anything else warns; an explicit `lab doctor` also fails on
+  a probe where nothing answered on both attempts. The controller's `GET /v1/probe/egress` takes
+  an optional, repeatable `host` query parameter (`scheme://host[:port]`, at most 10, else 400)
+  and then adds `hosts: [{host, reachable, detail, definitive, kind, attempts}]`; the index
+  answer carries the same three additive fields beside `{index, detail}` (`kind` is a short
+  word, e.g. `dns`, `refused`, `proxy_refused`, `tls`, `http_denied`, `timeout`; treat an
+  unrecognised one as indeterminate). A reply without `definitive` (an older controller) is read
+  as indeterminate. The probe does not follow redirects.
   A schedule the controller cannot read or parse is "unknown" on its HTTP API, never a 500: a
   job's record carries `next_window_at: null`, and `GET /v1/schedule` answers `schedule: null`
   with an additive `schedule_error` (masked, at most 300 characters; absent otherwise); `lab

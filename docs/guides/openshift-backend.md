@@ -431,14 +431,34 @@ locked against PyPI sent 136 requests to `https://files.pythonhosted.org` -- its
 
 `lab doctor`'s `ocp_egress` -- also run on submit -- asks the controller, from inside the cluster
 and through its proxy, for the index it was set up with (`LAB_OCP_INDEX_URL`, else
-`https://pypi.org/simple/`) and for every host the project's `uv.lock` downloads from: each
-package's `registry`, `url` or `git` source and every `sdist`/`wheels` URL, at most 10 hosts (the
-most used first), one `HEAD` of each host's root with a 5 s timeout, any HTTP answer counting as
-reached. A host the cluster cannot reach fails the check, naming the host, what in the lock refers
-to it, and both ways out (lock against the mirror, or a proxy). A pass is cached for that
-`uv.lock` (an hour); re-locking asks again. Without a `uv.lock` -- or with a controller older than
-this probe, which ignores the hosts (re-run `setup`) -- only the index is checked, and the detail
-says so.
+`https://pypi.org/simple/`; one `GET`, 10 s) and for every host the project's `uv.lock` downloads
+from: every `sdist`/`wheels` URL, each `url` or `git` source and each package's `registry`, at
+most 10 hosts (those a frozen sync downloads from first, the most used first), one `HEAD` of each
+host's root with a 5 s timeout. Redirects are not followed: any HTTP answer from the host itself
+counts as reached (a mirror whose root redirects to a login page the cluster cannot reach still
+answered), except a `407`, which only a proxy sends.
+
+Only a **definitive** negative fails the check on submit -- an answer the job would meet the same
+way:
+
+| The controller saw | Counts as | Way out the check names |
+|---|---|---|
+| the name does not exist (NXDOMAIN / no data), the connection refused | definitive | lock the project against the mirror (or, for the index, `LAB_OCP_INDEX_URL`), or an egress proxy |
+| the proxy refused the tunnel (`CONNECT` answered 403 or 407) | definitive | ask the proxy's owners to allow the host: the lab carries no proxy credentials |
+| the certificate did not verify (a TLS-intercepting proxy) | definitive | `LAB_OCP_CA_BUNDLE_CONFIGMAP` (below) |
+| the index answered 401/403 (or 404) | definitive | a mirror the controller reads without credentials (or the right URL) |
+| a timeout, a DNS failure that may pass (`EAI_AGAIN`), a reset, no route, a proxy 5xx, an index 5xx or 429, anything unclassified | indeterminate | -- |
+
+An indeterminate answer is asked once more, 2 s later (the whole probe answers within 25 s); if
+it stays indeterminate the check **warns** -- on submit the job goes ahead, and the warning is
+not cached, so the next submit asks again. An explicit `lab doctor` fails on one where nothing
+answered on both attempts (a timeout, a reset, no route: a firewall that drops packets silently
+looks exactly like that), and says so; a submit never does, because it may be transient. A host
+`uv.lock` names only as a package `registry` (pypi.org for a PyPI-locked project) is probed and
+reported, never failed: a frozen sync does not download from it. Without a `uv.lock` -- or with a
+controller older than this probe, which ignores the hosts (re-run `setup`) -- only the index is
+checked, and the detail says so; an older controller's negatives carry no classification and
+only warn. A pass is cached for that `uv.lock` (an hour); re-locking asks again.
 
 With `LAB_OCP_HTTPS_PROXY` the pods also get
 `NO_PROXY=localhost,127.0.0.1,.svc,.cluster.local,kubernetes.default.svc,kubernetes.default`; the

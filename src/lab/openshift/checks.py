@@ -22,7 +22,7 @@ from urllib.parse import urlsplit
 
 import lab
 from lab.core import LabError
-from lab.doctor import CheckResult, _fail, _ok, _skip, _warn
+from lab.doctor import NO_CACHE_CTX, CheckResult, _fail, _ok, _skip, _warn
 from lab.models import ResourceRequest
 from lab.openshift import client as ocp
 from lab.openshift import gpus
@@ -536,6 +536,9 @@ def check_ocp_secrets(res: ResourceRequest, ctx: dict[str, Any]) -> CheckResult:
 
 #: The most of ``uv.lock``'s hosts one probe asks about (the controller refuses more).
 MAX_LOCK_HOSTS = 10
+#: How far apart the controller's two attempts at an indeterminate probe are (its
+#: ``EGRESS_RETRY_DELAY_S``), for the message.
+EGRESS_RETRY_S = 2.0
 
 _INDEX_FIX = ("set LAB_OCP_INDEX_URL to an internal mirror (or LAB_OCP_HTTPS_PROXY to an egress "
               "proxy) and re-run `lab openshift setup`")
@@ -545,6 +548,43 @@ _LOCK_FIX = ("lock the project against the cluster's mirror -- in pyproject.toml
              "egress proxy and re-run `lab openshift setup`")
 _GIT_FIX = ("; a git dependency is fetched from its own host whatever the index: publish it to the "
             "mirror and depend on it by version, or vendor its wheel")
+_PROXY_FIX = ("the egress proxy refused the connection (403/407): ask its owners to allow the host "
+              "for this namespace -- the lab carries no proxy credentials (setup refuses a user "
+              "name or password in LAB_OCP_HTTPS_PROXY, which every reader of the Deployment "
+              "would see)")
+_TLS_FIX = ("the certificate the pod was shown did not verify -- usually a TLS-intercepting proxy: "
+            "set LAB_OCP_CA_BUNDLE_CONFIGMAP to a ConfigMap whose `ca-bundle.crt` holds the full "
+            "trust bundle (on OpenShift: a ConfigMap labelled "
+            "`config.openshift.io/inject-trusted-cabundle=true`) and re-run `lab openshift setup`")
+_INDEX_DENIED_FIX = ("the index refuses an anonymous request: give the controller a mirror it can "
+                     "read without credentials (LAB_OCP_INDEX_URL), and a job's private index its "
+                     "credentials from a Secret (the guide's credentialed-index recipe)")
+_INDEX_404_FIX = ("the index URL answers 404: check LAB_OCP_INDEX_URL (a simple index, usually "
+                  "ending in /simple/) and re-run `lab openshift setup`")
+_RETRY_FIX = ("this may be transient: run `lab doctor --cloud openshift` again, which fails if "
+              "nothing answers twice running")
+#: What in ``uv.lock`` a frozen ``uv sync`` downloads from. A host referred to only as a package's
+#: ``registry`` is never contacted by it (measured: 136 requests to files.pythonhosted.org, none
+#: to pypi.org), so it is probed and reported, never blocking.
+_FETCH_KINDS = frozenset({"wheel", "sdist", "url", "git"})
+#: Indeterminate kinds that say nothing answered at all (an index's 5xx or 429 is an answer). An
+#: explicit ``lab doctor`` -- never a submit -- fails on one that repeated across both attempts:
+#: a silent firewall drop reads as a timeout, every time.
+_SILENT_KINDS = frozenset({"timeout", "dns_temporary", "reset", "unreachable", "proxy_error",
+                           "tls_error", "unclassified"})
+
+
+def _cause_fix(kind: str, *, index: bool, git: bool = False) -> str:
+    """The remedy for a negative of this ``kind`` (``server.probe_failure``'s words)."""
+    if kind == "proxy_refused":
+        return _PROXY_FIX
+    if kind == "tls":
+        return _TLS_FIX
+    if kind == "http_denied":
+        return _INDEX_DENIED_FIX
+    if kind == "http_not_found":
+        return _INDEX_404_FIX
+    return _INDEX_FIX if index else _LOCK_FIX + (_GIT_FIX if git else "")
 
 
 def _origin(url: str) -> str | None:
@@ -616,11 +656,43 @@ def _lock_of(ctx: dict[str, Any]) -> tuple[list[tuple[str, tuple[str, ...]]], li
                     "from were not checked"]
 
 
+def _negative(r: dict[str, Any], *, quick: bool) -> tuple[str, str]:
+    """How a negative probe answer counts: ``("fail" | "warn", why)``.
+
+    ``fail`` only for a definitive one (``definitive: true``: the job would meet the same) --
+    or, outside the submit's preflight (``quick``), for an indeterminate one in which nothing
+    answered on both attempts. A reply without ``definitive`` (a controller older than the
+    classification) is indeterminate: the preflight rule, only a definitive negative blocks."""
+    kind = str(r.get("kind") or "")
+    if r.get("definitive") is True:
+        return "fail", ""
+    if "definitive" not in r:
+        return "warn", "a controller older than the probe's classification (re-run setup)"
+    if not quick and r.get("attempts") == 2 and kind in _SILENT_KINDS:
+        return "fail", (f"{kind} on both attempts, {EGRESS_RETRY_S:g} s apart -- a silent "
+                        "firewall drop looks like this; a submit only warns on it, since it may "
+                        "be transient")
+    tries = r.get("attempts")
+    return "warn", (f"{kind or 'no answer'}"
+                    + (f" on both attempts, {EGRESS_RETRY_S:g} s apart" if tries == 2 else "")
+                    + " -- not a definitive answer, so a submit goes ahead")
+
+
 def check_ocp_egress(res: ResourceRequest, ctx: dict[str, Any]) -> CheckResult:
     """The controller reaches the package index -- and, from inside the cluster, every host the
     project's ``uv.lock`` downloads from (E1), which is what a job's ``uv sync --frozen`` really
-    fetches. No ``uv.lock`` (or an older controller): the index alone, as before."""
+    fetches. No ``uv.lock`` (or an older controller): the index alone, as before.
+
+    The preflight rule holds on submit (``ctx["quick"]``): only a definitive negative -- the
+    name does not exist, the connection or the proxy's tunnel is refused, the certificate does
+    not verify, the index answers 401/403/404 -- fails. A timeout, a reset or a 5xx only warns
+    (and is not cached); an explicit ``lab doctor`` fails one where nothing answered on both of
+    the controller's attempts. A host the lock names only as a package ``registry`` is never
+    blocking: a frozen sync does not download from it."""
+    quick = bool(ctx.get("quick"))
     found, notes = _lock_of(ctx)
+    # The hosts a frozen sync fetches from first: they are the ones that can block.
+    found = sorted(found, key=lambda f: not set(f[1]) & _FETCH_KINDS)
     asked = [origin for origin, _ in found[:MAX_LOCK_HOSTS]]
     if len(found) > MAX_LOCK_HOSTS:
         notes.append(f"{len(found) - MAX_LOCK_HOSTS} more host(s) in uv.lock not probed: "
@@ -631,12 +703,23 @@ def check_ocp_egress(res: ResourceRequest, ctx: dict[str, Any]) -> CheckResult:
         return _skip("ocp_egress", f"the egress probe did not answer ({e})")
     detail = str(out.get("detail") or "")
     problems: list[str] = []
+    warnings: list[str] = []
     fixes: list[str] = []
+
+    def fix(text: str) -> None:
+        if text not in fixes:
+            fixes.append(text)
+
     if out.get("index") is False:
         # The controller probes the index setup rendered into its Deployment (F17), which is
         # also every job pod's: a change takes a re-run of setup.
-        problems.append(f"the controller cannot reach the package index ({detail})")
-        fixes.append(_INDEX_FIX)
+        verdict, why = _negative(out, quick=quick)
+        said = f"the controller cannot reach the package index ({detail}{'; ' + why if why else ''})"
+        if verdict == "fail":
+            problems.append(said)
+            fix(_cause_fix(str(out.get("kind") or ""), index=True))
+        else:
+            warnings.append(said)
     replies = out.get("hosts")
     reached: list[str] = []
     if asked and not isinstance(replies, list):
@@ -645,26 +728,40 @@ def check_ocp_egress(res: ResourceRequest, ctx: dict[str, Any]) -> CheckResult:
     elif asked:
         refers = dict(found)
         down: list[str] = []
-        git = False
+        unsure: list[str] = []
         for r in replies if isinstance(replies, list) else []:
             if not isinstance(r, dict):
                 continue
             host = str(r.get("host") or "")
-            if r.get("reachable") is False:
-                what = ", ".join(refers.get(host, ()))
-                why = r.get("detail") or "no answer"
-                down.append(f"{host} ({what + ': ' if what else ''}{why})")
-                git = git or "git" in refers.get(host, ())
-            elif r.get("reachable") is True:
+            if r.get("reachable") is True:
                 reached.append(host)
+                continue
+            if r.get("reachable") is not False:
+                continue
+            what = refers.get(host, ())
+            verdict, why = _negative(r, quick=quick)
+            said = (f"{host} ({', '.join(what) + ': ' if what else ''}"
+                    f"{r.get('detail') or 'no answer'}{'; ' + why if why else ''})")
+            if what and not set(what) & _FETCH_KINDS:
+                notes.append(f"{said} is not reachable, but uv.lock names it only as a package "
+                             "registry, which a frozen sync does not download from")
+            elif verdict == "fail":
+                down.append(said)
+                fix(_cause_fix(str(r.get("kind") or ""), index=False, git="git" in what))
+            else:
+                unsure.append(said)
+        tail = (" -- the project's uv.lock downloads from there: `uv sync --frozen` fetches "
+                "every package from the URL the lock recorded, not from LAB_OCP_INDEX_URL")
         if down:
-            problems.append(
-                "the cluster cannot reach " + "; ".join(down) + " -- the project's uv.lock "
-                "downloads from there: `uv sync --frozen` fetches every package from the URL the "
-                "lock recorded, not from LAB_OCP_INDEX_URL")
-            fixes.append(_LOCK_FIX + (_GIT_FIX if git else ""))
+            problems.append("the cluster cannot reach " + "; ".join(down) + tail)
+        if unsure:
+            warnings.append("the controller could not tell whether the cluster reaches "
+                            + "; ".join(unsure) + tail)
     if problems:
-        return _fail("ocp_egress", "; ".join(problems + notes), "; and ".join(fixes))
+        return _fail("ocp_egress", "; ".join(problems + warnings + notes), "; and ".join(fixes))
+    if warnings:
+        ctx.setdefault(NO_CACHE_CTX, set()).add("ocp_egress")  # re-asked next time
+        return _warn("ocp_egress", "; ".join(warnings + notes), _RETRY_FIX)
     said = f"the package index is reachable ({detail})"
     if reached:
         said += f", and so is every host uv.lock downloads from ({', '.join(reached)})"

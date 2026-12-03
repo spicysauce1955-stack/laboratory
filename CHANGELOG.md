@@ -244,6 +244,22 @@ with a **BREAKING** entry and an upgrade note.
   at most 300 characters) instead of a 500 too. `lab openshift window show`, which reads the
   ConfigMap itself, now repeats that `schedule_error` (additive; `null` otherwise) and warns on
   stderr: a schedule the laptop reads fine is no use while the controller cannot.
+- **`ocp_egress` refuses a submit only on a definitive negative** (second final review, I1). Since
+  it joined the submit preflight, any failed probe -- one HEAD that took over 5 s through a
+  corporate proxy, one 503 from PyPI -- refused the submit with "lock the project against the
+  mirror", the only way past it being `--no-preflight`. The controller now classifies each probe
+  (additive reply fields `definitive`, `kind`, `attempts`, on the index answer and on each
+  `hosts` entry): definitive are a name that does not exist, a refused connection, a proxy that
+  refused the tunnel (403/407), a certificate that does not verify, and, for the index only, an
+  HTTP 401/403/404; everything else (a timeout, `EAI_AGAIN`, a reset, no route, a 5xx, a 429) is
+  asked once more 2 s later inside a 25 s bound and, still indeterminate, only warns (not cached).
+  An explicit `lab doctor` fails on one where nothing answered on both attempts -- a silent
+  firewall drop -- and says so. The probe no longer follows redirects (a mirror redirecting to an
+  unreachable login page used to read unreachable), a host `uv.lock` names only as a package
+  `registry` (pypi.org) is reported and never blocks (a frozen sync does not download from it),
+  and the remedy names the cause: a proxy's policy for a 403/407, a CA bundle for a certificate,
+  a mirror readable without credentials for an index's 401/403. A newer laptop reads an older
+  controller's unclassified negative as indeterminate.
 
 ## v0.13.0 — 2026-11-19
 

@@ -463,7 +463,8 @@ def test_storage_warns_below_ten_percent_and_skips_when_unreachable(world: World
 
 
 def test_egress_false_fails_with_index_url_fix(world: World) -> None:
-    world.controller.probe = {"index": False, "detail": "pypi: timeout"}
+    world.controller.probe = {"index": False, "detail": "pypi: URLError: refused",
+                              "definitive": True, "kind": "refused", "attempts": 1}
     r = _run("ocp_egress", _res())
     assert r.status == "fail" and "LAB_OCP_INDEX_URL" in (r.fix or "")
     world.controller.probe = ControllerUnavailable("down")
@@ -520,8 +521,10 @@ version = "1.0"
 source = { url = "https://downloads.example.invalid:8443/tool-1.0-py3-none-any.whl" }
 wheels = [{ url = "https://downloads.example.invalid:8443/tool-1.0-py3-none-any.whl" }]
 """
+#: The hosts asked, in the order asked: those a frozen sync downloads from first (most used
+#: first), then those named only as a package registry.
 LOCK_HOSTS = ["https://files.pythonhosted.org", "https://downloads.example.invalid:8443",
-              "https://pypi.org", "https://github.com"]
+              "https://github.com", "https://pypi.org"]
 MIRROR_INDEX = "https://pypi.mirror.invalid/simple/"
 
 
@@ -530,13 +533,26 @@ def _lock_ctx(tmp_path: Path, text: str = SAMPLE_LOCK) -> dict[str, Any]:
     return {"repo": tmp_path}
 
 
-def _reach(down: dict[str, str], *, index: bool = True) -> Any:
-    """A controller at this version: the hosts in ``down`` do not answer (with that detail)."""
+#: How a controller at this version classifies a negative: definitive, and why (``kind``).
+NXDOMAIN = {"definitive": True, "kind": "dns", "attempts": 1}
+REFUSED = {"definitive": True, "kind": "refused", "attempts": 1}
+TIMED_OUT_TWICE = {"definitive": False, "kind": "timeout", "attempts": 2}
+
+
+def _reach(down: dict[str, str], *, index: bool = True,
+           how: dict[str, dict[str, Any]] | None = None) -> Any:
+    """A controller at this version: the hosts in ``down`` do not answer (with that detail),
+    definitively (``REFUSED``) unless ``how`` says otherwise for the host."""
     def probe(hosts: list[str]) -> dict[str, Any]:
-        out: dict[str, Any] = {"index": index, "detail": f"{MIRROR_INDEX}: HTTP 200"}
+        out: dict[str, Any] = {"index": index, "detail": f"{MIRROR_INDEX}: HTTP 200",
+                               **({"definitive": True, "kind": "reached", "attempts": 1}
+                                  if index else REFUSED)}
         if hosts:
-            out["hosts"] = [{"host": h, "reachable": h not in down,
-                             "detail": down.get(h, "HTTP 200")} for h in hosts]
+            out["hosts"] = [
+                {"host": h, "reachable": h not in down, "detail": down.get(h, "HTTP 200"),
+                 **((how or {}).get(h, REFUSED) if h in down
+                    else {"definitive": True, "kind": "reached", "attempts": 1})}
+                for h in hosts]
         return out
     return probe
 
@@ -580,16 +596,25 @@ def test_egress_fails_when_the_cluster_cannot_reach_what_the_lock_fetches(
     world.controller.probe = _reach({
         "https://files.pythonhosted.org": "URLError: <urlopen error [Errno -2] Name or service "
                                           "not known>",
-        "https://pypi.org": "URLError: <urlopen error timed out>"})
+        "https://downloads.example.invalid:8443": "URLError: <urlopen error [Errno -2] Name or "
+                                                  "service not known>",
+        "https://pypi.org": "URLError: <urlopen error timed out>"},
+        how={"https://files.pythonhosted.org": NXDOMAIN,
+             "https://downloads.example.invalid:8443": NXDOMAIN,
+             "https://pypi.org": TIMED_OUT_TWICE})
     r = _run("ocp_egress", _res(), _lock_ctx(tmp_path))
     assert world.controller.asked == [LOCK_HOSTS]
     assert r.status == "fail"
     assert r.detail == (
         "the cluster cannot reach https://files.pythonhosted.org (sdist, wheel: URLError: "
-        "<urlopen error [Errno -2] Name or service not known>); https://pypi.org (registry: "
-        "URLError: <urlopen error timed out>) -- the project's uv.lock downloads from there: "
+        "<urlopen error [Errno -2] Name or service not known>); "
+        "https://downloads.example.invalid:8443 (url, wheel: URLError: <urlopen error [Errno -2] "
+        "Name or service not known>) -- the project's uv.lock downloads from there: "
         "`uv sync --frozen` fetches every package from the URL the lock recorded, not from "
-        "LAB_OCP_INDEX_URL")
+        "LAB_OCP_INDEX_URL; https://pypi.org (registry: URLError: <urlopen error timed out>; "
+        "timeout on both attempts, 2 s apart -- a silent firewall drop looks like this; a "
+        "submit only warns on it, since it may be transient) is not reachable, but uv.lock "
+        "names it only as a package registry, which a frozen sync does not download from")
     assert r.fix == (
         "lock the project against the cluster's mirror -- in pyproject.toml `[[tool.uv.index]] "
         'name = "mirror" url = "<mirror>/simple" default = true`, then `uv lock`, so uv.lock '
@@ -635,9 +660,11 @@ def test_egress_with_an_older_controller_checks_the_index_and_says_so(
     assert r.detail == (f"the package index is reachable ({MIRROR_INDEX}: HTTP 200); the "
                         "controller predates the uv.lock host probe, so the hosts uv.lock "
                         "downloads from were not checked (re-run `lab openshift setup`)")
+    # Its negative carries no classification: indeterminate (the preflight rule), a warning.
     world.controller.probe = {"index": False, "detail": f"{MIRROR_INDEX}: HTTP 503"}
-    r = _run("ocp_egress", _res(), _lock_ctx(tmp_path))
-    assert r.status == "fail" and "LAB_OCP_INDEX_URL" in (r.fix or "")
+    for quick in (True, False):
+        r = _run("ocp_egress", _res(), {**_lock_ctx(tmp_path), "quick": quick})
+        assert r.status == "warn" and "older than the probe's classification" in r.detail
 
 
 def test_egress_index_and_lock_failures_are_both_said(world: World, tmp_path: Path) -> None:
@@ -683,14 +710,124 @@ def test_submit_preflight_probes_the_lock_and_caches_a_pass_per_lock(
 
     blocking = preflight("openshift", _res(), home=tmp_path, repo=repo)
     assert [r.name for r in blocking] == ["ocp_egress"]
-    assert world.controller.asked[-1][-1] == "https://git.mirror.invalid"
+    assert "https://git.mirror.invalid" in world.controller.asked[-1]
+
+
+def test_egress_an_indeterminate_answer_warns_on_submit_and_is_not_cached(
+        world: World, tmp_path: Path) -> None:
+    """The preflight rule (final2 I1): a host that timed out -- on both of the controller's
+    attempts -- is not a definitive negative, so the submit's preflight (``quick``) warns and
+    goes ahead; and the warning is not cached, so the next submit asks again."""
+    from lab.doctor import NO_CACHE_CTX, preflight
+
+    repo = tmp_path / "proj"
+    repo.mkdir()
+    (repo / "uv.lock").write_text(SAMPLE_LOCK)
+    world.controller.probe = _reach({"https://files.pythonhosted.org": "TimeoutError: timed out"},
+                                    how={"https://files.pythonhosted.org": TIMED_OUT_TWICE})
+    ctx: dict[str, Any] = {**_lock_ctx(repo), "quick": True}
+    r = _run("ocp_egress", _res(), ctx)
+    assert r.status == "warn" and not r.blocking
+    assert r.detail.startswith("the controller could not tell whether the cluster reaches "
+                               "https://files.pythonhosted.org (sdist, wheel: TimeoutError: "
+                               "timed out; timeout on both attempts, 2 s apart -- not a "
+                               "definitive answer, so a submit goes ahead)")
+    assert "again" in (r.fix or "") and ctx[NO_CACHE_CTX] == {"ocp_egress"}
+    assert preflight("openshift", _res(), home=tmp_path, repo=repo) == []
+    assert preflight("openshift", _res(), home=tmp_path, repo=repo) == []
+    assert len(world.controller.asked) == 3  # never served from the cache
+
+
+def test_explicit_doctor_fails_on_silence_that_repeated_across_both_attempts(
+        world: World, tmp_path: Path) -> None:
+    """A silent firewall drop reads as a timeout, every time: an explicit ``lab doctor`` (not the
+    submit's preflight) fails on one that repeated across both attempts -- and says so. One
+    attempt only (the bound left no room), an index 5xx (an answer), a registry host: warn."""
+    world.controller.probe = _reach({"https://files.pythonhosted.org": "TimeoutError: timed out"},
+                                    how={"https://files.pythonhosted.org": TIMED_OUT_TWICE})
+    r = _run("ocp_egress", _res(), {**_lock_ctx(tmp_path), "quick": False})
+    assert r.status == "fail"
+    assert ("timeout on both attempts, 2 s apart -- a silent firewall drop looks like this; a "
+            "submit only warns on it, since it may be transient") in r.detail
+    assert (r.fix or "").startswith("lock the project against the cluster's mirror")
+
+    once = {**TIMED_OUT_TWICE, "attempts": 1}
+    world.controller.probe = _reach({"https://files.pythonhosted.org": "TimeoutError: timed out"},
+                                    how={"https://files.pythonhosted.org": once})
+    assert _run("ocp_egress", _res(), {**_lock_ctx(tmp_path), "quick": False}).status == "warn"
+
+    world.controller.probe = {"index": False, "detail": f"{MIRROR_INDEX}: HTTP 503",
+                              "definitive": False, "kind": "http_error", "attempts": 2}
+    r = _run("ocp_egress", _res(), {"quick": False})
+    assert r.status == "warn" and "http_error on both attempts" in r.detail
+
+
+@pytest.mark.parametrize(("kind", "fix_starts"), [
+    ("proxy_refused", "the egress proxy refused the connection (403/407)"),
+    ("tls", "the certificate the pod was shown did not verify"),
+    ("refused", "lock the project against the cluster's mirror"),
+    ("dns", "lock the project against the cluster's mirror"),
+])
+def test_egress_the_remedy_matches_the_cause(world: World, tmp_path: Path, kind: str,
+                                             fix_starts: str) -> None:
+    world.controller.probe = _reach({"https://github.com": "URLError: no"},
+                                    how={"https://github.com": {"definitive": True,
+                                                                "kind": kind, "attempts": 1}})
+    for quick in (True, False):  # definitive: a submit is refused too
+        r = _run("ocp_egress", _res(), {**_lock_ctx(tmp_path), "quick": quick})
+        assert r.status == "fail" and (r.fix or "").startswith(fix_starts), r.fix
+    assert "LAB_OCP_CA_BUNDLE_CONFIGMAP" in checks._cause_fix("tls", index=False)
+
+
+@pytest.mark.parametrize(("kind", "fix_starts"), [
+    ("http_denied", "the index refuses an anonymous request"),
+    ("http_not_found", "the index URL answers 404"),
+    ("proxy_refused", "the egress proxy refused the connection"),
+    ("dns", "set LAB_OCP_INDEX_URL to an internal mirror"),
+])
+def test_egress_the_index_remedy_matches_the_cause(world: World, kind: str,
+                                                   fix_starts: str) -> None:
+    world.controller.probe = {"index": False, "detail": f"{MIRROR_INDEX}: no",
+                              "definitive": True, "kind": kind, "attempts": 1}
+    r = _run("ocp_egress", _res(), {"quick": True})
+    assert r.status == "fail" and (r.fix or "").startswith(fix_starts), r.fix
+
+
+def test_egress_a_registry_only_host_is_reported_and_never_blocks(
+        world: World, tmp_path: Path) -> None:
+    """Task 28 I1: a frozen sync never contacts a package's ``registry`` (pypi.org): a proxy that
+    allows files.pythonhosted.org but not pypi.org must not fail a project that installs fine."""
+    world.controller.probe = _reach({"https://pypi.org": "URLError: Tunnel connection failed: "
+                                                         "403 Forbidden"},
+                                    how={"https://pypi.org": {"definitive": True,
+                                                              "kind": "proxy_refused",
+                                                              "attempts": 1}})
+    for quick in (True, False):
+        r = _run("ocp_egress", _res(), {**_lock_ctx(tmp_path), "quick": quick})
+        assert r.status == "ok" and "names it only as a package registry" in r.detail
+
+
+def test_egress_an_older_controllers_host_answer_is_indeterminate(
+        world: World, tmp_path: Path) -> None:
+    """A controller older than the classification sends ``reachable: false`` with no
+    ``definitive``: a newer laptop reads it as indeterminate -- a warning, never a refusal."""
+    def old(hosts: list[str]) -> dict[str, Any]:
+        return {"index": True, "detail": f"{MIRROR_INDEX}: HTTP 200",
+                "hosts": [{"host": h, "reachable": h != "https://github.com",
+                           "detail": "URLError: timed out"} for h in hosts]}
+    world.controller.probe = old
+    for quick in (True, False):
+        r = _run("ocp_egress", _res(), {**_lock_ctx(tmp_path), "quick": quick})
+        assert r.status == "warn" and "https://github.com" in r.detail
+        assert "older than the probe's classification" in r.detail
 
 
 def test_submit_is_refused_before_upload_when_the_lock_cannot_be_fetched(
         world: World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     repo = make_repo(tmp_path, {"exp.py": "print(1)\n", "uv.lock": SAMPLE_LOCK})
     monkeypatch.chdir(repo)
-    world.controller.probe = _reach({"https://files.pythonhosted.org": "URLError: timed out"})
+    world.controller.probe = _reach({"https://files.pythonhosted.org": "URLError: no such name"},
+                                    how={"https://files.pythonhosted.org": NXDOMAIN})
     home = repo / "runs"
     lab_ = Lab(backend=OpenShiftBackend(home, repo, client_factory=lambda: _NoUpload()),
                repo=repo, home=home)
