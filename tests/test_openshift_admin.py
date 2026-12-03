@@ -198,13 +198,13 @@ def test_setup_lab_wheel_ships_a_configmap_and_sets_the_spec(
     assert any(v.get("configMap", {}).get("name") == "lab-wheel" for v in dep["volumes"])
 
     # An explicit LAB_OCP_LAB_SPEC wins (the caller put it in the settings).
-    monkeypatch.setenv("LAB_OCP_LAB_SPEC", "laboratory @ git+https://x@v9")
+    monkeypatch.setenv("LAB_OCP_LAB_SPEC", "laboratory @ git+https://github.invalid/o/laboratory@v9")
     ops2 = FakeAdminOps()
-    admin.setup(ops2, settings(lab_spec="laboratory @ git+https://x@v9"), size="1Gi",
+    admin.setup(ops2, settings(lab_spec="laboratory @ git+https://github.invalid/o/laboratory@v9"), size="1Gi",
                 lab_wheel=wheel)
     d2 = ops2.objs[("Deployment", "lab-controller")]["spec"]["template"]["spec"]
     env2 = {e["name"]: e.get("value") for e in d2["containers"][0]["env"]}
-    assert env2["LAB_OCP_LAB_SPEC"] == "laboratory @ git+https://x@v9"
+    assert env2["LAB_OCP_LAB_SPEC"] == "laboratory @ git+https://github.invalid/o/laboratory@v9"
 
 
 def test_setup_refuses_an_oversized_wheel(tmp_path: Path) -> None:

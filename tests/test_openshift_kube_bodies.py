@@ -172,7 +172,7 @@ def same(obj: dict[str, Any]) -> Any:
 
 # ------------------------------------------------------------------ the lab's bodies
 
-SETTINGS = OcpSettings(namespace=NS, lab_spec="laboratory[openshift] @ git+https://x@v0.14.0")
+SETTINGS = OcpSettings(namespace=NS, lab_spec="laboratory[openshift] @ git+https://github.invalid/o/laboratory@v0.14.0")
 FULL_SETTINGS = SETTINGS.model_copy(update={
     "index_url": "https://pypi.example.org/simple",
     "https_proxy": "http://proxy.example.org:3128",
