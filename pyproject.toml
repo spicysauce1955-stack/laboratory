@@ -43,7 +43,10 @@ r2 = ["boto3>=1.34"]
 tracking = ["mlflow>=2"]
 # OpenShift GPU-window backend (`--backend openshift`): the Kubernetes client, imported lazily and
 # only in lab/openshift/kube.py and lab/openshift/client.py — every other module imports without it.
-openshift = ["kubernetes>=29"]
+# Bounded above by the last major tested (the lock's): the in-cluster controller installs this
+# extra UNLOCKED (`uv tool install`), and an untested major must not arrive there silently --
+# kubernetes 37 began validating every call client-side and refused every GPU Job (F13).
+openshift = ["kubernetes>=29,<38"]
 
 [project.scripts]
 lab = "lab.cli:main"

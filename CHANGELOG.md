@@ -104,6 +104,20 @@ with a **BREAKING** entry and an upgrade note.
   and a `warnings` list) for every range shorter than the minimum slice (grace + 10 min), and
   `ocp_schedule` warns when no window in the next 7 days is long enough (live: a 7-minute window
   with a 60 s grace was accepted silently and never ran a job).
+- **GPU jobs can start with kubernetes 37** (live, CRITICAL). The controller installs
+  `laboratory[openshift]` unlocked, so it got `kubernetes` 37.0.3, which validates every call
+  client-side and refused every GPU segment Job (`nvidia.com/gpu` was an int; quantities are now
+  strings): GPU jobs sat `queued` with "cannot create the segment Job (retrying): no answer:
+  ValidationError" until they expired, while the lock's 36 let every test pass. A request the
+  client refuses to send is now definitive, not "no answer": "cannot create the segment Job: the
+  request was invalid: <first problem>", and the job fails on the fourth consecutive tick. The
+  service-proxy transport (`LAB_OCP_TRANSPORT=proxy`) works on 37 too (it raised `TypeError`).
+  The lock moves to kubernetes 37 (with pydantic 2.14) and a test sends every body the lab builds
+  through the installed client's own validation.
+- **The `openshift` extra is bounded: `kubernetes>=29,<38`.** The controller's environment is
+  resolved unlocked; an untested major must not arrive there silently. Lifting the bound is a
+  release task (test the new major, then raise it). `LAB_OCP_LAB_SPEC` pins the controller's whole
+  install when a cluster needs more than the bound (see the guide's Setup).
 
 ## v0.13.0 — 2026-11-19
 

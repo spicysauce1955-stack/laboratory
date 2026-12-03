@@ -70,6 +70,17 @@ replica.
   rolls the controller automatically (checksum annotation).
 - **Keep the controller at the same lab version as the laptop.** An older controller silently drops
   job fields it does not know (it dropped `LAB_SEED` once). `setup` re-run after upgrading.
+- **The controller's install is not locked.** It runs `uv tool install "$LAB_OCP_LAB_SPEC"`, which
+  resolves `laboratory[openshift]`'s dependencies (the `kubernetes` client among them) from the
+  package index when it installs -- the newest the lab's bounds allow, not the versions in the
+  lab's `uv.lock` that its tests ran with. The `openshift` extra therefore caps `kubernetes` at
+  the last major tested (`>=29,<38`): kubernetes 37 began validating every call client-side and,
+  before the lab sent its quantities as strings, refused every GPU segment Job. To pin what the
+  controller installs, set `LAB_OCP_LAB_SPEC` before `setup` to an exact release
+  (`laboratory[openshift] @ git+https://github.com/spicysauce1955-stack/laboratory@vX.Y.Z`, the
+  default being the laptop's own version) or ship a wheel with `--lab-wheel`; the spec cannot pin
+  a dependency tighter than the extra does -- for that, point `LAB_OCP_INDEX_URL` at a mirror
+  that serves only the versions you allow.
 - **A stalled controller restarts itself.** Every Kubernetes call it makes is bounded (5 s
   connect, 30 s read), and `/healthz` answers 503 once no tick has completed for ten tick
   intervals (5 minutes; before the first tick, 5 minutes after start); the Deployment's liveness

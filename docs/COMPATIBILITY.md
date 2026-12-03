@@ -114,6 +114,13 @@ upgrade note.
   `lab openshift window set` adds `warnings` (only when non-empty) naming each range shorter
   than the minimum slice (grace + 10 min); `ocp_schedule` warns when no window in the next 7 days
   is that long, and fails a CPU-only job when no hours are set (it is windowed too).
+  The `openshift` extra is `kubernetes>=29,<38`: bounded above by the last major tested, because
+  the in-cluster controller installs `laboratory[openshift]` without a lock (`uv tool install`),
+  so whatever the bound allows is what it runs. A release may raise the bound (after testing the
+  new major); a project that needs kubernetes 38 alongside the lab gets a resolver conflict until
+  then. A segment Job the controller's client refuses to send now fails its job after four
+  consecutive ticks with `end_reason` "cannot create the segment Job: the request was invalid:
+  ..." (it used to retry as "no answer" until the job expired).
 
   The console script's target changed from `lab.cli:app` to `lab.cli:main` (event-ledger work):
   `main()` wraps the typer `app` to record usage errors and crashes to the event ledger before
