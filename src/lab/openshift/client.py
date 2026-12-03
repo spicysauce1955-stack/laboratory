@@ -50,6 +50,7 @@ from typing import TYPE_CHECKING, Any, Literal, NamedTuple, Protocol, TypeVar, c
 from urllib.parse import parse_qsl, quote, urlencode, urlsplit
 
 from lab.core import LabError
+from lab.events.sanitize import mask_text
 
 if TYPE_CHECKING:
     from lab.openshift.objects import OcpJobSpec
@@ -103,22 +104,44 @@ def without_login_hint(message: str) -> str:
 FAILED_TICKS_WARN = 3
 PROXY_TICK_HINT = ("the controller's API calls are going through the egress proxy — see "
                    "LAB_OCP_HTTPS_PROXY / NO_PROXY in the guide")
+SCHEDULE_TICK_HINT = "check the schedule: lab openshift window show / window set"
 LOGS_TICK_HINT = "check the controller's logs: kubectl logs deploy/lab-controller"
+#: How a connection through a proxy that failed reads in the client's error (urllib3's
+#: ``ProxyError('Unable to connect to proxy', OSError('Tunnel connection failed: 403 ...'))``),
+#: lower-cased. Not the bare word "proxy": a service-proxy transport error, or any message that
+#: merely mentions one, is not the egress proxy (Task 25 review).
+_PROXY_ERROR_SHAPES = ("unable to connect to proxy", "proxyerror", "tunnel connection failed")
+#: The longest last-tick error the laptop repeats (the controller's own cap; an older or foreign
+#: controller may send more).
+TICK_ERROR_SHOWN_MAX = 300
 
 
 def failing_ticks(count: Any, error: Any) -> tuple[int, str] | None:
     """``(count, last error)`` when the controller says its last ``count`` >=
     :data:`FAILED_TICKS_WARN` ticks failed tick-wide; ``None`` otherwise -- and from a controller
-    older than these fields, which sends neither."""
+    older than these fields, which sends neither.
+
+    The error is masked here, then cut to :data:`TICK_ERROR_SHOWN_MAX`, whatever the controller
+    did (FR-J1): this controller masks its own, an older or foreign one may not, and everything
+    downstream -- ``lab doctor``, the ``lab status`` stderr line, the manifest's
+    ``controller_problem`` -- prints or stores this text."""
     if isinstance(count, bool) or not isinstance(count, int) or count < FAILED_TICKS_WARN:
         return None
-    text = error if isinstance(error, str) and error.strip() else "the controller did not say why"
-    return count, text
+    if not (isinstance(error, str) and error.strip()):
+        return count, "the controller did not say why"
+    return count, mask_text(error)[:TICK_ERROR_SHOWN_MAX]
 
 
 def tick_failure_hint(error: str) -> str:
-    """What to do about failing ticks whose last error is ``error``."""
-    return PROXY_TICK_HINT if "proxy" in error.lower() else LOGS_TICK_HINT
+    """What to do about failing ticks whose last error is ``error``: the egress proxy when the
+    error has a failed proxy connection's shape (:data:`_PROXY_ERROR_SHAPES`), the schedule when
+    the controller could not read or parse it, else the controller's logs."""
+    low = error.lower()
+    if any(shape in low for shape in _PROXY_ERROR_SHAPES):
+        return PROXY_TICK_HINT
+    if low.startswith("schedule unreadable"):
+        return SCHEDULE_TICK_HINT
+    return LOGS_TICK_HINT
 
 
 def kubeconfig_present() -> bool:

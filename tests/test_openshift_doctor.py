@@ -304,6 +304,43 @@ def test_controller_whose_ticks_keep_failing_warns_with_the_error_and_a_hint(
     assert _run("ocp_controller", _res()).status == "ok"
 
 
+@pytest.mark.parametrize(("error", "hint"), [
+    (PROXY_TICK_ERROR, ocp.PROXY_TICK_HINT),
+    ("lab jobs unlistable: no answer: ProxyError('Cannot connect to proxy.')", ocp.PROXY_TICK_HINT),
+    ("cancel list unreadable: no answer: OSError('Tunnel connection failed: 407 Proxy "
+     "Authentication Required')", ocp.PROXY_TICK_HINT),
+    ("schedule unreadable: nothing started or stopped this tick: ValueError: bad window item "
+     "'25:99-nonsense'", ocp.SCHEDULE_TICK_HINT),
+    ("schedule unreadable: nothing started or stopped this tick: HTTP 403: configmaps "
+     '"lab-schedule" is forbidden', ocp.SCHEDULE_TICK_HINT),
+    # The word alone is not a proxy failure: a service-proxy error, a message naming one.
+    ("lab jobs unlistable: HTTP 503: the service proxy has no endpoints", ocp.LOGS_TICK_HINT),
+    ("cancel list unreadable: HTTP 500: etcd timeout (proxy=None)", ocp.LOGS_TICK_HINT),
+    ("lab jobs unlistable: HTTP 500: etcd timeout", ocp.LOGS_TICK_HINT),
+], ids=["proxy-refused", "ProxyError", "tunnel", "schedule-unparseable", "schedule-forbidden",
+        "service-proxy", "mentions-proxy", "other"])
+def test_tick_failure_hint_keys_on_a_proxy_connection_and_on_the_schedule(error: str,
+                                                                          hint: str) -> None:
+    """Task 25 review: the hint keyed on the bare word "proxy" (so a service-proxy error pointed
+    at the egress proxy), and a schedule that cannot be read or parsed -- a config error, fixed
+    with `window set` -- got the generic "check the logs"."""
+    assert ocp.tick_failure_hint(error) == hint
+
+
+def test_failing_ticks_re_masks_the_controllers_error() -> None:
+    """FR-J1 regardless of the sender: an older or foreign controller's error is masked and cut
+    here, before doctor, the status line or a manifest repeats it."""
+    secret = "hunter2" + "Qz8" * 12
+    raw = (f"schedule unreadable: no answer: https://lab:{secret}@proxy.example:3128 refused "
+           + "x" * 500)
+    n, text = ocp.failing_ticks(4, raw)  # type: ignore[misc]
+    assert n == 4 and secret not in text and len(text) <= ocp.TICK_ERROR_SHOWN_MAX
+    assert text.startswith("schedule unreadable: no answer: ")
+    assert ocp.failing_ticks(4, PROXY_TICK_ERROR) == (4, PROXY_TICK_ERROR)  # nothing to mask
+    assert ocp.failing_ticks(4, "  ") == (4, "the controller did not say why")
+    assert ocp.failing_ticks(2, raw) is None
+
+
 # ------------------------------------------------------------------ schedule
 
 

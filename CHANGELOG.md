@@ -141,8 +141,12 @@ with a **BREAKING** entry and an upgrade note.
   them (a restart cannot fix an outside fault; only a stale tick is a 503), and a job's record
   carries them as `controller_consecutive_failed_ticks` / `controller_last_tick_error`. From three
   failed ticks `lab doctor`'s `ocp_controller` warns with the error and a hint (the egress proxy
-  when the error mentions one, else `kubectl logs deploy/lab-controller`), and `lab status` of a
-  live job adds `controller_problem` to its `openshift` block and says so once on stderr.
+  when the error is a failed proxy connection -- "Unable to connect to proxy", `ProxyError`,
+  "Tunnel connection failed", not merely the word -- `lab openshift window show / window set`
+  when the schedule could not be read or parsed, else `kubectl logs deploy/lab-controller`), and
+  `lab status` of a live job adds `controller_problem` to its `openshift` block and says so once
+  on stderr. The laptop masks the controller's error again (and cuts it to 300 characters) before
+  it prints or stores it, whatever the controller did.
 - **The `openshift` extra is bounded: `kubernetes>=29,<38`.** The controller's environment is
   resolved unlocked; an untested major must not arrive there silently. Lifting the bound is a
   release task (test the new major, then raise it). `LAB_OCP_LAB_SPEC` pins the controller's whole

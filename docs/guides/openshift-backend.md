@@ -108,10 +108,14 @@ replica.
   carries `consecutive_failed_ticks` and `last_tick_error` (and stays 200: a restart would not
   fix an unreachable API server). From three in a row `ocp_controller` warns with the error, and
   `lab status` of a live job shows it as `controller_problem` (plus one stderr line). An error
-  that mentions a proxy means the controller's API calls are going through the egress proxy: see
+  that is a failed proxy connection ("Unable to connect to proxy", `ProxyError`, "Tunnel
+  connection failed") means the controller's API calls are going through the egress proxy: see
   `LAB_OCP_HTTPS_PROXY` / `NO_PROXY` under *Quotas and egress* (a controller at this version
-  never proxies its own API calls; re-run `lab openshift setup`). Otherwise `kubectl logs
-  deploy/lab-controller` has every tick's errors.
+  never proxies its own API calls; re-run `lab openshift setup`). "schedule unreadable" with a
+  parse error means `lab-schedule` was edited into something that is not a schedule: check it
+  with `lab openshift window show` and rewrite it with `window set` (meanwhile a job's
+  `next_window_at` reads `null`: unknown). Otherwise `kubectl logs deploy/lab-controller` has
+  every tick's errors. The error is masked before it is shown or stored.
 
 ## Windows
 

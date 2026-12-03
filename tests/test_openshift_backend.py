@@ -1864,10 +1864,28 @@ def test_status_shows_controller_problem_while_the_schedule_is_unreadable(tmp_pa
         assert view["openshift"]["next_window_at"] is None
         err = capsys.readouterr().err
         assert "the OpenShift controller's last 3 ticks failed: schedule unreadable" in err
+        assert "(check the schedule: lab openshift window show / window set)" in err
         assert "unavailable" not in err
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+def test_status_re_masks_the_controllers_tick_error(tmp_path, monkeypatch, capsys):
+    """Task 25 review: the controller's error went into the manifest (and the stderr line) after
+    only a 300-character cut. This controller masks it; an older or foreign one may not."""
+    store, fake, _ = _seeded(tmp_path, _ocp_manifest(status=JobState.queued))
+    monkeypatch.setattr(ocp_client, "default_client", lambda: fake)
+    secret = "s3cr3t" + "Kp7" * 12
+    raw = f"lab jobs unlistable: no answer: https://lab:{secret}@proxy.example:3128 said no"
+    fake.records[JID] = _record(JID, "queued", controller_consecutive_failed_ticks=3,
+                                controller_last_tick_error=raw)
+    view = job_status_view(tmp_path / "runs", tmp_path, JID)
+    stored = store.read_manifest(JID).openshift.controller_problem  # type: ignore[union-attr]
+    assert stored is not None and secret not in stored
+    assert stored.startswith("lab jobs unlistable: no answer: ") and "said no" in stored
+    assert view["openshift"]["controller_problem"] == stored
+    assert secret not in capsys.readouterr().err
 
 
 def test_a_manifest_without_controller_problem_still_loads():

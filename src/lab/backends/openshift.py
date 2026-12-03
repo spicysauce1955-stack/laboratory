@@ -209,7 +209,9 @@ def _opt_str(value: Any, limit: int = 300) -> str | None:
 
 
 def _controller_problem(rec: dict[str, Any]) -> str | None:
-    """The controller's last tick error when its record says its ticks keep failing (F16)."""
+    """The controller's last tick error when its record says its ticks keep failing (F16),
+    re-masked here before it reaches a manifest (:func:`lab.openshift.client.failing_ticks`):
+    the laptop does not rely on the sender having done it."""
     failing = ocp_client.failing_ticks(rec.get("controller_consecutive_failed_ticks"),
                                        rec.get("controller_last_tick_error"))
     return None if failing is None else _opt_str(failing[1])
