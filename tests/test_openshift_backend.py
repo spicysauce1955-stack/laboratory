@@ -1753,6 +1753,76 @@ def test_status_view_shows_the_controllers_last_tick(tmp_path, monkeypatch):
     assert view["openshift"]["controller_last_tick_at"] is None
 
 
+TICK_ERROR = ("schedule unreadable: nothing started or stopped this tick: no answer: ('Unable to "
+              "connect to proxy', OSError('Tunnel connection failed: 403 Forbidden'))")
+
+
+def test_status_view_names_a_controller_whose_ticks_keep_failing(tmp_path, monkeypatch, capsys):
+    """F16: the controller ticks (last_tick_at fresh) and every tick fails. The record read
+    `lab status` already makes carries the count and the error: three in a row is a
+    `controller_problem` on the openshift block and one stderr line naming what to do."""
+    store, fake, _ = _seeded(tmp_path, _ocp_manifest(status=JobState.queued))
+    monkeypatch.setattr(ocp_client, "default_client", lambda: fake)
+
+    def record(failed: int | None, error: str | None) -> dict[str, Any]:
+        extra = {} if failed is None else {"controller_consecutive_failed_ticks": failed,
+                                           "controller_last_tick_error": error}
+        return _record(JID, "queued", controller_last_tick_at=T0.isoformat(), **extra)
+
+    fake.records[JID] = record(2, TICK_ERROR)
+    view = job_status_view(tmp_path / "runs", tmp_path, JID)
+    assert view["openshift"]["controller_problem"] is None and capsys.readouterr().err == ""
+    ordinary = list(fake.calls)
+
+    fake.records[JID] = record(3, TICK_ERROR)
+    view = job_status_view(tmp_path / "runs", tmp_path, JID)
+    assert fake.calls[len(ordinary):] == ordinary  # the same calls: no extra round trip
+    assert view["openshift"]["controller_problem"] == TICK_ERROR
+    assert store.read_manifest(JID).openshift.controller_problem == TICK_ERROR  # type: ignore[union-attr]
+    err = capsys.readouterr().err.strip().splitlines()
+    assert len(err) == 1 and err[0].startswith(f"[lab] {JID}: the OpenShift controller's last 3 "
+                                               "ticks failed: schedule unreadable")
+    assert "LAB_OCP_HTTPS_PROXY / NO_PROXY in the guide" in err[0]
+
+    fake.records[JID] = record(0, None)  # a clean tick clears it
+    assert job_status_view(tmp_path / "runs", tmp_path, JID)["openshift"]["controller_problem"] \
+        is None
+    fake.records[JID] = record(None, None)  # an older controller: no fields
+    assert job_status_view(tmp_path / "runs", tmp_path, JID)["openshift"]["controller_problem"] \
+        is None
+    assert capsys.readouterr().err == ""
+
+
+def test_a_finished_job_carries_no_controller_problem(tmp_path):
+    """The controller's trouble is a live job's news: a terminal read clears it, and the view of a
+    job finished here some other way (a cancel) does not show what an earlier read recorded."""
+    store, fake, b = _seeded(tmp_path, _ocp_manifest(status=JobState.running))
+    fake.records[JID] = _record(JID, "running", controller_consecutive_failed_ticks=5,
+                                controller_last_tick_error=TICK_ERROR)
+    assert b.status(JID) is JobState.running
+    assert store.read_manifest(JID).openshift.controller_problem == TICK_ERROR  # type: ignore[union-attr]
+    _finished(fake, __lab_success=b"")
+    fake.records[JID].update(controller_consecutive_failed_ticks=6,
+                             controller_last_tick_error=TICK_ERROR)
+    assert b.status(JID) is JobState.succeeded
+    assert store.read_manifest(JID).openshift.controller_problem is None  # type: ignore[union-attr]
+
+    from lab.core import _openshift_view
+
+    m = store.read_manifest(JID)
+    m = m.model_copy(update={"openshift": m.openshift.model_copy(  # type: ignore[union-attr]
+        update={"controller_problem": TICK_ERROR})})
+    assert _openshift_view(m)["controller_problem"] is None  # type: ignore[index]
+    m = m.model_copy(update={"status": JobState.running})
+    assert _openshift_view(m)["controller_problem"] == TICK_ERROR  # type: ignore[index]
+
+
+def test_a_manifest_without_controller_problem_still_loads():
+    data = OpenShiftRuntime(namespace=NS).model_dump(mode="json")
+    data.pop("controller_problem", None)
+    assert OpenShiftRuntime.model_validate(data).controller_problem is None
+
+
 # ------------------------------------------------------------------ I3: the job's own cluster
 
 HOST_A = "api.a.example.com:6443"

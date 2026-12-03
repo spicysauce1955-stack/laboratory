@@ -3564,6 +3564,10 @@ def _openshift_view(m: JobManifest) -> dict[str, Any] | None:
         "waiting_reason": o.waiting_reason,  # why no pod runs yet, in the cluster's words
         # As of the latest read: minutes old = the controller's tick loop has stalled.
         "controller_last_tick_at": o.controller_last_tick_at,
+        # Its ticks complete but keep failing (the last error), as of the latest read; a
+        # finished job's is no news.
+        "controller_problem": (o.controller_problem
+                               if m.status not in _TERMINAL_STATES else None),
     }
 
 

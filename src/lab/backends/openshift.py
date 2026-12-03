@@ -208,6 +208,13 @@ def _opt_str(value: Any, limit: int = 300) -> str | None:
     return value[:limit] if isinstance(value, str) and value.strip() else None
 
 
+def _controller_problem(rec: dict[str, Any]) -> str | None:
+    """The controller's last tick error when its record says its ticks keep failing (F16)."""
+    failing = ocp_client.failing_ticks(rec.get("controller_consecutive_failed_ticks"),
+                                       rec.get("controller_last_tick_error"))
+    return None if failing is None else _opt_str(failing[1])
+
+
 class _Pull(NamedTuple):
     """One file to download: its path on the controller, where it lands, its listed sha256 and
     size, and whether it is new here (else it differs from the copy already here)."""
@@ -520,6 +527,7 @@ class OpenShiftBackend:
             "gpu_release": _releases(rec.get("gpu_release")),
             "waiting_reason": _opt_str(rec.get("waiting_reason")),
             "controller_last_tick_at": _dt(rec.get("controller_last_tick_at")),
+            "controller_problem": _controller_problem(rec),
         })
 
     def _namespace_hint(self) -> str:
@@ -556,13 +564,21 @@ class OpenShiftBackend:
         except ValueError:
             state = None  # a newer controller's state: keep ours, which is non-terminal
         if state is None or state not in _TERMINAL:
+            failing = ocp_client.failing_ticks(rec.get("controller_consecutive_failed_ticks"),
+                                               rec.get("controller_last_tick_error"))
+            if failing is not None:  # F16: it ticks, and every tick fails
+                n, error = failing
+                self._say(job_id, "ticks", f"the OpenShift controller's last {n} ticks failed: "
+                          f"{error} ({ocp_client.tick_failure_hint(error)})")
             update: dict[str, Any] = {"openshift": runtime, "started_at": started}
             if state is not None:
                 update["status"] = state
             # Only while still active: a cancel that landed during the round trip above has
             # recorded `cancelled` plus its GPU release, and this stale runtime must not erase it.
             return self.store.update_manifest(job_id, only_if_active=True, **update).status
-        return self._finish(m, rec, state, runtime, started)
+        # Finished: the controller's trouble is no longer this job's news.
+        return self._finish(m, rec, state, runtime.model_copy(update={"controller_problem": None}),
+                            started)
 
     def _finish(
         self,

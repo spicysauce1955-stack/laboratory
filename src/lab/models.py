@@ -86,6 +86,10 @@ class OpenShiftRuntime(BaseModel):
     # The controller's last completed tick as of the latest status read (None before 0.14.0's
     # final controller, or before its first tick): minutes old means its tick loop has stalled.
     controller_last_tick_at: datetime | None = None
+    # The controller's last tick error when, as of the latest status read, its last
+    # FAILED_TICKS_WARN (3) or more ticks failed tick-wide (schedule or cancel list unreadable,
+    # its Jobs unlistable): it may start and stop nothing. None otherwise, and from an older one.
+    controller_problem: str | None = None
     # When a status read of the finished job last asked the controller about its unsettled GPU
     # releases: re-asked at most every minute (one in its allowance) or ten (the rest).
     releases_checked_at: datetime | None = None
