@@ -170,7 +170,15 @@ while i < N:
 over the old one (`torch.save(obj, tmp); os.replace(tmp, path)` for a model). The wrapper's
 SIGKILL at the close, a node loss or a full disk can land mid-write; a checkpoint written in place
 is then torn, and the next segment resumes from garbage or not at all. The full fixture is
-`experiments/example_checkpoint.py`. How a segment's exit is read:
+`experiments/example_checkpoint.py`.
+
+**`--grace` (the window setting) must cover one full checkpoint write after the stop is
+noticed.** Measured on the test cluster's EFS: a 1 GiB checkpoint (write + fsync + `os.replace`)
+took 10.5 s, about 100 MiB/s -- so the default 10 min covers roughly 50 GB, and a 60 s grace about
+5 GB. Measure your own on the real cluster's volume before relying on it, and checkpoint
+periodically, not only when the stop arrives.
+
+How a segment's exit is read:
 
 | What the entrypoint did | Recorded as |
 |---|---|
