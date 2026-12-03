@@ -371,17 +371,30 @@ class ProxyTransport:
         header_params = dict(headers or {})
         payload: Any = body
         if body is not None and "json" in header_params.get("Content-Type", "").lower():
-            payload = json.loads(body)  # call_api serialises a JSON body itself
+            payload = json.loads(body)  # the client serialises a JSON body itself
+        resource_path = (f"/api/v1/namespaces/{quote(self.namespace, safe='')}/services/"
+                         f"http:{SERVICE}:{PORT}/proxy{resource}")
+        query = parse_qsl(qs, keep_blank_values=True)
+        bound = (min(_CONNECT_TIMEOUT, timeout), timeout)
+        if callable(getattr(self.api, "param_serialize", None)):
+            # kubernetes >= 37 split the old call_api in two, and its call_api neither takes
+            # the old arguments (a TypeError: the proxy never worked on 37) nor raises on a
+            # non-2xx status -- which reaches ControllerClient as a Response, mapped the same.
+            method_, url, header_params, payload, post_params = self.api.param_serialize(
+                method=method, resource_path=resource_path, query_params=query,
+                header_params=header_params, body=payload, auth_settings=["BearerToken"])
+            reply = self.api.call_api(method_, url, header_params=header_params, body=payload,
+                                      post_params=post_params, _request_timeout=bound)
+            return _ProxyResponse(reply.response)  # the urllib3 response, unread
         raw = self.api.call_api(
-            f"/api/v1/namespaces/{quote(self.namespace, safe='')}/services/"
-            f"http:{SERVICE}:{PORT}/proxy{resource}",
+            resource_path,
             method,
-            query_params=parse_qsl(qs, keep_blank_values=True),
+            query_params=query,
             header_params=header_params,
             body=payload,
             auth_settings=["BearerToken"],
             _preload_content=False,
-            _request_timeout=(min(_CONNECT_TIMEOUT, timeout), timeout),
+            _request_timeout=bound,
         )
         return _ProxyResponse(raw)
 
