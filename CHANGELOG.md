@@ -71,7 +71,10 @@ with a **BREAKING** entry and an upgrade note.
   before it deletes the segment Job and records the release; a read in between now records that
   segment's release `in_progress`, and later status/wait reads take the controller's verdict and,
   once released, download the outputs again and mark them fetched (also for any finished job
-  left unmarked), at most once per quiet window. `lab wait`'s closing read settles such a release
+  left unmarked), at most once per quiet window. Such a re-fetch says first on stderr how many
+  files it pulls, how big, and how many are new or changed since the first copy (above 200 MiB it
+  only says to run `lab fetch`), and says so when it brings a `.lab_success` whose absence failed
+  the job (the recorded state is not changed). `lab wait`'s closing read settles such a release
   too, so a multi-job wait never reports it "not confirmed" after the controller confirmed it.
 - **A segment Job the cluster refuses to create is no longer retried silently.** The refusal is the
   job's `waiting_reason` at once; a definitive one (an admission webhook, RBAC, an invalid object)
