@@ -190,11 +190,14 @@ with a **BREAKING** entry and an upgrade note.
   `hosts: [{host, reachable, detail}]`; without it the reply is unchanged, and an older controller
   ignores it (the check then judges the index alone and says the lock was not checked). The guide
   (*Quotas and egress*) says how to lock against a mirror.
-- **`lab openshift setup` refuses credentials in `LAB_OCP_INDEX_URL` / `LAB_OCP_HTTPS_PROXY`.**
-  Both are rendered as plain environment into the controller's Deployment and, since setup carries
-  them (above), into every segment Job and pod, where anyone who can read those objects in the
-  namespace sees them. A URL with `user@` or `user:password@` is now refused (exit 2, nothing
-  applied, the value never repeated); a job's credentials belong in a Secret passed with
+- **`lab openshift setup` refuses credentials in `LAB_OCP_INDEX_URL` / `LAB_OCP_HTTPS_PROXY` /
+  `LAB_OCP_LAB_SPEC`.** All three are rendered as plain environment into the controller's
+  Deployment and, the first two since setup carries them (above), into every segment Job and pod,
+  where anyone who can read those objects in the namespace sees them. A URL with `user@` or
+  `user:password@` (an unencoded `/` in the password included) or a token-like query parameter
+  (`token=`, `access_token=`, `password=`) is now refused (exit 2, nothing applied, the value never
+  repeated); in `LAB_OCP_LAB_SPEC` only a URL's authority counts (PEP 508's ` @ ` and a git `@ref`
+  are fine), and a private lab repo goes through `--lab-wheel`; a job's credentials belong in a Secret passed with
   `--secret-env` (the guide's *Quotas and egress* has the recipe that works beside setup's index).
   **Upgrade note:** a namespace set up with such a value keeps it until setup is re-run, and the
   re-run refuses it: move the credential to a Secret first.

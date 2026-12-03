@@ -45,8 +45,8 @@ Settings (all optional except as noted; `lab init` scaffolds them into `.env.exa
 | `LAB_OCP_NAMESPACE` | namespace (default: the context's own) |
 | `LAB_OCP_STORAGE_CLASS` | the ReadWriteMany class for `setup` |
 | `LAB_OCP_IMAGE` | job and controller image; default `ghcr.io/astral-sh/uv:python3.12-bookworm` pinned to the digest `sha256:85d4cb1afa769a7338e095b927bee941cf5ec92266c7424b3f6c0f2748567248` (a re-tag upstream changes nothing). Override with any image reference, e.g. a mirror of it or a newer digest (`<registry>/<image>:<tag>@sha256:...`), then re-run `lab openshift setup`: the controller and every job pod use the image setup was given. Not the `-slim` one: projects pin `laboratory` via `git+https`, which needs `git` |
-| `LAB_OCP_LAB_SPEC` | the pip spec the controller installs (default: this lab's own version from GitHub) |
-| `LAB_OCP_INDEX_URL` / `LAB_OCP_HTTPS_PROXY` | package index mirror / egress proxy for the controller and every job pod, for clusters without direct internet; read by `setup` (re-run it after a change). Rendered as plain pod env: no credentials in them -- `setup` refuses a URL with `user@` or `user:password@` (see *Quotas and egress*) |
+| `LAB_OCP_LAB_SPEC` | the pip spec the controller installs (default: this lab's own version from GitHub). Rendered as plain env into the controller's Deployment: no credentials -- `setup` refuses a URL in it with `user@`/`user:password@` or a token in its query (PEP 508's ` @ ` and a git `@ref` are fine). For a private lab repo use `--lab-wheel` |
+| `LAB_OCP_INDEX_URL` / `LAB_OCP_HTTPS_PROXY` | package index mirror / egress proxy for the controller and every job pod, for clusters without direct internet; read by `setup` (re-run it after a change). Rendered as plain pod env: no credentials in them -- `setup` refuses a URL with `user@` or `user:password@` (an unencoded `/` in the password included) or a `token=`/`access_token=`/`password=` query parameter (see *Quotas and egress*) |
 | `LAB_OCP_TRANSPORT` | `portforward` (default) or `proxy`; see below |
 | `LAB_OCP_CHECKPOINT_TTL_DAYS` | days a finished job's checkpoints stay on the volume (default 7; a number from 0 to 3650, or `setup` refuses it -- a controller given another value some other way logs it and keeps 7); read by `setup`, which hands it to the controller |
 
@@ -84,7 +84,9 @@ the cancel list, and resets the controller to one replica.
   write to /lab-data: the volume is not usable (<error>)` instead: no ownership fix cures that;
   the container restarts (with back-off) and checks again.
 - **`--lab-wheel PATH`** ships a locally built wheel (at most 900 KiB) to the controller as a
-  ConfigMap: for unreleased lab code and clusters without GitHub egress. It covers the
+  ConfigMap: for unreleased lab code, clusters without GitHub egress, and a **private lab repo**
+  -- never a token in `LAB_OCP_LAB_SPEC` (`git+https://<token>@github.com/...`), which would sit
+  in the Deployment for anyone in the namespace to read; `setup` refuses one. It covers the
   controller's install only; jobs install the lab from your project's lock (see *Quotas and
   egress*). A changed wheel or wrapper rolls the controller automatically (checksum annotation).
 - **The image, index and proxy given at setup are what every job pod uses.** `setup` writes
@@ -470,7 +472,9 @@ else in a pod that calls the API by that IP needs it added to `NO_PROXY`.
 (`UV_DEFAULT_INDEX`, `HTTPS_PROXY`; on the controller also `LAB_OCP_INDEX_URL`,
 `LAB_OCP_HTTPS_PROXY`) into the controller's Deployment and every segment Job, where
 anyone who can read those objects in the namespace sees them; `setup` refuses a URL that carries
-`user@` or `user:password@`. A job that needs credentials gets them from a Secret
+`user@` or `user:password@` (an unencoded `/` in the password included) or a token-like query
+parameter (`token=`, `access_token=`, `password=`), never repeating the value -- and the same in
+`LAB_OCP_LAB_SPEC`. A job that needs credentials gets them from a Secret
 (`--secret-env NAME`, rendered as the pod's `envFrom`), and two rules decide what works:
 
 - **A pod's `env` wins over its `envFrom`.** On a cluster set up with `LAB_OCP_INDEX_URL`, every

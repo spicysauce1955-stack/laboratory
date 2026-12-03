@@ -105,6 +105,10 @@ upgrade note.
   word, e.g. `dns`, `refused`, `proxy_refused`, `tls`, `http_denied`, `timeout`; treat an
   unrecognised one as indeterminate). A reply without `definitive` (an older controller) is read
   as indeterminate. The probe does not follow redirects.
+  `lab openshift setup` refuses (exit 2, nothing applied, the value never repeated) a
+  `LAB_OCP_INDEX_URL`, `LAB_OCP_HTTPS_PROXY` or `LAB_OCP_LAB_SPEC` that carries credentials: a
+  URL with `user@`/`user:password@` or a token-like query parameter (`token=`, `access_token=`,
+  `password=`).
   A schedule the controller cannot read or parse is "unknown" on its HTTP API, never a 500: a
   job's record carries `next_window_at: null`, and `GET /v1/schedule` answers `schedule: null`
   with an additive `schedule_error` (masked, at most 300 characters; absent otherwise); `lab

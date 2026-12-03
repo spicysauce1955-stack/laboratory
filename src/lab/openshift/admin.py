@@ -379,30 +379,66 @@ def _health_error(exc: BaseException) -> str:
 
 
 #: The settings rendered as plain pod env into the controller's Deployment and every segment Job
-#: (``UV_DEFAULT_INDEX``/``HTTPS_PROXY`` and their ``LAB_OCP_*`` names): readable by anyone who may
-#: read those objects in the namespace, so never a credential (m2).
-_NO_CREDENTIALS = (("index_url", "LAB_OCP_INDEX_URL"), ("https_proxy", "LAB_OCP_HTTPS_PROXY"))
+#: (``UV_DEFAULT_INDEX``/``HTTPS_PROXY`` and their ``LAB_OCP_*`` names; the lab's install spec):
+#: readable by anyone who may read those objects in the namespace, so never a credential (m2,
+#: final2 I3).
+_NO_CREDENTIALS = (("index_url", "LAB_OCP_INDEX_URL"), ("https_proxy", "LAB_OCP_HTTPS_PROXY"),
+                   ("lab_spec", "LAB_OCP_LAB_SPEC"))
+#: Every URL in a PEP 508 requirement (``name[extra] @ git+https://host/o/r@ref``).
+_URLS_IN = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://\S+")
+#: A query parameter that carries a token or a password (``?token=``, ``&access_token=``, ...).
+_TOKEN_QUERY = re.compile(
+    r"(?i)[?&;](?:[a-z0-9_.-]*token|password|passwd|pwd|api_?key|secret)=")
 
 
 def _has_userinfo(url: str) -> bool:
     """Whether ``url``'s authority carries ``user@`` or ``user:password@`` (with or without a
-    scheme: a proxy is often written ``user:pw@host:3128``)."""
+    scheme: a proxy is often written ``user:pw@host:3128``) -- an unencoded ``/``, ``?`` or ``#``
+    in the password included. An ``@`` in a path (``/simple/@scope/``) or a git ref
+    (``/o/r@v1``) is none."""
     rest = url.split("://", 1)[1] if "://" in url else url
-    return "@" in re.split(r"[/?#]", rest, maxsplit=1)[0]
+    authority = re.split(r"[/?#]", rest, maxsplit=1)[0]
+    if "@" in authority:
+        return True
+    if "@" not in rest:
+        return False
+    # ``user:pa/ss@host``: the unencoded ``/`` ends the authority early, at ``user:pa`` -- which,
+    # unlike ``host:port``, has no port number after its colon.
+    host_port = re.sub(r"^\[[^\]]*\]", "", authority)  # an IPv6 literal's colons are no port
+    return ":" in host_port and not host_port.rsplit(":", 1)[1].isdigit()
+
+
+def _credential_in(field: str, value: str) -> str | None:
+    """What credential ``value`` carries (for the message; never the value), or ``None``."""
+    urls = _URLS_IN.findall(value) if field == "lab_spec" else [value]
+    if any(_has_userinfo(u) for u in urls):
+        return "user@ or user:password@ in the URL"
+    if _TOKEN_QUERY.search(value):
+        return "a token or password in the URL's query"
+    return None
 
 
 def _refuse_credentials(settings: OcpSettings) -> None:
     for field, var in _NO_CREDENTIALS:
         value = getattr(settings, field)
-        if value and _has_userinfo(str(value)):
-            # The value itself is never repeated: it is the secret.
+        what = _credential_in(field, str(value)) if value else None
+        if what is None:
+            continue
+        # The value itself is never repeated: it is the secret.
+        if field == "lab_spec":
             raise LabError(
-                f"{var} carries credentials (user@ or user:password@ in the URL): setup renders "
-                "it as plain environment into the controller's Deployment and every job's pod, "
-                "where anyone who can read them in the namespace sees it. Give it a mirror or "
-                "proxy the cluster reaches without credentials, and a job that needs credentials "
-                "its own index through a Secret (--secret-env) -- see the OpenShift guide, "
-                "'Quotas and egress'")
+                f"{var} carries credentials ({what}): setup renders it as plain environment "
+                "into the controller's Deployment, where anyone who can read it in the "
+                "namespace sees it. For a private lab repo install the controller from a wheel "
+                "instead: `lab openshift setup --lab-wheel <wheel>` (`uv build` in the lab's "
+                "checkout), with LAB_OCP_LAB_SPEC unset -- see the OpenShift guide, 'Setup'")
+        raise LabError(
+            f"{var} carries credentials ({what}): setup renders "
+            "it as plain environment into the controller's Deployment and every job's pod, "
+            "where anyone who can read them in the namespace sees it. Give it a mirror or "
+            "proxy the cluster reaches without credentials, and a job that needs credentials "
+            "its own index through a Secret (--secret-env) -- see the OpenShift guide, "
+            "'Quotas and egress'")
 
 
 def _template_hash(objects: list[dict[str, Any]]) -> str | None:

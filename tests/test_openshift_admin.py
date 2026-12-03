@@ -1249,6 +1249,65 @@ def test_an_at_sign_outside_the_host_is_no_credential() -> None:
     assert deployment_env(ops)["LAB_OCP_INDEX_URL"] == "https://pypi.mirror.invalid/simple/@scope/"
 
 
+@pytest.mark.parametrize(("field", "var"), [("index_url", "LAB_OCP_INDEX_URL"),
+                                            ("https_proxy", "LAB_OCP_HTTPS_PROXY")])
+@pytest.mark.parametrize(("value", "what"), [
+    # An unencoded / in the password ends the authority early (at ``bob:pa``): still refused.
+    (f"http://bob:pa/{_PW}@proxy.mirror.invalid:3128", "user@ or user:password@ in the URL"),
+    (f"bob:pa/{_PW}@proxy.mirror.invalid:3128", "user@ or user:password@ in the URL"),
+    (f"https://pypi.mirror.invalid/simple/?token={_PW}", "a token or password in the URL's query"),
+    (f"https://pypi.mirror.invalid/simple/?a=1&access_token={_PW}",
+     "a token or password in the URL's query"),
+    (f"https://pypi.mirror.invalid/simple/?password={_PW}",
+     "a token or password in the URL's query"),
+])
+def test_setup_refuses_a_password_with_a_slash_and_a_token_in_the_query(
+        field: str, var: str, value: str, what: str) -> None:
+    """Task 28 m2: the userinfo check stopped at the first ``/``, so ``user:pa/ss@proxy`` and a
+    ``?token=`` passed. Both are refused now, the value never repeated."""
+    ops = FakeAdminOps()
+    with pytest.raises(LabError) as err:
+        admin.setup(ops, settings(**{field: value}), size="1Gi")
+    text = str(err.value)
+    assert text.startswith(f"{var} carries credentials ({what})")
+    assert _PW not in text and "bob" not in text and ops.objs == {}
+
+
+@pytest.mark.parametrize("spec", [
+    f"laboratory[openshift] @ git+https://x-access-token:{_PW}@github.com/o/laboratory@v0.14.0",
+    f"laboratory[openshift] @ git+https://{_PW}@github.com/o/laboratory@v0.14.0",
+    f"laboratory[openshift] @ git+https://bob:pa/{_PW}@github.com/o/laboratory@v0.14.0",
+    f"laboratory[openshift] @ https://wheels.mirror.invalid/laboratory.whl?token={_PW}",
+])
+def test_setup_refuses_credentials_in_the_lab_spec(spec: str,
+                                                   monkeypatch: pytest.MonkeyPatch) -> None:
+    """final2 I3: ``LAB_OCP_LAB_SPEC`` is rendered as plain env into the controller's Deployment
+    -- and a private lab repo's natural form is ``git+https://<token>@github.com/...``. Refused,
+    never echoed, pointing at ``--lab-wheel``."""
+    monkeypatch.setenv("LAB_OCP_LAB_SPEC", spec)
+    ops = FakeAdminOps()
+    with pytest.raises(LabError) as err:
+        admin.setup(ops, settings(lab_spec=spec), size="1Gi")
+    text = str(err.value)
+    assert text.startswith("LAB_OCP_LAB_SPEC carries credentials (")
+    assert "--lab-wheel" in text and _PW not in text and "bob" not in text
+    assert ops.objs == {} and ops.log == []
+
+
+@pytest.mark.parametrize("spec", [
+    "laboratory[openshift] @ git+https://github.com/spicysauce1955-stack/laboratory@v0.14.0",
+    "laboratory[openshift] @ git+https://github.com:443/o/laboratory@v0.14.0",
+    "laboratory[openshift] @ file:///lab-wheel/laboratory-0.14.0-py3-none-any.whl",
+    'laboratory[openshift] @ git+https://github.com/o/laboratory@v0.14.0 ; python_version >= "3"',
+    "laboratory[openshift]==0.14.0",
+])
+def test_a_pep508_at_and_a_git_ref_are_no_credential(spec: str) -> None:
+    """PEP 508's `` @ `` and a git ``@ref`` stay legal: only an ``@`` in a URL's authority is."""
+    ops = FakeAdminOps()
+    admin.setup(ops, settings(lab_spec=spec), size="1Gi")
+    assert deployment_env(ops)["LAB_OCP_LAB_SPEC"] == spec
+
+
 def test_setup_cli_refuses_a_credentialed_index_with_exit_2(
         monkeypatch: pytest.MonkeyPatch) -> None:
     ops = FakeAdminOps()

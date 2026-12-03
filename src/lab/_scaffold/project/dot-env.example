@@ -22,8 +22,9 @@ LAB_OCP_NAMESPACE=
 LAB_OCP_STORAGE_CLASS=
 # LAB_OCP_IMAGE=
 # Package index mirror and egress proxy for the controller and every job pod. NO credentials in
-# either (no user:password@): they are rendered as plain pod env, and `lab openshift setup`
-# refuses one that carries them -- a job's own credentials go in a Secret (--secret-env).
+# either (no user:password@, no ?token=): they are rendered as plain pod env, and `lab openshift
+# setup` refuses one that carries them -- a job's own credentials go in a Secret (--secret-env).
+# The same holds for LAB_OCP_LAB_SPEC: for a private lab repo use `setup --lab-wheel`.
 # LAB_OCP_INDEX_URL=
 # LAB_OCP_HTTPS_PROXY=
 # How the laptop reaches the controller: portforward (default; needs pods/portforward) or
