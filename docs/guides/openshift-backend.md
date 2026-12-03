@@ -158,7 +158,8 @@ minute, a longer one does: `ErrImagePull` (a registry blip; the kubelet's first 
 failed pull), `CreateContainerError` (a slow node), `Insufficient cpu/memory/...` (pods finishing,
 an autoscaler adding a node), a volume that cannot be mounted, and a container running again after
 two crashes. The rest end it at the first read. A Ready container is never a crash loop, whatever
-its restart count says about its past. A `ReplicaFailure` set before this setup applied is not
+its restart count says about its past -- nor is a running one whose last crash ended before this
+setup applied (its previous log is then old news: the current one is shown). A `ReplicaFailure` set before this setup applied is not
 judged: after a quota fix it stays until the ReplicaSet retries (on its own back-off), so a re-run
 right after the fix waits for the pod, and at the deadline the message names the condition as
 possibly stale. "Before" compares the laptop's clock with the cluster's, allowing 10 s: keep the

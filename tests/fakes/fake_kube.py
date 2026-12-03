@@ -327,7 +327,7 @@ class FakeControllerCluster:
             phase: str = "Pending", ready: bool = False, restarts: int = 0,
             waiting: tuple[str, str] | None = None, running: bool = False,
             terminated: tuple[str, int] | None = None,
-            last_terminated: tuple[str, int] | None = None,
+            last_terminated: tuple[str, int] | tuple[str, int, datetime] | None = None,
             unschedulable: str | None = None, deleting: bool = False,
             age_s: int = 60) -> None:
         """Replace any pod of that name with one in the given state."""
@@ -397,7 +397,8 @@ class FakeControllerCluster:
             return _Obj(
                 waiting=_Obj(reason=waiting[0], message=waiting[1] or None) if waiting else None,
                 running=_Obj(started_at=_T0) if running else None,
-                terminated=_Obj(reason=terminated[0], exit_code=terminated[1])
+                terminated=_Obj(reason=terminated[0], exit_code=terminated[1],
+                                finished_at=terminated[2] if len(terminated) > 2 else None)
                 if terminated else None)
 
         conditions = [_Obj(type="PodScheduled", status="True", reason=None, message=None)]

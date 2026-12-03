@@ -232,7 +232,7 @@ def container_state(view: ControllerView | None) -> str | None:
     return now
 
 
-def _crash(view: ControllerView) -> _Finding | None:
+def _crash(view: ControllerView, applied_at: datetime | None = None) -> _Finding | None:
     """A container that keeps exiting: ``CrashLoopBackOff``, or a non-zero exit seen more than
     once (it ended non-zero and has restarted since, or ended non-zero after two restarts).
 
@@ -243,13 +243,18 @@ def _crash(view: ControllerView) -> _Finding | None:
     non-zero exits is one that runs a while, then crashes -- ``uv tool install`` against an index
     it cannot reach (Task 28 review I2) -- and is caught running at most polls: a crash loop once
     seen on two sightings :data:`PERSIST_S` apart, its log tail the *previous* instance's (the
-    current one has just started again)."""
+    current one has just started again). Unless that last crash ended before this setup's
+    ``applied_at`` (m-6): a long-lived pod that crashed last week and is merely not Ready now
+    (``/healthz`` 503 while a tick stalls) is not running-then-crashing, and its previous log is
+    a week old."""
     if view.ready:
         return None
     if view.running:
         last = view.last_terminated
         if last is None or last.exit_code in (None, 0) or view.restarts < 2:
             return None  # running after one crash: perhaps a blip, waited for
+        if last.finished_at is not None and not _fresh(last.finished_at, applied_at):
+            return None  # crash history from before this apply: not this setup's news
         why = f" ({last.reason})" if last.reason not in (None, "Error") else ""
         return _Finding(
             "crash_loop", f"the controller runs, then exits: exit code "
@@ -305,7 +310,7 @@ def controller_finding(view: ControllerView, *,
                         f"{reason}: {text or reason} ({_IMAGE_HINT})",
                         persist=(f"cannot_start:{view.pod}:{reason}"
                                  if reason in TRANSIENT_CANNOT_START else ""))
-    crash = _crash(view)
+    crash = _crash(view, applied_at)
     if crash is not None:
         return crash
     if (view.pod_phase == "Pending" and view.unschedulable is not None
@@ -362,9 +367,13 @@ def _timeout_finding(view: ControllerView | None, timeout_s: float,
     if view is not None and view.unreadable:
         parts.append("could not read: " + "; ".join(view.unreadable))
     last = (view.terminated or view.last_terminated) if view is not None else None
-    # Running or restarting after a non-zero exit: the crash's log is the previous instance's.
-    crashed = (view is not None and view.terminated is None and _nonzero(view.last_terminated)
-               and (view.running or view.waiting is not None))
+    # Running or restarting after a non-zero exit: the crash's log is the previous instance's --
+    # unless that crash ended before this apply (m-6): then the current log is the news.
+    prior = view.last_terminated if view is not None else None
+    crashed = (view is not None and view.terminated is None and _nonzero(prior)
+               and (view.running or view.waiting is not None)
+               and not (prior is not None and prior.finished_at is not None
+                        and not _fresh(prior.finished_at, applied_at)))
     return _Finding("timeout", "; ".join(parts),
                     exit_code=last.exit_code if last is not None else None,
                     log=view is not None and view.pod is not None, previous_log=crashed)

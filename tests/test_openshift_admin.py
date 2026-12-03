@@ -839,6 +839,26 @@ def test_a_controller_that_runs_then_crashes_is_a_crash_loop_with_its_previous_l
                                     "2 restarts")
 
 
+def test_crash_history_from_before_this_apply_is_not_a_crash_loop() -> None:
+    """m-6: a long-lived controller that crashed twice last week (restarts and lastState last
+    the pod's life) and is merely not Ready now is not "runs, then exits" -- and its week-old
+    previous log is not shown as why. A crash from this apply on still is one."""
+    from fakes.fake_kube import APPLIED_AT
+
+    ops = FakeAdminOps()
+    ops.cluster.pod(phase="Running", running=True, restarts=2,
+                    last_terminated=("Error", 1, APPLIED_AT - timedelta(days=7)))
+    out, _ = _wait(ops, timeout=120)
+    p = out["controller_problem"]
+    assert p["reason"] == "timeout"
+    assert ops.cluster.log_reads == [(POD, 20, False)]  # the current log, never last week's
+    ops = FakeAdminOps()
+    ops.cluster.pod(phase="Running", running=True, restarts=2,
+                    last_terminated=("Error", 1, APPLIED_AT + timedelta(seconds=20)))
+    out, _ = _wait(ops)
+    assert out["controller_problem"]["reason"] == "crash_loop"
+
+
 def test_a_crashed_runs_previous_log_falls_back_to_the_current_one() -> None:
     """One crash, running again: perhaps a blip, so the wait goes on -- and at the deadline the
     tail is still the crashed instance's (``previous``), or the current one's when that cannot

@@ -738,10 +738,12 @@ POD_EVENTS_LIMIT = 100
 
 @dataclass(frozen=True)
 class Termination:
-    """How a container instance ended: its reason (``Error``, ``OOMKilled``...) and exit code."""
+    """How a container instance ended: its reason (``Error``, ``OOMKilled``...), exit code and
+    ``finishedAt`` (``None``: not said) -- so setup can tell a crash from before its apply."""
 
     reason: str | None
     exit_code: int | None
+    finished_at: datetime | None = None
 
 
 @dataclass(frozen=True)
@@ -784,8 +786,10 @@ def _termination(state: Any) -> Termination | None:
         return None
     reason = getattr(term, "reason", None)
     code = getattr(term, "exit_code", None)
+    finished = getattr(term, "finished_at", None)
     return Termination(str(reason) if reason else None,
-                       code if isinstance(code, int) and not isinstance(code, bool) else None)
+                       code if isinstance(code, int) and not isinstance(code, bool) else None,
+                       _aware(finished) if isinstance(finished, datetime) else None)
 
 
 def _observed(deployment: Any) -> bool:

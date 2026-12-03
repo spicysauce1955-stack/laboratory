@@ -323,7 +323,10 @@ with a **BREAKING** entry and an upgrade note.
   just started again. Running but not Ready after two or more non-zero exits is now a
   `crash_loop` once seen on two reads a minute apart, and its `log_tail` -- like the deadline's,
   when the container is running or restarting after a non-zero exit -- is the previous
-  instance's log (the crash's), falling back to the current one's. A hand-edited
+  instance's log (the crash's), falling back to the current one's -- unless that crash ended
+  (`finishedAt`) before this setup's apply: a long-lived controller with an old crash history
+  that is merely not Ready now is not a `crash_loop`, and its week-old log is never shown as
+  why (Task 29 re-review m-6). A hand-edited
   `LAB_OCP_CHECKPOINT_TTL_DAYS` over the 3650-day cap is now clamped to 3650 by the controller
   (it used to fall back to 7: deleting checkpoints sooner than asked).
 - **Second final review, minors.** `window set`'s `segments_past_new_close` is `null` ("cannot
