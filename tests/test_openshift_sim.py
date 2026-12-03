@@ -67,11 +67,17 @@ def controller_stretches(cm: dict[str, str], first: datetime,
     return out
 
 
+#: A boundary inside the DST change itself: 02:30 does not exist on spring-forward night (the gap,
+#: 02:00-03:00 CET) and happens twice on fall-back night (the fold, 02:00-03:00).
+GAP_FOLD = {**BERLIN, "windows": "02:30-05:00"}
+
+
 def test_oracle_agrees_with_the_controllers_schedule_across_dst() -> None:
     """Across both 2026 DST weeks (endpoints outside the transition hours) the oracle has the
-    controller's exact boundaries, and every 10 minutes the same answer on open and on the close."""
+    controller's exact boundaries, and every 10 minutes the same answer on open and on the close
+    -- a boundary inside the gap and the fold (``GAP_FOLD``) included."""
     for cm in (BERLIN, {**BERLIN, "windows": "mon-fri 20:00-08:00, sat,sun 00:00-24:00"},
-               {**BERLIN, "windows": "01:00-04:00"}):
+               {**BERLIN, "windows": "01:00-04:00"}, GAP_FOLD):
         for first in (datetime(2026, 3, 25, tzinfo=UTC), datetime(2026, 10, 21, tzinfo=UTC)):
             last = first + timedelta(days=7)
             want = controller_stretches(cm, first, last)
@@ -81,6 +87,23 @@ def test_oracle_agrees_with_the_controllers_schedule_across_dst() -> None:
                 close = next((c for o, c in want if o <= t < c), None)
                 assert oracle_open(cm, t) == (close is not None), (cm["windows"], t)
                 assert oracle_close(cm, t) == close, (cm["windows"], t)
+
+
+def test_gap_and_fold_boundaries_follow_the_documented_rule() -> None:
+    """Both sides, against hand-derived instants (schedule.py: an ambiguous wall time is its first
+    occurrence, one in a gap moves to the gap's end), so the agreement above is not two copies of
+    one mistake: spring-forward night opens at the gap's end (03:00 CEST = 01:00 UTC) and is two
+    hours long; fall-back night opens at the first 02:30 (CEST, 00:30 UTC) and is three and a half."""
+    utc = UTC
+    spring = (datetime(2026, 3, 29, 1, 0, tzinfo=utc), datetime(2026, 3, 29, 3, 0, tzinfo=utc))
+    fall = (datetime(2026, 10, 25, 0, 30, tzinfo=utc), datetime(2026, 10, 25, 4, 0, tzinfo=utc))
+    for first, night in ((datetime(2026, 3, 28, 12, tzinfo=utc), spring),
+                         (datetime(2026, 10, 24, 12, tzinfo=utc), fall)):
+        last = first + timedelta(days=1)
+        assert controller_stretches(GAP_FOLD, first, last) == [night]
+        assert open_stretches(GAP_FOLD, first, last) == [night]
+        assert oracle_close(GAP_FOLD, night[0]) == night[1]
+        assert not oracle_open(GAP_FOLD, night[0] - timedelta(seconds=1))
 
 
 # ------------------------------------------------------------------------------ the pod wrapper
