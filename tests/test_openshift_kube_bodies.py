@@ -601,21 +601,35 @@ def test_the_port_forward_transport_passes_the_client(
 ) -> None:
     """The default transport: the controller pod's listing, then the ``pods/portforward``
     websocket, whose creation is stubbed -- reaching it means the generated
-    ``connect_get_namespaced_pod_portforward`` call validated."""
+    ``connect_get_namespaced_pod_portforward`` call validated. kubernetes 37 reaches the
+    websocket by another route (it swaps ``call_api``, 36 swapped ``request``) and hands the
+    tunnel back through its legacy-options path: the transport must still get the tunnel."""
     from kubernetes.stream import ws_client
 
     t = ocp.PortForwardTransport(api, NS)
     sent = out_through(wire, lambda: t._find_pod(5.0))
     assert sent.method == "GET" and sent.url.startswith(f"{HOST}/api/v1/namespaces/{NS}/pods")
     opened: list[str] = []
+    pod = "lab-controller-7d9f8-abcde"
 
-    def create_websocket(configuration: Any, url: str, headers: Any = None) -> Any:
+    def refused(configuration: Any, url: str, headers: Any = None) -> Any:
         opened.append(url)
         raise Reached()
 
-    monkeypatch.setattr(ws_client, "create_websocket", create_websocket)
+    monkeypatch.setattr(ws_client, "create_websocket", refused)
     with pytest.raises(ocp.LabError) as e:
-        t._connect("lab-controller-7d9f8-abcde", 5.0)
+        t._connect(pod, 5.0)
     assert opened, _refusal(e.value)
-    assert f"/api/v1/namespaces/{NS}/pods/lab-controller-7d9f8-abcde/portforward" in opened[0]
+    assert f"/api/v1/namespaces/{NS}/pods/{pod}/portforward" in opened[0]
     assert "ports=8080" in opened[0] and opened[0].startswith("wss://")
+
+    websocket = object()
+
+    class Tunnel:  # ws_client.PortForward, minus its proxy thread over a real websocket
+        def __init__(self, ws: Any, ports: list[int]) -> None:
+            self.websocket, self.ports = ws, ports
+
+    monkeypatch.setattr(ws_client, "create_websocket", lambda *a, **kw: websocket)
+    monkeypatch.setattr(ws_client, "PortForward", Tunnel)
+    tunnel = t._connect(pod, 5.0)
+    assert isinstance(tunnel, Tunnel) and tunnel.websocket is websocket and tunnel.ports == [8080]
