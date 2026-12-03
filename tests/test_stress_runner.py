@@ -9,9 +9,11 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
+import signal
 import sys
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -726,3 +728,132 @@ def test_h5_scale_back_is_retried_and_a_failure_is_loud(tmp_path: Path,
     assert crit["pass"] is False and crit["measured"]["attempts"] == ocp_stress.RESTORE_ATTEMPTS
     assert "THE CONTROLLER IS STILL SCALED DOWN" in capsys.readouterr().err
     assert cx2.finish([ocp_stress.criterion("x", True, 1, 1)]) == 4
+
+
+# ---------------------------------------------------------------- fix round 2: real signals
+#
+# Real signals, sent synchronously: os.kill(os.getpid(), ...) from inside the fake at a chosen
+# main-thread call; CPython runs the handler on the main thread before that call returns. The
+# contract values are literals here on purpose (exit 4, five restore attempts, the marker's
+# name): they are what an operator reads, and the pre-round-1 runner lacked the constants.
+
+
+class SignalLeaked(BaseException):
+    """A SIGTERM/SIGHUP reached the test's own guard: the runner did not handle it."""
+
+
+def handlers() -> dict[str, Any]:
+    return {s.name: signal.getsignal(s) for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)}
+
+
+@pytest.fixture
+def guarded() -> Iterator[None]:
+    """SIGTERM/SIGHUP that reach the process unhandled raise SignalLeaked instead of killing
+    pytest; the handlers in force before are put back after."""
+
+    def leak(signum: int, frame: Any) -> None:
+        raise SignalLeaked(signal.Signals(signum).name)
+
+    old = {sig: signal.signal(sig, leak) for sig in (signal.SIGTERM, signal.SIGHUP)}
+    try:
+        yield
+    finally:
+        for sig, handler in old.items():
+            signal.signal(sig, handler)
+
+
+class SignalWorld(FakeWorld):
+    """A FakeWorld that sends real signals to this process at the ``nth`` call ``match`` picks
+    (before answering it, or ``after``), noting which of SIGINT/SIGTERM/SIGHUP were ignored."""
+
+    def __init__(self, clock: Clock, *, match: Callable[[list[str]], bool], nth: int,
+                 send: list[signal.Signals], after: bool = False, **kw: Any) -> None:
+        super().__init__(clock, **kw)
+        self.match, self.nth, self.send, self.after = match, nth, send, after
+        self.hits = 0
+        self.seen: list[dict[str, bool]] = []
+
+    def __call__(self, cmd: list[str], **kw: Any) -> Any:
+        if threading.current_thread() is not threading.main_thread() or not self.match(cmd):
+            return super().__call__(cmd, **kw)
+        self.hits += 1
+        fire = self.hits == self.nth
+        if fire and not self.after:
+            self.fire()
+        out = super().__call__(cmd, **kw)
+        if fire and self.after:
+            self.fire()
+        return out
+
+    def fire(self) -> None:
+        self.seen.append({name: h is signal.SIG_IGN for name, h in handlers().items()})
+        for sig in self.send:
+            os.kill(os.getpid(), sig)
+
+
+def is_window_set(cmd: list[str]) -> bool:
+    return cmd[4:7] == ["openshift", "window", "set"]
+
+
+def is_replace(cmd: list[str]) -> bool:
+    return cmd[:1] == ["kubectl"] and cmd[5:8] == ["replace", "-f", "-"]
+
+
+@pytest.mark.parametrize("sig", [signal.SIGTERM, signal.SIGHUP], ids=["SIGTERM", "SIGHUP"])
+def test_signal_mid_run_ends_through_cleanup_and_restore(sig: signal.Signals, tmp_path: Path,
+                                                         guarded: None) -> None:
+    """P1: a SIGTERM (or a closed terminal's SIGHUP) mid-run ends the run as Ctrl-C does:
+    cleanup, the exact restore, an abort summary, exit 130 -- and main() hands the process its
+    signal handlers back."""
+    clock = Clock()
+    project(tmp_path)
+    world = SignalWorld(clock, match=is_window_set, nth=1, send=[sig], after=True,
+                        schedule=SCHEDULE)
+    before = handlers()
+    assert run_main(s1_argv(tmp_path), world, clock) == 130
+    assert handlers() == before
+    assert world.hits == 1 and world.submitted == []
+    assert_restored(world)
+    d = tmp_path / "s1-queue-scale"
+    assert not (d / "schedule-restore.pending").exists()
+    summary = json.loads((d / "summary.json").read_text())
+    assert {c["id"]: c["pass"] for c in summary["criteria"]} == {
+        "completed": False, "schedule_restored": True}
+
+
+def test_restore_ignores_sigint_sigterm_sighup(tmp_path: Path, guarded: None) -> None:
+    """P2: while the schedule is put back, SIGINT, SIGTERM and SIGHUP are all ignored, and the
+    three sent mid-replace neither abort the restore nor end the run."""
+    clock = Clock()
+    project(tmp_path)
+    world = SignalWorld(clock, match=is_replace, nth=1,
+                        send=[signal.SIGINT, signal.SIGTERM, signal.SIGHUP], schedule=SCHEDULE)
+    before = handlers()
+    rc = run_main(s1_argv(tmp_path), world, clock)
+    assert world.seen == [{"SIGINT": True, "SIGTERM": True, "SIGHUP": True}]
+    assert rc in (0, 1), "the run reached its own end: not interrupted (130), not unrestored (4)"
+    assert handlers() == before
+    assert world.hits == 1
+    assert_restored(world)
+    summary = json.loads((tmp_path / "s1-queue-scale" / "summary.json").read_text())
+    ids = {c["id"]: c["pass"] for c in summary["criteria"]}
+    assert ids["schedule_restored"] is True and "completed" not in ids
+
+
+def test_sighup_during_a_failing_restore(tmp_path: Path, guarded: None) -> None:
+    """P3: a SIGHUP during a restore that keeps failing changes nothing: every bounded attempt
+    is made, the run exits 4, and the pending marker stays for whoever puts it back by hand."""
+    clock = Clock()
+    project(tmp_path)
+    world = SignalWorld(clock, match=is_replace, nth=2, send=[signal.SIGHUP],
+                        schedule=SCHEDULE, replace_rc=1)
+    before = handlers()
+    assert run_main(s1_argv(tmp_path), world, clock) == 4
+    assert world.hits == 5, "five restore attempts, then it stops"
+    assert world.seen == [{"SIGINT": True, "SIGTERM": True, "SIGHUP": True}]
+    assert handlers() == before
+    d = tmp_path / "s1-queue-scale"
+    assert (d / "schedule-restore.pending").exists()
+    summary = json.loads((d / "summary.json").read_text())
+    [restored] = [c for c in summary["criteria"] if c["id"] == "schedule_restored"]
+    assert restored["pass"] is False and restored["measured"]["attempts"] == 5
