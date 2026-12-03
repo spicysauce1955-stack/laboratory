@@ -1405,6 +1405,35 @@ def test_setup_refuses_pod_overrides_outside_the_allow_list(overrides: str, said
     assert "Pod overrides" in str(err.value) and ops.objs == {} and ops.log == []
 
 
+def test_setup_checks_the_ca_bundle_configmap_it_is_given() -> None:
+    """D13: every pod mounts it, so one that is missing (or empty) would leave the controller and
+    every segment pod waiting in ContainerCreating: refused before anything is applied, with the
+    OpenShift recipe. A name that cannot be a ConfigMap's is refused; one that cannot be read is
+    not judged."""
+    for prepare, said in ((lambda ops: None, "does not exist in namespace"),
+                          (lambda ops: ops.apply_configmap("trusted-ca", {}),
+                           "has no ca-bundle.crt (yet")):
+        ops = FakeAdminOps()
+        prepare(ops)
+        with pytest.raises(LabError, match=re.escape(said)) as err:
+            admin.setup(ops, settings(ca_bundle_configmap="trusted-ca"), size="1Gi")
+        assert "inject-trusted-cabundle=true" in str(err.value)
+        assert not any(k == "Deployment" for k, _ in ops.objs)
+    with pytest.raises(LabError, match="not a ConfigMap name"):
+        admin.setup(FakeAdminOps(), settings(ca_bundle_configmap="Bad_Name"), size="1Gi")
+    ops = FakeAdminOps()
+    ops.apply_configmap("trusted-ca", {"ca-bundle.crt": "-----BEGIN CERTIFICATE-----\n"})
+    admin.setup(ops, settings(ca_bundle_configmap="trusted-ca"), size="1Gi")
+    assert deployment_env(ops)["LAB_OCP_CA_BUNDLE_CONFIGMAP"] == "trusted-ca"
+    assert deployment_env(ops)["SSL_CERT_FILE"] == "/lab-ca/ca-bundle.crt"
+
+    class Unreadable(FakeAdminOps):
+        def read_configmap(self, name: str) -> dict[str, str] | None:
+            raise KubeError(403, "forbidden")
+
+    admin.setup(Unreadable(), settings(ca_bundle_configmap="trusted-ca"), size="1Gi")
+
+
 def test_setup_carries_pod_overrides_and_a_rerun_without_them_drops_them() -> None:
     ops = FakeAdminOps()
     ov = '{"priorityClassName": "research-low"}'
@@ -1465,10 +1494,13 @@ def test_a_controller_set_up_behind_a_mirror_uses_it_for_jobs_and_the_egress_pro
     overrides = json.dumps({"labels": {"kueue.x-k8s.io/queue-name": "gpu-queue"},
                             "tolerations": [{"key": "dedicated", "operator": "Exists"}],
                             "gpuProductLabelValues": {"H100": ["NVIDIA-H100-80GB-HBM3-SHARED"]}})
+    ops.apply_configmap("trusted-ca", {"ca-bundle.crt": "-----BEGIN CERTIFICATE-----"})
     admin.setup(ops, settings(image=MIRROR, index_url=INDEX, https_proxy=PROXY,
-                              pod_overrides=overrides), size="1Gi")
+                              pod_overrides=overrides, ca_bundle_configmap="trusted-ca"),
+                size="1Gi")
     env = {**deployment_env(ops), "LAB_OCP_TOKEN": "tok-123", "LAB_OCP_DATA": str(tmp_path)}
     assert env["LAB_OCP_POD_OVERRIDES"] == overrides
+    assert env["LAB_OCP_CA_BUNDLE_CONFIGMAP"] == "trusted-ca"
 
     fetched: list[str] = []
 
@@ -1488,8 +1520,9 @@ def test_a_controller_set_up_behind_a_mirror_uses_it_for_jobs_and_the_egress_pro
     controller, server = admin.build_controller(NS, kube=kube, environ=env, port=0,
                                                 host="127.0.0.1")
     s = controller.settings
-    assert (s.image, s.index_url, s.https_proxy, s.lab_spec, s.pod_overrides) == (
-        MIRROR, INDEX, PROXY, "laboratory @ x", overrides)
+    assert (s.image, s.index_url, s.https_proxy, s.lab_spec, s.pod_overrides,
+            s.ca_bundle_configmap) == (MIRROR, INDEX, PROXY, "laboratory @ x", overrides,
+                                       "trusted-ca")
 
     store = controller.store
     store.free_bytes = lambda: 100 << 30  # type: ignore[method-assign]
@@ -1510,6 +1543,7 @@ def test_a_controller_set_up_behind_a_mirror_uses_it_for_jobs_and_the_egress_pro
     pod = job["spec"]["template"]["spec"]
     assert job["metadata"]["labels"]["kueue.x-k8s.io/queue-name"] == "gpu-queue"
     assert {"key": "dedicated", "operator": "Exists"} in pod["tolerations"]
+    assert jenv["SSL_CERT_FILE"] == "/lab-ca/ca-bundle.crt"  # D13: the CA bundle too
     [term] = pod["affinity"]["nodeAffinity"]["requiredDuringSchedulingIgnoredDuringExecution"][
         "nodeSelectorTerms"]
     assert term["matchExpressions"][0]["values"] == ["NVIDIA-H100-80GB-HBM3-SHARED"]

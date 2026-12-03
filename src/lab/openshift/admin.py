@@ -28,8 +28,10 @@ from lab.core import LabError
 from lab.events.sanitize import mask_text
 from lab.openshift.kube import AdminOps, ControllerView, KubeError, KubeOps, Termination
 from lab.openshift.objects import (
+    CA_BUNDLE_KEY,
     CONFIG_HASH_ANNOTATION,
     OcpSettings,
+    check_ca_bundle_name,
     namespace_objects,
     parse_checkpoint_ttl_days,
     parse_pod_overrides,
@@ -482,6 +484,33 @@ def _refuse_credentials(settings: OcpSettings) -> None:
             "'Quotas and egress'")
 
 
+def _check_ca_bundle(api: AdminOps, settings: OcpSettings) -> None:
+    """``LAB_OCP_CA_BUNDLE_CONFIGMAP``, when set, must name a ConfigMap of this namespace that
+    holds ``ca-bundle.crt``: every pod mounts it, and one that is missing leaves the controller
+    and every segment pod waiting in ``ContainerCreating``. Refused only when the cluster says
+    so; a ConfigMap that cannot be read is not judged."""
+    name = settings.ca_bundle_configmap
+    try:
+        check_ca_bundle_name(name)
+    except ValueError as e:
+        raise LabError(str(e)) from None
+    if not name:
+        return
+    try:
+        data = api.read_configmap(name)
+    except KubeError:
+        return
+    hint = ("on OpenShift: `oc create configmap {n}` then `oc label configmap {n} "
+            "config.openshift.io/inject-trusted-cabundle=true` (the cluster fills in its whole "
+            "trust bundle) -- see the OpenShift guide, 'Quotas and egress'").format(n=name)
+    if data is None:
+        raise LabError(f"LAB_OCP_CA_BUNDLE_CONFIGMAP names ConfigMap {name!r}, which does not "
+                       f"exist in namespace {settings.namespace}: {hint}")
+    if not (data.get(CA_BUNDLE_KEY) or "").strip():
+        raise LabError(f"ConfigMap {name!r} (LAB_OCP_CA_BUNDLE_CONFIGMAP) has no "
+                       f"{CA_BUNDLE_KEY} (yet: the injection fills it in seconds): {hint}")
+
+
 def _template_hash(objects: list[dict[str, Any]]) -> str | None:
     for obj in objects:
         if obj["kind"] == "Deployment":
@@ -531,6 +560,7 @@ def setup(
         parse_pod_overrides(settings.pod_overrides)
     except ValueError as e:
         raise LabError(f"{e} -- see the OpenShift guide, 'Pod overrides'") from None
+    _check_ca_bundle(api, settings)
     _refuse_credentials(settings)
     storage_class = _storage_class(api, settings)
     s = settings.model_copy(update={"storage_class": storage_class, "volume_size": size})

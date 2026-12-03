@@ -125,6 +125,10 @@ upgrade note.
   entries may carry an additive `reason`. `lab.openshift.client.OcpContextError` (a `LabError`
   subclass) is what a job-scoped command raises when the kubeconfig no longer reaches the job's
   cluster; `lab wait` keeps waiting through it.
+  `LAB_OCP_CA_BUNDLE_CONFIGMAP` (v0.14.0, additive setting): the named ConfigMap's
+  `ca-bundle.crt` is mounted at `/lab-ca` in the controller and every segment pod, with
+  `SSL_CERT_FILE`/`REQUESTS_CA_BUNDLE`/`GIT_SSL_CAINFO` and `UV_NATIVE_TLS=true`; `--mount`
+  refuses `/lab-ca` (and `/dev/shm`) besides `/lab-data` and `/lab-wrapper`.
   A schedule the controller cannot read or parse is "unknown" on its HTTP API, never a 500: a
   job's record carries `next_window_at: null`, and `GET /v1/schedule` answers `schedule: null`
   with an additive `schedule_error` (masked, at most 300 characters; absent otherwise); `lab

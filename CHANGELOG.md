@@ -337,6 +337,13 @@ with a **BREAKING** entry and an upgrade note.
   controller's `DELETE` trusts its caller about ownership (M10). The design spec gained an *As
   built* section where the build superseded it (one Job per segment, never suspended; no API
   access in the pod; the close as enforced; four-state GPU release).
+- **`LAB_OCP_CA_BUNDLE_CONFIGMAP`: a TLS-intercepting proxy's CA** (second final review, risk
+  list). Behind a proxy that re-signs certificates neither the controller's install nor any job's
+  `uv sync` could verify one, and there was no way to give them a CA. Setup now takes the name of
+  a ConfigMap whose `ca-bundle.crt` is the whole trust bundle (OpenShift's
+  `inject-trusted-cabundle` label fills one in), refuses one that does not exist or is empty, and
+  mounts it read-only at `/lab-ca` in the controller and every segment pod with `SSL_CERT_FILE`,
+  `REQUESTS_CA_BUNDLE`, `GIT_SSL_CAINFO` and `UV_NATIVE_TLS=true`. `--mount` refuses `/lab-ca`.
 
 ## v0.13.0 — 2026-11-19
 

@@ -116,6 +116,7 @@ SETTINGS_ENV: dict[str, str] = {
     "https_proxy": "LAB_OCP_HTTPS_PROXY",
     "checkpoint_ttl_days": "LAB_OCP_CHECKPOINT_TTL_DAYS",
     "pod_overrides": "LAB_OCP_POD_OVERRIDES",
+    "ca_bundle_configmap": "LAB_OCP_CA_BUNDLE_CONFIGMAP",
 }
 
 
@@ -135,6 +136,10 @@ class OcpSettings(BaseModel):
     #: pod gets on top of the lab's own (:func:`parse_pod_overrides`). Setup refuses one that
     #: does not parse; the controller logs such a one and uses none.
     pod_overrides: str | None = None
+    #: ``LAB_OCP_CA_BUNDLE_CONFIGMAP``: a ConfigMap in the namespace whose ``ca-bundle.crt`` is the
+    #: full trust bundle (a TLS-intercepting proxy's CA included), mounted into the controller and
+    #: every segment pod and named by the env TLS clients read (:func:`ca_bundle_parts`).
+    ca_bundle_configmap: str | None = None
 
     @classmethod
     def from_env(cls, namespace: str, environ: Mapping[str, str] | None = None) -> OcpSettings:
@@ -219,7 +224,7 @@ def parse_mount(text: str) -> tuple[str, str, bool]:
     norm = os.path.normpath("/" + path.lstrip("/"))
     if norm == "/":
         raise ValueError(f"cannot mount over the root: {text!r}")
-    for reserved in (DATA_MOUNT, WRAPPER_MOUNT, SHM_MOUNT):
+    for reserved in (DATA_MOUNT, WRAPPER_MOUNT, SHM_MOUNT, CA_MOUNT):
         if norm == reserved or norm.startswith(reserved + "/"):
             raise ValueError(f"mount path {path!r} is reserved by the lab")
     return pvc, norm, read_only
@@ -249,6 +254,41 @@ def default_resources(gpu_count: int) -> tuple[int, str]:
     if gpu_count > 0:
         return GPU_CPUS_PER_GPU * gpu_count, f"{GPU_MEMORY_GI_PER_GPU * gpu_count}Gi"
     return CPU_ONLY_CPUS, CPU_ONLY_MEMORY
+
+
+# ---------------------------------------------------------------- LAB_OCP_CA_BUNDLE_CONFIGMAP
+
+CA_MOUNT = "/lab-ca"
+#: The key OpenShift's trusted-CA injection writes (a ConfigMap labelled
+#: ``config.openshift.io/inject-trusted-cabundle=true``): the cluster's whole trust bundle.
+CA_BUNDLE_KEY = "ca-bundle.crt"
+#: The variables that point TLS clients at a bundle file: Python's ``ssl`` (and so urllib, the
+#: egress probe), uv (``UV_NATIVE_TLS`` reads the system store, which honours ``SSL_CERT_FILE``),
+#: ``requests``, and git's libcurl (a ``git+https`` dependency).
+CA_ENV_FILE = ("SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "GIT_SSL_CAINFO")
+
+
+def check_ca_bundle_name(name: str | None) -> None:
+    """Refuse a ``LAB_OCP_CA_BUNDLE_CONFIGMAP`` that cannot be a ConfigMap's name."""
+    if name is not None and (len(name) > 253 or not _DNS_SUBDOMAIN.fullmatch(name)):
+        raise ValueError(f"LAB_OCP_CA_BUNDLE_CONFIGMAP={name!r} is not a ConfigMap name "
+                         "(DNS-1123)")
+
+
+def ca_bundle_parts(settings: OcpSettings) -> tuple[list[dict[str, Any]], dict[str, Any] | None,
+                                                    dict[str, Any] | None]:
+    """``(env, volume mount, volume)`` that give a container the CA bundle setup was given, or
+    ``([], None, None)`` without one. The same for the controller and every segment pod."""
+    name = settings.ca_bundle_configmap
+    if not name:
+        return [], None, None
+    path = f"{CA_MOUNT}/{CA_BUNDLE_KEY}"
+    env = [{"name": var, "value": path} for var in CA_ENV_FILE]
+    env.append({"name": "UV_NATIVE_TLS", "value": "true"})
+    mount = {"name": "lab-ca", "mountPath": CA_MOUNT, "readOnly": True}
+    volume = {"name": "lab-ca", "configMap": {
+        "name": name, "items": [{"key": CA_BUNDLE_KEY, "path": CA_BUNDLE_KEY}]}}
+    return env, mount, volume
 
 
 # ---------------------------------------------------------------- LAB_OCP_POD_OVERRIDES
@@ -503,6 +543,8 @@ def segment_job(
     if settings.https_proxy:
         env.append({"name": "HTTPS_PROXY", "value": settings.https_proxy})
         env.append({"name": "NO_PROXY", "value": NO_PROXY})
+    ca_env, ca_mount, ca_volume = ca_bundle_parts(settings)
+    env += ca_env
     rendered = {e["name"] for e in env}
     for key, value in sorted(spec.env.items()):
         check_spec_env_name(key)  # a spec written around the model's validator
@@ -532,6 +574,9 @@ def segment_job(
         # memory than the container may use, never the runtime's 64 MiB (final2 I2).
         {"name": "dshm", "emptyDir": {"medium": "Memory", "sizeLimit": mem}},
     ]
+    if ca_mount is not None and ca_volume is not None:
+        mounts.append(ca_mount)
+        volumes.append(ca_volume)
     for i, (pvc, path, ro) in enumerate(parsed):
         vol = f"extra-{i}"
         mounts.append({"name": vol, "mountPath": path, "readOnly": ro})
@@ -693,6 +738,8 @@ def namespace_objects(
     if settings.https_proxy:
         ctrl_env.append({"name": "HTTPS_PROXY", "value": settings.https_proxy})
         ctrl_env.append({"name": "NO_PROXY", "value": NO_PROXY})
+    ca_env, ca_mount, ca_volume = ca_bundle_parts(settings)
+    ctrl_env += ca_env
     command = (
         f"{write_check(DATA_MOUNT)}; "
         'uv tool install "$LAB_OCP_LAB_SPEC" && '
@@ -703,6 +750,9 @@ def namespace_objects(
     volumes: list[dict[str, Any]] = [
         {"name": "lab-data", "persistentVolumeClaim": {"claimName": "lab-data"}}
     ]
+    if ca_mount is not None and ca_volume is not None:
+        mounts.append(ca_mount)
+        volumes.append(ca_volume)
     wheel_cm: list[dict[str, Any]] = []
     if lab_wheel is not None:
         fname, blob = lab_wheel

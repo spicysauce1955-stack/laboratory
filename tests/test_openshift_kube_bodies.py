@@ -190,6 +190,7 @@ FULL_SETTINGS = SETTINGS.model_copy(update={
     "https_proxy": "http://proxy.example.org:3128",
     "storage_class": "cephfs",
     "pod_overrides": POD_OVERRIDES,
+    "ca_bundle_configmap": "trusted-ca",
 })
 
 
@@ -526,7 +527,8 @@ class Through:
 
     def read_configmap(self, name: str) -> dict[str, str] | None:
         self._out("read_configmap", name, lambda: self.real.read_configmap(name))
-        return None
+        # The CA bundle setup is given exists and is filled in (D13); nothing else does.
+        return {"ca-bundle.crt": "-----BEGIN CERTIFICATE-----"} if name == "trusted-ca" else None
 
     def apply_configmap(self, name: str, data: dict[str, str]) -> str:
         raise AssertionError("not used by setup")
@@ -572,7 +574,8 @@ def test_setup_sends_every_object_through_the_client(
         assert ("read_pvc", "lab-data") in verbs
         assert (("replace", "ConfigMap") in verbs) is wheel
     else:
-        assert {v for v, _ in verbs} <= {"create", "delete_configmap"}
+        assert {v for v, _ in verbs} <= {"create", "delete_configmap", "read_configmap"}
+    assert ("read_configmap", "trusted-ca") in verbs  # D13: the CA bundle checked first
     if wheel:
         [(cm, sent)] = [(o, s) for o, s in created if o["metadata"]["name"] == "lab-wheel"]
         encoded = sent_json(sent)["binaryData"][path.name]  # type: ignore[union-attr]

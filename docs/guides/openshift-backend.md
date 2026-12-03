@@ -48,12 +48,13 @@ Settings (all optional except as noted; `lab init` scaffolds them into `.env.exa
 | `LAB_OCP_LAB_SPEC` | the pip spec the controller installs (default: this lab's own version from GitHub). Rendered as plain env into the controller's Deployment: no credentials -- `setup` refuses a URL in it with `user@`/`user:password@` or a token in its query (PEP 508's ` @ ` and a git `@ref` are fine). For a private lab repo use `--lab-wheel` |
 | `LAB_OCP_INDEX_URL` / `LAB_OCP_HTTPS_PROXY` | package index mirror / egress proxy for the controller and every job pod, for clusters without direct internet; read by `setup` (re-run it after a change). Rendered as plain pod env: no credentials in them -- `setup` refuses a URL with `user@` or `user:password@` (an unencoded `/` in the password included) or a `token=`/`access_token=`/`password=` query parameter (see *Quotas and egress*) |
 | `LAB_OCP_POD_OVERRIDES` | a JSON object of allow-listed additions to every segment Job and pod (Kueue labels, tolerations, a priority class, the GPU product labels...); read by `setup`, which refuses anything else -- see *Pod overrides* |
+| `LAB_OCP_CA_BUNDLE_CONFIGMAP` | a ConfigMap in the namespace whose `ca-bundle.crt` is the whole trust bundle, for an egress path that intercepts TLS: mounted into the controller and every segment pod, which trust it; read by `setup` -- see *Quotas and egress* |
 | `LAB_OCP_TRANSPORT` | `portforward` (default) or `proxy`; see below |
 | `LAB_OCP_CHECKPOINT_TTL_DAYS` | days a finished job's checkpoints stay on the volume (default 7; a number from 0 to 3650, or `setup` refuses it -- a controller given another value some other way logs it and uses 3650 for a larger number, 7 for anything else); read by `setup`, which hands it to the controller |
 
 `LAB_OCP_IMAGE`, `LAB_OCP_LAB_SPEC`, `LAB_OCP_STORAGE_CLASS`, `LAB_OCP_INDEX_URL`,
-`LAB_OCP_HTTPS_PROXY`, `LAB_OCP_CHECKPOINT_TTL_DAYS` and `LAB_OCP_POD_OVERRIDES` act only
-through `lab openshift setup`, which writes them into the controller's Deployment: a value set on
+`LAB_OCP_HTTPS_PROXY`, `LAB_OCP_CHECKPOINT_TTL_DAYS`, `LAB_OCP_POD_OVERRIDES` and
+`LAB_OCP_CA_BUNDLE_CONFIGMAP` act only through `lab openshift setup`, which writes them into the controller's Deployment: a value set on
 the laptop afterwards changes nothing on the cluster until setup is re-run.
 
 ## Setup
@@ -543,6 +544,25 @@ reported, never failed: a frozen sync does not download from it. Without a `uv.l
 controller older than this probe, which ignores the hosts (re-run `setup`) -- only the index is
 checked, and the detail says so; an older controller's negatives carry no classification and
 only warn. A pass is cached for that `uv.lock` (an hour); re-locking asks again.
+
+**A proxy that intercepts TLS** (it re-signs every certificate with its own CA) makes every
+download fail certificate verification -- `ocp_egress` says `tls` and names this setting.
+Give the cluster's trust bundle to the lab: a ConfigMap in the namespace whose `ca-bundle.crt`
+holds every CA to trust (the system roots *and* the proxy's: it replaces the image's own store),
+named in `LAB_OCP_CA_BUNDLE_CONFIGMAP` before `lab openshift setup`. On OpenShift the cluster
+fills one in for you:
+
+```bash
+oc create configmap trusted-ca
+oc label configmap trusted-ca config.openshift.io/inject-trusted-cabundle=true
+LAB_OCP_CA_BUNDLE_CONFIGMAP=trusted-ca uv run lab openshift setup
+```
+
+Setup refuses a ConfigMap that does not exist or has no `ca-bundle.crt` yet (the injection
+fills it within seconds). The controller and every segment pod mount it read-only at `/lab-ca`
+and get `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE` and `GIT_SSL_CAINFO` pointing at it, plus
+`UV_NATIVE_TLS=true`: Python's `ssl` (the egress probe), uv, `requests` and git trust it. A tool
+that keeps its own store (a JVM, conda) needs it configured by the job itself.
 
 With `LAB_OCP_HTTPS_PROXY` the pods also get
 `NO_PROXY=localhost,127.0.0.1,.svc,.cluster.local,kubernetes.default.svc,kubernetes.default`; the

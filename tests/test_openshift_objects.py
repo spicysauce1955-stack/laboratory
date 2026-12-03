@@ -743,3 +743,38 @@ def test_no_overrides_is_the_lab_job_unchanged():
 
     assert parse_pod_overrides(None) == parse_pod_overrides("  ") == parse_pod_overrides("{}") == {}
     assert _seg(overrides={}) == _seg()
+
+
+# ------------------------------------------------------------------ D13: LAB_OCP_CA_BUNDLE_CONFIGMAP
+
+
+def test_a_ca_bundle_reaches_the_controller_and_every_segment_pod():
+    """D13: behind a TLS-intercepting proxy neither the controller's install nor a job's
+    ``uv sync`` could verify a certificate. The named ConfigMap's ``ca-bundle.crt`` is mounted
+    read-only at /lab-ca in both, and the env TLS clients read points at it."""
+    ca = S.model_copy(update={"ca_bundle_configmap": "trusted-ca"})
+    want_env = {"SSL_CERT_FILE": "/lab-ca/ca-bundle.crt",
+                "REQUESTS_CA_BUNDLE": "/lab-ca/ca-bundle.crt",
+                "GIT_SSL_CAINFO": "/lab-ca/ca-bundle.crt", "UV_NATIVE_TLS": "true"}
+    volume = {"name": "lab-ca", "configMap": {
+        "name": "trusted-ca", "items": [{"key": "ca-bundle.crt", "path": "ca-bundle.crt"}]}}
+    mount = {"name": "lab-ca", "mountPath": "/lab-ca", "readOnly": True}
+    pod = segment_job(make_spec(), 1, 60, CLOSE, None, ca)["spec"]["template"]["spec"]
+    [run] = pod["containers"]
+    env = {e["name"]: e.get("value") for e in run["env"]}
+    assert {k: env[k] for k in want_env} == want_env
+    assert volume in pod["volumes"] and mount in run["volumeMounts"]
+    dep = next(o for o in namespace_objects(ca, token="t", wrapper_source="")
+               if o["kind"] == "Deployment")
+    dpod = dep["spec"]["template"]["spec"]
+    [ctrl] = dpod["containers"]
+    cenv = {e["name"]: e.get("value") for e in ctrl["env"]}
+    assert {k: cenv[k] for k in want_env} == want_env
+    assert cenv["LAB_OCP_CA_BUNDLE_CONFIGMAP"] == "trusted-ca"  # read back by the controller
+    assert volume in dpod["volumes"] and mount in ctrl["volumeMounts"]
+    # unset: none of it
+    plain = segment_job(make_spec(), 1, 60, CLOSE, None, S)["spec"]["template"]["spec"]
+    assert not {e["name"] for e in plain["containers"][0]["env"]} & set(want_env)
+    assert all(v["name"] != "lab-ca" for v in plain["volumes"])
+    with pytest.raises(ValueError, match="reserved"):
+        parse_mount("p:/lab-ca")
