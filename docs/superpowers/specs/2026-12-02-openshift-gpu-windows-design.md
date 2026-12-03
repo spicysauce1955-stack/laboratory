@@ -146,6 +146,36 @@ Changing it takes effect on the next controller loop; a job running in a window 
 removed is stopped like any window close. Window math reuses the semantics of the existing
 `DailyWindow` (tz-aware, may cross midnight, end-exclusive) and must handle DST transitions.
 
+### As built (v0.14.0) -- where this design was superseded
+
+The sections below are the design as proposed. Where the build differs, this is what is true (the
+guide, `docs/guides/openshift-backend.md`, is the reference):
+
+- **One Job per segment, created by the in-cluster controller, never suspended.** The laptop
+  uploads the code bundle and an `OcpJobSpec` through the controller's HTTP API; at a window's
+  open the controller creates the segment's `batch/v1` Job (`lab-<slug>-<job_id>-s<N>`) with its
+  close and deadline fixed at creation. Nothing suspends or resumes a Job; the next segment is a
+  new Job. (An admission controller such as Kueue may create it suspended: that is reported as
+  the segment's `waiting_reason`, and resuming resets the Job's deadline.)
+- **The pod has no API access.** `automountServiceAccountToken: false`: the wrapper never patches
+  its own Job. It enforces the close inside the pod (stop file at `close - grace`, SIGTERM 30 s
+  and SIGKILL 10 s before the close).
+- **The window close, as enforced:** the wrapper and the Job's `activeDeadlineSeconds`
+  (`close - grace`, from the Job's creation) stop a *running* segment by the close; the
+  controller's delete at `close - grace` may come a tick (30 s) late, plus up to 20 s of a tick's
+  shared release waits, and the pod then gets its grace; the pod's own `activeDeadlineSeconds`
+  counts from the pod's start. A pod scheduled but not running has only the controller and the
+  Job deadline. Not "three independent layers, each alone by the close".
+- **GPU release is four-state:** `confirmed` / `failed` / `unknown` / `in_progress` -- the last for
+  a cancelled segment's pod still inside its grace, and for a terminal read that finds the
+  controller's record still holding its segment (settled by later reads). An unrecognised outcome
+  reads `unknown`.
+- **A segment that can never run fails** after four consecutive ticks (no node takes its labels
+  or taints, a quota's hard limit or a LimitRange below its request); capacity in use waits.
+- **Cluster-specific pod needs** (Kueue labels, tolerations, priority/runtime class, the GPU
+  product labels) are an allow-listed `LAB_OCP_POD_OVERRIDES` given at setup; segment pods get a
+  memory-backed `/dev/shm`.
+
 ### Job lifecycle
 
 **Submit (laptop).**
@@ -156,10 +186,11 @@ removed is stopped like any window close. Window math reuses the semantics of th
   `nvidia.com/gpu: N` + CPU/memory, a node selector for the GPU model, the PVC mount,
   `terminationGracePeriodSeconds` = the grace period, and the window end in its environment.
 - Created **suspended** if no window is open (or too little of it is left to be useful); unsuspended
-  if one is.
+  if one is. *(Superseded: see* As built *-- the controller creates one Job per segment.)*
 - Write the local manifest (`runs/<job_id>/manifest.json`, `backend.provisioner = "openshift"`).
 
 **Window close — three independent layers.** Each layer alone frees the GPUs by the close time.
+*(Superseded: see* As built *for the layers as enforced, and which of them act by the close.)*
 1. *Controller (primary):* at `close − grace`, suspend every running lab Job it owns. Kubernetes
    sends SIGTERM; the wrapper sets `stop_requested()`; the entrypoint saves and exits; anything
    left is killed when the grace period ends, which is at the close time.
@@ -194,6 +225,7 @@ sees an existing checkpoint, so `is_resume()` is true.
 
 **Cancel.** `lab cancel` deletes the Job (foreground propagation) and confirms its pods are gone.
 The pods-released outcome is three-state (confirmed / failed / unknown), like `teardown_status`.
+*(As built: four-state, with `in_progress` -- see* As built*.)*
 
 **Reconcile.** `lab reconcile` gains an OpenShift pass: lab-labelled Jobs and pods in the namespace.
 Ownership is proved the same way as on the clouds (this `runs/`, or the user-global job index naming

@@ -761,9 +761,13 @@ uv run lab submit --backend openshift --accelerators H100:2 --timeout 6h --expir
   GPU, image pull), `gpu_release_problems` (non-empty = a GPU was not confirmed released; verify).
 - A running segment is stopped by the close by the in-pod wrapper (stop file, SIGTERM, SIGKILL)
   and the Job's deadline, so a stuck entrypoint is gone by the close; the controller's delete (up
-  to a tick late, then the pod's grace) and the pod's own deadline are backstops. A pod not yet
-  running has only the controller and the Job deadline. `lab fetch --include-checkpoints` copies
-  checkpoints.
+  to a tick and 20 s late, then the pod's grace) and the pod's own deadline are backstops. A pod
+  not yet running has only the controller and the Job deadline. `lab fetch --include-checkpoints`
+  copies checkpoints.
+- A pod the cluster can never run (no node has its GPU label, an untolerated taint, a quota's
+  hard limit or a LimitRange below it) fails its job after ~2 min, `can never start as specified
+  -- <hint>`; capacity in use just waits. Cluster-specific pod needs (a Kueue queue label,
+  tolerations, `-SHARED` GPU labels) go in `LAB_OCP_POD_OVERRIDES` at setup (allow-listed).
 - Keep the in-cluster controller at your lab version (re-run `lab openshift setup` after upgrading).
   `LAB_OCP_IMAGE` / `LAB_OCP_INDEX_URL` / `LAB_OCP_HTTPS_PROXY` reach job pods only through setup:
   re-run it after changing one; neither may carry credentials (setup refuses `user:pw@`).

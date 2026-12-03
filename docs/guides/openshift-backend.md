@@ -404,8 +404,10 @@ one of them stops a pod *by* the close:
   Job controller ends its pod then, running or still pending, and the pod's grace runs out by the
   close.
 - **The controller** deletes the segment Job at `close - grace`, but it ticks every 30 s: the
-  delete can come up to a tick late, and the pod then gets its whole grace -- up to a tick past
-  the close.
+  delete can come up to a tick late -- and, when many segments end at one close, up to 20 s more
+  (a tick's waits for released pods share that budget; past it the remaining deletes go out
+  without waiting) -- and the pod then gets its whole grace: up to a tick and 20 s past the
+  close.
 - **The pod's own `activeDeadlineSeconds`** (the same seconds, counted from the pod's start): a
   backstop should the Job controller lag; it fires later by the pod's scheduling wait.
 
@@ -636,6 +638,24 @@ namespace: `get` on secrets, `patch` and `create` on configmaps, `list` and `del
 - **`log_metric` is a network write**: `$LAB_RUN_DIR` is on the shared volume, and each call opens,
   appends to and closes `metrics.jsonl`. On the test cluster's EFS that cost about 10 ms per call
   (30,000 points took 292 s), so in a tight training loop log every N steps rather than every step.
+- **Setup is namespace-wide, and the last writer wins.** The image, index, proxy, checkpoint TTL,
+  pod overrides and controller version come from whichever machine ran `lab openshift setup`
+  last; a colleague's re-run that leaves one unset removes it for every project in the namespace
+  (setup does not yet compare against the live Deployment). Keep one shared `.env` for the
+  `LAB_OCP_*` settings, or one person who runs setup.
+- **A status read may download a finished job's late outputs**: up to 200 MiB inside a `lab
+  status` / `lab wait` (or MCP `status`) call, which at the ~0.6 MB/s a port-forward measured is
+  minutes -- longer than some MCP clients wait. Run `lab fetch <job>` yourself for a job with large
+  outputs.
+- **A project that pins a Python other than the image's 3.12** makes every segment's `uv sync`
+  download a managed Python from GitHub into the pod's ephemeral home (the venv on the volume then
+  points at a vanished interpreter and is rebuilt each segment) -- and fails without GitHub
+  egress, which `ocp_egress` does not probe. Use 3.12 (`.python-version`, `requires-python`), or an
+  image (`LAB_OCP_IMAGE`) with the Python the project needs.
+- **The controller's `DELETE /v1/jobs/{id}` trusts its caller about ownership**: `lab openshift
+  gc` proves it on the laptop (this runs dir, fetched), but a pre-0.14 laptop's gc against this
+  controller can still delete other projects' finished jobs. Keep every laptop that uses the
+  namespace at this version.
 - **Hardlink limits**: venvs hardlink files from the shared uv cache. Some NFS servers cap the
   links one file can have (EFS's cap is reportedly about 177, unverified). uv falls back to copying
   when it cannot hardlink, which should cost space and time, not correctness (not tested at that

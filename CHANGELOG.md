@@ -331,6 +331,12 @@ with a **BREAKING** entry and an upgrade note.
   lost pod (M5). The controller's first-release waits share one budget per tick (20 s): at a
   close with many segments still saving, every delete is issued in the same tick instead of up to
   10 s apart, one after another (M6); a release cut short reads in progress and is retried.
+  Documented, not changed (the guide's *Limitations*): setup is namespace-wide and the last
+  writer wins (M8); a status read may download up to 200 MiB of late outputs (M7); a project
+  pinning a Python other than the image's 3.12 downloads one from GitHub every segment (M11); the
+  controller's `DELETE` trusts its caller about ownership (M10). The design spec gained an *As
+  built* section where the build superseded it (one Job per segment, never suspended; no API
+  access in the pod; the close as enforced; four-state GPU release).
 
 ## v0.13.0 — 2026-11-19
 
