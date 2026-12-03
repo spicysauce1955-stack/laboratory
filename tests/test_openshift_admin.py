@@ -811,12 +811,17 @@ def test_setup_cli_exits_5_and_says_why_on_stderr(monkeypatch: pytest.MonkeyPatc
         def healthz(self) -> dict[str, Any]:
             raise ControllerUnavailable("no ready controller pod")
 
+    clock = [0.0]  # a fake clock: a regression that waits fails here, not after 5 real minutes
+    real_setup = admin.setup
+    monkeypatch.setattr(admin, "setup", lambda *a, **kw: real_setup(
+        *a, **kw, sleep=lambda s: clock.__setitem__(0, clock[0] + s), clock=lambda: clock[0]))
     monkeypatch.setattr(cli, "_ocp_target", lambda ns: ("ocp", NS))
     monkeypatch.setattr(cli, "_ocp_cluster", lambda ctx: "api.cluster.invalid:6443")
     monkeypatch.setattr(cli, "_ocp_ops", lambda ns, ctx: ops)
     monkeypatch.setattr(cli, "_ocp_controller_client", lambda ns, ctx: Down())
     res = CliRunner().invoke(cli.app, ["openshift", "setup", "--storage-class", "cephfs"])
     assert res.exit_code == 5, res.output
+    assert clock[0] == 0.0  # the crash loop ended the wait on the first read
     out = json.loads(res.stdout)
     assert out["controller"] == "not ready" and "Deployment/lab-controller" in out["applied"]
     assert out["controller_problem"]["reason"] == "crash_loop"
