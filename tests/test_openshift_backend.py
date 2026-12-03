@@ -2312,3 +2312,18 @@ def test_a_sweep_wait_settles_a_placeholder_before_its_summary(tmp_path, monkeyp
     assert jobs[JID]["gpu_release_problems"] == [] and jobs[JOB_B]["gpu_release_problems"] == []
     [rel] = store.read_manifest(JID).openshift.gpu_release
     assert rel.outcome == "confirmed"
+
+
+def test_a_due_check_when_an_in_progress_allowance_ran_out_since_the_last_ask():
+    """Review M3: the last ask was inside the allowance; once `expected_by` has passed since, the
+    verdict may have changed -- ask again at once, not ten minutes later."""
+    from lab.backends.openshift import _recheck_due
+
+    t = datetime(2026, 12, 2, 12, 0, tzinfo=UTC)
+    rel = GpuRelease(segment=1, at=t - timedelta(minutes=10), outcome="in_progress",
+                     expected_by=t - timedelta(seconds=1))
+    o = OpenShiftRuntime(namespace=NS, gpu_release=[rel],
+                         releases_checked_at=t - timedelta(seconds=20))
+    assert _recheck_due(o, t)  # expected_by fell between the last ask and now
+    later = o.model_copy(update={"releases_checked_at": t - timedelta(seconds=0.5)})
+    assert not _recheck_due(later, t)  # asked after it passed: the 10-minute cadence holds

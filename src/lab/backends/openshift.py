@@ -201,20 +201,24 @@ def _opt_str(value: Any, limit: int = 300) -> str | None:
 
 def _recheck_due(o: OpenShiftRuntime, t: datetime) -> bool:
     """Whether a terminal job's controller record may be asked about again (its unsettled GPU
-    releases, or its outputs not yet marked fetched): never asked, or asked longer ago than
-    :data:`_RECHECK_PENDING_S` while a release is still inside its allowance (it should confirm
-    any moment), else :data:`_RECHECK_SETTLED_S` (the controller retries; a status read must not
-    pay a port-forward each time to hear the same answer)."""
+    releases, or its outputs not yet marked fetched): never asked; an ``in_progress`` release's
+    allowance (``expected_by``) ran out since the last ask (the verdict may have changed, and it
+    is about to count as a problem); asked longer ago than :data:`_RECHECK_PENDING_S` while a
+    release is still inside its allowance (it should confirm any moment), else
+    :data:`_RECHECK_SETTLED_S` (the controller retries; a status read must not pay a port-forward
+    each time to hear the same answer)."""
     if o.releases_checked_at is None:
         return True
+    checked = o.releases_checked_at
+    checked = checked if checked.tzinfo is not None else checked.replace(tzinfo=UTC)
     pending = False
     for g in o.gpu_release:
         if g.outcome == "in_progress":
             due = g.expected_by or g.at + timedelta(seconds=_DEFAULT_GRACE_S + _RELEASE_SLACK_S)
             due = due if due.tzinfo is not None else due.replace(tzinfo=UTC)
+            if checked < due <= t:
+                return True  # its allowance ran out since the last ask: the verdict may differ
             pending = pending or t < due
-    checked = o.releases_checked_at
-    checked = checked if checked.tzinfo is not None else checked.replace(tzinfo=UTC)
     wait = _RECHECK_PENDING_S if pending else _RECHECK_SETTLED_S
     return (t - checked).total_seconds() >= wait or t < checked
 
