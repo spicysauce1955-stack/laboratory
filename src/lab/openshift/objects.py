@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import math
 import os
 import re
 from collections.abc import Mapping
@@ -108,6 +109,7 @@ SETTINGS_ENV: dict[str, str] = {
     "storage_class": "LAB_OCP_STORAGE_CLASS",
     "index_url": "LAB_OCP_INDEX_URL",
     "https_proxy": "LAB_OCP_HTTPS_PROXY",
+    "checkpoint_ttl_days": "LAB_OCP_CHECKPOINT_TTL_DAYS",
 }
 
 
@@ -120,6 +122,9 @@ class OcpSettings(BaseModel):
     index_url: str | None = None
     https_proxy: str | None = None
     grace_s: int = 600
+    #: ``LAB_OCP_CHECKPOINT_TTL_DAYS`` as given (``None``: the controller's default). Kept as text:
+    #: setup refuses one :func:`parse_checkpoint_ttl_days` refuses, the controller parses it.
+    checkpoint_ttl_days: str | None = None
 
     @classmethod
     def from_env(cls, namespace: str, environ: Mapping[str, str] | None = None) -> OcpSettings:
@@ -133,6 +138,21 @@ class OcpSettings(BaseModel):
                 values[field] = value
         values.setdefault("lab_spec", default_lab_spec())
         return cls.model_validate({"namespace": namespace, **values})
+
+
+def parse_checkpoint_ttl_days(raw: str | None) -> float | None:
+    """``LAB_OCP_CHECKPOINT_TTL_DAYS`` in days; ``None`` when unset. ``ValueError`` unless it is
+    a finite number >= 0."""
+    text = (raw or "").strip()
+    if not text:
+        return None
+    try:
+        days = float(text)
+    except ValueError:
+        days = -1.0
+    if not (math.isfinite(days) and days >= 0):
+        raise ValueError(f"LAB_OCP_CHECKPOINT_TTL_DAYS={raw!r} is not a number of days >= 0")
+    return days
 
 
 def runs_dir_hash(runs_dir: Path) -> str:

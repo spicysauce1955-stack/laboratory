@@ -33,7 +33,13 @@ from lab.openshift.controller import (
 )
 from lab.openshift.gpus import FAMILY_PRODUCTS, GpuChoice
 from lab.openshift.kube import KPod, KubeError, PodIssue, job_phase, kjob_from
-from lab.openshift.objects import OcpJobSpec, OcpSettings, segment_job, segment_job_name
+from lab.openshift.objects import (
+    OcpJobSpec,
+    OcpSettings,
+    namespace_objects,
+    segment_job,
+    segment_job_name,
+)
 from lab.openshift.state import BundleMissing, JobExists, VolumeStore
 
 JID = "20261202-090000-a1b2c3"
@@ -147,7 +153,8 @@ class World:
         return self.tick(at)
 
 
-def make_world(root: Path, kube: FakeKube | None = None, **ctl_kw: Any) -> World:
+def make_world(root: Path, kube: FakeKube | None = None, *, settings: OcpSettings = SETTINGS,
+               **ctl_kw: Any) -> World:
     store = VolumeStore(root / "lab-data")
     store.free_bytes = lambda: BIG_DISK  # type: ignore[method-assign]
     kube = kube or FakeKube(configmaps={"lab-schedule": sched_cm(), "lab-cancel": {}})
@@ -156,7 +163,7 @@ def make_world(root: Path, kube: FakeKube | None = None, **ctl_kw: Any) -> World
     # The controller re-reads the clock before a create as the tick's now plus the tick's run
     # time so far (I2); frozen here, so a tick takes no time and times are exact.
     ctl_kw.setdefault("monotonic", lambda: 0.0)
-    return World(store, kube, Controller(store, kube, SETTINGS, **ctl_kw))
+    return World(store, kube, Controller(store, kube, settings, **ctl_kw))
 
 
 @pytest.fixture
@@ -606,9 +613,19 @@ def test_remove_workspace_resumes_after_its_deadline_and_never_follows_links(
 # ------------------------------------------------------------------------------ rulings
 
 
-def test_checkpoint_ttl_comes_from_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("LAB_OCP_CHECKPOINT_TTL_DAYS", "1")
-    w = make_world(tmp_path)
+def test_checkpoint_ttl_comes_from_the_setting_setup_rendered(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """``LAB_OCP_CHECKPOINT_TTL_DAYS`` reaches the controller as setup renders it: in its
+    Deployment's env, read back by ``OcpSettings.from_env``. (The controller used to read it from
+    its process env, which setup never set: a value on the laptop did nothing.)"""
+    monkeypatch.delenv("LAB_OCP_CHECKPOINT_TTL_DAYS", raising=False)
+    given = SETTINGS.model_copy(update={"checkpoint_ttl_days": "1"})
+    dep = next(o for o in namespace_objects(given, token="t", wrapper_source="")
+               if o["kind"] == "Deployment")
+    [c] = dep["spec"]["template"]["spec"]["containers"]
+    env = {e["name"]: e["value"] for e in c["env"] if "value" in e}
+    assert env["LAB_OCP_CHECKPOINT_TTL_DAYS"] == "1"
+    w = make_world(tmp_path, settings=OcpSettings.from_env("ns1", environ=env))
     submit(w.store)
     (w.store.job_dir(JID) / "checkpoint").mkdir()
     ended = OPEN - timedelta(days=2)
@@ -616,6 +633,21 @@ def test_checkpoint_ttl_comes_from_env(tmp_path: Path, monkeypatch: pytest.Monke
         update={"state": JobState.failed, "terminal_at": ended, "ended_at": ended}))
     w.tick(OPEN)
     assert not (w.store.job_dir(JID) / "checkpoint").exists()
+
+
+@pytest.mark.parametrize(("raw", "days"), [(None, 7.0), ("", 7.0), ("2.5", 2.5), ("0", 0.0),
+                                           ("abc", 7.0), ("-1", 7.0), ("inf", 7.0),
+                                           ("nan", 7.0)])
+def test_a_checkpoint_ttl_setup_would_refuse_falls_back_to_the_default(
+        raw: str | None, days: float, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """Setup refuses a bad TTL; one in a hand-edited Deployment is logged and the default used
+    (a controller that will not start over it would stop every job)."""
+    c = Controller(VolumeStore(tmp_path), FakeKube(),
+                   SETTINGS.model_copy(update={"checkpoint_ttl_days": raw}))
+    assert c.checkpoint_ttl == timedelta(days=days)
+    logged = capsys.readouterr()
+    warned = "is not a number of days >= 0; using 7" in logged.out + logged.err
+    assert warned is (raw in ("abc", "-1", "inf", "nan"))
 
 
 def test_pause_before_entrypoint_started_is_not_unsaved(w: World) -> None:  # R16

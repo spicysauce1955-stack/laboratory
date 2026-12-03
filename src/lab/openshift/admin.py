@@ -27,6 +27,7 @@ from lab.openshift.kube import AdminOps, KubeError, KubeOps
 from lab.openshift.objects import (
     OcpSettings,
     namespace_objects,
+    parse_checkpoint_ttl_days,
 )
 from lab.openshift.schedule import (
     Schedule,
@@ -136,7 +137,15 @@ def setup(
     Secret (a re-run keeps the token) and ``lab-cancel`` (live cancel marks). Never patched: the
     PVC (its spec is immutable; a mismatch is reported). ``lab-schedule`` is not touched.
     ``health`` is polled up to ``health_timeout_s`` for the controller's ``/healthz``.
+
+    ``settings`` is what the controller will use too (its Deployment carries them, F17): a value
+    the controller could not use is refused here, before anything is applied.
     """
+    try:
+        parse_checkpoint_ttl_days(settings.checkpoint_ttl_days)
+    except ValueError as e:
+        raise LabError(f"{e}: unset it, or give the days a finished job's checkpoints stay on "
+                       "the volume") from None
     storage_class = _storage_class(api, settings)
     s = settings.model_copy(update={"storage_class": storage_class, "volume_size": size})
     wheel = _read_wheel(lab_wheel) if lab_wheel is not None else None

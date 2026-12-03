@@ -459,6 +459,25 @@ def test_rerunning_setup_updates_the_settings_and_drops_an_unset_one() -> None:
     assert (back.image, back.index_url, back.https_proxy) == (MIRROR_2, None, None)
 
 
+@pytest.mark.parametrize("raw", ["abc", "-1", "inf", "7d"])
+def test_setup_refuses_a_checkpoint_ttl_the_controller_could_not_use(raw: str) -> None:
+    """``LAB_OCP_CHECKPOINT_TTL_DAYS`` is read at setup and carried to the controller like the
+    image (it used to be read only in the controller's pod, where setup never put it). A value
+    the controller would ignore is refused before anything is applied."""
+    ops = FakeAdminOps(default_sc=("cephfs", "openshift-storage.cephfs.csi.ceph.com"))
+    with pytest.raises(LabError, match="LAB_OCP_CHECKPOINT_TTL_DAYS"):
+        admin.setup(ops, settings(checkpoint_ttl_days=raw), size="1Gi")
+    assert ops.objs == {} and ops.log == []
+
+
+def test_setup_carries_the_checkpoint_ttl_and_a_rerun_without_it_drops_it() -> None:
+    ops = FakeAdminOps()
+    admin.setup(ops, settings(checkpoint_ttl_days="14"), size="1Gi")
+    assert deployment_env(ops)["LAB_OCP_CHECKPOINT_TTL_DAYS"] == "14"
+    admin.setup(ops, settings(), size="1Gi")
+    assert "LAB_OCP_CHECKPOINT_TTL_DAYS" not in deployment_env(ops)
+
+
 class _EgressOf:
     """``lab doctor``'s controller client, answering with what the real server said."""
 

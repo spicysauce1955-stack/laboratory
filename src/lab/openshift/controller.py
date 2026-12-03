@@ -84,7 +84,6 @@ from __future__ import annotations
 import functools
 import json
 import math
-import os
 import re
 import threading
 import time
@@ -113,6 +112,7 @@ from lab.openshift.objects import (
     OcpSettings,
     k8s_memory,
     default_resources,
+    parse_checkpoint_ttl_days,
     segment_job,
 )
 from lab.openshift.schedule import Interval, Schedule, open_interval, schedule_from_configmap
@@ -284,19 +284,17 @@ class _Tick:
         return self.cancel is not None and job_id in self.cancel
 
 
-def checkpoint_ttl_days_from_env() -> float:
-    raw = (os.environ.get("LAB_OCP_CHECKPOINT_TTL_DAYS") or "").strip()
-    if not raw:
-        return DEFAULT_CHECKPOINT_TTL_DAYS
+def checkpoint_ttl_from_setting(raw: str | None) -> float:
+    """Days a finished job's checkpoints are kept: ``LAB_OCP_CHECKPOINT_TTL_DAYS`` as setup
+    rendered it into the Deployment (``OcpSettings.checkpoint_ttl_days``), else the default. One
+    setup would have refused (a hand-edited Deployment) is logged, and the default used."""
     try:
-        days = float(raw)
-    except ValueError:
-        days = -1.0
-    if not (math.isfinite(days) and days >= 0):
-        _log({"event": "config", "warning": f"LAB_OCP_CHECKPOINT_TTL_DAYS={raw!r} is not a "
-              f"number of days >= 0; using {DEFAULT_CHECKPOINT_TTL_DAYS:g}"})
+        days = parse_checkpoint_ttl_days(raw)
+    except ValueError as exc:
+        _log({"event": "config",
+              "warning": f"{exc}; using {DEFAULT_CHECKPOINT_TTL_DAYS:g}"})
         return DEFAULT_CHECKPOINT_TTL_DAYS
-    return days
+    return DEFAULT_CHECKPOINT_TTL_DAYS if days is None else days
 
 
 class Controller:
@@ -319,7 +317,8 @@ class Controller:
         # seconds); retries don't wait, so a pod saving inside its grace costs one check a tick.
         self.release_wait_s = release_wait_s
         self.release_poll_s = release_poll_s
-        ttl = checkpoint_ttl_days_from_env() if checkpoint_ttl_days is None else checkpoint_ttl_days
+        ttl = (checkpoint_ttl_from_setting(settings.checkpoint_ttl_days)
+               if checkpoint_ttl_days is None else checkpoint_ttl_days)
         self.checkpoint_ttl = timedelta(days=ttl)
         self.workspace_budget_s = workspace_budget_s
         self.monotonic = monotonic
