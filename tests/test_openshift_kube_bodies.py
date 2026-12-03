@@ -265,6 +265,30 @@ def test_every_controller_call_passes_the_client(api: Any, wire: Wire) -> None:
     assert [s.method for s in wire.sent[n:]] == ["GET", "GET"]
 
 
+def test_a_reply_the_client_cannot_read_is_no_answer_not_invalid(api: Any, wire: Wire) -> None:
+    """M1, on the installed client: a 2xx reply its models reject (37: a ``ValidationError``
+    titled by the model; 36: the model's own ``ValueError``) is not a verdict on the request --
+    the request went out. No answer, worded as such, never "the request was invalid"."""
+    ops = kube._RealKubeOps(api, NS)
+    wire.answers = [reply(200, {"apiVersion": "batch/v1", "kind": "JobList", "metadata": {}},
+                          "OK")]
+    with pytest.raises(kube.KubeError) as e:
+        ops.list_lab_jobs()
+    assert e.value.invalid is False and e.value.status is None
+    assert e.value.message.startswith(f"{kube.REPLY_UNREADABLE}: ") and "items" in e.value.message
+    wire.answers = [reply(200, b"<html>sign in to the proxy</html>", "OK", "text/html")]
+    with pytest.raises(kube.KubeError) as e:
+        ops.list_lab_jobs()
+    assert e.value.invalid is False and e.value.message.startswith(kube.REPLY_UNREADABLE)
+    # The create's 201 (the Job exists: the next tick adopts it), here unreadable.
+    wire.answers = [reply(201, {"apiVersion": "batch/v1", "kind": "Job",
+                                "metadata": {"name": "x"}, "spec": {}}, "Created")]
+    with pytest.raises(kube.KubeError) as e:
+        ops.create_job(SEGMENT_JOBS["gpu"])
+    assert e.value.invalid is False and e.value.message.startswith(kube.REPLY_UNREADABLE)
+    assert len(wire.sent) == 3  # every request went out
+
+
 @pytest.mark.parametrize("uid", [None, "0b7c8a3e-1f2d-4c5b-9a8e-7d6c5b4a3f21"])
 def test_the_controllers_event_passes_the_client(api: Any, wire: Wire, uid: str | None) -> None:
     """``LabGpuReleaseUnconfirmed`` on the Job: the one object the controller writes besides
@@ -567,13 +591,14 @@ def test_the_proxy_transport_passes_the_client(api: Any, wire: Wire) -> None:
     assert sent.method == "GET" and sent.url.endswith("/proxy/healthz")
 
 
-def reply(status: int, body: dict[str, Any], reason: str) -> Any:
+def reply(status: int, body: dict[str, Any] | bytes, reason: str,
+          content_type: str = "application/json") -> Any:
     """An HTTP answer, as the connection pool hands it to the client (unread)."""
     import urllib3
 
-    return urllib3.HTTPResponse(body=io.BytesIO(json.dumps(body).encode()), status=status,
-                                reason=reason, headers={"Content-Type": "application/json"},
-                                preload_content=False)
+    raw = body if isinstance(body, bytes) else json.dumps(body).encode()
+    return urllib3.HTTPResponse(body=io.BytesIO(raw), status=status, reason=reason,
+                                headers={"Content-Type": content_type}, preload_content=False)
 
 
 def test_the_proxy_transport_reads_the_answers(api: Any, wire: Wire) -> None:

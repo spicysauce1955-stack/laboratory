@@ -110,8 +110,10 @@ with a **BREAKING** entry and an upgrade note.
   strings): GPU jobs sat `queued` with "cannot create the segment Job (retrying): no answer:
   ValidationError" until they expired, while the lock's 36 let every test pass. A request the
   client refuses to send is now definitive, not "no answer": "cannot create the segment Job: the
-  request was invalid: <first problem>", and the job fails on the fourth consecutive tick. The
-  service-proxy transport (`LAB_OCP_TRANSPORT=proxy`) works on 37 too (it raised `TypeError`).
+  request was invalid: <first problem>", and the job fails on the fourth consecutive tick (a 2xx
+  reply the client cannot read is not that: it reads "the server's reply could not be read: ..."
+  and stays "no answer", retried). The service-proxy transport (`LAB_OCP_TRANSPORT=proxy`) works
+  on 37 too (it raised `TypeError`).
   The lock moves to kubernetes 37 (with pydantic 2.14) and a test sends every body the lab builds
   through the installed client's own validation.
 - **The controller never sends its Kubernetes API calls to the egress proxy.** With

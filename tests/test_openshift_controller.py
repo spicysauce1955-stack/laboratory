@@ -20,6 +20,7 @@ from typing import Any
 
 import pytest
 from fakes.fake_kube import FakeKube
+from pydantic import StrictStr, validate_call
 
 from lab.models import JobState
 from lab.openshift import kube as kube_mod
@@ -2313,7 +2314,7 @@ def test_a_passing_create_refusal_keeps_retrying_with_a_reason(
 def _validation_error() -> Exception:
     """A call the client refuses before sending it, as kubernetes 37 does: a pydantic
     ``ValidationError`` (two problems, like the live one: limits and requests)."""
-    from pydantic import BaseModel, StrictStr, ValidationError
+    from pydantic import BaseModel, ValidationError
 
     class Resources(BaseModel):
         limits: dict[str, StrictStr]
@@ -2384,6 +2385,95 @@ def test_kube_error_never_reads_the_network_as_invalid() -> None:
     for exc in cases:
         err = kube_mod.kube_error(exc)
         assert err.invalid is False and err.status is None, repr(exc)
+
+
+def _raised_deserializing(exc: BaseException) -> BaseException:
+    """``exc`` as raised inside the client's reply parsing: a ``deserialize`` frame of
+    ``kubernetes.client.api_client`` on its traceback (where 36 and 37 both build a reply's
+    models), without needing the client installed."""
+    where: dict[str, Any] = {"__name__": "kubernetes.client.api_client"}
+    exec("def deserialize(e):\n    raise e\n", where)  # noqa: S102 — a frame in that module
+    try:
+        where["deserialize"](exc)
+    except BaseException as e:  # noqa: BLE001
+        return e
+    raise AssertionError("not raised")
+
+
+def _reply_model_error() -> Exception:
+    """kubernetes 37 failing to read a 2xx reply: a ``ValidationError`` titled by the model."""
+    from pydantic import BaseModel, ValidationError
+
+    class V1JobList(BaseModel):
+        items: list[dict[str, Any]]
+
+    try:
+        V1JobList.model_validate({"kind": "JobList"})
+    except ValidationError as e:
+        return e
+    raise AssertionError("the model accepted a list without items")
+
+
+class BatchV1Api:
+    """Stands in for the generated API class: kubernetes 37 validates each method's arguments
+    with ``validate_call``, so a refusal is titled ``BatchV1Api.create_namespaced_job``."""
+
+    @validate_call
+    def create_namespaced_job(self, limits: dict[str, StrictStr]) -> None: ...
+
+
+def _refused_argument_error() -> Exception:
+    """kubernetes 37 refusing a call's arguments: a ``ValidationError`` titled by the method."""
+    from pydantic import ValidationError
+
+    try:
+        BatchV1Api().create_namespaced_job(limits={"nvidia.com/gpu": 1})  # type: ignore[dict-item]
+    except ValidationError as e:
+        return e
+    raise AssertionError("the method accepted an int quantity")
+
+
+def test_kube_error_reads_a_reply_it_cannot_parse_as_no_answer_not_invalid() -> None:
+    """M1: a 2xx reply the client cannot read (a ``JobList`` its models reject, an intermediary's
+    ``200 text/html``) is not a verdict on the request: no answer, said as such -- never "the
+    request was invalid", which would name the wrong cause (and count toward failing a job)."""
+    reply = kube_mod.kube_error(_raised_deserializing(_reply_model_error()))
+    assert reply.invalid is False and reply.status is None
+    assert reply.message == f"{kube_mod.REPLY_UNREADABLE}: V1JobList: items: Field required"
+    assert str(reply) == reply.message
+    # kubernetes 36: a model's own check, raised while building the reply's models.
+    old = kube_mod.kube_error(_raised_deserializing(
+        ValueError("Invalid value for `items`, must not be `None`")))
+    assert old.invalid is False
+    assert old.message == (f"{kube_mod.REPLY_UNREADABLE}: "
+                           "Invalid value for `items`, must not be `None`")
+    # A refusal of the call's arguments stays one, even if it somehow surfaced while parsing;
+    # and a model-titled error with no reply being read is not called a reply on a guess.
+    for refused in (_raised_deserializing(_refused_argument_error()), _refused_argument_error(),
+                    _reply_model_error(), ValueError("Invalid value for `name`")):
+        err = kube_mod.kube_error(refused)
+        assert err.invalid is True and not err.message.startswith(kube_mod.REPLY_UNREADABLE)
+    assert kube_mod.kube_error(_refused_argument_error()).message == (
+        "limits.`nvidia.com/gpu`: Input should be a valid string")
+
+
+def test_a_cancel_mark_keeps_the_verdict_of_the_error_it_wraps() -> None:
+    """M4: ``CancelMarkError`` copied the status and message of its cause but dropped
+    ``invalid`` (and the reason), so a client-refused mark read as a status-less "no answer" in
+    ``lab reconcile``'s report."""
+    refused = kube_mod.CancelMarkError("patch", _validation_error())
+    assert refused.invalid is True and refused.status is None and refused.verb == "patch"
+    assert str(refused) == ("the request was invalid: patch of ConfigMap lab-cancel failed: "
+                            "limits.`nvidia.com/gpu`: Input should be a valid string (and 1 more)")
+
+    class Forbidden(Exception):
+        status, reason, body = 403, "Forbidden", json.dumps({"message": "configmaps is forbidden"})
+
+    denied = kube_mod.CancelMarkError("create", Forbidden())
+    assert denied.invalid is False and denied.status == 403 and denied.reason == "Forbidden"
+    assert str(denied) == "HTTP 403: create of ConfigMap lab-cancel failed: configmaps is forbidden"
+    unread = kube_mod.CancelMarkError("patch", _raised_deserializing(_reply_model_error()))
+    assert unread.invalid is False and kube_mod.REPLY_UNREADABLE in str(unread)
 
 
 def test_a_request_the_client_refuses_fails_the_job_saying_why(w: World) -> None:

@@ -4,7 +4,8 @@ This is the only module that touches the ``kubernetes`` client, and it imports i
 function bodies**, so everything else (and this module) imports without the ``openshift`` extra.
 The controller sees plain values (:class:`KJob`, :class:`KPod`) and one exception type
 (:class:`KubeError`, carrying the HTTP status, or ``None`` for "no answer" -- or, ``invalid``, for
-a request the client refused to send). Tests use an in-memory implementation
+a request the client refused to send; a reply the client could not read is no answer, said so).
+Tests use an in-memory implementation
 (``tests/fakes/fake_kube.py``); ``tests/conftest.py`` refuses :func:`real_kube_ops` and
 :func:`api_client`, so no test reaches a real cluster by omission.
 
@@ -16,6 +17,7 @@ tested with stand-ins.
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, Literal, NamedTuple, Protocol
@@ -43,8 +45,10 @@ CANCEL_CONFIGMAP = "lab-cancel"
 class KubeError(Exception):
     """An API call failed. ``status`` is the HTTP status, ``None`` when there was none: no
     answer -- or, with ``invalid``, a request the client itself refused to send (kubernetes >= 37
-    validates every call's arguments first), which no retry will change. ``reason`` is the HTTP
-    reason phrase when there was one (``Forbidden``)."""
+    validates every call's arguments first), which no retry will change. A 2xx reply the client
+    could not read is no answer too, never ``invalid``: its message starts with
+    :data:`REPLY_UNREADABLE`. ``reason`` is the HTTP reason phrase when there was one
+    (``Forbidden``)."""
 
     def __init__(self, status: int | None, message: str, *, reason: str = "",
                  invalid: bool = False) -> None:
@@ -64,7 +68,8 @@ class CancelMarkError(KubeError):
     def __init__(self, verb: str, cause: BaseException) -> None:
         mapped = kube_error(cause)
         super().__init__(mapped.status,
-                         f"{verb} of ConfigMap {CANCEL_CONFIGMAP} failed: {mapped.message}")
+                         f"{verb} of ConfigMap {CANCEL_CONFIGMAP} failed: {mapped.message}",
+                         reason=mapped.reason, invalid=mapped.invalid)
         self.verb = verb
         self.cause = cause
 
@@ -232,15 +237,57 @@ def _chain(exc: BaseException) -> list[BaseException]:
     return out
 
 
+#: How a 2xx reply the client could not read is worded (M1): no answer, not a refusal.
+REPLY_UNREADABLE = "the server's reply could not be read"
+#: A pydantic ``ValidationError``'s title when kubernetes >= 37 validated a call's arguments
+#: (``BatchV1Api.create_namespaced_job``); a reply's model is titled by its class (``V1JobList``).
+_API_METHOD = re.compile(r"[A-Za-z0-9_]+Api\.[A-Za-z0-9_]+")
+
+
+def _validation_title(exc: BaseException) -> str | None:
+    """A pydantic ``ValidationError``'s ``title`` (what was validated); ``None`` for anything
+    else."""
+    title = getattr(exc, "title", None)
+    return title if isinstance(title, str) and callable(getattr(exc, "errors", None)) else None
+
+
+def _deserializing(exc: BaseException) -> bool:
+    """Whether ``exc`` was raised while the client was turning a reply into its models: a
+    ``deserialize`` frame of ``kubernetes.client.api_client`` on its traceback. Both 36 and 37
+    deserialize there, and only once an answer has arrived."""
+    tb = exc.__traceback__
+    while tb is not None:
+        frame = tb.tb_frame
+        if (frame.f_globals.get("__name__") == "kubernetes.client.api_client"
+                and "deserialize" in frame.f_code.co_name):
+            return True
+        tb = tb.tb_next
+    return False
+
+
+def reply_unreadable(exc: BaseException) -> bool:
+    """Whether a ``TypeError``/``ValueError`` is the client failing to *read* an answer -- a 2xx
+    reply that does not fit its model (a type drift, an intermediary's ``200 text/html``) -- not
+    refusing a request (M1). It must have been raised while deserializing a reply
+    (:func:`_deserializing`); a pydantic error (kubernetes >= 37) must also be titled by a model,
+    never by an API method, which is how 37 titles an argument it refuses. Without that evidence
+    it is not called a reply: a refusal read as "no answer" is retried forever (F13)."""
+    if not isinstance(exc, (TypeError, ValueError)) or not _deserializing(exc):
+        return False
+    title = _validation_title(exc)
+    return title is None or _API_METHOD.fullmatch(title) is None
+
+
 def refused_by_client(exc: BaseException) -> bool:
     """Whether the client refused to send the request at all: kubernetes >= 37 validates every
-    call's arguments (a pydantic ``ValidationError``, which is a ``ValueError``), and a
-    ``TypeError``/``ValueError`` of the client's own code (an argument it cannot take) is the
-    same verdict. Never anything of -- or raised while handling -- the network stack or an API
-    answer (an ``OSError``, a module of :data:`_NOT_THE_REQUEST`, anything carrying an HTTP
-    ``status``, the client's answer-less ``status=0`` included): urllib3 has ``ValueError``
-    subclasses of its own, and those are "no answer"."""
-    if not isinstance(exc, (TypeError, ValueError)):
+    call's arguments (a pydantic ``ValidationError``, which is a ``ValueError``, titled by the API
+    method), and a ``TypeError``/``ValueError`` of the client's own code (an argument it cannot
+    take) is the same verdict. Never a reply it could not read (:func:`reply_unreadable`), nor
+    anything of -- or raised while handling -- the network stack or an API answer (an
+    ``OSError``, a module of :data:`_NOT_THE_REQUEST`, anything carrying an HTTP ``status``, the
+    client's answer-less ``status=0`` included): urllib3 has ``ValueError`` subclasses of its own,
+    and those are "no answer"."""
+    if not isinstance(exc, (TypeError, ValueError)) or reply_unreadable(exc):
         return False
     for e in _chain(exc):
         if isinstance(e, OSError) or getattr(e, "status", None) is not None:
@@ -275,11 +322,17 @@ def _refusal_text(exc: BaseException) -> str:
 def kube_error(exc: BaseException) -> KubeError:
     """Any client exception -> :class:`KubeError`: the HTTP status when there was one;
     ``invalid`` when the client refused to send the request (:func:`refused_by_client` --
-    definitive, never "no answer"); else no answer."""
+    definitive, never "no answer"); a reply it could not read (:func:`reply_unreadable`) is no
+    answer, worded :data:`REPLY_UNREADABLE` with the model and the first problem; else no
+    answer."""
     if isinstance(exc, KubeError):
         return exc
     if refused_by_client(exc):
         return KubeError(None, _refusal_text(exc)[:500], invalid=True)
+    if reply_unreadable(exc):
+        title = _validation_title(exc)
+        what = f"{title}: {_refusal_text(exc)}" if title else _refusal_text(exc)
+        return KubeError(None, f"{REPLY_UNREADABLE}: {what}"[:500])
     status = getattr(exc, "status", None)
     code = status if isinstance(status, int) and status > 0 else None
     raw_reason = getattr(exc, "reason", None)
