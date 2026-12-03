@@ -2364,6 +2364,8 @@ def openshift_controller(
         controller, server = admin.build_controller(namespace, kube=_ocp_real_kube(namespace))
     except LabError as e:
         _emit({"error": str(e)})
+        # ...and as one plain line, last: the pod log's tail is what `lab openshift setup` shows.
+        typer.echo(f"lab-controller: {e}", err=True)
         _fail(2, e)
     run_forever(controller, server)
 

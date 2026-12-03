@@ -70,6 +70,15 @@ replica.
   results, logs and checkpoint stay), and so is a code bundle whose spec never arrived (a submit
   that died midway) once it is a day old. On an *elastic* class (EFS) free space reads about
   8 EiB, so the `storage_full` guard never triggers; watch usage yourself and run `lab openshift gc`.
+  **The volume must be writable by the pod's UID/GID 0.** OpenShift runs the controller and every
+  job pod as a random UID whose group is 0, so an NFS export (or a pre-made directory) owned by
+  another user and closed to group 0 refuses it. The controller checks before it installs
+  anything and, if it cannot write, stops with one line as the last of its log -- `cannot write
+  to /lab-data (Permission denied): the RWX volume must be writable by the pod's UID/GID 0 ...
+  (uid <n>, gid 0)` -- and crash-loops; `lab openshift setup` shows that line under
+  `controller_problem` (see *When the controller does not come up*). Fix the export's ownership
+  or mode (writable by group 0, e.g. `chgrp 0` and `chmod g+rwX` on its root), or pick a class
+  whose provisioner makes each volume writable by the pod, then re-run setup.
 - **`--lab-wheel PATH`** ships a locally built wheel (at most 900 KiB) to the controller as a
   ConfigMap: for unreleased lab code and clusters without GitHub egress. It covers the
   controller's install only; jobs install the lab from your project's lock (see *Quotas and

@@ -395,6 +395,40 @@ CONFIG_HASH_ANNOTATION = "laboratory/config-sha256"
 WHEEL_MOUNT = "/lab-wheel"
 WHEEL_CONFIGMAP = "lab-wheel"
 
+#: Why a controller that cannot write to its volume stops, and what to do (F18). On OpenShift the
+#: pod runs as a random UID with GID 0, which an NFS export owned by someone else refuses: the
+#: controller then crash-loops, and ``lab openshift setup`` shows this as its log's last line.
+UNWRITABLE_HINT = ("the RWX volume must be writable by the pod's UID/GID 0 — see the guide's "
+                   "storage section")
+
+
+def unwritable_message(path: str, why: str) -> str:
+    """``cannot write to <path> (<why>): <hint>`` -- the one line both checks print."""
+    return f"cannot write to {path} ({why}): {UNWRITABLE_HINT}"
+
+
+def write_check(path: str) -> str:
+    """A POSIX ``sh`` snippet that exits 1 unless ``path`` is writable, printing the system's own
+    error and then :func:`unwritable_message` (with the pod's uid/gid) on stderr.
+
+    The controller's command runs it first: ``uv tool install`` writes its cache and tools to the
+    volume before the controller's own check (:func:`lab.openshift.admin.require_writable`)
+    could run, and would fail with uv's words for it. ``why`` is the error's last ``: ``-part
+    (``Permission denied``). ``path`` must need no shell quoting (the mount path is ours).
+
+    It goes into a container ``command``, which Kubernetes expands first: ``$$`` becomes ``$``
+    and ``$(NAME)`` an env var's value -- so no ``$$`` here, and every ``$(`` is a command
+    substitution whose text is no env var's name."""
+    if not re.fullmatch(r"[A-Za-z0-9/._-]+", path):
+        raise ValueError(f"not a plain path: {path!r}")
+    line = unwritable_message(path, "${why:-unknown error}")
+    return (
+        f'probe="{path}/.lab-write-probe"; '
+        f'if ! err=$( {{ : > "$probe" && rm -f "$probe"; }} 2>&1 ); then '
+        "printf '%s\\n' \"$err\" >&2; why=${err##*: }; "
+        f'echo "{line} (uid $(id -u 2>/dev/null), gid $(id -g 2>/dev/null))" >&2; exit 1; fi'
+    )
+
 
 def namespace_objects(
     settings: OcpSettings,
@@ -441,6 +475,7 @@ def namespace_objects(
         ctrl_env.append({"name": "HTTPS_PROXY", "value": settings.https_proxy})
         ctrl_env.append({"name": "NO_PROXY", "value": NO_PROXY})
     command = (
+        f"{write_check(DATA_MOUNT)}; "
         'uv tool install "$LAB_OCP_LAB_SPEC" && '
         f"exec {DATA_MOUNT}/tools/bin/lab openshift controller --namespace {ns}"
     )

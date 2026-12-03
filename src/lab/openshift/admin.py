@@ -9,6 +9,7 @@ and nowhere else.
 
 from __future__ import annotations
 
+import errno
 import os
 import re
 import secrets
@@ -28,6 +29,7 @@ from lab.openshift.objects import (
     OcpSettings,
     namespace_objects,
     parse_checkpoint_ttl_days,
+    unwritable_message,
 )
 from lab.openshift.schedule import (
     Schedule,
@@ -343,6 +345,24 @@ def show_window(
 # ---------------------------------------------------------------- controller
 
 
+def require_writable(root: Path) -> None:
+    """Refuse to start on a volume this process cannot write (F18): a random OpenShift UID on an
+    NFS export owned by someone else. The controller writes every job's state there, so it would
+    otherwise fail later, on the first job, with a traceback. Raises :class:`LabError` worded by
+    :func:`~lab.openshift.objects.unwritable_message`, plus this process's uid/gid."""
+    probe = root / ".lab-write-probe"
+    try:
+        root.mkdir(parents=True, exist_ok=True)
+        probe.write_bytes(b"")
+        probe.unlink()
+    except OSError as e:
+        name = errno.errorcode.get(e.errno) if e.errno is not None else None
+        why = f"{name}: {e.strerror}" if name and e.strerror else (
+            e.strerror or name or type(e).__name__)
+        raise LabError(f"{unwritable_message(str(root), why)} (uid {os.getuid()}, "
+                       f"gid {os.getgid()})") from None
+
+
 def build_controller(
     namespace: str,
     *,
@@ -352,7 +372,8 @@ def build_controller(
     host: str = "",
 ) -> tuple[Any, Any]:
     """The in-cluster wiring: store on the volume, settings from env, the API server. Refuses
-    to start without ``LAB_OCP_TOKEN``. Returns ``(controller, server)``."""
+    to start without ``LAB_OCP_TOKEN``, or on a volume it cannot write (:func:`require_writable`).
+    Returns ``(controller, server)``."""
     from lab.openshift.controller import Controller
 
     env = os.environ if environ is None else environ
@@ -360,7 +381,9 @@ def build_controller(
     if not token:
         raise LabError("LAB_OCP_TOKEN is not set: the controller will not serve an API without "
                        "a token (it comes from Secret lab-controller-token)")
-    store = VolumeStore(Path(env.get("LAB_OCP_DATA") or "/lab-data"))
+    root = Path(env.get("LAB_OCP_DATA") or "/lab-data")
+    require_writable(root)
+    store = VolumeStore(root)
     # What setup rendered into the Deployment's env: every segment Job is built with it (F17).
     settings = OcpSettings.from_env(namespace, environ=env)
     controller = Controller(store, kube, settings)

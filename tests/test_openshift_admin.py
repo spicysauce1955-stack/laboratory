@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import threading
 import urllib.error
 import urllib.request
@@ -414,6 +415,130 @@ def test_controller_cli_refuses_without_token(monkeypatch: pytest.MonkeyPatch,
     monkeypatch.setattr(cli, "_ocp_real_kube", lambda ns: FakeKube())
     res = CliRunner().invoke(cli.app, ["openshift", "controller", "--namespace", NS])
     assert res.exit_code == 2 and "LAB_OCP_TOKEN" in res.output
+
+
+# ------------------------------------------------------------------ F18: an unwritable volume
+
+UNWRITABLE_HINT = ("the RWX volume must be writable by the pod's UID/GID 0 — see the guide's "
+                   "storage section")
+
+
+def test_controller_refuses_a_volume_it_cannot_write(tmp_path: Path,
+                                                     monkeypatch: pytest.MonkeyPatch) -> None:
+    """F18: a random OpenShift UID on an NFS export owned by someone else. The controller says
+    so in one line (the errno, the remedy, its uid/gid) and exits 2, instead of failing later
+    on its first job with a traceback; the CLI repeats the line last, on stderr (the pod log's
+    tail is what `lab openshift setup` shows)."""
+    import errno
+    import os
+
+    def refused(self: Path, data: bytes) -> int:
+        raise PermissionError(errno.EACCES, "Permission denied", str(self))
+
+    monkeypatch.setattr(Path, "write_bytes", refused)
+    want = (f"cannot write to {tmp_path} (EACCES: Permission denied): {UNWRITABLE_HINT} "
+            f"(uid {os.getuid()}, gid {os.getgid()})")
+    with pytest.raises(LabError) as e:
+        admin.build_controller(NS, kube=FakeKube(),
+                               environ={"LAB_OCP_TOKEN": "tok", "LAB_OCP_DATA": str(tmp_path)})
+    assert str(e.value) == want
+
+    monkeypatch.setenv("LAB_OCP_TOKEN", "tok")
+    monkeypatch.setenv("LAB_OCP_DATA", str(tmp_path))
+    monkeypatch.setattr(cli, "_ocp_real_kube", lambda ns: FakeKube())
+    res = CliRunner().invoke(cli.app, ["openshift", "controller", "--namespace", NS])
+    assert res.exit_code == 2
+    assert res.stderr.strip().splitlines()[-1] == f"lab-controller: {want}"
+    assert json.loads(res.stdout)["error"] == want
+
+
+@pytest.mark.skipif(not hasattr(os, "geteuid") or os.geteuid() == 0,
+                    reason="root writes through a read-only mode")
+def test_controller_refuses_a_read_only_directory(tmp_path: Path) -> None:
+    ro = tmp_path / "ro"
+    ro.mkdir()
+    ro.chmod(0o555)
+    try:
+        with pytest.raises(LabError, match=r"^cannot write to .*/ro \(EACCES: Permission "
+                                           r"denied\): the RWX volume must be writable"):
+            admin.require_writable(ro)
+        admin.require_writable(tmp_path / "fresh" / "dir")  # created, then writable: fine
+        assert not list((tmp_path / "fresh" / "dir").iterdir())  # the probe is gone
+    finally:
+        ro.chmod(0o755)
+
+
+def _controller_command() -> str:
+    from lab.openshift.objects import namespace_objects as objs
+
+    dep = [o for o in objs(settings(), token="t", wrapper_source="w") if o["kind"] == "Deployment"]
+    [container] = dep[0]["spec"]["template"]["spec"]["containers"]
+    assert container["command"][:2] == ["sh", "-c"]
+    return str(container["command"][2])
+
+
+def _k8s_expand(text: str, env: dict[str, str]) -> str:
+    """Kubernetes' expansion of a container command (``third_party/forked/golang/expansion``):
+    ``$$`` -> ``$``; ``$(NAME)`` -> the env var's value when it is one, else left as written."""
+    out, i = [], 0
+    while i < len(text):
+        if text[i] == "$" and i + 1 < len(text):
+            nxt = text[i + 1]
+            if nxt == "$":
+                out.append("$")
+                i += 2
+                continue
+            if nxt == "(":
+                end = text.find(")", i + 2)
+                if end >= 0:
+                    name = text[i + 2:end]
+                    out.append(env[name] if name in env else f"$({name})")
+                    i = end + 1
+                    continue
+            out.append("$")
+            i += 1
+            continue
+        out.append(text[i])
+        i += 1
+    return "".join(out)
+
+
+def test_the_controllers_command_checks_its_volume_before_installing() -> None:
+    """`uv tool install` writes its cache and tools to the volume first, so the controller's own
+    check would never run: the container command checks the volume before anything else, and
+    survives Kubernetes' own `$` expansion of a command unchanged."""
+    from lab.openshift.objects import DATA_MOUNT, write_check
+
+    cmd = _controller_command()
+    assert cmd.startswith(write_check(DATA_MOUNT) + "; uv tool install ")
+    env = {"LAB_OCP_LAB_SPEC": "x", "HOME": "/tmp/home", "UV_CACHE_DIR": "/lab-data/uv-cache"}
+    assert _k8s_expand(cmd, env) == cmd
+
+
+@pytest.mark.skipif(not hasattr(os, "geteuid") or os.geteuid() == 0,
+                    reason="root writes through a read-only mode")
+def test_the_volume_check_says_why_in_one_line_and_exits_1(tmp_path: Path) -> None:
+    """The check itself, run by `sh` against a read-only directory and a writable one."""
+    import subprocess
+
+    from lab.openshift.objects import write_check
+
+    ro = tmp_path / "ro"
+    ro.mkdir()
+    ro.chmod(0o555)
+    try:
+        r = subprocess.run(["sh", "-c", write_check(str(ro)) + "; echo installing"],
+                           capture_output=True, text=True, timeout=30)
+    finally:
+        ro.chmod(0o755)
+    assert r.returncode == 1 and "installing" not in r.stdout
+    *_, last = r.stderr.strip().splitlines()
+    assert last.startswith(f"cannot write to {ro} (Permission denied): {UNWRITABLE_HINT} (uid ")
+    assert "Permission denied" in r.stderr.splitlines()[0]  # the system's own words first
+    ok = subprocess.run(["sh", "-c", write_check(str(tmp_path)) + "; echo installing"],
+                        capture_output=True, text=True, timeout=30)
+    assert (ok.returncode, ok.stdout, ok.stderr) == (0, "installing\n", "")
+    assert list(tmp_path.iterdir()) == [ro]  # no probe left behind
 
 
 # ------------------------------------------------------------------ F17: setup's settings reach the pods

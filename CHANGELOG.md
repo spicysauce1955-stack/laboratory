@@ -166,6 +166,14 @@ with a **BREAKING** entry and an upgrade note.
   `uv sync` of a project pinning the lab via `git+https` needs GitHub egress, an index serving the
   lab's wheel, or the wheel vendored in the project. **Upgrade note:** re-run `lab openshift
   setup` on a cluster set up with a mirror, index or proxy.
+- **A controller that cannot write its volume says so in one line.** A random OpenShift UID on
+  an NFS export owned by someone else made the controller's first write fail inside `uv tool
+  install` (uv's own words) or, past it, with a traceback on its first job. The container command
+  now checks the volume before anything else, and the controller again at start: either prints
+  `cannot write to /lab-data (<error>): the RWX volume must be writable by the pod's UID/GID 0 —
+  see the guide's storage section (uid <n>, gid <g>)` as its last log line and exits non-zero
+  (`lab openshift controller` exits 2 and repeats the line on stderr). **Upgrade note:** the
+  controller's command changed, so re-running `setup` restarts the controller once.
 - **An unreadable schedule no longer makes every job's record a 500** (live). With `lab-schedule`
   edited into something that does not parse (`windows: 25:99-nonsense`), the controller's
   `GET /v1/jobs/{id}` failed on computing `next_window_at`, so `lab status` of every job said "the
