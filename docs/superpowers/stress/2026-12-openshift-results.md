@@ -123,13 +123,28 @@ the harness took 116-127 s a seed at load ~3, about 40 min for all 20. 6 days me
 
 ### Observations (not violations)
 
-1. **A refused delete keeps that job's GPUs out of the cap, for good.** This is by design: "a
-   delete that was not accepted never confirms, even with no pods". The release is `failed`, and a
-   `LabGpuReleaseUnconfirmed` Event is the alarm.
+1. **S-1 (for the researcher): a refused delete keeps that job's GPUs out of the cap until the
+   Job's TTL removes it -- about an hour after the Job finishes, plus one tick.** By design, "a
+   delete that was not accepted never confirms, even with no pods": the release is `failed`, and
+   a `LabGpuReleaseUnconfirmed` Event is the alarm.
+
+   On a real cluster the hold is bounded. Segment Jobs carry `ttlSecondsAfterFinished: 3600`
+   (`src/lab/openshift/objects.py:656`), and the TTL controller, under its own service account,
+   deletes a finished Job within the hour. `_observe` retries a terminal job's release every tick,
+   so the next retry after that gets a 404 with no pods. That reads as `confirmed`,
+   `_record_release` (`src/lab/openshift/controller.py:886-907`) upgrades the entry in place, and
+   the cap slot is freed. The hold is unbounded only if the TTL controller's delete is refused
+   too.
+
+   **The simulated cluster does not model the TTL** (neither `FakeKube` nor `SimKube` expires a
+   Job), so in the soaks a refused job holds its GPUs for the rest of the soak. That premise is
+   more pessimistic than a real cluster, and it is kept on purpose: modelling the TTL is deferred
+   to the S-1 product task, if that task is approved.
 
    The cost is easy to miss. The queue is strict oldest-first with no backfill. Say a model has a
    cap of 2, one GPU is held this way, and the head of that model's queue needs 2 GPUs. Then the
-   head blocks that model's whole queue until an operator acts.
+   head blocks that model's whole queue for up to an hour after the Job finished (for good if the
+   TTL delete is refused too), unless an operator acts.
 
    In the first draft of the long soak the refused job went to `A100=2`. The head was such a job,
    and in the berlin-week soak (checked on seed 1) no other A100 job ever ran: each was cancelled
@@ -160,8 +175,12 @@ the harness took 116-127 s a seed at load ~3, about 40 min for all 20. 6 days me
 
 What one controller tick asks of the volume and the API at 100-2000 jobs, counted at the
 `VolumeStore` and `KubeOps` seams (`CountingStore`, `CountingKube` in `tests/fakes/ocp_sim.py`),
-not slept. Each case has the window open, a GPU cap equal to the active count, `queued` waiting
-jobs and `active` jobs with a segment, and takes the worst of 5 ticks per column. `cpu_s` is
+not slept. **This is the steady-state tick, not the close tick:** no segment is stopped, so it
+has no deletes and no release waits. "API calls" are `KubeOps` method calls, not HTTP requests:
+`pod_issue` is one or two requests, the others one each.
+
+Each case has the window open, a GPU cap equal to the active count, `queued` waiting jobs and
+`active` jobs with a segment, and takes the worst of 5 ticks per column. `cpu_s` is
 `time.process_time` over a tick; peak alloc is `tracemalloc` over 5 more ticks. The jobs are on a
 plain `make_world`, not a `SimCluster`, so the product's own schedule expansion is timed (not the
 sim's cache). `modeled_s` = `cpu_s` + file ops x 0.003 s (EFS-like small file) + API calls x
@@ -193,16 +212,39 @@ Active pods `pending` (a tick calls `pod_issue` for each):
 
 Findings:
 
-1. **No threshold missed.** But a modeled 18.7-19.6 s tick at 2000 jobs is about two thirds of the
-   30 s tick interval, and it is almost all volume latency: file ops are 98 % of `modeled_s`.
-   A tick of that length delays a window-close delete by the same amount (Review Focus 1), on top
-   of the up to one tick of wait that is already there.
+1. **The steady-state tick meets its thresholds; the close tick's delete bound does not hold at
+   scale (S-3, below).** A modeled 18.7-19.6 s tick at 2000 jobs is about two thirds of the 30 s
+   tick interval, and it is almost all volume latency: file ops are 98 % of `modeled_s`.
+
+   **S-3 (for the researcher): the documented close-delete bound leaves out the tick's read
+   phase.** The bound is "a tick (30 s) late, plus up to 20 s of a tick's shared release waits"
+   (the spec's "window close, as enforced", the guide's "The controller", CLAUDE.md, and the stress
+   runner's `P1_LATENESS_S` = 50 s). But a tick reads every unsettled job's `state.json` and
+   `spec.json` (`src/lab/openshift/controller.py:452-486`) before `_decide_and_apply` reaches
+   `_stop` and sends the first close delete. The bound treats that read as free. By this model the
+   read is about 5 s at 500 unsettled jobs and about 19 s at 2000, so the worst-case delete comes
+   about **55 s** (500 jobs) and about **70 s** (2000 jobs) after `close - grace`, against the
+   documented 50 s. A running segment is still over by the close (the wrapper and the Job's
+   deadline stop it), but a pod only the controller can stop -- scheduled and not yet running --
+   gets its whole grace after the delete, so it can outlast the close by that much.
+
+   Options, for the researcher to choose between:
+   - **(a)** correct the spec's and the guide's bound to include the read phase (a tick + the
+     read of every unsettled job + 20 s), and the stress runner's `P1_LATENESS_S` with it;
+   - **(b)** have the controller issue its close-time stops before it reads the queued jobs, so
+     the bound holds as written.
+
+   Nothing has been changed for this yet: `P1_LATENESS_S`, the spec, the guide and CLAUDE.md
+   still state 50 s (ruling R18). A sandbox run with few unsettled jobs will not show the gap: the
+   read phase is about a second at 100 jobs.
+
 2. **File ops scale as 3 per job on the volume**: the `state.json` stat in `job_ids`, then the
    `state.json` and `spec.json` reads (6151 for 2030 jobs), whatever the job's state, queued jobs
    included. The controller needs both files for every job every tick, to decide the cap and the
    queue order. CPU does not matter (0.16 s at 2000 jobs, with the schedule expanded twice and a
    deep copy of each record).
-3. **API calls do not scale with jobs.** A tick makes 3 (the Job list and two ConfigMaps) plus
+3. **API calls do not scale with jobs.** A tick makes 3 `KubeOps` calls (the Job list and two
+   ConfigMaps) plus
    one `pod_issue` per *pending* active segment, not 3: `pod_issue` is asked only when the
    segment's Job is listed as pending, and a running segment costs none. At 30 pending segments
    that is 33 calls, 1 s modeled.

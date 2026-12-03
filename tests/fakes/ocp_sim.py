@@ -809,10 +809,16 @@ FAULT_RATES: dict[str, Any] = {"api_error_rate": 0.05, "lost_create_reply_rate":
                                "stale_record_reads": 2}
 #: Work of a job whose deletes are refused (:func:`soak`'s ``refused``): well inside any slice a
 #: start leaves (>= 600 s before the stop, >= 300 s on a controller clock 300 s slow), since a
-#: refused job that needs a second segment can never resume (its GPUs are never confirmed free).
+#: refused job that needs a second segment cannot resume here (its GPUs are never confirmed free).
 #: Its GPU stays out of its model's cap for the rest of the soak (a delete that was not accepted
 #: never confirms), so it goes to the model with the largest cap: on a cap of 2, a 2-GPU job at
-#: the head of that model's queue (strict oldest-first) would block the whole queue for good.
+#: the head of that model's queue (strict oldest-first) would block the whole queue.
+#: **The sim does not model the Job TTL**, so "for the rest of the soak" is more pessimistic than
+#: a real cluster (S-1): segment Jobs carry ``ttlSecondsAfterFinished: 3600``, the TTL controller
+#: (its own service account) deletes the finished Job, the next per-tick release retry gets a 404
+#: with no pods and upgrades the release to ``confirmed`` in place. There the hold is bounded at
+#: about the TTL (1 h) plus one tick after the Job finishes -- unbounded only if the TTL
+#: controller's delete is refused too. Modelling the TTL is deferred to the S-1 product task.
 REFUSED_WORK_S = 120.0
 _MIX: list[tuple[Kind, float]] = [("cooperative", 0.5), ("uncooperative", 0.12), ("fails", 0.13),
                                   ("oom", 0.13), ("never_schedules", 0.12)]
