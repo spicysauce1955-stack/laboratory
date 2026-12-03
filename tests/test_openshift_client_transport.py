@@ -284,7 +284,7 @@ class Rig:
         self.store = store
         self.kube = kube
         self.api = types.SimpleNamespace(configuration=object())
-        self.schedule_broken = False  # makes the controller answer /v1/schedule with a 500
+        self.schedule_broken = False  # makes the controller's schedule reader raise
 
     def client(self, token: str = TOKEN) -> ControllerClient:
         return ControllerClient(self.api, NS, token,
@@ -479,9 +479,17 @@ def test_controller_answers_map_the_same_over_the_portforward(rig: Rig) -> None:
         c.logs("not-a-job-id", 5)
     assert e400.value.status == 400
 
-    rig.schedule_broken = True
+    rig.schedule_broken = True  # unknown, not a 500 (F19): said in the answer
+    out = c.schedule()
+    assert out["schedule"] is None and "the schedule ConfigMap is unreadable" in \
+        out["schedule_error"]
+
+    def broken() -> list[str]:
+        raise RuntimeError("the volume went away")
+
+    rig.store.job_ids = broken  # type: ignore[method-assign]
     with pytest.raises(ControllerUnavailable, match="HTTP 500"):  # the controller's own 500
-        c.schedule()
+        c.list_jobs()
     assert rig.kube.all_closed()
 
 
