@@ -296,6 +296,33 @@ def _health_error(exc: BaseException) -> str:
     return mask_text(text)[:300]
 
 
+#: The settings rendered as plain pod env into the controller's Deployment and every segment Job
+#: (``UV_DEFAULT_INDEX``/``HTTPS_PROXY`` and their ``LAB_OCP_*`` names): readable by anyone who may
+#: read those objects in the namespace, so never a credential (m2).
+_NO_CREDENTIALS = (("index_url", "LAB_OCP_INDEX_URL"), ("https_proxy", "LAB_OCP_HTTPS_PROXY"))
+
+
+def _has_userinfo(url: str) -> bool:
+    """Whether ``url``'s authority carries ``user@`` or ``user:password@`` (with or without a
+    scheme: a proxy is often written ``user:pw@host:3128``)."""
+    rest = url.split("://", 1)[1] if "://" in url else url
+    return "@" in re.split(r"[/?#]", rest, maxsplit=1)[0]
+
+
+def _refuse_credentials(settings: OcpSettings) -> None:
+    for field, var in _NO_CREDENTIALS:
+        value = getattr(settings, field)
+        if value and _has_userinfo(str(value)):
+            # The value itself is never repeated: it is the secret.
+            raise LabError(
+                f"{var} carries credentials (user@ or user:password@ in the URL): setup renders "
+                "it as plain environment into the controller's Deployment and every job's pod, "
+                "where anyone who can read them in the namespace sees it. Give it a mirror or "
+                "proxy the cluster reaches without credentials, and a job that needs credentials "
+                "its own index through a Secret (--secret-env) -- see the OpenShift guide, "
+                "'Quotas and egress'")
+
+
 def _template_hash(objects: list[dict[str, Any]]) -> str | None:
     for obj in objects:
         if obj["kind"] == "Deployment":
@@ -330,13 +357,15 @@ def setup(
     applied either way: setup is re-runnable.
 
     ``settings`` is what the controller will use too (its Deployment carries them, F17): a value
-    the controller could not use is refused here, before anything is applied.
+    the controller could not use is refused here, before anything is applied -- and so is an
+    index or proxy URL carrying credentials, which would be readable in every pod's spec.
     """
     try:
         parse_checkpoint_ttl_days(settings.checkpoint_ttl_days)
     except ValueError as e:
         raise LabError(f"{e}: unset it, or give the days a finished job's checkpoints stay on "
                        "the volume") from None
+    _refuse_credentials(settings)
     storage_class = _storage_class(api, settings)
     s = settings.model_copy(update={"storage_class": storage_class, "volume_size": size})
     wheel = _read_wheel(lab_wheel) if lab_wheel is not None else None

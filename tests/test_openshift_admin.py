@@ -933,6 +933,55 @@ def test_setup_cli_reads_the_settings_from_the_laptop_and_refuses_a_bad_ttl(
         "LAB_OCP_CHECKPOINT_TTL_DAYS": "14"}
 
 
+#: A credential-shaped secret: never echoed back by setup.
+_PW = "Zq8" * 11
+
+
+@pytest.mark.parametrize("field, var", [("index_url", "LAB_OCP_INDEX_URL"),
+                                        ("https_proxy", "LAB_OCP_HTTPS_PROXY")])
+@pytest.mark.parametrize("value", [
+    f"https://bob:{_PW}@pypi.mirror.invalid/simple/",
+    f"https://{_PW}@pypi.mirror.invalid/simple/",  # a token as the user name
+    f"http://bob:{_PW}@proxy.mirror.invalid:3128",
+    f"bob:{_PW}@proxy.mirror.invalid:3128",  # no scheme
+])
+def test_setup_refuses_credentials_in_the_index_or_the_proxy(field: str, var: str,
+                                                             value: str) -> None:
+    """m2: the index and the proxy are rendered as plain env into the controller's Deployment
+    and every segment Job: a `user:password@` there is readable by anyone who may read pods in
+    the namespace. Setup refuses it before anything is applied, names the variable and the
+    guide's recipe, and never repeats the value."""
+    ops = FakeAdminOps()
+    with pytest.raises(LabError) as err:
+        admin.setup(ops, settings(**{field: value}), size="1Gi")
+    text = str(err.value)
+    assert text.startswith(f"{var} carries credentials (user@ or user:password@ in the URL)")
+    assert "--secret-env" in text and "Quotas and egress" in text
+    assert _PW not in text and "bob" not in text
+    assert ops.objs == {} and ops.log == []
+
+
+def test_an_at_sign_outside_the_host_is_no_credential() -> None:
+    ops = FakeAdminOps()
+    admin.setup(ops, settings(index_url="https://pypi.mirror.invalid/simple/@scope/",
+                              https_proxy=PROXY), size="1Gi")
+    assert deployment_env(ops)["LAB_OCP_INDEX_URL"] == "https://pypi.mirror.invalid/simple/@scope/"
+
+
+def test_setup_cli_refuses_a_credentialed_index_with_exit_2(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    ops = FakeAdminOps()
+    monkeypatch.setattr(cli, "_ocp_target", lambda ns: ("ocp", NS))
+    monkeypatch.setattr(cli, "_ocp_cluster", lambda ctx: "api.cluster.invalid:6443")
+    monkeypatch.setattr(cli, "_ocp_ops", lambda ns, ctx: ops)
+    monkeypatch.setattr(cli, "_ocp_controller_client", lambda ns, ctx: _HealthyClient())
+    monkeypatch.setenv("LAB_OCP_INDEX_URL", f"https://bob:{_PW}@pypi.mirror.invalid/simple/")
+    res = CliRunner().invoke(cli.app, ["openshift", "setup", "--storage-class", "cephfs"])
+    assert res.exit_code == 2
+    assert "LAB_OCP_INDEX_URL carries credentials" in json.loads(res.stdout)["error"]
+    assert _PW not in res.output and ops.objs == {}
+
+
 def test_setup_carries_the_checkpoint_ttl_and_a_rerun_without_it_drops_it() -> None:
     ops = FakeAdminOps()
     admin.setup(ops, settings(checkpoint_ttl_days="14"), size="1Gi")

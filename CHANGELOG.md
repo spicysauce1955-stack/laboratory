@@ -168,6 +168,14 @@ with a **BREAKING** entry and an upgrade note.
   `uv sync` of a project pinning the lab via `git+https` needs GitHub egress, an index serving the
   lab's wheel, or the wheel vendored in the project. **Upgrade note:** re-run `lab openshift
   setup` on a cluster set up with a mirror, index or proxy.
+- **`lab openshift setup` refuses credentials in `LAB_OCP_INDEX_URL` / `LAB_OCP_HTTPS_PROXY`.**
+  Both are rendered as plain environment into the controller's Deployment and, since setup carries
+  them (above), into every segment Job and pod, where anyone who can read those objects in the
+  namespace sees them. A URL with `user@` or `user:password@` is now refused (exit 2, nothing
+  applied, the value never repeated); a job's credentials belong in a Secret passed with
+  `--secret-env` (the guide's *Quotas and egress* has the recipe that works beside setup's index).
+  **Upgrade note:** a namespace set up with such a value keeps it until setup is re-run, and the
+  re-run refuses it: move the credential to a Secret first.
 - **`lab openshift setup` says why the controller is not ready, and exits 5** (F18). It used to
   wait a silent 5 minutes, print `"controller": "not ready"` with one generic line, and exit 0. It
   now watches the controller's pod while it waits (read-only: the Deployment, its pods and their

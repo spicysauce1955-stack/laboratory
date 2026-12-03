@@ -46,7 +46,7 @@ Settings (all optional except as noted; `lab init` scaffolds them into `.env.exa
 | `LAB_OCP_STORAGE_CLASS` | the ReadWriteMany class for `setup` |
 | `LAB_OCP_IMAGE` | job and controller image; default `ghcr.io/astral-sh/uv:python3.12-bookworm` pinned to the digest `sha256:85d4cb1afa769a7338e095b927bee941cf5ec92266c7424b3f6c0f2748567248` (a re-tag upstream changes nothing). Override with any image reference, e.g. a mirror of it or a newer digest (`<registry>/<image>:<tag>@sha256:...`), then re-run `lab openshift setup`: the controller and every job pod use the image setup was given. Not the `-slim` one: projects pin `laboratory` via `git+https`, which needs `git` |
 | `LAB_OCP_LAB_SPEC` | the pip spec the controller installs (default: this lab's own version from GitHub) |
-| `LAB_OCP_INDEX_URL` / `LAB_OCP_HTTPS_PROXY` | package index mirror / egress proxy for the controller and every job pod, for clusters without direct internet; read by `setup` (re-run it after a change). Rendered as plain pod env: no credentials in them (see *Quotas and egress*) |
+| `LAB_OCP_INDEX_URL` / `LAB_OCP_HTTPS_PROXY` | package index mirror / egress proxy for the controller and every job pod, for clusters without direct internet; read by `setup` (re-run it after a change). Rendered as plain pod env: no credentials in them -- `setup` refuses a URL with `user@` or `user:password@` (see *Quotas and egress*) |
 | `LAB_OCP_TRANSPORT` | `portforward` (default) or `proxy`; see below |
 | `LAB_OCP_CHECKPOINT_TTL_DAYS` | days a finished job's checkpoints stay on the volume (default 7; a number from 0 to 3650, or `setup` refuses it -- a controller given another value some other way logs it and keeps 7); read by `setup`, which hands it to the controller |
 

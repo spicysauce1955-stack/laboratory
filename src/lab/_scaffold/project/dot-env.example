@@ -21,7 +21,11 @@ LAB_OCP_CONTEXT=
 LAB_OCP_NAMESPACE=
 LAB_OCP_STORAGE_CLASS=
 # LAB_OCP_IMAGE=
+# Package index mirror and egress proxy for the controller and every job pod. NO credentials in
+# either (no user:password@): they are rendered as plain pod env, and `lab openshift setup`
+# refuses one that carries them -- a job's own credentials go in a Secret (--secret-env).
 # LAB_OCP_INDEX_URL=
+# LAB_OCP_HTTPS_PROXY=
 # How the laptop reaches the controller: portforward (default; needs pods/portforward) or
 # proxy (the API server's service proxy; needs services/proxy and pod-IP reachability).
 # LAB_OCP_TRANSPORT=portforward
