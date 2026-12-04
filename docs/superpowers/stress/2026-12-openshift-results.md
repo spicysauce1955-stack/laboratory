@@ -3,7 +3,8 @@
 These are the results of the stress plan (`docs/superpowers/plans/2026-12-03-openshift-stress-testing.md`).
 
 - **Tier 1**, below, is the simulated cluster. It runs in the test suite.
-- **Tier 2**, the sandbox runs, is added by Task 6.
+- **Tier 2**, below it, is the live runs on the sandbox (Task 6).
+- **Tier 3**, the H100 drill (Task 7), has not run. It waits on the researcher.
 
 ## Tier 1: seeded soaks on the simulated cluster
 
@@ -250,3 +251,161 @@ Findings:
    that is 33 calls, 1 s modeled.
 4. **Memory is not a problem:** 10 MiB at 2000 jobs, about 5 KiB per job.
 
+
+## Tier 2: live runs on the sandbox (Task 6)
+
+**Where.** A Red Hat Developer Sandbox project:
+- no GPUs;
+- a 3-CPU and 80Gi-storage ResourceQuota;
+- one EFS (`efs-sc`) RWX claim of 5Gi.
+
+It is for testing only. Its CPU-only, open-internet setup cannot show GPU, proxy or mirror problems; those are Task 7's job on the H100 cluster.
+
+**How.**
+- Every scenario ran from `scripts/stress/ocp_stress.py` with `--context` pinned and `--manage-schedule`.
+- The runner backed up `lab-schedule` first and put it back exactly afterwards. Every run's `schedule_restored` passed on its first attempt, and the schedule read back unchanged after the last run.
+- Samples are stamped on the cluster's clock. The measured laptop-to-cluster skew was +0.7 to +0.8 s, ± 0.9 s.
+- The controller was deployed from a wheel built at the runner's checkout head. Preflight confirms that (`controller_at_head`) and passed before every block of runs, together with `not_busy`, `schedule_backed_up`, `clock_skew` and `doctor_ok` (10 checks).
+
+| Scenario | Runner | Length | Result |
+|---|---|---|---|
+| S1 queue scale | 401f5f4 | 31 min | P5 PASS, **P6 FAIL** (S-4) |
+| S2 open storm | 401f5f4 | 44 min | ALL PASS |
+| S3 chaos soak #1 | 4edb6c8 | 1 h 33 min | **P1 FAIL as run**: a runner defect, PASS when re-judged; **P5 FAIL** (S-5); the rest PASS |
+| S3 chaos soak #2 | dd84767 | 2 h 50 min | **P5 FAIL** (S-5); the rest PASS, P1 included |
+| S4 laptop concurrency | 4edb6c8 | 30 min | ALL PASS |
+
+S1 and S2 ran with the runner from before the final-review fix wave (ruling R22). Their criteria are the same, except that S2 had no submits criterion yet. S2's P3 saw all 60 jobs, so that criterion would have passed.
+
+### S1: queue scale (300 queued jobs, window closed)
+
+- **Submits:** 300 of 300 accepted, at 44 a minute (8 parallel submitters).
+- **P5 PASS** at 300 queued (ruling R23: the plan states P5 at 500, and S1 queues 300). Tick max and p95 1.21 s, controller RSS 102 MiB, no restarts.
+- **P6 FAIL.**
+  - `lab status` median 3.0 s, max 3.1 s.
+  - `lab list` 0.2 s.
+  - One `lab wait` refresh over all 300 jobs took **252 s**, against a 60 s target. That is finding **S-4**, below.
+- **Calibration of Task 4's model.** The median tick at 300 queued was 0.885 s, which fits `file_op_s` = **0.00088 s**. The planning figure was 0.003, so this EFS is about 3.4x faster than assumed.
+  - Re-modelled with the fit, the steady-state tick is about 0.40 s at 100 jobs, 1.58 s at 500 and 5.66 s at 2000.
+  - That shrinks S-3's read phase to about 1.5 s at 500 jobs and 5.4 s at 2000. The worst-case close delete is then about **51.5 s** and **55 s** against the documented 50 s: still over, by less.
+  - The H100 cluster's volume is not this one. Calibrate it there (Task 7).
+- Cleanup cancelled all 300 jobs, and `lab openshift gc` deleted 300, with none failed.
+
+### S2: open storm (60 CPU jobs at one window open)
+
+ALL PASS.
+- The 3-CPU quota let 3 jobs run; the other 57 segment Jobs were `FailedCreate`.
+- **P1:** no pod at either close, nor in the minute after. Delete lateness was at most 8.2 s.
+- **P5:** during the storm, tick p95 3.41 s and max 4.72 s, RSS 104 MiB, no restarts.
+- **P3:** 60 of 60 jobs in their expected state.
+- **P4:** 33 segments, each with exactly one confirmed release.
+
+### S3 #1: chaos soak (`--soak-hours 3`, 10 jobs)
+
+- Windows were 25 min every 40 min, with a grace of 120 s.
+- The 10 jobs mixed `counter`, `ckpt_speed` (512 MB checkpoints), `ignore_term`, `oom`, `many_metrics` and an exit-1 job.
+- The controller pod was deleted twice, by plan, at +30 min and 20 s before the second `close - grace`.
+- Every job ended on its own after 1 h 33 min, so the soak stopped there. Its third planned deletion, also 20 s before a `close - grace`, never came (see S3 #2).
+
+| Criterion | Result |
+|---|---|
+| S3-submits | PASS: 10 of 10 accepted |
+| P3 | PASS: 10 of 10 jobs in their expected end state. Each resume started at or after the saved step. |
+| all_jobs_finished | PASS: no job left for the cleanup to cancel |
+| P4 | PASS: 19 segments, one confirmed release each |
+| P5 | **FAIL: tick p95 10.36 s vs 10 s.** Max 12.55 s against 30 s, RSS 102.6 MiB and flat, 0 restarts besides our 2. See **S-5**. |
+| P1 | **FAIL as run; PASS re-judged** (below). No pod at either close, nor in the minute after. |
+| schedule_restored | PASS |
+
+**P1, as run.** At the 20:47 close (cutoff 20:45:00), seven segment Jobs were live.
+- **Three had pods.** The controller deleted them at its next tick, 29-30 s after the cutoff: within the 50 s bound.
+- **Four had never had a pod.** The quota had refused their pod creates. Their own `activeDeadlineSeconds` ended them at the cutoff exactly, and the next sample shows them finished.
+  - The controller deleted those Job objects 120 s later. That is by design: a segment that is over with no readable record is kept for `RECORD_GRACE_S` (120 s) as the pod-log fallback. `_stop` skips it ("finished: nothing holds a GPU").
+  - A finished Job creates no pods, so they held nothing.
+  - The runner measured those deletes as 120.2 s late.
+
+The second close came 20 s after a planned controller deletion, so its delete lateness was excused. It was measured anyway, at 22.8 s.
+
+**Runner fix (ruling R30, dd84767).** A segment seen finished with no pod of it holding, before any delete, is now reported under `ended_on_own`. Its delete is still measured, but not judged: the controller's delete bound is for segments that hold something.
+- The same false FAIL would have hit the H100 drill. A GPU pod still `Pending` at `close - grace` is ended by its Job's deadline, and its Job is kept for the record grace.
+- Re-judged from S3 #1's own samples with the fixed criterion, P1 **passes**: the worst judged delete is 29.0 s. Six segments are `ended_on_own`, at 0.2 s and 2.2 s.
+
+### S3 #2: chaos soak (`--soak-hours 6`, 20 jobs)
+
+Ruling R31 re-ran S3 at the plan's full size, with the P1-fixed runner, because S3 #1 ended before its second deletion near a cutoff.
+- Windows were again 25 min every 40 min, with a grace of 120 s. The 20 jobs used S3 #1's mix.
+- The controller pod was deleted 4 times, by plan: at +32 min, 20 s before the `close - grace` of the 23:34 and 00:14 closes, and once mid-window at 01:03.
+  - **Two deletions landed 20 s before a cutoff**: the case S3 #1 covered only once.
+- Every job ended on its own after 2 h 50 min, so the soak stopped there, well inside its 02:15 hard stop. It saw 4 closes.
+
+| Criterion | Result |
+|---|---|
+| S3-submits | PASS: 20 of 20 accepted |
+| P3 | PASS: 20 of 20 jobs in their expected end state. Each resume started at or after the saved step. |
+| all_jobs_finished | PASS: no job left for the cleanup to cancel |
+| P4 | PASS: 50 segments, one confirmed release each |
+| P1 | PASS: no pod at any of the 4 closes, nor in the minute after. The worst judged delete was 32.0 s, against 50 s. |
+| P5 | **FAIL: tick p95 11.11 s vs 10 s.** Max 24.9 s against 30 s, peak RSS 102.0 MiB, 0 unplanned restarts (4 planned). See **S-5**. |
+| schedule_restored | PASS |
+
+**P1 in detail.**
+- **22:54 (judged).** All 10 live segments had ended on their own by the cutoff.
+  - Seven had never had a pod (quota-refused). Their deadlines ended them at the cutoff, and the controller deleted their Jobs 132 s later, after the record grace.
+  - That is R30's case: the runner from before the fix would have failed P1 here again.
+- **00:54 (judged).** The controller deleted the 2 segments that had not ended on their own 22.0 s and 32.0 s after the cutoff. The second delete waited behind the first's 10 s release wait.
+- **23:34 and 00:14 (excused).** Both came 20 s after a planned controller deletion, so their delete lateness was measured but not judged.
+  - At 00:14 the replacement controller had been up for under a minute. It still deleted the 2 segments that had not ended on their own 22.0 s and 32.0 s after the cutoff: inside the 50 s bound.
+  - At 23:34 all 3 live segments had ended on their own.
+  - Segments that ended on their own were deleted after the record grace, up to 144 s after the cutoff.
+
+**Cleanup.** `lab openshift gc` deleted all 20 jobs. The 3 jobs it reported as unfetched are S4's: they were cancelled before producing anything, and gc keeps unfetched jobs by rule.
+
+### S4: laptop concurrency
+
+ALL PASS.
+
+- **Submits:** 32 parallel submits, all 32 accepted.
+- **Waits:** 4 concurrent `lab wait --interval 5` processes ran over all 32 jobs.
+- **Tunnels broken:** the controller pod was deleted 3 min in, with all 4 waits still running.
+  - lab's port-forward lives inside the `lab` process itself, so there is no separate local tunnel process to kill, as the plan suggested.
+  - Deleting the pod at the far end of every open tunnel is how S4 breaks them.
+- **Waits agree:** every wait rode through the deletion and reported the same state for all 32 jobs.
+- **Exit codes:** each wait exited 1, the contract's code for "not all terminal when `--timeout` expired".
+  - The waits' 20-minute timeout ran out with 5 of 32 jobs still to run: the 3-CPU quota gives about 1.5 jobs a minute, setup included.
+  - So S4 exercised the timeout exit, not the all-terminal exit 0. S3's own `lab wait` did exit 0.
+  - Each refresh over 32 jobs costs about 27 s (S-4), so `--interval 5` polls about every 30 s in practice.
+- **Cleanup:** 5 jobs cancelled. `lab openshift gc` deleted 29. It left 3 with nothing fetched, by its rule that it deletes only fetched jobs.
+
+### Findings for the researcher (Tier 2)
+
+These are in addition to S-1 and S-3 above.
+
+**S-4: a `lab wait` refresh costs about 0.84 s per OpenShift job** (252 s at 300 jobs; P6's target is 60 s).
+- Cause: the client's `PortForwardTransport` opens one tunnel per request (`src/lab/openshift/client.py`), and `lab wait` reads each OpenShift job's status separately.
+- The controller already serves a bulk read, `list_jobs` (`GET v1/jobs`).
+- Options:
+  - **(a)** resolve every OpenShift job in a refresh with one `list_jobs` call (recommended);
+  - **(b)** reuse one tunnel per refresh (the transport deliberately avoids reuse today);
+  - **(c)** document the per-job cost and require `--interval` to exceed it.
+- Nothing is changed.
+
+**S-5: two bounded per-tick budgets put S3's tick p95 just over P5's 10 s** (10.36 s in S3 #1, 11.11 s in S3 #2).
+- Beyond its reads and decisions, a tick can spend time in two documented, bounded budgets:
+  - **Removing finished jobs' workspaces** (`venv/` and `code/`): at most `WORKSPACE_BUDGET_S` (10 s) a tick. This runs after the tick's decisions, so no stop waits behind it.
+    - Deleting a venv on this EFS took about 30 s. So each finished job costs about three 10 s ticks, and jobs that end together queue up into longer runs.
+  - **First-release waits:** up to `release_wait_s` (10 s) per release, within a shared 20 s budget per tick (M6).
+- **The cleanup is the main cause.**
+  - In S3 #2, 57 of the 60 sampled ticks of 10 s or more came within 3 minutes after a job ended. Only 26 of the 264 ticks under 3 s did.
+  - The clearest case is 00:54:10 to 00:56:40, after two jobs ended at 00:53:52. There was no segment Job or pod at all, so no release could wait, yet six ticks in a row took 10.2 s and the next took 7.2 s.
+  - S3 #1 shows the same pattern. 24 of its 32 ticks of 7 s or more came within 3 minutes after a job ended. Six more formed a run after four jobs ended within 3 minutes.
+- **The release waits show at close ticks.** S3 #2's maximum, 24.9 s, was the tick at the 00:52 cutoff: two close stops, each waiting its 10 s. S3 #1's other two slow ticks were close ticks too.
+- **Method.** The controller's tick log shows only ticks that act, and `slow_tick` only above 15 s, so cleanup-only ticks never appear in it. These attributions come from the samples and the jobs' end times.
+- **Stops and the 30 s limit.** The median tick was 0.37 s in S3 #2.
+  - Neither budget delays a stop in the tick that runs it.
+  - Together, though, they can take a tick past 30 s: 20 s of release waits plus 10 s of cleanup, plus the reads. The next tick then starts late, which adds one more term to S-3's bound.
+  - S3 #2's worst tick was 24.9 s.
+- Options:
+  - **(a)** have `/healthz` report the time each tick spent in the two budgets (an additive field), and judge P5's p95 net of it (recommended: both budgets are bounded and documented, and P5's threshold was meant for the tick's own work);
+  - **(b)** move workspace removal off the tick, into its own thread, so the tick holds only reads, decisions and release waits. This costs a second writer on the store;
+  - **(c)** change nothing in the controller, and set P5's p95 threshold to 10 s + `WORKSPACE_BUDGET_S`.
+- Nothing is changed (ruling R10: a threshold miss is a finding).
