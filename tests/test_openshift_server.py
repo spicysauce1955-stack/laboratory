@@ -1225,6 +1225,32 @@ def test_list_jobs_reports_each_active_segments_fixed_close(rig: Rig) -> None:
     assert rows[JID2]["active_close_at"] is None
 
 
+def test_list_jobs_with_records_carries_each_jobs_own_record(rig: Rig) -> None:
+    """S-4: `lab wait` reads every job of a refresh from one listing. With ``records=1`` each
+    row carries exactly what ``GET /v1/jobs/{id}`` answers for that job (the record plus the
+    controller's facts: free space, next window, tick health); without it the rows are the
+    summary they always were. A record that cannot be read leaves its job out of the listing,
+    for the job's own read to report as it does."""
+    accept(rig, JID)
+    accept(rig, JID2)
+    close = datetime(2026, 12, 3, 8, 0, tzinfo=UTC)
+    rig.store.write_record(rig.store.record(JID).model_copy(update={
+        "state": JobState.running, "segments": 1, "active_job": "lab-x-s1",
+        "active_close_at": close, "started_at": NOW}))
+    rows = {r["job_id"]: r for r in rig.get("/v1/jobs?records=1").json()}
+    assert set(rows) == {JID, JID2}
+    for jid in (JID, JID2):
+        own = rig.get(f"/v1/jobs/{jid}").json()
+        assert rows[jid]["record"] == own
+        assert own["job_id"] == jid and "controller_last_tick_at" in own
+    assert rows[JID]["record"]["state"] == "running" and rows[JID]["state"] == "running"
+    assert rows[JID]["active_close_at"] == close.isoformat()  # the summary is still there
+    assert all("record" not in r for r in rig.get("/v1/jobs").json())
+    assert rig.get("/v1/jobs?records=1", token=None).status == 401
+    (rig.store.job_dir(JID2) / "state.json").write_text("{not json")
+    assert [r["job_id"] for r in rig.get("/v1/jobs?records=1").json()] == [JID]
+
+
 def test_healthz_names_a_ca_bundle_configmap_gone_since_setup(tmp_path: Path) -> None:
     """m-5: additive, and only when it is missing -- the body is unchanged otherwise."""
     clock, ticked, ca = [NOW], [NOW], [None]

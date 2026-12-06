@@ -35,7 +35,7 @@ from lab._util import (
     pid_alive,
     tail_last_line,
 )
-from lab.backends.base import Backend
+from lab.backends.base import Backend, BulkStatus
 from lab.backends.local import LocalBackend
 from lab.manifest import (
     capture_diff,
@@ -1849,7 +1849,9 @@ class Lab:
             )
         return cached
 
-    def _resolve_manifest(self, job_id: str, *, refresh: bool = False) -> tuple[JobManifest, bool]:
+    def _resolve_manifest(
+        self, job_id: str, *, refresh: bool = False, record: dict[str, Any] | None = None
+    ) -> tuple[JobManifest, bool]:
         """A job's manifest from the local store, or failing that from the scheduler queue's
         mirror. Returns ``(manifest, mirrored)``.
 
@@ -1877,7 +1879,9 @@ class Lab:
 
         The refresh goes through :meth:`_backend_for`, i.e. the provisioner named by the manifest
         that was just read — never blindly ``self.backend``, which for a multi-id wait is whatever
-        the *first* id happened to use.
+        the *first* id happened to use. ``record``, when the wait already read the job's record in
+        bulk (:meth:`_bulk_records`), is handed to that backend's ``status_from`` instead of
+        letting ``status`` read it again: the same refresh, minus the round trip.
 
         Raises :class:`FileNotFoundError` — the store's own, unchanged — when neither place has
         the job. ``read_mirrored`` answering ``None`` (a partial/version-skewed mirrored manifest,
@@ -1901,9 +1905,44 @@ class Lab:
                 raise
             return mirrored, True
         if refresh:
-            self._backend_for(m.backend.provisioner).status(job_id)
+            backend = self._backend_for(m.backend.provisioner)
+            if record is not None and isinstance(backend, BulkStatus):
+                backend.status_from(job_id, record)
+            else:
+                backend.status(job_id)
             m = self.manifest(job_id)  # re-read: status may have just finalized/torn down the job
         return m, False
+
+    def _bulk_records(self, job_ids: Iterable[str]) -> dict[str, dict[str, Any]]:
+        """The backend records of one :meth:`wait` refresh's jobs that their own backend can read
+        in bulk (:class:`~lab.backends.base.BulkStatus`: the OpenShift backend's one records
+        listing per cluster, S-4), for :meth:`_resolve_manifest` to apply job by job instead of
+        reading each again.
+
+        Only jobs in this machine's own ``runs/``, non-terminal there, are offered -- each to
+        the backend its manifest names (:meth:`_backend_for`, never ``self.backend`` blindly) --
+        so a mirrored job never reaches a backend here, exactly as in :meth:`_resolve_manifest`.
+        A job without a record here, or every job when a backend raises, is refreshed through its
+        own ``status`` read as before."""
+        by_backend: dict[str, list[JobManifest]] = {}
+        for j in job_ids:
+            try:
+                m = self.manifest(j)
+            except Exception:  # noqa: BLE001 — not local, or unreadable: resolved as before
+                continue
+            if m.status not in _TERMINAL_STATES:
+                by_backend.setdefault(m.backend.provisioner, []).append(m)
+        out: dict[str, dict[str, Any]] = {}
+        for provisioner, ms in by_backend.items():
+            try:
+                backend = self._backend_for(provisioner)
+                if isinstance(backend, BulkStatus):
+                    offered = {m.job_id for m in ms}
+                    got = backend.bulk_records(ms)
+                    out.update((j, r) for j, r in got.items() if j in offered)
+            except Exception as e:  # noqa: BLE001 — each job is read on its own
+                events.note("wait.bulk_records_failed", provisioner=provisioner, error=str(e))
+        return out
 
     def _resolve_manifests(self, job_ids: Iterable[str]) -> tuple[list[JobManifest], list[str]]:
         """:meth:`_resolve_manifest` over several jobs, without refreshing: ``(manifests, ids
@@ -3229,7 +3268,9 @@ class Lab:
         agent need not poll (FR-G1). Uses cheap status reads (FR-G2); one
         :meth:`_resolve_manifest` per job per poll, which reads the local store for a job this
         machine supervises and the scheduler's queue mirror for a **scheduler-launched
-        (deferred)** one — so this works for jobs of any backend, launched from anywhere.
+        (deferred)** one — so this works for jobs of any backend, launched from anywhere. A
+        backend that can read many jobs in one round trip (OpenShift, :meth:`_bulk_records`)
+        reads them once a poll, and each job's refresh applies its record from that read.
 
         ``on_terminal`` fires once per job on its first observed terminal transition (errors are
         logged, never fatal). ``fail_fast`` returns immediately when any job reaches
@@ -3272,12 +3313,16 @@ class Lab:
             still_pending: list[str] = []
             tripwire = False
             resolved = from_mirror = 0
+            # S-4: a backend that can read many jobs at once (OpenShift: one records listing per
+            # cluster) reads them here; each is still refreshed in its turn below, from that
+            # record instead of a read of its own. A job without one is read as before.
+            records = self._bulk_records(pending)
             for j in pending:
                 # One resolve per job per poll: `.status` off the manifest this returns is the
                 # same state `self.status(j)` reports (it re-reads after the backend's own
                 # finalizing write), so the extra manifest read the callback used to make is gone.
                 try:
-                    m, mirrored = self._resolve_manifest(j, refresh=True)
+                    m, mirrored = self._resolve_manifest(j, refresh=True, record=records.get(j))
                 except (OcpAuthError, OcpContextError) as e:
                     # An `oc login` token expiring mid-wait (Review Focus #5) -- or a kubeconfig
                     # that no longer reaches the job's cluster (final2 M3: it used to escape as a

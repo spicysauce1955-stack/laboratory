@@ -386,6 +386,19 @@ with a **BREAKING** entry and an upgrade note.
   it is missing a waiting segment's `waiting_reason`, the controller's log, `/healthz`'s additive
   `ca_bundle_missing` and `lab doctor`'s `ocp_controller` warning all say `LAB_OCP_CA_BUNDLE_CONFIGMAP
   <name> is missing`.
+- **`lab wait` reads each cluster's OpenShift jobs in one request a refresh** (stress S-4). A
+  refresh read every job's record over its own port-forward: 252 s for one refresh over 300 jobs,
+  against the 60 s target. The controller's `GET /v1/jobs` gains `?records=1` (each row also
+  carries exactly what `GET /v1/jobs/<id>` returns for that job; the default listing is
+  unchanged), and each refresh makes one such listing per cluster the jobs were submitted to, then
+  refreshes every job, in the same order as before, from its record through the same code as a
+  status read: state, GPU releases, `waiting_reason`, the failing-ticks warning, and the finish
+  (outputs first, then the terminal status). The summary, `--done-file` and manifests are what
+  per-job reads give. Read job by job as before: a job missing from the listing; every job of a
+  cluster whose listing fails (said once per 10 minutes; not listed again for a minute) or whose
+  controller predates `records=1` (said, with the fix: re-run `lab openshift setup`); a cluster
+  with a single job to read. An expired login is left to each job's read, as before. `lab status`
+  is unchanged.
 
 ## v0.13.0 — 2026-11-19
 

@@ -382,6 +382,15 @@ no checkpoint after 2 windows" rather than starting from zero forever.
 time x its GPUs: from the start of its container (its setup included) to its end. Time a segment
 waited for quota, scheduling or its image is not in it.
 
+**A `lab wait` refresh reads each cluster's jobs in one request** (`GET /v1/jobs?records=1`,
+which carries every job's full record) instead of one request -- one port-forward, about 0.84 s --
+per job (300 jobs took 252 s). Each job is then refreshed from its record exactly as `lab status`
+refreshes it, so the wait's summary, `--done-file` and the jobs' manifests are what per-job reads
+give. A job is read on its own, as before, when it is missing from the listing, when it is the
+only job of its cluster in the wait, or when the listing fails or the controller is older than
+this lab (said once per 10 minutes; re-run `lab openshift setup` to update an old controller). An
+expired login is reported by each job's own read.
+
 `waiting_reason` says why a `running` job has no running pod yet, summarised from the cluster's
 message (at most 300 characters, the useful part first): a quota refusal reads `exceeded quota
 compute: requests.nvidia.com/gpu requested 2, used 3/4`; an unschedulable pod, the scheduler's

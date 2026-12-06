@@ -232,7 +232,12 @@ agent-usable **MCP** interface + a CLI, live observability, and cost-bounded aut
   — it's what finalizes a job whose supervisor died silently, and it is dispatched per job through
   `Lab._backend_for(<that manifest>.backend.provisioner)`, never through `ids[0]`'s backend (a
   mixed `wait <deferred_skypilot> <local>` would otherwise tear down a cluster that never existed
-  and raise a false exit 3). Three cost-of-being-wrong rules follow from the mirror being a
+  and raise a false exit 3). A backend that reads in bulk (`BulkStatus`: OpenShift's one
+  `list_jobs?records=1` per cluster a refresh, S-4 -- 300 per-job reads took 252 s) hands
+  `Lab._bulk_records` each job's record up front; the resolve still refreshes each job in its
+  turn, applying that record through `status_from` (the same code as `status`, minus its read). A
+  job missing from the listing, a failed listing or an older controller falls back to `status`.
+  Three cost-of-being-wrong rules follow from the mirror being a
   network read on a 60s tick: a mirror read that **fails mid-poll is "no news yet"**, never an
   exception (the caller's `--timeout` is the only bound — an exception here surfaces as exit 1,
   i.e. indistinguishable from a real timeout, after hours of waiting); the teardown settle spans
