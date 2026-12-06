@@ -577,8 +577,12 @@ job pod use, and changing them means re-running setup.
 
 **A job's `uv run` uses the same dependency groups as the setup sync.** The segment's command runs
 with `UV_NO_DEFAULT_GROUPS=1`, so dev-group packages are not installed for it (they are excluded
-by the setup sync too). A job that needs one moves it to the project's dependencies, or sets
-`UV_NO_DEFAULT_GROUPS=0` in its env.
+by the setup sync too). The sharpest case: a project that has `laboratory` only in a dependency
+group gets `ImportError` for `lab.*` inside a GPU window -- move it to the project's
+dependencies. A job that needs another dev-group package moves it too, or asks for the groups in
+its command, since an OpenShift job's env carries only `LAB_SEED`/`LAB_RUN_ID` and `lab submit`
+has no `--env`: `-c 'UV_NO_DEFAULT_GROUPS=0 uv run ...'` (uv reads the variable as a boolean, so
+`0` turns it off) or `-c 'uv run --group dev ...'`.
 
 **A job installs from the URLs in its `uv.lock`, not from `LAB_OCP_INDEX_URL`.** Each segment runs
 `uv sync --frozen --no-default-groups`, and a frozen sync downloads every package from the URL the

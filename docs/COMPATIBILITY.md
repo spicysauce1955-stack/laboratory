@@ -180,7 +180,9 @@ upgrade note.
   warns when every such slot is in use.
   `GET /v1/jobs` items also carry `active_close_at` (the close a running segment was started
   for), and `lab openshift window set` reports `segments_past_new_close` (`null` when the
-  controller cannot be asked).
+  controller cannot be asked). With `GET /v1/jobs?records=1` each row also carries `record`,
+  identical to `GET /v1/jobs/{id}`; an older controller ignores the parameter, and `lab wait`
+  then reads job by job.
   `lab reconcile` gains `openshift_leftovers` (finished segment Jobs with no live pod; cleaned by
   `--apply`, listed in its confirmation, never a dry-run exit 3): `openshift_orphans` now means a
   Job with a Pending/Running pod, pods that cannot be listed, or a Job not finished yet.

@@ -23,8 +23,13 @@ with a **BREAKING** entry and an upgrade note.
 - **OpenShift: a job's `uv run` agrees with the setup sync's dependency groups (S-8).** The
   segment's command now runs with `UV_NO_DEFAULT_GROUPS=1` (unless the job's env sets it), so it no
   longer uninstalls and reinstalls the dev group the setup sync excluded on every segment.
-  Behaviour change: dev-group packages are not available to a job's `uv run`; move one to the
-  project's dependencies or set `UV_NO_DEFAULT_GROUPS=0` in the job's env.
+  Behaviour change: dev-group packages are not available to a job's `uv run`. The sharpest case:
+  a project that has `laboratory` only in a dependency group used to get `lab.*` through that
+  per-segment reinstall, and now hits `ImportError` inside a GPU window -- move it to the
+  project's dependencies. For any other dev-group package, move it too, or ask for the groups in
+  the job command (an OpenShift job's env carries only `LAB_SEED`/`LAB_RUN_ID`, and `lab submit`
+  has no `--env`): `-c 'UV_NO_DEFAULT_GROUPS=0 uv run ...'` (uv reads the variable as a boolean)
+  or `-c 'uv run --group dev ...'`.
 
 ### Added
 
