@@ -540,6 +540,11 @@ reachable set `LAB_OCP_IMAGE` (a mirror), `LAB_OCP_INDEX_URL` / `LAB_OCP_HTTPS_P
 `lab openshift setup`: the image, index and proxy given at setup are what the controller and every
 job pod use, and changing them means re-running setup.
 
+**A job's `uv run` uses the same dependency groups as the setup sync.** The segment's command runs
+with `UV_NO_DEFAULT_GROUPS=1`, so dev-group packages are not installed for it (they are excluded
+by the setup sync too). A job that needs one moves it to the project's dependencies, or sets
+`UV_NO_DEFAULT_GROUPS=0` in its env.
+
 **A job installs from the URLs in its `uv.lock`, not from `LAB_OCP_INDEX_URL`.** Each segment runs
 `uv sync --frozen --no-default-groups`, and a frozen sync downloads every package from the URL the
 lock recorded. Measured (uv 0.11, empty cache, `UV_DEFAULT_INDEX` set to a mirror): a project

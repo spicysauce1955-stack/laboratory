@@ -18,6 +18,14 @@ with a **BREAKING** entry and an upgrade note.
 - Teardown and spend logic keys on `has_paid_teardown` / `is_unbilled`: an OpenShift job is never
   flagged `teardown_unconfirmed` and is not counted as a paid machine.
 
+### Changed
+
+- **OpenShift: a job's `uv run` agrees with the setup sync's dependency groups (S-8).** The
+  segment's command now runs with `UV_NO_DEFAULT_GROUPS=1` (unless the job's env sets it), so it no
+  longer uninstalls and reinstalls the dev group the setup sync excluded on every segment.
+  Behaviour change: dev-group packages are not available to a job's `uv run`; move one to the
+  project's dependencies or set `UV_NO_DEFAULT_GROUPS=0` in the job's env.
+
 ### Added
 
 - **OpenShift GPU-window backend** (`--backend openshift`, `pip install "laboratory[openshift]"`):

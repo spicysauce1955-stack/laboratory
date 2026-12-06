@@ -492,6 +492,9 @@ class _Segment:
         env["LAB_RESUME"] = "1" if resume else "0"
         # A block-buffered Python loses its last lines to the SIGKILL at a window close.
         env.setdefault("PYTHONUNBUFFERED", "1")
+        # The setup sync excluded the default groups; a job's `uv run` must agree, or it
+        # uninstalls and reinstalls them every segment. The job's own env wins.
+        env.setdefault("UV_NO_DEFAULT_GROUPS", "1")
         return env
 
     # --- supervision --------------------------------------------------------------------------
