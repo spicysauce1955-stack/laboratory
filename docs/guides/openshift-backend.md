@@ -299,6 +299,11 @@ uv run lab sweep   --backend openshift ...   # same flags; every shard is its ow
   once on stderr) and a CPU-only job's for 1 CPU and 2 GiB. `ocp_quota` checks what the pod will
   really ask for and fails a submit that exceeds a quota's hard limit (pass a smaller
   `--cpus`/`--memory`).
+- **Small GPU nodes and quota-bound namespaces.** The default request (4 CPUs and 16 GiB per
+  GPU, requests = limits) must fit on a node and in the namespace's quota. On a small GPU node or
+  a tight quota pass `--cpus`/`--memory` sized to fit. A pod that cannot be scheduled stays
+  `Pending` and **holds its place under the GPU cap** while it waits; the scheduler's reason is in
+  `lab status`'s `waiting_reason`.
 - **`/dev/shm` is memory-backed and as large as the pod's memory limit** (the container
   runtime's default is 64 MiB, on which torch DDP's NCCL and a `DataLoader` with workers die).
   What the job keeps in it counts against `--memory`: a job that fills it is OOM-killed like

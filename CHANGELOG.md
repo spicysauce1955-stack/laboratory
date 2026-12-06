@@ -53,9 +53,7 @@ with a **BREAKING** entry and an upgrade note.
 
 - **`lab openshift window set`, `window show` and `gc` report a refused API call, not a
   traceback.** A `KubeError` (RBAC, a quota, an admission hook) is the structured error `setup`
-  already gives: `{"error": ...}` on stdout, one `error:` line on stderr, exit 2. A controller
-  client the cluster refuses to build (no right to read its token Secret) no longer fails `window
-  set`/`show`: as with an unreachable controller, the ConfigMap is written or shown without it.
+  already gives: `{"error": ...}` on stdout, one `error:` line on stderr, exit 2.
 - **`lab openshift setup` re-run keeps an existing claim under a storage quota.** Quota admission
   runs before the AlreadyExists check, so creating the existing `lab-data` claim (or a token
   Secret under a `count/secrets` quota) answered 403, not 409, and setup died with a traceback
