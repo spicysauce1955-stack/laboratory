@@ -491,14 +491,12 @@ It stands in for the H100 cluster only where the two behave alike. It cannot sho
 
 **S-7: a GPU pod that cannot fit stays `Pending` and holds its cap slot.**
 - With no `--cpus`/`--memory`, a GPU job's pod requests 4 CPUs and 16Gi per GPU (requests = limits). On this node only 3.92 CPUs were free, so H5's first pod stayed `Pending` ("Insufficient cpu") from submit to the close.
-- Lab's check for a segment the cluster can never run (four ticks) does not fire, because the capacity could in principle free up.
-- Meanwhile the controller counted the GPU as in use (P2 saw L4 = 1 the whole time). Under strict oldest-first with no backfill, one such job blocks every younger job of that model.
+- Lab's check for a segment the cluster can never run does not fire, because the capacity could in principle free up. Meanwhile the job holds its place under the cap (P2 saw L4 = 1 the whole time), and under strict oldest-first with no backfill it blocks every younger job of that model.
 - On the H100 cluster the same thing follows from a namespace CPU or memory quota, or from teammates' pods filling a node's CPUs while its GPUs are free.
+- **What lab already does** (corrected after this write-up first went in): the controller puts the scheduler's message in the job's `waiting_reason`, which `lab status` shows, and `lab submit` prints the default request on stderr with how to change it.
 - Options:
-  - **(a)** document it: on small or quota-bound nodes, pass `--cpus`/`--memory`. The stress runner gained `--gpu-cpus`/`--gpu-memory` for its GPU drills (ruling R35);
-  - **(b)** have the controller surface a pod that stays `Pending` for "Insufficient <resource>" past N ticks in the job's status (`last_log_line`), without failing it (recommended, with (a));
-  - **(c)** fail such a segment after N ticks, as for a segment that can never run. This risks failing jobs that would have started minutes later.
-- Nothing is changed in lab.
+  - **(a)** document it in the guide: on small or quota-bound nodes, pass `--cpus`/`--memory` (taken). The stress runner gained `--gpu-cpus`/`--gpu-memory` for its GPU drills (ruling R35);
+  - **(b)** fail such a segment after N ticks, as for a segment that can never run. This risks failing jobs that would have started minutes later.
 
 **S-8: every segment of a project with a dev group uninstalls and reinstalls it.**
 - A segment's setup runs `uv sync --frozen --no-default-groups` (the wrapper), which removes the dev group. The job's own `uv run ...` then syncs the default groups and installs it again.
