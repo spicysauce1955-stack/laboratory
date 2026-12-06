@@ -50,8 +50,9 @@ with a **BREAKING** entry and an upgrade note.
   or not), and a `tick_failed` line now carries the failed tick's `duration_s`.
 - **`/healthz` reports the bounded per-tick budgets (S-5):** `last_tick_workspace_s` (seconds the
   last tick spent removing finished jobs' workspaces, at most 10 s) and `last_tick_release_wait_s`
-  (seconds in first-release waits, at most 20 s shared) -- additive, 3 decimals, `null` before the
-  first tick -- and `max_tick_net_s`, the most a tick took net of both since the pod started
+  (seconds slept waiting for first-released pods to go, at most 20 s shared; the DELETEs and pod
+  listings are the tick's own work, not in it) -- additive, 3 decimals, `null` before the first
+  tick -- and `max_tick_net_s`, the most a tick took net of both since the pod started
   (in memory, like `max_tick_duration_s`). The `slow_tick` log line carries the first two as
   `workspace_s` / `release_wait_s`. The stress runner's P5 judges the tick net of both (an older controller without the fields is
   judged gross) and reports gross and net.

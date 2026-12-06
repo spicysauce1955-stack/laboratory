@@ -3971,6 +3971,39 @@ def test_tick_stats_report_the_time_spent_in_the_bounded_budgets(tmp_path: Path)
     assert stats["last_tick_duration_s"] == 20.0
 
 
+def test_release_wait_time_counts_only_the_waiting(tmp_path: Path) -> None:
+    """``last_tick_release_wait_s`` is netted out of a tick as a bounded budget (at most 20 s a
+    tick), so it counts only the sleeps spent waiting for released pods to go: the DELETE and
+    each pod listing are the tick's own work, and a tick of many retries (each a DELETE and a
+    listing, none waiting) must not hide them in the budget."""
+    clock = [0.0]
+
+    def sleep(sec: float) -> None:
+        clock[0] += sec
+
+    class SlowKube(FakeKube):
+        def delete_job(self, name: str) -> None:
+            clock[0] += 1.5
+            super().delete_job(name)
+
+        def pods_for(self, job_name: str) -> list[KPod]:
+            clock[0] += 0.5
+            return super().pods_for(job_name)
+
+    kube = SlowKube(configmaps={"lab-schedule": sched_cm(caps="H100=4"), "lab-cancel": {}})
+    w = make_world(tmp_path, kube, release_wait_s=10.0, release_poll_s=5.0,
+                   monotonic=lambda: clock[0], sleep=sleep)
+    submit(w.store)
+    w.tick(OPEN)
+    name = seg_name(JID, 1)
+    w.kube.set_phase(name, "running")
+    w.kube.linger(name)
+    w.tick(STOP_AT)  # DELETE 1.5 s; poll 0.5, sleep 5, poll 0.5, sleep 4 (to the 10 s), poll 0.5
+    assert w.c.tick_stats()["last_tick_release_wait_s"] == 9.0
+    w.tick(STOP_AT + timedelta(seconds=30))  # a retry: a DELETE and a poll, no waiting
+    assert w.c.tick_stats()["last_tick_release_wait_s"] == 0.0
+
+
 def test_tick_stats_report_workspace_removal_time(tmp_path: Path) -> None:
     clock = [0.0]
     w = make_world(tmp_path, monotonic=lambda: clock[0])

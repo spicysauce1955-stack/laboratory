@@ -444,7 +444,8 @@ class Controller:
         self.last_tick_duration_s: float | None = None
         self.max_tick_duration_s: float = 0.0
         # Seconds the last tick spent in the two bounded budgets (S-5): finished workspaces'
-        # removal and first-release waits. None before the first tick; reset when one begins.
+        # removal and first-release waits (the sleeps only: never the DELETEs or pod listings).
+        # None before the first tick; reset when one begins.
         self.max_tick_net_s: float = 0.0
         self.last_tick_workspace_s: float | None = None
         self.last_tick_release_wait_s: float | None = None
@@ -993,12 +994,20 @@ class Controller:
         # A release cut short reads `unknown` inside its grace and is retried next tick.
         wait = min(self.release_wait_s, t.release_wait_left) if first else 0.0
         began = self.monotonic()
+
+        def waiting(seconds: float) -> None:
+            # What /healthz reports as the budget's time is only this waiting: the DELETE and
+            # the pod listings are the tick's own work (and a retry, which never waits, makes
+            # them too), so they stay in the tick a stress run judges net of the budget.
+            before = self.monotonic()
+            self.sleep(seconds)
+            self._tick_release_wait_s += max(0.0, self.monotonic() - before)
+
         res = release_detailed(self.kube, name, wait_s=max(0.0, wait),
-                               poll_s=self.release_poll_s, clock=self.monotonic,
-                               sleep=self.sleep)
-        spent = max(0.0, self.monotonic() - began)
-        t.release_wait_left -= spent
-        self._tick_release_wait_s += spent
+                               poll_s=self.release_poll_s, clock=self.monotonic, sleep=waiting)
+        # The budget itself is charged the whole call, so the close's last delete stays within
+        # it (M6) however slow the API is.
+        t.release_wait_left -= max(0.0, self.monotonic() - began)
         if res.outcome == "confirmed":
             if self._record_release(rec, segment, name, res, t):
                 t.out.released.append(name)  # once: a retry while the record is awaited is quiet
