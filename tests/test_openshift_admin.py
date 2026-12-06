@@ -2308,17 +2308,22 @@ def test_operator_commands_turn_a_kube_error_into_one_stderr_line(
     ["openshift", "window", "set", "20:00-08:00", "--tz", "UTC", "--gpus", "H100=4"],
     ["openshift", "window", "show"],
 ], ids=["window-set", "window-show"])
-def test_window_commands_work_without_a_controller_client_the_cluster_refuses(
+def test_window_commands_work_without_a_controller_client_that_cannot_authenticate(
         monkeypatch: pytest.MonkeyPatch, argv: list[str]) -> None:
     """The controller is optional to `window set`/`show` (the ConfigMap is the truth): a client
-    the cluster refuses to build (no right to read its token Secret) is no controller, as an
-    unreachable one already was -- not a failed command."""
+    that cannot authenticate (production raises `OcpAuthError` when it cannot read the token
+    Secret) is no controller, as an unreachable one already was -- not a failed command."""
+    from lab.openshift.client import OcpAuthError
+
+    def _unauthenticated(ns: str, ctx: str | None) -> Any:
+        raise OcpAuthError("cannot read the controller token Secret; run `oc login`")
+
     ops = FakeAdminOps()
     admin.set_window(ops, NS, ranges="20:00-08:00", tz="UTC", gpus="H100=4", now=lambda: NOW)
     monkeypatch.setattr(cli, "_ocp_target", lambda ns: ("ocp", NS))
     monkeypatch.setattr(cli, "_ocp_cluster", lambda ctx: HOST)
     monkeypatch.setattr(cli, "_ocp_ops", lambda ns, ctx: ops)
-    monkeypatch.setattr(cli, "_ocp_controller_client", _refusing_client)
+    monkeypatch.setattr(cli, "_ocp_controller_client", _unauthenticated)
     res = CliRunner().invoke(cli.app, argv)
     assert res.exit_code == 0, res.output
     out = json.loads(res.stdout)

@@ -299,6 +299,11 @@ uv run lab sweep   --backend openshift ...   # same flags; every shard is its ow
   once on stderr) and a CPU-only job's for 1 CPU and 2 GiB. `ocp_quota` checks what the pod will
   really ask for and fails a submit that exceeds a quota's hard limit (pass a smaller
   `--cpus`/`--memory`).
+- **Small GPU nodes and quota-bound namespaces.** The default request (4 CPUs and 16 GiB per
+  GPU, requests = limits) must fit on a node and in the namespace's quota. On a small GPU node or
+  a tight quota pass `--cpus`/`--memory` sized to fit. A pod that cannot be scheduled stays
+  `Pending` and **holds its place under the GPU cap** while it waits; the scheduler's reason is in
+  `lab status`'s `waiting_reason`.
 - **`/dev/shm` is memory-backed and as large as the pod's memory limit** (the container
   runtime's default is 64 MiB, on which torch DDP's NCCL and a `DataLoader` with workers die).
   What the job keeps in it counts against `--memory`: a job that fills it is OOM-killed like
@@ -548,6 +553,11 @@ Pods need the image registry, PyPI and (for a `git+https` pin) GitHub. Where the
 reachable set `LAB_OCP_IMAGE` (a mirror), `LAB_OCP_INDEX_URL` / `LAB_OCP_HTTPS_PROXY` before
 `lab openshift setup`: the image, index and proxy given at setup are what the controller and every
 job pod use, and changing them means re-running setup.
+
+**A job's `uv run` uses the same dependency groups as the setup sync.** The segment's command runs
+with `UV_NO_DEFAULT_GROUPS=1`, so dev-group packages are not installed for it (they are excluded
+by the setup sync too). A job that needs one moves it to the project's dependencies, or sets
+`UV_NO_DEFAULT_GROUPS=0` in its env.
 
 **A job installs from the URLs in its `uv.lock`, not from `LAB_OCP_INDEX_URL`.** Each segment runs
 `uv sync --frozen --no-default-groups`, and a frozen sync downloads every package from the URL the
