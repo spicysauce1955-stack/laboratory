@@ -1592,6 +1592,85 @@ def gpu_submits(world: "FakeWorld") -> list[list[str]]:
     return [c for c, _ in world.calls if c[4:5] == ["submit"]]
 
 
+class UvLogWorld(SubmitStampWorld):
+    """`lab logs` answers with ``uv_lines`` ahead of the entrypoint's lines."""
+
+    uv_lines = ""
+
+    def lab(self, args: list[str]) -> Any:
+        res = super().lab(args)
+        if args[0] == "logs":
+            return ocp_stress.Result(0, self.uv_lines + res.out)
+        return res
+
+
+def h2_run(tmp_path: Path, uv_lines: str) -> dict[str, Any]:
+    clock = Clock()
+    project(tmp_path, torch=True)
+    world = UvLogWorld(clock, schedule=SCHEDULE, window=drill_window({"H100": 1}))
+    world.uv_lines = uv_lines
+    run_main(["--context", "ctx", "--out", str(tmp_path), "h2-cold-start"], world, clock)
+    summary = json.loads((tmp_path / "h2-cold-start" / "summary.json").read_text())
+    return {c["id"]: c for c in summary["criteria"]}
+
+
+def test_h2_cold_job_that_fetched_torch_is_cold(tmp_path: Path) -> None:
+    for i, lines in enumerate(("Downloading torch (800.0MiB)\nInstalled 5 packages in 2s\n",
+                               "Prepared 5 packages in 41s\nInstalled 5 packages in 2s\n")):
+        crit = h2_run(tmp_path / str(i), lines)
+        assert crit["H2-cold"]["measured"]["cache"] == "cold" and crit["H2-cold"]["pass"]
+
+
+def test_h2_cold_job_that_only_installed_is_not_a_cold_start(
+        tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    crit = h2_run(tmp_path, "Using CPython 3.11\nInstalled 5 packages in 3ms\n")
+    assert crit["H2-cold"]["measured"]["cache"] == "warm" and not crit["H2-cold"]["pass"]
+    assert crit["H2-warm"]["pass"] and crit["H2-warm"]["measured"]["cache"] == "warm"
+    err = capsys.readouterr().err
+    assert "H2-cold is not a cold start" in err and "uv cache clean" in err
+    assert "rerun h2-cold-start" in err
+
+
+def test_h2_cold_job_without_uv_lines_is_unknown_and_passes(
+        tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    crit = h2_run(tmp_path, "")
+    assert crit["H2-cold"]["measured"]["cache"] == "unknown" and crit["H2-cold"]["pass"]
+    assert "not a cold start" not in capsys.readouterr().err
+
+
+def test_setup_minutes_ignores_a_warm_cold_number(tmp_path: Path) -> None:
+    clock = Clock()
+    project(tmp_path, torch=True)
+    h2 = tmp_path / "h2-cold-start"
+    h2.mkdir()
+
+    def minutes(cold: dict[str, Any]) -> tuple[tuple[float, float], str]:
+        (h2 / "summary.json").write_text(json.dumps({"criteria": [
+            {"id": "H2-cold", "pass": True, "measured": cold},
+            {"id": "H2-warm", "pass": True, "measured": {"to_first_line_s": 85.0}}]}))
+        cx = make_cx(tmp_path, FakeWorld(clock, schedule=SCHEDULE, window=drill_window({})),
+                     clock, "h4-ddp")
+        return ocp_stress.setup_minutes(cx)
+
+    got, src = minutes({"to_first_line_s": 300.0, "cache": "warm"})
+    assert got == (ocp_stress.SETUP_FIRST_MIN, ocp_stress.SETUP_RESUME_MIN)
+    assert src.startswith("planning default")
+    assert minutes({"to_first_line_s": 300.0})[0] == (5.0, 1.5)
+    assert minutes({"to_first_line_s": 300.0, "cache": "cold"})[0] == (5.0, 1.5)
+
+
+def test_h3_gpu_flags_size_each_job_pod(tmp_path: Path) -> None:
+    clock = Clock()
+    project(tmp_path, torch=True)
+    world = FakeWorld(clock, schedule=SCHEDULE, window=drill_window({"H100": 1}))
+    run_main(["--context", "ctx", "--out", str(tmp_path), "--gpu-model", "H100", "--cap", "1",
+              "--gpu-cpus", "3", "--gpu-memory", "12", "h3-close-drill"], world, clock)
+    subs = gpu_submits(world)
+    assert len(subs) == 2
+    for sub in subs:
+        assert sub[sub.index("--cpus") + 1] == "3" and sub[sub.index("--memory") + 1] == "12"
+
+
 def test_h5_gpu_flags_size_the_pod_per_gpu(tmp_path: Path) -> None:
     clock = Clock()
     project(tmp_path, torch=True)

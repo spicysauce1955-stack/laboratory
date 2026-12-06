@@ -2094,8 +2094,8 @@ def drill_budget(name: str, grace_s: int, cap: int = 0,
 def setup_minutes(cx: Ctx) -> tuple[tuple[float, float], str]:
     """The (first, resumed) segment setup minutes a GPU drill's budget counts, and where they
     came from: --setup-min; else H2's measured cold and warm starts (DIR/h2-cold-start, rounded
-    up to 0.1 min; a CPU pod's, and from submit, so they include a controller tick); else the
-    planning SETUP_FIRST_MIN/SETUP_RESUME_MIN."""
+    up to 0.1 min; a CPU pod's, and from submit, so they include a controller tick; not a cold
+    number H2 itself marked ``cache: warm``); else the planning SETUP_FIRST_MIN/SETUP_RESUME_MIN."""
     if cx.args.setup_min is not None:
         first, resume = cx.args.setup_min
         return (float(first), float(resume)), "--setup-min"
@@ -2107,6 +2107,8 @@ def setup_minutes(cx: Ctx) -> tuple[tuple[float, float], str]:
         crit = {c.get("id"): c for c in json.loads(path.read_text()).get("criteria") or []}
         cold, warm = (float(crit[k]["measured"]["to_first_line_s"])
                       for k in ("H2-cold", "H2-warm"))
+        if crit["H2-cold"]["measured"].get("cache") == "warm":
+            cold = warm = math.nan  # not a cold start: it would understate every first segment
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         cold = warm = math.nan
     if not (math.isfinite(cold) and math.isfinite(warm) and cold > 0 and warm > 0):
@@ -2187,6 +2189,19 @@ def h1_ckpt(cx: Ctx) -> int:
 
 _BOOT = re.compile(r"gpu_train boot wall=([\d.]+)")
 _TORCH = re.compile(r"gpu_train torch imported in ([\d.]+) s")
+#: uv's own stderr, which the segment wrapper merges into the job's log (stderr=STDOUT, teed to
+#: logs.txt). A fetch into the cache prints ``Downloading torch`` (progress) and/or ``Prepared N
+#: package(s) in Xms``; an install from a warm cache prints only ``Installed N package(s)``.
+_UV_FETCHED = re.compile(r"Download(?:ing|ed) torch|Prepared \d+ packages?")
+_UV_INSTALLED = re.compile(r"Installed \d+ packages?")
+
+
+def uv_cache_state(text: str) -> str:
+    """``cold`` if the log shows uv fetching torch into the cache, ``warm`` if it shows an
+    install and no fetch, else ``unknown`` (no uv lines)."""
+    if _UV_FETCHED.search(text):
+        return "cold"
+    return "warm" if _UV_INSTALLED.search(text) else "unknown"
 
 
 def h2_cold_start(cx: Ctx) -> int:
@@ -2207,11 +2222,19 @@ def h2_cold_start(cx: Ctx) -> int:
             text = logs(cx, s.job)
             boot, imp = _BOOT.search(text), _TORCH.search(text)
             got[label] = {"to_first_line_s": round(float(boot[1]) - ref.timestamp(), 1)
-                          if boot else None, "torch_import_s": float(imp[1]) if imp else None}
+                          if boot else None, "torch_import_s": float(imp[1]) if imp else None,
+                          "cache": uv_cache_state(text)}
+    if (got.get("cold") or {}).get("cache") == "warm":
+        say("H2-cold is not a cold start: uv found torch already in the cache. Clear the lab "
+            "volume's uv cache (e.g. `uv cache clean` in the controller pod, whose UV_CACHE_DIR "
+            "is the volume's cache), then rerun h2-cold-start")
     cx.notes["reference"] = "submit accepted, window already open (includes a controller tick)"
-    return cx.finish([criterion(f"H2-{k}", (got.get(k) or {}).get("to_first_line_s") is not None,
-                                got.get(k), "reported (comes out of every window's useful time)")
-                      for k in ("cold", "warm")])
+    return cx.finish([
+        criterion("H2-cold", (got.get("cold") or {}).get("to_first_line_s") is not None
+                  and (got.get("cold") or {}).get("cache") != "warm", got.get("cold"),
+                  "reported, and from a cold uv cache (cache is not 'warm'; 'unknown' passes)"),
+        criterion("H2-warm", (got.get("warm") or {}).get("to_first_line_s") is not None,
+                  got.get("warm"), "reported (comes out of every window's useful time)")])
 
 
 #: Checkpoints every 60 s of training (and at the stop), never per N steps: an H100 does 200 steps
