@@ -183,6 +183,144 @@ def test_unconfirmed_release_emits_event(w: World) -> None:
     assert len(w.kube.events) == 1
 
 
+# ------------------------------------------------------------------------------ S-1: refused delete
+
+#: What a let-go segment's release detail says (S-1).
+GPUS_FREE = "no pod pending or running, so its GPUs are free"
+
+
+def _queue_behind(w: World) -> str:
+    """JID (4 GPUs: all of the H100 cap) running since OPEN, JID2 (4 GPUs) queued behind it."""
+    submit(w.store, gpus=4)
+    name = w.start_running()
+    submit(w.store, JID2, gpus=4, minutes=5)
+    w.tick(OPEN + timedelta(minutes=1))
+    assert w.rec(JID2).paused_reason == "gpu_cap"
+    return name
+
+
+def test_a_refused_delete_of_a_finished_job_with_no_live_pod_frees_its_cap_slot(
+    w: World,
+) -> None:
+    """S-1: a segment Job whose delete is refused never confirms its release, so it held its
+    model's cap until the Job's TTL removed it -- an hour, for good if the TTL's delete is
+    refused too -- and under strict oldest-first it held the model's whole queue. A finished Job
+    makes no pod and its Completed pod holds no GPU: the segment is let go as after a confirmed
+    release and the queue moves on that very tick, while the release stays ``failed`` (the Job
+    object lingers, the delete permission is broken: that is what the alarm is for)."""
+    name = _queue_behind(w)
+    w.kube.fail_delete(name, 403, 'jobs.batch "x" is forbidden')
+    at = OPEN + timedelta(hours=1)
+    s = w.end_segment(JID, 1, "finished", at=at, started=OPEN, exit_code=0)
+    assert [p.phase for p in w.kube.pods[name]] == ["succeeded"]  # kept, as on a cluster
+    r = w.rec()
+    assert r.state == JobState.succeeded and r.active_job is None
+    assert s.started == [JID2] and w.rec(JID2).state == JobState.running  # the same tick
+    assert name in w.kube.jobs  # the Job lingers: its delete was refused
+    assert releases(w.store) == [(1, "failed")]
+    detail = r.gpu_release[0].detail or ""
+    assert "refused" in detail and f"finished (succeeded) with {GPUS_FREE}" in detail
+    [(job, reason, message)] = w.kube.events
+    assert (job, reason) == (name, "LabGpuReleaseUnconfirmed") and GPUS_FREE in message
+
+    deletes = w.kube.deleted.count(name)
+    s = w.tick(at + timedelta(seconds=30))  # still refused: retried every tick, no new alarm
+    assert w.kube.deleted.count(name) == deletes + 1
+    assert releases(w.store) == [(1, "failed")] and len(w.kube.events) == 1
+    assert not any("stray" in e for e in s.errors)  # a retry of its own release, not a stray
+    assert w.rec().active_job is None and w.rec(JID2).active_job == seg_name(JID2, 1)
+
+
+def test_a_let_go_release_is_confirmed_in_place_by_the_retry_that_reads_a_404(w: World) -> None:
+    """The release stays retried after the segment is let go: once the TTL controller has
+    removed the Job (it is no longer listed) and the refusal is lifted, the retry reads a 404 with
+    no pods and upgrades the entry to ``confirmed`` in place -- also for a job with nothing else
+    left to do (finished, workspace removed), which would otherwise be read only hourly."""
+    name = _queue_behind(w)
+    w.kube.fail_delete(name, 403, "forbidden")
+    at = OPEN + timedelta(hours=1)
+    w.end_segment(JID, 1, "finished", at=at, started=OPEN, exit_code=0)
+    w.tick(at + timedelta(seconds=30))
+    assert w.rec().workspace_cleaned and releases(w.store) == [(1, "failed")]
+
+    w.kube.drop_pods(name)  # the TTL controller's foreground delete: the pods, then the Job
+    w.kube.remove_job(name)
+    w.kube.delete_errors.clear()  # the policy that refused the delete was fixed
+    s = w.tick(at + timedelta(minutes=1))
+    assert s.released == [name]
+    assert releases(w.store) == [(1, "confirmed")]  # the same entry, upgraded: exactly one
+    detail = w.rec().gpu_release[0].detail or ""
+    assert "already gone" in detail and "confirmed after an unconfirmed release (failed" in detail
+    assert len(w.kube.events) == 1
+    deletes = w.kube.deleted.count(name)
+    s = w.tick(at + timedelta(minutes=1, seconds=30))
+    assert w.kube.deleted.count(name) == deletes and s.released == []  # settled: no more retries
+
+
+def test_a_refused_delete_keeps_the_slot_while_the_job_has_not_finished(w: World) -> None:
+    """A Job that has not finished can still make a pod -- here its pod's create is refused by
+    the quota and retried -- so a refused delete keeps its slot exactly as before."""
+    name = _queue_behind(w)
+    w.kube.set_phase(name, "pending")
+    w.kube.fail_pod_create(name, "exceeded quota: q, requested: pods=1, used: pods=4, "
+                           "limited: pods=4", OPEN + timedelta(minutes=2))
+    w.kube.fail_delete(name, 403, "forbidden")
+    w.kube.configmaps["lab-cancel"] = {JID: ""}
+    w.tick(OPEN + timedelta(hours=1))
+    r = w.rec()
+    assert r.state == JobState.cancelled and r.active_job == name
+    assert releases(w.store) == [(1, "failed")] and GPUS_FREE not in (r.gpu_release[0].detail or "")
+    assert w.rec(JID2).paused_reason == "gpu_cap"
+    w.tick(OPEN + timedelta(hours=1, seconds=30))
+    assert w.rec().active_job == name and w.rec(JID2).paused_reason == "gpu_cap"
+
+
+def test_a_refused_delete_keeps_the_slot_while_a_pod_of_the_finished_job_lives(w: World) -> None:
+    """A finished Job whose pod is still pending or running (terminating, e.g. saving after its
+    deadline) keeps the slot. Once that pod is gone the slot is freed; the entry recorded before
+    keeps its outcome and gains the reason, with no second Event (the outcome did not change)."""
+    name = _queue_behind(w)
+    w.kube.fail_delete(name, 403, "forbidden")
+    w.kube.configmaps["lab-cancel"] = {JID: ""}
+    now = OPEN + timedelta(hours=1)
+    w.tick(now)  # the cancel's delete is refused: the Job still runs
+    assert w.rec().active_job == name and releases(w.store) == [(1, "failed")]
+
+    w.kube.jobs[name].phase = "deadline_exceeded"  # finished, but its pod is still terminating
+    w.tick(now + timedelta(seconds=30))
+    r = w.rec()
+    assert r.active_job == name and w.rec(JID2).paused_reason == "gpu_cap"
+    assert GPUS_FREE not in (r.gpu_release[0].detail or "")
+
+    record_segment(w.store, JID, 1, "paused", started=OPEN, ended=now + timedelta(seconds=40),
+                   saved=True)
+    w.kube.drop_pods(name)  # its pod is gone; the Job object stays (its delete was refused)
+    s = w.tick(now + timedelta(minutes=1))
+    r = w.rec()
+    assert r.active_job is None and r.state == JobState.cancelled and s.started == [JID2]
+    assert releases(w.store) == [(1, "failed")]
+    assert f"finished (deadline_exceeded) with {GPUS_FREE}" in (r.gpu_release[0].detail or "")
+    assert len(w.kube.events) == 1
+
+
+def test_a_delete_that_did_not_complete_frees_a_finished_job_too(w: World) -> None:
+    """A delete with no definitive answer (a 5xx) on a finished Job with no live pod frees the
+    slot that tick too -- recorded ``unknown`` at once, since nothing of it is saving inside a
+    grace -- and the next tick's retry, accepted, confirms the release in place."""
+    name = _queue_behind(w)
+    w.kube.fail_delete(name, 500, "etcdserver: request timed out")
+    at = OPEN + timedelta(hours=1)
+    s = w.end_segment(JID, 1, "finished", at=at, started=OPEN, exit_code=0)
+    assert s.started == [JID2] and w.rec().active_job is None
+    assert releases(w.store) == [(1, "unknown")]
+    assert "did not complete" in (w.rec().gpu_release[0].detail or "")
+    assert GPUS_FREE in (w.rec().gpu_release[0].detail or "")
+    w.kube.delete_errors.clear()
+    s = w.tick(at + timedelta(seconds=30))
+    assert name not in w.kube.jobs and s.released == [name]
+    assert releases(w.store) == [(1, "confirmed")]
+
+
 def test_paused_segment_resumes_next_window_as_segment_2(w: World) -> None:
     submit(w.store)
     name = w.start_running()

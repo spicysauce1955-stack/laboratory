@@ -452,9 +452,10 @@ def make_server(
 
         def _delete(self, parts: list[str], query: dict[str, list[str]]) -> None:
             """``DELETE /v1/jobs/{id}``: remove a *terminal* job's directory (``lab openshift
-            gc``). A job that is not finished -- or finished with its segment's GPU release not
-            yet confirmed (``active_job``) -- is never removed, whatever the caller says. Whose
-            job it is, is the caller's to prove (``gc`` deletes only its own job store's)."""
+            gc``). A job that is not finished -- or finished with a segment's GPU release not
+            yet confirmed (``active_job``, or one let go with its release unconfirmed, S-1) -- is
+            never removed, whatever the caller says. Whose job it is, is the caller's to prove
+            (``gc`` deletes only its own job store's)."""
             if len(parts) != 3 or parts[:2] != ["v1", "jobs"]:
                 raise _Refuse(404, "no such route")
             jid = self._job_id(parts[2])
@@ -474,6 +475,14 @@ def make_server(
                 # mounted. Never removed under it.
                 raise _Refuse(409, f"job is {state.value} but the GPU release of its segment "
                                    f"{rec.active_job} is not confirmed yet; not removing it")
+            unconfirmed = sorted(g.segment for g in rec.gpu_release if g.outcome != "confirmed")
+            if unconfirmed:
+                # S-1: let go (its Job finished with no live pod) while its delete was refused:
+                # the Job lingers, and the controller retries that release every tick from this
+                # record. Removing it would end the retries and orphan the Job.
+                raise _Refuse(409, f"job is {state.value} but the GPU release of its segment(s) "
+                                   f"{', '.join(map(str, unconfirmed))} is not confirmed yet; "
+                                   "not removing it")
             # state.json goes last: a delete that could not finish leaves the job listed (and
             # retryable), never a half-removed directory that no listing will ever show again.
             for entry in job_dir.iterdir():

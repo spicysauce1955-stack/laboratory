@@ -170,6 +170,15 @@ guide, `docs/guides/openshift-backend.md`, is the reference):
   a cancelled segment's pod still inside its grace, and for a terminal read that finds the
   controller's record still holding its segment (settled by later reads). An unrecognised outcome
   reads `unknown`.
+- **A refused delete holds the cap only while the segment may still hold a GPU** (S-1). A delete
+  the cluster refuses (or that does not complete) never confirms the release -- the Job object
+  stays until its `ttlSecondsAfterFinished: 3600`, and it used to keep its model's cap slot, and
+  under strict oldest-first the model's whole queue, all that time (for good if the TTL's delete
+  is refused too). Once that Job is finished (`Complete`/`Failed`: it makes no new pod) with no
+  pod Pending or Running, the controller lets the segment go as after a confirmed release; the
+  release stays `failed`/`unknown`, its detail saying the GPUs are free, the
+  `LabGpuReleaseUnconfirmed` Event still fires (the Job lingers, the delete is broken), and every
+  tick retries the delete until a 404 confirms it in place.
 - **A segment that can never run fails** after four consecutive ticks (no node takes its labels
   or taints, a quota's hard limit or a LimitRange below its request); capacity in use waits.
 - **Cluster-specific pod needs** (Kueue labels, tolerations, priority/runtime class, the GPU
@@ -280,8 +289,10 @@ At a window close or a cancel, the release of each pod's GPUs is recorded per se
 This does **not** reuse `lab wait`'s frozen exit codes 3/6, which mean "a paid machine may still be
 billing". Instead `lab status` and `lab wait` carry a `gpu_release_problems` list and warn on stderr.
 The controller keeps retrying until the pods are gone and records a Kubernetes Event on the Job, and
-layer 3 is the backstop. A problem at one close doesn't change the job's final outcome. No
-out-of-band alerting (email etc.) in v1. *Builder's calls (marked).*
+layer 3 is the backstop. (As built, a segment whose delete is refused stops counting toward the
+cap once its Job is finished with no live pod -- see *As built*.) A problem at one close doesn't
+change the job's final outcome. No out-of-band alerting (email etc.) in v1. *Builder's calls
+(marked).*
 
 ### Cost
 

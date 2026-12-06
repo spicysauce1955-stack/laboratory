@@ -473,7 +473,15 @@ checks.) A GPU that cannot be confirmed released
 after a close is recorded per segment as `gpu_release` (`confirmed` | `failed` | `unknown`, or
 `in_progress` while a cancelled segment's pod is inside its grace) and
 surfaced as `gpu_release_problems` on `lab status` and in `lab wait`'s summary (openshift jobs
-only). An unrecognised outcome reads as `unknown`, never `confirmed`.
+only). An unrecognised outcome reads as `unknown`, never `confirmed`. A segment whose release is
+not confirmed keeps counting toward its model's cap -- except when its delete was refused (or
+did not complete) and its Job is finished with no pod Pending or Running: nothing of it can hold
+a GPU then, so it stops counting and the queue moves on, instead of waiting for the Job's TTL
+(an hour after it finished). Its release stays `failed`/`unknown`, the detail ending `the Job is
+finished (<phase>) with no pod pending or running, so its GPUs are free`, and the
+`LabGpuReleaseUnconfirmed` Event on the Job is still the alarm: the Job object lingers, the
+controller cannot delete it (check its RBAC or the admission policy). The controller retries the
+delete every tick, and a later 404 (the TTL removed the Job) confirms the release in place.
 
 ## Cancel, reconcile, gc
 

@@ -22,7 +22,7 @@ import pytest
 from test_openshift_controller import JID, JID2, make_spec
 
 import lab
-from lab.models import JobState
+from lab.models import GpuRelease, JobState
 from lab.openshift import server as server_mod
 from lab.openshift.objects import OcpSettings
 from lab.openshift.schedule import Schedule, WindowRange
@@ -938,6 +938,26 @@ def test_delete_refuses_a_terminal_job_whose_gpu_release_is_unconfirmed(rig: Rig
     assert r.status == 409 and "not confirmed" in r.json()["error"]
     assert (rig.store.job_dir(JID) / "state.json").is_file()
     rig.store.write_record(rec.model_copy(update={"active_job": None}))
+    assert rig.req("DELETE", f"/v1/jobs/{JID}").status == 204
+
+
+def test_delete_refuses_a_job_let_go_with_its_release_unconfirmed(rig: Rig) -> None:
+    """S-1: a segment whose delete was refused is let go once its Job is finished with no live
+    pod (``active_job`` cleared), but its release is still unconfirmed and the controller retries
+    it every tick from this record: removing the directory would end the retries and leave the
+    lingering Job with no state. Refused until the release confirms."""
+    accept(rig, JID)
+    let_go = GpuRelease(segment=1, at=NOW, outcome="failed", detail="delete refused; the Job is "
+                        "finished (succeeded) with no pod pending or running, so its GPUs are free")
+    rec = rig.store.record(JID).model_copy(update={
+        "state": JobState.succeeded, "terminal_at": NOW, "segments": 1, "active_job": None,
+        "gpu_release": [let_go]})
+    rig.store.write_record(rec)
+    r = rig.req("DELETE", f"/v1/jobs/{JID}")
+    assert r.status == 409 and "not confirmed" in r.json()["error"]
+    assert (rig.store.job_dir(JID) / "state.json").is_file()
+    rig.store.write_record(rec.model_copy(update={
+        "gpu_release": [let_go.model_copy(update={"outcome": "confirmed"})]}))
     assert rig.req("DELETE", f"/v1/jobs/{JID}").status == 204
 
 
