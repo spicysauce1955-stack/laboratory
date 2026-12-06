@@ -429,6 +429,12 @@ class Controller:
         # Tick duration, reported by /healthz (stress-test telemetry). In memory, like the above.
         self.last_tick_duration_s: float | None = None
         self.max_tick_duration_s: float = 0.0
+        # Seconds the last tick spent in the two bounded budgets (S-5): finished workspaces'
+        # removal and first-release waits. None before the first tick; reset when one begins.
+        self.last_tick_workspace_s: float | None = None
+        self.last_tick_release_wait_s: float | None = None
+        self._tick_workspace_s = 0.0
+        self._tick_release_wait_s = 0.0
         # Settled jobs -> when their record was last read (M8). In memory: a restart reads all.
         self._settled: dict[str, datetime] = {}
         # LAB_OCP_CA_BUNDLE_CONFIGMAP's name when the last read found it absent (m-5); reported
@@ -441,9 +447,12 @@ class Controller:
         if now.tzinfo is None:
             raise ValueError("tick requires a tz-aware datetime")
         began = self.monotonic()
+        self._tick_workspace_s = self._tick_release_wait_s = 0.0
         try:
             out = self._tick(now, began)
-        finally:  # a tick that raises is the slowest one a stress run most needs to see
+        finally:
+            self.last_tick_workspace_s = round(self._tick_workspace_s, 3)
+            self.last_tick_release_wait_s = round(self._tick_release_wait_s, 3)  # a tick that raises is the slowest one a stress run most needs to see
             d = self.monotonic() - began
             self.last_tick_duration_s = d
             self.max_tick_duration_s = max(self.max_tick_duration_s, d)
@@ -527,7 +536,9 @@ class Controller:
         RSS (Linux ``ru_maxrss`` is KiB; omitted where ``resource`` is unavailable)."""
         stats: dict[str, float | int | None] = {
             "last_tick_duration_s": self.last_tick_duration_s,
-            "max_tick_duration_s": self.max_tick_duration_s}
+            "max_tick_duration_s": self.max_tick_duration_s,
+            "last_tick_workspace_s": self.last_tick_workspace_s,
+            "last_tick_release_wait_s": self.last_tick_release_wait_s}
         try:
             import resource
 
@@ -899,7 +910,9 @@ class Controller:
         res = release_detailed(self.kube, name, wait_s=max(0.0, wait),
                                poll_s=self.release_poll_s, clock=self.monotonic,
                                sleep=self.sleep)
-        t.release_wait_left -= max(0.0, self.monotonic() - began)
+        spent = max(0.0, self.monotonic() - began)
+        t.release_wait_left -= spent
+        self._tick_release_wait_s += spent
         if res.outcome == "confirmed":
             if self._record_release(rec, segment, name, res, t):
                 t.out.released.append(name)  # once: a retry while the record is awaited is quiet
@@ -1275,7 +1288,12 @@ class Controller:
                 continue
             if time.monotonic() >= until:
                 break  # the rest on later ticks
-            self._update(records, jid, functools.partial(self._clean_workspace, t=t, until=until), t)
+            began_ws = self.monotonic()
+            try:
+                self._update(records, jid,
+                             functools.partial(self._clean_workspace, t=t, until=until), t)
+            finally:
+                self._tick_workspace_s += max(0.0, self.monotonic() - began_ws)
         self._gc_abandoned_uploads(t, known)
 
     def _gc_abandoned_uploads(self, t: _Tick, known: list[str]) -> None:
@@ -1522,7 +1540,10 @@ def run_forever(
                 if summary.busy():
                     _log({"event": "tick", **asdict(summary)})
             if took > TICK_S / 2:
-                _log({"event": "slow_tick", "duration_s": took})
+                stats = controller.tick_stats() if hasattr(controller, "tick_stats") else {}
+                _log({"event": "slow_tick", "duration_s": took,
+                      "workspace_s": stats.get("last_tick_workspace_s"),
+                      "release_wait_s": stats.get("last_tick_release_wait_s")})
             halt.wait(max(0.0, interval_s - (monotonic() - began)))
     finally:
         server.shutdown()

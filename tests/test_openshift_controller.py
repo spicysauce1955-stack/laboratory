@@ -3656,6 +3656,76 @@ def test_first_release_waits_share_one_budget_per_tick(tmp_path: Path) -> None:
     assert all(releases(w.store, j) == [] for j in jids)  # in progress, not a problem yet
 
 
+def test_tick_stats_report_the_time_spent_in_the_bounded_budgets(tmp_path: Path) -> None:
+    """S-5: workspace removal and first-release waits are bounded per tick; /healthz says how
+    much of the last tick went to each, so a tick can be judged net of them."""
+    clock = [0.0]
+
+    def sleep(sec: float) -> None:
+        clock[0] += sec
+
+    kube = FakeKube(configmaps={"lab-schedule": sched_cm(caps="H100=4"), "lab-cancel": {}})
+    w = make_world(tmp_path, kube, release_wait_s=10.0, release_poll_s=5.0,
+                   monotonic=lambda: clock[0], sleep=sleep)
+    assert w.c.tick_stats()["last_tick_workspace_s"] is None
+    assert w.c.tick_stats()["last_tick_release_wait_s"] is None
+    jids = [JID, JID2]
+    for i, jid in enumerate(jids):
+        submit(w.store, jid, minutes=i)
+    w.tick(OPEN)
+    assert w.c.tick_stats()["last_tick_release_wait_s"] == 0.0
+    for jid in jids:
+        w.kube.set_phase(seg_name(jid, 1), "running")
+        w.kube.linger(seg_name(jid, 1))
+    w.tick(STOP_AT)
+    stats = w.c.tick_stats()
+    assert stats["last_tick_release_wait_s"] == 20.0 and stats["last_tick_workspace_s"] == 0.0
+    assert stats["last_tick_duration_s"] == 20.0
+
+
+def test_tick_stats_report_workspace_removal_time(tmp_path: Path) -> None:
+    clock = [0.0]
+    w = make_world(tmp_path, monotonic=lambda: clock[0])
+    submit(w.store)
+    w.start_running()
+    make_workspace(w.store)
+    real = w.store.remove_workspace
+
+    def slow(job_id: str, **kw: Any) -> bool:
+        clock[0] += 4.25
+        return real(job_id, **kw)
+
+    w.store.remove_workspace = slow  # type: ignore[method-assign]
+    w.end_segment(JID, 1, "finished", at=OPEN + timedelta(hours=1), started=OPEN, exit_code=0)
+    assert w.c.tick_stats()["last_tick_workspace_s"] == 4.25
+    assert w.c.tick_stats()["last_tick_duration_s"] == 4.25
+    w.tick(OPEN + timedelta(hours=2))  # nothing left to remove: reset at the tick's start
+    assert w.c.tick_stats()["last_tick_workspace_s"] == 0.0
+
+
+def test_slow_tick_line_carries_the_budget_times(capsys: pytest.CaptureFixture[str]) -> None:
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    stop = threading.Event()
+    clock = [0.0]
+
+    class Ticks:
+        last_tick_at = None
+
+        def tick(self, now: datetime) -> TickSummary:
+            clock[0] += 18.0
+            stop.set()
+            return TickSummary(duration_s=18.0)
+
+        def tick_stats(self) -> dict[str, float | None]:
+            return {"last_tick_workspace_s": 9.5, "last_tick_release_wait_s": 3.25}
+
+    run_forever(Ticks(), server, interval_s=0.01, stop=stop,  # type: ignore[arg-type]
+                monotonic=lambda: clock[0])
+    lines = [json.loads(x) for x in capsys.readouterr().out.splitlines()]
+    slow = next(x for x in lines if x["event"] == "slow_tick")
+    assert slow["workspace_s"] == 9.5 and slow["release_wait_s"] == 3.25
+
+
 # ------------------------------------------------------------------------------ m-5: CA bundle
 
 

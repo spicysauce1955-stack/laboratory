@@ -95,9 +95,12 @@ upgrade note.
   `/healthz` also carries `last_tick_duration_s` (the last tick's seconds, a failed tick
   included; `null` before the first), `max_tick_duration_s` (the most since the controller
   started) and `peak_rss_bytes` (the process's peak RSS; absent where Python's `resource` module
-  is not available) -- in memory, so they restart with the pod. The controller's pod log gains
-  `slow_tick` lines (`duration_s`, a tick over half the tick interval) and its `tick_failed`
-  lines a `duration_s`: additive JSON keys in a log for people, not a format to parse.
+  is not available) -- in memory, so they restart with the pod. It also carries
+  `last_tick_workspace_s` and `last_tick_release_wait_s` (the last tick's seconds in the two
+  bounded budgets -- finished workspaces' removal, first-release waits; `null` before the first
+  tick), which the stress runner subtracts from the tick before judging it. The controller's
+  pod log gains `slow_tick` lines (`duration_s`, `workspace_s`, `release_wait_s`; a tick over
+  half the tick interval) and its `tick_failed` lines a `duration_s`: additive JSON keys in a log for people, not a format to parse.
   `ocp_egress` (v0.14.0) is part of the submit preflight, and it also probes, from the cluster,
   every host the project's `uv.lock` downloads from. On submit only a *definitive* negative is a
   `fail` (a blocking preflight finding): a name that does not exist, a refused connection, a

@@ -40,6 +40,12 @@ with a **BREAKING** entry and an upgrade note.
   memory: a restarted controller starts again from none. The controller's pod log gains a
   `{"event": "slow_tick", "duration_s": ...}` line for a tick over half the 30 s interval (failed
   or not), and a `tick_failed` line now carries the failed tick's `duration_s`.
+- **`/healthz` reports the bounded per-tick budgets (S-5):** `last_tick_workspace_s` (seconds the
+  last tick spent removing finished jobs' workspaces, at most 10 s) and `last_tick_release_wait_s`
+  (seconds in first-release waits, at most 20 s shared) -- additive, 3 decimals, `null` before the
+  first tick. The `slow_tick` log line carries them as `workspace_s` / `release_wait_s`. The
+  stress runner's P5 judges the tick net of both (an older controller without the fields is
+  judged gross) and reports gross and net.
 
 ### Fixed (final review, before release)
 

@@ -97,6 +97,8 @@ RECORDS_SETTLE_S = 90.0  # three controller ticks: `lab cancel` reaches the reco
 RECORDS_SETTLE_POLL_S = 5.0
 JOB_ID = re.compile(r"[0-9]{8}-[0-9]{6}-[0-9a-f]{6}")
 HEALTH_FIELDS = ("last_tick_duration_s", "max_tick_duration_s", "peak_rss_bytes")
+# S-5: additive; an older controller lacks them, so they are sampled but never required.
+BUDGET_FIELDS = ("last_tick_workspace_s", "last_tick_release_wait_s")
 SANDBOX_CAPS = "H100=1"  # `window set` needs a cap; the sandbox's CPU jobs are uncapped
 PROJECT_META = ".stress-project.json"
 
@@ -679,15 +681,27 @@ def unplanned_restarts(samples: list[dict[str, Any]], planned: int) -> dict[str,
             "unplanned": max(0, replaced - planned) + container}
 
 
+def _budget_s(h: dict[str, Any]) -> float:
+    """What a sample's last tick spent in the two bounded budgets (workspace removal, first-
+    release waits); a missing field counts 0, so an older controller is judged gross."""
+    return sum(float(h[k]) for k in BUDGET_FIELDS if isinstance(h.get(k), (int, float)))
+
+
 def p5_criterion(health: list[dict[str, Any]], pods: list[dict[str, Any]],
                  planned: int) -> dict[str, Any]:
-    """P5: tick p95/max over the health samples taken (the controller's own max counts when it
-    moved inside the span: it resets on a restart), peak RSS, restarts we did not cause."""
-    durs = [float(h["last_tick_duration_s"]) for h in health
-            if isinstance(h.get("last_tick_duration_s"), (int, float))]
-    maxes = [float(h["max_tick_duration_s"]) for h in health
+    """P5: tick p95/max over the health samples taken, each net of the bounded workspace and
+    release-wait budgets (S-5), peak RSS, restarts we did not cause. The controller's own
+    ``max_tick_duration_s`` is a gross figure that cannot be netted (it is the most since start,
+    not tied to a sample's budgets), so it is judged only for samples from a controller that
+    reports no budgets (judged gross, as before), and is otherwise reported as evidence."""
+    rows = [h for h in health if isinstance(h.get("last_tick_duration_s"), (int, float))]
+    gross = [float(h["last_tick_duration_s"]) for h in rows]
+    durs = [max(0.0, float(h["last_tick_duration_s"]) - _budget_s(h)) for h in rows]
+    maxes = [(h, float(h["max_tick_duration_s"])) for h in health
              if isinstance(h.get("max_tick_duration_s"), (int, float))]
-    moved = [m for prev, m in zip(maxes, maxes[1:]) if m != prev]
+    moved = [m for (_, prev), (h, m) in zip(maxes, maxes[1:])
+             if m != prev and not any(k in h for k in BUDGET_FIELDS)]
+    controller_max = max((m for _, m in maxes), default=None)
     rss = [int(h["peak_rss_bytes"]) for h in health
            if isinstance(h.get("peak_rss_bytes"), (int, float))]
     p95, top = percentile(durs, 95), max(durs + moved, default=None)
@@ -696,9 +710,12 @@ def p5_criterion(health: list[dict[str, Any]], pods: list[dict[str, Any]],
           and bool(rss) and max(rss) <= P5_RSS_BYTES and restarts["unplanned"] == 0)
     return criterion("P5", ok, {
         "health_samples": len(health), "tick_p95_s": p95, "tick_max_s": top,
+        "tick_gross_p95_s": percentile(gross, 95), "tick_gross_max_s": max(gross, default=None),
+        "controller_max_tick_gross_s": controller_max,
         "peak_rss_mib": round(max(rss) / 2**20, 1) if rss else None, "restarts": restarts},
-        {"tick_p95_s": P5_P95_S, "tick_max_s": P5_MAX_S, "peak_rss_mib": P5_RSS_BYTES >> 20,
-         "unplanned_restarts": 0})
+        {"tick_p95_s": P5_P95_S, "tick_max_s": P5_MAX_S,
+         "tick_basis": "net of the bounded workspace and release-wait budgets",
+         "peak_rss_mib": P5_RSS_BYTES >> 20, "unplanned_restarts": 0})
 
 
 def p6_criterion(lat: dict[str, list[tuple[float, bool]]], jobs: int) -> dict[str, Any]:
@@ -1080,7 +1097,7 @@ class Ctx:
         self.sink.write("health", t=t.isoformat(), status=h.get("status"), ok=body.get("ok"),
                         lab_version=body.get("lab_version"),
                         consecutive_failed_ticks=body.get("consecutive_failed_ticks"),
-                        **{k: body.get(k) for k in HEALTH_FIELDS})
+                        **{k: body.get(k) for k in HEALTH_FIELDS + BUDGET_FIELDS})
 
     # -- output
     def outages(self) -> list[tuple[datetime, datetime]]:
