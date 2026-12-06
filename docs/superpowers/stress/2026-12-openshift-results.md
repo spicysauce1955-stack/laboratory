@@ -5,6 +5,7 @@ These are the results of the stress plan (`docs/superpowers/plans/2026-12-03-ope
 - **Tier 1**, below, is the simulated cluster. It runs in the test suite.
 - **Tier 2**, below it, is the live runs on the sandbox (Task 6).
 - **Tier 3**, the H100 drill (Task 7), has not run. It waits on the researcher.
+- **Tier 3 stand-in**, at the end, is H1, H2, H3 and H5 on a single-node GPU cluster. It does not replace Task 7.
 
 ## Tier 1: seeded soaks on the simulated cluster
 
@@ -409,3 +410,109 @@ These are in addition to S-1 and S-3 above.
   - **(b)** move workspace removal off the tick, into its own thread, so the tick holds only reads, decisions and release waits. This costs a second writer on the store;
   - **(c)** change nothing in the controller, and set P5's p95 threshold to 10 s + `WORKSPACE_BUDGET_S`.
 - Nothing is changed (ruling R10: a threshold miss is a finding).
+
+## Tier 3 stand-in: drills on a single-node GPU cluster (not the H100 cluster)
+
+**Where.** A single-node OpenShift 5.0 cluster on GCP, built as a throwaway test cluster:
+- one VM is both the control plane and the only worker: 8 vCPUs (7.5 allocatable, of which the platform's own pods request 3.58) and one NVIDIA L4 (24 GB);
+- storage is a static `hostPath` RWX volume on the node's local disk (ruling R33). The platform ships no RWX class, and an in-cluster NFS server would have measured NFS, not the H100 cluster's storage either. So H1's and H2's timings are **local-disk numbers**.
+
+It stands in for the H100 cluster only where the two behave alike. It cannot show:
+- H4 (DDP): it has one GPU;
+- the H100 cluster's storage, proxy, mirrors, node labels, taints and quotas;
+- teammates' pods on the GPUs, or a multi-node scheduler.
+
+**Task 7 on the H100 cluster is still required.**
+
+**How.**
+- Every drill ran from `scripts/stress/ocp_stress.py` with `--context` pinned.
+- Drills refuse `--manage-schedule`, so the windows were set by hand with `lab openshift window set` before each drill (ruling R32): cap `L4=1`, grace 5 min.
+- Samples are stamped on the cluster's clock. The measured skew was +0.5 to +0.6 s, ± 0.6 to 0.7 s.
+- The controller ran a wheel built at 14f9698. Preflight passed before the first drill (`schedule_backed_up`, `controller_at_head`, `clock_skew`, `doctor_ok`).
+- The GPU drills ran with `--gpu-cpus 3 --gpu-memory 12`. Lab's default, 4 CPUs per GPU, does not fit next to the platform's pods on this node (finding S-7).
+
+| Drill | Runner | Result |
+|---|---|---|
+| H1 checkpoint, 2048 MiB | 0379f4a | **PASS**: median save 12.0 s, so it needs 24 s of the 300 s grace; P4 PASS |
+| H2 cold start | 0379f4a | cold **78.8 s** submit to first line; warm **12.4 s** (two runs, below) |
+| H5 uncooperative job | 41ab659 | **PASS as re-judged**: P1, H5-controller-down, H5-release, P2 PASS; **P4 FAIL as run** (a runner race, R38), PASS when re-judged |
+| H3 close drill, C=1 | 41ab659 | **PASS as re-judged**: P1, P2, H3-paused, H3-oldest-first, H3-resume PASS; **P4 FAIL as run** (the same runner race, R38), PASS when re-judged |
+| H4 DDP | - | not run: one GPU |
+
+### H1: checkpoint at the researcher's size (2048 MiB)
+
+**PASS.**
+- Three saves: 12.7 s, 12.0 s, 12.0 s. The median, 12.0 s, times 2 is 24 s against a 300 s grace.
+- **P4 PASS:** 3 segments, each with exactly one confirmed release.
+- Local disk. The H100 cluster's volume will be slower; rerun H1 there.
+
+### H2: cold and warm start of a torch project
+
+- **Cold: 78.8 s** from submit to the entrypoint's first line, almost all of it `uv` fetching torch into the volume's cache. torch then imported in 8.0 s.
+- **Warm: 12.4 s** (import 5.7 s).
+- **The node already had the image**, so neither number includes an image pull.
+- **The two numbers come from two runs.**
+  - In the first run (11:55 UTC), the "cold" job was not cold. An earlier, aborted launch of the runner had already added torch to the scratch project, so the H1 run that followed synced torch into the cache. That run reported cold 7.1 s against warm 12.4 s, and still passed (finding S-6).
+  - The volume's uv cache was then cleared (`uv cache clean` in the controller pod, ruling R34) and H2 rerun. Its cold job gave 78.8 s. The VM was preempted before its warm job finished, so the warm number is the first run's.
+- The GPU drills' budget therefore used the planning setup minutes (3 + 1), which are more conservative than these.
+
+### H5: an uncooperative GPU job with the controller down
+
+**PASS as re-judged.** The job (`gpu_train uncooperative=1`) holds the L4 and ignores SIGTERM and the stop file. It was submitted 17 min before a close.
+- **H5-controller-down PASS.** The runner scaled the controller to 0 at close - grace - 60 s. Replicas 0 and no controller pod were confirmed 23 s before the cutoff, and stayed so until the close.
+- **P1 PASS.** With no controller, the wrapper and the Job's deadline alone had the pod gone by the close: 0 pods at the close and in the minute after.
+- **H5-release PASS.** Once the controller was back (`controller_restored`, first attempt), it confirmed the segment's release.
+- **P2 PASS:** never more than 1 L4 in use, over 304 samples.
+- **P4 FAIL as run, PASS when re-judged.**
+  - The runner cancels the paused job in its cleanup, then reads the controller's records at once. The controller applies a cancel on its next tick: it marked the job finished 11 s after the runner's read. So P4 saw `paused`.
+  - Re-read from the controller's settled records afterwards, the job is `cancelled`, with one segment and one confirmed release. That passes.
+  - The runner now waits, bounded, for the controller to settle its records before judging P4 (ruling R38).
+- **Two earlier attempts did not count.**
+  - In the first, the pod requested lab's default 4 CPUs and never scheduled (finding S-7). It passed P1 and the release trivially, with no pod.
+  - In the second, the VM was preempted 10 minutes after the pod started.
+
+### H3: the close drill, C = 1
+
+**PASS as re-judged.** Two one-GPU `gpu_train` jobs were submitted 45 min before a close, with the L4 capped at 1. A 5-minute gap followed the close, then a second window.
+- **P1 PASS.** At close - grace the wrapper's stop worked: the oldest job checkpointed and its segment finished on its own within 3.7 s. Its delete came 7.7 s after close - grace and is not judged, because nothing was held by then. 0 pods were left at the close, and none in the minute after.
+- **P2 PASS:** never more than 1 L4 in use, over 494 samples.
+- **H3-paused PASS.** The oldest job was `paused` at the close with a saved step, 155750.
+- **H3-oldest-first PASS.** In the next window the first job seen holding the GPU was the oldest. The younger job stayed queued behind it, as strict oldest-first requires.
+- **H3-resume PASS.** The oldest job resumed at step 155750, its saved step.
+- **P4 FAIL as run, PASS when re-judged.**
+  - The cleanup cancelled both jobs, the resumed oldest one and the queued younger one. It then read the controller's records before the controller's next tick applied the cancels: the race described under H5 (ruling R38).
+  - Re-read from the controller's settled records afterwards, the oldest job is `cancelled` with two segments, each with one confirmed release: one at the close, one at the cancel. The younger job is `cancelled` and never ran. That passes.
+
+### Findings for the researcher (Tier 3 stand-in)
+
+**S-6: H2's "cold" start is not checked to be cold.**
+- Any earlier run that synced the torch project makes H2's cold job a warm one. It still passes, and the GPU drills' budget then counts a warm number as the first segment's setup.
+- **Fixed in the runner (ruling R37).** H2 now reads uv's own lines in the cold job's log (`Downloading`/`Downloaded torch` or `Prepared N packages` = cold; only `Installed N packages` = warm) and records `cache` in H2-cold's measure. A warm "cold" start fails, with a hint to clear the volume's uv cache, and the GPU drills' budget then falls back to the planning setup minutes.
+
+**S-7: a GPU pod that cannot fit stays `Pending` and holds its cap slot.**
+- With no `--cpus`/`--memory`, a GPU job's pod requests 4 CPUs and 16Gi per GPU (requests = limits). On this node only 3.92 CPUs were free, so H5's first pod stayed `Pending` ("Insufficient cpu") from submit to the close.
+- Lab's check for a segment the cluster can never run (four ticks) does not fire, because the capacity could in principle free up.
+- Meanwhile the controller counted the GPU as in use (P2 saw L4 = 1 the whole time). Under strict oldest-first with no backfill, one such job blocks every younger job of that model.
+- On the H100 cluster the same thing follows from a namespace CPU or memory quota, or from teammates' pods filling a node's CPUs while its GPUs are free.
+- Options:
+  - **(a)** document it: on small or quota-bound nodes, pass `--cpus`/`--memory`. The stress runner gained `--gpu-cpus`/`--gpu-memory` for its GPU drills (ruling R35);
+  - **(b)** have the controller surface a pod that stays `Pending` for "Insufficient <resource>" past N ticks in the job's status (`last_log_line`), without failing it (recommended, with (a));
+  - **(c)** fail such a segment after N ticks, as for a segment that can never run. This risks failing jobs that would have started minutes later.
+- Nothing is changed in lab.
+
+**S-8: every segment of a project with a dev group uninstalls and reinstalls it.**
+- A segment's setup runs `uv sync --frozen --no-default-groups` (the wrapper), which removes the dev group. The job's own `uv run ...` then syncs the default groups and installs it again.
+- Every segment log here shows `Uninstalled 18 packages` and then `Installed 18 packages`. The runner's scratch project keeps `laboratory[openshift]` in its dev group, as a researcher's project may keep test or notebook tools.
+- It cost about 0.2 s per segment on this local disk. On network storage it is likely seconds: deleting one venv on the sandbox's EFS took about 30 s. It also sits inside H2's first-line times.
+- Options:
+  - **(a)** give the job's environment uv's no-default-groups setting, so `uv run` agrees with the setup sync (recommended, if uv's setting covers `uv run`; check before relying on it);
+  - **(b)** have the setup sync include the default groups, which puts dev tools in every pod;
+  - **(c)** document it: job commands use `uv run --no-sync`, or `--no-default-groups`.
+- Nothing is changed.
+
+**Operating notes (the stand-in cluster, not lab).**
+- The VM was a Spot instance. On the drill's day Google preempted it three times, after 16 min, 2 h 01 min and 47 min of uptime (and once three days earlier, after about 17 h). Starts often failed for lack of spare L4s in the zone, on-demand included. The drill switched it to on-demand at the owner's request, to finish.
+- After a long stop:
+  - the cluster's start script approved node certificates for only 60 s, and the kubelet-serving request came later;
+  - the cluster's CSR signer had expired while the VM was off. Logs and `exec` failed with "unknown authority" for about 10 minutes, until the new signer reached the kubelet-serving CA.
+- None of this is lab's, but it cost most of the drill's wall-clock.
