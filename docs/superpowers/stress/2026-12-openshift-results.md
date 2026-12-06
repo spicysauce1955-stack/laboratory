@@ -7,6 +7,23 @@ These are the results of the stress plan (`docs/superpowers/plans/2026-12-03-ope
 - **Tier 3**, the H100 drill (Task 7), has not run. It waits on the researcher.
 - **Tier 3 stand-in**, at the end, is H1, H2, H3 and H5 on a single-node GPU cluster. It does not replace Task 7.
 
+## Status of the findings (fixed on 2026-12-06)
+
+The researcher asked for the findings below to be fixed. Each took the option its section recommends, was reviewed on its own, and is on `main` (plan `docs/superpowers/plans/2026-12-06-openshift-findings-fixes.md`):
+
+| Finding | Fix |
+|---|---|
+| S-1: a refused delete holds the cap slot | The slot is freed once the Job is finished with no live pod. The release stays unconfirmed, and the alarm fires once. A transient error keeps the old one-tick allowance. A let-go release confirms once the Job is gone. |
+| S-3: the close-delete bound left out the read phase | Close-time stops go out before the queue's reads, so the 50 s bound holds while a tick fits its 30 s interval. |
+| S-4: `lab wait` cost a tunnel and a status call per job | One `GET /v1/jobs?records=1` listing per cluster per refresh, applied through the per-job code, with a per-job fallback. |
+| S-5: tick p95 just over P5's 10 s | `/healthz` reports the time each tick spends in the two bounded budgets, plus a net max tick. P5 judges the tick net of them. |
+| S-6: H2's "cold" start was not checked | H2 classifies the cold job's cache from uv's own lines, and a warm "cold" start fails. |
+| S-7: a GPU pod that cannot fit holds its slot | Documented: pass `--cpus`/`--memory` on small or quota-bound nodes. The waiting reason was already in `lab status`. |
+| S-8: the dev group reinstalled every segment | The job's `uv run` runs with `UV_NO_DEFAULT_GROUPS=1`, agreeing with the setup sync. |
+| R24: an inert CHANGELOG claim | The sentence is dropped, and the test pins the error production really raises. |
+
+The sections below are the findings as they were found. Each "Nothing is changed" in them refers to that time. The live re-run after the fixes is the last section.
+
 ## Tier 1: seeded soaks on the simulated cluster
 
 **How it works.** The real `Controller` and `VolumeStore` tick against `FakeKube` on a simulated
