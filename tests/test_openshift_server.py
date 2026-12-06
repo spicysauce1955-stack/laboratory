@@ -945,7 +945,8 @@ def test_delete_refuses_a_job_let_go_with_its_release_unconfirmed(rig: Rig) -> N
     """S-1: a segment whose delete was refused is let go once its Job is finished with no live
     pod (``active_job`` cleared), but its release is still unconfirmed and the controller retries
     it every tick from this record: removing the directory would end the retries and leave the
-    lingering Job with no state. Refused until the release confirms."""
+    lingering Job with no state. Refused until the release confirms -- and the refusal says when
+    that will be, and what fixes it sooner (a 409 with no way out reads as stuck for good)."""
     accept(rig, JID)
     let_go = GpuRelease(segment=1, at=NOW, outcome="failed", detail="delete refused; the Job is "
                         "finished (succeeded) with no pod pending or running, so its GPUs are free")
@@ -955,6 +956,9 @@ def test_delete_refuses_a_job_let_go_with_its_release_unconfirmed(rig: Rig) -> N
     rig.store.write_record(rec)
     r = rig.req("DELETE", f"/v1/jobs/{JID}")
     assert r.status == 409 and "not confirmed" in r.json()["error"]
+    error = r.json()["error"]
+    assert "once its Job is gone (its TTL, about an hour" in error
+    assert "re-run `lab openshift setup`" in error
     assert (rig.store.job_dir(JID) / "state.json").is_file()
     rig.store.write_record(rec.model_copy(update={
         "gpu_release": [let_go.model_copy(update={"outcome": "confirmed"})]}))

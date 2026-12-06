@@ -479,10 +479,15 @@ def make_server(
             if unconfirmed:
                 # S-1: let go (its Job finished with no live pod) while its delete was refused:
                 # the Job lingers, and the controller retries that release every tick from this
-                # record. Removing it would end the retries and orphan the Job.
+                # record. Removing it would end the retries and orphan the Job. It confirms once
+                # nothing of the Job is left (its TTL), or once whatever refused the delete is
+                # fixed -- the refusal says so, or it reads as stuck for good.
                 raise _Refuse(409, f"job is {state.value} but the GPU release of its segment(s) "
                                    f"{', '.join(map(str, unconfirmed))} is not confirmed yet; "
-                                   "not removing it")
+                                   "not removing it. It confirms once its Job is gone (its TTL, "
+                                   "about an hour after it finished) or once what refused the "
+                                   "delete is fixed (for RBAC, re-run `lab openshift setup`); "
+                                   "the job's gpu_release detail says which")
             # state.json goes last: a delete that could not finish leaves the job listed (and
             # retryable), never a half-removed directory that no listing will ever show again.
             for entry in job_dir.iterdir():

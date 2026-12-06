@@ -416,17 +416,23 @@ with a **BREAKING** entry and an upgrade note.
 ### Fixed (stress findings)
 
 - **A refused delete no longer holds its model's GPU cap once nothing of it can hold a GPU**
-  (S-1). A segment Job whose delete the cluster refuses (or that does not complete) never
-  confirms its release, and it kept its cap slot until the Job's TTL removed it -- an hour after
-  it finished, for good if the TTL's delete was refused too -- which, strict oldest-first with no
-  backfill, blocked the model's whole queue. Once that Job is finished (`Complete`/`Failed`) with
-  no pod Pending or Running, the controller lets the segment go as after a confirmed release and
-  the queue moves on that tick. The release stays `failed`/`unknown`, its detail ending `the Job
-  is finished (<phase>) with no pod pending or running, so its GPUs are free`, and the
-  `LabGpuReleaseUnconfirmed` Event still fires. The controller retries every unconfirmed release
-  each tick, whether its Job is still listed or gone, so a later 404 still confirms it in place;
-  a job with one is never "settled" (read only hourly), and `lab openshift gc` is still refused
-  (409) until it confirms.
+  (S-1). A segment Job whose delete the cluster refuses (or that gets no answer for the whole
+  release allowance) never confirms its release, and it kept its cap slot until the Job's TTL
+  removed it -- an hour after it finished, for good if the TTL's delete was refused too -- which,
+  strict oldest-first with no backfill, blocked the model's whole queue. Once that Job is
+  finished (`Complete`/`Failed`) with no pod Pending or Running, the controller lets the segment
+  go as after a confirmed release and the queue moves on that tick. The release stays
+  `failed`/`unknown`, its detail ending `the Job is finished (<phase>) with no pod pending or
+  running, so its GPUs are free`, and the `LabGpuReleaseUnconfirmed` Event still fires. A delete
+  that gets no answer once (a 5xx, a timeout) -- every segment end deletes a Job -- is retried the
+  next tick with no record and no alarm, as before (R10), and a later no-answer never downgrades
+  a recorded `failed` (one Event per refusal). The controller retries every unconfirmed release
+  each tick, whether its Job is still listed or gone, and confirms it in place once nothing of the
+  Job is left: a 404 with no pods, or -- since RBAC answers 403 even for a Job that is gone -- a
+  tick whose listing succeeded without the Job and finds no pod of it, so it confirms once the TTL
+  removes the Job. A job with one is never "settled" (read only hourly), and `lab openshift gc` is
+  refused (409, naming the TTL and the remedy -- for RBAC, re-run `lab openshift setup`) until it
+  confirms.
 - **The controller's close deletes no longer wait behind the queue's reads** (S-3). A tick read
   every unsettled job's `state.json` and `spec.json` before its first close delete -- modelled at
   ~5 s for 500 jobs and ~19 s for 2000 on an EFS-like volume -- so the documented bound (a tick

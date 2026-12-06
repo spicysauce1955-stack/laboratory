@@ -54,18 +54,23 @@ A tick:
 segment's pods are verifiably gone; ``failed`` only for a definitive refusal of the delete;
 anything else ``unknown``. A segment keeps ``active_job`` -- and its GPUs keep counting toward the
 cap, even after the job is terminal -- until its release is confirmed, with one exception (S-1):
-a delete that was refused or did not complete never confirms (the Job object lingers), yet once
-that Job is listed finished (it makes no new pod) with no pod pending or running (a Completed pod
-holds no GPU), nothing of it can hold a GPU, so the segment is let go as after a confirmed
-release and its model's queue moves on, while its release stays ``failed``/``unknown`` with the
-detail ``the Job is finished (<phase>) with no pod pending or running, so its GPUs are free``.
-Every tick retries every unconfirmed release, a let-go segment's too, whether its Job is still
-listed or gone (removed by its TTL: a 404 with no pods confirms it). Each ended segment gets
-exactly one :class:`~lab.models.GpuRelease`, upgraded in place when a retry confirms. A deleted
-pod may legitimately live on for its grace while it saves, so an ``unknown`` inside that
-allowance (``min(first delete + grace, window close) + 60 s``) is a release in progress, not a
-problem; past it, or on ``failed``, the entry is written and a ``LabGpuReleaseUnconfirmed`` Event
-is emitted on the Job.
+a delete that was refused (or got no answer for the whole allowance below) never confirms (the
+Job object lingers), yet once that Job is listed finished (it makes no new pod) with no pod
+pending or running (a Completed pod holds no GPU), nothing of it can hold a GPU, so the segment
+is let go as after a confirmed release and its model's queue moves on, while its release stays
+``failed``/``unknown`` with the detail ``the Job is finished (<phase>) with no pod pending or
+running, so its GPUs are free``. A delete that got no answer (a 5xx, a timeout) is a transient
+blip far more often than not, and every segment end deletes a Job, so inside the allowance it is
+retried silently, as before S-1 (R10). Every tick retries every unconfirmed release, a let-go
+segment's too, whether its Job is still listed or gone; it confirms on a 404 with no pods, or --
+when the delete is still refused (RBAC answers 403 for a Job that no longer exists) -- once the
+tick's listing succeeded without the Job and it has no pods, i.e. once its TTL (an hour) has
+removed it. Each ended segment gets exactly one :class:`~lab.models.GpuRelease`, upgraded in
+place when a retry confirms, and never downgraded from ``failed`` to ``unknown``. A deleted pod
+may legitimately live on for its grace while it saves, so an ``unknown`` inside that allowance
+(``min(first delete + grace, window close) + 60 s``) is a release in progress, not a problem;
+past it, or on ``failed``, the entry is written and a ``LabGpuReleaseUnconfirmed`` Event is
+emitted on the Job.
 
 **A finished segment's record.** On an NFS-like volume (EFS, CephFS) a file the wrapper has just
 written can stay invisible here for up to a minute (a cached "no such file"), so a segment whose
@@ -256,7 +261,8 @@ def release_detailed(
     (which a caller that knows they are inside their grace reports as ``lingering``:
     ``in_progress``). A delete that was not accepted never confirms, even with no pods: the Job
     could still make one (``delete_failed`` says so; the controller still lets the segment go
-    once that Job shows finished with no live pod, S-1 -- see :meth:`Controller._release_active`).
+    once that Job shows finished with no live pod -- at once on ``failed``, past the allowance on
+    ``unknown`` -- S-1, see :meth:`Controller._release_active`).
     """
     try:
         kube.delete_job(job_name)
@@ -760,9 +766,11 @@ class Controller:
                         t: _Tick) -> None:
         """Retry every unconfirmed release of a segment the job no longer holds -- one let go
         while its delete was refused, its Job finished with no live pod (S-1), or a stray's --
-        whether its Job is still listed or gone (removed by its TTL: the retry then reads a 404
-        with no pods, which confirms it in place). The active segment's is
-        :meth:`_release_active`'s."""
+        whether its Job is still listed or gone. A retry that reads a 404 with no pods confirms
+        it in place; so does one whose delete is still refused (RBAC answers 403 for a Job that
+        no longer exists) once nothing of the Job is left (:meth:`_nothing_left`): so it
+        confirms once the Job's TTL removes it, an hour after it finished, whatever the cause.
+        The active segment's is :meth:`_release_active`'s."""
         for g in list(rec.gpu_release):
             if g.outcome == "confirmed" or (rec.active_job is not None
                                             and g.segment == rec.segments):
@@ -774,8 +782,26 @@ class Controller:
                 except ValueError:
                     continue  # no Job could have had this name
             res = release_detailed(self.kube, name, wait_s=0.0)
+            if res.outcome != "confirmed" and res.delete_failed:
+                res = self._nothing_left(res, name, g.segment, listed, t)
             if self._record_release(rec, g.segment, name, res, t) and res.outcome == "confirmed":
                 t.out.released.append(name)
+
+    def _nothing_left(self, res: ReleaseResult, name: str, segment: int, listed: list[KJob],
+                      t: _Tick) -> ReleaseResult:
+        """``confirmed`` when this tick's listing of the lab's Jobs succeeded without ``name``'s
+        segment and ``name`` has no pods -- nothing of it exists, so whatever refused its delete
+        no longer matters; ``res`` otherwise, and whenever either cannot be read."""
+        if t.listed is None or any(k.segment == segment for k in listed):
+            return res
+        try:
+            pods = self.kube.pods_for(name)
+        except Exception:  # noqa: BLE001 — cannot tell: keep the unconfirmed outcome
+            return res
+        if pods:
+            return res
+        return ReleaseResult("confirmed", f"{res.detail}; but the Job is no longer listed and "
+                                          "has no pods, so nothing of it is left")
 
     def _try_ingest(self, rec: JobRecord, spec: OcpJobSpec, phase: JobPhase | None, t: _Tick,
                     *, pods_gone: bool) -> Literal["done", "pending", "waiting", "unreadable"]:
@@ -978,18 +1004,23 @@ class Controller:
                 t.out.released.append(name)  # once: a retry while the record is awaited is quiet
             self._let_go(rec, spec, segment, t)
             return
+        if res.outcome == "unknown" and t.now < self._release_allowance_end(rec, t):
+            # The pod is still inside its grace, or the delete got no answer (a 5xx, a timeout):
+            # a release in progress, not a problem. Every segment end deletes a finished Job, so
+            # a transient error here is common -- it is retried next tick and raises no alarm
+            # unless it outlasts the allowance (R10).
+            return
         finished = self._finished_with_no_live_pod(rec, name, t) if res.delete_failed else None
         if finished is not None:
-            # S-1: the delete was not accepted, so the Job object lingers and the release stays
-            # unconfirmed (the alarm). But that Job makes no new pod and none of its pods is
-            # pending or running: nothing of it can hold a GPU, and nothing is saving inside a
-            # grace, so it is recorded now and the segment let go -- its model's queue moves on
-            # instead of waiting for the Job's TTL. _retry_releases keeps retrying the delete.
+            # S-1: the delete was refused (or got no answer for the whole allowance), so the Job
+            # object lingers and the release stays unconfirmed (the alarm). But that Job makes no
+            # new pod and none of its pods is pending or running: nothing of it can hold a GPU,
+            # and nothing is saving inside a grace, so it is recorded now and the segment let go
+            # -- its model's queue moves on instead of waiting for the Job's TTL.
+            # _retry_releases keeps retrying the delete.
             self._record_release(rec, segment, name, res, t, note=gpus_free_text(finished))
             self._let_go(rec, spec, segment, t, finished=finished)
             return
-        if res.outcome == "unknown" and t.now < self._release_allowance_end(rec, t):
-            return  # the pod is still inside its grace: a release in progress, not a problem
         self._record_release(rec, segment, name, res, t)
 
     def _let_go(self, rec: JobRecord, spec: OcpJobSpec, segment: int, t: _Tick, *,
@@ -1033,30 +1064,39 @@ class Controller:
     def _record_release(self, rec: JobRecord, segment: int, job_name: str, res: ReleaseResult,
                         t: _Tick, *, note: str | None = None) -> bool:
         """One :class:`GpuRelease` per segment: appended once, upgraded in place by a retry.
-        A new or changed non-confirmed outcome raises a Kubernetes Event on the Job. ``note``
+        A new or changed non-confirmed outcome raises a Kubernetes Event on the Job. ``failed``
+        is never downgraded: a retry that gets no answer says nothing new about a refusal, so
+        the entry, its note and the one Event stand (only ``confirmed`` replaces it). ``note``
         (S-1: why an unconfirmed segment was let go) follows the detail; an entry that already
-        has this outcome gains it with no second Event. Returns whether the entry is new or its
-        outcome changed."""
+        has this outcome gains it with no second Event, and one whose unconfirmed outcome changes
+        carries it forward. Returns whether the entry is new or its outcome changed."""
         idx = next((i for i, g in enumerate(rec.gpu_release) if g.segment == segment), None)
         detail = res.detail if note is None else f"{res.detail}; {note}"
+        outcome = res.outcome
         if idx is None:
             changed = True
             rec.gpu_release.append(
-                GpuRelease(segment=segment, at=t.now, outcome=res.outcome, detail=detail)
+                GpuRelease(segment=segment, at=t.now, outcome=outcome, detail=detail)
             )
         else:
             old = rec.gpu_release[idx]
-            changed = old.outcome != res.outcome
+            if old.outcome == "failed" and outcome != "confirmed":
+                outcome = "failed"
+            changed = old.outcome != outcome
             if changed:
-                if res.outcome == "confirmed":
+                if outcome == "confirmed":
                     detail = (f"{detail}; confirmed after an unconfirmed release "
                               f"({old.outcome} at {old.at.isoformat()}: {old.detail})")
+                elif (kept := note or _gpus_free_note(old.detail)) and kept not in detail:
+                    detail = f"{detail}; {kept}"
                 rec.gpu_release[idx] = GpuRelease(
-                    segment=segment, at=t.now, outcome=res.outcome, detail=detail
+                    segment=segment, at=t.now, outcome=outcome, detail=detail
                 )
             elif note is not None and note not in (old.detail or ""):
-                rec.gpu_release[idx] = old.model_copy(update={"detail": detail})
-        if res.outcome == "confirmed":
+                kept_detail = (detail if res.outcome == old.outcome
+                               else "; ".join(d for d in (old.detail, note) if d))
+                rec.gpu_release[idx] = old.model_copy(update={"detail": kept_detail})
+        if outcome == "confirmed":
             return changed
         t.out.errors.append(f"{rec.job_id}: GPU release of {job_name} unconfirmed "
                             f"({res.outcome}): {detail}")
@@ -1066,7 +1106,7 @@ class Controller:
             try:
                 self.kube.emit_event(
                     job_name, UNCONFIRMED_EVENT,
-                    f"segment {segment}: GPU release {res.outcome}: {detail}", uid=uid,
+                    f"segment {segment}: GPU release {outcome}: {detail}", uid=uid,
                 )
             except Exception as exc:  # noqa: BLE001 — the record above is what matters
                 t.out.errors.append(f"{rec.job_id}: could not emit {UNCONFIRMED_EVENT} on "
@@ -1400,11 +1440,22 @@ def gpus_free_text(phase: JobPhase) -> str:
     return f"the Job is finished ({phase}) with no pod pending or running, so its GPUs are free"
 
 
+_GPUS_FREE_RE = re.compile(re.escape(gpus_free_text("succeeded")).replace("succeeded", "[a-z_]+"))
+
+
+def _gpus_free_note(detail: str | None) -> str | None:
+    """The :func:`gpus_free_text` note in ``detail``, if any."""
+    m = _GPUS_FREE_RE.search(detail or "")
+    return m.group(0) if m else None
+
+
 def _workspace_due(rec: JobRecord, t: _Tick) -> bool:
-    """Whether a job's workspace may go now: it has finished, its GPU release is confirmed (no
-    active segment), and none of its segment Jobs listed this tick may still run a pod out of
-    it (a stray, or one whose release this tick confirmed: its Job is gone by the next listing).
-    A listing that failed defers it -- that can't be told."""
+    """Whether a job's workspace may go now: it has finished, it has no active segment (its
+    pods confirmed gone, or -- S-1 -- its Job finished with no pod pending or running, its release
+    still unconfirmed: that release does not hold the workspace back, nothing of it runs out of
+    it), and none of its segment Jobs listed this tick may still run a pod out of it (a stray,
+    one whose release this tick confirmed: its Job is gone by the next listing, or a let-go one
+    listed ``deadline_exceeded``). A listing that failed defers it -- that can't be told."""
     if rec.workspace_cleaned or rec.state not in TERMINAL or rec.active_job is not None:
         return False
     if t.listed is None:

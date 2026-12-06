@@ -496,13 +496,19 @@ after a close is recorded per segment as `gpu_release` (`confirmed` | `failed` |
 surfaced as `gpu_release_problems` on `lab status` and in `lab wait`'s summary (openshift jobs
 only). An unrecognised outcome reads as `unknown`, never `confirmed`. A segment whose release is
 not confirmed keeps counting toward its model's cap -- except when its delete was refused (or
-did not complete) and its Job is finished with no pod Pending or Running: nothing of it can hold
-a GPU then, so it stops counting and the queue moves on, instead of waiting for the Job's TTL
-(an hour after it finished). Its release stays `failed`/`unknown`, the detail ending `the Job is
-finished (<phase>) with no pod pending or running, so its GPUs are free`, and the
-`LabGpuReleaseUnconfirmed` Event on the Job is still the alarm: the Job object lingers, the
-controller cannot delete it (check its RBAC or the admission policy). The controller retries the
-delete every tick, and a later 404 (the TTL removed the Job) confirms the release in place.
+got no answer for the whole release allowance) and its Job is finished with no pod Pending or
+Running: nothing of it can hold a GPU then, so it stops counting and the queue moves on, instead
+of waiting for the Job's TTL (an hour after it finished). A delete that gets no answer once (a
+5xx, a timeout) is just retried the next tick, with no record and no alarm, like any release in
+progress. Its release stays `failed`/`unknown`, the detail ending `the Job is finished (<phase>)
+with no pod pending or running, so its GPUs are free`, and the `LabGpuReleaseUnconfirmed` Event
+on the Job is still the alarm: the Job object lingers, the controller cannot delete it (check its
+RBAC or the admission policy). The controller retries the delete every tick and confirms the
+release in place once nothing of the Job is left: a 404 with no pods, or -- while the delete is
+still refused, since RBAC answers 403 even for a Job that is gone -- a tick whose listing no
+longer shows the Job and finds no pod of it, i.e. once its TTL has removed it, about an hour
+after it finished. Fixing the cause sooner (for RBAC, re-run `lab openshift setup`) lets the
+next retry's delete through. Until it confirms, `lab openshift gc` leaves the job alone (409).
 
 ## Cancel, reconcile, gc
 

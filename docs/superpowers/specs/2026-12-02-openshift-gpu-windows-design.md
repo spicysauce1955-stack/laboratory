@@ -198,14 +198,21 @@ guide, `docs/guides/openshift-backend.md`, is the reference):
   controller's record still holding its segment (settled by later reads). An unrecognised outcome
   reads `unknown`.
 - **A refused delete holds the cap only while the segment may still hold a GPU** (S-1). A delete
-  the cluster refuses (or that does not complete) never confirms the release -- the Job object
-  stays until its `ttlSecondsAfterFinished: 3600`, and it used to keep its model's cap slot, and
-  under strict oldest-first the model's whole queue, all that time (for good if the TTL's delete
-  is refused too). Once that Job is finished (`Complete`/`Failed`: it makes no new pod) with no
-  pod Pending or Running, the controller lets the segment go as after a confirmed release; the
-  release stays `failed`/`unknown`, its detail saying the GPUs are free, the
-  `LabGpuReleaseUnconfirmed` Event still fires (the Job lingers, the delete is broken), and every
-  tick retries the delete until a 404 confirms it in place.
+  the cluster refuses (or that gets no answer for the whole release allowance) never confirms the
+  release -- the Job object stays until its `ttlSecondsAfterFinished: 3600`, and it used to keep
+  its model's cap slot, and under strict oldest-first the model's whole queue, all that time (for
+  good if the TTL's delete is refused too). Once that Job is finished (`Complete`/`Failed`: it
+  makes no new pod) with no pod Pending or Running, the controller lets the segment go as after a
+  confirmed release; the release stays `failed`/`unknown`, its detail saying the GPUs are free,
+  the `LabGpuReleaseUnconfirmed` Event still fires (the Job lingers, the delete is broken), and
+  every tick retries the delete. A delete that gets no answer is a blip far more often than not,
+  and every segment end deletes a Job, so inside the allowance it is retried with no record and no
+  alarm, as before S-1 (R10); a later no-answer never downgrades a recorded `failed` (one Event
+  per refusal, not one per flap). The release confirms in place once nothing of the Job is left:
+  a 404 with no pods, or -- since RBAC answers 403 before it looks the object up, so a delete it
+  refuses never reads that 404 -- a tick whose listing succeeded without the Job and finds no pod
+  of it. So it confirms once the TTL removes the Job, whatever the cause, and the retries (and
+  gc's 409) end with it.
 - **A segment that can never run fails** after four consecutive ticks (no node takes its labels
   or taints, a quota's hard limit or a LimitRange below its request); capacity in use waits.
 - **Cluster-specific pod needs** (Kueue labels, tolerations, priority/runtime class, the GPU

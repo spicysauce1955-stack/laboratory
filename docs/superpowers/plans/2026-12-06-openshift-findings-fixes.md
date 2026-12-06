@@ -56,6 +56,8 @@ blocks the model's whole queue.
    or Failed) **and** it has **no pods**, nothing of it can hold a GPU: the controller lets the
    active segment go exactly as after a confirmed release, so the job no longer counts toward its
    model's cap (`decide`'s `used`) and the queue moves on the same tick.
+   *Amended (final review):* a transient failure (a 5xx, a timeout) keeps the pre-S-1 allowance
+   -- silent, no record, no Event; only a refusal is let go at once (R10).
 2. The release record stays honest: the `GpuRelease` for that segment keeps the non-confirmed
    outcome it had (`failed`/`unknown`) -- the Job object lingers and the delete permission is
    broken, which is what the `LabGpuReleaseUnconfirmed` Event alarms on -- with a detail that says
