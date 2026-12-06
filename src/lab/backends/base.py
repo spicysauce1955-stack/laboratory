@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from typing import Any, Protocol, runtime_checkable
 
 from lab.models import ArtifactRecord, JobManifest, JobState
@@ -40,4 +40,17 @@ class Backend(Protocol):
         self, job_id: str, names: Iterable[str] | None = None, since_step: int | None = None
     ) -> list[dict[str, Any]]:
         """Read a job's incremental metric points, live (FR-D2)."""
+        ...
+
+
+@runtime_checkable
+class BulkStatus(Protocol):
+    """Optional: a backend that can prove, in one round trip per cluster, that many jobs' state
+    has not moved since this machine last read it (OpenShift, S-4). ``lab wait`` asks it once a
+    refresh and skips :meth:`Backend.status` for the jobs it names; every other job -- and every
+    job when this raises -- is refreshed through ``status`` as before."""
+
+    def listed_unchanged(self, manifests: Sequence[JobManifest]) -> set[str]:
+        """The ids among ``manifests`` (local, non-terminal) whose ``status`` read this refresh
+        would change nothing ``lab wait`` reports."""
         ...

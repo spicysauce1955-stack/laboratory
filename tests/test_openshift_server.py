@@ -1225,6 +1225,47 @@ def test_list_jobs_reports_each_active_segments_fixed_close(rig: Rig) -> None:
     assert rows[JID2]["active_close_at"] is None
 
 
+def test_list_jobs_rows_are_what_lab_wait_proves_a_job_unchanged_from(rig: Rig) -> None:
+    """S-4: `lab wait` skips the record read of a job whose listing row proves it unchanged
+    (`lab.backends.openshift._proves_unchanged`), and the backend tests fake these rows. Fed
+    this server's own rows, a held segment and a released one read as they must."""
+    from helpers import make_manifest
+
+    from lab.backends.openshift import _proves_unchanged
+    from lab.models import BackendInfo, GpuRelease, JobManifest, OpenShiftRuntime
+
+    def here(jid: str, status: JobState, **runtime: Any) -> JobManifest:
+        return make_manifest(jid, "python exp.py").model_copy(update={
+            "status": status, "backend": BackendInfo(provisioner="openshift"),
+            "openshift": OpenShiftRuntime(namespace="ns", **runtime)})
+
+    accept(rig, JID)
+    accept(rig, JID2)
+    close = datetime(2026, 12, 3, 8, 0, tzinfo=UTC)
+    running = rig.store.record(JID).model_copy(update={
+        "state": JobState.running, "segments": 1, "active_job": "lab-x-s1",
+        "active_close_at": close})
+    rig.store.write_record(running)
+    rows = {r["job_id"]: r for r in rig.get("/v1/jobs").json()}
+    assert _proves_unchanged(here(JID, JobState.running, segments=1), rows[JID])
+    assert _proves_unchanged(here(JID2, JobState.queued), rows[JID2])
+    assert not _proves_unchanged(here(JID2, JobState.running), rows[JID2])  # it moved on
+    # Paused at the close, its segment's release not confirmed yet: the record still holds it.
+    rig.store.write_record(running.model_copy(update={"state": JobState.paused}))
+    rows = {r["job_id"]: r for r in rig.get("/v1/jobs").json()}
+    paused = here(JID, JobState.paused, segments=1)
+    assert not _proves_unchanged(paused, rows[JID])
+    # Released: the row no longer shows the segment, and with the release on record here...
+    rig.store.write_record(running.model_copy(update={
+        "state": JobState.paused, "active_job": None,
+        "gpu_release": [GpuRelease(segment=1, at=NOW, outcome="confirmed")]}))
+    rows = {r["job_id"]: r for r in rig.get("/v1/jobs").json()}
+    assert not _proves_unchanged(paused, rows[JID])  # ...not yet: it must be read once
+    released = here(JID, JobState.paused, segments=1,
+                    gpu_release=[GpuRelease(segment=1, at=NOW, outcome="confirmed")])
+    assert _proves_unchanged(released, rows[JID])
+
+
 def test_healthz_names_a_ca_bundle_configmap_gone_since_setup(tmp_path: Path) -> None:
     """m-5: additive, and only when it is missing -- the body is unchanged otherwise."""
     clock, ticked, ca = [NOW], [NOW], [None]

@@ -35,7 +35,7 @@ from lab._util import (
     pid_alive,
     tail_last_line,
 )
-from lab.backends.base import Backend
+from lab.backends.base import Backend, BulkStatus
 from lab.backends.local import LocalBackend
 from lab.manifest import (
     capture_diff,
@@ -1905,6 +1905,36 @@ class Lab:
             m = self.manifest(job_id)  # re-read: status may have just finalized/torn down the job
         return m, False
 
+    def _listed_unchanged(self, job_ids: Iterable[str]) -> set[str]:
+        """The jobs of one :meth:`wait` refresh whose own backend proves, in one bulk read per
+        cluster, that their state has not moved (:class:`~lab.backends.base.BulkStatus`: the
+        OpenShift backend's ``list_jobs``, S-4). The refresh then resolves them without asking
+        the backend (``refresh=False``): their local manifest is already what a status read
+        would leave there, as far as the wait reports.
+
+        Only jobs in this machine's own ``runs/``, non-terminal there, are offered -- each to
+        the backend its manifest names (:meth:`_backend_for`, never ``self.backend`` blindly) --
+        so a mirrored job never reaches a backend here, exactly as in :meth:`_resolve_manifest`.
+        Anything that goes wrong is no proof: the job is resolved and refreshed as before."""
+        by_backend: dict[str, list[JobManifest]] = {}
+        for j in job_ids:
+            try:
+                m = self.manifest(j)
+            except Exception:  # noqa: BLE001 — not local, or unreadable: resolved as before
+                continue
+            if m.status not in _TERMINAL_STATES:
+                by_backend.setdefault(m.backend.provisioner, []).append(m)
+        out: set[str] = set()
+        for provisioner, ms in by_backend.items():
+            try:
+                backend = self._backend_for(provisioner)
+                if isinstance(backend, BulkStatus):
+                    offered = {m.job_id for m in ms}
+                    out.update(j for j in backend.listed_unchanged(ms) if j in offered)
+            except Exception as e:  # noqa: BLE001 — no proof: each job is refreshed on its own
+                events.note("wait.bulk_status_failed", provisioner=provisioner, error=str(e))
+        return out
+
     def _resolve_manifests(self, job_ids: Iterable[str]) -> tuple[list[JobManifest], list[str]]:
         """:meth:`_resolve_manifest` over several jobs, without refreshing: ``(manifests, ids
         that were read from the mirror)``."""
@@ -3229,7 +3259,9 @@ class Lab:
         agent need not poll (FR-G1). Uses cheap status reads (FR-G2); one
         :meth:`_resolve_manifest` per job per poll, which reads the local store for a job this
         machine supervises and the scheduler's queue mirror for a **scheduler-launched
-        (deferred)** one — so this works for jobs of any backend, launched from anywhere.
+        (deferred)** one — so this works for jobs of any backend, launched from anywhere. A
+        backend that can read many jobs in one round trip (OpenShift, :meth:`_listed_unchanged`)
+        spares the status read of each job its listing shows unchanged.
 
         ``on_terminal`` fires once per job on its first observed terminal transition (errors are
         logged, never fatal). ``fail_fast`` returns immediately when any job reaches
@@ -3272,12 +3304,16 @@ class Lab:
             still_pending: list[str] = []
             tripwire = False
             resolved = from_mirror = 0
+            # S-4: a backend that can list many jobs at once (OpenShift: one `list_jobs` per
+            # cluster) names the ones whose state has not moved; those skip this poll's status
+            # read. Every other job is refreshed below exactly as before.
+            unchanged = self._listed_unchanged(pending)
             for j in pending:
                 # One resolve per job per poll: `.status` off the manifest this returns is the
                 # same state `self.status(j)` reports (it re-reads after the backend's own
                 # finalizing write), so the extra manifest read the callback used to make is gone.
                 try:
-                    m, mirrored = self._resolve_manifest(j, refresh=True)
+                    m, mirrored = self._resolve_manifest(j, refresh=j not in unchanged)
                 except (OcpAuthError, OcpContextError) as e:
                     # An `oc login` token expiring mid-wait (Review Focus #5) -- or a kubeconfig
                     # that no longer reaches the job's cluster (final2 M3: it used to escape as a

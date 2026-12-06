@@ -382,6 +382,17 @@ no checkpoint after 2 windows" rather than starting from zero forever.
 time x its GPUs: from the start of its container (its setup included) to its end. Time a segment
 waited for quota, scheduling or its image is not in it.
 
+**A `lab wait` refresh lists each cluster's jobs once** (`GET /v1/jobs`) instead of reading every
+job's record (each request opens its own port-forward: about 0.84 s, so 300 jobs took 252 s). A job
+whose listed state is the one recorded here is not read; one that moved on (another state, or
+another segment since the last refresh), ended, is missing from the listing, holds a GPU release
+that is not `confirmed` or whose last segment's release is not on record yet is read in full, as
+`lab status` reads it. When every job of a cluster lists unchanged, one of them is read anyway, in
+turn -- so a controller whose ticks keep failing still says so on the wait's stderr -- which also
+means a waited-on job's `segments`, `run_seconds` and `waiting_reason` in its manifest are
+refreshed on its turn, not every refresh. A listing that fails falls back to reading each job
+(said once per 10 minutes); a wait over one job is read as before.
+
 `waiting_reason` says why a `running` job has no running pod yet, summarised from the cluster's
 message (at most 300 characters, the useful part first): a quota refusal reads `exceeded quota
 compute: requests.nvidia.com/gpu requested 2, used 3/4`; an unschedulable pod, the scheduler's

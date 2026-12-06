@@ -17,7 +17,9 @@ import re
 import subprocess
 import sys
 import tarfile
+import time
 import types
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -75,6 +77,17 @@ def _record(job_id: str, state: str, **extra: Any) -> dict[str, Any]:
     rec["next_window_at"] = None
     rec.update(extra)
     return rec
+
+
+def _row(rec: dict[str, Any]) -> dict[str, Any]:
+    """What ``GET /v1/jobs`` lists for a record (the server's ``_list_jobs``): a summary, not
+    the record -- no segments, releases or exit code; ``active_close_at`` only while the job
+    holds a segment (``active_job``)."""
+    return {
+        "job_id": rec["job_id"], "state": rec["state"], "terminal_at": rec.get("terminal_at"),
+        "bytes": None, "runs_dir_hash": None, "project": None,
+        "active_close_at": rec.get("active_close_at") if rec.get("active_job") else None,
+    }
 
 
 class FakeControllerClient:
@@ -160,6 +173,11 @@ class FakeControllerClient:
 
     def schedule(self, *, timeout: float | None = None) -> dict[str, Any]:
         return {"schedule": None}
+
+    def list_jobs(self, *, sizes: bool = False,
+                  timeout: float | None = None) -> list[dict[str, Any]]:
+        self._enter("list_jobs")
+        return [_row(rec) for rec in self.records.values()]
 
     def storage(self) -> dict[str, Any]:
         return {"free_bytes": 1, "total_bytes": 2}
@@ -2612,3 +2630,348 @@ def test_a_record_gone_from_the_controller_is_not_asked_again(tmp_path):
     _age_release_check(store, timedelta(hours=2))
     b.status(JID)
     assert fake.calls.count("record") == 1
+
+
+# ------------------------------------------------------------------ S-4: one listing a refresh
+
+
+class _Listing(FakeControllerClient):
+    """A controller client whose listing and record reads are logged as ``(refresh, method,
+    job_id)``, the refresh being the wait's (``clock``, advanced by :func:`_drive`). ``hidden``
+    jobs are left out of the listing."""
+
+    def __init__(self, clock: list[int], namespace: str = NS) -> None:
+        super().__init__(namespace)
+        self.clock = clock
+        self.hidden: set[str] = set()
+        self.log: list[tuple[int, str, str | None]] = []
+
+    def record(self, job_id: str, *, timeout: float | None = None) -> dict[str, Any]:
+        self.log.append((self.clock[0], "record", job_id))
+        return super().record(job_id, timeout=timeout)
+
+    def list_jobs(self, *, sizes: bool = False,
+                  timeout: float | None = None) -> list[dict[str, Any]]:
+        self.log.append((self.clock[0], "list_jobs", None))
+        rows = super().list_jobs(sizes=sizes, timeout=timeout)
+        return [r for r in rows if r["job_id"] not in self.hidden]
+
+    def reads(self, refresh: int) -> list[str]:
+        """The jobs whose record was read in ``refresh``, in order."""
+        return [str(j) for r, m, j in self.log if r == refresh and m == "record"]
+
+    def listings(self, refresh: int) -> int:
+        return sum(1 for r, m, _j in self.log if r == refresh and m == "list_jobs")
+
+
+def _drive(monkeypatch: pytest.MonkeyPatch, clock: list[int],
+           steps: list[Callable[[], None]], *, cap: int = 20) -> None:
+    """Number the wait's refreshes from 1 in ``clock``: each sleep between two refreshes runs the
+    next of ``steps`` (the cluster moving on) and starts the next refresh. A wait still going
+    after ``cap`` refreshes is a test bug, never a spin."""
+
+    def sleep(_seconds: float) -> None:
+        if steps:
+            steps.pop(0)()
+        clock[0] += 1
+        assert clock[0] <= cap, "the wait never ended"
+
+    monkeypatch.setattr(time, "sleep", sleep)
+
+
+def _ids(n: int, tag: str = "a1b2c3") -> list[str]:
+    return [f"20261202-1015{i:02d}-{tag}" for i in range(n)]
+
+
+def _done(fake: FakeControllerClient, jid: str, state: str = "succeeded",
+          **extra: Any) -> None:
+    """``jid``'s record ends as ``state``, its one segment released, its outputs on the volume."""
+    rec: dict[str, Any] = {
+        "exit_code": 0 if state == "succeeded" else 1, "segments": 1,
+        "started_at": T0.isoformat(), "ended_at": (T0 + timedelta(hours=1)).isoformat(),
+        "terminal_at": (T0 + timedelta(hours=1)).isoformat(), "run_seconds": 60.0,
+        "end_reason": None if state == "succeeded" else "exited 1",
+        "gpu_release": [{"segment": 1, "at": T0.isoformat(), "outcome": "confirmed"}],
+    }
+    rec.update(extra)
+    fake.records[jid] = _record(jid, state, **rec)
+    fake.job_files[jid] = {"run/.lab_success": b""} if state == "succeeded" else {}
+    fake.log_lines[jid] = ["done"]
+
+
+def _queued_jobs(home: Path, fake: FakeControllerClient, ids: list[str],
+                 **runtime: Any) -> None:
+    store = JobStore(home)
+    for jid in ids:
+        store.create(_ocp_manifest(jid).model_copy(update={
+            "openshift": OpenShiftRuntime(namespace=NS, **runtime)}))
+        fake.records[jid] = _record(jid, "queued")
+
+
+def test_a_wait_over_n_jobs_lists_them_once_a_refresh_not_n_record_reads(tmp_path,
+                                                                        monkeypatch):
+    """S-4: a refresh over N OpenShift jobs cost one record read each, one port-forward per read
+    (252 s at 300 jobs, against P6's 60 s). Now it is one `list_jobs`; a job it shows unchanged
+    is not read, except one a refresh, in turn (the controller's own trouble -- F16 -- still
+    reaches the wait's stderr); a job it shows ended is read in full, as before."""
+    home, clock = tmp_path / "runs", [1]
+    fake = _Listing(clock)
+    ids = _ids(6)
+    _queued_jobs(home, fake, ids)
+    _drive(monkeypatch, clock, [lambda: None, lambda: None,
+                                lambda: [_done(fake, jid) for jid in ids]])
+    lab = Lab(backend=OpenShiftBackend(home, tmp_path, client_factory=lambda: fake),
+              repo=tmp_path, home=home)
+    summary = lab.wait_summary(ids, interval=0.01, timeout=60)
+    assert summary["all_terminal"] and {j["state"] for j in summary["jobs"]} == {"succeeded"}
+    assert clock[0] == 4  # three unchanged refreshes, then the one that saw them all end
+    assert [fake.listings(r) for r in (1, 2, 3, 4)] == [1, 1, 1, 1]
+    assert [len(fake.reads(r)) for r in (1, 2, 3)] == [1, 1, 1]
+    assert len({fake.reads(r)[0] for r in (1, 2, 3)}) == 3  # each refresh a different one
+    assert sorted(fake.reads(4)) == sorted(ids)  # ended: each read in full, once
+
+
+def test_a_wait_lists_each_cluster_once_a_refresh(tmp_path, monkeypatch):
+    """Jobs go to the cluster they were submitted to (I3): one listing per recorded target,
+    through that target's client, never the current context's."""
+    home, clock = tmp_path / "runs", [1]
+    fakes = {"ocp-a": _Listing(clock), "ocp-b": _Listing(clock)}
+    current = _Listing(clock)
+    hosts = {"ocp-a": HOST_A, "ocp-b": HOST_B}
+    by_ctx = {"ocp-a": _ids(2, "aaaaaa"), "ocp-b": _ids(3, "bbbbbb")}
+    for ctx, ids in by_ctx.items():
+        _queued_jobs(home, fakes[ctx], ids, context=ctx, api_host=hosts[ctx])
+    everyone = [*by_ctx["ocp-a"], *by_ctx["ocp-b"]]
+    _drive(monkeypatch, clock, [lambda: None, lambda: [
+        _done(fakes[ctx], jid) for ctx, ids in by_ctx.items() for jid in ids]])
+    b = OpenShiftBackend(home, tmp_path, client_factory=lambda: current,
+                         job_client_factory=lambda jid, t: fakes[t.context])
+    summary = Lab(backend=b, repo=tmp_path, home=home).wait_summary(
+        everyone, interval=0.01, timeout=60)
+    assert summary["all_terminal"]
+    for ctx, ids in by_ctx.items():
+        assert [fakes[ctx].listings(r) for r in (1, 2, 3)] == [1, 1, 1], ctx
+        assert [len(fakes[ctx].reads(r)) for r in (1, 2)] == [1, 1], ctx
+        assert sorted(fakes[ctx].reads(3)) == sorted(ids), ctx
+    assert current.calls == []
+
+
+def test_a_job_the_listing_leaves_out_is_read_on_its_own(tmp_path, monkeypatch):
+    home, clock = tmp_path / "runs", [1]
+    fake = _Listing(clock)
+    ids = _ids(3)
+    _queued_jobs(home, fake, ids)
+    fake.hidden = {ids[0]}
+
+    def runs() -> None:
+        fake.records[ids[0]] = _record(ids[0], "running", segments=1, active_job="lab-x-s1",
+                                       active_close_at=(T0 + timedelta(hours=2)).isoformat())
+
+    _drive(monkeypatch, clock, [runs, lambda: [_done(fake, jid) for jid in ids]])
+    store = JobStore(home)
+    lab = Lab(backend=OpenShiftBackend(home, tmp_path, client_factory=lambda: fake),
+              repo=tmp_path, home=home)
+    seen: list[str] = []
+    real = lab._resolve_manifest
+
+    def spy(job_id: str, *, refresh: bool = False) -> Any:
+        out = real(job_id, refresh=refresh)
+        if job_id == ids[0]:
+            seen.append(out[0].status.value)
+        return out
+
+    lab._resolve_manifest = spy  # type: ignore[method-assign]
+    summary = lab.wait_summary(ids, interval=0.01, timeout=60)
+    assert summary["all_terminal"]
+    assert fake.reads(1) == [ids[0]] and fake.reads(2) == [ids[0]]  # no turn: one is read anyway
+    assert sorted(fake.reads(3)) == sorted(ids)
+    assert seen[:3] == ["queued", "running", "succeeded"]  # each refresh saw its real state
+    assert store.read_manifest(ids[0]).openshift.segments == 1  # type: ignore[union-attr]
+
+
+def test_a_failing_listing_reads_every_job_on_its_own(tmp_path, monkeypatch, capsys):
+    """A listing that fails is no proof of anything: every job is read as before, and the wait
+    says once why its refreshes cost what they cost."""
+    home, clock = tmp_path / "runs", [1]
+    fake = _Listing(clock)
+    ids = _ids(3)
+    _queued_jobs(home, fake, ids)
+    fake.errors["list_jobs"] = [ControllerError(500, "listing the volume's jobs: HTTP 500")] * 9
+    _drive(monkeypatch, clock, [lambda: None, lambda: [_done(fake, jid) for jid in ids]])
+    lab = Lab(backend=OpenShiftBackend(home, tmp_path, client_factory=lambda: fake),
+              repo=tmp_path, home=home)
+    summary = lab.wait_summary(ids, interval=0.01, timeout=60)
+    assert summary["all_terminal"] and {j["state"] for j in summary["jobs"]} == {"succeeded"}
+    assert [fake.listings(r) for r in (1, 2, 3)] == [1, 1, 1]
+    for r in (1, 2, 3):
+        assert sorted(fake.reads(r)) == sorted(ids), r
+    err = capsys.readouterr().err
+    assert err.count("could not list its jobs") == 1 and "HTTP 500" in err
+
+
+def test_an_auth_error_on_the_listing_leaves_the_wait_as_it_was(tmp_path, monkeypatch, capsys):
+    """An expired login: each job's own read says so, as before (once per job per 10 minutes),
+    and the wait goes on; the listing adds nothing of its own to stderr."""
+    home, clock = tmp_path / "runs", [1]
+    fake = _Listing(clock)
+    ids = _ids(2)
+    _queued_jobs(home, fake, ids)
+    fake.errors["list_jobs"] = [OcpAuthError("HTTP 401")]
+    fake.errors["record"] = [OcpAuthError("HTTP 401"), OcpAuthError("HTTP 401")]
+    _drive(monkeypatch, clock, [lambda: [_done(fake, jid) for jid in ids]])
+    lab = Lab(backend=OpenShiftBackend(home, tmp_path, client_factory=lambda: fake),
+              repo=tmp_path, home=home)
+    summary = lab.wait_summary(ids, interval=0.01, timeout=60)
+    assert summary["all_terminal"] and {j["state"] for j in summary["jobs"]} == {"succeeded"}
+    assert [fake.listings(r) for r in (1, 2)] == [1, 1]
+    assert sorted(fake.reads(1)) == sorted(ids)  # each read, each refused
+    err = capsys.readouterr().err
+    assert err.count("oc login") == 2 and "could not list" not in err
+
+
+def test_a_job_whose_segment_changed_between_two_refreshes_is_read_in_full(tmp_path,
+                                                                          monkeypatch):
+    """A laptop asleep through a window's close and the next open: the job lists `running` both
+    times, but on a new segment (its `active_close_at` moved), and the old segment's release --
+    here refused -- is news a full read records."""
+    home, clock = tmp_path / "runs", [1]
+    fake = _Listing(clock)
+    ids = _ids(3)
+    store = JobStore(home)
+    first, second = (T0 + timedelta(hours=2)).isoformat(), (T0 + timedelta(hours=26)).isoformat()
+    for jid in ids:
+        store.create(_ocp_manifest(jid, status=JobState.running).model_copy(update={
+            "openshift": OpenShiftRuntime(namespace=NS, segments=1)}))
+        fake.records[jid] = _record(jid, "running", segments=1, active_job=f"lab-{jid}-s1",
+                                    active_close_at=first)
+
+    def overnight() -> None:
+        fake.records[ids[2]] = _record(ids[2], "running", segments=2, active_job="lab-x-s2",
+                                       active_close_at=second, gpu_release=[_FAILED])
+
+    after: list[OpenShiftRuntime] = []
+
+    def morning() -> None:
+        after.append(store.read_manifest(ids[2]).openshift)  # type: ignore[arg-type]
+        for jid in ids:
+            _done(fake, jid, gpu_release=[_FAILED, {**_CONFIRMED, "segment": 2}], segments=2)
+
+    _drive(monkeypatch, clock, [overnight, morning])
+    lab = Lab(backend=OpenShiftBackend(home, tmp_path, client_factory=lambda: fake),
+              repo=tmp_path, home=home)
+    lab.wait_summary(ids, interval=0.01, timeout=60)
+    assert fake.reads(1) == [ids[0]]  # all unchanged: one in turn
+    assert fake.reads(2) == [ids[2]]  # its segment changed; nothing else is read
+    [o] = after
+    assert o.segments == 2 and [g.outcome for g in o.gpu_release] == ["failed"]
+
+
+def test_a_wait_over_one_job_reads_it_without_a_listing(tmp_path, monkeypatch):
+    """A listing saves nothing over a single read: a cluster with one job to read is read as
+    before (one call a refresh, not a listing plus the job's turn)."""
+    home, clock = tmp_path / "runs", [1]
+    fake = _Listing(clock)
+    [jid] = _ids(1)
+    _queued_jobs(home, fake, [jid])
+    _drive(monkeypatch, clock, [lambda: None, lambda: _done(fake, jid)])
+    lab = Lab(backend=OpenShiftBackend(home, tmp_path, client_factory=lambda: fake),
+              repo=tmp_path, home=home)
+    assert lab.wait_summary([jid], interval=0.01, timeout=60)["all_terminal"]
+    assert [fake.listings(r) for r in (1, 2, 3)] == [0, 0, 0]
+    assert [fake.reads(r) for r in (1, 2, 3)] == [[jid], [jid], [jid]]
+
+
+# The same cluster history, waited on with the listing and without it (each job read on its own,
+# today's path): J1 starts then succeeds; J2 pauses with its segment's release still pending,
+# which the controller then records failed, then fails; J3 is paused with an `unknown` release
+# the controller upgrades to confirmed in place, then succeeds; J4 stays queued, then succeeds.
+_J1, _J2, _J3, _J4 = _ids(4, "c0ffee")
+_CLOSE = (T0 + timedelta(hours=2)).isoformat()
+_UNKNOWN = {"segment": 1, "at": T0.isoformat(), "outcome": "unknown", "detail": "pods unlistable"}
+_CONFIRMED = {"segment": 1, "at": T0.isoformat(), "outcome": "confirmed", "detail": "gone"}
+_FAILED = {"segment": 1, "at": T0.isoformat(), "outcome": "failed",
+           "detail": "delete refused: 403"}
+
+
+def _history(fake: FakeControllerClient) -> list[Callable[[], None]]:
+    def start() -> None:
+        fake.records[_J1] = _record(_J1, "running", segments=1, active_job="lab-j1-s1",
+                                    active_close_at=_CLOSE)
+        fake.records[_J2] = _record(_J2, "paused", segments=1, active_job="lab-j2-s1",
+                                    active_close_at=_CLOSE, paused_reason="window_closed")
+
+    def settle() -> None:
+        fake.records[_J2] = _record(_J2, "paused", segments=1, gpu_release=[_FAILED],
+                                    paused_reason="window_closed")
+        fake.records[_J3] = _record(_J3, "paused", segments=1, gpu_release=[_CONFIRMED],
+                                    paused_reason="window_closed")
+
+    def end() -> None:
+        _done(fake, _J2, "failed", gpu_release=[_FAILED])
+        _done(fake, _J3)
+        _done(fake, _J4)
+
+    return [start, settle, lambda: _done(fake, _J1), end]
+
+
+def _wait_through_history(root: Path, monkeypatch: pytest.MonkeyPatch, *,
+                          listing: bool) -> tuple[dict[str, Any], list[str], _Listing]:
+    root.mkdir()
+    home, clock = root / "runs", [1]
+    fake = _Listing(clock)
+    store = JobStore(home)
+    paused = OpenShiftRuntime(namespace=NS, segments=1, gpu_release=[GpuRelease(**_UNKNOWN)],
+                              paused_reason="window_closed")
+    running = OpenShiftRuntime(namespace=NS, segments=1)
+    for jid, status, runtime in ((_J1, JobState.queued, OpenShiftRuntime(namespace=NS)),
+                                 (_J2, JobState.running, running),
+                                 (_J3, JobState.paused, paused),
+                                 (_J4, JobState.queued, OpenShiftRuntime(namespace=NS))):
+        store.create(_ocp_manifest(jid, status=status).model_copy(update={"openshift": runtime}))
+    fake.records[_J1] = _record(_J1, "queued")
+    fake.records[_J2] = _record(_J2, "running", segments=1, active_job="lab-j2-s1",
+                                active_close_at=_CLOSE)
+    fake.records[_J3] = _record(_J3, "paused", segments=1, gpu_release=[_UNKNOWN],
+                                paused_reason="window_closed")
+    fake.records[_J4] = _record(_J4, "queued")
+    if not listing:
+        fake.errors["list_jobs"] = [ControllerUnavailable("no listing")] * 20
+    _drive(monkeypatch, clock, _history(fake))
+    lab = Lab(backend=OpenShiftBackend(root / "runs", root, client_factory=lambda: fake),
+              repo=root, home=home)
+    snapshots: list[str] = []  # what `--done-file` is rewritten with, in order
+    summary = lab.wait_summary([_J1, _J2, _J3, _J4], interval=0.01, timeout=60,
+                               on_update=lambda s: snapshots.append(json.dumps(s)))
+    return summary, snapshots, fake
+
+
+def test_the_listing_changes_neither_the_summary_nor_the_done_file(tmp_path, monkeypatch):
+    """Same cluster history, same summary and done-file snapshots, whether each refresh lists
+    the jobs or reads each one -- with fewer reads. What a full read would change for a job the
+    listing shows unchanged (a release recorded after its pause, a verdict upgraded in place) is
+    read in full; the rest is not read."""
+    summary, snapshots, fake = _wait_through_history(tmp_path / "listed", monkeypatch,
+                                                     listing=True)
+    summary0, snapshots0, fake0 = _wait_through_history(tmp_path / "each", monkeypatch,
+                                                        listing=False)
+    assert summary == summary0 and snapshots == snapshots0
+    jobs = {j["job_id"]: j for j in summary["jobs"]}
+    assert {j: v["state"] for j, v in jobs.items()} == {
+        _J1: "succeeded", _J2: "failed", _J3: "succeeded", _J4: "succeeded"}
+    assert [p["outcome"] for p in jobs[_J2]["gpu_release_problems"]] == ["failed"]
+    assert jobs[_J3]["gpu_release_problems"] == []
+    # The snapshot written when J1 ended: J2's failed release (recorded after its pause) and
+    # J3's upgrade (in place, no state change) are both there.
+    at_j1 = {j["job_id"]: j for j in json.loads(snapshots[0])["jobs"]}
+    assert at_j1[_J1]["state"] == "succeeded" and at_j1[_J2]["state"] == "paused"
+    assert [p["outcome"] for p in at_j1[_J2]["gpu_release_problems"]] == ["failed"]
+    assert at_j1[_J3]["gpu_release_problems"] == []
+    assert [sorted(fake.reads(r)) for r in (1, 2, 3, 4, 5)] == [
+        [_J3],  # its `unknown` release may be upgraded in place
+        sorted([_J1, _J2, _J3]),  # J1 and J2 moved on
+        sorted([_J2, _J3]),  # J2's release is not on record here yet
+        sorted([_J1, _J2]),  # J1 ended; J2's release is `failed`
+        sorted([_J2, _J3, _J4]),  # they ended
+    ]
+    assert [fake.listings(r) for r in (1, 2, 3, 4, 5)] == [1, 1, 1, 1, 1]
+    assert sum(len(fake0.reads(r)) for r in range(1, 6)) == 19  # 4 a refresh, then 3
