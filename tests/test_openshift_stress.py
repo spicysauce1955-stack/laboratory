@@ -70,23 +70,26 @@ LONG_SCHEDULES: list[tuple[str, dict[str, str], datetime, datetime | None]] = [
                      "gpu_caps": "H100=4,A100=2", "grace_s": "600"},
      datetime(2026, 10, 23, tzinfo=UTC), datetime(2026, 10, 25, 1, tzinfo=UTC)),
     # Three short windows a day and a 300 s grace, across the 2027-03-14 US spring-forward
-    # (07:00 UTC, inside the 01:00-05:00 window: 3 h that night).
+    # (07:00 UTC, inside the 01:00-05:00 window: 3 h that night). It starts on 03-11, so the
+    # change comes 3 days in: from 03-10 the queue drained before it on 2 of the 6 seeds once
+    # S-1 gave the refused job's GPU back -- a third of this cap, held for the whole soak before.
     ("new-york", {"tz": "America/New_York", "windows": "01:00-05:00, 09:00-12:00, 17:00-21:00",
                   "gpu_caps": "H100=3", "grace_s": "300"},
-     datetime(2027, 3, 10, tzinfo=UTC), datetime(2027, 3, 14, 7, tzinfo=UTC)),
+     datetime(2027, 3, 11, tzinfo=UTC), datetime(2027, 3, 14, 7, tzinfo=UTC)),
 ]
 
 #: What every seed must have exercised, besides having no violation. A soak that starts nothing,
 #: starves a model, never fires a fault or never crosses its DST change has no violation either
 #: (its jobs just expire, which is a correct outcome), so these floors are what catch it. Each is
-#: cleared with margin by every seed; the lowest seen over all 20 seeds at 5 and at 6 sim days
-#: (2026-12-03) is in brackets.
-MIN_API_ERRORS = 1000  # simulated API errors raised (2099)
-MIN_LOST_REPLIES = 3  # creates whose reply was lost, so the Job had to be adopted (9)
-MIN_SEGMENTS_PER_MODEL = 20  # segment Jobs created, for each model in the caps (76)
-MIN_COOPERATIVE_SUCCEEDED = 0.5  # share of the cooperative jobs nobody cancelled (0.703)
-MIN_DST_STRETCH_SEGMENTS = 3  # created in the open stretch the change falls in (6)
-MIN_DST_AFTER_SEGMENTS = 5  # created after the change (11)
+#: cleared with margin by every seed; the lowest seen over all 20 seeds at 6 sim days since S-1
+#: freed the refused job's GPU (2026-12-06) is in brackets, then the lowest at 5 and 6 days
+#: before it (2026-12-03), when that GPU stayed out of its cap for the whole soak.
+MIN_API_ERRORS = 1000  # simulated API errors raised (2580; 2099)
+MIN_LOST_REPLIES = 3  # creates whose reply was lost, so the Job had to be adopted (11; 9)
+MIN_SEGMENTS_PER_MODEL = 20  # segment Jobs created, for each model in the caps (77; 76)
+MIN_COOPERATIVE_SUCCEEDED = 0.5  # share of the cooperative jobs nobody cancelled (1.0; 0.703)
+MIN_DST_STRETCH_SEGMENTS = 3  # created in the open stretch the change falls in (8; 6)
+MIN_DST_AFTER_SEGMENTS = 5  # created after the change (23; 11)
 
 
 def missed_floors(sim: SimCluster, change: datetime | None) -> list[str]:

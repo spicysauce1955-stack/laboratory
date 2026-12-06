@@ -65,7 +65,9 @@ class JobRecord(BaseModel):
     end_reason: str | None = None
     exit_code: int | None = None
     segments: int = 0  # segments started; the active (or last) one is number ``segments``
-    active_job: str | None = None  # the segment Job whose GPUs are not yet confirmed released
+    # The segment Job that may still hold GPUs: its release not confirmed yet, nor its Job seen
+    # finished with no pod pending or running (S-1: then let go, its release still unconfirmed).
+    active_job: str | None = None
     active_started_at: datetime | None = None
     run_seconds: float = 0.0  # entrypoint time, summed: the run-time budget
     # The wrapper's time in the pod x GPUs, summed from its records: from the run container's start

@@ -48,6 +48,13 @@ with a **BREAKING** entry and an upgrade note.
   memory: a restarted controller starts again from none. The controller's pod log gains a
   `{"event": "slow_tick", "duration_s": ...}` line for a tick over half the 30 s interval (failed
   or not), and a `tick_failed` line now carries the failed tick's `duration_s`.
+- **`/healthz` reports the bounded per-tick budgets (S-5):** `last_tick_workspace_s` (seconds the
+  last tick spent removing finished jobs' workspaces, at most 10 s) and `last_tick_release_wait_s`
+  (seconds in first-release waits, at most 20 s shared) -- additive, 3 decimals, `null` before the
+  first tick -- and `max_tick_net_s`, the most a tick took net of both since the pod started
+  (in memory, like `max_tick_duration_s`). The `slow_tick` log line carries the first two as
+  `workspace_s` / `release_wait_s`. The stress runner's P5 judges the tick net of both (an older controller without the fields is
+  judged gross) and reports gross and net.
 
 ### Fixed (final review, before release)
 
@@ -405,6 +412,21 @@ with a **BREAKING** entry and an upgrade note.
   controller predates `records=1` (said, with the fix: re-run `lab openshift setup`); a cluster
   with a single job to read. An expired login is left to each job's read, as before. `lab status`
   is unchanged.
+
+### Fixed (stress findings)
+
+- **A refused delete no longer holds its model's GPU cap once nothing of it can hold a GPU**
+  (S-1). A segment Job whose delete the cluster refuses (or that does not complete) never
+  confirms its release, and it kept its cap slot until the Job's TTL removed it -- an hour after
+  it finished, for good if the TTL's delete was refused too -- which, strict oldest-first with no
+  backfill, blocked the model's whole queue. Once that Job is finished (`Complete`/`Failed`) with
+  no pod Pending or Running, the controller lets the segment go as after a confirmed release and
+  the queue moves on that tick. The release stays `failed`/`unknown`, its detail ending `the Job
+  is finished (<phase>) with no pod pending or running, so its GPUs are free`, and the
+  `LabGpuReleaseUnconfirmed` Event still fires. The controller retries every unconfirmed release
+  each tick, whether its Job is still listed or gone, so a later 404 still confirms it in place;
+  a job with one is never "settled" (read only hourly), and `lab openshift gc` is still refused
+  (409) until it confirms.
 
 ## v0.13.0 — 2026-11-19
 

@@ -223,6 +223,24 @@ def test_a_delete_refused_every_tick_pins_no_ticks_memory(tmp_path: Path) -> Non
     assert depth < 10
 
 
+def test_a_refused_delete_frees_its_cap_slot_once_its_job_is_finished(tmp_path: Path) -> None:
+    """S-1 end to end: on a cap of 1, a job whose deletes are refused no longer holds the
+    model's queue once its segment has finished (its Completed pod holds no GPU). The job behind
+    it runs in the same window; the refused job's release stays ``failed``, the one alarm."""
+    sim = SimCluster(tmp_path, sched_cm(caps="H100=1"), start=START, seed=0)
+    refused = sim.submit(Behavior("cooperative", work_s=600))
+    behind = sim.submit(Behavior("cooperative", work_s=600))
+    sim.faults.delete_refusals = frozenset({refused})
+    sim.run_until(START + timedelta(hours=3))
+    assert sim.violations == [] and sim.final_violations() == []
+    for jid in (refused, behind):
+        assert sim.store.record(jid).state == JobState.succeeded
+    assert [g.outcome for g in sim.store.record(refused).gpu_release] == ["failed"]
+    assert [g.outcome for g in sim.store.record(behind).gpu_release] == ["confirmed"]
+    assert [e[1] for e in sim.kube.events] == ["LabGpuReleaseUnconfirmed"]
+    assert seg_name(refused, 1) in sim.kube.jobs  # its Job lingers (no TTL in the sim)
+
+
 # ------------------------------------------------------------------------------ the checkers
 
 

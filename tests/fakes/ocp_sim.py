@@ -808,17 +808,17 @@ COMPRESSED = {"tz": "UTC", "windows": "00:00-03:00, 06:00-09:00, 12:00-15:00, 18
 FAULT_RATES: dict[str, Any] = {"api_error_rate": 0.05, "lost_create_reply_rate": 0.1,
                                "stale_record_reads": 2}
 #: Work of a job whose deletes are refused (:func:`soak`'s ``refused``): well inside any slice a
-#: start leaves (>= 600 s before the stop, >= 300 s on a controller clock 300 s slow), since a
-#: refused job that needs a second segment cannot resume here (its GPUs are never confirmed free).
-#: Its GPU stays out of its model's cap for the rest of the soak (a delete that was not accepted
-#: never confirms), so it goes to the model with the largest cap: on a cap of 2, a 2-GPU job at
-#: the head of that model's queue (strict oldest-first) would block the whole queue.
-#: **The sim does not model the Job TTL**, so "for the rest of the soak" is more pessimistic than
-#: a real cluster (S-1): segment Jobs carry ``ttlSecondsAfterFinished: 3600``, the TTL controller
-#: (its own service account) deletes the finished Job, the next per-tick release retry gets a 404
-#: with no pods and upgrades the release to ``confirmed`` in place. There the hold is bounded at
-#: about the TTL (1 h) plus one tick after the Job finishes -- unbounded only if the TTL
-#: controller's delete is refused too. Modelling the TTL is deferred to the S-1 product task.
+#: start leaves (>= 600 s before the stop, >= 300 s on a controller clock 300 s slow), so it ends
+#: in its first segment. Its release never confirms (a delete that was not accepted never does),
+#: but since S-1 its GPU leaves its model's cap once its Job is finished with no pod pending or
+#: running -- its Completed pod holds none -- and the release, retried every tick, stays
+#: ``failed`` with its one ``LabGpuReleaseUnconfirmed`` Event. It still goes to the model with the
+#: largest cap, as when it held the cap for the rest of the soak: on a cap of 2, a 2-GPU job at
+#: the head of that model's queue (strict oldest-first) blocked the whole queue.
+#: **The sim does not model the Job TTL** (nothing here needs it): on a real cluster the TTL
+#: controller deletes the finished Job (``ttlSecondsAfterFinished: 3600``), and once nothing
+#: refuses the retry (an RBAC denial applies to a missing Job too) it reads a 404 with no pods and
+#: upgrades the release to ``confirmed`` in place.
 REFUSED_WORK_S = 120.0
 _MIX: list[tuple[Kind, float]] = [("cooperative", 0.5), ("uncooperative", 0.12), ("fails", 0.13),
                                   ("oom", 0.13), ("never_schedules", 0.12)]

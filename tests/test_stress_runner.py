@@ -1766,3 +1766,68 @@ def test_p4_gives_up_settling_after_the_bound(tmp_path: Path) -> None:
     assert note["settled"] is False and note["waited_s"] == ocp_stress.RECORDS_SETTLE_S
     assert world.reads_after == int(ocp_stress.RECORDS_SETTLE_S
                                     / ocp_stress.RECORDS_SETTLE_POLL_S) + 1
+
+
+# ------------------------------------------------------------------------------ P5 (S-5)
+
+
+def _tick_samples(gross: list[float], ws: float | None, rel: float | None) -> list[dict[str, Any]]:
+    rows = []
+    for i, g in enumerate(gross):
+        row: dict[str, Any] = {"last_tick_duration_s": g, "max_tick_duration_s": max(gross[:i + 1]),
+                               "peak_rss_bytes": 90 << 20}
+        if ws is not None:
+            row["last_tick_workspace_s"] = ws
+        if rel is not None:
+            row["last_tick_release_wait_s"] = rel
+        rows.append(row)
+    return rows
+
+
+def test_p5_judges_the_tick_net_of_the_bounded_budgets() -> None:
+    health = _tick_samples([11.0] * 20, ws=6.0, rel=2.0)  # gross over 10 s, net 3 s
+    c = ocp_stress.p5_criterion(health, [], 0)
+    assert c["pass"] is True
+    assert c["measured"]["tick_p95_s"] == 3.0 and c["measured"]["tick_gross_p95_s"] == 11.0
+    assert c["measured"]["tick_gross_max_s"] == 11.0 and c["measured"]["tick_max_s"] == 3.0
+    assert "net of the bounded workspace and release-wait budgets" in json.dumps(c["threshold"])
+
+
+def test_p5_fails_when_the_net_tick_is_over() -> None:
+    health = _tick_samples([20.0] * 20, ws=3.0, rel=2.0)  # net 15 s
+    c = ocp_stress.p5_criterion(health, [], 0)
+    assert c["pass"] is False and c["measured"]["tick_p95_s"] == 15.0
+
+
+def test_p5_judges_a_sample_without_the_fields_gross() -> None:
+    health = _tick_samples([11.0] * 20, ws=None, rel=None)  # an older controller
+    c = ocp_stress.p5_criterion(health, [], 0)
+    assert c["pass"] is False and c["measured"]["tick_p95_s"] == 11.0
+
+
+def test_p5_old_controller_with_keys_present_as_none_is_judged_gross_max() -> None:
+    """The sampler always writes the budget keys; an old controller's are None."""
+    health = _tick_samples([2.0, 2.0, 2.0, 2.0], ws=None, rel=None)
+    for h in health:
+        h.update(last_tick_workspace_s=None, last_tick_release_wait_s=None, max_tick_net_s=None)
+    health[2]["max_tick_duration_s"] = 45.0  # a gross tick between samples
+    c = ocp_stress.p5_criterion(health, [], 0)
+    assert c["pass"] is False and c["measured"]["tick_max_s"] == 45.0
+    h2 = _tick_samples([11.0] * 20, ws=None, rel=None)
+    for h in h2:
+        h.update(last_tick_workspace_s=None, last_tick_release_wait_s=None)
+    assert ocp_stress.p5_criterion(h2, [], 0)["measured"]["tick_p95_s"] == 11.0
+
+
+def test_p5_fails_on_a_moved_net_max_though_every_sampled_tick_is_fine() -> None:
+    health = _tick_samples([2.0] * 6, ws=0.0, rel=0.0)
+    for i, h in enumerate(health):
+        h["max_tick_net_s"] = 2.0 if i < 3 else 40.0  # a slow tick between two samples
+        h["max_tick_duration_s"] = 2.0 if i < 3 else 60.0
+    c = ocp_stress.p5_criterion(health, [], 0)
+    assert c["pass"] is False
+    assert c["measured"]["tick_max_s"] == 40.0 and c["measured"]["controller_max_tick_net_s"] == 40.0
+    # the same movement netted down inside the limit passes, whatever the gross max says
+    for h in health[3:]:
+        h["max_tick_net_s"] = 9.0
+    assert ocp_stress.p5_criterion(health, [], 0)["pass"] is True
