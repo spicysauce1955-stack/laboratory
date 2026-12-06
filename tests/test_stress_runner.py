@@ -1710,3 +1710,59 @@ def test_gpu_memory_must_be_a_plain_integer(tmp_path: Path) -> None:
             ocp_stress.parse_args(h4_argv(tmp_path, "--gpu-memory", bad))
     with pytest.raises(SystemExit):
         ocp_stress.parse_args(h4_argv(tmp_path, "--gpu-cpus", "0"))
+
+
+# ---------------------------------------------------------------- P4 settles before it judges
+
+
+class CancelLagWorld(FakeWorld):
+    """`lab cancel` marks lab's manifest at once; the controller's record follows only on its
+    ``lag``-th records read after the cancel (``None``: never)."""
+
+    def __init__(self, clock: Clock, job: str, lag: int | None) -> None:
+        super().__init__(clock, records=[
+            {"job_id": job, "state": "paused", "segments": 1, "end_reason": None,
+             "gpu_release": []}])
+        self.lag, self.cancelled, self.reads_after = lag, False, 0
+
+    def lab(self, args: list[str]) -> Any:
+        if args[0] == "cancel":
+            self.cancelled = True
+        return super().lab(args)
+
+    def kubectl(self, args: list[str], stdin: str | None) -> Any:
+        if args[0] == "exec" and "state.json" in args[-1] and self.cancelled:
+            self.reads_after += 1
+            if self.lag is not None and self.reads_after >= self.lag:
+                self.records[0].update(state="cancelled", gpu_release=[
+                    {"segment": 1, "outcome": "confirmed"}])
+        return super().kubectl(args, stdin)
+
+
+def settle_run(tmp_path: Path, lag: int | None) -> tuple[Any, CancelLagWorld]:
+    clock = Clock()
+    job = "20261203-170000-aaaaaa"
+    world = CancelLagWorld(clock, job, lag)
+    cx = make_cx(tmp_path, world, clock, "h5-uncooperative")
+    cx.jobs = {job: {"kind": "counter", "model": None, "order": 0}}
+    ocp_stress.cleanup(cx, quick=False)
+    return cx, world
+
+
+def test_p4_waits_for_the_controller_to_settle_a_cancelled_job(tmp_path: Path) -> None:
+    cx, world = settle_run(tmp_path, lag=2)
+    assert world.reads_after == 2
+    assert ocp_stress.p4_criterion(cx.final_records, list(cx.jobs))["pass"] is True
+    note = cx.notes["final_records_settle"]
+    assert note["settled"] is True and note["waited_s"] == ocp_stress.RECORDS_SETTLE_POLL_S
+
+
+def test_p4_gives_up_settling_after_the_bound(tmp_path: Path) -> None:
+    cx, world = settle_run(tmp_path, lag=None)
+    p4 = ocp_stress.p4_criterion(cx.final_records, list(cx.jobs))
+    assert p4["pass"] is False
+    assert "not terminal (paused)" in json.dumps(p4["measured"])
+    note = cx.notes["final_records_settle"]
+    assert note["settled"] is False and note["waited_s"] == ocp_stress.RECORDS_SETTLE_S
+    assert world.reads_after == int(ocp_stress.RECORDS_SETTLE_S
+                                    / ocp_stress.RECORDS_SETTLE_POLL_S) + 1

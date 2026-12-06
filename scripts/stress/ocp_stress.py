@@ -93,6 +93,8 @@ CONTROLLER = "deploy/lab-controller"
 SCHEDULE_CM = "lab-schedule"
 GPU = "nvidia.com/gpu"
 TERMINAL = frozenset({"succeeded", "failed", "cancelled", "timed_out", "preempted"})
+RECORDS_SETTLE_S = 90.0  # three controller ticks: `lab cancel` reaches the records on the next tick.
+RECORDS_SETTLE_POLL_S = 5.0
 JOB_ID = re.compile(r"[0-9]{8}-[0-9]{6}-[0-9a-f]{6}")
 HEALTH_FIELDS = ("last_tick_duration_s", "max_tick_duration_s", "peak_rss_bytes")
 SANDBOX_CAPS = "H100=1"  # `window set` needs a cap; the sandbox's CPU jobs are uncapped
@@ -1491,9 +1493,32 @@ def wait_jobs(cx: Ctx, ids: Sequence[str], timeout_s: float) -> dict[str, str]:
     return {str(j.get("job_id")): str(j.get("state")) for j in rows or []}
 
 
+def settle_final_records(cx: Ctx) -> None:
+    """Read the controller's records until every job of this run that has one shows a terminal
+    state: ``lab cancel`` marks lab's manifest at once, the controller its own record on its next
+    tick. Bounded by RECORDS_SETTLE_S of the runner's (laptop) clock; the last good read is kept."""
+    t0 = cx.now()
+    final: dict[str, dict[str, Any]] = {}
+    settled = False
+    while True:
+        try:
+            final = {j: r for j, r in cx.records().items() if j in cx.jobs}
+            settled = all(r.get("state") in TERMINAL for r in final.values())
+        except (ClusterError, ValueError, IndexError):
+            settled = False
+        waited = (cx.now() - t0).total_seconds()
+        if settled or waited >= RECORDS_SETTLE_S:
+            break
+        cx.sleep(min(RECORDS_SETTLE_POLL_S, RECORDS_SETTLE_S - waited))
+    cx.final_records = final
+    cx.notes["final_records_settle"] = {
+        "waited_s": round((cx.now() - t0).total_seconds(), 1), "settled": settled}
+
+
 def cleanup(cx: Ctx, *, quick: bool) -> None:
     """Cancel this run's live jobs; unless interrupted, wait for every job's terminal read, keep
-    the controller's final records (P4) and gc what was fetched."""
+    the controller's final records (P4) once it has settled them (bounded) and gc what was
+    fetched."""
     ids = list(cx.jobs)
     orphans = sorted(cx.created_since_start() - set(ids))  # submits we never heard back from
     if not ids and not orphans:
@@ -1515,10 +1540,7 @@ def cleanup(cx: Ctx, *, quick: bool) -> None:
     if quick:
         return
     cx.final_states = wait_jobs(cx, ids, CLEANUP_WAIT_S)
-    try:
-        cx.final_records = {j: r for j, r in cx.records().items() if j in cx.jobs}
-    except (ClusterError, ValueError, IndexError):
-        cx.final_records = {}
+    settle_final_records(cx)
     r, data = cx.lab("openshift", "gc", "--yes", timeout=1800)
     cx.notes["gc"] = ({k: len(data.get(k) or []) for k in
                        ("deleted", "unfetched", "failed", "other_projects", "unattributed")}
