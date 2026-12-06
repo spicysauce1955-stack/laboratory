@@ -1586,3 +1586,48 @@ def test_h5_scales_the_controller_down_at_the_clusters_cutoff_minus_60_s(tmp_pat
     run_main(h5_argv(tmp_path), world, clock)
     cutoff = w["close"] - timedelta(seconds=w["grace_s"])
     assert world.scaled_down_at == cutoff - timedelta(seconds=60)
+
+
+def gpu_submits(world: "FakeWorld") -> list[list[str]]:
+    return [c for c, _ in world.calls if c[4:5] == ["submit"]]
+
+
+def test_h5_gpu_flags_size_the_pod_per_gpu(tmp_path: Path) -> None:
+    clock = Clock()
+    project(tmp_path, torch=True)
+    world = FakeWorld(clock, schedule=SCHEDULE, window=drill_window({"H100": 1}))
+    argv = h5_argv(tmp_path)
+    argv[-1:-1] = ["--gpu-cpus", "3", "--gpu-memory", "12"]
+    run_main(argv, world, clock)
+    (sub,) = gpu_submits(world)
+    assert sub[sub.index("--cpus") + 1] == "3" and sub[sub.index("--memory") + 1] == "12"
+    notes = json.loads((tmp_path / "h5-uncooperative" / "summary.json").read_text())["notes"]
+    assert notes["gpu_pod_resources"] == {"cpus_per_gpu": 3, "memory_gib_per_gpu": 12}
+
+
+def test_h4_gpu_cpus_scale_by_the_jobs_two_gpus(tmp_path: Path) -> None:
+    clock = Clock()
+    project(tmp_path, torch=True)
+    world = FakeWorld(clock, schedule=SCHEDULE, window=drill_window({"H100": 2}))
+    run_main(h4_argv(tmp_path, "--gpu-cpus", "3", "--gpu-memory", "10"), world, clock)
+    (sub,) = gpu_submits(world)
+    assert sub[sub.index("--cpus") + 1] == "6" and sub[sub.index("--memory") + 1] == "20"
+
+
+def test_h5_without_gpu_flags_keeps_lab_defaults(tmp_path: Path) -> None:
+    clock = Clock()
+    project(tmp_path, torch=True)
+    world = FakeWorld(clock, schedule=SCHEDULE, window=drill_window({"H100": 1}))
+    run_main(h5_argv(tmp_path), world, clock)
+    (sub,) = gpu_submits(world)
+    assert "--cpus" not in sub and "--memory" not in sub
+    notes = json.loads((tmp_path / "h5-uncooperative" / "summary.json").read_text())["notes"]
+    assert notes["gpu_pod_resources"] == "lab default (4 CPUs, 16Gi per GPU)"
+
+
+def test_gpu_memory_must_be_a_plain_integer(tmp_path: Path) -> None:
+    for bad in ("12Gi", "0", "1.5"):
+        with pytest.raises(SystemExit):
+            ocp_stress.parse_args(h4_argv(tmp_path, "--gpu-memory", bad))
+    with pytest.raises(SystemExit):
+        ocp_stress.parse_args(h4_argv(tmp_path, "--gpu-cpus", "0"))

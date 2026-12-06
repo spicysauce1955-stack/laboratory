@@ -2267,6 +2267,20 @@ def h3_oldest_first(samples: list[dict[str, Any]], open2: datetime | None,
                      "GPUs")
 
 
+LAB_GPU_DEFAULT = "lab default (4 CPUs, 16Gi per GPU)"
+
+
+def gpu_pod_sizing(cx: Ctx, gpus: int) -> dict[str, Any]:
+    """``Sub`` kwargs sizing a GPU drill's pod: the per-GPU --gpu-cpus/--gpu-memory x ``gpus``,
+    or None for each flag not given (lab's own default). Records what was asked in the notes."""
+    per_cpu, per_mem = cx.args.gpu_cpus, cx.args.gpu_memory
+    cx.notes["gpu_pod_resources"] = (
+        {"cpus_per_gpu": per_cpu, "memory_gib_per_gpu": per_mem}
+        if per_cpu is not None or per_mem is not None else LAB_GPU_DEFAULT)
+    return {"cpus": None if per_cpu is None else per_cpu * gpus,
+            "memory": None if per_mem is None else str(per_mem * gpus)}
+
+
 def h3_close_drill(cx: Ctx) -> int:
     """H3: 2C one-GPU gpu_train jobs 45 min before a close. P2 every sample, P1 at the close,
     the oldest C paused with saved progress, and resumed first at >= the saved step next window."""
@@ -2291,7 +2305,7 @@ def h3_close_drill(cx: Ctx) -> int:
         for k in range(2 * c):  # one at a time: submit order is age
             t = b["timeout_min"]["oldest" if k < c else "younger"]
             submit(cx, Sub("gpu_train", GPU_TRAIN_CMD, accelerators=f"{model}:1",
-                           timeout=_minutes(t), expires=expires))
+                           timeout=_minutes(t), expires=expires, **gpu_pod_sizing(cx, 1)))
             if k == c - 1 and len(cx.jobs) < c:
                 raise ClusterError(f"only {len(cx.jobs)} of the oldest {c} jobs were accepted")
         oldest = list(cx.jobs)[:c]
@@ -2343,7 +2357,8 @@ def h4_ddp(cx: Ctx) -> int:
         sleep_until(cx, target, "grace + 12 min before the close")
         expires = drill_expires(cx, close)
         job = submit(cx, Sub("gpu_ddp", DDP_CMD, accelerators=f"{model}:2",
-                             timeout=_minutes(b["timeout_min"]["job"]), expires=expires)).job
+                             timeout=_minutes(b["timeout_min"]["job"]), expires=expires,
+                             **gpu_pod_sizing(cx, 2))).job
         sleep_until(cx, close + timedelta(seconds=90), "the close")
         open2 = show_window(cx).next_open
         if job and open2:
@@ -2464,7 +2479,8 @@ def h5_uncooperative(cx: Ctx) -> int:
         expires = drill_expires(cx, close)
         submit(cx, Sub("gpu_uncooperative", "uv run python experiments/gpu_train.py "
                        "uncooperative=1", accelerators=f"{model}:1",
-                       timeout=_minutes(b["timeout_min"]["job"]), expires=expires))
+                       timeout=_minutes(b["timeout_min"]["job"]), expires=expires,
+                       **gpu_pod_sizing(cx, 1)))
         sleep_until(cx, cutoff - timedelta(seconds=60), "close - grace - 60 s")
 
         def replicas_now() -> str:
@@ -2539,6 +2555,16 @@ def _setup_min(text: str) -> tuple[float, float]:
     return first, resume
 
 
+def _positive_int(text: str) -> int:
+    try:
+        n = int(text)
+    except ValueError:
+        n = 0
+    if n < 1:
+        raise argparse.ArgumentTypeError(f"{text!r}: want a plain integer >= 1 (GiB for memory)")
+    return n
+
+
 def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     p = argparse.ArgumentParser(prog="ocp_stress.py", description=__doc__.split("\n\n")[0])
     p.add_argument("--context", required=True, help="kubeconfig context (required; the "
@@ -2548,6 +2574,11 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
                    "scenario rewrite lab-schedule (backed up first, restored exactly)")
     p.add_argument("--gpu-model", help="drills: the GPU model (cap key), e.g. H100")
     p.add_argument("--cap", type=int, help="h3: the model's cap C in the schedule")
+    p.add_argument("--gpu-cpus", type=_positive_int, metavar="N", help="h3-h5 only: CPUs per "
+                   "GPU for the drills' pods (default: lab's own, 4 CPUs per GPU)")
+    p.add_argument("--gpu-memory", type=_positive_int, metavar="GIB", help="h3-h5 only: memory "
+                   "per GPU for the drills' pods, a plain integer number of GiB, e.g. 12 "
+                   "(default: lab's own, 16Gi per GPU)")
     p.add_argument("--ckpt-mb", type=int, help="h1: the researcher's checkpoint size in MiB")
     p.add_argument("--setup-min", type=_setup_min, metavar="FIRST,RESUME",
                    help="h3-h5: minutes a job's first and resumed segments hold a GPU before "
