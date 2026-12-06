@@ -3,12 +3,18 @@
 A tick:
 
 1. reads the schedule (ConfigMap ``lab-schedule``; missing = never open) and ``lab-cancel`` (keys
-   are job ids), and lists the lab's segment Jobs;
-2. **observes** each job: retries its unconfirmed releases, adopts a segment Job created just
-   before a crash, releases a stray one,
-   ingests the active segment's outcome once it is over (its ``segments.jsonl`` record, or the
-   Job's end with no record -- see *a finished segment's record* below), and releases the GPUs
-   of a segment that is over or being stopped;
+   are job ids), and lists the lab's segment Jobs. At or after ``close - grace`` (whenever no
+   window is open) the **close-time pass** comes next (S-3, :meth:`Controller._close_stops`):
+   steps 2 and 3 for just the jobs the listing shows holding a live segment, applying only the
+   stops and finishes -- so the close deletes go out before the rest of the volume is read (a
+   ``state.json`` stat and two reads per job, ~19 s at 2000 jobs on an EFS-like volume), and the
+   documented bound on them (a tick late, plus a tick's 20 s of shared release waits) holds.
+   Steps 2 and 3 then run as always, the decision over every job, on those records as written;
+2. **observes** each job (once a tick: one the close-time pass observed is not observed again):
+   retries its unconfirmed releases, adopts a segment Job created just before a crash, releases
+   a stray one, ingests the active segment's outcome once it is over (its ``segments.jsonl``
+   record, or the Job's end with no record -- see *a finished segment's record* below), and
+   releases the GPUs of a segment that is over or being stopped;
 3. runs :func:`~lab.openshift.decide.decide` and applies it: ``Start`` creates the next segment
    Job, ``Stop`` deletes it, ``Finish`` writes the terminal record; then the paused reasons;
 4. records why an active segment has no running pod (``waiting_reason``, summarised by
@@ -112,7 +118,7 @@ from typing import Any, Literal, NamedTuple
 
 from lab.events.sanitize import mask_text
 from lab.models import GpuRelease, JobState
-from lab.openshift.decide import Finish, JobView, Start, Stop, decide
+from lab.openshift.decide import Finish, JobView, Start, Stop, decide, stops_due
 from lab.openshift.kube import (
     CANCEL_CONFIGMAP,
     CONTAINER_WAITING_REASONS,
@@ -469,6 +475,10 @@ class Controller:
         )
         out.errors.extend(wide)
         self._read_ca_bundle(out)
+        decides = sched_ok and t.cancel is not None
+        # S-3: from close - grace, the live segments are stopped before the queue is read.
+        first, first_specs = (self._close_stops(sched, t) if decides and stops_due(sched, now)
+                              else ({}, {}))
         records: dict[str, JobRecord] = {}
         specs: dict[str, OcpJobSpec] = {}
         known = self.store.job_ids()
@@ -476,21 +486,12 @@ class Controller:
         self._settled = {j: at for j, at in self._settled.items() if j in present}
         resting: set[str] = set()  # settled, and not read this tick (M8)
         for jid in known:
-            if self._resting(jid, t):
+            if jid in first:  # read, observed and stopped by the close-time pass: not again
+                records[jid], specs[jid] = first[jid], first_specs[jid]
+            elif self._resting(jid, t):
                 resting.add(jid)
-                continue
-            try:
-                records[jid], specs[jid] = self.store.record(jid), self.store.spec(jid)
-            except Exception as exc:  # noqa: BLE001 — one unreadable job never stops the others
-                self._settled.pop(jid, None)
-                if self._vanished(jid, exc):
-                    continue  # removed under us by `lab openshift gc`: gone, not broken
-                out.errors.append(f"{jid}: unreadable state, skipped: {_describe(exc)}")
-                continue
-            if _settled(records[jid]):
-                self._settled[jid] = now
             else:
-                self._settled.pop(jid, None)
+                self._read_job(jid, records, specs, t, report=True)
         if t.listed is not None:
             for jid in sorted(set(t.listed) - set(known)):
                 names = ", ".join(k.name for k in t.listed[jid])
@@ -498,7 +499,8 @@ class Controller:
                                   "not touched (see `lab reconcile`)")
 
         for jid in list(records):
-            self._update(records, jid, lambda r: self._observe(r, specs[r.job_id], t), t)
+            if jid not in first:
+                self._update(records, jid, lambda r: self._observe(r, specs[r.job_id], t), t)
 
         # A job we can't read whose segment Job is live holds GPUs we can't count: start nothing.
         blind = sorted(
@@ -508,7 +510,7 @@ class Controller:
         if blind:
             out.errors.append(f"starts held: live segment job(s) of unreadable job(s) "
                               f"{', '.join(dict.fromkeys(blind))} hold GPUs that can't be counted")
-        if sched_ok and t.cancel is not None:
+        if decides:
             self._decide_and_apply(sched, records, specs, t, allow_starts=not blind)
         elif sched_ok:
             out.errors.append("cancel list unreadable: nothing started or stopped this tick")
@@ -544,6 +546,57 @@ class Controller:
         if seen is None or t.now - seen >= SETTLED_RESCAN or t.now < seen:
             return False
         return t.listed is not None and not t.listed.get(jid)
+
+    def _read_job(self, jid: str, records: dict[str, JobRecord], specs: dict[str, OcpJobSpec],
+                  t: _Tick, *, report: bool) -> None:
+        """Read ``jid``'s record and spec into ``records`` and ``specs``. A job that cannot be
+        read is left out -- one unreadable job never stops the others -- and, with ``report``,
+        said in the tick's errors, unless `lab openshift gc` removed it under us (gone, not
+        broken)."""
+        try:
+            records[jid], specs[jid] = self.store.record(jid), self.store.spec(jid)
+        except Exception as exc:  # noqa: BLE001
+            self._settled.pop(jid, None)
+            if report and not self._vanished(jid, exc):
+                t.out.errors.append(f"{jid}: unreadable state, skipped: {_describe(exc)}")
+            return
+        if _settled(records[jid]):
+            self._settled[jid] = t.now
+        else:
+            self._settled.pop(jid, None)
+
+    def _close_stops(self, sched: Schedule | None,
+                     t: _Tick) -> tuple[dict[str, JobRecord], dict[str, OcpJobSpec]]:
+        """The close-time pass (S-3), run first in a tick at or after ``close - grace`` (whenever
+        :func:`~lab.openshift.decide.stops_due`): reads only the jobs the Job listing shows
+        holding a live segment (a Job pending, running, or past its deadline: one that may hold
+        GPUs), observes them, decides over just them and applies that decision's stops -- the
+        window's close, a cancel, an expiry (F15) -- and finishes (a cancel's, an expiry's).
+        Returns their records and specs, which the full read takes instead of reading them again.
+
+        So the close deletes go out before the queue's reads -- a ``state.json`` stat and two
+        reads per job, ~19 s at 2000 jobs on an EFS-like volume -- which the documented bound (a
+        tick late, plus a tick's 20 s of shared release waits) does not include. decide() decides
+        each stop and finish from its job alone, so these are the ones the full decision would
+        make. That decision still runs afterwards over every job, on these records as this pass
+        wrote them (one writer, :meth:`_update`): a job stopped here is in ``t.attempted``
+        (:meth:`_stop` skips it), one finished here is terminal (:meth:`_finish` skips it).
+        Starts and paused reasons weigh the whole queue and are left to it. Without the listing
+        the live jobs are unknown: nothing is read here, and the full decision stops them after
+        the reads, as before. A job unreadable here is left to the full read, which reports it."""
+        records: dict[str, JobRecord] = {}
+        specs: dict[str, OcpJobSpec] = {}
+        if t.listed is None:
+            return records, specs
+        for jid in sorted(t.listed):
+            if any(k.phase in _MAY_HOLD_GPUS for k in t.listed[jid]):
+                self._read_job(jid, records, specs, t, report=False)
+        if not records:
+            return records, specs
+        for jid in list(records):
+            self._update(records, jid, lambda r: self._observe(r, specs[r.job_id], t), t)
+        self._decide_and_apply(sched, records, specs, t, allow_starts=False, close_pass=True)
+        return records, specs
 
     def _read_ca_bundle(self, out: TickSummary) -> None:
         """Is ``LAB_OCP_CA_BUNDLE_CONFIGMAP`` (when set) still there, with its bundle? Its volume
@@ -1003,7 +1056,10 @@ class Controller:
     # ------------------------------------------------------------------ decide and apply
 
     def _decide_and_apply(self, sched: Schedule | None, records: dict[str, JobRecord],
-                          specs: dict[str, OcpJobSpec], t: _Tick, *, allow_starts: bool) -> None:
+                          specs: dict[str, OcpJobSpec], t: _Tick, *, allow_starts: bool,
+                          close_pass: bool = False) -> None:
+        """Decide over ``records`` and apply it. The ``close_pass`` (:meth:`_close_stops`)
+        applies only the stops and finishes: no start, no paused reason."""
         views: list[JobView] = []
         for jid, rec in records.items():
             spec = specs[jid]
@@ -1030,11 +1086,11 @@ class Controller:
                 segment_started=not self._never_ran(rec, spec, t),
             ))
         decision = decide(sched, t.now, views, free_bytes=t.free)
-        iv = open_interval(sched, t.now) if sched is not None else None
+        iv = open_interval(sched, t.now) if sched is not None and not close_pass else None
         for action in decision.actions:
             jid = action.job_id
             if isinstance(action, Start):
-                if not allow_starts or sched is None or iv is None:
+                if not allow_starts or close_pass or sched is None or iv is None:
                     continue
                 s, i, a = sched, iv, action
                 self._update(records, jid, lambda r: self._start(r, specs[r.job_id], a, s, i, t), t)
@@ -1043,6 +1099,8 @@ class Controller:
             elif isinstance(action, Finish):
                 f = action
                 self._update(records, jid, lambda r: self._finish(r, f, t), t)
+        if close_pass:
+            return  # the paused reasons weigh the whole queue: the full decision's
         for jid, reason in decision.paused_reasons.items():
             self._update(records, jid, functools.partial(_set_paused_reason, reason=reason), t)
 

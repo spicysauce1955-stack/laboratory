@@ -166,6 +166,20 @@ guide, `docs/guides/openshift-backend.md`, is the reference):
   shared release waits, and the pod then gets its grace; the pod's own `activeDeadlineSeconds`
   counts from the pod's start. A pod scheduled but not running has only the controller and the
   Job deadline. Not "three independent layers, each alone by the close".
+- **The close-delete bound holds at any queue length** (S-3). A tick reads every unsettled job's
+  `state.json` and `spec.json` (and stats every `state.json` to list them): ~5 s at 500 jobs and
+  ~19 s at 2000 on an EFS-like volume, which the bound above leaves out -- and which used to come
+  before the first close delete. So a tick at or after `close - grace` (whenever no window is
+  open) first reads only the jobs the segment-Job listing shows holding a live segment (a Job
+  pending, running or past its deadline), observes them, decides over just them, and sends their
+  stops -- the window's close, a cancel, an expiry -- with the finishes they come with; only then
+  does it read the rest and run the full decision as before, over every job, on those records as
+  written. decide() decides each stop and finish from its job alone, so the early ones are the
+  full decision's own: none is made twice. What still comes before the first delete is the tick's
+  three API reads and four file operations per live segment (its record, spec and segment record),
+  bounded by the GPU caps, not the queue: modelled ~0.45 s at 30 live segments against ~18.5 s
+  before at 2000 queued jobs. Without the listing the live jobs are unknown, and the tick stops
+  them after the reads, as before. An open-window tick is unchanged.
 - **GPU release is four-state:** `confirmed` / `failed` / `unknown` / `in_progress` -- the last for
   a cancelled segment's pod still inside its grace, and for a terminal read that finds the
   controller's record still holding its segment (settled by later reads). An unrecognised outcome

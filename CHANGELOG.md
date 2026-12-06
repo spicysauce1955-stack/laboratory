@@ -401,6 +401,14 @@ with a **BREAKING** entry and an upgrade note.
   each tick, whether its Job is still listed or gone, so a later 404 still confirms it in place;
   a job with one is never "settled" (read only hourly), and `lab openshift gc` is still refused
   (409) until it confirms.
+- **The controller's close deletes no longer wait behind the queue's reads** (S-3). A tick read
+  every unsettled job's `state.json` and `spec.json` before its first close delete -- modelled at
+  ~5 s for 500 jobs and ~19 s for 2000 on an EFS-like volume -- so the documented bound (a tick
+  late, plus up to 20 s of shared release waits: 50 s) did not hold at scale. A tick at or after
+  `close - grace` now reads only the jobs the segment-Job listing shows holding a live segment,
+  sends their stops (the close, a cancel, an expiry, with the finishes that go with them), and
+  only then reads the rest and decides over every job as before; no job is stopped twice. The
+  bound stays 50 s and now holds whatever the queue's length. An open-window tick is unchanged.
 
 ## v0.13.0 — 2026-11-19
 

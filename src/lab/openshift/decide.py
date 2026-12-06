@@ -7,7 +7,7 @@ from datetime import datetime, timedelta
 
 from lab.models import JobState
 from lab.openshift.gpus import cap_key
-from lab.openshift.schedule import Schedule, next_open, open_interval
+from lab.openshift.schedule import Interval, Schedule, next_open, open_interval
 
 STORAGE_MARGIN_BYTES = 1 << 30
 RUNAWAY_UNSAVED_PAUSES = 2
@@ -62,17 +62,33 @@ class Decision:
     next_window_at: datetime | None
 
 
+def _stop_at(s: Schedule | None, iv: Interval | None) -> datetime | None:
+    """``close - grace`` of the open interval ``iv``; ``None`` when no window is open."""
+    return iv.close_at - timedelta(seconds=s.grace_s) if s is not None and iv is not None else None
+
+
+def stops_due(s: Schedule | None, now: datetime) -> bool:
+    """Whether :func:`decide` stops every active segment at ``now`` for the window
+    (``window_closed``): from ``close - grace`` until a window opens again, and always without a
+    schedule. The controller sends those stops before it reads the queue (S-3)."""
+    stop_at = _stop_at(s, open_interval(s, now) if s is not None else None)
+    return stop_at is None or now >= stop_at
+
+
 def decide(
     s: Schedule | None, now: datetime, jobs: list[JobView], *, free_bytes: int | None
 ) -> Decision:
+    """Every :class:`Stop` and :class:`Finish` is decided from its job alone; only the starts and
+    the paused reasons weigh the jobs against each other (strict oldest-first under the cap). So
+    a decision over some of the jobs stops and finishes exactly those of them that a decision
+    over all would (the controller's close-time pass relies on it, S-3)."""
     # One normalisation for both sides (M2): a spec written before cap keys were upper-cased
     # still finds its cap.
     jobs = [j if j.cap_key == cap_key(j.cap_key) else replace(j, cap_key=cap_key(j.cap_key))
             for j in jobs]
     iv = open_interval(s, now) if s is not None else None
-    grace = timedelta(seconds=s.grace_s) if s is not None else timedelta(0)
-    stop_at = iv.close_at - grace if iv is not None else None
-    in_window = stop_at is not None and now < stop_at
+    stop_at = _stop_at(s, iv)
+    in_window = stop_at is not None and now < stop_at  # not stops_due(s, now)
 
     actions: list[Action] = []
     reasons: dict[str, str] = {}

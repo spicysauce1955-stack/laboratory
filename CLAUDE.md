@@ -188,8 +188,9 @@ agent-usable **MCP** interface + a CLI, live observability, and cost-bounded aut
   close is enforced in layers, not all of them by the close:** the wrapper (stop file/SIGTERM/
   SIGKILL) and the Job's `activeDeadlineSeconds` stop a running segment by the close; the
   controller's delete at close-grace may come a tick (30 s) late -- plus up to 20 s of a tick's
-  shared release waits when many segments end at once -- and the pod then gets its grace; the
-  pod's own deadline counts from pod start; a scheduled-but-not-running pod has only the
+  shared release waits when many segments end at once, but never the queue's reads: a close tick
+  stops the live segments before it reads the other jobs (S-3) -- and the pod then gets its
+  grace; the pod's own deadline counts from pod start; a scheduled-but-not-running pod has only the
   controller and the Job deadline. Live-verified with the controller at 0 replicas. `lab openshift
   gc` deletes only this project's (runs-dir hash) fetched jobs; a job's commands go to the
   context/API host recorded at submit. `gpu_release` is per segment (`in_progress` while a

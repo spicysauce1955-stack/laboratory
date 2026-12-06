@@ -4,7 +4,7 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 from lab.models import JobState
-from lab.openshift.decide import Finish, JobView, Start, Stop, decide
+from lab.openshift.decide import Finish, JobView, Start, Stop, decide, stops_due
 from lab.openshift.schedule import Schedule, parse_ranges
 
 IN_WINDOW = datetime(2026, 12, 2, 11, 0, tzinfo=UTC)  # window 10:00-14:00 UTC
@@ -79,6 +79,36 @@ def test_stop_at_close_minus_grace() -> None:
     assert j.job_id not in d.paused_reasons
     d = decide(sched(), CLOSE - timedelta(seconds=601), [j], free_bytes=None)
     assert d.actions == []
+
+
+def test_stops_due_is_decides_own_rule_for_the_close() -> None:
+    """S-3: the controller sends its close-time stops first when stops_due() says so; it must be
+    exactly when decide() stops an active segment for the window."""
+    j = view(1, active=True, state=JobState.running)
+    for now, s in [(CLOSE - timedelta(seconds=601), sched()), (CLOSE - timedelta(seconds=600),
+                   sched()), (CLOSE + timedelta(hours=1), sched()), (IN_WINDOW, sched()),
+                   (IN_WINDOW, None)]:
+        stopped = decide(s, now, [j], free_bytes=None).actions == [Stop(j.job_id, "window_closed")]
+        assert stops_due(s, now) is stopped, (now, s)
+    assert not stops_due(sched(), CLOSE - timedelta(seconds=601))
+    assert stops_due(sched(), CLOSE - timedelta(seconds=600)) and stops_due(None, IN_WINDOW)
+
+
+def test_a_decision_over_some_jobs_stops_and_finishes_them_as_one_over_all() -> None:
+    """S-3: the close-time pass decides over the jobs with a live segment only; their stops and
+    finishes must be those of the full decision."""
+    now = CLOSE - timedelta(seconds=300)
+    live = [view(1, active=True, state=JobState.running),
+            view(2, active=True, state=JobState.running, cancel_requested=True),
+            view(3, active=True, state=JobState.running, segment_started=False,
+                 expires_at=now - timedelta(minutes=1))]
+    queued = [view(n, expires_at=now if n == 5 else T0 + timedelta(days=30)) for n in (4, 5, 6)]
+    full = decide(sched(), now, live + queued, free_bytes=None)
+    part = decide(sched(), now, live, free_bytes=None)
+    ids_live = {j.job_id for j in live}
+    assert [a for a in full.actions if a.job_id in ids_live] == part.actions
+    assert ids(part, Stop) == [j.job_id for j in live] and ids(part, Finish) == [
+        live[1].job_id, live[2].job_id]
 
 
 def test_stop_when_schedule_removed_mid_window() -> None:
