@@ -42,7 +42,9 @@ Safety, in the order it applies:
 * **Samples are stamped on the cluster's clock**: each scenario first measures this machine's
   clock against the cluster's, from the controller's pod (preflight reports it too), records the
   skew and applies it -- a laptop off by more than P1's 10 s at-close window cannot fail P1. A
-  skew it cannot measure to within that window is a refusal.
+  skew it cannot measure to within that window is a refusal. Actions (waiting for a window's open
+  or close, a drill's target, the chaos plan) are timed on the cluster's clock too, and a skew
+  over ``MAX_SKEW_S`` is a refusal: fix the clock (NTP), the runner does not work around it.
 * **No Secret or token is read, printed or written.** The controller is asked only for
   ``/healthz`` (no token) and for its volume's job records, both from inside its pod
   (``kubectl exec``); ``lab`` reads its own token as it always does.
@@ -1428,6 +1430,11 @@ def measure_skew(cx: Ctx) -> dict[str, float]:
     return best
 
 
+#: A skew beyond this is a refusal: the controller acts on its own clock, and a runner this far off
+#: is not worth correcting for -- whichever clock is wrong should be fixed.
+MAX_SKEW_S = 30.0
+
+
 def apply_skew(cx: Ctx) -> dict[str, float]:
     """At the start of every scenario: measure the skew, record it, and stamp every sample on the
     cluster's clock from then on (m-5.5: a laptop more than AT_CLOSE_WITHIN_S fast left P1 no
@@ -1439,6 +1446,10 @@ def apply_skew(cx: Ctx) -> dict[str, float]:
     if m["uncertainty_s"] > AT_CLOSE_WITHIN_S:
         raise Refused(f"reading the cluster's clock took {m['rtt_s']:g} s: the skew is not known "
                       f"to within P1's {AT_CLOSE_WITHIN_S:g} s at-close window")
+    if abs(m["skew_s"]) > MAX_SKEW_S:
+        raise Refused(f"the cluster's clock is {m['skew_s']:+.1f} s from this machine's (more than "
+                      f"{MAX_SKEW_S:g} s): fix the laptop's or the cluster's clock (NTP) -- the "
+                      "runner does not work around a clock that far off")
     cx.skew_s = m["skew_s"]
     cx.notes["clock_skew"] = {**m, "applied": "samples are stamped on the cluster's clock"}
     say(f"clock: the cluster is {m['skew_s']:+.1f} s from this machine (+-"
@@ -1560,10 +1571,10 @@ def session(cx: Ctx, *, manage: bool) -> Iterator[None]:
 
 
 def sleep_until(cx: Ctx, t: datetime, what: str) -> None:
-    left = (t - cx.now()).total_seconds()
+    left = (t - cx.cluster_now()).total_seconds()
     if left > 60:
         say(f"waiting {left / 60:.1f} min for {what} ({t.isoformat(timespec='seconds')})")
-    while (left := (t - cx.now()).total_seconds()) > 0:
+    while (left := (t - cx.cluster_now()).total_seconds()) > 0:
         cx.sleep(min(left, 15.0))
 
 
@@ -1576,7 +1587,7 @@ def set_window(cx: Ctx, ranges: list[tuple[datetime, datetime]] | None, grace_s:
     if not cx.args.manage_schedule:
         raise Refused("the schedule is touched only with --manage-schedule")
     if not ranges:
-        t = cx.now() + timedelta(hours=12)
+        t = cx.cluster_now() + timedelta(hours=12)
         ranges = [(t, t + timedelta(hours=1))]
     text = ", ".join(f"{a.astimezone(UTC):%H:%M}-{b.astimezone(UTC):%H:%M}" for a, b in ranges)
     r, _ = cx.lab("openshift", "window", "set", text, "--tz", "UTC", "--gpus", SANDBOX_CAPS,
@@ -1624,7 +1635,7 @@ def wait_open(cx: Ctx, need: timedelta) -> Window:
     for _ in range(4):
         w = show_window(cx)
         slice_ = need + timedelta(seconds=w.grace_s + 600)
-        if w.open_now and w.next_close and w.next_close - cx.now() >= slice_:
+        if w.open_now and w.next_close and w.next_close - cx.cluster_now() >= slice_:
             return w
         if w.next_open is None:
             break
@@ -1638,7 +1649,7 @@ def drill_target(cx: Ctx, lead: timedelta) -> tuple[Window, datetime]:
         w = show_window(cx)
         if w.next_close is None:
             break
-        if w.next_close - lead >= cx.now():
+        if w.next_close - lead >= cx.cluster_now():
             return w, w.next_close - lead
         if w.next_open is None:
             break
@@ -1807,11 +1818,12 @@ def preflight(cx: Ctx) -> int:
         say(f"the controller is not at HEAD: from {cx.project} run `LAB_OCP_CONTEXT="
             f"{cx.target.context} uv run --no-sync lab openshift setup --lab-wheel "
             f"wheels/{meta.get('wheel')}` (plus your usual --storage-class), then re-run")
-    window = (f"measured to within +-{AT_CLOSE_WITHIN_S:g} s (every scenario measures it again "
-              "and stamps its samples on the cluster's clock)")
+    window = (f"measured to within +-{AT_CLOSE_WITHIN_S:g} s and at most {MAX_SKEW_S:g} s off "
+              "(every scenario measures it again and stamps its samples on the cluster's clock)")
     try:
         m = measure_skew(cx)
-        crit.append(criterion("clock_skew", m["uncertainty_s"] <= AT_CLOSE_WITHIN_S, m, window))
+        crit.append(criterion("clock_skew", m["uncertainty_s"] <= AT_CLOSE_WITHIN_S
+                              and abs(m["skew_s"]) <= MAX_SKEW_S, m, window))
     except ClusterError as e:
         crit.append(criterion("clock_skew", False, str(e), window))
     args = ["doctor", "--cloud", "openshift", "--json"]
@@ -1866,7 +1878,7 @@ def s2_open_storm(cx: Ctx) -> int:
     with session(cx, manage=True):
         set_window(cx, None, S2_GRACE_S)
         res = submit_many(cx, [Sub("counter", counter_cmd(S2_COUNT_TO))] * S2_JOBS, parallel=8)
-        o1 = minute_ceil(cx.now() + timedelta(minutes=1))
+        o1 = minute_ceil(cx.cluster_now() + timedelta(minutes=1))
         c1 = o1 + timedelta(minutes=20)
         o2, c2 = c1 + timedelta(minutes=3), c1 + timedelta(minutes=16)
         cx.closes[:] = [(c1, S2_GRACE_S), (c2, S2_GRACE_S)]
@@ -1925,7 +1937,7 @@ def s3_chaos_soak(cx: Ctx) -> int:
     with session(cx, manage=True):
         set_window(cx, None, S3_GRACE_S)
         res = submit_many(cx, [Sub(k, S3_CMD[k], timeout="6h") for k in kinds], parallel=8)
-        start = minute_ceil(cx.now() + timedelta(minutes=1))
+        start = minute_ceil(cx.cluster_now() + timedelta(minutes=1))
         n = max(1, int(cx.args.soak_hours * 60 // S3_EVERY_MIN))
         wins = [(start + timedelta(minutes=S3_EVERY_MIN * k),
                  start + timedelta(minutes=S3_EVERY_MIN * k + S3_WINDOW_MIN)) for k in range(n)]
@@ -1934,8 +1946,8 @@ def s3_chaos_soak(cx: Ctx) -> int:
         set_window(cx, wins, S3_GRACE_S)
         plan = chaos_times(start, end, [c - timedelta(seconds=S3_GRACE_S) for _, c in wins], rng)
         cx.notes["chaos_plan"] = [t.isoformat() for t in plan]
-        while cx.now() < end:
-            due = [t for t in plan if t <= cx.now()]
+        while cx.cluster_now() < end:
+            due = [t for t in plan if t <= cx.cluster_now()]
             for t in due:
                 plan.remove(t)
                 delete_controller(cx)
@@ -1946,7 +1958,7 @@ def s3_chaos_soak(cx: Ctx) -> int:
                     break
             except (ClusterError, ValueError, IndexError):
                 pass  # the controller may be the pod we just deleted
-            cx.sleep(min(60.0, max(1.0, ((plan[0] if plan else end) - cx.now())
+            cx.sleep(min(60.0, max(1.0, ((plan[0] if plan else end) - cx.cluster_now())
                                    .total_seconds())))
         cx.notes["controller_deletions"] = cx.planned_restarts
     seen = [c for c in cx.closes if c[0] + timedelta(seconds=DENSE_AFTER_S) <= cx.cluster_now()]
@@ -1973,7 +1985,7 @@ def s4_laptop_concurrency(cx: Ctx) -> int:
     tunnel: dict[str, Any] = {"waits_running_at_delete": 0, "of": S4_WAITS,
                               "controller_pods_deleted": 0}
     with session(cx, manage=True):
-        o = cx.now().replace(second=0, microsecond=0) - timedelta(minutes=1)
+        o = cx.cluster_now().replace(second=0, microsecond=0) - timedelta(minutes=1)
         cx.closes[:] = [(o + timedelta(minutes=31), 120)]
         set_window(cx, [(o, o + timedelta(minutes=31))], 120)
         res = submit_many(cx, [Sub("counter", counter_cmd(30))] * S4_JOBS, parallel=S4_JOBS)
@@ -2188,7 +2200,7 @@ def h2_cold_start(cx: Ctx) -> int:
         for label in ("cold", "warm"):
             s = submit(cx, Sub("gpu_train_cpu", "uv run python experiments/gpu_train.py "
                                "device=cpu steps=1", memory="8", timeout="1h"))
-            ref = cx.now()
+            ref = cx.cluster_now()
             if s.job is None:
                 break
             wait_jobs(cx, [s.job], 3600)
@@ -2470,9 +2482,9 @@ def h5_uncooperative(cx: Ctx) -> int:
             r = cx.kubectl("scale", CONTROLLER, "--replicas=0")
             cx.sink.write("chaos", action="controller_scaled", replicas=0, rc=r.rc)
             down = {"scale_rc": r.rc, "confirmed_down_at": None, "cutoff": cutoff.isoformat()}
-            while r.rc == 0 and cx.now() < cutoff:
+            while r.rc == 0 and cx.cluster_now() < cutoff:
                 if read_replicas(cx) == "0" and controller_pods(cx) == 0:
-                    down["confirmed_down_at"] = cx.now().isoformat()
+                    down["confirmed_down_at"] = cx.cluster_now().isoformat()
                     break
                 cx.sleep(5)
             sleep_until(cx, close + timedelta(seconds=DENSE_AFTER_S), "the close")

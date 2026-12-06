@@ -1474,3 +1474,115 @@ def test_runs_in_the_same_second_keep_every_earlier_output(tmp_path: Path) -> No
     assert len(kept) == 3, kept
     firsts = [json.loads((tmp_path / n / "samples.jsonl").read_text())["k"] for n in kept]
     assert sorted(firsts) == [0, 1, 2], "every run's samples in a directory of its own"
+
+
+# ---------------------------------------------------------------- R27: actions on the cluster clock
+#
+# A window's open and close, a drill target, a pod's log line are instants the controller (and the
+# cluster) judge on *its* clock. An action that decided "is it time yet" on the laptop's acted
+# early or late by the skew -- H5 could scale the controller to 0 too early.
+
+
+def test_sleep_until_waits_on_the_cluster_clock(tmp_path: Path) -> None:
+    clock = Clock()
+    cx = make_cx(tmp_path, FakeWorld(clock), clock, "s1-queue-scale")
+    cx.skew_s = 20.0  # the cluster is 20 s ahead: a target 60 s ahead of the laptop is 40 s away
+    start = clock.now()
+    ocp_stress.sleep_until(cx, start + timedelta(seconds=60), "x")
+    assert (clock.now() - start).total_seconds() == pytest.approx(40.0, abs=0.1)
+
+
+def test_drill_target_decides_on_the_cluster_clock(tmp_path: Path) -> None:
+    """The close is 2 h away on the laptop's clock; the target (close - lead) is 10 s ahead of it,
+    so the laptop would take this window. The cluster, 20 s ahead, is already past the target:
+    the drill waits for the next window's close."""
+    clock = Clock()
+    w = drill_window({"H100": 1})
+    cx = make_cx(tmp_path, FakeWorld(clock, window=w), clock, "h5-uncooperative")
+    cx.skew_s = 20.0
+    win, target = ocp_stress.drill_target(cx, timedelta(hours=2) - timedelta(seconds=10))
+    assert win.next_close == w["close2"] and target < w["close2"]
+
+
+def test_wait_open_decides_on_the_cluster_clock(tmp_path: Path) -> None:
+    """Slice needed: 45 + 10 + 10 min = 65 min. 66 min remain on the laptop's clock, 64 on the
+    cluster's (6 min ahead here is beyond the real bound, but this tests the comparison only)."""
+    clock = Clock()
+    w = {**drill_window({"H100": 1}), "close": T0 + timedelta(minutes=66)}
+    cx = make_cx(tmp_path, FakeWorld(clock, window=w), clock, "h2-cold-start")
+    assert ocp_stress.wait_open(cx, timedelta(minutes=45)).next_close == w["close"]
+    clock2 = Clock()
+    cx2 = make_cx(tmp_path / "b", FakeWorld(clock2, window=w), clock2, "h2-cold-start")
+    cx2.skew_s = 120.0
+    with pytest.raises(ocp_stress.Refused):
+        ocp_stress.wait_open(cx2, timedelta(minutes=45))
+
+
+@pytest.mark.parametrize("skew", [31.0, -31.0])
+def test_a_skew_over_the_bound_is_a_refusal(skew: float, tmp_path: Path) -> None:
+    clock = Clock()
+    cx = make_cx(tmp_path, FakeWorld(clock, skew=skew), clock, "s1-queue-scale")
+    with pytest.raises(ocp_stress.Refused, match=r"31.*NTP"):
+        ocp_stress.apply_skew(cx)
+    assert cx.skew_s == 0.0
+
+
+@pytest.mark.parametrize("skew", [29.0, -29.0])
+def test_a_skew_within_the_bound_is_applied(skew: float, tmp_path: Path) -> None:
+    clock = Clock()
+    cx = make_cx(tmp_path, FakeWorld(clock, skew=skew), clock, "s1-queue-scale")
+    assert ocp_stress.apply_skew(cx)["skew_s"] == skew and cx.skew_s == skew
+
+
+def test_preflight_fails_a_skew_over_the_bound(tmp_path: Path) -> None:
+    clock = Clock()
+    project(tmp_path)
+    world = FakeWorld(clock, schedule=SCHEDULE, skew=31.0)
+    assert run_main(["--context", "ctx", "--out", str(tmp_path), "preflight"], world, clock) == 1
+    pre = json.loads((tmp_path / "preflight" / "summary.json").read_text())
+    [skew] = [c for c in pre["criteria"] if c["id"] == "clock_skew"]
+    assert skew["pass"] is False
+    assert skew["measured"]["skew_s"] == 31.0 and skew["measured"]["uncertainty_s"] == 0.0
+
+
+class SubmitStampWorld(FakeWorld):
+    """Records, on the cluster's clock, when a submit lands and when the controller is scaled to 0;
+    answers `lab logs` with a first line 90 s after the (cluster-clock) submit."""
+
+    submitted_at = 0.0
+    scaled_down_at: datetime | None = None
+
+    def lab(self, args: list[str]) -> Any:
+        if args[0] == "submit":
+            self.submitted_at = self.clock.now().timestamp() + self.skew
+        if args[0] == "logs":
+            return ocp_stress.Result(0, f"gpu_train boot wall={self.submitted_at + 90}\n"
+                                        "gpu_train torch imported in 5.0 s\n")
+        return super().lab(args)
+
+    def kubectl(self, args: list[str], stdin: str | None) -> Any:
+        if args[0] == "scale" and args[-1] == "--replicas=0":
+            self.scaled_down_at = self.clock.now() + timedelta(seconds=self.skew)
+        return super().kubectl(args, stdin)
+
+
+def test_h2_measures_to_first_line_against_the_cluster_clock(tmp_path: Path) -> None:
+    clock = Clock()
+    project(tmp_path, torch=True)
+    world = SubmitStampWorld(clock, schedule=SCHEDULE, window=drill_window({"H100": 1}),
+                             skew=20.0)
+    assert run_main(["--context", "ctx", "--out", str(tmp_path), "h2-cold-start"], world,
+                    clock) == 0
+    summary = json.loads((tmp_path / "h2-cold-start" / "summary.json").read_text())
+    got = {c["id"]: c["measured"]["to_first_line_s"] for c in summary["criteria"]}
+    assert got == {"H2-cold": 90.0, "H2-warm": 90.0}  # not 90 + the 20 s skew
+
+
+def test_h5_scales_the_controller_down_at_the_clusters_cutoff_minus_60_s(tmp_path: Path) -> None:
+    clock = Clock()
+    project(tmp_path, torch=True)
+    w = drill_window({"H100": 1})
+    world = SubmitStampWorld(clock, schedule=SCHEDULE, window=w, skew=20.0)
+    run_main(h5_argv(tmp_path), world, clock)
+    cutoff = w["close"] - timedelta(seconds=w["grace_s"])
+    assert world.scaled_down_at == cutoff - timedelta(seconds=60)
