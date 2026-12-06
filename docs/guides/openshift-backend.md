@@ -470,7 +470,14 @@ one of them stops a pod *by* the close:
   delete can come up to a tick late -- and, when many segments end at one close, up to 20 s more
   (a tick's waits for released pods share that budget; past it the remaining deletes go out
   without waiting) -- and the pod then gets its whole grace: up to a tick and 20 s past the
-  close.
+  close. That holds however many jobs are queued, as long as a tick fits its 30 s interval: a
+  tick at or after `close - grace` first reads only the jobs the list of segment Jobs shows
+  holding a live segment and sends their deletes, and only then reads the rest of the queue (a
+  `state.json` stat and two reads per job -- about 19 s at 2000 jobs on an EFS-like volume --
+  which used to come before the first delete). But ticks run at a fixed rate and a longer one
+  delays the next, and every tick reads every unsettled job: past about 3,000 unsettled jobs on
+  such a volume (fewer when the tick before the close also spends its 10 s workspace-removal
+  and 20 s release-wait budgets) the close tick itself starts late by the overrun.
 - **The pod's own `activeDeadlineSeconds`** (the same seconds, counted from the pod's start): a
   backstop should the Job controller lag; it fires later by the pod's scheduling wait.
 

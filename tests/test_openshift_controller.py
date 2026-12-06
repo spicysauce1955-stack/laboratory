@@ -46,11 +46,12 @@ from lab.openshift.controller import (
 )
 from lab.openshift.kube import KPod, KubeError, PodIssue, job_phase, kjob_from
 from lab.openshift.objects import (
+    OcpJobSpec,
     OcpSettings,
     namespace_objects,
     segment_job,
 )
-from lab.openshift.state import BundleMissing, JobExists, VolumeStore
+from lab.openshift.state import BundleMissing, JobExists, JobRecord, VolumeStore
 
 JID2 = "20261202-090500-d4e5f6"
 JID3 = "20261202-091000-0a0b0c"
@@ -483,6 +484,198 @@ def test_checkpoint_gc_after_ttl(w: World) -> None:
     assert not (w.store.job_dir(JID) / "checkpoint").exists()
     assert (w.store.job_dir(JID) / "spec.json").exists()  # only checkpoint/ goes
     assert (w.store.job_dir(JID2) / "checkpoint" / "sub" / "state.pt").exists()
+
+
+# ------------------------------------------------------------------------------ S-3: close stops first
+
+
+class OrderedStore(VolumeStore):
+    """A volume that logs the reads S-3 is about -- the listing of the jobs (a ``state.json``
+    stat per job), each ``state.json`` and ``spec.json`` -- into ``log``: given
+    :attr:`FakeKube.history`, the same list as the Job deletes, in call order."""
+
+    def __init__(self, root: Path, log: list[tuple[str, str]]) -> None:
+        super().__init__(root)
+        self.log = log
+
+    def job_ids(self) -> list[str]:
+        self.log.append(("job_ids", ""))
+        return super().job_ids()
+
+    def record(self, job_id: str) -> JobRecord:
+        self.log.append(("state.json", job_id))
+        return super().record(job_id)
+
+    def spec(self, job_id: str) -> OcpJobSpec:
+        self.log.append(("spec.json", job_id))
+        return super().spec(job_id)
+
+
+#: Queued jobs on either side of the live ones in job-id order (the order a tick reads them in).
+QUEUED = [f"2026120{1 if i % 2 else 3}-12{i:04d}-{i:06x}" for i in range(40)]
+
+
+def _ordered_world(tmp_path: Path) -> World:
+    kube = FakeKube(configmaps={"lab-schedule": sched_cm(), "lab-cancel": {}})
+    return make_world(tmp_path, kube, store=OrderedStore(tmp_path / "lab-data", kube.history))
+
+
+def _submit_queue(w: World) -> None:
+    """:data:`QUEUED`, 2 GPUs each, submitted after the live jobs: held at ``gpu_cap`` (strict
+    oldest-first, no backfill) while those run."""
+    for i, jid in enumerate(QUEUED):
+        submit(w.store, jid, gpus=2, minutes=10 + i)
+
+
+def _reads_of(log: list[tuple[str, str]], jids: list[str]) -> list[int]:
+    """Where ``log`` lists the jobs (stats every ``state.json``) or reads a file of ``jids``."""
+    return [i for i, (what, jid) in enumerate(log)
+            if what == "job_ids" or (what in ("state.json", "spec.json") and jid in jids)]
+
+
+def test_a_close_tick_deletes_the_live_segment_before_reading_the_queue(tmp_path: Path) -> None:
+    """S-3: a tick read every unsettled job's ``state.json`` and ``spec.json`` before its first
+    close delete -- modelled ~5 s at 500 jobs, ~19 s at 2000 -- which the documented bound (a
+    tick late, plus 20 s of release waits) left out. At ``close - grace`` the controller now
+    reads only the jobs the Job listing shows holding a live segment, stops them, and only then
+    lists and reads the rest and runs the full decision as before."""
+    w = _ordered_world(tmp_path)
+    submit(w.store, gpus=3)
+    _submit_queue(w)
+    name = w.start_running()
+    assert w.rec(QUEUED[0]).paused_reason == "gpu_cap"
+    w.kube.linger(name)  # it saves inside its grace: the record keeps the stop under way
+    w.kube.history.clear()
+    s = w.tick(STOP_AT)
+    log = list(w.kube.history)
+    first_delete = log.index(("delete", name))
+    reads = _reads_of(log, QUEUED)
+    assert reads and first_delete < min(reads), log[:first_delete + 3]
+    assert log[:first_delete] == [("state.json", JID), ("spec.json", JID)]
+    assert s.stopped == [JID] and w.kube.deleted == [name]  # once
+    # The full decision still ran, over every job, on the stopped job's record as the stop left it.
+    assert all(w.rec(jid).paused_reason == "waiting_for_window" for jid in QUEUED)
+    r = w.rec()
+    assert r.active_job == name and r.release_started_at == STOP_AT and r.state == JobState.running
+    record_segment(w.store, JID, 1, "paused", started=OPEN, ended=STOP_AT + timedelta(minutes=5),
+                   saved=True)
+    w.kube.drop_pods(name)
+    s = w.tick(STOP_AT + timedelta(minutes=6))
+    assert s.released == [name] and s.stopped == [] and w.kube.deleted == [name, name]
+    r = w.rec()
+    assert r.state == JobState.paused and r.active_job is None
+    assert releases(w.store) == [(1, "confirmed")]
+
+
+def test_a_close_tick_stops_every_live_segment_once_before_the_queue(tmp_path: Path) -> None:
+    """The close-time pass decides its stops with decide()'s own rules -- the window's close,
+    a cancel, an expiry of a segment that never ran (F15) -- and applies them with the finishes
+    that go with them. The full decision after it sees those records as written: it stops no
+    job twice and finishes none twice."""
+    w = _ordered_world(tmp_path)
+    expires = OPEN + timedelta(minutes=6)
+    submit(w.store)  # running: cancelled before the close
+    submit(w.store, JID2, minutes=1)  # running: stopped for the close, saving in its grace
+    w.store.put_bundle(JID3, b"code bundle")  # its pod never leaves Pending, and it expires
+    w.store.put_spec(make_spec(JID3, minutes=2).model_copy(update={"expires_at": expires}))
+    _submit_queue(w)
+    s = w.tick(OPEN)
+    assert sorted(s.started) == sorted([JID, JID2, JID3])
+    names = {jid: seg_name(jid, 1) for jid in (JID, JID2, JID3)}
+    w.kube.set_phase(names[JID], "running")
+    w.kube.set_phase(names[JID2], "running")
+    w.kube.linger(names[JID2])
+    w.kube.configmaps["lab-cancel"] = {JID: ""}
+    w.kube.history.clear()
+    s = w.tick(STOP_AT)
+    log = list(w.kube.history)
+    deletes = [i for i, (what, _) in enumerate(log) if what == "delete"]
+    assert sorted(log[i][1] for i in deletes) == sorted(names.values())  # each once
+    assert max(deletes) < min(_reads_of(log, QUEUED)), log
+    assert sorted(s.stopped) == sorted(names) and len(s.stopped) == 3
+    assert sorted(s.finished) == sorted([JID, JID3]) and len(s.finished) == 2
+    assert w.rec().state == JobState.cancelled and w.rec().end_reason == "cancelled by user"
+    r3 = w.rec(JID3)
+    assert r3.state == JobState.failed and r3.end_reason == "expired before finishing"
+    r2 = w.rec(JID2)
+    assert r2.state == JobState.running and r2.release_started_at == STOP_AT
+    assert all(w.rec(jid).paused_reason == "waiting_for_window" for jid in QUEUED)
+    assert w.tick(STOP_AT + timedelta(seconds=30)).stopped == []  # retries only, not stops
+
+
+def test_an_open_window_tick_reads_every_job_before_any_stop(tmp_path: Path) -> None:
+    """In an open window nothing changes: the jobs are listed and every one read, in job-id
+    order, before a stop (here a cancel's) is decided and sent."""
+    w = _ordered_world(tmp_path)
+    submit(w.store, gpus=3)
+    _submit_queue(w)
+    name = w.start_running()
+    w.kube.configmaps["lab-cancel"] = {JID: ""}
+    w.kube.history.clear()
+    s = w.tick(OPEN + timedelta(hours=1))
+    log = list(w.kube.history)
+    first_delete = log.index(("delete", name))
+    every = sorted([JID, *QUEUED])
+    assert log[:first_delete] == [("job_ids", ""), *(
+        (f, jid) for jid in every for f in ("state.json", "spec.json"))]
+    assert s.stopped == [JID] and w.kube.deleted == [name] and s.finished == [JID]
+
+
+def test_the_tick_carries_on_with_the_record_the_close_pass_wrote(w: World) -> None:
+    """No lost update: what follows the close-time pass works on the record that pass wrote. A
+    segment waiting for a GPU at the close is stopped there (``release_started_at``, saved before
+    the delete); the waiting reason it had is then cleared by the tick's later step on *that*
+    record -- on a copy read before the stop, the same step would ask the pod again, set a
+    reason, and write the stop away."""
+    submit(w.store)
+    w.tick(OPEN)
+    name = seg_name(JID, 1)
+    w.kube.unschedulable(name, "0/12 nodes are available: 12 Insufficient nvidia.com/gpu.")
+    w.tick(OPEN + timedelta(minutes=1))
+    assert w.rec().waiting_reason is not None
+    w.kube.linger(name)
+    s = w.tick(STOP_AT)
+    r = w.rec()
+    assert s.stopped == [JID] and w.kube.deleted == [name]
+    assert r.release_started_at == STOP_AT and r.active_job == name and r.waiting_reason is None
+
+
+def test_a_close_tick_observes_a_live_segment_before_it_stops_it(w: World) -> None:
+    """The close-time pass observes before it decides, as the full decision does: a segment
+    whose Job ended at its deadline with no record readable yet is awaiting that record, and its
+    Job (the pod log is the record's fallback) is not deleted under it."""
+    submit(w.store)
+    name = w.start_running()
+    w.kube.set_phase(name, "deadline_exceeded")  # its pod ended; the record is not visible yet
+    w.tick(STOP_AT)
+    assert w.kube.deleted == [] and w.rec().active_job == name
+    record_segment(w.store, JID, 1, "paused", started=OPEN, ended=STOP_AT, saved=True)
+    w.tick(STOP_AT + timedelta(seconds=30))
+    r = w.rec()
+    assert r.state == JobState.paused and r.ever_saved and w.kube.deleted == [name]
+
+
+def test_a_live_job_unreadable_at_the_close_is_reported_once(tmp_path: Path) -> None:
+    """A job the close-time pass cannot read is left to the full read, which reports it as
+    before -- once -- and holds the starts its live segment's GPUs make uncountable."""
+    w = _ordered_world(tmp_path)
+    submit(w.store)
+    w.start_running()
+    (w.store.job_dir(JID) / "spec.json").write_text("{not json")
+    s = w.tick(STOP_AT)
+    assert sum(f"{JID}: unreadable state, skipped" in e for e in s.errors) == 1, s.errors
+    assert any(e.startswith("starts held: ") for e in s.errors)
+    assert w.kube.deleted == []  # as before: a job that can't be read is not acted on
+
+
+def test_a_close_tick_with_the_jobs_unlistable_still_stops_after_the_reads(w: World) -> None:
+    """Without the Job listing the live jobs are unknown: the tick reads every job and the full
+    decision stops them, as before."""
+    submit(w.store)
+    name = w.start_running()
+    w.kube.list_error = KubeError(500, "etcdserver: request timed out")
+    s = w.tick(STOP_AT)
+    assert s.stopped == [JID] and w.kube.deleted == [name]
 
 
 # ------------------------------------------------------------------------------ F7: workspaces
