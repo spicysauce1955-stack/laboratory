@@ -45,12 +45,17 @@ class Backend(Protocol):
 
 @runtime_checkable
 class BulkStatus(Protocol):
-    """Optional: a backend that can prove, in one round trip per cluster, that many jobs' state
-    has not moved since this machine last read it (OpenShift, S-4). ``lab wait`` asks it once a
-    refresh and skips :meth:`Backend.status` for the jobs it names; every other job -- and every
-    job when this raises -- is refreshed through ``status`` as before."""
+    """Optional: a backend that can read many jobs' state in one round trip per cluster (the
+    OpenShift backend's records listing, S-4). ``lab wait`` reads them once a refresh with
+    :meth:`bulk_records`, then refreshes each job in its turn with :meth:`status_from` -- exactly
+    :meth:`Backend.status` without its own read. A job with no record -- every job when
+    ``bulk_records`` raises -- is refreshed through ``status`` as before."""
 
-    def listed_unchanged(self, manifests: Sequence[JobManifest]) -> set[str]:
-        """The ids among ``manifests`` (local, non-terminal) whose ``status`` read this refresh
-        would change nothing ``lab wait`` reports."""
+    def bulk_records(self, manifests: Sequence[JobManifest]) -> dict[str, dict[str, Any]]:
+        """``{job_id: record}`` for as many of ``manifests`` (local, non-terminal) as one bulk
+        read per cluster can give."""
+        ...
+
+    def status_from(self, job_id: str, record: dict[str, Any]) -> JobState:
+        """:meth:`Backend.status`, with the job's record already read (from ``bulk_records``)."""
         ...

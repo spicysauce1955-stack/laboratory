@@ -500,7 +500,7 @@ def make_server(
             self.send_header("Content-Length", "0")
             self.end_headers()
 
-        def _list_jobs(self, *, sizes: bool) -> None:
+        def _list_jobs(self, *, sizes: bool, records: bool = False) -> None:
             """``GET /v1/jobs``: each job's ``{job_id, state, terminal_at, bytes, runs_dir_hash,
             project, active_close_at}``. ``bytes`` is ``null`` unless the query asks ``sizes=1``
             (`lab openshift gc`), and then it is filled for *finished* jobs only -- the gc
@@ -508,7 +508,13 @@ def make_server(
             ``venv/`` and ``code/``. Live (EFS): sizing every job directory, venvs included, took
             this past 60 s with 26 jobs. ``runs_dir_hash``/``project`` come from the job's spec
             (``null`` when it cannot be read): whose job it is, which ``gc`` must prove before it
-            deletes anything (C1)."""
+            deletes anything (C1).
+
+            With ``records=1`` each row also carries ``record``: exactly what ``GET
+            /v1/jobs/{id}`` answers for that job (S-4: `lab wait` reads every job of a refresh
+            from this one request, not one request -- one port-forward -- per job). A job whose
+            record cannot be read is left out, as it always was; its own read reports it."""
+            facts = self._controller_facts() if records else {}
             out: list[dict[str, Any]] = []
             for jid in store.job_ids():
                 try:
@@ -523,7 +529,7 @@ def make_server(
                     owner = {"runs_dir_hash": None, "project": None}
                 sized = sizes and rec.state in TERMINAL
                 close = rec.active_close_at if rec.active_job else None
-                out.append({
+                row: dict[str, Any] = {
                     "job_id": jid,
                     "state": rec.state.value,
                     "terminal_at": rec.terminal_at.isoformat() if rec.terminal_at else None,
@@ -531,12 +537,31 @@ def make_server(
                     **owner,
                     # The close its active segment was started for (fixed in its pod): M3.
                     "active_close_at": close.isoformat() if close else None,
-                })
+                }
+                if records:
+                    row["record"] = {**rec.model_dump(mode="json"), **facts}
+                out.append(row)
             self._json(200, out)
+
+        def _controller_facts(self) -> dict[str, Any]:
+            """What a job's record is answered with beyond its ``state.json``: the volume's free
+            space, the next window, and the controller's tick health -- a stalled controller
+            shows on `lab status`, and so does one whose ticks complete but keep failing (F16).
+            The same for every job, so a listing reads them once."""
+            ticked = last_tick_reader()
+            failed, error = tick_health_reader()
+            return {
+                "volume_free_bytes": store.free_bytes(),
+                "next_window_at": self._next_window(),
+                "controller_last_tick_at": ticked.isoformat() if ticked else None,
+                "controller_consecutive_failed_ticks": failed,
+                "controller_last_tick_error": error,
+            }
 
         def _get(self, parts: list[str], query: dict[str, list[str]]) -> None:
             if parts == ["v1", "jobs"]:
-                self._list_jobs(sizes=(query.get("sizes") or ["0"])[0] == "1")
+                self._list_jobs(sizes=(query.get("sizes") or ["0"])[0] == "1",
+                                records=(query.get("records") or ["0"])[0] == "1")
             elif parts == ["v1", "schedule"]:
                 self._schedule()
             elif parts == ["v1", "storage"]:
@@ -556,15 +581,7 @@ def make_server(
                 raise _Refuse(404, "no such job")
             if not rest:
                 rec = store.record(jid).model_dump(mode="json")
-                rec["volume_free_bytes"] = store.free_bytes()
-                rec["next_window_at"] = self._next_window()
-                ticked = last_tick_reader()  # a stalled controller shows on `lab status`
-                rec["controller_last_tick_at"] = ticked.isoformat() if ticked else None
-                # ...and so does one whose ticks complete but keep failing (F16)
-                failed, error = tick_health_reader()
-                rec["controller_consecutive_failed_ticks"] = failed
-                rec["controller_last_tick_error"] = error
-                self._json(200, rec)
+                self._json(200, {**rec, **self._controller_facts()})
             elif rest == ["logs"]:
                 n = _int(query, "tail", DEFAULT_TAIL, 0, MAX_TAIL)
                 log = _file_in_job(job_dir, "logs.txt")

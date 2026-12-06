@@ -382,16 +382,14 @@ no checkpoint after 2 windows" rather than starting from zero forever.
 time x its GPUs: from the start of its container (its setup included) to its end. Time a segment
 waited for quota, scheduling or its image is not in it.
 
-**A `lab wait` refresh lists each cluster's jobs once** (`GET /v1/jobs`) instead of reading every
-job's record (each request opens its own port-forward: about 0.84 s, so 300 jobs took 252 s). A job
-whose listed state is the one recorded here is not read; one that moved on (another state, or
-another segment since the last refresh), ended, is missing from the listing, holds a GPU release
-that is not `confirmed` or whose last segment's release is not on record yet is read in full, as
-`lab status` reads it. When every job of a cluster lists unchanged, one of them is read anyway, in
-turn -- so a controller whose ticks keep failing still says so on the wait's stderr -- which also
-means a waited-on job's `segments`, `run_seconds` and `waiting_reason` in its manifest are
-refreshed on its turn, not every refresh. A listing that fails falls back to reading each job
-(said once per 10 minutes); a wait over one job is read as before.
+**A `lab wait` refresh reads each cluster's jobs in one request** (`GET /v1/jobs?records=1`,
+which carries every job's full record) instead of one request -- one port-forward, about 0.84 s --
+per job (300 jobs took 252 s). Each job is then refreshed from its record exactly as `lab status`
+refreshes it, so the wait's summary, `--done-file` and the jobs' manifests are what per-job reads
+give. A job is read on its own, as before, when it is missing from the listing, when it is the
+only job of its cluster in the wait, or when the listing fails or the controller is older than
+this lab (said once per 10 minutes; re-run `lab openshift setup` to update an old controller). An
+expired login is reported by each job's own read.
 
 `waiting_reason` says why a `running` job has no running pod yet, summarised from the cluster's
 message (at most 300 characters, the useful part first): a quota refusal reads `exceeded quota

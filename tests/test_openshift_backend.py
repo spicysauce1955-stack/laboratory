@@ -79,15 +79,18 @@ def _record(job_id: str, state: str, **extra: Any) -> dict[str, Any]:
     return rec
 
 
-def _row(rec: dict[str, Any]) -> dict[str, Any]:
-    """What ``GET /v1/jobs`` lists for a record (the server's ``_list_jobs``): a summary, not
-    the record -- no segments, releases or exit code; ``active_close_at`` only while the job
-    holds a segment (``active_job``)."""
-    return {
+def _row(rec: dict[str, Any], *, records: bool = False) -> dict[str, Any]:
+    """What ``GET /v1/jobs`` lists for a record (the server's ``_list_jobs``): a summary --
+    ``active_close_at`` only while the job holds a segment (``active_job``) -- plus, with
+    ``records``, the job's whole ``GET /v1/jobs/{id}`` answer under ``record``."""
+    row = {
         "job_id": rec["job_id"], "state": rec["state"], "terminal_at": rec.get("terminal_at"),
         "bytes": None, "runs_dir_hash": None, "project": None,
         "active_close_at": rec.get("active_close_at") if rec.get("active_job") else None,
     }
+    if records:
+        row["record"] = dict(rec)
+    return row
 
 
 class FakeControllerClient:
@@ -174,10 +177,10 @@ class FakeControllerClient:
     def schedule(self, *, timeout: float | None = None) -> dict[str, Any]:
         return {"schedule": None}
 
-    def list_jobs(self, *, sizes: bool = False,
+    def list_jobs(self, *, sizes: bool = False, records: bool = False,
                   timeout: float | None = None) -> list[dict[str, Any]]:
         self._enter("list_jobs")
-        return [_row(rec) for rec in self.records.values()]
+        return [_row(rec, records=records) for rec in self.records.values()]
 
     def storage(self) -> dict[str, Any]:
         return {"free_bytes": 1, "total_bytes": 2}
@@ -1135,15 +1138,21 @@ def test_client_query_params_and_file_paths():
         _Resp(200, b'{"lines": ["x"]}'),
         _Resp(200, b'{"points": []}'),
         _Resp(200, b"[]"),
+        _Resp(200, b"[]"),
+        _Resp(200, b"[]"),
     )
     c = ControllerClient(api, NS, "t")
     assert c.logs(JID, 5) == ["x"]
     c.metrics(JID, ["loss", "acc"], 10)
     c.files(JID, True)
+    c.list_jobs(records=True)
+    c.list_jobs()
     assert dict(api.calls[0][2]["query_params"]) == {"tail": "5"}
     assert dict(api.calls[1][2]["query_params"]) == {
         "since_step": "10", "names": "loss,acc", "max_points": "5000", "offset": "0"}
     assert dict(api.calls[2][2]["query_params"]) == {"include_checkpoints": "1"}
+    assert dict(api.calls[3][2]["query_params"] or []) == {"records": "1"}
+    assert not api.calls[4][2]["query_params"]
 
 
 def test_client_download_streams_and_quotes_the_path(tmp_path):
@@ -2638,26 +2647,28 @@ def test_a_record_gone_from_the_controller_is_not_asked_again(tmp_path):
 class _Listing(FakeControllerClient):
     """A controller client whose listing and record reads are logged as ``(refresh, method,
     job_id)``, the refresh being the wait's (``clock``, advanced by :func:`_drive`). ``hidden``
-    jobs are left out of the listing."""
+    jobs are left out of the listing; ``old`` answers it as a controller older than
+    ``records=1`` does (the summary rows only)."""
 
     def __init__(self, clock: list[int], namespace: str = NS) -> None:
         super().__init__(namespace)
         self.clock = clock
         self.hidden: set[str] = set()
+        self.old = False
         self.log: list[tuple[int, str, str | None]] = []
 
     def record(self, job_id: str, *, timeout: float | None = None) -> dict[str, Any]:
         self.log.append((self.clock[0], "record", job_id))
         return super().record(job_id, timeout=timeout)
 
-    def list_jobs(self, *, sizes: bool = False,
+    def list_jobs(self, *, sizes: bool = False, records: bool = False,
                   timeout: float | None = None) -> list[dict[str, Any]]:
         self.log.append((self.clock[0], "list_jobs", None))
-        rows = super().list_jobs(sizes=sizes, timeout=timeout)
+        rows = super().list_jobs(sizes=sizes, records=records and not self.old, timeout=timeout)
         return [r for r in rows if r["job_id"] not in self.hidden]
 
     def reads(self, refresh: int) -> list[str]:
-        """The jobs whose record was read in ``refresh``, in order."""
+        """The jobs whose record was read on its own in ``refresh``, in order."""
         return [str(j) for r, m, j in self.log if r == refresh and m == "record"]
 
     def listings(self, refresh: int) -> int:
@@ -2708,27 +2719,38 @@ def _queued_jobs(home: Path, fake: FakeControllerClient, ids: list[str],
         fake.records[jid] = _record(jid, "queued")
 
 
-def test_a_wait_over_n_jobs_lists_them_once_a_refresh_not_n_record_reads(tmp_path,
-                                                                        monkeypatch):
+def _lab_on(home: Path, root: Path, fake: FakeControllerClient) -> Lab:
+    return Lab(backend=OpenShiftBackend(home, root, client_factory=lambda: fake), repo=root,
+               home=home)
+
+
+def test_a_wait_over_n_jobs_reads_them_from_one_listing_a_refresh(tmp_path, monkeypatch):
     """S-4: a refresh over N OpenShift jobs cost one record read each, one port-forward per read
-    (252 s at 300 jobs, against P6's 60 s). Now it is one `list_jobs`; a job it shows unchanged
-    is not read, except one a refresh, in turn (the controller's own trouble -- F16 -- still
-    reaches the wait's stderr); a job it shows ended is read in full, as before."""
+    (252 s at 300 jobs, against P6's 60 s). Now it is one `list_jobs` carrying every job's
+    record, each applied exactly as its own read would be -- through the finish (outputs first,
+    then the terminal status) -- and no job is read on its own."""
     home, clock = tmp_path / "runs", [1]
     fake = _Listing(clock)
     ids = _ids(6)
     _queued_jobs(home, fake, ids)
-    _drive(monkeypatch, clock, [lambda: None, lambda: None,
-                                lambda: [_done(fake, jid) for jid in ids]])
-    lab = Lab(backend=OpenShiftBackend(home, tmp_path, client_factory=lambda: fake),
-              repo=tmp_path, home=home)
-    summary = lab.wait_summary(ids, interval=0.01, timeout=60)
+
+    def start() -> None:
+        for jid in ids:
+            fake.records[jid] = _record(jid, "running", segments=1, started_at=T0.isoformat(),
+                                        active_job=f"lab-{jid}-s1")
+
+    _drive(monkeypatch, clock, [start, lambda: [_done(fake, jid) for jid in ids]])
+    summary = _lab_on(home, tmp_path, fake).wait_summary(ids, interval=0.01, timeout=60)
     assert summary["all_terminal"] and {j["state"] for j in summary["jobs"]} == {"succeeded"}
-    assert clock[0] == 4  # three unchanged refreshes, then the one that saw them all end
-    assert [fake.listings(r) for r in (1, 2, 3, 4)] == [1, 1, 1, 1]
-    assert [len(fake.reads(r)) for r in (1, 2, 3)] == [1, 1, 1]
-    assert len({fake.reads(r)[0] for r in (1, 2, 3)}) == 3  # each refresh a different one
-    assert sorted(fake.reads(4)) == sorted(ids)  # ended: each read in full, once
+    assert clock[0] == 3
+    assert [fake.listings(r) for r in (1, 2, 3)] == [1, 1, 1]
+    assert [fake.reads(r) for r in (1, 2, 3)] == [[], [], []]
+    store = JobStore(home)
+    for jid in ids:
+        m = store.read_manifest(jid)
+        assert m.started_at == T0 and m.exit_code == 0 and m.cost is not None
+        assert (store.output_dir(jid) / ".lab_success").is_file()  # fetched before succeeded
+        assert m.openshift.outputs_fetched_at is not None  # type: ignore[union-attr]
 
 
 def test_a_wait_lists_each_cluster_once_a_refresh(tmp_path, monkeypatch):
@@ -2749,10 +2771,9 @@ def test_a_wait_lists_each_cluster_once_a_refresh(tmp_path, monkeypatch):
     summary = Lab(backend=b, repo=tmp_path, home=home).wait_summary(
         everyone, interval=0.01, timeout=60)
     assert summary["all_terminal"]
-    for ctx, ids in by_ctx.items():
+    for ctx in by_ctx:
         assert [fakes[ctx].listings(r) for r in (1, 2, 3)] == [1, 1, 1], ctx
-        assert [len(fakes[ctx].reads(r)) for r in (1, 2)] == [1, 1], ctx
-        assert sorted(fakes[ctx].reads(3)) == sorted(ids), ctx
+        assert [fakes[ctx].reads(r) for r in (1, 2, 3)] == [[], [], []], ctx
     assert current.calls == []
 
 
@@ -2764,18 +2785,15 @@ def test_a_job_the_listing_leaves_out_is_read_on_its_own(tmp_path, monkeypatch):
     fake.hidden = {ids[0]}
 
     def runs() -> None:
-        fake.records[ids[0]] = _record(ids[0], "running", segments=1, active_job="lab-x-s1",
-                                       active_close_at=(T0 + timedelta(hours=2)).isoformat())
+        fake.records[ids[0]] = _record(ids[0], "running", segments=1, active_job="lab-x-s1")
 
     _drive(monkeypatch, clock, [runs, lambda: [_done(fake, jid) for jid in ids]])
-    store = JobStore(home)
-    lab = Lab(backend=OpenShiftBackend(home, tmp_path, client_factory=lambda: fake),
-              repo=tmp_path, home=home)
+    lab = _lab_on(home, tmp_path, fake)
     seen: list[str] = []
     real = lab._resolve_manifest
 
-    def spy(job_id: str, *, refresh: bool = False) -> Any:
-        out = real(job_id, refresh=refresh)
+    def spy(job_id: str, **kw: Any) -> Any:
+        out = real(job_id, **kw)
         if job_id == ids[0]:
             seen.append(out[0].status.value)
         return out
@@ -2783,35 +2801,50 @@ def test_a_job_the_listing_leaves_out_is_read_on_its_own(tmp_path, monkeypatch):
     lab._resolve_manifest = spy  # type: ignore[method-assign]
     summary = lab.wait_summary(ids, interval=0.01, timeout=60)
     assert summary["all_terminal"]
-    assert fake.reads(1) == [ids[0]] and fake.reads(2) == [ids[0]]  # no turn: one is read anyway
-    assert sorted(fake.reads(3)) == sorted(ids)
+    assert [fake.reads(r) for r in (1, 2, 3)] == [[ids[0]]] * 3
     assert seen[:3] == ["queued", "running", "succeeded"]  # each refresh saw its real state
-    assert store.read_manifest(ids[0]).openshift.segments == 1  # type: ignore[union-attr]
+    assert JobStore(home).read_manifest(ids[0]).openshift.segments == 1  # type: ignore[union-attr]
 
 
 def test_a_failing_listing_reads_every_job_on_its_own(tmp_path, monkeypatch, capsys):
-    """A listing that fails is no proof of anything: every job is read as before, and the wait
-    says once why its refreshes cost what they cost."""
+    """A listing that fails reads every job as before, and the wait says once why its refreshes
+    cost what they cost. The listing is not asked again for a minute."""
     home, clock = tmp_path / "runs", [1]
     fake = _Listing(clock)
     ids = _ids(3)
     _queued_jobs(home, fake, ids)
     fake.errors["list_jobs"] = [ControllerError(500, "listing the volume's jobs: HTTP 500")] * 9
     _drive(monkeypatch, clock, [lambda: None, lambda: [_done(fake, jid) for jid in ids]])
-    lab = Lab(backend=OpenShiftBackend(home, tmp_path, client_factory=lambda: fake),
-              repo=tmp_path, home=home)
-    summary = lab.wait_summary(ids, interval=0.01, timeout=60)
+    summary = _lab_on(home, tmp_path, fake).wait_summary(ids, interval=0.01, timeout=60)
     assert summary["all_terminal"] and {j["state"] for j in summary["jobs"]} == {"succeeded"}
-    assert [fake.listings(r) for r in (1, 2, 3)] == [1, 1, 1]
+    assert [fake.listings(r) for r in (1, 2, 3)] == [1, 0, 0]
     for r in (1, 2, 3):
         assert sorted(fake.reads(r)) == sorted(ids), r
     err = capsys.readouterr().err
     assert err.count("could not list its jobs") == 1 and "HTTP 500" in err
 
 
+def test_a_controller_older_than_the_records_listing_is_read_job_by_job(tmp_path, monkeypatch,
+                                                                        capsys):
+    """An older controller ignores ``records=1`` and lists summary rows: nothing to apply, so
+    every job is read on its own, and the wait says once that the controller wants upgrading."""
+    home, clock = tmp_path / "runs", [1]
+    fake = _Listing(clock)
+    fake.old = True
+    ids = _ids(3)
+    _queued_jobs(home, fake, ids)
+    _drive(monkeypatch, clock, [lambda: [_done(fake, jid) for jid in ids]])
+    summary = _lab_on(home, tmp_path, fake).wait_summary(ids, interval=0.01, timeout=60)
+    assert summary["all_terminal"] and {j["state"] for j in summary["jobs"]} == {"succeeded"}
+    assert [fake.listings(r) for r in (1, 2)] == [1, 0]
+    assert [sorted(fake.reads(r)) for r in (1, 2)] == [sorted(ids)] * 2
+    err = capsys.readouterr().err
+    assert err.count("lab openshift setup") == 1 and "carries no records" in err
+
+
 def test_an_auth_error_on_the_listing_leaves_the_wait_as_it_was(tmp_path, monkeypatch, capsys):
     """An expired login: each job's own read says so, as before (once per job per 10 minutes),
-    and the wait goes on; the listing adds nothing of its own to stderr."""
+    and the wait goes on; the listing adds nothing of its own and is asked again next refresh."""
     home, clock = tmp_path / "runs", [1]
     fake = _Listing(clock)
     ids = _ids(2)
@@ -2819,64 +2852,44 @@ def test_an_auth_error_on_the_listing_leaves_the_wait_as_it_was(tmp_path, monkey
     fake.errors["list_jobs"] = [OcpAuthError("HTTP 401")]
     fake.errors["record"] = [OcpAuthError("HTTP 401"), OcpAuthError("HTTP 401")]
     _drive(monkeypatch, clock, [lambda: [_done(fake, jid) for jid in ids]])
-    lab = Lab(backend=OpenShiftBackend(home, tmp_path, client_factory=lambda: fake),
-              repo=tmp_path, home=home)
-    summary = lab.wait_summary(ids, interval=0.01, timeout=60)
+    summary = _lab_on(home, tmp_path, fake).wait_summary(ids, interval=0.01, timeout=60)
     assert summary["all_terminal"] and {j["state"] for j in summary["jobs"]} == {"succeeded"}
     assert [fake.listings(r) for r in (1, 2)] == [1, 1]
-    assert sorted(fake.reads(1)) == sorted(ids)  # each read, each refused
+    assert sorted(fake.reads(1)) == sorted(ids) and fake.reads(2) == []
     err = capsys.readouterr().err
     assert err.count("oc login") == 2 and "could not list" not in err
 
 
-def test_a_job_whose_segment_changed_between_two_refreshes_is_read_in_full(tmp_path,
-                                                                          monkeypatch):
-    """A laptop asleep through a window's close and the next open: the job lists `running` both
-    times, but on a new segment (its `active_close_at` moved), and the old segment's release --
-    here refused -- is news a full read records."""
+def test_failing_ticks_reach_the_waits_stderr_through_the_listing(tmp_path, monkeypatch, capsys):
+    """F16 through the bulk read: each listed record carries the controller's tick health, and
+    applying it says what a job's own read says -- once per job per 10 minutes -- and records
+    the `controller_problem`."""
     home, clock = tmp_path / "runs", [1]
     fake = _Listing(clock)
-    ids = _ids(3)
-    store = JobStore(home)
-    first, second = (T0 + timedelta(hours=2)).isoformat(), (T0 + timedelta(hours=26)).isoformat()
+    ids = _ids(2)
+    _queued_jobs(home, fake, ids)
     for jid in ids:
-        store.create(_ocp_manifest(jid, status=JobState.running).model_copy(update={
-            "openshift": OpenShiftRuntime(namespace=NS, segments=1)}))
-        fake.records[jid] = _record(jid, "running", segments=1, active_job=f"lab-{jid}-s1",
-                                    active_close_at=first)
-
-    def overnight() -> None:
-        fake.records[ids[2]] = _record(ids[2], "running", segments=2, active_job="lab-x-s2",
-                                       active_close_at=second, gpu_release=[_FAILED])
-
-    after: list[OpenShiftRuntime] = []
-
-    def morning() -> None:
-        after.append(store.read_manifest(ids[2]).openshift)  # type: ignore[arg-type]
-        for jid in ids:
-            _done(fake, jid, gpu_release=[_FAILED, {**_CONFIRMED, "segment": 2}], segments=2)
-
-    _drive(monkeypatch, clock, [overnight, morning])
-    lab = Lab(backend=OpenShiftBackend(home, tmp_path, client_factory=lambda: fake),
-              repo=tmp_path, home=home)
-    lab.wait_summary(ids, interval=0.01, timeout=60)
-    assert fake.reads(1) == [ids[0]]  # all unchanged: one in turn
-    assert fake.reads(2) == [ids[2]]  # its segment changed; nothing else is read
-    [o] = after
-    assert o.segments == 2 and [g.outcome for g in o.gpu_release] == ["failed"]
+        fake.records[jid] = _record(jid, "queued", controller_consecutive_failed_ticks=3,
+                                    controller_last_tick_error=TICK_ERROR)
+    _drive(monkeypatch, clock, [lambda: None, lambda: [_done(fake, jid) for jid in ids]])
+    summary = _lab_on(home, tmp_path, fake).wait_summary(ids, interval=0.01, timeout=60)
+    assert summary["all_terminal"]
+    assert [fake.reads(r) for r in (1, 2, 3)] == [[], [], []]
+    err = capsys.readouterr().err
+    for jid in ids:
+        assert err.count(f"[lab] {jid}: the OpenShift controller's last 3 ticks failed") == 1
 
 
 def test_a_wait_over_one_job_reads_it_without_a_listing(tmp_path, monkeypatch):
-    """A listing saves nothing over a single read: a cluster with one job to read is read as
-    before (one call a refresh, not a listing plus the job's turn)."""
+    """A listing carries every job on the volume: for a single job its own read is the same one
+    request with a smaller reply, so a cluster with one job to read is read as before."""
     home, clock = tmp_path / "runs", [1]
     fake = _Listing(clock)
     [jid] = _ids(1)
     _queued_jobs(home, fake, [jid])
     _drive(monkeypatch, clock, [lambda: None, lambda: _done(fake, jid)])
-    lab = Lab(backend=OpenShiftBackend(home, tmp_path, client_factory=lambda: fake),
-              repo=tmp_path, home=home)
-    assert lab.wait_summary([jid], interval=0.01, timeout=60)["all_terminal"]
+    assert _lab_on(home, tmp_path, fake).wait_summary([jid], interval=0.01,
+                                                      timeout=60)["all_terminal"]
     assert [fake.listings(r) for r in (1, 2, 3)] == [0, 0, 0]
     assert [fake.reads(r) for r in (1, 2, 3)] == [[jid], [jid], [jid]]
 
@@ -2884,7 +2897,8 @@ def test_a_wait_over_one_job_reads_it_without_a_listing(tmp_path, monkeypatch):
 # The same cluster history, waited on with the listing and without it (each job read on its own,
 # today's path): J1 starts then succeeds; J2 pauses with its segment's release still pending,
 # which the controller then records failed, then fails; J3 is paused with an `unknown` release
-# the controller upgrades to confirmed in place, then succeeds; J4 stays queued, then succeeds.
+# the controller upgrades to confirmed in place, then succeeds; J4 waits behind the cap, then
+# succeeds.
 _J1, _J2, _J3, _J4 = _ids(4, "c0ffee")
 _CLOSE = (T0 + timedelta(hours=2)).isoformat()
 _UNKNOWN = {"segment": 1, "at": T0.isoformat(), "outcome": "unknown", "detail": "pods unlistable"}
@@ -2896,11 +2910,17 @@ _FAILED = {"segment": 1, "at": T0.isoformat(), "outcome": "failed",
 def _history(fake: FakeControllerClient) -> list[Callable[[], None]]:
     def start() -> None:
         fake.records[_J1] = _record(_J1, "running", segments=1, active_job="lab-j1-s1",
-                                    active_close_at=_CLOSE)
+                                    active_close_at=_CLOSE, started_at=T0.isoformat(),
+                                    run_seconds=12.0)
         fake.records[_J2] = _record(_J2, "paused", segments=1, active_job="lab-j2-s1",
                                     active_close_at=_CLOSE, paused_reason="window_closed")
+        fake.records[_J4] = _record(_J4, "queued", paused_reason="gpu_cap",
+                                    waiting_reason="exceeded quota: requests.nvidia.com/gpu")
 
     def settle() -> None:
+        fake.records[_J1] = _record(_J1, "running", segments=1, active_job="lab-j1-s1",
+                                    active_close_at=_CLOSE, started_at=T0.isoformat(),
+                                    run_seconds=600.0, last_checkpoint_bytes=4096)
         fake.records[_J2] = _record(_J2, "paused", segments=1, gpu_release=[_FAILED],
                                     paused_reason="window_closed")
         fake.records[_J3] = _record(_J3, "paused", segments=1, gpu_release=[_CONFIRMED],
@@ -2915,7 +2935,7 @@ def _history(fake: FakeControllerClient) -> list[Callable[[], None]]:
 
 
 def _wait_through_history(root: Path, monkeypatch: pytest.MonkeyPatch, *,
-                          listing: bool) -> tuple[dict[str, Any], list[str], _Listing]:
+                          listing: bool) -> tuple[dict[str, Any], list[str], _Listing, Lab]:
     root.mkdir()
     home, clock = root / "runs", [1]
     fake = _Listing(clock)
@@ -2935,26 +2955,37 @@ def _wait_through_history(root: Path, monkeypatch: pytest.MonkeyPatch, *,
                                 paused_reason="window_closed")
     fake.records[_J4] = _record(_J4, "queued")
     if not listing:
-        fake.errors["list_jobs"] = [ControllerUnavailable("no listing")] * 20
+        fake.old = True  # every job read on its own: today's path
     _drive(monkeypatch, clock, _history(fake))
-    lab = Lab(backend=OpenShiftBackend(root / "runs", root, client_factory=lambda: fake),
-              repo=root, home=home)
+    lab = _lab_on(home, root, fake)
     snapshots: list[str] = []  # what `--done-file` is rewritten with, in order
     summary = lab.wait_summary([_J1, _J2, _J3, _J4], interval=0.01, timeout=60,
                                on_update=lambda s: snapshots.append(json.dumps(s)))
-    return summary, snapshots, fake
+    return summary, snapshots, fake, lab
+
+
+def _settled(m: JobManifest) -> dict[str, Any]:
+    """What a status read leaves in a manifest, without the clock's own readings (when it
+    fetched, when it asked) and this checkout's paths."""
+    o = m.openshift.model_dump(  # type: ignore[union-attr]
+        mode="json", exclude={"outputs_fetched_at", "releases_checked_at"})
+    return {"status": m.status.value, "exit_code": m.exit_code, "end_reason": m.end_reason,
+            "started_at": m.started_at, "ended_at": m.ended_at, "openshift": o,
+            "cost": m.cost.model_dump(mode="json") if m.cost else None,
+            "artifacts": [a.name for a in m.artifacts]}
 
 
 def test_the_listing_changes_neither_the_summary_nor_the_done_file(tmp_path, monkeypatch):
-    """Same cluster history, same summary and done-file snapshots, whether each refresh lists
-    the jobs or reads each one -- with fewer reads. What a full read would change for a job the
-    listing shows unchanged (a release recorded after its pause, a verdict upgraded in place) is
-    read in full; the rest is not read."""
-    summary, snapshots, fake = _wait_through_history(tmp_path / "listed", monkeypatch,
-                                                     listing=True)
-    summary0, snapshots0, fake0 = _wait_through_history(tmp_path / "each", monkeypatch,
-                                                        listing=False)
+    """Same cluster history, same summary, same done-file snapshots and the same manifests --
+    whether each refresh reads every job from one listing or each job on its own -- and no job
+    read on its own with the listing."""
+    summary, snapshots, fake, lab = _wait_through_history(tmp_path / "listed", monkeypatch,
+                                                          listing=True)
+    summary0, snapshots0, fake0, lab0 = _wait_through_history(tmp_path / "each", monkeypatch,
+                                                              listing=False)
     assert summary == summary0 and snapshots == snapshots0
+    for jid in (_J1, _J2, _J3, _J4):
+        assert _settled(lab.manifest(jid)) == _settled(lab0.manifest(jid)), jid
     jobs = {j["job_id"]: j for j in summary["jobs"]}
     assert {j: v["state"] for j, v in jobs.items()} == {
         _J1: "succeeded", _J2: "failed", _J3: "succeeded", _J4: "succeeded"}
@@ -2966,12 +2997,6 @@ def test_the_listing_changes_neither_the_summary_nor_the_done_file(tmp_path, mon
     assert at_j1[_J1]["state"] == "succeeded" and at_j1[_J2]["state"] == "paused"
     assert [p["outcome"] for p in at_j1[_J2]["gpu_release_problems"]] == ["failed"]
     assert at_j1[_J3]["gpu_release_problems"] == []
-    assert [sorted(fake.reads(r)) for r in (1, 2, 3, 4, 5)] == [
-        [_J3],  # its `unknown` release may be upgraded in place
-        sorted([_J1, _J2, _J3]),  # J1 and J2 moved on
-        sorted([_J2, _J3]),  # J2's release is not on record here yet
-        sorted([_J1, _J2]),  # J1 ended; J2's release is `failed`
-        sorted([_J2, _J3, _J4]),  # they ended
-    ]
     assert [fake.listings(r) for r in (1, 2, 3, 4, 5)] == [1, 1, 1, 1, 1]
+    assert sum(len(fake.reads(r)) for r in range(1, 6)) == 0
     assert sum(len(fake0.reads(r)) for r in range(1, 6)) == 19  # 4 a refresh, then 3

@@ -22,7 +22,7 @@ class _SummaryMixin:
     Lab and backend, so `_backend_for` answers `self` (a real Lab routes each job to the backend
     its own manifest names, so that a mixed local+mirrored wait cannot refresh one job through
     another's provisioner). The mirror branch only runs on a FileNotFoundError these fakes never
-    raise. `_listed_unchanged` (a backend's bulk read, OpenShift's S-4) finds no such backend in
+    raise. `_bulk_records` (a backend's bulk read, OpenShift's S-4) finds no such backend in
     these fakes, so every job is refreshed through `status`.
     """
 
@@ -31,7 +31,7 @@ class _SummaryMixin:
     _settle_teardown = Lab._settle_teardown
     _resolve_manifest = Lab._resolve_manifest
     _resolve_manifests = Lab._resolve_manifests
-    _listed_unchanged = Lab._listed_unchanged
+    _bulk_records = Lab._bulk_records
 
     def _backend_for(self, _provisioner):
         return self
