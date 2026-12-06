@@ -2237,17 +2237,28 @@ def h1_ckpt(cx: Ctx) -> int:
 _BOOT = re.compile(r"gpu_train boot wall=([\d.]+)")
 _TORCH = re.compile(r"gpu_train torch imported in ([\d.]+) s")
 #: uv's own stderr, which the segment wrapper merges into the job's log (stderr=STDOUT, teed to
-#: logs.txt). A fetch into the cache prints ``Downloading torch`` (progress) and/or ``Prepared N
-#: package(s) in Xms``; an install from a warm cache prints only ``Installed N package(s)``.
-_UV_FETCHED = re.compile(r"Download(?:ing|ed) torch|Prepared \d+ packages?")
+#: logs.txt). A fetch of torch into the cache prints ``Downloading torch`` (progress) and/or
+#: ``Downloaded torch``; an install from a warm cache prints only ``Installed N package(s)``.
+#: ``Prepared N package(s)`` is no evidence either way (R37): the project's own path wheel is
+#: rebuilt at each HEAD, so it shows over a warm torch cache too.
+_UV_FETCHED = re.compile(r"Download(?:ing|ed) torch\b(?![-_.\w])")
+_UV_PREPARED = re.compile(r"Prepared \d+ packages?")
 _UV_INSTALLED = re.compile(r"Installed \d+ packages?")
+#: H2-cold's threshold: what ``cache`` means and which values pass.
+H2_COLD_THRESHOLD = ("reported, and from a cold uv cache (cache is not 'warm'; 'cold' only from "
+                     "torch's own fetch lines, 'Downloading torch'/'Downloaded torch'; 'unknown' "
+                     "-- a bare 'Prepared N packages', which the project's path wheel rebuilt at "
+                     "each HEAD prints too, or no uv lines -- passes)")
 
 
 def uv_cache_state(text: str) -> str:
-    """``cold`` if the log shows uv fetching torch into the cache, ``warm`` if it shows an
-    install and no fetch, else ``unknown`` (no uv lines)."""
+    """``cold`` if the log shows uv fetching torch itself into the cache; ``warm`` if it shows an
+    install and nothing prepared; else ``unknown`` -- a bare ``Prepared N packages`` (possibly
+    only the project's own wheel) or no uv lines."""
     if _UV_FETCHED.search(text):
         return "cold"
+    if _UV_PREPARED.search(text):
+        return "unknown"
     return "warm" if _UV_INSTALLED.search(text) else "unknown"
 
 
@@ -2279,7 +2290,7 @@ def h2_cold_start(cx: Ctx) -> int:
     return cx.finish([
         criterion("H2-cold", (got.get("cold") or {}).get("to_first_line_s") is not None
                   and (got.get("cold") or {}).get("cache") != "warm", got.get("cold"),
-                  "reported, and from a cold uv cache (cache is not 'warm'; 'unknown' passes)"),
+                  H2_COLD_THRESHOLD),
         criterion("H2-warm", (got.get("warm") or {}).get("to_first_line_s") is not None,
                   got.get("warm"), "reported (comes out of every window's useful time)")])
 
