@@ -99,6 +99,7 @@ JOB_ID = re.compile(r"[0-9]{8}-[0-9]{6}-[0-9a-f]{6}")
 HEALTH_FIELDS = ("last_tick_duration_s", "max_tick_duration_s", "peak_rss_bytes")
 # S-5: additive; an older controller lacks them, so they are sampled but never required.
 BUDGET_FIELDS = ("last_tick_workspace_s", "last_tick_release_wait_s")
+NET_MAX_FIELD = "max_tick_net_s"
 SANDBOX_CAPS = "H100=1"  # `window set` needs a cap; the sandbox's CPU jobs are uncapped
 PROJECT_META = ".stress-project.json"
 
@@ -687,31 +688,38 @@ def _budget_s(h: dict[str, Any]) -> float:
     return sum(float(h[k]) for k in BUDGET_FIELDS if isinstance(h.get(k), (int, float)))
 
 
+def _number(h: dict[str, Any], key: str) -> bool:
+    return isinstance(h.get(key), (int, float))
+
+
 def p5_criterion(health: list[dict[str, Any]], pods: list[dict[str, Any]],
                  planned: int) -> dict[str, Any]:
     """P5: tick p95/max over the health samples taken, each net of the bounded workspace and
-    release-wait budgets (S-5), peak RSS, restarts we did not cause. The controller's own
-    ``max_tick_duration_s`` is a gross figure that cannot be netted (it is the most since start,
-    not tied to a sample's budgets), so it is judged only for samples from a controller that
-    reports no budgets (judged gross, as before), and is otherwise reported as evidence."""
-    rows = [h for h in health if isinstance(h.get("last_tick_duration_s"), (int, float))]
+    release-wait budgets (S-5), peak RSS, restarts we did not cause. The controller's own max
+    (it resets on a restart) counts when it moved inside the span: its ``max_tick_net_s`` when it
+    reports one, else -- an older controller -- its gross ``max_tick_duration_s``, as before.
+    A key present as ``None`` is as absent."""
+    rows = [h for h in health if _number(h, "last_tick_duration_s")]
     gross = [float(h["last_tick_duration_s"]) for h in rows]
     durs = [max(0.0, float(h["last_tick_duration_s"]) - _budget_s(h)) for h in rows]
-    maxes = [(h, float(h["max_tick_duration_s"])) for h in health
-             if isinstance(h.get("max_tick_duration_s"), (int, float))]
-    moved = [m for (_, prev), (h, m) in zip(maxes, maxes[1:])
-             if m != prev and not any(k in h for k in BUDGET_FIELDS)]
-    controller_max = max((m for _, m in maxes), default=None)
-    rss = [int(h["peak_rss_bytes"]) for h in health
-           if isinstance(h.get("peak_rss_bytes"), (int, float))]
-    p95, top = percentile(durs, 95), max(durs + moved, default=None)
+    gmaxes = [(h, float(h["max_tick_duration_s"])) for h in health
+              if _number(h, "max_tick_duration_s")]
+    nmaxes = [float(h[NET_MAX_FIELD]) for h in health if _number(h, NET_MAX_FIELD)]
+    # a sample from a controller that reports a net max is judged on that, never on the gross
+    moved_gross = [m for (_, prev), (h, m) in zip(gmaxes, gmaxes[1:])
+                   if m != prev and not _number(h, NET_MAX_FIELD)]
+    moved_net = [m for prev, m in zip(nmaxes, nmaxes[1:]) if m != prev]
+    rss = [int(h["peak_rss_bytes"]) for h in health if _number(h, "peak_rss_bytes")]
+    p95 = percentile(durs, 95)
+    top = max(durs + moved_net + moved_gross, default=None)
     restarts = unplanned_restarts(pods, planned)
     ok = (p95 is not None and p95 <= P5_P95_S and top is not None and top <= P5_MAX_S
           and bool(rss) and max(rss) <= P5_RSS_BYTES and restarts["unplanned"] == 0)
     return criterion("P5", ok, {
         "health_samples": len(health), "tick_p95_s": p95, "tick_max_s": top,
         "tick_gross_p95_s": percentile(gross, 95), "tick_gross_max_s": max(gross, default=None),
-        "controller_max_tick_gross_s": controller_max,
+        "controller_max_tick_net_s": max(nmaxes, default=None),
+        "controller_max_tick_gross_s": max((m for _, m in gmaxes), default=None),
         "peak_rss_mib": round(max(rss) / 2**20, 1) if rss else None, "restarts": restarts},
         {"tick_p95_s": P5_P95_S, "tick_max_s": P5_MAX_S,
          "tick_basis": "net of the bounded workspace and release-wait budgets",
@@ -1097,7 +1105,7 @@ class Ctx:
         self.sink.write("health", t=t.isoformat(), status=h.get("status"), ok=body.get("ok"),
                         lab_version=body.get("lab_version"),
                         consecutive_failed_ticks=body.get("consecutive_failed_ticks"),
-                        **{k: body.get(k) for k in HEALTH_FIELDS + BUDGET_FIELDS})
+                        **{k: body.get(k) for k in HEALTH_FIELDS + BUDGET_FIELDS + (NET_MAX_FIELD,)})
 
     # -- output
     def outages(self) -> list[tuple[datetime, datetime]]:

@@ -98,7 +98,8 @@ upgrade note.
   is not available) -- in memory, so they restart with the pod. It also carries
   `last_tick_workspace_s` and `last_tick_release_wait_s` (the last tick's seconds in the two
   bounded budgets -- finished workspaces' removal, first-release waits; `null` before the first
-  tick), which the stress runner subtracts from the tick before judging it. The controller's
+  tick) and `max_tick_net_s` (the most a tick took net of both since the controller started),
+  which the stress runner uses to judge the tick net of them. The controller's
   pod log gains `slow_tick` lines (`duration_s`, `workspace_s`, `release_wait_s`; a tick over
   half the tick interval) and its `tick_failed` lines a `duration_s`: additive JSON keys in a log for people, not a format to parse.
   `ocp_egress` (v0.14.0) is part of the submit preflight, and it also probes, from the cluster,

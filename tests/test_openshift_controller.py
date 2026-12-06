@@ -3703,6 +3703,34 @@ def test_tick_stats_report_workspace_removal_time(tmp_path: Path) -> None:
     assert w.c.tick_stats()["last_tick_workspace_s"] == 0.0
 
 
+def test_controller_tracks_the_net_max_tick_across_ticks(tmp_path: Path) -> None:
+    clock = [0.0]
+    w = make_world(tmp_path, monotonic=lambda: clock[0])
+    assert w.c.tick_stats()["max_tick_net_s"] == 0.0
+    submit(w.store)
+    w.start_running()
+    make_workspace(w.store)
+    real = w.store.remove_workspace
+
+    def slow(job_id: str, **kw: Any) -> bool:
+        clock[0] += 6.0  # all of the tick's 6 s is workspace removal
+        return real(job_id, **kw)
+
+    w.store.remove_workspace = slow  # type: ignore[method-assign]
+    w.end_segment(JID, 1, "finished", at=OPEN + timedelta(hours=1), started=OPEN, exit_code=0)
+    stats = w.c.tick_stats()
+    assert stats["max_tick_duration_s"] == 6.0 and stats["max_tick_net_s"] == 0.0
+    ticks = iter([100.0, 103.5])  # a later 3.5 s tick with no budget spent
+    w.c.monotonic = lambda: next(ticks, 103.5)
+    w.tick(OPEN + timedelta(hours=2))
+    stats = w.c.tick_stats()
+    assert stats["max_tick_net_s"] == 3.5 and stats["max_tick_duration_s"] == 6.0
+    ticks2 = iter([200.0, 201.0])
+    w.c.monotonic = lambda: next(ticks2, 201.0)
+    w.tick(OPEN + timedelta(hours=3))
+    assert w.c.tick_stats()["max_tick_net_s"] == 3.5  # a max never goes down
+
+
 def test_slow_tick_line_carries_the_budget_times(capsys: pytest.CaptureFixture[str]) -> None:
     server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
     stop = threading.Event()

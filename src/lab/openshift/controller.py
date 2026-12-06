@@ -431,6 +431,7 @@ class Controller:
         self.max_tick_duration_s: float = 0.0
         # Seconds the last tick spent in the two bounded budgets (S-5): finished workspaces'
         # removal and first-release waits. None before the first tick; reset when one begins.
+        self.max_tick_net_s: float = 0.0
         self.last_tick_workspace_s: float | None = None
         self.last_tick_release_wait_s: float | None = None
         self._tick_workspace_s = 0.0
@@ -450,12 +451,15 @@ class Controller:
         self._tick_workspace_s = self._tick_release_wait_s = 0.0
         try:
             out = self._tick(now, began)
-        finally:
-            self.last_tick_workspace_s = round(self._tick_workspace_s, 3)
-            self.last_tick_release_wait_s = round(self._tick_release_wait_s, 3)  # a tick that raises is the slowest one a stress run most needs to see
+        finally:  # a tick that raises is the slowest one a stress run most needs to see
             d = self.monotonic() - began
             self.last_tick_duration_s = d
             self.max_tick_duration_s = max(self.max_tick_duration_s, d)
+            self.last_tick_workspace_s = round(self._tick_workspace_s, 3)
+            self.last_tick_release_wait_s = round(self._tick_release_wait_s, 3)
+            # the tick net of the two bounded budgets (S-5); same restart semantics as the max
+            net = max(0.0, d - self._tick_workspace_s - self._tick_release_wait_s)
+            self.max_tick_net_s = max(self.max_tick_net_s, net)
         out.duration_s = d
         return out
 
@@ -538,7 +542,8 @@ class Controller:
             "last_tick_duration_s": self.last_tick_duration_s,
             "max_tick_duration_s": self.max_tick_duration_s,
             "last_tick_workspace_s": self.last_tick_workspace_s,
-            "last_tick_release_wait_s": self.last_tick_release_wait_s}
+            "last_tick_release_wait_s": self.last_tick_release_wait_s,
+            "max_tick_net_s": round(self.max_tick_net_s, 3)}
         try:
             import resource
 
