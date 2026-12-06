@@ -8,7 +8,9 @@ A tick:
    steps 2 and 3 for just the jobs the listing shows holding a live segment, applying only the
    stops and finishes -- so the close deletes go out before the rest of the volume is read (a
    ``state.json`` stat and two reads per job, ~19 s at 2000 jobs on an EFS-like volume), and the
-   documented bound on them (a tick late, plus a tick's 20 s of shared release waits) holds.
+   documented bound on them (a tick late, plus a tick's 20 s of shared release waits) holds --
+   while the tick before fits its interval: :func:`run_forever` ticks at a fixed rate, so a
+   longer tick (every tick still reads every unsettled job) makes the close tick start late.
    Steps 2 and 3 then run as always, the decision over every job, on those records as written;
 2. **observes** each job (once a tick: one the close-time pass observed is not observed again):
    retries its unconfirmed releases, adopts a segment Job created just before a crash, releases

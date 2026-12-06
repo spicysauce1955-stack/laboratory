@@ -408,7 +408,11 @@ with a **BREAKING** entry and an upgrade note.
   `close - grace` now reads only the jobs the segment-Job listing shows holding a live segment,
   sends their stops (the close, a cancel, an expiry, with the finishes that go with them), and
   only then reads the rest and decides over every job as before; no job is stopped twice. The
-  bound stays 50 s and now holds whatever the queue's length. An open-window tick is unchanged.
+  bound stays 50 s and now holds whatever the queue's length, as long as a tick fits its 30 s
+  interval: ticks run at a fixed rate and a longer one delays the next, so past ~3,000 unsettled
+  jobs on the modelled volume (fewer when the preceding tick spends its workspace and
+  release-wait budgets) the close tick itself starts late by the overrun. An open-window tick is
+  unchanged.
 
 ## v0.13.0 — 2026-11-19
 
