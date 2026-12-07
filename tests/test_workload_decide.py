@@ -1,0 +1,162 @@
+"""The per-workload decision (pure)."""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta
+from typing import Any
+
+from lab.openshift.workload.decide import LeaseView, WorkerView, WorkloadDecision, decide_workload
+from lab.openshift.workload.model import (
+    AppendRequest,
+    Event,
+    WorkloadState,
+    apply,
+    plan_append,
+)
+from test_workload_model import NOW, apply_plan, fresh, spec
+
+
+def state(groups: dict[str, int], max_workers: int = 4) -> WorkloadState:
+    st = WorkloadState(spec=spec(max_workers=max_workers))
+    apply(st, Event(seq=1, at=NOW, kind="created"))
+    ids = sorted({f"p{i}" for n in groups.values() for i in range(n)})
+    req = AppendRequest.model_validate({
+        "request_id": "r1", "params": [{"id": p, "values": {}} for p in ids],
+        "items": [{"group": g, "params": [f"p{i}" for i in range(n)]}
+                  for g, n in groups.items()]})
+    apply_plan(st, plan_append(st, req, seq=st.last_seq + 1, at=NOW))
+    return st
+
+
+def ev(st: WorkloadState, kind: str, at: datetime = NOW, **data: Any) -> None:
+    apply(st, Event(seq=st.last_seq + 1, at=at, kind=kind, data=data))
+
+
+def worker(job: str, *, started: bool = True, terminal: bool = False, gone: bool = False,
+           age_s: float = 0) -> WorkerView:
+    return WorkerView(job, started, terminal, gone, NOW - timedelta(seconds=age_s))
+
+
+def lease(key: str = "g1/p0", lid: str = "L1", wid: str = "j1", seen_s: float = 0,
+          claimed_s: float | None = None) -> LeaseView:
+    return LeaseView(key, lid, wid, NOW - timedelta(seconds=seen_s),
+                     None if claimed_s is None else NOW - timedelta(seconds=claimed_s))
+
+
+LONG_AGO = NOW - timedelta(hours=1)
+
+
+def decide(st: WorkloadState, workers: list[WorkerView] | None = None,
+           leases: list[LeaseView] | None = None, started_at: datetime = LONG_AGO,
+           window_open: bool = True) -> WorkloadDecision:
+    return decide_workload(st, NOW, workers=workers or [], leases=leases or [],
+                           started_at=started_at, window_open=window_open)
+
+
+def test_target_counts_free_groups_not_items() -> None:
+    st = state({"a": 10, "b": 1})
+    assert decide(st).start_workers == 2
+
+
+def test_limit_caps_workers() -> None:
+    st = state({f"g{i}": 1 for i in range(50)}, max_workers=3)
+    d = decide(st, workers=[worker("j1")])
+    assert d.start_workers == 2
+
+
+def test_running_items_count_toward_target() -> None:
+    st = state({"a": 2, "b": 1})
+    ev(st, "claimed", key="a/p0", worker_id="j1", lease_id="L1")
+    # one running + one free queued group (b); a is busy
+    assert decide(st).start_workers == 2
+
+
+def test_pause_cancels_unstarted_only() -> None:
+    st = state({"a": 1})
+    ev(st, "paused")
+    ws = [worker("A", started=False, age_s=1), worker("B", started=True, age_s=100)]
+    d = decide(st, workers=ws)
+    assert d.cancel_workers == ["A"] and d.waiting == "paused" and d.start_workers == 0
+
+
+def test_cancels_newest_unstarted_first_down_to_target() -> None:
+    st = state({"a": 1}, max_workers=4)
+    ws = [worker("old", started=False, age_s=30), worker("new", started=False, age_s=5),
+          worker("mid", started=False, age_s=10)]
+    assert decide(st, workers=ws).cancel_workers == ["new", "mid"]
+
+
+def test_terminal_workers_are_not_live() -> None:
+    st = state({"a": 1})
+    d = decide(st, workers=[worker("dead", terminal=True, gone=True)])
+    assert d.start_workers == 1 and d.cancel_workers == []
+
+
+def test_finished_workload_targets_zero() -> None:
+    st = state({"a": 1})
+    ev(st, "claimed", key="a/p0", worker_id="j1", lease_id="L1")
+    ev(st, "accepted", key="a/p0", lease_id="L1")
+    ev(st, "sealed")
+    d = decide(st, workers=[worker("A", started=False)])
+    assert d.start_workers == 0 and d.cancel_workers == ["A"]
+
+
+def test_cancelled_workload_stops_started_workers_after_grace() -> None:
+    st = state({"a": 1})
+    ev(st, "cancelled", at=NOW - timedelta(seconds=60))
+    ws = [worker("B", started=True), worker("A", started=False)]
+    assert decide(st, workers=ws).cancel_workers == ["A"]
+    st2 = state({"a": 1})
+    ev(st2, "cancelled", at=NOW - timedelta(seconds=121))
+    assert sorted(decide(st2, workers=ws).cancel_workers) == ["A", "B"]
+
+
+def test_no_expiry_during_restart_grace() -> None:
+    st = state({"a": 1})
+    ev(st, "claimed", key="a/p0", worker_id="j1", lease_id="L1")
+    ls = [lease("a/p0", "L1", seen_s=500)]
+    assert decide(st, leases=ls, started_at=NOW - timedelta(seconds=60)).expire == []
+    assert decide(st, leases=ls, started_at=NOW - timedelta(seconds=200)).expire == ["L1"]
+
+
+def test_fresh_lease_is_not_expired() -> None:
+    st = state({"a": 1})
+    assert decide(st, leases=[lease(seen_s=119)]).expire == []
+
+
+def test_completion_claimed_is_verified_not_expired() -> None:
+    st = state({"a": 1})
+    d = decide(st, leases=[lease(seen_s=500, claimed_s=500)])
+    assert d.verify == ["L1"] and d.fail_unverified == ["L1"] and d.expire == []
+    d2 = decide(st, leases=[lease(seen_s=500, claimed_s=10)])
+    assert d2.verify == ["L1"] and d2.fail_unverified == []
+
+
+def test_fence_cleared_only_when_worker_gone() -> None:
+    st = state({"a": 2})
+    ev(st, "claimed", key="a/p0", worker_id="j1", lease_id="L1")
+    ev(st, "lease_expired", key="a/p0", lease_id="L1", worker_id="j1")
+    assert decide(st, workers=[worker("j1", terminal=True)]).clear_fences == []
+    assert decide(st, workers=[worker("j1", started=True)]).clear_fences == []
+    assert decide(st, workers=[worker("j1", terminal=True, gone=True)]).clear_fences == ["a/p0"]
+    assert decide(st, workers=[]).clear_fences == ["a/p0"]
+
+
+def test_fence_on_a_succeeded_item_is_cleared_too() -> None:
+    st = state({"a": 1})
+    ev(st, "claimed", key="a/p0", worker_id="j1", lease_id="L1")
+    ev(st, "accepted", key="a/p0", lease_id="L1")
+    ev(st, "fence_set", key="a/p0", worker_id="j1")
+    assert decide(st, workers=[worker("j1")]).clear_fences == []
+    assert decide(st, workers=[worker("j1", terminal=True, gone=True)]).clear_fences == ["a/p0"]
+
+
+def test_waiting_reasons() -> None:
+    st = state({"a": 2})
+    ev(st, "claimed", key="a/p0", worker_id="j1", lease_id="L1")
+    assert decide(st, workers=[worker("j1")]).waiting == "group_busy"
+    st = state({"a": 1, "b": 1}, max_workers=1)
+    assert decide(st, window_open=False).waiting == "window_closed"
+    assert decide(st, workers=[worker("j1")]).waiting == "worker_limit"
+    assert decide(st).waiting is None
+    assert decide(fresh()).waiting is None
