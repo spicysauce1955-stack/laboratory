@@ -24,7 +24,9 @@ writes no record (cgroup v2 takes the wrapper too). A deleted Job's pod goes onc
 **Invariants** (:attr:`SimCluster.violations`): ``cap`` after every tick and at every create,
 ``no_stray`` after every tick, ``window`` at every create, ``terminal_stable`` and
 ``one_release`` at every record write.
-:meth:`SimCluster.final_violations` adds ``outcome``, ``release`` and ``progress``.
+:meth:`SimCluster.final_violations` adds ``outcome``, ``release``, ``alarm`` (no
+``LabGpuReleaseUnconfirmed`` for a job whose deletes were never refused: a transient delete error
+-- :attr:`Faults.delete_error_rate` -- is not one, R10) and ``progress``.
 """
 
 from __future__ import annotations
@@ -46,7 +48,7 @@ from fakes.ocp_world import PROJECT, World, make_world, record_segment
 
 import lab.openshift.schedule as schedule_mod
 from lab.models import JobState
-from lab.openshift.controller import Controller
+from lab.openshift.controller import UNCONFIRMED_EVENT, Controller
 from lab.openshift.gpus import FAMILY_PRODUCTS, GpuChoice, cap_key
 from lab.openshift.kube import JobPhase, KJob, KPod, KubeError
 from lab.openshift.objects import OcpJobSpec
@@ -80,6 +82,11 @@ class Faults:
     lost_create_reply_rate: float = 0.0  # a create is stored, then its reply is lost
     stale_record_reads: int = 0  # a new segments.jsonl line is invisible this many reads (EFS)
     delete_refusals: frozenset[str] = frozenset()  # job ids whose deletes get a definitive 403
+    #: A delete answers a transient error: a 503 (nothing done) or no answer at all (done, the
+    #: reply lost), half each. Transient by construction: never twice running on one Job, so it
+    #: may never raise the alarm (the ``alarm`` invariant). Drawn from its own seeded stream, so
+    #: the other faults' draws are unchanged.
+    delete_error_rate: float = 0.0
     restart_at: tuple[datetime, ...] = ()  # a fresh Controller (in-memory state lost) from then on
     clock_steps: tuple[tuple[datetime, float], ...] = ()  # (t, s): from t, `now` is s off
 
@@ -329,6 +336,11 @@ class SimKube(FakeKube):
     failed_reads: set[str] = field(default_factory=set)  # ConfigMaps unreadable this tick
     api_errors: int = 0  # simulated API errors raised so far
     lost_replies: int = 0  # creates stored whose reply was then lost
+    #: transient delete errors raised so far, by kind (``unavailable``: a 503; ``timeout``), and
+    #: those on Jobs of jobs whose deletes are not refused (what the ``alarm`` invariant is about)
+    delete_faults: dict[str, int] = field(default_factory=dict)
+    delete_faults_unrefused: int = 0
+    _delete_faulted: set[str] = field(default_factory=set)  # Jobs whose last delete faulted
 
     def _flaky(self, what: str) -> None:
         sim = self.sim
@@ -372,7 +384,40 @@ class SimKube(FakeKube):
             if sim is not None and not existed and name in self.jobs:
                 sim._on_created(name, manifest)
 
+    def _delete_fault(self, name: str) -> str | None:
+        """This delete's transient error (:attr:`Faults.delete_error_rate`), if any."""
+        sim = self.sim
+        if sim is None or not sim._ticking or sim.faults.delete_error_rate <= 0:
+            return None
+        if name in self._delete_faulted:  # transient: the next delete of this Job goes through
+            self._delete_faulted.discard(name)
+            return None
+        if sim.delete_rng.random() >= sim.faults.delete_error_rate:
+            return None
+        kind = "unavailable" if sim.delete_rng.random() < 0.5 else "timeout"
+        self._delete_faulted.add(name)
+        self.delete_faults[kind] = self.delete_faults.get(kind, 0) + 1
+        job = self.jobs.get(name)
+        if job is None or job.labels.get("lab-job-id") not in sim.faults.delete_refusals:
+            self.delete_faults_unrefused += 1
+        return kind
+
     def delete_job(self, name: str) -> None:
+        fault = self._delete_fault(name)
+        if fault == "unavailable":  # refused before anything was done
+            self.deleted.append(name)
+            self.history.append(("delete", name))
+            raise KubeError(503, f"simulated transient error (delete {name}): service unavailable")
+        if fault is None:
+            self._delete(name)
+            return
+        try:
+            self._delete(name)  # done (or answered 403/404) -- but the client never hears it
+        except KubeError:
+            pass
+        raise KubeError(None, f"simulated timeout (delete {name}): no answer")
+
+    def _delete(self, name: str) -> None:
         sim = self.sim
         job = self.jobs.get(name)
         p = None if sim is None else sim._live.get(name)
@@ -402,6 +447,7 @@ class SimCluster:
         self.start = self.now = start.astimezone(UTC)
         self.faults = faults if faults is not None else Faults()
         self.rng = random.Random(seed)
+        self.delete_rng = random.Random(f"sim-delete-faults-{seed}")  # Faults.delete_error_rate
         self.caps = _caps(self.schedule)
         self.min_slice_s = int(self.schedule.get("grace_s") or 600) + 600
         # For every (re)created Controller, over the product's release waits.
@@ -757,7 +803,8 @@ class SimCluster:
 
     def final_violations(self) -> list[Violation]:
         """Every job terminal as its behavior implies, one GpuRelease per segment (``confirmed``
-        unless its deletes were refused: then ``failed``), no resume below the saved progress."""
+        unless its deletes were refused: then ``failed``), no alarm unless its deletes were
+        refused, no resume below the saved progress."""
         out: list[Violation] = []
 
         def bad(invariant: str, jid: str, detail: str) -> None:
@@ -791,6 +838,12 @@ class SimCluster:
                                         f"expected ['{want_release}']")
             if rec.active_job is not None and terminal and not refused:
                 bad("release", jid, f"terminal, yet still holds {rec.active_job}")
+            names = set(job.segments.values())
+            alarms = sorted({name for name, reason, _ in self.kube.events
+                             if reason == UNCONFIRMED_EVENT and name in names})
+            if alarms and not refused:
+                bad("alarm", jid, f"{UNCONFIRMED_EVENT} on {', '.join(alarms)}, whose deletes "
+                                  "were never refused")
             for seg, read, saved in job.regressions:
                 bad("progress", jid, f"segment {seg} resumed at {read:g}s of work, below the "
                                      f"{saved:g}s saved")
@@ -806,7 +859,7 @@ COMPRESSED = {"tz": "UTC", "windows": "00:00-03:00, 06:00-09:00, 12:00-15:00, 18
               "gpu_caps": "H100=4", "grace_s": "600"}
 #: The fault rates of every faulty soak.
 FAULT_RATES: dict[str, Any] = {"api_error_rate": 0.05, "lost_create_reply_rate": 0.1,
-                               "stale_record_reads": 2}
+                               "stale_record_reads": 2, "delete_error_rate": 0.05}
 #: Work of a job whose deletes are refused (:func:`soak`'s ``refused``): well inside any slice a
 #: start leaves (>= 600 s before the stop, >= 300 s on a controller clock 300 s slow), so it ends
 #: in its first segment. Its release never confirms (a delete that was not accepted never does),
@@ -816,9 +869,9 @@ FAULT_RATES: dict[str, Any] = {"api_error_rate": 0.05, "lost_create_reply_rate":
 #: largest cap, as when it held the cap for the rest of the soak: on a cap of 2, a 2-GPU job at
 #: the head of that model's queue (strict oldest-first) blocked the whole queue.
 #: **The sim does not model the Job TTL** (nothing here needs it): on a real cluster the TTL
-#: controller deletes the finished Job (``ttlSecondsAfterFinished: 3600``), and once nothing
-#: refuses the retry (an RBAC denial applies to a missing Job too) it reads a 404 with no pods and
-#: upgrades the release to ``confirmed`` in place.
+#: controller deletes the finished Job (``ttlSecondsAfterFinished: 3600``), and the next retry --
+#: even one still refused (an RBAC denial answers 403 for a missing Job too) -- finds it unlisted
+#: with no pods and upgrades the release to ``confirmed`` in place.
 REFUSED_WORK_S = 120.0
 _MIX: list[tuple[Kind, float]] = [("cooperative", 0.5), ("uncooperative", 0.12), ("fails", 0.13),
                                   ("oom", 0.13), ("never_schedules", 0.12)]

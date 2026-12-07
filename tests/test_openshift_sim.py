@@ -241,7 +241,56 @@ def test_a_refused_delete_frees_its_cap_slot_once_its_job_is_finished(tmp_path: 
     assert seg_name(refused, 1) in sim.kube.jobs  # its Job lingers (no TTL in the sim)
 
 
+def test_a_transient_delete_error_never_raises_the_alarm(tmp_path: Path) -> None:
+    """Every delete answers a transient error -- a 503 or no answer -- unless the last one of
+    that Job did (:attr:`Faults.delete_error_rate`). Segment ends (each deletes a finished Job)
+    and stops at the close both retry it quietly: every release confirmed, no alarm (R10)."""
+    sim = SimCluster(tmp_path, sched_cm(caps="H100=2"), start=START, seed=0,
+                     faults=Faults(delete_error_rate=1.0))
+    ids = [sim.submit(Behavior("cooperative", work_s=w)) for w in (600, 900, 1200, 1500)]
+    ids.append(sim.submit(Behavior("cooperative", work_s=1.2 * WINDOW_S)))  # stopped at the close
+    sim.run_until(START + timedelta(days=1, hours=14))
+    assert sim.violations == [] and sim.final_violations() == []
+    assert sim.kube.events == []
+    assert set(sim.kube.delete_faults) == {"unavailable", "timeout"}
+    assert sim.kube.delete_faults_unrefused == sum(sim.kube.delete_faults.values()) >= 6
+    for jid in ids:
+        rec = sim.store.record(jid)
+        assert rec.state == JobState.succeeded
+        assert {g.outcome for g in rec.gpu_release} == {"confirmed"}
+
+
+def test_a_refused_delete_flapping_with_transient_errors_alarms_once(tmp_path: Path) -> None:
+    """The refused job's delete is retried every tick; transient errors between its refusals say
+    nothing new, so its release stays ``failed`` with one Event, and the job behind it runs."""
+    sim = SimCluster(tmp_path, sched_cm(caps="H100=1"), start=START, seed=0,
+                     faults=Faults(delete_error_rate=0.5))
+    refused = sim.submit(Behavior("cooperative", work_s=600))
+    behind = sim.submit(Behavior("cooperative", work_s=600))
+    sim.faults.delete_refusals = frozenset({refused})
+    sim.run_until(START + timedelta(hours=3))
+    assert sim.violations == [] and sim.final_violations() == []
+    assert sum(sim.kube.delete_faults.values()) > 20  # most of them on the refused job's retries
+    assert [g.outcome for g in sim.store.record(refused).gpu_release] == ["failed"]
+    assert sim.store.record(behind).state == JobState.succeeded
+    assert [e[1] for e in sim.kube.events] == ["LabGpuReleaseUnconfirmed"]
+
+
 # ------------------------------------------------------------------------------ the checkers
+
+
+def test_invariant_alarm_fires_for_a_job_whose_deletes_were_never_refused(
+    tmp_path: Path,
+) -> None:
+    sim = SimCluster(tmp_path, sched_cm(), start=START, seed=0)
+    jid = sim.submit(Behavior("cooperative", work_s=600))
+    sim.run_until(START + timedelta(hours=2))
+    assert sim.final_violations() == []
+    sim.kube.events.append((seg_name(jid, 1), "LabGpuReleaseUnconfirmed", "segment 1: unknown"))
+    found = sim.final_violations()
+    assert [(v.invariant, v.job_id) for v in found] == [("alarm", jid)]
+    sim.faults.delete_refusals = frozenset({jid})  # a refused job's alarm is the point
+    assert [v.invariant for v in sim.final_violations()] == ["release"]  # (confirmed, not failed)
 
 
 def test_invariant_cap_fires_when_broken(tmp_path: Path) -> None:

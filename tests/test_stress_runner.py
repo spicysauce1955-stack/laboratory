@@ -1616,9 +1616,33 @@ def h2_run(tmp_path: Path, uv_lines: str) -> dict[str, Any]:
 
 def test_h2_cold_job_that_fetched_torch_is_cold(tmp_path: Path) -> None:
     for i, lines in enumerate(("Downloading torch (800.0MiB)\nInstalled 5 packages in 2s\n",
-                               "Prepared 5 packages in 41s\nInstalled 5 packages in 2s\n")):
+                               " Downloaded torch\nPrepared 5 packages in 41s\n"
+                               "Installed 5 packages in 2s\n")):
         crit = h2_run(tmp_path / str(i), lines)
         assert crit["H2-cold"]["measured"]["cache"] == "cold" and crit["H2-cold"]["pass"]
+
+
+def test_h2_a_bare_prepared_line_is_unknown_not_cold(
+        tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """R37: ``Prepared N packages`` without torch's own fetch lines may be the project's path
+    wheel, rebuilt at each HEAD over a warm torch cache -- not evidence of a cold start."""
+    for i, n in enumerate((1, 5)):
+        crit = h2_run(tmp_path / str(i), f"Prepared {n} package{'s' * (n > 1)} in 41ms\n"
+                                         f"Installed {n} package{'s' * (n > 1)} in 2ms\n")
+        assert crit["H2-cold"]["measured"]["cache"] == "unknown" and crit["H2-cold"]["pass"]
+        assert "'cold' only from torch's own fetch lines" in crit["H2-cold"]["threshold"]
+    assert "not a cold start" not in capsys.readouterr().err
+
+
+def test_uv_cache_state_reads_only_torchs_fetch_as_cold() -> None:
+    assert ocp_stress.uv_cache_state("Downloading torch (800.0MiB)") == "cold"
+    assert ocp_stress.uv_cache_state(" Downloaded torch\nPrepared 1 package in 9s") == "cold"
+    assert ocp_stress.uv_cache_state("Prepared 1 package in 40ms\nInstalled 1 package") \
+        == "unknown"
+    assert ocp_stress.uv_cache_state("Installed 3 packages in 2ms") == "warm"
+    assert ocp_stress.uv_cache_state("Downloading torchvision (7MiB)\nInstalled 1 package") \
+        == "warm"
+    assert ocp_stress.uv_cache_state("") == "unknown"
 
 
 def test_h2_cold_job_that_only_installed_is_not_a_cold_start(

@@ -97,8 +97,9 @@ upgrade note.
   started) and `peak_rss_bytes` (the process's peak RSS; absent where Python's `resource` module
   is not available) -- in memory, so they restart with the pod. It also carries
   `last_tick_workspace_s` and `last_tick_release_wait_s` (the last tick's seconds in the two
-  bounded budgets -- finished workspaces' removal, first-release waits; `null` before the first
-  tick) and `max_tick_net_s` (the most a tick took net of both since the controller started),
+  bounded budgets -- finished workspaces' removal, and first-release waits (only the time slept
+  waiting for released pods to go, at most 20 s a tick: the DELETEs and pod listings count as the
+  tick's own work); `null` before the first tick) and `max_tick_net_s` (the most a tick took net of both since the controller started),
   which the stress runner uses to judge the tick net of them. The controller's
   pod log gains `slow_tick` lines (`duration_s`, `workspace_s`, `release_wait_s`; a tick over
   half the tick interval) and its `tick_failed` lines a `duration_s`: additive JSON keys in a log for people, not a format to parse.
@@ -179,7 +180,9 @@ upgrade note.
   warns when every such slot is in use.
   `GET /v1/jobs` items also carry `active_close_at` (the close a running segment was started
   for), and `lab openshift window set` reports `segments_past_new_close` (`null` when the
-  controller cannot be asked).
+  controller cannot be asked). With `GET /v1/jobs?records=1` each row also carries `record`,
+  identical to `GET /v1/jobs/{id}`; an older controller ignores the parameter, and `lab wait`
+  then reads job by job.
   `lab reconcile` gains `openshift_leftovers` (finished segment Jobs with no live pod; cleaned by
   `--apply`, listed in its confirmation, never a dry-run exit 3): `openshift_orphans` now means a
   Job with a Pending/Running pod, pods that cannot be listed, or a Job not finished yet.

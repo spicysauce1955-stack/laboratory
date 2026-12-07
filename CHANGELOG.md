@@ -21,10 +21,16 @@ with a **BREAKING** entry and an upgrade note.
 ### Changed
 
 - **OpenShift: a job's `uv run` agrees with the setup sync's dependency groups (S-8).** The
-  segment's command now runs with `UV_NO_DEFAULT_GROUPS=1` (unless the job's env sets it), so it no
-  longer uninstalls and reinstalls the dev group the setup sync excluded on every segment.
-  Behaviour change: dev-group packages are not available to a job's `uv run`; move one to the
-  project's dependencies or set `UV_NO_DEFAULT_GROUPS=0` in the job's env.
+  segment's command now runs with `UV_NO_DEFAULT_GROUPS=1` (the job command can override it, see
+  below), so it no longer uninstalls and reinstalls the dev group the setup sync excluded on every
+  segment.
+  Behaviour change: dev-group packages are not available to a job's `uv run`. The sharpest case:
+  a project that has `laboratory` only in a dependency group used to get `lab.*` through that
+  per-segment reinstall, and now hits `ImportError` inside a GPU window -- move it to the
+  project's dependencies. For any other dev-group package, move it too, or ask for the groups in
+  the job command (an OpenShift job's env carries only `LAB_SEED`/`LAB_RUN_ID`, and `lab submit`
+  has no `--env`): `-c 'UV_NO_DEFAULT_GROUPS=0 uv run ...'` (uv reads the variable as a boolean)
+  or `-c 'uv run --group dev ...'`.
 
 ### Added
 
@@ -50,8 +56,9 @@ with a **BREAKING** entry and an upgrade note.
   or not), and a `tick_failed` line now carries the failed tick's `duration_s`.
 - **`/healthz` reports the bounded per-tick budgets (S-5):** `last_tick_workspace_s` (seconds the
   last tick spent removing finished jobs' workspaces, at most 10 s) and `last_tick_release_wait_s`
-  (seconds in first-release waits, at most 20 s shared) -- additive, 3 decimals, `null` before the
-  first tick -- and `max_tick_net_s`, the most a tick took net of both since the pod started
+  (seconds slept waiting for first-released pods to go, at most 20 s shared; the DELETEs and pod
+  listings are the tick's own work, not in it) -- additive, 3 decimals, `null` before the first
+  tick -- and `max_tick_net_s`, the most a tick took net of both since the pod started
   (in memory, like `max_tick_duration_s`). The `slow_tick` log line carries the first two as
   `workspace_s` / `release_wait_s`. The stress runner's P5 judges the tick net of both (an older controller without the fields is
   judged gross) and reports gross and net.
@@ -416,17 +423,24 @@ with a **BREAKING** entry and an upgrade note.
 ### Fixed (stress findings)
 
 - **A refused delete no longer holds its model's GPU cap once nothing of it can hold a GPU**
-  (S-1). A segment Job whose delete the cluster refuses (or that does not complete) never
-  confirms its release, and it kept its cap slot until the Job's TTL removed it -- an hour after
-  it finished, for good if the TTL's delete was refused too -- which, strict oldest-first with no
-  backfill, blocked the model's whole queue. Once that Job is finished (`Complete`/`Failed`) with
-  no pod Pending or Running, the controller lets the segment go as after a confirmed release and
-  the queue moves on that tick. The release stays `failed`/`unknown`, its detail ending `the Job
-  is finished (<phase>) with no pod pending or running, so its GPUs are free`, and the
-  `LabGpuReleaseUnconfirmed` Event still fires. The controller retries every unconfirmed release
-  each tick, whether its Job is still listed or gone, so a later 404 still confirms it in place;
-  a job with one is never "settled" (read only hourly), and `lab openshift gc` is still refused
-  (409) until it confirms.
+  (S-1). A segment Job whose delete the cluster refuses (or that gets no answer for the whole
+  release allowance) never confirms its release, and it kept its cap slot until the Job's TTL
+  removed it -- an hour after it finished, for good if the TTL's delete was refused too -- which,
+  strict oldest-first with no backfill, blocked the model's whole queue. Once that Job is
+  finished (`Complete`/`Failed`) with no pod Pending or Running, the controller lets the segment
+  go as after a confirmed release and the queue moves on that tick. The release stays
+  `failed`/`unknown`, its detail ending `the Job is finished (<phase>) with no pod pending or
+  running, so its GPUs are free`, and the `LabGpuReleaseUnconfirmed` Event still fires. A delete
+  that gets no answer once (a 5xx, a timeout) -- every segment end deletes a Job -- is retried the
+  next tick with no record and no alarm, as before, and now also on the release allowance's last
+  tick (a single 503 there alarmed on a healthy stop) (R10); a later no-answer never downgrades a
+  recorded `failed` (one Event per refusal). The controller retries every unconfirmed release
+  each tick, whether its Job is still listed or gone, and a release confirms once nothing of the
+  Job is left: a 404 with no pods, or -- since RBAC answers 403 even for a Job that is gone -- a
+  tick whose listing succeeded without the Job and finds no pod of it, so a let-go segment's
+  confirms once the TTL removes the Job. A job with one is never "settled" (read only hourly), and `lab openshift gc` is
+  refused (409, naming the TTL and the remedy -- for RBAC, re-run `lab openshift setup`) until it
+  confirms.
 - **The controller's close deletes no longer wait behind the queue's reads** (S-3). A tick read
   every unsettled job's `state.json` and `spec.json` before its first close delete -- modelled at
   ~5 s for 500 jobs and ~19 s for 2000 on an EFS-like volume -- so the documented bound (a tick
