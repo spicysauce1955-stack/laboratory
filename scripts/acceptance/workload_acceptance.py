@@ -26,6 +26,8 @@ import argparse
 import importlib.util
 import json
 import signal
+import subprocess
+import tempfile
 import sys
 import threading
 import time
@@ -105,7 +107,7 @@ def plan(a: argparse.Namespace) -> list[str]:
         f"step 1: append load-1 ({a.groups} groups x p1)",
         f"step 2: append add-groups ({NEW_GROUPS} groups), add-p2 (g0000..g{P2_GROUPS - 1:04d} x "
         "p2) and add-faults (die_mid, die_after_commit); resend add-p2 (expect replayed); "
-        "append add-groups with the client killed before the reply, then resend (the groups end up in once)",
+        "append add-groups, SIGKILL the client once the count has risen by the batch, then resend (expect replayed, count unchanged)",
         f"step 3: force-delete {a.kill_pods} worker pod(s) whose item is running; fresh client reads status",
         "step 4: wait caught_up; append final; seal; wait finished (budget "
         f"{a.budget_min} min, naming unresolved items on expiry)",
@@ -129,8 +131,6 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     p.add_argument("--kill-pods", type=int, default=1, help="worker pods to force-delete")
     p.add_argument("--budget-min", type=st._positive_int, default=45,
                    help="minutes each wait may take before the run fails naming unresolved items")
-    p.add_argument("--lost-ack-s", type=float, default=4.0,
-                   help="seconds the lost-acknowledgement append's client lives before it is killed")
     p.add_argument("--dry-run", action="store_true", help="print the plan; touch nothing")
     a = p.parse_args(argv)
     if a.kill_pods < 0:
@@ -245,14 +245,71 @@ def kill_workers(cx: Any, wid: str, n: int) -> list[str]:
     return killed
 
 
-def read_ledger(cx: Any, wid: str) -> Path:
+def read_ledger(cx: Any, wid: str) -> str:
     r = cx.kubectl("exec", st.CONTROLLER, "--", "cat", f"{LEDGER_ROOT}/{wid}/ledger.jsonl",
                    timeout=600)
     if r.rc != 0 or not r.out.strip():
         raise st.ClusterError(f"reading the ledger: {st.first_line(r.err)}")
-    path = cx.out / "ledger.jsonl"
-    path.write_text(st.scrub(r.out, cx.terms))  # what is kept is what is audited
-    return path
+    (cx.out / "ledger.jsonl").write_text(st.scrub(r.out, cx.terms))  # only the scrubbed copy is kept
+    return str(r.out)  # audited raw, in memory
+
+
+VOLATILE = {"last_event_seq", "items", "workers", "progress", "waiting_reason"}
+
+
+def stable(status: dict[str, Any]) -> dict[str, Any]:
+    """A status without the fields that move while items run (counts, sequence, timestamps)."""
+    return {k: v for k, v in status.items() if k not in VOLATILE and not k.endswith("_at")}
+
+
+def lost_ack(cx: Any, wid: str, body: dict[str, Any]) -> dict[str, Any]:
+    """Append ``add-groups`` with a client that is SIGKILLed once the controller has taken the
+    groups (the item count rose by exactly their number) but before it need have printed the
+    reply; then resend. The first send has provably landed, so the resend must be a replay."""
+    f = cx.dir / "requests" / "add-groups.json"
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(json.dumps({"request_id": "add-groups", **body}))
+    before = _count(wl(cx, "status", wid))
+    proc = subprocess.Popen(["uv", "run", "--no-sync", "lab", "workload", "append", wid,
+                             "--file", str(f)], env=cx.env(), cwd=cx.project,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    landed, deadline = False, time.monotonic() + 120
+    try:
+        while time.monotonic() < deadline and not landed:
+            landed = _count(wl(cx, "status", wid)) == before + NEW_GROUPS
+            if not landed:
+                cx.sleep(1)
+    finally:
+        killed = proc.poll() is None
+        if killed:
+            proc.kill()
+        proc.wait()
+    mid = _count(wl(cx, "status", wid))
+    resend = wl(cx, "append", wid, "--file", str(f))
+    after = _count(wl(cx, "status", wid))
+    ok = landed and bool(resend.get("replayed")) and after == mid == before + NEW_GROUPS
+    return st.criterion("lost_ack_append", ok, {
+        "first_send_landed": landed, "client_killed_before_reply": killed,
+        "resend_replayed": resend.get("replayed"), "items_before": before, "items_after": after},
+        f"the resend is a replay and the count stays +{NEW_GROUPS}")
+
+
+def cancel_workload(cx: Any, wid: str) -> None:
+    """Best effort: a failure is said, never raised."""
+    try:
+        r, _ = cx.lab("workload", "cancel", wid, timeout=300)
+        st.say(f"cancelled workload {wid}" if r.rc == 0 else
+               f"could not cancel workload {wid}: {st.first_line(r.err or r.out)}")
+    except Exception as e:  # noqa: BLE001
+        st.say(f"could not cancel workload {wid}: {e}")
+    st.say(f"workload id: {wid}")
+
+
+def write_outputs(cx: Any, result: dict[str, Any], crit: list[dict[str, Any]],
+                  cmp_: dict[str, Any] | None) -> None:
+    (cx.out / "acceptance.json").write_text(json.dumps(st.clean(
+        {**result, "criteria": crit}, cx.terms), indent=1, sort_keys=True) + "\n")
+    (cx.out / "report.md").write_text(st.scrub(render(result, crit, cmp_), cx.terms))
 
 
 def scenario(cx: Any) -> int:
@@ -261,14 +318,35 @@ def scenario(cx: Any) -> int:
     reqs, want = requests(a.groups), expected(a.groups)
     crit: list[dict[str, Any]] = []
     t_start = time.monotonic()
+    g: dict[str, Any] = {"wid": None}
+    try:
+        return _run(cx, meta, reqs, want, crit, t_start, g)
+    except BaseException as e:
+        what = f"{type(e).__name__}: {e}" if str(e) else type(e).__name__
+        crit.append(st.criterion("completed", False, what, "the scenario ran to its end"))
+        counts = {c["id"]: c["measured"] for c in crit}
+        try:
+            write_outputs(cx, {"aborted": what, "workload_id": g["wid"], "gathered": counts,
+                               "wall_s": round(time.monotonic() - t_start, 1)}, crit, None)
+        except Exception as w:  # noqa: BLE001
+            st.say(f"could not write acceptance.json: {w}")
+        if g["wid"]:
+            cancel_workload(cx, g["wid"])
+        raise
+
+
+def _run(cx: Any, meta: dict[str, Any], reqs: dict[str, dict[str, Any]], want: dict[str, int],
+         crit: list[dict[str, Any]], t_start: float, g: dict[str, Any]) -> int:
+    a = cx.args
     with st.session(cx, manage=a.manage_schedule):
         note = ensure_controller(cx, meta)
         open_window(cx)
         cmd = f"env LAB_FIXTURE_ITEM_SLEEP_S={SLEEP_S} uv run python experiments/example_workload.py"
-        wid = wl(cx, "create", "--command", cmd, "--max-workers", str(a.max_workers), "--name",
-                 SCENARIO, "--request-id", f"acc-{int(cx.started_wall)}")["workload_id"]
+        wid = g["wid"] = wl(cx, "create", "--command", cmd, "--max-workers", str(a.max_workers),
+                            "--name", SCENARIO, "--request-id",
+                            f"acc-{int(cx.started_wall)}")["workload_id"]
         cx.notes["workload_id"] = wid
-        st.say(f"workload {wid} created; if this run dies it keeps running: the controller owns it")
+        st.say(f"workload {wid} created")
         t_run = time.monotonic()
         # 1
         append(cx, wid, "load-1", reqs["load-1"])
@@ -279,31 +357,15 @@ def scenario(cx: Any) -> int:
         crit.append(st.criterion("replayed_append", bool(again.get("replayed"))
                                  and not first.get("replayed"), {"first": first.get("replayed"),
                                  "again": again.get("replayed")}, "the resend is a replay"))
-        before = wl(cx, "status", wid)
-        # add-groups: the client is killed at --lost-ack-s, probably after sending, so the reply
-        # is lost; then it resends. Whether the first send landed is unknowable from here; either
-        # way the groups must be in exactly once afterwards.
-        f = cx.dir / "requests" / "add-groups.json"
-        f.write_text(json.dumps({"request_id": "add-groups", **reqs["add-groups"]}))
-        before = _count(wl(cx, "status", wid))
-        r, _ = cx.lab("workload", "append", wid, "--file", str(f), timeout=a.lost_ack_s)
-        resend = wl(cx, "append", wid, "--file", str(f))
-        again2 = wl(cx, "append", wid, "--file", str(f))
-        after = _count(wl(cx, "status", wid))
-        crit.append(st.criterion(
-            "lost_ack_append", bool(again2.get("replayed")) and after == before + NEW_GROUPS
-            and (r.rc == 124 or bool(resend.get("replayed"))),
-            {"client_killed": r.rc == 124, "resend_replayed": resend.get("replayed"),
-             "items_before": before, "items_after": after},
-            f"the groups are in exactly once (+{NEW_GROUPS} items); a further resend is a replay"))
+        crit.append(lost_ack(cx, wid, reqs["add-groups"]))
         # 3
         killed = kill_workers(cx, wid, a.kill_pods)
         crit.append(st.criterion("workers_killed", len(killed) == a.kill_pods, len(killed),
                                  a.kill_pods))
-        s1 = wl(cx, "status", wid)
-        s2 = wl(cx, "status", wid)  # a fresh client process holding only the workload id
-        crit.append(st.criterion("client_restart", _count(s1) == _count(s2), [_count(s1), _count(s2)],
-                                 "a fresh client reads the same item count"))
+        s1 = stable(wl(cx, "status", wid))
+        s2 = stable(wl(cx, "status", wid))  # a fresh client process holding only the workload id
+        crit.append(st.criterion("client_restart", s1 == s2, {"same": s1 == s2, "fields": sorted(s1)},
+                                 "a fresh client reads the same status (moving fields aside)"))
         # 4
         wait_for(cx, wid, "caught_up", "after the kills and faults")
         append(cx, wid, "final", reqs["final"])
@@ -314,9 +376,8 @@ def scenario(cx: Any) -> int:
         results = cx.dir / "results"
         wl(cx, "results", wid, "--to", str(results), timeout=3600)
         manifest = wl(cx, "manifest", wid, timeout=1800)
-        mpath = cx.dir / "manifest.json"
-        mpath.write_text(st.scrub(json.dumps(manifest), cx.terms))
-        ledger = read_ledger(cx, wid)
+        (cx.dir / "manifest.json").write_text(st.scrub(json.dumps(manifest), cx.terms))
+        raw = read_ledger(cx, wid)
 
         def read_value(_key: str, view: dict[str, Any]) -> int | None:
             try:
@@ -326,7 +387,11 @@ def scenario(cx: Any) -> int:
                 return None
 
         cmp_ = oracle.compare(manifest, want, read_value)
-        audit = oracle.audit_ledger(ledger)
+        audit = audit_text(cx, raw)
+        try:
+            rss = int(cx.exec_py(st.HEALTH_PY)["body"]["peak_rss_bytes"]) // 1024
+        except (st.ClusterError, ValueError, IndexError, KeyError, TypeError):
+            rss = None
     counts = {"missing": len(cmp_["missing"]) + len(cmp_["unexpected"]),
               "duplicate_accepts": audit.duplicate_accepts,
               "wrong_values": len(cmp_["wrong_values"]) + len(cmp_["not_succeeded"]),
@@ -337,7 +402,7 @@ def scenario(cx: Any) -> int:
     def pct(q: float) -> float | None:
         return lat[min(len(lat) - 1, int(q * len(lat)))] if lat else None
 
-    result = {"counts": counts, "peak_rss_kib": {"controller_process": None, "workers": None},
+    result = {"counts": counts, "peak_rss_kib": {"controller_process": rss, "workers": None},
               "queue_latency_s": {"p50": pct(0.5), "p95": pct(0.95), "max": lat[-1] if lat else None},
               "items_per_s": round(len(want) / wall, 3) if wall > 0 else None,
               "recovery_s": audit.recovery_s, "wall_s": round(time.monotonic() - t_start, 1),
@@ -348,11 +413,20 @@ def scenario(cx: Any) -> int:
     crit.append(st.criterion("items_expected", cmp_["counts"]["expected"] == len(want)
                              and cmp_["counts"]["succeeded"] == len(want), cmp_["counts"],
                              "every expected item succeeded"))
-    (cx.out / "acceptance.json").write_text(json.dumps(st.clean(
-        {**result, "criteria": crit}, cx.terms), indent=1, sort_keys=True) + "\n")
-    (cx.out / "report.md").write_text(st.scrub(render(result, crit, cmp_), cx.terms))
+    write_outputs(cx, result, crit, cmp_)
     st.say(note["reminder"])
-    return cx.finish(crit)
+    rc = int(cx.finish(crit))
+    if rc != st.OK and g["wid"]:
+        cancel_workload(cx, g["wid"])  # a failed verdict: nothing should keep running
+    return rc
+
+
+def audit_text(cx: Any, raw: str) -> Any:
+    """The oracle's audit of the raw ledger text (it reads files: a private temp copy, deleted)."""
+    with tempfile.TemporaryDirectory() as d:
+        p = Path(d) / "ledger.jsonl"
+        p.write_text(raw)
+        return oracle.audit_ledger(p)
 
 
 def _count(status: dict[str, Any]) -> int:
@@ -360,15 +434,27 @@ def _count(status: dict[str, Any]) -> int:
     return sum(int(v) for v in (status.get("items") or {}).values())
 
 
-def render(result: dict[str, Any], crit: Sequence[dict[str, Any]], cmp_: dict[str, Any]) -> str:
+def render(result: dict[str, Any], crit: Sequence[dict[str, Any]],
+           cmp_: dict[str, Any] | None) -> str:
     rows = "\n".join(f"| {c['id']} | {'PASS' if c['pass'] else 'FAIL'} | {c['measured']} |"
                      for c in crit)
-    wrong = "\n".join(f"- {w}" for w in cmp_["wrong_values"][:20]) or "none"
+    if "aborted" in result:
+        return (f"# Workload acceptance (live): ABORTED\n\nworkload `{result['workload_id']}`: "
+                f"{result['aborted']} (wall {result['wall_s']} s)\n\n| criterion | result | "
+                f"measured |\n|---|---|---|\n{rows}\n")
+    wrong = "\n".join(f"- {w}" for w in (cmp_ or {}).get("wrong_values", [])[:20]) or "none"
+    lost = next((c["measured"] for c in crit if c["id"] == "lost_ack_append"), {})
+    note = ("" if lost.get("client_killed_before_reply") else
+            "\nNOTE: the append client finished before it was killed, so this run did not "
+            "exercise a lost reply (the resend was still a replay).\n")
     return (f"# Workload acceptance (live)\n\nworkload `{result['workload_id']}`, controller lab "
             f"{result['controller']}, wall {result['wall_s']} s, {result['items_per_s']} items/s, "
             f"max leases out {result['max_leases_out']}\n\n| criterion | result | measured |\n"
-            f"|---|---|---|\n{rows}\n\nQueue latency (s): {result['queue_latency_s']}\n\n"
-            f"Recovery (s): {result['recovery_s']}\n\nWrong values:\n{wrong}\n")
+            f"|---|---|---|\n{rows}\n{note}\nQueue latency (s): {result['queue_latency_s']}\n\n"
+            f"Recovery (s): {result['recovery_s']}\n\nPeak RSS (KiB): {result['peak_rss_kib']} "
+            "(controller process from /healthz after finished; there is no worker-side source in "
+            "the live run)\n\nWrong values:\n"
+            f"{wrong}\n")
 
 
 def main(argv: Sequence[str] | None = None, *, run: Any = None,
