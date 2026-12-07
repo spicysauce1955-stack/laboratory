@@ -20,7 +20,7 @@ from pydantic import BaseModel, ValidationError
 
 import lab
 from lab._util import atomic_write_text, now
-from lab.core import LabError
+from lab.core import LabError, openshift_request, resolve_backend_profile
 from lab.manifest import capture_diff, current_commit, is_dirty, uv_lock_sha256
 from lab.models import CodeRef, ResourceRequest
 from lab.openshift import client as ocp_client
@@ -55,6 +55,33 @@ class WaitTimeout(LabError):
     def __init__(self, message: str, status: dict[str, Any]) -> None:
         super().__init__(message)
         self.status = status
+
+
+class RequestIdMismatch(LabError):
+    """A ``request_id`` argument that disagrees with the one inside the request."""
+
+
+def apply_request_id(request: dict[str, Any], request_id: str | None) -> dict[str, Any]:
+    """The request with ``request_id`` filled in, or unchanged when none was given; a request
+    that already carries a different one is refused (shared by the CLI and MCP shells)."""
+    body = dict(request)
+    if request_id is not None:
+        if body.get("request_id") not in (None, request_id):
+            raise RequestIdMismatch(
+                f"request_id {request_id!r} differs from the request's {body['request_id']!r}")
+        body["request_id"] = request_id
+    return body
+
+
+def create_resources(
+    *, accelerators: str | None, cpus: int | None, memory: str | None,
+    mount: list[str] | None, secret_env: list[str] | None,
+) -> ResourceRequest:
+    """The create flags as the OpenShift ``ResourceRequest`` ``submit`` would build for them."""
+    _, resources = resolve_backend_profile("openshift", ResourceRequest(
+        cpus=cpus, memory=memory, accelerators=accelerators,
+        openshift=openshift_request(mount, secret_env, None)))
+    return resources
 
 
 def _fields(e: ValidationError) -> str:

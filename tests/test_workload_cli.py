@@ -106,7 +106,7 @@ def test_items_manifest_seal_list(run: Any, tmp_path: Path) -> None:
     assert run("manifest", wid).exit_code == 0
     assert run("seal", wid).exit_code == 0
     rows = json.loads(run("list").stdout)
-    assert any(r["workload_id"] == wid for r in rows) or rows.get("workloads")
+    assert [r["workload_id"] for r in rows] == [wid] and rows[0]["local"] is True
 
 
 def test_unknown_workload_exits_1(run: Any) -> None:
@@ -142,3 +142,79 @@ def test_read_actions_are_rate_limited_reads() -> None:
         assert read_only_key(f"workload_{a}") is not None
     for a in ("create", "append", "seal", "wait"):
         assert read_only_key(f"workload {a}") is None
+
+
+# ------------------------------------------------------------------ MCP tools
+
+
+@pytest.fixture()
+def call(env: Env, monkeypatch: pytest.MonkeyPatch) -> Any:  # noqa: F811
+    import asyncio
+
+    from fastmcp import Client
+
+    from lab import mcp_server
+    from lab.backends.local import LocalBackend
+    from lab.mcp_server import build_server
+
+    lab = Lab(backend=env.backend, repo=env.repo, home=env.home)
+    wl = env.make()
+    seen: dict[str, Any] = {}
+    real_create = wl.create
+
+    def spy(**kw: Any) -> Any:
+        seen.update(kw)
+        return real_create(**kw)
+
+    wl.create = spy  # type: ignore[method-assign]
+    monkeypatch.setattr(Lab, "workloads", property(lambda self: wl))
+    monkeypatch.setattr(mcp_server, "default_lab", lambda **kw: lab)
+    server = build_server(Lab(backend=LocalBackend(home=env.home, repo=env.repo),
+                              repo=env.repo, home=env.home))
+
+    def go(tool: str, **args: Any) -> Any:
+        async def run_() -> Any:
+            async with Client(server) as c:
+                return (await c.call_tool(tool, args)).data
+
+        return asyncio.run(run_())
+
+    go.seen = seen  # type: ignore[attr-defined]
+    go.env = env  # type: ignore[attr-defined]
+    return go
+
+
+def test_mcp_create_passes_the_inverted_flags_through(call: Any) -> None:
+    out = call("workload_create", command="python a.py", max_workers=2, allow_dirty=False,
+               preflight=False)
+    assert out["workload_id"].startswith("w-")
+    assert call.seen["allow_dirty"] is False and call.seen["preflight"] is False
+    call("workload_create", command="python a.py", max_workers=2, preflight=False)
+    assert call.seen["allow_dirty"] is True
+
+
+def test_mcp_append_request_id_mismatch_is_a_tool_error(call: Any) -> None:
+    from fastmcp.exceptions import ToolError
+
+    wid = call("workload_create", command="x", max_workers=1, preflight=False)["workload_id"]
+    with pytest.raises(ToolError, match="differs"):
+        call("workload_append", workload_id=wid, request=REQ, request_id="other")
+    ok = call("workload_append", workload_id=wid, request=REQ)
+    assert ok["request_id"] == "r1"
+
+
+def test_mcp_wait_timeout_returns_last_status(call: Any) -> None:
+    wid = call("workload_create", command="x", max_workers=1, preflight=False)["workload_id"]
+    call("workload_append", workload_id=wid, request=REQ)
+    out = call("workload_wait", workload_id=wid, until="caught-up", timeout="1s")
+    assert out["timed_out"] is True and out["workload_id"] == wid
+
+
+def test_mcp_wait_reaches_target_and_rejects_bad_until(call: Any) -> None:
+    from fastmcp.exceptions import ToolError
+
+    wid = call("workload_create", command="x", max_workers=1, preflight=False)["workload_id"]
+    out = call("workload_wait", workload_id=wid, until="caught-up")
+    assert "timed_out" not in out and out["progress"] == "caught_up"
+    with pytest.raises(ToolError, match="until"):
+        call("workload_wait", workload_id=wid, until="never")

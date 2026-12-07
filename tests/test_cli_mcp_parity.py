@@ -137,6 +137,9 @@ MCP_ONLY_PARAMS: dict[str, dict[str, str]] = {
 DEFAULT_DIFFERENCES: dict[tuple[str, str], str] = {
     ("wait", "timeout"): "an MCP call blocks the agent's turn and cannot be backgrounded the way "
     "`lab wait` can, so the tool is bounded (600s) where the CLI waits until done",
+    ("workload_wait", "timeout"): "an MCP call blocks the agent's turn and cannot be "
+    "backgrounded the way `lab workload wait` can, so the tool is bounded (600s) where the CLI "
+    "waits until done",
 }
 
 _EMPTY: tuple[Any, ...] = (None, (), [])

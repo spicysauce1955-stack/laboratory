@@ -921,17 +921,16 @@ def build_server(lab: Lab) -> FastMCP:
         preflight: bool = True,
     ) -> dict[str, Any]:
         """Create a workload on the OpenShift backend: one ID for a growing set of work items that all run `command` (execution lands in a later release); returns {workload_id, replayed, context, namespace}. Add items with workload_append. max_workers bounds items running at once; max_attempts (default 3) is per item. accelerators (e.g. 'H100:1') is optional (CPU-only without it); mount ['pvc:/abs/path[:ro]'] and secret_env (Secret names, never values) work as in submit. request_id makes a retried create return the same workload. allow_dirty=False refuses a dirty tree (default snapshots the diff, FR-B1); preflight=False skips the pre-launch checks."""
-        try:
-            _, resources = resolve_backend_profile("openshift", ResourceRequest(
-                cpus=cpus, memory=memory, accelerators=accelerators,
-                openshift=openshift_request(mount, secret_env, None)))
-        except LabError as e:
-            raise ToolError(str(e)) from e
+        from lab.workloads import create_resources
+
         wl = _workloads()
         out: dict[str, Any] = _wl(lambda: wl.create(
-            command=command, resources=resources, max_workers=max_workers,
-            max_attempts=max_attempts, name=name, request_id=request_id,
-            allow_dirty=allow_dirty, preflight=preflight))
+            command=command,
+            resources=create_resources(
+                accelerators=accelerators, cpus=cpus, memory=memory, mount=mount,
+                secret_env=secret_env),
+            max_workers=max_workers, max_attempts=max_attempts, name=name,
+            request_id=request_id, allow_dirty=allow_dirty, preflight=preflight))
         return out
 
     @mcp.tool
@@ -939,14 +938,10 @@ def build_server(lab: Lab) -> FastMCP:
         workload_id: str, request: dict[str, Any], request_id: str | None = None
     ) -> dict[str, Any]:
         """Append params and items to a workload. request is {request_id, params: [{id, values}], items: [{group, params: [param ids]}]}; request_id (optional) fills the request's own or must equal it. Replay-safe: resending the same request (same request_id) returns the stored receipt with replayed=true and adds nothing, so retry freely after a lost reply."""
-        body = dict(request)
-        if request_id is not None:
-            if body.get("request_id") not in (None, request_id):
-                raise ToolError(
-                    f"request_id {request_id!r} differs from the request's {body['request_id']!r}")
-            body["request_id"] = request_id
+        from lab.workloads import apply_request_id
+
         wl = _workloads()
-        out: dict[str, Any] = _wl(lambda: wl.append(workload_id, body))
+        out: dict[str, Any] = _wl(lambda: wl.append(workload_id, apply_request_id(request, request_id)))
         return out
 
     @mcp.tool
@@ -996,10 +991,10 @@ def build_server(lab: Lab) -> FastMCP:
     def workload_wait(
         workload_id: str,
         until: str,
-        timeout: str | None = None,
+        timeout: float | str = 600,
         poll: str = "30s",
     ) -> dict[str, Any]:
-        """Block until the workload is 'caught-up' (everything appended so far is done) or 'finished' (sealed and done); a cancelled workload also ends the wait. timeout is '10m'/'2h' (an MCP call cannot be backgrounded, so an unset timeout is bounded at 10 minutes); poll floors at 30s. Returns the status; on timeout the last status with timed_out=true."""
+        """Block until the workload is 'caught-up' (everything appended so far is done) or 'finished' (sealed and done); a cancelled workload also ends the wait. timeout is seconds or '10m'/'2h' (default 600s: an MCP call cannot be backgrounded); poll floors at 30s. Returns the status; on timeout the last status with timed_out=true."""
         from lab.workloads import WaitTimeout
 
         if until not in ("caught-up", "finished"):
@@ -1013,7 +1008,7 @@ def build_server(lab: Lab) -> FastMCP:
         target: Any = until.replace("-", "_")
         try:
             out: dict[str, Any] = wl.wait(
-                workload_id, until=target, timeout_s=timeout_s or 600.0, poll_s=poll_s or 30.0)
+                workload_id, until=target, timeout_s=timeout_s, poll_s=poll_s or 30.0)
             return out
         except WaitTimeout as e:
             return {**e.status, "timed_out": True}
