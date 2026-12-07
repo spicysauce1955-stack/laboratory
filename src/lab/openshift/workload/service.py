@@ -134,7 +134,10 @@ class WorkloadService:
                     f.write(chunk)
                 f.flush()
                 os.fsync(f.fileno())
-            os.replace(tmp, ledger.bundle_path)
+            with self._reg:  # serialised with create's bundle check
+                if wid in self._entries or wid in self.broken or ledger.spec_path.exists():
+                    raise WorkloadError(409, f"workload {wid} already exists")
+                os.replace(tmp, ledger.bundle_path)
         except BaseException:
             with contextlib.suppress(FileNotFoundError):
                 os.unlink(tmp)

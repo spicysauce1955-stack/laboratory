@@ -192,3 +192,42 @@ def test_failed_ledger_write_leaves_state_unchanged(tmp_path: Path,
     monkeypatch.undo()
     assert s.status(WID)["items"]["accepted"] == 0
     assert s.append(WID, req("a1", ["g"]), client_digest=None)[0] == 201
+
+
+def test_second_bundle_before_create_replaces_first(tmp_path: Path) -> None:
+    s = make(tmp_path)
+    s.put_bundle(WID, [b"one"])
+    s.put_bundle(WID, [b"two"])
+    assert (tmp_path / "workloads" / WID / "code.tar.gz").read_bytes() == b"two"
+
+
+def test_slow_upload_cannot_replace_a_created_workloads_code(tmp_path: Path) -> None:
+    s = make(tmp_path)
+    started_evt, release = threading.Event(), threading.Event()
+
+    def slow() -> Any:
+        yield b"slow-"
+        started_evt.set()
+        release.wait(10)
+        yield b"upload"
+
+    result: list[BaseException] = []
+
+    def first() -> None:
+        try:
+            s.put_bundle(WID, slow())
+        except BaseException as e:  # noqa: BLE001
+            result.append(e)
+
+    t = threading.Thread(target=first)
+    t.start()
+    assert started_evt.wait(10)
+    s.put_bundle(WID, [b"created-with"])
+    assert s.create(spec())[0] == 201
+    release.set()
+    t.join()
+    assert len(result) == 1 and isinstance(result[0], WorkloadError)
+    assert result[0].status == 409
+    wdir = tmp_path / "workloads" / WID
+    assert (wdir / "code.tar.gz").read_bytes() == b"created-with"
+    assert not [p for p in wdir.iterdir() if p.name.endswith(".tmp")]
