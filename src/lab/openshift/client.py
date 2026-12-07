@@ -54,6 +54,7 @@ from lab.events.sanitize import mask_text
 
 if TYPE_CHECKING:
     from lab.openshift.objects import OcpJobSpec
+    from lab.openshift.workload.model import WorkloadSpec
 
 SERVICE = "lab-controller"
 PORT = 8080
@@ -1051,6 +1052,75 @@ class ControllerClient:
     def delete_job(self, job_id: str) -> None:
         """Remove a *finished* job's directory; the controller refuses (409) any other."""
         self._json("DELETE", f"v1/jobs/{quote(job_id, safe='')}", what=f"deleting job {job_id}")
+
+    # ------------------------------------------------------------ workloads
+
+    def workload_upload_bundle(self, wid: str, data: bytes) -> None:
+        """``PUT /v1/workloads/{id}/bundle``: the code every item of the workload runs."""
+        if len(data) > MAX_BUNDLE_BYTES:
+            raise LabError(
+                f"the code bundle is {len(data) / (1 << 20):.0f} MiB; the controller accepts at "
+                f"most {MAX_BUNDLE_BYTES >> 20} MiB — keep data out of the repo (git-ignore it, "
+                "or read it from a --mount)"
+            )
+        self._json("PUT", f"v1/workloads/{quote(wid, safe='')}/bundle",
+                   what=f"uploading the code of {wid}", body=data,
+                   content_type="application/octet-stream", timeout=_TRANSFER_TIMEOUT)
+
+    def workload_create(self, spec: WorkloadSpec) -> dict[str, Any]:
+        """``PUT /v1/workloads/{id}``: 201 created, 200 replay of the same request id."""
+        out: dict[str, Any] = self._json(
+            "PUT", f"v1/workloads/{quote(spec.workload_id, safe='')}",
+            what=f"creating workload {spec.workload_id}",
+            body=spec.model_dump_json().encode(), content_type="application/json")
+        return out
+
+    def workload_append(self, wid: str, request: dict[str, Any], digest: str) -> dict[str, Any]:
+        out: dict[str, Any] = self._json(
+            "POST", f"v1/workloads/{quote(wid, safe='')}/append",
+            what=f"appending to workload {wid}",
+            body=json.dumps({"request": request, "digest": digest}).encode(),
+            content_type="application/json")
+        return out
+
+    def workload_seal(self, wid: str) -> dict[str, Any]:
+        out: dict[str, Any] = self._json(
+            "POST", f"v1/workloads/{quote(wid, safe='')}/seal", what=f"sealing workload {wid}")
+        return out
+
+    def workload_status(self, wid: str) -> dict[str, Any]:
+        out: dict[str, Any] = self._json(
+            "GET", f"v1/workloads/{quote(wid, safe='')}", what=f"reading workload {wid}")
+        return out
+
+    def workload_items(
+        self, wid: str, *, states: list[str] | None = None, group: str | None = None,
+        limit: int | None = None, cursor: str | None = None,
+    ) -> dict[str, Any]:
+        query: list[tuple[str, str]] = []
+        if states:
+            query.append(("state", ",".join(states)))
+        if group:
+            query.append(("group", group))
+        if limit is not None:
+            query.append(("limit", str(limit)))
+        if cursor:
+            query.append(("cursor", cursor))
+        out: dict[str, Any] = self._json(
+            "GET", f"v1/workloads/{quote(wid, safe='')}/items",
+            what=f"reading the items of workload {wid}", query=query or None)
+        return out
+
+    def workload_manifest(self, wid: str) -> dict[str, Any]:
+        out: dict[str, Any] = self._json(
+            "GET", f"v1/workloads/{quote(wid, safe='')}/manifest",
+            what=f"reading the manifest of workload {wid}")
+        return out
+
+    def workload_list(self) -> list[dict[str, Any]]:
+        out: dict[str, Any] = self._json("GET", "v1/workloads", what="listing workloads")
+        rows: list[dict[str, Any]] = out["workloads"]
+        return rows
 
     def egress(self, hosts: Iterable[str] = ()) -> dict[str, Any]:
         """``{index, detail}``: whether the controller reaches its package index. With ``hosts``

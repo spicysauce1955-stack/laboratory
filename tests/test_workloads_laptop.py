@@ -1,0 +1,258 @@
+"""Workloads, laptop side: the library over a fake controller client backed by a real service."""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from core_fixtures import git, make_repo
+from lab.backends.openshift import OpenShiftBackend
+from lab.core import LabError
+from lab.models import OpenShiftRequest, ResourceRequest
+from lab.openshift.client import ControllerError, ControllerUnavailable
+from lab.openshift.workload.model import WorkloadSpec
+from lab.openshift.workload.service import WorkloadError, WorkloadService
+from lab.workloads import WaitTimeout, WorkloadPointer, Workloads
+
+
+class ServiceClient:
+    """The ``workload_*`` client methods, answered by a real WorkloadService."""
+
+    namespace = "lab-ns"
+    context = "ctx-a"
+    api_host = "https://api.example"
+
+    def __init__(self, root: Path) -> None:
+        self.service = WorkloadService(root)
+        self.lose_reply_once = False
+        self.script: list[Any] = []  # scripted status answers (dict or Exception)
+        self.calls: list[str] = []
+
+    def _wrap(self, fn: Any, *a: Any, **kw: Any) -> Any:
+        try:
+            return fn(*a, **kw)
+        except WorkloadError as e:
+            raise ControllerError(e.status, e.message) from None
+
+    def workload_upload_bundle(self, wid: str, data: bytes) -> None:
+        self.calls.append("bundle")
+        self._wrap(self.service.put_bundle, wid, iter([data]))
+
+    def workload_create(self, spec: WorkloadSpec) -> dict[str, Any]:
+        self.calls.append("create")
+        out: dict[str, Any] = self._wrap(self.service.create, spec)[1]
+        return out
+
+    def workload_append(self, wid: str, request: dict[str, Any], digest: str) -> dict[str, Any]:
+        from lab.openshift.workload.model import AppendRequest
+
+        _, receipt = self._wrap(self.service.append, wid, AppendRequest.model_validate(request),
+                                client_digest=digest)
+        if self.lose_reply_once:
+            self.lose_reply_once = False
+            raise ControllerUnavailable("reply lost")
+        out: dict[str, Any] = receipt.model_dump(mode="json")
+        return out
+
+    def workload_seal(self, wid: str) -> dict[str, Any]:
+        out: dict[str, Any] = self._wrap(self.service.seal, wid)[1]
+        return out
+
+    def workload_status(self, wid: str) -> dict[str, Any]:
+        if self.script:
+            nxt = self.script.pop(0)
+            if isinstance(nxt, Exception):
+                raise nxt
+            out: dict[str, Any] = nxt
+            return out
+        out2: dict[str, Any] = self._wrap(self.service.status, wid)
+        return out2
+
+    def workload_items(self, wid: str, **kw: Any) -> dict[str, Any]:
+        out: dict[str, Any] = self._wrap(self.service.items, wid)
+        return out
+
+    def workload_manifest(self, wid: str) -> dict[str, Any]:
+        out: dict[str, Any] = self._wrap(self.service.manifest, wid)
+        return out
+
+    def workload_list(self) -> list[dict[str, Any]]:
+        return self.service.list_workloads()
+
+
+class Env:
+    def __init__(self, tmp_path: Path) -> None:
+        self.repo = make_repo(tmp_path, {"a.py": "print(1)\n"})
+        self.home = tmp_path / "home"
+        self.fake = ServiceClient(tmp_path / "vol")
+        self.backend = OpenShiftBackend(
+            self.home, self.repo, client_factory=lambda: self.fake,  # type: ignore[arg-type]
+            job_client_factory=lambda wid, target: self.fake)  # type: ignore[arg-type]
+        self.sleeps: list[float] = []
+        self.t = 0.0
+
+    def sleep(self, s: float) -> None:
+        self.sleeps.append(s)
+        self.t += s
+
+    def make(self, **kw: Any) -> Workloads:
+        return Workloads(self.backend, sleep=self.sleep, clock=lambda: self.t, **kw)
+
+
+@pytest.fixture()
+def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Env]:
+    monkeypatch.setenv("LAB_NOTES", "0")
+    yield Env(tmp_path)
+
+
+RES = ResourceRequest(openshift=OpenShiftRequest(mounts=["data:/data"]))
+REQ = {"request_id": "r1", "params": [{"id": "p1", "values": {"x": 1}}],
+       "items": [{"group": "g", "params": ["p1"]}]}
+
+
+def test_create_writes_pointer_and_index_and_uploads_bundle(
+        env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
+    recorded: list[tuple[str, dict[str, Any]]] = []
+    monkeypatch.setattr("lab.attribution.record_job",
+                        lambda job_id, **kw: recorded.append((job_id, kw)))
+    out = env.make().create(command="python a.py", resources=RES, max_workers=2, name="n")
+    wid = out["workload_id"]
+    assert wid.startswith("w-") and out["replayed"] is False
+    assert out["namespace"] == "lab-ns" and out["context"] == "ctx-a"
+    ptr = WorkloadPointer.model_validate_json((env.home / "workloads" / f"{wid}.json").read_text())
+    assert (ptr.context, ptr.namespace, ptr.name) == ("ctx-a", "lab-ns", "n")
+    assert env.fake.service.status(wid)["workload_id"] == wid
+    assert (env.fake.service.dir / wid / "code.tar.gz").stat().st_size > 0
+    assert env.fake.calls == ["bundle", "create"]
+    assert recorded[0][0] == wid and recorded[0][1]["runs_dir"] == env.home
+    spec = json.loads(Path(env.fake.service._entry(wid).ledger.spec_path).read_text())
+    assert spec["mounts"] == ["data:/data"] and spec["max_attempts"] == 3
+
+
+def test_replayed_request_id_points_at_the_answered_wid(env: Env) -> None:
+    w = env.make()
+    first = w.create(command="python a.py", resources=RES, max_workers=1, request_id="rq")
+    again = w.create(command="python a.py", resources=RES, max_workers=1, request_id="rq")
+    assert again["replayed"] is True and again["workload_id"] == first["workload_id"]
+    assert [p.name for p in (env.home / "workloads").glob("*.json")] == [
+        f"{first['workload_id']}.json"]
+
+
+def test_dirty_tree_refused_with_no_dirty(env: Env) -> None:
+    (env.repo / "a.py").write_text("print(2)\n")
+    with pytest.raises(LabError, match="dirty"):
+        env.make().create(command="x", resources=RES, max_workers=1, allow_dirty=False)
+    assert env.fake.calls == []
+
+
+def test_dirty_tree_is_snapshotted(env: Env) -> None:
+    (env.repo / "a.py").write_text("print(2)\n")
+    wid = env.make().create(command="x", resources=RES, max_workers=1)["workload_id"]
+    assert (env.home / "workloads" / wid / "code_diff.tar.gz").exists()
+    git(env.repo, "status", "--porcelain")
+
+
+def test_bad_limits_and_missing_lock(env: Env) -> None:
+    w = env.make()
+    with pytest.raises(LabError, match="max_workers"):
+        w.create(command="x", resources=RES, max_workers=0)
+    with pytest.raises(LabError, match="max_attempts"):
+        w.create(command="x", resources=RES, max_workers=1, max_attempts=0)
+    git(env.repo, "rm", "-q", "uv.lock")
+    git(env.repo, "commit", "-qm", "no lock")
+    with pytest.raises(LabError, match="uv.lock"):
+        w.create(command="x", resources=RES, max_workers=1)
+
+
+def test_append_retries_once_on_lost_reply(env: Env) -> None:
+    w = env.make()
+    wid = w.create(command="x", resources=RES, max_workers=1)["workload_id"]
+    env.fake.lose_reply_once = True
+    receipt = w.append(wid, REQ)
+    assert receipt["replayed"] is True
+    assert env.fake.service.status(wid)["items"]["queued"] == 1
+
+
+def test_append_gives_up_after_one_retry(env: Env) -> None:
+    w = env.make()
+    wid = w.create(command="x", resources=RES, max_workers=1)["workload_id"]
+
+    def down(*a: Any) -> Any:
+        raise ControllerUnavailable("down")
+
+    env.fake.workload_append = down  # type: ignore[method-assign]
+    with pytest.raises(ControllerUnavailable):
+        w.append(wid, REQ)
+
+
+def test_append_validation_error_names_fields(env: Env) -> None:
+    w = env.make()
+    wid = w.create(command="x", resources=RES, max_workers=1)["workload_id"]
+    bad = {"request_id": "r2", "items": [{"group": "a/b", "params": ["p1"]}]}
+    with pytest.raises(LabError, match="group"):
+        w.append(wid, bad)
+
+
+def test_reads_work_from_id_alone(env: Env) -> None:
+    w = env.make()
+    wid = w.create(command="x", resources=RES, max_workers=1)["workload_id"]
+    (env.home / "workloads" / f"{wid}.json").unlink()
+    assert env.make().status(wid)["workload_id"] == wid
+    rows = env.make().list_workloads()
+    assert rows[0]["workload_id"] == wid and "local" not in rows[0]
+    w.create(command="x", resources=RES, max_workers=1)
+    assert any(r.get("local") for r in w.list_workloads())
+
+
+def test_bad_wid_is_a_lab_error(env: Env) -> None:
+    with pytest.raises(LabError, match="not valid"):
+        env.make().status("../x")
+
+
+def _st(progress: str) -> dict[str, Any]:
+    return {"progress": progress}
+
+
+def test_wait_until_caught_up_and_timeout(env: Env, capsys: pytest.CaptureFixture[str]) -> None:
+    w = env.make()
+    env.fake.script = [_st("working"), _st("working"), _st("caught_up")]
+    assert w.wait("w-20260101-000000-abcdef", until="caught_up", poll_s=1)["progress"] == (
+        "caught_up")
+    assert env.sleeps == [30.0, 30.0]
+    # finished accepts cancelled; an unavailable poll is skipped with one stderr line
+    env.sleeps.clear()
+    env.fake.script = [ControllerUnavailable("blip"), _st("cancelled")]
+    assert w.wait("w-20260101-000000-abcdef", until="finished")["progress"] == "cancelled"
+    assert env.sleeps == [30.0]
+    err = capsys.readouterr()
+    assert err.out == "" and err.err.count("\n") == 1 and "Traceback" not in err.err
+    # caught_up also accepts finished
+    env.fake.script = [_st("finished")]
+    assert w.wait("w-20260101-000000-abcdef", until="caught_up")["progress"] == "finished"
+    # never arriving raises with the last status
+    env.fake.script = [_st("working")] * 10
+    with pytest.raises(WaitTimeout) as ei:
+        w.wait("w-20260101-000000-abcdef", until="finished", timeout_s=70)
+    assert ei.value.status == _st("working")
+
+
+def test_preflight_refusal_blocks_create(env: Env) -> None:
+    def refuse(where: str, res: ResourceRequest) -> None:
+        raise LabError("quota 0")
+
+    with pytest.raises(LabError, match="quota 0"):
+        env.make(preflight=refuse).create(command="x", resources=RES, max_workers=1)
+    assert env.fake.calls == []
+    # preflight=False skips it
+    env.make(preflight=refuse).create(command="x", resources=RES, max_workers=1, preflight=False)
+
+
+def test_lab_workloads_needs_the_openshift_backend(tmp_path: Path) -> None:
+    from core_fixtures import local_lab
+
+    with pytest.raises(LabError, match="openshift"):
+        _ = local_lab(make_repo(tmp_path)).workloads

@@ -271,6 +271,65 @@ def _releases(raw: Any) -> list[GpuRelease]:
     return out
 
 
+def build_ocp_bundle(repo: Path, home: Path, *, git_commit: str, git_dirty: bool,
+                     label: str) -> bytes:
+    """The code as a tar.gz, with every ``.env`` file left out (FR-J1).
+
+    Only what git would hand over is ever shipped: ``create_bundle`` over the work tree that
+    contains ``repo`` (the committed tree, plus the dirty diff and untracked, non-ignored
+    files when the manifest recorded a dirty tree (``git_dirty``)), re-rooted at ``repo`` when that is a
+    subdirectory (``LAB_REPO_DIR`` pointing into a monorepo), and the commit must still be the
+    one ``git_commit`` pinned. The one exception is the lab's own code snapshot under
+    ``<home>/_code_ref/`` (a pinned ``code_ref`` runs from it): an extracted *committed* tree,
+    tarred as a directory. Any other directory is refused — a raw tar of it would carry its
+    git-ignored files (credentials, ``.venv``, ``runs/``) to someone else's cluster.
+    """
+    from lab.scheduler.bundle import create_bundle
+
+    repo = repo.resolve()
+    snapshots = (home / "_code_ref").resolve()
+    with tempfile.TemporaryDirectory(prefix="lab-ocp-bundle-") as td:
+        out = Path(td) / "bundle.tar.gz"
+        if repo != snapshots and repo.is_relative_to(snapshots):
+            with tarfile.open(out, "w:gz") as tout:
+                tout.add(repo, arcname=".",
+                         filter=lambda ti: None if is_secret_file(ti.name) else ti)
+        else:
+            root = git_work_tree(repo)
+            if root is None:
+                raise LabError(
+                    f"{repo} is neither in a git work tree nor a lab code snapshot; refusing "
+                    "to upload it as a raw directory (it could carry git-ignored secrets)"
+                )
+            src, code = create_bundle(root, Path(td) / "src",
+                                      include_dirty=git_dirty)
+            if code.git_commit != git_commit:
+                raise LabError(
+                    f"HEAD moved during submit ({git_commit[:12]} -> "
+                    f"{code.git_commit[:12]}); retry"
+                )
+            _copy_bundle(src, out, sub=repo.relative_to(root.resolve()).as_posix())
+        size = out.stat().st_size
+        if size > ocp_client.MAX_BUNDLE_BYTES:
+            raise LabError(
+                f"the code bundle is {size / (1 << 20):.0f} MiB; the controller accepts at "
+                f"most {ocp_client.MAX_BUNDLE_BYTES >> 20} MiB — keep data out of the repo "
+                "(git-ignore it, or read it from a --mount)"
+            )
+        if size > BUNDLE_WARN_BYTES:
+            # Naming the largest files re-reads the bundle: a warning never fails the submit,
+            # so anything going wrong there leaves the size alone.
+            try:
+                biggest = "; largest files: " + ", ".join(
+                    f"{name} ({_size(n)})" for name, n in _largest(out, 3))
+            except Exception:  # noqa: BLE001 — decoration only
+                biggest = ""
+            print(f"[lab] {label}: the code bundle is {_size(size)} (compressed) "
+                  f"and crosses the cluster tunnel slowly{biggest} — git-ignore data (or "
+                  "read it from a --mount)", file=sys.stderr)
+        return out.read_bytes()
+
+
 class OpenShiftBackend:
     name = "openshift"
 
@@ -473,61 +532,11 @@ class OpenShiftBackend:
         )
 
     def _bundle(self, manifest: JobManifest) -> bytes:
-        """The code as a tar.gz, with every ``.env`` file left out (FR-J1).
-
-        Only what git would hand over is ever shipped: ``create_bundle`` over the work tree that
-        contains ``self.repo`` (the committed tree, plus the dirty diff and untracked, non-ignored
-        files when the manifest recorded a dirty tree), re-rooted at ``self.repo`` when that is a
-        subdirectory (``LAB_REPO_DIR`` pointing into a monorepo), and the commit must still be the
-        one the manifest pinned. The one exception is the lab's own code snapshot under
-        ``<home>/_code_ref/`` (a pinned ``code_ref`` runs from it): an extracted *committed* tree,
-        tarred as a directory. Any other directory is refused — a raw tar of it would carry its
-        git-ignored files (credentials, ``.venv``, ``runs/``) to someone else's cluster.
-        """
-        from lab.scheduler.bundle import create_bundle
-
-        repo = self.repo.resolve()
-        snapshots = (self.store.home / "_code_ref").resolve()
-        with tempfile.TemporaryDirectory(prefix="lab-ocp-bundle-") as td:
-            out = Path(td) / "bundle.tar.gz"
-            if repo != snapshots and repo.is_relative_to(snapshots):
-                with tarfile.open(out, "w:gz") as tout:
-                    tout.add(repo, arcname=".",
-                             filter=lambda ti: None if is_secret_file(ti.name) else ti)
-            else:
-                root = git_work_tree(repo)
-                if root is None:
-                    raise LabError(
-                        f"{repo} is neither in a git work tree nor a lab code snapshot; refusing "
-                        "to upload it as a raw directory (it could carry git-ignored secrets)"
-                    )
-                src, code = create_bundle(root, Path(td) / "src",
-                                          include_dirty=manifest.code.git_dirty)
-                if code.git_commit != manifest.code.git_commit:
-                    raise LabError(
-                        f"HEAD moved during submit ({manifest.code.git_commit[:12]} -> "
-                        f"{code.git_commit[:12]}); retry"
-                    )
-                _copy_bundle(src, out, sub=repo.relative_to(root.resolve()).as_posix())
-            size = out.stat().st_size
-            if size > ocp_client.MAX_BUNDLE_BYTES:
-                raise LabError(
-                    f"the code bundle is {size / (1 << 20):.0f} MiB; the controller accepts at "
-                    f"most {ocp_client.MAX_BUNDLE_BYTES >> 20} MiB — keep data out of the repo "
-                    "(git-ignore it, or read it from a --mount)"
-                )
-            if size > BUNDLE_WARN_BYTES:
-                # Naming the largest files re-reads the bundle: a warning never fails the submit,
-                # so anything going wrong there leaves the size alone.
-                try:
-                    biggest = "; largest files: " + ", ".join(
-                        f"{name} ({_size(n)})" for name, n in _largest(out, 3))
-                except Exception:  # noqa: BLE001 — decoration only
-                    biggest = ""
-                print(f"[lab] {manifest.job_id}: the code bundle is {_size(size)} (compressed) "
-                      f"and crosses the cluster tunnel slowly{biggest} — git-ignore data (or "
-                      "read it from a --mount)", file=sys.stderr)
-            return out.read_bytes()
+        """The code as a tar.gz, with every ``.env`` file left out (FR-J1): see
+        :func:`build_ocp_bundle`."""
+        return build_ocp_bundle(
+            self.repo, self.store.home, git_commit=manifest.code.git_commit,
+            git_dirty=manifest.code.git_dirty, label=manifest.job_id)
 
     # ------------------------------------------------------------ status
 

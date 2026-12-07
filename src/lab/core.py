@@ -24,7 +24,7 @@ import uuid
 from collections.abc import Callable, Iterable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from lab._util import (
     actual_cost,
@@ -73,7 +73,9 @@ from lab.sharding import parse_seeds, partition_seeds, seeds_to_arg
 from lab.store import JobStore, cell_id_for, injected_override_keys
 
 if TYPE_CHECKING:  # import-time only: `lab.scheduler.queue` is reached lazily (module cycle)
+    from lab.backends.openshift import OpenShiftBackend
     from lab.scheduler.queue import QueueStore
+    from lab.workloads import Workloads
 
 _TERMINAL_STATES = frozenset(
     {
@@ -836,6 +838,28 @@ class Lab:
         # Manifests the most recent `list_jobs` could not read: [{job_id, error}] (see there).
         self.unreadable_jobs: list[dict[str, str]] = []
         self._warned_unreadable: set[str] = set()
+
+    @property
+    def workloads(self) -> Workloads:
+        """The workloads library (OpenShift only)."""
+        if self.backend.name != "openshift":
+            raise LabError("workloads run on --backend openshift only")
+        from lab.workloads import Workloads
+
+        def preflight(where: str, resources: ResourceRequest) -> None:
+            from lab.doctor import format_report, preflight as run_preflight
+
+            pin = getattr(self.backend, "context_pin", None)
+            blocking = run_preflight(where, resources, home=self.home, repo=self.repo,
+                                     ocp_context=pin() if callable(pin) else None)
+            if blocking:
+                raise LabError(
+                    "preflight refused this launch — it would fail after provisioning:\n"
+                    + format_report(blocking)
+                    + "\n(pass --no-preflight / preflight=False to launch anyway)"
+                )
+
+        return Workloads(cast("OpenShiftBackend", self.backend), preflight=preflight)
 
     def preflight(self, spec: JobSpec) -> None:
         """Refuse a remote launch that a cheap local check proves cannot work (FR-F3).
