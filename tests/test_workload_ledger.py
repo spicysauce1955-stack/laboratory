@@ -1,0 +1,170 @@
+"""The workload ledger on the volume: fsynced events, snapshots, torn-tail repair."""
+
+from __future__ import annotations
+
+import os
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from lab.models import CodeRef
+from lab.openshift.gpus import GpuChoice
+from lab.openshift.workload.ledger import Ledger, LedgerError
+from lab.openshift.workload.model import (
+    AppendRequest,
+    Event,
+    ItemsEntry,
+    ParamSet,
+    WorkloadSpec,
+    WorkloadState,
+    appended_data,
+    apply,
+    plan_append,
+)
+
+NOW = datetime(2026, 12, 7, 12, 0, tzinfo=UTC)
+WID = "w-20261207-120000-abc123"
+
+
+def make_spec() -> WorkloadSpec:
+    return WorkloadSpec(
+        workload_id=WID, runs_dir_hash="abc", command="uv run x", gpu=GpuChoice("CPU", (), 0),
+        max_workers=2, code=CodeRef(git_commit="a" * 40), lab_version="0.14.0", created_at=NOW)
+
+
+def make_events(n: int) -> list[Event]:
+    """Event 1 is 'created'; events 2..n each append one new item."""
+    state = WorkloadState(spec=make_spec())
+    evs = [Event(seq=1, at=NOW, kind="created")]
+    apply(state, evs[0])
+    for seq in range(2, n + 1):
+        req = AppendRequest(
+            request_id=f"r{seq}", params=[ParamSet(id=f"p{seq}", values={"a": seq})],
+            items=[ItemsEntry(group="g", params=[f"p{seq}"])])
+        plan = plan_append(state, req, seq=seq, at=NOW)
+        ev = Event(seq=seq, at=NOW, kind="appended", data=appended_data(plan))
+        apply(state, ev)
+        evs.append(ev)
+    return evs
+
+
+def new_ledger(tmp_path: Path) -> Ledger:
+    led = Ledger(tmp_path / WID)
+    led.wdir.mkdir(parents=True)
+    led.write_spec(make_spec())
+    return led
+
+
+def test_events_roundtrip_and_fsync(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    led = new_ledger(tmp_path)
+    calls: list[int] = []
+    real = os.fsync
+    monkeypatch.setattr(os, "fsync", lambda fd: (calls.append(fd), real(fd))[1])
+    evs = make_events(3)
+    for ev in evs:
+        led.append(ev)
+    assert len(calls) == 3
+    assert led.read_events() == evs
+    assert led.read_events(after_seq=2) == evs[2:]
+
+
+def test_torn_tail_is_dropped_on_load(tmp_path: Path) -> None:
+    led = new_ledger(tmp_path)
+    evs = make_events(3)
+    led.append(evs[0])
+    led.append(evs[1])
+    with open(led.events_path, "ab") as f:
+        f.write(b'{"seq": 3, "at"')
+    assert led.read_events() == evs[:2]
+    assert led.load().last_seq == 2
+    raw = led.events_path.read_bytes()
+    assert raw.endswith(b"\n") and raw.count(b"\n") == 2
+    led.append(evs[2])
+    assert led.load().last_seq == 3
+
+
+def test_repair_tail_reports_truncation(tmp_path: Path) -> None:
+    led = new_ledger(tmp_path)
+    assert led.repair_tail() is False  # no file yet
+    led.append(make_events(1)[0])
+    assert led.repair_tail() is False
+    with open(led.events_path, "ab") as f:
+        f.write(b"{partial")
+    assert led.repair_tail() is True
+    assert led.repair_tail() is False
+
+
+def test_corrupt_middle_line_refuses_to_load(tmp_path: Path) -> None:
+    led = new_ledger(tmp_path)
+    evs = make_events(3)
+    led.append(evs[0])
+    with open(led.events_path, "ab") as f:
+        f.write(b"this is not json\n")
+    led.append(evs[2])
+    with pytest.raises(LedgerError, match="line 2"):
+        led.load()
+
+
+def test_snapshot_then_replay(tmp_path: Path) -> None:
+    led = new_ledger(tmp_path)
+    evs = make_events(5)
+    state = WorkloadState(spec=make_spec())
+    for ev in evs[:3]:
+        led.append(ev)
+        apply(state, ev)
+    led.write_snapshot(state)
+    for ev in evs[3:]:
+        led.append(ev)
+    full = WorkloadState(spec=make_spec())
+    for ev in evs:
+        apply(full, ev)
+    loaded = led.load()
+    assert loaded.model_dump() == full.model_dump()
+    led.snapshot_path.write_text("garbage{")
+    assert led.load().model_dump() == full.model_dump()
+
+
+def test_snapshot_of_another_workload_is_ignored(tmp_path: Path) -> None:
+    led = new_ledger(tmp_path)
+    evs = make_events(3)
+    for ev in evs:
+        led.append(ev)
+    other = make_spec().model_copy(update={"workload_id": "w-20261207-120000-fffff0"})
+    led.write_snapshot(WorkloadState(spec=other, last_seq=2))
+    assert led.load().last_seq == 3
+
+
+def test_newer_format_is_refused(tmp_path: Path) -> None:
+    led = Ledger(tmp_path / WID)
+    led.wdir.mkdir(parents=True)
+    data: dict[str, Any] = make_spec().model_dump(mode="json")
+    data["format"] = 2
+    import json
+    led.spec_path.write_text(json.dumps(data))
+    with pytest.raises(LedgerError, match="newer lab"):
+        led.read_spec()
+
+
+def test_unreadable_spec_and_bad_events_are_ledger_errors(tmp_path: Path) -> None:
+    led = Ledger(tmp_path / WID)
+    led.wdir.mkdir(parents=True)
+    with pytest.raises(LedgerError):
+        led.read_spec()
+    led.spec_path.write_text("{nope")
+    with pytest.raises(LedgerError):
+        led.read_spec()
+    led = new_ledger(tmp_path / "b")
+    evs = make_events(3)
+    led.append(evs[0])
+    led.append(evs[2])  # seq gap
+    with pytest.raises(LedgerError):
+        led.load()
+
+
+def test_write_spec_is_exclusive(tmp_path: Path) -> None:
+    led = new_ledger(tmp_path)
+    with pytest.raises(FileExistsError):
+        led.write_spec(make_spec())
+    assert led.read_spec().workload_id == WID

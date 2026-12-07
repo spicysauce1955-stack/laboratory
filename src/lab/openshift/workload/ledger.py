@@ -1,0 +1,136 @@
+"""One workload's durable record on the controller's shared volume.
+
+Layout under the workload directory: ``workload.json`` (the immutable spec), ``ledger.jsonl``
+(append-only events, fsynced per append), ``snapshot.json`` (a cache of the fold; never the source
+of truth) and ``code.tar.gz`` (the code bundle). Pure file I/O: no kubernetes.
+
+A controller killed mid-append leaves an *unterminated* last line: that is dropped (and trimmed
+by :meth:`Ledger.repair_tail`). A *terminated* line that does not parse is corruption, and the
+workload refuses to load rather than silently skipping an event.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import os
+import tempfile
+from pathlib import Path
+
+from pydantic import ValidationError
+
+from lab._util import atomic_write_text
+from lab.openshift.workload.model import FORMAT, Event, WorkloadSpec, WorkloadState, apply
+
+
+class LedgerError(Exception):
+    """A workload's record cannot be trusted or read; it must not be served half-loaded."""
+
+
+def _fsync_dir(path: Path) -> None:
+    with contextlib.suppress(OSError):  # some filesystems refuse a directory fsync
+        fd = os.open(path, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+
+class Ledger:
+    def __init__(self, wdir: Path) -> None:
+        self.wdir = wdir
+        self.spec_path = wdir / "workload.json"
+        self.events_path = wdir / "ledger.jsonl"
+        self.snapshot_path = wdir / "snapshot.json"
+        self.bundle_path = wdir / "code.tar.gz"
+
+    def write_spec(self, spec: WorkloadSpec) -> None:
+        """Exclusive create: a reader sees no spec or a whole one, never a torn one."""
+        self.wdir.mkdir(parents=True, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=self.wdir, prefix=".workload.", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(spec.model_dump_json())
+                f.flush()
+                os.fsync(f.fileno())
+            os.chmod(tmp, 0o644)
+            os.link(tmp, self.spec_path)  # FileExistsError if present
+        finally:
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(tmp)
+        _fsync_dir(self.wdir)
+
+    def read_spec(self) -> WorkloadSpec:
+        try:
+            raw = self.spec_path.read_text(encoding="utf-8")
+            spec = WorkloadSpec.model_validate_json(raw)
+        except (OSError, ValueError, ValidationError) as e:
+            raise LedgerError(f"workload.json is unreadable: {e}") from e
+        if spec.format > FORMAT:
+            raise LedgerError(f"written by a newer lab (format {spec.format})")
+        return spec
+
+    def append(self, ev: Event) -> None:
+        line = (ev.model_dump_json() + "\n").encode()
+        fd = os.open(self.events_path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
+        try:
+            os.write(fd, line)
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+    def repair_tail(self) -> bool:
+        """Truncate an unterminated last line (a write the controller died in)."""
+        try:
+            with open(self.events_path, "r+b") as f:
+                data = f.read()
+                if not data or data.endswith(b"\n"):
+                    return False
+                f.truncate(data.rfind(b"\n") + 1)
+                f.flush()
+                os.fsync(f.fileno())
+                return True
+        except FileNotFoundError:
+            return False
+
+    def read_events(self, after_seq: int = 0) -> list[Event]:
+        try:
+            data = self.events_path.read_bytes()
+        except FileNotFoundError:
+            return []
+        except OSError as e:
+            raise LedgerError(f"ledger.jsonl is unreadable: {e}") from e
+        lines = data.split(b"\n")
+        lines.pop()  # what follows the last newline: empty, or an unterminated torn write
+        out: list[Event] = []
+        for n, line in enumerate(lines, start=1):
+            try:
+                ev = Event.model_validate_json(line)
+            except (ValueError, ValidationError) as e:
+                raise LedgerError(f"ledger.jsonl line {n} is unreadable") from e
+            if ev.format > FORMAT:
+                raise LedgerError(f"written by a newer lab (format {ev.format})")
+            if ev.seq > after_seq:
+                out.append(ev)
+        return out
+
+    def write_snapshot(self, state: WorkloadState) -> None:
+        atomic_write_text(self.snapshot_path, state.model_dump_json())
+
+    def load(self) -> WorkloadState:
+        self.repair_tail()
+        spec = self.read_spec()
+        state: WorkloadState | None = None
+        try:
+            snap = WorkloadState.model_validate_json(self.snapshot_path.read_text("utf-8"))
+            if snap.spec.workload_id == spec.workload_id:
+                state = snap
+        except (OSError, ValueError, ValidationError):
+            pass  # a snapshot is only a cache
+        if state is None:
+            state = WorkloadState(spec=spec)
+        try:
+            for ev in self.read_events(after_seq=state.last_seq):
+                apply(state, ev)
+        except ValueError as e:
+            raise LedgerError(f"ledger.jsonl cannot be replayed: {e}") from e
+        return state
