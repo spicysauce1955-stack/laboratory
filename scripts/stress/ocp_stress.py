@@ -1380,9 +1380,11 @@ def _commit(cx: Ctx, message: str) -> None:
                "user.name=lab stress runner", "commit", "-qm", message], cx.project)
 
 
-def ensure_project(cx: Ctx, *, torch: bool) -> dict[str, Any]:
+def ensure_project(cx: Ctx, *, torch: bool,
+                   fixtures: Sequence[Path] | None = None) -> dict[str, Any]:
     """DIR/project: a git project depending on a lab wheel built from this checkout, `lab init`-ed,
-    with the fixtures in experiments/ (and torch for the GPU drills). Made once, then reused."""
+    with the fixtures in experiments/ (and torch for the GPU drills). Made once, then reused.
+    ``fixtures``: the files to copy there (default: every ``fixtures/*.py`` beside this script)."""
     p, meta_path = cx.project, cx.project / PROJECT_META
     if meta_path.exists():
         meta: dict[str, Any] = json.loads(meta_path.read_text())
@@ -1402,7 +1404,7 @@ def ensure_project(cx: Ctx, *, torch: bool) -> dict[str, Any]:
         (p / ".python-version").write_text("3.12\n")
         (p / ".gitignore").write_text(f"runs/\n.venv/\n{PROJECT_META}\n")
         (p / "experiments").mkdir(exist_ok=True)
-        for f in sorted(FIXTURES.glob("*.py")):
+        for f in sorted(FIXTURES.glob("*.py") if fixtures is None else fixtures):
             shutil.copy2(f, p / "experiments" / f.name)
         _step(cx, ["uv", "lock"], p)
         _step(cx, ["uv", "sync"], p)
