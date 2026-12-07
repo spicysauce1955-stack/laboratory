@@ -77,6 +77,19 @@ def test_spec_digest_ignores_id_and_time_only() -> None:
     assert spec().digest() != spec(max_workers=3).digest()
 
 
+def test_spec_digest_ignores_the_laptop_local_diff_path() -> None:
+    """I-2: ``code.diff_ref`` is a path on the laptop that embeds the drawn wid, not content: a
+    new process draws a new wid, so it must not make the same request a conflict."""
+    def dirty(ref: str, commit: str = "a" * 40) -> WorkloadSpec:
+        return spec(code=CodeRef(git_commit=commit, git_dirty=True, diff_ref=ref))
+
+    a = dirty("/home/u/.lab/workloads/w-20261207-120000-abc123/code_diff.tar.gz")
+    b = dirty("/home/u/.lab/workloads/w-20261207-120005-fff000/code_diff.tar.gz")
+    assert a.digest() == b.digest()
+    assert a.digest() != spec().digest()  # dirty vs clean still differs
+    assert a.digest() != dirty(a.code.diff_ref or "", commit="b" * 40).digest()
+
+
 def test_append_request_validation() -> None:
     with pytest.raises(ValidationError):
         AppendRequest(request_id="r1")  # empty

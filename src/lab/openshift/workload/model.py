@@ -115,8 +115,13 @@ class WorkloadSpec(BaseModel):
         return v
 
     def digest(self) -> str:
-        return sha256_hex(canonical_json(
-            self.model_dump(mode="json", exclude={"workload_id", "created_at"})))
+        """What a retried create must match. Not the id or the time, which a retry draws anew,
+        nor ``code.diff_ref``: a path on the laptop that embeds the drawn id, not content (I-2).
+        The cost: one request id reused for the same commit with *different* uncommitted edits
+        is no longer told apart from a retry."""
+        return sha256_hex(canonical_json(self.model_dump(
+            mode="json", exclude={"workload_id": True, "created_at": True,
+                                  "code": {"diff_ref"}})))
 
 
 class ParamSet(BaseModel):

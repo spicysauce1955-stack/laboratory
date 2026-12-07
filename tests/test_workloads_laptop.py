@@ -170,6 +170,21 @@ def test_dirty_tree_is_snapshotted(env: Env) -> None:
     git(env.repo, "status", "--porcelain")
 
 
+def test_request_id_survives_a_new_process_on_a_dirty_tree(env: Env) -> None:
+    """I-2: the same --request-id from a second process (a new drawn wid, so a new local diff
+    path) is a replay of the first workload, not a 409."""
+    (env.repo / "a.py").write_text("print(2)\n")
+    first = env.make().create(command="x", resources=RES, max_workers=1, request_id="rq")
+    other = OpenShiftBackend(
+        env.home, env.repo, client_factory=lambda: env.fake,  # type: ignore[arg-type]
+        job_client_factory=lambda wid, target: env.fake)  # type: ignore[arg-type]
+    again = Workloads(other, sleep=env.sleep, clock=lambda: env.t).create(
+        command="x", resources=RES, max_workers=1, request_id="rq")
+    assert again["replayed"] is True and again["workload_id"] == first["workload_id"]
+    assert [p.name for p in (env.home / "workloads").glob("*.json")] == [
+        f"{first['workload_id']}.json"]
+
+
 def test_bad_limits_and_missing_lock(env: Env) -> None:
     w = env.make()
     with pytest.raises(LabError, match="max_workers"):
