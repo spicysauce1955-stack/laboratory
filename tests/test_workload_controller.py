@@ -23,7 +23,7 @@ from typing import Any
 import pytest
 from fakes.fake_kube import FakeKube
 from fakes.ocp_world import SETTINGS, World, make_spec, make_world, record_segment
-from test_openshift_controller import OrderedStore
+from test_openshift_controller import QUOTA, QUOTA_SUMMARY, OrderedStore
 from test_workload_model import WID, spec
 from test_workload_service_running import append, commit
 
@@ -679,3 +679,185 @@ def test_segment_job_refuses_worker_env_on_a_spec_without_a_workload() -> None:
     with pytest.raises(ValueError, match="LAB_JOB_ID"):
         segment_job(other.model_copy(update={"workload_id": WID}), 1, 3600, close, None,
                     SETTINGS)
+
+
+# ------------------------------------------------------------------------------ Task 4b (P2-R16)
+
+#: How the controller ends a worker segment the cluster can never run (NEVER_FITS).
+NEVER = "can never start as specified: a LimitRange caps cpu at 500m (the job asks 1)"
+
+
+def fail_unclaimed(r: Rig, jid: str, why: str = NEVER) -> None:
+    """``jid`` ends ``failed`` as the controller ends a segment it gives up on: released, its
+    Job gone -- before its worker ever claimed."""
+    rec = r.w.store.record(jid)
+    rec.state, rec.end_reason, rec.active_job = JobState.failed, why, None
+    r.w.store.write_record(rec)
+    r.w.kube.remove_job(seg(jid))
+
+
+def blocked(tmp_path: Path) -> tuple[Rig, datetime]:
+    """Both workers of a 2-worker workload fail before claiming: blocked at the returned time."""
+    r = rig(tmp_path)  # max_workers 2, groups g1 and g2
+    assert len(r.tick(T0).started) == 2
+    for jid in r.workers():
+        fail_unclaimed(r, jid)
+    at = T0 + timedelta(seconds=30)
+    s = r.tick(at)
+    assert s.started == [] and len(r.workers()) == 2
+    assert [m for m in s.errors if m.startswith(f"workload {WID}: blocked: {NEVER}")], s.errors
+    return r, at
+
+
+def test_workers_that_fail_before_claiming_block_the_workload(tmp_path: Path) -> None:
+    r, at = blocked(tmp_path)
+    first = set(r.workers())
+    st = r.svc.status(WID)
+    assert st["progress"] == "blocked" and st["waiting_reason"] == f"blocked: {NEVER}"
+    assert st["waiting_reason"].startswith("blocked: can never start as specified")
+    for dt in (30, 300, 570):  # no replacement for BLOCKED_PROBE_S
+        s = r.tick(at + timedelta(seconds=dt))
+        assert set(r.workers()) == first and s.started == [] and s.errors == []
+    s = r.tick(at + timedelta(seconds=600))  # one probe, though the limit allows two
+    [probe] = set(r.workers()) - first
+    assert s.started == [probe]
+    s = r.tick(at + timedelta(seconds=630))
+    assert set(r.workers()) == first | {probe} and s.started == []
+    assert r.svc.status(WID)["progress"] == "blocked"  # until a worker claims
+
+
+def test_a_probe_that_fails_too_keeps_the_block_for_another_period(tmp_path: Path) -> None:
+    r, at = blocked(tmp_path)
+    first = set(r.workers())
+    r.tick(at + timedelta(seconds=600))
+    [probe] = set(r.workers()) - first
+    fail_unclaimed(r, probe, "exit code 1 before its first claim")
+    r.tick(at + timedelta(seconds=630))
+    st = r.svc.status(WID)
+    assert st["waiting_reason"] == "blocked: exit code 1 before its first claim"  # the last dud's
+    s = r.tick(at + timedelta(seconds=1170))
+    assert set(r.workers()) == first | {probe} and s.started == []
+    s = r.tick(at + timedelta(seconds=1200))  # BLOCKED_PROBE_S after the last probe
+    assert len(s.started) == 1 and len(r.workers()) == 4
+
+
+def test_a_worker_that_claims_clears_the_block(tmp_path: Path) -> None:
+    r, at = blocked(tmp_path)
+    first = set(r.workers())
+    r.tick(at + timedelta(seconds=600))
+    [probe] = set(r.workers()) - first
+    r.w.kube.set_phase(seg(probe), "running")
+    assert r.svc.claim(WID, probe, wait_s=0)["item"]["key"] == "g1/p0"
+    s = r.tick(at + timedelta(seconds=630))  # it claimed: workers up to the limit again
+    [more] = set(r.workers()) - first - {probe}
+    assert s.started == [more]
+    st = r.svc.status(WID)
+    assert st["progress"] == "working" and st["waiting_reason"] is None
+
+
+@pytest.mark.parametrize("how", ["append", "resume"])
+def test_resume_or_append_clears_the_block(tmp_path: Path, how: str) -> None:
+    r, at = blocked(tmp_path)
+    first = set(r.workers())
+    if how == "append":
+        append(r.svc, {"g3": 1}, rid="r2")  # adds g3/p0
+    else:
+        r.svc.pause(WID)
+        r.svc.resume(WID)
+    s = r.tick(at + timedelta(seconds=30))  # at once: not after the probe's period
+    new = set(r.workers()) - first
+    assert len(new) == 2 and sorted(s.started) == sorted(new)
+    assert r.svc.status(WID)["progress"] == "working"
+
+
+def test_resume_retry_and_an_item_adding_append_move_the_generation(tmp_path: Path) -> None:
+    """What clears a block in the controller: the service's per-workload generation, moved by
+    the operations that may let workers run again -- and by nothing else."""
+    r = rig(tmp_path, groups={"g1": 1}, max_workers=1, max_attempts=1)
+    r.svc.window = lambda: (True, None, 0.0)  # no controller tick here: the service alone
+    g = r.svc.generation(WID)
+    r.svc.pause(WID)
+    r.svc.pause(WID)
+    assert r.svc.generation(WID) == g  # a pause lets nothing run
+    r.svc.resume(WID)
+    assert r.svc.generation(WID) == g + 1
+    r.svc.resume(WID)
+    assert r.svc.generation(WID) == g + 1  # already resumed: a no-op
+    append(r.svc, {"g1": 1})  # the same request again: nothing added
+    assert r.svc.generation(WID) == g + 1
+    append(r.svc, {"g2": 1}, rid="r2")
+    assert r.svc.generation(WID) == g + 2
+    r.svc.register_worker(WID, "20261207-120000-0c0c0c")
+    got = r.svc.claim(WID, "20261207-120000-0c0c0c", wait_s=0)["item"]
+    r.svc.fail(WID, "20261207-120000-0c0c0c", got["lease_id"], "boom")  # its only attempt
+    assert r.item(got["key"])["state"] == "failed" and r.svc.generation(WID) == g + 2
+    r.svc.retry(WID, None)
+    assert r.svc.generation(WID) == g + 3
+    r.svc.retry(WID, None)  # nothing failed: a no-op
+    assert r.svc.generation(WID) == g + 3
+
+
+def test_cancelled_and_idle_workers_are_not_duds(tmp_path: Path) -> None:
+    # cancelled by a pause, before they started
+    r = rig(tmp_path / "paused", windows=NIGHT)
+    r.tick(SHORT)
+    workers = r.workers()
+    assert len(workers) == 2
+    r.svc.pause(WID)
+    r.tick(SHORT + timedelta(minutes=1))
+    r.tick(SHORT + timedelta(minutes=2))  # seen ended, and gone
+    assert all(r.w.store.record(j).state == JobState.cancelled for j in workers)
+    assert r.w.c.workload_workers(WID)["waiting_reason"] is None
+    assert r.svc.status(WID)["waiting_reason"] == "paused"
+
+    # ended succeeded without claiming (their segment ended at a window close), three in a row
+    r = rig(tmp_path / "idle", groups={"g1": 1}, max_workers=1)
+    at = T0
+    r.tick(at)
+    done: set[str] = set()
+    for _ in range(3):
+        [w] = set(r.workers()) - done
+        r.w.kube.set_phase(seg(w), "running")
+        record_segment(r.w.store, w, 1, "paused", started=at, entry_started=at,
+                       ended=at + timedelta(seconds=20))
+        r.w.kube.set_phase(seg(w), "failed")
+        r.tick(at + timedelta(seconds=30))
+        assert r.w.store.record(w).state == JobState.succeeded
+        s = r.tick(at + timedelta(seconds=60))  # replaced at once: never a dud
+        assert len(s.started) == 1 and s.errors == []
+        assert r.svc.status(WID)["progress"] == "working"
+        done.add(w)
+        at += timedelta(seconds=60)
+
+
+def test_waiting_reason_names_the_worker_wait(tmp_path: Path) -> None:
+    r = rig(tmp_path, windows=NIGHT)
+    r.tick(SHORT)  # created this tick; no record says anything yet
+    st = r.svc.status(WID)
+    assert st["waiting_reason"] == "starting" and st["progress"] == "working"
+    w1, _ = sorted(r.workers())
+    r.tick(SHORT + timedelta(seconds=30))  # their records now say why they wait
+    assert r.svc.status(WID)["waiting_reason"] == "waiting_for_window"
+    rec = r.w.store.record(w1)
+    rec.paused_reason = "gpu_cap"
+    r.w.store.write_record(rec)
+    r.tick(SHORT + timedelta(seconds=60))
+    assert r.svc.status(WID)["waiting_reason"] == "gpu_cap"
+    r.svc.pause(WID)
+    assert r.svc.status(WID)["waiting_reason"] == "paused"
+
+
+def test_waiting_reason_names_a_started_workers_quota_wait(tmp_path: Path) -> None:
+    """A worker whose segment Job exists but whose pod the namespace quota refuses is not
+    running: its record's own waiting_reason (the quota's) is the workload's."""
+    r = rig(tmp_path, groups={"g1": 1}, max_workers=1)
+    r.tick(T0)
+    [w1] = r.workers()
+    name = seg(w1)
+    r.w.kube.set_phase(name, "pending")
+    r.w.kube.fail_pod_create(name, "Error creating: " + QUOTA, T0 + timedelta(seconds=10))
+    r.tick(T0 + timedelta(seconds=30))  # the tick finds why its pod does not exist
+    assert r.w.store.record(w1).waiting_reason == QUOTA_SUMMARY
+    r.tick(T0 + timedelta(seconds=60))
+    st = r.svc.status(WID)
+    assert st["waiting_reason"] == QUOTA_SUMMARY and st["workers"]["running"] == 1

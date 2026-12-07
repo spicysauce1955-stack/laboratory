@@ -14,7 +14,7 @@ import secrets
 from collections.abc import Iterable
 from datetime import datetime
 from enum import StrEnum
-from typing import Any, NamedTuple
+from typing import Any, NamedTuple, TypedDict
 
 from pydantic import BaseModel, ConfigDict, TypeAdapter, field_validator, model_validator
 
@@ -621,20 +621,49 @@ def wire_time(at: datetime | None) -> str | None:
     return None if at is None else str(_DATETIME.dump_python(at, mode="json"))
 
 
+#: How a blocked workload's ``waiting_reason`` begins (the spec's ``blocked:`` plus the reason):
+#: what makes :func:`status_view` say ``progress: blocked``.
+BLOCKED_PREFIX = "blocked: "
+
+
+class WorkerCounts(TypedDict):
+    """A workload's worker jobs as the controller's last pass saw them (the service's
+    ``workers_reader``): ``running`` (started) and ``starting`` (not yet) live worker jobs, and
+    why the workload's queued items wait on its workers (``None``: they don't, as far as the
+    controller can tell) -- ``blocked: <why>`` while workers end before they ever claim."""
+
+    running: int
+    starting: int
+    waiting_reason: str | None
+
+
 def status_view(state: WorkloadState, *,
-                workers: dict[str, int] | None = None) -> dict[str, Any]:
-    """``workers``: the controller's count of the workload's live worker jobs (``running``:
-    started, ``starting``: not yet). The view's ``workers`` always has the same three keys:
-    without a count, ``running`` is the running items' (each holds a worker's lease) and
-    ``starting`` is 0 -- the workload alone cannot see a worker job that has not started."""
+                workers: WorkerCounts | None = None) -> dict[str, Any]:
+    """``workers``: the controller's view of the workload's live worker jobs. The view's
+    ``workers`` always has the same three keys: without a count, ``running`` is the running
+    items' (each holds a worker's lease) and ``starting`` is 0 -- the workload alone cannot see
+    a worker job that has not started.
+
+    ``waiting_reason``, while something is queued or running: ``paused`` (the workload's own
+    pause wins over everything), else -- with items queued -- the controller's reason, and a
+    ``blocked: ...`` one makes ``progress`` ``blocked``. Nothing queued: nothing waits."""
     s = state.spec
     c = counts(state)
     live = ({"running": c["running"], "starting": 0} if workers is None else
             {"running": int(workers.get("running", 0)),
              "starting": int(workers.get("starting", 0))})
+    prog = progress(state)
+    waiting: str | None = None
+    if prog == "working":
+        if state.paused:
+            waiting = "paused"
+        elif c["queued"] and workers is not None:
+            waiting = workers.get("waiting_reason")
+            if waiting is not None and waiting.startswith(BLOCKED_PREFIX):
+                prog = "blocked"
     return {
         "workload_id": s.workload_id, "name": s.name, "phase": effective_phase(state),
-        "paused": state.paused, "progress": progress(state),
+        "paused": state.paused, "progress": prog, "waiting_reason": waiting,
         "intake": "open" if state.phase is WorkloadPhase.open else "closed",
         "items": c, "workers": {"limit": s.max_workers, **live},
         "last_event_seq": state.last_seq, "created_at": wire_time(s.created_at),

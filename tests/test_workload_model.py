@@ -189,6 +189,33 @@ def test_status_view_counts_and_progress() -> None:
     assert m["complete"] is False and m["items"][0]["params"] == {"k": 1}
 
 
+def test_status_view_waiting_reason_and_blocked() -> None:
+    """Task 4b (P2-R16): the reader's ``waiting_reason`` is the status's while items are queued;
+    ``blocked: ...`` makes ``progress`` ``blocked``; the workload's own pause wins over both."""
+    st = fresh()
+    apply_plan(st, plan_append(st, AppendRequest(
+        request_id="r1", params=[ParamSet(id="p1", values={"k": 1})],
+        items=[ItemsEntry(group="g1", params=["p1"])]), seq=2, at=NOW))
+    why = "blocked: can never start as specified: a LimitRange caps cpu at 500m"
+    blocked = {"running": 0, "starting": 0, "waiting_reason": why}
+    v = status_view(st, workers=blocked)  # type: ignore[arg-type]
+    assert v["progress"] == "blocked" and v["waiting_reason"] == why
+    assert v["workers"] == {"limit": 2, "running": 0, "starting": 0}  # the reason is top-level
+    v = status_view(st, workers={"running": 0, "starting": 1,  # type: ignore[arg-type]
+                                 "waiting_reason": "gpu_cap"})
+    assert v["progress"] == "working" and v["waiting_reason"] == "gpu_cap"
+    v = status_view(st)  # without a reader: nothing to say but the workload's own pause
+    assert v["progress"] == "working" and v["waiting_reason"] is None
+    apply(st, Event(seq=3, at=NOW, kind="paused"))
+    for workers in (None, blocked):
+        v = status_view(st, workers=workers)  # type: ignore[arg-type]
+        assert v["waiting_reason"] == "paused" and v["progress"] == "working"
+    # nothing queued: nothing waits, whatever the controller last said
+    empty = fresh()
+    v = status_view(empty, workers=blocked)  # type: ignore[arg-type]
+    assert v["progress"] == "caught_up" and v["waiting_reason"] is None
+
+
 def test_names_in_append_requests_are_validated() -> None:
     ok = ParamSet(id="p", values={})
     with pytest.raises(ValidationError):

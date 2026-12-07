@@ -158,8 +158,8 @@ from lab.openshift.objects import (
 )
 from lab.openshift.schedule import Interval, Schedule, open_interval, schedule_from_configmap
 from lab.openshift.state import TERMINAL, JobRecord, VolumeStore
-from lab.openshift.workload.decide import WorkerView
-from lab.openshift.workload.model import WorkloadSpec
+from lab.openshift.workload.decide import WorkerView, WorkloadDecision
+from lab.openshift.workload.model import BLOCKED_PREFIX, WorkerCounts, WorkloadSpec
 from lab.openshift.workload.service import TOKEN_FILE, WorkloadError, WorkloadService
 from lab.openshift.wrapper import DISK_FULL_BELOW_BYTES, TIMEOUT_EXIT_CODE
 
@@ -252,6 +252,31 @@ _WORKER_ENDED_WHY = {"window_closed": "window closed", "storage_full": "storage 
 WORKER_STOPPED = "worker stopped by its workload"
 #: Draws of a new worker job id before a create gives up (as many as the laptop's submit makes).
 WORKER_ID_DRAWS = 16
+#: P2-R16: worker jobs of a workload in a row that ended ``failed`` before they ever claimed (a
+#: segment the cluster can never run, code that crashes before its first claim) -- "duds" --
+#: after which the workload is blocked: no new worker but one probe every BLOCKED_PROBE_S, until
+#: a worker claims, or a resume, retry or item-adding append. In controller memory: a restart
+#: re-learns a block in at most this many duds.
+BLOCKED_AFTER_DUDS = 2
+BLOCKED_PROBE_S = 600.0
+
+
+@dataclass
+class _Duds:
+    """One workload's run of duds (P2-R16), in controller memory. ``generation`` is the
+    service's (:meth:`WorkloadService.generation`) when last seen: moved, it clears the run."""
+
+    generation: int
+    streak: int = 0
+    reason: str | None = None  # the last dud's end_reason
+    probe_at: datetime | None = None  # while blocked: no worker job is made before this
+
+    @property
+    def blocked(self) -> bool:
+        return self.streak >= BLOCKED_AFTER_DUDS
+
+    def clear(self, generation: int) -> None:
+        self.generation, self.streak, self.reason, self.probe_at = generation, 0, None, None
 
 
 # ---------------------------------------------------------------- release
@@ -495,9 +520,16 @@ class Controller:
         # (rebuild_workers), kept current as the pass creates workers and sees them go. So
         # telling a worker from any other job never costs a spec read per job per tick.
         self._worker_jobs: dict[str, tuple[str, datetime]] = {}
-        # Each workload's live worker jobs, {"running": started, "starting": not yet}: the
-        # service's status and /healthz read it; a new dict each pass, never mutated in place.
-        self._worker_counts: dict[str, dict[str, int]] = {}
+        # Each workload's live worker jobs, {"running": started, "starting": not yet} and why its
+        # items wait on them: the service's status and /healthz read it; a new dict each pass,
+        # never mutated in place.
+        self._worker_counts: dict[str, WorkerCounts] = {}
+        # P2-R16, all in memory: each workload's run of duds; the worker jobs this process saw
+        # live (an end is judged once, and only one this process saw happen); and those it saw
+        # claim (a worker's first claim clears its workload's run).
+        self._duds: dict[str, _Duds] = {}
+        self._live_seen: set[str] = set()
+        self._claimers: set[str] = set()
         # Jobs whose spec could not be read when the workers were looked for, and that no
         # workload's state names: read again each pass until the spec says whether each is a
         # worker (I1). Only rebuild_workers adds to it -- every worker made later is tracked.
@@ -638,10 +670,15 @@ class Controller:
             return False, None, min_slice
         return True, left, min_slice
 
-    def workload_workers(self, wid: str) -> dict[str, int]:
+    def workload_workers(self, wid: str) -> WorkerCounts:
         """``wid``'s live worker jobs as the last pass counted them: ``running`` (a segment
-        was created) and ``starting`` (none yet). Never blocks: the service's status reads it."""
-        return dict(self._worker_counts.get(wid) or {"running": 0, "starting": 0})
+        was created) and ``starting`` (none yet), and ``waiting_reason`` (:meth:`_waiting`).
+        Never blocks: the service's status reads it."""
+        got = self._worker_counts.get(wid)
+        if got is None:
+            return {"running": 0, "starting": 0, "waiting_reason": None}
+        return {"running": got["running"], "starting": got["starting"],
+                "waiting_reason": got["waiting_reason"]}
 
     def rebuild_workers(self) -> None:
         """Find the worker jobs on the volume that are not gone, and register the live ones
@@ -658,7 +695,7 @@ class Controller:
         now = _utcnow()
         for jid in self.store.job_ids():
             self._classify(jid, loaded, now, None)
-        counts: dict[str, dict[str, int]] = {}
+        counts: dict[str, WorkerCounts] = {}
         for jid, (wid, _) in sorted(self._worker_jobs.items()):
             try:
                 rec = self.store.record(jid)
@@ -671,7 +708,9 @@ class Controller:
             if gone:
                 del self._worker_jobs[jid]
             elif not terminal:
-                c = counts.setdefault(wid, {"running": 0, "starting": 0})
+                self._live_seen.add(jid)  # an end from here on is judged (P2-R16)
+                c = counts.setdefault(wid, {"running": 0, "starting": 0,
+                                            "waiting_reason": None})
                 c["running" if started else "starting"] += 1
         self._worker_counts = counts
 
@@ -730,37 +769,54 @@ class Controller:
         not yet gone, then act on it: cancel ``cancel_workers`` -- into this tick's cancel set,
         so the decision below stops and finishes them as it does a ``lab cancel`` -- and, only
         with ``creates`` (a window open before its ``close - grace``), create ``start_workers``
-        new worker jobs, which the same tick's decision may start. A worker job's record is read
-        here (they are few) unless the close-time pass just read it (``read``); a terminal one
-        is forgotten by the service (its calls are refused from then on) and dropped once it is
-        gone. One workload's error never stops another. First, the jobs whose spec could not be
-        read at start are read again (:meth:`_classify`)."""
+        new worker jobs, which the same tick's decision may start; a blocked workload gets one
+        probe every BLOCKED_PROBE_S instead (:meth:`_note_duds`, P2-R16). A worker job's record
+        is read here (they are few) unless the close-time pass just read it (``read``); a
+        terminal one is forgotten by the service (its calls are refused from then on) and
+        dropped once it is gone. One workload's error never stops another. First, the jobs
+        whose spec could not be read at start are read again (:meth:`_classify`)."""
         svc = self.workloads
         assert svc is not None and t.cancel is not None
         loaded = svc.loaded()
         if not loaded:  # nothing to decide for: no read, no write (a tick's cost unchanged)
             self._worker_counts = {}
+            self._duds = {}
             return
         for jid in sorted(self._unclassified):
             self._classify(jid, loaded, t.now, t)
-        views: dict[str, list[WorkerView]] = {wid: [] for wid in loaded}
-        gone: list[str] = []
+        seen: dict[str, list[tuple[WorkerView, JobRecord | None]]] = {wid: [] for wid in loaded}
+        duds: dict[str, list[str]] = {}  # workload -> the end reasons of its new duds
+        claimed: set[str] = set()  # workloads a worker of which claimed for the first time
+        gone: list[tuple[str, str]] = []
         for jid, (wid, submitted) in sorted(self._worker_jobs.items()):
             if wid not in loaded:
                 continue  # its workload is broken: nothing decides for it
-            view = self._worker_view(jid, wid, submitted, t, read.get(jid))
+            view, rec = self._worker_view(jid, wid, submitted, t, read.get(jid))
             if view is None or view.terminal:
                 svc.forget_worker(wid, jid)
             if view is None or view.gone:
-                gone.append(jid)
-            if view is not None:
-                views[wid].append(view)
-        counts: dict[str, dict[str, int]] = {}
+                gone.append((wid, jid))
+            if view is None:
+                continue
+            seen[wid].append((view, rec))
+            if jid not in self._claimers and svc.worker_claimed(wid, jid):
+                self._claimers.add(jid)
+                claimed.add(wid)
+            if not view.terminal:
+                self._live_seen.add(jid)
+            elif jid in self._live_seen:  # it ended since the last pass: judged once
+                self._live_seen.discard(jid)
+                if (rec is not None and rec.state == JobState.failed
+                        and not svc.worker_claimed(wid, jid)):
+                    duds.setdefault(wid, []).append(rec.end_reason or "failed")
+        counts: dict[str, WorkerCounts] = {}
         for wid, ws in loaded.items():
-            live = [v for v in views[wid] if not v.terminal]
+            run = self._note_duds(wid, duds.get(wid, []), wid in claimed, t)
+            live = [(v, r) for v, r in seen[wid] if not v.terminal]
             created = 0
+            decision: WorkloadDecision | None = None
             try:
-                decision = svc.tick(wid, t.now, views[wid])
+                decision = svc.tick(wid, t.now, [v for v, _ in seen[wid]])
             except Exception as exc:  # noqa: BLE001 -- one workload never stops the others
                 why = exc.message if isinstance(exc, WorkloadError) else _describe(exc)
                 t.out.errors.append(f"workload {wid}: its tick failed: {why}")
@@ -769,33 +825,80 @@ class Controller:
                     if jid not in t.cancel:
                         t.cancel.add(jid)
                         t.worker_cancel.add(jid)
-                for _ in range(decision.start_workers if creates else 0):
-                    if self._create_worker(wid, ws, t) is None:
-                        break  # said in the tick's errors; the next tick tries again
-                    created += 1
-            counts[wid] = {"running": sum(1 for v in live if v.started),
-                           "starting": sum(1 for v in live if not v.started) + created}
-        for jid in gone:
+                created = self._create_workers(
+                    wid, ws, decision.start_workers if creates else 0, run, t)
+            counts[wid] = {
+                "running": sum(1 for v, _ in live if v.started),
+                "starting": sum(1 for v, _ in live if not v.started) + created,
+                "waiting_reason": _waiting(run, live, created, decision)}
+        for wid, jid in gone:
             self._worker_jobs.pop(jid, None)
+            self._live_seen.discard(jid)
+            self._claimers.discard(jid)
+            svc.drop_worker(wid, jid)
+        self._duds = {wid: run for wid, run in self._duds.items() if wid in loaded}
         self._worker_counts = counts
 
+    def _note_duds(self, wid: str, new: list[str], claimed: bool, t: _Tick) -> _Duds:
+        """``wid``'s run of duds after this pass (P2-R16): cleared when the service's generation
+        moved (a resume, retry or item-adding append), lengthened by each new dud (``new``, their
+        end reasons), and cleared by a worker's first claim (``claimed``) -- a claim is counted
+        after the duds seen with it, so it wins. A run that reaches BLOCKED_AFTER_DUDS blocks
+        the workload: the first probe is due BLOCKED_PROBE_S later, and the tick says so."""
+        svc = self.workloads
+        assert svc is not None
+        generation = svc.generation(wid)
+        run = self._duds.get(wid)
+        if run is None:
+            run = self._duds[wid] = _Duds(generation)
+        if generation != run.generation:
+            run.clear(generation)
+        for why in new:
+            run.streak, run.reason = run.streak + 1, why
+        if claimed:
+            run.clear(generation)
+        if run.blocked and run.probe_at is None:
+            run.probe_at = t.now + timedelta(seconds=BLOCKED_PROBE_S)
+            t.out.errors.append(
+                f"workload {wid}: {BLOCKED_PREFIX}{run.reason} -- {run.streak} worker jobs in a "
+                f"row ended failed before they claimed; one probe worker every "
+                f"{BLOCKED_PROBE_S:g} s until a worker claims (or a resume, retry or append)")
+        return run
+
+    def _create_workers(self, wid: str, ws: WorkloadSpec, want: int, run: _Duds,
+                        t: _Tick) -> int:
+        """Create up to ``want`` worker jobs of ``wid``; blocked, one probe once it is due. How
+        many were made (a failed create is said in the tick's errors; the next tick retries)."""
+        if run.blocked:
+            if want <= 0 or run.probe_at is None or t.now < run.probe_at:
+                return 0
+            want = 1
+        created = 0
+        for _ in range(want):
+            if self._create_worker(wid, ws, t) is None:
+                break
+            created += 1
+        if run.blocked and created:
+            run.probe_at = t.now + timedelta(seconds=BLOCKED_PROBE_S)
+        return created
+
     def _worker_view(self, jid: str, wid: str, submitted: datetime, t: _Tick,
-                     rec: JobRecord | None) -> WorkerView | None:
-        """``jid`` as the workload's decision sees it, from ``rec`` when given (read this tick);
-        ``None`` when its directory was removed (``lab openshift gc`` removes only a finished
-        job whose release is confirmed: gone). One that cannot be read counts as live and
-        started: it may still run, and hold its group."""
+                     rec: JobRecord | None) -> tuple[WorkerView | None, JobRecord | None]:
+        """``jid`` as the workload's decision sees it, and its record -- ``rec`` when given
+        (read this tick). ``(None, None)`` when its directory was removed (``lab openshift gc``
+        removes only a finished job whose release is confirmed: gone). One that cannot be read
+        counts as live and started, with no record: it may still run, and hold its group."""
         try:
             rec = rec if rec is not None else self.store.record(jid)
         except Exception as exc:  # noqa: BLE001
             if self._vanished(jid, exc):
-                return None
+                return None, None
             t.out.errors.append(f"{jid}: worker of workload {wid}: unreadable state, counted "
                                 f"as a live worker: {_describe(exc)}")
-            return WorkerView(jid, True, False, False, submitted)
+            return WorkerView(jid, True, False, False, submitted), None
         terminal = rec.state in TERMINAL
         return WorkerView(jid, rec.segments > 0, terminal, terminal and rec.active_job is None,
-                          submitted)
+                          submitted), rec
 
     def _create_worker(self, wid: str, ws: WorkloadSpec, t: _Tick) -> str | None:
         """A new worker job of ``wid``: a job id drawn like the laptop's (its directory made
@@ -830,6 +933,7 @@ class Controller:
             # its record was written before the error: it is a job, and a worker, after all
         svc.register_worker(wid, jid)
         self._worker_jobs[jid] = (wid, t.now)
+        self._live_seen.add(jid)  # it may end before a pass sees it live (P2-R16)
         return jid
 
     def _new_job_dir(self, now: datetime) -> str:
@@ -1917,6 +2021,36 @@ def _oom_reason(spec: OcpJobSpec, segment: int) -> str:
     asked = spec.memory if spec.memory else f"no --memory: {default} is the default"
     return (f"out of memory: segment {segment} was OOM-killed at its {limit} memory limit -- "
             f"raise --memory (the job asked for {asked})")
+
+
+def _waiting(run: _Duds, live: list[tuple[WorkerView, JobRecord | None]], created: int,
+             decision: WorkloadDecision | None) -> str | None:
+    """Why a workload's queued items wait on its workers, from what the pass read (P2-R16):
+    ``blocked: <the last dud's end_reason>``; else, when none of its live workers runs, the
+    first waiting one's own reason -- its record's ``paused_reason`` (``gpu_cap``,
+    ``waiting_for_window``, ...) or ``waiting_reason`` (a quota's refusal of its pod: its segment
+    Job exists, its pod does not) -- or ``starting`` while one is not started yet; else the
+    workload decision's own (``window_closed``, ``worker_limit``, ``group_busy``). The
+    workload's pause is the status's to say (:func:`~lab.openshift.workload.model.status_view`).
+    A record read before this tick's decision: a reason may be a tick old."""
+    if run.blocked:
+        return f"{BLOCKED_PREFIX}{run.reason}"[:WAITING_REASON_MAX]
+
+    def runs(v: WorkerView, r: JobRecord | None) -> bool:
+        if r is None:  # unreadable: it may well run
+            return v.started
+        return r.state == JobState.running and r.waiting_reason is None
+
+    if not any(runs(v, r) for v, r in live):
+        for v, r in live:
+            why = None if r is None else (r.paused_reason or r.waiting_reason)
+            if why:
+                return why[:WAITING_REASON_MAX]
+        if created or any(not v.started for v, _ in live):
+            return "starting"
+    if decision is not None and decision.waiting not in (None, "paused"):
+        return decision.waiting
+    return None
 
 
 def _worker_ended_why(paused_reason: str | None) -> str:

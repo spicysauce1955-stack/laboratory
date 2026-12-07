@@ -80,9 +80,9 @@ TOKEN_FILE = "worker.token"
 _SHA256_RE = re.compile(r"[0-9a-f]{64}")
 #: ``(window_open, window_left_s, min_slice_s)``: what the schedule allows right now.
 Window = Callable[[], tuple[bool, float | None, float]]
-#: A workload's live worker jobs, ``{"running": started, "starting": not yet started}``: the
-#: controller's count from its last tick (it alone knows the jobs).
-WorkersReader = Callable[[str], dict[str, int]]
+#: A workload's live worker jobs and why its items wait on them (:class:`model.WorkerCounts`):
+#: the controller's view from its last tick (it alone knows the jobs).
+WorkersReader = Callable[[str], model.WorkerCounts]
 
 
 class WorkloadError(Exception):
@@ -159,6 +159,13 @@ class WorkloadService:
         #: Live worker jobs per workload (the controller registers them); a leaf lock.
         self._workers: dict[str, set[str]] = {}
         self._workers_lock = threading.Lock()
+        #: Worker jobs per workload that were granted an item at least once (P2-R16), kept past
+        #: forget_worker until the controller drops the job (:meth:`drop_worker`). Under
+        #: ``_workers_lock``, as is the next.
+        self._ever_claimed: dict[str, set[str]] = {}
+        #: Per workload, moved by every operation that may let its workers run again: what
+        #: clears the controller's block (:meth:`generation`). In memory, as the block is.
+        self._generation: dict[str, int] = {}
         #: The worker secret once read; a leaf lock.
         self._secret: bytes | None = None
         self._secret_lock = threading.Lock()
@@ -209,7 +216,24 @@ class WorkloadService:
     def begin_serving(self) -> None:
         """The controller is about to serve: every workload is loaded and every live worker
         registered. The restart grace counts from here, never from construction -- a slow
-        :meth:`load_all` (or the controller's worker scan) would otherwise use it up."""
+        :meth:`load_all` (or the controller's worker scan) would otherwise use it up. Which
+        live workers already claimed is read back from the items' attempts (once), so one that
+        claimed before a restart is never taken for a worker that cannot run (P2-R16)."""
+        for wid in self.loaded():
+            with self._workers_lock:
+                live = set(self._workers.get(wid, ()))
+            if not live:
+                continue
+            try:
+                entry = self._entry(wid)
+            except WorkloadError:
+                continue
+            with entry.lock:
+                ids = {a.worker_id for it in entry.state.items.values() for a in it.history
+                       if a.worker_id in live}
+            if ids:
+                with self._workers_lock:
+                    self._ever_claimed.setdefault(wid, set()).update(ids)
         self.started_at = self._now()
 
     def loaded(self) -> dict[str, WorkloadSpec]:
@@ -412,6 +436,8 @@ class WorkloadService:
                 raise WorkloadError(e.status, e.message) from e
             self._commit(wid, entry, Event(seq=seq, at=at, kind="appended",
                                            data=model.appended_data(plan)))
+            if plan.receipt.items_added:
+                self._bump_generation(wid)
             return 201, plan.receipt
 
     @staticmethod
@@ -593,12 +619,40 @@ class WorkloadService:
             self._workers.setdefault(wid, set()).add(job_id)
 
     def forget_worker(self, wid: str, job_id: str) -> None:
+        """``job_id`` ended: its calls are refused from now on. Whether it claimed is kept."""
         with self._workers_lock:
             live = self._workers.get(wid)
             if live is not None:
                 live.discard(job_id)
                 if not live:
                     del self._workers[wid]
+
+    def drop_worker(self, wid: str, job_id: str) -> None:
+        """``job_id`` is gone: forget it, and that it claimed."""
+        self.forget_worker(wid, job_id)
+        with self._workers_lock:
+            claimed = self._ever_claimed.get(wid)
+            if claimed is not None:
+                claimed.discard(job_id)
+                if not claimed:
+                    del self._ever_claimed[wid]
+
+    def worker_claimed(self, wid: str, job_id: str) -> bool:
+        """Whether ``job_id`` was ever granted an item of ``wid`` (in this process, or before a
+        restart by a worker live at :meth:`begin_serving`)."""
+        with self._workers_lock:
+            return job_id in self._ever_claimed.get(wid, ())
+
+    def generation(self, wid: str) -> int:
+        """Moved by ``resume``, a ``retry`` that requeues and an ``append`` that adds items --
+        each may let workers run that could not: the controller's block clears when it moves.
+        Never blocks on a workload's lock."""
+        with self._workers_lock:
+            return self._generation.get(wid, 0)
+
+    def _bump_generation(self, wid: str) -> None:
+        with self._workers_lock:
+            self._generation[wid] = self._generation.get(wid, 0) + 1
 
     def check_worker_token(self, wid: str, token: str) -> None:
         """403 unless ``token`` is ``wid``'s worker token: what a worker route checks before it
@@ -708,6 +762,8 @@ class WorkloadService:
             data={"key": it.key, "lease_id": lease, "worker_id": worker_id,
                   "from_checkpoint": it.has_checkpoint}))
         entry.seen[lease] = at
+        with self._workers_lock:  # a leaf lock under the workload's
+            self._ever_claimed.setdefault(wid, set()).add(worker_id)
         return self._claimed(wid, entry.state, it, it.history[-1])
 
     @staticmethod
@@ -985,6 +1041,8 @@ class WorkloadService:
             if not already:
                 self._commit(wid, entry, Event(seq=st.last_seq + 1, at=self._now(),
                                                kind="paused" if paused else "resumed"))
+                if not paused:
+                    self._bump_generation(wid)
             return {"workload_id": wid, "phase": model.effective_phase(st),
                     "paused": st.paused, "already": already}
 
@@ -1033,6 +1091,7 @@ class WorkloadService:
             if todo:
                 self._commit(wid, entry, Event(seq=st.last_seq + 1, at=self._now(),
                                                kind="retried", data={"keys": todo}))
+                self._bump_generation(wid)
             return {"workload_id": wid, "retried": todo[:RECEIPT_KEYS_MAX],
                     "retried_count": len(todo),
                     "retried_truncated": len(todo) > RECEIPT_KEYS_MAX, "already": not todo}
