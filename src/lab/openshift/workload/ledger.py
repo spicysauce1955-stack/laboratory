@@ -43,6 +43,12 @@ class LedgerError(Exception):
     """A workload's record cannot be trusted or read; it must not be served half-loaded."""
 
 
+class LedgerCorrupt(LedgerError):
+    """An append failed *and* truncating the file back to where it started failed too: what is
+    on disk is unknown (maybe a partial line, maybe a whole unsynced one), so the in-memory state
+    can no longer be trusted to match it. Only a reload from the disk decides."""
+
+
 def _fsync_dir(path: Path) -> None:
     with contextlib.suppress(OSError):  # some filesystems refuse a directory fsync
         fd = os.open(path, os.O_RDONLY)
@@ -95,14 +101,15 @@ class Ledger:
 
         On any failure after the write began the file is truncated back to where it started, so
         neither a partial line nor a complete-but-unsynced one survives for a retry to duplicate.
+        If that truncation fails too, :class:`LedgerCorrupt` (never the bare write error): the
+        file's tail is unknown and the caller must stop trusting its in-memory fold.
         """
         line = (ev.model_dump_json() + "\n").encode()
         created = not self.events_path.exists()
-        start: int | None = None
+        fd = os.open(self.events_path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
         try:
-            fd = os.open(self.events_path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
+            start = os.fstat(fd).st_size  # a failure before here wrote nothing
             try:
-                start = os.fstat(fd).st_size
                 view = memoryview(line)
                 while view:  # os.write may be short, especially on a network volume
                     n = os.write(fd, view)
@@ -110,20 +117,21 @@ class Ledger:
                         raise OSError("ledger.jsonl: write made no progress")
                     view = view[n:]
                 os.fsync(fd)
-            finally:
+            except BaseException as failed:
+                try:
+                    os.ftruncate(fd, start)
+                    os.fsync(fd)
+                except Exception as rollback:  # noqa: BLE001 -- reported, never swallowed (M-3)
+                    raise LedgerCorrupt(
+                        f"ledger.jsonl: a failed append ({failed}) could not be rolled back to "
+                        f"byte {start} ({rollback}); the file's tail is unknown") from failed
+                raise
+        finally:
+            with contextlib.suppress(OSError):
                 os.close(fd)
-            if created:
-                _fsync_dir(self.wdir)  # the new file's directory entry must survive a crash
-            return len(line)
-        except BaseException:
-            with contextlib.suppress(Exception):
-                if start is not None:
-                    with open(self.events_path, "r+b") as f:
-                        f.truncate(start)
-                        os.fsync(f.fileno())
-                else:
-                    self.repair_tail()
-            raise
+        if created:
+            _fsync_dir(self.wdir)  # the new file's directory entry must survive a crash
+        return len(line)
 
     def repair_tail(self) -> bool:
         """Truncate an unterminated last line (a write the controller died in)."""

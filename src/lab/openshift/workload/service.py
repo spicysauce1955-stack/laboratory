@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from lab.openshift.workload import model
-from lab.openshift.workload.ledger import Ledger, LedgerError
+from lab.openshift.workload.ledger import Ledger, LedgerCorrupt, LedgerError
 from lab.openshift.workload.model import (
     AppendRefused,
     AppendRequest,
@@ -71,7 +71,9 @@ class WorkloadService:
         self._now = now
         self._reg = threading.Lock()
         self._entries: dict[str, _Entry] = {}
-        self._by_request: dict[str, str] = {}
+        # A create's request id, scoped by the project store that sent it (runs_dir_hash):
+        # another user's identical --request-id never collides with, or names, yours (M-2).
+        self._by_request: dict[tuple[str, str], str] = {}
         self.broken: dict[str, str] = {}
 
     # -- loading ---------------------------------------------------------------------------
@@ -108,7 +110,8 @@ class WorkloadService:
                     ledger, state, snapshot_bytes=loaded.snapshot_bytes,
                     events_since=loaded.tail_events, bytes_since=loaded.tail_bytes)
                 if state.spec.request_id:
-                    self._by_request.setdefault(state.spec.request_id, wid)
+                    self._by_request.setdefault(
+                        (state.spec.runs_dir_hash, state.spec.request_id), wid)
 
     # -- lookup ----------------------------------------------------------------------------
 
@@ -135,6 +138,8 @@ class WorkloadService:
         """Durable first, then in memory. Caller holds the workload's lock."""
         try:
             written = entry.ledger.append(ev)
+        except LedgerCorrupt as e:
+            raise self._mark_broken(wid, str(e)) from e
         except OSError as e:
             raise WorkloadError(
                 503, f"the workload's ledger could not be written: {e.strerror or e}") from e
@@ -191,7 +196,8 @@ class WorkloadService:
                     raise WorkloadError(
                         409, f"workload {wid} already exists with different content")
                 return 200, {"workload_id": wid, "replayed": True}
-            other = self._by_request.get(spec.request_id) if spec.request_id else None
+            other = (self._by_request.get((spec.runs_dir_hash, spec.request_id))
+                     if spec.request_id else None)
             if other is not None:
                 if self._entries[other].state.spec.digest() != digest:
                     raise WorkloadError(
@@ -209,15 +215,16 @@ class WorkloadService:
                 model.apply(state, ev)
             except FileExistsError as e:
                 raise WorkloadError(409, f"workload {wid} already exists") from e
-            except OSError as e:
+            except (OSError, LedgerError) as e:
                 for p in (ledger.spec_path, ledger.events_path):
                     with contextlib.suppress(OSError):
                         p.unlink()
+                why = e.strerror if isinstance(e, OSError) and e.strerror else e
                 raise WorkloadError(
-                    503, f"the workload's ledger could not be written: {e.strerror or e}") from e
+                    503, f"the workload's ledger could not be written: {why}") from e
             self._entries[wid] = _Entry(ledger, state, events_since=1, bytes_since=written)
             if spec.request_id:
-                self._by_request.setdefault(spec.request_id, wid)
+                self._by_request.setdefault((spec.runs_dir_hash, spec.request_id), wid)
         return 201, {"workload_id": wid, "replayed": False}
 
     # -- append / seal ---------------------------------------------------------------------

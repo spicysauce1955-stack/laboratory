@@ -946,7 +946,7 @@ def build_server(lab: Lab) -> FastMCP:
 
     @mcp.tool
     def workload_status(workload_id: str) -> dict[str, Any]:
-        """Progress, per-state item counts and spend of one workload."""
+        """One workload's phase, progress (working / caught_up / finished / cancelled), intake (open/closed), per-state item counts, worker limit, max_attempts, code and lab version."""
         wl = _workloads()
         out: dict[str, Any] = _wl(lambda: wl.status(workload_id))
         return out
@@ -996,21 +996,17 @@ def build_server(lab: Lab) -> FastMCP:
         timeout: float | str = 600,
         poll: str = "30s",
     ) -> dict[str, Any]:
-        """Block until the workload is 'caught-up' (everything appended so far is done) or 'finished' (sealed and done); a cancelled workload also ends the wait. timeout is seconds or '10m'/'2h' (default 600s: an MCP call cannot be backgrounded); poll floors at 30s. Returns the status; on timeout the last status with timed_out=true."""
-        from lab.workloads import WaitTimeout
+        """Block until the workload is 'caught-up' (everything appended so far is done) or 'finished' (sealed and done); a cancelled workload also ends the wait. timeout is seconds or '10m'/'2h' (default 600s: an MCP call cannot be backgrounded); poll floors at 30s. Returns the status (progress 'cancelled' means it ended without reaching until); on timeout the last status with timed_out=true."""
+        from lab.workloads import WaitArgError, WaitTimeout, wait_args
 
-        if until not in ("caught-up", "finished"):
-            raise ToolError(f"until must be caught-up or finished (got {until!r})")
         try:
-            timeout_s = parse_duration(timeout)
-            poll_s = parse_duration(poll)
-        except ValueError as e:
-            raise ToolError(f"bad duration: {e}") from e
+            args = wait_args(until, timeout, poll)
+        except WaitArgError as e:
+            raise ToolError(str(e)) from e
         wl = _workloads()
-        target: Any = until.replace("-", "_")
         try:
             out: dict[str, Any] = wl.wait(
-                workload_id, until=target, timeout_s=timeout_s, poll_s=poll_s or 30.0)
+                workload_id, until=args.until, timeout_s=args.timeout_s, poll_s=args.poll_s)
             return out
         except WaitTimeout as e:
             return {**e.status, "timed_out": True}

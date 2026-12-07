@@ -16,7 +16,7 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Any, NamedTuple
 
-from pydantic import BaseModel, ConfigDict, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, TypeAdapter, field_validator, model_validator
 
 from lab.models import CodeRef
 from lab.openshift.gpus import GpuChoice
@@ -208,6 +208,9 @@ class Receipt(BaseModel):
     added_truncated: bool
     already_present: list[str]
     already_present_truncated: bool
+    #: The ``lab workload items`` cursor just before this append's first new item:
+    #: ``items(cursor=items_cursor, limit=items_added)`` pages exactly the items it added.
+    items_cursor: str
     replayed: bool = False
 
 
@@ -326,7 +329,8 @@ def plan_append(state: WorkloadState, req: AppendRequest, *, seq: int,
         items_already_present=len(present), added=added[:RECEIPT_KEYS_MAX],
         added_truncated=len(added) > RECEIPT_KEYS_MAX,
         already_present=present[:RECEIPT_KEYS_MAX],
-        already_present_truncated=len(present) > RECEIPT_KEYS_MAX)
+        already_present_truncated=len(present) > RECEIPT_KEYS_MAX,
+        items_cursor=str(len(state.items)))  # new items take the next positions, in order
     return AppendPlan(receipt, new_params, new_items)
 
 
@@ -386,6 +390,15 @@ def progress(state: WorkloadState) -> str:
     return "caught_up"
 
 
+_DATETIME = TypeAdapter(datetime)
+
+
+def wire_time(at: datetime | None) -> str | None:
+    """``at`` as the wire writes every timestamp: ISO-8601, exactly as the receipts'
+    ``model_dump(mode="json")`` does (``...Z`` for UTC), never ``str(datetime)``."""
+    return None if at is None else str(_DATETIME.dump_python(at, mode="json"))
+
+
 def status_view(state: WorkloadState) -> dict[str, Any]:
     s = state.spec
     return {
@@ -393,8 +406,8 @@ def status_view(state: WorkloadState) -> dict[str, Any]:
         "paused": state.paused, "progress": progress(state),
         "intake": "open" if state.phase is WorkloadPhase.open else "closed",
         "items": counts(state), "workers": {"limit": s.max_workers, "running": 0},
-        "last_event_seq": state.last_seq, "created_at": s.created_at,
-        "sealed_at": state.sealed_at, "max_attempts": s.max_attempts,
+        "last_event_seq": state.last_seq, "created_at": wire_time(s.created_at),
+        "sealed_at": wire_time(state.sealed_at), "max_attempts": s.max_attempts,
         "code": s.code.model_dump(mode="json"), "lab_version": s.lab_version,
     }
 

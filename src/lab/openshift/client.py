@@ -38,6 +38,7 @@ an exception message, and never written anywhere.
 from __future__ import annotations
 
 import base64
+import contextlib
 import http.client
 import json
 import os
@@ -71,6 +72,7 @@ MAX_LOG_TAIL = 100_000
 METRICS_PAGE = 5000
 _TIMEOUT = 60.0  # read timeout (s) of an ordinary request
 _TRANSFER_TIMEOUT = 900.0  # bundle uploads and file downloads
+_VERSION_PROBE_TIMEOUT = 10.0  # asking a controller its version, for an error message
 _CONNECT_TIMEOUT = 10.0  # the TCP connect to the API server (proxy; the pod listing)
 #: Bound on opening a port-forward (TLS + upgrade, the API server dialling the kubelet).
 _OPEN_TIMEOUT = 30.0
@@ -170,7 +172,10 @@ class ControllerUnavailable(LabError):
 
 
 class ControllerError(LabError):
-    """The controller answered with an error. ``status`` is the HTTP status."""
+    """The controller answered with an error. ``status`` is the HTTP status; ``reply`` the
+    answer's JSON object, when there was one."""
+
+    reply: dict[str, Any] | None = None
 
     def __init__(self, status: int | None, message: str) -> None:
         super().__init__(message if status is None else f"HTTP {status}: {message}")
@@ -180,6 +185,11 @@ class ControllerError(LabError):
 class WorkloadBroken(ControllerError):
     """The controller cannot load the workload (its 503 says ``"broken": true``): final news,
     not an outage -- unlike :class:`ControllerUnavailable`, waiting does not help (I-3)."""
+
+
+class WorkloadsUnsupported(LabError):
+    """The controller has no ``/v1/workloads`` routes (older than workloads, or started without
+    them): an upgrade fixes it, not a retry."""
 
 
 class CancelResult(NamedTuple):
@@ -322,7 +332,15 @@ def _error_from(status: int, raw_body: Any, reason: str, what: str, *, needs: st
             f"no lab controller answers in this namespace ({what}: {message}); "
             "run `lab openshift setup`"
         )
-    return ControllerError(status, f"{what}: {message}")
+    err = ControllerError(status, f"{what}: {message}")
+    err.reply = body if isinstance(body, dict) else None
+    return err
+
+
+#: How a controller without workloads answers a workload route: no such route (GET/PUT on an
+#: older one; any verb on one started without them), and 405 for a POST on an older one.
+_NO_WORKLOADS = {(404, "no such route"), (404, "this controller does not serve workloads"),
+                 (405, "method not allowed")}
 
 
 def _kube_call_error(exc: BaseException, what: str, *, needs: str) -> LabError:
@@ -896,8 +914,9 @@ class ControllerClient:
 
     # ------------------------------------------------------------ routes
 
-    def healthz(self) -> dict[str, Any]:
-        out: dict[str, Any] = self._json("GET", "healthz", what="the controller health check")
+    def healthz(self, *, timeout: float = _TIMEOUT) -> dict[str, Any]:
+        out: dict[str, Any] = self._json("GET", "healthz", what="the controller health check",
+                                         timeout=timeout)
         return out
 
     def upload_bundle(self, job_id: str, data: bytes) -> None:
@@ -1064,28 +1083,60 @@ class ControllerClient:
 
     # ------------------------------------------------------------ workloads
 
+    def _wl_json(self, method: str, path: str, *, what: str, **kw: Any) -> Any:
+        """:meth:`_json` for a ``/v1/workloads`` route. A controller that has no such route says
+        so as :class:`WorkloadsUnsupported`, naming its version and the fix (M-7)."""
+        try:
+            return self._json(method, path, what=what, **kw)
+        except ControllerError as exc:
+            said = (exc.reply or {}).get("error")
+            if (exc.status, said) not in _NO_WORKLOADS:
+                raise
+        try:
+            version = self.healthz(timeout=_VERSION_PROBE_TIMEOUT).get("lab_version")
+        except Exception:  # noqa: BLE001 -- the version is a courtesy; the verdict stands
+            version = None
+        which = f"lab {version}" if isinstance(version, str) and version else (
+            "lab version unknown")
+        raise WorkloadsUnsupported(
+            f"the controller ({which}) does not serve workloads; upgrade it with "
+            "`lab openshift setup`")
+
     def workload_upload_bundle(self, wid: str, data: bytes) -> None:
-        """``PUT /v1/workloads/{id}/bundle``: the code every item of the workload runs."""
+        """``PUT /v1/workloads/{id}/bundle``: the code every item of the workload runs. A lost
+        reply is retried once with the same bytes, as the jobs upload is: an upload no create
+        has claimed yet is replaceable, and one that has is refused (409), never replaced."""
         if len(data) > MAX_BUNDLE_BYTES:
             raise LabError(
                 f"the code bundle is {len(data) / (1 << 20):.0f} MiB; the controller accepts at "
                 f"most {MAX_BUNDLE_BYTES >> 20} MiB — keep data out of the repo (git-ignore it, "
                 "or read it from a --mount)"
             )
-        self._json("PUT", f"v1/workloads/{quote(wid, safe='')}/bundle",
-                   what=f"uploading the code of {wid}", body=data,
-                   content_type="application/octet-stream", timeout=_TRANSFER_TIMEOUT)
+        for attempt in (1, 2):
+            try:
+                self._wl_json("PUT", f"v1/workloads/{quote(wid, safe='')}/bundle",
+                              what=f"uploading the code of {wid}", body=data,
+                              content_type="application/octet-stream",
+                              timeout=_TRANSFER_TIMEOUT)
+                return
+            except ControllerUnavailable:
+                # A controller without workloads refuses before reading the body, which can
+                # reach us as a reset: a small read says so (WorkloadsUnsupported) if it is that.
+                with contextlib.suppress(ControllerError, ControllerUnavailable):
+                    self.workload_status(wid)
+                if attempt == 2:
+                    raise
 
     def workload_create(self, spec: WorkloadSpec) -> dict[str, Any]:
         """``PUT /v1/workloads/{id}``: 201 created, 200 replay of the same request id."""
-        out: dict[str, Any] = self._json(
+        out: dict[str, Any] = self._wl_json(
             "PUT", f"v1/workloads/{quote(spec.workload_id, safe='')}",
             what=f"creating workload {spec.workload_id}",
             body=spec.model_dump_json().encode(), content_type="application/json")
         return out
 
     def workload_append(self, wid: str, request: dict[str, Any], digest: str) -> dict[str, Any]:
-        out: dict[str, Any] = self._json(
+        out: dict[str, Any] = self._wl_json(
             "POST", f"v1/workloads/{quote(wid, safe='')}/append",
             what=f"appending to workload {wid}",
             body=json.dumps({"request": request, "digest": digest}).encode(),
@@ -1093,12 +1144,12 @@ class ControllerClient:
         return out
 
     def workload_seal(self, wid: str) -> dict[str, Any]:
-        out: dict[str, Any] = self._json(
+        out: dict[str, Any] = self._wl_json(
             "POST", f"v1/workloads/{quote(wid, safe='')}/seal", what=f"sealing workload {wid}")
         return out
 
     def workload_status(self, wid: str) -> dict[str, Any]:
-        out: dict[str, Any] = self._json(
+        out: dict[str, Any] = self._wl_json(
             "GET", f"v1/workloads/{quote(wid, safe='')}", what=f"reading workload {wid}")
         return out
 
@@ -1115,7 +1166,7 @@ class ControllerClient:
             query.append(("limit", str(limit)))
         if cursor:
             query.append(("cursor", cursor))
-        out: dict[str, Any] = self._json(
+        out: dict[str, Any] = self._wl_json(
             "GET", f"v1/workloads/{quote(wid, safe='')}/items",
             what=f"reading the items of workload {wid}", query=query or None)
         return out
@@ -1129,13 +1180,13 @@ class ControllerClient:
             query.append(("limit", str(limit)))
         if cursor:
             query.append(("cursor", cursor))
-        out: dict[str, Any] = self._json(
+        out: dict[str, Any] = self._wl_json(
             "GET", f"v1/workloads/{quote(wid, safe='')}/manifest",
             what=f"reading the manifest of workload {wid}", query=query or None)
         return out
 
     def workload_list(self) -> list[dict[str, Any]]:
-        out: dict[str, Any] = self._json("GET", "v1/workloads", what="listing workloads")
+        out: dict[str, Any] = self._wl_json("GET", "v1/workloads", what="listing workloads")
         rows: list[dict[str, Any]] = out["workloads"]
         return rows
 

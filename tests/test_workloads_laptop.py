@@ -177,7 +177,6 @@ def test_dirty_tree_is_snapshotted(env: Env) -> None:
     (env.repo / "a.py").write_text("print(2)\n")
     wid = env.make().create(command="x", resources=RES, max_workers=1)["workload_id"]
     assert (env.home / "workloads" / wid / "code_diff.tar.gz").exists()
-    git(env.repo, "status", "--porcelain")
 
 
 def test_request_id_survives_a_new_process_on_a_dirty_tree(env: Env) -> None:
@@ -403,3 +402,16 @@ def test_wait_warns_once_while_the_controller_stays_down(
     env.fake.script = [ControllerUnavailable("down")] * 5 + [_st("finished")]
     assert w.wait("w-20260101-000000-abcdef", until="finished")["progress"] == "finished"
     assert capsys.readouterr().err.count("\n") == 1
+
+
+def test_wait_args_is_the_one_parser_both_shells_use() -> None:
+    """M-9: the until check, the durations and caught-up -> caught_up live in one place."""
+    from lab.workloads import POLL_FLOOR_S, WaitArgError, wait_args
+
+    assert wait_args("caught-up", "10m", None) == ("caught_up", 600.0, POLL_FLOOR_S)
+    assert wait_args("finished", None, "45s") == ("finished", None, 45.0)
+    assert wait_args("finished", 90, "1m") == ("finished", 90.0, 60.0)
+    for bad in [("never", None, None), ("caught_up", None, None), ("finished", "soon", None),
+                ("finished", None, "x"), ("finished", "0", None)]:
+        with pytest.raises(WaitArgError):
+            wait_args(*bad)

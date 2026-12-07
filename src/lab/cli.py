@@ -2542,7 +2542,7 @@ def workload_append(
 def workload_status(
     workload_id: str = typer.Argument(..., metavar="WORKLOAD_ID"),
 ) -> None:
-    """Progress, item counts and spend of one workload."""
+    """One workload's phase, progress, intake, per-state item counts, worker limit, code and lab version."""
     _emit(_workload_call(lambda: _lab("openshift").workloads.status(workload_id)))
 
 
@@ -2588,31 +2588,31 @@ def workload_list() -> None:
 @workload_app.command(name="wait")
 def workload_wait(
     workload_id: str = typer.Argument(..., metavar="WORKLOAD_ID"),
-    until: str = typer.Option(..., "--until", help="caught-up | finished (a cancelled workload also ends the wait)"),
+    until: str = typer.Option(..., "--until", help="caught-up | finished (a cancelled workload also ends the wait, with exit 4)"),
     timeout: str | None = typer.Option(None, help="give up after this long, e.g. 30m (default: no limit)"),
     poll: str = typer.Option("30s", help="seconds between reads, e.g. 30s (floor 30s)"),
 ) -> None:
-    """Block until the workload is caught up (or finished). Exit 0 reached, 1 on --timeout
-    (the last status is printed), 2 bad args."""
-    if until not in ("caught-up", "finished"):
-        raise typer.BadParameter(f"--until must be caught-up or finished (got {until!r})")
-    try:
-        timeout_s = parse_duration(timeout)
-        poll_s = parse_duration(poll)
-    except ValueError as e:
-        raise typer.BadParameter(f"bad duration: {e}") from e
-    from lab.workloads import WaitTimeout
+    """Block until the workload is caught up (or finished); prints its status. Exit 0 only when
+    --until is reached, 4 when the workload was cancelled instead (so `wait && publish` cannot
+    publish it), 1 on --timeout (the last status is printed) or an error, 2 bad args."""
+    from lab.workloads import WaitArgError, WaitTimeout, wait_args
 
-    target: Any = until.replace("-", "_")
     try:
-        _emit(_lab("openshift").workloads.wait(
-            workload_id, until=target, timeout_s=timeout_s, poll_s=poll_s or 30.0))
+        args = wait_args(until, timeout, poll)
+    except WaitArgError as e:
+        raise typer.BadParameter(str(e)) from e
+    try:
+        out = _lab("openshift").workloads.wait(
+            workload_id, until=args.until, timeout_s=args.timeout_s, poll_s=args.poll_s)
     except WaitTimeout as e:
         _emit(e.status)
         _fail(1, e)
     except LabError as e:
         _emit({"error": str(e)})
         _fail(1, e)
+    _emit(out)
+    if out.get("progress") == "cancelled":
+        _fail(4, f"workload {workload_id} was cancelled before it was {until}")
 
 
 def main(argv: list[str] | None = None) -> None:

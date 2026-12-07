@@ -252,3 +252,15 @@ def test_state_keeps_only_a_reference_per_request() -> None:
     assert again.requests == st.requests
     dumped = st.model_dump_json()
     assert '"already_present"' not in dumped and '"accepted_at"' not in dumped
+
+
+def test_status_view_timestamps_are_iso_8601() -> None:
+    import json
+
+    st = fresh()
+    assert status_view(st)["sealed_at"] is None
+    apply(st, Event(seq=2, at=NOW, kind="sealed"))
+    v = status_view(st)
+    assert v["created_at"] == v["sealed_at"] == "2026-12-07T12:00:00Z"
+    json.dumps(v)
+    json.dumps(manifest_view(st))

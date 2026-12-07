@@ -334,3 +334,28 @@ def test_append_and_snapshot_report_their_bytes(tmp_path: Path) -> None:
     state = WorkloadState(spec=make_spec())
     apply(state, ev)
     assert led.write_snapshot(state) == led.snapshot_path.stat().st_size
+
+
+def test_a_failed_rollback_is_ledger_corrupt(tmp_path: Path,
+                                             monkeypatch: pytest.MonkeyPatch) -> None:
+    """M-3: a failed append whose truncate-back also fails must not be silent."""
+    from lab.openshift.workload.ledger import LedgerCorrupt
+
+    led = new_ledger(tmp_path)
+    evs = make_events(2)
+    led.append(evs[0])
+    real = os.write
+
+    def half_then_boom(fd: int, b: Any) -> int:
+        real(fd, bytes(b)[: len(b) // 2])
+        raise OSError(28, "No space left on device")
+
+    def no_truncate(fd: int, n: int) -> None:
+        raise OSError(5, "I/O error")
+
+    monkeypatch.setattr(os, "write", half_then_boom)
+    monkeypatch.setattr(os, "ftruncate", no_truncate)
+    with pytest.raises(LedgerCorrupt, match="rolled back") as ei:
+        led.append(evs[1])
+    assert isinstance(ei.value, LedgerError)
+    assert isinstance(ei.value.__cause__, OSError)

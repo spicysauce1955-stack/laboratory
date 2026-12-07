@@ -390,3 +390,74 @@ def test_manifest_is_paged(tmp_path: Path) -> None:
     assert code(lambda: s.manifest(WID, limit=0)) == 400
     assert code(lambda: s.manifest(WID, limit=svc.ITEMS_PAGE_MAX + 1)) == 400
     assert code(lambda: s.manifest(WID, cursor="x")) == 400
+
+
+def test_receipt_cursor_pages_exactly_the_items_it_added(tmp_path: Path) -> None:
+    """M-1: ``items(cursor=r.items_cursor, limit=r.items_added)`` is this append's new items."""
+    s = started(tmp_path)
+    _, first = s.append(WID, req("a1", ["g1", "g2"]), client_digest=None)
+    assert first.items_cursor == "0"
+    _, rc = s.append(WID, req("a2", ["g2", "g3", "g4"]), client_digest=None)
+    assert rc.items_cursor == "2" and rc.items_added == 2
+    page = s.items(WID, cursor=rc.items_cursor, limit=rc.items_added)
+    assert [i["key"] for i in page["items"]] == rc.added == ["g3/p", "g4/p"]
+    s.append(WID, req("a3", ["g5"]), client_digest=None)
+    _, again = s.append(WID, req("a2", ["g2", "g3", "g4"]), client_digest=None)
+    assert again.replayed and again.items_cursor == "2"
+
+
+def test_create_request_ids_are_scoped_per_project_store(tmp_path: Path) -> None:
+    """M-2: another user's identical --request-id never collides with (or names) yours."""
+    wid3 = "w-20261207-120002-aaa111"
+    s = make(tmp_path)
+    for w in (WID, WID2, wid3):
+        s.put_bundle(w, [b"b"])
+    assert s.create(spec(request_id="r1", runs_dir_hash="a" * 16))[0] == 201
+    assert s.create(spec(workload_id=WID2, request_id="r1", runs_dir_hash="b" * 16)) == (
+        201, {"workload_id": WID2, "replayed": False})
+    s2 = make(tmp_path)
+    s2.load_all()
+    assert s2.create(spec(workload_id=wid3, request_id="r1", runs_dir_hash="b" * 16)) == (
+        200, {"workload_id": WID2, "replayed": True})
+
+
+def test_a_failed_rollback_marks_the_workload_broken(tmp_path: Path,
+                                                     monkeypatch: pytest.MonkeyPatch) -> None:
+    """M-3: an append whose truncate-back also failed leaves the ledger in an unknown state:
+    the workload is broken (503, broken) until a reload decides from the disk."""
+    import os
+
+    s = started(tmp_path)
+    real = os.write
+
+    def half_then_boom(fd: int, b: Any) -> int:
+        real(fd, bytes(b)[: len(b) // 2])
+        raise OSError(28, "No space left on device")
+
+    def no_truncate(fd: int, n: int) -> None:
+        raise OSError(5, "I/O error")
+
+    monkeypatch.setattr(os, "write", half_then_boom)
+    monkeypatch.setattr(os, "ftruncate", no_truncate)
+    with pytest.raises(WorkloadError) as ei:
+        s.append(WID, req("a1", ["g"]), client_digest=None)
+    monkeypatch.undo()
+    assert ei.value.status == 503 and ei.value.broken
+    with pytest.raises(WorkloadError) as ei2:
+        s.status(WID)
+    assert ei2.value.status == 503 and ei2.value.broken
+
+
+def test_views_are_json_native_with_iso_timestamps(tmp_path: Path) -> None:
+    """M-4: one timestamp format on the wire -- the receipts' -- and nothing left to the
+    server's ``default=str`` (which wrote ``2026-12-07 12:00:00+00:00``)."""
+    import json
+
+    s = started(tmp_path)
+    _, rc = s.append(WID, req("a1", ["g"]), client_digest=None)
+    s.seal(WID)
+    st = s.status(WID)
+    assert st["created_at"] == st["sealed_at"] == rc.model_dump(mode="json")["accepted_at"]
+    assert st["created_at"] == "2026-12-07T12:00:00Z"
+    for view in (st, s.items(WID), s.manifest(WID), s.list_workloads()):
+        json.dumps(view)  # no default=: every value is JSON-native

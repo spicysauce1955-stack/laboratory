@@ -122,11 +122,38 @@ def test_wait_timeout_exits_1_with_last_status(run: Any, tmp_path: Path) -> None
     assert json.loads(r.stdout)["workload_id"] == wid
 
 
-def test_wait_reaches_target_and_cancelled_counts(run: Any) -> None:
+def test_wait_exits_0_only_on_the_target_and_4_when_cancelled(run: Any) -> None:
+    """M-8: ``lab workload wait && publish`` must not publish a cancelled workload."""
     wid = _create(run)
     run.env.fake.script = [{"workload_id": wid, "progress": "cancelled"}]
     r = run("wait", wid, "--until", "finished", "--timeout", "1m")
-    assert r.exit_code == 0 and json.loads(r.stdout)["progress"] == "cancelled"
+    assert r.exit_code == 4 and json.loads(r.stdout)["progress"] == "cancelled"
+    run.env.fake.script = [{"workload_id": wid, "progress": "cancelled"}]
+    assert run("wait", wid, "--until", "caught-up").exit_code == 4
+    run.env.fake.script = [{"workload_id": wid, "progress": "finished"}]
+    r = run("wait", wid, "--until", "caught-up")
+    assert r.exit_code == 0 and json.loads(r.stdout)["progress"] == "finished"
+    help_text = run("wait", "--help").stdout
+    assert "4" in help_text and "cancelled" in help_text
+
+
+def test_status_help_promises_only_what_it_returns(run: Any, call: Any) -> None:
+    """M-5: no "spend" -- the status has none."""
+    import asyncio
+
+    from fastmcp import Client
+
+    from lab.mcp_server import build_server
+
+    assert "spend" not in run("status", "--help").stdout
+    from core_fixtures import local_lab
+
+    async def desc() -> str:
+        async with Client(build_server(local_lab(call.env.repo))) as cl:
+            return next(t.description or "" for t in await cl.list_tools()
+                        if t.name == "workload_status")
+
+    assert "spend" not in asyncio.run(desc())
 
 
 def test_wait_bad_args_exit_2(run: Any) -> None:

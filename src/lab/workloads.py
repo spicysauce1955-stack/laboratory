@@ -14,13 +14,13 @@ import time
 from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
 from pydantic import BaseModel, ValidationError
 
 import lab
 from lab import events
-from lab._util import atomic_write_text, now
+from lab._util import atomic_write_text, now, parse_duration
 from lab.core import LabError, openshift_request, resolve_backend_profile
 from lab.manifest import capture_diff, current_commit, is_dirty, uv_lock_sha256
 from lab.models import CodeRef, ResourceRequest
@@ -69,6 +69,33 @@ class WaitTimeout(LabError):
 
 class RequestIdMismatch(LabError):
     """A ``request_id`` argument that disagrees with the one inside the request."""
+
+
+class WaitArgError(LabError):
+    """A ``wait`` argument the shells refuse before any call (a usage error)."""
+
+
+class WaitArgs(NamedTuple):
+    until: Literal["caught_up", "finished"]
+    timeout_s: float | None
+    poll_s: float
+
+
+def wait_args(until: str, timeout: str | float | None, poll: str | float | None) -> WaitArgs:
+    """The ``wait`` arguments as both shells take them (``--until caught-up|finished``, a
+    duration or seconds for the timeout and the poll), checked and converted in one place: the
+    CLI and the MCP tool must not disagree about what they accept (M-9)."""
+    targets: dict[str, Literal["caught_up", "finished"]] = {
+        "caught-up": "caught_up", "finished": "finished"}
+    target = targets.get(until)
+    if target is None:
+        raise WaitArgError(f"until must be caught-up or finished (got {until!r})")
+    try:
+        timeout_s = parse_duration(timeout)
+        poll_s = parse_duration(poll)
+    except ValueError as e:
+        raise WaitArgError(f"bad duration: {e}") from None
+    return WaitArgs(target, timeout_s, POLL_FLOOR_S if poll_s is None else poll_s)
 
 
 def apply_request_id(request: dict[str, Any], request_id: str | None) -> dict[str, Any]:
@@ -314,6 +341,12 @@ class Workloads:
 
     def wait(self, wid: str, *, until: Literal["caught_up", "finished"],
              timeout_s: float | None = None, poll_s: float = POLL_FLOOR_S) -> dict[str, Any]:
+        """Poll the status until ``until`` is reached and return it. A cancelled workload also
+        ends the wait (it would never get there): the caller tells the two apart by
+        ``progress`` -- ``lab workload wait`` exits 4 on it. A controller outage, an expired
+        login or a kubeconfig that no longer reaches the cluster is "no news yet"; a broken
+        workload or any other refusal ends it at once. ``timeout_s`` (``None``: none) is the
+        only bound; :class:`WaitTimeout` carries the last status read."""
         if until not in ("caught_up", "finished"):
             raise LabError("until must be 'caught_up' or 'finished'")
         interval = max(poll_s, POLL_FLOOR_S)
