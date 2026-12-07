@@ -21,8 +21,9 @@ with a **BREAKING** entry and an upgrade note.
 ### Changed
 
 - **OpenShift: a job's `uv run` agrees with the setup sync's dependency groups (S-8).** The
-  segment's command now runs with `UV_NO_DEFAULT_GROUPS=1` (unless the job's env sets it), so it no
-  longer uninstalls and reinstalls the dev group the setup sync excluded on every segment.
+  segment's command now runs with `UV_NO_DEFAULT_GROUPS=1` (the job command can override it, see
+  below), so it no longer uninstalls and reinstalls the dev group the setup sync excluded on every
+  segment.
   Behaviour change: dev-group packages are not available to a job's `uv run`. The sharpest case:
   a project that has `laboratory` only in a dependency group used to get `lab.*` through that
   per-segment reinstall, and now hits `ImportError` inside a GPU window -- move it to the
@@ -431,12 +432,13 @@ with a **BREAKING** entry and an upgrade note.
   `failed`/`unknown`, its detail ending `the Job is finished (<phase>) with no pod pending or
   running, so its GPUs are free`, and the `LabGpuReleaseUnconfirmed` Event still fires. A delete
   that gets no answer once (a 5xx, a timeout) -- every segment end deletes a Job -- is retried the
-  next tick with no record and no alarm, as before (R10), and a later no-answer never downgrades
-  a recorded `failed` (one Event per refusal). The controller retries every unconfirmed release
-  each tick, whether its Job is still listed or gone, and confirms it in place once nothing of the
+  next tick with no record and no alarm, as before, and now also on the release allowance's last
+  tick (a single 503 there alarmed on a healthy stop) (R10); a later no-answer never downgrades a
+  recorded `failed` (one Event per refusal). The controller retries every unconfirmed release
+  each tick, whether its Job is still listed or gone, and a release confirms once nothing of the
   Job is left: a 404 with no pods, or -- since RBAC answers 403 even for a Job that is gone -- a
-  tick whose listing succeeded without the Job and finds no pod of it, so it confirms once the TTL
-  removes the Job. A job with one is never "settled" (read only hourly), and `lab openshift gc` is
+  tick whose listing succeeded without the Job and finds no pod of it, so a let-go segment's
+  confirms once the TTL removes the Job. A job with one is never "settled" (read only hourly), and `lab openshift gc` is
   refused (409, naming the TTL and the remedy -- for RBAC, re-run `lab openshift setup`) until it
   confirms.
 - **The controller's close deletes no longer wait behind the queue's reads** (S-3). A tick read

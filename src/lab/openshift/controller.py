@@ -61,15 +61,17 @@ is let go as after a confirmed release and its model's queue moves on, while its
 ``failed``/``unknown`` with the detail ``the Job is finished (<phase>) with no pod pending or
 running, so its GPUs are free``. A delete that got no answer (a 5xx, a timeout) is a transient
 blip far more often than not, and every segment end deletes a Job, so inside the allowance it is
-retried silently, as before S-1 (R10). Every tick retries every unconfirmed release, a let-go
-segment's too, whether its Job is still listed or gone; it confirms on a 404 with no pods, or --
-when the delete is still refused (RBAC answers 403 for a Job that no longer exists) -- once the
-tick's listing succeeded without the Job and it has no pods, i.e. once its TTL (an hour) has
-removed it. Each ended segment gets exactly one :class:`~lab.models.GpuRelease`, upgraded in
-place when a retry confirms, and never downgraded from ``failed`` to ``unknown``. A deleted pod
-may legitimately live on for its grace while it saves, so an ``unknown`` inside that allowance
-(``min(first delete + grace, window close) + 60 s``) is a release in progress, not a problem;
-past it, or on ``failed``, the entry is written and a ``LabGpuReleaseUnconfirmed`` Event is
+retried silently, as before S-1, and one alone past it (it may land on the allowance's last tick)
+is retried once more before it is reported (R10). A release confirms on a 404 with no pods, or --
+when the delete is refused or unanswered (RBAC answers 403 for a Job that no longer exists) --
+once the tick's listing succeeded without the Job and it has no pods; so a let-go segment's
+confirms once the Job's TTL (an hour) has removed it. Every tick retries every unconfirmed
+release, a let-go segment's too, whether its Job is still listed or gone. Each ended segment gets
+exactly one :class:`~lab.models.GpuRelease`, upgraded in place when a retry confirms, and never
+downgraded from ``failed`` to ``unknown``. A deleted pod may legitimately live on for its grace
+while it saves, so an ``unknown`` inside that allowance (``min(first delete + grace, window
+close) + 60 s``) is a release in progress, not a problem; past it (for an unanswered delete, two
+in a row), or on ``failed``, the entry is written and a ``LabGpuReleaseUnconfirmed`` Event is
 emitted on the Job.
 
 **A finished segment's record.** On an NFS-like volume (EFS, CephFS) a file the wrapper has just
@@ -453,6 +455,10 @@ class Controller:
         self._tick_release_wait_s = 0.0
         # Settled jobs -> when their record was last read (M8). In memory: a restart reads all.
         self._settled: dict[str, datetime] = {}
+        # Segment Jobs whose last delete by _release_active got no answer (a 5xx, a timeout):
+        # past the allowance only a second one in a row is reported (R10). In memory: a
+        # restarted controller retries once more before it reports one.
+        self._unanswered: set[str] = set()
         # LAB_OCP_CA_BUNDLE_CONFIGMAP's name when the last read found it absent (m-5); reported
         # by /healthz and on a waiting segment. Unchanged by a read that fails (no news).
         self.ca_bundle_missing: str | None = None
@@ -769,9 +775,10 @@ class Controller:
         while its delete was refused, its Job finished with no live pod (S-1), or a stray's --
         whether its Job is still listed or gone. A retry that reads a 404 with no pods confirms
         it in place; so does one whose delete is still refused (RBAC answers 403 for a Job that
-        no longer exists) once nothing of the Job is left (:meth:`_nothing_left`): so it
-        confirms once the Job's TTL removes it, an hour after it finished, whatever the cause.
-        The active segment's is :meth:`_release_active`'s."""
+        no longer exists) once nothing of the Job is left (:meth:`_nothing_left`, which
+        :meth:`_release_active` uses too): so it confirms once the Job's TTL removes it, an hour
+        after it finished, whatever the cause. The active segment's is
+        :meth:`_release_active`'s."""
         for g in list(rec.gpu_release):
             if g.outcome == "confirmed" or (rec.active_job is not None
                                             and g.segment == rec.segments):
@@ -1008,16 +1015,29 @@ class Controller:
         # The budget itself is charged the whole call, so the close's last delete stays within
         # it (M6) however slow the API is.
         t.release_wait_left -= max(0.0, self.monotonic() - began)
+        if res.outcome != "confirmed" and res.delete_failed:
+            # A delete that was refused or got no answer still confirms when nothing of the Job
+            # is left (gone from this tick's listing, no pods): RBAC answers 403 for a Job that
+            # is gone, and a 5xx on the last tick of a long grace must not read as a leak.
+            res = self._nothing_left(res, name, segment, (t.listed or {}).get(rec.job_id, []), t)
+        unanswered = res.outcome == "unknown" and res.delete_failed
+        again = unanswered and name in self._unanswered
+        if unanswered:
+            self._unanswered.add(name)
+        else:
+            self._unanswered.discard(name)
         if res.outcome == "confirmed":
             if self._record_release(rec, segment, name, res, t):
                 t.out.released.append(name)  # once: a retry while the record is awaited is quiet
             self._let_go(rec, spec, segment, t)
             return
-        if res.outcome == "unknown" and t.now < self._release_allowance_end(rec, t):
+        if res.outcome == "unknown" and (t.now < self._release_allowance_end(rec, t)
+                                         or (unanswered and not again)):
             # The pod is still inside its grace, or the delete got no answer (a 5xx, a timeout):
             # a release in progress, not a problem. Every segment end deletes a finished Job, so
             # a transient error here is common -- it is retried next tick and raises no alarm
-            # unless it outlasts the allowance (R10).
+            # unless it outlasts the allowance (R10); and one alone past the allowance (it may
+            # land on the allowance's last tick) is retried once more before it is reported.
             return
         finished = self._finished_with_no_live_pod(rec, name, t) if res.delete_failed else None
         if finished is not None:
@@ -1028,6 +1048,7 @@ class Controller:
             # -- its model's queue moves on instead of waiting for the Job's TTL.
             # _retry_releases keeps retrying the delete.
             self._record_release(rec, segment, name, res, t, note=gpus_free_text(finished))
+            self._unanswered.discard(name)  # let go: _retry_releases retries it from here on
             self._let_go(rec, spec, segment, t, finished=finished)
             return
         self._record_release(rec, segment, name, res, t)

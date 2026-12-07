@@ -82,11 +82,13 @@ def test_soak_mixed_behaviors(tmp_path: Path) -> None:
 
 
 def test_soak_with_faults(tmp_path: Path) -> None:
-    """The fault rates (API errors 5 %, lost create replies 10 %, records 2 reads stale), the
+    """The fault rates (API errors 5 %, lost create replies 10 %, records 2 reads stale,
+    transient delete errors 5 %: a 503 or no answer, never twice running on one Job), the
     controller restarted one tick before and one after a ``close - grace``, its clock stepped
     300 s back one tick after a later ``close - grace`` (to before it), and one job whose deletes
     are refused: its release is ``failed`` with a ``LabGpuReleaseUnconfirmed`` Event -- the only
-    alarm -- and nothing else is a violation."""
+    alarm, though transient errors hit its retries and other jobs' deletes too (R10) -- and
+    nothing else is a violation."""
     stop = SOAK_START + timedelta(hours=8, minutes=50)  # the second window's close - grace
     step_at = SOAK_START + timedelta(hours=20, minutes=50) + TICK
     faults = Faults(**FAULT_RATES, restart_at=(stop - TICK, stop + TICK),
@@ -103,6 +105,8 @@ def test_soak_with_faults(tmp_path: Path) -> None:
         (seg_name(refused, 1), UNCONFIRMED_EVENT)]
     # Every fault fired, and every lost reply was adopted: one Job per segment, none made twice.
     assert sim.restarts == 2 and sim.kube.api_errors > 100 and sim.kube.lost_replies >= 1
+    assert set(sim.kube.delete_faults) == {"unavailable", "timeout"}
+    assert sim.kube.delete_faults_unrefused >= 1  # not only on the refused job's retries
     names = [m["metadata"]["name"] for m in sim.kube.created]
     assert len(names) == len(set(names))
     # The restarts straddled a stop that really stopped a running segment.

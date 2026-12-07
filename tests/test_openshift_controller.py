@@ -381,6 +381,49 @@ def test_a_delete_that_keeps_failing_past_the_allowance_frees_a_finished_job(w: 
     assert len(w.kube.events) == 1
 
 
+def test_an_unanswered_delete_at_the_allowance_edge_confirms_once_nothing_is_left(
+    w: World,
+) -> None:
+    """A pod saving through its grace keeps the release in progress until the allowance's last
+    tick; if that tick's delete gets no answer, the alarm used to fire on a healthy stop (R10).
+    The Job is gone from this tick's listing and has no pods: nothing of it is left, so the
+    release confirms (the same evidence a refused let-go segment's retry confirms on)."""
+    submit(w.store)
+    name = w.start_running()
+    w.kube.linger(name)
+    w.tick(STOP_AT)
+    edge = CLOSE + timedelta(seconds=60)  # the allowance: min(stop + grace, close) + 60 s
+    w.tick(edge - timedelta(seconds=30))
+    assert w.rec().active_job == name and releases(w.store) == []
+    w.kube.drop_pods(name)  # the pod is gone, and with it the Job (a foreground delete)
+    w.kube.fail_delete(name, 503, "the server is currently unable to handle the request")
+    s = w.tick(edge)
+    assert releases(w.store) == [(1, "confirmed")] and w.kube.events == []
+    assert "no longer listed and has no pods" in (w.rec().gpu_release[0].detail or "")
+    assert s.released == [name]
+
+
+def test_a_single_unanswered_delete_past_the_allowance_is_retried_before_the_alarm(
+    w: World,
+) -> None:
+    """Past the allowance with its pod still there, one delete with no answer is retried before
+    it is reported; a second in a row is (the pod is still there and the API still silent)."""
+    submit(w.store)
+    name = w.start_running()
+    w.kube.linger(name)
+    w.tick(STOP_AT)
+    late = CLOSE + timedelta(minutes=2)  # past the allowance, its pod still saving
+    w.kube.fail_delete(name, 503, "the server is currently unable to handle the request")
+    w.tick(late)
+    assert releases(w.store) == [] and w.kube.events == []
+    w.tick(late + timedelta(seconds=30))
+    assert releases(w.store) == [(1, "unknown")] and len(w.kube.events) == 1
+    w.kube.delete_errors.clear()
+    w.kube.drop_pods(name)
+    s = w.tick(late + timedelta(seconds=60))
+    assert releases(w.store) == [(1, "confirmed")] and s.released == [name]
+
+
 def test_a_retry_never_downgrades_a_failed_release_or_drops_its_note(w: World) -> None:
     """A let-go segment's delete is retried every tick; a retry that gets no answer (a 5xx) says
     nothing new about a refusal, so the entry stays ``failed`` with its note, and the alarm is

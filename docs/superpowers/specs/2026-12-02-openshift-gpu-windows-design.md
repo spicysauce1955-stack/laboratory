@@ -207,12 +207,14 @@ guide, `docs/guides/openshift-backend.md`, is the reference):
   the `LabGpuReleaseUnconfirmed` Event still fires (the Job lingers, the delete is broken), and
   every tick retries the delete. A delete that gets no answer is a blip far more often than not,
   and every segment end deletes a Job, so inside the allowance it is retried with no record and no
-  alarm, as before S-1 (R10); a later no-answer never downgrades a recorded `failed` (one Event
-  per refusal, not one per flap). The release confirms in place once nothing of the Job is left:
-  a 404 with no pods, or -- since RBAC answers 403 before it looks the object up, so a delete it
-  refuses never reads that 404 -- a tick whose listing succeeded without the Job and finds no pod
-  of it. So it confirms once the TTL removes the Job, whatever the cause, and the retries (and
-  gc's 409) end with it.
+  alarm, as before S-1, and one alone past it -- it may land on the allowance's last tick, after
+  a pod saved through its grace -- is retried once more before it is reported (R10); a later
+  no-answer never downgrades a recorded `failed` (one Event per refusal, not one per flap). A
+  release confirms once nothing of the Job is left: a 404 with no pods, or -- since RBAC answers
+  403 before it looks the object up, so a delete it refuses never reads that 404 -- a tick whose
+  listing succeeded without the Job and finds no pod of it. So a let-go segment's confirms in
+  place once the TTL removes the Job, whatever the cause, and the retries (and gc's 409) end with
+  it.
 - **A segment that can never run fails** after four consecutive ticks (no node takes its labels
   or taints, a quota's hard limit or a LimitRange below its request); capacity in use waits.
 - **Cluster-specific pod needs** (Kueue labels, tolerations, priority/runtime class, the GPU

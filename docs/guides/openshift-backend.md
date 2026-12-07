@@ -500,7 +500,8 @@ got no answer for the whole release allowance) and its Job is finished with no p
 Running: nothing of it can hold a GPU then, so it stops counting and the queue moves on, instead
 of waiting for the Job's TTL (an hour after it finished). A delete that gets no answer once (a
 5xx, a timeout) is just retried the next tick, with no record and no alarm, like any release in
-progress. Its release stays `failed`/`unknown`, the detail ending `the Job is finished (<phase>)
+progress -- even on the allowance's last tick; and a delete refused or unanswered for a Job that
+is gone (not listed, no pods) confirms the release. Its release stays `failed`/`unknown`, the detail ending `the Job is finished (<phase>)
 with no pod pending or running, so its GPUs are free`, and the `LabGpuReleaseUnconfirmed` Event
 on the Job is still the alarm: the Job object lingers, the controller cannot delete it (check its
 RBAC or the admission policy). The controller retries the delete every tick and confirms the
