@@ -160,3 +160,49 @@ def test_waiting_reasons() -> None:
     assert decide(st, workers=[worker("j1")]).waiting == "worker_limit"
     assert decide(st).waiting is None
     assert decide(fresh()).waiting is None
+
+
+def test_fenced_zombie_does_not_serve_but_holds_a_limit_slot() -> None:
+    st = state({"a": 2, "b": 1}, max_workers=2)
+    ev(st, "claimed", key="a/p0", worker_id="j1", lease_id="L1")
+    ev(st, "lease_expired", key="a/p0", lease_id="L1", worker_id="j1")
+    d = decide(st, workers=[worker("j1")])
+    assert d.start_workers == 1
+    # the limit still counts the zombie: with max_workers=1 nothing starts
+    st1 = state({"a": 2, "b": 1}, max_workers=1)
+    ev(st1, "claimed", key="a/p0", worker_id="j1", lease_id="L1")
+    ev(st1, "lease_expired", key="a/p0", lease_id="L1", worker_id="j1")
+    assert decide(st1, workers=[worker("j1")]).start_workers == 0
+
+
+def test_started_fence_holder_is_cancelled_then_not_again() -> None:
+    st = state({"a": 2})
+    ev(st, "claimed", key="a/p0", worker_id="j1", lease_id="L1")
+    ev(st, "lease_expired", key="a/p0", lease_id="L1", worker_id="j1")
+    assert decide(st, workers=[worker("j1", started=True)]).cancel_workers == ["j1"]
+    d = decide(st, workers=[worker("j1", terminal=True, gone=True)])
+    assert d.cancel_workers == [] and d.clear_fences == ["a/p0"]
+
+
+def test_live_worker_fencing_a_succeeded_item_is_cancelled() -> None:
+    st = state({"a": 1})
+    ev(st, "claimed", key="a/p0", worker_id="j1", lease_id="L1")
+    ev(st, "accepted", key="a/p0", lease_id="L1")
+    ev(st, "fence_set", key="a/p0", worker_id="j1")
+    assert decide(st, workers=[worker("j1")]).cancel_workers == ["j1"]
+
+
+def test_cancel_list_is_deduplicated() -> None:
+    st = state({"a": 2})
+    ev(st, "claimed", key="a/p0", worker_id="j1", lease_id="L1")
+    ev(st, "lease_expired", key="a/p0", lease_id="L1", worker_id="j1")
+    ev(st, "cancelled", at=NOW - timedelta(seconds=200))
+    assert decide(st, workers=[worker("j1")]).cancel_workers == ["j1"]
+
+
+def test_cancelled_without_a_timestamp_cancels_unstarted_only() -> None:
+    st = state({"a": 1})
+    ev(st, "cancelled")
+    st.cancelled_at = None
+    ws = [worker("B", started=True), worker("A", started=False)]
+    assert decide(st, workers=ws).cancel_workers == ["A"]

@@ -9,7 +9,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import NamedTuple
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from lab.openshift.workload.model import (
     ItemState,
@@ -46,11 +46,11 @@ class LeaseView(NamedTuple):
 
 class WorkloadDecision(BaseModel):
     start_workers: int = 0
-    cancel_workers: list[str] = []
-    expire: list[str] = []
-    verify: list[str] = []
-    fail_unverified: list[str] = []
-    clear_fences: list[str] = []
+    cancel_workers: list[str] = Field(default_factory=list)
+    expire: list[str] = Field(default_factory=list)
+    verify: list[str] = Field(default_factory=list)
+    fail_unverified: list[str] = Field(default_factory=list)
+    clear_fences: list[str] = Field(default_factory=list)
     waiting: str | None = None
 
 
@@ -67,17 +67,22 @@ def decide_workload(state: WorkloadState, now: datetime, *, workers: list[Worker
     if state.paused or cancelled or effective_phase(state) == "finished":
         target = 0
     else:
-        target = min(spec.max_workers, running + len(free_groups))
+        target = running + len(free_groups)
     live = [w for w in workers if not w.terminal]
+    # A fence holder lost its lease but its job may still live: it holds the limit's slot yet
+    # serves nothing, and is cancelled so the job can become gone and the fence clear.
+    holders = {it.fence_worker for it in state.items.values() if it.fence_worker is not None}
+    serving = [w for w in live if w.job_id not in holders]
 
-    cancel: list[str] = []
-    if target < len(live):
-        unstarted = sorted((w for w in live if not w.started),
+    cancel = [w.job_id for w in live if w.job_id in holders]
+    if len(serving) > target:
+        unstarted = sorted((w for w in serving if not w.started),
                            key=lambda w: w.submitted_at, reverse=True)
-        cancel = [w.job_id for w in unstarted[:len(live) - target]]
+        cancel += [w.job_id for w in unstarted[:len(serving) - target]]
     if cancelled and state.cancelled_at is not None and (
             (now - state.cancelled_at).total_seconds() >= CANCEL_RUNNING_AFTER_S):
         cancel += [w.job_id for w in live if w.started and w.job_id not in cancel]
+    cancel = list(dict.fromkeys(cancel))
 
     expire: list[str] = []
     verify: list[str] = []
@@ -108,5 +113,5 @@ def decide_workload(state: WorkloadState, now: datetime, *, workers: list[Worker
             waiting = "worker_limit"
 
     return WorkloadDecision(
-        start_workers=max(0, target - len(live)), cancel_workers=cancel, expire=expire,
+        start_workers=max(0, min(spec.max_workers - len(live), target - len(serving))), cancel_workers=cancel, expire=expire,
         verify=verify, fail_unverified=fail_unverified, clear_fences=clear, waiting=waiting)
