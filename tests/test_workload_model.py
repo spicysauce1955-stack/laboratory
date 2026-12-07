@@ -167,3 +167,29 @@ def test_status_view_counts_and_progress() -> None:
     assert v["workers"] == {"limit": 2, "running": 0} and v["last_event_seq"] == 2
     m = manifest_view(st)
     assert m["complete"] is False and m["items"][0]["params"] == {"k": 1}
+
+
+def test_names_in_append_requests_are_validated() -> None:
+    ok = ParamSet(id="p", values={})
+    with pytest.raises(ValidationError):
+        AppendRequest(request_id="r1", items=[ItemsEntry(group="../x", params=["p"])])
+    with pytest.raises(ValidationError):
+        AppendRequest(request_id="r1", items=[ItemsEntry(group="a/b", params=["p"])])
+    with pytest.raises(ValidationError):
+        AppendRequest(request_id="r1", params=[ParamSet(id=".p", values={})])
+    with pytest.raises(ValidationError):
+        AppendRequest(request_id="r1", params=[ok], items=[ItemsEntry(group="g", params=["x/y"])])
+    with pytest.raises(ValidationError):
+        AppendRequest(request_id="r/1", params=[ok])
+
+
+def test_apply_fails_loud_on_a_duplicate_item() -> None:
+    st = fresh()
+    req = AppendRequest(request_id="r1", params=[ParamSet(id="p1", values={})],
+                        items=[ItemsEntry(group="g1", params=["p1"])])
+    plan = plan_append(st, req, seq=2, at=NOW)
+    apply_plan(st, plan)
+    again = plan_append(fresh(), req, seq=3, at=NOW)
+    with pytest.raises(ValueError, match="re-adds"):
+        apply(st, Event(seq=3, at=NOW, kind="appended", data=appended_data(again)))
+    assert st.last_seq == 2 and st.items["g1/p1"].added_seq == 2

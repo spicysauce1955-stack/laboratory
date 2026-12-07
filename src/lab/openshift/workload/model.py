@@ -118,6 +118,11 @@ class ParamSet(BaseModel):
     id: str
     values: dict[str, Any]
 
+    @field_validator("id")
+    @classmethod
+    def _id(cls, v: str) -> str:
+        return check_name(v, "param id")
+
     def values_digest(self) -> str:
         return sha256_hex(canonical_json(self.values))
 
@@ -125,6 +130,18 @@ class ParamSet(BaseModel):
 class ItemsEntry(BaseModel):
     group: str
     params: list[str]
+
+    @field_validator("group")
+    @classmethod
+    def _group(cls, v: str) -> str:
+        return check_name(v, "group")
+
+    @field_validator("params")
+    @classmethod
+    def _params(cls, v: list[str]) -> list[str]:
+        for pid in v:
+            check_name(pid, "param id")
+        return v
 
     @model_validator(mode="after")
     def _check(self) -> ItemsEntry:
@@ -139,6 +156,11 @@ class AppendRequest(BaseModel):
     request_id: str
     params: list[ParamSet] = []
     items: list[ItemsEntry] = []
+
+    @field_validator("request_id")
+    @classmethod
+    def _rid(cls, v: str) -> str:
+        return check_name(v, "request_id")
 
     @model_validator(mode="after")
     def _check(self) -> AppendRequest:
@@ -286,12 +308,19 @@ def apply(state: WorkloadState, ev: Event) -> None:
     if ev.seq != state.last_seq + 1:
         raise ValueError(f"event seq {ev.seq} does not follow {state.last_seq}")
     if ev.kind == "appended":
-        state.params.update(ev.data.get("params", {}))
-        for group, pid in ev.data.get("items", []):
-            state.groups.setdefault(group, ev.seq)
-            key = item_key(group, pid)
-            state.items[key] = Item(key=key, group=group, param_id=pid, added_seq=ev.seq)
         receipt = Receipt.model_validate(ev.data["receipt"])
+        pairs = [(str(g), str(p)) for g, p in ev.data.get("items", [])]
+        keys = [item_key(g, p) for g, p in pairs]
+        dup = next((k for k in keys if k in state.items), None)
+        if dup is None and len(set(keys)) != len(keys):
+            dup = next(k for k in keys if keys.count(k) > 1)
+        if dup is not None:
+            raise ValueError(f"appended event {ev.seq} re-adds item {dup!r} "
+                             "(duplicated or corrupt ledger)")
+        state.params.update(ev.data.get("params", {}))
+        for (group, pid), key in zip(pairs, keys, strict=True):
+            state.groups.setdefault(group, ev.seq)
+            state.items[key] = Item(key=key, group=group, param_id=pid, added_seq=ev.seq)
         state.requests[receipt.request_id] = receipt
     elif ev.kind == "sealed":
         state.phase = WorkloadPhase.sealed
