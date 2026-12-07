@@ -891,6 +891,135 @@ def build_server(lab: Lab) -> FastMCP:
         found = _exclude_self(events.read(since=since, project=project))
         return events.report_dict(found, since=cutoff)
 
+    # ------------------------------------------------------------ workloads (OpenShift)
+
+    def _workloads() -> Any:
+        try:
+            return _lab("openshift").workloads
+        except LabError as e:
+            raise ToolError(str(e)) from e
+
+    def _wl(fn: Any) -> Any:
+        try:
+            return fn()
+        except LabError as e:
+            raise ToolError(str(e)) from e
+
+    @mcp.tool
+    def workload_create(
+        command: str,
+        max_workers: int,
+        accelerators: str | None = None,
+        cpus: int | None = None,
+        memory: str | None = None,
+        mount: list[str] | None = None,
+        secret_env: list[str] | None = None,
+        max_attempts: int = 3,
+        name: str | None = None,
+        request_id: str | None = None,
+        allow_dirty: bool = True,
+        preflight: bool = True,
+    ) -> dict[str, Any]:
+        """Create a workload on the OpenShift backend: one ID for a growing set of work items that all run `command` (execution lands in a later release); returns {workload_id, replayed, context, namespace}. Add items with workload_append. max_workers bounds items running at once; max_attempts (default 3) is per item. accelerators (e.g. 'H100:1') is optional (CPU-only without it); mount ['pvc:/abs/path[:ro]'] and secret_env (Secret names, never values) work as in submit. request_id makes a retried create return the same workload. allow_dirty=False refuses a dirty tree (default snapshots the diff, FR-B1); preflight=False skips the pre-launch checks."""
+        try:
+            _, resources = resolve_backend_profile("openshift", ResourceRequest(
+                cpus=cpus, memory=memory, accelerators=accelerators,
+                openshift=openshift_request(mount, secret_env, None)))
+        except LabError as e:
+            raise ToolError(str(e)) from e
+        wl = _workloads()
+        out: dict[str, Any] = _wl(lambda: wl.create(
+            command=command, resources=resources, max_workers=max_workers,
+            max_attempts=max_attempts, name=name, request_id=request_id,
+            allow_dirty=allow_dirty, preflight=preflight))
+        return out
+
+    @mcp.tool
+    def workload_append(
+        workload_id: str, request: dict[str, Any], request_id: str | None = None
+    ) -> dict[str, Any]:
+        """Append params and items to a workload. request is {request_id, params: [{id, values}], items: [{group, params: [param ids]}]}; request_id (optional) fills the request's own or must equal it. Replay-safe: resending the same request (same request_id) returns the stored receipt with replayed=true and adds nothing, so retry freely after a lost reply."""
+        body = dict(request)
+        if request_id is not None:
+            if body.get("request_id") not in (None, request_id):
+                raise ToolError(
+                    f"request_id {request_id!r} differs from the request's {body['request_id']!r}")
+            body["request_id"] = request_id
+        wl = _workloads()
+        out: dict[str, Any] = _wl(lambda: wl.append(workload_id, body))
+        return out
+
+    @mcp.tool
+    def workload_status(workload_id: str) -> dict[str, Any]:
+        """Progress, per-state item counts and spend of one workload."""
+        wl = _workloads()
+        out: dict[str, Any] = _wl(lambda: wl.status(workload_id))
+        return out
+
+    @mcp.tool
+    def workload_items(
+        workload_id: str,
+        state: str | None = None,
+        group: str | None = None,
+        limit: int | None = None,
+        cursor: str | None = None,
+    ) -> dict[str, Any]:
+        """One page of a workload's items, optionally only one state or group; pass the returned next cursor back as cursor for the next page."""
+        wl = _workloads()
+        out: dict[str, Any] = _wl(lambda: wl.items(
+            workload_id, states=[state] if state else None, group=group, limit=limit,
+            cursor=cursor))
+        return out
+
+    @mcp.tool
+    def workload_manifest(workload_id: str) -> dict[str, Any]:
+        """The workload's provenance manifest."""
+        wl = _workloads()
+        out: dict[str, Any] = _wl(lambda: wl.manifest(workload_id))
+        return out
+
+    @mcp.tool
+    def workload_seal(workload_id: str) -> dict[str, Any]:
+        """Declare the workload complete: no more appends are accepted."""
+        wl = _workloads()
+        out: dict[str, Any] = _wl(lambda: wl.seal(workload_id))
+        return out
+
+    @mcp.tool
+    def workload_list() -> list[dict[str, Any]]:
+        """Every workload on the cluster (local=true marks ones this machine created)."""
+        wl = _workloads()
+        out: list[dict[str, Any]] = _wl(lambda: wl.list_workloads())
+        return out
+
+    @mcp.tool
+    def workload_wait(
+        workload_id: str,
+        until: str,
+        timeout: str | None = None,
+        poll: str = "30s",
+    ) -> dict[str, Any]:
+        """Block until the workload is 'caught-up' (everything appended so far is done) or 'finished' (sealed and done); a cancelled workload also ends the wait. timeout is '10m'/'2h' (an MCP call cannot be backgrounded, so an unset timeout is bounded at 10 minutes); poll floors at 30s. Returns the status; on timeout the last status with timed_out=true."""
+        from lab.workloads import WaitTimeout
+
+        if until not in ("caught-up", "finished"):
+            raise ToolError(f"until must be caught-up or finished (got {until!r})")
+        try:
+            timeout_s = parse_duration(timeout)
+            poll_s = parse_duration(poll)
+        except ValueError as e:
+            raise ToolError(f"bad duration: {e}") from e
+        wl = _workloads()
+        target: Any = until.replace("-", "_")
+        try:
+            out: dict[str, Any] = wl.wait(
+                workload_id, until=target, timeout_s=timeout_s or 600.0, poll_s=poll_s or 30.0)
+            return out
+        except WaitTimeout as e:
+            return {**e.status, "timed_out": True}
+        except LabError as e:
+            raise ToolError(str(e)) from e
+
     return mcp
 
 

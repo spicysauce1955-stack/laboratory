@@ -66,7 +66,10 @@ RING = 200
 #: over those same five days they were 33 and 5 calls against 98,654 ``status`` — no volume to win,
 #: and a burst of investigative reads should leave its own trail rather than silently record
 #: nothing.
-_READ_ONLY_ACTIONS = frozenset({"status", "list", "logs", "metrics", "queue list", "queue show"})
+_READ_ONLY_ACTIONS = frozenset({
+    "status", "list", "logs", "metrics", "queue list", "queue show",
+    "workload status", "workload items", "workload manifest", "workload list",
+})
 _current: ContextVar["Call | None"] = ContextVar("lab_events_current", default=None)
 _seq = 0
 _session: str | None = None

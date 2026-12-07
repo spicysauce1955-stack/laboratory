@@ -4,6 +4,11 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning is 
 breaks the surface in [`docs/COMPATIBILITY.md`](docs/COMPATIBILITY.md); MINOR may, and says so
 with a **BREAKING** entry and an upgrade note.
 
+## Unreleased
+
+- **Workloads (OpenShift):** `lab workload create/append/status/items/manifest/seal/list/wait` — one
+  ID for a growing set of work items, replay-safe appends; execution lands in the next change.
+
 ## v0.14.0 — 2026-12-07
 
 ### BREAKING (additive state) — read before upgrading

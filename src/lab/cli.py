@@ -2466,6 +2466,163 @@ def openshift_gc(
         _fail(5, f"{len(report['failed'])} job(s) could not be deleted")
 
 
+workload_app = typer.Typer(
+    help="Growing, tracked sets of work items on OpenShift.", no_args_is_help=True
+)
+app.add_typer(workload_app, name="workload")
+
+
+def _workload_lab() -> Lab:
+    return _lab("openshift")
+
+
+def _workload_call(fn: Any) -> Any:
+    """Run a library call; a ``LabError`` (a 409 conflict, an unknown workload) is an
+    ``{"error": ...}`` on stdout and exit 1, like every other command."""
+    try:
+        return fn()
+    except LabError as e:
+        _emit({"error": str(e)})
+        _fail(1, e)
+
+
+@workload_app.command(name="create")
+def workload_create(
+    command: str = typer.Option(..., "--command", "-c", help="entrypoint every item runs"),
+    max_workers: int = typer.Option(..., "--max-workers", help="most items running at once"),
+    accelerators: str | None = typer.Option(None, "--accelerators", help="e.g. H100:1 (default: CPU-only)"),
+    cpus: int | None = typer.Option(None),
+    memory: str | None = typer.Option(None, help="e.g. 8 or 8+ (GB)"),
+    mount: list[str] = typer.Option(None, "--mount", help="mount an existing PVC, PVC:/abs/path[:ro] (repeatable)"),
+    secret_env: list[str] = typer.Option(None, "--secret-env", help="expose a Secret's keys as env vars, by Secret NAME (repeatable)"),
+    max_attempts: int = typer.Option(3, "--max-attempts", help="attempts per item before it fails"),
+    name: str | None = typer.Option(None, help="a label for the workload"),
+    request_id: str | None = typer.Option(None, "--request-id", help="makes a retried create return the same workload"),
+    no_dirty: bool = typer.Option(False, "--no-dirty", help="refuse to create from a dirty working tree (default: snapshot the diff, FR-B1)"),
+    no_preflight: bool = typer.Option(False, "--no-preflight", help="skip the pre-launch checks (see `lab doctor`)"),
+) -> None:
+    """Create a workload; prints {workload_id, replayed, context, namespace}. Add items with `append`."""
+    resources = ResourceRequest(
+        cpus=cpus, memory=memory, accelerators=accelerators,
+        openshift=openshift_request(mount, secret_env, None),
+    )
+    try:
+        _, resources = resolve_backend_profile("openshift", resources)
+    except LabError as e:
+        _emit({"error": str(e)})
+        _fail(1, e)
+    lab = _workload_lab()
+    _emit(_workload_call(lambda: lab.workloads.create(
+        command=command, resources=resources, max_workers=max_workers,
+        max_attempts=max_attempts, name=name, request_id=request_id,
+        allow_dirty=not no_dirty, preflight=not no_preflight)))
+
+
+@workload_app.command(name="append")
+def workload_append(
+    workload_id: str = typer.Argument(..., metavar="WORKLOAD_ID", help="the workload to add items to"),
+    file: Path = typer.Option(..., "--file", help="JSON append request: {request_id, params, items}"),
+    request_id: str | None = typer.Option(None, "--request-id", help="fills the file's request_id, or must equal it"),
+) -> None:
+    """Append params and items. Replay-safe: resending the same request returns its receipt."""
+    try:
+        body = json.loads(file.read_text())
+    except (OSError, ValueError) as e:
+        _emit({"error": f"cannot read request file {file}: {e}"})
+        _fail(2, e)
+    if not isinstance(body, dict):
+        _emit({"error": f"{file} must hold a JSON object"})
+        _fail(2, "request file is not an object")
+    if request_id is not None:
+        if body.get("request_id") not in (None, request_id):
+            msg = f"--request-id {request_id!r} differs from the file's {body['request_id']!r}"
+            _emit({"error": msg})
+            _fail(2, msg)
+        body["request_id"] = request_id
+    lab = _workload_lab()
+    _emit(_workload_call(lambda: lab.workloads.append(workload_id, body)))
+
+
+@workload_app.command(name="status")
+def workload_status(
+    workload_id: str = typer.Argument(..., metavar="WORKLOAD_ID"),
+) -> None:
+    """Progress, item counts and spend of one workload."""
+    lab = _workload_lab()
+    _emit(_workload_call(lambda: lab.workloads.status(workload_id)))
+
+
+@workload_app.command(name="items")
+def workload_items(
+    workload_id: str = typer.Argument(..., metavar="WORKLOAD_ID"),
+    state: str | None = typer.Option(None, "--state", help="only items in this state"),
+    group: str | None = typer.Option(None, "--group", help="only items of this group"),
+    limit: int | None = typer.Option(None, "--limit", help="page size"),
+    cursor: str | None = typer.Option(None, "--cursor", help="the previous page's next cursor"),
+) -> None:
+    """One page of a workload's items."""
+    lab = _workload_lab()
+    _emit(_workload_call(lambda: lab.workloads.items(
+        workload_id, states=[state] if state else None, group=group, limit=limit,
+        cursor=cursor)))
+
+
+@workload_app.command(name="manifest")
+def workload_manifest(
+    workload_id: str = typer.Argument(..., metavar="WORKLOAD_ID"),
+) -> None:
+    """The workload's provenance manifest."""
+    lab = _workload_lab()
+    _emit(_workload_call(lambda: lab.workloads.manifest(workload_id)))
+
+
+@workload_app.command(name="seal")
+def workload_seal(
+    workload_id: str = typer.Argument(..., metavar="WORKLOAD_ID"),
+) -> None:
+    """Declare the workload complete: no more appends."""
+    lab = _workload_lab()
+    _emit(_workload_call(lambda: lab.workloads.seal(workload_id)))
+
+
+@workload_app.command(name="list")
+def workload_list() -> None:
+    """Every workload on the cluster."""
+    lab = _workload_lab()
+    _emit(_workload_call(lambda: lab.workloads.list_workloads()))
+
+
+@workload_app.command(name="wait")
+def workload_wait(
+    workload_id: str = typer.Argument(..., metavar="WORKLOAD_ID"),
+    until: str = typer.Option(..., "--until", help="caught-up | finished (a cancelled workload also ends the wait)"),
+    timeout: str | None = typer.Option(None, help="give up after this long, e.g. 30m (default: no limit)"),
+    poll: str = typer.Option("30s", help="seconds between reads, e.g. 30s (floor 30s)"),
+) -> None:
+    """Block until the workload is caught up (or finished). Exit 0 reached, 1 on --timeout
+    (the last status is printed), 2 bad args."""
+    if until not in ("caught-up", "finished"):
+        raise typer.BadParameter(f"--until must be caught-up or finished (got {until!r})")
+    try:
+        timeout_s = parse_duration(timeout)
+        poll_s = parse_duration(poll)
+    except ValueError as e:
+        raise typer.BadParameter(f"bad duration: {e}") from e
+    from lab.workloads import WaitTimeout
+
+    lab = _workload_lab()
+    target: Any = until.replace("-", "_")
+    try:
+        _emit(lab.workloads.wait(workload_id, until=target, timeout_s=timeout_s,
+                                 poll_s=poll_s or 30.0))
+    except WaitTimeout as e:
+        _emit(e.status)
+        _fail(1, e)
+    except LabError as e:
+        _emit({"error": str(e)})
+        _fail(1, e)
+
+
 def main(argv: list[str] | None = None) -> None:
     """Console entry point.
 

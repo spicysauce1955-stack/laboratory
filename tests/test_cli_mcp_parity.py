@@ -52,6 +52,14 @@ PAIRS: dict[str, str] = {
     "queue_pause": "queue pause",
     "history": "history",
     "report": "report",
+    "workload_create": "workload create",
+    "workload_append": "workload append",
+    "workload_status": "workload status",
+    "workload_items": "workload items",
+    "workload_manifest": "workload manifest",
+    "workload_seal": "workload seal",
+    "workload_list": "workload list",
+    "workload_wait": "workload wait",
 }
 
 # CLI commands with no MCP tool, and why.
@@ -96,6 +104,8 @@ RENAMES: dict[tuple[str, str], tuple[str, bool]] = {
     ("export", "job_or_sweep_id"): ("target_id", False),
     ("export", "include_logs"): ("logs", False),
     ("metrics", "names"): ("name", False),
+    ("workload_create", "allow_dirty"): ("no_dirty", True),
+    ("workload_create", "preflight"): ("no_preflight", True),
 }
 
 # Parameters only one surface has, and why.
@@ -109,10 +119,17 @@ CLI_ONLY_PARAMS: dict[str, dict[str, str]] = {
         "human at a terminal, or an explicit --yes typed by one",
         "yes": "see `apply`",
     },
+    "workload_append": {
+        "file": "the MCP tool takes the request object itself (`request`); the CLI reads it "
+        "from a file",
+    },
     "report": {"out": "writes a file; the MCP tool returns the markdown in its payload"},
     "doctor": {"as_json": "presentation only: the MCP tool always returns the structured form"},
 }
 MCP_ONLY_PARAMS: dict[str, dict[str, str]] = {
+    "workload_append": {
+        "request": "the request object itself; the CLI reads the same JSON from `--file`",
+    },
     "queue_pause": {"paused": "one tool with a switch; the CLI spells it `queue pause`/`resume`"},
 }
 

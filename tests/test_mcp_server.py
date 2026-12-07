@@ -52,6 +52,14 @@ def test_tools_registered(tmp_path: Path):
         "sweep_retry",
         "sweep_status",
         "wait",
+        "workload_append",
+        "workload_create",
+        "workload_items",
+        "workload_list",
+        "workload_manifest",
+        "workload_seal",
+        "workload_status",
+        "workload_wait",
     ]
 
 
