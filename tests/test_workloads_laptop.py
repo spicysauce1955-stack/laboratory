@@ -13,7 +13,14 @@ from core_fixtures import git, make_repo
 from lab.backends.openshift import OpenShiftBackend
 from lab.core import LabError
 from lab.models import OpenShiftRequest, ResourceRequest
-from lab.openshift.client import ControllerError, ControllerUnavailable
+from lab.openshift import client as ocp_client
+from lab.openshift.client import (
+    ControllerUnavailable,
+    OcpAuthError,
+    OcpContextError,
+    WorkloadBroken,
+)
+from lab.openshift.workload import routes
 from lab.openshift.workload.model import WorkloadSpec
 from lab.openshift.workload.service import (
     ITEMS_PAGE_DEFAULT,
@@ -37,10 +44,13 @@ class ServiceClient:
         self.calls: list[str] = []
 
     def _wrap(self, fn: Any, *a: Any, **kw: Any) -> Any:
+        """A refusal as the real client sees it: the server's error body through the client's
+        own mapping (>= 500 is ControllerUnavailable, a broken workload WorkloadBroken)."""
         try:
             return fn(*a, **kw)
         except WorkloadError as e:
-            raise ControllerError(e.status, e.message) from None
+            raise ocp_client._error_from(e.status, json.dumps(routes.error_body(e)), "",
+                                         "the fake", needs="test") from None
 
     def workload_upload_bundle(self, wid: str, data: bytes) -> None:
         self.calls.append("bundle")
@@ -343,3 +353,53 @@ def test_manifest_walk_refuses_a_cursor_that_does_not_advance(
     env.fake.workload_manifest = stuck  # type: ignore[method-assign]
     with pytest.raises(LabError, match="cursor"):
         w.manifest(wid)
+
+
+def test_wait_ends_at_once_on_a_broken_workload(env: Env) -> None:
+    """I-3: the controller's 503 for a workload it cannot load is final news, not an outage:
+    an untimed wait used to poll it forever."""
+    w = env.make()
+    wid = w.create(command="x", resources=RES, max_workers=1)["workload_id"]
+    env.fake.service._mark_broken(wid, "ledger.jsonl line 7 is unreadable")
+    with pytest.raises(WorkloadBroken, match="line 7 is unreadable") as ei:
+        w.wait(wid, until="finished")
+    assert isinstance(ei.value, LabError) and not isinstance(ei.value, ControllerUnavailable)
+    assert env.sleeps == []
+
+
+def test_wait_rides_out_an_expired_login(env: Env, monkeypatch: pytest.MonkeyPatch,
+                                         capsys: pytest.CaptureFixture[str]) -> None:
+    """I-3: an `oc login` expiring mid-wait (workloads run for days) is "no news yet": one
+    warning per distinct message, the cached clients dropped so a fresh login is picked up."""
+    built: list[int] = []
+    real = env.backend._factory
+
+    def factory() -> Any:
+        built.append(1)
+        return real() if real is not None else None
+
+    env.backend._factory = factory
+    forgotten: list[int] = []
+    monkeypatch.setattr(ocp_client, "forget_token", lambda: forgotten.append(1))
+    w = env.make()
+    wid = "w-20260101-000000-abcdef"
+    env.fake.script = [OcpAuthError("the cluster refused it (HTTP 401)"),
+                       OcpAuthError("the cluster refused it (HTTP 401)"), _st("caught_up")]
+    assert w.wait(wid, until="caught_up")["progress"] == "caught_up"
+    err = capsys.readouterr()
+    assert err.out == "" and err.err.count("\n") == 1 and "HTTP 401" in err.err
+    assert len(built) == 3 and len(forgotten) == 2  # rebuilt after each refusal
+    # a context that no longer reaches the cluster is the same; a new message warns again
+    env.fake.script = [OcpContextError("context ctx-a is gone"), OcpAuthError("other"),
+                       OcpAuthError("other"), _st("finished")]
+    assert w.wait(wid, until="finished")["progress"] == "finished"
+    err = capsys.readouterr()
+    assert err.err.count("\n") == 2 and "ctx-a is gone" in err.err and "other" in err.err
+
+
+def test_wait_warns_once_while_the_controller_stays_down(
+        env: Env, capsys: pytest.CaptureFixture[str]) -> None:
+    w = env.make()
+    env.fake.script = [ControllerUnavailable("down")] * 5 + [_st("finished")]
+    assert w.wait("w-20260101-000000-abcdef", until="finished")["progress"] == "finished"
+    assert capsys.readouterr().err.count("\n") == 1

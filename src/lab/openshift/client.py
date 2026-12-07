@@ -23,6 +23,8 @@ same over either transport:
   Service or a Ready pod does not exist, a tunnel would not open or broke, or there was no answer
   at all. Status falls back to the recorded state.
 * :class:`ControllerError` -- the controller answered with any other error (``status`` set).
+  :class:`WorkloadBroken` is the one 503 that is the controller's answer, not an outage: a
+  workload it cannot load (``"broken": true`` in the body). Waiting does not help.
 
 Anything else -- an exception that is neither an API answer nor the network's (a bug, an
 incompatible ``kubernetes``) -- is a plain :class:`~lab.core.LabError` naming what failed: never
@@ -175,6 +177,11 @@ class ControllerError(LabError):
         self.status = status
 
 
+class WorkloadBroken(ControllerError):
+    """The controller cannot load the workload (its 503 says ``"broken": true``): final news,
+    not an outage -- unlike :class:`ControllerUnavailable`, waiting does not help (I-3)."""
+
+
 class CancelResult(NamedTuple):
     outcome: ReleaseOutcome
     detail: str
@@ -302,6 +309,8 @@ def _error_from(status: int, raw_body: Any, reason: str, what: str, *, needs: st
         )
     if status == 429:  # the API server throttling us: come back later, nothing is wrong
         return ControllerUnavailable(f"the cluster is throttling requests ({what}: HTTP 429)")
+    if status >= 500 and isinstance(body, dict) and body.get("broken") is True:
+        return WorkloadBroken(status, f"{what}: {message}")  # deliberate: no retry helps
     if status >= 500:  # the proxy's 502/503/504, or the controller's own 500
         down = ControllerUnavailable(
             f"the lab controller is unavailable ({what}: HTTP {status} {message})"

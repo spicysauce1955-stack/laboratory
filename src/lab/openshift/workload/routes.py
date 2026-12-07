@@ -31,6 +31,12 @@ class _AppendBody(BaseModel):
     digest: str | None = None
 
 
+def error_body(e: WorkloadError) -> dict[str, Any]:
+    """The JSON a refusal is answered with: ``{"error": ...}``, plus ``"broken": true`` for a
+    workload the controller cannot load, so a client can tell that 503 from an outage."""
+    return {"error": e.message, **({"broken": True} if e.broken else {})}
+
+
 def _invalid(what: str, e: ValidationError) -> WorkloadError:
     msg = "; ".join(f"{'.'.join(map(str, x['loc']))}: {x['msg']}" for x in e.errors())
     return WorkloadError(400, f"invalid {what}: {msg}")
@@ -125,4 +131,4 @@ def handle(
         raise WorkloadError(404, "no such route")
 
 
-__all__ = ["MAX_APPEND_BYTES", "handle"]
+__all__ = ["MAX_APPEND_BYTES", "error_body", "handle"]

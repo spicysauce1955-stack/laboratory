@@ -188,3 +188,18 @@ def test_manifest_pages_over_http(rig: Rig) -> None:
     rest = rig.req("GET", f"{base}/manifest?limit=2&cursor=2").json()
     assert [i["key"] for i in rest["items"]] == ["g1/p3"] and rest["next_cursor"] is None
     assert rig.req("GET", f"{base}/manifest?limit=x").status == 400
+
+
+def test_a_broken_workload_is_marked_in_the_503(tmp_path: Path) -> None:
+    """I-3: the 503 for a workload the controller cannot load says so (``broken``), so a client
+    can tell it from an outage."""
+    svc = WorkloadService(tmp_path, now=lambda: datetime(2026, 12, 7, 12, 0, tzinfo=UTC))
+    svc.put_bundle(WID, [b"b"])
+    svc.create(spec())
+    svc._mark_broken(WID, "ledger.jsonl line 2 is unreadable")
+    for r in serve(tmp_path, svc):
+        got = r.req("GET", f"/v1/workloads/{WID}")
+        assert got.status == 503
+        body = got.json()
+        assert body["broken"] is True and "line 2 is unreadable" in body["error"]
+        assert "broken" not in r.req("GET", "/v1/workloads/w-20261207-120009-aaaaaa").json()

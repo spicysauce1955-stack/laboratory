@@ -91,3 +91,25 @@ def test_a_refusal_is_a_controller_error(client: ControllerClient) -> None:
     with pytest.raises(ControllerError) as ei:
         client.workload_status(WID)
     assert ei.value.status == 404
+
+
+def test_a_broken_workload_is_its_own_error(tmp_path: Path) -> None:
+    from lab.openshift.client import ControllerUnavailable, WorkloadBroken
+
+    svc = WorkloadService(tmp_path, now=lambda: datetime(2026, 12, 7, 12, 0, tzinfo=UTC))
+    srv = make_server(VolumeStore(tmp_path), token=TOKEN, schedule_reader=sched, port=0,
+                      host="127.0.0.1", last_tick_reader=lambda: NOW, now=lambda: NOW,
+                      workloads=svc)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        cl = ControllerClient(None, "ns", TOKEN, transport=HttpTransport(srv.server_address[1]))
+        cl.workload_upload_bundle(WID, b"code")
+        cl.workload_create(spec())
+        svc._mark_broken(WID, "event 3 could not be applied")
+        with pytest.raises(WorkloadBroken, match="event 3 could not be applied") as ei:
+            cl.workload_status(WID)
+        assert isinstance(ei.value, ControllerError) and ei.value.status == 503
+        assert not isinstance(ei.value, ControllerUnavailable)
+    finally:
+        srv.shutdown()
+        srv.server_close()

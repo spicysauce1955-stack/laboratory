@@ -42,10 +42,14 @@ ITEMS_PAGE_DEFAULT = 500
 
 
 class WorkloadError(Exception):
-    def __init__(self, status: int, message: str) -> None:
+    """A refusal: ``status`` is the HTTP status. ``broken`` marks the 503 for a workload the
+    controller cannot load -- final news, not an outage (a client must not wait it out)."""
+
+    def __init__(self, status: int, message: str, *, broken: bool = False) -> None:
         super().__init__(message)
         self.status = status
         self.message = message
+        self.broken = broken
 
 
 class _Entry:
@@ -117,7 +121,7 @@ class WorkloadService:
             reason = self.broken.get(wid)
             entry = self._entries.get(wid)
         if reason is not None:
-            raise WorkloadError(503, f"workload {wid} cannot be loaded: {reason}")
+            raise WorkloadError(503, f"workload {wid} cannot be loaded: {reason}", broken=True)
         if entry is None:
             raise WorkloadError(404, "no such workload")
         return entry
@@ -125,7 +129,7 @@ class WorkloadService:
     def _mark_broken(self, wid: str, reason: str) -> WorkloadError:
         with self._reg:
             self.broken[wid] = reason
-        return WorkloadError(503, f"workload {wid} cannot be loaded: {reason}")
+        return WorkloadError(503, f"workload {wid} cannot be loaded: {reason}", broken=True)
 
     def _commit(self, wid: str, entry: _Entry, ev: Event) -> None:
         """Durable first, then in memory. Caller holds the workload's lock."""
@@ -179,7 +183,8 @@ class WorkloadService:
         digest = spec.digest()
         with self._reg:
             if wid in self.broken:
-                raise WorkloadError(503, f"workload {wid} cannot be loaded: {self.broken[wid]}")
+                raise WorkloadError(503, f"workload {wid} cannot be loaded: {self.broken[wid]}",
+                                    broken=True)
             existing = self._entries.get(wid)
             if existing is not None:
                 if existing.state.spec.digest() != digest:

@@ -193,10 +193,14 @@ def _index_verdict(status: int) -> tuple[bool, bool, str]:
 
 
 class _Refuse(Exception):
-    def __init__(self, status: int, message: str) -> None:
+    """A refusal; ``body`` (when given) is the whole JSON answer, else ``{"error": message}``."""
+
+    def __init__(self, status: int, message: str, *,
+                 body: dict[str, Any] | None = None) -> None:
         super().__init__(message)
         self.status = status
         self.message = message
+        self.body = body
 
 
 def _confined(job_dir: Path, rel: str) -> Path:
@@ -360,7 +364,12 @@ def make_server(
                     return
                 routes(path.split("/")[1:] if path.startswith("/") else [], query)
             except _Refuse as r:
-                self._error(r.status, r.message, close=self.command in ("PUT", "POST"))
+                if r.body is not None:
+                    if self.command in ("PUT", "POST"):
+                        self.close_connection = True
+                    self._json(r.status, r.body)
+                else:
+                    self._error(r.status, r.message, close=self.command in ("PUT", "POST"))
             except BrokenPipeError:
                 self.close_connection = True
             except (TimeoutError, ConnectionError):
@@ -439,7 +448,7 @@ def make_server(
                     chunks=lambda limit: self._chunks(self._length(limit), limit),
                     respond=respond)
             except WorkloadError as e:
-                raise _Refuse(e.status, e.message) from None
+                raise _Refuse(e.status, e.message, body=workload_routes.error_body(e)) from None
 
         def _post(self, parts: list[str], query: dict[str, list[str]]) -> None:
             if parts[:2] == ["v1", "workloads"]:

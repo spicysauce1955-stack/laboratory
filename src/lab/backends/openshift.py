@@ -411,10 +411,15 @@ class OpenShiftBackend:
         try:
             return call(self._ctl() if job_id is None else self._job_ctl(job_id))
         except OcpAuthError:
-            self._client = None
-            self._job_clients.clear()
-            ocp_client.forget_token()
+            self.drop_clients()
             raise
+
+    def drop_clients(self) -> None:
+        """Forget every cached client and controller token: the next call re-reads the
+        kubeconfig, so a fresh ``oc login`` (or a repaired context) is picked up."""
+        self._client = None
+        self._job_clients.clear()
+        ocp_client.forget_token()
 
     def _cancel_on_cluster(self, job_id: str, target: JobTarget | None) -> CancelResult:
         if target is None:

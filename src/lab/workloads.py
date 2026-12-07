@@ -19,12 +19,19 @@ from typing import TYPE_CHECKING, Any, Literal
 from pydantic import BaseModel, ValidationError
 
 import lab
+from lab import events
 from lab._util import atomic_write_text, now
 from lab.core import LabError, openshift_request, resolve_backend_profile
 from lab.manifest import capture_diff, current_commit, is_dirty, uv_lock_sha256
 from lab.models import CodeRef, ResourceRequest
 from lab.openshift import client as ocp_client
-from lab.openshift.client import ControllerClient, ControllerUnavailable, JobTarget
+from lab.openshift.client import (
+    ControllerClient,
+    ControllerUnavailable,
+    JobTarget,
+    OcpAuthError,
+    OcpContextError,
+)
 from lab.openshift.workload.model import (
     AppendRequest,
     WorkloadSpec,
@@ -135,6 +142,12 @@ class Workloads:
             client = self.backend._ctl()
         self._clients[wid] = client
         return client
+
+    def drop_clients(self, wid: str) -> None:
+        """Forget ``wid``'s cached client and the backend's (and the controller tokens): the
+        next call rebuilds them from the kubeconfig as it is now."""
+        self._clients.pop(wid, None)
+        self.backend.drop_clients()
 
     def _write_pointer(self, wid: str, client: ControllerClient, name: str | None,
                        created_at: datetime) -> None:
@@ -309,12 +322,29 @@ class Workloads:
             "finished", "cancelled"}
         deadline = None if timeout_s is None else self._clock() + timeout_s
         last: dict[str, Any] = {}
+        warned: set[str] = set()
+
+        def warn(line: str) -> None:  # once per distinct message, never once per poll
+            if line not in warned:
+                warned.add(line)
+                print(line, file=sys.stderr)  # stdout carries only JSON
+
         while True:
+            # A broken workload (WorkloadBroken) and any other refusal end the wait at once:
+            # they are the controller's answer, and polling would only repeat it (I-3).
             try:
                 last = self.status(wid)
             except ControllerUnavailable as e:
-                print(f"[lab] {wid}: controller unavailable, still waiting ({e})",
-                      file=sys.stderr)
+                warn(f"[lab] {wid}: controller unavailable, still waiting ({e})")
+            except (OcpAuthError, OcpContextError) as e:
+                # An `oc login` expiring mid-wait -- workloads run for days -- or a kubeconfig
+                # that no longer reaches the cluster is "no news yet", as in `lab wait` (final2
+                # M3): drop the cached clients so the next poll sees a fresh login.
+                events.note("workload_wait.openshift_auth" if isinstance(e, OcpAuthError)
+                            else "workload_wait.openshift_context", workload_id=wid, error=str(e))
+                self.drop_clients(wid)
+                warn(f"[lab] {wid}: {e} — still waiting; its status is read again on the next "
+                     "poll (the caller's --timeout is the bound)")
             else:
                 if last.get("progress") in accepted:
                     return last
