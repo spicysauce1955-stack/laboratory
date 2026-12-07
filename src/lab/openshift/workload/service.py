@@ -539,8 +539,9 @@ class WorkloadService:
         only from the item's ACCEPTED attempt -- ``<n>`` is its ``accepted_attempt``, never an
         attempt whose outcome merely says so (P2-R11) -- and only as a regular file whose
         resolved path stays inside that ``committed/`` (no ``..``, no absolute path, no link out
-        of it, and ``committed/`` itself no link). Anything else is the same 404, which never
-        says which rule refused it. The caller streams the file; nothing is read here."""
+        of it, and no link from the workload's folder down to ``committed/`` itself). Anything
+        else is the same 404, which never says which rule refused it. The caller streams the
+        file; nothing is read here."""
         parts = rel.split("/")
         if ("\x00" in rel or len(parts) < 6 or any(p in ("", ".", "..") for p in parts)
                 or parts[0] != "items" or parts[2] != "attempts"
@@ -561,14 +562,16 @@ class WorkloadService:
         wdir = self.dir / wid
         committed = results.attempt_dir(wdir, found, n) / results.COMMITTED
         try:
-            linked = not stat.S_ISDIR(os.lstat(committed).st_mode)  # a link is never followed
+            # Resolved, ``committed/`` must be exactly where it is named: a link anywhere from
+            # the workload's folder down (``items/``, the item, the attempt, ``committed/``)
+            # could serve another attempt's files under the accepted one's URL.
             base = committed.resolve(strict=True)
+            exact = base == results.attempt_dir(wdir.resolve(), found, n) / results.COMMITTED
             target = committed.joinpath(*parts[5:]).resolve(strict=True)
             regular = stat.S_ISREG(os.stat(target).st_mode)
         except OSError:
             raise WorkloadError(404, NO_SUCH_FILE) from None
-        if (linked or not regular or not target.is_relative_to(base)
-                or not base.is_relative_to(wdir.resolve())):
+        if not exact or not regular or not target.is_relative_to(base):
             raise WorkloadError(404, NO_SUCH_FILE)
         return target
 
@@ -1075,6 +1078,9 @@ class WorkloadService:
         return self._set_paused(wid, True)
 
     def resume(self, wid: str) -> dict[str, Any]:
+        """Undo a pause. Every resume of a workload that is not cancelled also moves the
+        generation -- even one that was not paused (``already``) -- so it clears a block at once
+        (P2-R19): pausing first to get that would stop the workers still running."""
         return self._set_paused(wid, False)
 
     def _set_paused(self, wid: str, paused: bool) -> dict[str, Any]:
@@ -1088,8 +1094,8 @@ class WorkloadService:
             if not already:
                 self._commit(wid, entry, Event(seq=st.last_seq + 1, at=self._now(),
                                                kind="paused" if paused else "resumed"))
-                if not paused:
-                    self._bump_generation(wid)
+            if not paused:  # even when already resumed: it clears a block (P2-R19)
+                self._bump_generation(wid)
             return {"workload_id": wid, "phase": model.effective_phase(st),
                     "paused": st.paused, "already": already}
 

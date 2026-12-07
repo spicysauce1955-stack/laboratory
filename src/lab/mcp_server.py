@@ -998,7 +998,7 @@ def build_server(lab: Lab) -> FastMCP:
 
     @mcp.tool
     def workload_resume(workload_id: str) -> dict[str, Any]:
-        """Undo a pause (workers start again in the next window); resuming a paused workload also clears a blocked one's back-off. Idempotent: a workload that is not paused is left as it is (already=true)."""
+        """Undo a pause (workers start again in the next window). Also clears a blocked workload's back-off, paused or not, so a worker is tried at once. Idempotent: on a workload that is not paused it answers already=true."""
         wl = _workloads()
         out: dict[str, Any] = _wl(lambda: wl.resume(workload_id))
         return out

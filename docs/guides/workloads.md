@@ -44,6 +44,7 @@ commands exist as MCP tools for agents: `workload_create`, `workload_append`, `w
 | **item** | One piece of work: one group with one parameter set. Its key is `<group>/<param>`, for example `g00017/p2`. This is what is tracked, retried and returned. |
 | **attempt** | One try at an item. An item may take several. At most one attempt's result is accepted. |
 | **worker** | A job on the cluster that runs your command. It asks the lab for an item, works on it, hands back the result, and asks for the next. |
+| **lease** | A worker's hold on the item it is working on. The worker renews it every 20 seconds while it works. If the lab hears nothing for 120 seconds, the lease runs out and the item can go to another worker (once the old worker's job is gone). |
 
 ## 1. Write the worker
 
@@ -71,7 +72,10 @@ for item in items():                       # one item at a time
 What you get on each item:
 
 - `item.key`, `item.group`, `item.param_id`, and `item.params` (the parameter values).
-- `item.output_dir`: write the result files here. Use as many files and subfolders as you like.
+- `item.output_dir`: write the result files here, in subfolders if you like. A result holds
+  **at most 10,000 files, and the list of their names must fit in 4 MiB**. `complete()` refuses a
+  bigger one before anything is saved. Pack bulky outputs into one file, or write them to the
+  group folder.
 - `item.complete()`: makes everything in `output_dir` the result, all at once, then tells the
   lab. The lab checks every file's SHA-256 before it accepts the result. A half-written result is
   never accepted.
@@ -192,9 +196,17 @@ cursor, and **skip it when `items_added` is 0** (a page of zero items is refused
 ```bash
 r=$(uv run lab workload append "$WID" --file batch-0042.json)
 added=$(echo "$r" | jq .items_added)
-if [ "$added" -gt 0 ]; then   # a page holds at most 5,000: follow next_cursor for more
-  uv run lab workload items "$WID" --cursor "$(echo "$r" | jq -r .items_cursor)" \
-      --limit "$added"
+if [ "$added" -gt 0 ]; then
+  cursor=$(echo "$r" | jq -r .items_cursor)
+  left=$added
+  while [ "$left" -gt 0 ]; do              # a page holds at most 5,000 items
+    n=$(( left < 5000 ? left : 5000 ))
+    page=$(uv run lab workload items "$WID" --cursor "$cursor" --limit "$n")
+    echo "$page" | jq -c '.items[]'
+    left=$(( left - n ))
+    cursor=$(echo "$page" | jq -r '.next_cursor // empty')
+    [ -n "$cursor" ] || break
+  done
 fi
 ```
 
@@ -209,8 +221,10 @@ uv run lab workload wait   <id> --until caught-up|finished [--timeout 6h]
 uv run lab workload list
 ```
 
-`status` gives the counts (`accepted`, `queued`, `running`, `succeeded`, `failed`,
-`cancelled`), the workers (`limit`, `running`, `starting`) and `progress`:
+`status` gives the item counts, the workers (`limit`, `running`, `starting`) and `progress`.
+In the counts, `accepted` is the number of items taken into the workload so far (every item
+your appends added); it is not the number of accepted results, which is `succeeded`. The others
+(`queued`, `running`, `succeeded`, `failed`, `cancelled`) say where those items are now.
 
 | `progress` | Meaning |
 |---|---|
@@ -227,6 +241,8 @@ While items wait, `waiting_reason` says why:
 | `paused` | You paused the workload. |
 | `waiting_for_window`, `window_closed` | Outside a window. Workers start in the next one. |
 | `gpu_cap` | The GPU cap for the model is in use (by other jobs, or by this workload's workers). |
+| `over_cap` | A worker asks for more GPUs than the model's cap allows, so it can never start. Ask for a higher cap in the schedule, or make a new workload with fewer GPUs per worker. |
+| `storage_full` | The shared volume does not have room for the worker's last checkpoint plus 1 GiB. Free space on the volume (your group folders, old results). |
 | `worker_limit` | All `--max-workers` are busy. |
 | `group_busy` | Every waiting item's group already has a job running. |
 | `starting` | A worker job was made and its pod is starting. |
@@ -238,11 +254,9 @@ workload becomes `progress: blocked`. Its `waiting_reason` says why, for example
 `blocked: can never start as specified: ...` (the cluster cannot run the pod as asked: a quota's
 hard limit, a node label, a taint), or how the last worker ended (your code crashing on import,
 say). While blocked, the lab does not keep making doomed workers: it tries one probe worker every
-10 minutes. Fix the cause, then clear the block at once with any of: `resume` after a `pause`,
-a `retry` that puts failed items back, or an `append` that adds items. (A `resume` of a workload
-that is not paused changes nothing; to try again right away without new work, `pause` and then
-`resume` it.) A quota that changes after `create` shows up here, as `blocked`, not as a refused
-append.
+10 minutes. Fix the cause, then clear the block at once with any of: `resume` (it works whether
+or not the workload is paused), a `retry` that puts failed items back, or an `append` that adds
+items. A quota that changes after `create` shows up here, as `blocked`, not as a refused append.
 
 **`items`** lists items with their state, attempts, last reason and whether they have a
 checkpoint, one page at a time (`next_cursor` continues; `null` means the end).
@@ -269,7 +283,7 @@ uv run lab workload retry  <id> [--items g00017/p2 --items g01999/p1]
 | Command | What happens | Results already accepted |
 |---|---|---|
 | `pause` | No new items are handed out. Running items are asked to stop: your code saves a checkpoint (or not) and releases them, and the workers exit. | kept |
-| `resume` | Undoes a pause. Workers start again (in a window). Resuming a paused workload also clears `blocked`. | kept |
+| `resume` | Undoes a pause. Workers start again (in a window). It also clears `blocked`, so the lab tries a worker at once, whether or not the workload was paused. | kept |
 | `cancel` | Every queued item becomes `cancelled`, and the workload accepts nothing more. Running items are stopped as for a pause. A result one of them still completes is accepted. | kept, and listed by `results` |
 | `retry` | Failed items go back to the queue with a fresh set of attempts. Without `--items`, every failed item. Their attempt history is kept. Clears `blocked` when it puts any back. | untouched |
 | `seal` | Closes the workload to new appends. When every item is done it is `finished`. | untouched |
@@ -345,7 +359,7 @@ Workers are ordinary OpenShift jobs to the lab, so everything in the
 
 | What you see | What it means, and what to do |
 |---|---|
-| `progress: blocked`, `blocked: can never start as specified: ...` | The cluster cannot run a worker as asked: ask for the quota or the node it names (the size is fixed per workload; a smaller one needs a new workload). Then `lab workload pause <id>` and `lab workload resume <id>` to try again at once, or wait for the next probe (every 10 minutes). |
+| `progress: blocked`, `blocked: can never start as specified: ...` | The cluster cannot run a worker as asked: ask for the quota or the node it names (the size is fixed per workload; a smaller one needs a new workload). Then `lab workload resume <id>` to try again at once, or wait for the next probe (every 10 minutes). |
 | `progress: blocked` with an error from your code | Workers crash before their first item, for example on import. Fix the code: that needs a **new** workload (the code is fixed per workload). Cancel this one; its accepted results stay. |
 | Items `failed` | `lab workload items <id> --state failed` shows each one's `last_reason` and attempt history. Fix the cause (data, parameters), then `lab workload retry <id>`. |
 | `cannot resume: no checkpoint after 2 windows` | The item is too long for one window and never saved a checkpoint. Add checkpoints (section 2), then retry it. |
@@ -363,6 +377,8 @@ Workers are ordinary OpenShift jobs to the lab, so everything in the
 - **A worker heartbeats every 20 seconds; a lease runs out after 120 seconds of silence.** Then
   the item can be given to another worker (only once the old worker job is gone).
 - **One item per worker at a time.**
+- **A result holds at most 10,000 files, and the list of their names must fit in 4 MiB.** Pack
+  bulky outputs into one file, or write them to the group folder.
 - **The code is fixed per workload.** Appends add data and parameters only.
 - **Every worker has the same size.** There is no per-item CPU, memory or GPU request.
 - **The append check is the version only.** `append` (like every command that changes a

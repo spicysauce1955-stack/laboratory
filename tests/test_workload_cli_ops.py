@@ -37,6 +37,7 @@ from lab.openshift.client import (
 )
 from lab.openshift.workload.results import COMMITTED, STAGING, commit_staging, item_dir_name
 from lab.openshift.workload.service import WorkloadService
+from lab.workloads import MANIFEST_PAGE
 
 REQ = {"request_id": "r1",
        "params": [{"id": "p1", "values": {"k": 1}}, {"id": "p2", "values": {"k": 2}}],
@@ -225,6 +226,50 @@ def test_results_pages_hold_at_most_limit_and_continue(env: Env) -> None:  # noq
     assert [r["key"] for r in w.results(wid, limit=50)["results"]] == ["g1/p1", "g2/p1"]
     with pytest.raises(LabError, match="limit"):
         w.results(wid, limit=0)
+
+
+def test_results_with_a_limit_read_whole_manifest_pages(env: Env) -> None:  # noqa: F811
+    """A limit bounds what is returned, never the page asked for: every manifest call goes
+    through the tunnel, and paging by "results still wanted" made 1,111 of them for 10 results
+    in 1e5 items at the MCP's limit of 100 (20 without a limit)."""
+    w = env.make()
+    wid = w.create(command="x", resources=RES, max_workers=1)["workload_id"]
+    n, hits = 100_000, [i * 9_973 + 17 for i in range(10)]
+    calls: list[tuple[int | None, str | None]] = []
+
+    def item(i: int) -> dict[str, Any]:
+        ok = i in hits
+        return {"key": f"g{i}/p", "group": f"g{i}", "param_id": "p", "params": {},
+                "state": "succeeded" if ok else "queued",
+                "result": {"attempt": 1, "files": {}} if ok else None}
+
+    def manifest(wid: str, *, limit: int | None = None,
+                 cursor: str | None = None) -> dict[str, Any]:
+        calls.append((limit, cursor))
+        start = int(cursor or 0)
+        page = [item(i) for i in range(start, min(n, start + (limit or 0)))]
+        end = start + len(page)
+        return {"items": page, "next_cursor": str(end) if page and end < n else None}
+
+    env.fake.workload_manifest = manifest  # type: ignore[method-assign]
+    got = w.results(wid, limit=100)
+    assert [r["key"] for r in got["results"]] == [f"g{i}/p" for i in hits]
+    assert got["next_cursor"] is None
+    assert len(calls) == 20 and {lim for lim, _ in calls} == {MANIFEST_PAGE}
+    # A limit reached mid-page continues right after the last result returned: walking with
+    # limit=3 returns every result once, in order, still a page per call.
+    calls.clear()
+    seen: list[str] = []
+    at: str | None = None
+    for _ in range(10):
+        page = w.results(wid, limit=3, cursor=at)
+        seen += [r["key"] for r in page["results"]]
+        at = page["next_cursor"]
+        if at is None:
+            break
+    assert seen == [f"g{i}/p" for i in hits] and at is None
+    assert {lim for lim, _ in calls} == {MANIFEST_PAGE} and len(calls) <= 4 * 20
+    assert w.results(wid, limit=3)["next_cursor"] == str(hits[2] + 1)
 
 
 def test_results_say_upgrade_when_the_manifest_has_no_results(env: Env) -> None:  # noqa: F811
@@ -540,6 +585,32 @@ def test_files_route_follows_no_link_out_of_committed(files_rig: Any) -> None:
     committed.rename(committed.parent / "elsewhere")
     committed.symlink_to(committed.parent / "elsewhere")
     assert r.req("GET", _url(f"items/{D1}/attempts/1/committed/r.txt")).status == 404
+
+
+@pytest.mark.parametrize("link", ["attempt", "item", "items"])
+def test_files_route_follows_no_link_above_committed(files_rig: Any, link: str) -> None:
+    """A linked parent would serve another attempt's files under the accepted one's URL: here
+    attempt 1 (accepted) is swapped for a link to attempt 2 (failed, with its own r.txt)."""
+    r, _, root = files_rig
+    wdir = root / "workloads" / WID
+    rel = _url(f"items/{D1}/attempts/1/committed/r.txt")
+    if link == "attempt":
+        one = wdir / "items" / D1 / "attempts" / "1"
+        one.rename(one.parent / "1-moved")
+        one.symlink_to(one.parent / "2")
+    elif link == "item":  # the item's folder a link to a copy whose attempt 1 is attempt 2
+        item = wdir / "items" / D1
+        copy = wdir / "items" / "copy"
+        item.rename(copy)
+        (copy / "attempts" / "1").rename(copy / "attempts" / "1-moved")
+        (copy / "attempts" / "2").rename(copy / "attempts" / "1")
+        item.symlink_to(copy)
+    else:  # the whole items/ folder a link to a copy that resolves inside the workload
+        items = wdir / "items"
+        items.rename(wdir / "items-real")
+        items.symlink_to(wdir / "items-real")
+    got = r.req("GET", rel)
+    assert (got.status, got.body) == (404, b'{"error": "no such file"}')
 
 
 def test_files_route_on_a_controller_without_workloads_is_404(tmp_path: Path) -> None:

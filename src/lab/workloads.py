@@ -455,11 +455,15 @@ class Workloads:
         rows: list[dict[str, Any]] = []
         at = cursor
         while True:
-            # A page never longer than the results still wanted: none is read past the limit,
-            # so next_cursor continues exactly after the last result returned.
-            want = MANIFEST_PAGE if limit is None else min(MANIFEST_PAGE, limit - len(rows))
-            page = client.workload_manifest(wid, limit=want, cursor=at)
-            for it in page.get("items") or []:
+            # Always a whole page: every call is a round trip through the tunnel, and a page
+            # sized to the results still wanted made one per item scanned (1,111 calls for 10
+            # results in 1e5 items at limit=100). A limit reached mid-page sets the cursor --
+            # a position -- right after the last result returned.
+            page = client.workload_manifest(wid, limit=MANIFEST_PAGE, cursor=at)
+            items = page.get("items") or []
+            nxt = page.get("next_cursor") or None
+            stop: int | None = None
+            for i, it in enumerate(items):
                 if "result" not in it:
                     if it.get("state") == "succeeded":
                         raise LabError(
@@ -471,9 +475,15 @@ class Workloads:
                     rows.append({"key": it["key"], "group": it["group"],
                                  "param_id": it["param_id"], "params": it.get("params", {}),
                                  "attempt": res["attempt"], "files": dict(res["files"])})
-            nxt = page.get("next_cursor") or None
-            if nxt is None or (limit is not None and len(rows) >= limit):
-                at = None if nxt is None else str(nxt)
+                    if limit is not None and len(rows) >= limit:
+                        stop = i
+                        break
+            if stop is not None:
+                more = nxt is not None or any(it.get("result") for it in items[stop + 1:])
+                at = str(int(at or 0) + stop + 1) if more else None
+                break
+            if nxt is None:
+                at = None
                 break
             if nxt == at:
                 raise LabError(f"reading the results of {wid}: the controller's cursor did not "

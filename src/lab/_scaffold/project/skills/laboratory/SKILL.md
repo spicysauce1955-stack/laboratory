@@ -820,8 +820,13 @@ MCP: `workload_create`, `_append`, `_status`, `_items`, `_manifest`, `_results`,
   sha256 and exits 1 naming a mismatch; re-running skips identical files already there.
   `manifest` is the provenance record (each item's params, attempts, accepted `result`).
 - `progress: blocked` = workers keep dying before their first item; `waiting_reason` says why
-  (`blocked: can never start as specified: …`). Other reasons: `paused`, `waiting_for_window`,
-  `gpu_cap`, `worker_limit`, `group_busy`, `starting`.
+  (`blocked: can never start as specified: …`). Fix the cause, then `resume` (paused or not),
+  a `retry` or an item-adding `append` tries a worker at once. Other reasons: `paused`,
+  `waiting_for_window`, `gpu_cap`, `over_cap`, `storage_full`, `worker_limit`, `group_busy`,
+  `starting`.
+- A result holds **at most 10,000 files, and the list of their names must fit in 4 MiB**
+  (`complete()` refuses a bigger one): pack bulky outputs into one file, or write them to the
+  group folder.
 - **One job per group at a time**, and the lab never undoes a job's writes to its group folder:
   make group writes safe to repeat.
 - Commands that change a workload refuse a controller older than this lab (or of another major

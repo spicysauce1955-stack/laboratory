@@ -2598,8 +2598,8 @@ def workload_pause(
 def workload_resume(
     workload_id: str = typer.Argument(..., metavar="WORKLOAD_ID"),
 ) -> None:
-    """Undo a pause: workers start again (in the next window). Resuming a paused workload also
-    clears `blocked` (a workload that is not paused is left as it is)."""
+    """Undo a pause: workers start again (in the next window). Also clears `blocked`, paused or
+    not, so a worker is tried at once (`already` says whether it was paused)."""
     _emit(_workload_call(lambda: _lab("openshift").workloads.resume(workload_id)))
 
 

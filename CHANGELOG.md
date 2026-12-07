@@ -7,7 +7,8 @@ with a **BREAKING** entry and an upgrade note.
 ## Unreleased
 
 - **Workloads (OpenShift):** `lab workload create/append/status/items/manifest/seal/list/wait` — one
-  ID for a growing set of work items, replay-safe appends; execution lands in the next change.
+  ID for a growing set of work items, replay-safe appends, and worker jobs that run the items
+  through the `lab.workload` SDK, inside the GPU windows and caps.
   - **Operator controls and results on the laptop:** `lab workload pause|resume|cancel WORKLOAD_ID`,
     `retry WORKLOAD_ID [--items KEY ...]` and `results WORKLOAD_ID [--to DIR] [--limit N]
     [--cursor C]`, with the matching MCP tools (`workload_pause`/`resume`/`cancel`/`retry`/
@@ -20,6 +21,8 @@ with a **BREAKING** entry and an upgrade note.
     `GET /v1/workloads/<wid>/files/items/<item>/attempts/<n>/committed/<name>` -- only when `n`
     is the item's accepted attempt and the resolved file stays inside that `committed/`; any
     other path is the same 404.
+  - **`resume` clears `blocked` whether or not the workload was paused** (it still answers
+    `already: true` when it was not): pausing first to get that would stop running workers.
   - **The commands that change a workload check the controller's version** (`create`,
     `append`, `seal`, `pause`, `resume`, `cancel`, `retry`): a controller of another major
     version, or older than this client, is refused with both versions named and `lab openshift

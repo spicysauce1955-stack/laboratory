@@ -755,15 +755,17 @@ def test_a_worker_that_claims_clears_the_block(tmp_path: Path) -> None:
     assert st["progress"] == "working" and st["waiting_reason"] is None
 
 
-@pytest.mark.parametrize("how", ["append", "resume"])
+@pytest.mark.parametrize("how", ["append", "resume", "resume_unpaused"])
 def test_resume_or_append_clears_the_block(tmp_path: Path, how: str) -> None:
     r, at = blocked(tmp_path)
     first = set(r.workers())
     if how == "append":
         append(r.svc, {"g3": 1}, rid="r2")  # adds g3/p0
-    else:
+    elif how == "resume":
         r.svc.pause(WID)
         r.svc.resume(WID)
+    else:  # P2-R19: resume clears the block even when nothing was paused
+        assert r.svc.resume(WID)["already"] is True
     s = r.tick(at + timedelta(seconds=30))  # at once: not after the probe's period
     new = set(r.workers()) - first
     assert len(new) == 2 and sorted(s.started) == sorted(new)
@@ -781,20 +783,20 @@ def test_resume_retry_and_an_item_adding_append_move_the_generation(tmp_path: Pa
     assert r.svc.generation(WID) == g  # a pause lets nothing run
     r.svc.resume(WID)
     assert r.svc.generation(WID) == g + 1
-    r.svc.resume(WID)
-    assert r.svc.generation(WID) == g + 1  # already resumed: a no-op
+    assert r.svc.resume(WID)["already"] is True
+    assert r.svc.generation(WID) == g + 2  # already resumed, but it still clears a block (P2-R19)
     append(r.svc, {"g1": 1})  # the same request again: nothing added
-    assert r.svc.generation(WID) == g + 1
-    append(r.svc, {"g2": 1}, rid="r2")
     assert r.svc.generation(WID) == g + 2
+    append(r.svc, {"g2": 1}, rid="r2")
+    assert r.svc.generation(WID) == g + 3
     r.svc.register_worker(WID, "20261207-120000-0c0c0c")
     got = r.svc.claim(WID, "20261207-120000-0c0c0c", wait_s=0)["item"]
     r.svc.fail(WID, "20261207-120000-0c0c0c", got["lease_id"], "boom")  # its only attempt
-    assert r.item(got["key"])["state"] == "failed" and r.svc.generation(WID) == g + 2
+    assert r.item(got["key"])["state"] == "failed" and r.svc.generation(WID) == g + 3
     r.svc.retry(WID, None)
-    assert r.svc.generation(WID) == g + 3
+    assert r.svc.generation(WID) == g + 4
     r.svc.retry(WID, None)  # nothing failed: a no-op
-    assert r.svc.generation(WID) == g + 3
+    assert r.svc.generation(WID) == g + 4
 
 
 def test_cancelled_and_idle_workers_are_not_duds(tmp_path: Path) -> None:

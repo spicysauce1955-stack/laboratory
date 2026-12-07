@@ -1263,9 +1263,16 @@ def test_list_jobs_with_records_carries_each_jobs_own_record(rig: Rig) -> None:
         "active_close_at": close, "started_at": NOW}))
     rows = {r["job_id"]: r for r in rig.get("/v1/jobs?records=1").json()}
     assert set(rows) == {JID, JID2}
+
+    def fixed(record: dict[str, object]) -> dict[str, object]:
+        # free space is read live on each request: other writers to the disk move it between
+        # the two reads, so it is compared for presence only
+        return {k: v for k, v in record.items() if k != "volume_free_bytes"}
+
     for jid in (JID, JID2):
         own = rig.get(f"/v1/jobs/{jid}").json()
-        assert rows[jid]["record"] == own
+        assert fixed(rows[jid]["record"]) == fixed(own)
+        assert "volume_free_bytes" in rows[jid]["record"] and "volume_free_bytes" in own
         assert own["job_id"] == jid and "controller_last_tick_at" in own
     assert rows[JID]["record"]["state"] == "running" and rows[JID]["state"] == "running"
     assert rows[JID]["active_close_at"] == close.isoformat()  # the summary is still there
