@@ -377,7 +377,7 @@ class Workloads:
                             else "workload_wait.openshift_context", workload_id=wid, error=str(e))
                 self.drop_clients(wid)
                 warn(f"[lab] {wid}: {e} — still waiting; its status is read again on the next "
-                     "poll (the caller's --timeout is the bound)")
+                     "poll (this wait's own timeout is the bound)")
             else:
                 if last.get("progress") in accepted:
                     return last

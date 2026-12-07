@@ -364,12 +364,9 @@ def make_server(
                     return
                 routes(path.split("/")[1:] if path.startswith("/") else [], query)
             except _Refuse as r:
-                if r.body is not None:
-                    if self.command in ("PUT", "POST"):
-                        self.close_connection = True
-                    self._json(r.status, r.body)
-                else:
-                    self._error(r.status, r.message, close=self.command in ("PUT", "POST"))
+                if self.command in ("PUT", "POST"):
+                    self.close_connection = True
+                self._json(r.status, r.body if r.body is not None else {"error": r.message})
             except BrokenPipeError:
                 self.close_connection = True
             except (TimeoutError, ConnectionError):
