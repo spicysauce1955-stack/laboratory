@@ -1,0 +1,272 @@
+"""The single writer of every workload's durable record. Pure Python: no kubernetes, no HTTP.
+
+Every mutation is write-then-apply under that workload's lock: the event is fsynced to the
+ledger first, then folded into memory. If the write fails the state is unchanged. If the fold
+fails after a durable write (a bug) the workload is marked broken and a reload decides: the disk
+is the truth. ``Ledger.load`` truncates a torn tail, so it only runs in :meth:`load_all`, before
+a workload is registered.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import os
+import tempfile
+import threading
+from collections.abc import Callable, Iterable
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from lab.openshift.workload import model
+from lab.openshift.workload.ledger import Ledger, LedgerError
+from lab.openshift.workload.model import (
+    AppendRefused,
+    AppendRequest,
+    Event,
+    ItemState,
+    Receipt,
+    WorkloadSpec,
+    WorkloadState,
+)
+
+SNAPSHOT_EVERY = 500
+ITEMS_PAGE_MAX = 5000
+ITEMS_PAGE_DEFAULT = 500
+
+
+class WorkloadError(Exception):
+    def __init__(self, status: int, message: str) -> None:
+        super().__init__(message)
+        self.status = status
+        self.message = message
+
+
+class _Entry:
+    def __init__(self, ledger: Ledger, state: WorkloadState) -> None:
+        self.ledger = ledger
+        self.state = state
+        self.lock = threading.Lock()
+
+
+class WorkloadService:
+    def __init__(self, root: Path, *,
+                 now: Callable[[], datetime] = lambda: datetime.now(UTC)) -> None:
+        self.dir = root / "workloads"
+        self._now = now
+        self._reg = threading.Lock()
+        self._entries: dict[str, _Entry] = {}
+        self._by_request: dict[str, str] = {}
+        self.broken: dict[str, str] = {}
+
+    # -- loading ---------------------------------------------------------------------------
+
+    def load_all(self) -> None:
+        if not self.dir.is_dir():
+            return
+        for wdir in sorted(self.dir.iterdir()):
+            if not wdir.is_dir() or not (wdir / "workload.json").exists():
+                continue  # an upload in progress, or an orphan
+            wid = wdir.name
+            try:
+                ledger = Ledger(wdir)
+                state = ledger.load()
+            except (LedgerError, OSError) as e:
+                self.broken[wid] = str(e)
+                continue
+            with self._reg:
+                self._entries[wid] = _Entry(ledger, state)
+                if state.spec.request_id:
+                    self._by_request.setdefault(state.spec.request_id, wid)
+
+    # -- lookup ----------------------------------------------------------------------------
+
+    def _entry(self, wid: str) -> _Entry:
+        try:
+            model.check_workload_id(wid)
+        except ValueError as e:
+            raise WorkloadError(400, str(e)) from e
+        with self._reg:
+            reason = self.broken.get(wid)
+            entry = self._entries.get(wid)
+        if reason is not None:
+            raise WorkloadError(503, f"workload {wid} cannot be loaded: {reason}")
+        if entry is None:
+            raise WorkloadError(404, "no such workload")
+        return entry
+
+    def _mark_broken(self, wid: str, reason: str) -> WorkloadError:
+        with self._reg:
+            self.broken[wid] = reason
+        return WorkloadError(503, f"workload {wid} cannot be loaded: {reason}")
+
+    def _commit(self, wid: str, entry: _Entry, ev: Event) -> None:
+        """Durable first, then in memory. Caller holds the workload's lock."""
+        try:
+            entry.ledger.append(ev)
+        except OSError as e:
+            raise WorkloadError(
+                503, f"the workload's ledger could not be written: {e.strerror or e}") from e
+        try:
+            model.apply(entry.state, ev)
+        except Exception as e:
+            raise self._mark_broken(wid, f"event {ev.seq} could not be applied: {e}") from e
+        if entry.state.last_seq % SNAPSHOT_EVERY == 0:
+            with contextlib.suppress(OSError):  # a snapshot is only a cache
+                entry.ledger.write_snapshot(entry.state)
+
+    # -- create ----------------------------------------------------------------------------
+
+    def put_bundle(self, wid: str, chunks: Iterable[bytes]) -> None:
+        try:
+            model.check_workload_id(wid)
+        except ValueError as e:
+            raise WorkloadError(400, str(e)) from e
+        ledger = Ledger(self.dir / wid)
+        with self._reg:
+            if wid in self._entries or wid in self.broken or ledger.spec_path.exists():
+                raise WorkloadError(409, f"workload {wid} already exists")
+        ledger.wdir.mkdir(parents=True, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=ledger.wdir, prefix=".bundle.", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "wb") as f:
+                for chunk in chunks:
+                    f.write(chunk)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, ledger.bundle_path)
+        except BaseException:
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(tmp)
+            raise
+
+    def create(self, spec: WorkloadSpec) -> tuple[int, dict[str, Any]]:
+        wid = spec.workload_id
+        digest = spec.digest()
+        with self._reg:
+            if wid in self.broken:
+                raise WorkloadError(503, f"workload {wid} cannot be loaded: {self.broken[wid]}")
+            existing = self._entries.get(wid)
+            if existing is not None:
+                if existing.state.spec.digest() != digest:
+                    raise WorkloadError(
+                        409, f"workload {wid} already exists with different content")
+                return 200, {"workload_id": wid, "replayed": True}
+            other = self._by_request.get(spec.request_id) if spec.request_id else None
+            if other is not None:
+                if self._entries[other].state.spec.digest() != digest:
+                    raise WorkloadError(
+                        409, f"request_id {spec.request_id!r} was already used by workload "
+                        f"{other} with different content")
+                return 200, {"workload_id": other, "replayed": True}
+            ledger = Ledger(self.dir / wid)
+            if not ledger.bundle_path.exists():
+                raise WorkloadError(412, "upload the code bundle first")
+            ev = Event(seq=1, at=self._now(), kind="created")
+            state = WorkloadState(spec=spec)
+            try:
+                ledger.write_spec(spec)
+                ledger.append(ev)
+                model.apply(state, ev)
+            except FileExistsError as e:
+                raise WorkloadError(409, f"workload {wid} already exists") from e
+            except OSError as e:
+                for p in (ledger.spec_path, ledger.events_path):
+                    with contextlib.suppress(OSError):
+                        p.unlink()
+                raise WorkloadError(
+                    503, f"the workload's ledger could not be written: {e.strerror or e}") from e
+            self._entries[wid] = _Entry(ledger, state)
+            if spec.request_id:
+                self._by_request.setdefault(spec.request_id, wid)
+        return 201, {"workload_id": wid, "replayed": False}
+
+    # -- append / seal ---------------------------------------------------------------------
+
+    def append(self, wid: str, req: AppendRequest, *,
+               client_digest: str | None) -> tuple[int, Receipt]:
+        digest = req.digest()
+        if client_digest is not None and client_digest != digest:
+            raise WorkloadError(
+                400, f"the request's digest is {digest[:12]} but the client sent "
+                f"{client_digest[:12]}: the body changed in transit")
+        entry = self._entry(wid)
+        with entry.lock:
+            known = entry.state.requests.get(req.request_id)
+            if known is not None:
+                if known.digest == digest:
+                    return 200, known.model_copy(update={"replayed": True})
+                raise WorkloadError(
+                    409, f"request_id {req.request_id!r} was already used with different "
+                    f"content (first {known.digest[:12]}, now {digest[:12]})")
+            seq = entry.state.last_seq + 1
+            at = self._now()
+            try:
+                plan = model.plan_append(entry.state, req, seq=seq, at=at)
+            except AppendRefused as e:
+                raise WorkloadError(e.status, e.message) from e
+            self._commit(wid, entry, Event(seq=seq, at=at, kind="appended",
+                                           data=model.appended_data(plan)))
+            return 201, plan.receipt
+
+    def seal(self, wid: str) -> tuple[int, dict[str, Any]]:
+        entry = self._entry(wid)
+        with entry.lock:
+            st = entry.state
+            if st.phase is model.WorkloadPhase.cancelled:
+                raise WorkloadError(409, f"workload {wid} is cancelled")
+            already = st.phase is model.WorkloadPhase.sealed
+            if not already:
+                self._commit(wid, entry, Event(seq=st.last_seq + 1, at=self._now(),
+                                               kind="sealed"))
+            return 200, {"workload_id": wid, "phase": model.effective_phase(st),
+                         "already_sealed": already}
+
+    # -- reads -----------------------------------------------------------------------------
+
+    def status(self, wid: str) -> dict[str, Any]:
+        entry = self._entry(wid)
+        with entry.lock:
+            return model.status_view(entry.state)
+
+    def manifest(self, wid: str) -> dict[str, Any]:
+        entry = self._entry(wid)
+        with entry.lock:
+            return model.manifest_view(entry.state)
+
+    def items(self, wid: str, *, states: set[ItemState] | None = None,
+              group: str | None = None, limit: int = ITEMS_PAGE_DEFAULT,
+              cursor: str | None = None) -> dict[str, Any]:
+        if not 1 <= limit <= ITEMS_PAGE_MAX:
+            raise WorkloadError(400, f"limit must be between 1 and {ITEMS_PAGE_MAX}")
+        start = 0
+        if cursor is not None:
+            if not (cursor.isascii() and cursor.isdecimal()):
+                raise WorkloadError(400, f"cursor {cursor!r} is not a valid cursor")
+            start = int(cursor)
+        entry = self._entry(wid)
+        with entry.lock:
+            st = entry.state
+            matching = [(pos, it) for pos, it in enumerate(st.items.values(), start=1)
+                        if (states is None or it.state in states)
+                        and (group is None or it.group == group)]
+            page = [(pos, it) for pos, it in matching if pos > start][:limit]
+            more = bool(page) and page[-1][1] is not matching[-1][1]
+            return {"items": [model.item_view(st, it) for _, it in page],
+                    "next_cursor": str(page[-1][0]) if more else None,
+                    "total": len(matching)}
+
+    def list_workloads(self) -> list[dict[str, Any]]:
+        with self._reg:
+            entries = dict(self._entries)
+            broken = dict(self.broken)
+        out: dict[str, dict[str, Any]] = {}
+        for wid, entry in entries.items():
+            with entry.lock:
+                st = entry.state
+                out[wid] = {"workload_id": wid, "name": st.spec.name,
+                            "phase": model.effective_phase(st),
+                            "progress": model.progress(st), "items": model.counts(st)}
+        for wid, reason in broken.items():
+            out[wid] = {"workload_id": wid, "broken": reason}
+        return [out[w] for w in sorted(out)]

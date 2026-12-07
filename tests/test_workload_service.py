@@ -1,0 +1,194 @@
+"""WorkloadService: idempotent create/append, seal, paged reads, durability."""
+
+from __future__ import annotations
+
+import threading
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from lab.openshift.workload import service as svc
+from lab.openshift.workload.model import AppendRequest, ItemsEntry, ParamSet
+from lab.openshift.workload.service import WorkloadError, WorkloadService
+from test_workload_model import WID, spec
+
+WID2 = "w-20261207-120001-def456"
+
+
+def make(root: Path) -> WorkloadService:
+    return WorkloadService(root, now=lambda: datetime(2026, 12, 7, 12, 0, tzinfo=UTC))
+
+
+def started(root: Path, wid: str = WID, **kw: Any) -> WorkloadService:
+    s = make(root)
+    s.put_bundle(wid, [b"bundle"])
+    assert s.create(spec(workload_id=wid, **kw))[0] == 201
+    return s
+
+
+def req(rid: str, groups: list[str], pid: str = "p") -> AppendRequest:
+    return AppendRequest(request_id=rid, params=[ParamSet(id=pid, values={"a": 1})],
+                         items=[ItemsEntry(group=g, params=[pid]) for g in groups])
+
+
+def code(fn: Any) -> int:
+    with pytest.raises(WorkloadError) as ei:
+        fn()
+    return int(ei.value.status)
+
+
+def test_create_requires_bundle_then_is_idempotent(tmp_path: Path) -> None:
+    s = make(tmp_path)
+    assert code(lambda: s.create(spec(request_id="r1"))) == 412
+    s.put_bundle(WID, [b"ab", b"cd"])
+    assert (tmp_path / "workloads" / WID / "code.tar.gz").read_bytes() == b"abcd"
+    assert s.create(spec(request_id="r1")) == (201, {"workload_id": WID, "replayed": False})
+    assert s.create(spec(request_id="r1")) == (200, {"workload_id": WID, "replayed": True})
+    assert code(lambda: s.create(spec(request_id="r1", max_workers=9))) == 409
+    assert code(lambda: s.put_bundle(WID, [b"x"])) == 409
+    assert s.create(spec(workload_id=WID2, request_id="r1")) == (
+        200, {"workload_id": WID, "replayed": True})
+    assert code(lambda: s.create(spec(workload_id=WID2, request_id="r1", max_workers=9))) == 409
+
+
+def test_append_replay_conflict_and_digest_check(tmp_path: Path) -> None:
+    s = started(tmp_path)
+    r = req("a1", ["g1", "g2"])
+    st, rc = s.append(WID, r, client_digest=r.digest())
+    assert st == 201 and rc.items_added == 2 and not rc.replayed
+    st2, rc2 = s.append(WID, r, client_digest=None)
+    assert st2 == 200 and rc2.replayed
+    assert rc2.model_dump(exclude={"replayed"}) == rc.model_dump(exclude={"replayed"})
+    other = req("a1", ["g3"])
+    with pytest.raises(WorkloadError) as ei:
+        s.append(WID, other, client_digest=None)
+    assert ei.value.status == 409
+    assert r.digest()[:12] in ei.value.message and other.digest()[:12] in ei.value.message
+    assert code(lambda: s.append(WID, req("a2", ["g1"]), client_digest="0" * 64)) == 400
+    assert code(lambda: s.append(WID2, r, client_digest=None)) == 404
+
+
+def test_replay_after_reload_returns_original_receipt(tmp_path: Path) -> None:
+    s = started(tmp_path)
+    r = req("a1", ["g1", "g2"])
+    _, rc = s.append(WID, r, client_digest=None)
+    s2 = make(tmp_path)
+    s2.load_all()
+    st, rc2 = s2.append(WID, r, client_digest=None)
+    assert st == 200 and rc2.replayed
+    assert rc2.model_dump(exclude={"replayed"}) == rc.model_dump(exclude={"replayed"})
+    assert s2.status(WID)["items"]["accepted"] == 2
+
+
+def test_concurrent_overlapping_appends_never_duplicate(tmp_path: Path) -> None:
+    for round_ in range(5):
+        root = tmp_path / f"r{round_}"
+        s = started(root)
+        groups = [f"g{i}" for i in range(50)]
+        barrier = threading.Barrier(8)
+        receipts: list[Any] = []
+        errors: list[BaseException] = []
+
+        def worker(n: int, s: WorkloadService = s, barrier: threading.Barrier = barrier,
+                   receipts: list[Any] = receipts, errors: list[BaseException] = errors,
+                   groups: list[str] = groups) -> None:
+            try:
+                barrier.wait()
+                receipts.append(s.append(WID, req(f"c{n}", groups), client_digest=None)[1])
+            except BaseException as e:  # noqa: BLE001
+                errors.append(e)
+
+        ts = [threading.Thread(target=worker, args=(n,)) for n in range(8)]
+        for t in ts:
+            t.start()
+        for t in ts:
+            t.join()
+        assert not errors
+        assert s.status(WID)["items"]["accepted"] == 50
+        assert sum(r.items_added for r in receipts) == 50
+        assert all(r.items_added + r.items_already_present == 50 for r in receipts)
+
+
+def test_snapshot_written_every_n_events(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(svc, "SNAPSHOT_EVERY", 3)
+    s = started(tmp_path)
+    for i in range(6):
+        s.append(WID, req(f"a{i}", [f"g{i}"]), client_digest=None)
+    import json
+    snap = tmp_path / "workloads" / WID / "snapshot.json"
+    assert json.loads(snap.read_text())["last_seq"] == 6
+    s2 = make(tmp_path)
+    s2.load_all()
+    assert s2.manifest(WID) == s.manifest(WID)
+    assert s2.status(WID) == s.status(WID)
+
+
+def test_items_paging_and_filters(tmp_path: Path) -> None:
+    s = started(tmp_path)
+    s.append(WID, req("a1", [f"{g}{i}" for i in range(6) for g in "ab"]), client_digest=None)
+    seen: list[str] = []
+    cursor = None
+    while True:
+        page = s.items(WID, limit=5, cursor=cursor)
+        assert page["total"] == 12
+        seen += [i["key"] for i in page["items"]]
+        cursor = page["next_cursor"]
+        if cursor is None:
+            break
+    assert seen == [f"{g}{i}/p" for i in range(6) for g in "ab"]
+    got = s.items(WID, group="a0")
+    assert [i["key"] for i in got["items"]] == ["a0/p"] and got["total"] == 1
+    assert s.items(WID, states={model_state()})["total"] == 12
+    assert code(lambda: s.items(WID, limit=0)) == 400
+    assert code(lambda: s.items(WID, cursor="x")) == 400
+
+
+def model_state() -> Any:
+    from lab.openshift.workload.model import ItemState
+    return ItemState.queued
+
+
+def test_one_broken_workload_does_not_block_others(tmp_path: Path) -> None:
+    s = started(tmp_path)
+    s.put_bundle(WID2, [b"b"])
+    s.create(spec(workload_id=WID2))
+    for i in range(2):
+        s.append(WID2, req(f"a{i}", [f"g{i}"]), client_digest=None)
+    (tmp_path / "workloads" / "w-20261207-120002-000000").mkdir()  # an upload in progress
+    led = tmp_path / "workloads" / WID2 / "ledger.jsonl"
+    lines = led.read_text().splitlines()
+    lines[1] = "{not json"
+    led.write_text("\n".join(lines) + "\n")
+    s2 = make(tmp_path)
+    s2.load_all()
+    assert s2.status(WID)["phase"] == "open"
+    listing = s2.list_workloads()
+    assert [w["workload_id"] for w in listing] == [WID, WID2]
+    assert "broken" in listing[1] and "items" in listing[0]
+    assert code(lambda: s2.status(WID2)) == 503
+    assert code(lambda: s2.status("w-20261207-120009-aaaaaa")) == 404
+
+
+def test_seal_then_append_refused(tmp_path: Path) -> None:
+    s = started(tmp_path)
+    assert s.seal(WID)[1]["already_sealed"] is False
+    assert s.seal(WID) == (200, {"workload_id": WID, "phase": "finished",
+                                 "already_sealed": True})
+    with pytest.raises(WorkloadError) as ei:
+        s.append(WID, req("a1", ["g"]), client_digest=None)
+    assert ei.value.status == 409 and "sealed" in ei.value.message
+
+
+def test_failed_ledger_write_leaves_state_unchanged(tmp_path: Path,
+                                                    monkeypatch: pytest.MonkeyPatch) -> None:
+    s = started(tmp_path)
+
+    def boom(self: Any, ev: Any) -> None:
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr("lab.openshift.workload.ledger.Ledger.append", boom)
+    assert code(lambda: s.append(WID, req("a1", ["g"]), client_digest=None)) == 503
+    monkeypatch.undo()
+    assert s.status(WID)["items"]["accepted"] == 0
+    assert s.append(WID, req("a1", ["g"]), client_digest=None)[0] == 201
