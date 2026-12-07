@@ -140,6 +140,10 @@ DEFAULT_DIFFERENCES: dict[tuple[str, str], str] = {
     ("workload_wait", "timeout"): "an MCP call blocks the agent's turn and cannot be "
     "backgrounded the way `lab workload wait` can, so the tool is bounded (600s) where the CLI "
     "waits until done",
+    ("workload_manifest", "limit"): "an agent's context: a page, not the whole set (100 items; "
+    "the CLI prints the whole manifest unless --limit is given)",
+    ("workload_items", "limit"): "an agent's context: a page, not the whole set (50 items; the "
+    "CLI keeps the controller's default page)",
 }
 
 _EMPTY: tuple[Any, ...] = (None, (), [])

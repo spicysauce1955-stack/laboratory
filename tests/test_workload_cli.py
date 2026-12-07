@@ -218,3 +218,28 @@ def test_mcp_wait_reaches_target_and_rejects_bad_until(call: Any) -> None:
     assert "timed_out" not in out and out["progress"] == "caught_up"
     with pytest.raises(ToolError, match="until"):
         call("workload_wait", workload_id=wid, until="never")
+
+
+def test_cli_manifest_is_whole_unless_paged(run: Any, tmp_path: Path) -> None:
+    wid = _create(run)
+    body = {"request_id": "rm", "params": [{"id": "p", "values": {}}],
+            "items": [{"group": f"g{i}", "params": ["p"]} for i in range(3)]}
+    run("append", wid, "--file", _req(tmp_path, body))
+    whole = json.loads(run("manifest", wid).stdout)
+    assert len(whole["items"]) == 3 and "next_cursor" not in whole
+    page = json.loads(run("manifest", wid, "--limit", "1").stdout)
+    assert len(page["items"]) == 1 and page["next_cursor"] == "1"
+
+
+def test_mcp_pages_default_small_for_an_agents_context(call: Any) -> None:
+    """I-4: an agent's context gets a page, not the whole set (manifest 100, items 50)."""
+    wid = call("workload_create", command="x", max_workers=1, preflight=False)["workload_id"]
+    body = {"request_id": "rm", "params": [{"id": "p", "values": {}}],
+            "items": [{"group": f"g{i}", "params": ["p"]} for i in range(120)]}
+    call("workload_append", workload_id=wid, request=body)
+    m = call("workload_manifest", workload_id=wid)
+    assert len(m["items"]) == 100 and m["next_cursor"] == "100" and m["item_count"] == 120
+    rest = call("workload_manifest", workload_id=wid, cursor=m["next_cursor"])
+    assert len(rest["items"]) == 20 and rest["next_cursor"] is None
+    items = call("workload_items", workload_id=wid)
+    assert len(items["items"]) == 50 and items["next_cursor"] == "50"

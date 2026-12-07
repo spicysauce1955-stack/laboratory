@@ -113,6 +113,7 @@ def test_concurrent_overlapping_appends_never_duplicate(tmp_path: Path) -> None:
 
 def test_snapshot_written_every_n_events(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(svc, "SNAPSHOT_EVERY", 3)
+    monkeypatch.setattr(svc, "SNAPSHOT_MIN_BYTES", 0)
     s = started(tmp_path)
     for i in range(6):
         s.append(WID, req(f"a{i}", [f"g{i}"]), client_digest=None)
@@ -293,3 +294,99 @@ def test_load_all_survives_any_exception_from_one_workload(
     s2.load_all()
     assert s2.status(WID)["workload_id"] == WID
     assert "something unforeseen" in s2.broken[WID2]
+
+
+def test_snapshot_needs_the_byte_floor_too(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """I-4: SNAPSHOT_EVERY events are not enough: at least SNAPSHOT_MIN_BYTES of ledger must
+    have been appended since the last snapshot."""
+    monkeypatch.setattr(svc, "SNAPSHOT_EVERY", 1)
+    monkeypatch.setattr(svc, "SNAPSHOT_MIN_BYTES", 10 << 20)
+    s = started(tmp_path)
+    for i in range(20):
+        s.append(WID, req(f"a{i}", [f"g{i}"]), client_digest=None)
+    assert not (tmp_path / "workloads" / WID / "snapshot.json").exists()
+
+
+def test_snapshot_bytes_never_outrun_ledger_bytes(tmp_path: Path,
+                                                  monkeypatch: pytest.MonkeyPatch) -> None:
+    """I-4: after the first, a snapshot is written only once at least its predecessor's size of
+    ledger has been appended since -- snapshot writing costs at most as much as ledger writing."""
+    from lab.openshift.workload.ledger import Ledger
+
+    monkeypatch.setattr(svc, "SNAPSHOT_EVERY", 1)
+    monkeypatch.setattr(svc, "SNAPSHOT_MIN_BYTES", 0)
+    writes: list[tuple[int, int]] = []  # (ledger size when written, snapshot size)
+    real = Ledger.write_snapshot
+
+    def spy(self: Ledger, state: Any) -> int:
+        n = real(self, state)
+        writes.append((self.events_path.stat().st_size, n))
+        return n
+
+    monkeypatch.setattr(Ledger, "write_snapshot", spy)
+    s = started(tmp_path)
+    for i in range(60):
+        s.append(WID, req(f"a{i}", [f"g{i}"]), client_digest=None)
+    assert 2 <= len(writes) < 30
+    for (size0, snap0), (size1, _) in zip(writes, writes[1:]):
+        assert size1 - size0 >= snap0
+    s2 = make(tmp_path)
+    s2.load_all()
+    assert s2.manifest(WID) == s.manifest(WID)
+
+
+def test_replay_reads_the_receipt_back_from_the_ledger(tmp_path: Path,
+                                                       monkeypatch: pytest.MonkeyPatch) -> None:
+    from lab.openshift.workload.ledger import Ledger, LedgerError
+
+    s = started(tmp_path)
+    r = req("a1", ["g1", "g2"])
+    _, rc = s.append(WID, r, client_digest=None)
+    s.append(WID, req("a2", ["g3"], pid="q"), client_digest=None)
+    seen: list[int] = []
+    real = Ledger.read_event
+
+    def spy(self: Ledger, seq: int) -> Any:
+        seen.append(seq)
+        return real(self, seq)
+
+    monkeypatch.setattr(Ledger, "read_event", spy)
+    st, again = s.append(WID, r, client_digest=None)
+    assert st == 200 and again.replayed and seen == [rc.seq]
+    assert again.model_dump(exclude={"replayed"}) == rc.model_dump(exclude={"replayed"})
+
+    # an event that cannot be read is a 503 naming why, never a fabricated receipt
+    monkeypatch.setattr(Ledger, "read_event", lambda self, seq: None)
+    with pytest.raises(WorkloadError) as ei:
+        s.append(WID, r, client_digest=None)
+    assert ei.value.status == 503 and "a1" in ei.value.message
+
+    def unreadable(self: Ledger, seq: int) -> Any:
+        raise LedgerError("ledger.jsonl is unreadable: EIO")
+
+    monkeypatch.setattr(Ledger, "read_event", unreadable)
+    with pytest.raises(WorkloadError) as ei:
+        s.append(WID, r, client_digest=None)
+    assert ei.value.status == 503 and "EIO" in ei.value.message
+    assert s.status(WID)["items"]["accepted"] == 3  # nothing was added by any of it
+
+
+def test_manifest_is_paged(tmp_path: Path) -> None:
+    s = started(tmp_path)
+    s.append(WID, req("a1", [f"g{i}" for i in range(5)]), client_digest=None)
+    first = s.manifest(WID, limit=2)
+    assert first["item_count"] == 5 and first["workload_id"] == WID
+    assert [i["key"] for i in first["items"]] == ["g0/p", "g1/p"]
+    assert first["items"][0]["params"] == {"a": 1}
+    keys = [i["key"] for i in first["items"]]
+    cursor = first["next_cursor"]
+    while cursor is not None:
+        page = s.manifest(WID, limit=2, cursor=cursor)
+        keys += [i["key"] for i in page["items"]]
+        cursor = page["next_cursor"]
+    assert keys == [f"g{i}/p" for i in range(5)]
+    whole = s.manifest(WID)
+    assert whole["next_cursor"] is None and len(whole["items"]) == 5
+    assert code(lambda: s.manifest(WID, limit=0)) == 400
+    assert code(lambda: s.manifest(WID, limit=svc.ITEMS_PAGE_MAX + 1)) == 400
+    assert code(lambda: s.manifest(WID, cursor="x")) == 400

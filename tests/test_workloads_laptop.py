@@ -15,7 +15,11 @@ from lab.core import LabError
 from lab.models import OpenShiftRequest, ResourceRequest
 from lab.openshift.client import ControllerError, ControllerUnavailable
 from lab.openshift.workload.model import WorkloadSpec
-from lab.openshift.workload.service import WorkloadError, WorkloadService
+from lab.openshift.workload.service import (
+    ITEMS_PAGE_DEFAULT,
+    WorkloadError,
+    WorkloadService,
+)
 from lab.workloads import WaitTimeout, WorkloadPointer, Workloads
 
 
@@ -72,12 +76,22 @@ class ServiceClient:
         out2: dict[str, Any] = self._wrap(self.service.status, wid)
         return out2
 
-    def workload_items(self, wid: str, **kw: Any) -> dict[str, Any]:
-        out: dict[str, Any] = self._wrap(self.service.items, wid)
+    def workload_items(self, wid: str, *, states: list[str] | None = None,
+                       group: str | None = None, limit: int | None = None,
+                       cursor: str | None = None) -> dict[str, Any]:
+        from lab.openshift.workload.model import ItemState
+
+        self.calls.append(f"items:{limit}")
+        out: dict[str, Any] = self._wrap(
+            self.service.items, wid, states={ItemState(x) for x in states} if states else None,
+            group=group, limit=limit or ITEMS_PAGE_DEFAULT, cursor=cursor)
         return out
 
-    def workload_manifest(self, wid: str) -> dict[str, Any]:
-        out: dict[str, Any] = self._wrap(self.service.manifest, wid)
+    def workload_manifest(self, wid: str, *, limit: int | None = None,
+                          cursor: str | None = None) -> dict[str, Any]:
+        self.calls.append(f"manifest:{limit}:{cursor}")
+        out: dict[str, Any] = self._wrap(self.service.manifest, wid,
+                                         limit=limit or ITEMS_PAGE_DEFAULT, cursor=cursor)
         return out
 
     def workload_list(self) -> list[dict[str, Any]]:
@@ -275,3 +289,42 @@ def test_lab_workloads_needs_the_openshift_backend(tmp_path: Path) -> None:
 
     with pytest.raises(LabError, match="openshift"):
         _ = local_lab(make_repo(tmp_path)).workloads
+
+
+def _many(n: int, rid: str = "rm") -> dict[str, Any]:
+    return {"request_id": rid, "params": [{"id": "p", "values": {"x": 1}}],
+            "items": [{"group": f"g{i}", "params": ["p"]} for i in range(n)]}
+
+
+def test_manifest_walks_every_page(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
+    """I-4: the wire is paged; the library still returns the whole manifest, as before."""
+    monkeypatch.setattr("lab.workloads.MANIFEST_PAGE", 2)
+    w = env.make()
+    wid = w.create(command="x", resources=RES, max_workers=1)["workload_id"]
+    w.append(wid, _many(5))
+    env.fake.calls.clear()
+    whole = w.manifest(wid)
+    assert [c for c in env.fake.calls if c.startswith("manifest")] == [
+        "manifest:2:None", "manifest:2:2", "manifest:2:4"]
+    assert [i["key"] for i in whole["items"]] == [f"g{i}/p" for i in range(5)]
+    assert "next_cursor" not in whole and whole["item_count"] == 5
+    one = env.fake.service.manifest(wid, limit=100)
+    assert whole == {k: v for k, v in one.items() if k != "next_cursor"}
+    page = w.manifest(wid, limit=2, cursor="2")
+    assert [i["key"] for i in page["items"]] == ["g2/p", "g3/p"] and page["next_cursor"] == "4"
+
+
+def test_manifest_walk_refuses_a_cursor_that_does_not_advance(
+        env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
+    w = env.make()
+    wid = w.create(command="x", resources=RES, max_workers=1)["workload_id"]
+    w.append(wid, _many(3))
+    real = env.fake.workload_manifest
+
+    def stuck(wid: str, **kw: Any) -> dict[str, Any]:
+        out = real(wid, limit=1)
+        return out
+
+    env.fake.workload_manifest = stuck  # type: ignore[method-assign]
+    with pytest.raises(LabError, match="cursor"):
+        w.manifest(wid)

@@ -119,7 +119,8 @@ def handle(
             wid, states=_states(_first(query, "state")), group=_first(query, "group"),
             limit=_limit(_first(query, "limit")), cursor=_first(query, "cursor")))
     elif route == ("GET", "manifest"):
-        respond(200, service.manifest(wid))
+        respond(200, service.manifest(wid, limit=_limit(_first(query, "limit")),
+                                      cursor=_first(query, "cursor")))
     else:
         raise WorkloadError(404, "no such route")
 

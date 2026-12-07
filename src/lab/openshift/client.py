@@ -1111,10 +1111,18 @@ class ControllerClient:
             what=f"reading the items of workload {wid}", query=query or None)
         return out
 
-    def workload_manifest(self, wid: str) -> dict[str, Any]:
+    def workload_manifest(self, wid: str, *, limit: int | None = None,
+                          cursor: str | None = None) -> dict[str, Any]:
+        """One page of the manifest: its header, ``items`` and ``next_cursor`` (``None``: the
+        last page). An older controller ignores the page and answers every item."""
+        query: list[tuple[str, str]] = []
+        if limit is not None:
+            query.append(("limit", str(limit)))
+        if cursor:
+            query.append(("cursor", cursor))
         out: dict[str, Any] = self._json(
             "GET", f"v1/workloads/{quote(wid, safe='')}/manifest",
-            what=f"reading the manifest of workload {wid}")
+            what=f"reading the manifest of workload {wid}", query=query or None)
         return out
 
     def workload_list(self) -> list[dict[str, Any]]:

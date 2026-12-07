@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+import re
 import tempfile
 from pathlib import Path
 from typing import NamedTuple
@@ -26,6 +27,16 @@ from lab.openshift.workload.model import FORMAT, Event, WorkloadSpec, WorkloadSt
 class _Scan(NamedTuple):
     events: list[Event]
     last_seq: int  # the last seq in the file (0: none)
+    tail_bytes: int  # the size of the lines of ``events``
+
+
+class Loaded(NamedTuple):
+    """What :meth:`Ledger.load` replayed beyond the snapshot it started from (the service's
+    snapshot cadence starts from these)."""
+
+    snapshot_bytes: int  # the snapshot's size; 0 when none was used
+    tail_events: int
+    tail_bytes: int
 
 
 class LedgerError(Exception):
@@ -48,6 +59,7 @@ class Ledger:
         self.events_path = wdir / "ledger.jsonl"
         self.snapshot_path = wdir / "snapshot.json"
         self.bundle_path = wdir / "code.tar.gz"
+        self.loaded = Loaded(0, 0, 0)
 
     def write_spec(self, spec: WorkloadSpec) -> None:
         """Exclusive create: a reader sees no spec or a whole one, never a torn one."""
@@ -77,8 +89,9 @@ class Ledger:
             raise LedgerError(f"written by a newer lab (format {spec.format})")
         return spec
 
-    def append(self, ev: Event) -> None:
-        """Write one whole line and fsync it; an exception means it was NOT recorded.
+    def append(self, ev: Event) -> int:
+        """Write one whole line and fsync it; returns its size in bytes. An exception means it
+        was NOT recorded.
 
         On any failure after the write began the file is truncated back to where it started, so
         neither a partial line nor a complete-but-unsynced one survives for a retry to duplicate.
@@ -101,6 +114,7 @@ class Ledger:
                 os.close(fd)
             if created:
                 _fsync_dir(self.wdir)  # the new file's directory entry must survive a crash
+            return len(line)
         except BaseException:
             with contextlib.suppress(Exception):
                 if start is not None:
@@ -128,18 +142,41 @@ class Ledger:
     def read_events(self, after_seq: int = 0) -> list[Event]:
         return self._scan(after_seq).events
 
+    def read_event(self, seq: int) -> Event | None:
+        """Event ``seq`` (``None``: the ledger has none). A linear scan -- it serves a replayed
+        request's receipt, which is rare -- that parses only the lines that could be it."""
+        needle = re.compile(rb'"seq"\s*:\s*' + str(int(seq)).encode() + rb"\s*[,}]")
+        try:
+            with open(self.events_path, "rb") as f:
+                for n, line in enumerate(f, start=1):
+                    if not line.endswith(b"\n"):
+                        return None  # an unterminated torn write is no event
+                    if needle.search(line) is None:
+                        continue
+                    try:
+                        ev = Event.model_validate_json(line)
+                    except Exception as e:  # noqa: BLE001
+                        raise LedgerError(f"ledger.jsonl line {n} is unreadable") from e
+                    if ev.seq == seq:
+                        return ev
+        except FileNotFoundError:
+            return None
+        except OSError as e:
+            raise LedgerError(f"ledger.jsonl is unreadable: {e}") from e
+        return None
+
     def _scan(self, after_seq: int) -> _Scan:
         """Every terminated line parsed and checked; the events after ``after_seq`` kept."""
         try:
             data = self.events_path.read_bytes()
         except FileNotFoundError:
-            return _Scan([], 0)
+            return _Scan([], 0, 0)
         except OSError as e:
             raise LedgerError(f"ledger.jsonl is unreadable: {e}") from e
         lines = data.split(b"\n")
         lines.pop()  # what follows the last newline: empty, or an unterminated torn write
         out: list[Event] = []
-        last = 0
+        last = tail = 0
         for n, line in enumerate(lines, start=1):
             try:
                 ev = Event.model_validate_json(line)
@@ -150,31 +187,39 @@ class Ledger:
             last = ev.seq
             if ev.seq > after_seq:
                 out.append(ev)
-        return _Scan(out, last)
+                tail += len(line) + 1
+        return _Scan(out, last, tail)
 
-    def write_snapshot(self, state: WorkloadState) -> None:
-        atomic_write_text(self.snapshot_path, state.model_dump_json())
+    def write_snapshot(self, state: WorkloadState) -> int:
+        """Replace the snapshot (atomically); returns its size in bytes."""
+        data = state.model_dump_json()
+        atomic_write_text(self.snapshot_path, data)
+        return len(data.encode())
 
-    def _snapshot(self, spec: WorkloadSpec) -> WorkloadState | None:
-        """The snapshot, when it may stand in for a replay of the ledger up to its ``last_seq``:
-        readable, this workload's, and not from a newer lab (I-5). A snapshot is only a cache."""
+    def _snapshot(self, spec: WorkloadSpec) -> tuple[WorkloadState, int] | None:
+        """The snapshot and its size, when it may stand in for a replay of the ledger up to its
+        ``last_seq``: readable, this workload's, and not from a newer lab (I-5). A snapshot is
+        only a cache."""
         try:
-            snap = WorkloadState.model_validate_json(self.snapshot_path.read_text("utf-8"))
+            raw = self.snapshot_path.read_bytes()
+            snap = WorkloadState.model_validate_json(raw)
         except (OSError, ValueError, ValidationError):
             return None
         if snap.format > FORMAT or snap.spec != spec:
             return None
-        return snap
+        return snap, len(raw)
 
     def load(self) -> WorkloadState:
+        """The workload's state: the snapshot (when usable) plus the ledger after it. What was
+        replayed beyond the snapshot is left in :attr:`loaded`."""
         self.repair_tail()
         spec = self.read_spec()
-        snap = self._snapshot(spec)
-        state = snap if snap is not None else WorkloadState(spec=spec)
+        found = self._snapshot(spec)
+        state, snap_bytes = found if found is not None else (WorkloadState(spec=spec), 0)
         scan = self._scan(after_seq=state.last_seq)
-        if snap is not None and snap.last_seq > scan.last_seq:
+        if found is not None and state.last_seq > scan.last_seq:
             # A snapshot ahead of the ledger is not a cache of it: the ledger is the truth.
-            state = WorkloadState(spec=spec)
+            state, snap_bytes = WorkloadState(spec=spec), 0
             scan = self._scan(after_seq=0)
         for ev in scan.events:
             try:
@@ -182,4 +227,5 @@ class Ledger:
             except Exception as e:  # noqa: BLE001 -- any fold failure: valid JSON, bad event (I-1)
                 raise LedgerError(f"ledger.jsonl event {ev.seq} cannot be replayed: "
                                   f"{type(e).__name__}: {e}") from e
+        self.loaded = Loaded(snap_bytes, len(scan.events), scan.tail_bytes)
         return state

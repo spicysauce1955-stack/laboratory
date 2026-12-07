@@ -10,6 +10,7 @@ a workload is registered.
 from __future__ import annotations
 
 import contextlib
+import itertools
 import os
 import sys
 import tempfile
@@ -31,7 +32,11 @@ from lab.openshift.workload.model import (
     WorkloadState,
 )
 
+#: A snapshot is written once at least SNAPSHOT_EVERY events **and** at least
+#: max(SNAPSHOT_MIN_BYTES, the last snapshot's size) bytes of ledger were appended since the last
+#: one, so writing snapshots costs at most as much as writing the ledger (I-4).
 SNAPSHOT_EVERY = 500
+SNAPSHOT_MIN_BYTES = 4 << 20
 ITEMS_PAGE_MAX = 5000
 ITEMS_PAGE_DEFAULT = 500
 
@@ -44,10 +49,15 @@ class WorkloadError(Exception):
 
 
 class _Entry:
-    def __init__(self, ledger: Ledger, state: WorkloadState) -> None:
+    def __init__(self, ledger: Ledger, state: WorkloadState, *, snapshot_bytes: int = 0,
+                 events_since: int = 0, bytes_since: int = 0) -> None:
         self.ledger = ledger
         self.state = state
         self.lock = threading.Lock()
+        # the snapshot cadence (see SNAPSHOT_EVERY); guarded by ``lock``
+        self.snapshot_bytes = snapshot_bytes
+        self.events_since = events_since
+        self.bytes_since = bytes_since
 
 
 class WorkloadService:
@@ -88,8 +98,11 @@ class WorkloadService:
             except Exception as e:  # noqa: BLE001 -- one workload never stops the others
                 self.broken[wid] = f"{type(e).__name__}: {e}"
                 continue
+            loaded = ledger.loaded
             with self._reg:
-                self._entries[wid] = _Entry(ledger, state)
+                self._entries[wid] = _Entry(
+                    ledger, state, snapshot_bytes=loaded.snapshot_bytes,
+                    events_since=loaded.tail_events, bytes_since=loaded.tail_bytes)
                 if state.spec.request_id:
                     self._by_request.setdefault(state.spec.request_id, wid)
 
@@ -117,7 +130,7 @@ class WorkloadService:
     def _commit(self, wid: str, entry: _Entry, ev: Event) -> None:
         """Durable first, then in memory. Caller holds the workload's lock."""
         try:
-            entry.ledger.append(ev)
+            written = entry.ledger.append(ev)
         except OSError as e:
             raise WorkloadError(
                 503, f"the workload's ledger could not be written: {e.strerror or e}") from e
@@ -125,9 +138,13 @@ class WorkloadService:
             model.apply(entry.state, ev)
         except Exception as e:
             raise self._mark_broken(wid, f"event {ev.seq} could not be applied: {e}") from e
-        if entry.state.last_seq % SNAPSHOT_EVERY == 0:
+        entry.events_since += 1
+        entry.bytes_since += written
+        if (entry.events_since >= SNAPSHOT_EVERY
+                and entry.bytes_since >= max(SNAPSHOT_MIN_BYTES, entry.snapshot_bytes)):
+            entry.events_since = entry.bytes_since = 0  # a failed one waits as long again
             with contextlib.suppress(OSError):  # a snapshot is only a cache
-                entry.ledger.write_snapshot(entry.state)
+                entry.snapshot_bytes = entry.ledger.write_snapshot(entry.state)
 
     # -- create ----------------------------------------------------------------------------
 
@@ -183,7 +200,7 @@ class WorkloadService:
             state = WorkloadState(spec=spec)
             try:
                 ledger.write_spec(spec)
-                ledger.append(ev)
+                written = ledger.append(ev)
                 model.apply(state, ev)
             except FileExistsError as e:
                 raise WorkloadError(409, f"workload {wid} already exists") from e
@@ -193,7 +210,7 @@ class WorkloadService:
                         p.unlink()
                 raise WorkloadError(
                     503, f"the workload's ledger could not be written: {e.strerror or e}") from e
-            self._entries[wid] = _Entry(ledger, state)
+            self._entries[wid] = _Entry(ledger, state, events_since=1, bytes_since=written)
             if spec.request_id:
                 self._by_request.setdefault(spec.request_id, wid)
         return 201, {"workload_id": wid, "replayed": False}
@@ -212,7 +229,7 @@ class WorkloadService:
             known = entry.state.requests.get(req.request_id)
             if known is not None:
                 if known.digest == digest:
-                    return 200, known.model_copy(update={"replayed": True})
+                    return 200, self._stored_receipt(entry, req.request_id, known)
                 raise WorkloadError(
                     409, f"request_id {req.request_id!r} was already used with different "
                     f"content (first {known.digest[:12]}, now {digest[:12]})")
@@ -225,6 +242,29 @@ class WorkloadService:
             self._commit(wid, entry, Event(seq=seq, at=at, kind="appended",
                                            data=model.appended_data(plan)))
             return 201, plan.receipt
+
+    @staticmethod
+    def _stored_receipt(entry: _Entry, rid: str, ref: model.RequestRef) -> Receipt:
+        """The receipt of an accepted request, read back from its ``appended`` event (the state
+        keeps only where it is). One that cannot be read is a 503 naming why -- never a receipt
+        made up from what the state still knows. Caller holds the workload's lock."""
+        def unreadable(why: str) -> WorkloadError:
+            return WorkloadError(503, f"the receipt of request_id {rid!r} (ledger event "
+                                      f"{ref.seq}) cannot be read: {why}")
+
+        try:
+            ev = entry.ledger.read_event(ref.seq)
+        except LedgerError as e:
+            raise unreadable(str(e)) from e
+        if ev is None or ev.kind != "appended":
+            raise unreadable("the ledger has no such appended event")
+        try:
+            receipt = Receipt.model_validate(ev.data["receipt"])
+        except Exception as e:  # noqa: BLE001 -- a malformed event is no receipt
+            raise unreadable(f"{type(e).__name__}: {e}") from e
+        if receipt.request_id != rid or receipt.digest != ref.digest:
+            raise unreadable("the event is another request's")
+        return receipt.model_copy(update={"replayed": True})
 
     def seal(self, wid: str) -> tuple[int, dict[str, Any]]:
         entry = self._entry(wid)
@@ -246,21 +286,35 @@ class WorkloadService:
         with entry.lock:
             return model.status_view(entry.state)
 
-    def manifest(self, wid: str) -> dict[str, Any]:
+    @staticmethod
+    def _page_args(limit: int, cursor: str | None) -> int:
+        """Check a page's ``limit`` and ``cursor``; the cursor's position (0: the start)."""
+        if not 1 <= limit <= ITEMS_PAGE_MAX:
+            raise WorkloadError(400, f"limit must be between 1 and {ITEMS_PAGE_MAX}")
+        if cursor is None:
+            return 0
+        if not (cursor.isascii() and cursor.isdecimal()):
+            raise WorkloadError(400, f"cursor {cursor!r} is not a valid cursor")
+        return int(cursor)
+
+    def manifest(self, wid: str, *, limit: int = ITEMS_PAGE_DEFAULT,
+                 cursor: str | None = None) -> dict[str, Any]:
+        """The manifest's header and one page of its items, in acceptance order; ``next_cursor``
+        continues it (``None``: that was the last page). Never the whole set at once: at 1e5
+        items that was 27 MiB of JSON through the tunnel from a 512 MiB pod (I-4)."""
+        start = self._page_args(limit, cursor)
         entry = self._entry(wid)
         with entry.lock:
-            return model.manifest_view(entry.state)
+            st = entry.state
+            page = list(itertools.islice(st.items.values(), start, start + limit))
+            end = start + len(page)
+            return model.manifest_view(st, page) | {
+                "next_cursor": str(end) if page and end < len(st.items) else None}
 
     def items(self, wid: str, *, states: set[ItemState] | None = None,
               group: str | None = None, limit: int = ITEMS_PAGE_DEFAULT,
               cursor: str | None = None) -> dict[str, Any]:
-        if not 1 <= limit <= ITEMS_PAGE_MAX:
-            raise WorkloadError(400, f"limit must be between 1 and {ITEMS_PAGE_MAX}")
-        start = 0
-        if cursor is not None:
-            if not (cursor.isascii() and cursor.isdecimal()):
-                raise WorkloadError(400, f"cursor {cursor!r} is not a valid cursor")
-            start = int(cursor)
+        start = self._page_args(limit, cursor)
         entry = self._entry(wid)
         with entry.lock:
             st = entry.state

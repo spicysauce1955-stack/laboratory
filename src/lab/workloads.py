@@ -31,11 +31,14 @@ from lab.openshift.workload.model import (
     check_workload_id,
     new_workload_id,
 )
+from lab.openshift.workload.service import ITEMS_PAGE_MAX
 
 if TYPE_CHECKING:
     from lab.backends.openshift import OpenShiftBackend
 
 POLL_FLOOR_S = 30.0
+#: Items per manifest page when the library walks the whole manifest.
+MANIFEST_PAGE = ITEMS_PAGE_MAX
 
 
 class WorkloadPointer(BaseModel):
@@ -251,8 +254,36 @@ class Workloads:
         return self._client(wid).workload_items(
             wid, states=states, group=group, limit=limit, cursor=cursor)
 
-    def manifest(self, wid: str) -> dict[str, Any]:
-        return self._client(wid).workload_manifest(wid)
+    def manifest(self, wid: str, *, limit: int | None = None,
+                 cursor: str | None = None) -> dict[str, Any]:
+        """The workload's provenance manifest. With neither ``limit`` nor ``cursor``, the whole
+        of it (every page walked, no ``next_cursor``); with either, that one page as the
+        controller answers it (``next_cursor`` continues it)."""
+        client = self._client(wid)
+        if limit is not None or cursor is not None:
+            return client.workload_manifest(wid, limit=limit, cursor=cursor)
+        items: list[dict[str, Any]] = []
+        at: str | None = None
+        while True:
+            page = client.workload_manifest(wid, limit=MANIFEST_PAGE, cursor=at)
+            items += page.get("items") or []
+            nxt = page.get("next_cursor")
+            if not nxt:  # the last page -- or an older controller, which sends every item
+                break
+            if nxt == at:
+                raise LabError(f"reading the manifest of {wid}: the controller's cursor did not "
+                               f"advance past {at}")
+            at = str(nxt)
+        out = {k: v for k, v in page.items() if k != "next_cursor"}
+        if len(items) != out.get("item_count", len(items)):
+            raise LabError(f"reading the manifest of {wid}: {len(items)} items read, but the "
+                           f"controller counts {out.get('item_count')}")
+        out["items"] = items
+        # The header is the last page's; an earlier page's item may have moved on since. Never
+        # claim complete over an item read before it succeeded.
+        out["complete"] = bool(out.get("complete")) and all(
+            i.get("state") == "succeeded" for i in items)
+        return out
 
     def list_workloads(self) -> list[dict[str, Any]]:
         rows = self.backend._ctl().workload_list()

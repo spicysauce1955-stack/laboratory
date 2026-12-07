@@ -176,3 +176,15 @@ def test_unknown_fields_are_refused_and_do_not_burn_the_request_id(rig: Rig) -> 
     assert ok.status == 201 and ok.json()["items_added"] == 2
     extra = json.loads(append_body(rid="r2")) | {"priority": 1}
     assert rig.req("POST", f"{base}/append", json.dumps(extra).encode()).status == 400
+
+
+def test_manifest_pages_over_http(rig: Rig) -> None:
+    base = f"/v1/workloads/{WID}"
+    rig.req("PUT", f"{base}/bundle", b"b")
+    rig.req("PUT", base, spec_json())
+    rig.req("POST", f"{base}/append", append_body(pids=("p1", "p2", "p3")))
+    page = rig.req("GET", f"{base}/manifest?limit=2").json()
+    assert page["item_count"] == 3 and len(page["items"]) == 2 and page["next_cursor"] == "2"
+    rest = rig.req("GET", f"{base}/manifest?limit=2&cursor=2").json()
+    assert [i["key"] for i in rest["items"]] == ["g1/p3"] and rest["next_cursor"] is None
+    assert rig.req("GET", f"{base}/manifest?limit=x").status == 400

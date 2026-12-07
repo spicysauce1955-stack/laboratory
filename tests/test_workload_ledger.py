@@ -312,3 +312,25 @@ def test_snapshot_ahead_of_the_ledger_is_ignored(tmp_path: Path) -> None:
     loaded = led.load()
     assert loaded.last_seq == 2
     assert loaded.model_dump() == _full(evs[:2]).model_dump()
+
+
+def test_read_event_finds_one_event_by_seq(tmp_path: Path) -> None:
+    led = new_ledger(tmp_path)
+    evs = make_events(4)
+    for ev in evs:
+        led.append(ev)
+    assert led.read_event(3) == evs[2]
+    assert led.read_event(1) == evs[0]
+    assert led.read_event(9) is None
+    with open(led.events_path, "ab") as f:
+        f.write(b'{"format":1,"seq":5,"at"')  # a torn tail is no event
+    assert led.read_event(5) is None
+
+
+def test_append_and_snapshot_report_their_bytes(tmp_path: Path) -> None:
+    led = new_ledger(tmp_path)
+    ev = make_events(1)[0]
+    assert led.append(ev) == len(ev.model_dump_json()) + 1
+    state = WorkloadState(spec=make_spec())
+    apply(state, ev)
+    assert led.write_snapshot(state) == led.snapshot_path.stat().st_size

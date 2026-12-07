@@ -2563,9 +2563,12 @@ def workload_items(
 @workload_app.command(name="manifest")
 def workload_manifest(
     workload_id: str = typer.Argument(..., metavar="WORKLOAD_ID"),
+    limit: int | None = typer.Option(None, "--limit", help="one page of this many items (default: the whole manifest)"),
+    cursor: str | None = typer.Option(None, "--cursor", help="the previous page's next cursor"),
 ) -> None:
-    """The workload's provenance manifest."""
-    _emit(_workload_call(lambda: _lab("openshift").workloads.manifest(workload_id)))
+    """The workload's provenance manifest: every item, unless --limit/--cursor ask for one page."""
+    _emit(_workload_call(lambda: _lab("openshift").workloads.manifest(
+        workload_id, limit=limit, cursor=cursor)))
 
 
 @workload_app.command(name="seal")

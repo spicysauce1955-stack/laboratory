@@ -145,6 +145,13 @@ def test_receipt_key_lists_are_capped() -> None:
                                          items=items), seq=2, at=NOW)
     assert plan.receipt.items_added == RECEIPT_KEYS_MAX + 5
     assert len(plan.receipt.added) == RECEIPT_KEYS_MAX and plan.receipt.added_truncated
+    # I-4: new groups are capped the same way (one group per item here)
+    assert len(plan.receipt.groups_new) == RECEIPT_KEYS_MAX
+    assert plan.receipt.groups_new_truncated
+    small = plan_append(fresh(), AppendRequest(
+        request_id="r", params=[ParamSet(id="p", values={})],
+        items=[ItemsEntry(group="g", params=["p"])]), seq=2, at=NOW)
+    assert small.receipt.groups_new == ["g"] and not small.receipt.groups_new_truncated
 
 
 def test_apply_rejects_gaps_and_unknown_kinds() -> None:
@@ -216,3 +223,19 @@ def test_state_carries_its_format() -> None:
 
     assert fresh().format == FORMAT
     assert WorkloadState.model_validate_json(fresh().model_dump_json()).format == FORMAT
+
+
+def test_state_keeps_only_a_reference_per_request() -> None:
+    """I-4: the state keeps (digest, seq) per request id, not the whole receipt -- at 1e5
+    appends the receipts were most of a ~253 MiB state, and every snapshot carried them."""
+    from lab.openshift.workload.model import RequestRef
+
+    st = fresh()
+    req = AppendRequest(request_id="r1", params=[ParamSet(id="p1", values={})],
+                        items=[ItemsEntry(group="g1", params=["p1"])])
+    apply_plan(st, plan_append(st, req, seq=2, at=NOW))
+    assert st.requests == {"r1": RequestRef(digest=req.digest(), seq=2)}
+    again = WorkloadState.model_validate_json(st.model_dump_json())
+    assert again.requests == st.requests
+    dumped = st.model_dump_json()
+    assert '"already_present"' not in dumped and '"accepted_at"' not in dumped

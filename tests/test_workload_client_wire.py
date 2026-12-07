@@ -76,6 +76,10 @@ def test_the_whole_lifecycle_over_the_wire(client: ControllerClient) -> None:
     assert len(rest["items"]) == 1
     assert {i["key"] for i in page["items"] + rest["items"]} == {"g/p0", "g/p1", "g/p2"}
     assert client.workload_manifest(WID)["workload_id"] == WID
+    page = client.workload_manifest(WID, limit=2)
+    assert len(page["items"]) == 2 and page["next_cursor"] == "2" and page["item_count"] == 5
+    last = client.workload_manifest(WID, limit=2, cursor="4")
+    assert len(last["items"]) == 1 and last["next_cursor"] is None
     sealed = client.workload_seal(WID)
     assert sealed["workload_id"] == WID
     assert client.workload_status(WID)["phase"] == "sealed"

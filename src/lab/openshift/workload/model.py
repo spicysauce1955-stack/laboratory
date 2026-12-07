@@ -11,6 +11,7 @@ import hashlib
 import json
 import re
 import secrets
+from collections.abc import Iterable
 from datetime import datetime
 from enum import StrEnum
 from typing import Any, NamedTuple
@@ -193,6 +194,7 @@ class Receipt(BaseModel):
     seq: int
     accepted_at: datetime
     groups_new: list[str]
+    groups_new_truncated: bool = False
     groups_touched: int
     params_new: list[str]
     items_added: int
@@ -224,6 +226,15 @@ class Event(BaseModel):
     data: dict[str, Any] = {}
 
 
+class RequestRef(NamedTuple):
+    """What the state keeps of an accepted append request: enough to tell a replay from a
+    conflict, and where its receipt is (the ``appended`` event ``seq``) -- not the receipt itself,
+    which at 1e5 appends was most of the state and of every snapshot (I-4)."""
+
+    digest: str
+    seq: int
+
+
 class WorkloadState(BaseModel):
     """The fold of a workload's events; also its snapshot's shape. ``format`` lets an older lab
     refuse a newer snapshot instead of loading it with fields dropped (and persisting the loss).
@@ -237,7 +248,7 @@ class WorkloadState(BaseModel):
     params: dict[str, dict[str, Any]] = {}
     groups: dict[str, int] = {}
     items: dict[str, Item] = {}
-    requests: dict[str, Receipt] = {}
+    requests: dict[str, RequestRef] = {}
     sealed_at: datetime | None = None
 
 
@@ -304,7 +315,8 @@ def plan_append(state: WorkloadState, req: AppendRequest, *, seq: int,
     added = [item_key(g, p) for g, p in new_items]
     receipt = Receipt(
         workload_id=wid, request_id=req.request_id, digest=req.digest(), seq=seq,
-        accepted_at=at, groups_new=groups_new, groups_touched=len(touched),
+        accepted_at=at, groups_new=groups_new[:RECEIPT_KEYS_MAX],
+        groups_new_truncated=len(groups_new) > RECEIPT_KEYS_MAX, groups_touched=len(touched),
         params_new=list(new_params), items_added=len(added),
         items_already_present=len(present), added=added[:RECEIPT_KEYS_MAX],
         added_truncated=len(added) > RECEIPT_KEYS_MAX,
@@ -337,7 +349,7 @@ def apply(state: WorkloadState, ev: Event) -> None:
         for (group, pid), key in zip(pairs, keys, strict=True):
             state.groups.setdefault(group, ev.seq)
             state.items[key] = Item(key=key, group=group, param_id=pid, added_seq=ev.seq)
-        state.requests[receipt.request_id] = receipt
+        state.requests[receipt.request_id] = RequestRef(receipt.digest, ev.seq)
     elif ev.kind == "sealed":
         state.phase = WorkloadPhase.sealed
         state.sealed_at = ev.at
@@ -393,7 +405,9 @@ def item_view(state: WorkloadState, item: Item) -> dict[str, Any]:
     }
 
 
-def manifest_view(state: WorkloadState) -> dict[str, Any]:
+def manifest_view(state: WorkloadState,
+                  page: Iterable[Item] | None = None) -> dict[str, Any]:
+    """The provenance manifest's header and the items of ``page`` (every item: ``None``)."""
     phase = effective_phase(state)
     return {
         "workload_id": state.spec.workload_id, "phase": phase,
@@ -402,5 +416,5 @@ def manifest_view(state: WorkloadState) -> dict[str, Any]:
         "code": state.spec.code.model_dump(mode="json"),
         "uv_lock_sha256": state.spec.uv_lock_sha256, "item_count": len(state.items),
         "items": [item_view(state, it) | {"params": state.params.get(it.param_id, {})}
-                  for it in state.items.values()],
+                  for it in (state.items.values() if page is None else page)],
     }

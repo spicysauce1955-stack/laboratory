@@ -956,10 +956,10 @@ def build_server(lab: Lab) -> FastMCP:
         workload_id: str,
         state: str | None = None,
         group: str | None = None,
-        limit: int | None = None,
+        limit: int = 50,
         cursor: str | None = None,
     ) -> dict[str, Any]:
-        """One page of a workload's items, optionally only one state or group; pass the returned next cursor back as cursor for the next page."""
+        """One page of a workload's items (limit, default 50), optionally only one state or group; pass the returned next_cursor back as cursor for the next page (null: that was the last)."""
         wl = _workloads()
         out: dict[str, Any] = _wl(lambda: wl.items(
             workload_id, states=[state] if state else None, group=group, limit=limit,
@@ -967,10 +967,12 @@ def build_server(lab: Lab) -> FastMCP:
         return out
 
     @mcp.tool
-    def workload_manifest(workload_id: str) -> dict[str, Any]:
-        """The workload's provenance manifest."""
+    def workload_manifest(
+        workload_id: str, limit: int = 100, cursor: str | None = None
+    ) -> dict[str, Any]:
+        """One page of the workload's provenance manifest: its header (phase, complete, code, uv_lock_sha256, item_count) and up to limit items (default 100) with their params; pass the returned next_cursor back as cursor for the next page (null: that was the last)."""
         wl = _workloads()
-        out: dict[str, Any] = _wl(lambda: wl.manifest(workload_id))
+        out: dict[str, Any] = _wl(lambda: wl.manifest(workload_id, limit=limit, cursor=cursor))
         return out
 
     @mcp.tool
