@@ -4,7 +4,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning is 
 breaks the surface in [`docs/COMPATIBILITY.md`](docs/COMPATIBILITY.md); MINOR may, and says so
 with a **BREAKING** entry and an upgrade note.
 
-## 0.14.0 (unreleased)
+## v0.14.0 — 2026-12-07
 
 ### BREAKING (additive state) — read before upgrading
 
