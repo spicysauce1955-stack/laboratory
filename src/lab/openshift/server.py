@@ -449,7 +449,8 @@ def make_server(
                     workloads, self.command, parts, query, body=self._body,
                     chunks=lambda limit: self._chunks(self._length(limit), limit),
                     respond=respond, admin=self._authed(),
-                    worker_token=self.headers.get("X-Lab-Worker-Token"))
+                    worker_token=self.headers.get("X-Lab-Worker-Token"),
+                    send_file=self._serve_file)
             except WorkloadError as e:
                 raise _Refuse(e.status, e.message, body=workload_routes.error_body(e)) from None
 

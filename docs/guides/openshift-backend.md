@@ -20,6 +20,11 @@ uv run lab submit --backend openshift --accelerators H100:2 --timeout 6h \
 uv run lab wait <job_id>          # paused is non-terminal: wait keeps waiting through windows
 ```
 
+**Thousands of small items that keep arriving?** Use a **workload** instead of one job each: one
+ID for a growing set of work items, run by long-lived workers inside these same windows, with
+replay-safe appends, pause/resume/cancel/retry and verified results. See the
+[workloads guide](workloads.md).
+
 ## Pin the cluster
 
 The kubeconfig's `current-context` is **machine-global**: any other tool or session that runs

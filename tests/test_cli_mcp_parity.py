@@ -60,6 +60,11 @@ PAIRS: dict[str, str] = {
     "workload_seal": "workload seal",
     "workload_list": "workload list",
     "workload_wait": "workload wait",
+    "workload_pause": "workload pause",
+    "workload_resume": "workload resume",
+    "workload_cancel": "workload cancel",
+    "workload_retry": "workload retry",
+    "workload_results": "workload results",
 }
 
 # CLI commands with no MCP tool, and why.
@@ -144,6 +149,8 @@ DEFAULT_DIFFERENCES: dict[tuple[str, str], str] = {
     "the CLI prints the whole manifest unless --limit is given)",
     ("workload_items", "limit"): "an agent's context: a page, not the whole set (50 items; the "
     "CLI keeps the controller's default page)",
+    ("workload_results", "limit"): "an agent's context: a page, not the whole set (100 results; "
+    "the CLI lists, or downloads, every result unless --limit is given)",
 }
 
 _EMPTY: tuple[Any, ...] = (None, (), [])

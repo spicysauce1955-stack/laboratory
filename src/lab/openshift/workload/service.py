@@ -28,6 +28,7 @@ import math
 import os
 import re
 import secrets
+import stat
 import sys
 import tempfile
 import threading
@@ -75,6 +76,8 @@ CLAIM_WAIT_MAX_S = 30.0
 REASON_MAX = 500
 RESULT_FILES_MAX = 10_000
 LEASE_MISMATCH = "lease is not yours or no longer open"
+#: The files route's one refusal, whatever the reason (:meth:`WorkloadService.result_file`).
+NO_SUCH_FILE = "no such file"
 SECRET_FILE = ".worker-secret"
 TOKEN_FILE = "worker.token"
 _SHA256_RE = re.compile(r"[0-9a-f]{64}")
@@ -118,6 +121,11 @@ class _Entry:
         #: restart forgets both and ``started_at`` stands in: that is the restart grace.
         self.seen: dict[str, datetime] = {}
         self.completed: dict[str, datetime] = {}
+        #: Item directory name -> key, for the files route (:meth:`WorkloadService.result_file`);
+        #: guarded by ``lock``. Built on the first download and extended as items are added
+        #: (they only ever are, in order) -- never a hash of every key per request.
+        self.item_dirs: dict[str, str] = {}
+        self.item_dirs_upto = 0
 
 
 def _open_attempt(it: Item) -> Attempt | None:
@@ -524,6 +532,45 @@ class WorkloadService:
             return {"items": [model.item_view(st, it) for _, it in page],
                     "next_cursor": str(page[-1][0]) if more else None,
                     "total": len(matching)}
+
+    def result_file(self, wid: str, rel: str) -> Path:
+        """The file ``GET /v1/workloads/<wid>/files/<rel>`` serves. ``rel`` is relative to the
+        workload's directory, ``items/<item dir>/attempts/<n>/committed/<name>``, and is served
+        only from the item's ACCEPTED attempt -- ``<n>`` is its ``accepted_attempt``, never an
+        attempt whose outcome merely says so (P2-R11) -- and only as a regular file whose
+        resolved path stays inside that ``committed/`` (no ``..``, no absolute path, no link out
+        of it, and ``committed/`` itself no link). Anything else is the same 404, which never
+        says which rule refused it. The caller streams the file; nothing is read here."""
+        parts = rel.split("/")
+        if ("\x00" in rel or len(parts) < 6 or any(p in ("", ".", "..") for p in parts)
+                or parts[0] != "items" or parts[2] != "attempts"
+                or parts[4] != results.COMMITTED):
+            raise WorkloadError(404, NO_SUCH_FILE)
+        entry = self._entry(wid)
+        with entry.lock:
+            st = entry.state
+            if entry.item_dirs_upto < len(st.items):
+                for key in itertools.islice(st.items, entry.item_dirs_upto, None):
+                    entry.item_dirs[results.item_dir_name(key)] = key
+                entry.item_dirs_upto = len(st.items)
+            found = entry.item_dirs.get(parts[1])
+            item = st.items.get(found) if found is not None else None
+            n = item.accepted_attempt if item is not None else None
+        if found is None or n is None or parts[3] != str(n):
+            raise WorkloadError(404, NO_SUCH_FILE)
+        wdir = self.dir / wid
+        committed = results.attempt_dir(wdir, found, n) / results.COMMITTED
+        try:
+            linked = not stat.S_ISDIR(os.lstat(committed).st_mode)  # a link is never followed
+            base = committed.resolve(strict=True)
+            target = committed.joinpath(*parts[5:]).resolve(strict=True)
+            regular = stat.S_ISREG(os.stat(target).st_mode)
+        except OSError:
+            raise WorkloadError(404, NO_SUCH_FILE) from None
+        if (linked or not regular or not target.is_relative_to(base)
+                or not base.is_relative_to(wdir.resolve())):
+            raise WorkloadError(404, NO_SUCH_FILE)
+        return target
 
     def list_workloads(self) -> list[dict[str, Any]]:
         with self._reg:

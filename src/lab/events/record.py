@@ -69,6 +69,7 @@ RING = 200
 _READ_ONLY_ACTIONS = frozenset({
     "status", "list", "logs", "metrics", "queue list", "queue show",
     "workload status", "workload items", "workload manifest", "workload list",
+    "workload results",
 })
 _current: ContextVar["Call | None"] = ContextVar("lab_events_current", default=None)
 _seq = 0

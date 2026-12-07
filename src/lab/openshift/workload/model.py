@@ -688,14 +688,27 @@ def item_view(state: WorkloadState, item: Item) -> dict[str, Any]:
 
 def manifest_view(state: WorkloadState,
                   page: Iterable[Item] | None = None) -> dict[str, Any]:
-    """The provenance manifest's header and the items of ``page`` (every item: ``None``)."""
+    """The provenance manifest's header and the items of ``page`` (every item: ``None``). Each
+    item's ``result`` is its accepted result -- ``{"attempt", "files": {name: sha256}}``, the
+    item's ``accepted_attempt`` and that attempt's checksums -- or ``None`` (P2-R4). Accepted
+    means that number, never an attempt's outcome: a lost attempt's late result may be the one
+    (P2-R11), and ``lab workload results`` reads this."""
     phase = effective_phase(state)
+
+    def result(it: Item) -> dict[str, Any] | None:
+        n = it.accepted_attempt
+        if n is None:
+            return None
+        att = next((a for a in it.history if a.n == n), None)
+        return {"attempt": n, "files": dict(att.checksums or {}) if att is not None else {}}
+
     return {
         "workload_id": state.spec.workload_id, "phase": phase,
         "complete": phase == "finished" and all(
             it.state is ItemState.succeeded for it in state.items.values()),
         "code": state.spec.code.model_dump(mode="json"),
         "uv_lock_sha256": state.spec.uv_lock_sha256, "item_count": len(state.items),
-        "items": [item_view(state, it) | {"params": state.params.get(it.param_id, {})}
+        "items": [item_view(state, it) | {"params": state.params.get(it.param_id, {}),
+                                          "result": result(it)}
                   for it in (state.items.values() if page is None else page)],
     }

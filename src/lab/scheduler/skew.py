@@ -115,7 +115,7 @@ def classify_skew(host_version: str | None, client_version: str | None) -> Sched
     with the reason spelled out, because a comparison that quietly returns "same" when it could not
     read one of its operands is how this was invisible in the first place.
     """
-    host, client = _parse(host_version), _parse(client_version)
+    host, client = parse_version(host_version), parse_version(client_version)
     if host is None or client is None:
         return SchedulerSkew(
             "unknown",
@@ -189,8 +189,10 @@ def _unknown_detail(host_version: str | None, client_version: str | None) -> str
     )
 
 
-def _parse(version: str | None) -> tuple[int, int, int] | None:
-    """``MAJOR.MINOR.PATCH`` as an orderable tuple, or ``None`` for anything unreadable."""
+def parse_version(version: str | None) -> tuple[int, int, int] | None:
+    """``MAJOR.MINOR.PATCH`` as an orderable tuple, or ``None`` for anything unreadable
+    (``0.0.0+unknown`` included). Public: the workload commands' controller check (C-5) compares
+    versions with it too, rather than with a second parser that could disagree."""
     text = (version or "").strip()
     if not text or text.startswith(_UNINSTALLED):
         return None

@@ -8,6 +8,27 @@ with a **BREAKING** entry and an upgrade note.
 
 - **Workloads (OpenShift):** `lab workload create/append/status/items/manifest/seal/list/wait` — one
   ID for a growing set of work items, replay-safe appends; execution lands in the next change.
+  - **Operator controls and results on the laptop:** `lab workload pause|resume|cancel WORKLOAD_ID`,
+    `retry WORKLOAD_ID [--items KEY ...]` and `results WORKLOAD_ID [--to DIR] [--limit N]
+    [--cursor C]`, with the matching MCP tools (`workload_pause`/`resume`/`cancel`/`retry`/
+    `results`; `workload_results` pages 100 at a time). `results` lists each accepted result
+    (key, group, params, accepted attempt, file checksums); `--to` downloads each file to
+    `DIR/<group>/<param_id>/<name>`, checks its sha256 and exits 1 naming any that does not
+    match (never kept under its name), skips identical files already there and never overwrites
+    one that differs. The manifest's items gain `result` (`{attempt, files}` of the accepted
+    attempt, else `null`). The controller serves an accepted result's files at
+    `GET /v1/workloads/<wid>/files/items/<item>/attempts/<n>/committed/<name>` -- only when `n`
+    is the item's accepted attempt and the resolved file stays inside that `committed/`; any
+    other path is the same 404.
+  - **The commands that change a workload check the controller's version** (`create`,
+    `append`, `seal`, `pause`, `resume`, `cancel`, `retry`): a controller of another major
+    version, or older than this client, is refused with both versions named and `lab openshift
+    setup` as the fix; a newer one within the major is fine, and a version that cannot be read
+    never blocks (one line on stderr). This is `append`'s only preflight: quota and schedule are
+    checked at `create`. Read-only commands never check. `lab.scheduler.skew.parse_version` is
+    now public, the one version parser both use.
+  - New guide: [`docs/guides/workloads.md`](docs/guides/workloads.md), linked from the OpenShift
+    guide.
 
 ## v0.14.0 — 2026-12-07
 

@@ -2585,6 +2585,57 @@ def workload_list() -> None:
     _emit(_workload_call(lambda: _lab("openshift").workloads.list_workloads()))
 
 
+@workload_app.command(name="pause")
+def workload_pause(
+    workload_id: str = typer.Argument(..., metavar="WORKLOAD_ID"),
+) -> None:
+    """Stop handing out items: running items are asked to stop (saving a checkpoint if they
+    can) and go back to the queue; workers then exit. Completed results are kept. Safe to repeat."""
+    _emit(_workload_call(lambda: _lab("openshift").workloads.pause(workload_id)))
+
+
+@workload_app.command(name="resume")
+def workload_resume(
+    workload_id: str = typer.Argument(..., metavar="WORKLOAD_ID"),
+) -> None:
+    """Undo a pause: workers start again (in the next window). Resuming a paused workload also
+    clears `blocked` (a workload that is not paused is left as it is)."""
+    _emit(_workload_call(lambda: _lab("openshift").workloads.resume(workload_id)))
+
+
+@workload_app.command(name="cancel")
+def workload_cancel(
+    workload_id: str = typer.Argument(..., metavar="WORKLOAD_ID"),
+) -> None:
+    """Cancel every queued item and accept nothing more; running items are stopped. Results
+    already accepted are kept (and one a running item still completes is accepted)."""
+    _emit(_workload_call(lambda: _lab("openshift").workloads.cancel(workload_id)))
+
+
+@workload_app.command(name="retry")
+def workload_retry(
+    workload_id: str = typer.Argument(..., metavar="WORKLOAD_ID"),
+    items: list[str] = typer.Option(None, "--items", help="only this item key, group/param (repeatable: --items g1/p1 --items g2/p1); default every failed item"),
+) -> None:
+    """Put failed items back in the queue with a fresh attempt budget. Their attempt history is
+    kept. Safe to repeat: an item already queued again is left alone."""
+    _emit(_workload_call(lambda: _lab("openshift").workloads.retry(
+        workload_id, list(items) if items else None)))
+
+
+@workload_app.command(name="results")
+def workload_results(
+    workload_id: str = typer.Argument(..., metavar="WORKLOAD_ID"),
+    to: Path | None = typer.Option(None, "--to", help="also download every result file to DIR/<group>/<param>/<name>, each checked against its sha256 (files already there and identical are skipped)"),
+    limit: int | None = typer.Option(None, "--limit", help="at most this many results (default: all)"),
+    cursor: str | None = typer.Option(None, "--cursor", help="the previous page's next_cursor"),
+) -> None:
+    """The accepted results: each item's key, group, params, accepted attempt and file
+    checksums. With --to, downloads and verifies them; a file that does not match exits 1."""
+    _emit(_workload_call(lambda: _lab("openshift").workloads.results(
+        workload_id, to=to, limit=limit, cursor=cursor)))
+
+
 @workload_app.command(name="wait")
 def workload_wait(
     workload_id: str = typer.Argument(..., metavar="WORKLOAD_ID"),

@@ -38,10 +38,23 @@ class ServiceClient:
     api_host = "https://api.example"
 
     def __init__(self, root: Path) -> None:
+        import lab
+
         self.service = WorkloadService(root)
         self.lose_reply_once = False
         self.script: list[Any] = []  # scripted status answers (dict or Exception)
         self.calls: list[str] = []
+        #: What ``/healthz`` answers as ``lab_version`` (an Exception: it raises that instead).
+        self.version: Any = lab.__version__
+        self.health_calls = 0
+        #: Result file names whose download this fake corrupts (the bytes on the wire differ).
+        self.corrupt: set[str] = set()
+
+    def healthz(self, *, timeout: float = 60.0) -> dict[str, Any]:
+        self.health_calls += 1
+        if isinstance(self.version, Exception):
+            raise self.version
+        return {"ok": True, "lab_version": self.version}
 
     def _wrap(self, fn: Any, *a: Any, **kw: Any) -> Any:
         """A refusal as the real client sees it: the server's error body through the client's
@@ -106,6 +119,35 @@ class ServiceClient:
 
     def workload_list(self) -> list[dict[str, Any]]:
         return self.service.list_workloads()
+
+    def workload_pause(self, wid: str) -> dict[str, Any]:
+        self.calls.append("pause")
+        out: dict[str, Any] = self._wrap(self.service.pause, wid)
+        return out
+
+    def workload_resume(self, wid: str) -> dict[str, Any]:
+        self.calls.append("resume")
+        out: dict[str, Any] = self._wrap(self.service.resume, wid)
+        return out
+
+    def workload_cancel(self, wid: str) -> dict[str, Any]:
+        self.calls.append("cancel")
+        out: dict[str, Any] = self._wrap(self.service.cancel, wid)
+        return out
+
+    def workload_retry(self, wid: str, keys: list[str] | None) -> dict[str, Any]:
+        self.calls.append(f"retry:{keys}")
+        out: dict[str, Any] = self._wrap(self.service.retry, wid, keys)
+        return out
+
+    def workload_file(self, wid: str, rel_path: str, dest: Path) -> None:
+        """The files route as the service answers it; a name in ``corrupt`` arrives changed."""
+        self.calls.append(f"file:{rel_path}")
+        data = self._wrap(self.service.result_file, wid, rel_path).read_bytes()
+        if rel_path.rsplit("/", 1)[-1] in self.corrupt:
+            data = b"not what was committed: " + data
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(data)
 
 
 class Env:

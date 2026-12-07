@@ -9,6 +9,8 @@ CONTEXT`` / the current context). The library never writes stdout; notes go to s
 
 from __future__ import annotations
 
+import hashlib
+import os
 import sys
 import time
 from collections.abc import Callable
@@ -27,6 +29,7 @@ from lab.models import CodeRef, ResourceRequest
 from lab.openshift import client as ocp_client
 from lab.openshift.client import (
     ControllerClient,
+    ControllerError,
     ControllerUnavailable,
     JobTarget,
     OcpAuthError,
@@ -35,10 +38,13 @@ from lab.openshift.client import (
 from lab.openshift.workload.model import (
     AppendRequest,
     WorkloadSpec,
+    check_name,
     check_workload_id,
     new_workload_id,
 )
+from lab.openshift.workload.results import COMMITTED, attempt_dir
 from lab.openshift.workload.service import ITEMS_PAGE_MAX
+from lab.scheduler.skew import parse_version
 
 if TYPE_CHECKING:
     from lab.backends.openshift import OpenShiftBackend
@@ -46,6 +52,8 @@ if TYPE_CHECKING:
 POLL_FLOOR_S = 30.0
 #: Items per manifest page when the library walks the whole manifest.
 MANIFEST_PAGE = ITEMS_PAGE_MAX
+#: How long a write waits for the controller's ``/healthz`` before going ahead unchecked (C-5).
+VERSION_CHECK_TIMEOUT_S = 15.0
 
 
 class WorkloadPointer(BaseModel):
@@ -125,6 +133,32 @@ def _fields(e: ValidationError) -> str:
     return "; ".join(f"{'.'.join(map(str, x['loc']))}: {x['msg']}" for x in e.errors())
 
 
+def _result_path(to: Path, row: dict[str, Any], name: str) -> Path:
+    """Where ``results --to`` puts ``row``'s file ``name``: ``to/<group>/<param_id>/<name>``.
+    The three come from the controller, so each is checked to stay inside ``to``."""
+    try:
+        group = check_name(str(row["group"]), "group")
+        param_id = check_name(str(row["param_id"]), "param_id")
+    except ValueError as e:
+        raise LabError(f"refusing to download the result of {row.get('key')!r}: {e}") from None
+    parts = name.split("/")
+    if "\x00" in name or any(p in ("", ".", "..") for p in parts):
+        raise LabError(f"refusing to download result file {name!r} of {row.get('key')!r}: not "
+                       "a plain relative path inside the result")
+    return to.joinpath(group, param_id, *parts)
+
+
+def _sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    try:
+        with path.open("rb") as f:
+            while chunk := f.read(1 << 20):
+                h.update(chunk)
+    except OSError as e:
+        raise LabError(f"cannot read {path} on this machine: {e.strerror or e}") from None
+    return h.hexdigest()
+
+
 class Workloads:
     def __init__(
         self,
@@ -141,6 +175,8 @@ class Workloads:
         self._sleep = sleep
         self._clock = clock
         self._clients: dict[str, ControllerClient] = {}
+        #: Controllers (context, namespace) whose lab version a write already checked (C-5).
+        self._compatible: set[tuple[str | None, str]] = set()
 
     # ------------------------------------------------------------ pointers and clients
 
@@ -175,6 +211,46 @@ class Workloads:
         next call rebuilds them from the kubeconfig as it is now."""
         self._clients.pop(wid, None)
         self.backend.drop_clients()
+
+    def _require_compatible(self, client: ControllerClient) -> None:
+        """Refuse a write to a controller whose workload API may not match ours (C-5, spec
+        "Upgrades while a workload is open"): one of another major version, or OLDER than this
+        client -- an older controller drops request fields it does not know. A newer one within
+        the major is fine, so appending clients need not all upgrade at once. Asked once per
+        controller per client (``/healthz``); reads never ask. A version that cannot be read
+        (either side unparseable, or the health check unanswered) never blocks: one line on
+        stderr, and the write goes ahead -- it is the controller's own answer that counts."""
+        key = (getattr(client, "context", None), client.namespace)
+        if key in self._compatible:
+            return
+        local = lab.__version__
+        try:
+            theirs = client.healthz(timeout=VERSION_CHECK_TIMEOUT_S).get("lab_version")
+        except (ControllerUnavailable, ControllerError) as e:
+            reply = getattr(e, "reply", None)  # a stalled tick's 503 still names its version
+            theirs = reply.get("lab_version") if isinstance(reply, dict) else None
+            if theirs is None:
+                print(f"[lab] could not ask the controller its lab version ({e}); going ahead",
+                      file=sys.stderr)
+                return  # asked again by the next write
+        remote, ours = parse_version(None if theirs is None else str(theirs)), parse_version(local)
+        if remote is None or ours is None:
+            print(f"[lab] cannot compare the controller's lab version ({theirs!r}) with this "
+                  f"client's ({local!r}); going ahead without the workload API check",
+                  file=sys.stderr)
+        elif remote[0] != ours[0]:
+            raise LabError(
+                f"the controller runs lab {theirs} and this client lab {local}: another major "
+                "version, whose workload API this client cannot rely on. Put the controller on "
+                f"this client's version with `lab openshift setup`, or move this project to lab "
+                f"{remote[0]}.x.")
+        elif remote < ours:
+            raise LabError(
+                f"the controller runs lab {theirs}, older than this client's lab {local}: a "
+                "command that changes a workload needs a controller at least as new (an older "
+                "one may drop what it does not know). Upgrade the controller with `lab "
+                "openshift setup` (it serves the whole namespace).")
+        self._compatible.add(key)
 
     def _write_pointer(self, wid: str, client: ControllerClient, name: str | None,
                        created_at: datetime) -> None:
@@ -224,6 +300,8 @@ class Workloads:
                 "provably matches yours (FR-B2). Run `uv lock` in this project first "
                 "(`uv init` first if it is not uv-managed yet)."
             ) from e
+        client = self.backend._ctl()
+        self._require_compatible(client)  # before the bundle is built and sent
         created_at = now()
         wid = new_workload_id(created_at)
         commit = current_commit(repo)
@@ -246,7 +324,6 @@ class Workloads:
             uv_lock_sha256=lock_sha, lab_version=lab.__version__, created_at=created_at,
             request_id=request_id)
         data = build_ocp_bundle(repo, self.home, git_commit=commit, git_dirty=dirty, label=wid)
-        client = self.backend._ctl()
         client.workload_upload_bundle(wid, data)
         try:
             answer = client.workload_create(spec)
@@ -273,7 +350,9 @@ class Workloads:
             raise LabError(f"invalid append request: {_fields(e)}") from None
         body = req.model_dump(mode="json")
         digest = req.digest()
-        client = self._client(wid)
+        # The append's preflight is this version check only; quota and schedule are checked at
+        # create, and a quota that changes later shows up as the workload's `blocked` status.
+        client = self._writer(wid)
         try:
             return client.workload_append(wid, body, digest)
         except ControllerUnavailable:
@@ -281,8 +360,39 @@ class Workloads:
             # makes the resend safe (it returns the stored receipt with replayed: true).
             return client.workload_append(wid, body, digest)
 
+    def _writer(self, wid: str) -> ControllerClient:
+        """``wid``'s client, for a command that changes the workload (version-checked, C-5)."""
+        client = self._client(wid)
+        self._require_compatible(client)
+        return client
+
     def seal(self, wid: str) -> dict[str, Any]:
-        return self._client(wid).workload_seal(wid)
+        return self._writer(wid).workload_seal(wid)
+
+    # Operator controls. Each is idempotent on the controller (pausing a paused workload says
+    # ``already: true``), so a lost reply is safe to resend by re-running the command; none is
+    # resent here, as seal is not -- a resent retry would answer ``already`` for items the lost
+    # reply requeued, and that receipt would mislead.
+
+    def pause(self, wid: str) -> dict[str, Any]:
+        """No new claims; running items are told to stop (each saves a checkpoint or not and is
+        released) and the workers exit. Completed results are kept."""
+        return self._writer(wid).workload_pause(wid)
+
+    def resume(self, wid: str) -> dict[str, Any]:
+        return self._writer(wid).workload_resume(wid)
+
+    def cancel(self, wid: str) -> dict[str, Any]:
+        """Every queued item becomes ``cancelled`` and the workload takes nothing more; running
+        items are stopped, and a result one of them still completes is accepted."""
+        return self._writer(wid).workload_cancel(wid)
+
+    def retry(self, wid: str, keys: list[str] | None = None) -> dict[str, Any]:
+        """Failed items back to the queue with a fresh attempt budget: ``keys`` (item keys,
+        ``group/param``), or every failed item (``None``). The controller's answer as it is: a
+        queued or running key needs nothing (a no-op, so a resend is safe); an unknown,
+        succeeded or cancelled one is refused, naming it."""
+        return self._writer(wid).workload_retry(wid, keys)
 
     # ------------------------------------------------------------ reads
 
@@ -324,6 +434,90 @@ class Workloads:
         out["complete"] = bool(out.get("complete")) and all(
             i.get("state") == "succeeded" for i in items)
         return out
+
+    def results(self, wid: str, *, to: Path | None = None, limit: int | None = None,
+                cursor: str | None = None) -> dict[str, Any]:
+        """The accepted results, in acceptance order: ``{"results": [{"key", "group",
+        "param_id", "params", "attempt", "files": {name: sha256}}], "next_cursor"}``, read from
+        the manifest's items that have one (P2-R4). With neither ``limit`` nor ``cursor``,
+        every result; ``limit`` returns at most that many, and ``next_cursor`` (``None``: no
+        more) continues after them.
+
+        With ``to``, each listed file is also downloaded to ``to/<group>/<param_id>/<name>``
+        and its sha256 checked against the manifest: one that does not match is refused (a
+        LabError naming it) and never left under its name. A file already there with the right
+        sha256 is not fetched again -- an interrupted download is finished by running this
+        again -- and one there that differs is refused, never overwritten. Adds ``to``,
+        ``files_downloaded`` and ``files_present``."""
+        if limit is not None and limit < 1:
+            raise LabError("limit must be >= 1")
+        client = self._client(wid)
+        rows: list[dict[str, Any]] = []
+        at = cursor
+        while True:
+            # A page never longer than the results still wanted: none is read past the limit,
+            # so next_cursor continues exactly after the last result returned.
+            want = MANIFEST_PAGE if limit is None else min(MANIFEST_PAGE, limit - len(rows))
+            page = client.workload_manifest(wid, limit=want, cursor=at)
+            for it in page.get("items") or []:
+                if "result" not in it:
+                    if it.get("state") == "succeeded":
+                        raise LabError(
+                            f"the controller does not report the results of {wid} (it is "
+                            "older than this client); upgrade it with `lab openshift setup`")
+                    continue
+                res = it["result"]
+                if res:
+                    rows.append({"key": it["key"], "group": it["group"],
+                                 "param_id": it["param_id"], "params": it.get("params", {}),
+                                 "attempt": res["attempt"], "files": dict(res["files"])})
+            nxt = page.get("next_cursor") or None
+            if nxt is None or (limit is not None and len(rows) >= limit):
+                at = None if nxt is None else str(nxt)
+                break
+            if nxt == at:
+                raise LabError(f"reading the results of {wid}: the controller's cursor did not "
+                               f"advance past {at}")
+            at = str(nxt)
+        out: dict[str, Any] = {"results": rows, "next_cursor": at}
+        if to is not None:
+            fetched, present = self._download(client, wid, Path(to), rows)
+            out |= {"to": str(to), "files_downloaded": fetched, "files_present": present}
+        return out
+
+    @staticmethod
+    def _download(client: ControllerClient, wid: str, to: Path,
+                  rows: list[dict[str, Any]]) -> tuple[int, int]:
+        """Fetch and verify ``rows``' files under ``to`` (see :meth:`results`); every local
+        path is checked before anything is fetched. Returns (fetched, already present)."""
+        plan = [(row, name, str(digest), _result_path(to, row, name))
+                for row in rows for name, digest in sorted(row["files"].items())]
+        fetched = present = 0
+        for row, name, digest, dest in plan:
+            if dest.exists() or dest.is_symlink():
+                if _sha256_file(dest) == digest:
+                    present += 1
+                    continue
+                raise LabError(
+                    f"{dest} is already there and is not {row['key']}'s {name} (its sha256 "
+                    "differs); nothing is overwritten -- move it away and run this again")
+            rel = (attempt_dir(Path(), row["key"], int(row["attempt"])) / COMMITTED
+                   / name).as_posix()
+            part = dest.with_name(f".{dest.name}.unverified")
+            try:
+                client.workload_file(wid, rel, part)
+                got = _sha256_file(part)
+                if got != digest:
+                    raise LabError(
+                        f"{row['key']}: the downloaded {name} does not match its accepted "
+                        f"sha256 (expected {digest}, got {got}), so it was not kept. Run this "
+                        "again; if it repeats, the file on the volume changed after it was "
+                        "accepted")
+                os.replace(part, dest)
+            finally:
+                part.unlink(missing_ok=True)
+            fetched += 1
+        return fetched, present
 
     def list_workloads(self) -> list[dict[str, Any]]:
         rows = self.backend._ctl().workload_list()

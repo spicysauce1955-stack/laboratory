@@ -1030,27 +1030,7 @@ class ControllerClient:
         what = f"downloading {path} of {job_id}"
         resp = self._call("GET", f"v1/jobs/{job_id}/files/{quote(path, safe='/')}", what=what,
                           timeout=_TRANSFER_TIMEOUT)
-        dest = Path(dest)
-        tmp: str | None = None
-        try:
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            fd, tmp = tempfile.mkstemp(dir=dest.parent, prefix=f".{dest.name}.",
-                                       suffix=".part")
-            with os.fdopen(fd, "wb") as f:
-                for chunk in _stream(resp, what):
-                    f.write(chunk)
-            os.replace(tmp, dest)
-            tmp = None
-        except OSError as exc:  # the network side is already ControllerUnavailable (_stream)
-            raise LabError(f"cannot write {dest} on this machine ({what}): "
-                           f"{type(exc).__name__}: {exc}") from None
-        finally:
-            if tmp is not None:
-                try:
-                    os.unlink(tmp)
-                except OSError:
-                    pass
-            resp.close()  # also when the body was not read to the end
+        _save(resp, Path(dest), what)
 
     def schedule(self, *, timeout: float = _TIMEOUT) -> dict[str, Any]:
         out: dict[str, Any] = self._json("GET", "v1/schedule", what="reading the window schedule",
@@ -1086,8 +1066,13 @@ class ControllerClient:
     def _wl_json(self, method: str, path: str, *, what: str, **kw: Any) -> Any:
         """:meth:`_json` for a ``/v1/workloads`` route. A controller that has no such route says
         so as :class:`WorkloadsUnsupported`, naming its version and the fix (M-7)."""
+        return self._wl(lambda: self._json(method, path, what=what, **kw))
+
+    def _wl(self, call: Callable[[], _T]) -> _T:
+        """``call`` (a request to a ``/v1/workloads`` route), with a controller that has no such
+        route said as :class:`WorkloadsUnsupported`."""
         try:
-            return self._json(method, path, what=what, **kw)
+            return call()
         except ControllerError as exc:
             said = (exc.reply or {}).get("error")
             if (exc.status, said) not in _NO_WORKLOADS:
@@ -1190,6 +1175,40 @@ class ControllerClient:
         rows: list[dict[str, Any]] = out["workloads"]
         return rows
 
+    def _workload_control(self, wid: str, verb: str, what: str,
+                          body: dict[str, Any] | None = None) -> dict[str, Any]:
+        out: dict[str, Any] = self._wl_json(
+            "POST", f"v1/workloads/{quote(wid, safe='')}/{verb}", what=f"{what} workload {wid}",
+            **({} if body is None else {"body": json.dumps(body).encode(),
+                                        "content_type": "application/json"}))
+        return out
+
+    def workload_pause(self, wid: str) -> dict[str, Any]:
+        """``POST .../pause``: no new claims; running items are told to stop. Idempotent."""
+        return self._workload_control(wid, "pause", "pausing")
+
+    def workload_resume(self, wid: str) -> dict[str, Any]:
+        return self._workload_control(wid, "resume", "resuming")
+
+    def workload_cancel(self, wid: str) -> dict[str, Any]:
+        return self._workload_control(wid, "cancel", "cancelling")
+
+    def workload_retry(self, wid: str, keys: list[str] | None) -> dict[str, Any]:
+        """``POST .../retry``: the failed items ``keys`` names (``None``: every failed item)
+        back to the queue with a fresh attempt budget."""
+        return self._workload_control(wid, "retry", "retrying the failed items of",
+                                      {"keys": keys})
+
+    def workload_file(self, wid: str, rel_path: str, dest: Path) -> None:
+        """Stream ``GET /v1/workloads/<wid>/files/<rel_path>`` into ``dest`` (temp file + rename,
+        as :meth:`download`). The controller serves only an accepted result's committed files;
+        anything else is its 404 (a :class:`ControllerError`), and nothing is written."""
+        what = f"downloading {rel_path} of workload {wid}"
+        resp = self._wl(lambda: self._call(
+            "GET", f"v1/workloads/{quote(wid, safe='')}/files/{quote(rel_path, safe='/')}",
+            what=what, timeout=_TRANSFER_TIMEOUT))
+        _save(resp, Path(dest), what)
+
     def egress(self, hosts: Iterable[str] = ()) -> dict[str, Any]:
         """``{index, detail}``: whether the controller reaches its package index. With ``hosts``
         (``scheme://host[:port]``, at most 10), also ``hosts: [{host, reachable, detail}]`` --
@@ -1214,6 +1233,32 @@ def _stream(resp: Response, what: str) -> Iterable[bytes]:
                                             f"({type(exc).__name__})") from None
             raise
         yield chunk
+
+
+def _save(resp: Response, dest: Path, what: str) -> None:
+    """Stream ``resp``'s body into ``dest`` through a temp file and a rename (a cut-off transfer
+    never leaves a partial file under the final name); always closes ``resp``. The stream
+    breaking is :class:`ControllerUnavailable` (:func:`_stream`); this machine failing to write
+    is a :class:`LabError` naming the local path."""
+    tmp: str | None = None
+    try:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=dest.parent, prefix=f".{dest.name}.", suffix=".part")
+        with os.fdopen(fd, "wb") as f:
+            for chunk in _stream(resp, what):
+                f.write(chunk)
+        os.replace(tmp, dest)
+        tmp = None
+    except OSError as exc:  # the network side is already ControllerUnavailable (_stream)
+        raise LabError(f"cannot write {dest} on this machine ({what}): "
+                       f"{type(exc).__name__}: {exc}") from None
+    finally:
+        if tmp is not None:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+        resp.close()  # also when the body was not read to the end
 
 
 def _release(resp: Any) -> None:

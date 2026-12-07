@@ -1,6 +1,6 @@
 ---
 name: laboratory
-description: "Run/execute a reproducible ML or compute experiment via the lab runner (MCP tools / `lab` CLI) — in this project this is the right way to actually launch a training/experiment job, not running the script directly. Use when the user wants the work done, not just discussed: run, submit, or kick off an experiment; sweep a grid over hyperparameters/seeds and report which config won; shard a large-seed sweep into independently-bounded per-seed sub-jobs and aggregate one per-cell result (sweep-aggregate / sweep-retry); put a job on a remote GPU (RTX 4090 on Vast.ai via SkyPilot; T4/L4 on GCP) or a cheap remote CPU box (DigitalOcean/GCP, --backend cpu), cap its cost or runtime; REGISTER/schedule an experiment for later — run tonight/off-hours, run when a GPU price drops, run after another job, queue/hold/cancel deferred runs while the laptop is closed; stream live metrics and kill a diverging run early; fetch results/artifacts; reproduce a prior run or verify a result still reproduces (lab confirm); export a committable provenance bundle for the paper (lab export); diagnose a billing/teardown leak ('am I still being charged?', stuck Vast rental, `lab wait` exit 3); check whether anything is actually running right now, machine-wide, before an action that could disturb a live job (lab ps); or read back the lab's own event ledger — what have I already tried this session, why did that submit/sweep actually fail, which failures keep recurring and what have they cost (lab history / lab report). Triggers: lab submit, lab sweep, lab sweep-aggregate, lab sweep-retry, lab wait, lab confirm, lab export, lab lint, lab register, lab queue, lab scheduler, lab reconcile, lab ps, lab history, lab report. Skip for merely writing an experiment script or reading saved results."
+description: "Run/execute a reproducible ML or compute experiment via the lab runner (MCP tools / `lab` CLI) — in this project this is the right way to actually launch a training/experiment job, not running the script directly. Use when the user wants the work done, not just discussed: run, submit, or kick off an experiment; sweep a grid over hyperparameters/seeds and report which config won; shard a large-seed sweep into independently-bounded per-seed sub-jobs and aggregate one per-cell result (sweep-aggregate / sweep-retry); put a job on a remote GPU (RTX 4090 on Vast.ai via SkyPilot; T4/L4 on GCP) or a cheap remote CPU box (DigitalOcean/GCP, --backend cpu), cap its cost or runtime; REGISTER/schedule an experiment for later — run tonight/off-hours, run when a GPU price drops, run after another job, queue/hold/cancel deferred runs while the laptop is closed; stream live metrics and kill a diverging run early; fetch results/artifacts; reproduce a prior run or verify a result still reproduces (lab confirm); export a committable provenance bundle for the paper (lab export); diagnose a billing/teardown leak ('am I still being charged?', stuck Vast rental, `lab wait` exit 3); check whether anything is actually running right now, machine-wide, before an action that could disturb a live job (lab ps); or read back the lab's own event ledger — what have I already tried this session, why did that submit/sweep actually fail, which failures keep recurring and what have they cost (lab history / lab report); or run a growing, tracked set of work items on OpenShift and fetch verified results (lab workload). Triggers: lab submit, lab sweep, lab sweep-aggregate, lab sweep-retry, lab wait, lab confirm, lab export, lab lint, lab register, lab queue, lab scheduler, lab reconcile, lab ps, lab history, lab report, lab workload. Skip for merely writing an experiment script or reading saved results."
 metadata:
   version: "0.14.0"
   last_updated: "2026-08-19"
@@ -792,6 +792,41 @@ uv run lab submit --backend openshift --accelerators H100:2 --timeout 6h --expir
 - A submit bundles untracked (not ignored) files too, through a slow tunnel: over 50 MiB it warns
   on stderr with the largest files — git-ignore data or read it from a `--mount`.
 
+### Workloads — a growing set of work items (`lab workload`, OpenShift only)
+
+For thousands of small items that keep arriving (each a group × parameter set), create one
+**workload** and append to it, instead of a job per item. Its worker jobs run your command, which
+loops over `lab.workload.items()` (`with item:` … `item.complete()`); windows and GPU caps apply
+as above. Full guide:
+[Workloads](https://github.com/spicysauce1955-stack/laboratory/blob/main/docs/guides/workloads.md).
+
+```bash
+uv run lab workload create -c "uv run python worker.py" --max-workers 4 [--accelerators L4:1]
+uv run lab workload append <wid> --file batch.json   # {request_id, params, items}; a resend is a replay
+uv run lab workload status|items|manifest <wid>      # lab workload list: every workload
+uv run lab workload wait <wid> --until caught-up|finished [--timeout 6h]   # exit 4 = cancelled
+uv run lab workload pause|resume|cancel|seal <wid>
+uv run lab workload retry <wid> [--items g1/p1 --items g2/p1]   # default: every failed item
+uv run lab workload results <wid> [--to DIR] [--limit N --cursor C]
+```
+
+MCP: `workload_create`, `_append`, `_status`, `_items`, `_manifest`, `_results`, `_pause`,
+`_resume`, `_cancel`, `_retry`, `_seal`, `_list`, `_wait` (each `mcp__lab__workload_…`).
+
+- **Never poll `status` in a loop** — `wait` is the primitive (30 s floor; outages are "no news").
+- Every append carries a `request_id`: resending it after a lost reply returns the same receipt
+  (`replayed: true`), never a duplicate. Every control is idempotent too (`already: true`).
+- `results --to DIR` downloads each accepted file to `DIR/<group>/<param_id>/<name>`, checks its
+  sha256 and exits 1 naming a mismatch; re-running skips identical files already there.
+  `manifest` is the provenance record (each item's params, attempts, accepted `result`).
+- `progress: blocked` = workers keep dying before their first item; `waiting_reason` says why
+  (`blocked: can never start as specified: …`). Other reasons: `paused`, `waiting_for_window`,
+  `gpu_cap`, `worker_limit`, `group_busy`, `starting`.
+- **One job per group at a time**, and the lab never undoes a job's writes to its group folder:
+  make group writes safe to repeat.
+- Commands that change a workload refuse a controller older than this lab (or of another major
+  version): re-run `lab openshift setup`. Reads never check.
+
 ## 8. Reproducibility & manifests
 
 Every job writes `runs/<job_id>/manifest.json` (schema: `lab.models.JobManifest`)
@@ -925,5 +960,6 @@ In the [laboratory repo](https://github.com/spicysauce1955-stack/laboratory)
 - **CPU backend:** [guide](https://github.com/spicysauce1955-stack/laboratory/blob/main/docs/guides/cpu-backend.md).
 - **GCP backend:** [guide](https://github.com/spicysauce1955-stack/laboratory/blob/main/docs/guides/gcp-backend.md).
 - **Sharded sweeps:** [guide](https://github.com/spicysauce1955-stack/laboratory/blob/main/docs/guides/sharded-sweeps.md).
+- **Workloads (OpenShift):** [guide](https://github.com/spicysauce1955-stack/laboratory/blob/main/docs/guides/workloads.md).
 - **Event ledger:** [guide](https://github.com/spicysauce1955-stack/laboratory/blob/main/docs/guides/event-logging.md).
 - **Spec:** [LAB-REQUIREMENTS.md](https://github.com/spicysauce1955-stack/laboratory/blob/main/LAB-REQUIREMENTS.md) (RFC-2119, FR/AC/NFR).

@@ -920,7 +920,7 @@ def build_server(lab: Lab) -> FastMCP:
         allow_dirty: bool = True,
         preflight: bool = True,
     ) -> dict[str, Any]:
-        """Create a workload on the OpenShift backend: one ID for a growing set of work items that all run `command` (execution lands in a later release); returns {workload_id, replayed, context, namespace}. Add items with workload_append. max_workers bounds items running at once; max_attempts (default 3) is per item. accelerators (e.g. 'H100:1') is optional (CPU-only without it); mount ['pvc:/abs/path[:ro]'] and secret_env (Secret names, never values) work as in submit. request_id makes a retried create return the same workload. allow_dirty=False refuses a dirty tree (default snapshots the diff, FR-B1); preflight=False skips the pre-launch checks."""
+        """Create a workload on the OpenShift backend: one ID for a growing set of work items, pulled by worker jobs that run `command` (it loops over `lab.workload.items()`); returns {workload_id, replayed, context, namespace}. Add items with workload_append. max_workers bounds items running at once; max_attempts (default 3) is per item. accelerators (e.g. 'H100:1') is optional (CPU-only without it); mount ['pvc:/abs/path[:ro]'] and secret_env (Secret names, never values) work as in submit. request_id makes a retried create return the same workload. allow_dirty=False refuses a dirty tree (default snapshots the diff, FR-B1); preflight=False skips the pre-launch checks."""
         from lab.workloads import create_resources
 
         wl = _workloads()
@@ -987,6 +987,44 @@ def build_server(lab: Lab) -> FastMCP:
         """Every workload on the cluster (local=true marks ones this machine created)."""
         wl = _workloads()
         out: list[dict[str, Any]] = _wl(lambda: wl.list_workloads())
+        return out
+
+    @mcp.tool
+    def workload_pause(workload_id: str) -> dict[str, Any]:
+        """Pause a workload: no new items are handed out; running items are asked to stop (saving a checkpoint if they can) and go back to the queue, and the workers exit. Completed results are kept. Idempotent (already=true when it was paused)."""
+        wl = _workloads()
+        out: dict[str, Any] = _wl(lambda: wl.pause(workload_id))
+        return out
+
+    @mcp.tool
+    def workload_resume(workload_id: str) -> dict[str, Any]:
+        """Undo a pause (workers start again in the next window); resuming a paused workload also clears a blocked one's back-off. Idempotent: a workload that is not paused is left as it is (already=true)."""
+        wl = _workloads()
+        out: dict[str, Any] = _wl(lambda: wl.resume(workload_id))
+        return out
+
+    @mcp.tool
+    def workload_cancel(workload_id: str) -> dict[str, Any]:
+        """Cancel a workload: every queued item becomes cancelled and nothing more is accepted; running items are stopped. Results already accepted are kept, and one a running item still completes is accepted. Idempotent."""
+        wl = _workloads()
+        out: dict[str, Any] = _wl(lambda: wl.cancel(workload_id))
+        return out
+
+    @mcp.tool
+    def workload_retry(workload_id: str, items: list[str] | None = None) -> dict[str, Any]:
+        """Put failed items back in the queue with a fresh attempt budget: items (keys 'group/param') or, when omitted, every failed item. Attempt history is kept. An item already queued or running is a no-op (already=true); an unknown, succeeded or cancelled key is an error naming it."""
+        wl = _workloads()
+        out: dict[str, Any] = _wl(lambda: wl.retry(workload_id, items))
+        return out
+
+    @mcp.tool
+    def workload_results(
+        workload_id: str, to: str | None = None, limit: int = 100, cursor: str | None = None
+    ) -> dict[str, Any]:
+        """A page of the workload's accepted results (at most limit, default 100): each item's key, group, param_id, params, accepted attempt and files {name: sha256}; pass next_cursor back as cursor for the next page (null: no more). With to (a directory), also downloads that page's files to <to>/<group>/<param_id>/<name> and checks each sha256 (an identical file already there is skipped; a mismatch is an error naming the file)."""
+        wl = _workloads()
+        out: dict[str, Any] = _wl(lambda: wl.results(
+            workload_id, to=None if to is None else Path(to), limit=limit, cursor=cursor))
         return out
 
     @mcp.tool

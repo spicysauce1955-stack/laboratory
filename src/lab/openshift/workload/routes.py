@@ -13,6 +13,7 @@ token there (403), and a worker token is no admin token anywhere else (401).
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator
+from pathlib import Path
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -141,12 +142,14 @@ def handle(
     respond: Callable[[int, Any], None],
     admin: bool,
     worker_token: str | None = None,
+    send_file: Callable[[Path], None] | None = None,
 ) -> None:
     """Serve ``parts`` (which start ``["v1", "workloads"]``). Refusals raise WorkloadError.
 
     ``admin``: the request carried the admin token. A worker route is authenticated by
     ``worker_token`` alone; any other route requires ``admin`` (the server checks it first --
-    this is the second check)."""
+    this is the second check). ``send_file`` streams a file as the reply (the server's own,
+    chunked); without it the files route is not served."""
     if service is None:
         raise WorkloadError(404, "this controller does not serve workloads")
     if not is_worker_route(method, parts) and not admin:
@@ -163,6 +166,11 @@ def handle(
     except ValueError:
         raise WorkloadError(400, "not a workload id") from None
     sub = rest[1:]
+    if method == "GET" and len(sub) > 1 and sub[0] == "files" and send_file is not None:
+        # An accepted result's file (``service.result_file`` confines it). The server split
+        # the path after its one decode, so an encoded "/" or ".." is a part here, and refused.
+        send_file(service.result_file(wid, "/".join(sub[1:])))
+        return
     if len(rest) > 3 or len(sub) > 1:
         raise WorkloadError(404, "no such route")
     verb = sub[0] if sub else ""
