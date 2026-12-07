@@ -33,7 +33,7 @@ grep -q "^## $VERSION " CHANGELOG.md || {
 say "gates"
 # The cloud extras are not optional here: several tests import `sky` at module scope, so a lean
 # sync fails at collection rather than skipping.
-uv sync --frozen --extra skypilot --extra do --extra gcp --extra r2
+uv sync --frozen --extra skypilot --extra do --extra gcp --extra r2 --extra openshift
 uv run ruff check
 uv run mypy --strict
 uv run pytest -q
