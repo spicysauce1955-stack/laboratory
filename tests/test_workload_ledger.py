@@ -276,3 +276,39 @@ def test_a_malformed_but_valid_json_event_is_a_ledger_error(tmp_path: Path, mang
     led.events_path.write_text("".join(json.dumps(r) + "\n" for r in rows))
     with pytest.raises(LedgerError, match="event 2"):
         led.load()
+
+
+def _full(evs: list[Event]) -> WorkloadState:
+    state = WorkloadState(spec=make_spec())
+    for ev in evs:
+        apply(state, ev)
+    return state
+
+
+def test_snapshot_from_a_newer_format_is_ignored(tmp_path: Path) -> None:
+    """I-5: a rolled-back controller must not load a newer snapshot (dropping what it does not
+    know) and persist the loss: it replays the ledger instead."""
+    import json
+
+    from lab.openshift.workload.model import FORMAT
+
+    led = new_ledger(tmp_path)
+    evs = make_events(4)
+    for ev in evs:
+        led.append(ev)
+    snap = json.loads(_full(evs[:3]).model_dump_json())
+    snap["format"] = FORMAT + 1
+    snap["items"] = {}  # what a newer lab might have reshaped: never trusted
+    led.snapshot_path.write_text(json.dumps(snap))
+    assert led.load().model_dump() == _full(evs).model_dump()
+
+
+def test_snapshot_ahead_of_the_ledger_is_ignored(tmp_path: Path) -> None:
+    led = new_ledger(tmp_path)
+    evs = make_events(4)
+    for ev in evs[:2]:
+        led.append(ev)
+    led.write_snapshot(_full(evs))  # claims seq 4; the ledger holds 2
+    loaded = led.load()
+    assert loaded.last_seq == 2
+    assert loaded.model_dump() == _full(evs[:2]).model_dump()

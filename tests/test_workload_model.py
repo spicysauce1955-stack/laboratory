@@ -193,3 +193,26 @@ def test_apply_fails_loud_on_a_duplicate_item() -> None:
     with pytest.raises(ValueError, match="re-adds"):
         apply(st, Event(seq=3, at=NOW, kind="appended", data=appended_data(again)))
     assert st.last_seq == 2 and st.items["g1/p1"].added_seq == 2
+
+
+def test_wire_models_refuse_unknown_fields() -> None:
+    """I-5: a misspelled or newer field is refused, never silently dropped."""
+    with pytest.raises(ValidationError, match="item"):
+        AppendRequest.model_validate({"request_id": "r1", "params": [{"id": "p", "values": {}}],
+                                      "item": [{"group": "g", "params": ["p"]}]})
+    with pytest.raises(ValidationError, match="valuez"):
+        ParamSet.model_validate({"id": "p", "values": {}, "valuez": {}})
+    with pytest.raises(ValidationError, match="param"):
+        ItemsEntry.model_validate({"group": "g", "params": ["p"], "param": ["q"]})
+    data = spec().model_dump(mode="json") | {"priority": 9}
+    with pytest.raises(ValidationError, match="priority"):
+        WorkloadSpec.model_validate(data)
+    # free-form values stay free-form
+    assert ParamSet.model_validate({"id": "p", "values": {"anything": {"x": 1}}}).values
+
+
+def test_state_carries_its_format() -> None:
+    from lab.openshift.workload.model import FORMAT
+
+    assert fresh().format == FORMAT
+    assert WorkloadState.model_validate_json(fresh().model_dump_json()).format == FORMAT

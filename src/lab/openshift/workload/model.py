@@ -15,7 +15,7 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Any, NamedTuple
 
-from pydantic import BaseModel, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, field_validator, model_validator
 
 from lab.models import CodeRef
 from lab.openshift.gpus import GpuChoice
@@ -73,6 +73,10 @@ class WorkloadPhase(StrEnum):
 
 
 class WorkloadSpec(BaseModel):
+    # Unknown fields are refused, never dropped: an older controller silently losing a newer
+    # laptop's field is the ``--price-cap`` / ``OcpJobSpec.env`` class of skew (I-5).
+    model_config = ConfigDict(extra="forbid")
+
     format: int = FORMAT
     workload_id: str
     name: str | None = None
@@ -115,6 +119,8 @@ class WorkloadSpec(BaseModel):
 
 
 class ParamSet(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     id: str
     values: dict[str, Any]
 
@@ -128,6 +134,8 @@ class ParamSet(BaseModel):
 
 
 class ItemsEntry(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     group: str
     params: list[str]
 
@@ -153,6 +161,9 @@ class ItemsEntry(BaseModel):
 
 
 class AppendRequest(BaseModel):
+    # A misspelled ``"item"`` beside valid params was a 0-item append that burned the request id.
+    model_config = ConfigDict(extra="forbid")
+
     request_id: str
     params: list[ParamSet] = []
     items: list[ItemsEntry] = []
@@ -214,6 +225,11 @@ class Event(BaseModel):
 
 
 class WorkloadState(BaseModel):
+    """The fold of a workload's events; also its snapshot's shape. ``format`` lets an older lab
+    refuse a newer snapshot instead of loading it with fields dropped (and persisting the loss).
+    """
+
+    format: int = FORMAT
     spec: WorkloadSpec
     phase: WorkloadPhase = WorkloadPhase.open
     paused: bool = False

@@ -15,11 +15,17 @@ import contextlib
 import os
 import tempfile
 from pathlib import Path
+from typing import NamedTuple
 
 from pydantic import ValidationError
 
 from lab._util import atomic_write_text
 from lab.openshift.workload.model import FORMAT, Event, WorkloadSpec, WorkloadState, apply
+
+
+class _Scan(NamedTuple):
+    events: list[Event]
+    last_seq: int  # the last seq in the file (0: none)
 
 
 class LedgerError(Exception):
@@ -120,15 +126,20 @@ class Ledger:
             return False
 
     def read_events(self, after_seq: int = 0) -> list[Event]:
+        return self._scan(after_seq).events
+
+    def _scan(self, after_seq: int) -> _Scan:
+        """Every terminated line parsed and checked; the events after ``after_seq`` kept."""
         try:
             data = self.events_path.read_bytes()
         except FileNotFoundError:
-            return []
+            return _Scan([], 0)
         except OSError as e:
             raise LedgerError(f"ledger.jsonl is unreadable: {e}") from e
         lines = data.split(b"\n")
         lines.pop()  # what follows the last newline: empty, or an unterminated torn write
         out: list[Event] = []
+        last = 0
         for n, line in enumerate(lines, start=1):
             try:
                 ev = Event.model_validate_json(line)
@@ -136,26 +147,36 @@ class Ledger:
                 raise LedgerError(f"ledger.jsonl line {n} is unreadable") from e
             if ev.format > FORMAT:
                 raise LedgerError(f"written by a newer lab (format {ev.format})")
+            last = ev.seq
             if ev.seq > after_seq:
                 out.append(ev)
-        return out
+        return _Scan(out, last)
 
     def write_snapshot(self, state: WorkloadState) -> None:
         atomic_write_text(self.snapshot_path, state.model_dump_json())
 
+    def _snapshot(self, spec: WorkloadSpec) -> WorkloadState | None:
+        """The snapshot, when it may stand in for a replay of the ledger up to its ``last_seq``:
+        readable, this workload's, and not from a newer lab (I-5). A snapshot is only a cache."""
+        try:
+            snap = WorkloadState.model_validate_json(self.snapshot_path.read_text("utf-8"))
+        except (OSError, ValueError, ValidationError):
+            return None
+        if snap.format > FORMAT or snap.spec != spec:
+            return None
+        return snap
+
     def load(self) -> WorkloadState:
         self.repair_tail()
         spec = self.read_spec()
-        state: WorkloadState | None = None
-        try:
-            snap = WorkloadState.model_validate_json(self.snapshot_path.read_text("utf-8"))
-            if snap.spec.workload_id == spec.workload_id:
-                state = snap
-        except (OSError, ValueError, ValidationError):
-            pass  # a snapshot is only a cache
-        if state is None:
+        snap = self._snapshot(spec)
+        state = snap if snap is not None else WorkloadState(spec=spec)
+        scan = self._scan(after_seq=state.last_seq)
+        if snap is not None and snap.last_seq > scan.last_seq:
+            # A snapshot ahead of the ledger is not a cache of it: the ledger is the truth.
             state = WorkloadState(spec=spec)
-        for ev in self.read_events(after_seq=state.last_seq):
+            scan = self._scan(after_seq=0)
+        for ev in scan.events:
             try:
                 apply(state, ev)
             except Exception as e:  # noqa: BLE001 -- any fold failure: valid JSON, bad event (I-1)

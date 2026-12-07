@@ -9,7 +9,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterator
 from typing import Any
 
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, ConfigDict, ValidationError
 
 from lab.openshift.workload.model import (
     AppendRequest,
@@ -25,6 +25,8 @@ MAX_BUNDLE_BYTES = 512 << 20
 
 
 class _AppendBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     request: AppendRequest
     digest: str | None = None
 

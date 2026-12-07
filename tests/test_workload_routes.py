@@ -156,3 +156,23 @@ def test_server_without_service_answers_404(tmp_path: Path) -> None:
         got = r.req("GET", "/v1/workloads")
         assert got.status == 404
         assert got.json()["error"] == "this controller does not serve workloads"
+
+
+def test_unknown_fields_are_refused_and_do_not_burn_the_request_id(rig: Rig) -> None:
+    """I-5: a misspelled top-level "item" beside valid params used to be a 0-item append that
+    consumed the request id; a newer laptop's spec field used to be dropped silently."""
+    base = f"/v1/workloads/{WID}"
+    rig.req("PUT", f"{base}/bundle", b"b")
+    newer = json.loads(spec_json()) | {"priority": 3}
+    bad_spec = rig.req("PUT", base, json.dumps(newer).encode())
+    assert bad_spec.status == 400 and "priority" in bad_spec.json()["error"]
+    assert rig.req("PUT", base, spec_json()).status == 201
+    good = json.loads(append_body(rid="r1"))
+    typo = {"request": {"request_id": "r1", "params": good["request"]["params"],
+                        "item": good["request"]["items"]}}
+    r = rig.req("POST", f"{base}/append", json.dumps(typo).encode())
+    assert r.status == 400 and "item" in r.json()["error"]
+    ok = rig.req("POST", f"{base}/append", append_body(rid="r1"))
+    assert ok.status == 201 and ok.json()["items_added"] == 2
+    extra = json.loads(append_body(rid="r2")) | {"priority": 1}
+    assert rig.req("POST", f"{base}/append", json.dumps(extra).encode()).status == 400
