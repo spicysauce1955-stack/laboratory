@@ -393,6 +393,18 @@ def _open_attempt(item: Item, ev: Event) -> Attempt:
     raise ValueError(f"{ev.kind} event {ev.seq}: {item.key!r} has no attempt for lease {lease!r}")
 
 
+def _lost_attempt(item: Item, ev: Event) -> Attempt:
+    """The closed attempt an ``accepted`` with no open lease names: only a ``lost`` one, whose
+    worker's result arrived (or became visible) after its lease expired (P2-R11)."""
+    lease = ev.data.get("lease_id")
+    att = next((a for a in reversed(item.history) if a.lease_id == lease), None)
+    if att is None or att.outcome != "lost":
+        raise ValueError(
+            f"accepted event {ev.seq} for {item.key!r} names lease {lease!r}, which is neither "
+            f"its open lease nor a lost attempt's")
+    return att
+
+
 def _close(att: Attempt, ev: Event, outcome: str, reason: str | None = None) -> None:
     att.outcome = outcome
     att.ended_at = ev.at
@@ -479,7 +491,10 @@ def _apply_running_inner(state: WorkloadState, ev: Event, kind: str, d: dict[str
         if kind == "accepted" and it.accepted_attempt is not None:
             raise ValueError(f"accepted event {ev.seq}: {it.key!r} already has an accepted "
                              f"attempt ({it.accepted_attempt})")
-        att = _open_attempt(it, ev)
+        if kind == "accepted" and it.lease_id is None:
+            att = _lost_attempt(it, ev)  # P2-R11: a lost attempt's late result
+        else:
+            att = _open_attempt(it, ev)
         if kind == "checkpointed":
             it.has_checkpoint = it.ever_checkpointed = True
         elif kind == "completion_claimed":
@@ -487,15 +502,20 @@ def _apply_running_inner(state: WorkloadState, ev: Event, kind: str, d: dict[str
             att.checksums = {str(k): str(v) for k, v in dict(d.get("checksums") or {}).items()}
         elif kind == "accepted":
             _close(att, ev, "accepted")
-            if "checksums" in d:  # accepted at lease expiry: no completion_claimed carried them
+            if "checksums" in d:  # no completion_claimed carried them (expiry, a late result)
                 att.checksums = {str(k): str(v) for k, v in dict(d["checksums"]).items()}
             it.state = ItemState.succeeded
             it.accepted_attempt = att.n
             it.lease_id = None
             it.has_checkpoint = False
+            if "fence_worker" in d:  # P2-R12: accepted at expiry fences in the same event
+                it.fence_worker = str(d["fence_worker"])
         elif kind == "released":
             _close(att, ev, "released")
-            if not d.get("checkpointed") and not it.ever_checkpointed:
+            # P2-R15: only a window that closed on the item counts (a pause or cancel does
+            # not); a ledger written before the field existed counts every release.
+            if (d.get("window_close", True) and not d.get("checkpointed")
+                    and not it.ever_checkpointed):
                 it.unsaved_releases += 1
             _requeue(state, it)
             if it.state is ItemState.queued and it.unsaved_releases >= 2:

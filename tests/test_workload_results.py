@@ -147,7 +147,19 @@ def test_result_json_names_are_never_opened_as_paths(tmp_path: Path) -> None:
     listed["files"][escape] = {"sha256": sha(b"o"), "bytes": 1}
     (adir / COMMITTED / RESULT_JSON).write_text(json.dumps(listed))
     v = verify_committed(adir, sums | {escape: sha(b"o")})
-    assert not v.ok and v.visible
+    assert not v.ok and not v.visible and v.reason is not None and escape in v.reason
+
+
+def test_a_listed_file_missing_from_committed_is_not_visible_yet(tmp_path: Path) -> None:
+    """On an NFS-like volume a fresh directory's listing can lag its rename: a missing file is
+    re-checked within the grace, not a final mismatch. An extra file still is final."""
+    adir = staged(tmp_path / "a", {"r.txt": b"1", "s.txt": b"2"})
+    sums = commit_staging(adir)
+    os.rename(adir / COMMITTED / "s.txt", tmp_path / "s.txt")
+    v = verify_committed(adir, sums)
+    assert not v.ok and not v.visible and v.reason is not None and "s.txt" in v.reason
+    os.rename(tmp_path / "s.txt", adir / COMMITTED / "s.txt")
+    assert verify_committed(adir, sums).ok
 
 
 def test_commit_refuses_a_reserved_name_and_never_overwrites(tmp_path: Path) -> None:

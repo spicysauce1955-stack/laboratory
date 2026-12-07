@@ -60,8 +60,9 @@ def audit_ledger(path: Path) -> Audit:
     """Concurrency and latency facts, computed from the event kinds alone.
 
     A group is *occupied* from a ``claimed`` until that attempt ends. An attempt that ended in
-    ``lease_expired`` -- or was accepted at expiry (``accepted`` then ``fence_set``) -- keeps its
-    group occupied until the matching ``fence_cleared``: the worker may still be alive. Leases
+    ``lease_expired`` -- or was accepted at expiry (``accepted`` naming a ``fence_worker``; older
+    ledgers: ``accepted`` then ``fence_set``) -- keeps its group occupied until the matching
+    ``fence_cleared``: the worker may still be alive. Leases
     out count open leases only (``claimed`` to its lease-ending event, expiry included).
     """
     group_of: dict[str, str] = {}
@@ -80,6 +81,13 @@ def audit_ledger(path: Path) -> Audit:
 
     def grp(key: str) -> str:
         return group_of.get(key) or key.split("/", 1)[0]
+
+    def fence(key: str, worker: object) -> None:
+        nonlocal overlaps
+        g = grp(key)
+        if any(k != key for k, _ in occupied.get(g, set())):
+            overlaps += 1
+        occupied.setdefault(g, set()).add((key, "fence:" + str(worker)))
 
     for ev in _read_events(path):
         kind, d, at = ev["kind"], ev.get("data") or {}, _ts(ev)
@@ -113,12 +121,10 @@ def audit_ledger(path: Path) -> Audit:
                 accepted.setdefault(key, lease_attempt.get(lease, attempts.get(key, 0)))
                 for t0 in lost_pending.pop(key, []):
                     recovery.append(at - t0)
+                if d.get("fence_worker") is not None:
+                    fence(key, d["fence_worker"])
         elif kind == "fence_set":
-            key, g = str(d["key"]), grp(str(d["key"]))
-            token = (key, "fence:" + str(d["worker_id"]))
-            if any(k != key for k, _ in occupied.get(g, set())):
-                overlaps += 1
-            occupied.setdefault(g, set()).add(token)
+            fence(str(d["key"]), d["worker_id"])
         elif kind == "fence_cleared":
             key = str(d["key"])
             occupied.get(grp(key), set()).discard((key, "fence:" + str(d["worker_id"])))

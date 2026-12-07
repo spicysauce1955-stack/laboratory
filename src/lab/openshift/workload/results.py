@@ -177,7 +177,8 @@ def verify_committed(adir: Path, checksums: dict[str, str]) -> Verdict:
     """Is ``adir``'s committed result exactly ``checksums``? ``result.json`` must list the same
     names with the same SHA-256s, and ``committed/`` must hold exactly those files, each hashing
     to it. Not visible (no ``committed/`` or ``result.json`` yet, or an I/O error) is
-    ``visible=False``, which the grace re-checks; anything else that differs is final."""
+    ``visible=False``, which the grace re-checks, as is a listed file not (yet) in
+    ``committed/``; anything else that differs is final."""
     committed = adir / COMMITTED
     try:
         mode = os.lstat(committed).st_mode
@@ -213,14 +214,14 @@ def verify_committed(adir: Path, checksums: dict[str, str]) -> Verdict:
     except OSError as e:
         return Verdict(False, False, f"{COMMITTED}/ cannot be listed: {e.strerror or e}")
     on_disk = {rel for rel, _ in found if rel != RESULT_JSON}
-    if on_disk != set(listed):
-        parts = []
-        if extra := on_disk - set(listed):
-            parts.append(f"{COMMITTED}/ holds {_names(extra)}, which {RESULT_JSON} does not list")
-        if missing := set(listed) - on_disk:
-            parts.append(f"{_names(missing)} listed in {RESULT_JSON} is missing from "
-                         f"{COMMITTED}/")
-        return Verdict(False, True, "; ".join(parts))
+    if extra := on_disk - set(listed):
+        return Verdict(False, True,
+                       f"{COMMITTED}/ holds {_names(extra)}, which {RESULT_JSON} does not list")
+    if missing := set(listed) - on_disk:
+        # An NFS-like volume may list a fresh directory before all of it: re-checked within
+        # the grace, and failed only after it.
+        return Verdict(False, False, f"{_names(missing)} listed in {RESULT_JSON} is not in "
+                                     f"{COMMITTED}/ (yet)")
     for rel, p in found:
         if rel == RESULT_JSON:
             continue

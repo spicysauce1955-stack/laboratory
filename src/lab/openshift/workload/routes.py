@@ -5,9 +5,9 @@ so it imports nothing from the server (which maps :class:`WorkloadError` to its 
 
 Two credentials. Every route takes the admin token (``X-Lab-Token``, checked by the server) --
 except the six worker routes (:func:`is_worker_route`), which the server lets through untouched
-and which take only the workload's worker token (``X-Lab-Worker-Token``, checked here by
-``check_worker``): the admin token is no worker token there (403), and a worker token is no
-admin token anywhere else (401).
+and which take only the workload's worker token (``X-Lab-Worker-Token``, checked here before
+the body is read, then ``check_worker`` with the body's worker id): the admin token is no worker
+token there (403), and a worker token is no admin token anywhere else (401).
 """
 
 from __future__ import annotations
@@ -198,6 +198,7 @@ def handle(
         respond(200, service.manifest(wid, limit=_limit(_first(query, "limit")),
                                       cursor=_first(query, "cursor")))
     elif method == "POST" and verb in WORKER_VERBS:
+        service.check_worker_token(wid, worker_token or "")  # no body read without a token
         respond(200, _worker(service, wid, verb, body(MAX_WORKER_BYTES), worker_token))
     elif route == ("POST", "pause"):
         respond(200, service.pause(wid))
@@ -217,8 +218,8 @@ def handle(
 
 def _worker(service: WorkloadService, wid: str, verb: str, raw: bytes,
             token: str | None) -> dict[str, Any]:
-    """One worker call: its body checked, then its caller (``check_worker``: the workload's
-    worker token and a live worker id), then the operation."""
+    """One worker call (its token already checked): its body, then its caller
+    (``check_worker``: the token again and a live worker id), then the operation."""
     try:
         req = _WORKER_BODIES[verb].model_validate_json(raw)
     except ValidationError as e:

@@ -332,8 +332,11 @@ def test_killed_after_commit_before_ack_is_accepted_at_expiry(tmp_path: Path) ->
     a = s.claim(WID, W1, wait_s=0)["item"]
     sums = commit(tmp_path, a, {"r.txt": b"done"})  # ... and the pod is killed: no complete
     clock.advance(GONE_LONG_AGO)
+    seq = s.status(WID)["last_event_seq"]
     d = s.tick(WID, clock(), [view(W1)])
     assert d.expire == [a["lease_id"]]
+    assert s.status(WID)["last_event_seq"] == seq + 1  # P2-R12: one event, accepted + fence
+    assert '"fence_set"' not in (tmp_path / "workloads" / WID / "ledger.jsonl").read_text()
     got = it(s, "g1/p0")
     assert got["state"] == "succeeded" and got["accepted_attempt"] == 1 and got["fenced"]
     assert got["history"][0]["outcome"] == "accepted" and got["history"][0]["checksums"] == sums
@@ -343,6 +346,221 @@ def test_killed_after_commit_before_ack_is_accepted_at_expiry(tmp_path: Path) ->
     d2 = s.tick(WID, clock(), [view(W1, gone=True), view(W2)])
     assert d2.clear_fences == ["g1/p0"] and not it(s, "g1/p0")["fenced"]
     assert s.claim(WID, W3, wait_s=0)["item"]["key"] == "g1/p1"
+
+
+def kinds(root: Path) -> list[str]:
+    import json
+
+    lines = (root / "workloads" / WID / "ledger.jsonl").read_text().splitlines()
+    return [json.loads(line)["kind"] for line in lines]
+
+
+@pytest.mark.parametrize("max_attempts", [3, 1])
+def test_a_late_verified_complete_of_a_lost_attempt_wins(tmp_path: Path,
+                                                         max_attempts: int) -> None:
+    """P2-R11: the lost worker kept running and completes first: its result is the first
+    verified one, so it wins -- also at the attempt limit, where the loss failed the item."""
+    s, clock, _ = started(tmp_path, max_attempts=max_attempts)
+    a = s.claim(WID, W1, wait_s=0)["item"]
+    clock.advance(GONE_LONG_AGO)
+    s.tick(WID, clock(), [view(W1)])
+    assert it(s, "g1/p0")["state"] == ("queued" if max_attempts > 1 else "failed")
+    sums = commit(tmp_path, a, {"r.txt": b"late"})
+    assert s.complete(WID, W1, a["lease_id"], sums) == {
+        "accepted": True, "pending": False, "reason": None}
+    got = it(s, "g1/p0")
+    assert got["state"] == "succeeded" and got["accepted_attempt"] == 1 and got["fenced"]
+    assert [h["outcome"] for h in got["history"]] == ["accepted"]
+    assert kinds(tmp_path).count("accepted") == 1
+    assert s.complete(WID, W1, a["lease_id"], sums)["accepted"] is True  # resent: same answer
+    assert kinds(tmp_path).count("accepted") == 1
+    # the group stays held until that worker is gone
+    assert s.claim(WID, W2, wait_s=0)["item"]["group"] == "g2"
+    assert s.tick(WID, clock(), [view(W1, gone=True), view(W2)]).clear_fences == ["g1/p0"]
+    assert s.claim(WID, W3, wait_s=0)["item"]["key"] == "g1/p1"
+
+
+def test_a_late_complete_not_yet_visible_is_pending_then_accepted_at_fence_clear(
+        tmp_path: Path) -> None:
+    s, clock, _ = started(tmp_path)
+    a = s.claim(WID, W1, wait_s=0)["item"]
+    clock.advance(GONE_LONG_AGO)
+    s.tick(WID, clock(), [view(W1)])
+    sums = {"r.txt": sha(b"late")}
+    assert s.complete(WID, W1, a["lease_id"], sums) == {  # never a 409 on this path
+        "accepted": False, "pending": True, "reason": None}
+    assert it(s, "g1/p0")["state"] == "queued"
+    commit(tmp_path, a, {"r.txt": b"late"})  # visible now; the worker then dies
+    s.tick(WID, clock(), [view(W1, gone=True)])
+    got = it(s, "g1/p0")
+    assert got["state"] == "succeeded" and got["accepted_attempt"] == 1 and not got["fenced"]
+    assert got["history"][0]["checksums"] == sums
+
+
+def test_a_commit_after_expiry_without_complete_is_accepted_at_fence_clear(
+        tmp_path: Path) -> None:
+    """P2-R11: a commit after the expiry check (or one the volume hid then), whose complete
+    never arrived, is found when the fence is about to clear -- the attempt is final then."""
+    s, clock, _ = started(tmp_path)
+    a = s.claim(WID, W1, wait_s=0)["item"]
+    clock.advance(GONE_LONG_AGO)
+    s.tick(WID, clock(), [view(W1)])
+    assert it(s, "g1/p0")["history"][0]["outcome"] == "lost"
+    sums = commit(tmp_path, a, {"r.txt": b"x"})
+    assert s.tick(WID, clock(), [view(W1)]).clear_fences == []  # alive: nothing yet
+    assert it(s, "g1/p0")["state"] == "queued"
+    d = s.tick(WID, clock(), [view(W1, gone=True)])
+    assert d.clear_fences == ["g1/p0"]
+    got = it(s, "g1/p0")
+    assert got["state"] == "succeeded" and got["history"][0]["checksums"] == sums
+    assert not got["fenced"]
+    assert s.claim(WID, W2, wait_s=0)["item"]["key"] == "g1/p1"  # the group is free
+
+
+def test_a_lost_attempt_with_a_bad_commit_is_not_accepted_at_fence_clear(
+        tmp_path: Path) -> None:
+    s, clock, _ = started(tmp_path)
+    a = s.claim(WID, W1, wait_s=0)["item"]
+    clock.advance(GONE_LONG_AGO)
+    s.tick(WID, clock(), [view(W1)])
+    commit(tmp_path, a, {"r.txt": b"x"})
+    (tmp_path / a["attempt_dir"] / "committed" / "r.txt").write_bytes(b"truncat")
+    s.tick(WID, clock(), [view(W1, gone=True)])
+    got = it(s, "g1/p0")
+    assert got["state"] == "queued" and not got["fenced"]
+    assert got["history"][0]["outcome"] == "lost"
+
+
+def test_settle_rechecks_so_two_verifications_accept_once(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A complete and a tick verify the same attempt at once: exactly one ``accepted``."""
+    from lab.openshift.workload import results
+
+    s, clock, _ = started(tmp_path)
+    a = s.claim(WID, W1, wait_s=0)["item"]
+    sums = commit(tmp_path, a, {"r.txt": b"1"})
+    real = results.verify_committed
+    calls: list[int] = []
+
+    def racing(adir: Path, checksums: dict[str, str]) -> results.Verdict:
+        calls.append(1)
+        if len(calls) == 1:  # complete's check, outside the lock: the tick verifies meanwhile
+            assert s.tick(WID, clock(), [view(W1)]).verify == [a["lease_id"]]
+        return real(adir, checksums)
+
+    monkeypatch.setattr(results, "verify_committed", racing)
+    assert s.complete(WID, W1, a["lease_id"], sums)["accepted"] is True
+    assert len(calls) == 2 and kinds(tmp_path).count("accepted") == 1
+
+
+def test_expire_rechecks_a_heartbeat_heard_during_the_check(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from lab.openshift.workload import results
+
+    s, clock, _ = started(tmp_path)
+    a = s.claim(WID, W1, wait_s=0)["item"]
+    clock.advance(GONE_LONG_AGO)
+    real = results.committed_checksums
+
+    def heard(adir: Path) -> dict[str, str] | None:
+        s.heartbeat(WID, W1, a["lease_id"])  # the worker was only slow
+        return real(adir)
+
+    monkeypatch.setattr(results, "committed_checksums", heard)
+    seq = s.status(WID)["last_event_seq"]
+    assert s.tick(WID, clock(), [view(W1)]).expire == [a["lease_id"]]
+    assert s.status(WID)["last_event_seq"] == seq and it(s, "g1/p0")["state"] == "running"
+
+
+def test_expire_rechecks_a_complete_made_during_the_check(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from lab.openshift.workload import results
+
+    s, clock, _ = started(tmp_path)
+    a = s.claim(WID, W1, wait_s=0)["item"]
+    sums = commit(tmp_path, a, {"r.txt": b"1"})
+    clock.advance(GONE_LONG_AGO)
+    real = results.committed_checksums
+    answers: list[dict[str, Any]] = []
+
+    def completed(adir: Path) -> dict[str, str] | None:
+        answers.append(s.complete(WID, W1, a["lease_id"], sums))
+        return real(adir)
+
+    monkeypatch.setattr(results, "committed_checksums", completed)
+    s.tick(WID, clock(), [view(W1)])
+    assert answers == [{"accepted": True, "pending": False, "reason": None}]
+    assert kinds(tmp_path).count("accepted") == 1 and not it(s, "g1/p0")["fenced"]
+
+
+def test_reasons_are_cut_before_masking_and_masked_outside_the_lock(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from lab.openshift.workload import service as svc_mod
+
+    s, _, _ = started(tmp_path)
+    lock = s._entry(WID).lock
+    seen: list[int] = []
+    real = svc_mod.mask_text
+
+    def checked(text: str) -> str:
+        assert not lock.locked()
+        seen.append(len(text))
+        return real(text)
+
+    monkeypatch.setattr(svc_mod, "mask_text", checked)
+    a = s.claim(WID, W1, wait_s=0)["item"]
+    s.fail(WID, W1, a["lease_id"], "boom " * 1_000_000)
+    b = s.claim(WID, W2, wait_s=0)["item"]
+    s.release(WID, W2, b["lease_id"], checkpointed=False, reason="r" * 10_000)
+    c = s.claim(WID, W3, wait_s=0)["item"]
+    commit(tmp_path, c, {"r.txt": b"x"})
+    s.complete(WID, W3, c["lease_id"], {"r.txt": sha(b"y")})  # a verification failure reason
+    assert len(seen) == 3 and max(seen) <= 4 * 500
+
+
+def test_a_stale_lease_index_entry_is_never_counted(tmp_path: Path) -> None:
+    s, clock, _ = started(tmp_path, max_workers=2)
+    s.claim(WID, W1, wait_s=0)
+    s._entry(WID).leases["stale"] = "g1/p0"  # an index entry the item's lease disagrees with
+    assert s.claim(WID, W2, wait_s=0)["item"]["group"] == "g2"
+    clock.advance(GONE_LONG_AGO)
+    assert "stale" not in s.tick(WID, clock(), [view(W1), view(W2)]).expire
+
+
+def test_operator_controls_recheck_broken_under_the_lock(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    s, _, _ = started(tmp_path)
+    real = s._entry
+
+    def breaks_meanwhile(wid: str) -> Any:
+        entry = real(wid)
+        s.broken[wid] = "ledger.jsonl line 2 is unreadable"  # after the lookup, before the lock
+        return entry
+
+    monkeypatch.setattr(s, "_entry", breaks_meanwhile)
+    seq = s._entries[WID].state.last_seq
+    for fn in [lambda: s.pause(WID), lambda: s.resume(WID), lambda: s.cancel(WID),
+               lambda: s.retry(WID, None)]:
+        e = err(fn)
+        assert e.status == 503 and e.broken
+        s.broken.pop(WID)
+    assert s._entries[WID].state.last_seq == seq
+
+
+def test_a_release_for_a_pause_does_not_count_toward_the_two_windows(tmp_path: Path) -> None:
+    """P2-R15: only a release at a window close counts."""
+    s, _, _ = started(tmp_path)
+    for w in (W1, W2, W3):
+        a = s.claim(WID, w, wait_s=0)["item"]
+        assert a["key"] == "g1/p0"
+        s.pause(WID)
+        assert s.release(WID, w, a["lease_id"], checkpointed=False)["state"] == "queued"
+        s.resume(WID)
+    assert it(s, "g1/p0")["state"] == "queued"
+    for w in (W1, W2):
+        a = s.claim(WID, w, wait_s=0)["item"]
+        s.release(WID, w, a["lease_id"], checkpointed=False)
+    assert it(s, "g1/p0")["state"] == "failed"
 
 
 def test_not_visible_then_visible_within_grace(tmp_path: Path) -> None:

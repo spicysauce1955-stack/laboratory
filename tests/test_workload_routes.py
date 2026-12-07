@@ -21,7 +21,7 @@ from lab.openshift import server as server_mod
 from lab.openshift.server import make_server
 from lab.openshift.state import VolumeStore
 from lab.openshift.workload import routes
-from lab.openshift.workload.service import WorkloadService
+from lab.openshift.workload.service import WorkloadError, WorkloadService
 
 
 @dataclass
@@ -315,3 +315,32 @@ def test_operator_routes(tmp_path: Path) -> None:
         assert r.req("POST", f"{base}/cancel", b"").json()["already"] is True
         assert r.req("POST", f"{base}/resume", b"").status == 409
         assert svc.status(WID)["items"]["cancelled"] == 2
+
+
+def test_a_worker_route_reads_no_body_without_a_valid_token(tmp_path: Path) -> None:
+    svc = WorkloadService(tmp_path, now=lambda: datetime(2026, 12, 7, 12, 0, tzinfo=UTC))
+    svc.put_bundle(WID, [b"b"])
+    svc.create(spec())
+    svc.register_worker(WID, W1)
+    read: list[int] = []
+
+    def body(limit: int) -> bytes:
+        read.append(limit)
+        return b"not json"
+
+    for token in [None, "", "0" * 64, svc.worker_token(WID_B)]:
+        with pytest.raises(WorkloadError) as ei:
+            routes.handle(svc, "POST", ["v1", "workloads", WID, "claim"], {}, body=body,
+                          chunks=lambda _n: iter(()), respond=lambda _s, _o: None,
+                          admin=True, worker_token=token)
+        assert ei.value.status == 403
+    assert read == []
+    with pytest.raises(WorkloadError) as ei:  # a valid token: now the body is read, and refused
+        routes.handle(svc, "POST", ["v1", "workloads", WID, "claim"], {}, body=body,
+                      chunks=lambda _n: iter(()), respond=lambda _s, _o: None,
+                      admin=False, worker_token=svc.worker_token(WID))
+    assert ei.value.status == 400 and read == [routes.MAX_WORKER_BYTES]
+    for r, _ in running_rig(tmp_path / "http"):
+        got = r.req("POST", f"/v1/workloads/{WID}/claim", b"not json", token=None,
+                    worker="0" * 64)
+        assert got.status == 403

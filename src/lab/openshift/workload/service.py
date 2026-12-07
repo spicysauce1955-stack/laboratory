@@ -554,20 +554,27 @@ class WorkloadService:
                 if not live:
                     del self._workers[wid]
 
-    def check_worker(self, wid: str, token: str, worker_id: str) -> None:
-        """403 unless ``token`` is ``wid``'s worker token and ``worker_id`` a live worker of
-        ``wid``. Neither message names the token or the caller's text."""
+    def check_worker_token(self, wid: str, token: str) -> None:
+        """403 unless ``token`` is ``wid``'s worker token: what a worker route checks before it
+        reads a body. The message names neither the token nor the caller's text."""
         given = token.encode("utf-8", "replace")
         if not hmac.compare_digest(given, self.worker_token(wid).encode()):
             raise WorkloadError(403, f"not a worker token of workload {wid}")
+
+    def check_worker(self, wid: str, token: str, worker_id: str) -> None:
+        """403 unless ``token`` is ``wid``'s worker token and ``worker_id`` a live worker of
+        ``wid``. Neither message names the token or the caller's text."""
+        self.check_worker_token(wid, token)
         with self._workers_lock:
             live = worker_id in self._workers.get(wid, ())
         if not live:
             raise WorkloadError(403, f"not a live worker of workload {wid}")
 
     def _reason(self, wid: str, text: str) -> str:
-        """Caller text bound for the ledger: the workload's own token and anything that looks
-        like a secret masked (FR-J1), then cut to REASON_MAX."""
+        """Caller text bound for the ledger: cut to a few REASON_MAX first (masking costs time
+        with the text's length), the workload's own token and anything that looks like a
+        secret masked (FR-J1), then cut to REASON_MAX. Never called under a workload lock."""
+        text = text[:REASON_MAX * 4]
         with contextlib.suppress(WorkloadError):
             text = text.replace(self.worker_token(wid), MASK)
         return mask_text(text)[:REASON_MAX]
@@ -604,9 +611,9 @@ class WorkloadService:
         in_flight = 0
         for lease, key in entry.leases.items():
             it = st.items.get(key)
-            att = _open_attempt(it) if it is not None else None
+            att = _open_attempt(it) if it is not None and it.lease_id == lease else None
             if it is None or att is None or att.outcome == "completion_claimed":
-                continue  # its work is done; only the verification is left
+                continue  # not open (a stale index entry), or only its verification is left
             if att.worker_id == worker_id:
                 entry.seen[lease] = self._now()
                 return self._claimed(wid, st, it, att), ""
@@ -738,25 +745,32 @@ class WorkloadService:
 
     def release(self, wid: str, worker_id: str, lease_id: str, *, checkpointed: bool,
                 reason: str | None = None) -> dict[str, Any]:
-        """The item goes back to the queue without using an attempt (a window close, a pause);
-        twice without ever a checkpoint, it fails (the model's NO_CHECKPOINT_REASON)."""
+        """The item goes back to the queue without using an attempt (a window close, a pause).
+        Released at a window close twice without ever a checkpoint, it fails (the model's
+        NO_CHECKPOINT_REASON); a release while the workload is paused or cancelled is not a
+        window close and does not count (P2-R15)."""
+        why = self._reason(wid, reason) if reason else None  # masked outside the lock
         entry = self._hot_entry(wid)
         with entry.lock:
             self._check_loaded(wid)
             it, replayed = self._open_or_replay(entry, worker_id, lease_id, "released")
             if not replayed:
+                st = entry.state
                 # "with a checkpoint" only if one was committed: else the release would dodge
                 # the no-checkpoint-after-2-windows rule
-                data: dict[str, Any] = {"key": it.key, "lease_id": lease_id,
-                                        "checkpointed": checkpointed and it.has_checkpoint}
-                if reason:
-                    data["reason"] = self._reason(wid, reason)
-                self._commit(wid, entry, Event(seq=entry.state.last_seq + 1, at=self._now(),
+                data: dict[str, Any] = {
+                    "key": it.key, "lease_id": lease_id,
+                    "checkpointed": checkpointed and it.has_checkpoint,
+                    "window_close": not (st.paused or st.phase is WorkloadPhase.cancelled)}
+                if why is not None:
+                    data["reason"] = why
+                self._commit(wid, entry, Event(seq=st.last_seq + 1, at=self._now(),
                                                kind="released", data=data))
             return {"state": it.state.value, "replayed": replayed}
 
     def fail(self, wid: str, worker_id: str, lease_id: str, reason: str) -> dict[str, Any]:
         """The attempt failed: the item is requeued, or failed at its attempt limit."""
+        why = self._reason(wid, reason)  # masked outside the lock
         entry = self._hot_entry(wid)
         with entry.lock:
             self._check_loaded(wid)
@@ -764,8 +778,7 @@ class WorkloadService:
             if not replayed:
                 self._commit(wid, entry, Event(
                     seq=entry.state.last_seq + 1, at=self._now(), kind="attempt_failed",
-                    data={"key": it.key, "lease_id": lease_id,
-                          "reason": self._reason(wid, reason)}))
+                    data={"key": it.key, "lease_id": lease_id, "reason": why}))
             return {"state": it.state.value, "replayed": replayed}
 
     @staticmethod
@@ -788,8 +801,13 @@ class WorkloadService:
         """Records ``completion_claimed``, then checks ``committed/`` against ``checksums``
         (outside the lock). Verified: ``accepted``. Visible but different: the attempt failed.
         Not visible yet: pending, and the tick re-checks it within VERIFY_GRACE_S. Resent after
-        a lost reply: the same answer. A late complete of a lease that expired, for an item
-        another attempt has since won, is recorded as ``superseded``."""
+        a lost reply: the same answer.
+
+        A late complete -- its lease expired, its worker kept running -- is the first verified
+        result if nothing was accepted and no other attempt holds the item: it is checked the
+        same way and accepted for that lost attempt (P2-R11); not visible or not matching, it
+        is pending, for the check when its fence clears. If another attempt was accepted
+        first, it is recorded as ``superseded``."""
         self._check_files(checksums)
         entry = self._hot_entry(wid)
         with entry.lock:
@@ -797,23 +815,42 @@ class WorkloadService:
             try:
                 it, att = self._lease(entry, worker_id, lease_id)
             except WorkloadError:
-                return self._late_complete(wid, entry, worker_id, lease_id)
-            if att.outcome == "completion_claimed":
-                if att.checksums != checksums:
-                    raise WorkloadError(
-                        409, "complete was already sent for this lease with other files")
+                late = self._late_complete(wid, entry, worker_id, lease_id)
+                if isinstance(late, dict):
+                    return late
+                key, n = late
+                is_late = True
             else:
-                at = self._now()
-                self._commit(wid, entry, Event(
-                    seq=entry.state.last_seq + 1, at=at, kind="completion_claimed",
-                    data={"key": it.key, "lease_id": lease_id, "checksums": dict(checksums)}))
-                entry.completed[lease_id] = at
-            key, n = it.key, att.n
+                if att.outcome == "completion_claimed":
+                    if att.checksums != checksums:
+                        raise WorkloadError(
+                            409, "complete was already sent for this lease with other files")
+                else:
+                    at = self._now()
+                    self._commit(wid, entry, Event(
+                        seq=entry.state.last_seq + 1, at=at, kind="completion_claimed",
+                        data={"key": it.key, "lease_id": lease_id,
+                              "checksums": dict(checksums)}))
+                    entry.completed[lease_id] = at
+                key, n = it.key, att.n
+                is_late = False
         verdict = results.verify_committed(results.attempt_dir(self.dir / wid, key, n),
                                            checksums)
+        final = (self._reason(wid, str(verdict.reason))  # masked outside the lock
+                 if verdict.visible and not verdict.ok and not is_late else None)
         with entry.lock:
             self._check_loaded(wid)
-            final = verdict.reason if verdict.visible and not verdict.ok else None
+            if is_late:
+                if verdict.ok:
+                    self._accept_lost(wid, entry, key, lease_id, checksums, self._now())
+                it = entry.state.items[key]
+                if it.accepted_attempt == n:
+                    return {"accepted": True, "pending": False, "reason": None}
+                if it.accepted_attempt is not None:  # another attempt won meanwhile
+                    answer = self._late_complete(wid, entry, worker_id, lease_id)
+                    if isinstance(answer, dict):
+                        return answer
+                return {"accepted": False, "pending": True, "reason": None}
             self._settle(wid, entry, key, lease_id, verdict, self._now(), fail_with=final)
             it = entry.state.items[key]
             if it.accepted_attempt == n:
@@ -824,8 +861,9 @@ class WorkloadService:
             return {"accepted": False, "pending": False, "reason": ended.reason}
 
     def _late_complete(self, wid: str, entry: _Entry, worker_id: str,
-                       lease_id: str) -> dict[str, Any]:
-        """A complete for a lease that is no longer open. Caller holds the lock."""
+                       lease_id: str) -> dict[str, Any] | tuple[str, int]:
+        """A complete for a lease that is no longer open: the answer, or -- for a lost attempt
+        that may still win (P2-R11) -- its ``(key, n)`` to verify. Caller holds the lock."""
         past = self._past(entry.state, worker_id, lease_id)
         if past is None:
             raise WorkloadError(409, LEASE_MISMATCH)
@@ -841,13 +879,34 @@ class WorkloadService:
                                                data={"key": it.key, "lease_id": lease_id}))
             return {"accepted": False, "pending": False,
                     "reason": f"superseded: attempt {it.accepted_attempt} was accepted first"}
+        if att.outcome == "lost" and it.lease_id is None:
+            return it.key, att.n
+        # Lost, but another attempt holds the item now: its worker was reported gone (the
+        # fence cleared, after the check of this attempt) and yet it still calls.
         raise WorkloadError(409, LEASE_MISMATCH)
+
+    def _accept_lost(self, wid: str, entry: _Entry, key: str, lease_id: str,
+                     checksums: dict[str, str], at: datetime) -> None:
+        """Accept a lost attempt's verified result, if it may still win: the item has no
+        accepted attempt and no open lease, and the attempt is still ``lost`` (P2-R11). Its
+        fence is left as it is: the worker that wrote it holds the group until it is gone.
+        Caller holds the lock."""
+        it = entry.state.items.get(key)
+        if it is None or it.accepted_attempt is not None or it.lease_id is not None:
+            return
+        att = next((a for a in it.history if a.lease_id == lease_id), None)
+        if att is None or att.outcome != "lost":
+            return
+        self._commit(wid, entry, Event(seq=entry.state.last_seq + 1, at=at, kind="accepted",
+                                       data={"key": key, "lease_id": lease_id,
+                                             "checksums": dict(checksums)}))
 
     def _settle(self, wid: str, entry: _Entry, key: str, lease_id: str,
                 verdict: results.Verdict, at: datetime, *, fail_with: str | None) -> None:
         """Act on a verification of ``lease_id``'s completed result -- unless it was settled
         meanwhile (a complete and a tick may verify one attempt at once: the first one wins).
-        Not ok and ``fail_with`` unset: still pending. Caller holds the lock."""
+        Not ok and ``fail_with`` (already masked) unset: still pending. Caller holds the
+        lock."""
         it = entry.state.items.get(key)
         att = _open_attempt(it) if it is not None and it.lease_id == lease_id else None
         if att is None or att.outcome != "completion_claimed":
@@ -858,7 +917,7 @@ class WorkloadService:
         elif fail_with is not None:
             self._commit(wid, entry, Event(
                 seq=entry.state.last_seq + 1, at=at, kind="attempt_failed",
-                data={"key": key, "lease_id": lease_id, "reason": self._reason(wid, fail_with)}))
+                data={"key": key, "lease_id": lease_id, "reason": fail_with}))
 
     # -- operator controls -----------------------------------------------------------------
 
@@ -872,6 +931,7 @@ class WorkloadService:
     def _set_paused(self, wid: str, paused: bool) -> dict[str, Any]:
         entry = self._entry(wid)
         with entry.lock:
+            self._check_loaded(wid)
             st = entry.state
             if st.phase is WorkloadPhase.cancelled:
                 raise WorkloadError(409, f"workload {wid} is cancelled")
@@ -887,6 +947,7 @@ class WorkloadService:
         items run on as under a pause; a result they complete is still accepted."""
         entry = self._entry(wid)
         with entry.lock:
+            self._check_loaded(wid)
             st = entry.state
             if model.effective_phase(st) == "finished":
                 raise WorkloadError(409, f"workload {wid} is finished")
@@ -903,6 +964,7 @@ class WorkloadService:
         already queued or running needs nothing, so a resent retry is a no-op."""
         entry = self._entry(wid)
         with entry.lock:
+            self._check_loaded(wid)
             st = entry.state
             if st.phase is WorkloadPhase.cancelled:
                 raise WorkloadError(409, f"workload {wid} is cancelled: nothing more runs")
@@ -938,11 +1000,15 @@ class WorkloadService:
 
         A silent lease is checked against its attempt's directory first: a ``committed/``
         that verifies against its own ``result.json`` is accepted (the worker died between
-        commit and ack), and its group stays fenced until that worker job is gone. The volume
-        is read outside the lock; each action then re-checks that its lease is still the one
-        decided on -- a heartbeat, complete or release in between wins."""
+        commit and ack), and its group stays fenced until that worker job is gone. Before a
+        fence is cleared, the gone worker's last lost attempt is checked the same way -- its
+        directory is final now -- and accepted if it verifies and nothing else won (P2-R11).
+        The volume is read, and reasons masked, outside the lock; each action then re-checks
+        that its lease is still the one decided on -- a heartbeat, complete or release in
+        between wins."""
         entry = self._entry(wid)
         todo: list[tuple[LeaseView, int, dict[str, str] | None, datetime | None]] = []
+        fences: list[tuple[str, str, int, str]] = []  # key, fenced worker, lost n, its lease
         with entry.lock:
             self._check_loaded(wid)
             st = entry.state
@@ -950,9 +1016,9 @@ class WorkloadService:
             sums: dict[str, tuple[int, dict[str, str]]] = {}
             for lease, key in entry.leases.items():
                 it = st.items.get(key)
-                att = _open_attempt(it) if it is not None else None
+                att = _open_attempt(it) if it is not None and it.lease_id == lease else None
                 if att is None:
-                    continue
+                    continue  # a stale index entry: the item's own lease is the truth
                 last_seen = max(att.claimed_at, entry.seen.get(lease, att.claimed_at),
                                 self.started_at)
                 done = (entry.completed.get(lease, self.started_at)
@@ -963,11 +1029,17 @@ class WorkloadService:
                                        started_at=self.started_at,
                                        window_open=self.window()[0])
             for key in decision.clear_fences:
-                fenced = st.items[key].fence_worker
-                if fenced is not None:
-                    self._commit(wid, entry, Event(seq=st.last_seq + 1, at=now,
-                                                   kind="fence_cleared",
-                                                   data={"key": key, "worker_id": fenced}))
+                fit = st.items[key]
+                fenced = fit.fence_worker
+                if fenced is None:
+                    continue
+                lost = (None if fit.accepted_attempt is not None or fit.lease_id is not None
+                        else next((a for a in reversed(fit.history)
+                                   if a.worker_id == fenced and a.outcome == "lost"), None))
+                if lost is not None:
+                    fences.append((key, fenced, lost.n, lost.lease_id))
+                else:
+                    self._clear_fence(wid, entry, key, fenced, now)
             by_lease = {v.lease_id: v for v in views}
             for lease in decision.verify:
                 todo.append((by_lease[lease], sums[lease][0], sums[lease][1], None))
@@ -980,22 +1052,49 @@ class WorkloadService:
             if expected is not None:
                 checked.append((v, results.verify_committed(adir, expected), None, seen, True))
                 continue
-            own = results.committed_checksums(adir)
-            verdict = (results.verify_committed(adir, own) if own is not None
-                       else results.Verdict(False, False, "no committed result"))
+            own, verdict = self._own_result(adir)
             checked.append((v, verdict, own, seen, False))
+        lost_checks: list[tuple[str, str, str, dict[str, str] | None]] = []
+        for key, fenced, n, lease in fences:
+            own, verdict = self._own_result(results.attempt_dir(self.dir / wid, key, n))
+            lost_checks.append((key, fenced, lease, own if verdict.ok else None))
         unverified = set(decision.fail_unverified)
+        whys = {v.lease_id: self._reason(wid, f"result not found or invalid after "
+                                              f"{VERIFY_GRACE_S:g}s: {verdict.reason}")
+                for v, verdict, _, _, completed in checked
+                if completed and not verdict.ok and v.lease_id in unverified}
         with entry.lock:
             self._check_loaded(wid)
             for v, verdict, own, seen, completed in checked:
                 if completed:
-                    why = (f"result not found or invalid after {VERIFY_GRACE_S:g}s: "
-                           f"{verdict.reason}" if v.lease_id in unverified else None)
-                    self._settle(wid, entry, v.key, v.lease_id, verdict, now, fail_with=why)
+                    self._settle(wid, entry, v.key, v.lease_id, verdict, now,
+                                 fail_with=whys.get(v.lease_id))
                 else:
                     self._expire(wid, entry, v, verdict, own, seen, now)
+            for key, fenced, lease, own in lost_checks:
+                if own:
+                    self._accept_lost(wid, entry, key, lease, own, now)
+                self._clear_fence(wid, entry, key, fenced, now)
             entry.cond.notify_all()  # the window may have changed: waiting claims look again
         return decision
+
+    @staticmethod
+    def _own_result(adir: Path) -> tuple[dict[str, str] | None, results.Verdict]:
+        """An attempt's ``committed/`` checked against its own ``result.json``. Reads the
+        volume: never under a lock."""
+        own = results.committed_checksums(adir)
+        verdict = (results.verify_committed(adir, own) if own is not None
+                   else results.Verdict(False, False, "no committed result"))
+        return own, verdict
+
+    def _clear_fence(self, wid: str, entry: _Entry, key: str, fenced: str,
+                     at: datetime) -> None:
+        """Clear ``key``'s fence if ``fenced`` still holds it. Caller holds the lock."""
+        it = entry.state.items.get(key)
+        if it is None or it.fence_worker != fenced:
+            return
+        self._commit(wid, entry, Event(seq=entry.state.last_seq + 1, at=at, kind="fence_cleared",
+                                       data={"key": key, "worker_id": fenced}))
 
     def _expire(self, wid: str, entry: _Entry, v: LeaseView, verdict: results.Verdict,
                 own: dict[str, str] | None, seen: datetime | None, at: datetime) -> None:
@@ -1009,14 +1108,12 @@ class WorkloadService:
                 or entry.seen.get(v.lease_id) != seen):
             return
         if verdict.ok and own is not None:
+            # One event: the accept and the fence its worker holds until it is gone (P2-R12).
+            # No fence can be set already: the item had an open lease, so it was not fenced.
             self._commit(wid, entry, Event(seq=entry.state.last_seq + 1, at=at, kind="accepted",
                                            data={"key": v.key, "lease_id": v.lease_id,
-                                                 "checksums": own}))
-            # The model sets the fence at lease_expired; an accept has none (P2-R6). No fence
-            # can be set already: the item had an open lease, so its group was not fenced.
-            self._commit(wid, entry, Event(seq=entry.state.last_seq + 1, at=at,
-                                           kind="fence_set",
-                                           data={"key": v.key, "worker_id": att.worker_id}))
+                                                 "checksums": own,
+                                                 "fence_worker": att.worker_id}))
         else:
             self._commit(wid, entry, Event(seq=entry.state.last_seq + 1, at=at,
                                            kind="lease_expired",

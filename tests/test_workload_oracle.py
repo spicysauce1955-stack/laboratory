@@ -123,6 +123,17 @@ def test_accepted_at_expiry_fence(tmp_path: Path) -> None:
     assert oracle.audit_ledger(_ledger(tmp_path / "x", after)).same_group_overlaps == 0
 
 
+def test_accepted_at_expiry_fence_in_one_event(tmp_path: Path) -> None:
+    # P2-R12: the service writes the accept and its fence as one `accepted` event
+    head: list[Ev] = [_claim("a/1", "L1"),
+                      ("accepted", {"key": "a/1", "lease_id": "L1", "fence_worker": "w1"})]
+    before = head + [_claim("a/2", "L2", "w2"), _clear("a/1")]
+    after = head + [_clear("a/1"), _claim("a/2", "L2", "w2")]
+    assert oracle.audit_ledger(_ledger(tmp_path, before)).same_group_overlaps == 1
+    (tmp_path / "x").mkdir()
+    assert oracle.audit_ledger(_ledger(tmp_path / "x", after)).same_group_overlaps == 0
+
+
 def test_latency_recovery_and_torn_line(tmp_path: Path) -> None:
     p = _ledger(tmp_path, [
         ("appended", {"items": [["a", "1"]]}),  # t=1

@@ -8,6 +8,7 @@ from typing import Any
 import pytest
 
 from lab.openshift.workload.model import (
+    NO_CHECKPOINT_REASON,
     AppendRequest,
     Event,
     ItemState,
@@ -264,3 +265,70 @@ def test_snapshot_roundtrip_keeps_leases() -> None:
     back = WorkloadState.model_validate_json(st.model_dump_json())
     assert back == st
     assert back.items["g1/p"].lease_id == "L1" and back.items["g2/p"].fence_worker == "w9"
+
+
+def lost(st: WorkloadState, key: str, lease: str, worker: str = "w1") -> None:
+    claim(st, key, lease, worker)
+    ev(st, "lease_expired", key=key, lease_id=lease, worker_id=worker)
+
+
+@pytest.mark.parametrize("then", ["queued", "failed", "cancelled"])
+def test_accepted_may_name_a_lost_attempt(then: str) -> None:
+    """P2-R11: a lost attempt's late result, verified, wins when nothing else was accepted and
+    no lease is open -- from queued, failed (its loss used the last attempt) or cancelled."""
+    st = populated()
+    if then == "failed":
+        st.spec.max_attempts = 1
+    lost(st, "g1/p", "L1")
+    if then == "cancelled":
+        ev(st, "cancelled")
+    it = st.items["g1/p"]
+    assert it.state.value == then and it.fence_worker == "w1"
+    ev(st, "accepted", key="g1/p", lease_id="L1", checksums={"r": "ab"})
+    assert it.state is ItemState.succeeded and it.accepted_attempt == 1
+    assert it.history[0].outcome == "accepted" and it.history[0].checksums == {"r": "ab"}
+    assert it.fence_worker == "w1"  # still held until that worker is gone
+
+
+def test_accepted_of_a_closed_attempt_is_refused_otherwise() -> None:
+    st = populated()
+    claim(st, "g1/p", "L1")
+    ev(st, "attempt_failed", key="g1/p", lease_id="L1", reason="x")
+    with pytest.raises(ValueError):  # failed, not lost
+        ev(st, "accepted", key="g1/p", lease_id="L1")
+    lost(st, "g2/p", "M1")
+    ev(st, "fence_cleared", key="g2/p", worker_id="w1")
+    claim(st, "g2/p", "M2", "w2")
+    with pytest.raises(ValueError):  # another attempt holds the open lease
+        ev(st, "accepted", key="g2/p", lease_id="M1")
+    ev(st, "accepted", key="g2/p", lease_id="M2")
+    with pytest.raises(ValueError):  # already accepted
+        ev(st, "accepted", key="g2/p", lease_id="M1")
+    with pytest.raises(ValueError):  # no such attempt
+        ev(st, "accepted", key="g1/q", lease_id="nope")
+
+
+def test_accepted_may_set_the_fence_in_the_same_event() -> None:
+    """P2-R12: accept at expiry is one event."""
+    st = populated()
+    claim(st, "g1/p", "L1")
+    ev(st, "accepted", key="g1/p", lease_id="L1", checksums={"r": "ab"}, fence_worker="w1")
+    it = st.items["g1/p"]
+    assert it.state is ItemState.succeeded and it.fence_worker == "w1"
+    assert busy_groups(st) == {"g1"}
+
+
+def test_only_a_window_close_release_counts_toward_the_two_windows() -> None:
+    """P2-R15: a release for a pause (or cancel) is not a window that closed on the item."""
+    st = populated()
+    for n in range(3):
+        claim(st, "g1/p", f"L{n}")
+        ev(st, "released", key="g1/p", lease_id=f"L{n}", checkpointed=False,
+           window_close=False)
+    it = st.items["g1/p"]
+    assert it.state is ItemState.queued and it.unsaved_releases == 0
+    claim(st, "g1/p", "L3")
+    ev(st, "released", key="g1/p", lease_id="L3", checkpointed=False, window_close=True)
+    claim(st, "g1/p", "L4")
+    ev(st, "released", key="g1/p", lease_id="L4", checkpointed=False)  # absent: a close
+    assert it.state is ItemState.failed and it.last_reason == NO_CHECKPOINT_REASON
