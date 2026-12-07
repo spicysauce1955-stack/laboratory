@@ -21,9 +21,9 @@ The researcher asked for the findings below to be fixed. Each took the option it
 | S-7: a GPU pod that cannot fit holds its slot | Documented: pass `--cpus`/`--memory` on small or quota-bound nodes. The waiting reason was already in `lab status`. |
 | S-8: the dev group reinstalled every segment | The job's `uv run` runs with `UV_NO_DEFAULT_GROUPS=true`, agreeing with the setup sync. A job opts back in from its command (`UV_NO_DEFAULT_GROUPS=false uv run ...` or `uv run --group dev ...`). |
 | R24: an inert CHANGELOG claim | The sentence is dropped, and the test pins the error production really raises. |
-| S-9: the S-8 fix's `UV_NO_DEFAULT_GROUPS=1` broke every `uv run` job (found by the live re-run) | The value is `true`, the only one every uv accepts. Checked against lab's pinned job image (uv 0.9.30): `1`/`0` fail with the cluster's error, `true`/`false` run. Not yet re-run on a cluster. |
+| S-9: the S-8 fix's `UV_NO_DEFAULT_GROUPS=1` broke every `uv run` job (found by the live re-run) | The value is `true`, the only one every uv accepts. Checked against lab's pinned job image (uv 0.9.30): `1`/`0` fail with the cluster's error, `true`/`false` run. Confirmed on both clusters with v0.14.0: `uv run` jobs ran on the sandbox (S4) and on the GPU (H5). |
 
-The sections below are the findings as they were found. Each "Nothing is changed" in them refers to that time. The live re-run after the fixes is the last section.
+The sections below are the findings as they were found. Each "Nothing is changed" in them refers to that time. The live re-runs after the fixes are the last two sections.
 
 ## Tier 1: seeded soaks on the simulated cluster
 
@@ -568,3 +568,37 @@ ALL PASS.
 - The laptop's newer uv (0.11.8) accepts `1`, and the unit tests only check the variable's value, never the image's uv. Neither the reviews nor the test suite could see it. This live run could.
 - **Fixed** by setting `true`, with `UV_NO_DEFAULT_GROUPS=false` as the documented way to opt back in, and by a test that pins the value to one of those two.
 - **Checked against the pinned image, not yet on a cluster.** In lab's pinned job image (uv 0.9.30), `uv run` fails on `UV_NO_DEFAULT_GROUPS=1` or `0` with the same error and runs on `true` or `false`. The GPU zone had no spare L4 for H5 again before the release.
+
+## After the release: v0.14.0 on both clusters (2026-12-07)
+
+One hour with both clusters running at once. Each controller was redeployed from the released wheel (`laboratory-0.14.0`, `main` at the release commit), and preflight passed every check on each, including that the controller runs that wheel.
+- **S-9 is confirmed on a cluster, on both.**
+  - Sandbox: S4's jobs run `uv run python experiments/counter.py`. They synced their environment, counted to the end and exited 0.
+  - L4: H5's GPU job runs `uv run python experiments/gpu_train.py`. It trained on the L4 until the close. That morning the same job exited with code 2, 3 s after its pod started.
+- **The sandbox had idled the controller.** The Developer Sandbox scales idle deployments to 0 replicas, so preflight's busy check found no controller pod to read and refused, as it should. Scaling the controller back to 1 cleared it. A sandbox left idle will do the same to a researcher: no window opens until the controller is back.
+- **Not re-run:** S2, S3, H2 and H3. The real H100 drill (Task 7) is still to come.
+
+### S4: laptop concurrency (sandbox)
+
+ALL PASS.
+- **Submits:** 32 of 32 accepted.
+- **Waits agree:** four `lab wait`s ran at once over the 32 jobs, each now one bulk read per refresh (S-4). Every wait reported every job, and all four reported the same state for each.
+- **Tunnels broken:** the controller pod was deleted while all four waits were running. All four carried on and still agreed.
+- **Exit codes:** each wait exited 1, as expected. Their 20 min `--timeout` ended with 1 of the 32 jobs not yet finished under the sandbox's 3-CPU quota.
+- **Cleanup:** 1 cancelled; `lab openshift gc` deleted 31, with none failed.
+
+### H5: the uncooperative GPU job, with the controller down (L4)
+
+ALL PASS. This is the drill that found S-9.
+- The job holds the L4 and ignores SIGTERM and the stop file. The controller was scaled to 0 at 12:22:37, before the 12:23:00 cutoff, and stayed down until after the 12:28 close.
+- **P1 PASS:** no GPU pod at the close, and none in the minute after it.
+- **P2 PASS:** the L4 was in use in 238 of 307 samples, never above the cap of 1.
+- **H5-release PASS:** the segment's release was confirmed once the controller was back.
+- **P4 PASS:** 1 segment, no problems. The controller was restored to 1 replica on the first attempt.
+
+### H1: checkpoint at 2048 MiB (L4)
+
+**PASS.**
+- Three saves: 11.8 s, 11.9 s and 12.0 s. The median, 11.9 s, times 2 is 24 s against a 300 s grace. Before the fixes: 12.0 s.
+- **P4 PASS:** 3 segments, each with exactly one confirmed release.
+- Local disk, as before. The H100 cluster's volume will be slower, so H1 still needs a run there.
