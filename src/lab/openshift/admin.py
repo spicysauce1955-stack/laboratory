@@ -888,7 +888,16 @@ def build_controller(
     workloads.load_all()
     # What setup rendered into the Deployment's env: every segment Job is built with it (F17).
     settings = OcpSettings.from_env(namespace, environ=env)
-    controller = Controller(store, kube, settings)
+    controller = Controller(store, kube, settings, workloads=workloads)
+    # Each needs the other: the service reads the controller's window and worker counts (both
+    # non-blocking snapshots), the controller ticks the service. Wired here, after both exist.
+    workloads.window = controller.workload_window
+    workloads.workers_reader = controller.workload_workers
+    # Every live worker registered before anything is served: a worker whose call is refused
+    # ends. Then the restart grace starts -- not at construction, which a slow load_all (or
+    # this scan) would have eaten into.
+    controller.rebuild_workers()
+    workloads.begin_serving()
 
     def schedule() -> Schedule | None:
         from lab.openshift.schedule import schedule_from_configmap

@@ -80,6 +80,9 @@ TOKEN_FILE = "worker.token"
 _SHA256_RE = re.compile(r"[0-9a-f]{64}")
 #: ``(window_open, window_left_s, min_slice_s)``: what the schedule allows right now.
 Window = Callable[[], tuple[bool, float | None, float]]
+#: A workload's live worker jobs, ``{"running": started, "starting": not yet started}``: the
+#: controller's count from its last tick (it alone knows the jobs).
+WorkersReader = Callable[[str], dict[str, int]]
 
 
 class WorkloadError(Exception):
@@ -129,15 +132,21 @@ class WorkloadService:
                  now: Callable[[], datetime] = lambda: datetime.now(UTC),
                  started_at: datetime | None = None,
                  window: Window = lambda: (True, None, 0.0),
-                 data_mount: str = "/lab-data") -> None:
+                 data_mount: str = "/lab-data",
+                 workers_reader: WorkersReader | None = None) -> None:
         self.dir = root / "workloads"
         self._now = now
         #: No lease expires until a full lease period after this: while the controller was
-        #: down it could not hear heartbeats (decide's RESTART_GRACE_S).
+        #: down it could not hear heartbeats (decide's RESTART_GRACE_S). The controller resets
+        #: it when it begins serving (:meth:`begin_serving`).
         self.started_at = started_at if started_at is not None else now()
         #: What the schedule allows now; a claim hands out nothing while the window is shut.
         #: Read under a workload's lock, so it must answer at once (a snapshot, never a read).
+        #: The controller sets it to its own (``Controller.workload_window``).
         self.window = window
+        #: The status's worker counts (``None``: only the limit and the running items' count).
+        #: Called outside every workload lock; the controller sets it (``workload_workers``).
+        self.workers_reader = workers_reader
         #: Where job pods mount the volume. Claims answer paths relative to its root.
         self.data_mount = data_mount
         self._reg = threading.Lock()
@@ -195,6 +204,24 @@ class WorkloadService:
                 why = e.message if isinstance(e, WorkloadError) else f"{type(e).__name__}: {e}"
                 sys.stderr.write(f"lab-controller workloads: {wid}: cannot write its "
                                  f"{TOKEN_FILE}: {why}\n")
+
+    def begin_serving(self) -> None:
+        """The controller is about to serve: every workload is loaded and every live worker
+        registered. The restart grace counts from here, never from construction -- a slow
+        :meth:`load_all` (or the controller's worker scan) would otherwise use it up."""
+        self.started_at = self._now()
+
+    def loaded(self) -> dict[str, WorkloadSpec]:
+        """Every workload that is loaded and not broken, with its (immutable) spec: what the
+        controller's tick decides for, in id order."""
+        with self._reg:
+            return {wid: self._entries[wid].state.spec for wid in sorted(self._entries)
+                    if wid not in self.broken}
+
+    def bundle_path(self, wid: str) -> Path:
+        """``workloads/<wid>/code.tar.gz``: the code every worker job of ``wid`` runs."""
+        model.check_workload_id(wid)
+        return Ledger(self.dir / wid).bundle_path
 
     # -- lookup ----------------------------------------------------------------------------
 
@@ -409,8 +436,9 @@ class WorkloadService:
 
     def status(self, wid: str) -> dict[str, Any]:
         entry = self._entry(wid)
+        workers = self.workers_reader(wid) if self.workers_reader is not None else None
         with entry.lock:
-            return model.status_view(entry.state)
+            return model.status_view(entry.state, workers=workers)
 
     @staticmethod
     def _page_args(limit: int, cursor: str | None) -> int:

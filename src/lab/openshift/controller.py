@@ -116,6 +116,8 @@ import functools
 import json
 import math
 import re
+import secrets
+import shutil
 import threading
 import time
 import traceback
@@ -125,6 +127,7 @@ from datetime import UTC, datetime, timedelta
 from http.server import ThreadingHTTPServer
 from typing import Any, Literal, NamedTuple
 
+import lab
 from lab.events.sanitize import mask_text
 from lab.models import GpuRelease, JobState
 from lab.openshift.decide import Finish, JobView, Start, Stop, decide, stops_due
@@ -141,6 +144,8 @@ from lab.openshift.kube import (
 )
 from lab.openshift.objects import (
     CA_BUNDLE_KEY,
+    CONTROLLER_PORT,
+    DATA_MOUNT,
     OcpJobSpec,
     OcpSettings,
     k8s_memory,
@@ -153,6 +158,9 @@ from lab.openshift.objects import (
 )
 from lab.openshift.schedule import Interval, Schedule, open_interval, schedule_from_configmap
 from lab.openshift.state import TERMINAL, JobRecord, VolumeStore
+from lab.openshift.workload.decide import WorkerView
+from lab.openshift.workload.model import WorkloadSpec
+from lab.openshift.workload.service import TOKEN_FILE, WorkloadError, WorkloadService
 from lab.openshift.wrapper import DISK_FULL_BELOW_BYTES, TIMEOUT_EXIT_CODE
 
 #: ``in_progress`` only from :func:`release_detailed` with ``lingering="in_progress"`` (a cancel
@@ -232,6 +240,18 @@ NEVER_FITS_HINTS = {
     "runtime_class": "its runtimeClassName names no RuntimeClass (`oc get runtimeclass`; fix "
                      "LAB_OCP_POD_OVERRIDES and re-run setup)",
 }
+#: A worker job's ``expires_at`` from its creation: one that cannot start in a week is failed like
+#: any job, and its workload starts another if it still needs one.
+WORKER_EXPIRES = timedelta(days=7)
+#: ``end_reason`` of a worker job whose segment ended without finishing (``paused``): a worker
+#: never resumes -- its items carry the resumable state -- so it is finished, ``succeeded``.
+WORKER_ENDED = "worker ended ({})"
+_WORKER_ENDED_WHY = {"window_closed": "window closed", "storage_full": "storage full"}
+#: ``end_reason`` of a worker job its workload's decision cancelled (a lower target, a pause, a
+#: cancel, or its lease lost) -- not a ``lab cancel`` of the job, which keeps decide()'s reason.
+WORKER_STOPPED = "worker stopped by its workload"
+#: Draws of a new worker job id before a create gives up (as many as the laptop's submit makes).
+WORKER_ID_DRAWS = 16
 
 
 # ---------------------------------------------------------------- release
@@ -366,6 +386,8 @@ class _Tick:
     awaiting_record: set[str] = field(default_factory=set)
     # job ids whose segment Job create was refused this tick: their waiting_reason says why
     create_refused: set[str] = field(default_factory=set)
+    # worker job ids the workload pass put in ``cancel`` (not in the cancel list itself)
+    worker_cancel: set[str] = field(default_factory=set)
 
     def cancelled(self, job_id: str) -> bool:
         return self.cancel is not None and job_id in self.cancel
@@ -416,6 +438,7 @@ class Controller:
         monotonic: Callable[[], float] = time.monotonic,
         release_budget_s: float = RELEASE_WAIT_BUDGET_S,
         sleep: Callable[[float], None] = time.sleep,
+        workloads: WorkloadService | None = None,
     ) -> None:
         self.store = store
         self.kube = kube
@@ -462,6 +485,19 @@ class Controller:
         # LAB_OCP_CA_BUNDLE_CONFIGMAP's name when the last read found it absent (m-5); reported
         # by /healthz and on a waiting segment. Unchanged by a read that fails (no news).
         self.ca_bundle_missing: str | None = None
+        # The workloads this controller runs (None: none; then nothing below is ever used).
+        self.workloads = workloads
+        # The schedule as the workload service sees it (P2-R1): (open, seconds left to close -
+        # grace, min_slice_s, the monotonic time it was taken), one tuple swapped whole -- the
+        # service reads it under a workload's lock, never waiting on the tick.
+        self._window: tuple[bool, float | None, float, float] = (False, None, 0.0, 0.0)
+        # Worker jobs not yet gone -> (workload id, submitted_at): found once at start
+        # (rebuild_workers), kept current as the pass creates workers and sees them go. So
+        # telling a worker from any other job never costs a spec read per job per tick.
+        self._worker_jobs: dict[str, tuple[str, datetime]] = {}
+        # Each workload's live worker jobs, {"running": started, "starting": not yet}: the
+        # service's status and /healthz read it; a new dict each pass, never mutated in place.
+        self._worker_counts: dict[str, dict[str, int]] = {}
 
     # ------------------------------------------------------------------ tick
 
@@ -504,6 +540,12 @@ class Controller:
         out.errors.extend(wide)
         self._read_ca_bundle(out)
         decides = sched_ok and t.cancel is not None
+        if self.workloads is not None:
+            # Before the close-time pass: its cancels reach this tick's decisions, and the
+            # workers it creates are on the volume before the jobs are listed below.
+            in_window = self._note_window(sched, t) if sched_ok else False
+            if decides:
+                self._workload_pass(t, creates=in_window)
         # S-3: from close - grace, the live segments are stopped before the queue is read.
         first, first_specs = (self._close_stops(sched, t) if decides and stops_due(sched, now)
                               else ({}, {}))
@@ -567,7 +609,210 @@ class Controller:
             stats["peak_rss_bytes"] = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024
         except ImportError:
             pass
+        if self.workloads is not None:  # every workload's live worker jobs, as the last pass saw
+            counts = list(self._worker_counts.values())
+            stats["workers_running"] = sum(c.get("running", 0) for c in counts)
+            stats["workers_starting"] = sum(c.get("starting", 0) for c in counts)
         return stats
+
+    # ------------------------------------------------------------------ workloads
+
+    def workload_window(self) -> tuple[bool, float | None, float]:
+        """``(window_open, window_left_s, min_slice_s)`` for the workload service (P2-R1): open
+        while a window is open and its ``close - grace`` is ahead; ``left`` is the seconds to
+        it. The last schedule read's answer, aged by the time since (a monotonic clock), so it
+        closes on time between ticks -- and while the schedule cannot be read. ``(False, None,
+        0.0)`` before the first read. Never blocks and takes no lock: the service calls it
+        under a workload's lock."""
+        is_open, left, min_slice, taken = self._window
+        if not is_open or left is None:
+            return False, None, min_slice
+        left -= max(0.0, self.monotonic() - taken)
+        if left <= 0:
+            return False, None, min_slice
+        return True, left, min_slice
+
+    def workload_workers(self, wid: str) -> dict[str, int]:
+        """``wid``'s live worker jobs as the last pass counted them: ``running`` (a segment
+        was created) and ``starting`` (none yet). Never blocks: the service's status reads it."""
+        return dict(self._worker_counts.get(wid) or {"running": 0, "starting": 0})
+
+    def rebuild_workers(self) -> None:
+        """Find the worker jobs on the volume that are not gone, and register the live ones
+        with the workload service. Run once at start, before the server serves: a worker whose
+        call is refused (an unregistered worker id) ends. Reads every job's spec once -- and
+        only when a workload is loaded; from then on the pass keeps the set current."""
+        svc = self.workloads
+        if svc is None:
+            return
+        loaded = svc.loaded()
+        if not loaded:
+            return
+        counts: dict[str, dict[str, int]] = {}
+        for jid in self.store.job_ids():
+            try:
+                spec = self.store.spec(jid)
+            except Exception:  # noqa: BLE001 -- the tick reports an unreadable job
+                continue
+            wid = spec.workload_id
+            if wid is None or wid not in loaded:
+                continue
+            try:
+                rec = self.store.record(jid)
+                started, terminal = rec.segments > 0, rec.state in TERMINAL
+                gone = terminal and rec.active_job is None
+            except Exception:  # noqa: BLE001 -- unreadable: it may live, so it may call
+                started, terminal, gone = True, False, False
+            if gone:
+                continue
+            self._worker_jobs[jid] = (wid, spec.submitted_at)
+            if not terminal:
+                svc.register_worker(wid, jid)
+                c = counts.setdefault(wid, {"running": 0, "starting": 0})
+                c["running" if started else "starting"] += 1
+        self._worker_counts = counts
+
+    def _note_window(self, sched: Schedule | None, t: _Tick) -> bool:
+        """Keep this tick's :meth:`workload_window`; whether a window is open before its
+        ``close - grace`` (not :func:`~lab.openshift.decide.stops_due`)."""
+        iv = open_interval(sched, t.now) if sched is not None else None
+        min_slice = float(sched.min_slice_s) if sched is not None else 0.0
+        if sched is not None and iv is not None:
+            stop_at = iv.close_at - timedelta(seconds=sched.grace_s)
+            if t.now < stop_at:
+                self._window = (True, (stop_at - t.now).total_seconds(), min_slice, t.began)
+                return True
+        self._window = (False, None, min_slice, t.began)
+        return False
+
+    def _workload_pass(self, t: _Tick, *, creates: bool) -> None:
+        """Decide for every loaded workload (:meth:`WorkloadService.tick`) over its worker jobs
+        not yet gone, then act on it: cancel ``cancel_workers`` -- into this tick's cancel set,
+        so the decision below stops and finishes them as it does a ``lab cancel`` -- and, only
+        with ``creates`` (a window open before its ``close - grace``), create ``start_workers``
+        new worker jobs, which the same tick's decision may start. A worker job's record is read
+        here (they are few); a terminal one is forgotten by the service (its calls are refused
+        from then on) and dropped once it is gone. One workload's error never stops another."""
+        svc = self.workloads
+        assert svc is not None and t.cancel is not None
+        loaded = svc.loaded()
+        if not loaded:  # nothing to decide for: no read, no write (a tick's cost unchanged)
+            self._worker_counts = {}
+            return
+        views: dict[str, list[WorkerView]] = {wid: [] for wid in loaded}
+        gone: list[str] = []
+        for jid, (wid, submitted) in sorted(self._worker_jobs.items()):
+            if wid not in loaded:
+                continue  # its workload is broken: nothing decides for it
+            view = self._worker_view(jid, wid, submitted, t)
+            if view is None or view.terminal:
+                svc.forget_worker(wid, jid)
+            if view is None or view.gone:
+                gone.append(jid)
+            if view is not None:
+                views[wid].append(view)
+        counts: dict[str, dict[str, int]] = {}
+        for wid, ws in loaded.items():
+            live = [v for v in views[wid] if not v.terminal]
+            created = 0
+            try:
+                decision = svc.tick(wid, t.now, views[wid])
+            except Exception as exc:  # noqa: BLE001 -- one workload never stops the others
+                why = exc.message if isinstance(exc, WorkloadError) else _describe(exc)
+                t.out.errors.append(f"workload {wid}: its tick failed: {why}")
+            else:
+                for jid in decision.cancel_workers:
+                    if jid not in t.cancel:
+                        t.cancel.add(jid)
+                        t.worker_cancel.add(jid)
+                for _ in range(decision.start_workers if creates else 0):
+                    if self._create_worker(wid, ws, t) is None:
+                        break  # said in the tick's errors; the next tick tries again
+                    created += 1
+            counts[wid] = {"running": sum(1 for v in live if v.started),
+                           "starting": sum(1 for v in live if not v.started) + created}
+        for jid in gone:
+            self._worker_jobs.pop(jid, None)
+        self._worker_counts = counts
+
+    def _worker_view(self, jid: str, wid: str, submitted: datetime,
+                     t: _Tick) -> WorkerView | None:
+        """``jid`` as the workload's decision sees it; ``None`` when its directory was removed
+        (``lab openshift gc`` removes only a finished job whose release is confirmed: gone). One
+        that cannot be read counts as live and started: it may still run, and hold its group."""
+        try:
+            rec = self.store.record(jid)
+        except Exception as exc:  # noqa: BLE001
+            if self._vanished(jid, exc):
+                return None
+            t.out.errors.append(f"{jid}: worker of workload {wid}: unreadable state, counted "
+                                f"as a live worker: {_describe(exc)}")
+            return WorkerView(jid, True, False, False, submitted)
+        terminal = rec.state in TERMINAL
+        return WorkerView(jid, rec.segments > 0, terminal, terminal and rec.active_job is None,
+                          submitted)
+
+    def _create_worker(self, wid: str, ws: WorkloadSpec, t: _Tick) -> str | None:
+        """A new worker job of ``wid``: a job id drawn like the laptop's (its directory made
+        exclusively, so no other job's can be taken), the workload's bundle hard-linked in, a
+        spec from the workload's -- no run-time cap, a week to start, the worker env (the
+        controller's address and the workload's token *file*, never a token) -- then registered
+        with the service. ``None`` when it could not be made (said in the tick's errors)."""
+        svc = self.workloads
+        assert svc is not None
+        jid: str | None = None
+        try:
+            jid = self._new_job_dir(t.now)
+            self.store.link_bundle(jid, svc.bundle_path(wid))
+            self.store.put_spec(OcpJobSpec(
+                job_id=jid, project=ws.project, runs_dir_hash=ws.runs_dir_hash,
+                command=ws.command, gpu=ws.gpu, cpus=ws.cpus, memory=ws.memory, timeout_s=None,
+                expires_at=t.now + WORKER_EXPIRES, mounts=list(ws.mounts),
+                secret_env=list(ws.secret_env), submitted_at=t.now, lab_version=lab.__version__,
+                workload_id=wid, env={
+                    "LAB_WORKLOAD_ID": wid, "LAB_WORKER_ID": jid,
+                    "LAB_CONTROLLER_URL": (f"http://lab-controller.{self.settings.namespace}"
+                                           f".svc:{CONTROLLER_PORT}"),
+                    "LAB_WORKER_TOKEN_FILE": f"{DATA_MOUNT}/workloads/{wid}/{TOKEN_FILE}",
+                    "LAB_SEED": "0", "LAB_RUN_ID": jid}))
+        except Exception as exc:  # noqa: BLE001
+            t.out.errors.append(f"workload {wid}: could not create a worker job"
+                                f"{f' {jid}' if jid else ''}: {_describe(exc)}")
+            if jid is None or not self._job_exists(jid):
+                if jid is not None:
+                    self._discard_job_dir(jid)
+                return None
+            # its record was written before the error: it is a job, and a worker, after all
+        svc.register_worker(wid, jid)
+        self._worker_jobs[jid] = (wid, t.now)
+        return jid
+
+    def _new_job_dir(self, now: datetime) -> str:
+        """A fresh job id (``YYYYMMDD-HHMMSS-xxxxxx``, as the laptop draws one) whose directory
+        this call created: an id already on the volume -- a job, or an upload in progress -- is
+        drawn again."""
+        stamp = now.astimezone(UTC).strftime("%Y%m%d-%H%M%S")
+        for _ in range(WORKER_ID_DRAWS):
+            jid = f"{stamp}-{secrets.token_hex(3)}"
+            try:
+                self.store.job_dir(jid).mkdir(parents=True)
+            except FileExistsError:
+                continue
+            return jid
+        raise RuntimeError(f"no unused job id in {WORKER_ID_DRAWS} draws")
+
+    def _job_exists(self, jid: str) -> bool:
+        try:
+            return (self.store.job_dir(jid) / "state.json").is_file()
+        except OSError:
+            return True  # cannot tell: never remove what may be a job
+
+    def _discard_job_dir(self, jid: str) -> None:
+        """Best effort: the directory of a worker job that was never made (no record)."""
+        try:
+            shutil.rmtree(self.store.job_dir(jid))
+        except OSError:
+            pass  # an abandoned upload, which the GC removes in a day if it holds a bundle
 
     def _resting(self, jid: str, t: _Tick) -> bool:
         """Whether a settled job (:func:`_settled`) can go unread this tick: read within
@@ -1149,7 +1394,18 @@ class Controller:
                           specs: dict[str, OcpJobSpec], t: _Tick, *, allow_starts: bool,
                           close_pass: bool = False) -> None:
         """Decide over ``records`` and apply it. The ``close_pass`` (:meth:`_close_stops`)
-        applies only the stops and finishes: no start, no paused reason."""
+        applies only the stops and finishes: no start, no paused reason.
+
+        A worker job never resumes (its items carry the resumable state): one whose segment
+        ended without finishing (``paused``: a window's close, a full volume) is finished
+        first, ``succeeded``, so decide() never makes it a start candidate; its workload starts
+        a new worker if it needs one. A cancelled one is decide()'s, as any cancelled job."""
+        for jid in [j for j, r in records.items()
+                    if r.state == JobState.paused and specs[j].workload_id is not None
+                    and not t.cancelled(j)]:
+            ended = Finish(jid, JobState.succeeded,
+                           WORKER_ENDED.format(_worker_ended_why(records[jid].paused_reason)))
+            self._update(records, jid, functools.partial(self._finish, action=ended, t=t), t)
         views: list[JobView] = []
         for jid, rec in records.items():
             spec = specs[jid]
@@ -1320,7 +1576,10 @@ class Controller:
 
     def _finish(self, rec: JobRecord, action: Finish, t: _Tick) -> None:
         if rec.state not in TERMINAL:
-            self._terminal(rec, action.state, action.reason, t)
+            reason = action.reason
+            if action.state == JobState.cancelled and rec.job_id in t.worker_cancel:
+                reason = WORKER_STOPPED  # its workload's decision, not a person's cancel
+            self._terminal(rec, action.state, reason, t)
 
     # ------------------------------------------------------------------ diagnose
 
@@ -1613,6 +1872,13 @@ def _oom_reason(spec: OcpJobSpec, segment: int) -> str:
     asked = spec.memory if spec.memory else f"no --memory: {default} is the default"
     return (f"out of memory: segment {segment} was OOM-killed at its {limit} memory limit -- "
             f"raise --memory (the job asked for {asked})")
+
+
+def _worker_ended_why(paused_reason: str | None) -> str:
+    """Why a worker's segment ended without finishing, for :data:`WORKER_ENDED`."""
+    if not paused_reason:
+        return _WORKER_ENDED_WHY["window_closed"]
+    return _WORKER_ENDED_WHY.get(paused_reason, paused_reason.replace("_", " "))
 
 
 def _set_paused_reason(rec: JobRecord, reason: str) -> None:

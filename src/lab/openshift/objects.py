@@ -21,11 +21,12 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from pydantic import BaseModel, field_validator
+from pydantic import BaseModel, field_validator, model_validator
 
 import lab
 from lab.backends.skypilot import cluster_name_for, project_slug
 from lab.openshift.gpus import GpuChoice, cap_key
+from lab.openshift.workload.model import check_workload_id
 
 MANAGED_BY = {"app.kubernetes.io/managed-by": "laboratory"}
 DATA_MOUNT = "/lab-data"
@@ -50,9 +51,14 @@ _GPU = "nvidia.com/gpu"
 #: (:func:`lab.openshift.kube.api_client`); anything else in a pod that calls the API by that IP
 #: needs it added to ``NO_PROXY`` itself.
 NO_PROXY = "localhost,127.0.0.1,.svc,.cluster.local,kubernetes.default.svc,kubernetes.default"
+#: What a workload's worker job is given beyond the contract's names -- by the controller only:
+#: a spec carrying them must be a worker's (``workload_id`` set), and the jobs API refuses those.
+WORKER_ENV = frozenset({"LAB_WORKLOAD_ID", "LAB_WORKER_ID", "LAB_CONTROLLER_URL",
+                        "LAB_WORKER_TOKEN_FILE"})
 #: The only ``LAB_*`` names a spec may add to the entrypoint's env: the experiment contract's own
-#: (every backend sets them). Every other ``LAB_*`` name is the wrapper's, and is refused.
-SPEC_ENV_LAB = frozenset({"LAB_SEED", "LAB_RUN_ID"})
+#: (every backend sets them), and a worker's (:data:`WORKER_ENV`). Every other ``LAB_*`` name is
+#: the wrapper's, and is refused.
+SPEC_ENV_LAB = frozenset({"LAB_SEED", "LAB_RUN_ID"}) | WORKER_ENV
 _ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 
@@ -82,6 +88,9 @@ class OcpJobSpec(BaseModel):
     # Extra env for the entrypoint: LAB_SEED / LAB_RUN_ID, which the experiment contract promises
     # on every backend. Rendered into the segment container; never secrets (those are secret_env).
     env: dict[str, str] = {}
+    #: Set only on a workload's worker job, which only the controller creates (the jobs API
+    #: refuses a spec that carries it): such a job never resumes, and its env adds WORKER_ENV.
+    workload_id: str | None = None
 
     @field_validator("env")
     @classmethod
@@ -89,6 +98,19 @@ class OcpJobSpec(BaseModel):
         for name in env:
             check_spec_env_name(name)
         return env
+
+    @field_validator("workload_id")
+    @classmethod
+    def _workload_id(cls, value: str | None) -> str | None:
+        return None if value is None else check_workload_id(value)  # a label and a path part
+
+    @model_validator(mode="after")
+    def _worker_env_only_on_workers(self) -> OcpJobSpec:
+        stray = sorted(WORKER_ENV & set(self.env))
+        if stray and self.workload_id is None:
+            raise ValueError(f"spec env {', '.join(stray)} is set only on a workload's worker "
+                             "job, by the controller")
+        return self
 
 
 def check_spec_env_name(name: str) -> None:
@@ -524,6 +546,8 @@ def _job_labels(spec: OcpJobSpec, segment: int) -> dict[str, str]:
     }
     if spec.project:
         labels["lab-project"] = project_slug(spec.project)
+    if spec.workload_id is not None:
+        labels["lab-workload"] = spec.workload_id  # whose worker it is (reconcile's proof)
     return labels
 
 

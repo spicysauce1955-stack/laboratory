@@ -621,14 +621,20 @@ def wire_time(at: datetime | None) -> str | None:
     return None if at is None else str(_DATETIME.dump_python(at, mode="json"))
 
 
-def status_view(state: WorkloadState) -> dict[str, Any]:
+def status_view(state: WorkloadState, *,
+                workers: dict[str, int] | None = None) -> dict[str, Any]:
+    """``workers``: the controller's count of the workload's live worker jobs (``running``:
+    started, ``starting``: not yet); without one, ``running`` counts the running items."""
     s = state.spec
     c = counts(state)
+    live = ({"running": c["running"]} if workers is None else
+            {"running": int(workers.get("running", 0)),
+             "starting": int(workers.get("starting", 0))})
     return {
         "workload_id": s.workload_id, "name": s.name, "phase": effective_phase(state),
         "paused": state.paused, "progress": progress(state),
         "intake": "open" if state.phase is WorkloadPhase.open else "closed",
-        "items": c, "workers": {"limit": s.max_workers, "running": c["running"]},
+        "items": c, "workers": {"limit": s.max_workers, **live},
         "last_event_seq": state.last_seq, "created_at": wire_time(s.created_at),
         "sealed_at": wire_time(state.sealed_at),
         "cancelled_at": wire_time(state.cancelled_at), "max_attempts": s.max_attempts,

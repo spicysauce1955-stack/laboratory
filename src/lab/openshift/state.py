@@ -248,6 +248,36 @@ class VolumeStore:
             raise
         return total
 
+    def link_bundle(self, job_id: str, src: Path) -> None:
+        """``src`` as the job's bundle: hard-linked (one copy on the volume however many jobs
+        share it -- a workload's workers), or copied when the volume refuses a link. Nobody
+        writes a bundle once it is in place, so the shared inode never changes under a job.
+        Either way it ends 0o644, as every job's bundle (:meth:`put_bundle_stream`)."""
+        d = self.job_dir(job_id)
+        if (d / "state.json").exists():
+            raise JobExists(f"job {job_id} already exists; its code cannot change")
+        d.mkdir(parents=True, exist_ok=True)
+        dst = d / "code.tar.gz"
+        with self._lock:
+            if (d / "state.json").exists():
+                raise JobExists(f"job {job_id} already exists; its code cannot change")
+            try:
+                os.link(src, dst)
+            except FileExistsError:
+                raise JobExists(f"job {job_id} already has a bundle") from None
+            except OSError:
+                linked = False  # EXDEV, EPERM, an NFS export without links: copy it instead
+            else:
+                try:
+                    os.chmod(dst, 0o644)  # the shared inode: the source's mode was its own
+                    linked = True
+                except OSError:
+                    os.unlink(dst)
+                    linked = False
+        if not linked:
+            with src.open("rb") as f:
+                self.put_bundle_stream(job_id, iter(lambda: f.read(1 << 20), b""))
+
     def put_spec(self, spec: OcpJobSpec) -> None:
         """Accept a job: the spec, then a ``queued`` record (which makes it exist)."""
         d = self.job_dir(spec.job_id)

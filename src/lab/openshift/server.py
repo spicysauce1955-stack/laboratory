@@ -485,6 +485,11 @@ def make_server(
                     raise _Refuse(400, f"invalid spec: {msg}") from None
                 if spec.job_id != jid:
                     raise _Refuse(400, "spec.job_id does not match the URL")
+                if spec.workload_id is not None:
+                    # A worker job is the controller's own: never submitted (its env carries
+                    # the controller's address and a workload's token file; it never resumes).
+                    raise _Refuse(400, "invalid spec: workload_id is set only by the controller "
+                                       "on a workload's worker job")
                 try:
                     store.put_spec(spec)
                 except JobExists as e:
