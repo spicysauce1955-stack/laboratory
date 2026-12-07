@@ -177,6 +177,23 @@ def test_append_retries_once_on_lost_reply(env: Env) -> None:
     assert env.fake.service.status(wid)["items"]["queued"] == 1
 
 
+def test_create_retries_a_lost_reply(env: Env) -> None:
+    real = env.fake.workload_create
+    state = {"lost": True}
+
+    def lossy(spec: WorkloadSpec) -> dict[str, Any]:
+        out = real(spec)  # applied
+        if state.pop("lost", False):
+            raise ControllerUnavailable("reply lost")
+        return out
+
+    env.fake.workload_create = lossy  # type: ignore[method-assign]
+    out = env.make().create(command="x", resources=RES, max_workers=1)
+    assert out["replayed"] is True
+    assert (env.home / "workloads" / f"{out['workload_id']}.json").exists()
+    assert env.fake.calls.count("create") == 2
+
+
 def test_append_gives_up_after_one_retry(env: Env) -> None:
     w = env.make()
     wid = w.create(command="x", resources=RES, max_workers=1)["workload_id"]
@@ -233,6 +250,8 @@ def test_wait_until_caught_up_and_timeout(env: Env, capsys: pytest.CaptureFixtur
     # caught_up also accepts finished
     env.fake.script = [_st("finished")]
     assert w.wait("w-20260101-000000-abcdef", until="caught_up")["progress"] == "finished"
+    env.fake.script = [_st("cancelled")]
+    assert w.wait("w-20260101-000000-abcdef", until="caught_up")["progress"] == "cancelled"
     # never arriving raises with the last status
     env.fake.script = [_st("working")] * 10
     with pytest.raises(WaitTimeout) as ei:

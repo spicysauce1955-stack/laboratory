@@ -178,7 +178,13 @@ class Workloads:
         data = build_ocp_bundle(repo, self.home, git_commit=commit, git_dirty=dirty, label=wid)
         client = self.backend._ctl()
         client.workload_upload_bundle(wid, data)
-        answer = client.workload_create(spec)
+        try:
+            answer = client.workload_create(spec)
+        except ControllerUnavailable:
+            # The controller may have applied the create and lost the reply; the same spec
+            # (same wid, same digest) comes back as a 200 replay. The bundle upload before it
+            # is idempotent until the create lands.
+            answer = client.workload_create(spec)
         answered = str(answer.get("workload_id") or wid)  # a replayed request_id: theirs, not ours
         self._write_pointer(answered, client, name, created_at)
         self._clients[answered] = client
@@ -240,8 +246,9 @@ class Workloads:
         if until not in ("caught_up", "finished"):
             raise LabError("until must be 'caught_up' or 'finished'")
         interval = max(poll_s, POLL_FLOOR_S)
-        accepted = ({"caught_up", "finished"} if until == "caught_up"
-                    else {"finished", "cancelled"})
+        # A cancelled workload never reaches caught_up: ending on it keeps an unbounded wait finite.
+        accepted = {"caught_up", "finished", "cancelled"} if until == "caught_up" else {
+            "finished", "cancelled"}
         deadline = None if timeout_s is None else self._clock() + timeout_s
         last: dict[str, Any] = {}
         while True:
