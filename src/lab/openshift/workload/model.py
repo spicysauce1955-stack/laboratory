@@ -368,7 +368,8 @@ NO_CHECKPOINT_REASON = "cannot resume: no checkpoint after 2 windows"
 LOST_REASON = "worker lost (no heartbeat)"
 _RUNNING_KINDS = frozenset({
     "claimed", "released", "checkpointed", "completion_claimed", "accepted", "attempt_failed",
-    "lease_expired", "fence_cleared", "superseded", "paused", "resumed", "cancelled", "retried"})
+    "lease_expired", "fence_set", "fence_cleared", "superseded", "paused", "resumed",
+    "cancelled", "retried"})
 
 
 def _item(state: WorkloadState, ev: Event) -> Item:
@@ -442,8 +443,19 @@ def _apply_running_inner(state: WorkloadState, ev: Event, kind: str, d: dict[str
                 it.state = ItemState.queued
                 it.failures = 0
                 it.unsaved_releases = 0
+    elif kind == "fence_set":
+        # An accept at lease expiry (worker killed between commit and ack) has no expiry event
+        # to carry the fence; the service emits ``accepted`` then this.
+        it = _item(state, ev)
+        if it.lease_id is not None:
+            raise ValueError(f"fence_set event {ev.seq}: {it.key!r} has an open lease "
+                             f"({it.lease_id!r})")
+        it.fence_worker = str(d["worker_id"])
     elif kind == "fence_cleared":
-        _item(state, ev).fence_worker = None
+        # Clears only the fence it names: a stale clear for another worker is a no-op.
+        it = _item(state, ev)
+        if it.fence_worker == str(d["worker_id"]):
+            it.fence_worker = None
     elif kind == "claimed":
         it = _item(state, ev)
         if it.state is not ItemState.queued:
@@ -496,6 +508,8 @@ def _apply_running_inner(state: WorkloadState, ev: Event, kind: str, d: dict[str
         else:  # lease_expired
             _close(att, ev, "lost", LOST_REASON)
             it.failures += 1
+            # One fence per item: group exclusivity means a fenced item's group cannot be
+            # claimed again until the fence is cleared, so it cannot be overwritten meanwhile.
             it.fence_worker = str(d["worker_id"])
             _requeue(state, it)
 
@@ -587,11 +601,12 @@ def wire_time(at: datetime | None) -> str | None:
 
 def status_view(state: WorkloadState) -> dict[str, Any]:
     s = state.spec
+    c = counts(state)
     return {
         "workload_id": s.workload_id, "name": s.name, "phase": effective_phase(state),
         "paused": state.paused, "progress": progress(state),
         "intake": "open" if state.phase is WorkloadPhase.open else "closed",
-        "items": counts(state), "workers": {"limit": s.max_workers, "running": counts(state)["running"]},
+        "items": c, "workers": {"limit": s.max_workers, "running": c["running"]},
         "last_event_seq": state.last_seq, "created_at": wire_time(s.created_at),
         "sealed_at": wire_time(state.sealed_at),
         "cancelled_at": wire_time(state.cancelled_at), "max_attempts": s.max_attempts,

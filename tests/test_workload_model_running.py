@@ -8,6 +8,7 @@ from typing import Any
 import pytest
 
 from lab.openshift.workload.model import (
+    AppendRequest,
     Event,
     ItemState,
     WorkloadState,
@@ -19,7 +20,6 @@ from lab.openshift.workload.model import (
     progress,
     status_view,
 )
-from lab.openshift.workload.model import AppendRequest
 from test_workload_model import NOW, apply_plan, fresh
 
 
@@ -42,7 +42,8 @@ def claim(st: WorkloadState, key: str, lease: str, worker: str = "w1", cp: bool 
 
 
 def next_key(st: WorkloadState, **kw: Any) -> str | None:
-    it = claimable(st, window_left_s=kw.get("window_left_s"), min_slice_s=kw.get("min_slice_s", 600))
+    it = claimable(st, window_left_s=kw.get("window_left_s"),
+                   min_slice_s=kw.get("min_slice_s", 600))
     return None if it is None else it.key
 
 
@@ -75,7 +76,7 @@ def test_lease_expiry_fences_group_until_cleared() -> None:
     assert it.history[0].outcome == "lost" and it.history[0].reason == "worker lost (no heartbeat)"
     assert item_view(st, it)["fenced"] is True and item_view(st, it)["attempts_used"] == 1
     assert next_key(st) == "g2/p"
-    ev(st, "fence_cleared", key="g1/p")
+    ev(st, "fence_cleared", key="g1/p", worker_id="w1")
     assert next_key(st) == "g1/p"
 
 
@@ -110,14 +111,45 @@ def test_unsaved_releases_fail_after_two_windows() -> None:
 
 def test_no_checkpoint_item_not_handed_out_short_window() -> None:
     st = populated()
-    claim(st, "g1/p", "L1")
-    ev(st, "checkpointed", key="g1/p", lease_id="L1")
-    ev(st, "released", key="g1/p", lease_id="L1", checkpointed=True)
-    assert next_key(st, window_left_s=100, min_slice_s=600) == "g1/p"
+    claim(st, "g2/p", "L1")
+    ev(st, "checkpointed", key="g2/p", lease_id="L1")
+    ev(st, "released", key="g2/p", lease_id="L1", checkpointed=True)
+    # g1/p (no checkpoint) comes first in acceptance order, but a short window skips it
     assert next_key(st, window_left_s=1000, min_slice_s=600) == "g1/p"
-    st2 = populated()
-    assert next_key(st2, window_left_s=100, min_slice_s=600) is None
-    assert next_key(st2, window_left_s=None, min_slice_s=600) == "g1/p"
+    assert next_key(st, window_left_s=100, min_slice_s=600) == "g2/p"
+    assert next_key(st, window_left_s=None, min_slice_s=600) == "g1/p"
+    assert next_key(populated(), window_left_s=100, min_slice_s=600) is None
+
+
+def test_accept_at_expiry_then_fence_set_holds_group() -> None:
+    st = populated()
+    claim(st, "g1/p", "L1")
+    ev(st, "completion_claimed", key="g1/p", lease_id="L1", checksums={"a": "b"})
+    ev(st, "accepted", key="g1/p", lease_id="L1")
+    ev(st, "fence_set", key="g1/p", worker_id="w1")
+    assert st.items["g1/p"].state is ItemState.succeeded
+    assert busy_groups(st) == {"g1"} and next_key(st) == "g2/p"
+    ev(st, "fence_cleared", key="g1/p", worker_id="other")  # not the fenced worker: no-op
+    assert busy_groups(st) == {"g1"}
+    ev(st, "fence_cleared", key="g1/p", worker_id="w1")
+    assert next_key(st) == "g1/q"
+
+
+def test_fence_set_refused_with_open_lease() -> None:
+    st = populated()
+    claim(st, "g1/p", "L1")
+    with pytest.raises(ValueError, match="open lease"):
+        ev(st, "fence_set", key="g1/p", worker_id="w1")
+
+
+def test_retried_in_cancelled_workload_leaves_failed_items_failed() -> None:
+    st = populated()
+    for n in range(3):
+        claim(st, "g1/p", f"L{n}")
+        ev(st, "attempt_failed", key="g1/p", lease_id=f"L{n}", reason="x")
+    ev(st, "cancelled")
+    ev(st, "retried", keys=["g1/p"])
+    assert st.items["g1/p"].state is ItemState.failed
 
 
 def test_pause_and_cancel() -> None:
@@ -181,7 +213,8 @@ def test_completion_claimed_keeps_lease() -> None:
 @pytest.mark.parametrize("kind,data", [
     ("claimed", {"key": "nope/x", "worker_id": "w", "lease_id": "L", "from_checkpoint": False}),
     ("accepted", {"key": "nope/x", "lease_id": "L"}),
-    ("fence_cleared", {"key": "nope/x"}),
+    ("fence_cleared", {"key": "nope/x", "worker_id": "w"}),
+    ("fence_set", {"key": "nope/x", "worker_id": "w"}),
     ("retried", {"keys": ["nope/x"]}),
 ])
 def test_unknown_item_raises(kind: str, data: dict[str, Any]) -> None:
