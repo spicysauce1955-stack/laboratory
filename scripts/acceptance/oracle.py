@@ -1,0 +1,157 @@
+"""Independent oracle for the workload acceptance run.
+
+Deliberately imports nothing from ``lab`` or ``experiments``: it re-derives every expected value
+from the group id and ``k`` alone (the documented formula) and audits ``ledger.jsonl`` as plain
+JSON lines, so a bug shared with the code under test cannot cancel out.
+
+Group data: record ``i`` of group ``g`` (``i`` in 0..999) is
+``int.from_bytes(sha256(f"{g}:{i}").digest()[:4], "big") % 1000``; an item's value is
+``sum(x * k for x in records)``.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from collections.abc import Callable
+from datetime import datetime
+from pathlib import Path
+from typing import Any, NamedTuple
+
+RECORDS_PER_GROUP = 1000
+
+
+def records(group: str) -> list[int]:
+    return [int.from_bytes(hashlib.sha256(f"{group}:{i}".encode()).digest()[:4], "big") % 1000
+            for i in range(RECORDS_PER_GROUP)]
+
+
+def expected_value(group: str, k: int) -> int:
+    return sum(x * k for x in records(group))
+
+
+class Audit(NamedTuple):
+    max_leases_out: int
+    same_group_overlaps: int
+    duplicate_accepts: int
+    accepted: dict[str, int]
+    queue_latency_s: list[float]
+    recovery_s: list[float]
+
+
+def _read_events(path: Path) -> list[dict[str, Any]]:
+    """Every parseable line; a torn *last* line (a crash mid-write) is tolerated."""
+    lines = [ln for ln in path.read_text().splitlines() if ln.strip()]
+    out: list[dict[str, Any]] = []
+    for n, ln in enumerate(lines):
+        try:
+            out.append(json.loads(ln))
+        except json.JSONDecodeError:
+            if n != len(lines) - 1:
+                raise
+    return out
+
+
+def _ts(ev: dict[str, Any]) -> float:
+    return datetime.fromisoformat(str(ev["at"]).replace("Z", "+00:00")).timestamp()
+
+
+def audit_ledger(path: Path) -> Audit:
+    """Concurrency and latency facts, computed from the event kinds alone.
+
+    A group is *occupied* from a ``claimed`` until that attempt ends. An attempt that ended in
+    ``lease_expired`` -- or was accepted at expiry (``accepted`` then ``fence_set``) -- keeps its
+    group occupied until the matching ``fence_cleared``: the worker may still be alive. Leases
+    out count open leases only (``claimed`` to its lease-ending event, expiry included).
+    """
+    group_of: dict[str, str] = {}
+    occupied: dict[str, set[tuple[str, str]]] = {}  # group -> {(key, lease_or_fence_token)}
+    open_leases: dict[str, str] = {}                # lease_id -> key
+    lease_attempt: dict[str, int] = {}
+    lease_claimed_at: dict[str, float] = {}
+    attempts: dict[str, int] = {}
+    appended_at: dict[str, float] = {}
+    first_claim: dict[str, float] = {}
+    accepted: dict[str, int] = {}
+    accept_count: dict[str, int] = {}
+    lost_pending: dict[str, list[float]] = {}       # key -> claim times of lost attempts
+    recovery: list[float] = []
+    max_out = overlaps = 0
+
+    def grp(key: str) -> str:
+        return group_of.get(key) or key.split("/", 1)[0]
+
+    for ev in _read_events(path):
+        kind, d, at = ev["kind"], ev.get("data") or {}, _ts(ev)
+        if kind == "appended":
+            for g, p in d.get("items", []):
+                key = f"{g}/{p}"
+                group_of.setdefault(key, str(g))
+                appended_at.setdefault(key, at)
+        elif kind == "claimed":
+            key, lease = str(d["key"]), str(d["lease_id"])
+            g = grp(key)
+            if occupied.get(g):
+                overlaps += 1
+            occupied.setdefault(g, set()).add((key, lease))
+            open_leases[lease] = key
+            attempts[key] = attempts.get(key, 0) + 1
+            lease_attempt[lease] = attempts[key]
+            lease_claimed_at[lease] = at
+            first_claim.setdefault(key, at)
+            max_out = max(max_out, len(open_leases))
+        elif kind in ("accepted", "released", "attempt_failed", "superseded", "lease_expired"):
+            key, lease = str(d["key"]), str(d["lease_id"])
+            g = grp(key)
+            open_leases.pop(lease, None)
+            occupied.get(g, set()).discard((key, lease))
+            if kind == "lease_expired":
+                occupied.setdefault(g, set()).add((key, "fence:" + str(d["worker_id"])))
+                lost_pending.setdefault(key, []).append(lease_claimed_at.get(lease, at))
+            elif kind == "accepted":
+                accept_count[key] = accept_count.get(key, 0) + 1
+                accepted.setdefault(key, lease_attempt.get(lease, attempts.get(key, 0)))
+                for t0 in lost_pending.pop(key, []):
+                    recovery.append(at - t0)
+        elif kind == "fence_set":
+            key, g = str(d["key"]), grp(str(d["key"]))
+            token = (key, "fence:" + str(d["worker_id"]))
+            if any(k != key for k, _ in occupied.get(g, set())):
+                overlaps += 1
+            occupied.setdefault(g, set()).add(token)
+        elif kind == "fence_cleared":
+            key = str(d["key"])
+            occupied.get(grp(key), set()).discard((key, "fence:" + str(d["worker_id"])))
+
+    latency = [first_claim[k] - appended_at[k] for k in appended_at if k in first_claim]
+    return Audit(
+        max_leases_out=max_out, same_group_overlaps=overlaps,
+        duplicate_accepts=sum(n - 1 for n in accept_count.values() if n > 1),
+        accepted=accepted, queue_latency_s=latency, recovery_s=recovery)
+
+
+def compare(manifest: dict[str, Any], expected: dict[str, int],
+            read_value: Callable[[str, dict[str, Any]], int | None]) -> dict[str, Any]:
+    """Expected items against the manifest's. ``read_value(key, item_view)`` returns the value
+    the item's accepted attempt actually produced, or ``None`` if it cannot be read."""
+    items = {str(v["key"]): v for v in manifest.get("items", [])}
+    missing = sorted(k for k in expected if k not in items)
+    unexpected = sorted(k for k in items if k not in expected)
+    not_succeeded: list[str] = []
+    wrong: list[dict[str, Any]] = []
+    for key in sorted(k for k in expected if k in items):
+        view = items[key]
+        if view.get("state") != "succeeded":
+            not_succeeded.append(key)
+            continue
+        got = read_value(key, view)
+        if got != expected[key]:
+            wrong.append({"key": key, "expected": expected[key], "got": got})
+    return {
+        "missing": missing, "unexpected": unexpected, "wrong_values": wrong,
+        "not_succeeded": not_succeeded,
+        "counts": {"expected": len(expected), "manifest": len(items),
+                   "succeeded": sum(1 for v in items.values() if v.get("state") == "succeeded"),
+                   "missing": len(missing), "unexpected": len(unexpected),
+                   "wrong_values": len(wrong), "not_succeeded": len(not_succeeded)},
+    }
