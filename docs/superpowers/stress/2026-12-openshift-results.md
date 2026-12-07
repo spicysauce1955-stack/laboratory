@@ -13,13 +13,13 @@ The researcher asked for the findings below to be fixed. Each took the option it
 
 | Finding | Fix |
 |---|---|
-| S-1: a refused delete holds the cap slot | The slot is freed once the Job is finished with no live pod. The release stays unconfirmed, and the alarm fires once. A transient error keeps the old one-tick allowance. A let-go release confirms once the Job is gone. |
+| S-1: a refused delete holds the cap slot | A refused delete frees the slot once the Job is finished with no live pod. The release stays unconfirmed, and the alarm fires once. A delete that gets no answer keeps the old one-tick allowance and is retried once more past it before any alarm. A release confirms once nothing of its Job is left (not listed, no pods). |
 | S-3: the close-delete bound left out the read phase | Close-time stops go out before the queue's reads, so the 50 s bound holds while a tick fits its 30 s interval. |
 | S-4: `lab wait` cost a tunnel and a status call per job | One `GET /v1/jobs?records=1` listing per cluster per refresh, applied through the per-job code, with a per-job fallback. |
 | S-5: tick p95 just over P5's 10 s | `/healthz` reports the time each tick spends in the two bounded budgets, plus a net max tick. P5 judges the tick net of them. |
-| S-6: H2's "cold" start was not checked | H2 classifies the cold job's cache from uv's own lines, and a warm "cold" start fails. |
+| S-6: H2's "cold" start was not checked | H2 classifies the cold job's cache from uv's own lines. Only uv fetching torch itself reads `cold`; a bare `Prepared N packages` reads `unknown`. A warm "cold" start fails. |
 | S-7: a GPU pod that cannot fit holds its slot | Documented: pass `--cpus`/`--memory` on small or quota-bound nodes. The waiting reason was already in `lab status`. |
-| S-8: the dev group reinstalled every segment | The job's `uv run` runs with `UV_NO_DEFAULT_GROUPS=1`, agreeing with the setup sync. |
+| S-8: the dev group reinstalled every segment | The job's `uv run` runs with `UV_NO_DEFAULT_GROUPS=1`, agreeing with the setup sync. A job opts back in from its command (`UV_NO_DEFAULT_GROUPS=0 uv run ...` or `uv run --group dev ...`). |
 | R24: an inert CHANGELOG claim | The sentence is dropped, and the test pins the error production really raises. |
 
 The sections below are the findings as they were found. Each "Nothing is changed" in them refers to that time. The live re-run after the fixes is the last section.
@@ -504,7 +504,7 @@ It stands in for the H100 cluster only where the two behave alike. It cannot sho
 
 **S-6: H2's "cold" start is not checked to be cold.**
 - Any earlier run that synced the torch project makes H2's cold job a warm one. It still passes, and the GPU drills' budget then counts a warm number as the first segment's setup.
-- **Fixed in the runner (ruling R37).** H2 now reads uv's own lines in the cold job's log (`Downloading`/`Downloaded torch` or `Prepared N packages` = cold; only `Installed N packages` = warm) and records `cache` in H2-cold's measure. A warm "cold" start fails, with a hint to clear the volume's uv cache, and the GPU drills' budget then falls back to the planning setup minutes.
+- **Fixed in the runner (ruling R37).** H2 now reads uv's own lines in the cold job's log (`Downloading`/`Downloaded torch` = cold; only `Installed N packages` = warm; the final review narrowed it, so a bare `Prepared N packages` reads `unknown`) and records `cache` in H2-cold's measure. A warm "cold" start fails, with a hint to clear the volume's uv cache, and the GPU drills' budget then falls back to the planning setup minutes.
 
 **S-7: a GPU pod that cannot fit stays `Pending` and holds its cap slot.**
 - With no `--cpus`/`--memory`, a GPU job's pod requests 4 CPUs and 16Gi per GPU (requests = limits). On this node only 3.92 CPUs were free, so H5's first pod stayed `Pending` ("Insufficient cpu") from submit to the close.
