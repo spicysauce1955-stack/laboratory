@@ -27,7 +27,7 @@ from test_workload_service_running import GONE_LONG_AGO, THREE, W1, W2, W3, Cloc
 import lab.workload as wl
 from lab.openshift.server import make_server
 from lab.openshift.state import VolumeStore
-from lab.openshift.workload import results
+from lab.openshift.workload import results, routes
 from lab.openshift.workload import service as service_mod
 from lab.openshift.workload.service import WorkloadError, WorkloadService
 
@@ -86,9 +86,10 @@ def rig(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Rig]:
         r.stop()
 
 
-@pytest.fixture
+@pytest.fixture(autouse=True)
 def exits(monkeypatch: pytest.MonkeyPatch) -> list[int]:
-    """``os._exit`` recorded instead of taken: the self-fence must not end pytest."""
+    """``os._exit`` recorded instead of taken, in every test: a stray self-fence must never end
+    pytest."""
     codes: list[int] = []
     monkeypatch.setattr(os, "_exit", codes.append)
     return codes
@@ -455,10 +456,13 @@ def test_a_committed_item_is_acknowledged_never_failed(rig: Rig) -> None:
         with item:
             (item.output_dir / "r.txt").write_text("1")
             item.commit()
+            for end in (item.fail, item.release):
+                with pytest.raises(RuntimeError, match="its result is already committed"):
+                    end("too late")
             raise RuntimeError("plotting failed after the commit")
     got = it(rig.svc, "g1/p0")
     assert got["state"] == "succeeded" and got["accepted_attempt"] == 1
-    with pytest.raises(RuntimeError, match="already committed"):
+    with pytest.raises(RuntimeError, match="was already completed; fail"):  # M4: not "ack()"
         item.fail("too late")
 
 
@@ -533,3 +537,216 @@ def test_save_checkpoint_keeps_the_previous_until_the_rename(rig: Rig) -> None:
     with again:
         do_item(again)
     gen.close()
+
+
+# -- fix round 1 -----------------------------------------------------------------------------
+
+
+def test_the_mirrored_controller_values_match() -> None:
+    assert wl.RESULT_FILES_MAX == service_mod.RESULT_FILES_MAX
+    assert wl.MAX_WORKER_BYTES == routes.MAX_WORKER_BYTES
+    assert wl._LEASE_MISMATCH == service_mod.LEASE_MISMATCH
+
+
+def test_a_refused_complete_leaves_the_lease_to_expire_and_the_result_is_accepted(
+        rig: Rig, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    """Important 1: a complete refused with the lease still open (here the controller's file
+    limit is lower than the SDK's mirror) must not hand the same attempt back for a rerun and
+    then fail it. The loop ends; the lease expires; the committed result is accepted."""
+    monkeypatch.setattr(service_mod, "RESULT_FILES_MAX", 1)
+    append(rig.svc, {"g1": 2})
+    runs: list[str] = []
+    t0 = time.monotonic()
+    for item in wl.items(idle_exit_s=10):
+        with item:
+            runs.append(item.key)
+            (item.output_dir / "a.txt").write_text("a")
+            (item.output_dir / "b.txt").write_text("b")
+            item.complete()
+    assert runs == ["g1/p0"] and time.monotonic() - t0 < 5  # one computation, no idling
+    assert not item._heartbeat_alive()
+    got = it(rig.svc, "g1/p0")
+    assert got["state"] == "running" and got["history"][0]["outcome"] is None  # open, unfailed
+    err = capsys.readouterr().err
+    assert "item g1/p0 (attempt 1) could not be ended" in err
+    assert "a result holds at most 1 files" in err and "claims nothing more" in err
+    rig.clock.advance(GONE_LONG_AGO)
+    rig.svc.tick(WID, rig.clock(), [view(W1)])
+    got = it(rig.svc, "g1/p0")
+    assert got["state"] == "succeeded" and got["accepted_attempt"] == 1
+    assert [h["outcome"] for h in got["history"]] == ["accepted"]
+    assert set(got["history"][0]["checksums"]) == {"a.txt", "b.txt"}
+
+
+def test_a_handed_back_committed_attempt_is_acknowledged_not_rerun(
+        rig: Rig, capsys: pytest.CaptureFixture[str]) -> None:
+    """Important 1 (b): a claim that hands back this worker's open lease whose attempt is
+    already committed is acknowledged from its result.json, never run again or failed."""
+    append(rig.svc, {"g1": 1})
+    a = rig.svc.claim(WID, W1, wait_s=0)["item"]  # this worker's earlier, unacknowledged try
+    (rig.root / a["attempt_dir"] / "staging" / "r.txt").write_text("done")
+    sums = results.commit_staging(rig.root / a["attempt_dir"])
+    assert list(wl.items(idle_exit_s=0.5)) == []
+    got = it(rig.svc, "g1/p0")
+    assert got["state"] == "succeeded" and got["accepted_attempt"] == 1
+    assert len(got["history"]) == 1 and got["history"][0]["checksums"] == sums
+    assert not (rig.adir("g1/p0", 1) / "staging").exists()  # never recreated for a rerun
+    assert "came back from the controller already committed" in capsys.readouterr().err
+
+
+def test_a_handed_back_unreadable_commit_is_left_to_the_controller(
+        rig: Rig, capsys: pytest.CaptureFixture[str]) -> None:
+    append(rig.svc, {"g1": 1})
+    a = rig.svc.claim(WID, W1, wait_s=0)["item"]
+    adir = rig.root / a["attempt_dir"]
+    (adir / "staging" / "result.json").write_text("not json")
+    os.rename(adir / "staging", adir / "committed")
+    t0 = time.monotonic()
+    assert list(wl.items(idle_exit_s=10)) == []
+    assert time.monotonic() - t0 < 3
+    got = it(rig.svc, "g1/p0")
+    assert got["state"] == "running" and got["history"][0]["outcome"] is None  # not failed
+    err = capsys.readouterr().err
+    assert "result.json cannot be read" in err and "claims nothing more" in err
+
+
+@pytest.mark.parametrize("limit", ["files", "bytes"])
+def test_commit_refuses_a_result_the_controller_would_refuse(
+        rig: Rig, monkeypatch: pytest.MonkeyPatch, limit: str) -> None:
+    """Ruling P2-R18: the controller's limits are checked before anything is committed, so
+    `with item:` fails the attempt with the limit named and nothing completed is lost."""
+    if limit == "files":
+        monkeypatch.setattr(wl, "RESULT_FILES_MAX", 2)
+        want = "this result has 3 files; a workload result holds at most 2"
+    else:
+        monkeypatch.setattr(wl, "MAX_WORKER_BYTES", 300)
+        want = "the controller takes at most 300"
+    append(rig.svc, {"g1": 1})
+    for item in wl.items(idle_exit_s=0.5):
+        with item:
+            for n in range(3):
+                (item.output_dir / f"{'x' * 40}-{n}.txt").write_text(str(n))
+            item.complete()
+    got = it(rig.svc, "g1/p0")
+    assert got["state"] == "failed"
+    assert all(want in h["reason"] for h in got["history"]), got["history"]
+    for n in (1, 2, 3):
+        adir = rig.adir("g1/p0", n)
+        assert not (adir / "committed").exists() and not (adir / "staging" / "result.json").exists()
+
+
+def test_the_size_check_measures_the_body_complete_sends(
+        rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    sizes: list[int] = []
+    real = wl._body
+
+    def body(worker_id: str, fields: dict[str, Any]) -> bytes:
+        out = real(worker_id, fields)
+        if "files" in fields:
+            sizes.append(len(out))
+        return out
+
+    monkeypatch.setattr(wl, "_body", body)
+    append(rig.svc, {"g1": 1})
+    for item in wl.items(idle_exit_s=0.5):
+        with item:
+            for name in ("a.csv", "sub/b.bin", "ünï.txt"):
+                (item.output_dir / name).parent.mkdir(exist_ok=True)
+                (item.output_dir / name).write_text(name)
+            item.complete()
+    assert len(sizes) == 2 and sizes[0] == sizes[1]  # the estimate, then the real request
+    assert it(rig.svc, "g1/p0")["state"] == "succeeded"
+
+
+def test_the_body_error_is_logged_before_the_item_is_ended(
+        rig: Rig, exits: list[int], monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str]) -> None:
+    """M2: ending the item may wait on the controller until the self-fence ends the process;
+    the researcher's own error must already be in the log by then."""
+    monkeypatch.setattr(service_mod, "LEASE_TTL_S", 1.0)
+    append(rig.svc, {"g1": 1})
+    with pytest.raises(wl.WorkloadUnavailable):
+        for item in wl.items(idle_exit_s=10):
+            with item:
+                rig.stop()
+                raise ValueError("the researcher's own error")
+    assert exits == [70]
+    err = capsys.readouterr().err
+    assert (err.index("ValueError: the researcher's own error") < err.index("Traceback")
+            < err.index("self-fence"))
+
+
+def test_leaving_the_loop_logs_first_and_is_not_cut_off_by_the_fence(
+        rig: Rig, exits: list[int], monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str]) -> None:
+    """M2, the close path: the generator cannot see the exception on its way out, so it says
+    so first and stops the heartbeat before ending the item -- the self-fence must not end
+    the process before Python prints that exception."""
+    monkeypatch.setattr(service_mod, "LEASE_TTL_S", 1.0)
+    append(rig.svc, {"g1": 1})
+    gen = wl.items(idle_exit_s=10)
+    item = next(gen)
+    rig.stop()
+    gen.close()
+    assert exits == []
+    assert not item._heartbeat_alive()
+    err = capsys.readouterr().err
+    assert err.index("the items() loop was left while item g1/p0") < err.index(
+        "could not end item g1/p0")
+
+
+def test_a_heartbeat_refused_while_the_item_ends_is_not_reported(
+        rig: Rig, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    """M3: a heartbeat in flight answered 409 because release() just closed the lease (its
+    answer not yet back) is the ending, not news: no "refused" line, no stop."""
+    append(rig.svc, {"g1": 1})
+    real_release, real_heartbeat = rig.svc.release, rig.svc.heartbeat
+    armed, closed, refused = threading.Event(), threading.Event(), threading.Event()
+
+    def release(*a: Any, **kw: Any) -> dict[str, Any]:
+        out = real_release(*a, **kw)
+        closed.set()
+        assert refused.wait(5)  # the heartbeat's 409 goes out before this answer does
+        time.sleep(0.2)
+        return out
+
+    def heartbeat(*a: Any, **kw: Any) -> dict[str, Any]:
+        if armed.is_set() and not refused.is_set():
+            closed.wait(5)
+            try:
+                return real_heartbeat(*a, **kw)
+            except WorkloadError:
+                refused.set()
+                raise
+        return real_heartbeat(*a, **kw)
+
+    monkeypatch.setattr(rig.svc, "release", release)
+    monkeypatch.setattr(rig.svc, "heartbeat", heartbeat)
+    for item in wl.items(idle_exit_s=0.5):
+        with item:
+            if item.attempt == 1:
+                armed.set()
+                item.release()
+                assert not item._stop.is_set()
+            else:
+                do_item(item)
+    assert refused.is_set()
+    assert "was refused" not in capsys.readouterr().err
+    got = it(rig.svc, "g1/p0")
+    assert got["history"][0]["outcome"] == "released" and got["state"] == "succeeded"
+
+
+@pytest.mark.parametrize("via_env", [False, True])
+def test_an_idle_period_of_zero_still_claims(rig: Rig, monkeypatch: pytest.MonkeyPatch,
+                                             via_env: bool) -> None:
+    """M5: 0 means "take what is claimable now, then exit", never "claim nothing"."""
+    append(rig.svc, {"g1": 1, "g2": 1})
+    if via_env:
+        monkeypatch.setenv("LAB_WORKLOAD_IDLE_S", "0")
+    keys: list[str] = []
+    t0 = time.monotonic()
+    for item in wl.items() if via_env else wl.items(idle_exit_s=0):
+        with item:
+            keys.append(item.key)
+            do_item(item)
+    assert keys == ["g1/p0", "g2/p0"] and time.monotonic() - t0 < 3

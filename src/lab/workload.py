@@ -64,7 +64,7 @@ import time
 import traceback
 import urllib.error
 import urllib.request
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path, PurePosixPath
 from types import TracebackType
 from typing import Any
@@ -89,6 +89,15 @@ BACKOFF_MAX_S = 10.0
 #: to the same, masks it, and keeps the first 500).
 REASON_MAX = 2000
 DEFAULT_DATA = "/lab-data"
+#: The controller's limits on a result, mirrored (it cannot be imported here; a test pins them
+#: equal): files per result (``service.RESULT_FILES_MAX``), and the bytes of a worker call's
+#: body (``routes.MAX_WORKER_BYTES``), which a ``complete`` naming every file must fit in.
+#: :meth:`Item.commit` refuses a result outside them before anything is committed.
+RESULT_FILES_MAX = 10_000
+MAX_WORKER_BYTES = 4 << 20
+#: The controller's refusal of a lease that is not this worker's, or no longer open
+#: (``service.LEASE_MISMATCH``; pinned equal by a test). Any other refusal leaves it open.
+_LEASE_MISMATCH = "lease is not yours or no longer open"
 
 ENDED_REASON = "the worker ended the item without complete() or release()"
 #: How an item reads once its ending call was refused or never answered: the SDK sends nothing
@@ -112,11 +121,19 @@ _STAGING, _COMMITTED, _RESULT_JSON, _RESULT_FORMAT = "staging", "committed", "re
 class WorkloadUnavailable(RuntimeError):
     """The controller refused a call, or could not be reached for a whole lease period.
 
-    ``status`` is the refusal's HTTP status (``None``: the controller was unreachable)."""
+    ``status`` is the refusal's HTTP status (``None``: the controller was unreachable) and
+    ``detail`` the controller's own message (``None`` when there was none)."""
 
-    def __init__(self, message: str, *, status: int | None = None) -> None:
+    def __init__(self, message: str, *, status: int | None = None,
+                 detail: str | None = None) -> None:
         super().__init__(message)
         self.status = status
+        self.detail = detail
+
+    @property
+    def lease_mismatch(self) -> bool:
+        """The lease is not this worker's, or no longer open: nothing is left to end."""
+        return self.status == 409 and self.detail == _LEASE_MISMATCH
 
 
 class _Transient(Exception):
@@ -163,7 +180,7 @@ class _Channel:
         """One request. ``_Transient`` for what is worth retrying; a refusal (4xx, or the 503 of
         a workload the controller cannot load: final news, not an outage) raises
         :class:`WorkloadUnavailable` with the controller's message."""
-        body = json.dumps({"worker_id": self.worker_id, **fields}).encode()
+        body = _body(self.worker_id, fields)
         req = urllib.request.Request(
             self._base + verb, data=body, method="POST",
             headers={"Content-Type": "application/json", "X-Lab-Worker-Token": self._token,
@@ -178,7 +195,7 @@ class _Channel:
                 raise _Transient(f"HTTP {status}: {message}") from None
             raise WorkloadUnavailable(
                 f"the workload controller refused {verb} (HTTP {status}): {message}",
-                status=status) from None
+                status=status, detail=message) from None
         except urllib.error.URLError as e:
             raise _Transient(str(e.reason)) from None
         except (OSError, http.client.HTTPException) as e:
@@ -212,6 +229,12 @@ class _Channel:
                     "stays on the volume, and the controller checks it when it is back.")
             time.sleep(min(backoff, left))
             backoff = min(backoff * 2, BACKOFF_MAX_S)
+
+
+def _body(worker_id: str, fields: dict[str, Any]) -> bytes:
+    """A worker call's JSON body: exactly what is sent (and what a result's size is checked
+    against before it is committed)."""
+    return json.dumps({"worker_id": worker_id, **fields}).encode()
 
 
 def _refusal(e: urllib.error.HTTPError) -> tuple[str, bool]:
@@ -272,8 +295,12 @@ class _Heartbeat(threading.Thread):
                     "heartbeat", {"lease_id": item._lease_id},
                     timeout=max(0.05, min(CALL_TIMEOUT_S, fence_at - now)))
             except WorkloadUnavailable as e:
-                if not self.halt.is_set():
-                    refused = True
+                refused = True  # never retried (P2-R5); the fence still counts
+                if self.halt.is_set():
+                    return
+                # A 409 while the item is being ended is that ending closing the lease
+                # before its answer arrived: nothing to report or stop.
+                if not (item._ending and e.status == 409):
                     item._heartbeat_refused(e)
                 continue
             except Exception:  # noqa: BLE001 -- _Transient, or anything odd: try again
@@ -342,12 +369,31 @@ class Item:
         self._resolved: str | None = None
         self._committed: dict[str, str] | None = None
         self._heartbeat: _Heartbeat | None = None
+        #: A call that ends the item is under way: a heartbeat refused meanwhile is that call
+        #: closing the lease, not news.
+        self._ending = False
+        #: Why the controller refused to end the item, when its lease stays open (any refusal
+        #: but a lease mismatch): this worker must claim nothing more, or it would be handed
+        #: the same attempt again. The lease expires; the controller decides then.
+        self._left_open: str | None = None
+        #: The attempt was already committed when claimed (the controller handed back a lease
+        #: this worker holds): it is acknowledged, never run again or failed. ``None`` while
+        #: the attempt is fresh; else ``""``, or why its ``result.json`` cannot be read.
+        self._handed_back: str | None = None
         self._recover_checkpoint()
         recorded = raw.get("has_checkpoint") is True
         self._has_checkpoint = recorded and self._ck.is_dir()
         if recorded and not self._has_checkpoint:
             _say(f"item {self.key}: the controller records a checkpoint, but "
                  f"{self.checkpoint_path} is not there; the item starts from the beginning.")
+        committed = self._adir / _COMMITTED
+        if os.path.lexists(committed):
+            try:
+                self._committed = _read_listing(committed)
+                self._handed_back = ""
+            except (OSError, ValueError) as e:
+                self._handed_back = f"{type(e).__name__}: {e}"
+            return
         with contextlib.suppress(OSError):  # the controller made it; on a lagging volume, again
             self.output_dir.mkdir(parents=True, exist_ok=True)
 
@@ -443,30 +489,29 @@ class Item:
         """Give the item back without using an attempt: it is queued again, and the next attempt
         resumes from its checkpoint if one was saved. For a window close or a pause; an item
         released at two window closes without ever saving a checkpoint fails."""
-        self._refuse_after_commit("release")
         self._require_open("release")
+        self._refuse_after_commit("release")
         if reason is None:
             reason = self._stop_reason()
         fields: dict[str, Any] = {"lease_id": self._lease_id,
                                   "checkpointed": self._has_checkpoint}
         if reason is not None:
             fields["reason"] = reason[:REASON_MAX]
-        try:
-            self._call("release", fields)
-        except BaseException:
-            self._resolve(_UNANSWERED)
-            raise
-        self._resolve("released")
+        self._end("release", fields, "released")
 
     def commit(self) -> dict[str, str]:
         """Commit :attr:`output_dir` as this attempt's result: fsync its files, write
         ``result.json``, rename ``staging/`` to ``committed/``. Returns ``{name: sha256}`` for
         :meth:`ack`. Once committed, the result is acknowledged even if the body then raises
-        -- a completed result is never failed. A second call returns the same checksums."""
+        -- a completed result is never failed. A second call returns the same checksums.
+
+        A result the controller would refuse is refused here, before anything is committed
+        (``ValueError`` naming the limit): more than :data:`RESULT_FILES_MAX` files, or so many
+        names that ``complete`` would exceed :data:`MAX_WORKER_BYTES`."""
         if self._committed is not None:
             return dict(self._committed)
         self._require_open("commit")
-        self._committed = _commit_staging(self._adir)
+        self._committed = _commit_staging(self._adir, check=self._check_limits)
         return dict(self._committed)
 
     def ack(self, checksums: dict[str, str]) -> None:
@@ -475,15 +520,10 @@ class Item:
         again within its grace. A result it does not accept is reported on stderr, not
         raised: the item is ended either way."""
         self._require_open("ack")
-        try:
-            answer = self._call("complete", {"lease_id": self._lease_id,
-                                             "files": dict(checksums)},
-                                timeout=LONG_CALL_TIMEOUT_S)
-        except BaseException:
-            # Its lease is left to expire: a committed result is then accepted if it verifies.
-            self._resolve(_UNANSWERED)
-            raise
-        self._resolve("completed")
+        # Refused or unanswered, its lease is left to expire: the controller then accepts a
+        # committed result if it verifies.
+        answer = self._end("complete", {"lease_id": self._lease_id, "files": dict(checksums)},
+                           "completed", timeout=LONG_CALL_TIMEOUT_S)
         if answer.get("accepted") is True or answer.get("pending") is True:
             return
         _say(f"the result of item {self.key} (attempt {self.attempt}) was not accepted: "
@@ -496,14 +536,10 @@ class Item:
     def fail(self, reason: str) -> None:
         """End this attempt as failed with ``reason``: the item is queued again, or fails at its
         attempt limit."""
-        self._refuse_after_commit("fail")
         self._require_open("fail")
-        try:
-            self._call("fail", {"lease_id": self._lease_id, "reason": str(reason)[:REASON_MAX]})
-        except BaseException:
-            self._resolve(_UNANSWERED)
-            raise
-        self._resolve("failed")
+        self._refuse_after_commit("fail")
+        self._end("fail", {"lease_id": self._lease_id, "reason": str(reason)[:REASON_MAX]},
+                  "failed")
 
     # -- the context manager -------------------------------------------------------------
 
@@ -519,20 +555,20 @@ class Item:
         if e is None:
             self._end_unresolved(ENDED_REASON)
             return False
-        was = self._resolved
-        committed = self._committed is not None
-        self._end_unresolved(f"{type(e).__name__}: {e}")
-        if was is not None:
-            what = f"raised after it was {was}"
-        elif committed:
+        if self._resolved is not None:
+            what = f"raised after it was {self._resolved}"
+        elif self._committed is not None:
             what = "raised after its result was committed (the result is kept)"
         else:
             what = "failed"
         then = "; the loop goes on to the next item" if isinstance(e, Exception) else ""
+        # The researcher's error first: ending the item may wait on the controller for a lease
+        # period, and the self-fence may end the process meanwhile.
         _say(f"item {self.key} (attempt {self.attempt}) {what}: {type(e).__name__}: {e}{then}")
         with contextlib.suppress(Exception):
             sys.stderr.write("".join(traceback.format_exception(et, e, tb)))
             sys.stderr.flush()
+        self._end_unresolved(f"{type(e).__name__}: {e}")
         return isinstance(e, Exception)
 
     # -- internals -----------------------------------------------------------------------
@@ -540,6 +576,41 @@ class Item:
     def _call(self, verb: str, fields: dict[str, Any], *,
               timeout: float = CALL_TIMEOUT_S) -> dict[str, Any]:
         return self._channel.call(verb, fields, timeout=timeout, retry_for=self._lease_ttl_s)
+
+    def _end(self, verb: str, fields: dict[str, Any], how: str, *,
+             timeout: float = CALL_TIMEOUT_S) -> dict[str, Any]:
+        """The call that ends the item (``complete``, ``release`` or ``fail``). Answered, the
+        item is ``how``; refused or unanswered, it is ended here all the same (the SDK sends
+        nothing more for it) -- and a refusal other than a lease mismatch leaves its lease
+        open, so the loop claims nothing more (:attr:`_left_open`)."""
+        self._ending = True
+        try:
+            answer = self._call(verb, fields, timeout=timeout)
+        except WorkloadUnavailable as e:
+            if e.status is not None and not e.lease_mismatch:
+                self._left_open = str(e)
+            self._resolve(_UNANSWERED)
+            raise
+        except BaseException:
+            self._resolve(_UNANSWERED)
+            raise
+        self._resolve(how)
+        return answer
+
+    def _check_limits(self, names: list[str]) -> None:
+        """Refuse a result the controller would refuse, before it is committed."""
+        if len(names) > RESULT_FILES_MAX:
+            raise ValueError(
+                f"this result has {len(names):,} files; a workload result holds at most "
+                f"{RESULT_FILES_MAX:,} — write bulky outputs to item.group_dir or pack them "
+                "into one file")
+        size = len(_body(self._channel.worker_id, {
+            "lease_id": self._lease_id, "files": dict.fromkeys(names, "0" * 64)}))
+        if size > MAX_WORKER_BYTES:
+            raise ValueError(
+                f"this result's {len(names):,} file names make its complete request "
+                f"{size:,} bytes; the controller takes at most {MAX_WORKER_BYTES:,} — use "
+                "shorter names, or pack the files into one")
 
     def _require_open(self, what: str) -> None:
         if self._resolved is not None:
@@ -586,6 +657,24 @@ class Item:
             _say(f"could not end item {self.key} (attempt {self.attempt}): "
                  f"{type(e).__name__}: {e}")
             self._resolve(_UNANSWERED)
+
+    def _settle_handed_back(self) -> None:
+        """The controller handed back an attempt this worker already committed (its earlier
+        acknowledgement never got through): acknowledge the result, never run it again or
+        fail it. A ``result.json`` that cannot be read is left for the controller to check
+        when the lease expires."""
+        if self._handed_back:
+            self._left_open = (f"it came back already committed, and its {_RESULT_JSON} cannot "
+                               f"be read ({self._handed_back})")
+            self._resolve(_UNANSWERED)
+            return
+        _say(f"item {self.key} (attempt {self.attempt}) came back from the controller already "
+             "committed (an earlier acknowledgement did not get through); acknowledging its "
+             "result, not running it again.")
+        try:
+            self.ack(self._committed or {})
+        except WorkloadUnavailable as e:
+            _say(f"could not end item {self.key} (attempt {self.attempt}): {e}")
 
     def _recover_checkpoint(self) -> None:
         """Tidy what an earlier attempt's checkpoint save left. Safe: nobody else writes here
@@ -728,6 +817,7 @@ def items(*, idle_exit_s: float | None = None) -> Iterator[Item]:
     ttl = DEFAULT_LEASE_TTL_S
     held: Item | None = None
     idle_since = time.monotonic()
+    claimed = False  # a claim was made since the idle period began: at least one always is
     try:
         while True:
             if _lab_stop_requested():
@@ -735,14 +825,15 @@ def items(*, idle_exit_s: float | None = None) -> Iterator[Item]:
                      "cancelled); this worker claims nothing more.")
                 return
             left = idle - (time.monotonic() - idle_since)
-            if left <= 0:
+            if left <= 0 and claimed:
                 _say(f"nothing to claim for {idle:g}s; this worker exits.")
                 return
-            wait = min(CLAIM_WAIT_S, left)
+            wait = min(CLAIM_WAIT_S, max(0.0, left))
             sent = time.monotonic()
             answer = channel.call("claim", {"max_items": 1, "wait_s": wait},
                                   timeout=wait + CALL_TIMEOUT_S, retry_for=ttl)
             arrived = time.monotonic()
+            claimed = True
             if answer.get("stop") is True:
                 why = str(answer.get("reason") or "no reason given")
                 _say(f"the controller says stop: {_STOP_WHY.get(why, why)}; this worker "
@@ -760,13 +851,33 @@ def items(*, idle_exit_s: float | None = None) -> Iterator[Item]:
             # The claim renewed the lease by the time its answer arrived (a long-poll's send
             # time says nothing about when the item was granted).
             held._start_heartbeat(renewed_at=arrived)
-            yield held
-            held._end_unresolved(ENDED_REASON)
+            if held._handed_back is not None:
+                held._settle_handed_back()  # committed already: never run again, never failed
+            else:
+                yield held
+                held._end_unresolved(ENDED_REASON)
             ttl = held._lease_ttl_s
+            if held._left_open is not None:
+                # Claiming again would hand this worker the same attempt back.
+                _say(f"item {held.key} (attempt {held.attempt}) could not be ended: "
+                     f"{held._left_open}. Its lease stays open, so this worker claims nothing "
+                     f"more and exits; when the lease expires (about {ttl:g}s) the controller "
+                     "checks the attempt: a committed result is accepted if it verifies, "
+                     "anything else is retried.")
+                held = None
+                return
             held = None
             idle_since = time.monotonic()
+            claimed = False
     finally:
-        if held is not None:  # closed (a break, or an exception outside `with item:`)
+        if held is not None and held._resolved is None:
+            # Closed: a break, or an exception outside `with item:`, which the generator
+            # cannot see. The heartbeat stops first, so that the self-fence cannot end the
+            # process before Python prints that exception.
+            _say(f"the items() loop was left while item {held.key} (attempt {held.attempt}) "
+                 "was unresolved (a break, or an exception outside `with item:`, printed "
+                 "after this); ending the item now.")
+            held._stop_heartbeat()
             held._end_unresolved(LEFT_LOOP_REASON)
 
 
@@ -830,16 +941,20 @@ def _walk(top: Path) -> tuple[list[tuple[str, Path]], list[Path]]:
     return files, dirs
 
 
-def _commit_staging(adir: Path) -> dict[str, str]:
+def _commit_staging(adir: Path, *,
+                    check: Callable[[list[str]], None] | None = None) -> dict[str, str]:
     """Commit ``adir/staging``: fsync its files, write ``result.json``, rename it to
     ``committed`` (atomic), and return ``{name: sha256}``. Never replaces a committed result.
-    The same layout as ``lab.openshift.workload.results.commit_staging`` (a test pins it)."""
+    The same layout as ``lab.openshift.workload.results.commit_staging`` (a test pins it).
+    ``check`` sees the file names first and may refuse them: then nothing is written."""
     staging, committed = adir / _STAGING, adir / _COMMITTED
     if committed.exists():
         raise FileExistsError(f"{committed} exists: an attempt is committed once")
     if staging.is_symlink():
         raise ValueError(f"{_STAGING} is a link; commit a real directory")
     found, dirs = _walk(staging)
+    if check is not None:
+        check([rel for rel, _ in found])
     listing: dict[str, dict[str, Any]] = {}
     for rel, p in found:
         if rel == _RESULT_JSON:
@@ -856,6 +971,24 @@ def _commit_staging(adir: Path) -> dict[str, str]:
     os.rename(staging, committed)
     _fsync_dir(adir)
     return {rel: entry["sha256"] for rel, entry in listing.items()}
+
+
+def _read_listing(committed: Path) -> dict[str, str]:
+    """A committed result's ``result.json`` as ``{name: sha256}`` (the controller's own
+    reading). ``OSError`` or ``ValueError`` when it cannot be read or is not one."""
+    fd = _open_regular(committed / _RESULT_JSON)
+    with os.fdopen(fd, "rb") as f:
+        data = json.loads(f.read())
+    files = data.get("files") if isinstance(data, dict) else None
+    if not isinstance(files, dict):
+        raise ValueError(f"{_RESULT_JSON} has no files mapping")
+    out: dict[str, str] = {}
+    for name, entry in files.items():
+        digest = entry.get("sha256") if isinstance(entry, dict) else None
+        if not isinstance(digest, str):
+            raise ValueError(f"{_RESULT_JSON} has no sha256 for {name!r}")
+        out[str(name)] = digest
+    return out
 
 
 def _sync_tree(top: Path) -> None:
