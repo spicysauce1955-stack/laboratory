@@ -21,7 +21,7 @@ with a **BREAKING** entry and an upgrade note.
 ### Changed
 
 - **OpenShift: a job's `uv run` agrees with the setup sync's dependency groups (S-8).** The
-  segment's command now runs with `UV_NO_DEFAULT_GROUPS=1` (the job command can override it, see
+  segment's command now runs with `UV_NO_DEFAULT_GROUPS=true` (the job command can override it, see
   below), so it no longer uninstalls and reinstalls the dev group the setup sync excluded on every
   segment.
   Behaviour change: dev-group packages are not available to a job's `uv run`. The sharpest case:
@@ -29,7 +29,7 @@ with a **BREAKING** entry and an upgrade note.
   per-segment reinstall, and now hits `ImportError` inside a GPU window -- move it to the
   project's dependencies. For any other dev-group package, move it too, or ask for the groups in
   the job command (an OpenShift job's env carries only `LAB_SEED`/`LAB_RUN_ID`, and `lab submit`
-  has no `--env`): `-c 'UV_NO_DEFAULT_GROUPS=0 uv run ...'` (uv reads the variable as a boolean)
+  has no `--env`): `-c 'UV_NO_DEFAULT_GROUPS=false uv run ...'` (the values are `true`/`false`, the only ones every uv accepts)
   or `-c 'uv run --group dev ...'`.
 
 ### Added

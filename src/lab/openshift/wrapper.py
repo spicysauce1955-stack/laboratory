@@ -494,8 +494,10 @@ class _Segment:
         env.setdefault("PYTHONUNBUFFERED", "1")
         # The setup sync excluded the default groups; a job's `uv run` must agree, or it
         # uninstalls and reinstalls them every segment. A value already set wins, and so does the
-        # job command's own (`UV_NO_DEFAULT_GROUPS=0 uv run ...`, `uv run --group dev ...`).
-        env.setdefault("UV_NO_DEFAULT_GROUPS", "1")
+        # job command's own (`UV_NO_DEFAULT_GROUPS=false uv run ...`, `uv run --group dev ...`).
+        # The uv in the pinned image accepts only `true`/`false` (`1`/`0` fail: "invalid value '1'
+        # for '--no-default-groups'").
+        env.setdefault("UV_NO_DEFAULT_GROUPS", "true")
         return env
 
     # --- supervision --------------------------------------------------------------------------

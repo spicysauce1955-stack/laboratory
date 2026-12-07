@@ -404,14 +404,23 @@ def test_job_command_agrees_with_setup_sync_on_default_groups(tmp_path: Path) ->
     cmd = 'printf "%s" "$UV_NO_DEFAULT_GROUPS" > "$LAB_RUN_DIR/ndg"; exit 0'
     run = run_wrapper(tmp_path, command=cmd)
     assert run.rc == 0
-    assert (job_dir(tmp_path) / "run" / "ndg").read_text() == "1"
+    assert (job_dir(tmp_path) / "run" / "ndg").read_text() == "true"
+
+
+def test_no_default_groups_value_is_a_uv_boolean(tmp_path: Path) -> None:
+    # The uv in the pinned image rejects 1/0: "error: invalid value '1' for
+    # '--no-default-groups' [possible values: true, false]". Only true/false are safe.
+    cmd = 'printf "%s" "$UV_NO_DEFAULT_GROUPS" > "$LAB_RUN_DIR/ndg"; exit 0'
+    run = run_wrapper(tmp_path, command=cmd)
+    assert run.rc == 0
+    assert (job_dir(tmp_path) / "run" / "ndg").read_text() in ("true", "false")
 
 
 def test_job_env_can_override_no_default_groups(tmp_path: Path) -> None:
     cmd = 'printf "%s" "$UV_NO_DEFAULT_GROUPS" > "$LAB_RUN_DIR/ndg"; exit 0'
-    run = run_wrapper(tmp_path, command=cmd, extra_env={"UV_NO_DEFAULT_GROUPS": "0"})
+    run = run_wrapper(tmp_path, command=cmd, extra_env={"UV_NO_DEFAULT_GROUPS": "false"})
     assert run.rc == 0
-    assert (job_dir(tmp_path) / "run" / "ndg").read_text() == "0"
+    assert (job_dir(tmp_path) / "run" / "ndg").read_text() == "false"
 
 
 def test_code_extracted_once_and_reused(tmp_path: Path) -> None:
