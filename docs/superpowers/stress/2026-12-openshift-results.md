@@ -21,7 +21,7 @@ The researcher asked for the findings below to be fixed. Each took the option it
 | S-7: a GPU pod that cannot fit holds its slot | Documented: pass `--cpus`/`--memory` on small or quota-bound nodes. The waiting reason was already in `lab status`. |
 | S-8: the dev group reinstalled every segment | The job's `uv run` runs with `UV_NO_DEFAULT_GROUPS=true`, agreeing with the setup sync. A job opts back in from its command (`UV_NO_DEFAULT_GROUPS=false uv run ...` or `uv run --group dev ...`). |
 | R24: an inert CHANGELOG claim | The sentence is dropped, and the test pins the error production really raises. |
-| S-9: the S-8 fix's `UV_NO_DEFAULT_GROUPS=1` broke every `uv run` job (found by the live re-run) | The value is `true`, the only one every uv accepts. Not yet re-verified live. |
+| S-9: the S-8 fix's `UV_NO_DEFAULT_GROUPS=1` broke every `uv run` job (found by the live re-run) | The value is `true`, the only one every uv accepts. Checked against lab's pinned job image (uv 0.9.30): `1`/`0` fail with the cluster's error, `true`/`false` run. Not yet re-run on a cluster. |
 
 The sections below are the findings as they were found. Each "Nothing is changed" in them refers to that time. The live re-run after the fixes is the last section.
 
@@ -567,4 +567,4 @@ ALL PASS.
 - So any segment whose command is `uv run ...` (the documented way) fails at once.
 - The laptop's newer uv (0.11.8) accepts `1`, and the unit tests only check the variable's value, never the image's uv. Neither the reviews nor the test suite could see it. This live run could.
 - **Fixed** by setting `true`, with `UV_NO_DEFAULT_GROUPS=false` as the documented way to opt back in, and by a test that pins the value to one of those two.
-- **Not yet re-verified live.** The window ended before the cluster could run H5 again. Re-run H5 (or any `uv run` GPU job) before relying on it.
+- **Checked against the pinned image, not yet on a cluster.** In lab's pinned job image (uv 0.9.30), `uv run` fails on `UV_NO_DEFAULT_GROUPS=1` or `0` with the same error and runs on `true` or `false`. The GPU zone had no spare L4 for H5 again before the release.
