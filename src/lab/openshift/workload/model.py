@@ -624,10 +624,12 @@ def wire_time(at: datetime | None) -> str | None:
 def status_view(state: WorkloadState, *,
                 workers: dict[str, int] | None = None) -> dict[str, Any]:
     """``workers``: the controller's count of the workload's live worker jobs (``running``:
-    started, ``starting``: not yet); without one, ``running`` counts the running items."""
+    started, ``starting``: not yet). The view's ``workers`` always has the same three keys:
+    without a count, ``running`` is the running items' (each holds a worker's lease) and
+    ``starting`` is 0 -- the workload alone cannot see a worker job that has not started."""
     s = state.spec
     c = counts(state)
-    live = ({"running": c["running"]} if workers is None else
+    live = ({"running": c["running"], "starting": 0} if workers is None else
             {"running": int(workers.get("running", 0)),
              "starting": int(workers.get("starting", 0))})
     return {

@@ -96,7 +96,8 @@ class OcpJobSpec(BaseModel):
     @classmethod
     def _env_names(cls, env: dict[str, str]) -> dict[str, str]:
         for name in env:
-            check_spec_env_name(name)
+            # Worker names pass here; the model validator below refuses them off a worker spec.
+            check_spec_env_name(name, worker=True)
         return env
 
     @field_validator("workload_id")
@@ -113,15 +114,17 @@ class OcpJobSpec(BaseModel):
         return self
 
 
-def check_spec_env_name(name: str) -> None:
+def check_spec_env_name(name: str, *, worker: bool) -> None:
     """Refuse an env name a spec may not set: not a shell name, or a ``LAB_*`` name the pod
-    wrapper owns (it would override the wrapper's own LAB_JOB_ID/LAB_WINDOW_CLOSE_AT/...)."""
+    wrapper owns (it would override the wrapper's own LAB_JOB_ID/LAB_WINDOW_CLOSE_AT/...).
+    :data:`WORKER_ENV` names pass only for a worker's spec (``worker``: ``workload_id`` set)."""
     if not _ENV_NAME.fullmatch(name):
         raise ValueError(f"spec env name {name!r} is not a valid environment variable name")
-    if name.startswith("LAB_") and name not in SPEC_ENV_LAB:
+    allowed = SPEC_ENV_LAB if worker else SPEC_ENV_LAB - WORKER_ENV
+    if name.startswith("LAB_") and name not in allowed:
         raise ValueError(
             f"spec env {name!r} would override the lab's own variables; only "
-            f"{', '.join(sorted(SPEC_ENV_LAB))} may be set"
+            f"{', '.join(sorted(allowed))} may be set"
         )
 
 
@@ -604,7 +607,9 @@ def segment_job(
     env += ca_env
     rendered = {e["name"] for e in env}
     for key, value in sorted(spec.env.items()):
-        check_spec_env_name(key)  # a spec written around the model's validator
+        # A spec written around the model's validator (model_copy/model_construct): a worker's
+        # names only on a worker's spec, as the model validator holds.
+        check_spec_env_name(key, worker=spec.workload_id is not None)
         if key in rendered:
             raise ValueError(f"spec env {key!r} collides with a variable the lab sets itself")
         env.append({"name": key, "value": str(value)})

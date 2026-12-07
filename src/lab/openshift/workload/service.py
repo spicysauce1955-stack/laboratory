@@ -144,7 +144,8 @@ class WorkloadService:
         #: Read under a workload's lock, so it must answer at once (a snapshot, never a read).
         #: The controller sets it to its own (``Controller.workload_window``).
         self.window = window
-        #: The status's worker counts (``None``: only the limit and the running items' count).
+        #: The status's worker counts (``None``: ``running`` is the running items' count and
+        #: ``starting`` 0, :func:`model.status_view`).
         #: Called outside every workload lock; the controller sets it (``workload_workers``).
         self.workers_reader = workers_reader
         #: Where job pods mount the volume. Claims answer paths relative to its root.
@@ -217,6 +218,23 @@ class WorkloadService:
         with self._reg:
             return {wid: self._entries[wid].state.spec for wid in sorted(self._entries)
                     if wid not in self.broken}
+
+    def worker_of(self, job_id: str) -> str | None:
+        """The loaded workload whose state names ``job_id`` as its worker -- an item's open
+        lease, or its fence -- or ``None``. Only a registered worker of a workload is granted a
+        lease there, so this tells the controller a worker job it cannot read the spec of."""
+        for wid in self.loaded():
+            try:
+                entry = self._entry(wid)
+            except WorkloadError:
+                continue  # broken meanwhile: nothing it holds is decided on
+            with entry.lock:
+                for it in entry.state.items.values():
+                    att = _open_attempt(it)
+                    if it.fence_worker == job_id or (att is not None
+                                                     and att.worker_id == job_id):
+                        return wid
+        return None
 
     def bundle_path(self, wid: str) -> Path:
         """``workloads/<wid>/code.tar.gz``: the code every worker job of ``wid`` runs."""

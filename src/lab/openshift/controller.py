@@ -498,6 +498,10 @@ class Controller:
         # Each workload's live worker jobs, {"running": started, "starting": not yet}: the
         # service's status and /healthz read it; a new dict each pass, never mutated in place.
         self._worker_counts: dict[str, dict[str, int]] = {}
+        # Jobs whose spec could not be read when the workers were looked for, and that no
+        # workload's state names: read again each pass until the spec says whether each is a
+        # worker (I1). Only rebuild_workers adds to it -- every worker made later is tracked.
+        self._unclassified: set[str] = set()
 
     # ------------------------------------------------------------------ tick
 
@@ -540,15 +544,17 @@ class Controller:
         out.errors.extend(wide)
         self._read_ca_bundle(out)
         decides = sched_ok and t.cancel is not None
-        if self.workloads is not None:
-            # Before the close-time pass: its cancels reach this tick's decisions, and the
-            # workers it creates are on the volume before the jobs are listed below.
-            in_window = self._note_window(sched, t) if sched_ok else False
-            if decides:
-                self._workload_pass(t, creates=in_window)
+        in_window = (self._note_window(sched, t) if self.workloads is not None and sched_ok
+                     else False)
         # S-3: from close - grace, the live segments are stopped before the queue is read.
         first, first_specs = (self._close_stops(sched, t) if decides and stops_due(sched, now)
                               else ({}, {}))
+        if self.workloads is not None and decides:
+            # After the close-time pass, whose stops go out before any other read (P2-R17), and
+            # before the queue is read: its cancels reach this tick's decision, and the workers
+            # it creates are on the volume before the jobs are listed below. Creates never meet
+            # the close pass: both turn on close - grace, from opposite sides.
+            self._workload_pass(t, creates=in_window, read=first)
         records: dict[str, JobRecord] = {}
         specs: dict[str, OcpJobSpec] = {}
         known = self.store.job_ids()
@@ -641,36 +647,69 @@ class Controller:
         """Find the worker jobs on the volume that are not gone, and register the live ones
         with the workload service. Run once at start, before the server serves: a worker whose
         call is refused (an unregistered worker id) ends. Reads every job's spec once -- and
-        only when a workload is loaded; from then on the pass keeps the set current."""
+        only when a workload is loaded; from then on the pass keeps the set current. A job
+        whose spec cannot be read is not dropped (:meth:`_classify`): the pass reads it again."""
         svc = self.workloads
         if svc is None:
             return
         loaded = svc.loaded()
         if not loaded:
             return
-        counts: dict[str, dict[str, int]] = {}
+        now = _utcnow()
         for jid in self.store.job_ids():
-            try:
-                spec = self.store.spec(jid)
-            except Exception:  # noqa: BLE001 -- the tick reports an unreadable job
-                continue
-            wid = spec.workload_id
-            if wid is None or wid not in loaded:
-                continue
+            self._classify(jid, loaded, now, None)
+        counts: dict[str, dict[str, int]] = {}
+        for jid, (wid, _) in sorted(self._worker_jobs.items()):
             try:
                 rec = self.store.record(jid)
                 started, terminal = rec.segments > 0, rec.state in TERMINAL
                 gone = terminal and rec.active_job is None
             except Exception:  # noqa: BLE001 -- unreadable: it may live, so it may call
                 started, terminal, gone = True, False, False
+            if terminal:
+                svc.forget_worker(wid, jid)
             if gone:
-                continue
-            self._worker_jobs[jid] = (wid, spec.submitted_at)
-            if not terminal:
-                svc.register_worker(wid, jid)
+                del self._worker_jobs[jid]
+            elif not terminal:
                 c = counts.setdefault(wid, {"running": 0, "starting": 0})
                 c["running" if started else "starting"] += 1
         self._worker_counts = counts
+
+    def _classify(self, jid: str, loaded: dict[str, WorkloadSpec], now: datetime,
+                  t: _Tick | None) -> None:
+        """Track and register ``jid`` if it is a worker job of a loaded workload: its spec says
+        so -- or, while the spec cannot be read, that workload's own state does (an open lease
+        or a fence of ``jid``: only a live worker of it was ever granted one, so ``jid`` holds
+        that fence while it may live). Neither: it holds nothing, and stays in
+        :attr:`_unclassified`, said in the tick's errors (``t``; the pod log before the first
+        tick) and read again next pass, until the spec says what it is or it is removed."""
+        svc = self.workloads
+        assert svc is not None
+        try:
+            spec = self.store.spec(jid)
+        except Exception as exc:  # noqa: BLE001
+            if self._vanished(jid, exc):
+                self._unclassified.discard(jid)
+                return
+            wid = svc.worker_of(jid)
+            if wid is None:
+                self._unclassified.add(jid)
+                why = (f"{jid}: unreadable spec: not known whether it is a workload's worker "
+                       f"job (no workload's lease or fence names it); read again next tick: "
+                       f"{_describe(exc)}")
+                if t is not None:
+                    t.out.errors.append(why)
+                else:
+                    _log({"event": "workers", "warning": why})
+                return
+            submitted = now  # unknown; it orders only unstarted workers, and this one started
+        else:
+            wid, submitted = spec.workload_id, spec.submitted_at
+        self._unclassified.discard(jid)
+        if wid is None or wid not in loaded or jid in self._worker_jobs:
+            return
+        self._worker_jobs[jid] = (wid, submitted)
+        svc.register_worker(wid, jid)  # the pass forgets it again if its record is terminal
 
     def _note_window(self, sched: Schedule | None, t: _Tick) -> bool:
         """Keep this tick's :meth:`workload_window`; whether a window is open before its
@@ -685,26 +724,31 @@ class Controller:
         self._window = (False, None, min_slice, t.began)
         return False
 
-    def _workload_pass(self, t: _Tick, *, creates: bool) -> None:
+    def _workload_pass(self, t: _Tick, *, creates: bool,
+                       read: dict[str, JobRecord]) -> None:
         """Decide for every loaded workload (:meth:`WorkloadService.tick`) over its worker jobs
         not yet gone, then act on it: cancel ``cancel_workers`` -- into this tick's cancel set,
         so the decision below stops and finishes them as it does a ``lab cancel`` -- and, only
         with ``creates`` (a window open before its ``close - grace``), create ``start_workers``
         new worker jobs, which the same tick's decision may start. A worker job's record is read
-        here (they are few); a terminal one is forgotten by the service (its calls are refused
-        from then on) and dropped once it is gone. One workload's error never stops another."""
+        here (they are few) unless the close-time pass just read it (``read``); a terminal one
+        is forgotten by the service (its calls are refused from then on) and dropped once it is
+        gone. One workload's error never stops another. First, the jobs whose spec could not be
+        read at start are read again (:meth:`_classify`)."""
         svc = self.workloads
         assert svc is not None and t.cancel is not None
         loaded = svc.loaded()
         if not loaded:  # nothing to decide for: no read, no write (a tick's cost unchanged)
             self._worker_counts = {}
             return
+        for jid in sorted(self._unclassified):
+            self._classify(jid, loaded, t.now, t)
         views: dict[str, list[WorkerView]] = {wid: [] for wid in loaded}
         gone: list[str] = []
         for jid, (wid, submitted) in sorted(self._worker_jobs.items()):
             if wid not in loaded:
                 continue  # its workload is broken: nothing decides for it
-            view = self._worker_view(jid, wid, submitted, t)
+            view = self._worker_view(jid, wid, submitted, t, read.get(jid))
             if view is None or view.terminal:
                 svc.forget_worker(wid, jid)
             if view is None or view.gone:
@@ -735,13 +779,14 @@ class Controller:
             self._worker_jobs.pop(jid, None)
         self._worker_counts = counts
 
-    def _worker_view(self, jid: str, wid: str, submitted: datetime,
-                     t: _Tick) -> WorkerView | None:
-        """``jid`` as the workload's decision sees it; ``None`` when its directory was removed
-        (``lab openshift gc`` removes only a finished job whose release is confirmed: gone). One
-        that cannot be read counts as live and started: it may still run, and hold its group."""
+    def _worker_view(self, jid: str, wid: str, submitted: datetime, t: _Tick,
+                     rec: JobRecord | None) -> WorkerView | None:
+        """``jid`` as the workload's decision sees it, from ``rec`` when given (read this tick);
+        ``None`` when its directory was removed (``lab openshift gc`` removes only a finished
+        job whose release is confirmed: gone). One that cannot be read counts as live and
+        started: it may still run, and hold its group."""
         try:
-            rec = self.store.record(jid)
+            rec = rec if rec is not None else self.store.record(jid)
         except Exception as exc:  # noqa: BLE001
             if self._vanished(jid, exc):
                 return None

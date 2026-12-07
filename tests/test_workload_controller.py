@@ -22,17 +22,18 @@ from typing import Any
 
 import pytest
 from fakes.fake_kube import FakeKube
-from fakes.ocp_world import World, make_spec, make_world, record_segment
+from fakes.ocp_world import SETTINGS, World, make_spec, make_world, record_segment
 from test_openshift_controller import OrderedStore
 from test_workload_model import WID, spec
-from test_workload_service_running import append
+from test_workload_service_running import append, commit
 
 from lab.models import JobState
 from lab.openshift import admin
 from lab.openshift.controller import Controller, TickSummary
-from lab.openshift.objects import OcpJobSpec, segment_job_name
+from lab.openshift.objects import OcpJobSpec, segment_job, segment_job_name
 from lab.openshift.server import make_server
 from lab.openshift.state import JobExists, VolumeStore
+from lab.openshift.workload.decide import CANCEL_RUNNING_AFTER_S, WorkerView, WorkloadDecision
 from lab.openshift.workload.service import WorkloadError, WorkloadService
 
 T0 = datetime(2026, 12, 7, 12, 0, tzinfo=UTC)
@@ -43,6 +44,8 @@ NIGHT = {"tz": "UTC", "windows": "20:00-08:00", "gpu_caps": "CPU=0", "grace_s": 
 #: Inside the night window, before close - grace, but too short a slice for any start.
 SHORT = datetime(2026, 12, 8, 7, 45, tzinfo=UTC)
 STOP_AT = datetime(2026, 12, 8, 7, 50, tzinfo=UTC)
+#: Early in the night window: a full slice ahead.
+NIGHT_OPEN = datetime(2026, 12, 7, 21, 0, tzinfo=UTC)
 WORKER_ENV = ("LAB_WORKLOAD_ID", "LAB_WORKER_ID", "LAB_CONTROLLER_URL", "LAB_WORKER_TOKEN_FILE")
 
 
@@ -102,6 +105,58 @@ def env_of(manifest: dict[str, Any]) -> dict[str, str]:
 
 def seg(jid: str, n: int = 1) -> str:
     return segment_job_name(jid, n, None)  # the workload has no project
+
+
+def item_of(svc: WorkloadService, key: str) -> dict[str, Any]:
+    return next(i for i in svc.items(WID, limit=5000)["items"] if i["key"] == key)
+
+
+class FlakyStore(VolumeStore):
+    """A volume whose first ``fails[job_id]`` reads of a job's ``spec.json`` fail (EIO)."""
+
+    def __init__(self, root: Path, fails: dict[str, int]) -> None:
+        super().__init__(root)
+        self.fails = dict(fails)
+
+    def spec(self, job_id: str) -> OcpJobSpec:
+        if self.fails.get(job_id, 0) > 0:
+            self.fails[job_id] -= 1
+            raise OSError(errno.EIO, "Input/output error")
+        return super().spec(job_id)
+
+
+@dataclass
+class Restarted:
+    """A new controller process on the same volume and cluster, wired as
+    ``admin.build_controller`` wires one; ``views`` is what every workload tick was given."""
+
+    c: Controller
+    svc: WorkloadService
+    clock: Clock
+    views: list[list[WorkerView]]
+
+    def tick(self, at: datetime) -> TickSummary:
+        self.clock.t = at
+        return self.c.tick(at)
+
+
+def restart(r: Rig, tmp_path: Path, at: datetime, fails: dict[str, int]) -> Restarted:
+    clock = Clock(at)
+    svc = WorkloadService(r.root, now=clock)
+    svc.load_all()
+    c = make_world(tmp_path, r.w.kube, store=FlakyStore(r.root, fails), workloads=svc).c
+    svc.window, svc.workers_reader = c.workload_window, c.workload_workers
+    views: list[list[WorkerView]] = []
+    real = svc.tick
+
+    def spy(wid: str, now: datetime, workers: list[WorkerView]) -> WorkloadDecision:
+        views.append(list(workers))
+        return real(wid, now, workers)
+
+    svc.tick = spy  # type: ignore[method-assign]
+    c.rebuild_workers()
+    svc.begin_serving()
+    return Restarted(c, svc, clock, views)
 
 
 # ------------------------------------------------------------------------------ the brief's tests
@@ -411,3 +466,216 @@ def test_restart_registers_live_workers_before_serving(tmp_path: Path,
         assert svc.window()[0] is True
     finally:
         server.server_close()
+
+
+# ------------------------------------------------------------------------------ fix round 1
+
+
+@pytest.mark.parametrize("fails", [1, 3])
+def test_a_fence_holder_with_an_unreadable_spec_at_restart_keeps_its_fence(
+        tmp_path: Path, fails: int) -> None:
+    """I1: a spec read that fails at start no longer drops a live worker for the life of the
+    process. A fence holder is known from its workload's own state (the fence names it), so it
+    is registered before anything is served, is in every pass's views, and holds its group --
+    whether the next spec read succeeds (1) or the spec stays unreadable for two ticks (3)."""
+    r = rig(tmp_path, groups={"g1": 2}, max_workers=1)
+    r.tick(T0)
+    [w1] = r.workers()
+    r.w.kube.set_phase(seg(w1), "running")
+    r.w.kube.linger(seg(w1))  # a delete leaves its pods running for a while
+    assert r.svc.claim(WID, w1, wait_s=0)["item"]["key"] == "g1/p0"
+    r.tick(T0 + timedelta(seconds=200))  # silent past the lease TTL: lost, fenced to w1
+    assert r.item("g1/p0")["fenced"] and r.w.store.record(w1).state == JobState.running
+
+    x = restart(r, tmp_path, T0 + timedelta(seconds=210), {w1: fails})
+    token = x.svc.worker_token(WID)
+    x.svc.check_worker(WID, token, w1)  # registered before anything is served
+    for n in (1, 2):
+        s = x.tick(T0 + timedelta(seconds=210 + 30 * n))
+        assert [(v.job_id, v.gone) for v in x.views[-1]] == [(w1, False)], n
+        assert item_of(x.svc, "g1/p0")["fenced"] and s.started == []
+        assert not any("not known whether" in e for e in s.errors)
+    rec = x.c.store.record(w1)
+    if fails == 3:  # its spec is read again by the tick: unreadable, so it is not decided on
+        assert rec.state == JobState.running
+        x.svc.check_worker(WID, token, w1)
+    else:  # the live fence holder is stopped by its workload; its pods linger: still fenced
+        assert rec.state == JobState.cancelled and rec.active_job == seg(w1)
+
+
+def test_a_worker_with_an_unreadable_spec_at_restart_is_read_again_each_pass(
+        tmp_path: Path) -> None:
+    """I1: a worker that holds no lease or fence and whose spec cannot be read at start is
+    read again by every pass -- said in the tick's errors meanwhile -- until it reads; then it
+    is registered, in the views and counted."""
+    r = rig(tmp_path, groups={"g1": 1}, max_workers=1)
+    r.tick(T0)
+    [w1] = r.workers()
+    r.w.kube.set_phase(seg(w1), "running")
+    r.svc.pause(WID)  # it claims nothing, and no worker is made while it is unknown
+    r.tick(T0 + timedelta(seconds=30))
+    assert r.w.store.record(w1).state == JobState.running
+
+    x = restart(r, tmp_path, T0 + timedelta(seconds=40), {w1: 2})  # rebuild, then the pass
+    token = x.svc.worker_token(WID)
+    with pytest.raises(WorkloadError) as e:
+        x.svc.check_worker(WID, token, w1)
+    assert e.value.status == 403
+    s = x.tick(T0 + timedelta(seconds=60))
+    assert [m for m in s.errors if m.startswith(f"{w1}: unreadable spec: not known whether")]
+    assert x.views[-1] == []
+    s = x.tick(T0 + timedelta(seconds=90))  # its spec reads: a worker after all
+    x.svc.check_worker(WID, token, w1)
+    assert [v.job_id for v in x.views[-1]] == [w1]
+    assert not any("not known whether" in m for m in s.errors)
+    assert x.svc.status(WID)["workers"] == {"limit": 1, "running": 1, "starting": 0}
+    assert x.c.store.record(w1).state == JobState.running  # started: a pause never stops it
+
+
+def test_a_close_tick_stops_live_workers_before_the_workload_pass(tmp_path: Path) -> None:
+    """P2-R17 keeps S-3: on a close tick the close-time pass's deletes go out before any
+    workload's tick and any worker record the workload pass reads. The pass then runs before
+    the queue is listed, and takes the live workers' records from the close pass."""
+    store = OrderedStore(tmp_path / "lab-data", [])
+    r = rig(tmp_path, windows=NIGHT, store=store, max_workers=3,
+            groups={"g1": 1, "g2": 1, "g3": 1})
+    log = r.w.kube.history
+    store.log = log
+    real = r.svc.tick
+
+    def logged(wid: str, now: datetime, workers: list[WorkerView]) -> WorkloadDecision:
+        log.append(("workload_tick", wid))
+        return real(wid, now, workers)
+
+    r.svc.tick = logged  # type: ignore[method-assign]
+    s = r.tick(NIGHT_OPEN)
+    w1, w2, w3 = sorted(r.workers())
+    assert sorted(s.started) == [w1, w2, w3]
+    for jid in (w1, w2):
+        r.w.kube.set_phase(seg(jid), "running")
+        r.w.kube.linger(seg(jid))
+        assert r.svc.claim(WID, jid, wait_s=0)["item"] is not None  # leases to decide on
+    r.w.kube.set_phase(seg(w3), "failed")  # its pod is gone: no live segment at the close
+    log.clear()
+    s = r.tick(STOP_AT)
+    close = {("delete", seg(w1)), ("delete", seg(w2))}
+    deletes = [i for i, e in enumerate(log) if e in close]
+    assert len(deletes) == 2 and sorted(s.stopped) == [w1, w2], log
+    live_reads = {(f, j) for f in ("state.json", "spec.json") for j in (w1, w2)}
+    assert set(log[:deletes[0]]) <= live_reads, log  # the close pass's reads, and only them
+    listing = log.index(("job_ids", ""))
+    assert max(deletes) < log.index(("workload_tick", WID)) < listing, log
+    assert max(deletes) < log.index(("state.json", w3)) < listing, log  # the pass's own read
+    assert log.count(("state.json", w1)) == 1 and log.count(("state.json", w2)) == 1, log
+
+
+def test_a_live_fence_holder_is_stopped_by_its_workload(tmp_path: Path) -> None:
+    """A worker that lost its lease but still runs is fenced and serves nothing: its workload
+    cancels it -- deleted, finished 'worker stopped by its workload' -- and the fence holds
+    until that delete's release is confirmed; then the group frees."""
+    r = rig(tmp_path, groups={"g1": 2}, max_workers=1)
+    r.tick(T0)
+    [w1] = r.workers()
+    name = seg(w1)
+    r.w.kube.set_phase(name, "running")
+    r.w.kube.linger(name)  # its pods outlive a delete until dropped
+    assert r.svc.claim(WID, w1, wait_s=0)["item"]["key"] == "g1/p0"
+    r.tick(T0 + timedelta(seconds=200))  # no heartbeat past the lease TTL: lost, fenced
+    assert r.item("g1/p0")["fenced"] and r.w.store.record(w1).state == JobState.running
+    assert r.w.kube.deleted == []
+    s = r.tick(T0 + timedelta(seconds=230))  # the next decision cancels the live fence holder
+    rec = r.w.store.record(w1)
+    assert rec.state == JobState.cancelled and rec.end_reason == "worker stopped by its workload"
+    assert r.w.kube.deleted == [name] and s.stopped == [w1] and s.finished == [w1]
+    assert rec.active_job == name  # its pods linger: not released, so not gone
+    r.tick(T0 + timedelta(seconds=260))
+    assert r.item("g1/p0")["fenced"] and r.workers() == [w1]
+    # its wrapper writes the stopped segment's record, and its pods end
+    record_segment(r.w.store, w1, 1, "paused", started=T0, ended=T0 + timedelta(seconds=270))
+    r.w.kube.drop_pods(name)
+    r.tick(T0 + timedelta(seconds=290))  # the release is confirmed: the worker job is gone
+    assert r.w.store.record(w1).active_job is None
+    r.tick(T0 + timedelta(seconds=320))  # the pass sees it gone: the fence clears
+    assert not r.item("g1/p0")["fenced"]
+    s = r.tick(T0 + timedelta(seconds=350))
+    [w2] = set(r.workers()) - {w1}
+    assert s.started == [w2]
+    assert r.svc.claim(WID, w2, wait_s=0)["item"]["key"] == "g1/p0"
+
+
+def test_a_cancelled_workloads_started_workers_are_stopped_after_its_grace(
+        tmp_path: Path) -> None:
+    """A cancelled workload's running items may still complete: its started workers run on
+    for CANCEL_RUNNING_AFTER_S, then are stopped by it like any cancel."""
+    r = rig(tmp_path, max_workers=2)
+    r.tick(T0)
+    workers = sorted(r.workers())
+    for jid in workers:
+        r.w.kube.set_phase(seg(jid), "running")
+    r.svc.cancel(WID)  # at T0
+    r.tick(T0 + timedelta(seconds=CANCEL_RUNNING_AFTER_S - 30))
+    assert all(r.w.store.record(j).state == JobState.running for j in workers)
+    assert r.w.kube.deleted == []
+    s = r.tick(T0 + timedelta(seconds=CANCEL_RUNNING_AFTER_S + 30))
+    for jid in workers:
+        rec = r.w.store.record(jid)
+        assert rec.state == JobState.cancelled, rec
+        assert rec.end_reason == "worker stopped by its workload"
+    assert sorted(s.stopped) == workers
+    assert sorted(r.w.kube.deleted) == sorted(seg(j) for j in workers)
+
+
+def test_a_result_committed_before_the_pod_was_lost_is_accepted_at_expiry(
+        tmp_path: Path) -> None:
+    """Review focus 1: the worker committed its result, then its pod was lost before the ack.
+    At lease expiry the result verifies and is accepted -- no attempt 2 -- and the group stays
+    fenced until the worker job's release is confirmed; then it frees for the next item."""
+    r = rig(tmp_path, groups={"g1": 2}, max_workers=1)
+    r.tick(T0)
+    [w1] = r.workers()
+    name = seg(w1)
+    r.w.kube.set_phase(name, "running")
+    got = r.svc.claim(WID, w1, wait_s=0)["item"]
+    assert got["key"] == "g1/p0"
+    sums = commit(r.root, got, {"r.txt": b"done"})
+    r.w.kube.set_phase(name, "failed")  # the pod is lost before its complete
+    r.w.kube.fail_delete(name, 503)  # and its delete gets no answer for a while
+    r.tick(T0 + timedelta(seconds=60))  # a lease is not expired in 60 s
+    assert r.item("g1/p0")["state"] == "running"
+    r.tick(T0 + timedelta(seconds=200))  # past the lease TTL and the record's grace
+    it = r.item("g1/p0")
+    assert it["state"] == "succeeded" and it["accepted_attempt"] == 1 and it["fenced"]
+    assert [(a["n"], a["outcome"]) for a in it["history"]] == [(1, "accepted")]
+    assert it["history"][0]["checksums"] == sums
+    rec = r.w.store.record(w1)
+    assert rec.state == JobState.failed and rec.end_reason == "pod lost: failed"
+    assert rec.active_job == name  # its delete got no answer: not released, so not gone
+    r.tick(T0 + timedelta(seconds=230))
+    assert r.item("g1/p0")["fenced"] and r.workers() == [w1]  # held while its pods may live
+    del r.w.kube.delete_errors[name]
+    r.tick(T0 + timedelta(seconds=260))  # the release is confirmed: the worker job is gone
+    assert r.w.store.record(w1).active_job is None
+    r.tick(T0 + timedelta(seconds=290))  # the pass sees it gone: the fence clears
+    it = r.item("g1/p0")
+    assert not it["fenced"] and it["state"] == "succeeded" and it["attempts"] == 1
+    s = r.tick(T0 + timedelta(seconds=320))
+    [w2] = set(r.workers()) - {w1}
+    assert s.started == [w2]
+    assert r.svc.claim(WID, w2, wait_s=0)["item"]["key"] == "g1/p1"  # never g1/p0 again
+
+
+def test_segment_job_refuses_worker_env_on_a_spec_without_a_workload() -> None:
+    """The backup check in segment_job, for a spec built around the model's validator
+    (model_copy): a worker's env names only on a worker's spec, as the model holds."""
+    close = datetime(2026, 12, 8, 8, 0, tzinfo=UTC)
+    base = make_spec()
+    stray = base.model_copy(update={"env": {"LAB_WORKER_ID": base.job_id}})
+    with pytest.raises(ValueError, match="LAB_WORKER_ID"):
+        segment_job(stray, 1, 3600, close, None, SETTINGS)
+    worker = stray.model_copy(update={"workload_id": WID})
+    env = env_of(segment_job(worker, 1, 3600, close, None, SETTINGS))
+    assert env["LAB_WORKER_ID"] == base.job_id
+    other = base.model_copy(update={"env": {"LAB_JOB_ID": "x"}})  # never a spec's, worker or not
+    with pytest.raises(ValueError, match="LAB_JOB_ID"):
+        segment_job(other.model_copy(update={"workload_id": WID}), 1, 3600, close, None,
+                    SETTINGS)

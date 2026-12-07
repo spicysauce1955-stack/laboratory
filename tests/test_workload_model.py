@@ -184,7 +184,7 @@ def test_status_view_counts_and_progress() -> None:
     assert v["items"] == {"accepted": 1, "queued": 1, "running": 0, "succeeded": 0,
                           "failed": 0, "cancelled": 0}
     assert v["progress"] == "working" and v["intake"] == "open" and v["phase"] == "open"
-    assert v["workers"] == {"limit": 2, "running": 0} and v["last_event_seq"] == 2
+    assert v["workers"] == {"limit": 2, "running": 0, "starting": 0} and v["last_event_seq"] == 2
     m = manifest_view(st)
     assert m["complete"] is False and m["items"][0]["params"] == {"k": 1}
 
