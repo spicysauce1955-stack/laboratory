@@ -132,7 +132,7 @@ class Ledger:
         for n, line in enumerate(lines, start=1):
             try:
                 ev = Event.model_validate_json(line)
-            except (ValueError, ValidationError) as e:
+            except Exception as e:  # noqa: BLE001 -- never escape raw: the controller must start
                 raise LedgerError(f"ledger.jsonl line {n} is unreadable") from e
             if ev.format > FORMAT:
                 raise LedgerError(f"written by a newer lab (format {ev.format})")
@@ -155,9 +155,10 @@ class Ledger:
             pass  # a snapshot is only a cache
         if state is None:
             state = WorkloadState(spec=spec)
-        try:
-            for ev in self.read_events(after_seq=state.last_seq):
+        for ev in self.read_events(after_seq=state.last_seq):
+            try:
                 apply(state, ev)
-        except ValueError as e:
-            raise LedgerError(f"ledger.jsonl cannot be replayed: {e}") from e
+            except Exception as e:  # noqa: BLE001 -- any fold failure: valid JSON, bad event (I-1)
+                raise LedgerError(f"ledger.jsonl event {ev.seq} cannot be replayed: "
+                                  f"{type(e).__name__}: {e}") from e
         return state

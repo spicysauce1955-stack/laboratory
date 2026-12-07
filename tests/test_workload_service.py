@@ -231,3 +231,65 @@ def test_slow_upload_cannot_replace_a_created_workloads_code(tmp_path: Path) -> 
     wdir = tmp_path / "workloads" / WID
     assert (wdir / "code.tar.gz").read_bytes() == b"created-with"
     assert not [p for p in wdir.iterdir() if p.name.endswith(".tmp")]
+
+
+@pytest.mark.parametrize("mangle", ["no_receipt", "items_not_a_list"])
+def test_a_malformed_event_breaks_only_its_workload(tmp_path: Path, mangle: str) -> None:
+    """I-1: an event that is valid JSON but not a valid event must not stop load_all (and with
+    it the controller): that workload is broken, every other one loads."""
+    import json
+
+    s = started(tmp_path)
+    s.put_bundle(WID2, [b"b"])
+    s.create(spec(workload_id=WID2))
+    s.append(WID, req("a0", ["g0"]), client_digest=None)
+    s.append(WID2, req("a0", ["g0"]), client_digest=None)
+    led = tmp_path / "workloads" / WID2 / "ledger.jsonl"
+    rows = [json.loads(x) for x in led.read_text().splitlines()]
+    if mangle == "no_receipt":
+        del rows[1]["data"]["receipt"]
+    else:
+        rows[1]["data"]["items"] = 5
+    led.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    s2 = make(tmp_path)
+    s2.load_all()
+    assert s2.status(WID)["items"]["accepted"] == 1
+    assert "event 2" in s2.broken[WID2]
+    assert code(lambda: s2.status(WID2)) == 503
+
+
+def test_load_all_survives_an_unlistable_directory(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str]) -> None:
+    started(tmp_path)
+
+    def boom(self: Path) -> Any:
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(Path, "iterdir", boom)
+    s2 = make(tmp_path)
+    s2.load_all()  # never raises: the controller must still start
+    assert s2.list_workloads() == []
+    err = capsys.readouterr()
+    assert err.out == "" and "Permission denied" in err.err
+
+
+def test_load_all_survives_any_exception_from_one_workload(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    s = started(tmp_path)
+    s.put_bundle(WID2, [b"b"])
+    s.create(spec(workload_id=WID2))
+    from lab.openshift.workload.ledger import Ledger
+
+    real = Ledger.load
+
+    def flaky(self: Ledger) -> Any:
+        if self.wdir.name == WID2:
+            raise RuntimeError("something unforeseen")
+        return real(self)
+
+    monkeypatch.setattr(Ledger, "load", flaky)
+    s2 = make(tmp_path)
+    s2.load_all()
+    assert s2.status(WID)["workload_id"] == WID
+    assert "something unforeseen" in s2.broken[WID2]

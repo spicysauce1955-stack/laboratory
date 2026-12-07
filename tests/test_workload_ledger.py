@@ -255,3 +255,24 @@ def test_zero_byte_write_raises_instead_of_spinning(tmp_path: Path,
         led.append(evs[1])
     monkeypatch.undo()
     assert led.read_events() == evs[:1]
+
+
+@pytest.mark.parametrize("mangle", ["no_receipt", "items_not_a_list", "data_not_a_dict"])
+def test_a_malformed_but_valid_json_event_is_a_ledger_error(tmp_path: Path, mangle: str) -> None:
+    """Valid JSON that is not a valid event (a KeyError / TypeError in the fold) must surface as
+    LedgerError naming the event, never escape as a raw exception (I-1)."""
+    import json
+
+    led = new_ledger(tmp_path)
+    for ev in make_events(3):
+        led.append(ev)
+    rows = [json.loads(x) for x in led.events_path.read_text().splitlines()]
+    if mangle == "no_receipt":
+        del rows[1]["data"]["receipt"]
+    elif mangle == "items_not_a_list":
+        rows[1]["data"]["items"] = 5
+    else:
+        rows[1]["data"] = {"receipt": 5}
+    led.events_path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    with pytest.raises(LedgerError, match="event 2"):
+        led.load()

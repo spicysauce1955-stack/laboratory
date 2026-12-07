@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+import sys
 import tempfile
 import threading
 from collections.abc import Callable, Iterable
@@ -62,17 +63,30 @@ class WorkloadService:
     # -- loading ---------------------------------------------------------------------------
 
     def load_all(self) -> None:
-        if not self.dir.is_dir():
+        """Load every workload on the volume. Never raises: this runs before the controller's
+        server exists, and an exception here would take every OpenShift job in the namespace
+        down with it (I-1). A workload that cannot be loaded, for any reason, is ``broken``; a
+        directory that cannot be listed loads nothing and says so on stderr."""
+        try:
+            if not self.dir.is_dir():
+                return
+            wdirs = sorted(self.dir.iterdir())
+        except Exception as e:  # noqa: BLE001 -- the controller must still start
+            sys.stderr.write(f"lab-controller workloads: cannot list {self.dir}: "
+                             f"{type(e).__name__}: {e}; no workload is served\n")
             return
-        for wdir in sorted(self.dir.iterdir()):
-            if not wdir.is_dir() or not (wdir / "workload.json").exists():
-                continue  # an upload in progress, or an orphan
+        for wdir in wdirs:
             wid = wdir.name
             try:
+                if not wdir.is_dir() or not (wdir / "workload.json").exists():
+                    continue  # an upload in progress, or an orphan
                 ledger = Ledger(wdir)
                 state = ledger.load()
-            except (LedgerError, OSError) as e:
+            except LedgerError as e:
                 self.broken[wid] = str(e)
+                continue
+            except Exception as e:  # noqa: BLE001 -- one workload never stops the others
+                self.broken[wid] = f"{type(e).__name__}: {e}"
                 continue
             with self._reg:
                 self._entries[wid] = _Entry(ledger, state)
