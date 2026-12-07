@@ -38,7 +38,7 @@ import sys
 import tarfile
 import tempfile
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path, PurePosixPath
 from typing import Any, NamedTuple
@@ -66,6 +66,7 @@ from lab.openshift.client import (
     ControllerUnavailable,
     JobTarget,
     OcpAuthError,
+    OcpContextError,
     without_login_hint,
 )
 from lab.store import TERMINAL_STATES, JobStore
@@ -109,6 +110,9 @@ REFETCH_MAX_BYTES = 200 << 20
 #: inside its allowance, then otherwise (Task 18 #5; :func:`_recheck_due`).
 _RECHECK_PENDING_S = 60.0
 _RECHECK_SETTLED_S = 600.0
+#: After a records listing failed, or found a controller too old to answer one, its cluster's
+#: jobs are read one by one, and the listing is not asked again for this long (s).
+_LISTING_QUIET_S = 60.0
 
 _TERMINAL = TERMINAL_STATES
 
@@ -289,6 +293,9 @@ class OpenShiftBackend:
         self._said_defaults = False  # the GPU pod defaults are named once per backend (a sweep)
         self._refresh_quiet_until = 0.0  # monotonic: no release refresh before (_REFRESH_QUIET_S)
         self._warned: dict[tuple[str, str], float] = {}
+        # Per cluster: no records listing (bulk_records) before this (monotonic): it just failed,
+        # or the controller is too old to answer one.
+        self._listing_quiet_until: dict[JobTarget | None, float] = {}
         # Jobs whose latest status read found the controller unavailable: `lab status` does not
         # ask it again for the decoration (remote_last_log_line) in the same call.
         self._unavailable: set[str] = set()
@@ -527,12 +534,15 @@ class OpenShiftBackend:
     def _say(self, job_id: str, kind: str, text: str) -> None:
         """One stderr line, at most once per 10 minutes per (job, kind) for this backend: a long
         ``lab wait`` polls every few seconds, and the same complaint every poll is noise."""
+        self._say_line((job_id, kind), f"[lab] {job_id}: {text}")
+
+    def _say_line(self, key: tuple[str, str], line: str) -> None:
         t = time.monotonic()
-        last = self._warned.get((job_id, kind))
+        last = self._warned.get(key)
         if last is not None and t - last < _WARN_EVERY_S:
             return
-        self._warned[(job_id, kind)] = t
-        print(f"[lab] {job_id}: {text}", file=sys.stderr)  # stdout carries only JSON
+        self._warned[key] = t
+        print(line, file=sys.stderr)  # stdout carries only JSON
 
     def _runtime(self, m: JobManifest, rec: dict[str, Any]) -> OpenShiftRuntime:
         base = m.openshift or OpenShiftRuntime(namespace=self._namespace_hint())
@@ -556,11 +566,21 @@ class OpenShiftBackend:
         return (os.environ.get("LAB_OCP_NAMESPACE") or "").strip()
 
     def status(self, job_id: str) -> JobState:
+        return self._status(job_id, None)
+
+    def status_from(self, job_id: str, record: dict[str, Any]) -> JobState:
+        """:meth:`status` with the controller's record of ``job_id`` already read -- taken from
+        a :meth:`bulk_records` listing (S-4). Everything after the read is the same code."""
+        return self._status(job_id, record)
+
+    def _status(self, job_id: str, record: dict[str, Any] | None) -> JobState:
         m = self.store.read_manifest(job_id)
         self._unavailable.discard(job_id)
         if m.status in _TERMINAL:
             self._settle_terminal(m)
             return m.status
+        if record is not None:
+            return self._apply(m, record)
         try:
             rec: dict[str, Any] = self._with_client(lambda c: c.record(job_id), job_id)
         except ControllerUnavailable as exc:
@@ -577,6 +597,15 @@ class OpenShiftBackend:
                       f"({exc}) — a different namespace than at submit, or a wiped volume?; "
                       f"showing the last recorded state ({m.status.value})")
             return m.status
+        return self._apply(m, rec)
+
+    def _apply(self, m: JobManifest, rec: dict[str, Any]) -> JobState:
+        """What a status read makes of the controller's record ``rec`` of ``m`` (a job not
+        terminal here): its runtime facts and state into the manifest, the F16 warning, and --
+        for a terminal record -- the finish (outputs first, then the terminal status). The same
+        whether ``rec`` was read on its own (:meth:`status`) or taken from a listing
+        (:meth:`status_from`)."""
+        job_id = m.job_id
         runtime = self._runtime(m, rec)
         started = m.started_at or _dt(rec.get("started_at"))
         try:
@@ -599,6 +628,74 @@ class OpenShiftBackend:
         # Finished: the controller's trouble is no longer this job's news.
         return self._finish(m, rec, state, runtime.model_copy(update={"controller_problem": None}),
                             started)
+
+    def bulk_records(self, manifests: Sequence[JobManifest]) -> dict[str, dict[str, Any]]:
+        """S-4: the controller's records of ``manifests`` (jobs not terminal here) from one
+        ``list_jobs`` per cluster that carries every job's record (``records=1``) -- each
+        exactly what that job's own read returns -- for ``lab wait`` to apply through
+        :meth:`status_from`, job by job, where it would have called :meth:`status`. A refresh
+        over N jobs was N record reads, one port-forward each (252 s at 300 jobs). Jobs are
+        grouped by the cluster they were submitted to (I3), each group listed through that
+        cluster's client.
+
+        A job left out is read on its own by :meth:`status`, as before:
+
+        * a job of a cluster with a single job to read (a listing carries every job on the
+          volume: one request either way, the job's own a smaller one);
+        * a job missing from the listing;
+        * every job of a cluster whose listing failed, or whose controller is older than
+          ``records=1`` (its rows carry no records). That is said once per 10 minutes and the
+          cluster is not listed again for :data:`_LISTING_QUIET_S`. An auth or kubeconfig
+          error is left to the jobs' own reads to say (once per job, as before) and does not
+          pause the listing: the next refresh, after an ``oc login``, lists again.
+
+        Never raises, and writes nothing."""
+        groups: dict[JobTarget | None, list[JobManifest]] = {}
+        for m in manifests:
+            if m.openshift is not None and m.status not in _TERMINAL:
+                groups.setdefault(self._target(m), []).append(m)
+        out: dict[str, dict[str, Any]] = {}
+        for target, ms in groups.items():
+            if len(ms) < 2:
+                continue
+            records = self._listed_records(target, ms[0].job_id)
+            if records is not None:
+                out.update((m.job_id, records[m.job_id]) for m in ms if m.job_id in records)
+        return out
+
+    def _listed_records(self, target: JobTarget | None,
+                        job_id: str) -> dict[str, dict[str, Any]] | None:
+        """``{job_id: record}`` from one records listing of the controller ``job_id`` was
+        submitted to (``target``), or ``None`` (see :meth:`bulk_records`)."""
+        if time.monotonic() < self._listing_quiet_until.get(target, 0.0):
+            return None
+        where = f" of context {target.context!r}" if target is not None else ""
+        try:
+            raw: Any = self._with_client(lambda c: c.list_jobs(records=True), job_id)
+            if not isinstance(raw, list):
+                raise ControllerError(None, "listing the volume's jobs: the reply is not a list")
+        except (OcpAuthError, OcpContextError):
+            return None  # each job's own read says it, as it always did
+        except Exception as exc:  # noqa: BLE001 — every job is read on its own
+            reason = str(exc) if isinstance(exc, LabError) else f"{type(exc).__name__}: {exc}"
+            self._listing_failed(target, f"[lab] the OpenShift controller{where} could not list "
+                                         f"its jobs ({reason}); reading each job on its own")
+            return None
+        records = {r["job_id"]: r["record"] for r in raw
+                   if isinstance(r, dict) and isinstance(r.get("job_id"), str)
+                   and isinstance(r.get("record"), dict)
+                   and r["record"].get("job_id") == r["job_id"]}
+        if raw and not records:
+            self._listing_failed(target, f"[lab] the OpenShift controller{where} is older than "
+                                         "this lab: its job listing carries no records -- re-run "
+                                         "`lab openshift setup` to update it; reading each job "
+                                         "on its own meanwhile")
+            return None
+        return records
+
+    def _listing_failed(self, target: JobTarget | None, line: str) -> None:
+        self._listing_quiet_until[target] = time.monotonic() + _LISTING_QUIET_S
+        self._say_line(("<listing>", repr(target)), line)
 
     def _finish(
         self,

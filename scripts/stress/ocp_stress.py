@@ -42,7 +42,9 @@ Safety, in the order it applies:
 * **Samples are stamped on the cluster's clock**: each scenario first measures this machine's
   clock against the cluster's, from the controller's pod (preflight reports it too), records the
   skew and applies it -- a laptop off by more than P1's 10 s at-close window cannot fail P1. A
-  skew it cannot measure to within that window is a refusal.
+  skew it cannot measure to within that window is a refusal. Actions (waiting for a window's open
+  or close, a drill's target, the chaos plan) are timed on the cluster's clock too, and a skew
+  over ``MAX_SKEW_S`` is a refusal: fix the clock (NTP), the runner does not work around it.
 * **No Secret or token is read, printed or written.** The controller is asked only for
   ``/healthz`` (no token) and for its volume's job records, both from inside its pod
   (``kubectl exec``); ``lab`` reads its own token as it always does.
@@ -91,8 +93,13 @@ CONTROLLER = "deploy/lab-controller"
 SCHEDULE_CM = "lab-schedule"
 GPU = "nvidia.com/gpu"
 TERMINAL = frozenset({"succeeded", "failed", "cancelled", "timed_out", "preempted"})
+RECORDS_SETTLE_S = 90.0  # three controller ticks: `lab cancel` reaches the records on the next tick.
+RECORDS_SETTLE_POLL_S = 5.0
 JOB_ID = re.compile(r"[0-9]{8}-[0-9]{6}-[0-9a-f]{6}")
 HEALTH_FIELDS = ("last_tick_duration_s", "max_tick_duration_s", "peak_rss_bytes")
+# S-5: additive; an older controller lacks them, so they are sampled but never required.
+BUDGET_FIELDS = ("last_tick_workspace_s", "last_tick_release_wait_s")
+NET_MAX_FIELD = "max_tick_net_s"
 SANDBOX_CAPS = "H100=1"  # `window set` needs a cap; the sandbox's CPU jobs are uncapped
 PROJECT_META = ".stress-project.json"
 
@@ -675,26 +682,48 @@ def unplanned_restarts(samples: list[dict[str, Any]], planned: int) -> dict[str,
             "unplanned": max(0, replaced - planned) + container}
 
 
+def _budget_s(h: dict[str, Any]) -> float:
+    """What a sample's last tick spent in the two bounded budgets (workspace removal, first-
+    release waits); a missing field counts 0, so an older controller is judged gross."""
+    return sum(float(h[k]) for k in BUDGET_FIELDS if isinstance(h.get(k), (int, float)))
+
+
+def _number(h: dict[str, Any], key: str) -> bool:
+    return isinstance(h.get(key), (int, float))
+
+
 def p5_criterion(health: list[dict[str, Any]], pods: list[dict[str, Any]],
                  planned: int) -> dict[str, Any]:
-    """P5: tick p95/max over the health samples taken (the controller's own max counts when it
-    moved inside the span: it resets on a restart), peak RSS, restarts we did not cause."""
-    durs = [float(h["last_tick_duration_s"]) for h in health
-            if isinstance(h.get("last_tick_duration_s"), (int, float))]
-    maxes = [float(h["max_tick_duration_s"]) for h in health
-             if isinstance(h.get("max_tick_duration_s"), (int, float))]
-    moved = [m for prev, m in zip(maxes, maxes[1:]) if m != prev]
-    rss = [int(h["peak_rss_bytes"]) for h in health
-           if isinstance(h.get("peak_rss_bytes"), (int, float))]
-    p95, top = percentile(durs, 95), max(durs + moved, default=None)
+    """P5: tick p95/max over the health samples taken, each net of the bounded workspace and
+    release-wait budgets (S-5), peak RSS, restarts we did not cause. The controller's own max
+    (it resets on a restart) counts when it moved inside the span: its ``max_tick_net_s`` when it
+    reports one, else -- an older controller -- its gross ``max_tick_duration_s``, as before.
+    A key present as ``None`` is as absent."""
+    rows = [h for h in health if _number(h, "last_tick_duration_s")]
+    gross = [float(h["last_tick_duration_s"]) for h in rows]
+    durs = [max(0.0, float(h["last_tick_duration_s"]) - _budget_s(h)) for h in rows]
+    gmaxes = [(h, float(h["max_tick_duration_s"])) for h in health
+              if _number(h, "max_tick_duration_s")]
+    nmaxes = [float(h[NET_MAX_FIELD]) for h in health if _number(h, NET_MAX_FIELD)]
+    # a sample from a controller that reports a net max is judged on that, never on the gross
+    moved_gross = [m for (_, prev), (h, m) in zip(gmaxes, gmaxes[1:])
+                   if m != prev and not _number(h, NET_MAX_FIELD)]
+    moved_net = [m for prev, m in zip(nmaxes, nmaxes[1:]) if m != prev]
+    rss = [int(h["peak_rss_bytes"]) for h in health if _number(h, "peak_rss_bytes")]
+    p95 = percentile(durs, 95)
+    top = max(durs + moved_net + moved_gross, default=None)
     restarts = unplanned_restarts(pods, planned)
     ok = (p95 is not None and p95 <= P5_P95_S and top is not None and top <= P5_MAX_S
           and bool(rss) and max(rss) <= P5_RSS_BYTES and restarts["unplanned"] == 0)
     return criterion("P5", ok, {
         "health_samples": len(health), "tick_p95_s": p95, "tick_max_s": top,
+        "tick_gross_p95_s": percentile(gross, 95), "tick_gross_max_s": max(gross, default=None),
+        "controller_max_tick_net_s": max(nmaxes, default=None),
+        "controller_max_tick_gross_s": max((m for _, m in gmaxes), default=None),
         "peak_rss_mib": round(max(rss) / 2**20, 1) if rss else None, "restarts": restarts},
-        {"tick_p95_s": P5_P95_S, "tick_max_s": P5_MAX_S, "peak_rss_mib": P5_RSS_BYTES >> 20,
-         "unplanned_restarts": 0})
+        {"tick_p95_s": P5_P95_S, "tick_max_s": P5_MAX_S,
+         "tick_basis": "net of the bounded workspace and release-wait budgets",
+         "peak_rss_mib": P5_RSS_BYTES >> 20, "unplanned_restarts": 0})
 
 
 def p6_criterion(lat: dict[str, list[tuple[float, bool]]], jobs: int) -> dict[str, Any]:
@@ -1076,7 +1105,7 @@ class Ctx:
         self.sink.write("health", t=t.isoformat(), status=h.get("status"), ok=body.get("ok"),
                         lab_version=body.get("lab_version"),
                         consecutive_failed_ticks=body.get("consecutive_failed_ticks"),
-                        **{k: body.get(k) for k in HEALTH_FIELDS})
+                        **{k: body.get(k) for k in HEALTH_FIELDS + BUDGET_FIELDS + (NET_MAX_FIELD,)})
 
     # -- output
     def outages(self) -> list[tuple[datetime, datetime]]:
@@ -1428,6 +1457,11 @@ def measure_skew(cx: Ctx) -> dict[str, float]:
     return best
 
 
+#: A skew beyond this is a refusal: the controller acts on its own clock, and a runner this far off
+#: is not worth correcting for -- whichever clock is wrong should be fixed.
+MAX_SKEW_S = 30.0
+
+
 def apply_skew(cx: Ctx) -> dict[str, float]:
     """At the start of every scenario: measure the skew, record it, and stamp every sample on the
     cluster's clock from then on (m-5.5: a laptop more than AT_CLOSE_WITHIN_S fast left P1 no
@@ -1439,6 +1473,10 @@ def apply_skew(cx: Ctx) -> dict[str, float]:
     if m["uncertainty_s"] > AT_CLOSE_WITHIN_S:
         raise Refused(f"reading the cluster's clock took {m['rtt_s']:g} s: the skew is not known "
                       f"to within P1's {AT_CLOSE_WITHIN_S:g} s at-close window")
+    if abs(m["skew_s"]) > MAX_SKEW_S:
+        raise Refused(f"the cluster's clock is {m['skew_s']:+.1f} s from this machine's (more than "
+                      f"{MAX_SKEW_S:g} s): fix the laptop's or the cluster's clock (NTP) -- the "
+                      "runner does not work around a clock that far off")
     cx.skew_s = m["skew_s"]
     cx.notes["clock_skew"] = {**m, "applied": "samples are stamped on the cluster's clock"}
     say(f"clock: the cluster is {m['skew_s']:+.1f} s from this machine (+-"
@@ -1480,9 +1518,32 @@ def wait_jobs(cx: Ctx, ids: Sequence[str], timeout_s: float) -> dict[str, str]:
     return {str(j.get("job_id")): str(j.get("state")) for j in rows or []}
 
 
+def settle_final_records(cx: Ctx) -> None:
+    """Read the controller's records until every job of this run that has one shows a terminal
+    state: ``lab cancel`` marks lab's manifest at once, the controller its own record on its next
+    tick. Bounded by RECORDS_SETTLE_S of the runner's (laptop) clock; the last good read is kept."""
+    t0 = cx.now()
+    final: dict[str, dict[str, Any]] = {}
+    settled = False
+    while True:
+        try:
+            final = {j: r for j, r in cx.records().items() if j in cx.jobs}
+            settled = all(r.get("state") in TERMINAL for r in final.values())
+        except (ClusterError, ValueError, IndexError):
+            settled = False
+        waited = (cx.now() - t0).total_seconds()
+        if settled or waited >= RECORDS_SETTLE_S:
+            break
+        cx.sleep(min(RECORDS_SETTLE_POLL_S, RECORDS_SETTLE_S - waited))
+    cx.final_records = final
+    cx.notes["final_records_settle"] = {
+        "waited_s": round((cx.now() - t0).total_seconds(), 1), "settled": settled}
+
+
 def cleanup(cx: Ctx, *, quick: bool) -> None:
     """Cancel this run's live jobs; unless interrupted, wait for every job's terminal read, keep
-    the controller's final records (P4) and gc what was fetched."""
+    the controller's final records (P4) once it has settled them (bounded) and gc what was
+    fetched."""
     ids = list(cx.jobs)
     orphans = sorted(cx.created_since_start() - set(ids))  # submits we never heard back from
     if not ids and not orphans:
@@ -1504,10 +1565,7 @@ def cleanup(cx: Ctx, *, quick: bool) -> None:
     if quick:
         return
     cx.final_states = wait_jobs(cx, ids, CLEANUP_WAIT_S)
-    try:
-        cx.final_records = {j: r for j, r in cx.records().items() if j in cx.jobs}
-    except (ClusterError, ValueError, IndexError):
-        cx.final_records = {}
+    settle_final_records(cx)
     r, data = cx.lab("openshift", "gc", "--yes", timeout=1800)
     cx.notes["gc"] = ({k: len(data.get(k) or []) for k in
                        ("deleted", "unfetched", "failed", "other_projects", "unattributed")}
@@ -1560,10 +1618,10 @@ def session(cx: Ctx, *, manage: bool) -> Iterator[None]:
 
 
 def sleep_until(cx: Ctx, t: datetime, what: str) -> None:
-    left = (t - cx.now()).total_seconds()
+    left = (t - cx.cluster_now()).total_seconds()
     if left > 60:
         say(f"waiting {left / 60:.1f} min for {what} ({t.isoformat(timespec='seconds')})")
-    while (left := (t - cx.now()).total_seconds()) > 0:
+    while (left := (t - cx.cluster_now()).total_seconds()) > 0:
         cx.sleep(min(left, 15.0))
 
 
@@ -1576,7 +1634,7 @@ def set_window(cx: Ctx, ranges: list[tuple[datetime, datetime]] | None, grace_s:
     if not cx.args.manage_schedule:
         raise Refused("the schedule is touched only with --manage-schedule")
     if not ranges:
-        t = cx.now() + timedelta(hours=12)
+        t = cx.cluster_now() + timedelta(hours=12)
         ranges = [(t, t + timedelta(hours=1))]
     text = ", ".join(f"{a.astimezone(UTC):%H:%M}-{b.astimezone(UTC):%H:%M}" for a, b in ranges)
     r, _ = cx.lab("openshift", "window", "set", text, "--tz", "UTC", "--gpus", SANDBOX_CAPS,
@@ -1624,7 +1682,7 @@ def wait_open(cx: Ctx, need: timedelta) -> Window:
     for _ in range(4):
         w = show_window(cx)
         slice_ = need + timedelta(seconds=w.grace_s + 600)
-        if w.open_now and w.next_close and w.next_close - cx.now() >= slice_:
+        if w.open_now and w.next_close and w.next_close - cx.cluster_now() >= slice_:
             return w
         if w.next_open is None:
             break
@@ -1638,7 +1696,7 @@ def drill_target(cx: Ctx, lead: timedelta) -> tuple[Window, datetime]:
         w = show_window(cx)
         if w.next_close is None:
             break
-        if w.next_close - lead >= cx.now():
+        if w.next_close - lead >= cx.cluster_now():
             return w, w.next_close - lead
         if w.next_open is None:
             break
@@ -1807,11 +1865,12 @@ def preflight(cx: Ctx) -> int:
         say(f"the controller is not at HEAD: from {cx.project} run `LAB_OCP_CONTEXT="
             f"{cx.target.context} uv run --no-sync lab openshift setup --lab-wheel "
             f"wheels/{meta.get('wheel')}` (plus your usual --storage-class), then re-run")
-    window = (f"measured to within +-{AT_CLOSE_WITHIN_S:g} s (every scenario measures it again "
-              "and stamps its samples on the cluster's clock)")
+    window = (f"measured to within +-{AT_CLOSE_WITHIN_S:g} s and at most {MAX_SKEW_S:g} s off "
+              "(every scenario measures it again and stamps its samples on the cluster's clock)")
     try:
         m = measure_skew(cx)
-        crit.append(criterion("clock_skew", m["uncertainty_s"] <= AT_CLOSE_WITHIN_S, m, window))
+        crit.append(criterion("clock_skew", m["uncertainty_s"] <= AT_CLOSE_WITHIN_S
+                              and abs(m["skew_s"]) <= MAX_SKEW_S, m, window))
     except ClusterError as e:
         crit.append(criterion("clock_skew", False, str(e), window))
     args = ["doctor", "--cloud", "openshift", "--json"]
@@ -1866,7 +1925,7 @@ def s2_open_storm(cx: Ctx) -> int:
     with session(cx, manage=True):
         set_window(cx, None, S2_GRACE_S)
         res = submit_many(cx, [Sub("counter", counter_cmd(S2_COUNT_TO))] * S2_JOBS, parallel=8)
-        o1 = minute_ceil(cx.now() + timedelta(minutes=1))
+        o1 = minute_ceil(cx.cluster_now() + timedelta(minutes=1))
         c1 = o1 + timedelta(minutes=20)
         o2, c2 = c1 + timedelta(minutes=3), c1 + timedelta(minutes=16)
         cx.closes[:] = [(c1, S2_GRACE_S), (c2, S2_GRACE_S)]
@@ -1925,7 +1984,7 @@ def s3_chaos_soak(cx: Ctx) -> int:
     with session(cx, manage=True):
         set_window(cx, None, S3_GRACE_S)
         res = submit_many(cx, [Sub(k, S3_CMD[k], timeout="6h") for k in kinds], parallel=8)
-        start = minute_ceil(cx.now() + timedelta(minutes=1))
+        start = minute_ceil(cx.cluster_now() + timedelta(minutes=1))
         n = max(1, int(cx.args.soak_hours * 60 // S3_EVERY_MIN))
         wins = [(start + timedelta(minutes=S3_EVERY_MIN * k),
                  start + timedelta(minutes=S3_EVERY_MIN * k + S3_WINDOW_MIN)) for k in range(n)]
@@ -1934,8 +1993,8 @@ def s3_chaos_soak(cx: Ctx) -> int:
         set_window(cx, wins, S3_GRACE_S)
         plan = chaos_times(start, end, [c - timedelta(seconds=S3_GRACE_S) for _, c in wins], rng)
         cx.notes["chaos_plan"] = [t.isoformat() for t in plan]
-        while cx.now() < end:
-            due = [t for t in plan if t <= cx.now()]
+        while cx.cluster_now() < end:
+            due = [t for t in plan if t <= cx.cluster_now()]
             for t in due:
                 plan.remove(t)
                 delete_controller(cx)
@@ -1946,7 +2005,7 @@ def s3_chaos_soak(cx: Ctx) -> int:
                     break
             except (ClusterError, ValueError, IndexError):
                 pass  # the controller may be the pod we just deleted
-            cx.sleep(min(60.0, max(1.0, ((plan[0] if plan else end) - cx.now())
+            cx.sleep(min(60.0, max(1.0, ((plan[0] if plan else end) - cx.cluster_now())
                                    .total_seconds())))
         cx.notes["controller_deletions"] = cx.planned_restarts
     seen = [c for c in cx.closes if c[0] + timedelta(seconds=DENSE_AFTER_S) <= cx.cluster_now()]
@@ -1973,7 +2032,7 @@ def s4_laptop_concurrency(cx: Ctx) -> int:
     tunnel: dict[str, Any] = {"waits_running_at_delete": 0, "of": S4_WAITS,
                               "controller_pods_deleted": 0}
     with session(cx, manage=True):
-        o = cx.now().replace(second=0, microsecond=0) - timedelta(minutes=1)
+        o = cx.cluster_now().replace(second=0, microsecond=0) - timedelta(minutes=1)
         cx.closes[:] = [(o + timedelta(minutes=31), 120)]
         set_window(cx, [(o, o + timedelta(minutes=31))], 120)
         res = submit_many(cx, [Sub("counter", counter_cmd(30))] * S4_JOBS, parallel=S4_JOBS)
@@ -2082,8 +2141,8 @@ def drill_budget(name: str, grace_s: int, cap: int = 0,
 def setup_minutes(cx: Ctx) -> tuple[tuple[float, float], str]:
     """The (first, resumed) segment setup minutes a GPU drill's budget counts, and where they
     came from: --setup-min; else H2's measured cold and warm starts (DIR/h2-cold-start, rounded
-    up to 0.1 min; a CPU pod's, and from submit, so they include a controller tick); else the
-    planning SETUP_FIRST_MIN/SETUP_RESUME_MIN."""
+    up to 0.1 min; a CPU pod's, and from submit, so they include a controller tick; not a cold
+    number H2 itself marked ``cache: warm``); else the planning SETUP_FIRST_MIN/SETUP_RESUME_MIN."""
     if cx.args.setup_min is not None:
         first, resume = cx.args.setup_min
         return (float(first), float(resume)), "--setup-min"
@@ -2095,6 +2154,8 @@ def setup_minutes(cx: Ctx) -> tuple[tuple[float, float], str]:
         crit = {c.get("id"): c for c in json.loads(path.read_text()).get("criteria") or []}
         cold, warm = (float(crit[k]["measured"]["to_first_line_s"])
                       for k in ("H2-cold", "H2-warm"))
+        if crit["H2-cold"]["measured"].get("cache") == "warm":
+            cold = warm = math.nan  # not a cold start: it would understate every first segment
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         cold = warm = math.nan
     if not (math.isfinite(cold) and math.isfinite(warm) and cold > 0 and warm > 0):
@@ -2175,6 +2236,30 @@ def h1_ckpt(cx: Ctx) -> int:
 
 _BOOT = re.compile(r"gpu_train boot wall=([\d.]+)")
 _TORCH = re.compile(r"gpu_train torch imported in ([\d.]+) s")
+#: uv's own stderr, which the segment wrapper merges into the job's log (stderr=STDOUT, teed to
+#: logs.txt). A fetch of torch into the cache prints ``Downloading torch`` (progress) and/or
+#: ``Downloaded torch``; an install from a warm cache prints only ``Installed N package(s)``.
+#: ``Prepared N package(s)`` is no evidence either way (R37): the project's own path wheel is
+#: rebuilt at each HEAD, so it shows over a warm torch cache too.
+_UV_FETCHED = re.compile(r"Download(?:ing|ed) torch\b(?![-_.\w])")
+_UV_PREPARED = re.compile(r"Prepared \d+ packages?")
+_UV_INSTALLED = re.compile(r"Installed \d+ packages?")
+#: H2-cold's threshold: what ``cache`` means and which values pass.
+H2_COLD_THRESHOLD = ("reported, and from a cold uv cache (cache is not 'warm'; 'cold' only from "
+                     "torch's own fetch lines, 'Downloading torch'/'Downloaded torch'; 'unknown' "
+                     "-- a bare 'Prepared N packages', which the project's path wheel rebuilt at "
+                     "each HEAD prints too, or no uv lines -- passes)")
+
+
+def uv_cache_state(text: str) -> str:
+    """``cold`` if the log shows uv fetching torch itself into the cache; ``warm`` if it shows an
+    install and nothing prepared; else ``unknown`` -- a bare ``Prepared N packages`` (possibly
+    only the project's own wheel) or no uv lines."""
+    if _UV_FETCHED.search(text):
+        return "cold"
+    if _UV_PREPARED.search(text):
+        return "unknown"
+    return "warm" if _UV_INSTALLED.search(text) else "unknown"
 
 
 def h2_cold_start(cx: Ctx) -> int:
@@ -2188,18 +2273,26 @@ def h2_cold_start(cx: Ctx) -> int:
         for label in ("cold", "warm"):
             s = submit(cx, Sub("gpu_train_cpu", "uv run python experiments/gpu_train.py "
                                "device=cpu steps=1", memory="8", timeout="1h"))
-            ref = cx.now()
+            ref = cx.cluster_now()
             if s.job is None:
                 break
             wait_jobs(cx, [s.job], 3600)
             text = logs(cx, s.job)
             boot, imp = _BOOT.search(text), _TORCH.search(text)
             got[label] = {"to_first_line_s": round(float(boot[1]) - ref.timestamp(), 1)
-                          if boot else None, "torch_import_s": float(imp[1]) if imp else None}
+                          if boot else None, "torch_import_s": float(imp[1]) if imp else None,
+                          "cache": uv_cache_state(text)}
+    if (got.get("cold") or {}).get("cache") == "warm":
+        say("H2-cold is not a cold start: uv found torch already in the cache. Clear the lab "
+            "volume's uv cache (e.g. `uv cache clean` in the controller pod, whose UV_CACHE_DIR "
+            "is the volume's cache), then rerun h2-cold-start")
     cx.notes["reference"] = "submit accepted, window already open (includes a controller tick)"
-    return cx.finish([criterion(f"H2-{k}", (got.get(k) or {}).get("to_first_line_s") is not None,
-                                got.get(k), "reported (comes out of every window's useful time)")
-                      for k in ("cold", "warm")])
+    return cx.finish([
+        criterion("H2-cold", (got.get("cold") or {}).get("to_first_line_s") is not None
+                  and (got.get("cold") or {}).get("cache") != "warm", got.get("cold"),
+                  H2_COLD_THRESHOLD),
+        criterion("H2-warm", (got.get("warm") or {}).get("to_first_line_s") is not None,
+                  got.get("warm"), "reported (comes out of every window's useful time)")])
 
 
 #: Checkpoints every 60 s of training (and at the stop), never per N steps: an H100 does 200 steps
@@ -2255,6 +2348,20 @@ def h3_oldest_first(samples: list[dict[str, Any]], open2: datetime | None,
                      "GPUs")
 
 
+LAB_GPU_DEFAULT = "lab default (4 CPUs, 16Gi per GPU)"
+
+
+def gpu_pod_sizing(cx: Ctx, gpus: int) -> dict[str, Any]:
+    """``Sub`` kwargs sizing a GPU drill's pod: the per-GPU --gpu-cpus/--gpu-memory x ``gpus``,
+    or None for each flag not given (lab's own default). Records what was asked in the notes."""
+    per_cpu, per_mem = cx.args.gpu_cpus, cx.args.gpu_memory
+    cx.notes["gpu_pod_resources"] = (
+        {"cpus_per_gpu": per_cpu, "memory_gib_per_gpu": per_mem}
+        if per_cpu is not None or per_mem is not None else LAB_GPU_DEFAULT)
+    return {"cpus": None if per_cpu is None else per_cpu * gpus,
+            "memory": None if per_mem is None else str(per_mem * gpus)}
+
+
 def h3_close_drill(cx: Ctx) -> int:
     """H3: 2C one-GPU gpu_train jobs 45 min before a close. P2 every sample, P1 at the close,
     the oldest C paused with saved progress, and resumed first at >= the saved step next window."""
@@ -2279,7 +2386,7 @@ def h3_close_drill(cx: Ctx) -> int:
         for k in range(2 * c):  # one at a time: submit order is age
             t = b["timeout_min"]["oldest" if k < c else "younger"]
             submit(cx, Sub("gpu_train", GPU_TRAIN_CMD, accelerators=f"{model}:1",
-                           timeout=_minutes(t), expires=expires))
+                           timeout=_minutes(t), expires=expires, **gpu_pod_sizing(cx, 1)))
             if k == c - 1 and len(cx.jobs) < c:
                 raise ClusterError(f"only {len(cx.jobs)} of the oldest {c} jobs were accepted")
         oldest = list(cx.jobs)[:c]
@@ -2331,7 +2438,8 @@ def h4_ddp(cx: Ctx) -> int:
         sleep_until(cx, target, "grace + 12 min before the close")
         expires = drill_expires(cx, close)
         job = submit(cx, Sub("gpu_ddp", DDP_CMD, accelerators=f"{model}:2",
-                             timeout=_minutes(b["timeout_min"]["job"]), expires=expires)).job
+                             timeout=_minutes(b["timeout_min"]["job"]), expires=expires,
+                             **gpu_pod_sizing(cx, 2))).job
         sleep_until(cx, close + timedelta(seconds=90), "the close")
         open2 = show_window(cx).next_open
         if job and open2:
@@ -2452,7 +2560,8 @@ def h5_uncooperative(cx: Ctx) -> int:
         expires = drill_expires(cx, close)
         submit(cx, Sub("gpu_uncooperative", "uv run python experiments/gpu_train.py "
                        "uncooperative=1", accelerators=f"{model}:1",
-                       timeout=_minutes(b["timeout_min"]["job"]), expires=expires))
+                       timeout=_minutes(b["timeout_min"]["job"]), expires=expires,
+                       **gpu_pod_sizing(cx, 1)))
         sleep_until(cx, cutoff - timedelta(seconds=60), "close - grace - 60 s")
 
         def replicas_now() -> str:
@@ -2470,9 +2579,9 @@ def h5_uncooperative(cx: Ctx) -> int:
             r = cx.kubectl("scale", CONTROLLER, "--replicas=0")
             cx.sink.write("chaos", action="controller_scaled", replicas=0, rc=r.rc)
             down = {"scale_rc": r.rc, "confirmed_down_at": None, "cutoff": cutoff.isoformat()}
-            while r.rc == 0 and cx.now() < cutoff:
+            while r.rc == 0 and cx.cluster_now() < cutoff:
                 if read_replicas(cx) == "0" and controller_pods(cx) == 0:
-                    down["confirmed_down_at"] = cx.now().isoformat()
+                    down["confirmed_down_at"] = cx.cluster_now().isoformat()
                     break
                 cx.sleep(5)
             sleep_until(cx, close + timedelta(seconds=DENSE_AFTER_S), "the close")
@@ -2527,6 +2636,16 @@ def _setup_min(text: str) -> tuple[float, float]:
     return first, resume
 
 
+def _positive_int(text: str) -> int:
+    try:
+        n = int(text)
+    except ValueError:
+        n = 0
+    if n < 1:
+        raise argparse.ArgumentTypeError(f"{text!r}: want a plain integer >= 1 (GiB for memory)")
+    return n
+
+
 def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     p = argparse.ArgumentParser(prog="ocp_stress.py", description=__doc__.split("\n\n")[0])
     p.add_argument("--context", required=True, help="kubeconfig context (required; the "
@@ -2536,6 +2655,11 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
                    "scenario rewrite lab-schedule (backed up first, restored exactly)")
     p.add_argument("--gpu-model", help="drills: the GPU model (cap key), e.g. H100")
     p.add_argument("--cap", type=int, help="h3: the model's cap C in the schedule")
+    p.add_argument("--gpu-cpus", type=_positive_int, metavar="N", help="h3-h5 only: CPUs per "
+                   "GPU for the drills' pods (default: lab's own, 4 CPUs per GPU)")
+    p.add_argument("--gpu-memory", type=_positive_int, metavar="GIB", help="h3-h5 only: memory "
+                   "per GPU for the drills' pods, a plain integer number of GiB, e.g. 12 "
+                   "(default: lab's own, 16Gi per GPU)")
     p.add_argument("--ckpt-mb", type=int, help="h1: the researcher's checkpoint size in MiB")
     p.add_argument("--setup-min", type=_setup_min, metavar="FIRST,RESUME",
                    help="h3-h5: minutes a job's first and resumed segments hold a GPU before "

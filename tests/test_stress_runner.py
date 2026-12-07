@@ -1474,3 +1474,384 @@ def test_runs_in_the_same_second_keep_every_earlier_output(tmp_path: Path) -> No
     assert len(kept) == 3, kept
     firsts = [json.loads((tmp_path / n / "samples.jsonl").read_text())["k"] for n in kept]
     assert sorted(firsts) == [0, 1, 2], "every run's samples in a directory of its own"
+
+
+# ---------------------------------------------------------------- R27: actions on the cluster clock
+#
+# A window's open and close, a drill target, a pod's log line are instants the controller (and the
+# cluster) judge on *its* clock. An action that decided "is it time yet" on the laptop's acted
+# early or late by the skew -- H5 could scale the controller to 0 too early.
+
+
+def test_sleep_until_waits_on_the_cluster_clock(tmp_path: Path) -> None:
+    clock = Clock()
+    cx = make_cx(tmp_path, FakeWorld(clock), clock, "s1-queue-scale")
+    cx.skew_s = 20.0  # the cluster is 20 s ahead: a target 60 s ahead of the laptop is 40 s away
+    start = clock.now()
+    ocp_stress.sleep_until(cx, start + timedelta(seconds=60), "x")
+    assert (clock.now() - start).total_seconds() == pytest.approx(40.0, abs=0.1)
+
+
+def test_drill_target_decides_on_the_cluster_clock(tmp_path: Path) -> None:
+    """The close is 2 h away on the laptop's clock; the target (close - lead) is 10 s ahead of it,
+    so the laptop would take this window. The cluster, 20 s ahead, is already past the target:
+    the drill waits for the next window's close."""
+    clock = Clock()
+    w = drill_window({"H100": 1})
+    cx = make_cx(tmp_path, FakeWorld(clock, window=w), clock, "h5-uncooperative")
+    cx.skew_s = 20.0
+    win, target = ocp_stress.drill_target(cx, timedelta(hours=2) - timedelta(seconds=10))
+    assert win.next_close == w["close2"] and target < w["close2"]
+
+
+def test_wait_open_decides_on_the_cluster_clock(tmp_path: Path) -> None:
+    """Slice needed: 45 + 10 + 10 min = 65 min. 66 min remain on the laptop's clock, 64 on the
+    cluster's (6 min ahead here is beyond the real bound, but this tests the comparison only)."""
+    clock = Clock()
+    w = {**drill_window({"H100": 1}), "close": T0 + timedelta(minutes=66)}
+    cx = make_cx(tmp_path, FakeWorld(clock, window=w), clock, "h2-cold-start")
+    assert ocp_stress.wait_open(cx, timedelta(minutes=45)).next_close == w["close"]
+    clock2 = Clock()
+    cx2 = make_cx(tmp_path / "b", FakeWorld(clock2, window=w), clock2, "h2-cold-start")
+    cx2.skew_s = 120.0
+    with pytest.raises(ocp_stress.Refused):
+        ocp_stress.wait_open(cx2, timedelta(minutes=45))
+
+
+@pytest.mark.parametrize("skew", [31.0, -31.0])
+def test_a_skew_over_the_bound_is_a_refusal(skew: float, tmp_path: Path) -> None:
+    clock = Clock()
+    cx = make_cx(tmp_path, FakeWorld(clock, skew=skew), clock, "s1-queue-scale")
+    with pytest.raises(ocp_stress.Refused, match=r"31.*NTP"):
+        ocp_stress.apply_skew(cx)
+    assert cx.skew_s == 0.0
+
+
+@pytest.mark.parametrize("skew", [29.0, -29.0])
+def test_a_skew_within_the_bound_is_applied(skew: float, tmp_path: Path) -> None:
+    clock = Clock()
+    cx = make_cx(tmp_path, FakeWorld(clock, skew=skew), clock, "s1-queue-scale")
+    assert ocp_stress.apply_skew(cx)["skew_s"] == skew and cx.skew_s == skew
+
+
+def test_preflight_fails_a_skew_over_the_bound(tmp_path: Path) -> None:
+    clock = Clock()
+    project(tmp_path)
+    world = FakeWorld(clock, schedule=SCHEDULE, skew=31.0)
+    assert run_main(["--context", "ctx", "--out", str(tmp_path), "preflight"], world, clock) == 1
+    pre = json.loads((tmp_path / "preflight" / "summary.json").read_text())
+    [skew] = [c for c in pre["criteria"] if c["id"] == "clock_skew"]
+    assert skew["pass"] is False
+    assert skew["measured"]["skew_s"] == 31.0 and skew["measured"]["uncertainty_s"] == 0.0
+
+
+class SubmitStampWorld(FakeWorld):
+    """Records, on the cluster's clock, when a submit lands and when the controller is scaled to 0;
+    answers `lab logs` with a first line 90 s after the (cluster-clock) submit."""
+
+    submitted_at = 0.0
+    scaled_down_at: datetime | None = None
+
+    def lab(self, args: list[str]) -> Any:
+        if args[0] == "submit":
+            self.submitted_at = self.clock.now().timestamp() + self.skew
+        if args[0] == "logs":
+            return ocp_stress.Result(0, f"gpu_train boot wall={self.submitted_at + 90}\n"
+                                        "gpu_train torch imported in 5.0 s\n")
+        return super().lab(args)
+
+    def kubectl(self, args: list[str], stdin: str | None) -> Any:
+        if args[0] == "scale" and args[-1] == "--replicas=0":
+            self.scaled_down_at = self.clock.now() + timedelta(seconds=self.skew)
+        return super().kubectl(args, stdin)
+
+
+def test_h2_measures_to_first_line_against_the_cluster_clock(tmp_path: Path) -> None:
+    clock = Clock()
+    project(tmp_path, torch=True)
+    world = SubmitStampWorld(clock, schedule=SCHEDULE, window=drill_window({"H100": 1}),
+                             skew=20.0)
+    assert run_main(["--context", "ctx", "--out", str(tmp_path), "h2-cold-start"], world,
+                    clock) == 0
+    summary = json.loads((tmp_path / "h2-cold-start" / "summary.json").read_text())
+    got = {c["id"]: c["measured"]["to_first_line_s"] for c in summary["criteria"]}
+    assert got == {"H2-cold": 90.0, "H2-warm": 90.0}  # not 90 + the 20 s skew
+
+
+def test_h5_scales_the_controller_down_at_the_clusters_cutoff_minus_60_s(tmp_path: Path) -> None:
+    clock = Clock()
+    project(tmp_path, torch=True)
+    w = drill_window({"H100": 1})
+    world = SubmitStampWorld(clock, schedule=SCHEDULE, window=w, skew=20.0)
+    run_main(h5_argv(tmp_path), world, clock)
+    cutoff = w["close"] - timedelta(seconds=w["grace_s"])
+    assert world.scaled_down_at == cutoff - timedelta(seconds=60)
+
+
+def gpu_submits(world: "FakeWorld") -> list[list[str]]:
+    return [c for c, _ in world.calls if c[4:5] == ["submit"]]
+
+
+class UvLogWorld(SubmitStampWorld):
+    """`lab logs` answers with ``uv_lines`` ahead of the entrypoint's lines."""
+
+    uv_lines = ""
+
+    def lab(self, args: list[str]) -> Any:
+        res = super().lab(args)
+        if args[0] == "logs":
+            return ocp_stress.Result(0, self.uv_lines + res.out)
+        return res
+
+
+def h2_run(tmp_path: Path, uv_lines: str) -> dict[str, Any]:
+    clock = Clock()
+    project(tmp_path, torch=True)
+    world = UvLogWorld(clock, schedule=SCHEDULE, window=drill_window({"H100": 1}))
+    world.uv_lines = uv_lines
+    run_main(["--context", "ctx", "--out", str(tmp_path), "h2-cold-start"], world, clock)
+    summary = json.loads((tmp_path / "h2-cold-start" / "summary.json").read_text())
+    return {c["id"]: c for c in summary["criteria"]}
+
+
+def test_h2_cold_job_that_fetched_torch_is_cold(tmp_path: Path) -> None:
+    for i, lines in enumerate(("Downloading torch (800.0MiB)\nInstalled 5 packages in 2s\n",
+                               " Downloaded torch\nPrepared 5 packages in 41s\n"
+                               "Installed 5 packages in 2s\n")):
+        crit = h2_run(tmp_path / str(i), lines)
+        assert crit["H2-cold"]["measured"]["cache"] == "cold" and crit["H2-cold"]["pass"]
+
+
+def test_h2_a_bare_prepared_line_is_unknown_not_cold(
+        tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """R37: ``Prepared N packages`` without torch's own fetch lines may be the project's path
+    wheel, rebuilt at each HEAD over a warm torch cache -- not evidence of a cold start."""
+    for i, n in enumerate((1, 5)):
+        crit = h2_run(tmp_path / str(i), f"Prepared {n} package{'s' * (n > 1)} in 41ms\n"
+                                         f"Installed {n} package{'s' * (n > 1)} in 2ms\n")
+        assert crit["H2-cold"]["measured"]["cache"] == "unknown" and crit["H2-cold"]["pass"]
+        assert "'cold' only from torch's own fetch lines" in crit["H2-cold"]["threshold"]
+    assert "not a cold start" not in capsys.readouterr().err
+
+
+def test_uv_cache_state_reads_only_torchs_fetch_as_cold() -> None:
+    assert ocp_stress.uv_cache_state("Downloading torch (800.0MiB)") == "cold"
+    assert ocp_stress.uv_cache_state(" Downloaded torch\nPrepared 1 package in 9s") == "cold"
+    assert ocp_stress.uv_cache_state("Prepared 1 package in 40ms\nInstalled 1 package") \
+        == "unknown"
+    assert ocp_stress.uv_cache_state("Installed 3 packages in 2ms") == "warm"
+    assert ocp_stress.uv_cache_state("Downloading torchvision (7MiB)\nInstalled 1 package") \
+        == "warm"
+    assert ocp_stress.uv_cache_state("") == "unknown"
+
+
+def test_h2_cold_job_that_only_installed_is_not_a_cold_start(
+        tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    crit = h2_run(tmp_path, "Using CPython 3.11\nInstalled 5 packages in 3ms\n")
+    assert crit["H2-cold"]["measured"]["cache"] == "warm" and not crit["H2-cold"]["pass"]
+    assert crit["H2-warm"]["pass"] and crit["H2-warm"]["measured"]["cache"] == "warm"
+    err = capsys.readouterr().err
+    assert "H2-cold is not a cold start" in err and "uv cache clean" in err
+    assert "rerun h2-cold-start" in err
+
+
+def test_h2_cold_job_without_uv_lines_is_unknown_and_passes(
+        tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    crit = h2_run(tmp_path, "")
+    assert crit["H2-cold"]["measured"]["cache"] == "unknown" and crit["H2-cold"]["pass"]
+    assert "not a cold start" not in capsys.readouterr().err
+
+
+def test_setup_minutes_ignores_a_warm_cold_number(tmp_path: Path) -> None:
+    clock = Clock()
+    project(tmp_path, torch=True)
+    h2 = tmp_path / "h2-cold-start"
+    h2.mkdir()
+
+    def minutes(cold: dict[str, Any]) -> tuple[tuple[float, float], str]:
+        (h2 / "summary.json").write_text(json.dumps({"criteria": [
+            {"id": "H2-cold", "pass": True, "measured": cold},
+            {"id": "H2-warm", "pass": True, "measured": {"to_first_line_s": 85.0}}]}))
+        cx = make_cx(tmp_path, FakeWorld(clock, schedule=SCHEDULE, window=drill_window({})),
+                     clock, "h4-ddp")
+        return ocp_stress.setup_minutes(cx)
+
+    got, src = minutes({"to_first_line_s": 300.0, "cache": "warm"})
+    assert got == (ocp_stress.SETUP_FIRST_MIN, ocp_stress.SETUP_RESUME_MIN)
+    assert src.startswith("planning default")
+    assert minutes({"to_first_line_s": 300.0})[0] == (5.0, 1.5)
+    assert minutes({"to_first_line_s": 300.0, "cache": "cold"})[0] == (5.0, 1.5)
+
+
+def test_h3_gpu_flags_size_each_job_pod(tmp_path: Path) -> None:
+    clock = Clock()
+    project(tmp_path, torch=True)
+    world = FakeWorld(clock, schedule=SCHEDULE, window=drill_window({"H100": 1}))
+    run_main(["--context", "ctx", "--out", str(tmp_path), "--gpu-model", "H100", "--cap", "1",
+              "--gpu-cpus", "3", "--gpu-memory", "12", "h3-close-drill"], world, clock)
+    subs = gpu_submits(world)
+    assert len(subs) == 2
+    for sub in subs:
+        assert sub[sub.index("--cpus") + 1] == "3" and sub[sub.index("--memory") + 1] == "12"
+
+
+def test_h5_gpu_flags_size_the_pod_per_gpu(tmp_path: Path) -> None:
+    clock = Clock()
+    project(tmp_path, torch=True)
+    world = FakeWorld(clock, schedule=SCHEDULE, window=drill_window({"H100": 1}))
+    argv = h5_argv(tmp_path)
+    argv[-1:-1] = ["--gpu-cpus", "3", "--gpu-memory", "12"]
+    run_main(argv, world, clock)
+    (sub,) = gpu_submits(world)
+    assert sub[sub.index("--cpus") + 1] == "3" and sub[sub.index("--memory") + 1] == "12"
+    notes = json.loads((tmp_path / "h5-uncooperative" / "summary.json").read_text())["notes"]
+    assert notes["gpu_pod_resources"] == {"cpus_per_gpu": 3, "memory_gib_per_gpu": 12}
+
+
+def test_h4_gpu_cpus_scale_by_the_jobs_two_gpus(tmp_path: Path) -> None:
+    clock = Clock()
+    project(tmp_path, torch=True)
+    world = FakeWorld(clock, schedule=SCHEDULE, window=drill_window({"H100": 2}))
+    run_main(h4_argv(tmp_path, "--gpu-cpus", "3", "--gpu-memory", "10"), world, clock)
+    (sub,) = gpu_submits(world)
+    assert sub[sub.index("--cpus") + 1] == "6" and sub[sub.index("--memory") + 1] == "20"
+
+
+def test_h5_without_gpu_flags_keeps_lab_defaults(tmp_path: Path) -> None:
+    clock = Clock()
+    project(tmp_path, torch=True)
+    world = FakeWorld(clock, schedule=SCHEDULE, window=drill_window({"H100": 1}))
+    run_main(h5_argv(tmp_path), world, clock)
+    (sub,) = gpu_submits(world)
+    assert "--cpus" not in sub and "--memory" not in sub
+    notes = json.loads((tmp_path / "h5-uncooperative" / "summary.json").read_text())["notes"]
+    assert notes["gpu_pod_resources"] == "lab default (4 CPUs, 16Gi per GPU)"
+
+
+def test_gpu_memory_must_be_a_plain_integer(tmp_path: Path) -> None:
+    for bad in ("12Gi", "0", "1.5"):
+        with pytest.raises(SystemExit):
+            ocp_stress.parse_args(h4_argv(tmp_path, "--gpu-memory", bad))
+    with pytest.raises(SystemExit):
+        ocp_stress.parse_args(h4_argv(tmp_path, "--gpu-cpus", "0"))
+
+
+# ---------------------------------------------------------------- P4 settles before it judges
+
+
+class CancelLagWorld(FakeWorld):
+    """`lab cancel` marks lab's manifest at once; the controller's record follows only on its
+    ``lag``-th records read after the cancel (``None``: never)."""
+
+    def __init__(self, clock: Clock, job: str, lag: int | None) -> None:
+        super().__init__(clock, records=[
+            {"job_id": job, "state": "paused", "segments": 1, "end_reason": None,
+             "gpu_release": []}])
+        self.lag, self.cancelled, self.reads_after = lag, False, 0
+
+    def lab(self, args: list[str]) -> Any:
+        if args[0] == "cancel":
+            self.cancelled = True
+        return super().lab(args)
+
+    def kubectl(self, args: list[str], stdin: str | None) -> Any:
+        if args[0] == "exec" and "state.json" in args[-1] and self.cancelled:
+            self.reads_after += 1
+            if self.lag is not None and self.reads_after >= self.lag:
+                self.records[0].update(state="cancelled", gpu_release=[
+                    {"segment": 1, "outcome": "confirmed"}])
+        return super().kubectl(args, stdin)
+
+
+def settle_run(tmp_path: Path, lag: int | None) -> tuple[Any, CancelLagWorld]:
+    clock = Clock()
+    job = "20261203-170000-aaaaaa"
+    world = CancelLagWorld(clock, job, lag)
+    cx = make_cx(tmp_path, world, clock, "h5-uncooperative")
+    cx.jobs = {job: {"kind": "counter", "model": None, "order": 0}}
+    ocp_stress.cleanup(cx, quick=False)
+    return cx, world
+
+
+def test_p4_waits_for_the_controller_to_settle_a_cancelled_job(tmp_path: Path) -> None:
+    cx, world = settle_run(tmp_path, lag=2)
+    assert world.reads_after == 2
+    assert ocp_stress.p4_criterion(cx.final_records, list(cx.jobs))["pass"] is True
+    note = cx.notes["final_records_settle"]
+    assert note["settled"] is True and note["waited_s"] == ocp_stress.RECORDS_SETTLE_POLL_S
+
+
+def test_p4_gives_up_settling_after_the_bound(tmp_path: Path) -> None:
+    cx, world = settle_run(tmp_path, lag=None)
+    p4 = ocp_stress.p4_criterion(cx.final_records, list(cx.jobs))
+    assert p4["pass"] is False
+    assert "not terminal (paused)" in json.dumps(p4["measured"])
+    note = cx.notes["final_records_settle"]
+    assert note["settled"] is False and note["waited_s"] == ocp_stress.RECORDS_SETTLE_S
+    assert world.reads_after == int(ocp_stress.RECORDS_SETTLE_S
+                                    / ocp_stress.RECORDS_SETTLE_POLL_S) + 1
+
+
+# ------------------------------------------------------------------------------ P5 (S-5)
+
+
+def _tick_samples(gross: list[float], ws: float | None, rel: float | None) -> list[dict[str, Any]]:
+    rows = []
+    for i, g in enumerate(gross):
+        row: dict[str, Any] = {"last_tick_duration_s": g, "max_tick_duration_s": max(gross[:i + 1]),
+                               "peak_rss_bytes": 90 << 20}
+        if ws is not None:
+            row["last_tick_workspace_s"] = ws
+        if rel is not None:
+            row["last_tick_release_wait_s"] = rel
+        rows.append(row)
+    return rows
+
+
+def test_p5_judges_the_tick_net_of_the_bounded_budgets() -> None:
+    health = _tick_samples([11.0] * 20, ws=6.0, rel=2.0)  # gross over 10 s, net 3 s
+    c = ocp_stress.p5_criterion(health, [], 0)
+    assert c["pass"] is True
+    assert c["measured"]["tick_p95_s"] == 3.0 and c["measured"]["tick_gross_p95_s"] == 11.0
+    assert c["measured"]["tick_gross_max_s"] == 11.0 and c["measured"]["tick_max_s"] == 3.0
+    assert "net of the bounded workspace and release-wait budgets" in json.dumps(c["threshold"])
+
+
+def test_p5_fails_when_the_net_tick_is_over() -> None:
+    health = _tick_samples([20.0] * 20, ws=3.0, rel=2.0)  # net 15 s
+    c = ocp_stress.p5_criterion(health, [], 0)
+    assert c["pass"] is False and c["measured"]["tick_p95_s"] == 15.0
+
+
+def test_p5_judges_a_sample_without_the_fields_gross() -> None:
+    health = _tick_samples([11.0] * 20, ws=None, rel=None)  # an older controller
+    c = ocp_stress.p5_criterion(health, [], 0)
+    assert c["pass"] is False and c["measured"]["tick_p95_s"] == 11.0
+
+
+def test_p5_old_controller_with_keys_present_as_none_is_judged_gross_max() -> None:
+    """The sampler always writes the budget keys; an old controller's are None."""
+    health = _tick_samples([2.0, 2.0, 2.0, 2.0], ws=None, rel=None)
+    for h in health:
+        h.update(last_tick_workspace_s=None, last_tick_release_wait_s=None, max_tick_net_s=None)
+    health[2]["max_tick_duration_s"] = 45.0  # a gross tick between samples
+    c = ocp_stress.p5_criterion(health, [], 0)
+    assert c["pass"] is False and c["measured"]["tick_max_s"] == 45.0
+    h2 = _tick_samples([11.0] * 20, ws=None, rel=None)
+    for h in h2:
+        h.update(last_tick_workspace_s=None, last_tick_release_wait_s=None)
+    assert ocp_stress.p5_criterion(h2, [], 0)["measured"]["tick_p95_s"] == 11.0
+
+
+def test_p5_fails_on_a_moved_net_max_though_every_sampled_tick_is_fine() -> None:
+    health = _tick_samples([2.0] * 6, ws=0.0, rel=0.0)
+    for i, h in enumerate(health):
+        h["max_tick_net_s"] = 2.0 if i < 3 else 40.0  # a slow tick between two samples
+        h["max_tick_duration_s"] = 2.0 if i < 3 else 60.0
+    c = ocp_stress.p5_criterion(health, [], 0)
+    assert c["pass"] is False
+    assert c["measured"]["tick_max_s"] == 40.0 and c["measured"]["controller_max_tick_net_s"] == 40.0
+    # the same movement netted down inside the limit passes, whatever the gross max says
+    for h in health[3:]:
+        h["max_tick_net_s"] = 9.0
+    assert ocp_stress.p5_criterion(health, [], 0)["pass"] is True

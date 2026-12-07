@@ -18,6 +18,20 @@ with a **BREAKING** entry and an upgrade note.
 - Teardown and spend logic keys on `has_paid_teardown` / `is_unbilled`: an OpenShift job is never
   flagged `teardown_unconfirmed` and is not counted as a paid machine.
 
+### Changed
+
+- **OpenShift: a job's `uv run` agrees with the setup sync's dependency groups (S-8).** The
+  segment's command now runs with `UV_NO_DEFAULT_GROUPS=1` (the job command can override it, see
+  below), so it no longer uninstalls and reinstalls the dev group the setup sync excluded on every
+  segment.
+  Behaviour change: dev-group packages are not available to a job's `uv run`. The sharpest case:
+  a project that has `laboratory` only in a dependency group used to get `lab.*` through that
+  per-segment reinstall, and now hits `ImportError` inside a GPU window -- move it to the
+  project's dependencies. For any other dev-group package, move it too, or ask for the groups in
+  the job command (an OpenShift job's env carries only `LAB_SEED`/`LAB_RUN_ID`, and `lab submit`
+  has no `--env`): `-c 'UV_NO_DEFAULT_GROUPS=0 uv run ...'` (uv reads the variable as a boolean)
+  or `-c 'uv run --group dev ...'`.
+
 ### Added
 
 - **OpenShift GPU-window backend** (`--backend openshift`, `pip install "laboratory[openshift]"`):
@@ -40,14 +54,20 @@ with a **BREAKING** entry and an upgrade note.
   memory: a restarted controller starts again from none. The controller's pod log gains a
   `{"event": "slow_tick", "duration_s": ...}` line for a tick over half the 30 s interval (failed
   or not), and a `tick_failed` line now carries the failed tick's `duration_s`.
+- **`/healthz` reports the bounded per-tick budgets (S-5):** `last_tick_workspace_s` (seconds the
+  last tick spent removing finished jobs' workspaces, at most 10 s) and `last_tick_release_wait_s`
+  (seconds slept waiting for first-released pods to go, at most 20 s shared; the DELETEs and pod
+  listings are the tick's own work, not in it) -- additive, 3 decimals, `null` before the first
+  tick -- and `max_tick_net_s`, the most a tick took net of both since the pod started
+  (in memory, like `max_tick_duration_s`). The `slow_tick` log line carries the first two as
+  `workspace_s` / `release_wait_s`. The stress runner's P5 judges the tick net of both (an older controller without the fields is
+  judged gross) and reports gross and net.
 
 ### Fixed (final review, before release)
 
 - **`lab openshift window set`, `window show` and `gc` report a refused API call, not a
   traceback.** A `KubeError` (RBAC, a quota, an admission hook) is the structured error `setup`
-  already gives: `{"error": ...}` on stdout, one `error:` line on stderr, exit 2. A controller
-  client the cluster refuses to build (no right to read its token Secret) no longer fails `window
-  set`/`show`: as with an unreachable controller, the ConfigMap is written or shown without it.
+  already gives: `{"error": ...}` on stdout, one `error:` line on stderr, exit 2.
 - **`lab openshift setup` re-run keeps an existing claim under a storage quota.** Quota admission
   runs before the AlreadyExists check, so creating the existing `lab-data` claim (or a token
   Secret under a `count/secrets` quota) answered 403, not 409, and setup died with a traceback
@@ -386,6 +406,53 @@ with a **BREAKING** entry and an upgrade note.
   it is missing a waiting segment's `waiting_reason`, the controller's log, `/healthz`'s additive
   `ca_bundle_missing` and `lab doctor`'s `ocp_controller` warning all say `LAB_OCP_CA_BUNDLE_CONFIGMAP
   <name> is missing`.
+- **`lab wait` reads each cluster's OpenShift jobs in one request a refresh** (stress S-4). A
+  refresh read every job's record over its own port-forward: 252 s for one refresh over 300 jobs,
+  against the 60 s target. The controller's `GET /v1/jobs` gains `?records=1` (each row also
+  carries exactly what `GET /v1/jobs/<id>` returns for that job; the default listing is
+  unchanged), and each refresh makes one such listing per cluster the jobs were submitted to, then
+  refreshes every job, in the same order as before, from its record through the same code as a
+  status read: state, GPU releases, `waiting_reason`, the failing-ticks warning, and the finish
+  (outputs first, then the terminal status). The summary, `--done-file` and manifests are what
+  per-job reads give. Read job by job as before: a job missing from the listing; every job of a
+  cluster whose listing fails (said once per 10 minutes; not listed again for a minute) or whose
+  controller predates `records=1` (said, with the fix: re-run `lab openshift setup`); a cluster
+  with a single job to read. An expired login is left to each job's read, as before. `lab status`
+  is unchanged.
+
+### Fixed (stress findings)
+
+- **A refused delete no longer holds its model's GPU cap once nothing of it can hold a GPU**
+  (S-1). A segment Job whose delete the cluster refuses (or that gets no answer for the whole
+  release allowance) never confirms its release, and it kept its cap slot until the Job's TTL
+  removed it -- an hour after it finished, for good if the TTL's delete was refused too -- which,
+  strict oldest-first with no backfill, blocked the model's whole queue. Once that Job is
+  finished (`Complete`/`Failed`) with no pod Pending or Running, the controller lets the segment
+  go as after a confirmed release and the queue moves on that tick. The release stays
+  `failed`/`unknown`, its detail ending `the Job is finished (<phase>) with no pod pending or
+  running, so its GPUs are free`, and the `LabGpuReleaseUnconfirmed` Event still fires. A delete
+  that gets no answer once (a 5xx, a timeout) -- every segment end deletes a Job -- is retried the
+  next tick with no record and no alarm, as before, and now also on the release allowance's last
+  tick (a single 503 there alarmed on a healthy stop) (R10); a later no-answer never downgrades a
+  recorded `failed` (one Event per refusal). The controller retries every unconfirmed release
+  each tick, whether its Job is still listed or gone, and a release confirms once nothing of the
+  Job is left: a 404 with no pods, or -- since RBAC answers 403 even for a Job that is gone -- a
+  tick whose listing succeeded without the Job and finds no pod of it, so a let-go segment's
+  confirms once the TTL removes the Job. A job with one is never "settled" (read only hourly), and `lab openshift gc` is
+  refused (409, naming the TTL and the remedy -- for RBAC, re-run `lab openshift setup`) until it
+  confirms.
+- **The controller's close deletes no longer wait behind the queue's reads** (S-3). A tick read
+  every unsettled job's `state.json` and `spec.json` before its first close delete -- modelled at
+  ~5 s for 500 jobs and ~19 s for 2000 on an EFS-like volume -- so the documented bound (a tick
+  late, plus up to 20 s of shared release waits: 50 s) did not hold at scale. A tick at or after
+  `close - grace` now reads only the jobs the segment-Job listing shows holding a live segment,
+  sends their stops (the close, a cancel, an expiry, with the finishes that go with them), and
+  only then reads the rest and decides over every job as before; no job is stopped twice. The
+  bound stays 50 s and now holds whatever the queue's length, as long as a tick fits its 30 s
+  interval: ticks run at a fixed rate and a longer one delays the next, so past ~3,000 unsettled
+  jobs on the modelled volume (fewer when the preceding tick spends its workspace and
+  release-wait budgets) the close tick itself starts late by the overrun. An open-window tick is
+  unchanged.
 
 ## v0.13.0 — 2026-11-19
 

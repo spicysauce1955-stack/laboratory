@@ -46,11 +46,12 @@ from lab.openshift.controller import (
 )
 from lab.openshift.kube import KPod, KubeError, PodIssue, job_phase, kjob_from
 from lab.openshift.objects import (
+    OcpJobSpec,
     OcpSettings,
     namespace_objects,
     segment_job,
 )
-from lab.openshift.state import BundleMissing, JobExists, VolumeStore
+from lab.openshift.state import BundleMissing, JobExists, JobRecord, VolumeStore
 
 JID2 = "20261202-090500-d4e5f6"
 JID3 = "20261202-091000-0a0b0c"
@@ -181,6 +182,282 @@ def test_unconfirmed_release_emits_event(w: World) -> None:
     w.tick(STOP_AT + timedelta(seconds=30))  # still refused: retried, but no second event
     assert w.kube.deleted.count(name) == 2
     assert len(w.kube.events) == 1
+
+
+# ------------------------------------------------------------------------------ S-1: refused delete
+
+#: What a let-go segment's release detail says (S-1).
+GPUS_FREE = "no pod pending or running, so its GPUs are free"
+
+
+def _queue_behind(w: World) -> str:
+    """JID (4 GPUs: all of the H100 cap) running since OPEN, JID2 (4 GPUs) queued behind it."""
+    submit(w.store, gpus=4)
+    name = w.start_running()
+    submit(w.store, JID2, gpus=4, minutes=5)
+    w.tick(OPEN + timedelta(minutes=1))
+    assert w.rec(JID2).paused_reason == "gpu_cap"
+    return name
+
+
+def test_a_refused_delete_of_a_finished_job_with_no_live_pod_frees_its_cap_slot(
+    w: World,
+) -> None:
+    """S-1: a segment Job whose delete is refused never confirms its release, so it held its
+    model's cap until the Job's TTL removed it -- an hour, for good if the TTL's delete is
+    refused too -- and under strict oldest-first it held the model's whole queue. A finished Job
+    makes no pod and its Completed pod holds no GPU: the segment is let go as after a confirmed
+    release and the queue moves on that very tick, while the release stays ``failed`` (the Job
+    object lingers, the delete permission is broken: that is what the alarm is for)."""
+    name = _queue_behind(w)
+    w.kube.fail_delete(name, 403, 'jobs.batch "x" is forbidden')
+    at = OPEN + timedelta(hours=1)
+    s = w.end_segment(JID, 1, "finished", at=at, started=OPEN, exit_code=0)
+    assert [p.phase for p in w.kube.pods[name]] == ["succeeded"]  # kept, as on a cluster
+    r = w.rec()
+    assert r.state == JobState.succeeded and r.active_job is None
+    assert s.started == [JID2] and w.rec(JID2).state == JobState.running  # the same tick
+    assert name in w.kube.jobs  # the Job lingers: its delete was refused
+    assert releases(w.store) == [(1, "failed")]
+    detail = r.gpu_release[0].detail or ""
+    assert "refused" in detail and f"finished (succeeded) with {GPUS_FREE}" in detail
+    [(job, reason, message)] = w.kube.events
+    assert (job, reason) == (name, "LabGpuReleaseUnconfirmed") and GPUS_FREE in message
+
+    deletes = w.kube.deleted.count(name)
+    s = w.tick(at + timedelta(seconds=30))  # still refused: retried every tick, no new alarm
+    assert w.kube.deleted.count(name) == deletes + 1
+    assert releases(w.store) == [(1, "failed")] and len(w.kube.events) == 1
+    assert not any("stray" in e for e in s.errors)  # a retry of its own release, not a stray
+    assert w.rec().active_job is None and w.rec(JID2).active_job == seg_name(JID2, 1)
+
+
+def test_a_let_go_release_is_confirmed_in_place_by_the_retry_that_reads_a_404(w: World) -> None:
+    """The release stays retried after the segment is let go: once the TTL controller has
+    removed the Job (it is no longer listed) and the refusal is lifted, the retry reads a 404 with
+    no pods and upgrades the entry to ``confirmed`` in place -- also for a job with nothing else
+    left to do (finished, workspace removed), which would otherwise be read only hourly."""
+    name = _queue_behind(w)
+    w.kube.fail_delete(name, 403, "forbidden")
+    at = OPEN + timedelta(hours=1)
+    w.end_segment(JID, 1, "finished", at=at, started=OPEN, exit_code=0)
+    w.tick(at + timedelta(seconds=30))
+    assert w.rec().workspace_cleaned and releases(w.store) == [(1, "failed")]
+
+    w.kube.drop_pods(name)  # the TTL controller's foreground delete: the pods, then the Job
+    w.kube.remove_job(name)
+    w.kube.delete_errors.clear()  # the policy that refused the delete was fixed
+    s = w.tick(at + timedelta(minutes=1))
+    assert s.released == [name]
+    assert releases(w.store) == [(1, "confirmed")]  # the same entry, upgraded: exactly one
+    detail = w.rec().gpu_release[0].detail or ""
+    assert "already gone" in detail and "confirmed after an unconfirmed release (failed" in detail
+    assert len(w.kube.events) == 1
+    deletes = w.kube.deleted.count(name)
+    s = w.tick(at + timedelta(minutes=1, seconds=30))
+    assert w.kube.deleted.count(name) == deletes and s.released == []  # settled: no more retries
+
+
+def test_a_release_refused_by_rbac_confirms_once_nothing_of_its_job_is_left(w: World) -> None:
+    """RBAC answers 403 before it looks the object up, so a delete it refuses never reads the
+    404 that would confirm the release -- the job would be read every tick, and gc refused,
+    forever. Once the tick's listing succeeded without the Job (its TTL removed it) and it has no
+    pods, nothing of it is left: the release confirms in place. Not while the listing failed
+    (the Job may be there), nor while a pod of it remains."""
+    name = _queue_behind(w)
+    w.kube.fail_delete(name, 403, f'jobs.batch "{name}" is forbidden: User '
+                       '"system:serviceaccount:ns1:lab-controller" cannot delete resource "jobs"')
+    at = OPEN + timedelta(hours=1)
+    w.end_segment(JID, 1, "finished", at=at, started=OPEN, exit_code=0)
+    assert releases(w.store) == [(1, "failed")] and w.rec().active_job is None
+
+    w.kube.remove_job(name)  # the Job is gone, a pod of it is not (yet)
+    w.tick(at + timedelta(seconds=30))
+    assert releases(w.store) == [(1, "failed")]
+    w.kube.drop_pods(name)
+    w.kube.list_error = KubeError(503, "the server is currently unable to handle the request")
+    w.tick(at + timedelta(seconds=60))  # nothing listed: the Job may still be there
+    assert releases(w.store) == [(1, "failed")]
+
+    w.kube.list_error = None
+    s = w.tick(at + timedelta(seconds=90))
+    assert s.released == [name]
+    assert releases(w.store) == [(1, "confirmed")]  # the same entry, upgraded: exactly one
+    detail = w.rec().gpu_release[0].detail or ""
+    assert "no longer listed and has no pods" in detail and "forbidden" in detail
+    assert "confirmed after an unconfirmed release (failed" in detail
+    assert len(w.kube.events) == 1
+    deletes = w.kube.deleted.count(name)
+    w.tick(at + timedelta(minutes=2))
+    assert w.kube.deleted.count(name) == deletes  # settled: no more retries
+
+
+def test_a_refused_delete_keeps_the_slot_while_the_job_has_not_finished(w: World) -> None:
+    """A Job that has not finished can still make a pod -- here its pod's create is refused by
+    the quota and retried -- so a refused delete keeps its slot exactly as before."""
+    name = _queue_behind(w)
+    w.kube.set_phase(name, "pending")
+    w.kube.fail_pod_create(name, "exceeded quota: q, requested: pods=1, used: pods=4, "
+                           "limited: pods=4", OPEN + timedelta(minutes=2))
+    w.kube.fail_delete(name, 403, "forbidden")
+    w.kube.configmaps["lab-cancel"] = {JID: ""}
+    w.tick(OPEN + timedelta(hours=1))
+    r = w.rec()
+    assert r.state == JobState.cancelled and r.active_job == name
+    assert releases(w.store) == [(1, "failed")] and GPUS_FREE not in (r.gpu_release[0].detail or "")
+    assert w.rec(JID2).paused_reason == "gpu_cap"
+    w.tick(OPEN + timedelta(hours=1, seconds=30))
+    assert w.rec().active_job == name and w.rec(JID2).paused_reason == "gpu_cap"
+
+
+def test_a_refused_delete_keeps_the_slot_while_a_pod_of_the_finished_job_lives(w: World) -> None:
+    """A finished Job whose pod is still pending or running (terminating, e.g. saving after its
+    deadline) keeps the slot. Once that pod is gone the slot is freed; the entry recorded before
+    keeps its outcome and gains the reason, with no second Event (the outcome did not change)."""
+    name = _queue_behind(w)
+    w.kube.fail_delete(name, 403, "forbidden")
+    w.kube.configmaps["lab-cancel"] = {JID: ""}
+    now = OPEN + timedelta(hours=1)
+    w.tick(now)  # the cancel's delete is refused: the Job still runs
+    assert w.rec().active_job == name and releases(w.store) == [(1, "failed")]
+
+    w.kube.jobs[name].phase = "deadline_exceeded"  # finished, but its pod is still terminating
+    w.tick(now + timedelta(seconds=30))
+    r = w.rec()
+    assert r.active_job == name and w.rec(JID2).paused_reason == "gpu_cap"
+    assert GPUS_FREE not in (r.gpu_release[0].detail or "")
+
+    record_segment(w.store, JID, 1, "paused", started=OPEN, ended=now + timedelta(seconds=40),
+                   saved=True)
+    w.kube.drop_pods(name)  # its pod is gone; the Job object stays (its delete was refused)
+    s = w.tick(now + timedelta(minutes=1))
+    r = w.rec()
+    assert r.active_job is None and r.state == JobState.cancelled and s.started == [JID2]
+    assert releases(w.store) == [(1, "failed")]
+    assert f"finished (deadline_exceeded) with {GPUS_FREE}" in (r.gpu_release[0].detail or "")
+    assert len(w.kube.events) == 1
+
+
+def test_a_delete_that_did_not_complete_is_retried_quietly_inside_the_allowance(w: World) -> None:
+    """A delete with no definitive answer (a 5xx) is usually a blip, and every segment end
+    deletes a finished Job, so this path is hot: it raises no alarm and records nothing (R10).
+    The slot is held for the allowance as before S-1, and the next tick's retry, accepted,
+    confirms the release and frees the slot by the existing path."""
+    name = _queue_behind(w)
+    w.kube.fail_delete(name, 500, "etcdserver: request timed out")
+    at = OPEN + timedelta(hours=1)
+    s = w.end_segment(JID, 1, "finished", at=at, started=OPEN, exit_code=0)
+    assert w.rec().state == JobState.succeeded and w.rec().active_job == name
+    assert releases(w.store) == [] and w.kube.events == []  # no `unknown`, no Event
+    assert not any("unconfirmed" in e for e in s.errors)
+    assert s.started == [] and w.rec(JID2).paused_reason == "gpu_cap"
+    w.kube.delete_errors.clear()
+    s = w.tick(at + timedelta(seconds=30))
+    assert name not in w.kube.jobs and s.released == [name]
+    assert releases(w.store) == [(1, "confirmed")] and w.kube.events == []
+    assert w.rec().active_job is None and s.started == [JID2]
+
+
+def test_a_delete_that_keeps_failing_past_the_allowance_frees_a_finished_job(w: World) -> None:
+    """A delete that still gets no answer once the allowance is over is reported as before
+    (``unknown`` and the Event); and since its Job is finished with no live pod, the segment is
+    let go then (S-1) -- the retry later confirms it in place."""
+    name = _queue_behind(w)
+    w.kube.fail_delete(name, 503, "the server is currently unable to handle the request")
+    at = OPEN + timedelta(hours=1)
+    w.end_segment(JID, 1, "finished", at=at, started=OPEN, exit_code=0)
+    w.tick(at + timedelta(minutes=10))  # the allowance: grace 600 s + 60 s from the first delete
+    assert w.rec().active_job == name and releases(w.store) == [] and w.kube.events == []
+    s = w.tick(at + timedelta(minutes=11))
+    assert w.rec().active_job is None and s.started == [JID2]
+    assert releases(w.store) == [(1, "unknown")]
+    detail = w.rec().gpu_release[0].detail or ""
+    assert "did not complete" in detail and f"finished (succeeded) with {GPUS_FREE}" in detail
+    [(job, reason, _)] = w.kube.events
+    assert (job, reason) == (name, "LabGpuReleaseUnconfirmed")
+    w.kube.delete_errors.clear()
+    s = w.tick(at + timedelta(minutes=11, seconds=30))
+    assert s.released == [name] and releases(w.store) == [(1, "confirmed")]
+    assert len(w.kube.events) == 1
+
+
+def test_an_unanswered_delete_at_the_allowance_edge_confirms_once_nothing_is_left(
+    w: World,
+) -> None:
+    """A pod saving through its grace keeps the release in progress until the allowance's last
+    tick; if that tick's delete gets no answer, the alarm used to fire on a healthy stop (R10).
+    The Job is gone from this tick's listing and has no pods: nothing of it is left, so the
+    release confirms (the same evidence a refused let-go segment's retry confirms on)."""
+    submit(w.store)
+    name = w.start_running()
+    w.kube.linger(name)
+    w.tick(STOP_AT)
+    edge = CLOSE + timedelta(seconds=60)  # the allowance: min(stop + grace, close) + 60 s
+    w.tick(edge - timedelta(seconds=30))
+    assert w.rec().active_job == name and releases(w.store) == []
+    w.kube.drop_pods(name)  # the pod is gone, and with it the Job (a foreground delete)
+    w.kube.fail_delete(name, 503, "the server is currently unable to handle the request")
+    s = w.tick(edge)
+    assert releases(w.store) == [(1, "confirmed")] and w.kube.events == []
+    assert "no longer listed and has no pods" in (w.rec().gpu_release[0].detail or "")
+    assert s.released == [name]
+
+
+def test_a_single_unanswered_delete_past_the_allowance_is_retried_before_the_alarm(
+    w: World,
+) -> None:
+    """Past the allowance with its pod still there, one delete with no answer is retried before
+    it is reported; a second in a row is (the pod is still there and the API still silent)."""
+    submit(w.store)
+    name = w.start_running()
+    w.kube.linger(name)
+    w.tick(STOP_AT)
+    late = CLOSE + timedelta(minutes=2)  # past the allowance, its pod still saving
+    w.kube.fail_delete(name, 503, "the server is currently unable to handle the request")
+    w.tick(late)
+    assert releases(w.store) == [] and w.kube.events == []
+    w.tick(late + timedelta(seconds=30))
+    assert releases(w.store) == [(1, "unknown")] and len(w.kube.events) == 1
+    w.kube.delete_errors.clear()
+    w.kube.drop_pods(name)
+    s = w.tick(late + timedelta(seconds=60))
+    assert releases(w.store) == [(1, "confirmed")] and s.released == [name]
+
+
+def test_a_retry_never_downgrades_a_failed_release_or_drops_its_note(w: World) -> None:
+    """A let-go segment's delete is retried every tick; a retry that gets no answer (a 5xx) says
+    nothing new about a refusal, so the entry stays ``failed`` with its note, and the alarm is
+    not raised again -- one per refusal, not one per flap."""
+    name = _queue_behind(w)
+    w.kube.fail_delete(name, 403, "forbidden")
+    at = OPEN + timedelta(hours=1)
+    w.end_segment(JID, 1, "finished", at=at, started=OPEN, exit_code=0)
+    assert releases(w.store) == [(1, "failed")] and len(w.kube.events) == 1
+    for k, status in enumerate((503, None, 403, 500), start=1):  # 5xx, no answer, refused, 5xx
+        w.kube.fail_delete(name, status, "flaky")
+        w.tick(at + k * timedelta(seconds=30))
+        r = w.rec()
+        assert releases(w.store) == [(1, "failed")], status
+        detail = r.gpu_release[0].detail or ""
+        assert "refused" in detail and GPUS_FREE in detail, (status, detail)
+        assert len(w.kube.events) == 1, status
+
+
+def test_a_release_found_refused_on_a_retry_keeps_its_note(w: World) -> None:
+    """``unknown`` (no answer for the whole allowance) becoming ``failed`` (refused) is news --
+    the alarm is raised for it -- and the entry keeps saying why the segment was let go."""
+    name = _queue_behind(w)
+    w.kube.fail_delete(name, 503, "unavailable")
+    at = OPEN + timedelta(hours=1)
+    w.end_segment(JID, 1, "finished", at=at, started=OPEN, exit_code=0)
+    w.tick(at + timedelta(minutes=11))  # past the allowance: let go, `unknown` with the note
+    assert releases(w.store) == [(1, "unknown")] and w.rec().active_job is None
+    w.kube.fail_delete(name, 403, "forbidden")
+    w.tick(at + timedelta(minutes=11, seconds=30))
+    assert releases(w.store) == [(1, "failed")]
+    detail = w.rec().gpu_release[0].detail or ""
+    assert "refused" in detail and f"finished (succeeded) with {GPUS_FREE}" in detail
+    assert [reason for _, reason, _ in w.kube.events] == ["LabGpuReleaseUnconfirmed"] * 2
 
 
 def test_paused_segment_resumes_next_window_as_segment_2(w: World) -> None:
@@ -345,6 +622,198 @@ def test_checkpoint_gc_after_ttl(w: World) -> None:
     assert not (w.store.job_dir(JID) / "checkpoint").exists()
     assert (w.store.job_dir(JID) / "spec.json").exists()  # only checkpoint/ goes
     assert (w.store.job_dir(JID2) / "checkpoint" / "sub" / "state.pt").exists()
+
+
+# ------------------------------------------------------------------------------ S-3: close stops first
+
+
+class OrderedStore(VolumeStore):
+    """A volume that logs the reads S-3 is about -- the listing of the jobs (a ``state.json``
+    stat per job), each ``state.json`` and ``spec.json`` -- into ``log``: given
+    :attr:`FakeKube.history`, the same list as the Job deletes, in call order."""
+
+    def __init__(self, root: Path, log: list[tuple[str, str]]) -> None:
+        super().__init__(root)
+        self.log = log
+
+    def job_ids(self) -> list[str]:
+        self.log.append(("job_ids", ""))
+        return super().job_ids()
+
+    def record(self, job_id: str) -> JobRecord:
+        self.log.append(("state.json", job_id))
+        return super().record(job_id)
+
+    def spec(self, job_id: str) -> OcpJobSpec:
+        self.log.append(("spec.json", job_id))
+        return super().spec(job_id)
+
+
+#: Queued jobs on either side of the live ones in job-id order (the order a tick reads them in).
+QUEUED = [f"2026120{1 if i % 2 else 3}-12{i:04d}-{i:06x}" for i in range(40)]
+
+
+def _ordered_world(tmp_path: Path) -> World:
+    kube = FakeKube(configmaps={"lab-schedule": sched_cm(), "lab-cancel": {}})
+    return make_world(tmp_path, kube, store=OrderedStore(tmp_path / "lab-data", kube.history))
+
+
+def _submit_queue(w: World) -> None:
+    """:data:`QUEUED`, 2 GPUs each, submitted after the live jobs: held at ``gpu_cap`` (strict
+    oldest-first, no backfill) while those run."""
+    for i, jid in enumerate(QUEUED):
+        submit(w.store, jid, gpus=2, minutes=10 + i)
+
+
+def _reads_of(log: list[tuple[str, str]], jids: list[str]) -> list[int]:
+    """Where ``log`` lists the jobs (stats every ``state.json``) or reads a file of ``jids``."""
+    return [i for i, (what, jid) in enumerate(log)
+            if what == "job_ids" or (what in ("state.json", "spec.json") and jid in jids)]
+
+
+def test_a_close_tick_deletes_the_live_segment_before_reading_the_queue(tmp_path: Path) -> None:
+    """S-3: a tick read every unsettled job's ``state.json`` and ``spec.json`` before its first
+    close delete -- modelled ~5 s at 500 jobs, ~19 s at 2000 -- which the documented bound (a
+    tick late, plus 20 s of release waits) left out. At ``close - grace`` the controller now
+    reads only the jobs the Job listing shows holding a live segment, stops them, and only then
+    lists and reads the rest and runs the full decision as before."""
+    w = _ordered_world(tmp_path)
+    submit(w.store, gpus=3)
+    _submit_queue(w)
+    name = w.start_running()
+    assert w.rec(QUEUED[0]).paused_reason == "gpu_cap"
+    w.kube.linger(name)  # it saves inside its grace: the record keeps the stop under way
+    w.kube.history.clear()
+    s = w.tick(STOP_AT)
+    log = list(w.kube.history)
+    first_delete = log.index(("delete", name))
+    reads = _reads_of(log, QUEUED)
+    assert reads and first_delete < min(reads), log[:first_delete + 3]
+    assert log[:first_delete] == [("state.json", JID), ("spec.json", JID)]
+    assert s.stopped == [JID] and w.kube.deleted == [name]  # once
+    # The full decision still ran, over every job, on the stopped job's record as the stop left it.
+    assert all(w.rec(jid).paused_reason == "waiting_for_window" for jid in QUEUED)
+    r = w.rec()
+    assert r.active_job == name and r.release_started_at == STOP_AT and r.state == JobState.running
+    record_segment(w.store, JID, 1, "paused", started=OPEN, ended=STOP_AT + timedelta(minutes=5),
+                   saved=True)
+    w.kube.drop_pods(name)
+    s = w.tick(STOP_AT + timedelta(minutes=6))
+    assert s.released == [name] and s.stopped == [] and w.kube.deleted == [name, name]
+    r = w.rec()
+    assert r.state == JobState.paused and r.active_job is None
+    assert releases(w.store) == [(1, "confirmed")]
+
+
+def test_a_close_tick_stops_every_live_segment_once_before_the_queue(tmp_path: Path) -> None:
+    """The close-time pass decides its stops with decide()'s own rules -- the window's close,
+    a cancel, an expiry of a segment that never ran (F15) -- and applies them with the finishes
+    that go with them. The full decision after it sees those records as written: it stops no
+    job twice and finishes none twice."""
+    w = _ordered_world(tmp_path)
+    expires = OPEN + timedelta(minutes=6)
+    submit(w.store)  # running: cancelled before the close
+    submit(w.store, JID2, minutes=1)  # running: stopped for the close, saving in its grace
+    w.store.put_bundle(JID3, b"code bundle")  # its pod never leaves Pending, and it expires
+    w.store.put_spec(make_spec(JID3, minutes=2).model_copy(update={"expires_at": expires}))
+    _submit_queue(w)
+    s = w.tick(OPEN)
+    assert sorted(s.started) == sorted([JID, JID2, JID3])
+    names = {jid: seg_name(jid, 1) for jid in (JID, JID2, JID3)}
+    w.kube.set_phase(names[JID], "running")
+    w.kube.set_phase(names[JID2], "running")
+    w.kube.linger(names[JID2])
+    w.kube.configmaps["lab-cancel"] = {JID: ""}
+    w.kube.history.clear()
+    s = w.tick(STOP_AT)
+    log = list(w.kube.history)
+    deletes = [i for i, (what, _) in enumerate(log) if what == "delete"]
+    assert sorted(log[i][1] for i in deletes) == sorted(names.values())  # each once
+    assert max(deletes) < min(_reads_of(log, QUEUED)), log
+    assert sorted(s.stopped) == sorted(names) and len(s.stopped) == 3
+    assert sorted(s.finished) == sorted([JID, JID3]) and len(s.finished) == 2
+    assert w.rec().state == JobState.cancelled and w.rec().end_reason == "cancelled by user"
+    r3 = w.rec(JID3)
+    assert r3.state == JobState.failed and r3.end_reason == "expired before finishing"
+    r2 = w.rec(JID2)
+    assert r2.state == JobState.running and r2.release_started_at == STOP_AT
+    assert all(w.rec(jid).paused_reason == "waiting_for_window" for jid in QUEUED)
+    assert w.tick(STOP_AT + timedelta(seconds=30)).stopped == []  # retries only, not stops
+
+
+def test_an_open_window_tick_reads_every_job_before_any_stop(tmp_path: Path) -> None:
+    """In an open window nothing changes: the jobs are listed and every one read, in job-id
+    order, before a stop (here a cancel's) is decided and sent."""
+    w = _ordered_world(tmp_path)
+    submit(w.store, gpus=3)
+    _submit_queue(w)
+    name = w.start_running()
+    w.kube.configmaps["lab-cancel"] = {JID: ""}
+    w.kube.history.clear()
+    s = w.tick(OPEN + timedelta(hours=1))
+    log = list(w.kube.history)
+    first_delete = log.index(("delete", name))
+    every = sorted([JID, *QUEUED])
+    assert log[:first_delete] == [("job_ids", ""), *(
+        (f, jid) for jid in every for f in ("state.json", "spec.json"))]
+    assert s.stopped == [JID] and w.kube.deleted == [name] and s.finished == [JID]
+
+
+def test_the_tick_carries_on_with_the_record_the_close_pass_wrote(w: World) -> None:
+    """No lost update: what follows the close-time pass works on the record that pass wrote. A
+    segment waiting for a GPU at the close is stopped there (``release_started_at``, saved before
+    the delete); the waiting reason it had is then cleared by the tick's later step on *that*
+    record -- on a copy read before the stop, the same step would ask the pod again, set a
+    reason, and write the stop away."""
+    submit(w.store)
+    w.tick(OPEN)
+    name = seg_name(JID, 1)
+    w.kube.unschedulable(name, "0/12 nodes are available: 12 Insufficient nvidia.com/gpu.")
+    w.tick(OPEN + timedelta(minutes=1))
+    assert w.rec().waiting_reason is not None
+    w.kube.linger(name)
+    s = w.tick(STOP_AT)
+    r = w.rec()
+    assert s.stopped == [JID] and w.kube.deleted == [name]
+    assert r.release_started_at == STOP_AT and r.active_job == name and r.waiting_reason is None
+
+
+def test_a_close_tick_observes_a_live_segment_before_it_stops_it(w: World) -> None:
+    """The close-time pass observes before it decides, as the full decision does: a segment
+    whose Job ended at its deadline with no record readable yet is awaiting that record, and its
+    Job (the pod log is the record's fallback) is not deleted under it."""
+    submit(w.store)
+    name = w.start_running()
+    w.kube.set_phase(name, "deadline_exceeded")  # its pod ended; the record is not visible yet
+    w.tick(STOP_AT)
+    assert w.kube.deleted == [] and w.rec().active_job == name
+    record_segment(w.store, JID, 1, "paused", started=OPEN, ended=STOP_AT, saved=True)
+    w.tick(STOP_AT + timedelta(seconds=30))
+    r = w.rec()
+    assert r.state == JobState.paused and r.ever_saved and w.kube.deleted == [name]
+
+
+def test_a_live_job_unreadable_at_the_close_is_reported_once(tmp_path: Path) -> None:
+    """A job the close-time pass cannot read is left to the full read, which reports it as
+    before -- once -- and holds the starts its live segment's GPUs make uncountable."""
+    w = _ordered_world(tmp_path)
+    submit(w.store)
+    w.start_running()
+    (w.store.job_dir(JID) / "spec.json").write_text("{not json")
+    s = w.tick(STOP_AT)
+    assert sum(f"{JID}: unreadable state, skipped" in e for e in s.errors) == 1, s.errors
+    assert any(e.startswith("starts held: ") for e in s.errors)
+    assert w.kube.deleted == []  # as before: a job that can't be read is not acted on
+
+
+def test_a_close_tick_with_the_jobs_unlistable_still_stops_after_the_reads(w: World) -> None:
+    """Without the Job listing the live jobs are unknown: the tick reads every job and the full
+    decision stops them, as before."""
+    submit(w.store)
+    name = w.start_running()
+    w.kube.list_error = KubeError(500, "etcdserver: request timed out")
+    s = w.tick(STOP_AT)
+    assert s.stopped == [JID] and w.kube.deleted == [name]
 
 
 # ------------------------------------------------------------------------------ F7: workspaces
@@ -3516,6 +3985,137 @@ def test_first_release_waits_share_one_budget_per_tick(tmp_path: Path) -> None:
     assert sorted(w.kube.deleted) == sorted(seg_name(j, 1) for j in jids)  # all in this tick
     assert sum(slept) == pytest.approx(c := 20.0) and c == w.c.release_budget_s
     assert all(releases(w.store, j) == [] for j in jids)  # in progress, not a problem yet
+
+
+def test_tick_stats_report_the_time_spent_in_the_bounded_budgets(tmp_path: Path) -> None:
+    """S-5: workspace removal and first-release waits are bounded per tick; /healthz says how
+    much of the last tick went to each, so a tick can be judged net of them."""
+    clock = [0.0]
+
+    def sleep(sec: float) -> None:
+        clock[0] += sec
+
+    kube = FakeKube(configmaps={"lab-schedule": sched_cm(caps="H100=4"), "lab-cancel": {}})
+    w = make_world(tmp_path, kube, release_wait_s=10.0, release_poll_s=5.0,
+                   monotonic=lambda: clock[0], sleep=sleep)
+    assert w.c.tick_stats()["last_tick_workspace_s"] is None
+    assert w.c.tick_stats()["last_tick_release_wait_s"] is None
+    jids = [JID, JID2]
+    for i, jid in enumerate(jids):
+        submit(w.store, jid, minutes=i)
+    w.tick(OPEN)
+    assert w.c.tick_stats()["last_tick_release_wait_s"] == 0.0
+    for jid in jids:
+        w.kube.set_phase(seg_name(jid, 1), "running")
+        w.kube.linger(seg_name(jid, 1))
+    w.tick(STOP_AT)
+    stats = w.c.tick_stats()
+    assert stats["last_tick_release_wait_s"] == 20.0 and stats["last_tick_workspace_s"] == 0.0
+    assert stats["last_tick_duration_s"] == 20.0
+
+
+def test_release_wait_time_counts_only_the_waiting(tmp_path: Path) -> None:
+    """``last_tick_release_wait_s`` is netted out of a tick as a bounded budget (at most 20 s a
+    tick), so it counts only the sleeps spent waiting for released pods to go: the DELETE and
+    each pod listing are the tick's own work, and a tick of many retries (each a DELETE and a
+    listing, none waiting) must not hide them in the budget."""
+    clock = [0.0]
+
+    def sleep(sec: float) -> None:
+        clock[0] += sec
+
+    class SlowKube(FakeKube):
+        def delete_job(self, name: str) -> None:
+            clock[0] += 1.5
+            super().delete_job(name)
+
+        def pods_for(self, job_name: str) -> list[KPod]:
+            clock[0] += 0.5
+            return super().pods_for(job_name)
+
+    kube = SlowKube(configmaps={"lab-schedule": sched_cm(caps="H100=4"), "lab-cancel": {}})
+    w = make_world(tmp_path, kube, release_wait_s=10.0, release_poll_s=5.0,
+                   monotonic=lambda: clock[0], sleep=sleep)
+    submit(w.store)
+    w.tick(OPEN)
+    name = seg_name(JID, 1)
+    w.kube.set_phase(name, "running")
+    w.kube.linger(name)
+    w.tick(STOP_AT)  # DELETE 1.5 s; poll 0.5, sleep 5, poll 0.5, sleep 4 (to the 10 s), poll 0.5
+    assert w.c.tick_stats()["last_tick_release_wait_s"] == 9.0
+    w.tick(STOP_AT + timedelta(seconds=30))  # a retry: a DELETE and a poll, no waiting
+    assert w.c.tick_stats()["last_tick_release_wait_s"] == 0.0
+
+
+def test_tick_stats_report_workspace_removal_time(tmp_path: Path) -> None:
+    clock = [0.0]
+    w = make_world(tmp_path, monotonic=lambda: clock[0])
+    submit(w.store)
+    w.start_running()
+    make_workspace(w.store)
+    real = w.store.remove_workspace
+
+    def slow(job_id: str, **kw: Any) -> bool:
+        clock[0] += 4.25
+        return real(job_id, **kw)
+
+    w.store.remove_workspace = slow  # type: ignore[method-assign]
+    w.end_segment(JID, 1, "finished", at=OPEN + timedelta(hours=1), started=OPEN, exit_code=0)
+    assert w.c.tick_stats()["last_tick_workspace_s"] == 4.25
+    assert w.c.tick_stats()["last_tick_duration_s"] == 4.25
+    w.tick(OPEN + timedelta(hours=2))  # nothing left to remove: reset at the tick's start
+    assert w.c.tick_stats()["last_tick_workspace_s"] == 0.0
+
+
+def test_controller_tracks_the_net_max_tick_across_ticks(tmp_path: Path) -> None:
+    clock = [0.0]
+    w = make_world(tmp_path, monotonic=lambda: clock[0])
+    assert w.c.tick_stats()["max_tick_net_s"] == 0.0
+    submit(w.store)
+    w.start_running()
+    make_workspace(w.store)
+    real = w.store.remove_workspace
+
+    def slow(job_id: str, **kw: Any) -> bool:
+        clock[0] += 6.0  # all of the tick's 6 s is workspace removal
+        return real(job_id, **kw)
+
+    w.store.remove_workspace = slow  # type: ignore[method-assign]
+    w.end_segment(JID, 1, "finished", at=OPEN + timedelta(hours=1), started=OPEN, exit_code=0)
+    stats = w.c.tick_stats()
+    assert stats["max_tick_duration_s"] == 6.0 and stats["max_tick_net_s"] == 0.0
+    ticks = iter([100.0, 103.5])  # a later 3.5 s tick with no budget spent
+    w.c.monotonic = lambda: next(ticks, 103.5)
+    w.tick(OPEN + timedelta(hours=2))
+    stats = w.c.tick_stats()
+    assert stats["max_tick_net_s"] == 3.5 and stats["max_tick_duration_s"] == 6.0
+    ticks2 = iter([200.0, 201.0])
+    w.c.monotonic = lambda: next(ticks2, 201.0)
+    w.tick(OPEN + timedelta(hours=3))
+    assert w.c.tick_stats()["max_tick_net_s"] == 3.5  # a max never goes down
+
+
+def test_slow_tick_line_carries_the_budget_times(capsys: pytest.CaptureFixture[str]) -> None:
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    stop = threading.Event()
+    clock = [0.0]
+
+    class Ticks:
+        last_tick_at = None
+
+        def tick(self, now: datetime) -> TickSummary:
+            clock[0] += 18.0
+            stop.set()
+            return TickSummary(duration_s=18.0)
+
+        def tick_stats(self) -> dict[str, float | None]:
+            return {"last_tick_workspace_s": 9.5, "last_tick_release_wait_s": 3.25}
+
+    run_forever(Ticks(), server, interval_s=0.01, stop=stop,  # type: ignore[arg-type]
+                monotonic=lambda: clock[0])
+    lines = [json.loads(x) for x in capsys.readouterr().out.splitlines()]
+    slow = next(x for x in lines if x["event"] == "slow_tick")
+    assert slow["workspace_s"] == 9.5 and slow["release_wait_s"] == 3.25
 
 
 # ------------------------------------------------------------------------------ m-5: CA bundle

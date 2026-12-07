@@ -166,10 +166,55 @@ guide, `docs/guides/openshift-backend.md`, is the reference):
   shared release waits, and the pod then gets its grace; the pod's own `activeDeadlineSeconds`
   counts from the pod's start. A pod scheduled but not running has only the controller and the
   Job deadline. Not "three independent layers, each alone by the close".
+- **The close-delete bound holds at any queue length while a tick fits its 30 s interval**
+  (S-3). A tick reads every unsettled job's `state.json` and `spec.json` (and stats every
+  `state.json` to list them): ~5 s at 500 jobs and ~19 s at 2000 on an EFS-like volume, which the
+  bound above leaves out -- and which used to come before the first close delete. So a tick at or after `close - grace` (whenever no window is
+  open) first reads only the jobs the segment-Job listing shows holding a live segment (a Job
+  pending, running or past its deadline), observes them, decides over just them, and sends their
+  stops -- the window's close, a cancel, an expiry -- with the finishes they come with; only then
+  does it read the rest and run the full decision as before, over every job, on those records as
+  written. decide() decides each stop and finish from its job alone, so the early ones are the
+  full decision's own: none is made twice.
+  - What still comes before the first delete is bounded by the listed live Jobs (so by the GPU
+    caps), not by the queue: the tick's API reads (the schedule, the cancel list and the Job
+    listing, plus the CA bundle ConfigMap when `LAB_OCP_CA_BUNDLE_CONFIGMAP` is set) and the
+    volume's `free_bytes` (a statvfs); then, for each listed live Job, four file operations (its
+    record, its spec, and its segment records: a listing of the job's directory, then the read),
+    the API calls its observe makes (a pod listing for a Job that ended with no record readable
+    yet, the retries of the job's older unconfirmed releases, the release of a stray segment
+    Job), and before each stop the record write that saves `release_started_at`. Modelled, with
+    running pods: ~0.45 s at 30 live segments, against ~18.5 s before at 2000 queued jobs.
+  - It holds only while the tick before the close fits its interval. Ticks run at a fixed rate
+    (`run_forever` waits out what is left of the 30 s), so a longer tick delays the next one, and
+    every tick reads every unsettled job (~9.5 ms a job on the modelled volume, ~19 s at 2000).
+    Past ~3,000 unsettled jobs -- fewer when that tick also spends its workspace (10 s) and
+    release-wait (20 s) budgets: up to ~49 s at 2,000 -- the close tick itself starts late by the
+    overrun.
+  - Without the listing the live jobs are unknown, and the tick stops them after the reads, as
+    before. An open-window tick is unchanged.
 - **GPU release is four-state:** `confirmed` / `failed` / `unknown` / `in_progress` -- the last for
   a cancelled segment's pod still inside its grace, and for a terminal read that finds the
   controller's record still holding its segment (settled by later reads). An unrecognised outcome
   reads `unknown`.
+- **A refused delete holds the cap only while the segment may still hold a GPU** (S-1). A delete
+  the cluster refuses (or that gets no answer for the whole release allowance) never confirms the
+  release -- the Job object stays until its `ttlSecondsAfterFinished: 3600`, and it used to keep
+  its model's cap slot, and under strict oldest-first the model's whole queue, all that time (for
+  good if the TTL's delete is refused too). Once that Job is finished (`Complete`/`Failed`: it
+  makes no new pod) with no pod Pending or Running, the controller lets the segment go as after a
+  confirmed release; the release stays `failed`/`unknown`, its detail saying the GPUs are free,
+  the `LabGpuReleaseUnconfirmed` Event still fires (the Job lingers, the delete is broken), and
+  every tick retries the delete. A delete that gets no answer is a blip far more often than not,
+  and every segment end deletes a Job, so inside the allowance it is retried with no record and no
+  alarm, as before S-1, and one alone past it -- it may land on the allowance's last tick, after
+  a pod saved through its grace -- is retried once more before it is reported (R10); a later
+  no-answer never downgrades a recorded `failed` (one Event per refusal, not one per flap). A
+  release confirms once nothing of the Job is left: a 404 with no pods, or -- since RBAC answers
+  403 before it looks the object up, so a delete it refuses never reads that 404 -- a tick whose
+  listing succeeded without the Job and finds no pod of it. So a let-go segment's confirms in
+  place once the TTL removes the Job, whatever the cause, and the retries (and gc's 409) end with
+  it.
 - **A segment that can never run fails** after four consecutive ticks (no node takes its labels
   or taints, a quota's hard limit or a LimitRange below its request); capacity in use waits.
 - **Cluster-specific pod needs** (Kueue labels, tolerations, priority/runtime class, the GPU
@@ -280,8 +325,10 @@ At a window close or a cancel, the release of each pod's GPUs is recorded per se
 This does **not** reuse `lab wait`'s frozen exit codes 3/6, which mean "a paid machine may still be
 billing". Instead `lab status` and `lab wait` carry a `gpu_release_problems` list and warn on stderr.
 The controller keeps retrying until the pods are gone and records a Kubernetes Event on the Job, and
-layer 3 is the backstop. A problem at one close doesn't change the job's final outcome. No
-out-of-band alerting (email etc.) in v1. *Builder's calls (marked).*
+layer 3 is the backstop. (As built, a segment whose delete is refused stops counting toward the
+cap once its Job is finished with no live pod -- see *As built*.) A problem at one close doesn't
+change the job's final outcome. No out-of-band alerting (email etc.) in v1. *Builder's calls
+(marked).*
 
 ### Cost
 

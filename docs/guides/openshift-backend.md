@@ -299,6 +299,11 @@ uv run lab sweep   --backend openshift ...   # same flags; every shard is its ow
   once on stderr) and a CPU-only job's for 1 CPU and 2 GiB. `ocp_quota` checks what the pod will
   really ask for and fails a submit that exceeds a quota's hard limit (pass a smaller
   `--cpus`/`--memory`).
+- **Small GPU nodes and quota-bound namespaces.** The default request (4 CPUs and 16 GiB per
+  GPU, requests = limits) must fit on a node and in the namespace's quota. On a small GPU node or
+  a tight quota pass `--cpus`/`--memory` sized to fit. A pod that cannot be scheduled stays
+  `Pending` and **holds its place under the GPU cap** while it waits; the scheduler's reason is in
+  `lab status`'s `waiting_reason`.
 - **`/dev/shm` is memory-backed and as large as the pod's memory limit** (the container
   runtime's default is 64 MiB, on which torch DDP's NCCL and a `DataLoader` with workers die).
   What the job keeps in it counts against `--memory`: a job that fills it is OOM-killed like
@@ -382,6 +387,15 @@ no checkpoint after 2 windows" rather than starting from zero forever.
 time x its GPUs: from the start of its container (its setup included) to its end. Time a segment
 waited for quota, scheduling or its image is not in it.
 
+**A `lab wait` refresh reads each cluster's jobs in one request** (`GET /v1/jobs?records=1`,
+which carries every job's full record) instead of one request -- one port-forward, about 0.84 s --
+per job (300 jobs took 252 s). Each job is then refreshed from its record exactly as `lab status`
+refreshes it, so the wait's summary, `--done-file` and the jobs' manifests are what per-job reads
+give. A job is read on its own, as before, when it is missing from the listing, when it is the
+only job of its cluster in the wait, or when the listing fails or the controller is older than
+this lab (said once per 10 minutes; re-run `lab openshift setup` to update an old controller). An
+expired login is reported by each job's own read.
+
 `waiting_reason` says why a `running` job has no running pod yet, summarised from the cluster's
 message (at most 300 characters, the useful part first): a quota refusal reads `exceeded quota
 compute: requests.nvidia.com/gpu requested 2, used 3/4`; an unschedulable pod, the scheduler's
@@ -456,7 +470,14 @@ one of them stops a pod *by* the close:
   delete can come up to a tick late -- and, when many segments end at one close, up to 20 s more
   (a tick's waits for released pods share that budget; past it the remaining deletes go out
   without waiting) -- and the pod then gets its whole grace: up to a tick and 20 s past the
-  close.
+  close. That holds however many jobs are queued, as long as a tick fits its 30 s interval: a
+  tick at or after `close - grace` first reads only the jobs the list of segment Jobs shows
+  holding a live segment and sends their deletes, and only then reads the rest of the queue (a
+  `state.json` stat and two reads per job -- about 19 s at 2000 jobs on an EFS-like volume --
+  which used to come before the first delete). But ticks run at a fixed rate and a longer one
+  delays the next, and every tick reads every unsettled job: past about 3,000 unsettled jobs on
+  such a volume (fewer when the tick before the close also spends its 10 s workspace-removal
+  and 20 s release-wait budgets) the close tick itself starts late by the overrun.
 - **The pod's own `activeDeadlineSeconds`** (the same seconds, counted from the pod's start): a
   backstop should the Job controller lag; it fires later by the pod's scheduling wait.
 
@@ -473,7 +494,22 @@ checks.) A GPU that cannot be confirmed released
 after a close is recorded per segment as `gpu_release` (`confirmed` | `failed` | `unknown`, or
 `in_progress` while a cancelled segment's pod is inside its grace) and
 surfaced as `gpu_release_problems` on `lab status` and in `lab wait`'s summary (openshift jobs
-only). An unrecognised outcome reads as `unknown`, never `confirmed`.
+only). An unrecognised outcome reads as `unknown`, never `confirmed`. A segment whose release is
+not confirmed keeps counting toward its model's cap -- except when its delete was refused (or
+got no answer for the whole release allowance) and its Job is finished with no pod Pending or
+Running: nothing of it can hold a GPU then, so it stops counting and the queue moves on, instead
+of waiting for the Job's TTL (an hour after it finished). A delete that gets no answer once (a
+5xx, a timeout) is just retried the next tick, with no record and no alarm, like any release in
+progress -- even on the allowance's last tick; and a delete refused or unanswered for a Job that
+is gone (not listed, no pods) confirms the release. Its release stays `failed`/`unknown`, the detail ending `the Job is finished (<phase>)
+with no pod pending or running, so its GPUs are free`, and the `LabGpuReleaseUnconfirmed` Event
+on the Job is still the alarm: the Job object lingers, the controller cannot delete it (check its
+RBAC or the admission policy). The controller retries the delete every tick and confirms the
+release in place once nothing of the Job is left: a 404 with no pods, or -- while the delete is
+still refused, since RBAC answers 403 even for a Job that is gone -- a tick whose listing no
+longer shows the Job and finds no pod of it, i.e. once its TTL has removed it, about an hour
+after it finished. Fixing the cause sooner (for RBAC, re-run `lab openshift setup`) lets the
+next retry's delete through. Until it confirms, `lab openshift gc` leaves the job alone (409).
 
 ## Cancel, reconcile, gc
 
@@ -539,6 +575,15 @@ Pods need the image registry, PyPI and (for a `git+https` pin) GitHub. Where the
 reachable set `LAB_OCP_IMAGE` (a mirror), `LAB_OCP_INDEX_URL` / `LAB_OCP_HTTPS_PROXY` before
 `lab openshift setup`: the image, index and proxy given at setup are what the controller and every
 job pod use, and changing them means re-running setup.
+
+**A job's `uv run` uses the same dependency groups as the setup sync.** The segment's command runs
+with `UV_NO_DEFAULT_GROUPS=1`, so dev-group packages are not installed for it (they are excluded
+by the setup sync too). The sharpest case: a project that has `laboratory` only in a dependency
+group gets `ImportError` for `lab.*` inside a GPU window -- move it to the project's
+dependencies. A job that needs another dev-group package moves it too, or asks for the groups in
+its command, since an OpenShift job's env carries only `LAB_SEED`/`LAB_RUN_ID` and `lab submit`
+has no `--env`: `-c 'UV_NO_DEFAULT_GROUPS=0 uv run ...'` (uv reads the variable as a boolean, so
+`0` turns it off) or `-c 'uv run --group dev ...'`.
 
 **A job installs from the URLs in its `uv.lock`, not from `LAB_OCP_INDEX_URL`.** Each segment runs
 `uv sync --frozen --no-default-groups`, and a frozen sync downloads every package from the URL the

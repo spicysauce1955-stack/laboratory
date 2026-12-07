@@ -188,9 +188,13 @@ agent-usable **MCP** interface + a CLI, live observability, and cost-bounded aut
   close is enforced in layers, not all of them by the close:** the wrapper (stop file/SIGTERM/
   SIGKILL) and the Job's `activeDeadlineSeconds` stop a running segment by the close; the
   controller's delete at close-grace may come a tick (30 s) late -- plus up to 20 s of a tick's
-  shared release waits when many segments end at once -- and the pod then gets its grace; the
-  pod's own deadline counts from pod start; a scheduled-but-not-running pod has only the
-  controller and the Job deadline. Live-verified with the controller at 0 replicas. `lab openshift
+  shared release waits when many segments end at once, but not the queue's reads while a tick
+  fits its 30 s interval: a close tick stops the live segments before it reads the other jobs
+  (S-3); ticks run at a fixed rate, so past ~3,000 unsettled jobs (fewer when the tick before
+  spends its workspace/release-wait budgets) the tick before the close overruns and the close
+  tick starts late by that much -- and the pod then gets its grace; the pod's own deadline
+  counts from pod start; a scheduled-but-not-running pod has only the controller and the Job
+  deadline. Live-verified with the controller at 0 replicas. `lab openshift
   gc` deletes only this project's (runs-dir hash) fetched jobs; a job's commands go to the
   context/API host recorded at submit. `gpu_release` is per segment (`in_progress` while a
   cancelled pod is in its grace, or when a terminal read finds the controller's record still
@@ -232,7 +236,13 @@ agent-usable **MCP** interface + a CLI, live observability, and cost-bounded aut
   — it's what finalizes a job whose supervisor died silently, and it is dispatched per job through
   `Lab._backend_for(<that manifest>.backend.provisioner)`, never through `ids[0]`'s backend (a
   mixed `wait <deferred_skypilot> <local>` would otherwise tear down a cluster that never existed
-  and raise a false exit 3). Three cost-of-being-wrong rules follow from the mirror being a
+  and raise a false exit 3). A backend that reads in bulk (`BulkStatus`: OpenShift's one
+  `list_jobs?records=1` per cluster a refresh, S-4 -- 300 per-job reads took 252 s) hands
+  `Lab._bulk_records` each job's record up front; the resolve still refreshes each job in its
+  turn, applying that record through `status_from` (the same code as `status`, minus its read). A
+  job missing from the listing, a failed listing, an older controller or a cluster with a single
+  job to read falls back to `status`.
+  Three cost-of-being-wrong rules follow from the mirror being a
   network read on a 60s tick: a mirror read that **fails mid-poll is "no news yet"**, never an
   exception (the caller's `--timeout` is the only bound — an exception here surfaces as exit 1,
   i.e. indistinguishable from a real timeout, after hours of waiting); the teardown settle spans

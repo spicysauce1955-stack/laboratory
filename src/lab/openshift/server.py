@@ -452,9 +452,10 @@ def make_server(
 
         def _delete(self, parts: list[str], query: dict[str, list[str]]) -> None:
             """``DELETE /v1/jobs/{id}``: remove a *terminal* job's directory (``lab openshift
-            gc``). A job that is not finished -- or finished with its segment's GPU release not
-            yet confirmed (``active_job``) -- is never removed, whatever the caller says. Whose
-            job it is, is the caller's to prove (``gc`` deletes only its own job store's)."""
+            gc``). A job that is not finished -- or finished with a segment's GPU release not
+            yet confirmed (``active_job``, or one let go with its release unconfirmed, S-1) -- is
+            never removed, whatever the caller says. Whose job it is, is the caller's to prove
+            (``gc`` deletes only its own job store's)."""
             if len(parts) != 3 or parts[:2] != ["v1", "jobs"]:
                 raise _Refuse(404, "no such route")
             jid = self._job_id(parts[2])
@@ -474,6 +475,19 @@ def make_server(
                 # mounted. Never removed under it.
                 raise _Refuse(409, f"job is {state.value} but the GPU release of its segment "
                                    f"{rec.active_job} is not confirmed yet; not removing it")
+            unconfirmed = sorted(g.segment for g in rec.gpu_release if g.outcome != "confirmed")
+            if unconfirmed:
+                # S-1: let go (its Job finished with no live pod) while its delete was refused:
+                # the Job lingers, and the controller retries that release every tick from this
+                # record. Removing it would end the retries and orphan the Job. It confirms once
+                # nothing of the Job is left (its TTL), or once whatever refused the delete is
+                # fixed -- the refusal says so, or it reads as stuck for good.
+                raise _Refuse(409, f"job is {state.value} but the GPU release of its segment(s) "
+                                   f"{', '.join(map(str, unconfirmed))} is not confirmed yet; "
+                                   "not removing it. It confirms once its Job is gone (its TTL, "
+                                   "about an hour after it finished) or once what refused the "
+                                   "delete is fixed (for RBAC, re-run `lab openshift setup`); "
+                                   "the job's gpu_release detail says which")
             # state.json goes last: a delete that could not finish leaves the job listed (and
             # retryable), never a half-removed directory that no listing will ever show again.
             for entry in job_dir.iterdir():
@@ -500,7 +514,7 @@ def make_server(
             self.send_header("Content-Length", "0")
             self.end_headers()
 
-        def _list_jobs(self, *, sizes: bool) -> None:
+        def _list_jobs(self, *, sizes: bool, records: bool = False) -> None:
             """``GET /v1/jobs``: each job's ``{job_id, state, terminal_at, bytes, runs_dir_hash,
             project, active_close_at}``. ``bytes`` is ``null`` unless the query asks ``sizes=1``
             (`lab openshift gc`), and then it is filled for *finished* jobs only -- the gc
@@ -508,7 +522,13 @@ def make_server(
             ``venv/`` and ``code/``. Live (EFS): sizing every job directory, venvs included, took
             this past 60 s with 26 jobs. ``runs_dir_hash``/``project`` come from the job's spec
             (``null`` when it cannot be read): whose job it is, which ``gc`` must prove before it
-            deletes anything (C1)."""
+            deletes anything (C1).
+
+            With ``records=1`` each row also carries ``record``: exactly what ``GET
+            /v1/jobs/{id}`` answers for that job (S-4: `lab wait` reads every job of a refresh
+            from this one request, not one request -- one port-forward -- per job). A job whose
+            record cannot be read is left out, as it always was; its own read reports it."""
+            facts = self._controller_facts() if records else {}
             out: list[dict[str, Any]] = []
             for jid in store.job_ids():
                 try:
@@ -523,7 +543,7 @@ def make_server(
                     owner = {"runs_dir_hash": None, "project": None}
                 sized = sizes and rec.state in TERMINAL
                 close = rec.active_close_at if rec.active_job else None
-                out.append({
+                row: dict[str, Any] = {
                     "job_id": jid,
                     "state": rec.state.value,
                     "terminal_at": rec.terminal_at.isoformat() if rec.terminal_at else None,
@@ -531,12 +551,31 @@ def make_server(
                     **owner,
                     # The close its active segment was started for (fixed in its pod): M3.
                     "active_close_at": close.isoformat() if close else None,
-                })
+                }
+                if records:
+                    row["record"] = {**rec.model_dump(mode="json"), **facts}
+                out.append(row)
             self._json(200, out)
+
+        def _controller_facts(self) -> dict[str, Any]:
+            """What a job's record is answered with beyond its ``state.json``: the volume's free
+            space, the next window, and the controller's tick health -- a stalled controller
+            shows on `lab status`, and so does one whose ticks complete but keep failing (F16).
+            The same for every job, so a listing reads them once."""
+            ticked = last_tick_reader()
+            failed, error = tick_health_reader()
+            return {
+                "volume_free_bytes": store.free_bytes(),
+                "next_window_at": self._next_window(),
+                "controller_last_tick_at": ticked.isoformat() if ticked else None,
+                "controller_consecutive_failed_ticks": failed,
+                "controller_last_tick_error": error,
+            }
 
         def _get(self, parts: list[str], query: dict[str, list[str]]) -> None:
             if parts == ["v1", "jobs"]:
-                self._list_jobs(sizes=(query.get("sizes") or ["0"])[0] == "1")
+                self._list_jobs(sizes=(query.get("sizes") or ["0"])[0] == "1",
+                                records=(query.get("records") or ["0"])[0] == "1")
             elif parts == ["v1", "schedule"]:
                 self._schedule()
             elif parts == ["v1", "storage"]:
@@ -556,15 +595,7 @@ def make_server(
                 raise _Refuse(404, "no such job")
             if not rest:
                 rec = store.record(jid).model_dump(mode="json")
-                rec["volume_free_bytes"] = store.free_bytes()
-                rec["next_window_at"] = self._next_window()
-                ticked = last_tick_reader()  # a stalled controller shows on `lab status`
-                rec["controller_last_tick_at"] = ticked.isoformat() if ticked else None
-                # ...and so does one whose ticks complete but keep failing (F16)
-                failed, error = tick_health_reader()
-                rec["controller_consecutive_failed_ticks"] = failed
-                rec["controller_last_tick_error"] = error
-                self._json(200, rec)
+                self._json(200, {**rec, **self._controller_facts()})
             elif rest == ["logs"]:
                 n = _int(query, "tail", DEFAULT_TAIL, 0, MAX_TAIL)
                 log = _file_in_job(job_dir, "logs.txt")
