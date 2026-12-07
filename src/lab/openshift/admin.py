@@ -874,6 +874,7 @@ def build_controller(
     to start without ``LAB_OCP_TOKEN``, or on a volume it cannot write (:func:`require_writable`).
     Returns ``(controller, server)``."""
     from lab.openshift.controller import Controller
+    from lab.openshift.workload.service import WorkloadService
 
     env = os.environ if environ is None else environ
     token = (env.get("LAB_OCP_TOKEN") or "").strip()
@@ -883,6 +884,8 @@ def build_controller(
     root = Path(env.get("LAB_OCP_DATA") or "/lab-data")
     require_writable(root)
     store = VolumeStore(root)
+    workloads = WorkloadService(root)
+    workloads.load_all()
     # What setup rendered into the Deployment's env: every segment Job is built with it (F17).
     settings = OcpSettings.from_env(namespace, environ=env)
     controller = Controller(store, kube, settings)
@@ -899,7 +902,8 @@ def build_controller(
                          tick_health_reader=lambda: controller.tick_health,
                          tick_stats_reader=controller.tick_stats, settings=settings,
                          tick_interval_s=TICK_S,
-                         ca_bundle_reader=lambda: controller.ca_bundle_missing)
+                         ca_bundle_reader=lambda: controller.ca_bundle_missing,
+                         workloads=workloads)
     return controller, server
 
 

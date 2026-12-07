@@ -57,6 +57,8 @@ from lab.openshift.objects import OcpJobSpec, OcpSettings
 from lab.openshift.schedule import Schedule, next_open, open_interval
 from lab.openshift.state import TERMINAL, BundleMissing, JobExists, VolumeStore
 from lab.openshift.wrapper import JOB_ID_RE
+from lab.openshift.workload import routes as workload_routes
+from lab.openshift.workload.service import WorkloadError, WorkloadService
 
 MAX_BUNDLE_BYTES = 512 << 20
 MAX_SPEC_BYTES = 1 << 20
@@ -270,6 +272,7 @@ def make_server(
     host: str = "",
     tick_interval_s: float = 30.0,
     ca_bundle_reader: Callable[[], str | None] = lambda: None,
+    workloads: WorkloadService | None = None,
 ) -> ThreadingHTTPServer:
     if not token:
         raise ValueError("the controller API needs a non-empty token")
@@ -357,7 +360,7 @@ def make_server(
                     return
                 routes(path.split("/")[1:] if path.startswith("/") else [], query)
             except _Refuse as r:
-                self._error(r.status, r.message, close=self.command == "PUT")
+                self._error(r.status, r.message, close=self.command in ("PUT", "POST"))
             except BrokenPipeError:
                 self.close_connection = True
             except (TimeoutError, ConnectionError):
@@ -415,10 +418,40 @@ def make_server(
         def do_DELETE(self) -> None:  # noqa: N802
             self._dispatch(self._delete)
 
-        do_POST = do_PATCH = _method_not_allowed  # noqa: N815
+        do_PATCH = _method_not_allowed  # noqa: N815
+
+        def do_POST(self) -> None:  # noqa: N802
+            self._dispatch(self._post)
+
+        def _workloads(self, parts: list[str], query: dict[str, list[str]]) -> None:
+            """Offer a ``/v1/workloads`` request to the workload routes."""
+            def respond(status: int, obj: Any) -> None:
+                if status == 204:
+                    self.send_response(204)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                else:
+                    self._json(status, obj)
+
+            try:
+                workload_routes.handle(
+                    workloads, self.command, parts, query, body=self._body,
+                    chunks=lambda limit: self._chunks(self._length(limit), limit),
+                    respond=respond)
+            except WorkloadError as e:
+                raise _Refuse(e.status, e.message) from None
+
+        def _post(self, parts: list[str], query: dict[str, list[str]]) -> None:
+            if parts[:2] == ["v1", "workloads"]:
+                self._workloads(parts, query)
+            else:
+                raise _Refuse(405, "method not allowed")
 
         # --------------------------------------------------------------- routes
         def _put(self, parts: list[str], query: dict[str, list[str]]) -> None:
+            if parts[:2] == ["v1", "workloads"]:
+                self._workloads(parts, query)
+                return
             if len(parts) == 4 and parts[:2] == ["v1", "jobs"] and parts[3] in ("bundle", "spec"):
                 jid = self._job_id(parts[2])
                 if parts[3] == "bundle":
@@ -573,7 +606,9 @@ def make_server(
             }
 
         def _get(self, parts: list[str], query: dict[str, list[str]]) -> None:
-            if parts == ["v1", "jobs"]:
+            if parts[:2] == ["v1", "workloads"]:
+                self._workloads(parts, query)
+            elif parts == ["v1", "jobs"]:
                 self._list_jobs(sizes=(query.get("sizes") or ["0"])[0] == "1",
                                 records=(query.get("records") or ["0"])[0] == "1")
             elif parts == ["v1", "schedule"]:
