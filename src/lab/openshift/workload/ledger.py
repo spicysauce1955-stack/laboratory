@@ -54,6 +54,8 @@ class Ledger:
                 os.fsync(f.fileno())
             os.chmod(tmp, 0o644)
             os.link(tmp, self.spec_path)  # FileExistsError if present
+            # create the (empty) event log now, so its directory entry is durable with the spec
+            os.close(os.open(self.events_path, os.O_WRONLY | os.O_CREAT, 0o644))
         finally:
             with contextlib.suppress(FileNotFoundError):
                 os.unlink(tmp)
@@ -70,13 +72,25 @@ class Ledger:
         return spec
 
     def append(self, ev: Event) -> None:
+        """Write one whole line and fsync it; an exception means it was NOT recorded."""
         line = (ev.model_dump_json() + "\n").encode()
-        fd = os.open(self.events_path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
+        created = not self.events_path.exists()
         try:
-            os.write(fd, line)
-            os.fsync(fd)
-        finally:
-            os.close(fd)
+            fd = os.open(self.events_path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
+            try:
+                view = memoryview(line)
+                while view:  # os.write may be short, especially on a network volume
+                    view = view[os.write(fd, view):]
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+            if created:
+                _fsync_dir(self.wdir)  # the new file's directory entry must survive a crash
+        except BaseException:
+            # a partial line left behind would be glued to the next append and poison the file
+            with contextlib.suppress(Exception):
+                self.repair_tail()
+            raise
 
     def repair_tail(self) -> bool:
         """Truncate an unterminated last line (a write the controller died in)."""

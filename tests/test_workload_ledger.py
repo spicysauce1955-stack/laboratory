@@ -168,3 +168,53 @@ def test_write_spec_is_exclusive(tmp_path: Path) -> None:
     with pytest.raises(FileExistsError):
         led.write_spec(make_spec())
     assert led.read_spec().workload_id == WID
+
+
+def test_short_write_is_completed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    led = new_ledger(tmp_path)
+    real = os.write
+    monkeypatch.setattr(os, "write", lambda fd, b: real(fd, bytes(b)[: max(1, len(b) // 2)]))
+    evs = make_events(2)
+    for ev in evs:
+        led.append(ev)
+    monkeypatch.undo()
+    assert led.read_events() == evs
+
+
+def test_failed_write_is_repaired_and_raised(tmp_path: Path,
+                                             monkeypatch: pytest.MonkeyPatch) -> None:
+    led = new_ledger(tmp_path)
+    evs = make_events(3)
+    led.append(evs[0])
+    real = os.write
+
+    def half_then_boom(fd: int, b: Any) -> int:
+        real(fd, bytes(b)[: len(b) // 2])
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(os, "write", half_then_boom)
+    with pytest.raises(OSError):
+        led.append(evs[1])
+    monkeypatch.undo()
+    assert led.events_path.read_bytes().endswith(b"\n")
+    led.append(evs[1])
+    assert led.load().last_seq == 2
+
+
+def test_new_log_directory_entry_is_fsynced(tmp_path: Path,
+                                            monkeypatch: pytest.MonkeyPatch) -> None:
+    led = Ledger(tmp_path / WID)
+    led.write_spec(make_spec())
+    assert led.events_path.exists()  # created durably with the spec
+    led.events_path.unlink()  # a log that is missing at the first append is also made durable
+    dir_syncs: list[int] = []
+    real = os.fsync
+
+    def counting(fd: int) -> None:
+        if os.path.isdir(f"/proc/self/fd/{fd}"):
+            dir_syncs.append(fd)
+        real(fd)
+
+    monkeypatch.setattr(os, "fsync", counting)
+    led.append(make_events(1)[0])
+    assert len(dir_syncs) == 1
