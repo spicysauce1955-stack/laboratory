@@ -214,6 +214,21 @@ class Receipt(BaseModel):
     replayed: bool = False
 
 
+class Attempt(BaseModel):
+    """One claim of an item by a worker. Kept lean: one is stored per attempt per item."""
+
+    n: int
+    worker_id: str
+    lease_id: str
+    claimed_at: datetime
+    ended_at: datetime | None = None
+    #: accepted | failed | lost | released | superseded | completion_claimed
+    outcome: str | None = None
+    reason: str | None = None
+    from_checkpoint: bool = False
+    checksums: dict[str, str] | None = None
+
+
 class Item(BaseModel):
     key: str
     group: str
@@ -224,6 +239,15 @@ class Item(BaseModel):
     last_reason: str | None = None
     has_checkpoint: bool = False
     accepted_attempt: int | None = None
+    history: list[Attempt] = []
+    #: The open lease, while a worker holds the item.
+    lease_id: str | None = None
+    #: Failed + lost attempts since the last retry.
+    failures: int = 0
+    unsaved_releases: int = 0
+    ever_checkpointed: bool = False
+    #: Set when a lease expired: the group stays busy until that worker job is gone.
+    fence_worker: str | None = None
 
 
 class Event(BaseModel):
@@ -258,6 +282,7 @@ class WorkloadState(BaseModel):
     items: dict[str, Item] = {}
     requests: dict[str, RequestRef] = {}
     sealed_at: datetime | None = None
+    cancelled_at: datetime | None = None
 
 
 class AppendRefused(Exception):
@@ -339,11 +364,172 @@ def appended_data(plan: AppendPlan) -> dict[str, Any]:
             "items": [[g, p] for g, p in plan.new_items]}
 
 
+NO_CHECKPOINT_REASON = "cannot resume: no checkpoint after 2 windows"
+LOST_REASON = "worker lost (no heartbeat)"
+_RUNNING_KINDS = frozenset({
+    "claimed", "released", "checkpointed", "completion_claimed", "accepted", "attempt_failed",
+    "lease_expired", "fence_cleared", "superseded", "paused", "resumed", "cancelled", "retried"})
+
+
+def _item(state: WorkloadState, ev: Event) -> Item:
+    key = ev.data.get("key")
+    item = state.items.get(key) if isinstance(key, str) else None
+    if item is None:
+        raise ValueError(f"{ev.kind} event {ev.seq} names unknown item {key!r}")
+    return item
+
+
+def _open_attempt(item: Item, ev: Event) -> Attempt:
+    """The item's open attempt; ``ev`` must carry that attempt's lease."""
+    lease = ev.data.get("lease_id")
+    if item.lease_id is None or lease != item.lease_id:
+        raise ValueError(
+            f"{ev.kind} event {ev.seq} for {item.key!r} names lease {lease!r}, "
+            f"which is not its open lease ({item.lease_id!r})")
+    for att in reversed(item.history):
+        if att.lease_id == lease:
+            return att
+    raise ValueError(f"{ev.kind} event {ev.seq}: {item.key!r} has no attempt for lease {lease!r}")
+
+
+def _close(att: Attempt, ev: Event, outcome: str, reason: str | None = None) -> None:
+    att.outcome = outcome
+    att.ended_at = ev.at
+    if reason is not None:
+        att.reason = reason
+
+
+def _requeue(state: WorkloadState, item: Item) -> None:
+    """The item's lease ended without a result: back to the queue, or out of attempts."""
+    item.lease_id = None
+    if state.phase is WorkloadPhase.cancelled:
+        item.state = ItemState.cancelled
+    elif item.failures >= state.spec.max_attempts:
+        item.state = ItemState.failed
+    else:
+        item.state = ItemState.queued
+
+
+def _apply_running(state: WorkloadState, ev: Event) -> None:
+    kind, d = ev.kind, ev.data
+    try:
+        _apply_running_inner(state, ev, kind, d)
+    except KeyError as e:
+        raise ValueError(f"{kind} event {ev.seq} lacks field {e.args[0]!r}") from None
+
+
+def _apply_running_inner(state: WorkloadState, ev: Event, kind: str, d: dict[str, Any]) -> None:
+    if kind == "paused":
+        state.paused = True
+    elif kind == "resumed":
+        state.paused = False
+    elif kind == "cancelled":
+        if state.phase is not WorkloadPhase.cancelled:
+            state.phase = WorkloadPhase.cancelled
+            state.cancelled_at = ev.at
+        for it in state.items.values():
+            if it.state is ItemState.queued:
+                it.state = ItemState.cancelled
+    elif kind == "retried":
+        keys = [str(k) for k in d["keys"]]
+        unknown = next((k for k in keys if k not in state.items), None)
+        if unknown is not None:
+            raise ValueError(f"retried event {ev.seq} names unknown item {unknown!r}")
+        for k in keys:
+            it = state.items[k]
+            # a cancelled workload runs nothing more: its failed items stay failed
+            if it.state is ItemState.failed and state.phase is not WorkloadPhase.cancelled:
+                it.state = ItemState.queued
+                it.failures = 0
+                it.unsaved_releases = 0
+    elif kind == "fence_cleared":
+        _item(state, ev).fence_worker = None
+    elif kind == "claimed":
+        it = _item(state, ev)
+        if it.state is not ItemState.queued:
+            raise ValueError(f"claimed event {ev.seq}: {it.key!r} is {it.state.value}, not queued")
+        it.attempts += 1
+        it.state = ItemState.running
+        it.lease_id = str(d["lease_id"])
+        it.history.append(Attempt(
+            n=it.attempts, worker_id=str(d["worker_id"]), lease_id=it.lease_id,
+            claimed_at=ev.at, from_checkpoint=bool(d.get("from_checkpoint", False))))
+    elif kind == "superseded":
+        it = _item(state, ev)
+        lease = d["lease_id"]
+        att = next((a for a in reversed(it.history) if a.lease_id == lease), None)
+        if att is None:
+            raise ValueError(f"superseded event {ev.seq}: {it.key!r} has no attempt for "
+                             f"lease {lease!r}")
+        _close(att, ev, "superseded")
+    else:
+        it = _item(state, ev)
+        if kind == "accepted" and it.accepted_attempt is not None:
+            raise ValueError(f"accepted event {ev.seq}: {it.key!r} already has an accepted "
+                             f"attempt ({it.accepted_attempt})")
+        att = _open_attempt(it, ev)
+        if kind == "checkpointed":
+            it.has_checkpoint = it.ever_checkpointed = True
+        elif kind == "completion_claimed":
+            att.outcome = "completion_claimed"
+            att.checksums = {str(k): str(v) for k, v in dict(d.get("checksums") or {}).items()}
+        elif kind == "accepted":
+            _close(att, ev, "accepted")
+            it.state = ItemState.succeeded
+            it.accepted_attempt = att.n
+            it.lease_id = None
+            it.has_checkpoint = False
+        elif kind == "released":
+            _close(att, ev, "released")
+            if not d.get("checkpointed") and not it.ever_checkpointed:
+                it.unsaved_releases += 1
+            _requeue(state, it)
+            if it.state is ItemState.queued and it.unsaved_releases >= 2:
+                it.state = ItemState.failed
+                it.last_reason = NO_CHECKPOINT_REASON
+        elif kind == "attempt_failed":
+            reason = str(d["reason"])
+            _close(att, ev, "failed", reason)
+            it.failures += 1
+            it.last_reason = reason
+            _requeue(state, it)
+        else:  # lease_expired
+            _close(att, ev, "lost", LOST_REASON)
+            it.failures += 1
+            it.fence_worker = str(d["worker_id"])
+            _requeue(state, it)
+
+
+def busy_groups(state: WorkloadState) -> set[str]:
+    """Groups with a running item, or a fence (an expired lease whose worker job may live)."""
+    return {it.group for it in state.items.values()
+            if it.state is ItemState.running or it.fence_worker is not None}
+
+
+def claimable(state: WorkloadState, *, window_left_s: float | None,
+              min_slice_s: float) -> Item | None:
+    """The next item a worker may take: the first queued one, in acceptance order, whose group
+    is idle -- and, with no checkpoint, only when a window has room for a first slice."""
+    if state.paused or state.phase is WorkloadPhase.cancelled:
+        return None
+    short = window_left_s is not None and window_left_s < min_slice_s
+    busy = busy_groups(state)
+    for it in state.items.values():
+        if it.state is ItemState.queued and it.group not in busy and (
+                it.has_checkpoint or not short):
+            return it
+    return None
+
+
 def apply(state: WorkloadState, ev: Event) -> None:
-    if ev.kind not in ("created", "appended", "sealed"):
+    if ev.kind not in ("created", "appended", "sealed") and ev.kind not in _RUNNING_KINDS:
         raise ValueError(f"unknown event kind {ev.kind!r} (written by a newer lab?)")
     if ev.seq != state.last_seq + 1:
         raise ValueError(f"event seq {ev.seq} does not follow {state.last_seq}")
+    if ev.kind in _RUNNING_KINDS:
+        _apply_running(state, ev)
+        state.last_seq = ev.seq
+        return
     if ev.kind == "appended":
         receipt = Receipt.model_validate(ev.data["receipt"])
         pairs = [(str(g), str(p)) for g, p in ev.data.get("items", [])]
@@ -405,9 +591,10 @@ def status_view(state: WorkloadState) -> dict[str, Any]:
         "workload_id": s.workload_id, "name": s.name, "phase": effective_phase(state),
         "paused": state.paused, "progress": progress(state),
         "intake": "open" if state.phase is WorkloadPhase.open else "closed",
-        "items": counts(state), "workers": {"limit": s.max_workers, "running": 0},
+        "items": counts(state), "workers": {"limit": s.max_workers, "running": counts(state)["running"]},
         "last_event_seq": state.last_seq, "created_at": wire_time(s.created_at),
-        "sealed_at": wire_time(state.sealed_at), "max_attempts": s.max_attempts,
+        "sealed_at": wire_time(state.sealed_at),
+        "cancelled_at": wire_time(state.cancelled_at), "max_attempts": s.max_attempts,
         "code": s.code.model_dump(mode="json"), "lab_version": s.lab_version,
     }
 
@@ -419,7 +606,9 @@ def item_view(state: WorkloadState, item: Item) -> dict[str, Any]:
         "params_digest": sha256_hex(canonical_json(params)), "state": item.state.value,
         "attempts": item.attempts, "last_reason": item.last_reason,
         "has_checkpoint": item.has_checkpoint, "accepted_attempt": item.accepted_attempt,
-        "added_seq": item.added_seq,
+        "added_seq": item.added_seq, "attempts_used": item.failures,
+        "history": [a.model_dump(mode="json") for a in item.history],
+        "fenced": item.fence_worker is not None,
     }
 
 
