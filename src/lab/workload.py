@@ -1,0 +1,883 @@
+"""The worker SDK: what a workload's entrypoint runs inside a worker job.
+
+A workload is a growing set of items, each a (group, parameter set) pair. Its worker jobs pull
+the items one at a time from the in-cluster controller::
+
+    from lab.workload import items
+
+    for item in items():                      # claims one at a time; heartbeats in a thread
+        with item:                            # an exception fails the item; the loop goes on
+            state = load(item.checkpoint_path) if item.has_checkpoint else None
+            for chunk in work(item.params, state):
+                if item.stop_requested():     # window closing, pause, or cancel
+                    save(chunk.state, item.checkpoint_dir)
+                    item.save_checkpoint()
+                    item.release()            # back to the queue, no attempt used
+                    break
+            else:
+                write_result(item.output_dir / "result.csv")
+                item.complete()               # commit, then acknowledge
+
+What it guarantees:
+
+- **A result is whole or absent.** The application writes into ``item.output_dir`` (the
+  attempt's ``staging/``); ``commit()`` fsyncs it, writes ``result.json`` (each file's name,
+  size and SHA-256) and renames ``staging/`` to ``committed/`` in one step. ``ack()`` tells the
+  controller, which verifies before it accepts. ``complete()`` is both.
+- **A completed result is never thrown away by the SDK.** An item whose result was committed
+  is acknowledged when the body ends without ``ack()`` -- never failed or released.
+- **An exception in the body fails the item, not the worker**: ``with item:`` reports it as
+  ``fail("<Type>: <message>")`` (the controller masks anything that looks like a secret) and
+  the loop goes on to the next item. A body that ends without ``complete()`` or ``release()``
+  fails the item too.
+- **A worker cut off from the controller ends itself.** Every call is retried with backoff
+  for up to a lease period; once a whole lease period passes without a heartbeat getting
+  through, the process exits with :data:`SELF_FENCE_EXIT_CODE`, so the controller can give the
+  item's group to another worker once this job is gone. A result committed before that stays
+  on the volume, and the controller accepts it if it verifies.
+
+The loop ends when the controller says stop (the workload is paused, cancelled or finished, or
+this worker's lease expired), when the lab asks the job to stop (``lab.experiment.
+stop_requested()``: the window is closing), or after :data:`IDLE_EXIT_S` seconds with nothing
+to claim (``LAB_WORKLOAD_IDLE_S`` overrides).
+
+This module imports only the standard library and :mod:`lab.experiment`: it runs in the job's
+own environment, where only the project's pinned lab is installed, without extras. Hence its
+own copy of the commit (``lab.openshift.workload.results.commit_staging``; a test pins the two
+layouts equal).
+"""
+
+from __future__ import annotations
+
+import contextlib
+import hashlib
+import http.client
+import importlib.metadata
+import json
+import math
+import os
+import shutil
+import stat
+import sys
+import threading
+import time
+import traceback
+import urllib.error
+import urllib.request
+from collections.abc import Iterator
+from pathlib import Path, PurePosixPath
+from types import TracebackType
+from typing import Any
+
+from lab.experiment import stop_requested as _lab_stop_requested
+
+#: A worker with nothing to claim for this long exits (``LAB_WORKLOAD_IDLE_S`` overrides).
+IDLE_EXIT_S = 300.0
+#: The exit status of a worker that went a whole lease period without a heartbeat through.
+SELF_FENCE_EXIT_CODE = 70
+#: How long a call is retried before a claim has named the lease period (the controller's).
+DEFAULT_LEASE_TTL_S = 120.0
+#: The controller's ceiling on a claim's long-poll.
+CLAIM_WAIT_S = 30.0
+#: A call's own timeout; a claim's (and a complete's, which the controller answers only once it
+#: has hashed the result) is its long-poll plus this.
+CALL_TIMEOUT_S = 15.0
+LONG_CALL_TIMEOUT_S = CLAIM_WAIT_S + CALL_TIMEOUT_S
+BACKOFF_FIRST_S = 0.5
+BACKOFF_MAX_S = 10.0
+#: A failure reason is cut to this many characters before it is sent (the controller cuts it
+#: to the same, masks it, and keeps the first 500).
+REASON_MAX = 2000
+DEFAULT_DATA = "/lab-data"
+
+ENDED_REASON = "the worker ended the item without complete() or release()"
+#: How an item reads once its ending call was refused or never answered: the SDK sends nothing
+#: more for it, and its lease expires at the controller.
+_UNANSWERED = "ended without the controller's answer"
+LEFT_LOOP_REASON = ("the worker left the items() loop while it held the item (an exception "
+                    "outside `with item:`, or a break), without complete() or release()")
+
+_ENV = ("LAB_CONTROLLER_URL", "LAB_WORKLOAD_ID", "LAB_WORKER_ID", "LAB_WORKER_TOKEN_FILE")
+_STOP_WHY = {
+    "paused": "the workload is paused",
+    "cancelled": "the workload is cancelled",
+    "finished": "the workload is finished",
+    "lease_lost": "this worker's lease on an earlier item expired, so the controller is "
+                  "ending this worker",
+}
+# The result layout: lab.openshift.workload.results' constants (pinned equal by a test).
+_STAGING, _COMMITTED, _RESULT_JSON, _RESULT_FORMAT = "staging", "committed", "result.json", 1
+
+
+class WorkloadUnavailable(RuntimeError):
+    """The controller refused a call, or could not be reached for a whole lease period.
+
+    ``status`` is the refusal's HTTP status (``None``: the controller was unreachable)."""
+
+    def __init__(self, message: str, *, status: int | None = None) -> None:
+        super().__init__(message)
+        self.status = status
+
+
+class _Transient(Exception):
+    """A connection error, a timeout or a 5xx: worth another try."""
+
+
+def _say(line: str) -> None:
+    """One line to stderr (the job's log). Never raises: a log line must not end the worker."""
+    with contextlib.suppress(Exception):
+        sys.stderr.write(f"lab.workload: {line}\n")
+        sys.stderr.flush()
+
+
+def _sdk_version() -> str:
+    try:
+        return importlib.metadata.version("laboratory")
+    except Exception:  # noqa: BLE001 -- a source tree, or odd metadata: the header is advisory
+        return "unknown"
+
+
+def _positive(value: Any) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return None
+    f = float(value)
+    return f if math.isfinite(f) and f > 0 else None
+
+
+# -- the controller channel ------------------------------------------------------------------
+
+
+class _Channel:
+    """The six worker routes over HTTP: ``POST <url>/v1/workloads/<wid>/<verb>`` with the
+    workload's worker token. Never through a proxy: the controller is in the cluster."""
+
+    def __init__(self, url: str, wid: str, worker_id: str, token: str) -> None:
+        self.url = url.rstrip("/")
+        self._base = f"{self.url}/v1/workloads/{wid}/"
+        self.worker_id = worker_id
+        self._token = token
+        self._version = _sdk_version()
+        self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+    def once(self, verb: str, fields: dict[str, Any], *, timeout: float) -> dict[str, Any]:
+        """One request. ``_Transient`` for what is worth retrying; a refusal (4xx, or the 503 of
+        a workload the controller cannot load: final news, not an outage) raises
+        :class:`WorkloadUnavailable` with the controller's message."""
+        body = json.dumps({"worker_id": self.worker_id, **fields}).encode()
+        req = urllib.request.Request(
+            self._base + verb, data=body, method="POST",
+            headers={"Content-Type": "application/json", "X-Lab-Worker-Token": self._token,
+                     "X-Lab-Version": self._version})
+        try:
+            with self._opener.open(req, timeout=timeout) as resp:
+                raw = resp.read()
+        except urllib.error.HTTPError as e:
+            status = e.code
+            message, broken = _refusal(e)
+            if status >= 500 and not broken:
+                raise _Transient(f"HTTP {status}: {message}") from None
+            raise WorkloadUnavailable(
+                f"the workload controller refused {verb} (HTTP {status}): {message}",
+                status=status) from None
+        except urllib.error.URLError as e:
+            raise _Transient(str(e.reason)) from None
+        except (OSError, http.client.HTTPException) as e:
+            raise _Transient(f"{type(e).__name__}: {e}") from None
+        try:
+            answer = json.loads(raw)
+        except ValueError:
+            raise _Transient("its answer was not JSON") from None
+        if not isinstance(answer, dict):
+            raise _Transient("its answer was not a JSON object")
+        return answer
+
+    def call(self, verb: str, fields: dict[str, Any], *, timeout: float,
+             retry_for: float) -> dict[str, Any]:
+        """:meth:`once`, retried with backoff (0.5 s doubling, at most 10 s apart) for up to
+        ``retry_for`` seconds. Every worker call is safe to resend: the controller answers a
+        resent one as it answered the first."""
+        deadline = time.monotonic() + retry_for
+        backoff = BACKOFF_FIRST_S
+        while True:
+            try:
+                return self.once(verb, fields, timeout=timeout)
+            except _Transient as e:
+                last = str(e)
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise WorkloadUnavailable(
+                    f"cannot reach the workload controller at {self.url} for {retry_for:g}s "
+                    f"({verb}: {last}). The controller may be restarting, or a NetworkPolicy "
+                    "may block traffic from this pod to it; a result committed before now "
+                    "stays on the volume, and the controller checks it when it is back.")
+            time.sleep(min(backoff, left))
+            backoff = min(backoff * 2, BACKOFF_MAX_S)
+
+
+def _refusal(e: urllib.error.HTTPError) -> tuple[str, bool]:
+    """The controller's message (``{"error": ...}``) and whether it marks the workload
+    broken."""
+    try:
+        raw = e.read()
+    except Exception:  # noqa: BLE001 -- the status alone still says what happened
+        raw = b""
+    finally:
+        with contextlib.suppress(Exception):
+            e.close()
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        data = None
+    if isinstance(data, dict) and isinstance(data.get("error"), str):
+        return data["error"], data.get("broken") is True
+    text = raw.decode("utf-8", "replace").strip()[:200]
+    return text or (e.reason if isinstance(e.reason, str) else "no message"), False
+
+
+# -- the heartbeat and the self-fence --------------------------------------------------------
+
+
+class _Heartbeat(threading.Thread):
+    """Keeps one item's lease: a heartbeat every ``heartbeat_s`` from the claim, retried with
+    backoff when it does not get through. Once ``lease_ttl_s`` passes without one getting
+    through it ends the process (the self-fence). A refused heartbeat (4xx) is not retried: the
+    item's ``stop_requested()`` turns true at once, and the fence still counts from the last
+    heartbeat that got through."""
+
+    def __init__(self, item: Item, channel: _Channel, *, renewed_at: float) -> None:
+        super().__init__(name=f"lab.workload heartbeat {item.key}", daemon=True)
+        self._item = item
+        self._channel = channel
+        self.halt = threading.Event()
+        #: Monotonic time of the last renewal that got through (a heartbeat's send time).
+        self.last_ok = renewed_at
+        self.ok_count = 0
+
+    def run(self) -> None:
+        item = self._item
+        next_at = self.last_ok + item._heartbeat_s
+        backoff = BACKOFF_FIRST_S
+        refused = False
+        while True:
+            fence_at = self.last_ok + item._lease_ttl_s
+            wake = fence_at if refused else min(next_at, fence_at)
+            if self.halt.wait(max(0.0, wake - time.monotonic())):
+                return
+            now = time.monotonic()
+            if now >= fence_at:
+                self._fence()
+                return
+            try:
+                answer = self._channel.once(
+                    "heartbeat", {"lease_id": item._lease_id},
+                    timeout=max(0.05, min(CALL_TIMEOUT_S, fence_at - now)))
+            except WorkloadUnavailable as e:
+                if not self.halt.is_set():
+                    refused = True
+                    item._heartbeat_refused(e)
+                continue
+            except Exception:  # noqa: BLE001 -- _Transient, or anything odd: try again
+                next_at = time.monotonic() + backoff
+                backoff = min(backoff * 2, BACKOFF_MAX_S)
+                continue
+            if self.halt.is_set():
+                return
+            self.last_ok = now
+            self.ok_count += 1
+            backoff = BACKOFF_FIRST_S
+            item._heartbeat_answered(answer)
+            next_at = now + item._heartbeat_s
+
+    def _fence(self) -> None:
+        if self.halt.is_set():
+            return
+        item = self._item
+        _say(f"self-fence: no heartbeat for item {item.key} (attempt {item.attempt}) reached "
+             f"the workload controller for {item._lease_ttl_s:g}s, a whole lease period; the "
+             "controller treats this worker as lost, so this process ends now (exit "
+             f"{SELF_FENCE_EXIT_CODE}). A result committed before now stays on the volume, "
+             "and the controller accepts it if it verifies.")
+        with contextlib.suppress(Exception):
+            sys.stdout.flush()
+        os._exit(SELF_FENCE_EXIT_CODE)
+
+
+# -- an item ---------------------------------------------------------------------------------
+
+
+class Item:
+    """One claimed item: its parameters, its directories on the shared volume, and the calls
+    that end it -- exactly one of :meth:`complete` (or :meth:`commit` then :meth:`ack`),
+    :meth:`release` or :meth:`fail`. Use it as a context manager (``with item:``)."""
+
+    def __init__(self, raw: dict[str, Any], *, channel: _Channel, data: Path) -> None:
+        self._channel = channel
+        self._key = _text(raw, "key")
+        self._group = _text(raw, "group")
+        self._param_id = _text(raw, "param_id")
+        params = raw.get("params")
+        if not isinstance(params, dict):
+            raise _malformed("params")
+        self._params: dict[str, Any] = dict(params)
+        attempt = raw.get("attempt")
+        if isinstance(attempt, bool) or not isinstance(attempt, int):
+            raise _malformed("attempt")
+        self._attempt = attempt
+        self._lease_id = _text(raw, "lease_id")
+        ttl, beat = _positive(raw.get("lease_ttl_s")), _positive(raw.get("heartbeat_s"))
+        if ttl is None:
+            raise _malformed("lease_ttl_s")
+        if beat is None:
+            raise _malformed("heartbeat_s")
+        self._lease_ttl_s = ttl
+        # A few tries inside every lease period, whatever the controller says.
+        self._heartbeat_s = min(beat, ttl / 2)
+        self._group_dir = _under(data, raw, "group_dir")
+        self._ck = _under(data, raw, "checkpoint_dir")
+        self._adir = _under(data, raw, "attempt_dir")
+        self._ck_staging = self._ck.with_name(self._ck.name + ".staging")
+        self._ck_prev = self._ck.with_name(self._ck.name + ".prev")
+        self._stop = threading.Event()
+        #: "completed", "released", "failed", or _UNANSWERED: ended here, unconfirmed.
+        self._resolved: str | None = None
+        self._committed: dict[str, str] | None = None
+        self._heartbeat: _Heartbeat | None = None
+        self._recover_checkpoint()
+        recorded = raw.get("has_checkpoint") is True
+        self._has_checkpoint = recorded and self._ck.is_dir()
+        if recorded and not self._has_checkpoint:
+            _say(f"item {self.key}: the controller records a checkpoint, but "
+                 f"{self.checkpoint_path} is not there; the item starts from the beginning.")
+        with contextlib.suppress(OSError):  # the controller made it; on a lagging volume, again
+            self.output_dir.mkdir(parents=True, exist_ok=True)
+
+    def __repr__(self) -> str:
+        return f"Item(key={self.key!r}, attempt={self.attempt})"
+
+    # -- what the application reads ------------------------------------------------------
+
+    @property
+    def key(self) -> str:
+        """The item's key, ``<group>/<param_id>``."""
+        return self._key
+
+    @property
+    def group(self) -> str:
+        return self._group
+
+    @property
+    def param_id(self) -> str:
+        return self._param_id
+
+    @property
+    def params(self) -> dict[str, Any]:
+        """The parameter set's values, as appended."""
+        return self._params
+
+    @property
+    def attempt(self) -> int:
+        """This attempt's number (1 for the first; numbers continue across retries)."""
+        return self._attempt
+
+    @property
+    def group_dir(self) -> Path:
+        """The group's folder on the shared volume, in the application's own format. Only one
+        job of a group runs at a time; the lab never undoes what a job writes here."""
+        return self._group_dir
+
+    @property
+    def output_dir(self) -> Path:
+        """Where this attempt's result files go (the attempt's ``staging/``): :meth:`commit`
+        makes them the result, all at once."""
+        return self._adir / _STAGING
+
+    @property
+    def checkpoint_path(self) -> Path:
+        """The item's committed checkpoint (when :attr:`has_checkpoint`). Read it; never write
+        here -- write the next one into :attr:`checkpoint_dir`."""
+        return self._ck
+
+    @property
+    def has_checkpoint(self) -> bool:
+        """A committed checkpoint exists at :attr:`checkpoint_path` (an earlier attempt's, or
+        one this attempt saved)."""
+        return self._has_checkpoint
+
+    @property
+    def checkpoint_dir(self) -> Path:
+        """Where the next checkpoint is written: a staging directory, empty at the claim.
+        :meth:`save_checkpoint` commits what is in it. Read the last committed checkpoint from
+        :attr:`checkpoint_path`, never from here."""
+        self._ck_staging.mkdir(parents=True, exist_ok=True)
+        return self._ck_staging
+
+    def stop_requested(self) -> bool:
+        """True once the controller asked this worker to stop (the workload was paused or
+        cancelled, or this worker no longer holds the item's lease), or once the lab asked the
+        job to stop (the window is closing). Check it at safe points; then save a checkpoint
+        and :meth:`release` the item -- or finish it, if that is quicker."""
+        return self._stop.is_set() or _lab_stop_requested()
+
+    # -- what the application calls ------------------------------------------------------
+
+    def save_checkpoint(self) -> None:
+        """Commit :attr:`checkpoint_dir` as the item's checkpoint: fsync its files, rename it
+        over :attr:`checkpoint_path` (the previous checkpoint is kept until that rename), then
+        tell the controller. The next attempt -- after a release, a pause or a lost worker --
+        starts with ``has_checkpoint`` true."""
+        self._require_open("save_checkpoint")
+        staging, ck, prev = self.checkpoint_dir, self.checkpoint_path, self._ck_prev
+        _sync_tree(staging)
+        if prev.exists() or prev.is_symlink():
+            _remove(prev)
+        if ck.exists() or ck.is_symlink():
+            os.rename(ck, prev)
+        os.rename(staging, ck)
+        _fsync_dir(ck.parent)
+        with contextlib.suppress(OSError):
+            _remove(prev)
+        self._has_checkpoint = True
+        self._call("checkpoint", {"lease_id": self._lease_id})
+
+    def release(self, reason: str | None = None) -> None:
+        """Give the item back without using an attempt: it is queued again, and the next attempt
+        resumes from its checkpoint if one was saved. For a window close or a pause; an item
+        released at two window closes without ever saving a checkpoint fails."""
+        self._refuse_after_commit("release")
+        self._require_open("release")
+        if reason is None:
+            reason = self._stop_reason()
+        fields: dict[str, Any] = {"lease_id": self._lease_id,
+                                  "checkpointed": self._has_checkpoint}
+        if reason is not None:
+            fields["reason"] = reason[:REASON_MAX]
+        try:
+            self._call("release", fields)
+        except BaseException:
+            self._resolve(_UNANSWERED)
+            raise
+        self._resolve("released")
+
+    def commit(self) -> dict[str, str]:
+        """Commit :attr:`output_dir` as this attempt's result: fsync its files, write
+        ``result.json``, rename ``staging/`` to ``committed/``. Returns ``{name: sha256}`` for
+        :meth:`ack`. Once committed, the result is acknowledged even if the body then raises
+        -- a completed result is never failed. A second call returns the same checksums."""
+        if self._committed is not None:
+            return dict(self._committed)
+        self._require_open("commit")
+        self._committed = _commit_staging(self._adir)
+        return dict(self._committed)
+
+    def ack(self, checksums: dict[str, str]) -> None:
+        """Tell the controller the result is committed (``complete``). It verifies the files
+        against ``checksums`` before it accepts them; a result it cannot see yet is checked
+        again within its grace. A result it does not accept is reported on stderr, not
+        raised: the item is ended either way."""
+        self._require_open("ack")
+        try:
+            answer = self._call("complete", {"lease_id": self._lease_id,
+                                             "files": dict(checksums)},
+                                timeout=LONG_CALL_TIMEOUT_S)
+        except BaseException:
+            # Its lease is left to expire: a committed result is then accepted if it verifies.
+            self._resolve(_UNANSWERED)
+            raise
+        self._resolve("completed")
+        if answer.get("accepted") is True or answer.get("pending") is True:
+            return
+        _say(f"the result of item {self.key} (attempt {self.attempt}) was not accepted: "
+             f"{answer.get('reason') or 'the controller gave no reason'}.")
+
+    def complete(self) -> None:
+        """:meth:`commit`, then :meth:`ack`."""
+        self.ack(self.commit())
+
+    def fail(self, reason: str) -> None:
+        """End this attempt as failed with ``reason``: the item is queued again, or fails at its
+        attempt limit."""
+        self._refuse_after_commit("fail")
+        self._require_open("fail")
+        try:
+            self._call("fail", {"lease_id": self._lease_id, "reason": str(reason)[:REASON_MAX]})
+        except BaseException:
+            self._resolve(_UNANSWERED)
+            raise
+        self._resolve("failed")
+
+    # -- the context manager -------------------------------------------------------------
+
+    def __enter__(self) -> Item:
+        return self
+
+    def __exit__(self, et: type[BaseException] | None, e: BaseException | None,
+                 tb: TracebackType | None) -> bool:
+        """An exception fails the item (``"<Type>: <message>"``) and is suppressed, so the loop
+        goes on -- except an interrupt or ``SystemExit``, which still fails the item and then
+        propagates. Ending without an exception and without resolving fails the item too. A
+        committed result is acknowledged instead, in both cases."""
+        if e is None:
+            self._end_unresolved(ENDED_REASON)
+            return False
+        was = self._resolved
+        committed = self._committed is not None
+        self._end_unresolved(f"{type(e).__name__}: {e}")
+        if was is not None:
+            what = f"raised after it was {was}"
+        elif committed:
+            what = "raised after its result was committed (the result is kept)"
+        else:
+            what = "failed"
+        then = "; the loop goes on to the next item" if isinstance(e, Exception) else ""
+        _say(f"item {self.key} (attempt {self.attempt}) {what}: {type(e).__name__}: {e}{then}")
+        with contextlib.suppress(Exception):
+            sys.stderr.write("".join(traceback.format_exception(et, e, tb)))
+            sys.stderr.flush()
+        return isinstance(e, Exception)
+
+    # -- internals -----------------------------------------------------------------------
+
+    def _call(self, verb: str, fields: dict[str, Any], *,
+              timeout: float = CALL_TIMEOUT_S) -> dict[str, Any]:
+        return self._channel.call(verb, fields, timeout=timeout, retry_for=self._lease_ttl_s)
+
+    def _require_open(self, what: str) -> None:
+        if self._resolved is not None:
+            raise RuntimeError(f"item {self.key} (attempt {self.attempt}) was already "
+                               f"{self._resolved}; {what}() cannot change that. complete(), "
+                               "release() and fail() end an item once.")
+
+    def _refuse_after_commit(self, what: str) -> None:
+        if self._committed is not None:
+            raise RuntimeError(
+                f"item {self.key} (attempt {self.attempt}): its result is already committed, "
+                f"so {what}() would throw a completed result away. Call ack() with the "
+                "checksums commit() returned (or just let the item end: the SDK acknowledges "
+                "it).")
+
+    def _stop_reason(self) -> str | None:
+        if self._stop.is_set():
+            return "the controller asked the worker to stop"
+        if _lab_stop_requested():
+            return "the lab asked the job to stop (the window is closing)"
+        return None
+
+    def _resolve(self, how: str) -> None:
+        if self._resolved is None:
+            self._resolved = how
+        self._stop_heartbeat()
+
+    def _end_unresolved(self, reason: str) -> None:
+        """End an item the application left unresolved: a committed result is acknowledged,
+        anything else failed with ``reason``. A refusal or an outage is reported on stderr,
+        never raised: the loop goes on (and an outage ends it at the next claim)."""
+        if self._resolved is not None:
+            return
+        try:
+            if self._committed is not None:
+                _say(f"item {self.key} (attempt {self.attempt}) was committed but not "
+                     "acknowledged; acknowledging it now.")
+                self.ack(self._committed)
+            else:
+                self.fail(reason)
+        except WorkloadUnavailable as e:
+            _say(f"could not end item {self.key} (attempt {self.attempt}): {e}")
+        except Exception as e:  # noqa: BLE001 -- never raise out of a context manager's exit
+            _say(f"could not end item {self.key} (attempt {self.attempt}): "
+                 f"{type(e).__name__}: {e}")
+            self._resolve(_UNANSWERED)
+
+    def _recover_checkpoint(self) -> None:
+        """Tidy what an earlier attempt's checkpoint save left. Safe: nobody else writes here
+        -- an item has one lease, and a group with a lost worker is not handed out again until
+        that worker is gone."""
+        ck, prev, staging = self.checkpoint_path, self._ck_prev, self._ck_staging
+        try:
+            if prev.exists():
+                if not ck.exists():  # the save stopped between its two renames
+                    os.rename(prev, ck)
+                    _fsync_dir(ck.parent)
+                    _say(f"item {self.key}: an earlier checkpoint save stopped half-way; "
+                         "the checkpoint before it is restored.")
+                else:
+                    _remove(prev)
+            if staging.exists() or staging.is_symlink():
+                _remove(staging)  # an unfinished save: never a checkpoint
+        except OSError as e:
+            _say(f"item {self.key}: could not tidy its checkpoint directory: {e}")
+
+    def _start_heartbeat(self, renewed_at: float) -> None:
+        self._heartbeat = _Heartbeat(self, self._channel, renewed_at=renewed_at)
+        self._heartbeat.start()
+
+    def _stop_heartbeat(self, join_s: float = 1.0) -> None:
+        """Stop this item's heartbeat (a test hook too: it simulates the worker's death)."""
+        hb = self._heartbeat
+        if hb is None:
+            return
+        hb.halt.set()
+        if hb.is_alive() and hb is not threading.current_thread():
+            hb.join(join_s)
+
+    def _heartbeat_alive(self) -> bool:
+        return self._heartbeat is not None and self._heartbeat.is_alive()
+
+    def _heartbeats_ok(self) -> int:
+        return self._heartbeat.ok_count if self._heartbeat is not None else 0
+
+    def _heartbeat_answered(self, answer: dict[str, Any]) -> None:
+        ttl = _positive(answer.get("lease_ttl_s"))
+        if ttl is not None:
+            self._lease_ttl_s = ttl
+        if answer.get("action") == "stop" and not self._stop.is_set():
+            self._stop.set()
+            _say(f"the controller asks this worker to stop (the workload was paused or "
+                 f"cancelled): stop_requested() is now true for item {self.key}. Save a "
+                 "checkpoint if there is one to save, then release() the item.")
+
+    def _heartbeat_refused(self, e: WorkloadUnavailable) -> None:
+        self._stop.set()
+        _say(f"the heartbeat for item {self.key} was refused: {e}. This worker no longer "
+             f"holds the item's lease (attempt {self.attempt}); stop_requested() is now "
+             "true -- stop work on it.")
+
+
+def _malformed(name: str) -> WorkloadUnavailable:
+    return WorkloadUnavailable(
+        f"the controller's claim answer has no valid {name!r}: this lab's worker SDK and the "
+        "controller may not match (`lab openshift setup` installs the controller this lab "
+        "version expects).")
+
+
+def _text(raw: dict[str, Any], name: str) -> str:
+    value = raw.get(name)
+    if not isinstance(value, str) or not value:
+        raise _malformed(name)
+    return value
+
+
+def _under(data: Path, raw: dict[str, Any], name: str) -> Path:
+    """A path the controller sent, relative to the volume's root, under ``LAB_DATA``."""
+    rel = PurePosixPath(_text(raw, name))
+    if rel.is_absolute() or ".." in rel.parts:
+        raise _malformed(name)
+    return data.joinpath(*rel.parts)
+
+
+# -- the loop --------------------------------------------------------------------------------
+
+
+def _idle_period(idle_exit_s: float | None) -> float:
+    if idle_exit_s is not None:
+        if not math.isfinite(idle_exit_s) or idle_exit_s < 0:
+            raise ValueError(f"idle_exit_s must be a number of seconds >= 0, not {idle_exit_s}")
+        return float(idle_exit_s)
+    raw = os.environ.get("LAB_WORKLOAD_IDLE_S", "").strip()
+    if not raw:
+        return IDLE_EXIT_S
+    try:
+        value = float(raw)
+    except ValueError:
+        value = -1.0
+    if not math.isfinite(value) or value < 0:
+        _say(f"LAB_WORKLOAD_IDLE_S={raw!r} is not a number of seconds >= 0; using "
+             f"{IDLE_EXIT_S:g}s.")
+        return IDLE_EXIT_S
+    return value
+
+
+def _connect() -> tuple[_Channel, Path]:
+    for name in _ENV:
+        if not os.environ.get(name):
+            raise WorkloadUnavailable(
+                f"{name} is not set: lab.workload.items() runs inside a workload's worker job, "
+                "where the controller sets it (a workload started with `lab workload create`). "
+                "It does not run under `lab submit` or outside the cluster.")
+    url = os.environ["LAB_CONTROLLER_URL"]
+    if not url.startswith(("http://", "https://")):
+        raise WorkloadUnavailable(f"LAB_CONTROLLER_URL must be an http(s) URL, not {url!r}.")
+    token_file = os.environ["LAB_WORKER_TOKEN_FILE"]
+    try:
+        token = Path(token_file).read_text(encoding="ascii").strip()
+    except (OSError, UnicodeError) as e:
+        why = e.strerror if isinstance(e, OSError) and e.strerror else type(e).__name__
+        raise WorkloadUnavailable(
+            f"cannot read the worker token at {token_file} (LAB_WORKER_TOKEN_FILE): {why}. "
+            "The controller writes it on the shared volume when the workload is created; is "
+            "the volume mounted?") from None
+    if not token:
+        raise WorkloadUnavailable(f"the worker token at {token_file} (LAB_WORKER_TOKEN_FILE) "
+                                  "is empty.")
+    channel = _Channel(url, os.environ["LAB_WORKLOAD_ID"], os.environ["LAB_WORKER_ID"], token)
+    return channel, Path(os.environ.get("LAB_DATA") or DEFAULT_DATA)
+
+
+def items(*, idle_exit_s: float | None = None) -> Iterator[Item]:
+    """The workload's items, claimed one at a time from the controller (each claim long-polls
+    while there is nothing to hand out). Each item's lease is kept by a heartbeat thread from
+    its claim until it is ended. An item still unresolved when the loop asks for the next one is
+    failed (its result acknowledged instead, if it was committed).
+
+    Ends when the controller says stop (paused, cancelled, finished, or this worker's lease
+    expired), when the lab asks the job to stop, or after ``idle_exit_s`` (default
+    :data:`IDLE_EXIT_S`, or ``LAB_WORKLOAD_IDLE_S``) with nothing to claim. Raises
+    :class:`WorkloadUnavailable` when the controller refuses this worker or cannot be reached
+    for a lease period."""
+    idle = _idle_period(idle_exit_s)
+    channel, data = _connect()
+    ttl = DEFAULT_LEASE_TTL_S
+    held: Item | None = None
+    idle_since = time.monotonic()
+    try:
+        while True:
+            if _lab_stop_requested():
+                _say("the lab asked this job to stop (its window is closing, or it was "
+                     "cancelled); this worker claims nothing more.")
+                return
+            left = idle - (time.monotonic() - idle_since)
+            if left <= 0:
+                _say(f"nothing to claim for {idle:g}s; this worker exits.")
+                return
+            wait = min(CLAIM_WAIT_S, left)
+            sent = time.monotonic()
+            answer = channel.call("claim", {"max_items": 1, "wait_s": wait},
+                                  timeout=wait + CALL_TIMEOUT_S, retry_for=ttl)
+            arrived = time.monotonic()
+            if answer.get("stop") is True:
+                why = str(answer.get("reason") or "no reason given")
+                _say(f"the controller says stop: {_STOP_WHY.get(why, why)}; this worker "
+                     "exits.")
+                return
+            raw = answer.get("item")
+            if raw is None:  # nothing to hand out, the window is shut, or the worker limit
+                if arrived - sent < wait / 2:  # an early empty answer: never a busy loop
+                    time.sleep(min(1.0, max(0.0, wait - (arrived - sent))))
+                continue
+            if not isinstance(raw, dict):
+                raise _malformed("item")
+            held = Item(raw, channel=channel, data=data)
+            ttl = held._lease_ttl_s
+            # The claim renewed the lease by the time its answer arrived (a long-poll's send
+            # time says nothing about when the item was granted).
+            held._start_heartbeat(renewed_at=arrived)
+            yield held
+            held._end_unresolved(ENDED_REASON)
+            ttl = held._lease_ttl_s
+            held = None
+            idle_since = time.monotonic()
+    finally:
+        if held is not None:  # closed (a break, or an exception outside `with item:`)
+            held._end_unresolved(LEFT_LOOP_REASON)
+
+
+# -- files: the commit, and fsync ------------------------------------------------------------
+
+
+def _fsync_dir(path: Path) -> None:
+    with contextlib.suppress(OSError):  # some filesystems refuse a directory fsync
+        fd = os.open(path, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+
+def _open_regular(path: Path) -> int:
+    """An fd on ``path`` only if it is a regular file: never through a link, never blocking on a
+    FIFO. ``ValueError`` otherwise."""
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        os.close(fd)
+        raise ValueError("not a regular file")
+    return fd
+
+
+def _hash(path: Path, *, sync: bool = False) -> tuple[str, int]:
+    fd = _open_regular(path)
+    try:
+        h, size = hashlib.sha256(), 0
+        while chunk := os.read(fd, 1 << 20):
+            h.update(chunk)
+            size += len(chunk)
+        if sync:
+            os.fsync(fd)
+        return h.hexdigest(), size
+    finally:
+        os.close(fd)
+
+
+def _walk(top: Path) -> tuple[list[tuple[str, Path]], list[Path]]:
+    """Every regular file under ``top`` (relative POSIX name, path) and every directory. A link
+    or special file raises ``ValueError`` naming it; nothing is followed."""
+    files: list[tuple[str, Path]] = []
+    dirs = [top]
+
+    def fail(e: OSError) -> None:
+        raise e
+
+    for root, dirnames, filenames in os.walk(top, onerror=fail):
+        for name in sorted(dirnames) + sorted(filenames):
+            p = Path(root, name)
+            rel = p.relative_to(top).as_posix()
+            mode = p.lstat().st_mode
+            if stat.S_ISDIR(mode):
+                dirs.append(p)
+            elif stat.S_ISREG(mode):
+                files.append((rel, p))
+            else:
+                raise ValueError(f"{rel!r} is a link or special file; a result holds regular "
+                                 "files only")
+    return files, dirs
+
+
+def _commit_staging(adir: Path) -> dict[str, str]:
+    """Commit ``adir/staging``: fsync its files, write ``result.json``, rename it to
+    ``committed`` (atomic), and return ``{name: sha256}``. Never replaces a committed result.
+    The same layout as ``lab.openshift.workload.results.commit_staging`` (a test pins it)."""
+    staging, committed = adir / _STAGING, adir / _COMMITTED
+    if committed.exists():
+        raise FileExistsError(f"{committed} exists: an attempt is committed once")
+    if staging.is_symlink():
+        raise ValueError(f"{_STAGING} is a link; commit a real directory")
+    found, dirs = _walk(staging)
+    listing: dict[str, dict[str, Any]] = {}
+    for rel, p in found:
+        if rel == _RESULT_JSON:
+            raise ValueError(f"{_RESULT_JSON} is written by the commit; name the file otherwise")
+        digest, size = _hash(p, sync=True)
+        listing[rel] = {"sha256": digest, "bytes": size}
+    data = json.dumps({"format": _RESULT_FORMAT, "files": listing}, sort_keys=True, indent=1)
+    with open(staging / _RESULT_JSON, "x", encoding="utf-8") as f:
+        f.write(data)
+        f.flush()
+        os.fsync(f.fileno())
+    for d in reversed(dirs):
+        _fsync_dir(d)
+    os.rename(staging, committed)
+    _fsync_dir(adir)
+    return {rel: entry["sha256"] for rel, entry in listing.items()}
+
+
+def _sync_tree(top: Path) -> None:
+    """fsync every regular file and directory under ``top`` (links are not followed)."""
+    for root, _dirs, files in os.walk(top):
+        for name in files:
+            p = Path(root, name)
+            if not stat.S_ISREG(p.lstat().st_mode):
+                continue  # a link or special file: nothing of ours to sync
+            fd = _open_regular(p)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+        _fsync_dir(Path(root))
+
+
+def _remove(path: Path) -> None:
+    if path.is_dir() and not path.is_symlink():
+        shutil.rmtree(path)
+    else:
+        path.unlink()
+
+
+__all__ = ["IDLE_EXIT_S", "SELF_FENCE_EXIT_CODE", "Item", "WorkloadUnavailable", "items"]
