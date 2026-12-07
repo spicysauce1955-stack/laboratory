@@ -21,6 +21,7 @@ The researcher asked for the findings below to be fixed. Each took the option it
 | S-7: a GPU pod that cannot fit holds its slot | Documented: pass `--cpus`/`--memory` on small or quota-bound nodes. The waiting reason was already in `lab status`. |
 | S-8: the dev group reinstalled every segment | The job's `uv run` runs with `UV_NO_DEFAULT_GROUPS=true`, agreeing with the setup sync. A job opts back in from its command (`UV_NO_DEFAULT_GROUPS=false uv run ...` or `uv run --group dev ...`). |
 | R24: an inert CHANGELOG claim | The sentence is dropped, and the test pins the error production really raises. |
+| S-9: the S-8 fix's `UV_NO_DEFAULT_GROUPS=1` broke every `uv run` job (found by the live re-run) | The value is `true`, the only one every uv accepts. Not yet re-verified live. |
 
 The sections below are the findings as they were found. Each "Nothing is changed" in them refers to that time. The live re-run after the fixes is the last section.
 
@@ -531,3 +532,39 @@ It stands in for the H100 cluster only where the two behave alike. It cannot sho
   - the cluster's start script approved node certificates for only 60 s, and the kubelet-serving request came later;
   - the cluster's CSR signer had expired while the VM was off. Logs and `exec` failed with "unknown authority" for about 10 minutes, until the new signer reached the kubelet-serving CA.
 - None of this is lab's, but it cost most of the drill's wall-clock.
+
+## Tier 3 stand-in, after the fixes (2026-12-07)
+
+The same single-node L4 cluster as the stand-in drills above. The controller was redeployed from a wheel of `main` after the fixes landed, and preflight confirmed it runs that wheel.
+- **Reduced set.** The planned set (about 9 hours) was cut to preflight, S1 and H5. The unattended window was lost overnight, and the zone then had no spare L4 for about 25 minutes. S2, S3, S4, H1, H2 and H3 were not re-run after the fixes.
+- S1 checks the S-4 fix (P6) and the S-5 budgets (P5, judged net). H5 checks the release path (S-1) with the controller down, and S-8 in a real segment.
+
+### Preflight
+
+ALL PASS: nothing else running, the schedule backed up, the controller at `main`'s head, clock skew 0.55 s, and `lab doctor` clean.
+
+### S1: queue scale (300 queued jobs, window closed)
+
+ALL PASS.
+- **Submits:** 300 of 300 accepted, at 69 a minute.
+- **P6 PASS.** One `lab wait` refresh over all 300 jobs took **2.74 s**, against the 60 s target. Before the fix it took 252 s on the sandbox.
+  - This is not the same cluster as the 252 s figure, so the ratio is only indicative.
+  - What changed is the request count: the refresh now makes one `GET /v1/jobs?records=1` per cluster instead of 300 single-job reads.
+  - `lab status`: median 2.66 s, max 3.04 s. `lab list`: 0.2 s.
+- **P5 PASS.** `/healthz` reported a net max tick of 2.24 s (the new S-5 field). The runner's own samples gave tick p95 and max 0.23 s, RSS 91.5 MiB, and no restarts.
+- **Calibration:** `file_op_s` fit 0.000137 s on this local disk. The sandbox's EFS fit was 0.00088 s.
+- **Cleanup:** 300 cancelled; the controller's records settled in 1.3 s; `lab openshift gc` deleted 300, with none failed. It reported 5 jobs of the earlier drill's project as another project's and left them alone.
+
+### H5: the uncooperative pod, with the controller down
+
+**FAIL (P2), and it found a regression: S-9 below.** The window closed at 09:27, with the controller scaled to 0 from 09:21.
+- P1, H5-controller-down, H5-release, P4 and controller_restored PASS. All of them passed trivially, because no GPU pod ever ran.
+- **P2 FAIL: "no sample saw a GPU in use".** The GPU job's one segment exited with code 2, 3 s after its pod started. The segment log ends:
+  `error: invalid value '1' for '--no-default-groups' [possible values: true, false]`
+
+**S-9: the S-8 fix broke every `uv run` job command on the cluster.**
+- The S-8 fix sets `UV_NO_DEFAULT_GROUPS=1` for the job command. The uv in lab's pinned job image accepts only `true`/`false` for that variable.
+- So any segment whose command is `uv run ...` (the documented way) fails at once.
+- The laptop's newer uv (0.11.8) accepts `1`, and the unit tests only check the variable's value, never the image's uv. Neither the reviews nor the test suite could see it. This live run could.
+- **Fixed** by setting `true`, with `UV_NO_DEFAULT_GROUPS=false` as the documented way to opt back in, and by a test that pins the value to one of those two.
+- **Not yet re-verified live.** The window ended before the cluster could run H5 again. Re-run H5 (or any `uv run` GPU job) before relying on it.
