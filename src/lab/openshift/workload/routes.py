@@ -2,6 +2,12 @@
 
 Pure routing: ``handle`` is given the request's pieces and callbacks for the body and the reply,
 so it imports nothing from the server (which maps :class:`WorkloadError` to its own refusal).
+
+Two credentials. Every route takes the admin token (``X-Lab-Token``, checked by the server) --
+except the six worker routes (:func:`is_worker_route`), which the server lets through untouched
+and which take only the workload's worker token (``X-Lab-Worker-Token``, checked here by
+``check_worker``): the admin token is no worker token there (403), and a worker token is no
+admin token anywhere else (401).
 """
 
 from __future__ import annotations
@@ -9,7 +15,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterator
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from lab.openshift.workload.model import (
     AppendRequest,
@@ -17,11 +23,26 @@ from lab.openshift.workload.model import (
     WorkloadSpec,
     check_workload_id,
 )
-from lab.openshift.workload.service import ITEMS_PAGE_DEFAULT, WorkloadError, WorkloadService
+from lab.openshift.workload.service import (
+    CLAIM_WAIT_MAX_S,
+    ITEMS_PAGE_DEFAULT,
+    WorkloadError,
+    WorkloadService,
+)
 
 MAX_APPEND_BYTES = 64 << 20
 MAX_SPEC_BYTES = 1 << 20
 MAX_BUNDLE_BYTES = 512 << 20
+#: A worker call's body: a complete names every result file (about 100 bytes each).
+MAX_WORKER_BYTES = 4 << 20
+WORKER_VERBS = frozenset({"claim", "heartbeat", "checkpoint", "release", "complete", "fail"})
+
+
+def is_worker_route(method: str, parts: list[str]) -> bool:
+    """``POST /v1/workloads/<wid>/<verb>`` for the six worker verbs, exactly: the only requests
+    the server passes on without the admin token. ``handle`` authenticates them itself."""
+    return (method == "POST" and len(parts) == 4 and parts[:2] == ["v1", "workloads"]
+            and parts[3] in WORKER_VERBS)
 
 
 class _AppendBody(BaseModel):
@@ -29,6 +50,47 @@ class _AppendBody(BaseModel):
 
     request: AppendRequest
     digest: str | None = None
+
+
+class _RetryBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    keys: list[str] | None = None
+
+
+class _WorkerBody(BaseModel):
+    # Unknown fields are refused: a misspelled ``checkpointed`` read as False would fail an
+    # item after two windows.
+    model_config = ConfigDict(extra="forbid")
+
+    worker_id: str
+
+
+class _ClaimBody(_WorkerBody):
+    max_items: int = Field(default=1, ge=1)  # one item a claim in v1, whatever is asked
+    wait_s: float = Field(default=CLAIM_WAIT_MAX_S, ge=0, allow_inf_nan=False)
+
+
+class _LeaseBody(_WorkerBody):
+    lease_id: str
+
+
+class _ReleaseBody(_LeaseBody):
+    checkpointed: bool = False
+    reason: str | None = None
+
+
+class _CompleteBody(_LeaseBody):
+    files: dict[str, str]
+
+
+class _FailBody(_LeaseBody):
+    reason: str
+
+
+_WORKER_BODIES: dict[str, type[_WorkerBody]] = {
+    "claim": _ClaimBody, "heartbeat": _LeaseBody, "checkpoint": _LeaseBody,
+    "release": _ReleaseBody, "complete": _CompleteBody, "fail": _FailBody}
 
 
 def error_body(e: WorkloadError) -> dict[str, Any]:
@@ -77,10 +139,18 @@ def handle(
     body: Callable[[int], bytes],
     chunks: Callable[[int], Iterator[bytes]],
     respond: Callable[[int, Any], None],
+    admin: bool,
+    worker_token: str | None = None,
 ) -> None:
-    """Serve ``parts`` (which start ``["v1", "workloads"]``). Refusals raise WorkloadError."""
+    """Serve ``parts`` (which start ``["v1", "workloads"]``). Refusals raise WorkloadError.
+
+    ``admin``: the request carried the admin token. A worker route is authenticated by
+    ``worker_token`` alone; any other route requires ``admin`` (the server checks it first --
+    this is the second check)."""
     if service is None:
         raise WorkloadError(404, "this controller does not serve workloads")
+    if not is_worker_route(method, parts) and not admin:
+        raise WorkloadError(401, "missing or invalid token")
     rest = parts[2:]
     if not rest:
         if method != "GET":
@@ -127,8 +197,49 @@ def handle(
     elif route == ("GET", "manifest"):
         respond(200, service.manifest(wid, limit=_limit(_first(query, "limit")),
                                       cursor=_first(query, "cursor")))
+    elif method == "POST" and verb in WORKER_VERBS:
+        respond(200, _worker(service, wid, verb, body(MAX_WORKER_BYTES), worker_token))
+    elif route == ("POST", "pause"):
+        respond(200, service.pause(wid))
+    elif route == ("POST", "resume"):
+        respond(200, service.resume(wid))
+    elif route == ("POST", "cancel"):
+        respond(200, service.cancel(wid))
+    elif route == ("POST", "retry"):
+        try:
+            retry = _RetryBody.model_validate_json(body(MAX_SPEC_BYTES) or b"{}")
+        except ValidationError as e:
+            raise _invalid("retry request", e) from None
+        respond(200, service.retry(wid, retry.keys))
     else:
         raise WorkloadError(404, "no such route")
 
 
-__all__ = ["MAX_APPEND_BYTES", "error_body", "handle"]
+def _worker(service: WorkloadService, wid: str, verb: str, raw: bytes,
+            token: str | None) -> dict[str, Any]:
+    """One worker call: its body checked, then its caller (``check_worker``: the workload's
+    worker token and a live worker id), then the operation."""
+    try:
+        req = _WORKER_BODIES[verb].model_validate_json(raw)
+    except ValidationError as e:
+        raise _invalid(f"{verb} request", e) from None
+    service.check_worker(wid, token or "", req.worker_id)
+    wkr = req.worker_id
+    if isinstance(req, _ClaimBody):
+        return service.claim(wid, wkr, wait_s=req.wait_s)
+    if not isinstance(req, _LeaseBody):  # every other verb's body names its lease
+        raise WorkloadError(404, "no such route")
+    if isinstance(req, _ReleaseBody):
+        return service.release(wid, wkr, req.lease_id, checkpointed=req.checkpointed,
+                               reason=req.reason)
+    if isinstance(req, _CompleteBody):
+        return service.complete(wid, wkr, req.lease_id, req.files)
+    if isinstance(req, _FailBody):
+        return service.fail(wid, wkr, req.lease_id, req.reason)
+    if verb == "heartbeat":
+        return service.heartbeat(wid, wkr, req.lease_id)
+    return service.checkpoint(wid, wkr, req.lease_id)
+
+
+__all__ = ["MAX_APPEND_BYTES", "MAX_WORKER_BYTES", "WORKER_VERBS", "error_body", "handle",
+           "is_worker_route"]

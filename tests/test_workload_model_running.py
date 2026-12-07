@@ -135,6 +135,20 @@ def test_accept_at_expiry_then_fence_set_holds_group() -> None:
     assert next_key(st) == "g1/q"
 
 
+def test_accepted_may_carry_the_checksums_it_verified() -> None:
+    """Accept at lease expiry has no completion_claimed: ``accepted`` records what was
+    verified, so the accepted attempt always names its files. Without them it keeps any
+    checksums completion_claimed recorded."""
+    st = populated()
+    claim(st, "g1/p", "L1")
+    ev(st, "accepted", key="g1/p", lease_id="L1", checksums={"r.txt": "ab"})
+    assert st.items["g1/p"].history[0].checksums == {"r.txt": "ab"}
+    claim(st, "g2/p", "L2")
+    ev(st, "completion_claimed", key="g2/p", lease_id="L2", checksums={"s": "cd"})
+    ev(st, "accepted", key="g2/p", lease_id="L2")
+    assert st.items["g2/p"].history[0].checksums == {"s": "cd"}
+
+
 def test_fence_set_refused_with_open_lease() -> None:
     st = populated()
     claim(st, "g1/p", "L1")

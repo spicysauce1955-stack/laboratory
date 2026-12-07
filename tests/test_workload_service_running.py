@@ -1,0 +1,561 @@
+"""WorkloadService running items: leases, verified results, tokens, operator controls, tick."""
+
+from __future__ import annotations
+
+import hashlib
+import stat
+import threading
+import time
+from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from lab.openshift.workload.decide import LEASE_TTL_S, RESTART_GRACE_S, WorkerView
+from lab.openshift.workload.model import AppendRequest
+from lab.openshift.workload.results import STAGING, commit_staging, item_dir_name
+from lab.openshift.workload.service import WorkloadError, WorkloadService
+from test_workload_model import WID, spec
+
+T0 = datetime(2026, 12, 7, 12, 0, tzinfo=UTC)
+WID_B = "w-20261207-120001-def456"
+W1, W2, W3 = "20261207-120001-a1a1a1", "20261207-120002-b2b2b2", "20261207-120003-c3c3c3"
+GONE_LONG_AGO = LEASE_TTL_S + RESTART_GRACE_S + 1
+MISMATCH = "lease is not yours or no longer open"
+
+
+class Clock:
+    def __init__(self) -> None:
+        self.t = T0
+
+    def __call__(self) -> datetime:
+        return self.t
+
+    def advance(self, s: float) -> datetime:
+        self.t += timedelta(seconds=s)
+        return self.t
+
+
+class Window:
+    def __init__(self) -> None:
+        self.value: tuple[bool, float | None, float] = (True, None, 0.0)
+
+    def __call__(self) -> tuple[bool, float | None, float]:
+        return self.value
+
+
+def append(s: WorkloadService, groups: dict[str, int], rid: str = "r1",
+           wid: str = WID) -> None:
+    ids = sorted({f"p{i}" for n in groups.values() for i in range(n)})
+    s.append(wid, AppendRequest.model_validate({
+        "request_id": rid, "params": [{"id": p, "values": {"k": p}} for p in ids],
+        "items": [{"group": g, "params": [f"p{i}" for i in range(n)]}
+                  for g, n in groups.items()]}), client_digest=None)
+
+
+THREE = {"g1": 2, "g2": 2, "g3": 2}
+
+
+def started(root: Path, groups: dict[str, int] | None = None,
+            **kw: Any) -> tuple[WorkloadService, Clock, Window]:
+    clock, window = Clock(), Window()
+    s = WorkloadService(root, now=clock, window=window)
+    s.put_bundle(WID, [b"b"])
+    assert s.create(spec(**kw))[0] == 201
+    if groups is None:
+        groups = THREE
+    if groups:
+        append(s, groups)
+    for w in (W1, W2, W3):
+        s.register_worker(WID, w)
+    return s, clock, window
+
+
+def view(job: str, *, terminal: bool = False, gone: bool = False) -> WorkerView:
+    return WorkerView(job, True, terminal or gone, gone, T0)
+
+
+def it(s: WorkloadService, key: str, wid: str = WID) -> dict[str, Any]:
+    return next(i for i in s.items(wid, limit=5000)["items"] if i["key"] == key)
+
+
+def sha(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def commit(root: Path, item: dict[str, Any], files: dict[str, bytes]) -> dict[str, str]:
+    adir = root / item["attempt_dir"]
+    for name, data in files.items():
+        (adir / STAGING / name).write_bytes(data)
+    return commit_staging(adir)
+
+
+def err(fn: Callable[[], Any]) -> WorkloadError:
+    with pytest.raises(WorkloadError) as ei:
+        fn()
+    return ei.value
+
+
+def ledger_size(root: Path) -> int:
+    return (root / "workloads" / WID / "ledger.jsonl").stat().st_size
+
+
+# -- claim ---------------------------------------------------------------------------------
+
+
+def test_claim_is_group_exclusive_and_limit_bound(tmp_path: Path) -> None:
+    s, _, _ = started(tmp_path, max_workers=2)
+    a, b = s.claim(WID, W1, wait_s=0), s.claim(WID, W2, wait_s=0)
+    assert a["stop"] is False and b["stop"] is False
+    ia, ib = a["item"], b["item"]
+    assert (ia["key"], ib["key"]) == ("g1/p0", "g2/p0")
+    rel = f"workloads/{WID}/items/{item_dir_name('g1/p0')}"
+    assert ia == {
+        "key": "g1/p0", "group": "g1", "param_id": "p0", "params": {"k": "p0"}, "attempt": 1,
+        "lease_id": ia["lease_id"], "lease_ttl_s": 120.0, "heartbeat_s": 20.0,
+        "group_dir": f"workloads/{WID}/groups/{item_dir_name('g1')}",
+        "checkpoint_dir": f"{rel}/checkpoint", "has_checkpoint": False,
+        "attempt_dir": f"{rel}/attempts/1"}
+    assert (tmp_path / ia["attempt_dir"] / STAGING).is_dir()
+    assert (tmp_path / ia["group_dir"]).is_dir()
+    # P2-R2: the limit is "nothing claimable", never a 409 that kills the worker
+    assert s.claim(WID, W3, wait_s=0) == {"item": None, "stop": False, "reason": "worker_limit"}
+    hist = it(s, "g1/p0")["history"]
+    assert [(h["n"], h["worker_id"], h["from_checkpoint"]) for h in hist] == [(1, W1, False)]
+
+
+def test_a_repeated_claim_returns_the_held_lease(tmp_path: Path) -> None:
+    """A lost claim reply is safe to resend: the worker gets the item it already holds."""
+    s, _, _ = started(tmp_path)
+    first = s.claim(WID, W1, wait_s=0)
+    assert s.claim(WID, W1, wait_s=0) == first
+    assert it(s, "g1/p0")["attempts"] == 1
+
+
+def test_a_completed_lease_does_not_count_against_the_limit(tmp_path: Path) -> None:
+    s, _, _ = started(tmp_path, max_workers=1)
+    a = s.claim(WID, W1, wait_s=0)["item"]
+    assert s.complete(WID, W1, a["lease_id"], {"r.txt": sha(b"x")})["pending"] is True
+    nxt = s.claim(WID, W1, wait_s=0)["item"]
+    assert nxt is not None and nxt["group"] == "g2"
+
+
+def test_claim_waits_out_a_closed_or_short_window(tmp_path: Path) -> None:
+    s, _, window = started(tmp_path)
+    window.value = (False, None, 0.0)
+    assert s.claim(WID, W1, wait_s=0) == {"item": None, "stop": False,
+                                          "reason": "window_closed"}
+    window.value = (True, 100.0, 600.0)  # no checkpoint: a first slice does not fit
+    assert s.claim(WID, W1, wait_s=0.05)["reason"] == "nothing_claimable"
+    window.value = (True, 900.0, 600.0)
+    assert s.claim(WID, W1, wait_s=0)["item"]["key"] == "g1/p0"
+
+
+def test_long_poll_wakes_on_append(tmp_path: Path) -> None:
+    s, _, _ = started(tmp_path, groups={})
+    got: dict[str, Any] = {}
+    t = threading.Thread(target=lambda: got.update(r=s.claim(WID, W1, wait_s=5)))
+    t0 = time.monotonic()
+    t.start()
+    time.sleep(0.2)
+    append(s, {"g1": 1})  # takes the workload's lock: the waiting claim does not hold it
+    t.join(timeout=5)
+    assert not t.is_alive()
+    assert got["r"]["item"]["key"] == "g1/p0"
+    assert time.monotonic() - t0 < 2.5
+
+
+def test_long_poll_answers_stop_on_pause_and_gives_up_at_wait_s(tmp_path: Path) -> None:
+    s, _, _ = started(tmp_path, groups={})
+    t0 = time.monotonic()
+    assert s.claim(WID, W1, wait_s=0.1) == {"item": None, "stop": False,
+                                            "reason": "nothing_claimable"}
+    assert 0.1 <= time.monotonic() - t0 < 2
+    got: dict[str, Any] = {}
+    t = threading.Thread(target=lambda: got.update(r=s.claim(WID, W1, wait_s=5)))
+    t0 = time.monotonic()
+    t.start()
+    time.sleep(0.2)
+    s.pause(WID)
+    t.join(timeout=5)
+    assert not t.is_alive() and time.monotonic() - t0 < 2.5
+    assert got["r"] == {"item": None, "stop": True, "reason": "paused"}
+
+
+def test_claim_says_stop_when_finished(tmp_path: Path) -> None:
+    s, _, _ = started(tmp_path, groups={"g1": 1})
+    a = s.claim(WID, W1, wait_s=0)["item"]
+    s.complete(WID, W1, a["lease_id"], commit(tmp_path, a, {"r": b"1"}))
+    s.seal(WID)
+    assert s.claim(WID, W1, wait_s=5) == {"item": None, "stop": True, "reason": "finished"}
+
+
+def test_a_fence_holder_gets_stop_not_new_work(tmp_path: Path) -> None:
+    """P2-R10: a worker whose lease expired is being cancelled; it must not start new work."""
+    s, clock, _ = started(tmp_path)
+    a = s.claim(WID, W1, wait_s=0)["item"]
+    clock.advance(GONE_LONG_AGO)
+    assert s.tick(WID, clock(), [view(W1)]).expire == [a["lease_id"]]
+    assert s.claim(WID, W1, wait_s=0) == {"item": None, "stop": True, "reason": "lease_lost"}
+    e = err(lambda: s.heartbeat(WID, W1, a["lease_id"]))
+    assert (e.status, e.message) == (409, MISMATCH)
+    other = s.claim(WID, W2, wait_s=0)["item"]
+    assert other["group"] == "g2"  # g1 stays fenced
+
+
+# -- the lease operations --------------------------------------------------------------------
+
+
+def test_lease_operations_check_the_worker_and_the_open_lease(tmp_path: Path) -> None:
+    s, _, _ = started(tmp_path)
+    lease = s.claim(WID, W1, wait_s=0)["item"]["lease_id"]
+    others: list[Callable[[], Any]] = [
+        lambda: s.heartbeat(WID, W2, lease), lambda: s.checkpoint(WID, W2, lease),
+        lambda: s.release(WID, W2, lease, checkpointed=False),
+        lambda: s.complete(WID, W2, lease, {}), lambda: s.fail(WID, W2, lease, "x"),
+        lambda: s.heartbeat(WID, W1, "nope"), lambda: s.complete(WID, W1, "nope", {})]
+    for fn in others:
+        e = err(fn)
+        assert (e.status, e.message) == (409, MISMATCH)
+    assert it(s, "g1/p0")["state"] == "running"
+    seq = s.status(WID)["last_event_seq"]
+    assert s.fail(WID, W1, lease, "boom") == {"state": "queued", "replayed": False}
+    # a resent fail (its reply was lost) is the same answer, and writes nothing
+    assert s.fail(WID, W1, lease, "boom") == {"state": "queued", "replayed": True}
+    assert s.status(WID)["last_event_seq"] == seq + 1
+    for fn in [lambda: s.heartbeat(WID, W1, lease), lambda: s.checkpoint(WID, W1, lease),
+               lambda: s.release(WID, W1, lease, checkpointed=True)]:
+        assert err(fn).status == 409
+
+
+def test_heartbeat_is_in_memory_keeps_the_lease_and_says_stop_when_paused(
+        tmp_path: Path) -> None:
+    s, clock, _ = started(tmp_path)
+    a = s.claim(WID, W1, wait_s=0)["item"]
+    size = ledger_size(tmp_path)
+    clock.advance(RESTART_GRACE_S)
+    assert s.heartbeat(WID, W1, a["lease_id"]) == {"action": "continue", "lease_ttl_s": 120.0}
+    assert ledger_size(tmp_path) == size
+    clock.advance(LEASE_TTL_S - 10)  # long after the claim, but not after the heartbeat
+    assert s.tick(WID, clock(), [view(W1)]).expire == []
+    assert s.pause(WID) == {"workload_id": WID, "phase": "open", "paused": True,
+                            "already": False}
+    assert s.pause(WID)["already"] is True
+    assert s.heartbeat(WID, W1, a["lease_id"])["action"] == "stop"
+    assert s.claim(WID, W2, wait_s=0) == {"item": None, "stop": True, "reason": "paused"}
+    assert s.resume(WID) == {"workload_id": WID, "phase": "open", "paused": False,
+                             "already": False}
+    assert s.resume(WID)["already"] is True
+    assert s.heartbeat(WID, W1, a["lease_id"])["action"] == "continue"
+
+
+def test_checkpoint_then_release_resumes_from_it(tmp_path: Path) -> None:
+    s, _, _ = started(tmp_path)
+    a = s.claim(WID, W1, wait_s=0)["item"]
+    assert s.checkpoint(WID, W1, a["lease_id"]) == {"has_checkpoint": True}
+    assert s.release(WID, W1, a["lease_id"], checkpointed=True,
+                     reason="window closing") == {"state": "queued", "replayed": False}
+    assert s.release(WID, W1, a["lease_id"], checkpointed=True)["replayed"] is True
+    b = s.claim(WID, W2, wait_s=0)["item"]
+    assert (b["key"], b["attempt"], b["has_checkpoint"]) == ("g1/p0", 2, True)
+    hist = it(s, "g1/p0")["history"]
+    assert [h["outcome"] for h in hist] == ["released", None]
+    assert hist[1]["from_checkpoint"] is True and it(s, "g1/p0")["attempts_used"] == 0
+
+
+def test_release_or_fail_never_drops_a_result_being_verified(tmp_path: Path) -> None:
+    s, _, _ = started(tmp_path)
+    a = s.claim(WID, W1, wait_s=0)["item"]
+    assert s.complete(WID, W1, a["lease_id"], {"r": sha(b"1")})["pending"] is True
+    for fn in [lambda: s.release(WID, W1, a["lease_id"], checkpointed=False),
+               lambda: s.fail(WID, W1, a["lease_id"], "x")]:
+        assert err(fn).status == 409
+    assert it(s, "g1/p0")["state"] == "running"
+
+
+def test_a_release_claiming_a_checkpoint_it_never_saved_counts_as_unsaved(
+        tmp_path: Path) -> None:
+    s, _, _ = started(tmp_path)
+    for w in (W1, W2):
+        a = s.claim(WID, w, wait_s=0)["item"]
+        s.release(WID, w, a["lease_id"], checkpointed=True)
+    got = it(s, "g1/p0")
+    assert got["state"] == "failed"
+    assert got["last_reason"] == "cannot resume: no checkpoint after 2 windows"
+
+
+def test_fail_reason_is_masked_and_cut(tmp_path: Path) -> None:
+    s, _, _ = started(tmp_path)
+    a = s.claim(WID, W1, wait_s=0)["item"]
+    tok = s.worker_token(WID)
+    secret = "s" * 40
+    s.fail(WID, W1, a["lease_id"], f"sent {tok} then API_KEY={secret} " + "and more " * 300)
+    reason = it(s, "g1/p0")["history"][0]["reason"]
+    assert len(reason) == 500 and tok not in reason and secret not in reason
+    assert reason.startswith("sent ")
+    assert tok not in (tmp_path / "workloads" / WID / "ledger.jsonl").read_text()
+
+
+# -- results ---------------------------------------------------------------------------------
+
+
+def test_complete_accepts_once_and_supersedes_late_duplicate(tmp_path: Path) -> None:
+    s, clock, _ = started(tmp_path)
+    first = s.claim(WID, W1, wait_s=0)["item"]
+    clock.advance(GONE_LONG_AGO)  # W1 goes silent: its lease expires, g1 is fenced
+    assert s.tick(WID, clock(), [view(W1)]).expire == [first["lease_id"]]
+    assert it(s, "g1/p0")["state"] == "queued" and it(s, "g1/p0")["fenced"]
+    s.tick(WID, clock(), [view(W1, gone=True)])  # reported gone: the fence clears
+    second = s.claim(WID, W2, wait_s=0)["item"]
+    assert (second["key"], second["attempt"]) == ("g1/p0", 2)
+    sums = commit(tmp_path, second, {"r.txt": b"2"})
+    ok = {"accepted": True, "pending": False, "reason": None}
+    assert s.complete(WID, W2, second["lease_id"], sums) == ok
+    assert s.complete(WID, W2, second["lease_id"], sums) == ok  # a resent complete
+    # W1 was not really gone: it commits and completes its stale attempt late
+    late = commit(tmp_path, first, {"r.txt": b"1"})
+    r = s.complete(WID, W1, first["lease_id"], late)
+    assert r["accepted"] is False and r["pending"] is False and "superseded" in r["reason"]
+    seq = s.status(WID)["last_event_seq"]
+    assert s.complete(WID, W1, first["lease_id"], late) == r
+    assert s.status(WID)["last_event_seq"] == seq
+    m = next(i for i in s.manifest(WID)["items"] if i["key"] == "g1/p0")
+    assert m["state"] == "succeeded" and m["accepted_attempt"] == 2
+    assert [h["outcome"] for h in m["history"]] == ["superseded", "accepted"]
+    assert m["history"][1]["checksums"] == sums
+
+
+def test_killed_after_commit_before_ack_is_accepted_at_expiry(tmp_path: Path) -> None:
+    s, clock, _ = started(tmp_path)
+    a = s.claim(WID, W1, wait_s=0)["item"]
+    sums = commit(tmp_path, a, {"r.txt": b"done"})  # ... and the pod is killed: no complete
+    clock.advance(GONE_LONG_AGO)
+    d = s.tick(WID, clock(), [view(W1)])
+    assert d.expire == [a["lease_id"]]
+    got = it(s, "g1/p0")
+    assert got["state"] == "succeeded" and got["accepted_attempt"] == 1 and got["fenced"]
+    assert got["history"][0]["outcome"] == "accepted" and got["history"][0]["checksums"] == sums
+    # never re-run, and its group stays held until the worker job is confirmed gone
+    assert s.claim(WID, W2, wait_s=0)["item"]["group"] == "g2"
+    assert s.tick(WID, clock(), [view(W1), view(W2)]).clear_fences == []
+    d2 = s.tick(WID, clock(), [view(W1, gone=True), view(W2)])
+    assert d2.clear_fences == ["g1/p0"] and not it(s, "g1/p0")["fenced"]
+    assert s.claim(WID, W3, wait_s=0)["item"]["key"] == "g1/p1"
+
+
+def test_not_visible_then_visible_within_grace(tmp_path: Path) -> None:
+    s, clock, _ = started(tmp_path)
+    a = s.claim(WID, W1, wait_s=0)["item"]
+    b = s.claim(WID, W2, wait_s=0)["item"]
+    sums = {"r.txt": sha(b"late")}
+    pending = {"accepted": False, "pending": True, "reason": None}
+    assert s.complete(WID, W1, a["lease_id"], sums) == pending
+    assert s.complete(WID, W2, b["lease_id"], sums) == pending
+    clock.advance(30)
+    commit(tmp_path, a, {"r.txt": b"late"})  # the volume shows a's commit now; b's never
+    assert s.tick(WID, clock(), [view(W1), view(W2)]).verify == [a["lease_id"], b["lease_id"]]
+    assert it(s, a["key"])["state"] == "succeeded"
+    assert it(s, b["key"])["state"] == "running"
+    clock.advance(LEASE_TTL_S + RESTART_GRACE_S)  # silent since: a completed lease never expires
+    d = s.tick(WID, clock(), [view(W1), view(W2)])
+    assert d.expire == [] and d.fail_unverified == [b["lease_id"]]
+    got = it(s, b["key"])
+    assert got["state"] == "queued" and got["attempts_used"] == 1
+    assert got["history"][0]["reason"] == "result not found or invalid after 120s: not visible yet"
+
+
+def test_a_visible_but_wrong_result_fails_the_attempt_at_once(tmp_path: Path) -> None:
+    s, _, _ = started(tmp_path)
+    a = s.claim(WID, W1, wait_s=0)["item"]
+    commit(tmp_path, a, {"r.txt": b"x"})
+    r = s.complete(WID, W1, a["lease_id"], {"r.txt": sha(b"y")})
+    assert r["accepted"] is False and r["pending"] is False and "r.txt" in r["reason"]
+    assert it(s, "g1/p0")["state"] == "queued"
+    assert it(s, "g1/p0")["history"][0]["outcome"] == "failed"
+
+
+def test_complete_refuses_unsafe_names_and_other_checksums(tmp_path: Path) -> None:
+    s, _, _ = started(tmp_path)
+    lease = s.claim(WID, W1, wait_s=0)["item"]["lease_id"]
+    for bad in [{"../x": sha(b"")}, {"/etc/passwd": sha(b"")}, {"": sha(b"")},
+                {"a//b": sha(b"")}, {"a/./b": sha(b"")}, {"result.json": sha(b"")},
+                {"r": "nothex"}, {"r": sha(b"").upper()}]:
+        assert err(lambda bad=bad: s.complete(WID, W1, lease, bad)).status == 400, bad
+    assert it(s, "g1/p0")["history"][0]["outcome"] is None
+    assert s.complete(WID, W1, lease, {"r": sha(b"1")})["pending"] is True
+    e = err(lambda: s.complete(WID, W1, lease, {"r": sha(b"2")}))
+    assert e.status == 409
+
+
+def test_restart_keeps_leases_and_grace(tmp_path: Path) -> None:
+    s, clock, _ = started(tmp_path)
+    silent = s.claim(WID, W1, wait_s=0)["item"]
+    alive = s.claim(WID, W2, wait_s=0)["item"]
+    clock.advance(600)  # the controller was down a while
+    s2 = WorkloadService(tmp_path, now=clock)  # started_at: now
+    s2.load_all()
+    assert s2.started_at == clock()
+    clock.advance(60)
+    assert s2.tick(WID, clock(), [view(W1), view(W2)]).expire == []
+    assert it(s2, "g1/p0")["state"] == "running"
+    clock.advance(40)
+    assert s2.heartbeat(WID, W2, alive["lease_id"])["action"] == "continue"
+    clock.advance(30)  # 130 s after the restart
+    assert s2.tick(WID, clock(), [view(W1), view(W2)]).expire == [silent["lease_id"]]
+    assert it(s2, "g1/p0")["state"] == "queued" and it(s2, "g2/p0")["state"] == "running"
+
+
+def test_tick_returns_the_decision_and_clears_fences_of_absent_workers(tmp_path: Path) -> None:
+    s, clock, window = started(tmp_path, max_workers=2)
+    d = s.tick(WID, clock(), [])
+    assert d.start_workers == 2 and d.waiting is None
+    a = s.claim(WID, W1, wait_s=0)["item"]
+    clock.advance(GONE_LONG_AGO)
+    s.tick(WID, clock(), [view(W1)])
+    assert it(s, a["key"])["fenced"]
+    assert s.tick(WID, clock(), []).clear_fences == [a["key"]]  # no such worker job: gone
+    assert not it(s, a["key"])["fenced"]
+    window.value = (False, None, 0.0)
+    assert s.tick(WID, clock(), []).waiting == "window_closed"
+
+
+# -- tokens ----------------------------------------------------------------------------------
+
+
+def test_worker_token_scoping(tmp_path: Path) -> None:
+    s, _, _ = started(tmp_path)
+    s.put_bundle(WID_B, [b"b"])
+    s.create(spec(workload_id=WID_B))
+    ta, tb = s.worker_token(WID), s.worker_token(WID_B)
+    assert ta != tb and len(ta) == 64
+    wl = tmp_path / "workloads"
+    for wid, tok in [(WID, ta), (WID_B, tb)]:
+        f = wl / wid / "worker.token"
+        assert f.read_text() == tok and stat.S_IMODE(f.stat().st_mode) == 0o644
+    assert stat.S_IMODE((wl / ".worker-secret").stat().st_mode) == 0o600
+    s.check_worker(WID, ta, W1)
+    s.register_worker(WID_B, W1)
+    errors = [err(lambda: s.check_worker(WID_B, ta, W1)),  # A's token on B
+              err(lambda: s.check_worker(WID, "", W1)),
+              err(lambda: s.check_worker(WID, ta, "20261207-130000-dddddd"))]  # unregistered
+    s.check_worker(WID_B, tb, W1)
+    s.forget_worker(WID, W1)
+    errors.append(err(lambda: s.check_worker(WID, ta, W1)))
+    assert [e.status for e in errors] == [403] * 4
+    assert all(ta not in e.message and tb not in e.message for e in errors)
+    # the secret outlives the controller: a restarted one derives the same tokens
+    assert WorkloadService(tmp_path).worker_token(WID) == ta
+
+
+def test_token_file_is_written_on_load_when_missing(tmp_path: Path) -> None:
+    s, _, _ = started(tmp_path)
+    f = tmp_path / "workloads" / WID / "worker.token"
+    tok = f.read_text()
+    f.unlink()
+    s2 = WorkloadService(tmp_path)
+    s2.load_all()
+    assert f.read_text() == tok and stat.S_IMODE(f.stat().st_mode) == 0o644
+    assert WID not in s2.broken
+
+
+def test_two_services_never_race_two_secrets(tmp_path: Path) -> None:
+    services = [WorkloadService(tmp_path) for _ in range(8)]
+    barrier = threading.Barrier(8)
+    out: list[str] = []
+
+    def run(svc: WorkloadService) -> None:
+        barrier.wait()
+        out.append(svc.worker_token(WID))
+
+    ts = [threading.Thread(target=run, args=(svc,)) for svc in services]
+    for t in ts:
+        t.start()
+    for t in ts:
+        t.join(timeout=10)
+    assert len(out) == 8 and len(set(out)) == 1
+    assert [p.name for p in (tmp_path / "workloads").iterdir()] == [".worker-secret"]
+
+
+# -- operator controls -----------------------------------------------------------------------
+
+
+def test_cancel_preserves_results_and_accepts_late_result(tmp_path: Path) -> None:
+    s, _, _ = started(tmp_path, groups={"g1": 1, "g2": 1, "g3": 1})
+    a = s.claim(WID, W1, wait_s=0)["item"]
+    s.complete(WID, W1, a["lease_id"], commit(tmp_path, a, {"r": b"a"}))
+    b = s.claim(WID, W2, wait_s=0)["item"]
+    assert (a["key"], b["key"]) == ("g1/p0", "g2/p0")
+    r = s.cancel(WID)
+    assert r == {"workload_id": WID, "phase": "cancelled", "paused": False, "already": False}
+    assert s.cancel(WID)["already"] is True
+    assert [it(s, k)["state"] for k in ("g1/p0", "g2/p0", "g3/p0")] == [
+        "succeeded", "running", "cancelled"]
+    assert s.claim(WID, W3, wait_s=0) == {"item": None, "stop": True, "reason": "cancelled"}
+    assert s.heartbeat(WID, W2, b["lease_id"])["action"] == "stop"
+    late = s.complete(WID, W2, b["lease_id"], commit(tmp_path, b, {"r": b"b"}))
+    assert late["accepted"] is True
+    m = s.manifest(WID)
+    assert m["phase"] == "cancelled"
+    assert {i["key"]: (i["state"], i["accepted_attempt"]) for i in m["items"]} == {
+        "g1/p0": ("succeeded", 1), "g2/p0": ("succeeded", 1), "g3/p0": ("cancelled", None)}
+    assert err(lambda: s.resume(WID)).status == 409
+    assert err(lambda: s.retry(WID, None)).status == 409
+
+
+def test_retry_selected_and_all_failed(tmp_path: Path) -> None:
+    s, _, _ = started(tmp_path, groups={"g1": 1, "g2": 1, "g3": 1}, max_attempts=1)
+    for w in (W1, W2):
+        x = s.claim(WID, w, wait_s=0)["item"]
+        assert s.fail(WID, w, x["lease_id"], "boom")["state"] == "failed"
+    c = s.claim(WID, W3, wait_s=0)["item"]
+    s.complete(WID, W3, c["lease_id"], commit(tmp_path, c, {"r": b"c"}))
+    assert [it(s, k)["state"] for k in ("g1/p0", "g2/p0", "g3/p0")] == [
+        "failed", "failed", "succeeded"]
+    r = s.retry(WID, ["g1/p0"])
+    assert r == {"workload_id": WID, "retried": ["g1/p0"], "retried_count": 1,
+                 "retried_truncated": False, "already": False}
+    assert [it(s, k)["state"] for k in ("g1/p0", "g2/p0")] == ["queued", "failed"]
+    assert s.retry(WID, None)["retried"] == ["g2/p0"]
+    assert s.retry(WID, ["g1/p0"])["already"] is True  # queued already: resending is a no-op
+    assert s.retry(WID, None)["already"] is True
+    for keys in (["g3/p0"], ["nope/p0"], ["g1/p0", "g3/p0"], []):
+        e = err(lambda keys=keys: s.retry(WID, keys))
+        assert e.status == 400 and all(k in e.message for k in keys if k != "g1/p0"), keys
+    x = s.claim(WID, W1, wait_s=0)["item"]
+    assert (x["key"], x["attempt"]) == ("g1/p0", 2)  # attempt numbers continue
+
+
+def test_cancel_refuses_a_finished_workload(tmp_path: Path) -> None:
+    s, _, _ = started(tmp_path, groups={"g1": 1})
+    a = s.claim(WID, W1, wait_s=0)["item"]
+    s.complete(WID, W1, a["lease_id"], commit(tmp_path, a, {"r": b"1"}))
+    s.seal(WID)
+    assert err(lambda: s.cancel(WID)).status == 409
+    assert s.status(WID)["phase"] == "finished"
+
+
+def test_unknown_workload_and_broken_workload(tmp_path: Path) -> None:
+    s, _, _ = started(tmp_path)
+    assert err(lambda: s.claim(WID_B, W1, wait_s=0)).status == 404
+    assert err(lambda: s.claim("w-1", W1, wait_s=0)).status == 400
+    s._mark_broken(WID, "ledger.jsonl line 2 is unreadable")
+    e = err(lambda: s.claim(WID, W1, wait_s=0))
+    assert e.status == 503 and e.broken
+    assert err(lambda: s.tick(WID, T0, [])).broken
+
+
+def test_worker_ops_never_take_the_registry_lock(tmp_path: Path) -> None:
+    """C-3: ``create`` holds the registry lock across fsyncs; the worker hot path does not wait
+    for it."""
+    s, _, _ = started(tmp_path)
+    a = s.claim(WID, W1, wait_s=0)["item"]
+    with s._reg:
+        out: dict[str, Any] = {}
+        t = threading.Thread(target=lambda: out.update(
+            hb=s.heartbeat(WID, W1, a["lease_id"]), c=s.claim(WID, W2, wait_s=0)))
+        t.start()
+        t.join(timeout=5)
+        assert not t.is_alive()
+    assert out["hb"]["action"] == "continue" and out["c"]["item"] is not None

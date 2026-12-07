@@ -39,8 +39,10 @@ class Rig:
     root: Path
 
     def req(self, method: str, path: str, data: bytes | None = None, *,
-            token: str | None = TOKEN) -> Resp:
+            token: str | None = TOKEN, worker: str | None = None) -> Resp:
         h = {"X-Lab-Token": token} if token is not None else {}
+        if worker is not None:
+            h["X-Lab-Worker-Token"] = worker
         r = urllib.request.Request(self.base + path, data=data, method=method, headers=h)
         try:
             with urllib.request.urlopen(r, timeout=10) as resp:
@@ -136,7 +138,7 @@ def test_path_like_ids_are_refused(rig: Rig, tmp_path: Path) -> None:
     assert rig.req("POST", f"{base}/append", append_body(rid="rid").replace(
         b'"rid"', b'"a/b"')).status == 400
     assert not (tmp_path / "x").exists()
-    assert sorted(p.name for p in (tmp_path / "workloads").iterdir()) == [WID]
+    assert sorted(p.name for p in (tmp_path / "workloads").iterdir() if p.is_dir()) == [WID]
 
 
 def test_append_body_limit(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -203,3 +205,113 @@ def test_a_broken_workload_is_marked_in_the_503(tmp_path: Path) -> None:
         body = got.json()
         assert body["broken"] is True and "line 2 is unreadable" in body["error"]
         assert "broken" not in r.req("GET", "/v1/workloads/w-20261207-120009-aaaaaa").json()
+
+
+W1 = "20261207-120001-a1a1a1"
+WID_B = "w-20261207-120001-def456"
+
+
+def running_rig(tmp_path: Path) -> Iterator[tuple[Rig, WorkloadService]]:
+    svc = WorkloadService(tmp_path, now=lambda: datetime(2026, 12, 7, 12, 0, tzinfo=UTC))
+    for wid in (WID, WID_B):
+        svc.put_bundle(wid, [b"b"])
+        svc.create(spec(workload_id=wid))
+        svc.register_worker(wid, W1)
+    for r in serve(tmp_path, svc):
+        assert r.req("POST", f"/v1/workloads/{WID}/append",
+                     append_body(pids=("p1", "p2"))).status == 201
+        yield r, svc
+
+
+def wbody(**kw: Any) -> bytes:
+    return json.dumps({"worker_id": W1} | kw).encode()
+
+
+def test_worker_routes_take_the_worker_token_and_nothing_else(tmp_path: Path) -> None:
+    for r, svc in running_rig(tmp_path):
+        tok, tok_b = svc.worker_token(WID), svc.worker_token(WID_B)
+        base = f"/v1/workloads/{WID}"
+        claim = wbody(wait_s=0)
+        refused = [
+            r.req("POST", f"{base}/claim", claim),  # the admin token is not a worker token
+            r.req("POST", f"{base}/claim", claim, token=None, worker=TOKEN),
+            r.req("POST", f"{base}/claim", claim, token=None),
+            r.req("POST", f"{base}/claim", claim, token=None, worker=tok_b),  # B's, on A
+            r.req("POST", f"{base}/claim", json.dumps(
+                {"worker_id": "20261207-120009-dddddd"}).encode(), token=None, worker=tok),
+        ]
+        assert [x.status for x in refused] == [403] * 5
+        # a worker token on an admin route is no admin token (401, as for any bad token)
+        for method, path, data in [("GET", base, None), ("GET", f"{base}/manifest", None),
+                                   ("POST", f"{base}/append", append_body(rid="r9")),
+                                   ("POST", f"{base}/pause", b""),
+                                   ("POST", f"{base}/retry", b'{"keys": null}'),
+                                   ("GET", f"{base}/claim", None),
+                                   ("POST", f"{base}/claim/x", claim),
+                                   ("POST", f"{base}/claim/", claim)]:
+            got = r.req(method, path, data, token=None, worker=tok)
+            assert got.status == 401, (method, path)
+            refused.append(got)
+        assert all(tok.encode() not in x.body and tok_b.encode() not in x.body for x in refused)
+        assert svc.status(WID)["items"]["running"] == 0
+        ok = r.req("POST", f"{base}/claim", claim, token=None, worker=tok)
+        assert ok.status == 200 and ok.json()["item"]["key"] == "g1/p1"
+
+
+def test_a_worker_round_trip_over_http(tmp_path: Path) -> None:
+    import hashlib
+
+    from lab.openshift.workload.results import STAGING, commit_staging
+
+    for r, svc in running_rig(tmp_path):
+        tok = svc.worker_token(WID)
+        base = f"/v1/workloads/{WID}"
+
+        def post(verb: str, **kw: Any) -> Resp:
+            return r.req("POST", f"{base}/{verb}", wbody(**kw), token=None, worker=tok)
+
+        a = post("claim", wait_s=0, max_items=1).json()["item"]
+        lease = a["lease_id"]
+        assert post("heartbeat", lease_id=lease).json() == {"action": "continue",
+                                                             "lease_ttl_s": 120.0}
+        assert post("checkpoint", lease_id=lease).json() == {"has_checkpoint": True}
+        assert post("release", lease_id=lease, checkpointed=True,
+                    reason="window closing").json()["state"] == "queued"
+        a = post("claim", wait_s=0).json()["item"]
+        assert a["has_checkpoint"] is True and a["attempt"] == 2
+        adir = tmp_path / a["attempt_dir"]
+        (adir / STAGING / "r.txt").write_text("1")
+        sums = commit_staging(adir)
+        done = post("complete", lease_id=a["lease_id"], files=sums)
+        assert done.status == 200 and done.json() == {"accepted": True, "pending": False,
+                                                       "reason": None}
+        b = post("claim", wait_s=0).json()["item"]
+        assert post("fail", lease_id=b["lease_id"], reason="boom").json()["state"] == "queued"
+        stale = post("heartbeat", lease_id=b["lease_id"])
+        assert stale.status == 409 and stale.json()["error"] == (
+            "lease is not yours or no longer open")
+        # refused bodies: unknown fields, bad values, a malformed name
+        assert post("claim", wait_s=-1).status == 400
+        assert post("claim", max_items=0).status == 400
+        assert post("release", lease_id="x", checkpoint=True).status == 400
+        assert post("complete", lease_id="x",
+                    files={"../x": hashlib.sha256(b"").hexdigest()}).status == 400
+        assert r.req("POST", f"{base}/claim", b"not json", token=None, worker=tok).status == 400
+
+
+def test_operator_routes(tmp_path: Path) -> None:
+    for r, svc in running_rig(tmp_path):
+        base = f"/v1/workloads/{WID}"
+        assert r.req("POST", f"{base}/pause", b"").json() == {
+            "workload_id": WID, "phase": "open", "paused": True, "already": False}
+        assert r.req("POST", f"{base}/pause", b"").json()["already"] is True
+        assert r.req("POST", f"{base}/resume", b"").json()["paused"] is False
+        got = r.req("POST", f"{base}/retry", b'{"keys": ["g9/p1"]}')
+        assert got.status == 400 and "g9/p1" in got.json()["error"]
+        assert r.req("POST", f"{base}/retry", b'{"keys": ["g1/p1"]}').json()["already"] is True
+        assert r.req("POST", f"{base}/retry", b'{"keys": null}').json()["already"] is True
+        assert r.req("POST", f"{base}/retry", b'{"key": null}').status == 400
+        assert r.req("POST", f"{base}/cancel", b"").json()["phase"] == "cancelled"
+        assert r.req("POST", f"{base}/cancel", b"").json()["already"] is True
+        assert r.req("POST", f"{base}/resume", b"").status == 409
+        assert svc.status(WID)["items"]["cancelled"] == 2

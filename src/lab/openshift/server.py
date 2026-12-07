@@ -4,8 +4,10 @@ there is no Route or Ingress. See :mod:`lab.openshift.client`.
 
 Anything inside the cluster network can reach a ClusterIP Service directly, bypassing Kubernetes
 auth, so every route except ``/healthz`` requires the shared token (``X-Lab-Token``, constant-time
-compare), and file access is confined to a job's own ``run/`` (and, where allowed, ``checkpoint/``)
-directory: path traversal here would read other users' results or the controller's own files.
+compare) -- but for the six workload worker routes, which take a per-workload worker token instead
+(:mod:`lab.openshift.workload.routes`) -- and file access is confined to a job's own ``run/``
+(and, where allowed, ``checkpoint/``) directory: path traversal here would read other users'
+results or the controller's own files.
 
 The token is never logged or echoed: ``log_message`` keeps only the request line, and error bodies
 are built from our own text. A successful ``/healthz`` is not logged at all: the readiness probe
@@ -359,10 +361,13 @@ def make_server(
                 if path == "/healthz" and self.command == "GET":
                     self._json(*health())
                     return
-                if not self._authed():
+                parts = path.split("/")[1:] if path.startswith("/") else []
+                # The six worker routes take the workload's worker token instead, which the
+                # workload routes check (a job pod never holds the admin token).
+                if not workload_routes.is_worker_route(self.command, parts) and not self._authed():
                     self._error(401, "missing or invalid token", close=True)
                     return
-                routes(path.split("/")[1:] if path.startswith("/") else [], query)
+                routes(parts, query)
             except _Refuse as r:
                 if self.command in ("PUT", "POST"):
                     self.close_connection = True
@@ -443,7 +448,8 @@ def make_server(
                 workload_routes.handle(
                     workloads, self.command, parts, query, body=self._body,
                     chunks=lambda limit: self._chunks(self._length(limit), limit),
-                    respond=respond)
+                    respond=respond, admin=self._authed(),
+                    worker_token=self.headers.get("X-Lab-Worker-Token"))
             except WorkloadError as e:
                 raise _Refuse(e.status, e.message, body=workload_routes.error_body(e)) from None
 

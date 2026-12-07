@@ -1,0 +1,178 @@
+"""The committed-result layout and its verification (pure file I/O)."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+from pathlib import Path
+
+import pytest
+
+from lab.openshift.workload.results import (
+    COMMITTED,
+    RESULT_JSON,
+    STAGING,
+    Verdict,
+    attempt_dir,
+    commit_staging,
+    committed_checksums,
+    group_dir_name,
+    item_dir_name,
+    verify_committed,
+)
+
+
+def staged(adir: Path, files: dict[str, bytes]) -> Path:
+    for name, data in files.items():
+        p = adir / STAGING / name
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(data)
+    return adir
+
+
+def sha(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def test_commit_then_verify_round_trip(tmp_path: Path) -> None:
+    adir = staged(tmp_path / "a", {"r.txt": b"42\n", "sub/m.json": b"{}"})
+    sums = commit_staging(adir)
+    assert sums == {"r.txt": sha(b"42\n"), "sub/m.json": sha(b"{}")}
+    assert not (adir / STAGING).exists() and (adir / COMMITTED / "r.txt").is_file()
+    listed = json.loads((adir / COMMITTED / RESULT_JSON).read_text())["files"]
+    assert listed == {"r.txt": {"sha256": sha(b"42\n"), "bytes": 3},
+                      "sub/m.json": {"sha256": sha(b"{}"), "bytes": 2}}
+    assert verify_committed(adir, sums) == Verdict(True, True, None)
+    assert committed_checksums(adir) == sums
+
+
+def test_an_empty_result_commits_and_verifies(tmp_path: Path) -> None:
+    adir = tmp_path / "a"
+    (adir / STAGING).mkdir(parents=True)
+    assert commit_staging(adir) == {}
+    assert verify_committed(adir, {}).ok
+
+
+def test_truncated_file_is_not_ok_and_named(tmp_path: Path) -> None:
+    adir = staged(tmp_path / "a", {"r.txt": b"0123456789", "other.txt": b"x"})
+    sums = commit_staging(adir)
+    (adir / COMMITTED / "r.txt").write_bytes(b"01234")
+    v = verify_committed(adir, sums)
+    assert not v.ok and v.visible
+    assert v.reason is not None and "r.txt" in v.reason and "other.txt" not in v.reason
+
+
+def test_missing_committed_is_not_visible(tmp_path: Path) -> None:
+    adir = staged(tmp_path / "a", {"r.txt": b"1"})
+    assert verify_committed(adir, {"r.txt": sha(b"1")}) == Verdict(False, False, "not visible yet")
+    assert committed_checksums(adir) is None
+    assert verify_committed(tmp_path / "nowhere", {}).visible is False
+
+
+def test_extra_file_not_in_checksums_is_not_ok(tmp_path: Path) -> None:
+    adir = staged(tmp_path / "a", {"r.txt": b"1", "extra.txt": b"2"})
+    sums = commit_staging(adir)
+    v = verify_committed(adir, {"r.txt": sums["r.txt"]})
+    assert not v.ok and v.visible and v.reason is not None and "extra.txt" in v.reason
+
+
+def test_a_file_beside_result_json_is_not_ok(tmp_path: Path) -> None:
+    adir = staged(tmp_path / "a", {"r.txt": b"1"})
+    sums = commit_staging(adir)
+    (adir / COMMITTED / "planted.txt").write_bytes(b"later")
+    v = verify_committed(adir, sums)
+    assert not v.ok and v.visible and v.reason is not None and "planted.txt" in v.reason
+
+
+def test_checksums_that_differ_from_result_json_are_not_ok(tmp_path: Path) -> None:
+    adir = staged(tmp_path / "a", {"r.txt": b"1"})
+    commit_staging(adir)
+    v = verify_committed(adir, {"r.txt": sha(b"2")})
+    assert not v.ok and v.visible and v.reason is not None and "r.txt" in v.reason
+    missing = verify_committed(adir, {"r.txt": sha(b"1"), "s.txt": sha(b"x")})
+    assert not missing.ok and missing.reason is not None and "s.txt" in missing.reason
+
+
+def test_unreadable_result_json_is_not_ok(tmp_path: Path) -> None:
+    adir = staged(tmp_path / "a", {"r.txt": b"1"})
+    sums = commit_staging(adir)
+    (adir / COMMITTED / RESULT_JSON).write_text("{not json")
+    v = verify_committed(adir, sums)
+    assert not v.ok and v.visible and v.reason is not None and RESULT_JSON in v.reason
+    assert committed_checksums(adir) is None
+
+
+def test_a_symlink_is_never_committed_or_hashed(tmp_path: Path) -> None:
+    secret = tmp_path / "secret"
+    secret.write_text("admin-token")
+    adir = staged(tmp_path / "a", {"r.txt": b"1"})
+    os.symlink(secret, adir / STAGING / "link")
+    with pytest.raises(ValueError, match="link"):
+        commit_staging(adir)
+    assert (adir / STAGING).is_dir() and not (adir / COMMITTED).exists()
+    os.unlink(adir / STAGING / "link")
+    sums = commit_staging(adir)
+    os.symlink(secret, adir / COMMITTED / "link")
+    listed = json.loads((adir / COMMITTED / RESULT_JSON).read_text())
+    listed["files"]["link"] = {"sha256": sha(b"admin-token"), "bytes": 11}
+    (adir / COMMITTED / RESULT_JSON).write_text(json.dumps(listed))
+    v = verify_committed(adir, sums | {"link": sha(b"admin-token")})
+    assert not v.ok and v.visible and v.reason is not None and "link" in v.reason
+
+
+def test_a_linked_committed_or_staging_dir_is_refused(tmp_path: Path) -> None:
+    """A ``committed`` that is a link would have the controller walk and hash (and accept)
+    files outside the attempt."""
+    real = staged(tmp_path / "real", {"r.txt": b"1"})
+    sums = commit_staging(real)
+    adir = tmp_path / "a"
+    adir.mkdir()
+    os.symlink(real / COMMITTED, adir / COMMITTED)
+    v = verify_committed(adir, sums)
+    assert not v.ok and v.visible and v.reason is not None and COMMITTED in v.reason
+    other = tmp_path / "b"
+    other.mkdir()
+    os.symlink(real / COMMITTED, other / STAGING)
+    with pytest.raises(ValueError, match=STAGING):
+        commit_staging(other)
+
+
+def test_result_json_names_are_never_opened_as_paths(tmp_path: Path) -> None:
+    (tmp_path / "outside.txt").write_bytes(b"o")
+    adir = staged(tmp_path / "w" / "a", {"r.txt": b"1"})
+    sums = commit_staging(adir)
+    listed = json.loads((adir / COMMITTED / RESULT_JSON).read_text())
+    escape = "../../../outside.txt"
+    listed["files"][escape] = {"sha256": sha(b"o"), "bytes": 1}
+    (adir / COMMITTED / RESULT_JSON).write_text(json.dumps(listed))
+    v = verify_committed(adir, sums | {escape: sha(b"o")})
+    assert not v.ok and v.visible
+
+
+def test_commit_refuses_a_reserved_name_and_never_overwrites(tmp_path: Path) -> None:
+    adir = staged(tmp_path / "a", {RESULT_JSON: b"{}"})
+    with pytest.raises(ValueError, match=RESULT_JSON):
+        commit_staging(adir)
+    adir2 = staged(tmp_path / "b", {"r.txt": b"1"})
+    commit_staging(adir2)
+    staged(adir2, {"r.txt": b"2"})
+    with pytest.raises(OSError):
+        commit_staging(adir2)
+    assert (adir2 / COMMITTED / "r.txt").read_bytes() == b"1"
+
+
+def test_item_dir_name_is_stable_unique_and_path_safe(tmp_path: Path) -> None:
+    assert item_dir_name("g1/p1") == item_dir_name("g1/p1")
+    assert item_dir_name("a/b") != item_dir_name("a_b")
+    h = hashlib.sha256(b"a/b").hexdigest()[:16]
+    assert item_dir_name("a/b") == f"{h}-a_b"
+    for key in ["../x", "..", ".", "/etc/passwd", "a\x00b", "x" * 500]:
+        name = item_dir_name(key)
+        assert "/" not in name and "\x00" not in name and name not in (".", "..")
+        assert len(name) <= 16 + 1 + 80
+        wdir = tmp_path / "w"
+        assert attempt_dir(wdir, key, 3).resolve().is_relative_to(wdir.resolve())
+    assert group_dir_name("g:1@x") == f"{hashlib.sha256(b'g:1@x').hexdigest()[:16]}-g_1_x"
+    assert attempt_dir(tmp_path, "g/p", 2) == (
+        tmp_path / "items" / item_dir_name("g/p") / "attempts" / "2")

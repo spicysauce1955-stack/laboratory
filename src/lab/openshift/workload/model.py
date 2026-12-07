@@ -487,6 +487,8 @@ def _apply_running_inner(state: WorkloadState, ev: Event, kind: str, d: dict[str
             att.checksums = {str(k): str(v) for k, v in dict(d.get("checksums") or {}).items()}
         elif kind == "accepted":
             _close(att, ev, "accepted")
+            if "checksums" in d:  # accepted at lease expiry: no completion_claimed carried them
+                att.checksums = {str(k): str(v) for k, v in dict(d["checksums"]).items()}
             it.state = ItemState.succeeded
             it.accepted_attempt = att.n
             it.lease_id = None
