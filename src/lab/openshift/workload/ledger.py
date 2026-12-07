@@ -72,24 +72,37 @@ class Ledger:
         return spec
 
     def append(self, ev: Event) -> None:
-        """Write one whole line and fsync it; an exception means it was NOT recorded."""
+        """Write one whole line and fsync it; an exception means it was NOT recorded.
+
+        On any failure after the write began the file is truncated back to where it started, so
+        neither a partial line nor a complete-but-unsynced one survives for a retry to duplicate.
+        """
         line = (ev.model_dump_json() + "\n").encode()
         created = not self.events_path.exists()
+        start: int | None = None
         try:
             fd = os.open(self.events_path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
             try:
+                start = os.fstat(fd).st_size
                 view = memoryview(line)
                 while view:  # os.write may be short, especially on a network volume
-                    view = view[os.write(fd, view):]
+                    n = os.write(fd, view)
+                    if n <= 0:
+                        raise OSError("ledger.jsonl: write made no progress")
+                    view = view[n:]
                 os.fsync(fd)
             finally:
                 os.close(fd)
             if created:
                 _fsync_dir(self.wdir)  # the new file's directory entry must survive a crash
         except BaseException:
-            # a partial line left behind would be glued to the next append and poison the file
             with contextlib.suppress(Exception):
-                self.repair_tail()
+                if start is not None:
+                    with open(self.events_path, "r+b") as f:
+                        f.truncate(start)
+                        os.fsync(f.fileno())
+                else:
+                    self.repair_tail()
             raise
 
     def repair_tail(self) -> bool:

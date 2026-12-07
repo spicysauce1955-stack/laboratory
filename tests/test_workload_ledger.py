@@ -218,3 +218,40 @@ def test_new_log_directory_entry_is_fsynced(tmp_path: Path,
     monkeypatch.setattr(os, "fsync", counting)
     led.append(make_events(1)[0])
     assert len(dir_syncs) == 1
+
+
+def test_failed_fsync_truncates_the_complete_line(tmp_path: Path,
+                                                  monkeypatch: pytest.MonkeyPatch) -> None:
+    led = new_ledger(tmp_path)
+    evs = make_events(3)
+    led.append(evs[0])
+    real = os.fsync
+    calls = {"n": 0}
+
+    def fail_first(fd: int) -> None:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise OSError(5, "I/O error")
+        real(fd)
+
+    monkeypatch.setattr(os, "fsync", fail_first)
+    with pytest.raises(OSError):
+        led.append(evs[1])
+    monkeypatch.undo()
+    assert led.read_events() == evs[:1]
+    led.append(evs[1])  # the retry must not duplicate the seq
+    state = led.load()
+    assert state.last_seq == 2
+    assert [e.seq for e in led.read_events()] == [1, 2]
+
+
+def test_zero_byte_write_raises_instead_of_spinning(tmp_path: Path,
+                                                    monkeypatch: pytest.MonkeyPatch) -> None:
+    led = new_ledger(tmp_path)
+    evs = make_events(2)
+    led.append(evs[0])
+    monkeypatch.setattr(os, "write", lambda fd, b: 0)
+    with pytest.raises(OSError, match="no progress"):
+        led.append(evs[1])
+    monkeypatch.undo()
+    assert led.read_events() == evs[:1]
