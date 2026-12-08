@@ -180,6 +180,9 @@ class WorkloadService:
         #: Per workload, moved by every operation that may let its workers run again: what
         #: clears the controller's block (:meth:`generation`). In memory, as the block is.
         self._generation: dict[str, int] = {}
+        #: Per workload, moved by every item-adding append: what makes a blocked workload's
+        #: next probe due at once, without clearing the block (:meth:`appends`, P2-R22).
+        self._appends: dict[str, int] = {}
         #: The worker secret once read; a leaf lock.
         self._secret: bytes | None = None
         self._secret_lock = threading.Lock()
@@ -467,8 +470,9 @@ class WorkloadService:
                 raise WorkloadError(e.status, e.message) from e
             self._commit(wid, entry, Event(seq=seq, at=at, kind="appended",
                                            data=model.appended_data(plan)))
-            if plan.receipt.items_added:
-                self._bump_generation(wid)
+            if plan.receipt.items_added:  # P2-R22: a probe now, not a cleared block
+                with self._workers_lock:
+                    self._appends[wid] = self._appends.get(wid, 0) + 1
             return 201, plan.receipt
 
     @staticmethod
@@ -717,11 +721,19 @@ class WorkloadService:
             return job_id in self._ever_claimed.get(wid, ())
 
     def generation(self, wid: str) -> int:
-        """Moved by ``resume``, a ``retry`` that requeues and an ``append`` that adds items --
-        each may let workers run that could not: the controller's block clears when it moves.
-        Never blocks on a workload's lock."""
+        """Moved by ``resume`` and a ``retry`` that requeues -- each may let workers run that
+        could not: the controller's block clears when it moves. Never blocks on a workload's
+        lock."""
         with self._workers_lock:
             return self._generation.get(wid, 0)
+
+    def appends(self, wid: str) -> int:
+        """Moved by every ``append`` that adds items. It does not clear the controller's block
+        (P2-R22: new items are no fix for workers that can never start, and a stream of them
+        must not buy a worker per slot each time); it makes the next probe due at once. Never
+        blocks on a workload's lock."""
+        with self._workers_lock:
+            return self._appends.get(wid, 0)
 
     def _bump_generation(self, wid: str) -> None:
         with self._workers_lock:

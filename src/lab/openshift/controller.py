@@ -255,8 +255,9 @@ WORKER_ID_DRAWS = 16
 #: P2-R16: worker jobs of a workload in a row that ended ``failed`` before they ever claimed (a
 #: segment the cluster can never run, code that crashes before its first claim) -- "duds" --
 #: after which the workload is blocked: no new worker but one probe every BLOCKED_PROBE_S, until
-#: a worker claims, or a resume, retry or item-adding append. In controller memory: a restart
-#: re-learns a block in at most this many duds.
+#: a worker claims, or a resume or retry; an item-adding append makes the next probe due at once
+#: and clears nothing (P2-R22). In controller memory: a restart re-learns a block in at most this
+#: many duds.
 BLOCKED_AFTER_DUDS = 2
 BLOCKED_PROBE_S = 600.0
 
@@ -264,9 +265,12 @@ BLOCKED_PROBE_S = 600.0
 @dataclass
 class _Duds:
     """One workload's run of duds (P2-R16), in controller memory. ``generation`` is the
-    service's (:meth:`WorkloadService.generation`) when last seen: moved, it clears the run."""
+    service's (:meth:`WorkloadService.generation`) when last seen: moved, it clears the run.
+    ``appends`` is :meth:`WorkloadService.appends` when last seen: moved while blocked, the next
+    probe is due at once (P2-R22)."""
 
     generation: int
+    appends: int = 0
     streak: int = 0
     reason: str | None = None  # the last dud's end_reason
     probe_at: datetime | None = None  # while blocked: no worker job is made before this
@@ -845,18 +849,24 @@ class Controller:
 
     def _note_duds(self, wid: str, new: list[str], claimed: bool, t: _Tick) -> _Duds:
         """``wid``'s run of duds after this pass (P2-R16): cleared when the service's generation
-        moved (a resume, retry or item-adding append), lengthened by each new dud (``new``, their
-        end reasons), and cleared by a worker's first claim (``claimed``) -- a claim is counted
-        after the duds seen with it, so it wins. A run that reaches BLOCKED_AFTER_DUDS blocks
-        the workload: the first probe is due BLOCKED_PROBE_S later, and the tick says so."""
+        moved (a resume, or a retry), lengthened by each new dud (``new``, their end reasons),
+        and cleared by a worker's first claim (``claimed``) -- a claim is counted after the duds
+        seen with it, so it wins. A run that reaches BLOCKED_AFTER_DUDS blocks the workload: the
+        first probe is due BLOCKED_PROBE_S later, and the tick says so. An item-adding append
+        to a workload already blocked makes its next probe due now -- one worker, the block
+        kept (P2-R22)."""
         svc = self.workloads
         assert svc is not None
-        generation = svc.generation(wid)
+        generation, appends = svc.generation(wid), svc.appends(wid)
         run = self._duds.get(wid)
         if run is None:
-            run = self._duds[wid] = _Duds(generation)
+            run = self._duds[wid] = _Duds(generation, appends)
         if generation != run.generation:
             run.clear(generation)
+        if appends != run.appends:
+            run.appends = appends
+            if run.blocked and run.probe_at is not None and run.probe_at > t.now:
+                run.probe_at = t.now
         for why in new:
             run.streak, run.reason = run.streak + 1, why
         if claimed:
@@ -866,7 +876,8 @@ class Controller:
             t.out.errors.append(
                 f"workload {wid}: {BLOCKED_PREFIX}{run.reason} -- {run.streak} worker jobs in a "
                 f"row ended failed before they claimed; one probe worker every "
-                f"{BLOCKED_PROBE_S:g} s until a worker claims (or a resume, retry or append)")
+                f"{BLOCKED_PROBE_S:g} s until a worker claims (or a resume or retry; an append "
+                f"makes the next probe due at once)")
         return run
 
     def _create_workers(self, wid: str, ws: WorkloadSpec, want: int, run: _Duds,

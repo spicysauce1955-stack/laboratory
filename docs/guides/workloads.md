@@ -257,9 +257,11 @@ workload becomes `progress: blocked`. Its `waiting_reason` says why, for example
 `blocked: can never start as specified: ...` (the cluster cannot run the pod as asked: a quota's
 hard limit, a node label, a taint), or how the last worker ended (your code crashing on import,
 say). While blocked, the lab does not keep making doomed workers: it tries one probe worker every
-10 minutes. Fix the cause, then clear the block at once with any of: `resume` (it works whether
-or not the workload is paused), a `retry` that puts failed items back, or an `append` that adds
-items. A quota that changes after `create` shows up here, as `blocked`, not as a refused append.
+10 minutes. Fix the cause, then clear the block at once with `resume` (it works whether or not
+the workload is paused) or a `retry` that puts failed items back; a worker that takes an item
+clears it too. An `append` that adds items does **not** clear it (new items do not fix workers
+that cannot start): it only makes the next probe start at once, one worker. A quota that
+changes after `create` shows up here, as `blocked`, not as a refused append.
 
 **`items`** lists items with their state, attempts, last reason and whether they have a
 checkpoint, one page at a time (`next_cursor` continues; `null` means the end).

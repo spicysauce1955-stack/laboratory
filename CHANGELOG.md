@@ -37,6 +37,11 @@ with a **BREAKING** entry and an upgrade note.
     started or not (its claims already answer stop); a worker still running an item is told to
     stop on its heartbeat and is stopped once it has released. A caught-up open workload keeps
     its idle workers (an append reaches them), and a cancel keeps its own two-minute rule.
+  - **An item-adding `append` no longer clears `blocked`** (P2-R22): it keeps the run of
+    workers that failed before claiming and only makes the next probe due at once -- one worker,
+    not one per free slot, so a stream of appends to a workload whose workers can never start
+    no longer buys a doomed worker per slot each time. A worker's first claim, `resume` and
+    `retry` still clear it.
   - **`resume` clears `blocked` whether or not the workload was paused** (it still answers
     `already: true` when it was not): pausing first to get that would stop running workers.
   - **The commands that change a workload check the controller's version** (`create`,

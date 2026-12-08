@@ -802,13 +802,11 @@ def test_a_worker_that_claims_clears_the_block(tmp_path: Path) -> None:
     assert st["progress"] == "working" and st["waiting_reason"] is None
 
 
-@pytest.mark.parametrize("how", ["append", "resume", "resume_unpaused"])
-def test_resume_or_append_clears_the_block(tmp_path: Path, how: str) -> None:
+@pytest.mark.parametrize("how", ["resume", "resume_unpaused"])
+def test_resume_clears_the_block(tmp_path: Path, how: str) -> None:
     r, at = blocked(tmp_path)
     first = set(r.workers())
-    if how == "append":
-        append(r.svc, {"g3": 1}, rid="r2")  # adds g3/p0
-    elif how == "resume":
+    if how == "resume":
         r.svc.pause(WID)
         r.svc.resume(WID)
     else:  # P2-R19: resume clears the block even when nothing was paused
@@ -819,9 +817,41 @@ def test_resume_or_append_clears_the_block(tmp_path: Path, how: str) -> None:
     assert r.svc.status(WID)["progress"] == "working"
 
 
-def test_resume_retry_and_an_item_adding_append_move_the_generation(tmp_path: Path) -> None:
+def test_an_item_adding_append_makes_one_probe_due_now_and_keeps_the_block(
+        tmp_path: Path) -> None:
+    """P2-R22: an append is not a fix -- a stream of appends to a workload whose workers can
+    never start must not buy a worker per slot each time. It keeps the dud streak and the block
+    and only brings the next probe forward: one worker, at once."""
+    r, at = blocked(tmp_path)
+    first = set(r.workers())
+    append(r.svc, {"g3": 1}, rid="r2")  # adds g3/p0
+    s = r.tick(at + timedelta(seconds=30))  # at once: not after the probe's period
+    [probe] = set(r.workers()) - first
+    assert s.started == [probe]  # one, though the limit allows two
+    st = r.svc.status(WID)
+    assert st["progress"] == "blocked" and st["waiting_reason"] == f"blocked: {NEVER}"
+    s = r.tick(at + timedelta(seconds=60))
+    assert s.started == [] and set(r.workers()) == first | {probe}
+    append(r.svc, {"g3": 1}, rid="r2")  # the same request again: nothing added, no probe
+    s = r.tick(at + timedelta(seconds=90))
+    assert s.started == []
+    fail_unclaimed(r, probe, "exit code 1 before its first claim")  # the probe is a dud too
+    s = r.tick(at + timedelta(seconds=120))
+    assert s.started == [] and r.svc.status(WID)["progress"] == "blocked"
+    append(r.svc, {"g4": 1}, rid="r3")  # another append: another single probe
+    s = r.tick(at + timedelta(seconds=150))
+    [again] = set(r.workers()) - first - {probe}
+    assert s.started == [again]
+    r.w.kube.set_phase(seg(again), "running")
+    assert r.svc.claim(WID, again, wait_s=0)["item"] is not None  # a first claim clears it
+    s = r.tick(at + timedelta(seconds=180))
+    assert len(s.started) == 1 and r.svc.status(WID)["progress"] == "working"
+
+
+def test_resume_and_retry_move_the_generation_an_append_only_the_probe(tmp_path: Path) -> None:
     """What clears a block in the controller: the service's per-workload generation, moved by
-    the operations that may let workers run again -- and by nothing else."""
+    the operations that may let workers run again -- and by nothing else. An item-adding append
+    moves only its own counter, which makes a blocked workload's next probe due (P2-R22)."""
     r = rig(tmp_path, groups={"g1": 1}, max_workers=1, max_attempts=1)
     r.svc.window = lambda: (True, None, 0.0)  # no controller tick here: the service alone
     g = r.svc.generation(WID)
@@ -832,18 +862,19 @@ def test_resume_retry_and_an_item_adding_append_move_the_generation(tmp_path: Pa
     assert r.svc.generation(WID) == g + 1
     assert r.svc.resume(WID)["already"] is True
     assert r.svc.generation(WID) == g + 2  # already resumed, but it still clears a block (P2-R19)
+    a = r.svc.appends(WID)
     append(r.svc, {"g1": 1})  # the same request again: nothing added
-    assert r.svc.generation(WID) == g + 2
+    assert r.svc.generation(WID) == g + 2 and r.svc.appends(WID) == a
     append(r.svc, {"g2": 1}, rid="r2")
-    assert r.svc.generation(WID) == g + 3
+    assert r.svc.generation(WID) == g + 2 and r.svc.appends(WID) == a + 1  # P2-R22
     r.svc.register_worker(WID, "20261207-120000-0c0c0c")
     got = r.svc.claim(WID, "20261207-120000-0c0c0c", wait_s=0)["item"]
     r.svc.fail(WID, "20261207-120000-0c0c0c", got["lease_id"], "boom")  # its only attempt
-    assert r.item(got["key"])["state"] == "failed" and r.svc.generation(WID) == g + 3
+    assert r.item(got["key"])["state"] == "failed" and r.svc.generation(WID) == g + 2
     r.svc.retry(WID, None)
-    assert r.svc.generation(WID) == g + 4
+    assert r.svc.generation(WID) == g + 3 and r.svc.appends(WID) == a + 1
     r.svc.retry(WID, None)  # nothing failed: a no-op
-    assert r.svc.generation(WID) == g + 4
+    assert r.svc.generation(WID) == g + 3
 
 
 def test_cancelled_and_idle_workers_are_not_duds(tmp_path: Path) -> None:

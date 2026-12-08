@@ -823,8 +823,9 @@ MCP: `workload_create`, `_append`, `_status`, `_items`, `_manifest`, `_results`,
   already there. `manifest` is the provenance record (each item's params, attempts, accepted
   `result`).
 - `progress: blocked` = workers keep dying before their first item; `waiting_reason` says why
-  (`blocked: can never start as specified: …`). Fix the cause, then `resume` (paused or not),
-  a `retry` or an item-adding `append` tries a worker at once. Other reasons: `paused`,
+  (`blocked: can never start as specified: …`). Fix the cause, then `resume` (paused or not)
+  or a `retry` clears it; an item-adding `append` does not -- it only starts one probe worker at
+  once. Other reasons: `paused`,
   `waiting_for_window`, `gpu_cap`, `over_cap`, `storage_full`, `worker_limit`, `group_busy`,
   `starting`.
 - A result holds **at most 10,000 files, and the list of their names must fit in 4 MiB**
