@@ -78,12 +78,28 @@ def test_running_items_count_toward_target() -> None:
     assert decide(st).start_workers == 2
 
 
-def test_pause_cancels_unstarted_only() -> None:
-    st = state({"a": 1})
+def test_pause_cancels_every_worker_that_holds_no_lease() -> None:
+    """I5: paused, a started worker holding no lease serves nothing -- claims answer stop --
+    yet holds its GPU and a limit slot, so it is cancelled like an unstarted one. A worker
+    still holding a lease is told to stop on its heartbeat and is left to release."""
+    st = state({"a": 1, "b": 1})
+    ev(st, "claimed", key="b/p0", worker_id="C", lease_id="L1")
     ev(st, "paused")
-    ws = [worker("A", started=False, age_s=1), worker("B", started=True, age_s=100)]
-    d = decide(st, workers=ws)
-    assert d.cancel_workers == ["A"] and d.waiting == "paused" and d.start_workers == 0
+    ws = [worker("A", started=False, age_s=1), worker("B", started=True, age_s=100),
+          worker("C", started=True, age_s=200)]
+    d = decide(st, workers=ws, leases=[lease("b/p0", "L1", "C")])
+    assert sorted(d.cancel_workers) == ["A", "B"]
+    assert d.waiting == "paused" and d.start_workers == 0
+    # once C has released (its lease closed), it is cancelled too
+    assert sorted(decide(st, workers=ws).cancel_workers) == ["A", "B", "C"]
+
+
+def test_a_worker_whose_completion_is_being_verified_holds_a_lease() -> None:
+    st = state({"a": 1})
+    ev(st, "claimed", key="a/p0", worker_id="B", lease_id="L1")
+    ev(st, "paused")
+    d = decide(st, workers=[worker("B")], leases=[lease("a/p0", "L1", "B", claimed_s=5)])
+    assert d.cancel_workers == []
 
 
 def test_cancels_newest_unstarted_first_down_to_target() -> None:
@@ -104,18 +120,23 @@ def test_finished_workload_targets_zero() -> None:
     ev(st, "claimed", key="a/p0", worker_id="j1", lease_id="L1")
     ev(st, "accepted", key="a/p0", lease_id="L1")
     ev(st, "sealed")
-    d = decide(st, workers=[worker("A", started=False)])
-    assert d.start_workers == 0 and d.cancel_workers == ["A"]
+    d = decide(st, workers=[worker("A", started=False), worker("B", started=True)])
+    assert d.start_workers == 0 and sorted(d.cancel_workers) == ["A", "B"]  # I5: B too
 
 
 def test_cancelled_workload_stops_started_workers_after_grace() -> None:
+    """A cancel keeps its own rule (I5 is pause and finish): every started worker, leased or
+    not, runs on for CANCEL_RUNNING_AFTER_S -- a running item may still complete -- then goes."""
+    held = [lease("a/p0", "L1", "B")]
     st = state({"a": 1})
+    ev(st, "claimed", key="a/p0", worker_id="B", lease_id="L1")
     ev(st, "cancelled", at=NOW - timedelta(seconds=60))
-    ws = [worker("B", started=True), worker("A", started=False)]
-    assert decide(st, workers=ws).cancel_workers == ["A"]
+    ws = [worker("B", started=True), worker("A", started=False), worker("C", started=True)]
+    assert decide(st, workers=ws, leases=held).cancel_workers == ["A"]
     st2 = state({"a": 1})
+    ev(st2, "claimed", key="a/p0", worker_id="B", lease_id="L1")
     ev(st2, "cancelled", at=NOW - timedelta(seconds=121))  # CANCEL_RUNNING_AFTER_S: 120
-    assert sorted(decide(st2, workers=ws).cancel_workers) == ["A", "B"]
+    assert sorted(decide(st2, workers=ws, leases=held).cancel_workers) == ["A", "B", "C"]
 
 
 def test_no_expiry_during_restart_grace() -> None:
@@ -244,3 +265,15 @@ def test_cancelled_without_a_timestamp_cancels_unstarted_only() -> None:
     st.cancelled_at = None
     ws = [worker("B", started=True), worker("A", started=False)]
     assert decide(st, workers=ws).cancel_workers == ["A"]
+
+
+def test_an_open_workload_never_cancels_a_started_worker_holding_no_lease() -> None:
+    """Between items a serving worker holds no lease; with work left it is the next claimer,
+    and in a caught-up open workload it is the worker an append reaches (target 0 there too)."""
+    st = state({"a": 2})
+    ws = [worker("B", started=True), worker("C", started=True)]
+    assert decide(st, workers=ws).cancel_workers == []
+    caught_up = state({"a": 1})
+    ev(caught_up, "claimed", key="a/p0", worker_id="B", lease_id="L1")
+    ev(caught_up, "accepted", key="a/p0", lease_id="L1")
+    assert decide(caught_up, workers=ws).cancel_workers == []

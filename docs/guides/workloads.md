@@ -91,7 +91,8 @@ What happens when things go wrong inside the loop:
   After that it is `failed`, with the reason of every attempt kept.
 - **Ending the block without `complete()` or `release()`** fails the item too.
 - **A worker that loses contact with the lab** keeps retrying for five minutes (one lease
-  period), then stops itself (exit code 70). This makes sure no two jobs of one group ever run at once.
+  period), then stops itself (exit code 70). This makes sure no two jobs of one group ever run
+  at once.
 
 The loop ends by itself when the workload is paused, cancelled or finished, when the window is
 about to close, or after 5 minutes with nothing to do (`LAB_WORKLOAD_IDLE_S` changes that). The
@@ -284,7 +285,7 @@ uv run lab workload retry  <id> [--items g00017/p2 --items g01999/p1]
 
 | Command | What happens | Results already accepted |
 |---|---|---|
-| `pause` | No new items are handed out. Running items are asked to stop: your code saves a checkpoint (or not) and releases them, and the workers exit. | kept |
+| `pause` | No new items are handed out. Running items are asked to stop: your code saves a checkpoint (or not) and releases them, and the workers exit. A worker holding no item is stopped at once, started or not. | kept |
 | `resume` | Undoes a pause. Workers start again (in a window). It also clears `blocked`, so the lab tries a worker at once, whether or not the workload was paused. | kept |
 | `cancel` | Every queued item becomes `cancelled`, and the workload accepts nothing more. Running items are stopped as for a pause. A result one of them still completes is accepted. | kept, and listed by `results` |
 | `retry` | Failed items go back to the queue with a fresh set of attempts. Without `--items`, every failed item. Their attempt history is kept. Clears `blocked` when it puts any back. | untouched |

@@ -521,8 +521,7 @@ def test_a_worker_with_an_unreadable_spec_at_restart_is_read_again_each_pass(
     [w1] = r.workers()
     r.w.kube.set_phase(seg(w1), "running")
     r.svc.pause(WID)  # it claims nothing, and no worker is made while it is unknown
-    r.tick(T0 + timedelta(seconds=30))
-    assert r.w.store.record(w1).state == JobState.running
+    assert r.w.store.record(w1).state == JobState.running  # no tick: I5 would stop it
 
     x = restart(r, tmp_path, T0 + timedelta(seconds=40), {w1: 2})  # rebuild, then the pass
     token = x.svc.worker_token(WID)
@@ -536,8 +535,9 @@ def test_a_worker_with_an_unreadable_spec_at_restart_is_read_again_each_pass(
     x.svc.check_worker(WID, token, w1)
     assert [v.job_id for v in x.views[-1]] == [w1]
     assert not any("not known whether" in m for m in s.errors)
-    assert x.svc.status(WID)["workers"] == {"limit": 1, "running": 1, "starting": 0}
-    assert x.c.store.record(w1).state == JobState.running  # started: a pause never stops it
+    # counted: paused and holding no lease, it is stopped by its workload (I5)
+    assert x.c.store.record(w1).state == JobState.cancelled
+    assert x.c.store.record(w1).end_reason == "worker stopped by its workload"
 
 
 def test_a_close_tick_stops_live_workers_before_the_workload_pass(tmp_path: Path) -> None:
@@ -609,6 +609,45 @@ def test_a_live_fence_holder_is_stopped_by_its_workload(tmp_path: Path) -> None:
     [w2] = set(r.workers()) - {w1}
     assert s.started == [w2]
     assert r.svc.claim(WID, w2, wait_s=0)["item"]["key"] == "g1/p0"
+
+
+def test_a_pause_stops_started_workers_that_hold_no_lease_at_the_next_tick(
+        tmp_path: Path) -> None:
+    """I5: paused, a started worker that holds no lease only answers stop to its claims while
+    holding its GPU; it is stopped at the next tick. The one running an item is left to hear
+    stop on its heartbeat and release -- and is stopped once it has."""
+    r = rig(tmp_path, max_workers=2)
+    r.tick(T0)
+    w1, w2 = sorted(r.workers())
+    for jid in (w1, w2):
+        r.w.kube.set_phase(seg(jid), "running")
+    got = r.svc.claim(WID, w1, wait_s=0)["item"]
+    r.svc.pause(WID)
+    s = r.tick(T0 + timedelta(seconds=30))
+    assert s.stopped == [w2] and r.w.kube.deleted == [seg(w2)]
+    assert r.w.store.record(w2).end_reason == "worker stopped by its workload"
+    assert r.w.store.record(w1).state == JobState.running
+    assert r.svc.heartbeat(WID, w1, got["lease_id"])["action"] == "stop"
+    r.svc.release(WID, w1, got["lease_id"], checkpointed=False)
+    s = r.tick(T0 + timedelta(seconds=60))
+    assert s.stopped == [w1] and r.w.store.record(w1).state == JobState.cancelled
+    assert item_of(r.svc, got["key"])["state"] == "queued"
+
+
+def test_a_finished_workloads_idle_workers_are_stopped(tmp_path: Path) -> None:
+    """I5: once sealed and settled, an idle started worker is stopped, not left to its idle
+    exit. Caught up but open, it is kept: an append reaches it."""
+    r = rig(tmp_path, groups={"g1": 1}, max_workers=1, max_attempts=1)
+    r.tick(T0)
+    [w1] = r.workers()
+    r.w.kube.set_phase(seg(w1), "running")
+    got = r.svc.claim(WID, w1, wait_s=0)["item"]
+    r.svc.fail(WID, w1, got["lease_id"], "boom")  # its only attempt: settled
+    s = r.tick(T0 + timedelta(seconds=30))
+    assert s.stopped == [] and r.w.store.record(w1).state == JobState.running
+    assert r.svc.seal(WID)[0] == 200
+    s = r.tick(T0 + timedelta(seconds=60))
+    assert s.stopped == [w1] and r.w.store.record(w1).state == JobState.cancelled
 
 
 def test_a_cancelled_workloads_started_workers_are_stopped_after_its_grace(

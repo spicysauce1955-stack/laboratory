@@ -67,7 +67,8 @@ def decide_workload(state: WorkloadState, now: datetime, *, workers: list[Worker
     free_groups = queued_groups - busy
     running = sum(1 for it in state.items.values() if it.state is ItemState.running)
 
-    if state.paused or cancelled or effective_phase(state) == "finished":
+    finished = effective_phase(state) == "finished"
+    if state.paused or cancelled or finished:
         target = 0
     else:
         target = running + len(free_groups)
@@ -78,7 +79,15 @@ def decide_workload(state: WorkloadState, now: datetime, *, workers: list[Worker
     serving = [w for w in live if w.job_id not in holders]
 
     cancel = [w.job_id for w in live if w.job_id in holders]
-    if len(serving) > target:
+    if state.paused or finished:
+        # I5: paused or finished, a worker holding no lease has nothing to finish and every
+        # claim answers stop -- started or not, it is cancelled (no race: no claim can be
+        # granted now). One still holding a lease is told to stop on its heartbeat. (A caught-up
+        # open workload keeps its idle workers: an append reaches them. A cancelled one keeps
+        # its own rule below.)
+        leased = {lv.worker_id for lv in leases}
+        cancel += [w.job_id for w in serving if w.job_id not in leased]
+    elif len(serving) > target:
         unstarted = sorted((w for w in serving if not w.started),
                            key=lambda w: w.submitted_at, reverse=True)
         cancel += [w.job_id for w in unstarted[:len(serving) - target]]

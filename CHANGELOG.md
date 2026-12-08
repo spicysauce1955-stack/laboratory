@@ -33,6 +33,10 @@ with a **BREAKING** entry and an upgrade note.
     expires at the next tick instead (through the normal expiry: a committed result is still
     accepted), so recovery from a lost pod stays fast -- including in the first tick after a
     restart.
+  - **A paused or finished workload stops every worker holding no item at the next tick**,
+    started or not (its claims already answer stop); a worker still running an item is told to
+    stop on its heartbeat and is stopped once it has released. A caught-up open workload keeps
+    its idle workers (an append reaches them), and a cancel keeps its own two-minute rule.
   - **`resume` clears `blocked` whether or not the workload was paused** (it still answers
     `already: true` when it was not): pausing first to get that would stop running workers.
   - **The commands that change a workload check the controller's version** (`create`,
