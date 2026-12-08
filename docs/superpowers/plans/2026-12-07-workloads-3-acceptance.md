@@ -47,7 +47,8 @@ a runner drives a cluster through `lab` with the stress runner's safety rules.
    item count unchanged). Pinned in Task 3.
 3. **The client restart** (a new `Lab`/`Workloads` built from the workload ID alone, no pointer)
    must read the same status. Pinned in Task 3.
-4. **Concurrency:** the oracle's ledger audit must count leases out at once ≤ `max_workers` and
+4. **Concurrency:** the oracle's ledger audit must count leases out at once ≤ `max_workers` (a lease
+   stops counting at `completion_claimed`, ruling P2-R13; activity on it after that is flagged) and
    zero same-group overlaps, computed from `claimed` and the attempt-ending events
    (`accepted`/`released`/`attempt_failed`/`lease_expired`/`superseded`). Pinned in Task 1.
 5. **A fixture crash that is not a planned fault** must show up as a failed item with its

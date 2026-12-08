@@ -259,7 +259,10 @@ An append is one small JSON document; nothing is uploaded with it:
   items in flight at once, across all appends and retries. Each worker holds at most one item at
   a time *(builder's call; `max_items` is in the claim API from the start, fixed at 1 in v1)*. It
   is enforced twice: the controller never runs more than N workers for the workload, and the
-  claim route refuses a claim that would put more than N leases out.
+  claim route refuses a claim that would put more than N leases out. *(Amended 2026-12-08,
+  ruling P2-R13: a lease whose worker has already handed in its result -- `completion_claimed`,
+  waiting only for the controller to verify it -- does not count, because nothing is computing
+  under it; checkpoints and heartbeats on such a lease are refused, and worker jobs stay at N.)*
 - **One job per group at a time** (researcher's decision, 2026-12-07: jobs change their group's
   data, so two of one group must never run together). The claim route hands out the oldest queued
   item **whose group has no item in flight**. A group is free again only when its item's attempt
@@ -605,7 +608,8 @@ value of every item independently, from the group ID and `k` alone.
 4. Wait until `caught_up`; append one final batch; seal; wait until `finished`.
 5. Compare the manifest with the expected list and values. Report **missing items, duplicate
    accepted results, wrong values, concurrency-limit violations** (from the ledger's claim and
-   release times: the maximum number of leases out at once must not exceed the limit; and sampled
+   release times: the maximum number of leases out at once, counted until each attempt hands in
+   its result (`completion_claimed`, P2-R13), must not exceed the limit; and sampled
    running worker pods) **and same-group overlaps** (two items of one group in flight at once,
    from the same times), each of which must be zero. The fixture adds a `p2` to many groups, so
    overlaps would be possible if the rule were broken. Also report peak memory (the controller's,
