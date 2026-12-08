@@ -170,3 +170,31 @@ def test_wheel_ships_the_openshift_wrapper_and_imports_without_the_extra(tmp_pat
     )
     env = {k: v for k, v in os.environ.items() if k not in ("PYTHONPATH", "VIRTUAL_ENV")}
     assert _run([py, "-I", "-c", code], cwd=tmp_path, env=env).strip() == "ok"
+
+
+@pytest.mark.packaging
+def test_the_worker_sdk_imports_alone_from_the_installed_wheel(tmp_path: Path) -> None:
+    """`lab.workload` runs inside every worker pod, in the researcher's own environment: from
+    the installed wheel it must import with nothing heavy behind it -- no `kubernetes`,
+    `pydantic`, `sky`, `boto3` or `hydra` (it is stdlib plus `lab.experiment`), and its public
+    names must be there (docs/COMPATIBILITY.md freezes them)."""
+    dist = tmp_path / "dist"
+    _run(["uv", "build", "--wheel", "-o", str(dist)], cwd=REPO)
+    (wheel,) = list(dist.glob("*.whl"))
+    venv = tmp_path / "venv"
+    _run(["uv", "venv", "--python", sys.executable, str(venv)], cwd=tmp_path)
+    py = str(venv / ("Scripts" if sys.platform == "win32" else "bin") / "python")
+    _run(["uv", "pip", "install", "--python", py, str(wheel)], cwd=tmp_path)
+    code = (
+        "import sys\n"
+        "import lab.workload as wl\n"
+        "heavy = [m for m in ('kubernetes', 'pydantic', 'sky', 'boto3', 'hydra')\n"
+        "         if m in sys.modules]\n"
+        "assert not heavy, f'lab.workload imported {heavy}'\n"
+        "assert set(wl.__all__) == {'IDLE_EXIT_S', 'SELF_FENCE_EXIT_CODE', 'Item',\n"
+        "                           'WorkloadUnavailable', 'items'}, wl.__all__\n"
+        "assert (wl.RESULT_FILES_MAX, wl.MAX_WORKER_BYTES) == (10_000, 4 << 20)\n"
+        "print('ok')\n"
+    )
+    env = {k: v for k, v in os.environ.items() if k not in ("PYTHONPATH", "VIRTUAL_ENV")}
+    assert _run([py, "-I", "-c", code], cwd=tmp_path, env=env).strip() == "ok"

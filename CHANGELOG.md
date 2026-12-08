@@ -81,7 +81,10 @@ with a **BREAKING** entry and an upgrade note.
     checked at `create`. Read-only commands never check. `lab.scheduler.skew.parse_version` is
     now public, the one version parser both use.
   - New guide: [`docs/guides/workloads.md`](docs/guides/workloads.md), linked from the OpenShift
-    guide.
+    guide. [`docs/COMPATIBILITY.md`](docs/COMPATIBILITY.md) lists what a release freezes for
+    workloads: the controller's `/v1/workloads` admin and worker routes, the `lab.workload` SDK's
+    public names and its two result limits, and the ledger/snapshot `format`. `-m packaging`
+    checks that `lab.workload` imports from the installed wheel with nothing heavy behind it.
 
 ## v0.14.0 — 2026-12-07
 

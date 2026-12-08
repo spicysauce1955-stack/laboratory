@@ -151,6 +151,15 @@ contact, its group stays busy until the lab is sure that worker job is gone. Onl
 job of the group start. A workload with one big group therefore runs one item at a time, however
 high `--max-workers` is.
 
+**One at a time is not "everything visible at once".** On a network volume there is no barrier
+between one job of a group and the next: the next may start seconds after the previous one ended,
+on another node, before that node shows the previous job's last writes. So in the group folder:
+
+- open files by name; when one you expect is missing, look again a little later before you
+  decide it was never written;
+- never decide something is absent because a directory listing does not show it;
+- make the last step of a write a rename (as above), so a reader sees a whole file or none.
+
 ## 4. Create a workload
 
 ```bash
@@ -233,6 +242,8 @@ uv run lab workload list
 ```
 
 `status` gives the item counts, the workers (`limit`, `running`, `starting`) and `progress`.
+`items.running` can be above the worker limit for a moment: an item whose result is being
+checked still counts as running, while its worker has already taken the next item.
 In the counts, `accepted` is the number of items taken into the workload so far (every item
 your appends added); it is not the number of accepted results, which is `succeeded`. The others
 (`queued`, `running`, `succeeded`, `failed`, `cancelled`) say where those items are now.

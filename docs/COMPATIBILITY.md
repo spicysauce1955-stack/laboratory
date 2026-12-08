@@ -355,6 +355,35 @@ upgrade note.
   tools (v0.12.0) gained additive `--accelerator-pool` / `--max-launch-attempts`. Both default to
   off, so launch behaviour is unchanged unless you pass them, and rotation never raises
   `--price-cap`. `--backend cpu` refuses a pool the same way it already refuses `--accelerators`.
+- **Workloads (OpenShift, from the release after v0.14.0)** — `lab workload create | append |
+  status | items | manifest | seal | list | wait | pause | resume | cancel | retry | results`
+  and the `workload_*` MCP tools follow the CLI and MCP rules here. Also frozen:
+  - **The controller's workload API**, under `/v1/workloads`. Admin routes (the controller's
+    token, `X-Lab-Token`): `GET /v1/workloads`; for `/v1/workloads/<id>`: `PUT …/bundle`,
+    `PUT` (create), `GET` (status), `GET …/items`, `GET …/manifest`, `POST …/append | seal |
+    pause | resume | cancel | retry`, and `GET …/files/items/<item>/attempts/<n>/committed/
+    <name>` (an accepted result's files, `result.json` included). Worker routes (the workload's
+    own token, `X-Lab-Worker-Token`; the admin token never enters a pod): `POST
+    /v1/workloads/<id>/claim | heartbeat | checkpoint | release | complete | fail`. Bodies and
+    answers can gain fields; existing ones keep their meaning. The commands that change a
+    workload refuse a controller of another major version or older than the client; read-only
+    commands never check.
+  - **The worker SDK `lab.workload`**: `items()`, `Item` (`key`, `group`, `param_id`, `params`,
+    `attempt`, `group_dir`, `output_dir`, `checkpoint_dir`, `checkpoint_path`,
+    `has_checkpoint`, `stop_requested()`, `save_checkpoint()`, `complete()`, `commit()`,
+    `ack()`, `release()`, `fail()`), `WorkloadUnavailable`, `IDLE_EXIT_S` (and
+    `LAB_WORKLOAD_IDLE_S`), and `SELF_FENCE_EXIT_CODE` (70). It imports only the standard
+    library and `lab.experiment`, so it runs in any worker environment. **The two result
+    limits**: a result holds at most 10,000 files (`RESULT_FILES_MAX`), and its `complete`
+    request -- the list of the files' names, sizes and SHA-256s -- is at most 4 MiB
+    (`MAX_WORKER_BYTES`); `commit()` refuses a result over either before anything is
+    committed, and the controller refuses one on every path that accepts a result.
+    `result.json` is `{"format": 1, "files": {<name>: {"sha256": …, "bytes": …}}}`, and the
+    ledger keeps only its SHA-256 (`result_sha256`) and file count.
+  - **On the volume**: a workload's `workloads/<id>/workload.json` (the spec), `ledger.jsonl`
+    (the events) and `snapshot.json` (a cache of the fold) each carry `format`, currently
+    `1`. A lab reads every format up to its own and refuses a newer one ("written by a newer
+    lab") rather than guess; events can gain fields within a format.
 - **MCP** — tool names, argument names, and the shape of returned JSON. After v0.12.0 the
   server's `serverInfo.version` is the lab's version (it reported FastMCP's), and `lab mcp`
   starts without FastMCP's banner or its PyPI update check — no network call on start.
@@ -402,8 +431,9 @@ upgrade note.
 
 Everything under `lab.*` that is not the above — module layout, internal signatures, the
 `lab.core.Lab` Python API — plus the test suite, `research/`, `docs/`, the field reports, and
-this repo's own `.claude/` and `experiments/`. Import from `lab.experiment`, `lab.metrics` and
-`lab.search` (the experiment-side helpers) and drive everything else through the CLI or MCP.
+this repo's own `.claude/` and `experiments/`. Import from `lab.experiment`, `lab.metrics`,
+`lab.search` and `lab.workload` (the experiment-side helpers) and drive everything else through
+the CLI or MCP.
 
 ## What `lab init` owns
 
