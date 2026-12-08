@@ -84,7 +84,9 @@ What you get on each item:
   checked by the controller in the background, one result at a time and as fast as the volume
   reads it, while the worker moves on; it is accepted at the controller's first tick (every 30
   seconds) after its check ends. A result still being checked is never failed for taking long;
-  one whose check has not ended an hour after `complete()` fails with that reason. Once the
+  one whose check has not ended an hour after `complete()` fails with that reason. The hour
+  includes time spent waiting its turn behind other big results, so very many of them on a slow
+  volume can reach it before their own check starts. Once the
   result is handed in, the item takes no more checkpoints.
   (`item.commit()` and `item.ack()` are the two halves, if you need them apart.)
 - `item.group_dir`, `item.checkpoint_dir`, `item.checkpoint_path`, `item.has_checkpoint`: see
@@ -362,7 +364,12 @@ their digest), every attempt (worker, times, outcome, reason, whether it started
 checkpoint), the accepted result (`result`: its attempt, `result_sha256` and file count), and the code
 revision the workload ran. Once the workload is `finished`, `complete: true` means every item
 succeeded; any `failed` or `cancelled` item makes it `false`. Failed items do not stop
-`caught_up` or `finished`; judge completeness on the manifest.
+`caught_up` or `finished`; judge completeness on the manifest. **One exception to "finished is
+final":** an item that failed because its worker was lost on its last attempt can still turn
+`succeeded` (and `complete` turn `true`) for up to two minutes after the workload reads
+`finished` -- the verification grace above, in case the volume shows its result late. If
+`complete` is `false` with such an item, read the manifest again two minutes later before
+re-running anything.
 
 ## 9. Windows and GPU caps
 
