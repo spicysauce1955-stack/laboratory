@@ -116,6 +116,12 @@ with a **BREAKING** entry and an upgrade note.
     workloads: the controller's `/v1/workloads` admin and worker routes, the `lab.workload` SDK's
     public names and its two result limits, and the ledger/snapshot `format`. `-m packaging`
     checks that `lab.workload` imports from the installed wheel with nothing heavy behind it.
+  - **The team's acceptance test passes, in-process and live** (2,000 groups x 1,000 records,
+    appends mid-run, a replayed and a lost-reply append, two planned crashes, a killed worker
+    pod, a client restart from the ID alone, seal): no missing, duplicate or wrong results, no
+    time over the worker cap, never two jobs in one group. `tests/test_workload_acceptance.py`
+    runs it in the suite; `scripts/acceptance/workload_acceptance.py` runs it on a cluster.
+    Results and findings: [`docs/superpowers/stress/2026-12-workloads-acceptance.md`](docs/superpowers/stress/2026-12-workloads-acceptance.md).
 
 ## v0.14.0 — 2026-12-07
 
