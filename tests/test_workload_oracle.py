@@ -57,6 +57,10 @@ def _clear(key: str, worker: str = "w1") -> Ev:
     return "fence_cleared", {"key": key, "worker_id": worker}
 
 
+def _handed_in(key: str, lease: str) -> Ev:
+    return "completion_claimed", {"key": key, "lease_id": lease, "checksums": {"v": "00"}}
+
+
 def test_records_formula_is_stable() -> None:
     r = oracle.records("g1")
     assert len(r) == 1000 and all(isinstance(x, int) and 0 <= x <= 999 for x in r)
@@ -132,6 +136,71 @@ def test_accepted_at_expiry_fence_in_one_event(tmp_path: Path) -> None:
     assert oracle.audit_ledger(_ledger(tmp_path, before)).same_group_overlaps == 1
     (tmp_path / "x").mkdir()
     assert oracle.audit_ledger(_ledger(tmp_path / "x", after)).same_group_overlaps == 0
+
+
+def test_a_lease_stops_counting_toward_the_limit_at_completion_claimed(tmp_path: Path) -> None:
+    """P2-R13: a worker whose complete came back ``pending`` claims its next item while the old
+    lease waits to be verified. Two workers doing that are two leases out, not four -- the
+    count the claim route enforces (``test_a_completed_lease_does_not_count_against_the_limit``
+    in ``test_workload_service_running``)."""
+    p = _ledger(tmp_path, [
+        _claim("a/1", "L1", "w1"), _claim("b/1", "L2", "w2"),
+        _handed_in("a/1", "L1"), _claim("c/1", "L3", "w1"),
+        _handed_in("b/1", "L2"), _claim("d/1", "L4", "w2"),
+        _end("accepted", "a/1", "L1"), _end("accepted", "b/1", "L2"),
+        _end("accepted", "c/1", "L3"), _end("accepted", "d/1", "L4"),
+    ])
+    a = oracle.audit_ledger(p)
+    assert a.max_leases_out == 2 and a.same_group_overlaps == 0
+    assert a.accepted == {"a/1": 1, "b/1": 1, "c/1": 1, "d/1": 1}
+
+
+def test_a_handed_in_lease_ending_later_frees_no_second_slot(tmp_path: Path) -> None:
+    # verification failed after the hand-in: L1's own end must not take another lease off
+    p = _ledger(tmp_path, [
+        _claim("a/1", "L1"), _handed_in("a/1", "L1"), _claim("b/1", "L2"),
+        _end("attempt_failed", "a/1", "L1"),
+        _claim("c/1", "L3", "w2"), _claim("d/1", "L4", "w3"),
+    ])
+    assert oracle.audit_ledger(p).max_leases_out == 3
+
+
+def test_a_dead_workers_lease_counts_until_it_expires(tmp_path: Path) -> None:
+    # never handed in: the slot is held until expiry, as the claim route holds it
+    p = _ledger(tmp_path, [
+        _claim("a/1", "L1"), _claim("b/1", "L2", "w2"), _claim("c/1", "L3", "w3"),
+        _expire("a/1", "L1"), _claim("d/1", "L4", "w4"),
+    ])
+    assert oracle.audit_ledger(p).max_leases_out == 3
+
+
+def test_completion_claimed_keeps_its_group_occupied(tmp_path: Path) -> None:
+    """Only the limit count ends at the hand-in: the item still runs until it is verified, so
+    its group is not free for a second item meanwhile."""
+    before = [_claim("a/1", "L1"), _handed_in("a/1", "L1"), _claim("a/2", "L2", "w2"),
+              _end("accepted", "a/1", "L1")]
+    after = [_claim("a/1", "L1"), _handed_in("a/1", "L1"), _end("accepted", "a/1", "L1"),
+             _claim("a/2", "L2", "w2")]
+    bad = oracle.audit_ledger(_ledger(tmp_path, before))
+    assert bad.same_group_overlaps == 1 and bad.max_leases_out == 1
+    (tmp_path / "x").mkdir()
+    assert oracle.audit_ledger(_ledger(tmp_path / "x", after)).same_group_overlaps == 0
+
+
+def test_the_occupancy_rule_is_the_models() -> None:
+    """The oracle keeps a handed-in item's group occupied because the model does: the item stays
+    ``running`` and its group in ``busy_groups`` until verified. If the model ever frees the
+    group at ``completion_claimed``, the oracle's occupancy rule must follow it."""
+    from lab.openshift.workload.model import ItemState, busy_groups
+    from test_workload_model_running import claim, ev, next_key, populated
+
+    st = populated()
+    claim(st, "g1/p", "L1")
+    ev(st, "completion_claimed", key="g1/p", lease_id="L1", checksums={"a": "b"})
+    assert st.items["g1/p"].state is ItemState.running
+    assert busy_groups(st) == {"g1"} and next_key(st) == "g2/p"
+    ev(st, "accepted", key="g1/p", lease_id="L1")
+    assert busy_groups(st) == set() and next_key(st) == "g1/q"
 
 
 def test_latency_recovery_and_torn_line(tmp_path: Path) -> None:

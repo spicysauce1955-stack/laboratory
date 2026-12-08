@@ -62,12 +62,21 @@ def audit_ledger(path: Path) -> Audit:
     A group is *occupied* from a ``claimed`` until that attempt ends. An attempt that ended in
     ``lease_expired`` -- or was accepted at expiry (``accepted`` naming a ``fence_worker``; older
     ledgers: ``accepted`` then ``fence_set``) -- keeps its group occupied until the matching
-    ``fence_cleared``: the worker may still be alive. Leases
-    out count open leases only (``claimed`` to its lease-ending event, expiry included).
+    ``fence_cleared``: the worker may still be alive. A ``completion_claimed`` does *not* free
+    its group: the item is still running until its result is verified (the model's
+    ``busy_groups`` keeps it busy), so a second item of that group in the meantime is an overlap.
+
+    *Leases out* -- the worker limit -- counts a lease from its ``claimed`` until the worker
+    stopped computing: its ``completion_claimed`` (the result is handed in, only verification is
+    left) or, without one, its lease-ending event (expiry included, so a dead worker's lease
+    counts until it expires). That is the limit the claim route enforces (ruling P2-R13): the
+    SDK treats a ``pending`` complete as resolved and claims its next item while the old lease
+    waits to be verified -- seconds on a store where a result is not visible at once -- and
+    counting that lease would report N+1 with N workers computing.
     """
     group_of: dict[str, str] = {}
     occupied: dict[str, set[tuple[str, str]]] = {}  # group -> {(key, lease_or_fence_token)}
-    open_leases: dict[str, str] = {}                # lease_id -> key
+    computing: dict[str, str] = {}                  # lease_id -> key, until its result is in
     lease_attempt: dict[str, int] = {}
     lease_claimed_at: dict[str, float] = {}
     attempts: dict[str, int] = {}
@@ -102,16 +111,18 @@ def audit_ledger(path: Path) -> Audit:
             if occupied.get(g):
                 overlaps += 1
             occupied.setdefault(g, set()).add((key, lease))
-            open_leases[lease] = key
+            computing[lease] = key
             attempts[key] = attempts.get(key, 0) + 1
             lease_attempt[lease] = attempts[key]
             lease_claimed_at[lease] = at
             first_claim.setdefault(key, at)
-            max_out = max(max_out, len(open_leases))
+            max_out = max(max_out, len(computing))
+        elif kind == "completion_claimed":
+            computing.pop(str(d["lease_id"]), None)  # its group stays occupied: see above
         elif kind in ("accepted", "released", "attempt_failed", "superseded", "lease_expired"):
             key, lease = str(d["key"]), str(d["lease_id"])
             g = grp(key)
-            open_leases.pop(lease, None)
+            computing.pop(lease, None)
             occupied.get(g, set()).discard((key, lease))
             if kind == "lease_expired":
                 occupied.setdefault(g, set()).add((key, "fence:" + str(d["worker_id"])))

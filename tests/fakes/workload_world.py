@@ -38,7 +38,17 @@ job -- and so its item's fence, and its group -- would wait two minutes of a wor
 three seconds. A normal exit is never judged by it: the reaper writes the record *before* the
 Job's phase says the pod ended. The controller's ``release_poll_s`` is 0.05 s (an instance
 setting), so a release confirms as soon as the process is gone. Constants are process-global:
-one world at a time.
+**one world at a time** -- building a second while one is live raises, so a leaked or nested
+world fails loudly instead of leaving the constants scaled.
+
+**Memory.** The controller runs in *this* process, so its memory is this process's
+(:meth:`WorkloadWorld.controller_rss_kib`: ``VmRSS`` now, and ``RUSAGE_SELF``'s peak -- which
+covers the test and pytest too, and is a high-water mark of the whole session). A worker's peak
+is its own ``VmHWM`` (``/proc/<pid>/status``), sampled every ``sample_s`` while it runs
+(:attr:`Worker.peak_rss_kib`, :meth:`ProcessKube.peak_rss_kib`). Not ``ru_maxrss``, of
+``RUSAGE_CHILDREN`` or of the worker's own ``wait4``: Linux folds the memory image a child had
+before ``exec`` -- its parent's, this whole test process -- into the child's ``ru_maxrss``, so in
+a long session every "worker peak" read as the test process's size (961 MB, measured).
 """
 
 from __future__ import annotations
@@ -83,6 +93,13 @@ TOKEN = "workload-world-admin-token"
 KILL_AFTER_S = 5.0
 #: The production lease the scaled constants are relative to (P2-R21).
 PRODUCTION_LEASE_S = 300.0
+#: Tick errors kept from each end of a run: the first ones (usually the root cause) and the last.
+TICK_ERRORS_KEPT = 100
+#: :meth:`WorkloadWorld.stalled`: no tick finished for this long means the tick loop is stuck.
+TICK_STALE_S = 60.0
+#: How often each live worker's ``VmHWM`` is read (its peak is a lower bound by at most the
+#: growth of its last interval).
+SAMPLE_S = 0.1
 
 _SCALED: tuple[tuple[ModuleType, str], ...] = (
     (decide, "LEASE_TTL_S"), (decide, "RESTART_GRACE_S"), (decide, "VERIFY_GRACE_S"),
@@ -95,22 +112,41 @@ assert _PRODUCTION[(decide, "LEASE_TTL_S")] == _PRODUCTION[(service, "LEASE_TTL_
     PRODUCTION_LEASE_S, "the service's lease is not decide's: re-check the scaling table"
 
 
+#: Whether a world has scaled the constants and not restored them yet (one world at a time).
+_scaled_by: list[str] = []
+_scaled_lock = threading.Lock()
+
+
 def _scale(lease_ttl_s: float, record_grace_s: float | None) -> dict[tuple[ModuleType, str], Any]:
-    """Set every scaled constant; return what was there before (for :func:`_restore`)."""
+    """Set every scaled constant; return what was there before (for :func:`_restore`). Raises
+    while another world holds them: the constants are process-global."""
     if not lease_ttl_s > 0:
         raise ValueError(f"lease_ttl_s must be > 0, not {lease_ttl_s!r}")
+    with _scaled_lock:
+        if _scaled_by:
+            raise RuntimeError(
+                f"a WorkloadWorld is already live ({_scaled_by[0]}): stop() it first -- the "
+                "scaled timing constants are process-global, one world at a time")
+        _scaled_by.append(f"lease_ttl_s={lease_ttl_s:g}, built by thread "
+                          f"{threading.current_thread().name}")
     factor = lease_ttl_s / PRODUCTION_LEASE_S
     saved = {k: getattr(*k) for k in _SCALED}
-    for (mod, name), value in _PRODUCTION.items():
-        setattr(mod, name, value * factor)
-    if record_grace_s is not None:
-        controller_mod.RECORD_GRACE_S = record_grace_s
+    try:
+        for (mod, name), value in _PRODUCTION.items():
+            setattr(mod, name, value * factor)
+        if record_grace_s is not None:
+            controller_mod.RECORD_GRACE_S = record_grace_s
+    except BaseException:
+        _restore(saved)  # and the guard with it: a half-scaled world is no world
+        raise
     return saved
 
 
 def _restore(saved: dict[tuple[ModuleType, str], Any]) -> None:
     for (mod, name), value in saved.items():
         setattr(mod, name, value)
+    with _scaled_lock:
+        _scaled_by.clear()
 
 
 def _on_volume(value: str, root: Path) -> str:
@@ -140,8 +176,14 @@ class Worker:
     returncode: int | None = None
     #: The controller deleted its Job while it ran (a stop, as at a window close or a cancel).
     deleted: bool = False
-    #: Ended abruptly (:meth:`ProcessKube.kill_worker`, or the world stopping): no record.
+    #: Ended abruptly (:meth:`ProcessKube.kill_worker`, or the world stopping): no record. Set
+    #: only for a process the SIGKILL really ended (the reaper checks the wait status).
     killed: bool = False
+    #: When its reaper reaped it.
+    ended_at: datetime | None = None
+    #: Its own peak RSS (KiB): the largest ``VmHWM`` read while it ran; ``None`` if it ended
+    #: before the first read.
+    peak_rss_kib: int | None = None
 
     @property
     def pid(self) -> int:
@@ -181,7 +223,8 @@ class ProcessKube(FakeKube):
 
     def __init__(self, root: Path, *, configmaps: dict[str, dict[str, str]] | None = None,
                  worker_env: Mapping[str, str] | None = None, entrypoint: Path = FIXTURE,
-                 kill_after_s: float = KILL_AFTER_S, controller_url: str = "") -> None:
+                 kill_after_s: float = KILL_AFTER_S, controller_url: str = "",
+                 sample_s: float = SAMPLE_S) -> None:
         super().__init__(configmaps=dict(configmaps or {}))
         self.root = root
         self.store = VolumeStore(root)
@@ -193,6 +236,9 @@ class ProcessKube(FakeKube):
         self._lock = threading.RLock()
         self._workers: dict[str, Worker] = {}  # by segment Job name
         self._closed = False
+        self.sample_s = sample_s
+        self._sampling = threading.Event()  # set: stop sampling
+        self._sampler: threading.Thread | None = None
 
     # ------------------------------------------------------------------ KubeOps, locked
 
@@ -282,16 +328,29 @@ class ProcessKube(FakeKube):
                 stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
         w = Worker(jid, segment, name, proc, log_path, datetime.now(UTC))
         self._workers[name] = w
+        if self._sampler is None:
+            self._sampler = threading.Thread(target=self._sample_loop, name="worker-rss",
+                                             daemon=True)
+            self._sampler.start()
         w.reaper = threading.Thread(target=self._reap, args=(w,), name=f"reaper {name}",
                                     daemon=True)
         w.reaper.start()
 
+    def _sample_loop(self) -> None:
+        while not self._sampling.wait(self.sample_s):
+            for w in self.live_workers():
+                hwm = _status_kib(w.pid, "VmHWM")  # None once it is a zombie (no memory left)
+                if hwm is not None and w.returncode is None:
+                    w.peak_rss_kib = max(w.peak_rss_kib or 0, hwm)
+
     def _reap(self, w: Worker) -> None:
-        rc = w.proc.wait()
+        rc = w.proc.wait()  # Popen holds its waitpid lock meanwhile: no poll() reaps it first
         ended = datetime.now(UTC)
         code = rc if rc >= 0 else 128 - rc
         with self._lock:
-            w.returncode = rc
+            w.returncode, w.ended_at = rc, ended
+            if w.killed and rc != -signal.SIGKILL:
+                w.killed = False  # it ended on its own before the SIGKILL landed: not a loss
             if w.killer is not None:
                 w.killer.cancel()
             if not w.killed:  # the wrapper's record first: then the phase says it ended
@@ -319,18 +378,46 @@ class ProcessKube(FakeKube):
     def kill_worker(self, job_id: str) -> None:
         """An abrupt pod loss: SIGKILL the job's process; no segment record is written (the
         wrapper died with it), and the Job is ``failed`` with no pod. Returns once it is
-        reaped. ``KeyError`` when the job has no live process."""
+        reaped. ``KeyError`` when the job has no live process -- including one that has already
+        exited on its own and is only waiting for its reaper: that exit is its own, recorded as
+        such, never a kill."""
         with self._lock:
             live = [w for w in self._workers.values()
                     if w.job_id == job_id and w.returncode is None]
-            if not live:
-                raise KeyError(f"no live worker process for job {job_id}")
-            for w in live:
+            targets = [w for w in live if not _exited(w)]
+            if not targets:
+                why = "it already exited on its own" if live else "nothing alive"
+                raise KeyError(f"no live worker process for job {job_id} ({why})")
+            for w in targets:
                 w.killed = True
                 _signal(w, signal.SIGKILL)
-        for w in live:
+        for w in targets:
             if w.reaper is not None:
                 w.reaper.join(30.0)
+
+    def freeze_worker(self, job_id: str, timeout_s: float = 5.0) -> bool:
+        """SIGSTOP the job's live process (a scheduler stall, as far as it can tell), so a test
+        can read what it holds without the answer moving; :meth:`thaw_worker` undoes it, and a
+        SIGKILL ends a frozen process as any other. Returns once it is stopped (a signal is
+        delivered asynchronously), or has exited meanwhile. ``False`` when there is none."""
+        with self._lock:
+            live = [w for w in self._workers.values()
+                    if w.job_id == job_id and w.returncode is None and not _exited(w)]
+            for w in live:
+                _signal(w, signal.SIGSTOP)
+        for w in live:
+            deadline = time.monotonic() + timeout_s
+            while (w.returncode is None and _proc_state(w.pid) not in ("T", "t", "Z", "X", "")
+                   and time.monotonic() < deadline):
+                time.sleep(0.002)
+        return bool(live)
+
+    def thaw_worker(self, job_id: str) -> None:
+        """SIGCONT the job's live process (a no-op for one not frozen, or gone)."""
+        with self._lock:
+            for w in self._workers.values():
+                if w.job_id == job_id and w.returncode is None:
+                    _signal(w, signal.SIGCONT)
 
     def workers(self) -> list[Worker]:
         """Every worker process started, in start order."""
@@ -342,10 +429,19 @@ class ProcessKube(FakeKube):
         with self._lock:
             return [w for w in self._workers.values() if w.returncode is None]
 
+    def worker_peaks_kib(self) -> list[int]:
+        """Each worker process's own peak RSS so far (KiB, its ``VmHWM``), in start order; one
+        that ended before it was first read is left out."""
+        with self._lock:
+            return [w.peak_rss_kib for w in self._workers.values()
+                    if w.peak_rss_kib is not None]
+
     def peak_rss_kib(self) -> int:
-        """The largest peak RSS of any reaped child of this process (``RUSAGE_CHILDREN``; KiB
-        on Linux) -- every worker this world reaped included."""
-        return int(resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss)
+        """The largest peak RSS of any one worker process (KiB, its own ``VmHWM``); 0 before
+        any was read. Not ``RUSAGE_CHILDREN`` (every child the test process ever reaped, as a
+        high-water mark that cannot be reset), nor a child's ``ru_maxrss`` (which includes the
+        parent's image from before ``exec``)."""
+        return max(self.worker_peaks_kib(), default=0)
 
     def orphans(self) -> list[int]:
         """The pids of this process's children that still exist and are (or were) workers:
@@ -371,6 +467,9 @@ class ProcessKube(FakeKube):
 
     def close(self, timeout_s: float = 30.0) -> None:
         """Start no more processes; SIGKILL every live one and wait until each is reaped."""
+        self._sampling.set()
+        if self._sampler is not None:
+            self._sampler.join(timeout_s)
         with self._lock:
             self._closed = True
             workers = list(self._workers.values())
@@ -388,8 +487,32 @@ class ProcessKube(FakeKube):
 
 
 def _signal(w: Worker, sig: int) -> None:
+    """``os.kill`` of a process its reaper has not reaped (only the reaper reaps, and it sets
+    ``returncode`` under the kube's lock, so the pid is still ours)."""
+    if w.returncode is not None or w.proc.returncode is not None:
+        return
     with contextlib.suppress(ProcessLookupError):
-        w.proc.send_signal(sig)  # a no-op once Popen has reaped it
+        os.kill(w.pid, sig)
+
+
+def _proc_state(pid: int) -> str:
+    """The state letter of ``/proc/<pid>/stat`` (``T`` stopped, ``Z`` zombie); ``""`` when it
+    cannot be read (gone, or no ``/proc``)."""
+    try:
+        fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+    except (OSError, IndexError):
+        return ""
+    return fields[0] if fields else ""
+
+
+def _exited(w: Worker) -> bool:
+    """Whether ``w``'s process has exited (a zombie its reaper has not reaped yet), asked
+    without reaping it (``WNOWAIT``)."""
+    try:
+        res = os.waitid(os.P_PID, w.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+    except ChildProcessError:
+        return True  # reaped already
+    return res is not None
 
 
 # ---------------------------------------------------------------------- the client's transport
@@ -444,11 +567,20 @@ class WorkloadWorld:
         workloads = self.controller.workloads
         assert workloads is not None
         self.workloads: service.WorkloadService = workloads
-        #: Each tick's ``TickSummary.errors`` (the latest 500), and the tracebacks of ticks that
-        #: raised (``run_forever`` logs and carries on; so does this loop).
-        self.tick_errors: deque[str] = deque(maxlen=500)
+        #: The ticks' ``TickSummary.errors``: the first and the last TICK_ERRORS_KEPT of them
+        #: (:attr:`tick_errors`), and how many there were in all; and the tracebacks of ticks
+        #: that raised (``run_forever`` logs and carries on; so does this loop).
+        self._errors_first: list[str] = []
+        self._errors_last: deque[str] = deque(maxlen=TICK_ERRORS_KEPT)
+        self.tick_error_count = 0
         self.tick_failures: list[str] = []
         self.ticks = 0
+        #: ``time.monotonic()`` when the last tick finished (``None``: none yet), and the
+        #: longest and total time a tick took.
+        self.last_tick_at: float | None = None
+        self.tick_max_s = 0.0
+        self.tick_total_s = 0.0
+        self._started_at: float | None = None
         self._halt = threading.Event()
         self._ticker: threading.Thread | None = None
         self._http: threading.Thread | None = None
@@ -458,6 +590,7 @@ class WorkloadWorld:
         """Serve the API and tick every ``tick_s`` (both on daemon threads)."""
         if self._http is not None or self._stopped:
             raise RuntimeError("a world starts once")
+        self._started_at = time.monotonic()
         self._http = threading.Thread(target=self.server.serve_forever, name="world-http",
                                       daemon=True)
         self._http.start()
@@ -472,9 +605,57 @@ class WorkloadWorld:
             except Exception:  # noqa: BLE001 -- as run_forever: the loop outlives any one tick
                 self.tick_failures.append(traceback.format_exc())
             else:
-                self.tick_errors.extend(summary.errors)
+                for e in summary.errors:
+                    self._keep_error(e)
+            ended = time.monotonic()
             self.ticks += 1
-            self._halt.wait(max(0.0, self.tick_s - (time.monotonic() - began)))
+            self.last_tick_at = ended
+            self.tick_max_s = max(self.tick_max_s, ended - began)
+            self.tick_total_s += ended - began
+            self._halt.wait(max(0.0, self.tick_s - (ended - began)))
+
+    def _keep_error(self, error: str) -> None:
+        self.tick_error_count += 1
+        if len(self._errors_first) < TICK_ERRORS_KEPT:
+            self._errors_first.append(error)
+        else:
+            self._errors_last.append(error)
+
+    @property
+    def tick_errors(self) -> list[str]:
+        """The ticks' errors kept: the first TICK_ERRORS_KEPT, then the last TICK_ERRORS_KEPT
+        (:attr:`tick_error_count` says how many there were; those between are dropped)."""
+        return self._errors_first + list(self._errors_last)
+
+    def stalled(self, stale_s: float = TICK_STALE_S) -> str | None:
+        """Why the world is not running, or ``None`` while it is: the tick thread died, no tick
+        finished in ``stale_s`` (a hung tick), or the HTTP thread died. A scenario checks this
+        while it waits, so a broken world fails at once instead of at its time budget."""
+        if self._ticker is None or self._http is None or self._started_at is None:
+            return "the world was never started"
+        if self._stopped:
+            return "the world was stopped"
+        if not self._ticker.is_alive():
+            return f"the tick thread died after {self.ticks} ticks"
+        if not self._http.is_alive():
+            return "the HTTP server thread died"
+        since = time.monotonic() - (self.last_tick_at or self._started_at)
+        if since > stale_s:
+            return (f"no tick finished for {since:.0f}s (tick {self.ticks + 1} is stuck; the "
+                    f"longest finished tick took {self.tick_max_s:.2f}s)")
+        return None
+
+    def is_ticking(self, stale_s: float = TICK_STALE_S) -> bool:
+        return self.stalled(stale_s) is None
+
+    def controller_rss_kib(self) -> dict[str, int | None]:
+        """The controller's memory -- which is this process's, since it runs here: ``current``
+        (``VmRSS`` from ``/proc/self/status``; ``None`` without ``/proc``) and ``peak``
+        (``RUSAGE_SELF``'s ``ru_maxrss``: this process's high-water mark since it started, test
+        and pytest included, never reset). The kernel syncs the two counters separately, so
+        ``current`` can read a little above ``peak``."""
+        return {"current": _vm_rss_kib(),
+                "peak": int(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)}
 
     def stop(self) -> None:
         """Stop ticking, kill and reap every worker process, shut the server, and restore the
@@ -516,6 +697,36 @@ class WorkloadWorld:
                 state = f"unreadable: {type(e).__name__}"
             lines.append(f"worker {w.job_id} pid {w.pid} rc {w.returncode} job {state}")
             lines += [f"  | {ln}" for ln in w.log().splitlines()[-log_lines:]]
-        lines += [f"tick error: {e}" for e in list(self.tick_errors)[-20:]]
-        lines += [f"tick raised: {f}" for f in self.tick_failures[-3:]]
+        stall = self.stalled() if self._started_at is not None else None
+        if stall is not None:
+            lines.append(f"world not running: {stall}")
+        lines.append(f"tick errors: {self.tick_error_count} in all; the longest tick took "
+                     f"{self.tick_max_s:.2f}s")
+        kept = self.tick_errors
+        head, tail = kept[:20], kept[20:][-20:]
+        lines += [f"tick error: {e}" for e in head]
+        if self.tick_error_count > len(head) + len(tail):
+            lines.append(f"tick error: ... {self.tick_error_count - len(head) - len(tail)} "
+                         "more ...")
+        lines += [f"tick error: {e}" for e in tail]
+        raised = self.tick_failures
+        lines += [f"tick raised: {f}" for f in (raised if len(raised) <= 4
+                                                 else raised[:2] + raised[-2:])]
         return "\n".join(lines)
+
+
+def _status_kib(pid: int | str, field: str) -> int | None:
+    """A ``kB`` field of ``/proc/<pid>/status`` (``VmRSS``, ``VmHWM``), or ``None``: no such
+    process, no ``/proc``, or no memory left to report (a zombie)."""
+    try:
+        for line in Path(f"/proc/{pid}/status").read_text().splitlines():
+            if line.startswith(field + ":"):
+                return int(line.split()[1])
+    except (OSError, ValueError, IndexError):
+        return None
+    return None
+
+
+def _vm_rss_kib() -> int | None:
+    """This process's resident set now (``VmRSS``, KiB), or ``None`` where ``/proc`` is not."""
+    return _status_kib("self", "VmRSS")

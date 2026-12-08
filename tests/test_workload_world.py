@@ -6,16 +6,21 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
+import resource
 import signal
+import subprocess
 import sys
+import threading
 import time
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+import fakes.workload_world as ww
 import pytest
-from fakes.workload_world import WorkloadWorld
+from fakes.workload_world import Worker, WorkloadWorld
 
 import lab
 from lab.models import CodeRef, JobState
@@ -170,7 +175,12 @@ def test_a_small_workload_runs_to_the_end_on_real_workers(make_world: MakeWorld)
     assert set(audit.accepted.values()) == {1}  # no fault, no retry: each first attempt wins
 
     assert world.tick_failures == [] and list(world.tick_errors) == [], world.diagnose()
-    assert world.kube.peak_rss_kib() > 0  # the reaped workers' (RUSAGE_CHILDREN)
+    assert world.tick_error_count == 0 and world.is_ticking() and world.ticks > 0
+    # Each worker's own peak (its VmHWM, read while it ran); the controller's is this process's.
+    assert all(w.peak_rss_kib is not None and w.peak_rss_kib > 0 for w in workers)
+    assert world.kube.peak_rss_kib() == max(w.peak_rss_kib or 0 for w in workers)
+    rss = world.controller_rss_kib()  # VmRSS and ru_maxrss are separately-synced counters:
+    assert (rss["current"] or 0) > 0 and (rss["peak"] or 0) > 0  # their order is not exact
     assert time.monotonic() - began < BUDGET_S
 
     world.stop()
@@ -220,7 +230,10 @@ def test_a_killed_worker_is_a_lost_pod_and_its_item_runs_again(make_world: MakeW
            deadline, world, wid)
     [victim] = world.kube.live_workers()
 
+    assert world.kube.freeze_worker(victim.job_id)  # SIGSTOP: a kill still ends it
+    assert _proc_state(victim.pid) == "T"
     world.kube.kill_worker(victim.job_id)
+    assert victim.killed and victim.ended_at is not None
     assert victim.returncode == -signal.SIGKILL
     with pytest.raises(KeyError):
         world.kube.kill_worker(victim.job_id)  # nothing alive left to kill
@@ -300,3 +313,153 @@ def test_stop_reaps_a_worker_that_is_still_running(tmp_path: Path) -> None:
     assert all(p.returncode is not None for p in w.kube.workers())
     assert w.kube.orphans() == []
     assert constants() == before
+
+
+_proc_state = ww._proc_state
+
+
+def test_a_worker_that_exited_on_its_own_is_never_recorded_as_killed(
+        make_world: MakeWorld, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The kill race, held open: the worker has exited (rc 0, idle) but its reaper has not
+    reaped it yet. ``kill_worker`` refuses (KeyError) rather than marking it killed; and a kill
+    that lost the race anyway (``killed`` set, the process already gone) is corrected by the
+    reaper from the real wait status -- the wrapper's record is written, the job succeeds."""
+    gate = threading.Event()
+    real = ww.ProcessKube._reap
+
+    def held(kube: ww.ProcessKube, w: Worker) -> None:
+        os.waitid(os.P_PID, w.pid, os.WEXITED | os.WNOWAIT)  # exited, left unreaped
+        gate.wait(BUDGET_S)
+        real(kube, w)
+
+    monkeypatch.setattr(ww.ProcessKube, "_reap", held)
+    deadline = time.monotonic() + BUDGET_S
+    world = make_world()
+    try:
+        cl, wid = _create(world, ["g0000"], max_workers=1)
+        _until("a worker", lambda: len(world.kube.workers()) == 1, deadline, world, wid)
+        [w] = world.kube.workers()
+        _until("the worker exited on its own (unreaped)", lambda: ww._exited(w), deadline,
+               world, wid)
+        assert w.returncode is None and _proc_state(w.pid) == "Z"
+        with pytest.raises(KeyError, match="already exited on its own"):
+            world.kube.kill_worker(w.job_id)
+        assert not w.killed
+        w.killed = True  # as if a SIGKILL had been sent just as it exited
+    finally:
+        gate.set()
+    _until("reaped", lambda: w.returncode is not None, deadline, world, wid)
+    assert w.returncode == 0 and not w.killed, w
+    assert w.peak_rss_kib is not None and w.peak_rss_kib > 0
+    assert [(s["outcome"], s["exit_code"]) for s in world.store.segments(w.job_id)] == [
+        ("finished", 0)]
+    _until("its job succeeded",
+           lambda: world.store.record(w.job_id).state == JobState.succeeded, deadline, world, wid)
+
+
+def test_exited_asks_without_reaping(tmp_path: Path) -> None:
+    """``_exited``: a running process is not exited; an exited one is, and stays unreaped."""
+    log = tmp_path / "log"
+    sleeper = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    quick = subprocess.Popen([sys.executable, "-c", "pass"])
+    try:
+        ws = [Worker(f"j{i}", 1, f"n{i}", p, log, datetime.now(UTC))
+              for i, p in enumerate((sleeper, quick))]
+        os.waitid(os.P_PID, quick.pid, os.WEXITED | os.WNOWAIT)
+        assert not ww._exited(ws[0])
+        assert ww._exited(ws[1]) and _proc_state(quick.pid) == "Z"  # still there to reap
+    finally:
+        sleeper.kill()
+        sleeper.wait()
+        quick.wait()
+
+
+def test_worker_peaks_are_each_workers_own_not_every_child_of_the_session(
+        make_world: MakeWorld) -> None:
+    """``peak_rss_kib`` is the largest *worker's* own peak: an unrelated 300 MiB child of this
+    process (what ``RUSAGE_CHILDREN`` would have reported) does not leak into it, and neither
+    does the size of this process (what a child's own ``ru_maxrss`` reports, from before its
+    ``exec``: 961 MB for every worker late in a full run)."""
+    subprocess.run([sys.executable, "-c", "b = b'x' * (300 << 20)"], check=True)
+    assert resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss >= 300 << 10
+    ballast = b"x" * (300 << 20)  # this process is large when the workers are started
+    deadline = time.monotonic() + BUDGET_S
+    world = make_world()
+    cl, wid = _create(world, ["g0000", "g0001"], max_workers=1)
+    _until("the workers exited", lambda: bool(world.kube.workers())
+           and not world.kube.live_workers(), deadline, world, wid)
+    peaks = world.kube.worker_peaks_kib()
+    assert peaks and all(0 < p < 200 << 10 for p in peaks), peaks
+    assert world.kube.peak_rss_kib() == max(peaks)
+    assert len(ballast) == 300 << 20  # held until the workers have ended
+
+
+def test_one_world_at_a_time(tmp_path: Path) -> None:
+    """A second world while one is live is refused (the constants are process-global), and
+    leaves the live world's constants alone; once it is stopped, a new one may be built."""
+    from lab.openshift.workload import decide
+
+    first = WorkloadWorld(tmp_path / "a")
+    try:
+        with pytest.raises(RuntimeError, match="already live"):
+            WorkloadWorld(tmp_path / "b", lease_ttl_s=6.0)
+        assert decide.LEASE_TTL_S == 3.0
+    finally:
+        first.stop()
+    assert decide.LEASE_TTL_S == 120.0
+    second = WorkloadWorld(tmp_path / "c")
+    second.stop()
+    assert decide.LEASE_TTL_S == 120.0
+
+
+@pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
+def test_a_hung_or_dead_tick_loop_is_reported(make_world: MakeWorld,
+                                              monkeypatch: pytest.MonkeyPatch) -> None:
+    """``stalled()`` names a tick that does not finish, and a tick thread that died, so a
+    scenario fails at once instead of at its time budget; ``stop()`` still works after."""
+    world = make_world()
+    deadline = time.monotonic() + BUDGET_S
+    _until("a tick", lambda: world.ticks > 0, deadline, world, None)  # type: ignore[arg-type]
+    assert world.stalled() is None and world.is_ticking()
+    gate = threading.Event()
+    real = world.controller.tick
+
+    def hung(now: datetime) -> Any:
+        gate.wait(BUDGET_S)
+        return real(now)
+
+    monkeypatch.setattr(world.controller, "tick", hung)
+    try:
+        _until("a stuck tick is seen", lambda: not world.is_ticking(stale_s=1.0), deadline,
+               world, None)  # type: ignore[arg-type]
+        assert "no tick finished for" in (world.stalled(stale_s=1.0) or "")
+    finally:
+        gate.set()
+
+    def dead(now: datetime) -> Any:
+        raise SystemExit("the tick thread ends")  # not an Exception: the loop does not catch it
+
+    monkeypatch.setattr(world.controller, "tick", dead)
+    _until("the tick thread is dead", lambda: "died" in (world.stalled() or ""), deadline,
+           world, None)  # type: ignore[arg-type]
+    assert "the tick thread died after" in (world.stalled() or "")
+    world.stop()
+    assert world.stalled() == "the world was stopped"
+
+
+def test_tick_errors_keep_the_first_and_the_last(tmp_path: Path) -> None:
+    """Past 2 x TICK_ERRORS_KEPT errors the middle ones go: the first (usually the root cause)
+    and the latest stay, the total is counted, and ``diagnose`` shows both ends."""
+    w = WorkloadWorld(tmp_path / "lab-data")
+    try:
+        for i in range(1000):
+            w._keep_error(f"e{i}")
+        kept = w.tick_errors
+        assert w.tick_error_count == 1000 and len(kept) == 2 * ww.TICK_ERRORS_KEPT
+        assert kept[:3] == ["e0", "e1", "e2"] and kept[-1] == "e999"
+        assert kept[ww.TICK_ERRORS_KEPT] == f"e{1000 - ww.TICK_ERRORS_KEPT}"
+        text = w.diagnose()
+        assert "tick errors: 1000 in all" in text and "960 more" in text
+        assert "tick error: e0\n" in text and text.rstrip().endswith("tick error: e999")
+    finally:
+        w.stop()
