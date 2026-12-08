@@ -79,8 +79,11 @@ def requests(n: int) -> dict[str, dict[str, Any]]:
               "items": [{"group": gname(i), "params": ["p2"]} for i in range(P2_GROUPS)]}
     faults = {"params": [{"id": pid, "values": v} for pid, (_, v) in FAULTS.items()],
               "items": [{"group": g, "params": [pid]} for pid, (g, _) in FAULTS.items()]}
+    # One item waits behind each fault's group fence: the fence is challenged (P3-R8).
+    behind = {"params": [{"id": "p4", "values": {"k": 4}}],
+              "items": [{"group": g, "params": ["p4"]} for g, _ in FAULTS.values()]}
     return {"load-1": p1(first), "add-groups": p1(new), "add-p2": add_p2,
-            "add-faults": faults, "final": p1(last)}
+            "add-faults": faults, "behind-fences": behind, "final": p1(last)}
 
 
 def expected(n: int) -> dict[str, int]:
@@ -106,7 +109,7 @@ def plan(a: argparse.Namespace) -> list[str]:
         f"create a workload (max_workers={a.max_workers}, item sleep {SLEEP_S}s)",
         f"step 1: append load-1 ({a.groups} groups x p1)",
         f"step 2: append add-groups ({NEW_GROUPS} groups), add-p2 (g0000..g{P2_GROUPS - 1:04d} x "
-        "p2) and add-faults (die_mid, die_after_commit); resend add-p2 (expect replayed); "
+        "p2) and add-faults (die_mid, die_after_commit); behind-fences (p4 for g0300 and g0301, waiting behind each fence); resend add-p2 (expect replayed); "
         "append add-groups, SIGKILL the client once the count has risen by the batch, then resend (expect replayed, count unchanged)",
         f"step 3: force-delete {a.kill_pods} worker pod(s) whose item is running; fresh client reads status",
         "step 4: wait caught_up; append final; seal; wait finished (budget "
@@ -352,6 +355,7 @@ def _run(cx: Any, meta: dict[str, Any], reqs: dict[str, dict[str, Any]], want: d
         append(cx, wid, "load-1", reqs["load-1"])
         # 2
         append(cx, wid, "add-faults", reqs["add-faults"])
+        append(cx, wid, "behind-fences", reqs["behind-fences"])
         first = append(cx, wid, "add-p2", reqs["add-p2"])
         again = append(cx, wid, "add-p2", reqs["add-p2"])
         crit.append(st.criterion("replayed_append", bool(again.get("replayed"))
@@ -388,6 +392,8 @@ def _run(cx: Any, meta: dict[str, Any], reqs: dict[str, dict[str, Any]], want: d
 
         cmp_ = oracle.compare(manifest, want, read_value)
         audit = audit_text(cx, raw)
+        fences = fence_challenged(raw)
+        crit.append(fences)
         try:
             rss = int(cx.exec_py(st.HEALTH_PY)["body"]["peak_rss_bytes"]) // 1024
         except (st.ClusterError, ValueError, IndexError, KeyError, TypeError):
@@ -402,7 +408,7 @@ def _run(cx: Any, meta: dict[str, Any], reqs: dict[str, dict[str, Any]], want: d
     def pct(q: float) -> float | None:
         return lat[min(len(lat) - 1, int(q * len(lat)))] if lat else None
 
-    result = {"counts": counts, "peak_rss_kib": {"controller_process": rss, "workers": None},
+    result = {"counts": counts, "fence_seqs": fences["measured"], "peak_rss_kib": {"controller_process": rss, "workers": None},
               "queue_latency_s": {"p50": pct(0.5), "p95": pct(0.95), "max": lat[-1] if lat else None},
               "items_per_s": round(len(want) / wall, 3) if wall > 0 else None,
               "recovery_s": audit.recovery_s, "wall_s": round(time.monotonic() - t_start, 1),
@@ -419,6 +425,43 @@ def _run(cx: Any, meta: dict[str, Any], reqs: dict[str, dict[str, Any]], want: d
     if rc != st.OK and g["wid"]:
         cancel_workload(cx, g["wid"])  # a failed verdict: nothing should keep running
     return rc
+
+
+def fence_challenged(raw: str) -> dict[str, Any]:
+    """P3-R8: in each fault's group an item (``<group>/p4``) existed before the fence went up and
+    was claimed only after it cleared: appended < fence up < fence cleared < claimed (ledger
+    seqs). The fence goes up at the lost lease's ``lease_expired``, at an ``accepted`` naming
+    ``fence_worker``, or at ``fence_set``; the worker is the fault's first claimant."""
+    events = [json.loads(ln) for ln in raw.splitlines() if ln.strip()]
+    added: dict[str, int] = {}
+    for ev in events:
+        if ev["kind"] == "appended":  # p4 is added only by behind-fences
+            for grp, pid in (ev.get("data") or {}).get("items", []):
+                added.setdefault(f"{grp}/{pid}", int(ev["seq"]))
+    seen, ok = [], True
+    for pid, (group, _) in FAULTS.items():
+        key, other = f"{group}/{pid}", f"{group}/p4"
+        first = next((e for e in events if e["kind"] == "claimed" and e["data"]["key"] == key), None)
+        w = None if first is None else first["data"].get("worker_id")
+        up = next((e for e in events if (e.get("data") or {}).get("key") == key and (
+            (e["kind"] == "lease_expired" and e["data"].get("worker_id") == w)
+            or (e["kind"] == "accepted" and e["data"].get("fence_worker") == w)
+            or (e["kind"] == "fence_set" and e["data"].get("worker_id") == w))), None)
+        cleared = next((e for e in events if e["kind"] == "fence_cleared"
+                        and e["data"]["key"] == key and e["data"]["worker_id"] == w), None)
+        claim = next((e for e in events if e["kind"] == "claimed" and e["data"]["key"] == other),
+                     None)
+        seqs = [added.get(other), None if up is None else up["seq"],
+                None if cleared is None else cleared["seq"], None if claim is None else claim["seq"]]
+        this = (w is not None and None not in seqs
+                and all(a < b for a, b in zip(seqs, seqs[1:], strict=False)))  # type: ignore[operator]
+        ok = ok and this
+        seen.append({"fault": key, "challenger": other, "worker": w,
+                     **dict(zip(("appended_seq", "fence_up_seq", "fence_cleared_seq",
+                                 "claimed_seq"), seqs, strict=True))})
+    return st.criterion("fence_challenged", ok, seen, "an item was waiting in each fault's group "
+                        "and only ran after the dead worker was confirmed gone (appended < fence "
+                        "up < fence cleared < claimed)")
 
 
 def audit_text(cx: Any, raw: str) -> Any:
@@ -447,7 +490,9 @@ def render(result: dict[str, Any], crit: Sequence[dict[str, Any]],
     note = ("" if lost.get("client_killed_before_reply") else
             "\nNOTE: the append client finished before it was killed, so this run did not "
             "exercise a lost reply (the resend was still a replay).\n")
-    return (f"# Workload acceptance (live)\n\nworkload `{result['workload_id']}`, controller lab "
+    return (f"# Workload acceptance (live)\n\nFences: an item was waiting in each fault's group "
+            f"and only ran after the dead worker was confirmed gone: "
+            f"{result.get('fence_seqs')}\n\nworkload `{result['workload_id']}`, controller lab "
             f"{result['controller']}, wall {result['wall_s']} s, {result['items_per_s']} items/s, "
             f"max leases out {result['max_leases_out']}\n\n| criterion | result | measured |\n"
             f"|---|---|---|\n{rows}\n{note}\nQueue latency (s): {result['queue_latency_s']}\n\n"

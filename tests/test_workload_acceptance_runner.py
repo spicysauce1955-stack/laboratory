@@ -37,3 +37,8 @@ def test_dry_run_prints_the_plan_and_touches_nothing(tmp_path: Path) -> None:
 
 def test_context_is_required(tmp_path: Path) -> None:
     assert _run("--out", str(tmp_path / "o"), "--dry-run", tmp=tmp_path).returncode == 2
+
+
+def test_dry_run_plans_the_fence_challenger(tmp_path: Path) -> None:
+    r = _run("--context", "nowhere", "--out", str(tmp_path / "o"), "--dry-run", tmp=tmp_path)
+    assert "behind-fences" in r.stdout
