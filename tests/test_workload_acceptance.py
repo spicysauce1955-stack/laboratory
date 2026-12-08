@@ -11,7 +11,9 @@ The team's test, step by step:
 1. ``max_workers=4``; one append (``load-1``) of N groups x ``p1 = {"k": 1}``; each item
    sleeps 2 ms (``LAB_FIXTURE_ITEM_SLEEP_S``).
 2. While items run: the two planned faults (``add-faults``: ``die_mid`` on g0300,
-   ``die_after_commit`` on g0301); ``p2 = {"k": 2}`` for g0000..g0199 (``add-p2``), sent twice
+   ``die_after_commit`` on g0301) and, queued behind each, one more item of its group
+   (``behind-fences``: ``p4 = {"k": 4}``, P3-R8 -- so each crash's fence has something to hold
+   back); ``p2 = {"k": 2}`` for g0000..g0199 (``add-p2``), sent twice
    -- the second must be a replay; 100 new groups (``add-groups``) written to a raw socket that
    closes without reading the reply (a lost acknowledgement), then -- once the controller has
    applied it -- resent through the library: a replay, the item count unchanged.
@@ -29,7 +31,8 @@ The team's test, step by step:
    P2-R13) and same-group overlaps. Then the planned losses
    against the ledger: exactly the kill and the two faults lost a lease, nothing else (a
    spurious expiry is a finding), each crashed worker's group stayed fenced until that worker
-   was gone, and every other worker exited 0 on its own.
+   was gone -- with an item waiting behind each fault's fence, claimed only after it cleared --
+   and every other worker exited 0 on its own.
 
 Every check is recorded before any is asserted, so a failing run still writes
 ``<tmp>/acceptance.json`` and ``report.md`` (rendered by ``scripts/acceptance/report.py`` and
@@ -54,7 +57,7 @@ import sys
 import time
 from collections import Counter
 from collections.abc import Callable, Iterator
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -95,6 +98,9 @@ NEW_GROUPS, P2_GROUPS, FINAL_GROUPS = 100, 200, 10
 FAULTS = {"p3m": ("g0300", {"k": 3, "fault": "die_mid"}),
           "p3c": ("g0301", {"k": 3, "fault": "die_after_commit"})}
 FAULT_KEYS = frozenset(f"{g}/{pid}" for pid, (g, _) in FAULTS.items())
+#: P3-R8: one more item in each fault's group, queued behind it, so each crash's group fence
+#: has something to hold back (g0301 holds only p1 -- long done -- and the fault otherwise).
+BEHIND = ("p4", {"k": 4})
 #: How often the scenario polls (the library's own waits floor at 30 s; its sleep is shortened).
 POLL_S = 0.25
 #: A frozen kill candidate's requests already on the wire settle within this.
@@ -115,8 +121,8 @@ def gname(i: int) -> str:
 
 
 def requests(n: int) -> dict[str, dict[str, Any]]:
-    """The appends, by request id (the live runner's, ``workload_acceptance.requests``). The
-    expected items follow from these alone."""
+    """The appends, by request id: the live runner's (``workload_acceptance.requests``) and
+    ``behind-fences`` (P3-R8). The expected items follow from these alone."""
     first = [gname(i) for i in range(n)]
     new = [gname(i) for i in range(n, n + NEW_GROUPS)]
     last = [gname(i) for i in range(n + NEW_GROUPS, n + NEW_GROUPS + FINAL_GROUPS)]
@@ -131,6 +137,10 @@ def requests(n: int) -> dict[str, dict[str, Any]]:
                        "params": [{"id": pid, "values": v} for pid, (_, v) in FAULTS.items()],
                        "items": [{"group": g, "params": [pid]}
                                  for pid, (g, _) in FAULTS.items()]},
+        "behind-fences": {"request_id": "behind-fences",
+                          "params": [{"id": BEHIND[0], "values": BEHIND[1]}],
+                          "items": [{"group": g, "params": [BEHIND[0]]}
+                                    for g, _ in FAULTS.values()]},
         "add-p2": {"request_id": "add-p2", "params": [{"id": "p2", "values": {"k": 2}}],
                    "items": [{"group": gname(i), "params": ["p2"]} for i in range(P2_GROUPS)]},
         "add-groups": p1(new, "add-groups"),
@@ -195,41 +205,70 @@ def read_ledger(path: Path) -> list[dict[str, Any]]:
 
 
 def lease_counts(events: list[dict[str, Any]], workers: dict[str, Any]) -> dict[str, Any]:
-    """Leases out at each claim, three ways. *Out* is the worker limit as the claim route and
-    the oracle count it (ruling P2-R13): from ``claimed`` until the worker handed its result in
-    (``completion_claimed``) or the lease ended -- recomputed here so the two derivations can
-    be checked against each other. *Held by live workers* counts only those whose worker
-    process was alive at that moment. *Open* adds the leases handed in and still being
-    verified -- informational only: a worker whose complete came back ``pending`` claims its
-    next item, so more than the cap open is the design, not a violation."""
+    """Leases at once, three ways. *Out* is the worker limit as the claim route and the oracle
+    count it (ruling P2-R13): a lease counts from ``claimed`` until its worker handed the result
+    in (``completion_claimed``) or the lease ended -- so a lease being computed, or held by a
+    worker that died and has not expired yet; activity on a handed-in lease before its verdict
+    counts it again. Recomputed here so the two derivations can be checked against each other.
+    *Held by live workers* counts only those whose worker process was alive at that moment.
+    *Open* adds the leases handed in and still being verified -- information only: a worker
+    whose complete came back ``pending`` claims its next item, so more than the cap open is the
+    design, not a violation."""
     holder: dict[str, str] = {}  # open lease -> worker
     handed_in: set[str] = set()
     most = most_live = most_open = over = open_over = 0
+
+    def measure(t: datetime) -> int:
+        nonlocal most, most_live, most_open
+        out = [w for lease, w in holder.items() if lease not in handed_in]
+        live = 0
+        for w in out:
+            proc = workers.get(w)
+            if proc is not None and proc.started_at <= t and (
+                    proc.ended_at is None or t < proc.ended_at):
+                live += 1
+        most, most_live = max(most, len(out)), max(most_live, live)
+        most_open = max(most_open, len(holder))
+        return len(out)
+
     for ev in events:
         kind, d = ev["kind"], ev.get("data") or {}
+        lease = str(d.get("lease_id", ""))
         if kind == "claimed":
-            holder[str(d["lease_id"])] = str(d["worker_id"])
-            t = at(ev)
-            out = [w for lease, w in holder.items() if lease not in handed_in]
-            live = 0
-            for w in out:
-                proc = workers.get(w)
-                if proc is not None and proc.started_at <= t and (
-                        proc.ended_at is None or t < proc.ended_at):
-                    live += 1
-            most, most_live = max(most, len(out)), max(most_live, live)
-            most_open = max(most_open, len(holder))
-            over += len(out) > MAX_WORKERS
+            holder[lease] = str(d["worker_id"])
+            over += measure(at(ev)) > MAX_WORKERS
             open_over += len(holder) > MAX_WORKERS
         elif kind == "completion_claimed":
-            handed_in.add(str(d["lease_id"]))
+            if lease in holder:
+                handed_in.add(lease)
         elif kind in LEASE_ENDS:
-            holder.pop(str(d["lease_id"]), None)
-            handed_in.discard(str(d["lease_id"]))
+            holder.pop(lease, None)
+            handed_in.discard(lease)
+        elif lease in handed_in:  # activity after the hand-in: computing again
+            handed_in.discard(lease)
+            measure(at(ev))
     return {"cap": MAX_WORKERS, "max_leases_out": most, "claims_over_cap": over,
             "max_leases_held_by_live_workers": most_live,
             "max_leases_open_incl_being_verified": most_open,
             "claims_with_more_than_cap_open": open_over}
+
+
+def most_at_once(spans: list[tuple[datetime, datetime]]) -> int:
+    """The most spans that overlap at any one instant: one sweep over their ends (an end and a
+    start at the same instant do not overlap)."""
+    points = sorted([(a, 1) for a, _ in spans] + [(b, -1) for _, b in spans])
+    most = now = 0
+    for _, step in points:
+        now += step
+        most = max(most, now)
+    return most
+
+
+def test_most_at_once() -> None:
+    t = [datetime(2026, 12, 8, 0, 0, i, tzinfo=UTC) for i in range(10)]
+    assert most_at_once([]) == 0
+    assert most_at_once([(t[0], t[5]), (t[1], t[2]), (t[3], t[9]), (t[4], t[6])]) == 3
+    assert most_at_once([(t[0], t[1]), (t[1], t[2]), (t[2], t[3])]) == 1  # back to back
 
 
 class Scenario:
@@ -363,6 +402,10 @@ class Scenario:
         # 2. appends while items run
         at_step2 = self.mark("2. workers are running items: the extra batches start")
         faults = self.wl.append(wid, self.reqs["add-faults"])
+        # Queued behind each fault from the start (acceptance order puts it after the fault,
+        # and its group is busy from the fault's claim on): it waits out the whole crash --
+        # the lease, then the fence -- however fast the controller ends the lease (P3-R8).
+        behind = self.wl.append(wid, self.reqs["behind-fences"])
         first = self.wl.append(wid, self.reqs["add-p2"])
         before = self.count()
         again = self.wl.append(wid, self.reqs["add-p2"])
@@ -382,7 +425,8 @@ class Scenario:
                     "running": at_step2["items"]["running"],
                     "succeeded": at_step2["items"]["succeeded"]},
                    "items still queued and running when the extra batches began")
-        self.mark("2. extra batches added (add-faults, add-p2 x2, add-groups lost-ack + resend)")
+        self.mark("2. extra batches added (add-faults, behind-fences, add-p2 x2, add-groups "
+                  "lost-ack + resend)")
 
         # 3. a killed worker, the two faults, a client restart
         victim = self.kill_one(wid)
@@ -405,9 +449,11 @@ class Scenario:
         self.result["run_s"] = round(t_finished - self.t_load, 2)
         self.check("receipts", r1.get("items_added") == self.n
                    and faults.get("items_added") == len(FAULTS)
+                   and behind.get("items_added") == len(FAULTS)
                    and final.get("items_added") == FINAL_GROUPS
                    and sealed.get("workload_id") == wid,
                    {"load-1": r1.get("items_added"), "add-faults": faults.get("items_added"),
+                    "behind-fences": behind.get("items_added"),
                     "final": final.get("items_added"), "sealed": sealed.get("phase")},
                    "each first send added what it asked for")
         # With the workload finished, every worker is told to stop at its next claim.
@@ -419,10 +465,14 @@ class Scenario:
         manifest = self.wl.manifest(wid)
         self.pulse()
         self.world.stop()  # every worker reaped (killed, if one was still there), server shut
-        self.check("no_leftover_processes",
-                   not self.world.kube.live_workers() and not self.world.kube.orphans(),
-                   {"live": [w.pid for w in self.world.kube.live_workers()],
-                    "orphans": self.world.kube.orphans()}, "none")
+        # Not a check: stopping the world kills and reaps whatever is left, so this cannot
+        # fail. That every worker had stopped on its own is "workers_exited_cleanly" (one
+        # still running here is SIGKILLed by the stop and shows there as -9).
+        left = [w.pid for w in self.world.kube.live_workers()] + self.world.kube.orphans()
+        self.notes.append(
+            f"Clean-up: {len(self.world.kube.workers())} worker processes were started in "
+            "all; stopping the test environment reaped every one of them"
+            + ("." if not left else f", except {left}."))
 
         # 5. the oracle
         self.judge(wid, manifest, victim)
@@ -495,15 +545,17 @@ class Scenario:
         fresh = self._workloads(home)
         new = fresh.status(wid)
         restart_s = round(time.monotonic() - t0, 3)
-        pointer = (home / "workloads" / f"{wid}.json").exists()
         same = stable(old) == stable(new)
         diff = sorted(k for k in set(stable(old)) | set(stable(new))
                       if stable(old).get(k) != stable(new).get(k))
-        self.check("client_restart", same and not pointer,
-                   {"same_status": same, "pointer_file_used": pointer,
-                    "fields_compared": sorted(stable(old)), "fields_differing": diff,
-                    "read_in_s": restart_s},
+        self.check("client_restart", same,
+                   {"same_status": same, "fields_compared": sorted(stable(old)),
+                    "fields_differing": diff, "read_in_s": restart_s},
                    "the same status (moving fields aside), from the workload ID alone")
+        # How the restart was set up, not a result: a new laptop home that has never seen
+        # this workload, so the client had nothing but the ID (a status read writes no pointer).
+        self.notes.append("Client restart: the new client was built on a fresh, empty laptop "
+                          "home, so it had nothing but the workload ID to go on.")
         self.result["client_restart_s"] = restart_s
         self.wl = fresh  # the old client is dropped: the rest of the run is the fresh one's
         self.mark("3. client restarted: a fresh client from the workload ID alone", new)
@@ -546,14 +598,22 @@ class Scenario:
                    cmp_["counts"], "every expected item succeeded, nothing else")
         self.check("concurrency_exercised", audit.max_leases_out >= 2,
                    {"max_leases_out": audit.max_leases_out, "cap": MAX_WORKERS},
-                   "at least 2 items worked on at once (else the cap was never tested)")
+                   "at least 2 leases counted against the cap at once (else the cap was never "
+                   "tested)")
+        self.check("hand_in_final", audit.activity_after_hand_in == (),
+                   {"activity_after_hand_in_seqs": list(audit.activity_after_hand_in)[:20]},
+                   "nothing happens on a lease between its hand-in (completion_claimed) and "
+                   "its verdict -- what lets the cap stop counting it there")
 
         # Each batch is in the record once: a replay or a lost reply never re-applied one.
         applied: dict[str, int] = {}
+        appended_seq: dict[str, int] = {}  # item key -> the seq of the append that added it
         for ev in events:
             if ev["kind"] == "appended":
                 rid = str(ev["data"]["receipt"]["request_id"])
                 applied[rid] = applied.get(rid, 0) + 1
+                for g, pid in ev["data"].get("items", []):
+                    appended_seq.setdefault(f"{g}/{pid}", int(ev["seq"]))
         self.check("requests_applied_once", applied == dict.fromkeys(self.reqs, 1), applied,
                    "each request id applied exactly once")
 
@@ -631,15 +691,16 @@ class Scenario:
                     "claims": claims,
                     "value_right": read_value("g0301/p3c", p3c) == expected["g0301/p3c"]},
                    "one attempt, accepted once from its committed result, right value")
-        self.check_fences(events, sorted(planned, key=str), workers)
+        self.check_fences(events, sorted(planned, key=str), workers, appended_seq)
+        self.check_fences_challenged(events, {"g0300/p3m": w_mid, "g0301/p3c": w_commit},
+                                     appended_seq)
 
         # Every other worker ended on its own with 0.
         planned_rc = {victim["worker"]: -9, w_mid: 9, w_commit: 9}
         odd = {j: w.returncode for j, w in workers.items()
                if w.returncode != planned_rc.get(j, 0)}
         self.check("workers_exited_cleanly", not odd,
-                   {"workers_started": len(workers), "unexpected_exits": odd,
-                    "max_live_worker_processes": self.live_max},
+                   {"workers_started": len(workers), "unexpected_exits": odd},
                    "0 for all but the killed worker (-9) and the two faults (9)")
         errors = self.world.tick_errors
         self.check("controller_clean",
@@ -673,11 +734,20 @@ class Scenario:
                 "recovered_after_s": None if died is None or accept is None
                 else round((at(accept) - died).total_seconds(), 2)})
         concurrency = lease_counts(events, workers)
+        # Exact, from each process's own span: started_at is taken before its spawn and
+        # ended_at after its reap, so the spans cover the processes' lives and this is an upper
+        # bound of the true overlap (the 0.25 s sample is kept for comparison only).
+        end_of_run = datetime.now(UTC)
+        procs_at_once = most_at_once([(w.started_at, w.ended_at or end_of_run)
+                                      for w in workers.values()])
+        concurrency["max_worker_processes_at_once"] = procs_at_once
         concurrency["max_live_worker_processes_sampled"] = self.live_max
         self.result["concurrency"] = concurrency
-        assert concurrency["max_leases_out"] == audit.max_leases_out, (
-            f"two derivations of leases out disagree: oracle {audit.max_leases_out}, "
-            f"lease_counts {concurrency}")
+        self.check("lease_counts_agree",
+                   concurrency["max_leases_out"] == audit.max_leases_out,
+                   {"oracle": audit.max_leases_out,
+                    "recounted": concurrency["max_leases_out"]},
+                   "the oracle's count of leases against the cap equals an independent recount")
         if concurrency["claims_with_more_than_cap_open"]:
             self.notes.append(
                 f"Worker cap: at {concurrency['claims_with_more_than_cap_open']} moments more "
@@ -685,17 +755,48 @@ class Scenario:
                 f"{concurrency['max_leases_open_incl_being_verified']}): some of them had "
                 "already been handed in and were only waiting for their result to be checked. "
                 "By design such an item no longer counts against the cap, so the next item "
-                "could start; items still being computed never numbered more than "
-                f"{concurrency['max_leases_out']} at once.")
-        # The spec's second measure of the cap: worker processes running at once (sampled), and
+                "could start. The items counted against the cap -- being computed, or held by "
+                "a worker that had died and whose hold had not yet expired -- never numbered "
+                f"more than {concurrency['max_leases_out']} at once.")
+        # The spec's second measure of the cap: worker processes alive at once (exact), and
         # leases held by workers that were alive.
         self.check("workers_within_cap",
-                   self.live_max <= MAX_WORKERS
+                   procs_at_once <= MAX_WORKERS
                    and concurrency["max_leases_held_by_live_workers"] <= MAX_WORKERS,
-                   {"max_live_worker_processes_sampled": self.live_max,
+                   {"max_worker_processes_at_once": procs_at_once,
                     "max_leases_held_by_live_workers":
                     concurrency["max_leases_held_by_live_workers"], "cap": MAX_WORKERS},
-                   f"at most {MAX_WORKERS} worker processes, and leases held by live workers")
+                   f"at most {MAX_WORKERS} worker processes alive at any instant (from each "
+                   "process's spawn to its reap), and at most that many leases held by live "
+                   "workers")
+        # The rate before the planned crashes: from the first claim to the first fault
+        # worker's death. The tail after it is mostly waiting out the (scaled) lease.
+        claim_times = [at(ev) for ev in events if ev["kind"] == "claimed"]
+        deaths = [workers[w].ended_at for w in (w_mid, w_commit)
+                  if w in workers and workers[w].ended_at is not None]
+        steady: dict[str, Any] = {"items_per_s": None}
+        if claim_times and deaths:
+            t0, t1 = min(claim_times), min(deaths)
+            done = sum(1 for ev in events if ev["kind"] == "accepted" and t0 <= at(ev) <= t1)
+            span = (t1 - t0).total_seconds()
+            # The killed worker's lease holds a place under the cap from its death until the
+            # lease ends (expired, or accepted at expiry): that much of the window ran on 3.
+            vproc = workers.get(victim["worker"])
+            vend = next((at(ev) for ev in events if ev["kind"] in LEASE_ENDS
+                         and (ev.get("data") or {}).get("lease_id") == victim["lease_id"]),
+                        None)
+            held = 0.0
+            if vproc is not None and vproc.ended_at is not None:
+                lo, hi = max(t0, vproc.ended_at), min(t1, vend or t1)
+                held = max(0.0, (hi - lo).total_seconds())
+            steady = {"items_per_s": round(done / span, 2) if span > 0 else None,
+                      "items": done, "window_s": round(span, 2),
+                      "dead_worker_hold_s": round(held, 2),
+                      "what": ("Results accepted per second from the first item picked up to "
+                               f"the first planned crash. For {held:.1f} s of this window the "
+                               "killed worker's item still held one of the "
+                               f"{MAX_WORKERS} places under the cap (its hold had not expired "
+                               "yet), so the rate with every place in use would be higher.")}
         peaks = self.world.kube.worker_peaks_kib()
         rss = self.world.controller_rss_kib()
         total_s = round(time.monotonic() - self.began, 1)
@@ -707,7 +808,13 @@ class Scenario:
                                 "max": round(max(lat), 3) if lat else None},
             "items_per_s": round(len(expected) / self.result["run_s"], 2)
             if self.result.get("run_s") else None,
+            "steady_state": steady,
             "recovery_s": [round(x, 2) for x in audit.recovery_s],
+            "recovery_s_what": (
+                "The oracle's list, one entry per attempt whose worker was lost (its lease "
+                "expired, or its saved result was accepted when the lease expired): seconds "
+                "from that attempt's claim to the item's accepted result. 'recoveries' counts "
+                "the same from each worker's death instead."),
             "recoveries": recoveries,
             "concurrency": concurrency,
             "peak_rss_kib": {
@@ -736,7 +843,7 @@ class Scenario:
                      "mean_s": round(self.world.tick_total_s / max(1, self.world.ticks), 4),
                      "errors": self.world.tick_error_count},
             "workers_started": len(workers),
-            "max_live_worker_processes": self.live_max,
+            "max_live_worker_processes_sampled": self.live_max,
             "wall_s": total_s,
             "details": {"missing": cmp_["missing"][:50],
                         "not_succeeded": [
@@ -748,10 +855,12 @@ class Scenario:
         })
 
     def check_fences(self, events: list[dict[str, Any]], planned: list[tuple[str, Any]],
-                     workers: dict[str, Any]) -> None:
+                     workers: dict[str, Any], appended_seq: dict[str, int]) -> None:
         """For each crashed worker: its group stays fenced until the worker is gone (its
         ``fence_cleared`` comes after its process ended), and nothing in that group is claimed
-        from the lost attempt's claim until that ``fence_cleared``."""
+        from the lost attempt's claim until that ``fence_cleared``. ``waiting_behind_fence``
+        names the items of the group that existed before the fence cleared and were claimed
+        only after it: what the fence held back (empty: the fence was not challenged)."""
         seen: list[dict[str, Any]] = []
         ok = True
         for key, w in planned:
@@ -769,6 +878,11 @@ class Scenario:
             nxt = None if cleared is None else next(
                 (ev for ev in events if ev["kind"] == "claimed" and ev["seq"] > cleared["seq"]
                  and str(ev["data"]["key"]).split("/", 1)[0] == group), None)
+            held_back = [] if cleared is None else sorted({
+                str(ev["data"]["key"]) for ev in events
+                if ev["kind"] == "claimed" and ev["seq"] > cleared["seq"]
+                and str(ev["data"]["key"]).split("/", 1)[0] == group
+                and appended_seq.get(str(ev["data"]["key"]), cleared["seq"]) < cleared["seq"]})
             this_ok = (claim is not None and cleared is not None and gone_at is not None
                        and at(cleared) >= gone_at and not between)
             ok = ok and this_ok
@@ -777,10 +891,44 @@ class Scenario:
                 "worker_gone_s_before_fence_cleared": None if cleared is None or gone_at is None
                 else round((at(cleared) - gone_at).total_seconds(), 3),
                 "claims_in_group_while_fenced": between,
+                "waiting_behind_fence": held_back,
                 "next_claim_in_group": None if nxt is None else nxt["data"]["key"]})
         self.check("fence_held", ok, seen,
                    "each crashed worker's group: no claim until its fence cleared, and the "
                    "fence cleared only after the worker process was gone")
+
+    def check_fences_challenged(self, events: list[dict[str, Any]], faults: dict[str, Any],
+                                appended_seq: dict[str, int]) -> None:
+        """P3-R8: each fault's group had an item (``behind-fences``) that existed before the
+        fence went up and was claimed only after it cleared -- so ``fence_held`` could have
+        failed. The fence goes up at the lost lease's ``lease_expired``, or at its accept at
+        expiry (``accepted`` naming ``fence_worker``; older ledgers: ``fence_set``)."""
+        seen: list[dict[str, Any]] = []
+        ok = True
+        for key, w in faults.items():
+            group = key.split("/", 1)[0]
+            other = f"{group}/{BEHIND[0]}"
+            up = next((ev for ev in events if (ev.get("data") or {}).get("key") == key and (
+                (ev["kind"] == "lease_expired" and ev["data"].get("worker_id") == w)
+                or (ev["kind"] == "accepted" and ev["data"].get("fence_worker") == w)
+                or (ev["kind"] == "fence_set" and ev["data"].get("worker_id") == w))), None)
+            cleared = next((ev for ev in events if ev["kind"] == "fence_cleared"
+                            and ev["data"]["key"] == key and ev["data"]["worker_id"] == w), None)
+            claim = next((ev for ev in events if ev["kind"] == "claimed"
+                          and ev["data"]["key"] == other), None)
+            added = appended_seq.get(other)
+            this_ok = (up is not None and cleared is not None and claim is not None
+                       and added is not None and added < up["seq"] < cleared["seq"]
+                       < claim["seq"])
+            ok = ok and this_ok
+            seen.append({"fault": key, "challenger": other, "appended_seq": added,
+                         "fence_up_seq": None if up is None else up["seq"],
+                         "fence_cleared_seq": None if cleared is None else cleared["seq"],
+                         "claimed_seq": None if claim is None else claim["seq"]})
+        self.check("fence_challenged", ok, seen,
+                   "in each fault's group an item was waiting when the fence went up and was "
+                   "claimed only after the fence cleared (appended < fence up < fence cleared "
+                   "< claimed)")
 
     # ------------------------------------------------------------------ evidence
 

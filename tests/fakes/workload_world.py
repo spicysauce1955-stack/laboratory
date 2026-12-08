@@ -170,6 +170,8 @@ class Worker:
     name: str  # the segment Job's
     proc: subprocess.Popen[bytes]
     log_path: Path
+    #: Taken just before the spawn, as :attr:`ended_at` is just after the reap: the process
+    #: lived within ``[started_at, ended_at]``, so overlaps computed from them are upper bounds.
     started_at: datetime
     reaper: threading.Thread | None = None
     killer: threading.Timer | None = None
@@ -322,11 +324,12 @@ class ProcessKube(FakeKube):
         })
         env.update(self.worker_env)
         log_path = job_dir / "logs.txt"
+        spawned = datetime.now(UTC)  # before the process can exist
         with log_path.open("ab") as log:
             proc = subprocess.Popen(
                 [sys.executable, str(self.entrypoint)], env=env, cwd=job_dir,
                 stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
-        w = Worker(jid, segment, name, proc, log_path, datetime.now(UTC))
+        w = Worker(jid, segment, name, proc, log_path, spawned)
         self._workers[name] = w
         if self._sampler is None:
             self._sampler = threading.Thread(target=self._sample_loop, name="worker-rss",

@@ -165,6 +165,39 @@ def test_a_handed_in_lease_ending_later_frees_no_second_slot(tmp_path: Path) -> 
     assert oracle.audit_ledger(p).max_leases_out == 3
 
 
+def test_activity_after_the_hand_in_counts_as_computing_again(tmp_path: Path) -> None:
+    """A hand-in is final only if nothing else happens on its lease before the verdict. The
+    review's ledger: four leases out, one handed in, then checkpointed -- its worker is still
+    at it -- then a fifth claim: five leases out, and the checkpoint is flagged."""
+    p = _ledger(tmp_path, [
+        _claim("a/1", "L1", "w1"), _claim("b/1", "L2", "w2"),
+        _claim("c/1", "L3", "w3"), _claim("d/1", "L4", "w4"),
+        _handed_in("a/1", "L1"),
+        ("checkpointed", {"key": "a/1", "lease_id": "L1"}),  # seq 6
+        _claim("e/1", "L5", "w5"),
+        _end("accepted", "a/1", "L1"),
+    ])
+    a = oracle.audit_ledger(p)
+    assert a.max_leases_out == 5 and a.activity_after_hand_in == (6,)
+    # without the checkpoint, the same ledger is four out and nothing flagged
+    (tmp_path / "x").mkdir()
+    clean = oracle.audit_ledger(_ledger(tmp_path / "x", [
+        _claim("a/1", "L1", "w1"), _claim("b/1", "L2", "w2"),
+        _claim("c/1", "L3", "w3"), _claim("d/1", "L4", "w4"),
+        _handed_in("a/1", "L1"), _claim("e/1", "L5", "w5"), _end("accepted", "a/1", "L1")]))
+    assert clean.max_leases_out == 4 and clean.activity_after_hand_in == ()
+
+
+def test_activity_on_a_lease_still_computing_is_not_flagged(tmp_path: Path) -> None:
+    p = _ledger(tmp_path, [
+        _claim("a/1", "L1"), ("checkpointed", {"key": "a/1", "lease_id": "L1"}),
+        _handed_in("a/1", "L1"), _end("accepted", "a/1", "L1"),
+        ("checkpointed", {"key": "a/1", "lease_id": "L1"}),  # after the verdict: not open
+    ])
+    a = oracle.audit_ledger(p)
+    assert a.max_leases_out == 1 and a.activity_after_hand_in == ()
+
+
 def test_a_dead_workers_lease_counts_until_it_expires(tmp_path: Path) -> None:
     # never handed in: the slot is held until expiry, as the claim route holds it
     p = _ledger(tmp_path, [
@@ -201,6 +234,53 @@ def test_the_occupancy_rule_is_the_models() -> None:
     assert busy_groups(st) == {"g1"} and next_key(st) == "g2/p"
     ev(st, "accepted", key="g1/p", lease_id="L1")
     assert busy_groups(st) == set() and next_key(st) == "g1/q"
+
+
+def test_a_handed_in_attempt_is_never_expired() -> None:
+    """Why the limit count may end at the hand-in: from ``completion_claimed`` on, only a
+    verdict ends the attempt -- accepted, or failed once verification gives up -- never an
+    expiry, whether its worker is alive or gone. If the service ever expires a handed-in
+    attempt (``lease_expired``, or an accept at expiry), the oracle's rule must follow it."""
+    import tempfile
+
+    from test_workload_service_running import (
+        GONE_LONG_AGO, W1, WID, sha, started, view)
+
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        s, clock, _ = started(root, max_workers=1)
+        lease = s.claim(WID, W1, wait_s=0)["item"]["lease_id"]
+        # handed in, its result not visible: pending, as on a store that lags
+        assert s.complete(WID, W1, lease, {"r.txt": sha(b"x")})["pending"] is True
+        clock.advance(GONE_LONG_AGO)
+        assert lease not in s.tick(WID, clock(), [view(W1)]).expire  # silent, alive
+        clock.advance(GONE_LONG_AGO)
+        assert lease not in s.tick(WID, clock(), [view(W1, gone=True)]).expire  # gone
+        events = [json.loads(ln) for ln in
+                  (root / "workloads" / WID / "ledger.jsonl").read_text().splitlines()]
+    mine = [(e["kind"], e["data"]) for e in events if e["data"].get("lease_id") == lease]
+    kinds = [k for k, _ in mine]
+    assert kinds[:2] == ["claimed", "completion_claimed"] and len(kinds) == 3
+    assert kinds[-1] in ("accepted", "attempt_failed")  # a verdict (here: never verified)
+    assert not any(k == "lease_expired" or "fence_worker" in data for k, data in mine)
+
+
+def test_recovery_includes_an_accept_at_expiry(tmp_path: Path) -> None:
+    # one event (P2-R12): claimed at t=1, accepted at expiry at t=4
+    p = _ledger(tmp_path, [
+        _claim("a/1", "L1"), _claim("b/1", "L2", "w2"), _end("accepted", "b/1", "L2"),
+        ("accepted", {"key": "a/1", "lease_id": "L1", "fence_worker": "w1"}),
+        _clear("a/1"),
+    ])
+    assert oracle.audit_ledger(p).recovery_s == [3.0]
+    # older ledgers: accepted, then fence_set
+    (tmp_path / "x").mkdir()
+    q = _ledger(tmp_path / "x", [
+        _claim("a/1", "L1"), _claim("b/1", "L2", "w2"), _end("accepted", "b/1", "L2"),
+        _end("accepted", "a/1", "L1"), ("fence_set", {"key": "a/1", "worker_id": "w1"}),
+        _clear("a/1"),
+    ])
+    assert oracle.audit_ledger(q).recovery_s == [3.0]
 
 
 def test_latency_recovery_and_torn_line(tmp_path: Path) -> None:

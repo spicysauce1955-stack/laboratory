@@ -29,9 +29,10 @@ COUNTS: dict[str, tuple[str, str]] = {
                      "results that differ from the independently computed value, or that could "
                      "not be read"),
     "limit_violations": ("Worker cap exceeded",
-                         "how far the number of items being computed at once went over the cap "
-                         "(an item already handed in, only waiting to be checked, no longer "
-                         "counts)"),
+                         "how far the items counted against the cap at once went over it: an "
+                         "item counts while it is being computed, or while it is held by a "
+                         "worker that died and whose hold has not yet expired (an item already "
+                         "handed in, only waiting to be checked, no longer counts)"),
     "same_group_overlaps": ("Same-group overlaps",
                             "times two jobs worked in the same group at the same time"),
 }
@@ -54,16 +55,22 @@ CHECKS: dict[str, str] = {
                               "kept as saved: accepted once, never run again, right value"),
     "fence_held": ("After each crash, nothing else ran in that group until the crashed worker "
                    "was confirmed gone"),
+    "fence_challenged": ("In each planned crash's group another item was already waiting when "
+                         "the crash was handled, and it started only after the crashed worker "
+                         "was confirmed gone"),
+    "hand_in_final": ("Once a worker handed in a result, nothing more was done on that item "
+                      "before it was checked"),
+    "lease_counts_agree": ("Two independent counts of the work held against the cap agree"),
     "lease_losses_as_planned": ("Only the planned crashes lost work: no item was taken away "
                                 "from a healthy worker"),
     "client_restart": ("A fresh client, given only the workload ID, read the same status and "
                        "carried the run to its end"),
     "concurrency_exercised": "Several workers really did work at the same time",
-    "workers_within_cap": ("No more worker processes ran at once than the cap allows, and no "
-                           "more items were held by living workers"),
+    "workers_within_cap": ("No more worker processes were alive at any moment than the cap "
+                           "allows (from each process's start and end times), and no more "
+                           "items were held by living workers"),
     "workers_exited_cleanly": "Every other worker stopped on its own once the work was done",
     "controller_clean": "The controller reported no errors",
-    "no_leftover_processes": "No worker process was left running afterwards",
     "items_expected": "Every item we asked for finished successfully",
     "replayed_append": "Sending the same batch twice added nothing the second time",
     "workers_killed": "Workers were killed while working on items",
@@ -168,9 +175,16 @@ def _measurements(result: dict[str, Any]) -> list[str]:
     out = ["## Measurements", ""]
     rate, items = result.get("items_per_s"), (result.get("items") or {}).get("expected")
     span = result.get("run_s")
-    out.append(f"- **Rate:** {_num(rate, ' items per second')}"
+    out.append(f"- **Rate, overall:** {_num(rate, ' items per second')}"
                + (f" ({_num(items)} items in {_num(span, ' s', 1)}, from the first batch to "
                   "the end, recoveries included)." if items and span else "."))
+    steady = result.get("steady_state") or {}
+    if steady.get("items_per_s") is not None:
+        out.append(f"- **Rate, before the planned crashes:** "
+                   f"{_num(steady['items_per_s'], ' items per second')} ({_num(steady.get('items'))}"
+                   f" results in {_num(steady.get('window_s'), ' s', 1)}). "
+                   + str(steady.get("what", "")) + " The overall rate is lower because the end "
+                   "of the run is mostly waiting for crashed workers' holds to expire.")
     q = result.get("queue_latency_s") or {}
     out.append(
         f"- **Waiting time before an item was first picked up:** half of the items waited "
@@ -186,21 +200,27 @@ def _measurements(result: dict[str, Any]) -> list[str]:
                      f"picked up again after {_num(r.get('retried_after_s'), ' s', 1)}, ")
             out.append(f"  - {r.get('what')}: item `{r.get('key')}` {again}result accepted "
                        f"after {_num(r.get('recovered_after_s'), ' s', 1)} ({r.get('how')}).")
-    elif result.get("recovery_s") is not None:
-        out.append(f"- **Recovery times (s):** {_short(result.get('recovery_s'))}")
+    if result.get("recovery_s") is not None:
+        out.append(f"- **Recovery times (s):** {_short(result.get('recovery_s'))}"
+                   + (f". {result['recovery_s_what']}" if result.get("recovery_s_what") else ""))
     if result.get("client_restart_s") is not None:
         out.append(f"- **Client restart:** a new client, given only the workload ID, read the "
                    f"status in {_num(result['client_restart_s'], ' s', 3)}.")
     conc = result.get("concurrency") or {}
     if conc:
+        procs = conc.get("max_worker_processes_at_once")
         out.append(
-            f"- **Work in flight at once** (cap {_num(conc.get('cap'))}): items being computed, "
-            f"at most {_num(conc.get('max_leases_out'))}; of those, held by a worker that was "
-            f"still alive, at most {_num(conc.get('max_leases_held_by_live_workers'))}; adding "
-            f"items already handed in and only waiting to be checked, at most "
-            f"{_num(conc.get('max_leases_open_incl_being_verified'))}. Worker processes "
-            f"running at once (sampled): at most "
-            f"{_num(conc.get('max_live_worker_processes_sampled'))}.")
+            f"- **Work in flight at once** (cap {_num(conc.get('cap'))}): items counted against "
+            f"the cap (being computed, or held by a worker that died and whose hold had not "
+            f"yet expired), at most {_num(conc.get('max_leases_out'))}; of those, held by a "
+            f"worker that was still alive, at most "
+            f"{_num(conc.get('max_leases_held_by_live_workers'))}; adding items already handed "
+            f"in and only waiting to be checked, at most "
+            f"{_num(conc.get('max_leases_open_incl_being_verified'))}. "
+            + (f"Worker processes alive at the same moment, from each process's start and end "
+               f"times: at most {_num(procs)}." if procs is not None else
+               f"Worker processes running at once (sampled): at most "
+               f"{_num(conc.get('max_live_worker_processes_sampled'))}."))
     rss = result.get("peak_rss_kib") or {}
     if rss:
         what = rss.get("what") or {}
