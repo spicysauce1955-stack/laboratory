@@ -400,16 +400,18 @@ def test_one_world_at_a_time(tmp_path: Path) -> None:
     from lab.openshift.workload import decide
 
     first = WorkloadWorld(tmp_path / "a")
+    live = decide.LEASE_TTL_S
+    assert live == 7.5  # the world's default lease (300 s scaled), not production's
     try:
         with pytest.raises(RuntimeError, match="already live"):
             WorkloadWorld(tmp_path / "b", lease_ttl_s=6.0)
-        assert decide.LEASE_TTL_S == 3.0
+        assert decide.LEASE_TTL_S == live
     finally:
         first.stop()
-    assert decide.LEASE_TTL_S == 120.0
+    assert decide.LEASE_TTL_S == 300.0
     second = WorkloadWorld(tmp_path / "c")
     second.stop()
-    assert decide.LEASE_TTL_S == 120.0
+    assert decide.LEASE_TTL_S == 300.0
 
 
 @pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")

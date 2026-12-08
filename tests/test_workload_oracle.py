@@ -61,6 +61,19 @@ def _handed_in(key: str, lease: str) -> Ev:
     return "completion_claimed", {"key": key, "lease_id": lease, "checksums": {"v": "00"}}
 
 
+def _committed_listing(adir: Path, files: dict[str, bytes]) -> Any:
+    """What a worker sends ``complete``: the ``files`` of the ``result.json`` the product's own
+    commit writes (P2-R20), read back from the committed file."""
+    from lab.openshift.workload import results
+
+    (adir / results.STAGING).mkdir(parents=True)
+    for name, data in files.items():
+        (adir / results.STAGING / name).write_bytes(data)
+    results.commit_staging(adir)
+    raw = (adir / results.COMMITTED / results.RESULT_JSON).read_bytes()
+    return json.loads(raw)["files"]
+
+
 def test_records_formula_is_stable() -> None:
     r = oracle.records("g1")
     assert len(r) == 1000 and all(isinstance(x, int) and 0 <= x <= 999 for x in r)
@@ -224,12 +237,18 @@ def test_the_occupancy_rule_is_the_models() -> None:
     """The oracle keeps a handed-in item's group occupied because the model does: the item stays
     ``running`` and its group in ``busy_groups`` until verified. If the model ever frees the
     group at ``completion_claimed``, the oracle's occupancy rule must follow it."""
+    import tempfile
+
+    from lab.openshift.workload import results
     from lab.openshift.workload.model import ItemState, busy_groups
     from test_workload_model_running import claim, ev, next_key, populated
 
     st = populated()
     claim(st, "g1/p", "L1")
-    ev(st, "completion_claimed", key="g1/p", lease_id="L1", checksums={"a": "b"})
+    with tempfile.TemporaryDirectory() as d:
+        listing = _committed_listing(Path(d), {"a": b"b"})
+    ev(st, "completion_claimed", key="g1/p", lease_id="L1",
+       result_sha256=results.result_digest(listing), files=len(listing))
     assert st.items["g1/p"].state is ItemState.running
     assert busy_groups(st) == {"g1"} and next_key(st) == "g2/p"
     ev(st, "accepted", key="g1/p", lease_id="L1")
@@ -243,15 +262,15 @@ def test_a_handed_in_attempt_is_never_expired() -> None:
     attempt (``lease_expired``, or an accept at expiry), the oracle's rule must follow it."""
     import tempfile
 
-    from test_workload_service_running import (
-        GONE_LONG_AGO, W1, WID, sha, started, view)
+    from test_workload_service_running import GONE_LONG_AGO, W1, WID, started, view
 
     with tempfile.TemporaryDirectory() as d:
         root = Path(d)
         s, clock, _ = started(root, max_workers=1)
         lease = s.claim(WID, W1, wait_s=0)["item"]["lease_id"]
         # handed in, its result not visible: pending, as on a store that lags
-        assert s.complete(WID, W1, lease, {"r.txt": sha(b"x")})["pending"] is True
+        sums = _committed_listing(root / "scratch", {"r.txt": b"x"})
+        assert s.complete(WID, W1, lease, sums)["pending"] is True
         clock.advance(GONE_LONG_AGO)
         assert lease not in s.tick(WID, clock(), [view(W1)]).expire  # silent, alive
         clock.advance(GONE_LONG_AGO)
