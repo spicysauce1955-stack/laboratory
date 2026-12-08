@@ -7,8 +7,11 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import signal
+import threading
+import time
 import urllib.parse
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -41,6 +44,7 @@ from lab.openshift.workload.results import (
     RESULT_JSON,
     STAGING,
     Listing,
+    attempt_dir,
     commit_staging,
     item_dir_name,
     render_result_json,
@@ -350,6 +354,289 @@ def test_a_result_json_that_does_not_match_the_digest_is_refused(
     assert RESULT_JSON in error and "g1/p1" in error and "result_sha256" in error
     assert not (to / "g1" / "p1" / RESULT_JSON).exists()
     assert not any(c.endswith("/r.txt") for c in run.env.fake.calls if c.startswith("file:"))
+
+
+# ------------------------------------------------------------ results --to, concurrently (L-5)
+
+FETCH_VAR = "LAB_OCP_FETCH_CONCURRENCY"
+
+
+class Served:
+    """``n`` accepted results served straight to ``on``'s client: a one-page manifest of them,
+    and a ``workload_file`` that takes ``delay`` s and records the calls in flight (``peak``).
+    Result ``i`` is ``g<ii>/p`` and holds ``files(i)`` (default: one ``value.json``). A path in
+    ``corrupt`` arrives changed; ``gates[path]`` runs before that path is served."""
+
+    def __init__(self, on: Env, n: int, *, delay: float = 0.02,
+                 files: Callable[[int], dict[str, bytes]] | None = None) -> None:
+        self.delay = delay
+        self.lock = threading.Lock()
+        self.live = self.peak = 0
+        self.calls: list[str] = []  # in the order the calls began
+        self.served: list[str] = []  # in the order they were answered
+        self.corrupt: set[str] = set()
+        self.gates: dict[str, Callable[[], object]] = {}
+        self.data: dict[str, bytes] = {}
+        self.items: list[dict[str, Any]] = []
+        self.names: list[list[str]] = []
+        for i in range(n):
+            have = files(i) if files else {"value.json": json.dumps({"i": i}).encode()}
+            raw = render_result_json(
+                {name: {"sha256": sha(b), "bytes": len(b)} for name, b in have.items()})
+            self.data[self.rel(i, RESULT_JSON)] = raw
+            for name, b in have.items():
+                self.data[self.rel(i, name)] = b
+            self.names.append(sorted(have))
+            self.items.append({"key": f"g{i:02d}/p", "group": f"g{i:02d}", "param_id": "p",
+                               "params": {"i": i}, "state": "succeeded",
+                               "result": {"attempt": 1, "result_sha256": sha(raw),
+                                          "files": len(have)}})
+        on.fake.workload_manifest = (  # type: ignore[method-assign]
+            lambda wid, **kw: {"items": self.items, "next_cursor": None})
+        on.fake.workload_file = self.file  # type: ignore[method-assign]
+
+    @staticmethod
+    def rel(i: int, name: str) -> str:
+        """Result ``i``'s file ``name`` as ``results --to`` asks the controller for it."""
+        base = attempt_dir(Path(), f"g{i:02d}/p", 1) / COMMITTED
+        return f"{base.as_posix()}/{name}"
+
+    def started(self) -> set[str]:
+        """The results (their item folders) a call was made for."""
+        return {c.split("/")[1] for c in self.calls}
+
+    def file(self, wid: str, rel: str, dest: Path) -> None:
+        with self.lock:
+            self.calls.append(rel)
+            self.live += 1
+            self.peak = max(self.peak, self.live)
+        try:
+            gate = self.gates.get(rel)
+            if gate is not None:
+                gate()
+            time.sleep(self.delay)
+            data = self.data[rel]
+            if rel in self.corrupt:
+                data = b"not what was committed: " + data
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(data)
+            with self.lock:
+                self.served.append(rel)
+        finally:
+            with self.lock:
+                self.live -= 1
+
+
+def tree(root: Path) -> dict[str, bytes]:
+    return {p.relative_to(root).as_posix(): p.read_bytes()
+            for p in sorted(root.rglob("*")) if p.is_file()}
+
+
+def leftovers(root: Path) -> list[Path]:
+    """Temporary files a download may leave (``.<name>.unverified``, the client's ``.part``)."""
+    return [p for p in root.rglob("*") if p.name.endswith((".unverified", ".part"))]
+
+
+def test_results_to_fetches_results_concurrently_up_to_the_bound(
+        env: Env, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
+    """L-5: every controller request opens its own tunnel (~0.8 s live), so one result at a time
+    downloaded ~0.6 results/s. Results go ``LAB_OCP_FETCH_CONCURRENCY`` at a time (default 8);
+    ``1`` is one at a time."""
+    w = env.make()
+    peaks: dict[str | None, int] = {}
+    for setting in (None, "1", "3"):
+        if setting is None:
+            monkeypatch.delenv(FETCH_VAR, raising=False)
+        else:
+            monkeypatch.setenv(FETCH_VAR, setting)
+        served = Served(env, 20)
+        out = w.results(WID, to=tmp_path / f"out-{setting}")
+        assert (out["files_downloaded"], out["files_present"]) == (20, 0)
+        peaks[setting] = served.peak
+    assert 1 < peaks[None] <= 8, peaks
+    assert peaks["1"] == 1, peaks
+    assert 1 < peaks["3"] <= 3, peaks
+    assert lab.workloads.DEFAULT_FETCH_CONCURRENCY == 8
+
+
+def test_concurrent_results_to_matches_a_serial_run_byte_for_byte(
+        env: Env, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
+    def files(i: int) -> dict[str, bytes]:
+        out = {"value.json": json.dumps({"i": i}).encode()}
+        if i % 3 == 0:
+            out["sub/more.csv"] = f"a,b\n{i},{i * i}\n".encode()
+        if i % 4 == 0:
+            out["z.bin"] = bytes(range(256)) * (i + 1)
+        return out
+
+    w = env.make()
+    monkeypatch.setenv(FETCH_VAR, "1")
+    Served(env, 20, files=files)
+    serial = w.results(WID, to=tmp_path / "serial")
+    monkeypatch.delenv(FETCH_VAR)
+    served = Served(env, 20, files=files)
+    both = w.results(WID, to=tmp_path / "concurrent")
+    assert served.peak > 1  # it did overlap: not two serial runs compared
+    n = sum(len(names) for names in served.names)
+    assert (serial["files_downloaded"], serial["files_present"]) == (n, 0)
+    assert (both["files_downloaded"], both["files_present"]) == (n, 0)
+    assert both["results"] == serial["results"]
+    got = tree(tmp_path / "concurrent")
+    assert got == tree(tmp_path / "serial") and len(got) == 20 + n
+    # each result still walks its chain of trust in order: result.json, then its files sorted
+    for i, names in enumerate(served.names):
+        folder = served.rel(i, RESULT_JSON).split("/")[1]
+        mine = [c for c in served.calls if c.split("/")[1] == folder]
+        assert mine == [served.rel(i, RESULT_JSON), *(served.rel(i, x) for x in names)]
+    calls = len(served.calls)
+    again = w.results(WID, to=tmp_path / "concurrent")  # a re-run fetches nothing it has
+    assert (again["files_downloaded"], again["files_present"]) == (0, n)
+    assert len(served.calls) == calls and tree(tmp_path / "concurrent") == got
+
+
+def test_concurrent_failures_raise_the_earliest_results_error_and_count_the_rest(
+        env: Env, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
+    """Results 3 and 7 of 10 arrive corrupted, 7 first: the error is 3's (row order, not
+    arrival), says one other failed, and nothing unverified is left under any name."""
+    monkeypatch.delenv(FETCH_VAR, raising=False)
+    w = env.make()
+    served = Served(env, 10)
+    bad3, bad7 = served.rel(3, "value.json"), served.rel(7, "value.json")
+    served.corrupt = {bad3, bad7}
+    three = threading.Event()
+
+    def slow_three() -> None:
+        three.set()
+        time.sleep(0.2)
+
+    served.gates = {bad3: slow_three, bad7: lambda: three.wait(5)}
+    to = tmp_path / "out"
+    with pytest.raises(LabError) as caught:
+        w.results(WID, to=to)
+    error = str(caught.value)
+    assert "g03/p" in error and "value.json" in error and "sha256" in error
+    assert "g07/p" not in error
+    assert "(and 1 other result failed)" in error
+    assert [r for r in served.served if r in (bad3, bad7)] == [bad7, bad3]
+    for i in (3, 7):
+        assert not (to / f"g{i:02d}" / "p" / "value.json").exists()
+    assert leftovers(to) == []
+    served.corrupt = set()
+    served.gates = {}
+    again = w.results(WID, to=to)  # a re-run finishes the download
+    assert again["files_downloaded"] + again["files_present"] == 10
+    for i in range(10):
+        got = (to / f"g{i:02d}" / "p" / "value.json").read_bytes()
+        assert got == served.data[served.rel(i, "value.json")]
+    assert leftovers(to) == []
+
+
+def test_a_bug_in_any_result_propagates_as_itself(
+        env: Env, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
+    """Result 1 is refused (a LabError) and result 4 hits a bug: the bug comes back as itself,
+    never folded into the refusal's message."""
+    monkeypatch.delenv(FETCH_VAR, raising=False)
+    w = env.make()
+    served = Served(env, 6)
+    served.corrupt = {served.rel(1, "value.json")}
+    four = threading.Event()
+
+    def bug() -> None:
+        four.set()
+        raise ZeroDivisionError("a bug in result 4's path")
+
+    served.gates = {served.rel(4, RESULT_JSON): bug,
+                    served.rel(1, "value.json"): lambda: four.wait(3)}
+    with pytest.raises(ZeroDivisionError, match="result 4"):
+        w.results(WID, to=tmp_path / "out")
+    assert leftovers(tmp_path / "out") == []
+
+
+@pytest.mark.parametrize("field", ["group", "param_id"])
+def test_every_results_folder_is_checked_before_any_fetch(
+        env: Env, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,  # noqa: F811
+        field: str) -> None:
+    """As before L-5: a result whose folder would leave ``--to`` -- the last of 10 -- refuses
+    the download before a single file is asked for."""
+    monkeypatch.delenv(FETCH_VAR, raising=False)
+    w = env.make()
+    served = Served(env, 10)
+    served.items[-1][field] = "../x"
+    to = tmp_path / "out"
+    with pytest.raises(LabError, match=r"g09/p.*\.\./x"):
+        w.results(WID, to=to)
+    assert served.calls == []
+    assert not to.exists()
+
+
+def test_a_file_there_that_differs_is_refused_per_result_and_never_overwritten(
+        env: Env, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
+    """Results 2 and 5 of 10 each find a different ``value.json`` already in ``--to``: both are
+    refused (2 is named, 5 counted), neither file is fetched over or changed."""
+    monkeypatch.delenv(FETCH_VAR, raising=False)
+    w = env.make()
+    served = Served(env, 10)
+    to = tmp_path / "out"
+    for i in (2, 5):
+        leaf = to / f"g{i:02d}" / "p"
+        leaf.mkdir(parents=True)
+        (leaf / "value.json").write_bytes(b"edited by hand")
+    five = threading.Event()  # 2 reaches its refusal only once 5 is under way
+    served.gates = {served.rel(5, RESULT_JSON): five.set,
+                    served.rel(2, RESULT_JSON): lambda: five.wait(3)}
+    with pytest.raises(LabError) as caught:
+        w.results(WID, to=to)
+    error = str(caught.value)
+    assert "g02/p" in error and "already there" in error and "g05" not in error
+    assert "(and 1 other result failed)" in error
+    for i in (2, 5):
+        assert (to / f"g{i:02d}" / "p" / "value.json").read_bytes() == b"edited by hand"
+        assert served.rel(i, "value.json") not in served.calls
+    assert leftovers(to) == []
+
+
+@pytest.mark.parametrize("bad", ["0", "abc", "-3"])
+def test_a_bad_fetch_concurrency_is_refused_before_any_fetch(
+        env: Env, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,  # noqa: F811
+        bad: str) -> None:
+    w = env.make()
+    served = Served(env, 3)
+    monkeypatch.setenv(FETCH_VAR, bad)
+    with pytest.raises(LabError, match=FETCH_VAR):
+        w.results(WID, to=tmp_path / "out")
+    assert served.calls == []
+    assert len(w.results(WID)["results"]) == 3  # listing downloads nothing: the knob is moot
+    monkeypatch.setenv(FETCH_VAR, " ")  # blank is unset: the default
+    assert w.results(WID, to=tmp_path / "out")["files_downloaded"] == 3
+
+
+def test_ctrl_c_cancels_the_results_not_started_and_re_raises(
+        env: Env, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
+    """A Ctrl-C while results download does not wait for every queued one: those not started
+    never start, the ones under way finish (their temporary files removed), and the
+    KeyboardInterrupt comes back."""
+    if (threading.current_thread() is not threading.main_thread()
+            or signal.getsignal(signal.SIGINT) is not signal.default_int_handler):
+        pytest.skip("needs the main thread and Python's own SIGINT handler")
+    monkeypatch.setenv(FETCH_VAR, "2")
+    w = env.make()
+    served = Served(env, 20, delay=0.05)
+    main = threading.main_thread().ident
+    assert main is not None
+    sent: list[bool] = []
+
+    def ctrl_c() -> None:
+        if not sent:
+            sent.append(True)
+            signal.pthread_kill(main, signal.SIGINT)
+
+    served.gates = {served.rel(0, RESULT_JSON): ctrl_c}
+    to = tmp_path / "out"
+    with pytest.raises(KeyboardInterrupt):
+        w.results(WID, to=to)
+    assert sent and len(served.started()) <= 2  # 18 of 20 never started
+    assert served.live == 0  # nothing still running once it re-raised
+    assert leftovers(to) == []
 
 
 def test_the_files_route_serves_the_accepted_result_json(files_rig: Any) -> None:

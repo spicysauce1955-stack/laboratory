@@ -12,8 +12,10 @@ from __future__ import annotations
 import hashlib
 import os
 import sys
+import threading
 import time
 from collections.abc import Callable
+from concurrent.futures import Future, ThreadPoolExecutor, wait
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple
@@ -54,6 +56,11 @@ POLL_FLOOR_S = 30.0
 MANIFEST_PAGE = ITEMS_PAGE_MAX
 #: How long a write waits for the controller's ``/healthz`` before going ahead unchecked (C-5).
 VERSION_CHECK_TIMEOUT_S = 15.0
+#: How many results ``results --to`` fetches at once unless ``LAB_OCP_FETCH_CONCURRENCY`` says
+#: otherwise (L-5). Every controller request opens its own port-forward tunnel (~0.8 s live), so
+#: one result at a time ran at ~0.6 results/s; each result is its own folder, so they overlap.
+DEFAULT_FETCH_CONCURRENCY = 8
+FETCH_CONCURRENCY_ENV = "LAB_OCP_FETCH_CONCURRENCY"
 
 
 class WorkloadPointer(BaseModel):
@@ -192,6 +199,24 @@ def _fetch_verified(client: ControllerClient, wid: str, row: dict[str, Any], rel
     return True
 
 
+def _fetch_concurrency() -> int:
+    """``LAB_OCP_FETCH_CONCURRENCY`` (blank: unset, :data:`DEFAULT_FETCH_CONCURRENCY`); anything
+    but a whole number >= 1 is refused, naming the variable."""
+    raw = (os.environ.get(FETCH_CONCURRENCY_ENV) or "").strip()
+    if not raw:
+        return DEFAULT_FETCH_CONCURRENCY
+    try:
+        n = int(raw)
+    except ValueError:
+        n = 0
+    if n < 1:
+        raise LabError(
+            f"{FETCH_CONCURRENCY_ENV}={raw[:40]!r} is not a whole number >= 1: it is how many "
+            f"results `results --to` fetches at once (default {DEFAULT_FETCH_CONCURRENCY}; 1 "
+            "fetches one at a time)")
+    return n
+
+
 def _result_json(client: ControllerClient, wid: str, row: dict[str, Any], rel: str,
                  dest: Path) -> dict[str, dict[str, Any]]:
     """``row``'s ``result.json`` -- the link between the ledger's digest and the files --
@@ -229,6 +254,24 @@ def _result_json(client: ControllerClient, wid: str, row: dict[str, Any], rel: s
         if src is not dest:
             src.unlink(missing_ok=True)
     return listing
+
+
+def _download_one(client: ControllerClient, wid: str, row: dict[str, Any],
+                  leaf: Path) -> tuple[int, int]:
+    """Fetch and verify one result into ``leaf``: its ``result.json``, then each file it lists
+    (every name checked before any is fetched). Returns (files fetched, files already present)."""
+    base = (attempt_dir(Path(), row["key"], int(row["attempt"])) / COMMITTED).as_posix()
+    leaf.mkdir(parents=True, exist_ok=True)
+    listing = _result_json(client, wid, row, f"{base}/{RESULT_JSON}", leaf / RESULT_JSON)
+    files = [(name, str(entry["sha256"]), _result_path(leaf, row, name))
+             for name, entry in sorted(listing.items())]
+    fetched = present = 0
+    for name, digest, dest in files:
+        if _fetch_verified(client, wid, row, f"{base}/{name}", dest, digest, what=name):
+            fetched += 1
+        else:
+            present += 1
+    return fetched, present
 
 
 class Workloads:
@@ -523,9 +566,11 @@ class Workloads:
         name. A file already there with the right sha256 is not fetched again -- an interrupted
         download is finished by running this again -- and one there that differs is refused,
         never overwritten. Adds ``to``, ``files_downloaded`` and ``files_present`` (the
-        result files, not their ``result.json``)."""
+        result files, not their ``result.json``). ``LAB_OCP_FETCH_CONCURRENCY`` results are
+        fetched at once (default :data:`DEFAULT_FETCH_CONCURRENCY`; ``1``: one at a time)."""
         if limit is not None and limit < 1:
             raise LabError("limit must be >= 1")
+        concurrency = _fetch_concurrency() if to is not None else 1
         client = self._client(wid)
         rows: list[dict[str, Any]] = []
         at = cursor
@@ -573,31 +618,70 @@ class Workloads:
             at = str(nxt)
         out: dict[str, Any] = {"results": rows, "next_cursor": at}
         if to is not None:
-            fetched, present = self._download(client, wid, Path(to), rows)
+            fetched, present = self._download(client, wid, Path(to), rows,
+                                              concurrency=concurrency)
             out |= {"to": str(to), "files_downloaded": fetched, "files_present": present}
         return out
 
     @staticmethod
-    def _download(client: ControllerClient, wid: str, to: Path,
-                  rows: list[dict[str, Any]]) -> tuple[int, int]:
+    def _download(client: ControllerClient, wid: str, to: Path, rows: list[dict[str, Any]],
+                  *, concurrency: int) -> tuple[int, int]:
         """Fetch and verify ``rows``' results under ``to`` (see :meth:`results`): the ledger's
         digest -> ``result.json`` -> each file. Every result's folder is checked before
         anything is fetched, and every name a ``result.json`` lists before any of its files is.
-        Returns (files fetched, files already present)."""
+        Returns (files fetched, files already present), summed over the results.
+
+        Results are fetched ``concurrency`` at a time (L-5: each is its own folder); ``1`` is
+        the plain loop, one at a time. The first failure starts no further result (those under
+        way finish); the error raised is the earliest failed result's in ``rows``, with how many
+        others failed -- and an exception that is not a :class:`LabError` (a bug) as itself. A
+        Ctrl-C cancels the results not started, waits for those under way and re-raises."""
         plan = [(row, _result_dir(to, row)) for row in rows]
         fetched = present = 0
-        for row, leaf in plan:
-            base = (attempt_dir(Path(), row["key"], int(row["attempt"])) / COMMITTED).as_posix()
-            leaf.mkdir(parents=True, exist_ok=True)
-            listing = _result_json(client, wid, row, f"{base}/{RESULT_JSON}", leaf / RESULT_JSON)
-            files = [(name, str(entry["sha256"]), _result_path(leaf, row, name))
-                     for name, entry in sorted(listing.items())]
-            for name, digest, dest in files:
-                if _fetch_verified(client, wid, row, f"{base}/{name}", dest, digest, what=name):
-                    fetched += 1
-                else:
-                    present += 1
-        return fetched, present
+        if concurrency == 1 or len(plan) <= 1:
+            for row, leaf in plan:
+                f, p = _download_one(client, wid, row, leaf)
+                fetched, present = fetched + f, present + p
+            return fetched, present
+        stop = threading.Event()
+
+        def one(row: dict[str, Any], leaf: Path) -> tuple[int, int] | None:
+            if stop.is_set():
+                return None  # an earlier result failed (or Ctrl-C): never started
+            try:
+                return _download_one(client, wid, row, leaf)
+            except BaseException:
+                stop.set()
+                raise
+
+        pool = ThreadPoolExecutor(max_workers=min(concurrency, len(plan)),
+                                  thread_name_prefix="lab-workload-results")
+        try:
+            futures: list[Future[tuple[int, int] | None]] = [
+                pool.submit(one, row, leaf) for row, leaf in plan]
+            wait(futures)
+        except BaseException:  # Ctrl-C: never wait for every queued result
+            stop.set()
+            pool.shutdown(wait=True, cancel_futures=True)
+            raise
+        pool.shutdown(wait=True)
+        failed: list[BaseException] = []
+        for fut in futures:
+            exc = fut.exception()
+            if exc is not None:
+                failed.append(exc)
+            elif (got := fut.result()) is not None:
+                fetched, present = fetched + got[0], present + got[1]
+        if not failed:
+            return fetched, present
+        bug = next((e for e in failed if not isinstance(e, LabError)), None)
+        if bug is not None:
+            raise bug
+        first, others = failed[0], len(failed) - 1
+        if not others:
+            raise first
+        raise LabError(f"{first} (and {others} other result{'s' if others > 1 else ''} "
+                       "failed)") from first
 
     def list_workloads(self) -> list[dict[str, Any]]:
         rows = self.backend._ctl().workload_list()
