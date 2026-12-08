@@ -888,3 +888,20 @@ def test_the_snapshot_per_accepted_item_stays_small_with_1000_file_results(
     entry = s._entry(WID)
     size = entry.ledger.write_snapshot(entry.state)
     assert size / len(entry.state.items) < 800, size
+
+
+def test_an_empty_result_committed_after_expiry_is_accepted_at_fence_clear(
+        tmp_path: Path) -> None:
+    """I1: a verified EMPTY result (no files) of a lost attempt is a result like any other --
+    it was once dropped as falsy and the item re-queued."""
+    s, clock, _ = started(tmp_path)
+    a = s.claim(WID, W1, wait_s=0)["item"]
+    clock.advance(GONE_LONG_AGO)
+    s.tick(WID, clock(), [view(W1)])
+    assert it(s, "g1/p0")["history"][0]["outcome"] == "lost"
+    assert commit(tmp_path, a, {}) == {}  # the cut-off worker commits an empty result
+    d = s.tick(WID, clock(), [view(W1, gone=True)])
+    assert d.clear_fences == ["g1/p0"]
+    got = it(s, "g1/p0")
+    assert got["state"] == "succeeded" and got["accepted_attempt"] == 1 and not got["fenced"]
+    assert got["history"][0]["files"] == 0
