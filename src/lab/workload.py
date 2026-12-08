@@ -76,8 +76,9 @@ from lab.experiment import stop_requested as _lab_stop_requested
 IDLE_EXIT_S = 300.0
 #: The exit status of a worker that went a whole lease period without a heartbeat through.
 SELF_FENCE_EXIT_CODE = 70
-#: How long a call is retried before a claim has named the lease period (the controller's).
-DEFAULT_LEASE_TTL_S = 120.0
+#: How long a call is retried before a claim has named the lease period: the controller's own
+#: (P2-R21; pinned to it by a test, since this module cannot import the controller's).
+DEFAULT_LEASE_TTL_S = 300.0
 #: The controller's ceiling on a claim's long-poll.
 CLAIM_WAIT_S = 30.0
 #: A call's own timeout; a claim's (and a complete's, which the controller answers only once it

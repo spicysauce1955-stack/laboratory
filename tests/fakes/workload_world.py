@@ -9,21 +9,22 @@ tick loop that mirrors :func:`lab.openshift.controller.run_forever` but keeps wh
 (:attr:`WorkloadWorld.tick_errors`, :attr:`WorkloadWorld.tick_failures`). Its clock is the real
 one (``datetime.now(UTC)``); the schedule is open all day (``00:00-24:00``, caps ``CPU=0``).
 
-**Timing.** The production lease is 120 s; a world runs on ``lease_ttl_s`` (default 3 s). The
-world does not monkeypatch: it **sets the module attributes** below to their production values
-scaled by ``lease_ttl_s / 120`` -- one clock, scaled -- and :meth:`WorkloadWorld.stop` restores
-them. Both modules matter: :mod:`lab.openshift.workload.service` imports ``LEASE_TTL_S`` and
-``VERIFY_GRACE_S`` *by name* from :mod:`~lab.openshift.workload.decide`, so setting only
-``decide``'s would leave the service's copies (what a claim tells the worker) at 120 s.
+**Timing.** The production lease is 300 s (P2-R21); a world runs on ``lease_ttl_s`` (default
+7.5 s). The world does not monkeypatch: it **sets the module attributes** below to their
+production values scaled by ``lease_ttl_s / 300`` -- one clock, scaled -- and
+:meth:`WorkloadWorld.stop` restores them. Both modules matter: :mod:`lab.openshift.workload.
+service` imports ``LEASE_TTL_S`` and ``VERIFY_GRACE_S`` *by name* from :mod:`~lab.openshift.
+workload.decide`, so setting only ``decide``'s would leave the service's copies (what a claim
+tells the worker) at production values.
 
 ========================================  ==========  ========
 attribute                                 production  default
 ========================================  ==========  ========
-``decide.LEASE_TTL_S``                    120         3
-``decide.RESTART_GRACE_S``                120         3
+``decide.LEASE_TTL_S``                    300         7.5
+``decide.RESTART_GRACE_S``                300         7.5
 ``decide.VERIFY_GRACE_S``                 120         3
 ``decide.CANCEL_RUNNING_AFTER_S``         120         3
-``service.LEASE_TTL_S``                   120         3
+``service.LEASE_TTL_S``                   300         7.5
 ``service.VERIFY_GRACE_S``                120         3
 ``service.HEARTBEAT_S``                   20          0.5
 ``service.CLAIM_WAIT_MAX_S``              30          0.75
@@ -80,8 +81,8 @@ NAMESPACE = "ns1"
 TOKEN = "workload-world-admin-token"
 #: ``delete_job``: SIGTERM, then SIGKILL this long after if the process is still there.
 KILL_AFTER_S = 5.0
-#: The production lease the scaled constants are relative to.
-PRODUCTION_LEASE_S = 120.0
+#: The production lease the scaled constants are relative to (P2-R21).
+PRODUCTION_LEASE_S = 300.0
 
 _SCALED: tuple[tuple[ModuleType, str], ...] = (
     (decide, "LEASE_TTL_S"), (decide, "RESTART_GRACE_S"), (decide, "VERIFY_GRACE_S"),
@@ -417,7 +418,7 @@ class HttpTransport:
 class WorkloadWorld:
     """The controller pod and its cluster, in this process (see the module docstring)."""
 
-    def __init__(self, root: Path, *, lease_ttl_s: float = 3.0, tick_s: float = 0.5,
+    def __init__(self, root: Path, *, lease_ttl_s: float = 7.5, tick_s: float = 0.5,
                  record_grace_s: float | None = None,
                  worker_env: Mapping[str, str] | None = None,
                  entrypoint: Path = FIXTURE) -> None:

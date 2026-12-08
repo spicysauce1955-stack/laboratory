@@ -33,7 +33,12 @@ from lab.openshift.controller import Controller, TickSummary
 from lab.openshift.objects import OcpJobSpec, segment_job, segment_job_name
 from lab.openshift.server import make_server
 from lab.openshift.state import JobExists, VolumeStore
-from lab.openshift.workload.decide import CANCEL_RUNNING_AFTER_S, WorkerView, WorkloadDecision
+from lab.openshift.workload.decide import (
+    CANCEL_RUNNING_AFTER_S,
+    LEASE_TTL_S,
+    WorkerView,
+    WorkloadDecision,
+)
 from lab.openshift.workload.results import result_digest
 from lab.openshift.workload.service import WorkloadError, WorkloadService
 
@@ -48,6 +53,8 @@ STOP_AT = datetime(2026, 12, 8, 7, 50, tzinfo=UTC)
 #: Early in the night window: a full slice ahead.
 NIGHT_OPEN = datetime(2026, 12, 7, 21, 0, tzinfo=UTC)
 WORKER_ENV = ("LAB_WORKLOAD_ID", "LAB_WORKER_ID", "LAB_CONTROLLER_URL", "LAB_WORKER_TOKEN_FILE")
+#: Seconds from the claim (at T0) past a silent lease's TTL and a lost pod's record grace.
+PAST_TTL = LEASE_TTL_S + 80
 
 
 class Clock:
@@ -264,20 +271,20 @@ def test_lost_worker_lease_expires_and_group_freed_after_release(tmp_path: Path)
     r.w.kube.fail_delete(name, 503)
     r.tick(T0 + timedelta(seconds=60))
     assert r.item("g1/p0")["state"] == "running"  # a lease is not expired in 60 s
-    r.tick(T0 + timedelta(seconds=200))  # past the lease TTL and the record's grace
+    r.tick(T0 + timedelta(seconds=PAST_TTL))  # past the lease TTL and the record's grace
     it = r.item("g1/p0")
     assert it["state"] == "queued" and it["fenced"] and it["history"][0]["outcome"] == "lost"
     rec = r.w.store.record(w1)
     assert rec.state == JobState.failed and rec.end_reason == "pod lost: failed"
     assert rec.active_job == name  # its delete got no answer: not released, so not gone
-    r.tick(T0 + timedelta(seconds=230))
+    r.tick(T0 + timedelta(seconds=PAST_TTL + 30))
     assert r.workers() == [w1] and r.item("g1/p0")["fenced"]  # held while its pods may live
     del r.w.kube.delete_errors[name]
-    r.tick(T0 + timedelta(seconds=260))  # the release is confirmed: the worker job is gone
+    r.tick(T0 + timedelta(seconds=PAST_TTL + 60))  # the release is confirmed: the worker job is gone
     assert r.w.store.record(w1).active_job is None and r.workers() == [w1]
-    r.tick(T0 + timedelta(seconds=290))  # the pass sees it gone: the fence clears
+    r.tick(T0 + timedelta(seconds=PAST_TTL + 90))  # the pass sees it gone: the fence clears
     assert not r.item("g1/p0")["fenced"]
-    s = r.tick(T0 + timedelta(seconds=320))
+    s = r.tick(T0 + timedelta(seconds=PAST_TTL + 120))
     [w2] = set(r.workers()) - {w1}
     assert s.started == [w2]
     again = r.svc.claim(WID, w2, wait_s=0)["item"]
@@ -485,14 +492,14 @@ def test_a_fence_holder_with_an_unreadable_spec_at_restart_keeps_its_fence(
     r.w.kube.set_phase(seg(w1), "running")
     r.w.kube.linger(seg(w1))  # a delete leaves its pods running for a while
     assert r.svc.claim(WID, w1, wait_s=0)["item"]["key"] == "g1/p0"
-    r.tick(T0 + timedelta(seconds=200))  # silent past the lease TTL: lost, fenced to w1
+    r.tick(T0 + timedelta(seconds=PAST_TTL))  # silent past the lease TTL: lost, fenced to w1
     assert r.item("g1/p0")["fenced"] and r.w.store.record(w1).state == JobState.running
 
-    x = restart(r, tmp_path, T0 + timedelta(seconds=210), {w1: fails})
+    x = restart(r, tmp_path, T0 + timedelta(seconds=PAST_TTL + 10), {w1: fails})
     token = x.svc.worker_token(WID)
     x.svc.check_worker(WID, token, w1)  # registered before anything is served
     for n in (1, 2):
-        s = x.tick(T0 + timedelta(seconds=210 + 30 * n))
+        s = x.tick(T0 + timedelta(seconds=PAST_TTL + 10 + 30 * n))
         assert [(v.job_id, v.gone) for v in x.views[-1]] == [(w1, False)], n
         assert item_of(x.svc, "g1/p0")["fenced"] and s.started == []
         assert not any("not known whether" in e for e in s.errors)
@@ -581,24 +588,24 @@ def test_a_live_fence_holder_is_stopped_by_its_workload(tmp_path: Path) -> None:
     r.w.kube.set_phase(name, "running")
     r.w.kube.linger(name)  # its pods outlive a delete until dropped
     assert r.svc.claim(WID, w1, wait_s=0)["item"]["key"] == "g1/p0"
-    r.tick(T0 + timedelta(seconds=200))  # no heartbeat past the lease TTL: lost, fenced
+    r.tick(T0 + timedelta(seconds=PAST_TTL))  # no heartbeat past the lease TTL: lost, fenced
     assert r.item("g1/p0")["fenced"] and r.w.store.record(w1).state == JobState.running
     assert r.w.kube.deleted == []
-    s = r.tick(T0 + timedelta(seconds=230))  # the next decision cancels the live fence holder
+    s = r.tick(T0 + timedelta(seconds=PAST_TTL + 30))  # the next decision cancels the live fence holder
     rec = r.w.store.record(w1)
     assert rec.state == JobState.cancelled and rec.end_reason == "worker stopped by its workload"
     assert r.w.kube.deleted == [name] and s.stopped == [w1] and s.finished == [w1]
     assert rec.active_job == name  # its pods linger: not released, so not gone
-    r.tick(T0 + timedelta(seconds=260))
+    r.tick(T0 + timedelta(seconds=PAST_TTL + 60))
     assert r.item("g1/p0")["fenced"] and r.workers() == [w1]
     # its wrapper writes the stopped segment's record, and its pods end
-    record_segment(r.w.store, w1, 1, "paused", started=T0, ended=T0 + timedelta(seconds=270))
+    record_segment(r.w.store, w1, 1, "paused", started=T0, ended=T0 + timedelta(seconds=PAST_TTL + 70))
     r.w.kube.drop_pods(name)
-    r.tick(T0 + timedelta(seconds=290))  # the release is confirmed: the worker job is gone
+    r.tick(T0 + timedelta(seconds=PAST_TTL + 90))  # the release is confirmed: the worker job is gone
     assert r.w.store.record(w1).active_job is None
-    r.tick(T0 + timedelta(seconds=320))  # the pass sees it gone: the fence clears
+    r.tick(T0 + timedelta(seconds=PAST_TTL + 120))  # the pass sees it gone: the fence clears
     assert not r.item("g1/p0")["fenced"]
-    s = r.tick(T0 + timedelta(seconds=350))
+    s = r.tick(T0 + timedelta(seconds=PAST_TTL + 150))
     [w2] = set(r.workers()) - {w1}
     assert s.started == [w2]
     assert r.svc.claim(WID, w2, wait_s=0)["item"]["key"] == "g1/p0"
@@ -643,7 +650,7 @@ def test_a_result_committed_before_the_pod_was_lost_is_accepted_at_expiry(
     r.w.kube.fail_delete(name, 503)  # and its delete gets no answer for a while
     r.tick(T0 + timedelta(seconds=60))  # a lease is not expired in 60 s
     assert r.item("g1/p0")["state"] == "running"
-    r.tick(T0 + timedelta(seconds=200))  # past the lease TTL and the record's grace
+    r.tick(T0 + timedelta(seconds=PAST_TTL))  # past the lease TTL and the record's grace
     it = r.item("g1/p0")
     assert it["state"] == "succeeded" and it["accepted_attempt"] == 1 and it["fenced"]
     assert [(a["n"], a["outcome"]) for a in it["history"]] == [(1, "accepted")]
@@ -651,15 +658,15 @@ def test_a_result_committed_before_the_pod_was_lost_is_accepted_at_expiry(
     rec = r.w.store.record(w1)
     assert rec.state == JobState.failed and rec.end_reason == "pod lost: failed"
     assert rec.active_job == name  # its delete got no answer: not released, so not gone
-    r.tick(T0 + timedelta(seconds=230))
+    r.tick(T0 + timedelta(seconds=PAST_TTL + 30))
     assert r.item("g1/p0")["fenced"] and r.workers() == [w1]  # held while its pods may live
     del r.w.kube.delete_errors[name]
-    r.tick(T0 + timedelta(seconds=260))  # the release is confirmed: the worker job is gone
+    r.tick(T0 + timedelta(seconds=PAST_TTL + 60))  # the release is confirmed: the worker job is gone
     assert r.w.store.record(w1).active_job is None
-    r.tick(T0 + timedelta(seconds=290))  # the pass sees it gone: the fence clears
+    r.tick(T0 + timedelta(seconds=PAST_TTL + 90))  # the pass sees it gone: the fence clears
     it = r.item("g1/p0")
     assert not it["fenced"] and it["state"] == "succeeded" and it["attempts"] == 1
-    s = r.tick(T0 + timedelta(seconds=320))
+    s = r.tick(T0 + timedelta(seconds=PAST_TTL + 120))
     [w2] = set(r.workers()) - {w1}
     assert s.started == [w2]
     assert r.svc.claim(WID, w2, wait_s=0)["item"]["key"] == "g1/p1"  # never g1/p0 again
@@ -864,3 +871,48 @@ def test_waiting_reason_names_a_started_workers_quota_wait(tmp_path: Path) -> No
     r.tick(T0 + timedelta(seconds=60))
     st = r.svc.status(WID)
     assert st["waiting_reason"] == QUOTA_SUMMARY and st["workers"]["running"] == 1
+
+
+# -- P2-R21: a lease outlives a restart; a gone worker's lease expires at once ----------------
+
+
+def _pod_ends_holding_an_item(tmp_path: Path) -> tuple[Rig, str, dict[str, Any]]:
+    """A worker claims g1/p0, then its pod ends without a word (its segment record written);
+    the tick after sees the end and confirms the worker gone."""
+    r = rig(tmp_path, groups={"g1": 2}, max_workers=1)
+    r.tick(T0)
+    [w1] = r.workers()
+    r.w.kube.set_phase(seg(w1), "running")
+    got = r.svc.claim(WID, w1, wait_s=0)["item"]
+    record_segment(r.w.store, w1, 1, "failed", started=T0, entry_started=T0,
+                   ended=T0 + timedelta(seconds=20))
+    r.w.kube.set_phase(seg(w1), "failed")
+    r.tick(T0 + timedelta(seconds=30))
+    rec = r.w.store.record(w1)
+    assert rec.state.value in ("failed", "succeeded") and rec.active_job is None, rec
+    return r, w1, got
+
+
+def test_a_gone_workers_lease_expires_at_the_next_tick_not_after_the_ttl(
+        tmp_path: Path) -> None:
+    r, w1, got = _pod_ends_holding_an_item(tmp_path)
+    r.tick(T0 + timedelta(seconds=60))  # far inside the 300 s lease
+    it = r.item("g1/p0")
+    assert it["history"][0]["outcome"] == "lost" and it["state"] == "queued"
+    r.tick(T0 + timedelta(seconds=90))  # the worker is gone: its fence clears
+    assert not r.item("g1/p0")["fenced"]
+
+
+def test_a_gone_workers_lease_expires_at_the_first_tick_after_a_restart(
+        tmp_path: Path) -> None:
+    """The restart grace waits for heartbeats -- a gone worker sends none. Its lease must not
+    hold the item for the whole grace: the first pass after the restart expires it."""
+    r, w1, got = _pod_ends_holding_an_item(tmp_path)
+    at = T0 + timedelta(seconds=60)
+    new = restart(r, tmp_path, at, {})
+    new.tick(at)
+    it = item_of(new.svc, "g1/p0")
+    assert it["history"][0]["outcome"] == "lost" and it["state"] == "queued", it
+    assert any(v.job_id == w1 and v.gone for v in new.views[0])
+    new.tick(at + timedelta(seconds=30))
+    assert not item_of(new.svc, "g1/p0")["fenced"]

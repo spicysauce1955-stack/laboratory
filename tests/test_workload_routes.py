@@ -21,6 +21,7 @@ from lab.openshift import server as server_mod
 from lab.openshift.server import make_server
 from lab.openshift.state import VolumeStore
 from lab.openshift.workload import routes
+from lab.openshift.workload.decide import LEASE_TTL_S
 from lab.openshift.workload.service import WorkloadError, WorkloadService
 
 
@@ -273,7 +274,7 @@ def test_a_worker_round_trip_over_http(tmp_path: Path) -> None:
         a = post("claim", wait_s=0, max_items=1).json()["item"]
         lease = a["lease_id"]
         assert post("heartbeat", lease_id=lease).json() == {"action": "continue",
-                                                             "lease_ttl_s": 120.0}
+                                                             "lease_ttl_s": LEASE_TTL_S}
         assert post("checkpoint", lease_id=lease).json() == {"has_checkpoint": True}
         assert post("release", lease_id=lease, checkpointed=True,
                     reason="window closing").json()["state"] == "queued"

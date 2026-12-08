@@ -44,7 +44,7 @@ commands exist as MCP tools for agents: `workload_create`, `workload_append`, `w
 | **item** | One piece of work: one group with one parameter set. Its key is `<group>/<param>`, for example `g00017/p2`. This is what is tracked, retried and returned. |
 | **attempt** | One try at an item. An item may take several. At most one attempt's result is accepted. |
 | **worker** | A job on the cluster that runs your command. It asks the lab for an item, works on it, hands back the result, and asks for the next. |
-| **lease** | A worker's hold on the item it is working on. The worker renews it every 20 seconds while it works. If the lab hears nothing for 120 seconds, the lease runs out and the item can go to another worker (once the old worker's job is gone). |
+| **lease** | A worker's hold on the item it is working on. The worker renews it every 20 seconds while it works. If the lab hears nothing for 300 seconds (5 minutes), the lease runs out and the item can go to another worker (once the old worker's job is gone). If the worker's job is gone, its lease runs out at once. |
 
 ## 1. Write the worker
 
@@ -90,8 +90,8 @@ What happens when things go wrong inside the loop:
   loop moves on to the next item. The item is tried again, up to `--max-attempts` (default 3).
   After that it is `failed`, with the reason of every attempt kept.
 - **Ending the block without `complete()` or `release()`** fails the item too.
-- **A worker that loses contact with the lab** keeps retrying for two minutes, then stops itself
-  (exit code 70). This makes sure no two jobs of one group ever run at once.
+- **A worker that loses contact with the lab** keeps retrying for five minutes (one lease
+  period), then stops itself (exit code 70). This makes sure no two jobs of one group ever run at once.
 
 The loop ends by itself when the workload is paused, cancelled or finished, when the window is
 about to close, or after 5 minutes with nothing to do (`LAB_WORKLOAD_IDLE_S` changes that). The
@@ -377,14 +377,16 @@ Workers are ordinary OpenShift jobs to the lab, so everything in the
 | An append or a pause refused because the controller is older | The controller must be at least as new as your lab, within the same major version. Run `lab openshift setup` to upgrade it (it serves the whole namespace). |
 | `results --to` exits 1, a file (or `result.json`) "does not match its accepted sha256" | The download was damaged, or the file on the volume changed after it was accepted. Run it again; if it repeats, look at the file on the volume. |
 | A lost answer to append, pause, retry... | Run the same command again. All of them are safe to repeat. |
-| The controller restarted | Nothing is lost. Workers retry through the gap. No item is taken from a worker for 2 minutes after the restart. |
+| The controller restarted | Nothing is lost if it is back within 5 minutes: workers retry through the gap, and no item is taken from a worker for 5 minutes after the restart. A longer outage ends the workers (each stops itself after 5 minutes without contact); their items run again, from their last checkpoint, and a result saved before that is still accepted. |
 
 ## 12. Limits
 
-- **After a controller restart, no lease expires for 120 seconds.** The controller could not hear
-  workers while it was down, so it gives them a full lease period to check in again.
-- **A worker heartbeats every 20 seconds; a lease runs out after 120 seconds of silence.** Then
-  the item can be given to another worker (only once the old worker job is gone).
+- **After a controller restart, no lease expires for 300 seconds.** The controller could not hear
+  workers while it was down, so it gives them a full lease period to check in again. A worker
+  rides out a controller outage of up to 5 minutes; a longer one ends it (see section 11).
+- **A worker heartbeats every 20 seconds; a lease runs out after 300 seconds of silence**, or at
+  once when the worker's job is gone. Then the item can be given to another worker (only once
+  the old worker job is gone).
 - **One item per worker at a time.**
 - **A result holds at most 10,000 files, and the list of their names must fit in 4 MiB.** Pack
   bulky outputs into one file, or write them to the group folder. The limit holds however the

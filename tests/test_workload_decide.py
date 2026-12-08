@@ -5,7 +5,14 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 from typing import Any
 
-from lab.openshift.workload.decide import LeaseView, WorkerView, WorkloadDecision, decide_workload
+from lab.openshift.workload.decide import (
+    LEASE_TTL_S,
+    RESTART_GRACE_S,
+    LeaseView,
+    WorkerView,
+    WorkloadDecision,
+    decide_workload,
+)
 from lab.openshift.workload.model import (
     AppendRequest,
     Event,
@@ -107,21 +114,52 @@ def test_cancelled_workload_stops_started_workers_after_grace() -> None:
     ws = [worker("B", started=True), worker("A", started=False)]
     assert decide(st, workers=ws).cancel_workers == ["A"]
     st2 = state({"a": 1})
-    ev(st2, "cancelled", at=NOW - timedelta(seconds=121))
+    ev(st2, "cancelled", at=NOW - timedelta(seconds=121))  # CANCEL_RUNNING_AFTER_S: 120
     assert sorted(decide(st2, workers=ws).cancel_workers) == ["A", "B"]
 
 
 def test_no_expiry_during_restart_grace() -> None:
     st = state({"a": 1})
     ev(st, "claimed", key="a/p0", worker_id="j1", lease_id="L1")
-    ls = [lease("a/p0", "L1", seen_s=500)]
-    assert decide(st, leases=ls, started_at=NOW - timedelta(seconds=60)).expire == []
-    assert decide(st, leases=ls, started_at=NOW - timedelta(seconds=200)).expire == ["L1"]
+    ls = [lease("a/p0", "L1", seen_s=LEASE_TTL_S + 500)]
+    inside = NOW - timedelta(seconds=RESTART_GRACE_S - 1)
+    assert decide(st, leases=ls, started_at=inside).expire == []
+    after = NOW - timedelta(seconds=RESTART_GRACE_S)
+    assert decide(st, leases=ls, started_at=after).expire == ["L1"]
 
 
 def test_fresh_lease_is_not_expired() -> None:
     st = state({"a": 1})
-    assert decide(st, leases=[lease(seen_s=119)]).expire == []
+    assert decide(st, leases=[lease(seen_s=LEASE_TTL_S - 1)]).expire == []
+    assert decide(st, leases=[lease(seen_s=LEASE_TTL_S + 1)]).expire == ["L1"]
+
+
+def test_the_lease_outlives_a_five_minute_controller_restart() -> None:
+    """P2-R21: a controller restart longer than two minutes must not end every worker -- the
+    lease and the restart grace are 300 s (the heartbeat stays 20 s)."""
+    from lab.openshift.workload import service
+
+    assert LEASE_TTL_S == RESTART_GRACE_S == 300.0 and service.HEARTBEAT_S == 20.0
+    st = state({"a": 1})
+    ev(st, "claimed", key="a/p0", worker_id="j1", lease_id="L1")
+    assert decide(st, workers=[worker("j1")], leases=[lease(seen_s=240)]).expire == []
+
+
+def test_a_lease_whose_worker_is_confirmed_gone_expires_at_once() -> None:
+    """P2-R21: recovery from a lost pod stays fast -- its lease expires as soon as its worker
+    job is confirmed gone, inside the TTL and the restart grace alike; terminal but not gone
+    (its pod may still run) waits out the TTL. A completed lease is never expired."""
+    st = state({"a": 1, "b": 1})
+    ev(st, "claimed", key="a/p0", worker_id="j1", lease_id="L1")
+    ev(st, "claimed", key="b/p0", worker_id="j2", lease_id="L2")
+    ls = [lease("a/p0", "L1", "j1", seen_s=5), lease("b/p0", "L2", "j2", seen_s=5)]
+    gone = [worker("j1", terminal=True, gone=True), worker("j2", terminal=True)]
+    assert decide(st, workers=gone, leases=ls).expire == ["L1"]
+    restarting = NOW - timedelta(seconds=1)
+    assert decide(st, workers=gone, leases=ls, started_at=restarting).expire == ["L1"]
+    done = [lease("a/p0", "L1", "j1", seen_s=5, claimed_s=5)]
+    d = decide(st, workers=gone, leases=done)
+    assert d.expire == [] and d.verify == ["L1"]
 
 
 def test_completion_claimed_is_verified_not_expired() -> None:

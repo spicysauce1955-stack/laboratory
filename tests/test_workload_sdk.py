@@ -269,6 +269,14 @@ def test_sdk_imports_only_stdlib_and_experiment() -> None:
     assert bad == set()
 
 
+def test_the_sdks_lease_before_a_claim_is_the_controllers() -> None:
+    """P2-R21: before a claim names the lease, the SDK retries for the controller's own lease
+    (it cannot import the controller's modules, so the number is pinned here instead)."""
+    from lab.openshift.workload import decide
+
+    assert wl.DEFAULT_LEASE_TTL_S == decide.LEASE_TTL_S == service_mod.LEASE_TTL_S == 300.0
+
+
 def _stage(adir: Path) -> None:
     s = adir / "staging"
     (s / "sub" / "deeper").mkdir(parents=True)

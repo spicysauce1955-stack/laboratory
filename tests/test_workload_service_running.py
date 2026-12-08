@@ -125,7 +125,7 @@ def test_claim_is_group_exclusive_and_limit_bound(tmp_path: Path) -> None:
     rel = f"workloads/{WID}/items/{item_dir_name('g1/p0')}"
     assert ia == {
         "key": "g1/p0", "group": "g1", "param_id": "p0", "params": {"k": "p0"}, "attempt": 1,
-        "lease_id": ia["lease_id"], "lease_ttl_s": 120.0, "heartbeat_s": 20.0,
+        "lease_id": ia["lease_id"], "lease_ttl_s": LEASE_TTL_S, "heartbeat_s": 20.0,
         "group_dir": f"workloads/{WID}/groups/{item_dir_name('g1')}",
         "checkpoint_dir": f"{rel}/checkpoint", "has_checkpoint": False,
         "attempt_dir": f"{rel}/attempts/1"}
@@ -247,7 +247,8 @@ def test_heartbeat_is_in_memory_keeps_the_lease_and_says_stop_when_paused(
     a = s.claim(WID, W1, wait_s=0)["item"]
     size = ledger_size(tmp_path)
     clock.advance(RESTART_GRACE_S)
-    assert s.heartbeat(WID, W1, a["lease_id"]) == {"action": "continue", "lease_ttl_s": 120.0}
+    assert s.heartbeat(WID, W1, a["lease_id"]) == {"action": "continue",
+                                                   "lease_ttl_s": LEASE_TTL_S}
     assert ledger_size(tmp_path) == size
     clock.advance(LEASE_TTL_S - 10)  # long after the claim, but not after the heartbeat
     assert s.tick(WID, clock(), [view(W1)]).expire == []
@@ -634,12 +635,12 @@ def test_restart_keeps_leases_and_grace(tmp_path: Path) -> None:
     s2 = WorkloadService(tmp_path, now=clock)  # started_at: now
     s2.load_all()
     assert s2.started_at == clock()
-    clock.advance(60)
+    clock.advance(RESTART_GRACE_S / 2)
     assert s2.tick(WID, clock(), [view(W1), view(W2)]).expire == []
     assert it(s2, "g1/p0")["state"] == "running"
-    clock.advance(40)
+    clock.advance(RESTART_GRACE_S / 2 - 20)
     assert s2.heartbeat(WID, W2, alive["lease_id"])["action"] == "continue"
-    clock.advance(30)  # 130 s after the restart
+    clock.advance(30)  # the restart grace is over; W2 heartbeated inside it, W1 never did
     assert s2.tick(WID, clock(), [view(W1), view(W2)]).expire == [silent["lease_id"]]
     assert it(s2, "g1/p0")["state"] == "queued" and it(s2, "g2/p0")["state"] == "running"
 

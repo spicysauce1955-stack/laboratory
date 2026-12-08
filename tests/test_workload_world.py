@@ -284,10 +284,10 @@ def test_stop_reaps_a_worker_that_is_still_running(tmp_path: Path) -> None:
                 service.HEARTBEAT_S, service.CLAIM_WAIT_MAX_S, controller.RECORD_GRACE_S)
 
     before = constants()
-    assert before == (120.0, 120.0, 120.0, 20.0, 30.0, 120.0)
+    assert before == (300.0, 300.0, 300.0, 20.0, 30.0, 120.0)  # P2-R21: a 300 s lease
     w = WorkloadWorld(tmp_path / "lab-data", worker_env={"LAB_FIXTURE_ITEM_SLEEP_S": "30"})
     try:
-        assert constants() == (3.0, 3.0, 3.0, 0.5, 0.75, 3.0)
+        assert constants() == (7.5, 7.5, 7.5, 0.5, 0.75, 3.0)
         w.start()
         cl, wid = _create(w, ["g0000"], max_workers=1)
         deadline = time.monotonic() + BUDGET_S

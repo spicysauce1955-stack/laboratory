@@ -274,6 +274,23 @@ class WorkloadService:
                         return wid
         return None
 
+    def lease_holders(self) -> dict[str, set[str]]:
+        """Per loaded workload, the workers holding an open lease (at most its limit each): the
+        index of open leases, never a scan of the items."""
+        out: dict[str, set[str]] = {}
+        for wid in self.loaded():
+            try:
+                entry = self._entry(wid)
+            except WorkloadError:
+                continue
+            with entry.lock:
+                for lease, key in entry.leases.items():
+                    it = entry.state.items.get(key)
+                    att = _open_attempt(it) if it is not None and it.lease_id == lease else None
+                    if att is not None:
+                        out.setdefault(wid, set()).add(att.worker_id)
+        return out
+
     def bundle_path(self, wid: str) -> Path:
         """``workloads/<wid>/code.tar.gz``: the code every worker job of ``wid`` runs."""
         model.check_workload_id(wid)

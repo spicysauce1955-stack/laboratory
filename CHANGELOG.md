@@ -27,6 +27,12 @@ with a **BREAKING** entry and an upgrade note.
     `GET /v1/workloads/<wid>/files/items/<item>/attempts/<n>/committed/<name>` -- only when `n`
     is the item's accepted attempt and the resolved file stays inside that `committed/`; any
     other path is the same 404.
+  - **A lease lasts 300 s, and so does the grace after a controller restart** (was 120 s):
+    a controller outage of up to 5 minutes no longer ends every worker. The SDK retries for the
+    same 300 s before a claim names the lease. A lease whose worker job is confirmed gone
+    expires at the next tick instead (through the normal expiry: a committed result is still
+    accepted), so recovery from a lost pod stays fast -- including in the first tick after a
+    restart.
   - **`resume` clears `blocked` whether or not the workload was paused** (it still answers
     `already: true` when it was not): pausing first to get that would stop running workers.
   - **The commands that change a workload check the controller's version** (`create`,

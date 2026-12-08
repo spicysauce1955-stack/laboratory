@@ -695,6 +695,7 @@ class Controller:
         now = _utcnow()
         for jid in self.store.job_ids():
             self._classify(jid, loaded, now, None)
+        holders = svc.lease_holders()
         counts: dict[str, WorkerCounts] = {}
         for jid, (wid, _) in sorted(self._worker_jobs.items()):
             try:
@@ -705,7 +706,10 @@ class Controller:
                 started, terminal, gone = True, False, False
             if terminal:
                 svc.forget_worker(wid, jid)
-            if gone:
+            # A gone worker that still holds an open lease stays for the first pass, which
+            # sees it gone -- its lease expires at once (P2-R21), not after the restart grace
+            # -- and then drops it.
+            if gone and jid not in holders.get(wid, ()):
                 del self._worker_jobs[jid]
             elif not terminal:
                 self._live_seen.add(jid)  # an end from here on is judged (P2-R16)

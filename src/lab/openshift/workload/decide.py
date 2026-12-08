@@ -19,8 +19,11 @@ from lab.openshift.workload.model import (
     effective_phase,
 )
 
-LEASE_TTL_S = 120.0
-RESTART_GRACE_S = 120.0
+#: P2-R21: a lease outlives a controller restart of up to five minutes (the heartbeat stays
+#: 20 s). Recovery from a lost pod does not wait for it: a lease whose worker job is confirmed
+#: gone expires at once.
+LEASE_TTL_S = 300.0
+RESTART_GRACE_S = 300.0
 VERIFY_GRACE_S = 120.0
 CANCEL_RUNNING_AFTER_S = 120.0
 
@@ -88,15 +91,20 @@ def decide_workload(state: WorkloadState, now: datetime, *, workers: list[Worker
     verify: list[str] = []
     fail_unverified: list[str] = []
     may_expire = (now - started_at).total_seconds() >= RESTART_GRACE_S
+    by_id = {w.job_id: w for w in workers}
     for lv in leases:
+        holder = by_id.get(lv.worker_id)
         if lv.completion_claimed_at is not None:
             verify.append(lv.lease_id)
             if (now - lv.completion_claimed_at).total_seconds() > VERIFY_GRACE_S:
                 fail_unverified.append(lv.lease_id)
+        elif holder is not None and holder.gone:
+            # P2-R21: no heartbeat can come from a worker confirmed gone -- not even one the
+            # restart grace waits for -- so its lease goes through the expiry at once
+            expire.append(lv.lease_id)
         elif may_expire and (now - lv.last_seen).total_seconds() > LEASE_TTL_S:
             expire.append(lv.lease_id)
 
-    by_id = {w.job_id: w for w in workers}
     clear = [it.key for it in state.items.values()
              if it.fence_worker is not None
              and (it.fence_worker not in by_id or by_id[it.fence_worker].gone)]
@@ -113,5 +121,6 @@ def decide_workload(state: WorkloadState, now: datetime, *, workers: list[Worker
             waiting = "worker_limit"
 
     return WorkloadDecision(
-        start_workers=max(0, min(spec.max_workers - len(live), target - len(serving))), cancel_workers=cancel, expire=expire,
-        verify=verify, fail_unverified=fail_unverified, clear_fences=clear, waiting=waiting)
+        start_workers=max(0, min(spec.max_workers - len(live), target - len(serving))),
+        cancel_workers=cancel, expire=expire, verify=verify, fail_unverified=fail_unverified,
+        clear_fences=clear, waiting=waiting)
