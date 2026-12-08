@@ -8,6 +8,9 @@ reading the folder is the point, it is how a real application uses it.
 Faults are applied on ``item.attempt == 1`` only:
     {"k": K, "fault": "die_mid"}           exit the process mid-computation (``os._exit(9)``)
     {"k": K, "fault": "die_after_commit"}  ``item.commit()``, then ``os._exit(9)`` before ``ack``
+    {"k": K, "hold_s": S}                  sleep ``S`` seconds mid-item, holding the lease (the
+                                           SDK heartbeats meanwhile): a live pod kill's target,
+                                           so the kill always lands while an item is running
 The expected value is ``sum(x * K)`` either way.
 
 Env: ``LAB_FIXTURE_ITEM_SLEEP_S`` (float, default 0) is slept per item to keep work in flight.
@@ -53,12 +56,15 @@ def process(item: Any) -> None:
     params: dict[str, Any] = item.params
     k = int(params["k"])
     fault = params.get("fault") if item.attempt == 1 else None
+    hold_s = float(params.get("hold_s") or 0) if item.attempt == 1 else 0.0
     sleep_s = float(os.environ.get("LAB_FIXTURE_ITEM_SLEEP_S", "0") or 0)
 
     data_path = ensure_group_data(item.group, item.group_dir)
     recs: list[int] = json.loads(data_path.read_text())
     if sleep_s > 0:
         time.sleep(sleep_s)
+    if hold_s > 0:
+        time.sleep(hold_s)
     if fault == "die_mid":
         os._exit(9)
     result = value_from(recs, k)

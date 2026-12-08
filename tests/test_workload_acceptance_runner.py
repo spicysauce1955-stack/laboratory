@@ -108,6 +108,8 @@ def test_every_wait_the_runner_sends_is_one_the_cli_accepts() -> None:
 
 WID = "w-20261208-000000-abcdef"
 T0 = datetime(2026, 12, 8, 3, 0, 0, tzinfo=UTC)
+#: A kill target's key at the default 2,000 groups (its own group, param p5).
+KT = "g2110/p5"
 
 
 def _ev(seq: int, kind: str, s: float, **data: Any) -> dict[str, Any]:
@@ -117,18 +119,19 @@ def _ev(seq: int, kind: str, s: float, **data: Any) -> dict[str, Any]:
 
 def _ledger(*, commit_kept: bool = True, extra: list[dict[str, Any]] | None = None
             ) -> list[dict[str, Any]]:
-    """A ledger with the two planned faults and one killed worker ``wk`` (lost g0005/p1)."""
+    """A ledger with the two planned faults and one killed worker ``wk`` (lost its kill
+    target, KT)."""
     evs = [
         _ev(1, "claimed", 1, key="g0300/p3m", lease_id="L1", worker_id="wm"),
         _ev(2, "claimed", 2, key="g0301/p3c", lease_id="L2", worker_id="wc"),
-        _ev(3, "claimed", 3, key="g0005/p1", lease_id="L3", worker_id="wk"),
+        _ev(3, "claimed", 3, key=KT, lease_id="L3", worker_id="wk"),
         _ev(4, "lease_expired", 13, key="g0300/p3m", lease_id="L1", worker_id="wm"),
-        _ev(5, "lease_expired", 14, key="g0005/p1", lease_id="L3", worker_id="wk"),
+        _ev(5, "lease_expired", 14, key=KT, lease_id="L3", worker_id="wk"),
         (_ev(6, "accepted", 15, key="g0301/p3c", lease_id="L2", fence_worker="wc")
          if commit_kept else _ev(6, "lease_expired", 15, key="g0301/p3c", lease_id="L2",
                                  worker_id="wc")),
-        _ev(7, "claimed", 20, key="g0005/p1", lease_id="L4", worker_id="wn"),
-        _ev(8, "accepted", 22, key="g0005/p1", lease_id="L4"),
+        _ev(7, "claimed", 20, key=KT, lease_id="L4", worker_id="wn"),
+        _ev(8, "accepted", 22, key=KT, lease_id="L4"),
     ]
     return evs + (extra or [])
 
@@ -182,12 +185,50 @@ def _running(*rows: tuple[str, str]) -> dict[str, Any]:
                       for k, w in rows], "total": len(rows)}
 
 
-def test_a_kill_counts_only_the_pods_kubectl_says_it_deleted(tmp_path: Path) -> None:
-    """I3: ``kubectl delete -l`` exits 0 when its selector matches nothing, so the exit code
-    proves no kill. A worker whose pod was already gone is not counted and the next running
-    item is tried; a planned fault's worker is never chosen (the fault is its to end)."""
-    cx = FakeCx(tmp_path, {("workload", "items"): (0, _running(
-        ("g0300/p3m", "w-fault"), ("g0001/p1", "w-gone"), ("g0002/p1", "w-live")))})
+def _running_n(*rows: tuple[str, str, int]) -> dict[str, Any]:
+    return {"items": [{"key": k, "history": [{"n": n, "worker_id": w, "outcome": None}]}
+                      for k, w, n in rows], "total": len(rows)}
+
+
+def test_the_kill_targets_come_first_and_hold_their_lease() -> None:
+    """Live run 3's kill cost no lease: its item (0.002 s of work) was done before the delete
+    landed. So each kill has a target of its own -- an item whose attempt 1 holds its lease
+    HOLD_S (the fixture's ``hold_s``), on a group of its own, appended right after ``create``
+    so it is the first item claimed -- and the kill can only land mid-item."""
+    mod = _runner()
+    reqs = mod.requests(2000, 2)
+    kt = reqs["kill-targets"]
+    assert kt["params"] == [{"id": "p5", "values": {"k": 5, "hold_s": mod.HOLD_S}}]
+    assert mod.kill_targets(2000, 2) == ["g2110/p5", "g2111/p5"]
+    assert [f"{it['group']}/p5" for it in kt["items"]] == mod.kill_targets(2000, 2)
+    others = {it["group"] for rid, r in reqs.items() if rid != "kill-targets"
+              for it in r["items"]}
+    assert not others & {it["group"] for it in kt["items"]}  # groups of their own
+    assert mod.HOLD_S >= 300  # far past the minute between its claim and the kill
+    want = mod.expected(2000, 2)
+    assert want[KT] == mod.oracle.expected_value("g2110", 5)
+    assert "kill-targets" not in mod.requests(2000, 0) and KT not in mod.expected(2000, 0)
+    src = SCRIPT.read_text()
+    assert src.index('"kill-targets", reqs["kill-targets"]') < src.index('"load-1", reqs["load-1"]')
+
+
+def test_a_kill_is_aimed_at_a_target_confirmed_running_and_counted_from_kubectl(
+        tmp_path: Path) -> None:
+    """I3: only a kill target's worker is killed (never a fault's, never an ordinary item's,
+    whose 0.002 s of work ends before a delete lands); the target is confirmed still running
+    at attempt 1 by a fresh read right before the delete; and ``kubectl delete -l`` exits 0
+    when its selector matches nothing, so only a pod kubectl names as deleted counts."""
+    rows = [("g0300/p3m", "w-fault", 1), ("g0002/p1", "w-other", 1),
+            ("g2111/p5", "w-again", 2), ("g2112/p5", "w-ended", 1), (KT, "w-gone", 1),
+            ("g2113/p5", "w-live", 1)]
+    reads = [0]
+
+    def items(argv: tuple[str, ...]) -> tuple[int, dict[str, Any]]:
+        reads[0] += 1
+        live = rows if reads[0] == 1 else [r for r in rows if r[1] != "w-ended"]
+        return 0, _running_n(*live)
+
+    cx = FakeCx(tmp_path, {("workload", "items"): items})
     st = cx.mod.st
 
     def delete(args: tuple[str, ...]) -> Any:
@@ -197,12 +238,16 @@ def test_a_kill_counts_only_the_pods_kubectl_says_it_deleted(tmp_path: Path) -> 
         return st.Result(0, "", "No resources found\n")
 
     cx.kubectl_answer = delete
-    killed = cx.mod.kill_workers(cx, WID, 1)
+    targets = {KT, "g2111/p5", "g2112/p5", "g2113/p5"}
+    killed = cx.mod.kill_workers(cx, WID, 1, targets)
     assert [k["worker"] for k in killed] == ["w-live"]
-    assert killed[0]["key"] == "g0002/p1" and killed[0]["pods_deleted"] == 1
+    assert killed[0]["key"] == "g2113/p5" and killed[0]["pods_deleted"] == 1
     assert killed[0]["at"] == cx.cluster_now().isoformat()
     deleted = [a[a.index("-l") + 1] for a in cx.kubectl_calls]
-    assert deleted == ["lab-job-id=w-gone", "lab-job-id=w-live"]  # never the fault's worker
+    # never a fault's or an ordinary item's worker, never a re-run (it does not hold), never
+    # one the confirming read no longer shows running
+    assert deleted == ["lab-job-id=w-gone", "lab-job-id=w-live"]
+    assert reads[0] >= 3  # every delete was preceded by its own confirming read
     assert cx.mod.deleted_pods("pod \"a\" force deleted\npod/b\nNo resources found\n") == [
         "a", "b"]
 
@@ -211,13 +256,16 @@ def test_the_planned_losses_are_judged_on_the_ledger() -> None:
     """I3: each killed worker lost a lease, each fault lost its own the planned way (die_mid
     expired, die_after_commit accepted at expiry), and nothing else was lost."""
     mod = _runner()
-    killed = [{"worker": "wk", "key": "g0005/p1"}]
+    killed = [{"worker": "wk", "key": KT}]
     ok = mod.lease_losses_as_planned(_ledger(), killed)
     assert ok["pass"], ok
-    missed = mod.lease_losses_as_planned(_ledger(), [{"worker": "wx", "key": "g0005/p1"}])
+    missed = mod.lease_losses_as_planned(_ledger(), [{"worker": "wx", "key": KT}])
     assert not missed["pass"]  # the kill cost nothing, and wk's loss is unplanned
     assert missed["measured"]["kills_that_cost_no_lease"] == ["wx"]
-    assert missed["measured"]["unplanned"] == ["lease_expired g0005/p1@wk"]
+    assert missed["measured"]["unplanned"] == [f"lease_expired {KT}@wk"]
+    other = mod.lease_losses_as_planned(_ledger(), [{"worker": "wk", "key": "g2111/p5"}])
+    assert not other["pass"]  # wk lost an item, but not the target the kill was aimed at
+    assert other["measured"]["kills"] == {"wk": [f"lease_expired {KT}"]}
     stray = mod.lease_losses_as_planned(_ledger(extra=[
         _ev(9, "claimed", 30, key="g0009/p1", lease_id="L9", worker_id="wz"),
         _ev(10, "lease_expired", 40, key="g0009/p1", lease_id="L9", worker_id="wz")]), killed)
@@ -240,13 +288,66 @@ def test_die_after_commit_kept_needs_one_attempt_accepted_once() -> None:
     assert not mod.die_after_commit_kept({}, _ledger())["pass"]
 
 
+def test_a_killed_target_is_run_again_and_accepted_once() -> None:
+    """The kill's item recovered: succeeded, from a re-run (its lease expired) -- or, had it
+    committed, accepted at expiry -- and accepted once."""
+    mod = _runner()
+    killed = [{"worker": "wk", "key": KT}]
+    audit = SimpleNamespace(accepted={KT: 2})
+    rerun = {KT: {"state": "succeeded", "accepted_attempt": 2, "attempts": 2}}
+    assert mod.kill_targets_recovered(rerun, _ledger(), killed, audit)["pass"]
+    failed = {KT: {"state": "failed", "accepted_attempt": None, "attempts": 3}}
+    assert not mod.kill_targets_recovered(failed, _ledger(), killed, audit)["pass"]
+    first = {KT: {"state": "succeeded", "accepted_attempt": 1, "attempts": 1}}
+    # it expired, yet attempt 1 was accepted: the result of a lost lease was taken
+    assert not mod.kill_targets_recovered(first, _ledger(), killed,
+                                          SimpleNamespace(accepted={KT: 1}))["pass"]
+    twice = _ledger(extra=[_ev(9, "accepted", 30, key=KT, lease_id="L4")])
+    assert not mod.kill_targets_recovered(rerun, twice, killed, audit)["pass"]
+
+
+def test_more_kills_than_workers_is_refused() -> None:
+    """Every kill target holds a worker until it is killed: more targets than workers and
+    the last could only be claimed after a kill."""
+    mod = _runner()
+    with pytest.raises(SystemExit):
+        mod.parse_args(["--context", "c", "--out", "o", "--max-workers", "2",
+                        "--kill-pods", "3"])
+    assert mod.parse_args(["--context", "c", "--out", "o", "--max-workers", "2",
+                           "--kill-pods", "2"]).kill_pods == 2
+
+
+def test_a_failed_lab_call_says_its_error_not_a_brace(tmp_path: Path,
+                                                     monkeypatch: pytest.MonkeyPatch) -> None:
+    """Run 3: the cancel of a finished workload (409) printed ``}`` -- the last line of the
+    CLI's pretty-printed ``{"error": ...}``. The error's own text is what is said."""
+    body = {"error": "workload w-20261208-000000-abcdef is finished: nothing to cancel"}
+    said: list[str] = []
+    cx = FakeCx(tmp_path, {("workload", "cancel"): (1, body),
+                           ("workload", "status"): (1, body)})
+    monkeypatch.setattr(cx.mod.st, "say", said.append)
+    pretty = json.dumps(body, indent=2)
+    real = cx.lab
+
+    def lab(*argv: str, timeout: float = 600.0) -> tuple[Any, Any]:
+        r, d = real(*argv, timeout=timeout)
+        return cx.mod.st.Result(r.rc, pretty + "\n", ""), d
+
+    cx.lab = lab  # type: ignore[method-assign]
+    cx.mod.cancel_workload(cx, WID)
+    assert any("is finished: nothing to cancel" in x for x in said), said
+    assert not any(x.rstrip().endswith(": }") for x in said), said
+    with pytest.raises(cx.mod.st.ClusterError, match="is finished: nothing to cancel"):
+        cx.mod.wl(cx, "status", WID)
+
+
 def test_recovery_is_measured_from_the_kill() -> None:
     """M6: the spec asks for kill -> next claim -> acceptance; the runner knows when it
     killed (cluster clock), so recovery counts from there, not from the lost attempt's claim."""
     mod = _runner()
-    killed = [{"worker": "wk", "key": "g0005/p1", "at": (T0 + timedelta(seconds=10)).isoformat()}]
+    killed = [{"worker": "wk", "key": KT, "at": (T0 + timedelta(seconds=10)).isoformat()}]
     rec = mod.kill_recoveries(_ledger(), killed)
-    assert rec == [{"what": "worker pod force-deleted", "key": "g0005/p1", "worker": "wk",
+    assert rec == [{"what": "worker pod force-deleted", "key": KT, "worker": "wk",
                     "how": "its lease expired and the item was run again",
                     "retried_after_s": 10.0, "recovered_after_s": 12.0}]
 
@@ -470,9 +571,10 @@ class WorldOps:
     """The runner's process seam (``Ctx.run``) answered by a :class:`WorkloadWorld`: ``uv run
     lab workload ...`` runs the real CLI in-process, its backend's client bound to the world (a
     fresh library per call, as a fresh process); kubectl's exec reads the world's volume, its
-    listing renders the world's Jobs and pods, and a pod delete kills that worker -- frozen
-    first and killed only while it holds a lease, as the in-process test's kill. Anything else
-    the runner tries to run fails the test."""
+    listing renders the world's Jobs and pods, and a pod delete kills that worker at once, as
+    kubectl does -- whatever it is doing: only the runner's aim (a kill target, confirmed
+    running) can make the kill land mid-item. Anything else the runner tries to run fails the
+    test."""
 
     def __init__(self, mod: ModuleType, world: Any, project: Path,
                  monkeypatch: pytest.MonkeyPatch) -> None:
@@ -610,27 +712,16 @@ class WorldOps:
                         for p in kube.pods.get(name, [])]
         return out
 
-    def _holds_lease(self, w: str) -> bool:
-        assert self.wid is not None
-        page = self.world.client().workload_items(self.wid, states=["running"], limit=500)
-        return any((it.get("history") or [{}])[-1].get("worker_id") == w
-                   and (it.get("history") or [{}])[-1].get("outcome") is None
-                   for it in page.get("items", []))
-
     def kill(self, w: str) -> Any:
+        """``kubectl delete pod -l lab-job-id=W --force``: the worker's pod goes at once, or
+        "No resources found" (exit 0) when it has none."""
         kube, Result = self.world.kube, self.st.Result
         names = [x.name for x in kube.live_workers() if x.job_id == w]
-        deadline = time.monotonic() + 5
-        while names and time.monotonic() < deadline and kube.freeze_worker(w):
-            time.sleep(0.3)  # what it had on the wire settles
-            if self._holds_lease(w):
-                kube.kill_worker(w)
-                return Result(0, "".join(f"pod/{n}-x7k2p\n" for n in names),
-                              "Warning: Immediate deletion does not wait for confirmation\n")
-            kube.thaw_worker(w)
-            time.sleep(0.01)
-        kube.thaw_worker(w)
-        return Result(0, "", "No resources found\n")
+        if not names:
+            return Result(0, "", "No resources found\n")
+        kube.kill_worker(w)
+        return Result(0, "".join(f"pod/{n}-x7k2p\n" for n in names),
+                      "Warning: Immediate deletion does not wait for confirmation\n")
 
 
 def _scratch_project(out: Path, mod: ModuleType) -> Path:
@@ -669,6 +760,7 @@ def test_the_runner_end_to_end_on_a_world(tmp_path: Path,
 
     mod = _runner()
     monkeypatch.setattr(mod.st, "POD_EVERY_S", 0.5)  # more pod samples in a short run
+    monkeypatch.setattr(mod, "HOLD_S", 60.0)  # a kill that missed fails within the budget
     out = tmp_path / "out"
     _scratch_project(out, mod)
     world = WorkloadWorld(tmp_path / "lab-data", lease_ttl_s=10.0, tick_s=0.5,
@@ -688,9 +780,10 @@ def test_the_runner_end_to_end_on_a_world(tmp_path: Path,
         assert rc == 0 and not failed and not ops.errors, (rc, failed, ops.errors,
                                                             world.diagnose(ops.wid))
         wid = acc["workload_id"]
-        n = len(mod.expected(WORLD_GROUPS))
+        n = len(mod.expected(WORLD_GROUPS, 1))
         for cid in ("appends_mid_run", "duplicate_append_replayed", "lost_ack_append",
                     "workers_killed", "client_restart", "receipts", "lease_losses_as_planned",
+                    "kill_targets_recovered",
                     "die_after_commit_kept", "die_mid_recovered", "fence_challenged",
                     "requests_applied_once", "worker_pods_within_cap", "results_downloaded",
                     "every_item_succeeded", "missing", "unexpected", "wrong_values",
@@ -707,8 +800,12 @@ def test_the_runner_end_to_end_on_a_world(tmp_path: Path,
                 or any("final" in x for x in a)]
         assert not late, late
         assert mod.pointer_path(SimpleNamespace(project=out / "project"), wid).is_file()
-        # I3: the kill is counted from what was deleted, and it cost exactly one lease.
+        # I3: the kill was aimed at a kill target, counted from what was deleted, and cost
+        # exactly that target's lease; the target was run again.
+        (k,) = crit["workers_killed"]["measured"]
+        assert k["key"] == mod.kill_targets(WORLD_GROUPS, 1)[0], k
         assert crit["lease_losses_as_planned"]["measured"]["kills_that_cost_no_lease"] == []
+        assert crit["kill_targets_recovered"]["measured"][k["key"]]["lost_by"] == "lease_expired"
         # M3: the in-process definitions.
         assert set(acc["counts"]) == {"missing", "unexpected", "wrong_values",
                                       "duplicate_accepts", "limit_violations",

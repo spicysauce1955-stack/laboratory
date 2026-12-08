@@ -74,6 +74,8 @@ CHECKS: dict[str, str] = {
     "items_expected": "Every item we asked for finished successfully",
     "replayed_append": "Sending the same batch twice added nothing the second time",
     "workers_killed": "Workers were killed while working on items",
+    "kill_targets_recovered": ("Each item whose worker was killed was run again (or its saved "
+                               "result kept), finished once, with the right value"),
     "worker_pods_within_cap": ("No more worker pods were running at any sampled moment than the "
                                "cap allows"),
     "results_downloaded": ("Every result was downloaded and checked against its recorded "

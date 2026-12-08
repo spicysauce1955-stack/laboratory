@@ -6,8 +6,9 @@
     uv run python scripts/acceptance/workload_acceptance.py --context CTX --out DIR --judge WID
 
 Five steps, through the real laptop path (``lab workload ...``, JSON on stdout): append the
-groups; once an item is running, append more (a duplicate append, and one whose acknowledgement
-is lost); kill worker pods and let the planned faults fire; a client restart -- the workload's
+kill targets (items that hold their lease, so a kill lands mid-item), then the groups; once an
+item is running, append more (a duplicate append, and one whose acknowledgement is lost); kill
+the kill targets' worker pods and let the planned faults fire; a client restart -- the workload's
 pointer file moved aside, so that read and every later command go from the workload ID alone;
 seal and wait for ``finished``. Then the independent oracle (``scripts/acceptance/oracle.py``)
 judges, the ledger first (one ``kubectl exec ... cat``: concurrency, overlaps, duplicate
@@ -21,6 +22,8 @@ rate.
 download into ``DIR/workloads/WID/results/`` and taking the run's own checks (appends, replays,
 kills, restart) from ``DIR/workloads/WID/run.json`` when the run that made the workload wrote
 one there (a run writes it as it goes). It reads only: no busy check, no schedule change.
+Without a run.json, ``--groups`` and ``--kill-pods`` must say what the run appended (a workload
+made before the kill targets existed: ``--kill-pods 0``).
 
 Writes ``DIR/acceptance.json`` and ``DIR/report.md`` (``scripts/acceptance/report.py``'s
 rendering, after the safety checks are in: a schedule not put back shows there too), the
@@ -88,8 +91,16 @@ MOVING = ("last_event_seq", "workers", "progress", "waiting_reason")
 #: How long after ``load-1`` an item must be running before step 2's appends begin (the first
 #: worker pod may have to be scheduled and install the lab first), and how often to look.
 RUNNING_WITHIN_S, POLL_S = 600.0, 5.0
-#: How long to keep looking for a running item whose worker can be killed.
+#: How long to keep looking for a running kill target whose worker can be killed.
 KILL_WITHIN_S = 300.0
+#: The kill's targets (live run 3: an ordinary item -- 0.002 s of work -- was done before the
+#: delete landed, so the kill cost no lease and tested nothing). One item per ``--kill-pods``,
+#: param KILL_PARAM on a group of its own, whose attempt 1 holds its lease HOLD_S (the
+#: fixture's ``hold_s``; the SDK heartbeats meanwhile). Appended right after ``create``, they
+#: are the first items claimed (acceptance order); the kill comes about a minute later (step
+#: 2's appends), so it lands mid-item. A kill that never lands costs HOLD_S of one worker and
+#: fails ``lease_losses_as_planned``; the re-run (attempt 2) does not hold.
+KILL_PARAM, HOLD_S = "p5", 600.0
 #: ``lab workload results --to`` downloads one page of results per call. Live run 3 measured
 #: FILE_S per file, serially, through the port-forward tunnel; a result is FILES_PER_RESULT files
 #: (its ``result.json`` and the fixture's ``value.json``). A page's timeout is its own expected
@@ -111,7 +122,13 @@ def p1(groups: Sequence[str]) -> dict[str, Any]:
             "items": [{"group": g, "params": ["p1"]} for g in groups]}
 
 
-def requests(n: int) -> dict[str, dict[str, Any]]:
+def kill_targets(n: int, kills: int) -> list[str]:
+    """The kill targets' keys: groups after every other batch's, so each is its own."""
+    base = n + NEW_GROUPS + FINAL_GROUPS
+    return [f"{gname(base + i)}/{KILL_PARAM}" for i in range(kills)]
+
+
+def requests(n: int, kills: int) -> dict[str, dict[str, Any]]:
     """The appends, keyed by request id. Expected items follow from these alone."""
     first = [gname(i) for i in range(n)]
     new = [gname(i) for i in range(n, n + NEW_GROUPS)]
@@ -123,13 +140,19 @@ def requests(n: int) -> dict[str, dict[str, Any]]:
     # One item waits behind each fault's group fence: the fence is challenged (P3-R8).
     behind = {"params": [{"id": "p4", "values": {"k": 4}}],
               "items": [{"group": g, "params": ["p4"]} for g, _ in FAULTS.values()]}
-    return {"load-1": p1(first), "add-groups": p1(new), "add-p2": add_p2,
-            "add-faults": faults, "behind-fences": behind, "final": p1(last)}
+    out = {"load-1": p1(first), "add-groups": p1(new), "add-p2": add_p2,
+           "add-faults": faults, "behind-fences": behind, "final": p1(last)}
+    if kills:
+        out["kill-targets"] = {
+            "params": [{"id": KILL_PARAM, "values": {"k": 5, "hold_s": HOLD_S}}],
+            "items": [{"group": k.split("/")[0], "params": [KILL_PARAM]}
+                      for k in kill_targets(n, kills)]}
+    return out
 
 
-def expected(n: int) -> dict[str, int]:
+def expected(n: int, kills: int) -> dict[str, int]:
     out: dict[str, int] = {}
-    for req in requests(n).values():
+    for req in requests(n, kills).values():
         ks = {p["id"]: int(p["values"]["k"]) for p in req["params"]}
         for it in req["items"]:
             for pid in it["params"]:
@@ -165,6 +188,9 @@ def plan(a: argparse.Namespace) -> list[str]:
          "every exit" if a.manage_schedule else
          "leave the schedule alone; refuse unless its window is open"),
         f"create a workload (max_workers={a.max_workers}, item sleep {SLEEP_S}s)",
+        (f"append kill-targets first ({a.kill_pods} item(s), {KILL_PARAM} on groups of their "
+         f"own, attempt 1 holding its lease {HOLD_S:g} s): the first items claimed, so each "
+         "kill lands mid-item" if a.kill_pods else "no kill targets (--kill-pods 0)"),
         f"step 1: append load-1 ({a.groups} groups x p1); wait (up to "
         f"{RUNNING_WITHIN_S / 60:g} min) until an item is running",
         f"step 2, while items run: append add-faults (die_mid, die_after_commit), behind-fences "
@@ -172,7 +198,8 @@ def plan(a: argparse.Namespace) -> list[str]:
         " x p2); resend add-p2 (expect replayed, count unchanged); append add-groups, SIGKILL "
         "the client once the count has risen by the batch, then resend (expect replayed, count "
         "unchanged)",
-        f"step 3: force-delete {a.kill_pods} worker pod(s) whose item is running (counted from "
+        f"step 3: force-delete the pod of each kill target's worker ({a.kill_pods}), the target "
+        "confirmed running at attempt 1 by a fresh read right before the delete (counted from "
         "what kubectl says it deleted); move the workload's pointer file aside: a fresh client "
         "reads the status from the ID alone and carries the rest of the run",
         "step 4: wait caught-up; append final; seal; wait finished (budget "
@@ -203,6 +230,9 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     a = p.parse_args(argv)
     if a.kill_pods < 0:
         p.error("--kill-pods must be >= 0")
+    if a.kill_pods > a.max_workers and a.judge is None:
+        p.error("--kill-pods may not exceed --max-workers: each kill target holds a worker "
+                "until it is killed")
     if a.judge is not None and not WORKLOAD_ID.fullmatch(a.judge):
         p.error(f"--judge needs a workload id (w-YYYYMMDD-HHMMSS-xxxxxx), not {a.judge!r}")
     a.scenario = SCENARIO  # what Ctx names its output directory by
@@ -212,10 +242,18 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
 # ---------------------------------------------------------------- live steps
 
 
+def lab_error(r: Any, data: Any) -> str:
+    """Why a ``lab`` call failed: the CLI's ``{"error": ...}`` when it printed one (its JSON
+    is pretty-printed, so the last line of its output is ``}``), else that last line."""
+    if isinstance(data, dict) and data.get("error"):
+        return str(data["error"])[:300]
+    return st.first_line(r.err or r.out)
+
+
 def wl(cx: Any, *args: str, ok: tuple[int, ...] = (0,), timeout: float = 900.0) -> Any:
     r, data = cx.lab("workload", *args, timeout=timeout)
     if r.rc not in ok or not isinstance(data, (dict, list)):
-        raise st.ClusterError(f"lab workload {args[0]} failed (rc {r.rc}): {st.first_line(r.err or r.out)}")
+        raise st.ClusterError(f"lab workload {args[0]} failed (rc {r.rc}): {lab_error(r, data)}")
     return data
 
 
@@ -361,27 +399,45 @@ def deleted_pods(out: str) -> list[str]:
     return [a or b for a, b in _DELETED.findall(out or "")]
 
 
-def kill_workers(cx: Any, wid: str, n: int) -> list[dict[str, Any]]:
-    """Force-delete the pods of up to ``n`` workers that hold a running item -- never a planned
-    fault's (that worker is the fault's to end). A kill counts only if kubectl reports a pod it
-    deleted: a selector that matched nothing (the worker finished meanwhile) killed nothing, and
-    the next running item is tried. Each kill keeps its cluster time (recovery is measured from
-    it) and what it cost is judged on the ledger (:func:`lease_losses_as_planned`): the item read
-    can be seconds old, so the worker may hold another lease by then -- or none."""
+def _holder(it: dict[str, Any]) -> tuple[str | None, int | None]:
+    """The worker and attempt number of an item's open attempt (``(None, None)``: none open)."""
+    hist = it.get("history") or []
+    att = hist[-1] if hist else {}
+    if att.get("outcome") is not None:
+        return None, None
+    return att.get("worker_id"), att.get("n")
+
+
+def _running_targets(cx: Any, wid: str, targets: set[str]) -> dict[str, tuple[str, int]]:
+    """The kill targets running now at attempt 1 (only attempt 1 holds): key -> (worker, 1)."""
+    d = wl(cx, "items", wid, "--state", "running", "--limit", "200")
+    out: dict[str, tuple[str, int]] = {}
+    for it in d.get("items", []):
+        w, n = _holder(it)
+        if it.get("key") in targets and w and n == 1:
+            out[str(it["key"])] = (str(w), 1)
+    return out
+
+
+def kill_workers(cx: Any, wid: str, n: int, targets: set[str]) -> list[dict[str, Any]]:
+    """Force-delete the pods of up to ``n`` workers, each holding a kill target (an item whose
+    attempt 1 holds its lease HOLD_S) -- never an ordinary item's worker (its 0.002 s of work
+    ends before a delete lands: live run 3) nor a fault's (the fault is its to end). Each
+    target is confirmed still running at attempt 1, under the same worker, by a fresh read right
+    before its delete. A kill counts only if kubectl names a pod it deleted: a selector that
+    matched nothing killed nothing. Each kill keeps its cluster time (recovery is measured from
+    it); what it cost is judged on the ledger (:func:`lease_losses_as_planned`)."""
     killed: list[dict[str, Any]] = []
     tried: set[str] = set()
     deadline = time.monotonic() + KILL_WITHIN_S
     while len(killed) < n and time.monotonic() < deadline:
-        d = wl(cx, "items", wid, "--state", "running", "--limit", "50")
-        for it in d.get("items", []):
+        for key, (w, att) in sorted(_running_targets(cx, wid, targets).items()):
             if len(killed) >= n:
                 break
-            hist = it.get("history") or []
-            att = hist[-1] if hist else {}
-            w = att.get("worker_id")
-            if not w or w in tried or it.get("key") in FAULT_KEYS or \
-                    att.get("outcome") is not None:
+            if w in tried:
                 continue
+            if _running_targets(cx, wid, {key}).get(key) != (w, att):
+                continue  # it ended, or another attempt holds it: not this one
             tried.add(w)
             r = cx.kubectl("delete", "pod", "-l", f"lab-job-id={w}", "--grace-period=0",
                            "--force", "-o", "name", timeout=60)
@@ -391,11 +447,11 @@ def kill_workers(cx: Any, wid: str, n: int) -> list[dict[str, Any]]:
             pods = deleted_pods(r.out)
             if not pods:
                 st.say(f"worker {w} had no pod left to delete ({st.first_line(r.err or r.out)}); "
-                       "trying the next running item")
+                       "trying the next kill target")
                 continue
-            killed.append({"worker": w, "key": it["key"], "at": at.isoformat(),
+            killed.append({"worker": w, "key": key, "attempt": att, "at": at.isoformat(),
                            "pods_deleted": len(pods)})
-            st.say(f"force-deleted the pod of worker {w} (item {it['key']})")
+            st.say(f"force-deleted the pod of worker {w} (kill target {key})")
         if len(killed) < n:
             cx.sleep(POLL_S)
     return killed
@@ -508,9 +564,9 @@ def lost_ack(cx: Any, wid: str, body: dict[str, Any]) -> dict[str, Any]:
 def cancel_workload(cx: Any, wid: str) -> None:
     """Best effort: a failure is said, never raised."""
     try:
-        r, _ = cx.lab("workload", "cancel", wid, timeout=300)
+        r, d = cx.lab("workload", "cancel", wid, timeout=300)
         st.say(f"cancelled workload {wid}" if r.rc == 0 else
-               f"could not cancel workload {wid}: {st.first_line(r.err or r.out)}")
+               f"could not cancel workload {wid}: {lab_error(r, d)}")
     except Exception as e:  # noqa: BLE001
         st.say(f"could not cancel workload {wid}: {e}")
     st.say(f"workload id: {wid}")
@@ -644,7 +700,7 @@ def drive(cx: Any, crit: list[dict[str, Any]], g: dict[str, Any]) -> dict[str, A
     """Steps 1-4: the workload from create to ``finished``. Returns the run's state (also kept
     in ``run.json``)."""
     a = cx.args
-    reqs = requests(a.groups)
+    reqs = requests(a.groups, a.kill_pods)
     cmd = f"env LAB_FIXTURE_ITEM_SLEEP_S={SLEEP_S} uv run python experiments/example_workload.py"
     wid = g["wid"] = wl(cx, "create", "--command", cmd, "--max-workers", str(a.max_workers),
                         "--name", SCENARIO, "--request-id",
@@ -652,13 +708,16 @@ def drive(cx: Any, crit: list[dict[str, Any]], g: dict[str, Any]) -> dict[str, A
     cx.notes["workload_id"] = wid
     st.say(f"workload {wid} created")
     state: dict[str, Any] = {"workload_id": wid, "groups": a.groups,
-                             "max_workers": a.max_workers, "killed": [], "timeline": []}
+                             "max_workers": a.max_workers, "kill_pods": a.kill_pods,
+                             "killed": [], "timeline": []}
     t_load = time.monotonic()
 
     def mark(step: str, status: dict[str, Any]) -> None:
         state["timeline"].append({"step": step, "t_s": round(time.monotonic() - t_load, 1),
                                   "items": dict(status.get("items") or {})})
 
+    # the kill targets first: the first items claimed, each holding its worker until killed
+    kt = append(cx, wid, "kill-targets", reqs["kill-targets"]) if a.kill_pods else {}
     # 1
     r1 = append(cx, wid, "load-1", reqs["load-1"])
     at_step2 = wait_running(cx, wid)
@@ -682,11 +741,12 @@ def drive(cx: Any, crit: list[dict[str, Any]], g: dict[str, Any]) -> dict[str, A
     crit.append(appends_mid_run(at_step2))
     save_state(cx, state, crit)
     # 3
-    killed = kill_workers(cx, wid, a.kill_pods)
+    killed = kill_workers(cx, wid, a.kill_pods, set(kill_targets(a.groups, a.kill_pods)))
     state["killed"] = killed
     crit.append(st.criterion("workers_killed", len(killed) == a.kill_pods,
                              [{"worker": k["worker"], "key": k["key"]} for k in killed],
-                             f"{a.kill_pods} worker pod(s) force-deleted, as kubectl reports"))
+                             f"{a.kill_pods} worker pod(s) force-deleted while holding a kill "
+                             "target, as kubectl reports"))
     save_state(cx, state, crit)
     crit.append(restart_client(cx, wid, g, state))
     save_state(cx, state, crit)
@@ -700,9 +760,11 @@ def drive(cx: Any, crit: list[dict[str, Any]], g: dict[str, Any]) -> dict[str, A
     mark("4. finished", done)
     crit.append(st.criterion(
         "receipts", r1.get("items_added") == a.groups
+        and kt.get("items_added", 0) == a.kill_pods
         and faults.get("items_added") == len(FAULTS) and behind.get("items_added") == len(FAULTS)
         and final.get("items_added") == FINAL_GROUPS and sealed.get("workload_id") == wid,
-        {"load-1": r1.get("items_added"), "add-faults": faults.get("items_added"),
+        {"kill-targets": kt.get("items_added"), "load-1": r1.get("items_added"),
+         "add-faults": faults.get("items_added"),
          "behind-fences": behind.get("items_added"), "final": final.get("items_added"),
          "sealed": sealed.get("phase")}, "each first send added what it asked for"))
     state["pods_sampled"] = worker_pods(cx.sink.of("pods"))
@@ -722,7 +784,8 @@ def judge(cx: Any, wid: str, state: dict[str, Any], crit: list[dict[str, Any]],
     there)."""
     n = int(state.get("groups") or cx.args.groups)
     cap = int(state.get("max_workers") or cx.args.max_workers)
-    want, reqs = expected(n), requests(n)
+    kills = int(state["kill_pods"] if state.get("kill_pods") is not None else cx.args.kill_pods)
+    want, reqs = expected(n, kills), requests(n, kills)
     res = g["result"]
     notes = res.setdefault("notes", [])
     res.update({
@@ -731,7 +794,8 @@ def judge(cx: Any, wid: str, state: dict[str, Any], crit: list[dict[str, Any]],
                      + (" -- judged afterwards (--judge)" if cx.args.judge else "")),
         "workload_id": wid,
         "settings": {"groups": n, "records_per_group": oracle.RECORDS_PER_GROUP,
-                     "max_workers": cap, "item_sleep_s": float(SLEEP_S)},
+                     "max_workers": cap, "item_sleep_s": float(SLEEP_S),
+                     "kill_targets": kills, "kill_target_hold_s": HOLD_S},
         "timeline": state.get("timeline") or [],
         "client_restart_s": state.get("client_restart_s"),
     })
@@ -804,6 +868,8 @@ def judge(cx: Any, wid: str, state: dict[str, Any], crit: list[dict[str, Any]],
     items = {str(v["key"]): v for v in manifest.get("items", [])}
     crit.append(die_mid_recovered(items, audit))
     crit.append(die_after_commit_kept(items, events))
+    if killed:
+        crit.append(kill_targets_recovered(items, events, killed, audit))
 
     # -- the values: downloaded last, in resumable pages
     dest = evidence(cx, wid) / "results"
@@ -914,8 +980,7 @@ def download_results(cx: Any, wid: str, dest: Path, *, page: int = RESULTS_PAGE
             if r.rc == 0 and isinstance(d, dict):
                 data = d
                 break
-            why = (f"rc {r.rc}: " + (str(d["error"]) if isinstance(d, dict) and d.get("error")
-                                     else st.first_line(r.err or r.out)))
+            why = f"rc {r.rc}: {lab_error(r, d)}"
             if attempt < PAGE_TRIES:
                 out["retries"] += 1
                 st.say(f"results page {out['pages'] + 1} failed ({why}); retrying -- the files "
@@ -974,12 +1039,11 @@ def ledger_losses(events: list[dict[str, Any]]) -> list[tuple[str, str, str]]:
 
 def lease_losses_as_planned(events: list[dict[str, Any]], killed: Sequence[dict[str, Any]]
                             ) -> dict[str, Any]:
-    """I3: the losses were exactly the planned ones. Each killed worker lost a lease (else the
-    kill tested nothing: it landed between items, or on a worker that had finished); die_mid's
-    worker lost only its item, by expiry; die_after_commit's only its item, accepted at expiry
-    (its committed result kept, never run again); and no other worker lost anything (a spurious
-    expiry is a finding). Killed workers are judged by worker, not by the item the runner read:
-    that read can be seconds old by the delete."""
+    """I3: the losses were exactly the planned ones. Each killed worker lost exactly its kill
+    target's lease -- by expiry, or accepted at expiry had it committed (else the kill tested
+    nothing); die_mid's worker lost only its item, by expiry; die_after_commit's only its item,
+    accepted at expiry (its committed result kept, never run again); and no other worker lost
+    anything (a spurious expiry is a finding)."""
     lost = ledger_losses(events)
     by_worker: dict[str, list[tuple[str, str]]] = {}
     for kind, key, w in lost:
@@ -989,9 +1053,14 @@ def lease_losses_as_planned(events: list[dict[str, Any]], killed: Sequence[dict[
     planned = set(kills) | {w for w in (w_mid, w_commit) if w is not None}
     unplanned = sorted(f"{kind} {key}@{w}" for kind, key, w in lost if w not in planned)
     no_cost = sorted(w for w in kills if w not in by_worker)
+    off_target = sorted(
+        str(k["worker"]) for k in killed if str(k["worker"]) in by_worker
+        and by_worker[str(k["worker"])] not in ([("lease_expired", str(k["key"]))],
+                                                [("accepted_at_expiry", str(k["key"]))]))
     mid = by_worker.get(w_mid or "", [])
     commit = by_worker.get(w_commit or "", [])
-    ok = (not unplanned and not no_cost and w_mid not in kills and w_commit not in kills
+    ok = (not unplanned and not no_cost and not off_target
+          and w_mid not in kills and w_commit not in kills
           and mid == [("lease_expired", "g0300/p3m")]
           and commit == [("accepted_at_expiry", "g0301/p3c")])
     return st.criterion("lease_losses_as_planned", ok, {
@@ -999,11 +1068,12 @@ def lease_losses_as_planned(events: list[dict[str, Any]], killed: Sequence[dict[
         "accepted_at_expiry": sum(1 for k, *_ in lost if k == "accepted_at_expiry"),
         "kills": {w: [f"{kind} {key}" for kind, key in by_worker.get(w, [])] for w in kills},
         "kills_that_cost_no_lease": no_cost,
+        "kills_that_lost_other_than_their_target": off_target,
         "die_mid": [f"{kind} {key}" for kind, key in mid],
         "die_after_commit": [f"{kind} {key}" for kind, key in commit],
         "unplanned": unplanned[:20]},
-        "each killed worker lost a lease; die_mid expired, die_after_commit was accepted at "
-        "expiry; nothing else was lost")
+        "each killed worker lost its kill target's lease; die_mid expired, die_after_commit was "
+        "accepted at expiry; nothing else was lost")
 
 
 def die_after_commit_kept(items: dict[str, dict[str, Any]], events: list[dict[str, Any]]
@@ -1034,6 +1104,33 @@ def die_mid_recovered(items: dict[str, dict[str, Any]], audit: Any) -> dict[str,
         {"state": view.get("state"), "accepted_attempt": view.get("accepted_attempt"),
          "attempts": view.get("attempts")}, "succeeded at attempt 2 (its value is judged with "
         "every other value)")
+
+
+def kill_targets_recovered(items: dict[str, dict[str, Any]], events: list[dict[str, Any]],
+                           killed: Sequence[dict[str, Any]], audit: Any) -> dict[str, Any]:
+    """Each killed worker's target ended right: succeeded, accepted once, and from the attempt
+    its loss allows -- a re-run after an expiry, or attempt 1's committed result after an
+    accept at expiry. Its value is judged with every other value (``wrong_values``)."""
+    lost = {(key, w): kind for kind, key, w in ledger_losses(events)}
+    seen: dict[str, Any] = {}
+    ok = bool(killed)
+    for k in killed:
+        key, w = str(k["key"]), str(k["worker"])
+        view = items.get(key) or {}
+        how = lost.get((key, w))
+        accepts = sum(1 for ev in events if ev["kind"] == "accepted" and ev["data"]["key"] == key)
+        acc = view.get("accepted_attempt")
+        right = (acc is not None and acc >= 2) if how == "lease_expired" else (
+            acc == 1 if how == "accepted_at_expiry" else False)
+        good = (view.get("state") == "succeeded" and accepts == 1 and right
+                and audit.accepted.get(key) == acc)
+        ok = ok and good
+        seen[key] = {"worker": w, "lost_by": how, "state": view.get("state"),
+                     "accepted_attempt": acc, "attempts": view.get("attempts"),
+                     "accept_events": accepts, "pass": good}
+    return st.criterion("kill_targets_recovered", ok, seen,
+                        "each killed worker's item succeeded once: re-run after its lease "
+                        "expired (or its committed result accepted at expiry)")
 
 
 def kill_recoveries(events: list[dict[str, Any]], killed: Sequence[dict[str, Any]]

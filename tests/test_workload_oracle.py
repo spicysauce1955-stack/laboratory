@@ -82,6 +82,31 @@ def test_records_formula_is_stable() -> None:
     assert oracle.expected_value("g1", 3) == 3 * sum(r) == fixture.value("g1", 3)
 
 
+def test_the_fixtures_hold_keeps_attempt_1_running_and_only_attempt_1(
+        tmp_path: Path, monkeypatch: Any) -> None:
+    """``hold_s`` makes the live kill's target: attempt 1 holds its lease that long (a worker
+    pod killed meanwhile always lands mid-item); the re-run does not, and the value is the
+    formula's either way."""
+    from types import SimpleNamespace
+
+    slept: list[float] = []
+    monkeypatch.setenv("LAB_FIXTURE_ITEM_SLEEP_S", "0")
+    monkeypatch.setattr(fixture.time, "sleep", slept.append)
+    for attempt, want in ((1, [7.5]), (2, [])):
+        slept.clear()
+        done: list[int] = []
+        out = tmp_path / f"a{attempt}"
+        out.mkdir()
+        item = SimpleNamespace(params={"k": 5, "hold_s": 7.5}, attempt=attempt, group="g9",
+                               param_id="p5", group_dir=tmp_path / "g9", output_dir=out,
+                               complete=lambda d=done: d.append(1),
+                               commit=lambda: None)
+        fixture.process(item)
+        assert slept == want and done == [1], (attempt, slept)
+        value = json.loads((out / "value.json").read_text())["value"]
+        assert value == oracle.expected_value("g9", 5)
+
+
 def test_overlapping_leases_of_one_group(tmp_path: Path) -> None:
     p = _ledger(tmp_path, [
         ("appended", {"items": [["a", "1"], ["a", "2"]]}),
