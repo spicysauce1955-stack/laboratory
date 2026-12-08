@@ -11,7 +11,8 @@ Under ``$LAB_DATA/jobs/<job_id>/`` (the shared volume) it:
 1. **Sets up:** extracts ``code.tar.gz`` into ``code/`` once (into a scratch directory renamed
    into place, so a pod killed mid-extract never leaves a half tree that later segments trust),
    then runs ``uv sync --frozen --no-default-groups`` into ``venv/`` on every segment (a no-op
-   once synced; the uv cache is shared, and on the same volume, so the venv hardlinks from it).
+   once synced; the uv cache is shared, and on the same volume, so the venv hardlinks from it),
+   after adding :data:`GIT_TRUST` to ``$HOME/.gitconfig`` so git accepts the cache's checkouts.
    The controller removes ``code/`` and ``venv/`` once the job has finished.
 2. **Runs** ``bash -c "$LAB_COMMAND"`` in its own session with cwd ``code/``, teeing its output to
    ``logs.txt`` (appended, under a ``== lab segment N (<iso>) ==`` banner) and to stdout (the pod
@@ -119,6 +120,14 @@ DISK_FULL_BELOW_BYTES = 1 << 30
 # filesystem with whole-second timestamps.
 MTIME_SLACK_S = 1.0
 SCAN_BUDGET_S = 10.0
+#: What setup adds to ``$HOME/.gitconfig`` before ``uv sync``: uv keeps a git dependency's
+#: checkout in ``UV_CACHE_DIR``, on the volume, and a volume that shows every file as one fixed
+#: owner (an EFS access point) makes git refuse it as "dubious ownership" -- a project pinning
+#: the lab by ``git+https`` could not sync. A file, since git drops ``GIT_CONFIG_COUNT``/``-c``
+#: for the ``git clone --local`` uv runs; global, so an image's ``/etc/gitconfig`` still applies.
+#: The volume is this namespace's, written only by its pods. The controller's command does the
+#: same (``lab.openshift.objects.trust_volume_repos``).
+GIT_TRUST = "[safe]\n\tdirectory = *\n"
 LOG_PREFIX = "[lab-wrapper]"
 #: The pod-log copy of the segment record: this prefix, then the exact JSON line.
 RECORD_LOG_PREFIX = f"{LOG_PREFIX} record: "
@@ -393,6 +402,19 @@ class _Segment:
             except OSError as exc:
                 self._note(f"could not remove stale {path.name}: {exc}")
 
+    def _trust_volume_repos(self, config: Path) -> None:
+        """Add :data:`GIT_TRUST` to ``config`` unless it is there, keeping what the file holds.
+        A failure is a note, never a setup failure: only a project with a git dependency needs
+        it, and git's own error then says why."""
+        try:
+            text = config.read_text() if config.exists() else ""
+            if GIT_TRUST not in text:
+                with config.open("a") as f:
+                    f.write(("\n" if text and not text.endswith("\n") else "") + GIT_TRUST)
+        except (OSError, ValueError) as exc:  # ValueError: a file that is not UTF-8
+            self._note(f"could not trust the volume's git repositories in {config} ({exc}); "
+                       "continuing")
+
     def _setup(self) -> bool:
         home = self.env.get("HOME")
         if home:
@@ -400,6 +422,8 @@ class _Segment:
                 Path(home).mkdir(parents=True, exist_ok=True)
             except OSError as exc:
                 self._note(f"HOME is not creatable ({exc}); continuing")
+            else:
+                self._trust_volume_repos(Path(home) / ".gitconfig")
         try:
             self.run_dir.mkdir(parents=True, exist_ok=True)
             self.checkpoint_dir.mkdir(parents=True, exist_ok=True)

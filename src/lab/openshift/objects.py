@@ -756,6 +756,23 @@ def write_check(path: str) -> str:
     )
 
 
+def trust_volume_repos() -> str:
+    """A POSIX ``sh`` snippet that writes ``$HOME/.gitconfig`` trusting every git repository
+    (``safe.directory = *``); the controller's command runs it before ``uv tool install``.
+
+    uv keeps a git dependency's checkout under ``UV_CACHE_DIR``, on the volume -- and the default
+    lab spec is a ``git+https`` URL. A volume that shows every file as one fixed owner (an EFS
+    access point: uid 1076, while OpenShift runs the pod as its namespace's uid) makes git refuse
+    those repositories as "dubious ownership", and the controller crash-looped on it (v0.15.0's
+    roll-forward on the sandbox). It has to be a config *file*: git drops ``GIT_CONFIG_COUNT`` and
+    ``-c`` settings for the ``git clone --local`` uv runs from its cache. Global, not
+    ``GIT_CONFIG_SYSTEM``, which would replace an image's own ``/etc/gitconfig`` (a mirror, a
+    proxy). Trusting all is safe here: the volume is this namespace's, written only by its pods.
+    The job pods' wrapper does the same before ``uv sync``. Overwrites: a restarted container
+    keeps ``/tmp``, and the controller's HOME holds nothing else."""
+    return "mkdir -p \"$HOME\" && printf '[safe]\\n\\tdirectory = *\\n' > \"$HOME/.gitconfig\""
+
+
 def namespace_objects(
     settings: OcpSettings,
     *,
@@ -803,7 +820,7 @@ def namespace_objects(
     ca_env, ca_mount, ca_volume = ca_bundle_parts(settings)
     ctrl_env += ca_env
     command = (
-        f"{write_check(DATA_MOUNT)}; "
+        f"{write_check(DATA_MOUNT)}; {trust_volume_repos()}; "
         'uv tool install "$LAB_OCP_LAB_SPEC" && '
         f"exec {DATA_MOUNT}/tools/bin/lab openshift controller --namespace {ns}"
     )

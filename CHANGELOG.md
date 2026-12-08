@@ -4,6 +4,25 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning is 
 breaks the surface in [`docs/COMPATIBILITY.md`](docs/COMPATIBILITY.md); MINOR may, and says so
 with a **BREAKING** entry and an upgrade note.
 
+## v0.15.1 — 2026-12-08
+
+### Fixed
+
+- **OpenShift: git checkouts on a volume that shows one fixed owner.** On such a volume (an EFS
+  access point: files read as uid 1076 while OpenShift runs the pod as its namespace's uid) git
+  refused the checkouts uv keeps in its cache on the volume as "dubious ownership". The
+  controller's default install -- the lab's own `git+https` tag -- crash-looped, and a job whose
+  project pins a git dependency (every consumer pins the lab so) failed its setup `uv sync`. The
+  controller's command and every job pod now write `$HOME/.gitconfig` trusting the volume's
+  repositories (`safe.directory = *`) before uv runs. A file, since git drops `-c` and
+  `GIT_CONFIG_COUNT` settings for the `git clone --local` uv runs; the global one, never
+  `GIT_CONFIG_SYSTEM`, so an image's own `/etc/gitconfig` (a mirror, a proxy) still applies.
+  **Re-run `lab openshift setup`** to pick it up: it renders both the controller's command and
+  the job pods' wrapper. Found rolling the sandbox's controller forward to v0.15.0 (it stayed
+  down until re-deployed with `--lab-wheel`). Checked there live (an EFS access point): a job
+  with a git dependency no pod had fetched failed setup with git's `dubious ownership` before
+  the fix and succeeded after it, and the controller installed from its GitHub tag.
+
 ## v0.15.0 — 2026-12-08
 
 - **Workloads (OpenShift):** `lab workload create/append/status/items/manifest/seal/list/wait` — one

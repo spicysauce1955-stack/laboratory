@@ -120,6 +120,17 @@ the cancel list, and resets the controller to one replica.
   writing it -- an NFS mount's `EIO` or `ESTALE`, a read-only or full volume -- reads `cannot
   write to /lab-data: the volume is not usable (<error>)` instead: no ownership fix cures that;
   the container restarts (with back-off) and checks again.
+  **A volume that shows every file as one fixed owner is fine too** (an EFS access point: files
+  read as uid 1076 while the pod runs as its namespace's uid; NFS `all_squash` likewise). git
+  refuses repositories owned by another user ("dubious ownership"), and uv keeps a git
+  dependency's checkout in its cache on the volume -- the controller's default install (the
+  lab's `git+https` tag) and any job whose project pins a git dependency. So the controller's
+  command and every job pod write `$HOME/.gitconfig` (`/tmp/home`, the pod's own) trusting all
+  repositories (`safe.directory = *`) before uv runs: the volume is this namespace's, written
+  only by its pods. It is the global file, so an image's own `/etc/gitconfig` still applies.
+  Before v0.15.1 such a volume crash-looped a controller installing from GitHub (the log ends
+  in git's `detected dubious ownership`) and failed every git-dependency job's setup; re-run
+  `setup` to pick up the fix.
 - **`--lab-wheel PATH`** ships a locally built wheel (at most 900 KiB) to the controller as a
   ConfigMap: for unreleased lab code, clusters without GitHub egress, and a **private lab repo**
   -- never a token in `LAB_OCP_LAB_SPEC` (`git+https://<token>@github.com/...`), which would sit

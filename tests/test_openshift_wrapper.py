@@ -15,7 +15,9 @@ import io
 import json
 import os
 import re
+import shutil
 import signal
+import subprocess
 import sys
 import tarfile
 import time
@@ -39,6 +41,7 @@ RECORD_KEYS = {
 
 FAKE_UV = """#!/bin/sh
 printf '%s|%s|%s\\n' "$PWD" "$*" "$UV_PROJECT_ENVIRONMENT" >> "$FAKE_UV_LOG"
+if [ -n "$FAKE_UV_GITCONFIG_COPY" ]; then cp "$HOME/.gitconfig" "$FAKE_UV_GITCONFIG_COPY"; fi
 exit "${FAKE_UV_RC:-0}"
 """
 
@@ -398,6 +401,38 @@ def test_entrypoint_env_cwd_and_uv_sync(tmp_path: Path) -> None:
     assert (tmp_path / "uv.log").read_text().splitlines() == [
         f"{jd / 'code'}|sync --frozen --no-default-groups|{jd / 'venv'}"
     ]
+
+
+def _git_global(home: Path, tmp_path: Path, *args: str) -> list[str]:
+    """``git config --global`` as a pod with ``HOME=home`` reads it (none of this machine's own
+    git settings in the way)."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env.update(HOME=str(home), XDG_CONFIG_HOME=str(tmp_path / "xdg"))
+    out = subprocess.run(["git", "config", "--global", *args], env=env, capture_output=True,
+                         text=True, timeout=30)
+    return out.stdout.split()
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
+def test_setup_trusts_the_volumes_git_repositories_before_uv_sync(tmp_path: Path) -> None:
+    """uv keeps a git dependency's checkout in UV_CACHE_DIR, on the shared volume. A volume that
+    shows every file as one fixed owner (an EFS access point: uid 1076, while the pod runs as
+    1015520000) makes git refuse it as "dubious ownership", so a project with a git dependency
+    -- every consumer pins the lab so -- could not sync. `git -c`/GIT_CONFIG_COUNT do not reach
+    the `git clone --local` uv runs, so the trust goes in $HOME/.gitconfig, before `uv sync`,
+    keeping what the file already holds, and once however many segments run."""
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / ".gitconfig").write_text("[user]\n\tname = someone")  # no final newline
+    at_sync = tmp_path / "gitconfig-at-sync"
+    run = run_wrapper(tmp_path, command="exit 75",
+                      extra_env={"FAKE_UV_GITCONFIG_COPY": str(at_sync)})
+    assert run.rc == 75
+    assert "directory = *" in at_sync.read_text()  # in place when uv sync ran
+    assert _git_global(home, tmp_path, "--get-all", "safe.directory") == ["*"]
+    assert _git_global(home, tmp_path, "--get", "user.name") == ["someone"]
+    run_wrapper(tmp_path, command="exit 0", segment=2)
+    assert _git_global(home, tmp_path, "--get-all", "safe.directory") == ["*"]
 
 
 def test_job_command_agrees_with_setup_sync_on_default_groups(tmp_path: Path) -> None:

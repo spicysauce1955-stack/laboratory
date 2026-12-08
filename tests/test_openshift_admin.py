@@ -672,12 +672,37 @@ def test_the_controllers_command_checks_its_volume_before_installing() -> None:
     """`uv tool install` writes its cache and tools to the volume first, so the controller's own
     check would never run: the container command checks the volume before anything else, and
     survives Kubernetes' own `$` expansion of a command unchanged."""
-    from lab.openshift.objects import DATA_MOUNT, write_check
+    from lab.openshift.objects import DATA_MOUNT, trust_volume_repos, write_check
 
     cmd = _controller_command()
-    assert cmd.startswith(write_check(DATA_MOUNT) + "; uv tool install ")
+    assert cmd.startswith(write_check(DATA_MOUNT) + "; " + trust_volume_repos()
+                          + "; uv tool install ")
     env = {"LAB_OCP_LAB_SPEC": "x", "HOME": "/tmp/home", "UV_CACHE_DIR": "/lab-data/uv-cache"}
     assert _k8s_expand(cmd, env) == cmd
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
+def test_the_controller_trusts_the_volumes_git_repositories_before_installing(
+        tmp_path: Path) -> None:
+    """The default lab spec is a git+https URL, and uv clones it inside UV_CACHE_DIR on the
+    volume. On a volume that shows every file as one fixed owner (an EFS access point) git
+    refused that clone as "dubious ownership" and the controller crash-looped: v0.15.0's
+    roll-forward on the sandbox. The command writes $HOME/.gitconfig trusting the volume's
+    repositories before it installs; HOME need not exist yet, and a restarted container (same
+    /tmp) writes it again unchanged."""
+    import subprocess
+
+    from lab.openshift.objects import trust_volume_repos
+
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env.update(HOME=str(tmp_path / "home"), XDG_CONFIG_HOME=str(tmp_path / "xdg"))
+    for _ in range(2):
+        r = subprocess.run(["sh", "-c", trust_volume_repos()], env=env, capture_output=True,
+                           text=True, timeout=30)
+        assert (r.returncode, r.stderr) == (0, "")
+    got = subprocess.run(["git", "config", "--global", "--get-all", "safe.directory"], env=env,
+                         capture_output=True, text=True, timeout=30)
+    assert got.stdout.split() == ["*"]
 
 
 @pytest.mark.skipif(not hasattr(os, "geteuid") or os.geteuid() == 0,
