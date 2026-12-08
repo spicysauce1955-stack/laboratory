@@ -38,7 +38,7 @@ Every check is recorded before any is asserted, so a failing run still writes
 ``<tmp>/acceptance.json`` and ``report.md`` (rendered by ``scripts/acceptance/report.py`` and
 printed); ``LAB_ACCEPTANCE_OUT=<dir>`` also copies both there.
 
-**Timing is scaled.** The world's lease is LEASE_TTL_S (production: 120 s), and its record grace,
+**Timing is scaled.** The world's lease is LEASE_TTL_S (production: 300 s), and its record grace,
 heartbeat and verification grace scale with it, so recovery times here are the world's; the live
 runner measures a real cluster's. The claim long-poll does not (CLAIM_WAIT_S): idle workers
 long-poll as on a cluster, so a finished workload's stop reaches them at once. The full size
@@ -52,22 +52,27 @@ import importlib.util
 import json
 import math
 import os
+import re
 import shutil
 import socket
 import sys
+import textwrap
 import time
 from collections import Counter
 from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
+import fakes.workload_world as ww
 import pytest
 from core_fixtures import make_repo
 from fakes.workload_world import FIXTURE, SAMPLE_S, TOKEN, WorkloadWorld
 
 from lab.backends.openshift import OpenShiftBackend
+from lab.openshift.workload import decide
 from lab.openshift.workload.model import AppendRequest
 from lab.openshift.workload.results import attempt_dir
 from lab.workloads import WaitTimeout, Workloads, create_resources
@@ -89,11 +94,12 @@ report = _load("acc_report_acceptance", "scripts/acceptance/report.py")
 
 MAX_WORKERS = 4
 ITEM_SLEEP_S = "0.002"
-#: The world's lease (production: 120 s). Large enough that a stall of the shared CPU -- 4
+#: The world's lease (production: 300 s, P2-R21). Large enough that a stall of the shared CPU -- 4
 #: workers and a tick that walks every item, on a machine running other suites -- never expires
 #: a healthy worker's lease (the longest tick is recorded), small enough to keep recovery short.
 LEASE_TTL_S = 10.0
-PRODUCTION_LEASE_TTL_S = 120.0
+#: What the report compares the world's lease with: the product's (fakes.workload_world's).
+PRODUCTION_LEASE_TTL_S = ww.PRODUCTION_LEASE_S
 TICK_S = 0.5
 #: The controller's claim long-poll, NOT scaled: the SDK's own claim wait is 30 s, so at the
 #: scaled 1 s every empty answer looked early to it and an idle worker slept up to 1 s between
@@ -1010,3 +1016,100 @@ def run_acceptance(world: WorkloadWorld, tmp: Path, *, groups: int,
 def test_the_teams_acceptance_test_at_full_size(world: WorkloadWorld, tmp_path: Path) -> None:
     """2,000 groups x 1,000 records, at most 4 workers: the team's test as written."""
     run_acceptance(world, tmp_path, groups=2000, budget_s=15 * 60)
+
+
+# ---------------------------------------------------------------------- the report's baseline
+
+
+def test_the_report_names_the_production_lease() -> None:
+    """The team reads the recovery times against the production lease (P2-R21: 300 s), as
+    ``decide`` has it before any world scales it -- not the 120 s it was before."""
+    assert PRODUCTION_LEASE_TTL_S == ww._PRODUCTION[(decide, "LEASE_TTL_S")] == 300.0
+
+
+# ---------------------------------------------------------------------- Review Focus 5
+
+
+def _entrypoint(tmp: Path, body: str) -> Path:
+    """A worker entrypoint around the fixture (``experiments/example_workload.py``): ``body``
+    runs with the fixture imported as ``fixture``."""
+    path = tmp / "entrypoint.py"
+    path.write_text(f"import sys\nsys.path.insert(0, {str(FIXTURE.parent)!r})\n"
+                    "import example_workload as fixture\n" + textwrap.dedent(body))
+    return path
+
+
+@contextmanager
+def _small_world(tmp: Path, entrypoint: Path, *, lease_ttl_s: float = LEASE_TTL_S
+                 ) -> Iterator[WorkloadWorld]:
+    w = WorkloadWorld(tmp / "lab-data", lease_ttl_s=lease_ttl_s, tick_s=TICK_S,
+                      claim_wait_s=CLAIM_WAIT_S, entrypoint=entrypoint,
+                      worker_env={"LAB_FIXTURE_ITEM_SLEEP_S": ITEM_SLEEP_S})
+    try:
+        w.start()
+        yield w
+    finally:
+        w.stop()
+
+
+#: The one item the crashing entrypoint raises on, at every attempt: not a planned fault.
+CRASH_KEY = "g0007/p1"
+
+
+def test_a_crash_that_is_not_a_planned_fault_is_a_failed_item_with_its_reason(
+        tmp_path: Path) -> None:
+    """Review Focus 5, first half: the fixture raising on one item (every attempt) does not hang
+    the run. The item ends ``failed`` with the exception as its reason, the workload still
+    reaches ``finished``, and the verdict fails naming that item."""
+    entry = _entrypoint(tmp_path, f"""
+        _process = fixture.process
+
+        def process(item):
+            if item.key == {CRASH_KEY!r}:
+                raise RuntimeError("unplanned fixture crash on " + item.key)
+            _process(item)
+
+        fixture.process = process
+        fixture.main()
+        """)
+    with _small_world(tmp_path, entry) as world:
+        sc = Scenario(world, tmp_path, groups=P2_GROUPS, budget_s=180)
+        try:
+            sc.run()
+        finally:
+            out = sc.write()
+    assert any(step["step"] == "4. finished" for step in out["timeline"]), out["timeline"]
+    crit = {c["id"]: c for c in out["criteria"]}
+    assert crit["every_item_succeeded"]["pass"] is False
+    assert out["counts"]["missing"] == 1
+    failed = {d["key"]: d for d in out["details"]["not_succeeded"]}
+    assert list(failed) == [CRASH_KEY], failed
+    assert failed[CRASH_KEY]["state"] == "failed"
+    assert "RuntimeError: unplanned fixture crash on " + CRASH_KEY in str(
+        failed[CRASH_KEY]["last_reason"])
+
+
+def test_an_item_that_never_finishes_fails_the_run_at_its_budget_naming_it(
+        tmp_path: Path) -> None:
+    """Review Focus 5, second half: a worker that never finishes its item does not hang the
+    run. The scenario's wall-clock budget runs out and it fails naming the stuck items."""
+    entry = _entrypoint(tmp_path, """
+        import time
+        from lab.workload import items
+
+        for item in items():
+            with item:
+                while True:
+                    time.sleep(1)
+        """)
+    budget_s = 12.0
+    with _small_world(tmp_path, entry) as world:
+        sc = Scenario(world, tmp_path, groups=P2_GROUPS, budget_s=budget_s)
+        t0 = time.monotonic()
+        with pytest.raises(ScenarioFailed) as e:
+            sc.run()
+        took = time.monotonic() - t0
+    msg = str(e.value)
+    assert took < budget_s + 30, took  # the budget, plus naming what is stuck
+    assert "unresolved items" in msg, msg
+    assert re.search(r"g0\d{3}/p1 \(running, attempt \d+", msg), msg.splitlines()[0]
