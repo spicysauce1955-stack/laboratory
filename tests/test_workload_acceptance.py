@@ -537,7 +537,9 @@ class Scenario:
                 held = [i for i in self.wl.items(wid, states=["running"])["items"]
                         if (i.get("history") or [{}])[-1].get("worker_id") == w
                         and i["history"][-1].get("outcome") is None]
-                if held:
+                # The first read is stale by now: the worker may have moved on to a fault's
+                # attempt 1 -- killing that would stop the fault from ever firing.
+                if held and not any(i["key"] in FAULT_KEYS for i in held):
                     h = held[0]["history"][-1]
                     self.world.kube.kill_worker(w)
                     killed = next(x for x in self.world.kube.workers() if x.job_id == w)
