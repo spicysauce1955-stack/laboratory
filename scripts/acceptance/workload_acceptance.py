@@ -112,7 +112,7 @@ def plan(a: argparse.Namespace) -> list[str]:
         "p2) and add-faults (die_mid, die_after_commit); behind-fences (p4 for g0300 and g0301, waiting behind each fence); resend add-p2 (expect replayed); "
         "append add-groups, SIGKILL the client once the count has risen by the batch, then resend (expect replayed, count unchanged)",
         f"step 3: force-delete {a.kill_pods} worker pod(s) whose item is running; fresh client reads status",
-        "step 4: wait caught_up; append final; seal; wait finished (budget "
+        "step 4: wait caught-up; append final; seal; wait finished (budget "
         f"{a.budget_min} min, naming unresolved items on expiry)",
         "step 5: lab workload results -> DIR/results; ONE kubectl exec cat of the ledger; "
         "oracle compare + audit_ledger",
@@ -371,7 +371,7 @@ def _run(cx: Any, meta: dict[str, Any], reqs: dict[str, dict[str, Any]], want: d
         crit.append(st.criterion("client_restart", s1 == s2, {"same": s1 == s2, "fields": sorted(s1)},
                                  "a fresh client reads the same status (moving fields aside)"))
         # 4
-        wait_for(cx, wid, "caught_up", "after the kills and faults")
+        wait_for(cx, wid, "caught-up", "after the kills and faults")
         append(cx, wid, "final", reqs["final"])
         wl(cx, "seal", wid)
         wait_for(cx, wid, "finished", "after the seal")
@@ -473,8 +473,10 @@ def audit_text(cx: Any, raw: str) -> Any:
 
 
 def _count(status: dict[str, Any]) -> int:
-    """Items the workload holds: the per-state counts of ``lab workload status`` summed."""
-    return sum(int(v) for v in (status.get("items") or {}).values())
+    """Items the workload holds: ``items.accepted`` of ``lab workload status`` (every item the
+    appends took in; the per-state counts beside it partition the same items, so summing them
+    all counted each item twice)."""
+    return int((status.get("items") or {}).get("accepted", 0))
 
 
 def render(result: dict[str, Any], crit: Sequence[dict[str, Any]],
