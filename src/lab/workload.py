@@ -772,7 +772,9 @@ class Item:
         ttl = _positive(answer.get("lease_ttl_s"))
         if ttl is not None:
             self._lease_ttl_s = ttl
-        if answer.get("action") == "stop" and not self._stop.is_set():
+        # A stop while the item is being ended is that ending (P2-R24: a heartbeat on a result
+        # handed in answers stop): nothing to report.
+        if answer.get("action") == "stop" and not self._stop.is_set() and not self._ending:
             self._stop.set()
             _say(f"the controller asks this worker to stop (the workload was paused or "
                  f"cancelled): stop_requested() is now true for item {self.key}. Save a "

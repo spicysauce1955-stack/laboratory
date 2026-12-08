@@ -71,6 +71,11 @@ with a **BREAKING** entry and an upgrade note.
     is still handed back) and `status` says `storage_full`. **`progress` is no longer `blocked`
     while a worker still runs an item**: it stays `working`, with `waiting_reason`
     `blocked: <reason> (N workers still running)`.
+  - **A lease whose result was handed in takes no more checkpoints and is told to stop**
+    (P2-R24): a `checkpoint` on it is refused (409, "this item's result was already handed
+    in") and its heartbeat answers `stop`, since the verification, not the worker, holds it
+    from there. The SDK sends neither; a heartbeat that races a slow `complete()` is no longer
+    logged as the workload asking the worker to stop.
   - **`resume` clears `blocked` whether or not the workload was paused** (it still answers
     `already: true` when it was not): pausing first to get that would stop running workers.
   - **The commands that change a workload check the controller's version** (`create`,

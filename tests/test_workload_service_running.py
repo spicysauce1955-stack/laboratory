@@ -1185,3 +1185,40 @@ def test_a_claim_hands_out_nothing_while_the_volume_is_nearly_full(tmp_path: Pat
     assert s.claim(WID, W2, wait_s=0)["reason"] == "storage_full"
     s.free_bytes = lambda: None
     assert s.claim(WID, W2, wait_s=0)["item"] is not None
+
+
+# -- P2-R24: a lease that handed in its result takes no checkpoint and no more work ----------
+
+
+def test_a_checkpoint_on_a_handed_in_result_is_refused(tmp_path: Path) -> None:
+    """P2-R24: once ``complete`` is recorded the item's work is done; a checkpoint then is a
+    worker computing on outside the cap (P2-R13 no longer counts its lease) -- a 409, and
+    nothing is written. Verifying and accepting the result are unchanged."""
+    s, clock, _ = started(tmp_path)
+    a = s.claim(WID, W1, wait_s=0)["item"]
+    files = {"r": b"1"}
+    assert s.complete(WID, W1, a["lease_id"], listing(files))["pending"] is True  # not seen yet
+    before = kinds(tmp_path)
+    e = err(lambda: s.checkpoint(WID, W1, a["lease_id"]))
+    assert e.status == 409 and e.message == "this item's result was already handed in"
+    assert kinds(tmp_path) == before and it(s, "g1/p0")["has_checkpoint"] is False
+    commit(tmp_path, a, files)
+    clock.advance(1)
+    s.tick(WID, clock(), [view(W1)])
+    assert it(s, "g1/p0")["state"] == "succeeded"
+
+
+def test_a_heartbeat_on_a_handed_in_result_answers_stop(tmp_path: Path) -> None:
+    """P2-R24: a heartbeat on a lease whose result was handed in answers ``stop`` -- and keeps
+    nothing alive: the lease is the verification's now, which the tick settles as before."""
+    s, clock, _ = started(tmp_path)
+    a = s.claim(WID, W1, wait_s=0)["item"]
+    assert s.heartbeat(WID, W1, a["lease_id"])["action"] == "continue"
+    files = {"r": b"1"}
+    assert s.complete(WID, W1, a["lease_id"], listing(files))["pending"] is True
+    assert s.heartbeat(WID, W1, a["lease_id"]) == {"action": "stop", "lease_ttl_s": LEASE_TTL_S}
+    commit(tmp_path, a, files)
+    clock.advance(1)
+    s.tick(WID, clock(), [view(W1)])
+    assert it(s, "g1/p0")["state"] == "succeeded"
+    assert err(lambda: s.heartbeat(WID, W1, a["lease_id"])).status == 409  # closed: as before

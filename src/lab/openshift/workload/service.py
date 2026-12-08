@@ -88,6 +88,8 @@ VERIFY_INLINE_MAX_BYTES = 256 << 20
 #: I4: final verdicts kept by result (a few hundred bytes each), the oldest dropped first.
 VERDICTS_KEPT = 4096
 LEASE_MISMATCH = "lease is not yours or no longer open"
+#: P2-R24: a checkpoint on a lease whose result was handed in (``completion_claimed``).
+HANDED_IN = "this item's result was already handed in"
 #: The files route's one refusal, whatever the reason (:meth:`WorkloadService.result_file`).
 NO_SUCH_FILE = "no such file"
 SECRET_FILE = ".worker-secret"
@@ -1032,22 +1034,29 @@ class WorkloadService:
 
     def heartbeat(self, wid: str, worker_id: str, lease_id: str) -> dict[str, Any]:
         """Keeps the lease -- in memory only, never the ledger -- and says whether to go on:
-        ``stop`` once the workload is paused or cancelled."""
+        ``stop`` once the workload is paused or cancelled, or once the lease's result was
+        handed in (P2-R24: its work is done, and P2-R13 no longer counts it toward the cap;
+        the verification, not a heartbeat, keeps it from here)."""
         entry = self._hot_entry(wid)
         with entry.lock:
             self._check_loaded(wid)
-            self._lease(entry, worker_id, lease_id)
+            _, att = self._lease(entry, worker_id, lease_id)
+            if att.outcome == "completion_claimed":
+                return {"action": "stop", "lease_ttl_s": LEASE_TTL_S}
             entry.seen[lease_id] = self._now()
             st = entry.state
             stop = st.paused or st.phase is WorkloadPhase.cancelled
             return {"action": "stop" if stop else "continue", "lease_ttl_s": LEASE_TTL_S}
 
     def checkpoint(self, wid: str, worker_id: str, lease_id: str) -> dict[str, Any]:
-        """The worker committed the item's checkpoint (the SDK renames it into place first)."""
+        """The worker committed the item's checkpoint (the SDK renames it into place first). A
+        409 once the lease's result was handed in (P2-R24): nothing is left to resume."""
         entry = self._hot_entry(wid)
         with entry.lock:
             self._check_loaded(wid)
-            it, _ = self._lease(entry, worker_id, lease_id)
+            it, att = self._lease(entry, worker_id, lease_id)
+            if att.outcome == "completion_claimed":
+                raise WorkloadError(409, HANDED_IN)
             at = self._now()
             self._commit(wid, entry, Event(seq=entry.state.last_seq + 1, at=at,
                                            kind="checkpointed",

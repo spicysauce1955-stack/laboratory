@@ -81,7 +81,8 @@ What you get on each item:
   The lab checks every file against it before it accepts the result, and keeps only the
   SHA-256 of `result.json` itself, never the file list. A half-written result is never
   accepted. A result of up to 256 MiB is checked before `complete()` returns; a bigger one is
-  checked by the lab within a tick or two after, and the worker moves on meanwhile.
+  checked by the lab within a tick or two after, and the worker moves on meanwhile. Once the
+  result is handed in, the item takes no more checkpoints.
   (`item.commit()` and `item.ack()` are the two halves, if you need them apart.)
 - `item.group_dir`, `item.checkpoint_dir`, `item.checkpoint_path`, `item.has_checkpoint`: see
   the next two sections.

@@ -875,3 +875,33 @@ def test_leaving_the_loop_ends_the_item_by_the_fence_not_a_lease_later(
     gen.close()
     assert time.monotonic() - t0 < 0.8  # about 0.4 s left of the lease, not 1 s more
     assert exits == [] and not item._heartbeat_alive()
+
+
+def test_a_heartbeat_during_a_slow_complete_is_not_reported_as_a_stop(
+        rig: Rig, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    """P2-R24 answers a heartbeat on a handed-in result with stop. The SDK's heartbeat runs on
+    until the complete's answer is back, so one that lands while the result is verified is
+    the ending, not news: no "asks this worker to stop" line."""
+    real = results.verify_committed
+    landed = threading.Event()
+
+    def slow(adir: Path, digest: str | None, **kw: Any) -> results.Verdict:
+        landed.wait(2)  # a heartbeat is answered while this verifies (asserted below)
+        return real(adir, digest, **kw)
+
+    real_heartbeat = rig.svc.heartbeat
+
+    def heartbeat(*a: Any, **kw: Any) -> dict[str, Any]:
+        out = real_heartbeat(*a, **kw)
+        if out["action"] == "stop":
+            landed.set()
+        return out
+
+    monkeypatch.setattr(results, "verify_committed", slow)
+    monkeypatch.setattr(rig.svc, "heartbeat", heartbeat)
+    append(rig.svc, {"g1": 1})
+    for item in wl.items(idle_exit_s=0.5):
+        with item:
+            do_item(item)
+    assert landed.is_set() and it(rig.svc, "g1/p0")["state"] == "succeeded"
+    assert "asks this worker to stop" not in capsys.readouterr().err
