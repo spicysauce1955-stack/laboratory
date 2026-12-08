@@ -55,6 +55,7 @@ Settings (all optional except as noted; `lab init` scaffolds them into `.env.exa
 | `LAB_OCP_POD_OVERRIDES` | a JSON object of allow-listed additions to every segment Job and pod (Kueue labels, tolerations, a priority class, the GPU product labels...); read by `setup`, which refuses anything else -- see *Pod overrides* |
 | `LAB_OCP_CA_BUNDLE_CONFIGMAP` | a ConfigMap in the namespace whose `ca-bundle.crt` is the whole trust bundle, for an egress path that intercepts TLS: mounted into the controller and every segment pod, which trust it; read by `setup` -- see *Quotas and egress* |
 | `LAB_OCP_TRANSPORT` | `portforward` (default) or `proxy`; see below |
+| `LAB_OCP_FETCH_CONCURRENCY` | how many results `lab workload results --to` downloads at once (default 8, at most 32; `1`: one at a time); read on the laptop at each call |
 | `LAB_OCP_CHECKPOINT_TTL_DAYS` | days a finished job's checkpoints stay on the volume (default 7; a number from 0 to 3650, or `setup` refuses it -- a controller given another value some other way logs it and uses 3650 for a larger number, 7 for anything else); read by `setup`, which hands it to the controller |
 
 `LAB_OCP_IMAGE`, `LAB_OCP_LAB_SPEC`, `LAB_OCP_STORAGE_CLASS`, `LAB_OCP_INDEX_URL`,

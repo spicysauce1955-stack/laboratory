@@ -349,8 +349,8 @@ chain of checks:
 - A file already in `DIR` that differs is never overwritten. Move it away and run again.
 
 Results download 8 at a time, because each request to the controller opens its own tunnel and
-one at a time is slow. Set `LAB_OCP_FETCH_CONCURRENCY` to change that number; `1` downloads one
-result at a time.
+one at a time is slow. Set `LAB_OCP_FETCH_CONCURRENCY` (1 to 32) to change that number; `1`
+downloads one result at a time.
 
 `--limit` returns at most that many results; pass the printed `next_cursor` back as `--cursor`
 for the next page (`null` means the end). The MCP tool returns 100 at a time.

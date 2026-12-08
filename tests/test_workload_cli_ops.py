@@ -571,31 +571,109 @@ def test_every_results_folder_is_checked_before_any_fetch(
 
 def test_a_file_there_that_differs_is_refused_per_result_and_never_overwritten(
         env: Env, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
-    """Results 2 and 5 of 10 each find a different ``value.json`` already in ``--to``: both are
-    refused (2 is named, 5 counted), neither file is fetched over or changed."""
+    """As before L-5: result 5 of 10 finds a different ``value.json`` already in ``--to``. It is
+    refused by name, never fetched over, and the file keeps its bytes."""
     monkeypatch.delenv(FETCH_VAR, raising=False)
     w = env.make()
     served = Served(env, 10)
     to = tmp_path / "out"
-    for i in (2, 5):
-        leaf = to / f"g{i:02d}" / "p"
-        leaf.mkdir(parents=True)
-        (leaf / "value.json").write_bytes(b"edited by hand")
-    five = threading.Event()  # 2 reaches its refusal only once 5 is under way
-    served.gates = {served.rel(5, RESULT_JSON): five.set,
-                    served.rel(2, RESULT_JSON): lambda: five.wait(3)}
+    leaf = to / "g05" / "p"
+    leaf.mkdir(parents=True)
+    (leaf / "value.json").write_bytes(b"edited by hand")
     with pytest.raises(LabError) as caught:
         w.results(WID, to=to)
     error = str(caught.value)
-    assert "g02/p" in error and "already there" in error and "g05" not in error
-    assert "(and 1 other result failed)" in error
-    for i in (2, 5):
-        assert (to / f"g{i:02d}" / "p" / "value.json").read_bytes() == b"edited by hand"
-        assert served.rel(i, "value.json") not in served.calls
+    assert "g05/p" in error and "already there" in error and "other result" not in error
+    assert (leaf / "value.json").read_bytes() == b"edited by hand"
+    assert served.rel(5, "value.json") not in served.calls
     assert leftovers(to) == []
 
 
-@pytest.mark.parametrize("bad", ["0", "abc", "-3"])
+def test_several_failures_keep_the_earliest_errors_type(
+        env: Env, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
+    """Review M-1: an outage fails every result under way at once. The error is still the
+    earliest one's own kind (a ControllerUnavailable here, which the ledger groups by), with the
+    count added to its message."""
+    monkeypatch.delenv(FETCH_VAR, raising=False)
+    w = env.make()
+    served = Served(env, 8)
+    five = threading.Event()
+
+    def lost(i: int) -> None:
+        raise ControllerUnavailable(f"the port-forward for result {i} broke")
+
+    def lost_five() -> None:
+        five.set()
+        lost(5)
+
+    def lost_two() -> None:
+        five.wait(3)
+        lost(2)
+
+    served.gates = {served.rel(5, RESULT_JSON): lost_five,
+                    served.rel(2, RESULT_JSON): lost_two}
+    with pytest.raises(ControllerUnavailable) as caught:
+        w.results(WID, to=tmp_path / "out")
+    error = str(caught.value)
+    assert "result 2 broke" in error and "result 5" not in error
+    assert "(and 1 other result failed)" in error
+
+
+def test_results_whose_folders_differ_only_in_case_run_one_after_the_other(
+        env: Env, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
+    """Review I-1: ``LR/p`` and ``lr/p`` are two results but one folder on a case-insensitive
+    filesystem (macOS, an SMB share), where fetched side by side they race each other's
+    temporary names. They run as one unit, in row order, never at the same time; the other
+    results still overlap."""
+    monkeypatch.delenv(FETCH_VAR, raising=False)
+    w = env.make()
+    served = Served(env, 8)
+    served.items[1]["group"], served.items[6]["group"] = "LR", "lr"
+    six = threading.Event()
+    overlapped: list[bool] = []  # did 6 start while 1 was still under way?
+    served.gates = {served.rel(1, RESULT_JSON): lambda: overlapped.append(six.wait(0.3)),
+                    served.rel(6, RESULT_JSON): six.set}
+    to = tmp_path / "out"
+    out = w.results(WID, to=to)
+    assert overlapped == [False]
+    folder = {i: served.rel(i, RESULT_JSON).split("/")[1] for i in (1, 6)}
+    at = {i: [n for n, c in enumerate(served.calls) if c.split("/")[1] == folder[i]]
+          for i in (1, 6)}
+    assert max(at[1]) < min(at[6])  # 1 entirely before 6
+    assert served.peak > 1  # the rest still ran side by side
+    assert (out["files_downloaded"], out["files_present"]) == (8, 0)
+    for i, group in ((1, "LR"), (6, "lr")):  # distinct here (Linux), both downloaded
+        got = (to / group / "p" / "value.json").read_bytes()
+        assert got == served.data[served.rel(i, "value.json")]
+
+
+def test_two_results_in_one_folder_are_refused_as_the_serial_code_refused(
+        env: Env, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
+    """Review I-1, what a case-insensitive filesystem makes of ``LR/p`` and ``lr/p``: two
+    results, one folder. Like one at a time, the first is kept and the second refused as
+    "already there" -- never a silent overwrite or a folder mixing the two."""
+    errors: dict[str | None, str] = {}
+    for setting in (None, "1"):
+        if setting is None:
+            monkeypatch.delenv(FETCH_VAR, raising=False)
+        else:
+            monkeypatch.setenv(FETCH_VAR, setting)
+        w = env.make()
+        served = Served(env, 8)
+        served.items[1]["group"] = served.items[6]["group"] = "LR"
+        to = tmp_path / f"out-{setting}"
+        with pytest.raises(LabError) as caught:
+            w.results(WID, to=to)
+        errors[setting] = str(caught.value).replace(str(to), "<to>")
+        leaf = to / "LR" / "p"
+        assert (leaf / RESULT_JSON).read_bytes() == served.data[served.rel(1, RESULT_JSON)]
+        assert (leaf / "value.json").read_bytes() == served.data[served.rel(1, "value.json")]
+        assert leftovers(to) == []
+    assert "g06/p" in errors[None] and "already there" in errors[None]
+    assert errors[None] == errors["1"]
+
+
+@pytest.mark.parametrize("bad", ["0", "abc", "-3", "33"])
 def test_a_bad_fetch_concurrency_is_refused_before_any_fetch(
         env: Env, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,  # noqa: F811
         bad: str) -> None:
@@ -608,35 +686,45 @@ def test_a_bad_fetch_concurrency_is_refused_before_any_fetch(
     assert len(w.results(WID)["results"]) == 3  # listing downloads nothing: the knob is moot
     monkeypatch.setenv(FETCH_VAR, " ")  # blank is unset: the default
     assert w.results(WID, to=tmp_path / "out")["files_downloaded"] == 3
+    monkeypatch.setenv(FETCH_VAR, "32")  # the most (review M-2)
+    assert w.results(WID, to=tmp_path / "out32")["files_downloaded"] == 3
 
 
-def test_ctrl_c_cancels_the_results_not_started_and_re_raises(
+def test_ctrl_c_stops_between_requests_and_re_raises(
         env: Env, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
-    """A Ctrl-C while results download does not wait for every queued one: those not started
-    never start, the ones under way finish (their temporary files removed), and the
-    KeyboardInterrupt comes back."""
+    """A Ctrl-C while results download waits for the requests in flight, never for the rest
+    of a result under way (review I-2: up to 10,000 files at ~0.8 s each live) nor for the
+    queued results: those never start. Nothing is left half-fetched, the KeyboardInterrupt
+    comes back, and a re-run finishes the download."""
     if (threading.current_thread() is not threading.main_thread()
             or signal.getsignal(signal.SIGINT) is not signal.default_int_handler):
         pytest.skip("needs the main thread and Python's own SIGINT handler")
     monkeypatch.setenv(FETCH_VAR, "2")
     w = env.make()
-    served = Served(env, 20, delay=0.05)
+    served = Served(env, 20, files=lambda i: {f"f{j}.txt": f"{i}-{j}".encode()
+                                             for j in range(8)})
     main = threading.main_thread().ident
     assert main is not None
-    sent: list[bool] = []
+    sent: list[int] = []  # how many requests had begun when the signal went
 
     def ctrl_c() -> None:
         if not sent:
-            sent.append(True)
+            with served.lock:
+                sent.append(len(served.calls))
             signal.pthread_kill(main, signal.SIGINT)
 
-    served.gates = {served.rel(0, RESULT_JSON): ctrl_c}
+    served.gates = {served.rel(0, "f2.txt"): ctrl_c}  # result 0 is part way through its files
     to = tmp_path / "out"
     with pytest.raises(KeyboardInterrupt):
         w.results(WID, to=to)
-    assert sent and len(served.started()) <= 2  # 18 of 20 never started
+    assert sent and len(served.calls) - sent[0] <= 2  # at most one more request per worker
+    assert len(served.started()) <= 2  # 18 of 20 never started
     assert served.live == 0  # nothing still running once it re-raised
     assert leftovers(to) == []
+    again = w.results(WID, to=to)
+    assert again["files_downloaded"] + again["files_present"] == 20 * 8
+    assert tree(to) == {f"g{i:02d}/p/{name}": served.data[served.rel(i, name)]
+                        for i in range(20) for name in (RESULT_JSON, *served.names[i])}
 
 
 def test_the_files_route_serves_the_accepted_result_json(files_rig: Any) -> None:

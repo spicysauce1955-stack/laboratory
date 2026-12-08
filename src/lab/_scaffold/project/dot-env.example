@@ -37,3 +37,5 @@ LAB_OCP_STORAGE_CLASS=
 # How the laptop reaches the controller: portforward (default; needs pods/portforward) or
 # proxy (the API server's service proxy; needs services/proxy and pod-IP reachability).
 # LAB_OCP_TRANSPORT=portforward
+# How many results `lab workload results --to` downloads at once (1 to 32; 1: one at a time).
+# LAB_OCP_FETCH_CONCURRENCY=8

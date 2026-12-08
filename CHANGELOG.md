@@ -27,13 +27,16 @@ with a **BREAKING** entry and an upgrade note.
     `GET /v1/workloads/<wid>/files/items/<item>/attempts/<n>/committed/<name>` -- only when `n`
     is the item's accepted attempt and the resolved file stays inside that `committed/`; any
     other path is the same 404.
-  - **`results --to` fetches 8 results at once** (`LAB_OCP_FETCH_CONCURRENCY`, an int >= 1;
-    `1` is one at a time; anything else is refused before any fetch). One at a time ran at
-    ~0.6 results/s over the port-forward tunnel (a tunnel per request, ~0.8 s each, at least two
+  - **`results --to` fetches 8 results at once** (`LAB_OCP_FETCH_CONCURRENCY`, 1 to 32; `1` is
+    one at a time; anything else is refused before any fetch). One at a time ran at ~0.6
+    results/s over the port-forward tunnel (a tunnel per request, ~0.8 s each, at least two
     requests a result): 2,314 results took ~62 minutes live, for a workload that computed in
     ~15. Every result's folder is still checked before any fetch, and each result still walks
-    its chain of checks in order; the first failure starts no further result, and the error
-    names the earliest failed result with a count of the others.
+    its chain of checks in order. Results whose folders differ only in case (`LR/p`, `lr/p`:
+    one folder on macOS) are fetched one after the other, so the second is refused as before,
+    never mixed with the first. The first failure, or a Ctrl-C, starts no further result and
+    stops those under way before their next request; the error is the earliest failed
+    result's, of its own kind, with a count of the others.
   - **A lease lasts 300 s, and so does the grace after a controller restart** (was 120 s):
     a controller outage of up to 5 minutes no longer ends every worker. The SDK retries for the
     same 300 s before a claim names the lease. A lease whose worker job is confirmed gone

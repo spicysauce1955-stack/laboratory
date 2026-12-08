@@ -776,8 +776,9 @@ class PortForwardTransport:
 
         def open_tunnel() -> Any:
             # A throwaway ApiClient on the same configuration (same credentials):
-            # kubernetes.stream swaps the client's ``request`` for the length of the handshake,
-            # which would hijack any other call made on a shared one meanwhile.
+            # kubernetes.stream swaps the client's ``request`` (``call_api`` from kubernetes 37)
+            # for the length of the handshake, which would hijack any other call made on a
+            # shared one meanwhile -- ``results --to`` opens several tunnels at once.
             core = client.CoreV1Api(client.ApiClient(configuration=self.api.configuration))
             return portforward(core.connect_get_namespaced_pod_portforward, pod, self.namespace,
                                ports=str(self.port))
