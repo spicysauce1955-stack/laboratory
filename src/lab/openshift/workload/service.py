@@ -33,6 +33,7 @@ import sys
 import tempfile
 import threading
 import time
+from collections import OrderedDict
 from collections.abc import Callable, Iterable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -77,6 +78,14 @@ CLAIM_WAIT_MAX_S = 30.0
 REASON_MAX = 500
 #: The file limit of a result, on every path that accepts one (P2-R20; results' own).
 RESULT_FILES_MAX = results.RESULT_FILES_MAX
+#: I4: a tick verifies results for at most this long -- expiry, completion and fence-clear
+#: checks alike, oldest first; the rest wait for the next tick. At least one runs a tick.
+VERIFY_BUDGET_S = 5.0
+#: I4: ``complete`` hashes a result in its own (HTTP) thread only up to this many bytes (a stat
+#: walk's sum, nothing read); a bigger one is answered pending at once and the tick verifies it.
+VERIFY_INLINE_MAX_BYTES = 256 << 20
+#: I4: final verdicts kept by result (a few hundred bytes each), the oldest dropped first.
+VERDICTS_KEPT = 4096
 LEASE_MISMATCH = "lease is not yours or no longer open"
 #: The files route's one refusal, whatever the reason (:meth:`WorkloadService.result_file`).
 NO_SUCH_FILE = "no such file"
@@ -110,6 +119,52 @@ class WorkloadError(Exception):
         self.status = status
         self.message = message
         self.broken = broken
+
+
+_VerdictKey = tuple[str, str, int, str]  # workload, item, attempt, result.json's sha256
+
+
+class _Verdicts:
+    """Verifications by result (I4): one result is hashed once, however many completes and
+    ticks ask. A final verdict (``visible``) is kept, the oldest of :data:`VERDICTS_KEPT`
+    dropped first; one not visible yet is not, since the volume may still show it. While one
+    caller verifies a result, another waits for its verdict up to ``wait_s`` -- or, with
+    ``None``, does not wait and gets ``None``: the tick leaves it to the caller already on it."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._kept: OrderedDict[_VerdictKey, results.Verdict] = OrderedDict()
+        self._running: dict[_VerdictKey, threading.Event] = {}
+
+    def get(self, key: _VerdictKey, check: Callable[[], results.Verdict], *,
+            wait_s: float | None) -> results.Verdict | None:
+        deadline = None if wait_s is None else time.monotonic() + wait_s
+        while True:
+            with self._lock:
+                kept = self._kept.get(key)
+                if kept is not None:
+                    self._kept.move_to_end(key)
+                    return kept
+                running = self._running.get(key)
+                if running is None:
+                    running = self._running[key] = threading.Event()
+                    break
+            left = None if deadline is None else deadline - time.monotonic()
+            if left is None or left <= 0 or not running.wait(left):
+                return None
+            # over: kept now -- or not final, and this caller checks again itself
+        verdict: results.Verdict | None = None
+        try:
+            verdict = check()
+            return verdict
+        finally:
+            with self._lock:
+                if verdict is not None and verdict.visible:
+                    self._kept[key] = verdict
+                    while len(self._kept) > VERDICTS_KEPT:
+                        self._kept.popitem(last=False)
+                self._running.pop(key, None)
+            running.set()
 
 
 class _Entry:
@@ -200,6 +255,10 @@ class WorkloadService:
         #: item that ever recorded one. A leaf lock.
         self._checkpoints_due: dict[tuple[str, str], None] = {}
         self._checkpoints_lock = threading.Lock()
+        #: Verdicts by result, shared by ``complete`` and the tick (I4).
+        self._verdicts = _Verdicts()
+        #: The tick's verification budget is measured on this clock (VERIFY_BUDGET_S).
+        self.monotonic: Callable[[], float] = time.monotonic
         #: The worker secret once read; a leaf lock.
         self._secret: bytes | None = None
         self._secret_lock = threading.Lock()
@@ -1052,13 +1111,31 @@ class WorkloadService:
                                          "bytes")
         return results.result_digest(files), len(files)
 
+    def _verify(self, wid: str, key: str, n: int, digest: str | None, *,
+                wait_s: float | None) -> results.Verdict | None:
+        """Attempt ``n`` of ``key`` verified against ``digest`` (``None``: its own
+        ``result.json``) -- once per result (I4): kept by ``(wid, key, n, result.json's
+        sha256)``. A verification of it already running is waited for up to ``wait_s``
+        (``None``: not at all); ``None`` when it is not over by then. Never under a lock."""
+        adir = results.attempt_dir(self.dir / wid, key, n)
+        named = digest if digest is not None else results.committed_digest(adir)
+        if named is None:  # no result.json to name it by yet: nothing hashed, nothing kept
+            return results.verify_committed(adir, None, max_files=RESULT_FILES_MAX)
+        return self._verdicts.get(
+            (wid, key, n, named),
+            lambda: results.verify_committed(adir, named, max_files=RESULT_FILES_MAX),
+            wait_s=wait_s)
+
     def complete(self, wid: str, worker_id: str, lease_id: str,
                  files: dict[str, Any]) -> dict[str, Any]:
         """Records ``completion_claimed`` -- the digest of the ``result.json`` that ``files``
         (its listing) renders to, and the file count; never the list (P2-R20) -- then checks
         ``committed/`` against that digest (outside the lock). Verified: ``accepted``. Visible
         but different: the attempt failed. Not visible yet: pending, and the tick re-checks it
-        within VERIFY_GRACE_S. Resent after a lost reply: the same answer.
+        within VERIFY_GRACE_S. Resent after a lost reply: the same answer. Over
+        VERIFY_INLINE_MAX_BYTES (a stat walk, nothing read), or being verified by the tick or
+        another complete right now: pending at once -- one result is hashed once (I4), and
+        never at length in this (HTTP) thread.
 
         A late complete -- its lease expired, its worker kept running -- is the first verified
         result if nothing was accepted and no other attempt holds the item: it is checked the
@@ -1091,8 +1168,11 @@ class WorkloadService:
                     entry.completed[lease_id] = at
                 key, n = it.key, att.n
                 is_late = False
-        verdict = results.verify_committed(results.attempt_dir(self.dir / wid, key, n),
-                                           digest, max_files=RESULT_FILES_MAX)
+        size = results.committed_bytes(results.attempt_dir(self.dir / wid, key, n))
+        verdict = (None if size is not None and size > VERIFY_INLINE_MAX_BYTES  # I4: the tick's
+                   else self._verify(wid, key, n, digest, wait_s=CLAIM_WAIT_MAX_S))
+        if verdict is None:  # too big to hash here, or still being verified elsewhere: pending
+            verdict = results.Verdict(False, False, "being verified")
         final = (self._reason(wid, str(verdict.reason))  # masked outside the lock
                  if verdict.visible and not verdict.ok and not is_late else None)
         with entry.lock:
@@ -1266,12 +1346,14 @@ class WorkloadService:
         commit and ack), and its group stays fenced until that worker job is gone. Before a
         fence is cleared, the gone worker's last lost attempt is checked the same way -- its
         directory is final now -- and accepted if it verifies and nothing else won (P2-R11).
-        The volume is read, and reasons masked, outside the lock; each action then re-checks
+        The volume is read, and reasons masked, outside the lock -- for at most
+        VERIFY_BUDGET_S a tick, oldest first, each result once (I4); each action then re-checks
         that its lease is still the one decided on -- a heartbeat, complete or release in
         between wins."""
         entry = self._entry(wid)
         todo: list[tuple[LeaseView, int, str | None, datetime | None]] = []
-        fences: list[tuple[str, str, int, str]] = []  # key, fenced worker, lost n, its lease
+        # key, fenced worker, lost n, its lease, when it was lost
+        fences: list[tuple[str, str, int, str, datetime]] = []
         with entry.lock:
             self._check_loaded(wid)
             st = entry.state
@@ -1300,7 +1382,8 @@ class WorkloadService:
                         else next((a for a in reversed(fit.history)
                                    if a.worker_id == fenced and a.outcome == "lost"), None))
                 if lost is not None:
-                    fences.append((key, fenced, lost.n, lost.lease_id))
+                    fences.append((key, fenced, lost.n, lost.lease_id,
+                                   lost.ended_at or lost.claimed_at))
                 else:
                     self._clear_fence(wid, entry, key, fenced, now)
             by_lease = {v.lease_id: v for v in views}
@@ -1309,18 +1392,28 @@ class WorkloadService:
             for lease in decision.expire:
                 todo.append((by_lease[lease], sums[lease][0], None, entry.seen.get(lease)))
         checked: list[tuple[LeaseView, results.Verdict, datetime | None, bool]] = []
-        for v, n, expected, seen in todo:  # the volume, read outside the lock
-            adir = results.attempt_dir(self.dir / wid, v.key, n)
-            completed = v.completion_claimed_at is not None
-            # completed: the digest complete named; expiring: whatever result.json says
-            checked.append((v, results.verify_committed(adir, expected,
-                                                        max_files=RESULT_FILES_MAX),
-                            seen, completed))
         lost_checks: list[tuple[str, str, str, results.Verdict]] = []
-        for key, fenced, n, lease in fences:
-            lost_checks.append((key, fenced, lease, results.verify_committed(
-                results.attempt_dir(self.dir / wid, key, n), None,
-                max_files=RESULT_FILES_MAX)))
+        # The volume, read outside the lock: oldest first, for at most VERIFY_BUDGET_S (I4) --
+        # what is left waits for the next tick, which decides it again. A result a complete
+        # is verifying right now is left to it (None), as is one cut by the budget.
+        order = sorted([(v.completion_claimed_at or v.last_seen, 0, i)
+                        for i, (v, _, _, _) in enumerate(todo)]
+                       + [(lost_at, 1, i) for i, (_, _, _, _, lost_at) in enumerate(fences)])
+        began = self.monotonic()
+        for n_run, (_, kind, i) in enumerate(order):
+            if n_run and self.monotonic() - began >= VERIFY_BUDGET_S:
+                break
+            if kind == 0:
+                v, n, expected, seen = todo[i]
+                # completed: the digest complete named; expiring: whatever result.json says
+                verdict = self._verify(wid, v.key, n, expected, wait_s=None)
+                if verdict is not None:
+                    checked.append((v, verdict, seen, v.completion_claimed_at is not None))
+            else:
+                key, fenced, n, lease, _ = fences[i]
+                verdict = self._verify(wid, key, n, None, wait_s=None)
+                if verdict is not None:
+                    lost_checks.append((key, fenced, lease, verdict))
         unverified = set(decision.fail_unverified)
         whys = {v.lease_id: self._reason(wid, f"result not found or invalid after "
                                               f"{VERIFY_GRACE_S:g}s: {verdict.reason}")

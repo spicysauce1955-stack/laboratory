@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 
-from lab.openshift.workload.decide import LEASE_TTL_S, RESTART_GRACE_S, WorkerView
+from lab.openshift.workload.decide import LEASE_TTL_S, RESTART_GRACE_S, VERIFY_GRACE_S, WorkerView
 from lab.openshift.workload.model import AppendRequest
 from lab.openshift.workload.results import (
     COMMITTED,
@@ -466,7 +466,8 @@ def test_settle_rechecks_so_two_verifications_accept_once(
 
     monkeypatch.setattr(results, "verify_committed", racing)
     assert s.complete(WID, W1, a["lease_id"], sums)["accepted"] is True
-    assert len(calls) == 2 and kinds(tmp_path).count("accepted") == 1
+    # I4: the tick leaves a result complete is verifying -- one hash, one accepted
+    assert len(calls) == 1 and kinds(tmp_path).count("accepted") == 1
 
 
 def test_expire_rechecks_a_heartbeat_heard_during_the_check(
@@ -498,14 +499,22 @@ def test_expire_rechecks_a_complete_made_during_the_check(
     clock.advance(GONE_LONG_AGO)
     real = results.verify_committed
     answers: list[dict[str, Any]] = []
+    sent: list[threading.Thread] = []
 
     def completed(adir: Path, digest: str | None, **kw: Any) -> results.Verdict:
-        if digest is None:  # the expiry's check of its own result, not complete's
-            answers.append(s.complete(WID, W1, a["lease_id"], sums))
+        if not sent:  # the expiry's check of its own result: the complete arrives meanwhile
+            sent.append(threading.Thread(target=lambda: answers.append(
+                s.complete(WID, W1, a["lease_id"], sums))))
+            sent[0].start()
+            deadline = time.monotonic() + 10  # it is recorded, then waits for this verdict
+            while (it(s, "g1/p0")["history"][0]["outcome"] != "completion_claimed"
+                   and time.monotonic() < deadline):
+                time.sleep(0.01)
         return real(adir, digest, **kw)
 
     monkeypatch.setattr(results, "verify_committed", completed)
     s.tick(WID, clock(), [view(W1)])
+    sent[0].join(10)
     assert answers == [{"accepted": True, "pending": False, "reason": None}]
     assert kinds(tmp_path).count("accepted") == 1 and not it(s, "g1/p0")["fenced"]
 
@@ -1038,3 +1047,117 @@ def test_a_restart_still_removes_an_accepted_items_checkpoint(tmp_path: Path) ->
     assert s2.clean_checkpoints(until=time.monotonic() + 5) == []
     assert not any(p.exists() for p in paths)
 
+
+# -- I4: verification is bounded, and done once per result ----------------------------------
+
+
+def counting_verify(monkeypatch: pytest.MonkeyPatch, *, gate: threading.Event | None = None,
+                    tick_s: list[float] | None = None) -> list[str]:
+    """Count the volume's verifications (each hashes a result), by attempt directory. ``gate``:
+    the first one waits for it. ``tick_s``: a fake monotonic clock each one advances 3 s."""
+    from lab.openshift.workload import results as results_mod
+
+    real = results_mod.verify_committed
+    calls: list[str] = []
+
+    def verify(adir: Path, digest: str | None, **kw: Any) -> results_mod.Verdict:
+        calls.append(adir.as_posix())
+        if gate is not None and len(calls) == 1:
+            assert gate.wait(10)
+        if tick_s is not None:
+            tick_s[0] += 3.0
+        return real(adir, digest, **kw)
+
+    monkeypatch.setattr(results_mod, "verify_committed", verify)
+    return calls
+
+
+def test_two_completes_of_one_result_hash_it_once(tmp_path: Path,
+                                                  monkeypatch: pytest.MonkeyPatch) -> None:
+    """I4: a complete resent while the first is still hashing (its reply was slow) waits for
+    that verdict instead of hashing again, and a tick meanwhile skips it."""
+    s, clock, _ = started(tmp_path)
+    a = s.claim(WID, W1, wait_s=0)["item"]
+    files = commit(tmp_path, a, {"r.bin": b"r" * 4096})
+    gate = threading.Event()
+    calls = counting_verify(monkeypatch, gate=gate)
+    answers: list[dict[str, Any]] = []
+    threads = [threading.Thread(target=lambda: answers.append(
+        s.complete(WID, W1, a["lease_id"], files))) for _ in range(2)]
+    threads[0].start()
+    deadline = time.monotonic() + 5
+    while not calls and time.monotonic() < deadline:
+        time.sleep(0.01)
+    threads[1].start()
+    clock.advance(VERIFY_GRACE_S / 2)
+    s.tick(WID, clock(), [view(W1)])  # the result is being verified: the tick leaves it
+    assert len(calls) == 1
+    gate.set()
+    for t in threads:
+        t.join(10)
+    ok = {"accepted": True, "pending": False, "reason": None}
+    assert answers == [ok, ok] and len(calls) == 1
+    assert it(s, "g1/p0")["state"] == "succeeded"
+
+
+def test_a_verdict_is_kept_for_the_tick_after_a_pending_complete(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A final verdict reached by one caller is the verdict for every later one: a late
+    complete's refused result is not hashed again when its fence clears."""
+    s, clock, _ = started(tmp_path)
+    a = s.claim(WID, W1, wait_s=0)["item"]
+    clock.advance(GONE_LONG_AGO)
+    s.tick(WID, clock(), [view(W1)])  # lost, fenced
+    files = commit(tmp_path, a, {"r": b"1"})
+    (tmp_path / a["attempt_dir"] / COMMITTED / "r").write_bytes(b"2")  # changed after commit
+    calls = counting_verify(monkeypatch)
+    r = s.complete(WID, W1, a["lease_id"], files)  # late: refused, pending for the fence
+    assert r == {"accepted": False, "pending": True, "reason": None} and len(calls) == 1
+    s.tick(WID, clock(), [view(W1, gone=True)])  # the fence clears: checked -- from the cache
+    assert len(calls) == 1 and it(s, "g1/p0")["state"] == "queued"
+
+
+def test_a_big_result_is_pending_at_once_and_accepted_by_a_later_tick(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """I4: complete never hashes a result over VERIFY_INLINE_MAX_BYTES in the HTTP thread (a
+    stat walk sums its sizes, nothing is read): it answers pending, and the tick verifies it."""
+    from lab.openshift.workload import service as service_mod
+
+    monkeypatch.setattr(service_mod, "VERIFY_INLINE_MAX_BYTES", 1000)
+    s, clock, _ = started(tmp_path)
+    a = s.claim(WID, W1, wait_s=0)["item"]
+    b = s.claim(WID, W2, wait_s=0)["item"]
+    big = commit(tmp_path, a, {"x": b"x" * 600, "y": b"y" * 600})
+    small = commit(tmp_path, b, {"x": b"x" * 600})
+    calls = counting_verify(monkeypatch)
+    assert s.complete(WID, W1, a["lease_id"], big) == {"accepted": False, "pending": True,
+                                                       "reason": None}
+    assert calls == []
+    assert s.complete(WID, W2, b["lease_id"], small)["accepted"] is True  # under it: inline
+    assert len(calls) == 1
+    clock.advance(1)
+    s.tick(WID, clock(), [view(W1), view(W2)])
+    assert len(calls) == 2 and it(s, "g1/p0")["state"] == "succeeded"
+    assert it(s, "g1/p0")["history"][0]["result_sha256"] == result_digest(big)
+
+
+def test_the_tick_stops_verifying_at_its_budget_oldest_first(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """I4: a tick verifies for at most VERIFY_BUDGET_S (5 s), oldest first -- expiry and
+    completion checks alike -- and carries the rest to the next tick."""
+    s, clock, _ = started(tmp_path, max_workers=3)
+    leases = []
+    for w in (W1, W2, W3):  # claimed 10 s apart, each killed after its commit
+        x = s.claim(WID, w, wait_s=0)["item"]
+        commit(tmp_path, x, {"r": w.encode()})
+        leases.append(x)
+        clock.advance(10)
+    now = [0.0]
+    s.monotonic = lambda: now[0]
+    calls = counting_verify(monkeypatch, tick_s=now)
+    clock.advance(GONE_LONG_AGO)
+    d = s.tick(WID, clock(), [view(W1), view(W2), view(W3)])
+    assert len(d.expire) == 3 and len(calls) == 2  # 3 s each: the budget ends after two
+    assert [it(s, x["key"])["state"] for x in leases] == ["succeeded", "succeeded", "running"]
+    s.tick(WID, clock(), [view(W1), view(W2), view(W3)])
+    assert len(calls) == 3 and it(s, leases[2]["key"])["state"] == "succeeded"

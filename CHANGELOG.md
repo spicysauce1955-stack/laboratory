@@ -47,6 +47,12 @@ with a **BREAKING** entry and an upgrade note.
     workload's lock, at most 5 s a tick (the rest next tick), and only once no worker of the
     item can still write there (no lease, no fence). A removal that fails is said in the tick's
     errors and retried. Before, they stayed on the volume for good.
+  - **Result verification is bounded and done once per result**: `complete` and the tick
+    share verdicts by `(workload, item, attempt, result_sha256)` -- a resent `complete`, or a
+    tick while a `complete` is hashing, waits for or reuses that verdict instead of hashing
+    again; the tick verifies for at most 5 s (`VERIFY_BUDGET_S`), oldest first, carrying the
+    rest to the next tick; and `complete` answers `pending` at once for a result over 256 MiB
+    (a stat walk, nothing read), which the tick then verifies.
   - **`resume` clears `blocked` whether or not the workload was paused** (it still answers
     `already: true` when it was not): pausing first to get that would stop running workers.
   - **The commands that change a workload check the controller's version** (`create`,

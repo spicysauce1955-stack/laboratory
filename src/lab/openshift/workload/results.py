@@ -203,6 +203,34 @@ def _names(names: set[str]) -> str:
     return ", ".join(repr(n) for n in shown) + more
 
 
+def committed_digest(adir: Path) -> str | None:
+    """The sha256 of ``adir``'s committed ``result.json``: what names the result before it is
+    verified (a verification is kept by it). ``None``: none readable (yet)."""
+    try:
+        return hashlib.sha256(_read_result_json(adir / COMMITTED)).hexdigest()
+    except (OSError, ValueError):
+        return None
+
+
+def committed_bytes(adir: Path) -> int | None:
+    """The total size of ``adir``'s committed files, from a stat walk -- nothing is read, links
+    and special files count nothing (verifying refuses them). ``None``: no ``committed/`` that
+    can be walked (yet)."""
+    committed = adir / COMMITTED
+    total = 0
+    try:
+        if not stat.S_ISDIR(os.lstat(committed).st_mode):
+            return None
+        for root, _, filenames in os.walk(committed):
+            for name in filenames:
+                st = os.lstat(os.path.join(root, name))
+                if stat.S_ISREG(st.st_mode):
+                    total += st.st_size
+    except OSError:
+        return None
+    return total
+
+
 def verify_committed(adir: Path, result_sha256: str | None, *,
                      max_files: int = RESULT_FILES_MAX) -> Verdict:
     """Is ``adir``'s committed result whole, and the one named? ``result.json`` must hash to
@@ -274,5 +302,5 @@ def verify_committed(adir: Path, result_sha256: str | None, *,
 
 
 __all__ = ["COMMITTED", "RESULT_FILES_MAX", "RESULT_JSON", "STAGING", "Listing", "Verdict",
-           "attempt_dir", "commit_staging", "group_dir_name", "item_dir_name", "parse_listing",
+           "attempt_dir", "commit_staging", "committed_bytes", "committed_digest", "group_dir_name", "item_dir_name", "parse_listing",
            "render_result_json", "result_digest", "verify_committed"]

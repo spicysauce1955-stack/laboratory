@@ -81,8 +81,9 @@ SELF_FENCE_EXIT_CODE = 70
 DEFAULT_LEASE_TTL_S = 300.0
 #: The controller's ceiling on a claim's long-poll.
 CLAIM_WAIT_S = 30.0
-#: A call's own timeout; a claim's (and a complete's, which the controller answers only once it
-#: has hashed the result) is its long-poll plus this.
+#: A call's own timeout; a claim's (and a complete's, which the controller answers once it has
+#: hashed a result of up to 256 MiB -- a bigger one is answered pending at once) is its
+#: long-poll plus this.
 CALL_TIMEOUT_S = 15.0
 LONG_CALL_TIMEOUT_S = CLAIM_WAIT_S + CALL_TIMEOUT_S
 BACKOFF_FIRST_S = 0.5
