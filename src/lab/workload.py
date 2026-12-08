@@ -81,6 +81,10 @@ SELF_FENCE_EXIT_CODE = 70
 DEFAULT_LEASE_TTL_S = 300.0
 #: The controller's ceiling on a claim's long-poll.
 CLAIM_WAIT_S = 30.0
+#: A claim that records a checkpoint the volume does not show yet: looked for this long, this
+#: often, before the item starts from the beginning (a network volume may show it late).
+CHECKPOINT_WAIT_S = 60.0
+CHECKPOINT_POLL_S = 1.0
 #: A call's own timeout; a claim's (and a complete's, which the controller answers once it has
 #: hashed a result of up to 256 MiB -- a bigger one is answered pending at once) is its
 #: long-poll plus this.
@@ -376,20 +380,26 @@ class Item:
         #: A call that ends the item is under way: a heartbeat refused meanwhile is that call
         #: closing the lease, not news.
         self._ending = False
-        #: Why the controller refused to end the item, when its lease stays open (any refusal
-        #: but a lease mismatch): this worker must claim nothing more, or it would be handed
-        #: the same attempt again. The lease expires; the controller decides then.
+        #: Why the item could not be ended while its lease may stay open (a refusal other than
+        #: a lease mismatch, or no answer at all -- M1): this worker must claim nothing more,
+        #: or it could be handed the same attempt again, to run over its dirty ``staging/``.
+        #: The lease expires; the controller decides then.
         self._left_open: str | None = None
+        #: The end call went unanswered for a lease period: the loop raises (``items()``
+        #: raises :class:`WorkloadUnavailable` when the controller cannot be reached).
+        self._unreachable: str | None = None
         #: The attempt was already committed when claimed (the controller handed back a lease
         #: this worker holds): it is acknowledged, never run again or failed. ``None`` while
         #: the attempt is fresh; else ``""``, or why its ``result.json`` cannot be read.
         self._handed_back: str | None = None
+        #: Monotonic time no end call retries past (set when the heartbeat, and with it the
+        #: self-fence, is stopped before the item is ended: the lease's own end).
+        self._end_by: float | None = None
         self._recover_checkpoint()
         recorded = raw.get("has_checkpoint") is True
         self._has_checkpoint = recorded and self._ck.is_dir()
-        if recorded and not self._has_checkpoint:
-            _say(f"item {self.key}: the controller records a checkpoint, but "
-                 f"{self.checkpoint_path} is not there; the item starts from the beginning.")
+        #: Recorded by the controller, not (yet) shown by the volume: :meth:`_await_checkpoint`.
+        self._checkpoint_unseen = recorded and not self._has_checkpoint
         committed = self._adir / _COMMITTED
         if os.path.lexists(committed):
             try:
@@ -588,20 +598,47 @@ class Item:
 
     def _call(self, verb: str, fields: dict[str, Any], *,
               timeout: float = CALL_TIMEOUT_S) -> dict[str, Any]:
-        return self._channel.call(verb, fields, timeout=timeout, retry_for=self._lease_ttl_s)
+        retry_for = self._lease_ttl_s
+        if self._end_by is not None:  # no fence bounds this process any more: the lease does
+            left = self._end_by - time.monotonic()
+            retry_for = max(0.0, min(retry_for, left))
+            timeout = max(0.05, min(timeout, left))
+        return self._channel.call(verb, fields, timeout=timeout, retry_for=retry_for)
+
+    def _await_checkpoint(self) -> None:
+        """M2: the claim records a checkpoint the volume does not show yet (a network volume
+        may show a fresh directory late): look again for up to CHECKPOINT_WAIT_S, then say so
+        once and start from the beginning."""
+        if not self._checkpoint_unseen:
+            return
+        deadline = time.monotonic() + CHECKPOINT_WAIT_S
+        while not self._ck.is_dir():
+            left = deadline - time.monotonic()
+            if left <= 0 or self._stop.is_set() or _lab_stop_requested():
+                _say(f"item {self.key}: the controller records a checkpoint, but "
+                     f"{self.checkpoint_path} is not there (looked for "
+                     f"{CHECKPOINT_WAIT_S:g}s); the item starts from the beginning.")
+                return
+            time.sleep(min(CHECKPOINT_POLL_S, left))
+        self._has_checkpoint = True
+        self._checkpoint_unseen = False
 
     def _end(self, verb: str, fields: dict[str, Any], how: str, *,
              timeout: float = CALL_TIMEOUT_S) -> dict[str, Any]:
         """The call that ends the item (``complete``, ``release`` or ``fail``). Answered, the
         item is ``how``; refused or unanswered, it is ended here all the same (the SDK sends
-        nothing more for it) -- and a refusal other than a lease mismatch leaves its lease
-        open, so the loop claims nothing more (:attr:`_left_open`)."""
+        nothing more for it) -- and anything but a lease mismatch may leave its lease open, so
+        the loop claims nothing more (:attr:`_left_open`)."""
         self._ending = True
         try:
             answer = self._call(verb, fields, timeout=timeout)
         except WorkloadUnavailable as e:
-            if e.status is not None and not e.lease_mismatch:
+            # Refused (but for a lease mismatch: then it is not ours) or unanswered (M1), the
+            # lease may still be open: claiming again could hand the same attempt back.
+            if not e.lease_mismatch:
                 self._left_open = str(e)
+                if e.status is None:  # unanswered: the controller could not be reached
+                    self._unreachable = str(e)
             self._resolve(_UNANSWERED)
             raise
         except BaseException:
@@ -658,7 +695,7 @@ class Item:
     def _end_unresolved(self, reason: str) -> None:
         """End an item the application left unresolved: a committed result is acknowledged,
         anything else failed with ``reason``. A refusal or an outage is reported on stderr,
-        never raised: the loop goes on (and an outage ends it at the next claim)."""
+        never raised; the loop then claims nothing more (:attr:`_left_open`)."""
         if self._resolved is not None:
             return
         try:
@@ -868,6 +905,7 @@ def items(*, idle_exit_s: float | None = None) -> Iterator[Item]:
             # The claim renewed the lease by the time its answer arrived (a long-poll's send
             # time says nothing about when the item was granted).
             held._start_heartbeat(renewed_at=arrived)
+            held._await_checkpoint()  # under the heartbeat: the wait may be a minute
             if held._handed_back is not None:
                 held._settle_handed_back()  # committed already: never run again, never failed
             else:
@@ -881,7 +919,9 @@ def items(*, idle_exit_s: float | None = None) -> Iterator[Item]:
                      f"more and exits; when the lease expires (about {ttl:g}s) the controller "
                      "checks the attempt: a committed result is accepted if it verifies, "
                      "anything else is retried.")
-                held = None
+                unreachable, held = held._unreachable, None
+                if unreachable is not None:  # as a claim that cannot reach it would
+                    raise WorkloadUnavailable(unreachable)
                 return
             held = None
             idle_since = time.monotonic()
@@ -895,6 +935,9 @@ def items(*, idle_exit_s: float | None = None) -> Iterator[Item]:
                  "was unresolved (a break, or an exception outside `with item:`, printed "
                  "after this); ending the item now.")
             held._stop_heartbeat()
+            hb = held._heartbeat
+            if hb is not None:  # the fence is gone with it: the end call stops by the lease's end
+                held._end_by = hb.last_ok + held._lease_ttl_s
             held._end_unresolved(LEFT_LOOP_REASON)
 
 

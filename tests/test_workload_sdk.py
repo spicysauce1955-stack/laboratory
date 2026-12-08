@@ -777,3 +777,101 @@ def test_an_idle_period_of_zero_still_claims(rig: Rig, monkeypatch: pytest.Monke
             keys.append(item.key)
             do_item(item)
     assert keys == ["g1/p0", "g2/p0"] and time.monotonic() - t0 < 3
+
+
+# -- the final fix wave: SDK minors (group 9) ------------------------------------------------
+
+
+def test_an_unanswered_end_call_ends_the_loop(
+        rig: Rig, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    """M1: not only a refused end call -- one that went unanswered too leaves the lease open,
+    so claiming again could hand this worker the same attempt back, to run over its dirty
+    staging/. The loop claims nothing more; the lease expires and the controller decides."""
+    monkeypatch.setattr(service_mod, "LEASE_TTL_S", 1.0)  # an end call is retried this long
+    append(rig.svc, {"g1": 1, "g2": 1})
+    real_once = wl._Channel.once
+
+    def once(self: Any, verb: str, fields: dict[str, Any], *, timeout: float) -> dict[str, Any]:
+        if verb == "fail":
+            raise wl._Transient("its answer was lost")
+        return real_once(self, verb, fields, timeout=timeout)
+
+    monkeypatch.setattr(wl._Channel, "once", once)
+    runs: list[str] = []
+    with pytest.raises(wl.WorkloadUnavailable, match="cannot reach the workload controller"):
+        for item in wl.items(idle_exit_s=10):
+            if runs:  # claimed again: here, the same open attempt handed back, staging/ dirty
+                runs.append(f"{item.key} again, over {sorted(os.listdir(item.output_dir))}")
+                break
+            with item:
+                runs.append(item.key)
+                (item.output_dir / "half.txt").write_text("half")
+                raise RuntimeError("boom")
+    assert runs == ["g1/p0"]
+    err = capsys.readouterr().err
+    assert "item g1/p0 (attempt 1) could not be ended" in err and "claims nothing more" in err
+    assert "cannot reach the workload controller" in err
+    got = it(rig.svc, "g1/p0")
+    assert got["state"] == "running" and got["history"][0]["outcome"] is None
+
+
+def test_a_recorded_checkpoint_not_visible_yet_is_waited_for(
+        rig: Rig, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    """M2: the claim says the item has a checkpoint; on a lagging volume it may show a moment
+    later. The SDK looks for it a while (60 s) before starting from the beginning."""
+    monkeypatch.setattr(wl, "CHECKPOINT_POLL_S", 0.05)
+    append(rig.svc, {"g1": 1})
+    gen = wl.items(idle_exit_s=5)
+    item = next(gen)
+    (item.checkpoint_dir / "v").write_text("1")
+    item.save_checkpoint()
+    hidden = item.checkpoint_path.with_name("elsewhere")
+    os.rename(item.checkpoint_path, hidden)  # the volume does not show it yet
+    item.release()
+    threading.Timer(0.4, lambda: os.rename(hidden, item.checkpoint_path)).start()
+    again = next(gen)
+    assert again.key == "g1/p0" and again.has_checkpoint
+    assert (again.checkpoint_path / "v").read_text() == "1"
+    assert "is not there" not in capsys.readouterr().err
+    with again:
+        do_item(again)
+    gen.close()
+
+
+def test_a_recorded_checkpoint_that_never_shows_is_said_once(
+        rig: Rig, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    monkeypatch.setattr(wl, "CHECKPOINT_WAIT_S", 0.3)
+    monkeypatch.setattr(wl, "CHECKPOINT_POLL_S", 0.05)
+    append(rig.svc, {"g1": 1})
+    gen = wl.items(idle_exit_s=5)
+    item = next(gen)
+    (item.checkpoint_dir / "v").write_text("1")
+    item.save_checkpoint()
+    os.rename(item.checkpoint_path, item.checkpoint_path.with_name("gone"))
+    item.release()
+    capsys.readouterr()
+    t0 = time.monotonic()
+    again = next(gen)
+    assert time.monotonic() - t0 >= 0.3 and not again.has_checkpoint
+    lines = [ln for ln in capsys.readouterr().err.splitlines() if "is not there" in ln]
+    assert len(lines) == 1 and "the item starts from the beginning" in lines[0]
+    with again:
+        do_item(again)
+    gen.close()
+
+
+def test_leaving_the_loop_ends_the_item_by_the_fence_not_a_lease_later(
+        rig: Rig, exits: list[int], monkeypatch: pytest.MonkeyPatch) -> None:
+    """Self-fence overshoot: leaving items() stops the heartbeat first, so the fence no longer
+    bounds the process; the end call's retry is capped at the lease's end -- the last renewal
+    plus the lease period -- not a whole lease period from now."""
+    monkeypatch.setattr(service_mod, "LEASE_TTL_S", 1.0)
+    append(rig.svc, {"g1": 1})
+    gen = wl.items(idle_exit_s=10)
+    item = next(gen)
+    rig.stop()  # no heartbeat gets through from here
+    time.sleep(0.6)
+    t0 = time.monotonic()
+    gen.close()
+    assert time.monotonic() - t0 < 0.8  # about 0.4 s left of the lease, not 1 s more
+    assert exits == [] and not item._heartbeat_alive()

@@ -94,7 +94,9 @@ What happens when things go wrong inside the loop:
 - **Ending the block without `complete()` or `release()`** fails the item too.
 - **A worker that loses contact with the lab** keeps retrying for five minutes (one lease
   period), then stops itself (exit code 70). This makes sure no two jobs of one group ever run
-  at once.
+  at once. A worker whose `complete()`, `release()` or `fail()` got no answer takes no new
+  item: the loop ends (`WorkloadUnavailable`), and the lab decides that item when its lease
+  runs out (a saved result is still accepted).
 
 The loop ends by itself when the workload is paused, cancelled or finished, when the window is
 about to close, or after 5 minutes with nothing to do (`LAB_WORKLOAD_IDLE_S` changes that). The
@@ -113,7 +115,9 @@ An item can run longer than a window. To carry it across, save a checkpoint when
 3. Call `item.release()`. The item goes back to the queue and no attempt is used.
 
 The next attempt starts with `item.has_checkpoint` true and reads `item.checkpoint_path`. Never
-write into `checkpoint_path` directly.
+write into `checkpoint_path` directly. On a network volume a checkpoint saved by another pod may
+show up a moment late: the SDK waits up to a minute for one the lab has recorded, then says so
+on stderr and starts the item from the beginning.
 
 Two rules protect your GPU time:
 

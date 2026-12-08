@@ -59,6 +59,13 @@ with a **BREAKING** entry and an upgrade note.
     `openshift_workload_workers` key and never destroyed (the controller stops workers), instead
     of `openshift_unattributed`. A worker of a workload not provably this project's is reported
     as before.
+  - **SDK:** an end call (`complete`/`release`/`fail`) that went unanswered now ends the
+    `items()` loop (raising `WorkloadUnavailable`) like a refused one, instead of claiming again
+    -- which could hand the same open attempt back to run over its dirty `staging/`; a claim
+    that records a checkpoint the volume does not show yet waits up to 60 s for it (one line
+    on stderr if it never shows); and leaving `items()` with an unfinished item stops its end
+    call's retries at the lease's end (the last renewal plus the lease), not a whole lease
+    later, since the self-fence stops with the heartbeat.
   - **`resume` clears `blocked` whether or not the workload was paused** (it still answers
     `already: true` when it was not): pausing first to get that would stop running workers.
   - **The commands that change a workload check the controller's version** (`create`,
