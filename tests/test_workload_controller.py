@@ -986,3 +986,41 @@ def test_a_gone_workers_lease_expires_at_the_first_tick_after_a_restart(
     assert any(v.job_id == w1 and v.gone for v in new.views[0])
     new.tick(at + timedelta(seconds=30))
     assert not item_of(new.svc, "g1/p0")["fenced"]
+
+
+# ------------------------------------------------------------------------------ I2
+
+
+def test_the_tick_removes_an_accepted_items_checkpoint_within_its_budget(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """I2: the controller's tick removes an accepted item's checkpoint (the service's queue),
+    says a failure in its errors and carries on next tick; the time counts as a bounded budget
+    (S-5), not as the tick's own cost."""
+    from lab.openshift.workload import service as service_mod
+
+    r = rig(tmp_path, groups={"g1": 1}, max_workers=1)
+    r.tick(T0)
+    [w1] = r.workers()
+    r.w.kube.set_phase(seg(w1), "running")
+    got = r.svc.claim(WID, w1, wait_s=0)["item"]
+    ck = r.root / got["checkpoint_dir"]
+    (ck / "sub").mkdir(parents=True)
+    (ck / "sub" / "state").write_bytes(b"s")
+    r.svc.checkpoint(WID, w1, got["lease_id"])
+    assert r.svc.complete(WID, w1, got["lease_id"], commit(r.root, got, {"r": b"1"}))[
+        "accepted"] is True
+
+    def refused(root: Path, **kw: Any) -> bool:
+        raise PermissionError(13, "Permission denied", str(root))
+
+    monkeypatch.setattr(service_mod, "remove_tree", refused)
+    s = r.tick(T0 + timedelta(seconds=30))
+    assert [e for e in s.errors if e.startswith(f"workload {WID}: g1/p0: removing its "
+                                                f"checkpoint")], s.errors
+    assert ck.is_dir()
+    monkeypatch.undo()
+    clock = iter(float(n) for n in range(1000))
+    r.w.c.monotonic = lambda: next(clock)  # each reading one second later
+    s = r.tick(T0 + timedelta(seconds=60))
+    assert not ck.exists() and s.errors == []
+    assert r.w.c.last_tick_workspace_s is not None and r.w.c.last_tick_workspace_s >= 1.0

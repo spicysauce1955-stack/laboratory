@@ -16,6 +16,7 @@ import pytest
 from lab.openshift.workload.decide import LEASE_TTL_S, RESTART_GRACE_S, WorkerView
 from lab.openshift.workload.model import AppendRequest
 from lab.openshift.workload.results import (
+    COMMITTED,
     STAGING,
     Listing,
     commit_staging,
@@ -906,3 +907,134 @@ def test_an_empty_result_committed_after_expiry_is_accepted_at_fence_clear(
     got = it(s, "g1/p0")
     assert got["state"] == "succeeded" and got["accepted_attempt"] == 1 and not got["fenced"]
     assert got["history"][0]["files"] == 0
+
+
+# -- I2: an accepted item's checkpoint is removed -------------------------------------------
+
+
+CKPT_DIRS = ("checkpoint", "checkpoint.prev", "checkpoint.staging")
+
+
+def checkpointed(root: Path, s: WorkloadService, wid: str, item: dict[str, Any]) -> list[Path]:
+    """Give ``item`` a committed checkpoint, a previous one and an unfinished save: what a
+    worker leaves behind. The paths, all present."""
+    ck = root / item["checkpoint_dir"]
+    paths = [ck.with_name(name) for name in CKPT_DIRS]
+    for p in paths:
+        (p / "sub").mkdir(parents=True)
+        (p / "state.bin").write_bytes(b"x" * 64)
+        (p / "sub" / "more").write_bytes(b"y")
+    s.checkpoint(wid, item["worker_id"], item["lease_id"])
+    return paths
+
+
+def test_an_accepted_items_checkpoint_is_removed_outside_the_lock(tmp_path: Path,
+                                                                 monkeypatch: pytest.MonkeyPatch
+                                                                 ) -> None:
+    """I2 (spec: "deleted once its result is accepted"): the item's checkpoint, the previous
+    one and an unfinished save all go, the result stays -- removed outside the workload's
+    lock, so a claim never waits behind a slow volume."""
+    from lab.openshift.workload import service as service_mod
+
+    s, _, _ = started(tmp_path)
+    a = s.claim(WID, W1, wait_s=0)["item"]
+    a["worker_id"] = W1
+    paths = checkpointed(tmp_path, s, WID, a)
+    other = s.claim(WID, W2, wait_s=0)["item"]  # still running: its checkpoint is kept
+    other["worker_id"] = W2
+    kept = checkpointed(tmp_path, s, WID, other)
+    assert s.clean_checkpoints(until=time.monotonic() + 5) == []  # nothing accepted yet
+    assert all(p.is_dir() for p in paths)
+    files = commit(tmp_path, a, {"r.txt": b"done"})
+    assert s.complete(WID, W1, a["lease_id"], files)["accepted"] is True
+    entry = s._entry(WID)
+    real = service_mod.remove_tree
+    held: list[bool] = []
+
+    def spy(root: Path, **kw: Any) -> bool:
+        free = entry.lock.acquire(blocking=False)
+        if free:
+            entry.lock.release()
+        held.append(not free)
+        return real(root, **kw)
+
+    monkeypatch.setattr(service_mod, "remove_tree", spy)
+    assert s.clean_checkpoints(until=time.monotonic() + 5) == []
+    assert not any(p.exists() for p in paths) and held and not any(held)
+    assert (tmp_path / a["attempt_dir"] / COMMITTED / "r.txt").read_bytes() == b"done"
+    assert all(p.is_dir() for p in kept)
+    assert it(s, "g1/p0")["has_checkpoint"] is False
+    held.clear()
+    assert s.clean_checkpoints(until=time.monotonic() + 5) == [] and held == []  # done once
+
+
+def test_a_fenced_items_checkpoint_waits_for_its_worker_to_be_gone(tmp_path: Path) -> None:
+    """Accepted at expiry, the item stays fenced to a worker that may still be writing: its
+    checkpoint goes only once that worker is gone (the fence clears)."""
+    s, clock, _ = started(tmp_path)
+    a = s.claim(WID, W1, wait_s=0)["item"]
+    a["worker_id"] = W1
+    paths = checkpointed(tmp_path, s, WID, a)
+    commit(tmp_path, a, {"r.txt": b"done"})  # ... and the pod is killed: no complete
+    clock.advance(GONE_LONG_AGO)
+    s.tick(WID, clock(), [view(W1)])
+    assert it(s, "g1/p0")["state"] == "succeeded" and it(s, "g1/p0")["fenced"]
+    assert s.clean_checkpoints(until=time.monotonic() + 5) == []
+    assert all(p.is_dir() for p in paths)
+    s.tick(WID, clock(), [view(W1, gone=True)])  # the fence clears
+    assert s.clean_checkpoints(until=time.monotonic() + 5) == []
+    assert not any(p.exists() for p in paths)
+
+
+def test_checkpoint_removal_stops_at_its_budget_and_carries_on(tmp_path: Path) -> None:
+    s, _, _ = started(tmp_path)
+    a = s.claim(WID, W1, wait_s=0)["item"]
+    a["worker_id"] = W1
+    paths = checkpointed(tmp_path, s, WID, a)
+    assert s.complete(WID, W1, a["lease_id"], commit(tmp_path, a, {"r": b"1"}))["accepted"]
+    assert s.clean_checkpoints(until=time.monotonic() - 1) == []  # no time left: nothing
+    assert all(p.is_dir() for p in paths)
+    assert s.clean_checkpoints(until=time.monotonic() + 5) == []  # the next tick
+    assert not any(p.exists() for p in paths)
+
+
+def test_a_failed_checkpoint_removal_is_reported_and_retried(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from lab.openshift.workload import service as service_mod
+
+    s, _, _ = started(tmp_path)
+    done = []
+    for w in (W1, W2):
+        x = s.claim(WID, w, wait_s=0)["item"]
+        x["worker_id"] = w
+        done.append((x, checkpointed(tmp_path, s, WID, x)))
+        assert s.complete(WID, w, x["lease_id"], commit(tmp_path, x, {"r": b"1"}))["accepted"]
+    (first, bad), (_, good) = done
+    real = service_mod.remove_tree
+
+    def flaky(root: Path, **kw: Any) -> bool:
+        if root == bad[0]:
+            raise PermissionError(13, "Permission denied", str(root))
+        return real(root, **kw)
+
+    monkeypatch.setattr(service_mod, "remove_tree", flaky)
+    errors = s.clean_checkpoints(until=time.monotonic() + 5)
+    assert len(errors) == 1 and errors[0].startswith(f"workload {WID}: {first['key']}: ")
+    assert "Permission denied" in errors[0] and "retried next tick" in errors[0]
+    assert not any(p.exists() for p in good)  # one failure never stops the others
+    monkeypatch.setattr(service_mod, "remove_tree", real)
+    assert s.clean_checkpoints(until=time.monotonic() + 5) == []
+    assert not any(p.exists() for p in bad)
+
+
+def test_a_restart_still_removes_an_accepted_items_checkpoint(tmp_path: Path) -> None:
+    s, clock, _ = started(tmp_path)
+    a = s.claim(WID, W1, wait_s=0)["item"]
+    a["worker_id"] = W1
+    paths = checkpointed(tmp_path, s, WID, a)
+    assert s.complete(WID, W1, a["lease_id"], commit(tmp_path, a, {"r": b"1"}))["accepted"]
+    s2 = WorkloadService(tmp_path, now=clock)  # restarted before the cleanup ran
+    s2.load_all()
+    assert s2.clean_checkpoints(until=time.monotonic() + 5) == []
+    assert not any(p.exists() for p in paths)
+

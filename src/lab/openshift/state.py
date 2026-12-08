@@ -313,6 +313,15 @@ class VolumeStore:
         return all(_remove_tree(d / name, until, clock) for name in WORKSPACE_DIRS)
 
 
+def remove_tree(root: Path, *, until: float | None = None,
+                clock: Callable[[], float] = time.monotonic) -> bool:
+    """Remove ``root`` bottom-up, as :meth:`VolumeStore.remove_workspace` does: ``True`` once it
+    is gone (or was never there), ``False`` when ``clock()`` reached ``until`` first -- what is
+    left stays for the next call. A vanished entry is gone, not an error; a symlink is removed
+    as a link, never followed; any other error raises."""
+    return _remove_tree(root, until, clock)
+
+
 def _remove_tree(root: Path, until: float | None, clock: Callable[[], float]) -> bool:
     """Remove ``root`` bottom-up (see :meth:`VolumeStore.remove_workspace`): ``True`` once it is
     gone, ``False`` when ``clock()`` reached ``until`` first."""

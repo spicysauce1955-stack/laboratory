@@ -46,7 +46,9 @@ A tick:
    (an NFS-like volume removes a venv's thousands of files one round trip at a time, and the next
    tick's stops must not wait behind it); a removal that fails is reported and retried next tick.
    A directory holding only an upload (a bundle, no spec, no record: a submit that died before
-   its spec) untouched for :data:`ABANDONED_UPLOAD_S` is removed too. A *settled* job (finished,
+   its spec) untouched for :data:`ABANDONED_UPLOAD_S` is removed too. So is the checkpoint of a
+   workload item whose result is accepted, once no worker of it can still write there -- at most
+   :data:`CHECKPOINT_CLEANUP_BUDGET_S` a tick, the rest carried over (I2). A *settled* job (finished,
    no segment, workspace removed) is read at most every :data:`SETTLED_RESCAN` -- unless a lab Job
    of it is listed again.
 
@@ -196,6 +198,9 @@ NODE_FIT_PATIENCE = timedelta(minutes=15)
 RECORD_GRACE_S = 120.0
 #: At most this long per tick removing finished jobs' workspaces; the rest waits for later ticks.
 WORKSPACE_BUDGET_S = 10.0
+#: At most this long per tick removing accepted workload items' checkpoints (I2); the rest waits
+#: for later ticks. Counted with the workspaces' time as a bounded budget (S-5).
+CHECKPOINT_CLEANUP_BUDGET_S = 5.0
 #: At most this long per tick waiting for released pods to go (each first release waits up to
 #: ``release_wait_s``); past it the remaining deletes are issued without waiting (M6).
 RELEASE_WAIT_BUDGET_S = 20.0
@@ -486,6 +491,7 @@ class Controller:
             self.checkpoint_ttl = timedelta(days=DEFAULT_CHECKPOINT_TTL_DAYS)
         self.pod_overrides = pod_overrides_from_setting(settings.pod_overrides)
         self.workspace_budget_s = workspace_budget_s
+        self.checkpoint_cleanup_budget_s = CHECKPOINT_CLEANUP_BUDGET_S
         self.monotonic = monotonic
         self.release_budget_s = release_budget_s
         self.sleep = sleep
@@ -1852,7 +1858,25 @@ class Controller:
                              functools.partial(self._clean_workspace, t=t, until=until), t)
             finally:
                 self._tick_workspace_s += max(0.0, self.monotonic() - began_ws)
+        if self.workloads is not None:
+            self._clean_item_checkpoints(t)
         self._gc_abandoned_uploads(t, known)
+
+    def _clean_item_checkpoints(self, t: _Tick) -> None:
+        """Remove accepted workload items' checkpoints for at most CHECKPOINT_CLEANUP_BUDGET_S
+        (:meth:`WorkloadService.clean_checkpoints`, I2): a failure is said in the tick's errors,
+        never fatal, and retried next tick."""
+        svc = self.workloads
+        assert svc is not None
+        began = self.monotonic()
+        try:
+            t.out.errors.extend(svc.clean_checkpoints(
+                until=time.monotonic() + max(0.0, self.checkpoint_cleanup_budget_s)))
+        except Exception as exc:  # noqa: BLE001 -- best effort, retried next tick
+            t.out.errors.append(f"removing accepted workload items' checkpoints failed, "
+                                f"retried next tick: {_describe(exc)}")
+        finally:
+            self._tick_workspace_s += max(0.0, self.monotonic() - began)
 
     def _gc_abandoned_uploads(self, t: _Tick, known: list[str]) -> None:
         """Remove upload-only job directories untouched for :data:`ABANDONED_UPLOAD_S` (M7)."""

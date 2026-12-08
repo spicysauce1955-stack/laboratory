@@ -39,6 +39,7 @@ from pathlib import Path
 from typing import Any
 
 from lab.events.sanitize import MASK, mask_text
+from lab.openshift.state import remove_tree
 from lab.openshift.workload import model, results
 from lab.openshift.workload.decide import (
     LEASE_TTL_S,
@@ -81,12 +82,23 @@ LEASE_MISMATCH = "lease is not yours or no longer open"
 NO_SUCH_FILE = "no such file"
 SECRET_FILE = ".worker-secret"
 TOKEN_FILE = "worker.token"
+#: An item's checkpoint, the one before it and an unfinished save (the SDK's names): removed
+#: once the item's result is accepted (I2; :meth:`WorkloadService.clean_checkpoints`).
+CHECKPOINT_DIRS = ("checkpoint", "checkpoint.prev", "checkpoint.staging")
 _SHA256_RE = re.compile(r"[0-9a-f]{64}")
 #: ``(window_open, window_left_s, min_slice_s)``: what the schedule allows right now.
 Window = Callable[[], tuple[bool, float | None, float]]
 #: A workload's live worker jobs and why its items wait on them (:class:`model.WorkerCounts`):
 #: the controller's view from its last tick (it alone knows the jobs).
 WorkersReader = Callable[[str], model.WorkerCounts]
+
+
+def _checkpoint_due(it: Item) -> bool:
+    """Whether ``it``'s checkpoint may be removed: its result is accepted (final) and no worker
+    of it can still write -- no lease, and no fence (the fence holds until the worker it names
+    is gone)."""
+    return (it.state is ItemState.succeeded and it.lease_id is None
+            and it.fence_worker is None)
 
 
 class WorkloadError(Exception):
@@ -183,6 +195,11 @@ class WorkloadService:
         #: Per workload, moved by every item-adding append: what makes a blocked workload's
         #: next probe due at once, without clearing the block (:meth:`appends`, P2-R22).
         self._appends: dict[str, int] = {}
+        #: Accepted items whose checkpoint is still to be removed, oldest first
+        #: (:meth:`clean_checkpoints`, I2). In memory: a restart queues again every accepted
+        #: item that ever recorded one. A leaf lock.
+        self._checkpoints_due: dict[tuple[str, str], None] = {}
+        self._checkpoints_lock = threading.Lock()
         #: The worker secret once read; a leaf lock.
         self._secret: bytes | None = None
         self._secret_lock = threading.Lock()
@@ -223,6 +240,9 @@ class WorkloadService:
                 if state.spec.request_id:
                     self._by_request.setdefault(
                         (state.spec.runs_dir_hash, state.spec.request_id), wid)
+            # I2: removed before the restart, or not: a removal finds nothing and is done
+            self._queue_checkpoints(wid, [k for k, it in state.items.items()
+                                          if it.ever_checkpointed and _checkpoint_due(it)])
             try:  # a workload created before tokens existed, or one whose file was lost
                 self._write_token_file(wid)
             except Exception as e:  # noqa: BLE001 -- its workers are refused; nothing else is
@@ -358,6 +378,10 @@ class WorkloadService:
                 entry.leases.pop(lease, None)
                 entry.seen.pop(lease, None)
                 entry.completed.pop(lease, None)
+        if ev.kind in ("accepted", "fence_cleared") and isinstance(key, str):
+            it = entry.state.items.get(key)
+            if it is not None and _checkpoint_due(it):
+                self._queue_checkpoints(wid, [key])
         entry.cond.notify_all()  # anything may have become claimable, or a reason to stop
         entry.events_since += 1
         entry.bytes_since += written
@@ -726,6 +750,39 @@ class WorkloadService:
         lock."""
         with self._workers_lock:
             return self._generation.get(wid, 0)
+
+    def _queue_checkpoints(self, wid: str, keys: list[str]) -> None:
+        with self._checkpoints_lock:
+            for key in keys:
+                self._checkpoints_due[(wid, key)] = None
+
+    def clean_checkpoints(self, *, until: float,
+                          clock: Callable[[], float] = time.monotonic) -> list[str]:
+        """Remove accepted items' checkpoints (I2; the spec: "deleted once its result is
+        accepted"): each item's :data:`CHECKPOINT_DIRS`, oldest accepted first, until ``clock()``
+        reaches ``until`` -- the rest is carried to the next call. Never under a workload's lock
+        (a claim must not wait behind a slow volume): an accepted item is final, and once its
+        fence is clear no worker of it can still write there. Best effort: a removal that fails
+        is said in the returned errors and retried next call; it never stops the others."""
+        with self._checkpoints_lock:
+            todo = list(self._checkpoints_due)
+        errors: list[str] = []
+        for wid, key in todo:
+            if clock() >= until:
+                break
+            idir = self.dir / wid / "items" / results.item_dir_name(key)
+            try:
+                done = all(remove_tree(idir / name, until=until, clock=clock)
+                           for name in CHECKPOINT_DIRS)
+            except Exception as e:  # noqa: BLE001 -- best effort: said, retried next call
+                errors.append(f"workload {wid}: {key}: removing its checkpoint (its result is "
+                              f"accepted) failed, retried next tick: {type(e).__name__}: {e}")
+                continue
+            if not done:
+                break  # the budget ran out inside it: the rest next call
+            with self._checkpoints_lock:
+                self._checkpoints_due.pop((wid, key), None)
+        return errors
 
     def appends(self, wid: str) -> int:
         """Moved by every ``append`` that adds items. It does not clear the controller's block

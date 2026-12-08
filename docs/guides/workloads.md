@@ -121,7 +121,9 @@ Two rules protect your GPU time:
 - **An item with no checkpoint is not started when too little of the window is left** (less than
   the schedule's minimum slice). An item with a checkpoint may still resume.
 
-Once an item's result is accepted, its checkpoint is no longer used.
+**Once an item's result is accepted, the lab deletes its checkpoint** (the current one, the
+previous one and any unfinished save), within a few ticks. Keep nothing you need in
+`checkpoint_dir`: what you want to keep goes in the result, or in the group folder.
 
 ## 3. The group folder, and what the lab does not undo
 

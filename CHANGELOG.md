@@ -42,6 +42,11 @@ with a **BREAKING** entry and an upgrade note.
     not one per free slot, so a stream of appends to a workload whose workers can never start
     no longer buys a doomed worker per slot each time. A worker's first claim, `resume` and
     `retry` still clear it.
+  - **An accepted item's checkpoint is deleted** (`checkpoint/`, `checkpoint.prev/`,
+    `checkpoint.staging/`), as the design says: by the controller's tick, outside the
+    workload's lock, at most 5 s a tick (the rest next tick), and only once no worker of the
+    item can still write there (no lease, no fence). A removal that fails is said in the tick's
+    errors and retried. Before, they stayed on the volume for good.
   - **`resume` clears `blocked` whether or not the workload was paused** (it still answers
     `already: true` when it was not): pausing first to get that would stop running workers.
   - **The commands that change a workload check the controller's version** (`create`,
