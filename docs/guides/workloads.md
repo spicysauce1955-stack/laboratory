@@ -77,8 +77,10 @@ What you get on each item:
   bigger one before anything is saved. Pack bulky outputs into one file, or write them to the
   group folder.
 - `item.complete()`: makes everything in `output_dir` the result, all at once, then tells the
-  lab. The lab checks every file's SHA-256 before it accepts the result. A half-written result is
-  never accepted.
+  lab. The commit writes `result.json` beside your files (each file's name, size and SHA-256).
+  The lab checks every file against it before it accepts the result, and keeps only the
+  SHA-256 of `result.json` itself, never the file list. A half-written result is never
+  accepted. (`item.commit()` and `item.ack()` are the two halves, if you need them apart.)
 - `item.group_dir`, `item.checkpoint_dir`, `item.checkpoint_path`, `item.has_checkpoint`: see
   the next two sections.
 
@@ -303,10 +305,17 @@ uv run lab workload manifest <id>
 ```
 
 `results` lists every accepted result: the item's key, group, `param_id`, `params`, the attempt
-that was accepted and its files with their SHA-256. With `--to DIR` it also downloads each file to
-`DIR/<group>/<param_id>/<name>` and checks its SHA-256 against the list:
+that was accepted, `result_sha256` (the SHA-256 of its `result.json`) and `files` (how many files
+it holds). With `--to DIR` it also downloads each result to `DIR/<group>/<param_id>/`, along a
+chain of checks:
 
-- A file that does not match is not kept, and the command exits 1 naming it.
+1. `result.json` first, checked against `result_sha256` (the lab's own record). It is kept as
+   `DIR/<group>/<param_id>/result.json`.
+2. Then every file `result.json` lists, to `DIR/<group>/<param_id>/<name>`, each checked against
+   its SHA-256 there.
+
+- A file that does not match is not kept, and the command exits 1 naming it. A `result.json`
+  that does not match `result_sha256` stops that result before any of its files is fetched.
 - A file already in `DIR` with the right SHA-256 is skipped. So if a big download is cut off,
   run the same command again: it fetches only what is missing.
 - A file already in `DIR` that differs is never overwritten. Move it away and run again.
@@ -321,7 +330,7 @@ before its worker died is accepted when its lease runs out, and the item does no
 
 **The manifest** is the record for your paper: every item, its state, its parameter values (and
 their digest), every attempt (worker, times, outcome, reason, whether it started from a
-checkpoint), the accepted result (`result`: its attempt and file checksums), and the code
+checkpoint), the accepted result (`result`: its attempt, `result_sha256` and file count), and the code
 revision the workload ran. Once the workload is `finished`, `complete: true` means every item
 succeeded; any `failed` or `cancelled` item makes it `false`. Failed items do not stop
 `caught_up` or `finished`; judge completeness on the manifest.
@@ -366,7 +375,7 @@ Workers are ordinary OpenShift jobs to the lab, so everything in the
 | `waiting_reason: gpu_cap` for a long time | Other jobs hold the GPU cap. It frees up as they end or at the window close. |
 | `waiting_reason: group_busy` with idle workers | Everything left belongs to groups already running. One job per group is a rule, not a fault. |
 | An append or a pause refused because the controller is older | The controller must be at least as new as your lab, within the same major version. Run `lab openshift setup` to upgrade it (it serves the whole namespace). |
-| `results --to` exits 1, a file "does not match its accepted sha256" | The download was damaged, or the file on the volume changed after it was accepted. Run it again; if it repeats, look at the file on the volume. |
+| `results --to` exits 1, a file (or `result.json`) "does not match its accepted sha256" | The download was damaged, or the file on the volume changed after it was accepted. Run it again; if it repeats, look at the file on the volume. |
 | A lost answer to append, pause, retry... | Run the same command again. All of them are safe to repeat. |
 | The controller restarted | Nothing is lost. Workers retry through the gap. No item is taken from a worker for 2 minutes after the restart. |
 
@@ -378,7 +387,9 @@ Workers are ordinary OpenShift jobs to the lab, so everything in the
   the item can be given to another worker (only once the old worker job is gone).
 - **One item per worker at a time.**
 - **A result holds at most 10,000 files, and the list of their names must fit in 4 MiB.** Pack
-  bulky outputs into one file, or write them to the group folder.
+  bulky outputs into one file, or write them to the group folder. The limit holds however the
+  result arrives: a result over it, found when a lease runs out, is refused (the attempt is
+  lost, with that reason), never accepted.
 - **The code is fixed per workload.** Appends add data and parameters only.
 - **Every worker has the same size.** There is no per-item CPU, memory or GPU request.
 - **The append check is the version only.** `append` (like every command that changes a

@@ -15,7 +15,13 @@ import pytest
 
 from lab.openshift.workload.decide import LEASE_TTL_S, RESTART_GRACE_S, WorkerView
 from lab.openshift.workload.model import AppendRequest
-from lab.openshift.workload.results import STAGING, commit_staging, item_dir_name
+from lab.openshift.workload.results import (
+    STAGING,
+    Listing,
+    commit_staging,
+    item_dir_name,
+    result_digest,
+)
 from lab.openshift.workload.service import WorkloadError, WorkloadService
 from test_workload_model import WID, spec
 
@@ -85,11 +91,16 @@ def sha(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def commit(root: Path, item: dict[str, Any], files: dict[str, bytes]) -> dict[str, str]:
+def commit(root: Path, item: dict[str, Any], files: dict[str, bytes]) -> Listing:
     adir = root / item["attempt_dir"]
     for name, data in files.items():
         (adir / STAGING / name).write_bytes(data)
     return commit_staging(adir)
+
+
+def listing(files: dict[str, bytes]) -> Listing:
+    """What ``complete`` sends for ``files``: ``result.json``'s listing (P2-R20)."""
+    return {name: {"sha256": sha(data), "bytes": len(data)} for name, data in files.items()}
 
 
 def err(fn: Callable[[], Any]) -> WorkloadError:
@@ -137,7 +148,7 @@ def test_a_repeated_claim_returns_the_held_lease(tmp_path: Path) -> None:
 def test_a_completed_lease_does_not_count_against_the_limit(tmp_path: Path) -> None:
     s, _, _ = started(tmp_path, max_workers=1)
     a = s.claim(WID, W1, wait_s=0)["item"]
-    assert s.complete(WID, W1, a["lease_id"], {"r.txt": sha(b"x")})["pending"] is True
+    assert s.complete(WID, W1, a["lease_id"], listing({"r.txt": b"x"}))["pending"] is True
     nxt = s.claim(WID, W1, wait_s=0)["item"]
     assert nxt is not None and nxt["group"] == "g2"
 
@@ -268,7 +279,7 @@ def test_checkpoint_then_release_resumes_from_it(tmp_path: Path) -> None:
 def test_release_or_fail_never_drops_a_result_being_verified(tmp_path: Path) -> None:
     s, _, _ = started(tmp_path)
     a = s.claim(WID, W1, wait_s=0)["item"]
-    assert s.complete(WID, W1, a["lease_id"], {"r": sha(b"1")})["pending"] is True
+    assert s.complete(WID, W1, a["lease_id"], listing({"r": b"1"}))["pending"] is True
     for fn in [lambda: s.release(WID, W1, a["lease_id"], checkpointed=False),
                lambda: s.fail(WID, W1, a["lease_id"], "x")]:
         assert err(fn).status == 409
@@ -324,7 +335,8 @@ def test_complete_accepts_once_and_supersedes_late_duplicate(tmp_path: Path) -> 
     m = next(i for i in s.manifest(WID)["items"] if i["key"] == "g1/p0")
     assert m["state"] == "succeeded" and m["accepted_attempt"] == 2
     assert [h["outcome"] for h in m["history"]] == ["superseded", "accepted"]
-    assert m["history"][1]["checksums"] == sums
+    assert m["history"][1]["result_sha256"] == result_digest(sums)
+    assert m["history"][1]["files"] == 1 and "checksums" not in m["history"][1]
 
 
 def test_killed_after_commit_before_ack_is_accepted_at_expiry(tmp_path: Path) -> None:
@@ -339,7 +351,8 @@ def test_killed_after_commit_before_ack_is_accepted_at_expiry(tmp_path: Path) ->
     assert '"fence_set"' not in (tmp_path / "workloads" / WID / "ledger.jsonl").read_text()
     got = it(s, "g1/p0")
     assert got["state"] == "succeeded" and got["accepted_attempt"] == 1 and got["fenced"]
-    assert got["history"][0]["outcome"] == "accepted" and got["history"][0]["checksums"] == sums
+    assert got["history"][0]["outcome"] == "accepted"
+    assert got["history"][0]["result_sha256"] == result_digest(sums)
     # never re-run, and its group stays held until the worker job is confirmed gone
     assert s.claim(WID, W2, wait_s=0)["item"]["group"] == "g2"
     assert s.tick(WID, clock(), [view(W1), view(W2)]).clear_fences == []
@@ -386,7 +399,7 @@ def test_a_late_complete_not_yet_visible_is_pending_then_accepted_at_fence_clear
     a = s.claim(WID, W1, wait_s=0)["item"]
     clock.advance(GONE_LONG_AGO)
     s.tick(WID, clock(), [view(W1)])
-    sums = {"r.txt": sha(b"late")}
+    sums = listing({"r.txt": b"late"})
     assert s.complete(WID, W1, a["lease_id"], sums) == {  # never a 409 on this path
         "accepted": False, "pending": True, "reason": None}
     assert it(s, "g1/p0")["state"] == "queued"
@@ -394,7 +407,7 @@ def test_a_late_complete_not_yet_visible_is_pending_then_accepted_at_fence_clear
     s.tick(WID, clock(), [view(W1, gone=True)])
     got = it(s, "g1/p0")
     assert got["state"] == "succeeded" and got["accepted_attempt"] == 1 and not got["fenced"]
-    assert got["history"][0]["checksums"] == sums
+    assert got["history"][0]["result_sha256"] == result_digest(sums)
 
 
 def test_a_commit_after_expiry_without_complete_is_accepted_at_fence_clear(
@@ -412,7 +425,8 @@ def test_a_commit_after_expiry_without_complete_is_accepted_at_fence_clear(
     d = s.tick(WID, clock(), [view(W1, gone=True)])
     assert d.clear_fences == ["g1/p0"]
     got = it(s, "g1/p0")
-    assert got["state"] == "succeeded" and got["history"][0]["checksums"] == sums
+    assert got["state"] == "succeeded"
+    assert got["history"][0]["result_sha256"] == result_digest(sums)
     assert not got["fenced"]
     assert s.claim(WID, W2, wait_s=0)["item"]["key"] == "g1/p1"  # the group is free
 
@@ -442,11 +456,11 @@ def test_settle_rechecks_so_two_verifications_accept_once(
     real = results.verify_committed
     calls: list[int] = []
 
-    def racing(adir: Path, checksums: dict[str, str]) -> results.Verdict:
+    def racing(adir: Path, digest: str | None, **kw: Any) -> results.Verdict:
         calls.append(1)
         if len(calls) == 1:  # complete's check, outside the lock: the tick verifies meanwhile
             assert s.tick(WID, clock(), [view(W1)]).verify == [a["lease_id"]]
-        return real(adir, checksums)
+        return real(adir, digest, **kw)
 
     monkeypatch.setattr(results, "verify_committed", racing)
     assert s.complete(WID, W1, a["lease_id"], sums)["accepted"] is True
@@ -460,13 +474,13 @@ def test_expire_rechecks_a_heartbeat_heard_during_the_check(
     s, clock, _ = started(tmp_path)
     a = s.claim(WID, W1, wait_s=0)["item"]
     clock.advance(GONE_LONG_AGO)
-    real = results.committed_checksums
+    real = results.verify_committed
 
-    def heard(adir: Path) -> dict[str, str] | None:
+    def heard(adir: Path, digest: str | None, **kw: Any) -> results.Verdict:
         s.heartbeat(WID, W1, a["lease_id"])  # the worker was only slow
-        return real(adir)
+        return real(adir, digest, **kw)
 
-    monkeypatch.setattr(results, "committed_checksums", heard)
+    monkeypatch.setattr(results, "verify_committed", heard)
     seq = s.status(WID)["last_event_seq"]
     assert s.tick(WID, clock(), [view(W1)]).expire == [a["lease_id"]]
     assert s.status(WID)["last_event_seq"] == seq and it(s, "g1/p0")["state"] == "running"
@@ -480,14 +494,15 @@ def test_expire_rechecks_a_complete_made_during_the_check(
     a = s.claim(WID, W1, wait_s=0)["item"]
     sums = commit(tmp_path, a, {"r.txt": b"1"})
     clock.advance(GONE_LONG_AGO)
-    real = results.committed_checksums
+    real = results.verify_committed
     answers: list[dict[str, Any]] = []
 
-    def completed(adir: Path) -> dict[str, str] | None:
-        answers.append(s.complete(WID, W1, a["lease_id"], sums))
-        return real(adir)
+    def completed(adir: Path, digest: str | None, **kw: Any) -> results.Verdict:
+        if digest is None:  # the expiry's check of its own result, not complete's
+            answers.append(s.complete(WID, W1, a["lease_id"], sums))
+        return real(adir, digest, **kw)
 
-    monkeypatch.setattr(results, "committed_checksums", completed)
+    monkeypatch.setattr(results, "verify_committed", completed)
     s.tick(WID, clock(), [view(W1)])
     assert answers == [{"accepted": True, "pending": False, "reason": None}]
     assert kinds(tmp_path).count("accepted") == 1 and not it(s, "g1/p0")["fenced"]
@@ -514,7 +529,7 @@ def test_reasons_are_cut_before_masking_and_masked_outside_the_lock(
     s.release(WID, W2, b["lease_id"], checkpointed=False, reason="r" * 10_000)
     c = s.claim(WID, W3, wait_s=0)["item"]
     commit(tmp_path, c, {"r.txt": b"x"})
-    s.complete(WID, W3, c["lease_id"], {"r.txt": sha(b"y")})  # a verification failure reason
+    s.complete(WID, W3, c["lease_id"], listing({"r.txt": b"y"}))  # a verification failure
     assert len(seen) == 3 and max(seen) <= 4 * 500
 
 
@@ -567,7 +582,7 @@ def test_not_visible_then_visible_within_grace(tmp_path: Path) -> None:
     s, clock, _ = started(tmp_path)
     a = s.claim(WID, W1, wait_s=0)["item"]
     b = s.claim(WID, W2, wait_s=0)["item"]
-    sums = {"r.txt": sha(b"late")}
+    sums = listing({"r.txt": b"late"})
     pending = {"accepted": False, "pending": True, "reason": None}
     assert s.complete(WID, W1, a["lease_id"], sums) == pending
     assert s.complete(WID, W2, b["lease_id"], sums) == pending
@@ -588,8 +603,8 @@ def test_a_visible_but_wrong_result_fails_the_attempt_at_once(tmp_path: Path) ->
     s, _, _ = started(tmp_path)
     a = s.claim(WID, W1, wait_s=0)["item"]
     commit(tmp_path, a, {"r.txt": b"x"})
-    r = s.complete(WID, W1, a["lease_id"], {"r.txt": sha(b"y")})
-    assert r["accepted"] is False and r["pending"] is False and "r.txt" in r["reason"]
+    r = s.complete(WID, W1, a["lease_id"], listing({"r.txt": b"y"}))
+    assert r["accepted"] is False and r["pending"] is False and "result.json" in r["reason"]
     assert it(s, "g1/p0")["state"] == "queued"
     assert it(s, "g1/p0")["history"][0]["outcome"] == "failed"
 
@@ -597,13 +612,17 @@ def test_a_visible_but_wrong_result_fails_the_attempt_at_once(tmp_path: Path) ->
 def test_complete_refuses_unsafe_names_and_other_checksums(tmp_path: Path) -> None:
     s, _, _ = started(tmp_path)
     lease = s.claim(WID, W1, wait_s=0)["item"]["lease_id"]
-    for bad in [{"../x": sha(b"")}, {"/etc/passwd": sha(b"")}, {"": sha(b"")},
-                {"a//b": sha(b"")}, {"a/./b": sha(b"")}, {"result.json": sha(b"")},
-                {"r": "nothex"}, {"r": sha(b"").upper()}]:
+    ok = {"sha256": sha(b""), "bytes": 0}
+    for bad in [{"../x": ok}, {"/etc/passwd": ok}, {"": ok}, {"a//b": ok}, {"a/./b": ok},
+                {"result.json": ok}, {"r": {"sha256": "nothex", "bytes": 0}},
+                {"r": {"sha256": sha(b"").upper(), "bytes": 0}}, {"r": sha(b"")},
+                {"r": {"sha256": sha(b"")}}, {"r": {"sha256": sha(b""), "bytes": -1}},
+                {"r": {"sha256": sha(b""), "bytes": True}},
+                {"r": {"sha256": sha(b""), "bytes": 0, "mode": 420}}]:
         assert err(lambda bad=bad: s.complete(WID, W1, lease, bad)).status == 400, bad
     assert it(s, "g1/p0")["history"][0]["outcome"] is None
-    assert s.complete(WID, W1, lease, {"r": sha(b"1")})["pending"] is True
-    e = err(lambda: s.complete(WID, W1, lease, {"r": sha(b"2")}))
+    assert s.complete(WID, W1, lease, listing({"r": b"1"}))["pending"] is True
+    e = err(lambda: s.complete(WID, W1, lease, listing({"r": b"2"})))
     assert e.status == 409
 
 
@@ -777,3 +796,95 @@ def test_worker_ops_never_take_the_registry_lock(tmp_path: Path) -> None:
         t.join(timeout=5)
         assert not t.is_alive()
     assert out["hb"]["action"] == "continue" and out["c"]["item"] is not None
+
+
+# -- P2-R20: one digest per result; the file limit on every accept path -----------------------
+
+
+def test_the_ledger_keeps_a_digest_and_a_count_never_the_file_list(tmp_path: Path) -> None:
+    s, clock, _ = started(tmp_path)
+    a = s.claim(WID, W1, wait_s=0)["item"]
+    sums = commit(tmp_path, a, {f"part-{n:04d}.csv": b"%d" % n for n in range(1000)})
+    before = ledger_size(tmp_path)
+    assert s.complete(WID, W1, a["lease_id"], sums)["accepted"] is True
+    text = (tmp_path / "workloads" / WID / "ledger.jsonl").read_text()
+    assert "part-0999.csv" not in text and "sha256\"" not in text.replace("result_sha256", "")
+    assert ledger_size(tmp_path) - before < 1000  # two events, not 1,000 checksums
+    got = it(s, "g1/p0")["history"][0]
+    assert got["result_sha256"] == result_digest(sums) and got["files"] == 1000
+
+
+@pytest.fixture
+def three_files_max(monkeypatch: pytest.MonkeyPatch) -> None:
+    from lab.openshift.workload import service as svc_mod
+
+    monkeypatch.setattr(svc_mod, "RESULT_FILES_MAX", 3)
+
+
+FOUR = {f"f{n}": b"x" for n in range(4)}
+OVER = "a result holds at most 3 files; this one lists 4"
+
+
+def test_complete_refuses_a_result_over_the_file_limit(tmp_path: Path,
+                                                       three_files_max: None) -> None:
+    s, _, _ = started(tmp_path)
+    a = s.claim(WID, W1, wait_s=0)["item"]
+    e = err(lambda: s.complete(WID, W1, a["lease_id"], commit(tmp_path, a, FOUR)))
+    assert e.status == 400 and "at most 3 files" in e.message
+
+
+def test_an_expiry_never_accepts_a_result_over_the_file_limit(tmp_path: Path,
+                                                              three_files_max: None) -> None:
+    """A worker that bypassed the SDK commits 4 files and dies before ack: at expiry the result
+    is refused with the plain reason -- the attempt is lost (fenced), never accepted."""
+    s, clock, _ = started(tmp_path)
+    a = s.claim(WID, W1, wait_s=0)["item"]
+    commit(tmp_path, a, FOUR)
+    clock.advance(GONE_LONG_AGO)
+    s.tick(WID, clock(), [view(W1)])
+    got = it(s, "g1/p0")
+    assert got["state"] == "queued" and got["accepted_attempt"] is None and got["fenced"]
+    assert got["history"][0]["outcome"] == "lost" and OVER in got["history"][0]["reason"]
+    assert OVER in got["last_reason"]
+    s.tick(WID, clock(), [view(W1, gone=True)])  # the fence-clear check refuses it too
+    got = it(s, "g1/p0")
+    assert got["accepted_attempt"] is None and not got["fenced"]
+    assert kinds(tmp_path).count("accepted") == 0
+
+
+def test_a_fence_clear_never_accepts_a_late_commit_over_the_file_limit(
+        tmp_path: Path, three_files_max: None) -> None:
+    s, clock, _ = started(tmp_path)
+    a = s.claim(WID, W1, wait_s=0)["item"]
+    clock.advance(GONE_LONG_AGO)
+    s.tick(WID, clock(), [view(W1)])  # lost: nothing committed yet
+    commit(tmp_path, a, FOUR)  # the cut-off worker commits after its expiry
+    e = err(lambda: s.complete(WID, W1, a["lease_id"], commit_listing(tmp_path, a)))
+    assert e.status == 400  # a late complete is held to the limit too
+    s.tick(WID, clock(), [view(W1, gone=True)])
+    got = it(s, "g1/p0")
+    assert got["accepted_attempt"] is None and got["state"] == "queued" and not got["fenced"]
+
+
+def commit_listing(root: Path, item: dict[str, Any]) -> Listing:
+    from lab.openshift.workload.results import COMMITTED, RESULT_JSON, parse_listing
+
+    return parse_listing((root / item["attempt_dir"] / COMMITTED / RESULT_JSON).read_bytes())
+
+
+def test_the_snapshot_per_accepted_item_stays_small_with_1000_file_results(
+        tmp_path: Path) -> None:
+    """C1: accepted items whose results hold 1,000 files each cost the state -- and so the
+    snapshot, and the controller's memory -- a few hundred bytes per item, not the list."""
+    s, clock, _ = started(tmp_path, groups={f"g{n}": 1 for n in range(8)}, max_workers=8)
+    workers = [f"20261207-1201{n:02d}-a1a1a1" for n in range(8)]
+    for w in workers:
+        s.register_worker(WID, w)
+    for w in workers:
+        a = s.claim(WID, w, wait_s=0)["item"]
+        files = {f"out/part-{n:04d}.csv": b"" for n in range(1000)}
+        (tmp_path / a["attempt_dir"] / STAGING / "out").mkdir()
+        assert s.complete(WID, w, a["lease_id"], commit(tmp_path, a, files))["accepted"]
+    entry = s._entry(WID)
+    size = entry.ledger.write_snapshot(entry.state)
+    assert size / len(entry.state.items) < 800, size

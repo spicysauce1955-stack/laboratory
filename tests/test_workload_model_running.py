@@ -23,6 +23,8 @@ from lab.openshift.workload.model import (
 )
 from test_workload_model import NOW, apply_plan, fresh
 
+D, E = "d" * 64, "e" * 64
+
 
 def populated() -> WorkloadState:
     st = fresh()
@@ -125,7 +127,7 @@ def test_no_checkpoint_item_not_handed_out_short_window() -> None:
 def test_accept_at_expiry_then_fence_set_holds_group() -> None:
     st = populated()
     claim(st, "g1/p", "L1")
-    ev(st, "completion_claimed", key="g1/p", lease_id="L1", checksums={"a": "b"})
+    ev(st, "completion_claimed", key="g1/p", lease_id="L1", result_sha256=D, files=1)
     ev(st, "accepted", key="g1/p", lease_id="L1")
     ev(st, "fence_set", key="g1/p", worker_id="w1")
     assert st.items["g1/p"].state is ItemState.succeeded
@@ -136,18 +138,21 @@ def test_accept_at_expiry_then_fence_set_holds_group() -> None:
     assert next_key(st) == "g1/q"
 
 
-def test_accepted_may_carry_the_checksums_it_verified() -> None:
-    """Accept at lease expiry has no completion_claimed: ``accepted`` records what was
-    verified, so the accepted attempt always names its files. Without them it keeps any
-    checksums completion_claimed recorded."""
+def test_accepted_may_carry_the_digest_it_verified() -> None:
+    """Accept at lease expiry has no completion_claimed: ``accepted`` records the digest and
+    file count it verified, so the accepted attempt always names its result. Without them it
+    keeps what completion_claimed recorded. Never a file list (P2-R20)."""
     st = populated()
     claim(st, "g1/p", "L1")
-    ev(st, "accepted", key="g1/p", lease_id="L1", checksums={"r.txt": "ab"})
-    assert st.items["g1/p"].history[0].checksums == {"r.txt": "ab"}
+    ev(st, "accepted", key="g1/p", lease_id="L1", result_sha256=D, files=3)
+    att = st.items["g1/p"].history[0]
+    assert (att.result_sha256, att.files) == (D, 3)
     claim(st, "g2/p", "L2")
-    ev(st, "completion_claimed", key="g2/p", lease_id="L2", checksums={"s": "cd"})
+    ev(st, "completion_claimed", key="g2/p", lease_id="L2", result_sha256=E, files=0)
     ev(st, "accepted", key="g2/p", lease_id="L2")
-    assert st.items["g2/p"].history[0].checksums == {"s": "cd"}
+    att = st.items["g2/p"].history[0]
+    assert (att.result_sha256, att.files) == (E, 0)
+    assert "checksums" not in att.model_dump()
 
 
 def test_fence_set_refused_with_open_lease() -> None:
@@ -217,10 +222,11 @@ def test_superseded_marks_attempt_only() -> None:
 def test_completion_claimed_keeps_lease() -> None:
     st = populated()
     claim(st, "g1/p", "L1")
-    ev(st, "completion_claimed", key="g1/p", lease_id="L1", checksums={"a": "b"})
+    ev(st, "completion_claimed", key="g1/p", lease_id="L1", result_sha256=D, files=2)
     it = st.items["g1/p"]
     assert it.state is ItemState.running and it.lease_id == "L1"
-    assert it.history[0].outcome == "completion_claimed" and it.history[0].checksums == {"a": "b"}
+    assert it.history[0].outcome == "completion_claimed"
+    assert (it.history[0].result_sha256, it.history[0].files) == (D, 2)
     ev(st, "accepted", key="g1/p", lease_id="L1")
     assert it.history[0].outcome == "accepted"
 
@@ -240,7 +246,7 @@ def test_unknown_item_raises(kind: str, data: dict[str, Any]) -> None:
 
 @pytest.mark.parametrize("kind,extra", [
     ("released", {"checkpointed": True}), ("checkpointed", {}),
-    ("completion_claimed", {"checksums": {}}), ("accepted", {}),
+    ("completion_claimed", {"result_sha256": D, "files": 0}), ("accepted", {}),
     ("attempt_failed", {"reason": "r"}), ("lease_expired", {"worker_id": "w"}),
 ])
 def test_wrong_lease_raises(kind: str, extra: dict[str, Any]) -> None:
@@ -284,9 +290,9 @@ def test_accepted_may_name_a_lost_attempt(then: str) -> None:
         ev(st, "cancelled")
     it = st.items["g1/p"]
     assert it.state.value == then and it.fence_worker == "w1"
-    ev(st, "accepted", key="g1/p", lease_id="L1", checksums={"r": "ab"})
+    ev(st, "accepted", key="g1/p", lease_id="L1", result_sha256=D, files=1)
     assert it.state is ItemState.succeeded and it.accepted_attempt == 1
-    assert it.history[0].outcome == "accepted" and it.history[0].checksums == {"r": "ab"}
+    assert it.history[0].outcome == "accepted" and it.history[0].result_sha256 == D
     assert it.fence_worker == "w1"  # still held until that worker is gone
 
 
@@ -312,7 +318,7 @@ def test_accepted_may_set_the_fence_in_the_same_event() -> None:
     """P2-R12: accept at expiry is one event."""
     st = populated()
     claim(st, "g1/p", "L1")
-    ev(st, "accepted", key="g1/p", lease_id="L1", checksums={"r": "ab"}, fence_worker="w1")
+    ev(st, "accepted", key="g1/p", lease_id="L1", result_sha256=D, files=1, fence_worker="w1")
     it = st.items["g1/p"]
     assert it.state is ItemState.succeeded and it.fence_worker == "w1"
     assert busy_groups(st) == {"g1"}
@@ -332,3 +338,53 @@ def test_only_a_window_close_release_counts_toward_the_two_windows() -> None:
     claim(st, "g1/p", "L4")
     ev(st, "released", key="g1/p", lease_id="L4", checkpointed=False)  # absent: a close
     assert it.state is ItemState.failed and it.last_reason == NO_CHECKPOINT_REASON
+
+
+# -- P2-R20: one digest per result, never a file list ------------------------------------------
+
+
+def test_manifest_and_item_views_carry_the_digest_never_a_file_list() -> None:
+    from lab.openshift.workload.model import manifest_view
+
+    st = populated()
+    claim(st, "g1/p", "L1")
+    ev(st, "completion_claimed", key="g1/p", lease_id="L1", result_sha256=D, files=1000)
+    ev(st, "accepted", key="g1/p", lease_id="L1")
+    got = {i["key"]: i for i in manifest_view(st)["items"]}
+    assert got["g1/p"]["result"] == {"attempt": 1, "result_sha256": D, "files": 1000}
+    assert got["g1/q"]["result"] is None
+    hist = item_view(st, st.items["g1/p"])["history"][0]
+    assert hist["result_sha256"] == D and hist["files"] == 1000 and "checksums" not in hist
+
+
+def test_a_lease_expiry_may_carry_the_plain_reason_its_result_was_refused() -> None:
+    """An expiry whose committed result was refused (over the file limit, say) says why: the
+    attempt is still lost -- its fence and the P2-R11 check stand -- with that reason."""
+    st = populated()
+    claim(st, "g1/p", "L1")
+    why = "worker lost (no heartbeat); its committed result was refused: too many files"
+    ev(st, "lease_expired", key="g1/p", lease_id="L1", worker_id="w1", reason=why)
+    it = st.items["g1/p"]
+    assert it.history[0].outcome == "lost" and it.history[0].reason == why
+    assert it.last_reason == why and it.fence_worker == "w1" and it.failures == 1
+    claim(st, "g2/p", "L2")
+    ev(st, "lease_expired", key="g2/p", lease_id="L2", worker_id="w1")
+    assert st.items["g2/p"].history[0].reason == "worker lost (no heartbeat)"
+
+
+def test_the_state_per_accepted_item_stays_small_whatever_its_file_count() -> None:
+    """C1: 2,000 accepted items whose results hold 1,000 files each fold to a state (and a
+    snapshot) of a few hundred bytes per item -- it was ~175 KiB per item with a file list."""
+    st = fresh()
+    groups = [f"g{n:05d}" for n in range(2000)]
+    req = AppendRequest.model_validate({
+        "request_id": "r1", "params": [{"id": "p", "values": {"k": 1}}],
+        "items": [{"group": g, "params": ["p"]} for g in groups]})
+    apply_plan(st, plan_append(st, req, seq=st.last_seq + 1, at=NOW))
+    for n, g in enumerate(groups):
+        claim(st, f"{g}/p", f"L{n}", worker=f"20261207-120000-{n:06x}")
+        ev(st, "completion_claimed", key=f"{g}/p", lease_id=f"L{n}", result_sha256=D,
+           files=1000)
+        ev(st, "accepted", key=f"{g}/p", lease_id=f"L{n}")
+    per_item = len(st.model_dump_json()) / len(st.items)
+    assert per_item < 600, per_item

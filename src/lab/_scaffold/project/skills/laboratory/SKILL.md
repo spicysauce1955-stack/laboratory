@@ -816,9 +816,12 @@ MCP: `workload_create`, `_append`, `_status`, `_items`, `_manifest`, `_results`,
 - **Never poll `status` in a loop** — `wait` is the primitive (30 s floor; outages are "no news").
 - Every append carries a `request_id`: resending it after a lost reply returns the same receipt
   (`replayed: true`), never a duplicate. Every control is idempotent too (`already: true`).
-- `results --to DIR` downloads each accepted file to `DIR/<group>/<param_id>/<name>`, checks its
-  sha256 and exits 1 naming a mismatch; re-running skips identical files already there.
-  `manifest` is the provenance record (each item's params, attempts, accepted `result`).
+- `results` lists each accepted result as `result_sha256` (the sha256 of its `result.json`) and a
+  file count — the controller keeps no file lists. `results --to DIR` fetches `result.json`
+  first (checked against `result_sha256`, kept in `DIR/<group>/<param_id>/`), then each file it
+  lists (checked against it); it exits 1 naming a mismatch; re-running skips identical files
+  already there. `manifest` is the provenance record (each item's params, attempts, accepted
+  `result`).
 - `progress: blocked` = workers keep dying before their first item; `waiting_reason` says why
   (`blocked: can never start as specified: …`). Fix the cause, then `resume` (paused or not),
   a `retry` or an item-adding `append` tries a worker at once. Other reasons: `paused`,

@@ -34,6 +34,7 @@ from lab.openshift.objects import OcpJobSpec, segment_job, segment_job_name
 from lab.openshift.server import make_server
 from lab.openshift.state import JobExists, VolumeStore
 from lab.openshift.workload.decide import CANCEL_RUNNING_AFTER_S, WorkerView, WorkloadDecision
+from lab.openshift.workload.results import result_digest
 from lab.openshift.workload.service import WorkloadError, WorkloadService
 
 T0 = datetime(2026, 12, 7, 12, 0, tzinfo=UTC)
@@ -646,7 +647,7 @@ def test_a_result_committed_before_the_pod_was_lost_is_accepted_at_expiry(
     it = r.item("g1/p0")
     assert it["state"] == "succeeded" and it["accepted_attempt"] == 1 and it["fenced"]
     assert [(a["n"], a["outcome"]) for a in it["history"]] == [(1, "accepted")]
-    assert it["history"][0]["checksums"] == sums
+    assert it["history"][0]["result_sha256"] == result_digest(sums)
     rec = r.w.store.record(w1)
     assert rec.state == JobState.failed and rec.end_reason == "pod lost: failed"
     assert rec.active_job == name  # its delete got no answer: not released, so not gone

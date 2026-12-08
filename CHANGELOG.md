@@ -13,11 +13,17 @@ with a **BREAKING** entry and an upgrade note.
     `retry WORKLOAD_ID [--items KEY ...]` and `results WORKLOAD_ID [--to DIR] [--limit N]
     [--cursor C]`, with the matching MCP tools (`workload_pause`/`resume`/`cancel`/`retry`/
     `results`; `workload_results` pages 100 at a time). `results` lists each accepted result
-    (key, group, params, accepted attempt, file checksums); `--to` downloads each file to
-    `DIR/<group>/<param_id>/<name>`, checks its sha256 and exits 1 naming any that does not
-    match (never kept under its name), skips identical files already there and never overwrites
-    one that differs. The manifest's items gain `result` (`{attempt, files}` of the accepted
-    attempt, else `null`). The controller serves an accepted result's files at
+    (key, group, params, accepted attempt, `result_sha256` -- the sha256 of its `result.json`
+    -- and its file count); `--to` fetches `result.json` (checked against `result_sha256`, kept
+    in `DIR/<group>/<param_id>/`), then each file it lists to `DIR/<group>/<param_id>/<name>`,
+    checks its sha256 and exits 1 naming any that does not match (never kept under its name),
+    skips identical files already there and never overwrites one that differs. The manifest's
+    items gain `result` (`{attempt, result_sha256, files}` of the accepted attempt, else `null`).
+    **The controller keeps one digest per result, never a file list** (`completion_claimed` and
+    `accepted` carry `result_sha256` and `files`, a count): a file list per result made its
+    memory grow with items x files. The 10,000-file limit holds on every path that accepts a
+    result (a lease expiry, a late result), not only `complete`. The controller serves an
+    accepted result's files (its `result.json` included) at
     `GET /v1/workloads/<wid>/files/items/<item>/attempts/<n>/committed/<name>` -- only when `n`
     is the item's accepted attempt and the resolved file stays inside that `committed/`; any
     other path is the same 404.

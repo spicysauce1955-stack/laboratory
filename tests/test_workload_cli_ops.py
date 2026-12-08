@@ -35,7 +35,17 @@ from lab.openshift.client import (
     ControllerUnavailable,
     WorkloadsUnsupported,
 )
-from lab.openshift.workload.results import COMMITTED, STAGING, commit_staging, item_dir_name
+from lab.openshift.workload.results import (
+    COMMITTED,
+    RESULT_JSON,
+    STAGING,
+    Listing,
+    commit_staging,
+    item_dir_name,
+    render_result_json,
+    result_digest,
+)
+from lab.openshift.workload.model import AppendRequest
 from lab.openshift.workload.service import WorkloadService
 from lab.workloads import MANIFEST_PAGE
 
@@ -54,7 +64,7 @@ def claim(svc: WorkloadService, wid: str, worker: str) -> dict[str, Any]:
     return got
 
 
-def commit(svc: WorkloadService, item: dict[str, Any], files: dict[str, bytes]) -> dict[str, str]:
+def commit(svc: WorkloadService, item: dict[str, Any], files: dict[str, bytes]) -> Listing:
     """Write ``files`` (names may hold ``/``) into ``item``'s staging and commit them."""
     adir = svc.dir.parent / item["attempt_dir"]
     for name, data in files.items():
@@ -152,9 +162,11 @@ def test_results_lists_the_accepted_results(run: Any, tmp_path: Path) -> None:
     succeed(svc, wid, W1, {"r.txt": b"1", "sub/more.csv": b"a,b\n"})
     out = ok(run("results", wid))
     assert out["next_cursor"] is None
-    assert out["results"] == [{
+    digest = result_digest({"r.txt": {"sha256": sha(b"1"), "bytes": 1},
+                            "sub/more.csv": {"sha256": sha(b"a,b\n"), "bytes": 4}})
+    assert out["results"] == [{  # P2-R20: the digest of result.json and a count, no list
         "key": "g1/p1", "group": "g1", "param_id": "p1", "params": {"k": 1}, "attempt": 1,
-        "files": {"r.txt": sha(b"1"), "sub/more.csv": sha(b"a,b\n")}}]
+        "result_sha256": digest, "files": 2}]
     assert not any(c.startswith("file:") for c in run.env.fake.calls)  # listing downloads nothing
 
 
@@ -171,8 +183,13 @@ def test_results_to_downloads_verified_files_and_skips_what_is_there(
     assert (to / "g1" / "p2" / "r.txt").read_bytes() == b"2"
     assert (out["files_downloaded"], out["files_present"]) == (3, 0)
     assert out["to"] == str(to)
-    rel = f"items/{item_dir_name('g1/p1')}/attempts/1/{COMMITTED}/r.txt"
-    assert f"file:{rel}" in run.env.fake.calls  # the layout comes from results.attempt_dir
+    base = f"items/{item_dir_name('g1/p1')}/attempts/1/{COMMITTED}"
+    files = [c for c in run.env.fake.calls if c.startswith("file:")]
+    # the chain of trust: result.json first (checked against the ledger's digest), then each
+    # file it lists (checked against it); result.json is kept beside the files
+    assert files.index(f"file:{base}/{RESULT_JSON}") < files.index(f"file:{base}/r.txt")
+    kept = (to / "g1" / "p1" / RESULT_JSON).read_bytes()
+    assert sha(kept) == out["results"][0]["result_sha256"]
     fetched = len([c for c in run.env.fake.calls if c.startswith("file:")])
     again = ok(run("results", wid, "--to", str(to)))  # a re-run fetches nothing it has
     assert (again["files_downloaded"], again["files_present"]) == (0, 3)
@@ -194,7 +211,8 @@ def test_a_corrupted_download_exits_1_naming_the_file(run: Any, tmp_path: Path) 
     error = json.loads(r.stdout)["error"]
     assert "r.txt" in error and "g1/p1" in error and "sha256" in error
     leaf = to / "g1" / "p1"
-    assert not leaf.exists() or list(leaf.iterdir()) == []  # nothing unverified is left
+    # nothing unverified is left: only result.json, which matched the ledger's digest
+    assert list(leaf.iterdir()) == [leaf / RESULT_JSON]
 
 
 def test_retry_and_results_help_name_their_options(run: Any) -> None:
@@ -241,7 +259,7 @@ def test_results_with_a_limit_read_whole_manifest_pages(env: Env) -> None:  # no
         ok = i in hits
         return {"key": f"g{i}/p", "group": f"g{i}", "param_id": "p", "params": {},
                 "state": "succeeded" if ok else "queued",
-                "result": {"attempt": 1, "files": {}} if ok else None}
+                "result": {"attempt": 1, "result_sha256": "0" * 64, "files": 0} if ok else None}
 
     def manifest(wid: str, *, limit: int | None = None,
                  cursor: str | None = None) -> dict[str, Any]:
@@ -294,17 +312,53 @@ def test_results_say_upgrade_when_the_manifest_has_no_results(env: Env) -> None:
 
 def test_results_refuse_a_name_that_would_leave_the_folder(
         env: Env, tmp_path: Path) -> None:  # noqa: F811
-    """The names come from the controller: a ``..`` never writes outside ``--to``."""
+    """The names come from the controller (result.json's, behind a digest that matches): a
+    ``..`` never writes outside ``--to``, and no file of that result is fetched."""
     w = env.make()
     wid = w.create(command="x", resources=RES, max_workers=1)["workload_id"]
+    raw = render_result_json({"../../escape": {"sha256": sha(b"x"), "bytes": 1}})
     rows = [{"key": "g1/p1", "group": "g1", "param_id": "p1", "params": {}, "state": "succeeded",
-             "result": {"attempt": 1, "files": {"../../escape": sha(b"x")}}}]
+             "result": {"attempt": 1, "result_sha256": sha(raw), "files": 1}}]
     env.fake.workload_manifest = (  # type: ignore[method-assign]
         lambda wid, **kw: {"items": rows, "next_cursor": None})
+
+    def serve_file(wid: str, rel: str, dest: Path) -> None:
+        env.fake.calls.append(f"file:{rel}")
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(raw if rel.endswith(f"/{RESULT_JSON}") else b"x")
+
+    env.fake.workload_file = serve_file  # type: ignore[method-assign]
     with pytest.raises(LabError, match="escape"):
         w.results(wid, to=tmp_path / "out")
     assert not (tmp_path / "escape").exists()
-    assert not any(c.startswith("file:") for c in env.fake.calls)
+    assert [c for c in env.fake.calls if c.startswith("file:")
+            and not c.endswith(f"/{RESULT_JSON}")] == []
+
+
+def test_a_result_json_that_does_not_match_the_digest_is_refused(
+        run: Any, tmp_path: Path) -> None:
+    """The ledger's digest is the root of trust: a result.json that does not hash to it is not
+    kept, and none of the files it names is fetched."""
+    wid, svc = ready(run, tmp_path)
+    succeed(svc, wid, W1, {"r.txt": b"1"})
+    run.env.fake.corrupt = {RESULT_JSON}
+    to = tmp_path / "out"
+    r = run("results", wid, "--to", str(to))
+    assert r.exit_code == 1
+    error = json.loads(r.stdout)["error"]
+    assert RESULT_JSON in error and "g1/p1" in error and "result_sha256" in error
+    assert not (to / "g1" / "p1" / RESULT_JSON).exists()
+    assert not any(c.endswith("/r.txt") for c in run.env.fake.calls if c.startswith("file:"))
+
+
+def test_the_files_route_serves_the_accepted_result_json(files_rig: Any) -> None:
+    """P2-R20: result.json is what the laptop checks every file against, so the accepted
+    attempt's committed/result.json is served like its files."""
+    r, _, root = files_rig
+    got = r.req("GET", _url(f"items/{D1}/attempts/1/committed/{RESULT_JSON}"))
+    want = (root / "workloads" / WID / "items" / D1 / "attempts" / "1" / COMMITTED
+            / RESULT_JSON).read_bytes()
+    assert got.status == 200 and got.body == want
 
 
 # ------------------------------------------------------------------ C-5: API compatibility
@@ -473,14 +527,40 @@ def test_read_only_actions_include_results_and_not_the_controls() -> None:
 # ------------------------------------------------------------------ the manifest's result
 
 
-def test_manifest_items_carry_the_accepted_attempt_and_its_checksums(tmp_path: Path) -> None:
+def test_manifest_items_carry_the_accepted_attempt_and_its_digest(tmp_path: Path) -> None:
     s, _, _ = started(tmp_path, {"g1": 1, "g2": 1})
     a = claim(s, WID, W1)
     sums = commit(s, a, {"r.txt": b"x"})
     s.complete(WID, W1, a["lease_id"], sums)
     by = {i["key"]: i for i in s.manifest(WID)["items"]}
-    assert by["g1/p0"]["result"] == {"attempt": 1, "files": {"r.txt": sha(b"x")}}
+    assert by["g1/p0"]["result"] == {"attempt": 1, "result_sha256": result_digest(sums),
+                                     "files": 1}
     assert by["g2/p0"]["result"] is None
+
+
+def test_a_manifest_page_is_bounded_per_item_whatever_the_results_hold(tmp_path: Path) -> None:
+    """C1: the worst item a page can carry -- 128-character group and param ids, every attempt
+    of its budget failed with a 500-character reason, then a 10,000-file result accepted -- is
+    a few KiB of JSON, so a whole MANIFEST_PAGE stays inside one tunnel reply. (Param values are
+    the caller's own and not counted here.)"""
+    from lab.openshift.workload.service import REASON_MAX
+
+    g, p = "g" * 128, "p" * 128
+    s, _, _ = started(tmp_path, {}, max_attempts=3)
+    s.append(WID, AppendRequest.model_validate({
+        "request_id": "r1", "params": [{"id": p, "values": {}}],
+        "items": [{"group": g, "params": [p]}]}), client_digest=None)
+    for _ in range(3):
+        got = claim(s, WID, W1)
+        s.fail(WID, W1, got["lease_id"], "x" * REASON_MAX * 2)
+    s.retry(WID, None)
+    got = claim(s, WID, W1)
+    listing = commit(s, got, {f"{n:05d}-{'n' * 80}": b"" for n in range(10_000)})
+    assert s.complete(WID, W1, got["lease_id"], listing)["accepted"] is True
+    [item] = s.manifest(WID)["items"]
+    size = len(json.dumps(item))
+    assert size < 3 * 1024, size
+    assert MANIFEST_PAGE * size < 16 << 20  # a whole page of the worst items: < 16 MiB
 
 
 # ------------------------------------------------------------------ the files route

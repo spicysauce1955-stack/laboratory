@@ -74,7 +74,8 @@ HEARTBEAT_S = 20.0
 #: A claim long-polls at most this long server-side (the spec's ceiling).
 CLAIM_WAIT_MAX_S = 30.0
 REASON_MAX = 500
-RESULT_FILES_MAX = 10_000
+#: The file limit of a result, on every path that accepts one (P2-R20; results' own).
+RESULT_FILES_MAX = results.RESULT_FILES_MAX
 LEASE_MISMATCH = "lease is not yours or no longer open"
 #: The files route's one refusal, whatever the reason (:meth:`WorkloadService.result_file`).
 NO_SUCH_FILE = "no such file"
@@ -126,6 +127,11 @@ class _Entry:
         #: (they only ever are, in order) -- never a hash of every key per request.
         self.item_dirs: dict[str, str] = {}
         self.item_dirs_upto = 0
+
+
+def _result_data(verdict: results.Verdict) -> dict[str, Any]:
+    """What an ``accepted`` event records of a verified result: its digest and file count."""
+    return {"result_sha256": verdict.result_sha256, "files": verdict.files}
 
 
 def _open_attempt(it: Item) -> Attempt | None:
@@ -934,33 +940,46 @@ class WorkloadService:
             return {"state": it.state.value, "replayed": replayed}
 
     @staticmethod
-    def _check_files(checksums: dict[str, str]) -> None:
-        """A complete's ``{name: sha256}``: plain relative names, lowercase hex digests. The
-        names are only ever compared with ``result.json``'s, never opened."""
-        if len(checksums) > RESULT_FILES_MAX:
-            raise WorkloadError(400, f"a result holds at most {RESULT_FILES_MAX} files")
-        for name, digest in checksums.items():
-            if (not name or "\x00" in name or name == results.RESULT_JSON
+    def _check_files(files: dict[str, Any]) -> tuple[str, int]:
+        """A complete's listing -- ``result.json``'s ``files``, ``{name: {"sha256", "bytes"}}``:
+        plain relative names, lowercase hex digests, sizes. Returns what the ledger keeps of it
+        (P2-R20): the sha256 of the ``result.json`` bytes it renders to (the commit's own
+        function) and its file count. The names are never opened."""
+        if len(files) > RESULT_FILES_MAX:
+            raise WorkloadError(400, f"a result holds at most {RESULT_FILES_MAX} files; this "
+                                     f"one lists {len(files)}")
+        for name, entry in files.items():
+            if (not isinstance(name, str) or not name or "\x00" in name
+                    or name == results.RESULT_JSON
                     or any(part in ("", ".", "..") for part in name.split("/"))):
-                raise WorkloadError(400, f"result file name {name[:200]!r} is not a plain "
+                raise WorkloadError(400, f"result file name {str(name)[:200]!r} is not a plain "
                                          "relative path inside the result")
-            if not _SHA256_RE.fullmatch(digest):
+            if not isinstance(entry, dict) or set(entry) != {"sha256", "bytes"}:
+                raise WorkloadError(400, f"the entry of {name[:200]!r} must be exactly "
+                                         '{"sha256": ..., "bytes": ...}, as in result.json')
+            digest, size = entry["sha256"], entry["bytes"]
+            if not isinstance(digest, str) or not _SHA256_RE.fullmatch(digest):
                 raise WorkloadError(400, f"the sha256 of {name[:200]!r} is not 64 lowercase "
                                          "hex digits")
+            if isinstance(size, bool) or not isinstance(size, int) or size < 0:
+                raise WorkloadError(400, f"the size of {name[:200]!r} is not a number of "
+                                         "bytes")
+        return results.result_digest(files), len(files)
 
     def complete(self, wid: str, worker_id: str, lease_id: str,
-                 checksums: dict[str, str]) -> dict[str, Any]:
-        """Records ``completion_claimed``, then checks ``committed/`` against ``checksums``
-        (outside the lock). Verified: ``accepted``. Visible but different: the attempt failed.
-        Not visible yet: pending, and the tick re-checks it within VERIFY_GRACE_S. Resent after
-        a lost reply: the same answer.
+                 files: dict[str, Any]) -> dict[str, Any]:
+        """Records ``completion_claimed`` -- the digest of the ``result.json`` that ``files``
+        (its listing) renders to, and the file count; never the list (P2-R20) -- then checks
+        ``committed/`` against that digest (outside the lock). Verified: ``accepted``. Visible
+        but different: the attempt failed. Not visible yet: pending, and the tick re-checks it
+        within VERIFY_GRACE_S. Resent after a lost reply: the same answer.
 
         A late complete -- its lease expired, its worker kept running -- is the first verified
         result if nothing was accepted and no other attempt holds the item: it is checked the
         same way and accepted for that lost attempt (P2-R11); not visible or not matching, it
         is pending, for the check when its fence clears. If another attempt was accepted
         first, it is recorded as ``superseded``."""
-        self._check_files(checksums)
+        digest, count = self._check_files(files)
         entry = self._hot_entry(wid)
         with entry.lock:
             self._check_loaded(wid)
@@ -974,7 +993,7 @@ class WorkloadService:
                 is_late = True
             else:
                 if att.outcome == "completion_claimed":
-                    if att.checksums != checksums:
+                    if att.result_sha256 != digest:
                         raise WorkloadError(
                             409, "complete was already sent for this lease with other files")
                 else:
@@ -982,19 +1001,19 @@ class WorkloadService:
                     self._commit(wid, entry, Event(
                         seq=entry.state.last_seq + 1, at=at, kind="completion_claimed",
                         data={"key": it.key, "lease_id": lease_id,
-                              "checksums": dict(checksums)}))
+                              "result_sha256": digest, "files": count}))
                     entry.completed[lease_id] = at
                 key, n = it.key, att.n
                 is_late = False
         verdict = results.verify_committed(results.attempt_dir(self.dir / wid, key, n),
-                                           checksums)
+                                           digest, max_files=RESULT_FILES_MAX)
         final = (self._reason(wid, str(verdict.reason))  # masked outside the lock
                  if verdict.visible and not verdict.ok and not is_late else None)
         with entry.lock:
             self._check_loaded(wid)
             if is_late:
                 if verdict.ok:
-                    self._accept_lost(wid, entry, key, lease_id, checksums, self._now())
+                    self._accept_lost(wid, entry, key, lease_id, verdict, self._now())
                 it = entry.state.items[key]
                 if it.accepted_attempt == n:
                     return {"accepted": True, "pending": False, "reason": None}
@@ -1038,7 +1057,7 @@ class WorkloadService:
         raise WorkloadError(409, LEASE_MISMATCH)
 
     def _accept_lost(self, wid: str, entry: _Entry, key: str, lease_id: str,
-                     checksums: dict[str, str], at: datetime) -> None:
+                     verdict: results.Verdict, at: datetime) -> None:
         """Accept a lost attempt's verified result, if it may still win: the item has no
         accepted attempt and no open lease, and the attempt is still ``lost`` (P2-R11). Its
         fence is left as it is: the worker that wrote it holds the group until it is gone.
@@ -1047,11 +1066,11 @@ class WorkloadService:
         if it is None or it.accepted_attempt is not None or it.lease_id is not None:
             return
         att = next((a for a in it.history if a.lease_id == lease_id), None)
-        if att is None or att.outcome != "lost":
+        if att is None or att.outcome != "lost" or not verdict.ok:
             return
         self._commit(wid, entry, Event(seq=entry.state.last_seq + 1, at=at, kind="accepted",
                                        data={"key": key, "lease_id": lease_id,
-                                             "checksums": dict(checksums)}))
+                                             **_result_data(verdict)}))
 
     def _settle(self, wid: str, entry: _Entry, key: str, lease_id: str,
                 verdict: results.Verdict, at: datetime, *, fail_with: str | None) -> None:
@@ -1165,13 +1184,13 @@ class WorkloadService:
         that its lease is still the one decided on -- a heartbeat, complete or release in
         between wins."""
         entry = self._entry(wid)
-        todo: list[tuple[LeaseView, int, dict[str, str] | None, datetime | None]] = []
+        todo: list[tuple[LeaseView, int, str | None, datetime | None]] = []
         fences: list[tuple[str, str, int, str]] = []  # key, fenced worker, lost n, its lease
         with entry.lock:
             self._check_loaded(wid)
             st = entry.state
             views: list[LeaseView] = []
-            sums: dict[str, tuple[int, dict[str, str]]] = {}
+            sums: dict[str, tuple[int, str | None]] = {}
             for lease, key in entry.leases.items():
                 it = st.items.get(key)
                 att = _open_attempt(it) if it is not None and it.lease_id == lease else None
@@ -1182,7 +1201,7 @@ class WorkloadService:
                 done = (entry.completed.get(lease, self.started_at)
                         if att.outcome == "completion_claimed" else None)
                 views.append(LeaseView(key, lease, att.worker_id, last_seen, done))
-                sums[lease] = (att.n, dict(att.checksums or {}))
+                sums[lease] = (att.n, att.result_sha256)
             decision = decide_workload(st, now, workers=workers, leases=views,
                                        started_at=self.started_at,
                                        window_open=self.window()[0])
@@ -1203,47 +1222,44 @@ class WorkloadService:
                 todo.append((by_lease[lease], sums[lease][0], sums[lease][1], None))
             for lease in decision.expire:
                 todo.append((by_lease[lease], sums[lease][0], None, entry.seen.get(lease)))
-        checked: list[tuple[LeaseView, results.Verdict, dict[str, str] | None,
-                            datetime | None, bool]] = []
+        checked: list[tuple[LeaseView, results.Verdict, datetime | None, bool]] = []
         for v, n, expected, seen in todo:  # the volume, read outside the lock
             adir = results.attempt_dir(self.dir / wid, v.key, n)
-            if expected is not None:
-                checked.append((v, results.verify_committed(adir, expected), None, seen, True))
-                continue
-            own, verdict = self._own_result(adir)
-            checked.append((v, verdict, own, seen, False))
-        lost_checks: list[tuple[str, str, str, dict[str, str] | None]] = []
+            completed = v.completion_claimed_at is not None
+            # completed: the digest complete named; expiring: whatever result.json says
+            checked.append((v, results.verify_committed(adir, expected,
+                                                        max_files=RESULT_FILES_MAX),
+                            seen, completed))
+        lost_checks: list[tuple[str, str, str, results.Verdict]] = []
         for key, fenced, n, lease in fences:
-            own, verdict = self._own_result(results.attempt_dir(self.dir / wid, key, n))
-            lost_checks.append((key, fenced, lease, own if verdict.ok else None))
+            lost_checks.append((key, fenced, lease, results.verify_committed(
+                results.attempt_dir(self.dir / wid, key, n), None,
+                max_files=RESULT_FILES_MAX)))
         unverified = set(decision.fail_unverified)
         whys = {v.lease_id: self._reason(wid, f"result not found or invalid after "
                                               f"{VERIFY_GRACE_S:g}s: {verdict.reason}")
-                for v, verdict, _, _, completed in checked
+                for v, verdict, _, completed in checked
                 if completed and not verdict.ok and v.lease_id in unverified}
+        # an expiring attempt's committed result that is there but refused (over the file
+        # limit, a changed file): the plain reason goes with its lease_expired
+        refused = {v.lease_id: self._reason(wid, f"{model.LOST_REASON}; its committed result "
+                                                 f"was refused: {verdict.reason}")
+                   for v, verdict, _, completed in checked
+                   if not completed and verdict.visible and not verdict.ok}
         with entry.lock:
             self._check_loaded(wid)
-            for v, verdict, own, seen, completed in checked:
+            for v, verdict, seen, completed in checked:
                 if completed:
                     self._settle(wid, entry, v.key, v.lease_id, verdict, now,
                                  fail_with=whys.get(v.lease_id))
                 else:
-                    self._expire(wid, entry, v, verdict, own, seen, now)
-            for key, fenced, lease, own in lost_checks:
-                if own:
-                    self._accept_lost(wid, entry, key, lease, own, now)
+                    self._expire(wid, entry, v, verdict, seen, now,
+                                 refused=refused.get(v.lease_id))
+            for key, fenced, lease, verdict in lost_checks:
+                self._accept_lost(wid, entry, key, lease, verdict, now)
                 self._clear_fence(wid, entry, key, fenced, now)
             entry.cond.notify_all()  # the window may have changed: waiting claims look again
         return decision
-
-    @staticmethod
-    def _own_result(adir: Path) -> tuple[dict[str, str] | None, results.Verdict]:
-        """An attempt's ``committed/`` checked against its own ``result.json``. Reads the
-        volume: never under a lock."""
-        own = results.committed_checksums(adir)
-        verdict = (results.verify_committed(adir, own) if own is not None
-                   else results.Verdict(False, False, "no committed result"))
-        return own, verdict
 
     def _clear_fence(self, wid: str, entry: _Entry, key: str, fenced: str,
                      at: datetime) -> None:
@@ -1255,25 +1271,28 @@ class WorkloadService:
                                        data={"key": key, "worker_id": fenced}))
 
     def _expire(self, wid: str, entry: _Entry, v: LeaseView, verdict: results.Verdict,
-                own: dict[str, str] | None, seen: datetime | None, at: datetime) -> None:
+                seen: datetime | None, at: datetime, *, refused: str | None = None) -> None:
         """A silent lease: accepted if its attempt committed a result that verifies, else
-        expired (the attempt is lost). Either way the group stays fenced until the worker job
-        is gone. Nothing, if the lease was settled, completed or heard from since the decision.
-        Caller holds the lock."""
+        expired (the attempt is lost; ``refused``, already masked: why a committed result there
+        was not accepted). Either way the group stays fenced until the worker job is gone.
+        Nothing, if the lease was settled, completed or heard from since the decision. Caller
+        holds the lock."""
         it = entry.state.items.get(v.key)
         att = _open_attempt(it) if it is not None and it.lease_id == v.lease_id else None
         if (att is None or att.outcome == "completion_claimed"
                 or entry.seen.get(v.lease_id) != seen):
             return
-        if verdict.ok and own is not None:
+        if verdict.ok:
             # One event: the accept and the fence its worker holds until it is gone (P2-R12).
             # No fence can be set already: the item had an open lease, so it was not fenced.
             self._commit(wid, entry, Event(seq=entry.state.last_seq + 1, at=at, kind="accepted",
                                            data={"key": v.key, "lease_id": v.lease_id,
-                                                 "checksums": own,
+                                                 **_result_data(verdict),
                                                  "fence_worker": att.worker_id}))
         else:
+            data: dict[str, Any] = {"key": v.key, "lease_id": v.lease_id,
+                                    "worker_id": att.worker_id}
+            if refused is not None:
+                data["reason"] = refused
             self._commit(wid, entry, Event(seq=entry.state.last_seq + 1, at=at,
-                                           kind="lease_expired",
-                                           data={"key": v.key, "lease_id": v.lease_id,
-                                                 "worker_id": att.worker_id}))
+                                           kind="lease_expired", data=data))

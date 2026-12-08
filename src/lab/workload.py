@@ -22,8 +22,9 @@ What it guarantees:
 
 - **A result is whole or absent.** The application writes into ``item.output_dir`` (the
   attempt's ``staging/``); ``commit()`` fsyncs it, writes ``result.json`` (each file's name,
-  size and SHA-256) and renames ``staging/`` to ``committed/`` in one step. ``ack()`` tells the
-  controller, which verifies before it accepts. ``complete()`` is both.
+  size and SHA-256) and renames ``staging/`` to ``committed/`` in one step. ``ack()`` sends
+  ``result.json``'s listing to the controller, which keeps only its digest and verifies every
+  file before it accepts. ``complete()`` is both.
 - **A completed result is never thrown away by the SDK.** An item whose result was committed
   is acknowledged when the body ends without ``ack()`` -- never failed or released.
 - **An exception in the body fails the item, not the worker**: ``with item:`` reports it as
@@ -43,8 +44,8 @@ to claim (``LAB_WORKLOAD_IDLE_S`` overrides).
 
 This module imports only the standard library and :mod:`lab.experiment`: it runs in the job's
 own environment, where only the project's pinned lab is installed, without extras. Hence its
-own copy of the commit (``lab.openshift.workload.results.commit_staging``; a test pins the two
-layouts equal).
+own copy of the commit and of ``result.json``'s rendering (``lab.openshift.workload.results.
+commit_staging`` and ``render_result_json``; a test pins the two equal byte for byte).
 """
 
 from __future__ import annotations
@@ -367,7 +368,8 @@ class Item:
         self._stop = threading.Event()
         #: "completed", "released", "failed", or _UNANSWERED: ended here, unconfirmed.
         self._resolved: str | None = None
-        self._committed: dict[str, str] | None = None
+        #: The committed ``result.json``'s listing, ``{name: {"sha256", "bytes"}}``.
+        self._committed: dict[str, dict[str, Any]] | None = None
         self._heartbeat: _Heartbeat | None = None
         #: A call that ends the item is under way: a heartbeat refused meanwhile is that call
         #: closing the lease, not news.
@@ -501,28 +503,37 @@ class Item:
 
     def commit(self) -> dict[str, str]:
         """Commit :attr:`output_dir` as this attempt's result: fsync its files, write
-        ``result.json``, rename ``staging/`` to ``committed/``. Returns ``{name: sha256}`` for
-        :meth:`ack`. Once committed, the result is acknowledged even if the body then raises
-        -- a completed result is never failed. A second call returns the same checksums.
+        ``result.json``, rename ``staging/`` to ``committed/``. Returns ``{name: sha256}``.
+        Once committed, the result is acknowledged even if the body then raises -- a completed
+        result is never failed. A second call returns the same checksums.
 
         A result the controller would refuse is refused here, before anything is committed
         (``ValueError`` naming the limit): more than :data:`RESULT_FILES_MAX` files, or so many
         names that ``complete`` would exceed :data:`MAX_WORKER_BYTES`."""
-        if self._committed is not None:
-            return dict(self._committed)
-        self._require_open("commit")
-        self._committed = _commit_staging(self._adir, check=self._check_limits)
-        return dict(self._committed)
+        if self._committed is None:
+            self._require_open("commit")
+            self._committed = _commit_staging(self._adir, check=self._check_count,
+                                              check_listing=self._check_body)
+        return _sums(self._committed)
 
-    def ack(self, checksums: dict[str, str]) -> None:
-        """Tell the controller the result is committed (``complete``). It verifies the files
-        against ``checksums`` before it accepts them; a result it cannot see yet is checked
-        again within its grace. A result it does not accept is reported on stderr, not
-        raised: the item is ended either way."""
+    def ack(self, checksums: dict[str, str] | None = None) -> None:
+        """Tell the controller the result is committed (``complete``, with the committed
+        ``result.json``'s listing). It verifies every file before it accepts the result; one it
+        cannot see yet is checked again within its grace. A result it does not accept is
+        reported on stderr, not raised: the item is ended either way. ``checksums``, when
+        given, must be what :meth:`commit` returned (``ValueError`` otherwise, before anything
+        is sent)."""
         self._require_open("ack")
+        if self._committed is None:
+            raise RuntimeError(f"item {self.key} (attempt {self.attempt}) has no committed "
+                               "result: call commit() (or complete()) first")
+        if checksums is not None and dict(checksums) != _sums(self._committed):
+            raise ValueError(f"item {self.key} (attempt {self.attempt}): these are not the "
+                             "checksums commit() returned; ack() acknowledges the committed "
+                             "result as it is")
         # Refused or unanswered, its lease is left to expire: the controller then accepts a
         # committed result if it verifies.
-        answer = self._end("complete", {"lease_id": self._lease_id, "files": dict(checksums)},
+        answer = self._end("complete", {"lease_id": self._lease_id, "files": self._committed},
                            "completed", timeout=LONG_CALL_TIMEOUT_S)
         if answer.get("accepted") is True or answer.get("pending") is True:
             return
@@ -597,18 +608,22 @@ class Item:
         self._resolve(how)
         return answer
 
-    def _check_limits(self, names: list[str]) -> None:
-        """Refuse a result the controller would refuse, before it is committed."""
+    def _check_count(self, names: list[str]) -> None:
+        """Refuse a result with more files than the controller takes, before any is read."""
         if len(names) > RESULT_FILES_MAX:
             raise ValueError(
                 f"this result has {len(names):,} files; a workload result holds at most "
                 f"{RESULT_FILES_MAX:,} — write bulky outputs to item.group_dir or pack them "
                 "into one file")
-        size = len(_body(self._channel.worker_id, {
-            "lease_id": self._lease_id, "files": dict.fromkeys(names, "0" * 64)}))
+
+    def _check_body(self, listing: dict[str, dict[str, Any]]) -> None:
+        """Refuse a result whose ``complete`` -- exactly this request -- the controller would
+        refuse as too big, before ``result.json`` is written."""
+        size = len(_body(self._channel.worker_id, {"lease_id": self._lease_id,
+                                                   "files": listing}))
         if size > MAX_WORKER_BYTES:
             raise ValueError(
-                f"this result's {len(names):,} file names make its complete request "
+                f"this result's {len(listing):,} file names make its complete request "
                 f"{size:,} bytes; the controller takes at most {MAX_WORKER_BYTES:,} — use "
                 "shorter names, or pack the files into one")
 
@@ -648,7 +663,7 @@ class Item:
             if self._committed is not None:
                 _say(f"item {self.key} (attempt {self.attempt}) was committed but not "
                      "acknowledged; acknowledging it now.")
-                self.ack(self._committed)
+                self.ack()
             else:
                 self.fail(reason)
         except WorkloadUnavailable as e:
@@ -672,7 +687,7 @@ class Item:
              "committed (an earlier acknowledgement did not get through); acknowledging its "
              "result, not running it again.")
         try:
-            self.ack(self._committed or {})
+            self.ack()
         except WorkloadUnavailable as e:
             _say(f"could not end item {self.key} (attempt {self.attempt}): {e}")
 
@@ -941,12 +956,27 @@ def _walk(top: Path) -> tuple[list[tuple[str, Path]], list[Path]]:
     return files, dirs
 
 
+def _render_result_json(listing: dict[str, dict[str, Any]]) -> bytes:
+    """``result.json``'s exact bytes: the controller hashes a ``complete``'s listing with its own
+    copy (``results.render_result_json``; a test pins the two equal), so never change one
+    alone."""
+    return json.dumps({"format": _RESULT_FORMAT, "files": listing}, sort_keys=True,
+                      indent=1).encode("utf-8")
+
+
+def _sums(listing: dict[str, dict[str, Any]]) -> dict[str, str]:
+    return {name: str(entry["sha256"]) for name, entry in listing.items()}
+
+
 def _commit_staging(adir: Path, *,
-                    check: Callable[[list[str]], None] | None = None) -> dict[str, str]:
+                    check: Callable[[list[str]], None] | None = None,
+                    check_listing: Callable[[dict[str, dict[str, Any]]], None] | None = None,
+                    ) -> dict[str, dict[str, Any]]:
     """Commit ``adir/staging``: fsync its files, write ``result.json``, rename it to
-    ``committed`` (atomic), and return ``{name: sha256}``. Never replaces a committed result.
-    The same layout as ``lab.openshift.workload.results.commit_staging`` (a test pins it).
-    ``check`` sees the file names first and may refuse them: then nothing is written."""
+    ``committed`` (atomic), and return its listing ``{name: {"sha256", "bytes"}}``. Never
+    replaces a committed result. The same layout as ``lab.openshift.workload.results.
+    commit_staging`` (a test pins it). ``check`` sees the file names first and
+    ``check_listing`` the listing once hashed; either may refuse: then nothing is written."""
     staging, committed = adir / _STAGING, adir / _COMMITTED
     if committed.exists():
         raise FileExistsError(f"{committed} exists: an attempt is committed once")
@@ -961,33 +991,35 @@ def _commit_staging(adir: Path, *,
             raise ValueError(f"{_RESULT_JSON} is written by the commit; name the file otherwise")
         digest, size = _hash(p, sync=True)
         listing[rel] = {"sha256": digest, "bytes": size}
-    data = json.dumps({"format": _RESULT_FORMAT, "files": listing}, sort_keys=True, indent=1)
-    with open(staging / _RESULT_JSON, "x", encoding="utf-8") as f:
-        f.write(data)
+    if check_listing is not None:
+        check_listing(listing)
+    with open(staging / _RESULT_JSON, "xb") as f:
+        f.write(_render_result_json(listing))
         f.flush()
         os.fsync(f.fileno())
     for d in reversed(dirs):
         _fsync_dir(d)
     os.rename(staging, committed)
     _fsync_dir(adir)
-    return {rel: entry["sha256"] for rel, entry in listing.items()}
+    return listing
 
 
-def _read_listing(committed: Path) -> dict[str, str]:
-    """A committed result's ``result.json`` as ``{name: sha256}`` (the controller's own
-    reading). ``OSError`` or ``ValueError`` when it cannot be read or is not one."""
+def _read_listing(committed: Path) -> dict[str, dict[str, Any]]:
+    """A committed result's ``result.json`` listing, ``{name: {"sha256", "bytes"}}`` (the
+    controller's own reading). ``OSError`` or ``ValueError`` when it cannot be read or is not
+    one."""
     fd = _open_regular(committed / _RESULT_JSON)
     with os.fdopen(fd, "rb") as f:
         data = json.loads(f.read())
     files = data.get("files") if isinstance(data, dict) else None
     if not isinstance(files, dict):
         raise ValueError(f"{_RESULT_JSON} has no files mapping")
-    out: dict[str, str] = {}
+    out: dict[str, dict[str, Any]] = {}
     for name, entry in files.items():
         digest = entry.get("sha256") if isinstance(entry, dict) else None
         if not isinstance(digest, str):
             raise ValueError(f"{_RESULT_JSON} has no sha256 for {name!r}")
-        out[str(name)] = digest
+        out[str(name)] = dict(entry)
     return out
 
 

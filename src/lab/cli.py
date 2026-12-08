@@ -2626,12 +2626,13 @@ def workload_retry(
 @workload_app.command(name="results")
 def workload_results(
     workload_id: str = typer.Argument(..., metavar="WORKLOAD_ID"),
-    to: Path | None = typer.Option(None, "--to", help="also download every result file to DIR/<group>/<param>/<name>, each checked against its sha256 (files already there and identical are skipped)"),
+    to: Path | None = typer.Option(None, "--to", help="also download every result to DIR/<group>/<param>/: its result.json (checked against result_sha256), then each file it lists, checked against its sha256 (files already there and identical are skipped)"),
     limit: int | None = typer.Option(None, "--limit", help="at most this many results (default: all)"),
     cursor: str | None = typer.Option(None, "--cursor", help="the previous page's next_cursor"),
 ) -> None:
-    """The accepted results: each item's key, group, params, accepted attempt and file
-    checksums. With --to, downloads and verifies them; a file that does not match exits 1."""
+    """The accepted results: each item's key, group, params, accepted attempt, the sha256 of
+    its result.json (result_sha256) and its file count. With --to, downloads and verifies them
+    (result.json against result_sha256, each file against result.json); a mismatch exits 1."""
     _emit(_workload_call(lambda: _lab("openshift").workloads.results(
         workload_id, to=to, limit=limit, cursor=cursor)))
 

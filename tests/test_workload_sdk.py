@@ -104,6 +104,14 @@ def wait_for(pred: Callable[[], bool], timeout: float = 5.0) -> bool:
     return pred()
 
 
+def digest(rig: Rig, key: str, n: int) -> str:
+    """The sha256 of attempt ``n``'s committed ``result.json``: what the ledger keeps."""
+    import hashlib
+
+    return hashlib.sha256((rig.adir(key, n) / "committed" / "result.json").read_bytes()
+                          ).hexdigest()
+
+
 def do_item(item: wl.Item) -> None:
     (item.output_dir / "r.txt").write_text(str(item.params["k"]))
     item.complete()
@@ -211,7 +219,9 @@ def test_commit_then_die_is_accepted(rig: Rig, exits: list[int]) -> None:
     rig.svc.tick(WID, rig.clock(), [view(W1)])
     got = it(rig.svc, "g1/p0")
     assert got["state"] == "succeeded" and got["accepted_attempt"] == 1
-    assert got["history"][0]["checksums"] == sums and got["fenced"]
+    assert got["history"][0]["result_sha256"] == digest(rig, "g1/p0", 1) and got["fenced"]
+    assert sums == {"r.txt": results.parse_listing(
+        (rig.adir("g1/p0", 1) / "committed" / "result.json").read_bytes())["r.txt"]["sha256"]}
     # Resumed after all, the generator acknowledges the committed result (already accepted:
     # harmless), and the next claim says this worker's lease was lost (P2-R10): it stops.
     assert next(gen, None) is None
@@ -274,9 +284,12 @@ def test_commit_layout_matches_results_module(tmp_path: Path) -> None:
     want = results.commit_staging(ref)
     got = wl._commit_staging(sdk)
     assert got == want and set(got) == {"a.csv", "sub/b.bin", "sub/deeper/empty"}
-    assert ((sdk / "committed" / "result.json").read_bytes()
-            == (ref / "committed" / "result.json").read_bytes())
-    assert results.verify_committed(sdk, got).ok
+    raw = (sdk / "committed" / "result.json").read_bytes()
+    assert raw == (ref / "committed" / "result.json").read_bytes()
+    # P2-R20: the digest the controller derives from a complete is of these exact bytes
+    assert wl._render_result_json(got) == results.render_result_json(got) == raw
+    assert wl._read_listing(sdk / "committed") == results.parse_listing(raw) == got
+    assert results.verify_committed(sdk, results.result_digest(got)).ok
     assert not (sdk / "staging").exists()
     # the refusals match too
     for fn in (results.commit_staging, wl._commit_staging):
@@ -302,7 +315,10 @@ def test_commit_through_an_item_verifies(rig: Rig, exits: list[int]) -> None:
             (item.output_dir / "r.txt").write_text("1")
             sums = item.commit()
             assert item.commit() == sums  # idempotent: the same commit, not a second one
-            assert results.verify_committed(rig.adir(item.key, 1), sums).ok
+            assert set(sums) == {"deep/er/x.npy", "r.txt"}
+            assert results.verify_committed(rig.adir(item.key, 1), digest(rig, item.key, 1)).ok
+            with pytest.raises(ValueError, match="not the checksums commit"):
+                item.ack(sums | {"r.txt": "0" * 64})  # refused before anything is sent
             item.ack(sums)
     assert it(rig.svc, "g1/p0")["state"] == "succeeded"
     assert exits == []
@@ -488,7 +504,8 @@ def test_a_pending_answer_is_an_acknowledgement(rig: Rig, monkeypatch: pytest.Mo
     """Not yet visible to the controller: it re-checks within the grace. The SDK neither
     retries nor fails the item."""
     monkeypatch.setattr(service_mod.results, "verify_committed",
-                        lambda adir, sums: results.Verdict(False, False, "not visible yet"))
+                        lambda adir, digest, **kw: results.Verdict(False, False,
+                                                                   "not visible yet"))
     append(rig.svc, {"g1": 1})
     for item in wl.items(idle_exit_s=0.5):
         with item:
@@ -552,7 +569,8 @@ def test_a_refused_complete_leaves_the_lease_to_expire_and_the_result_is_accepte
         rig: Rig, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     """Important 1: a complete refused with the lease still open (here the controller's file
     limit is lower than the SDK's mirror) must not hand the same attempt back for a rerun and
-    then fail it. The loop ends; the lease expires; the committed result is accepted."""
+    then fail it. The loop ends; the lease expires. P2-R20: the limit holds at expiry too, so
+    the committed result is refused there with the plain reason -- never accepted."""
     monkeypatch.setattr(service_mod, "RESULT_FILES_MAX", 1)
     append(rig.svc, {"g1": 2})
     runs: list[str] = []
@@ -573,9 +591,9 @@ def test_a_refused_complete_leaves_the_lease_to_expire_and_the_result_is_accepte
     rig.clock.advance(GONE_LONG_AGO)
     rig.svc.tick(WID, rig.clock(), [view(W1)])
     got = it(rig.svc, "g1/p0")
-    assert got["state"] == "succeeded" and got["accepted_attempt"] == 1
-    assert [h["outcome"] for h in got["history"]] == ["accepted"]
-    assert set(got["history"][0]["checksums"]) == {"a.txt", "b.txt"}
+    assert got["state"] == "queued" and got["accepted_attempt"] is None
+    assert [h["outcome"] for h in got["history"]] == ["lost"]
+    assert "a result holds at most 1 files; this one lists 2" in got["history"][0]["reason"]
 
 
 def test_a_handed_back_committed_attempt_is_acknowledged_not_rerun(
@@ -589,7 +607,8 @@ def test_a_handed_back_committed_attempt_is_acknowledged_not_rerun(
     assert list(wl.items(idle_exit_s=0.5)) == []
     got = it(rig.svc, "g1/p0")
     assert got["state"] == "succeeded" and got["accepted_attempt"] == 1
-    assert len(got["history"]) == 1 and got["history"][0]["checksums"] == sums
+    assert len(got["history"]) == 1
+    assert got["history"][0]["result_sha256"] == results.result_digest(sums)
     assert not (rig.adir("g1/p0", 1) / "staging").exists()  # never recreated for a rerun
     assert "came back from the controller already committed" in capsys.readouterr().err
 

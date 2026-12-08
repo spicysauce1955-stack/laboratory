@@ -42,7 +42,7 @@ from lab.openshift.workload.model import (
     check_workload_id,
     new_workload_id,
 )
-from lab.openshift.workload.results import COMMITTED, attempt_dir
+from lab.openshift.workload.results import COMMITTED, RESULT_JSON, attempt_dir, parse_listing
 from lab.openshift.workload.service import ITEMS_PAGE_MAX
 from lab.scheduler.skew import parse_version
 
@@ -133,19 +133,26 @@ def _fields(e: ValidationError) -> str:
     return "; ".join(f"{'.'.join(map(str, x['loc']))}: {x['msg']}" for x in e.errors())
 
 
-def _result_path(to: Path, row: dict[str, Any], name: str) -> Path:
-    """Where ``results --to`` puts ``row``'s file ``name``: ``to/<group>/<param_id>/<name>``.
-    The three come from the controller, so each is checked to stay inside ``to``."""
+def _result_dir(to: Path, row: dict[str, Any]) -> Path:
+    """Where ``results --to`` puts ``row``'s result: ``to/<group>/<param_id>``. Both come from
+    the controller, so each is checked to stay inside ``to``."""
     try:
         group = check_name(str(row["group"]), "group")
         param_id = check_name(str(row["param_id"]), "param_id")
     except ValueError as e:
         raise LabError(f"refusing to download the result of {row.get('key')!r}: {e}") from None
+    return to.joinpath(group, param_id)
+
+
+def _result_path(leaf: Path, row: dict[str, Any], name: str) -> Path:
+    """Where ``results --to`` puts ``row``'s file ``name`` (a name ``result.json`` lists):
+    under ``leaf``, checked to stay there."""
     parts = name.split("/")
-    if "\x00" in name or any(p in ("", ".", "..") for p in parts):
+    if ("\x00" in name or name == RESULT_JSON
+            or any(p in ("", ".", "..") for p in parts)):
         raise LabError(f"refusing to download result file {name!r} of {row.get('key')!r}: not "
                        "a plain relative path inside the result")
-    return to.joinpath(group, param_id, *parts)
+    return leaf.joinpath(*parts)
 
 
 def _sha256_file(path: Path) -> str:
@@ -157,6 +164,71 @@ def _sha256_file(path: Path) -> str:
     except OSError as e:
         raise LabError(f"cannot read {path} on this machine: {e.strerror or e}") from None
     return h.hexdigest()
+
+
+def _fetch_verified(client: ControllerClient, wid: str, row: dict[str, Any], rel: str,
+                    dest: Path, digest: str, *, what: str) -> bool:
+    """Make ``dest`` hold the accepted bytes of ``rel`` (whose sha256 is ``digest``): ``False``
+    when they were already there, ``True`` once fetched through a ``.unverified`` file,
+    checked, and renamed into place. A file there that differs is never overwritten."""
+    if dest.exists() or dest.is_symlink():
+        if _sha256_file(dest) == digest:
+            return False
+        raise LabError(
+            f"{dest} is already there and is not {row['key']}'s {what} (its sha256 differs); "
+            "nothing is overwritten -- move it away and run this again")
+    part = dest.with_name(f".{dest.name}.unverified")
+    try:
+        client.workload_file(wid, rel, part)
+        got = _sha256_file(part)
+        if got != digest:
+            raise LabError(
+                f"{row['key']}: the downloaded {what} does not match its accepted sha256 "
+                f"(expected {digest}, got {got}), so it was not kept. Run this again; if it "
+                "repeats, the file on the volume changed after it was accepted")
+        os.replace(part, dest)
+    finally:
+        part.unlink(missing_ok=True)
+    return True
+
+
+def _result_json(client: ControllerClient, wid: str, row: dict[str, Any], rel: str,
+                 dest: Path) -> dict[str, dict[str, Any]]:
+    """``row``'s ``result.json`` -- the link between the ledger's digest and the files --
+    fetched (or found at ``dest``), checked against ``result_sha256`` and parsed from the same
+    bytes, then kept at ``dest``. What does not match is never kept or overwritten."""
+    digest = str(row["result_sha256"])
+    what = f"{RESULT_JSON} (its result_sha256)"
+    src = dest if dest.exists() or dest.is_symlink() else dest.with_name(
+        f".{dest.name}.unverified")
+    try:
+        if src is not dest:
+            client.workload_file(wid, rel, src)
+        try:
+            raw = src.read_bytes()
+        except OSError as e:
+            raise LabError(f"cannot read {src} on this machine: {e.strerror or e}") from None
+        got = hashlib.sha256(raw).hexdigest()
+        if got != digest:
+            if src is dest:
+                raise LabError(
+                    f"{dest} is already there and is not {row['key']}'s {what} (its sha256 "
+                    "differs); nothing is overwritten -- move it away and run this again")
+            raise LabError(
+                f"{row['key']}: the downloaded {what} does not match the manifest's "
+                f"result_sha256 (expected {digest}, got {got}), so none of its files is "
+                "fetched. Run this again; if it repeats, the result on the volume changed "
+                "after it was accepted")
+        try:
+            listing = parse_listing(raw)
+        except ValueError as e:
+            raise LabError(f"{row['key']}: its {RESULT_JSON} cannot be read: {e}") from None
+        if src is not dest:
+            os.replace(src, dest)
+    finally:
+        if src is not dest:
+            src.unlink(missing_ok=True)
+    return listing
 
 
 class Workloads:
@@ -438,17 +510,20 @@ class Workloads:
     def results(self, wid: str, *, to: Path | None = None, limit: int | None = None,
                 cursor: str | None = None) -> dict[str, Any]:
         """The accepted results, in acceptance order: ``{"results": [{"key", "group",
-        "param_id", "params", "attempt", "files": {name: sha256}}], "next_cursor"}``, read from
-        the manifest's items that have one (P2-R4). With neither ``limit`` nor ``cursor``,
-        every result; ``limit`` returns at most that many, and ``next_cursor`` (``None``: no
-        more) continues after them.
+        "param_id", "params", "attempt", "result_sha256", "files"}], "next_cursor"}``, read
+        from the manifest's items that have one (P2-R4). ``result_sha256`` is the sha256 of the
+        result's ``result.json`` and ``files`` how many files it lists (P2-R20: the controller
+        keeps no file list). With neither ``limit`` nor ``cursor``, every result; ``limit``
+        returns at most that many, and ``next_cursor`` (``None``: no more) continues after them.
 
-        With ``to``, each listed file is also downloaded to ``to/<group>/<param_id>/<name>``
-        and its sha256 checked against the manifest: one that does not match is refused (a
-        LabError naming it) and never left under its name. A file already there with the right
-        sha256 is not fetched again -- an interrupted download is finished by running this
-        again -- and one there that differs is refused, never overwritten. Adds ``to``,
-        ``files_downloaded`` and ``files_present``."""
+        With ``to``, each result is downloaded to ``to/<group>/<param_id>/`` along a chain of
+        trust: its ``result.json`` first, checked against ``result_sha256`` and kept there; then
+        every file it lists, to ``<name>``, each checked against its sha256 in ``result.json``.
+        Anything that does not match is refused (a LabError naming it) and never left under its
+        name. A file already there with the right sha256 is not fetched again -- an interrupted
+        download is finished by running this again -- and one there that differs is refused,
+        never overwritten. Adds ``to``, ``files_downloaded`` and ``files_present`` (the
+        result files, not their ``result.json``)."""
         if limit is not None and limit < 1:
             raise LabError("limit must be >= 1")
         client = self._client(wid)
@@ -472,9 +547,16 @@ class Workloads:
                     continue
                 res = it["result"]
                 if res:
+                    if not isinstance(res.get("result_sha256"), str):
+                        raise LabError(
+                            f"the controller reports the results of {wid} without their "
+                            "result_sha256 (it is older than this client); upgrade it with "
+                            "`lab openshift setup`")
                     rows.append({"key": it["key"], "group": it["group"],
                                  "param_id": it["param_id"], "params": it.get("params", {}),
-                                 "attempt": res["attempt"], "files": dict(res["files"])})
+                                 "attempt": res["attempt"],
+                                 "result_sha256": res["result_sha256"],
+                                 "files": res.get("files")})
                     if limit is not None and len(rows) >= limit:
                         stop = i
                         break
@@ -498,35 +580,23 @@ class Workloads:
     @staticmethod
     def _download(client: ControllerClient, wid: str, to: Path,
                   rows: list[dict[str, Any]]) -> tuple[int, int]:
-        """Fetch and verify ``rows``' files under ``to`` (see :meth:`results`); every local
-        path is checked before anything is fetched. Returns (fetched, already present)."""
-        plan = [(row, name, str(digest), _result_path(to, row, name))
-                for row in rows for name, digest in sorted(row["files"].items())]
+        """Fetch and verify ``rows``' results under ``to`` (see :meth:`results`): the ledger's
+        digest -> ``result.json`` -> each file. Every result's folder is checked before
+        anything is fetched, and every name a ``result.json`` lists before any of its files is.
+        Returns (files fetched, files already present)."""
+        plan = [(row, _result_dir(to, row)) for row in rows]
         fetched = present = 0
-        for row, name, digest, dest in plan:
-            if dest.exists() or dest.is_symlink():
-                if _sha256_file(dest) == digest:
+        for row, leaf in plan:
+            base = (attempt_dir(Path(), row["key"], int(row["attempt"])) / COMMITTED).as_posix()
+            leaf.mkdir(parents=True, exist_ok=True)
+            listing = _result_json(client, wid, row, f"{base}/{RESULT_JSON}", leaf / RESULT_JSON)
+            files = [(name, str(entry["sha256"]), _result_path(leaf, row, name))
+                     for name, entry in sorted(listing.items())]
+            for name, digest, dest in files:
+                if _fetch_verified(client, wid, row, f"{base}/{name}", dest, digest, what=name):
+                    fetched += 1
+                else:
                     present += 1
-                    continue
-                raise LabError(
-                    f"{dest} is already there and is not {row['key']}'s {name} (its sha256 "
-                    "differs); nothing is overwritten -- move it away and run this again")
-            rel = (attempt_dir(Path(), row["key"], int(row["attempt"])) / COMMITTED
-                   / name).as_posix()
-            part = dest.with_name(f".{dest.name}.unverified")
-            try:
-                client.workload_file(wid, rel, part)
-                got = _sha256_file(part)
-                if got != digest:
-                    raise LabError(
-                        f"{row['key']}: the downloaded {name} does not match its accepted "
-                        f"sha256 (expected {digest}, got {got}), so it was not kept. Run this "
-                        "again; if it repeats, the file on the volume changed after it was "
-                        "accepted")
-                os.replace(part, dest)
-            finally:
-                part.unlink(missing_ok=True)
-            fetched += 1
         return fetched, present
 
     def list_workloads(self) -> list[dict[str, Any]]:

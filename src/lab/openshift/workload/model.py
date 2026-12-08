@@ -215,7 +215,9 @@ class Receipt(BaseModel):
 
 
 class Attempt(BaseModel):
-    """One claim of an item by a worker. Kept lean: one is stored per attempt per item."""
+    """One claim of an item by a worker. Kept lean: one is stored per attempt per item -- and
+    of its result only the digest and the file count, never the file list (P2-R20: the list
+    made the controller's memory grow with items x files)."""
 
     n: int
     worker_id: str
@@ -226,7 +228,9 @@ class Attempt(BaseModel):
     outcome: str | None = None
     reason: str | None = None
     from_checkpoint: bool = False
-    checksums: dict[str, str] | None = None
+    #: The sha256 of the result's ``result.json`` bytes, and how many files it lists.
+    result_sha256: str | None = None
+    files: int | None = None
 
 
 class Item(BaseModel):
@@ -412,6 +416,11 @@ def _close(att: Attempt, ev: Event, outcome: str, reason: str | None = None) -> 
         att.reason = reason
 
 
+def _result(att: Attempt, d: dict[str, Any]) -> None:
+    att.result_sha256 = str(d["result_sha256"])
+    att.files = int(d["files"])
+
+
 def _requeue(state: WorkloadState, item: Item) -> None:
     """The item's lease ended without a result: back to the queue, or out of attempts."""
     item.lease_id = None
@@ -499,11 +508,11 @@ def _apply_running_inner(state: WorkloadState, ev: Event, kind: str, d: dict[str
             it.has_checkpoint = it.ever_checkpointed = True
         elif kind == "completion_claimed":
             att.outcome = "completion_claimed"
-            att.checksums = {str(k): str(v) for k, v in dict(d.get("checksums") or {}).items()}
+            _result(att, d)
         elif kind == "accepted":
             _close(att, ev, "accepted")
-            if "checksums" in d:  # no completion_claimed carried them (expiry, a late result)
-                att.checksums = {str(k): str(v) for k, v in dict(d["checksums"]).items()}
+            if "result_sha256" in d:  # no completion_claimed carried it (expiry, a late result)
+                _result(att, d)
             it.state = ItemState.succeeded
             it.accepted_attempt = att.n
             it.lease_id = None
@@ -528,7 +537,11 @@ def _apply_running_inner(state: WorkloadState, ev: Event, kind: str, d: dict[str
             it.last_reason = reason
             _requeue(state, it)
         else:  # lease_expired
-            _close(att, ev, "lost", LOST_REASON)
+            # ``reason``: why its committed result was refused, when it was (over a limit)
+            why = str(d["reason"]) if d.get("reason") else LOST_REASON
+            _close(att, ev, "lost", why)
+            if d.get("reason"):
+                it.last_reason = why
             it.failures += 1
             # One fence per item: group exclusivity means a fenced item's group cannot be
             # claimed again until the fence is cleared, so it cannot be overwritten meanwhile.
@@ -689,10 +702,11 @@ def item_view(state: WorkloadState, item: Item) -> dict[str, Any]:
 def manifest_view(state: WorkloadState,
                   page: Iterable[Item] | None = None) -> dict[str, Any]:
     """The provenance manifest's header and the items of ``page`` (every item: ``None``). Each
-    item's ``result`` is its accepted result -- ``{"attempt", "files": {name: sha256}}``, the
-    item's ``accepted_attempt`` and that attempt's checksums -- or ``None`` (P2-R4). Accepted
-    means that number, never an attempt's outcome: a lost attempt's late result may be the one
-    (P2-R11), and ``lab workload results`` reads this."""
+    item's ``result`` is its accepted result -- ``{"attempt", "result_sha256", "files"}``, the
+    item's ``accepted_attempt``, the sha256 of that attempt's ``result.json`` and its file count
+    (P2-R20: ``result.json`` itself, fetched and checked against the digest, lists the files) --
+    or ``None`` (P2-R4). Accepted means that number, never an attempt's outcome: a lost
+    attempt's late result may be the one (P2-R11), and ``lab workload results`` reads this."""
     phase = effective_phase(state)
 
     def result(it: Item) -> dict[str, Any] | None:
@@ -700,7 +714,8 @@ def manifest_view(state: WorkloadState,
         if n is None:
             return None
         att = next((a for a in it.history if a.n == n), None)
-        return {"attempt": n, "files": dict(att.checksums or {}) if att is not None else {}}
+        return {"attempt": n, "result_sha256": None if att is None else att.result_sha256,
+                "files": None if att is None else att.files}
 
     return {
         "workload_id": state.spec.workload_id, "phase": phase,

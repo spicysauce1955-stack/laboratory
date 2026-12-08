@@ -6,11 +6,20 @@ An attempt's directory holds ``staging/`` (the worker writes there) and, once co
 single atomic rename of ``staging/`` to ``committed/``, so nothing outside ``committed/`` is ever
 a result and a partial write never is one.
 
+**One digest per result (P2-R20).** What the controller keeps of a result is the SHA-256 of
+``result.json``'s exact bytes and its file count -- never the file list, which at thousands of
+files per result and thousands of items was most of the controller's memory. The bytes are
+rendered by one function, :func:`render_result_json`, so a worker's ``complete`` (which sends the
+listing) and the file on the volume give the same digest. Verification checks that
+``result.json`` hashes to the digest, then every file against ``result.json``: ledger digest ->
+``result.json`` -> files, the chain the laptop checks again when it downloads.
+
 Names in ``result.json`` (and in a worker's ``complete``) are caller text: they are compared as
 strings only, never opened as paths. The files hashed are the ones found by walking
 ``committed/`` without following links, and a link or special file there is a failure, never
 something the controller reads through. ``lab.workload`` (the worker SDK) cannot import this
-module, so it carries its own copy of :func:`commit_staging`; a test pins the two layouts equal.
+module, so it carries its own copy of :func:`commit_staging` and :func:`render_result_json`; a
+test pins the two equal.
 """
 
 from __future__ import annotations
@@ -28,6 +37,11 @@ STAGING = "staging"
 COMMITTED = "committed"
 RESULT_JSON = "result.json"
 RESULT_FORMAT = 1
+#: A result holds at most this many files, on every path that accepts one (``complete``, a lease
+#: expiry, a late result): more is an attempt failure with the plain reason.
+RESULT_FILES_MAX = 10_000
+#: ``result.json``'s ``files``: ``{name: {"sha256": hex, "bytes": size}}``.
+Listing = dict[str, dict[str, Any]]
 _UNSAFE = re.compile(r"[^A-Za-z0-9._-]")
 _SHOWN = 5
 
@@ -51,6 +65,21 @@ class Verdict(NamedTuple):
     #: false, the volume may not show the commit yet, and it is checked again within the grace.
     visible: bool
     reason: str | None
+    #: Set when ``ok``: the sha256 of ``result.json``'s bytes, and how many files it lists.
+    result_sha256: str | None = None
+    files: int | None = None
+
+
+def render_result_json(listing: Listing) -> bytes:
+    """``result.json``'s exact bytes for ``listing``: what :func:`commit_staging` writes and
+    what a worker's ``complete`` is hashed as. Never change it without the SDK's copy."""
+    return json.dumps({"format": RESULT_FORMAT, "files": listing}, sort_keys=True,
+                      indent=1).encode("utf-8")
+
+
+def result_digest(listing: Listing) -> str:
+    """The digest the ledger keeps of a result: the sha256 of its ``result.json`` bytes."""
+    return hashlib.sha256(render_result_json(listing)).hexdigest()
 
 
 def _fsync_dir(path: Path) -> None:
@@ -110,39 +139,36 @@ def _walk(top: Path) -> tuple[list[tuple[str, Path]], list[Path]]:
     return files, dirs
 
 
-def commit_staging(adir: Path) -> dict[str, str]:
+def commit_staging(adir: Path) -> Listing:
     """Commit ``adir/staging``: fsync its files, write ``result.json``, rename it to
-    ``committed`` (atomic), and return ``{name: sha256}``. Never replaces a committed result."""
+    ``committed`` (atomic), and return its listing (``{name: {"sha256", "bytes"}}``). Never
+    replaces a committed result."""
     staging, committed = adir / STAGING, adir / COMMITTED
     if committed.exists():
         raise FileExistsError(f"{committed} exists: an attempt is committed once")
     if staging.is_symlink():
         raise ValueError(f"{STAGING} is a link; commit a real directory")
     found, dirs = _walk(staging)
-    listing: dict[str, dict[str, Any]] = {}
+    listing: Listing = {}
     for rel, p in found:
         if rel == RESULT_JSON:
             raise ValueError(f"{RESULT_JSON} is written by the commit; name the file otherwise")
         digest, size = _hash(p, sync=True)
         listing[rel] = {"sha256": digest, "bytes": size}
-    data = json.dumps({"format": RESULT_FORMAT, "files": listing}, sort_keys=True, indent=1)
-    with open(staging / RESULT_JSON, "x", encoding="utf-8") as f:
-        f.write(data)
+    with open(staging / RESULT_JSON, "xb") as f:
+        f.write(render_result_json(listing))
         f.flush()
         os.fsync(f.fileno())
     for d in reversed(dirs):
         _fsync_dir(d)
     os.rename(staging, committed)
     _fsync_dir(adir)
-    return {rel: entry["sha256"] for rel, entry in listing.items()}
+    return listing
 
 
-def _listing(committed: Path) -> dict[str, str]:
-    """``result.json``'s ``{name: sha256}``. ``FileNotFoundError``/``OSError``: not readable (yet);
-    ``ValueError``: readable and wrong."""
-    fd = _open_regular(committed / RESULT_JSON)
-    with os.fdopen(fd, "rb") as f:
-        raw = f.read()
+def parse_listing(raw: bytes) -> Listing:
+    """``result.json``'s bytes as its listing; ``ValueError`` naming what is wrong. Each entry
+    must carry a ``sha256`` string; ``bytes``, when present, must be a size."""
     try:
         data = json.loads(raw)
     except ValueError as e:
@@ -150,21 +176,25 @@ def _listing(committed: Path) -> dict[str, str]:
     files = data.get("files") if isinstance(data, dict) else None
     if not isinstance(files, dict):
         raise ValueError("it has no files mapping")
-    out: dict[str, str] = {}
+    out: Listing = {}
     for name, entry in files.items():
         digest = entry.get("sha256") if isinstance(entry, dict) else None
         if not isinstance(digest, str):
             raise ValueError(f"it has no sha256 for {name!r}")
-        out[str(name)] = digest
+        size = entry.get("bytes")
+        if size is not None and (isinstance(size, bool) or not isinstance(size, int)
+                                 or size < 0):
+            raise ValueError(f"its size of {name!r} is not a number of bytes")
+        out[str(name)] = dict(entry)
     return out
 
 
-def committed_checksums(adir: Path) -> dict[str, str] | None:
-    """What the committed ``result.json`` lists (``None``: not visible or unreadable)."""
-    try:
-        return _listing(adir / COMMITTED)
-    except (OSError, ValueError):
-        return None
+def _read_result_json(committed: Path) -> bytes:
+    """``committed/result.json``'s bytes: a regular file only, never through a link.
+    ``OSError``: not readable (yet); ``ValueError``: not a regular file."""
+    fd = _open_regular(committed / RESULT_JSON)
+    with os.fdopen(fd, "rb") as f:
+        return f.read()
 
 
 def _names(names: set[str]) -> str:
@@ -173,12 +203,15 @@ def _names(names: set[str]) -> str:
     return ", ".join(repr(n) for n in shown) + more
 
 
-def verify_committed(adir: Path, checksums: dict[str, str]) -> Verdict:
-    """Is ``adir``'s committed result exactly ``checksums``? ``result.json`` must list the same
-    names with the same SHA-256s, and ``committed/`` must hold exactly those files, each hashing
-    to it. Not visible (no ``committed/`` or ``result.json`` yet, or an I/O error) is
-    ``visible=False``, which the grace re-checks, as is a listed file not (yet) in
-    ``committed/``; anything else that differs is final."""
+def verify_committed(adir: Path, result_sha256: str | None, *,
+                     max_files: int = RESULT_FILES_MAX) -> Verdict:
+    """Is ``adir``'s committed result whole, and the one named? ``result.json`` must hash to
+    ``result_sha256`` (``None``: whatever it hashes to -- the attempt's own result, as a lease
+    expiry or a late result checks it), list at most ``max_files`` files, and ``committed/``
+    must hold exactly those files, each of its size and hashing to its sha256. Not visible (no
+    ``committed/`` or ``result.json`` yet, or an I/O error) is ``visible=False``, which the grace
+    re-checks, as is a listed file not (yet) in ``committed/``; anything else that differs is
+    final. An ``ok`` verdict carries the digest and the file count -- all the ledger keeps."""
     committed = adir / COMMITTED
     try:
         mode = os.lstat(committed).st_mode
@@ -189,24 +222,25 @@ def verify_committed(adir: Path, checksums: dict[str, str]) -> Verdict:
     if not stat.S_ISDIR(mode):  # a link to elsewhere is never walked, hashed or accepted
         return Verdict(False, True, f"{COMMITTED} is not a directory (a link?)")
     try:
-        listed = _listing(committed)
+        raw = _read_result_json(committed)
     except FileNotFoundError:
         return Verdict(False, False, f"{COMMITTED}/ has no {RESULT_JSON} yet")
     except OSError as e:
         return Verdict(False, False, f"{RESULT_JSON} cannot be read: {e.strerror or e}")
     except ValueError as e:
         return Verdict(False, True, f"{RESULT_JSON} is invalid: {e}")
-    if set(listed) != set(checksums):
-        parts = []
-        if extra := set(listed) - set(checksums):
-            parts.append(f"{RESULT_JSON} lists {_names(extra)}, which complete did not name")
-        if missing := set(checksums) - set(listed):
-            parts.append(f"complete names {_names(missing)}, which {RESULT_JSON} does not list")
-        return Verdict(False, True, "; ".join(parts))
-    differ = {n for n in listed if listed[n] != checksums[n]}
-    if differ:
-        return Verdict(False, True, f"the sha256 of {_names(differ)} in {RESULT_JSON} is not "
-                                    "the one complete sent")
+    digest = hashlib.sha256(raw).hexdigest()
+    if result_sha256 is not None and digest != result_sha256:
+        return Verdict(False, True, f"{RESULT_JSON} hashes to {digest[:12]}, not the "
+                                    f"{result_sha256[:12]} complete named (another result, or "
+                                    "changed after the commit)")
+    try:
+        listed = parse_listing(raw)
+    except ValueError as e:
+        return Verdict(False, True, f"{RESULT_JSON} is invalid: {e}")
+    if len(listed) > max_files:
+        return Verdict(False, True, f"a result holds at most {max_files} files; this one lists "
+                                    f"{len(listed)}")
     try:
         found, _ = _walk(committed)
     except ValueError as e:
@@ -226,16 +260,19 @@ def verify_committed(adir: Path, checksums: dict[str, str]) -> Verdict:
         if rel == RESULT_JSON:
             continue
         try:
-            digest, _size = _hash(p)
+            got, size = _hash(p)
         except ValueError:
             return Verdict(False, True, f"{rel!r} is a link or special file")
         except OSError as e:
             return Verdict(False, False, f"{rel!r} cannot be read: {e.strerror or e}")
-        if digest != listed[rel]:
+        entry = listed[rel]
+        want = entry.get("bytes")
+        if got != entry["sha256"] or (want is not None and size != want):
             return Verdict(False, True, f"{rel!r} does not hash to its sha256 in {RESULT_JSON} "
                                         "(truncated or changed after the commit)")
-    return Verdict(True, True, None)
+    return Verdict(True, True, None, digest, len(listed))
 
 
-__all__ = ["COMMITTED", "RESULT_JSON", "STAGING", "Verdict", "attempt_dir", "commit_staging",
-           "committed_checksums", "group_dir_name", "item_dir_name", "verify_committed"]
+__all__ = ["COMMITTED", "RESULT_FILES_MAX", "RESULT_JSON", "STAGING", "Listing", "Verdict",
+           "attempt_dir", "commit_staging", "group_dir_name", "item_dir_name", "parse_listing",
+           "render_result_json", "result_digest", "verify_committed"]

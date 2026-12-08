@@ -1021,7 +1021,7 @@ def build_server(lab: Lab) -> FastMCP:
     def workload_results(
         workload_id: str, to: str | None = None, limit: int = 100, cursor: str | None = None
     ) -> dict[str, Any]:
-        """A page of the workload's accepted results (at most limit, default 100): each item's key, group, param_id, params, accepted attempt and files {name: sha256}; pass next_cursor back as cursor for the next page (null: no more). With to (a directory), also downloads that page's files to <to>/<group>/<param_id>/<name> and checks each sha256 (an identical file already there is skipped; a mismatch is an error naming the file)."""
+        """A page of the workload's accepted results (at most limit, default 100): each item's key, group, param_id, params, accepted attempt, result_sha256 (the sha256 of its result.json) and files (how many it lists); pass next_cursor back as cursor for the next page (null: no more). With to (a directory), also downloads that page's results to <to>/<group>/<param_id>/: result.json first, checked against result_sha256, then each file it lists, checked against its sha256 (an identical file already there is skipped; a mismatch is an error naming the file)."""
         wl = _workloads()
         out: dict[str, Any] = _wl(lambda: wl.results(
             workload_id, to=None if to is None else Path(to), limit=limit, cursor=cursor))

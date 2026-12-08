@@ -34,7 +34,7 @@ from lab.openshift.workload.service import (
 MAX_APPEND_BYTES = 64 << 20
 MAX_SPEC_BYTES = 1 << 20
 MAX_BUNDLE_BYTES = 512 << 20
-#: A worker call's body: a complete names every result file (about 100 bytes each).
+#: A worker call's body: a complete lists every result file (about 150 bytes each).
 MAX_WORKER_BYTES = 4 << 20
 WORKER_VERBS = frozenset({"claim", "heartbeat", "checkpoint", "release", "complete", "fail"})
 
@@ -82,7 +82,9 @@ class _ReleaseBody(_LeaseBody):
 
 
 class _CompleteBody(_LeaseBody):
-    files: dict[str, str]
+    #: The committed ``result.json``'s listing, ``{name: {"sha256", "bytes"}}``: the service
+    #: checks it and keeps only the digest it renders to (P2-R20).
+    files: dict[str, Any]
 
 
 class _FailBody(_LeaseBody):
