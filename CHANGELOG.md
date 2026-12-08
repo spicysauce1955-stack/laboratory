@@ -53,6 +53,12 @@ with a **BREAKING** entry and an upgrade note.
     again; the tick verifies for at most 5 s (`VERIFY_BUDGET_S`), oldest first, carrying the
     rest to the next tick; and `complete` answers `pending` at once for a result over 256 MiB
     (a stat walk, nothing read), which the tick then verifies.
+  - **`lab reconcile` attributes workload workers**: a worker Job whose `lab-workload` label
+    names a workload this project created (the pointer `lab workload create` writes, or the
+    user-global index entry for the workload id) is listed under the new
+    `openshift_workload_workers` key and never destroyed (the controller stops workers), instead
+    of `openshift_unattributed`. A worker of a workload not provably this project's is reported
+    as before.
   - **`resume` clears `blocked` whether or not the workload was paused** (it still answers
     `already: true` when it was not): pausing first to get that would stop running workers.
   - **The commands that change a workload check the controller's version** (`create`,

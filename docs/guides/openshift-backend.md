@@ -539,7 +539,11 @@ next retry's delete through. Until it confirms, `lab openshift gc` leaves the jo
   live pod holds nothing: it is listed under `openshift_leftovers`, cleaned by `--apply` like an
   orphan, and never a dry run's exit 3. Ownership is **proved** (label `lab-runs-dir` plus this
   job store or the user-global index); other projects' and unprovable Jobs are reported under
-  `openshift_other_projects` / `openshift_unattributed` and never destroyed. A login problem skips
+  `openshift_other_projects` / `openshift_unattributed` and never destroyed. A workload's worker
+  Jobs are proved by their `lab-workload` label naming a workload this project created (its
+  pointer under `runs/workloads/`, or the user-global index): they are listed under
+  `openshift_workload_workers` and never destroyed -- the workload controller stops them. A
+  login problem skips
   the pass and says so. Each destroy first puts the job on the `lab-cancel` list: otherwise the
   controller, whose record may still be live, would start it again next window. If that mark
   fails the Job is still deleted (the GPUs first), but the destroy is reported `unknown`

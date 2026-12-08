@@ -559,3 +559,60 @@ def test_an_unfinished_segment_job_with_no_pod_yet_stays_an_orphan(
     rep = lab.reconcile(apply=False)
     assert rep["openshift_orphans"] == [] and [x["name"] for x in rep["openshift_leftovers"]] == [
         name]
+
+
+# ------------------------------------------------------------------ I7: workload workers
+
+WID = "w-20261207-141500-3fa2c1"
+
+
+def _worker(kube: FakeKube, job_id: str, runs_hash: str, wid: str) -> str:
+    """A workload's worker segment Job, labelled as the controller labels it."""
+    name = _seg(kube, job_id, runs_hash)
+    kube.jobs[name].manifest["metadata"]["labels"]["lab-workload"] = wid
+    return name
+
+
+@pytest.mark.parametrize("proof", ["pointer", "index"])
+def test_a_worker_of_this_stores_workload_is_owned_never_destroyed_nor_unattributed(
+    lab: Lab, monkeypatch: pytest.MonkeyPatch, proof: str
+) -> None:
+    """I7: a worker Job's id is the controller's (no manifest here, no index entry), so it was
+    reported unattributed. Its `lab-workload` label names a workload this store proves it owns
+    -- the pointer `lab workload create` wrote, or the user-global index entry for the
+    workload id -- so it is ours: listed as a workload worker, never destroyed (workers are
+    the controller's to stop), and no alarm."""
+    kube = FakeKube()
+    if proof == "pointer":
+        (lab.home / "workloads").mkdir()
+        (lab.home / "workloads" / f"{WID}.json").write_text("{}")
+    else:
+        attribution.record_job(WID, project="myproj", runs_dir=lab.home)
+    name = _worker(kube, STRANGER, runs_dir_hash(lab.home), WID)
+    _wire(monkeypatch, kube)
+
+    rep = lab.reconcile(apply=True)
+    assert rep["openshift_unattributed"] == [] and rep["openshift_orphans"] == []
+    assert rep["openshift_workload_workers"] == [
+        {"name": name, "job_id": STRANGER, "workload_id": WID}]
+    assert kube.deleted == [] and rep["destroy_outcomes"] == []
+    res = runner.invoke(cli_mod.app, ["reconcile"])
+    assert res.exit_code == 0, res.output
+
+
+def test_a_worker_of_a_workload_this_store_does_not_own_stays_unproven(
+    lab: Lab, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    kube = FakeKube()
+    elsewhere = tmp_path / "other-runs"
+    elsewhere.mkdir()
+    attribution.record_job(WID, project="myproj", runs_dir=elsewhere)  # someone else's clone
+    names = [_worker(kube, STRANGER, runs_dir_hash(lab.home), WID),  # our hash: label only
+             _worker(kube, JOB2, runs_dir_hash(lab.home), "../../etc/passwd"),  # not an id
+             _worker(kube, JOB, "f" * 16, WID)]  # another runs dir
+    _wire(monkeypatch, kube)
+
+    rep = lab.reconcile(apply=True)
+    assert sorted(rep["openshift_unattributed"]) == sorted(names[:2])
+    assert [o["resource"] for o in rep["openshift_other_projects"]] == [names[2]]
+    assert rep["openshift_workload_workers"] == [] and kube.deleted == []

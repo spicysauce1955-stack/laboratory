@@ -12,6 +12,14 @@ A label alone is not proof (a copied label can lie, and two clones share neither
 so a label match without store proof is ``openshift_unattributed``. A different ``lab-runs-dir`` is
 ``openshift_other_projects``; missing labels are unattributed. Neither is ever touched.
 
+A workload's **worker** Job (I7) has a controller-made job id that no store or index knows; what
+proves it ours is its ``lab-workload`` label naming a workload *this* store owns -- the pointer
+``lab workload create`` wrote (``<runs>/workloads/<id>.json``), or the user-global index entry
+for the workload id naming this runs_dir -- on top of our ``lab-runs-dir``. It is listed under
+``openshift_workload_workers`` and never destroyed: workers are the controller's to start and
+stop (its record of them is the truth), and this pass cannot see whether their workload is still
+open. A worker of a workload not provably ours stays unattributed (or another project's).
+
 An orphan is provably ours, **terminal** locally, and still has a Job with a Pending or Running pod
 (or pods that cannot be listed), or a Job that has not finished (it can still make a pod): it may
 hold GPUs. A *finished* Job whose pods are all gone or finished (Succeeded/Failed) holds none -- a
@@ -46,10 +54,12 @@ from lab.openshift.controller import release_detailed
 from lab.openshift.client import OcpAuthError
 from lab.openshift.kube import KJob, KubeError, KubeOps
 from lab.openshift.objects import runs_dir_hash
+from lab.openshift.workload.model import check_workload_id
 from lab.store import TERMINAL_STATES, JobStore
 
 PASS = "openshift_orphans"
 LEFTOVERS = "openshift_leftovers"
+WORKERS = "openshift_workload_workers"
 _TERMINAL = TERMINAL_STATES
 
 
@@ -68,6 +78,7 @@ def empty_report(why: str) -> dict[str, Any]:
         "openshift_destroyed": [],
         "openshift_other_projects": [],
         "openshift_unattributed": [],
+        WORKERS: [],
         "destroy_outcomes": [],
     }
 
@@ -108,6 +119,8 @@ def openshift_pass(
     local_ids = set(store.list_job_ids())
     foreign = [j for j in jobs if j.labels.get("lab-runs-dir") == mine and j.job_id not in local_ids]
     attributions = attribute_jobs({j.job_id for j in foreign}) if foreign else {}
+    workloads = {w for j in foreign if (w := _workload_of(j)) is not None}
+    owned_workloads = _owned_workloads(workloads, runs_dir, my_runs)
 
     report = empty_report("")
     report["openshift_pass"] = "ran"
@@ -134,6 +147,10 @@ def openshift_pass(
                     "runs_dir_hash": label,
                 }
             )
+        elif job.job_id not in local_ids and _workload_of(job) in owned_workloads:
+            # I7: our workload's worker -- the controller's to stop, never ours to destroy
+            report[WORKERS].append({"name": job.name, "job_id": job.job_id,
+                                    "workload_id": _workload_of(job)})
         elif not _ours(job):
             report["openshift_unattributed"].append(job.name)  # label only: never proof
         else:
@@ -180,6 +197,29 @@ def openshift_pass(
             print(f"[lab] reconcile {field} {name}: {outcome} — {'; '.join([*details, *errors])}",
                   file=sys.stderr)
     return report
+
+
+def _workload_of(job: KJob) -> str | None:
+    """The workload a worker Job's ``lab-workload`` label names; ``None`` when it has none or
+    it is not a workload id (a label is data: it never becomes a path unchecked)."""
+    wid = job.labels.get("lab-workload")
+    if not wid:
+        return None
+    try:
+        return check_workload_id(wid)
+    except ValueError:
+        return None
+
+
+def _owned_workloads(wids: set[str], runs_dir: Path, my_runs: Path) -> set[str]:
+    """The workloads in ``wids`` this store proves it owns: the pointer ``lab workload create``
+    wrote here, or the user-global index naming this runs_dir for the workload id."""
+    owned = {w for w in wids if (Path(runs_dir) / "workloads" / f"{w}.json").is_file()}
+    rest = wids - owned
+    for wid, att in (attribute_jobs(rest) if rest else {}).items():
+        if att.runs_dir is not None and _resolved(att.runs_dir) == my_runs:
+            owned.add(wid)
+    return owned
 
 
 #: A segment Job in these phases has ended: it makes no new pod.
