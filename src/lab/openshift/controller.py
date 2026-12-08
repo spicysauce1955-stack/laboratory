@@ -132,7 +132,15 @@ from typing import Any, Literal, NamedTuple
 import lab
 from lab.events.sanitize import mask_text
 from lab.models import GpuRelease, JobState
-from lab.openshift.decide import Finish, JobView, Start, Stop, decide, stops_due
+from lab.openshift.decide import (
+    STORAGE_MARGIN_BYTES,
+    Finish,
+    JobView,
+    Start,
+    Stop,
+    decide,
+    stops_due,
+)
 from lab.openshift.kube import (
     CANCEL_CONFIGMAP,
     CONTAINER_WAITING_REASONS,
@@ -526,6 +534,8 @@ class Controller:
         # grace, min_slice_s, the monotonic time it was taken), one tuple swapped whole -- the
         # service reads it under a workload's lock, never waiting on the tick.
         self._window: tuple[bool, float | None, float, float] = (False, None, 0.0, 0.0)
+        #: The last tick's free-space reading of the volume (:meth:`workload_free_bytes`).
+        self._free: int | None = None
         # Worker jobs not yet gone -> (workload id, submitted_at): found once at start
         # (rebuild_workers), kept current as the pass creates workers and sees them go. So
         # telling a worker from any other job never costs a spec read per job per tick.
@@ -584,6 +594,7 @@ class Controller:
             release_wait_left=self.release_budget_s,
         )
         out.errors.extend(wide)
+        self._free = t.free  # what the workload service's claims read (M4)
         self._read_ca_bundle(out)
         decides = sched_ok and t.cancel is not None
         in_window = (self._note_window(sched, t) if self.workloads is not None and sched_ok
@@ -679,6 +690,11 @@ class Controller:
         if left <= 0:
             return False, None, min_slice
         return True, left, min_slice
+
+    def workload_free_bytes(self) -> int | None:
+        """The volume's free bytes as the last tick read them (``None``: not read yet, or not
+        readable). Never blocks: the service's claim reads it under a workload's lock (M4)."""
+        return self._free
 
     def workload_workers(self, wid: str) -> WorkerCounts:
         """``wid``'s live worker jobs as the last pass counted them: ``running`` (a segment
@@ -844,7 +860,7 @@ class Controller:
             counts[wid] = {
                 "running": sum(1 for v, _ in live if v.started),
                 "starting": sum(1 for v, _ in live if not v.started) + created,
-                "waiting_reason": _waiting(run, live, created, decision)}
+                "waiting_reason": _waiting(run, live, created, decision, t.free)}
         for wid, jid in gone:
             self._worker_jobs.pop(jid, None)
             self._live_seen.discard(jid)
@@ -2063,7 +2079,7 @@ def _oom_reason(spec: OcpJobSpec, segment: int) -> str:
 
 
 def _waiting(run: _Duds, live: list[tuple[WorkerView, JobRecord | None]], created: int,
-             decision: WorkloadDecision | None) -> str | None:
+             decision: WorkloadDecision | None, free: int | None = None) -> str | None:
     """Why a workload's queued items wait on its workers, from what the pass read (P2-R16):
     ``blocked: <the last dud's end_reason>``; else, when none of its live workers runs, the
     first waiting one's own reason -- its record's ``paused_reason`` (``gpu_cap``,
@@ -2071,9 +2087,13 @@ def _waiting(run: _Duds, live: list[tuple[WorkerView, JobRecord | None]], create
     Job exists, its pod does not) -- or ``starting`` while one is not started yet; else the
     workload decision's own (``window_closed``, ``worker_limit``, ``group_busy``). The
     workload's pause is the status's to say (:func:`~lab.openshift.workload.model.status_view`).
-    A record read before this tick's decision: a reason may be a tick old."""
+    A volume with less free space than a job needs to start (``free``) is ``storage_full``: the
+    claims hand out nothing then (M4). A record read before this tick's decision: a reason may
+    be a tick old."""
     if run.blocked:
         return f"{BLOCKED_PREFIX}{run.reason}"[:WAITING_REASON_MAX]
+    if free is not None and free < STORAGE_MARGIN_BYTES:
+        return "storage_full"
 
     def runs(v: WorkerView, r: JobRecord | None) -> bool:
         if r is None:  # unreadable: it may well run

@@ -893,6 +893,7 @@ def build_controller(
     # non-blocking snapshots), the controller ticks the service. Wired here, after both exist.
     workloads.window = controller.workload_window
     workloads.workers_reader = controller.workload_workers
+    workloads.free_bytes = controller.workload_free_bytes
     # Every live worker registered before anything is served: a worker whose call is refused
     # ends. Then the restart grace starts -- not at construction, which a slow load_all (or
     # this scan) would have eaten into.

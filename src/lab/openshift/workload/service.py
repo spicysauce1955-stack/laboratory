@@ -40,6 +40,7 @@ from pathlib import Path
 from typing import Any
 
 from lab.events.sanitize import MASK, mask_text
+from lab.openshift.decide import STORAGE_MARGIN_BYTES
 from lab.openshift.state import remove_tree
 from lab.openshift.workload import model, results
 from lab.openshift.workload.decide import (
@@ -225,6 +226,11 @@ class WorkloadService:
         #: Read under a workload's lock, so it must answer at once (a snapshot, never a read).
         #: The controller sets it to its own (``Controller.workload_window``).
         self.window = window
+        #: M4: the volume's free bytes as the controller last read them (``None``: unknown,
+        #: which never refuses). Below the storage margin a job needs to start, a claim hands
+        #: out nothing. Read under a workload's lock: a snapshot, never a read. The controller
+        #: sets it to its own (``Controller.workload_free_bytes``).
+        self.free_bytes: Callable[[], int | None] = lambda: None
         #: The status's worker counts (``None``: ``running`` is the running items' count and
         #: ``starting`` 0, :func:`model.status_view`).
         #: Called outside every workload lock; the controller sets it (``workload_workers``).
@@ -925,6 +931,9 @@ class WorkloadService:
         window_open, left_s, min_slice_s = self.window()
         if not window_open:
             return None, "window_closed"
+        free = self.free_bytes()
+        if free is not None and free < STORAGE_MARGIN_BYTES:
+            return None, "storage_full"  # M4: what keeps a job from starting keeps items too
         if in_flight >= st.spec.max_workers:
             return None, "worker_limit"
         it = model.claimable(st, window_left_s=left_s, min_slice_s=min_slice_s)

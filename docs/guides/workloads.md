@@ -253,12 +253,12 @@ While items wait, `waiting_reason` says why:
 | `waiting_for_window`, `window_closed` | Outside a window. Workers start in the next one. |
 | `gpu_cap` | The GPU cap for the model is in use (by other jobs, or by this workload's workers). |
 | `over_cap` | A worker asks for more GPUs than the model's cap allows, so it can never start. Ask for a higher cap in the schedule, or make a new workload with fewer GPUs per worker. |
-| `storage_full` | The shared volume does not have room for the worker's last checkpoint plus 1 GiB. Free space on the volume (your group folders, old results). |
+| `storage_full` | The shared volume does not have room for the worker's last checkpoint plus 1 GiB. No new worker starts, and running workers take no new item (the ones they hold run on) until there is room. Free space on the volume (your group folders, old results). |
 | `worker_limit` | All `--max-workers` are busy. |
 | `group_busy` | Every waiting item's group already has a job running. |
 | `starting` | A worker job was made and its pod is starting. |
 | a quota's message | The namespace quota has no room for another worker pod. |
-| `blocked: ...` | See below. |
+| `blocked: ...` | See below. While a worker still runs an item, `progress` stays `working` and the reason ends with `(N workers still running)`. |
 
 **Blocked.** When a workload's workers keep failing before their first item (two in a row), the
 workload becomes `progress: blocked`. Its `waiting_reason` says why, for example

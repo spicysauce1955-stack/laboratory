@@ -66,6 +66,11 @@ with a **BREAKING** entry and an upgrade note.
     on stderr if it never shows); and leaving `items()` with an unfinished item stops its end
     call's retries at the lease's end (the last renewal plus the lease), not a whole lease
     later, since the self-fence stops with the heartbeat.
+  - **A nearly full volume stops claims**: below the free space a job needs to start (1 GiB
+    plus its last checkpoint), a claim hands out no item (`reason: storage_full`; a held item
+    is still handed back) and `status` says `storage_full`. **`progress` is no longer `blocked`
+    while a worker still runs an item**: it stays `working`, with `waiting_reason`
+    `blocked: <reason> (N workers still running)`.
   - **`resume` clears `blocked` whether or not the workload was paused** (it still answers
     `already: true` when it was not): pausing first to get that would stop running workers.
   - **The commands that change a workload check the controller's version** (`create`,

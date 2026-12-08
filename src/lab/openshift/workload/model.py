@@ -659,7 +659,9 @@ def status_view(state: WorkloadState, *,
 
     ``waiting_reason``, while something is queued or running: ``paused`` (the workload's own
     pause wins over everything), else -- with items queued -- the controller's reason, and a
-    ``blocked: ...`` one makes ``progress`` ``blocked``. Nothing queued: nothing waits."""
+    ``blocked: ...`` one makes ``progress`` ``blocked`` -- unless an item still runs: then it
+    is ``working``, and the reason says how many workers still run (R10). Nothing queued:
+    nothing waits."""
     s = state.spec
     c = counts(state)
     live = ({"running": c["running"], "starting": 0} if workers is None else
@@ -673,7 +675,11 @@ def status_view(state: WorkloadState, *,
         elif c["queued"] and workers is not None:
             waiting = workers.get("waiting_reason")
             if waiting is not None and waiting.startswith(BLOCKED_PREFIX):
-                prog = "blocked"
+                if c["running"]:  # R10: still working -- never "blocked" while an item runs
+                    n = c["running"]
+                    waiting = f"{waiting} ({n} worker{'' if n == 1 else 's'} still running)"
+                else:
+                    prog = "blocked"
     return {
         "workload_id": s.workload_id, "name": s.name, "phase": effective_phase(state),
         "paused": state.paused, "progress": prog, "waiting_reason": waiting,

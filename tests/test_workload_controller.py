@@ -100,6 +100,7 @@ def rig(tmp_path: Path, *, windows: dict[str, str] = ALWAYS,
     w = make_world(tmp_path, kube, store=store, workloads=svc)
     svc.window = w.c.workload_window
     svc.workers_reader = w.c.workload_workers
+    svc.free_bytes = w.c.workload_free_bytes
     svc.put_bundle(WID, [b"workload code"])
     assert svc.create(spec(**spec_kw))[0] == 201
     append(svc, {"g1": 1, "g2": 1} if groups is None else groups)
@@ -154,6 +155,7 @@ def restart(r: Rig, tmp_path: Path, at: datetime, fails: dict[str, int]) -> Rest
     svc.load_all()
     c = make_world(tmp_path, r.w.kube, store=FlakyStore(r.root, fails), workloads=svc).c
     svc.window, svc.workers_reader = c.workload_window, c.workload_workers
+    svc.free_bytes = c.workload_free_bytes
     views: list[list[WorkerView]] = []
     real = svc.tick
 
@@ -1024,3 +1026,49 @@ def test_the_tick_removes_an_accepted_items_checkpoint_within_its_budget(
     s = r.tick(T0 + timedelta(seconds=60))
     assert not ck.exists() and s.errors == []
     assert r.w.c.last_tick_workspace_s is not None and r.w.c.last_tick_workspace_s >= 1.0
+
+
+# ------------------------------------------------------------------------------ group 10
+
+
+def test_a_nearly_full_volume_stops_claims_and_says_so(tmp_path: Path) -> None:
+    """M4: the controller's last free-space reading below the storage margin -- what keeps a
+    job from starting -- also keeps live workers from claiming more items, and the status
+    says why."""
+    from lab.openshift.decide import STORAGE_MARGIN_BYTES
+
+    r = rig(tmp_path, groups={"g1": 1, "g2": 1}, max_workers=2)
+    r.tick(T0)
+    w1, w2 = sorted(r.workers())
+    for jid in (w1, w2):
+        r.w.kube.set_phase(seg(jid), "running")
+    got = r.svc.claim(WID, w1, wait_s=0)["item"]
+    r.w.store.free_bytes = lambda: STORAGE_MARGIN_BYTES - 1  # type: ignore[method-assign]
+    r.tick(T0 + timedelta(seconds=30))
+    assert r.svc.claim(WID, w2, wait_s=0) == {"item": None, "stop": False,
+                                               "reason": "storage_full"}
+    st = r.svc.status(WID)
+    assert st["waiting_reason"] == "storage_full" and st["progress"] == "working"
+    assert r.svc.heartbeat(WID, w1, got["lease_id"])["action"] == "continue"  # runs on
+    r.w.store.free_bytes = lambda: 1 << 40  # type: ignore[method-assign]
+    r.tick(T0 + timedelta(seconds=60))
+    assert r.svc.claim(WID, w2, wait_s=0)["item"] is not None
+    assert r.svc.status(WID)["waiting_reason"] is None
+
+
+def test_blocked_is_not_the_progress_while_a_worker_still_runs_an_item(tmp_path: Path) -> None:
+    """R10 (deferred from Task 4b): two workers in a row died before claiming, but a third
+    still runs an item -- the workload is working, and the reason says both."""
+    r = rig(tmp_path, groups={"g1": 1, "g2": 1, "g3": 1}, max_workers=3)
+    r.tick(T0)
+    w1, w2, w3 = sorted(r.workers())
+    r.w.kube.set_phase(seg(w1), "running")
+    assert r.svc.claim(WID, w1, wait_s=0)["item"] is not None
+    r.tick(T0 + timedelta(seconds=30))  # its first claim seen
+    for jid in (w2, w3):
+        fail_unclaimed(r, jid)
+    s = r.tick(T0 + timedelta(seconds=60))
+    assert [m for m in s.errors if m.startswith(f"workload {WID}: blocked: ")], s.errors
+    st = r.svc.status(WID)
+    assert st["progress"] == "working"
+    assert st["waiting_reason"] == f"blocked: {NEVER} (1 worker still running)"

@@ -1161,3 +1161,27 @@ def test_the_tick_stops_verifying_at_its_budget_oldest_first(
     assert [it(s, x["key"])["state"] for x in leases] == ["succeeded", "succeeded", "running"]
     s.tick(WID, clock(), [view(W1), view(W2), view(W3)])
     assert len(calls) == 3 and it(s, leases[2]["key"])["state"] == "succeeded"
+
+
+# -- M4: claims stop when the volume is nearly full ----------------------------------------
+
+
+def test_a_claim_hands_out_nothing_while_the_volume_is_nearly_full(tmp_path: Path) -> None:
+    """M4: below the free space a job needs to start (decide's storage margin), a claim hands
+    out no item -- the reason says why -- and the worker keeps polling. A held item is still
+    handed back (its reply was lost), and a reading that cannot be had never blocks."""
+    from lab.openshift.decide import STORAGE_MARGIN_BYTES
+
+    s, _, _ = started(tmp_path)
+    assert s.free_bytes() is None  # no controller: nothing known, nothing refused
+    s.free_bytes = lambda: STORAGE_MARGIN_BYTES - 1
+    assert s.claim(WID, W1, wait_s=0) == {"item": None, "stop": False,
+                                          "reason": "storage_full"}
+    s.free_bytes = lambda: STORAGE_MARGIN_BYTES
+    a = s.claim(WID, W1, wait_s=0)["item"]
+    assert a is not None
+    s.free_bytes = lambda: 0
+    assert s.claim(WID, W1, wait_s=0)["item"]["lease_id"] == a["lease_id"]  # its own, again
+    assert s.claim(WID, W2, wait_s=0)["reason"] == "storage_full"
+    s.free_bytes = lambda: None
+    assert s.claim(WID, W2, wait_s=0)["item"] is not None
