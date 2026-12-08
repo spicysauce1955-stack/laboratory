@@ -46,6 +46,7 @@ from lab.openshift.workload import model, results
 from lab.openshift.workload.decide import (
     LEASE_TTL_S,
     VERIFY_GRACE_S,
+    VERIFY_HARD_CAP_S,
     LeaseView,
     WorkerView,
     WorkloadDecision,
@@ -79,14 +80,21 @@ CLAIM_WAIT_MAX_S = 30.0
 REASON_MAX = 500
 #: The file limit of a result, on every path that accepts one (P2-R20; results' own).
 RESULT_FILES_MAX = results.RESULT_FILES_MAX
-#: I4: a tick verifies results for at most this long -- expiry, completion and fence-clear
-#: checks alike, oldest first; the rest wait for the next tick. At least one runs a tick.
+#: P2-R26: a controller tick starts verifications on its own thread for at most this long --
+#: expiry, completion and fence-clear checks alike, every workload's together, oldest first
+#: within each; past it no hash begins, and the rest wait for the next tick. The controller
+#: sets ONE deadline for its whole workload pass (``tick(verify_until=...)``).
 VERIFY_BUDGET_S = 5.0
-#: I4: ``complete`` hashes a result in its own (HTTP) thread only up to this many bytes (a stat
-#: walk's sum, nothing read); a bigger one is answered pending at once and the tick verifies it.
+#: I4, P2-R26: no result over this many bytes (a stat walk's sum, nothing read) is hashed on an
+#: HTTP thread or on the tick's: the service's background verifier hashes it, one at a time,
+#: and the tick acts on the verdict a later tick.
 VERIFY_INLINE_MAX_BYTES = 256 << 20
-#: I4: final verdicts kept by result (a few hundred bytes each), the oldest dropped first.
+#: I4: final verdicts kept by result (a few hundred bytes each), the oldest dropped first; the
+#: background verifier's latest verdict that is not final yet is kept likewise until read.
 VERDICTS_KEPT = 4096
+#: P2-R26: results waiting for the background verifier, at most (each once). A result that
+#: finds the queue full is offered again by a later tick.
+VERIFY_QUEUE_MAX = 1024
 LEASE_MISMATCH = "lease is not yours or no longer open"
 #: P2-R24: a checkpoint on a lease whose result was handed in (``completion_claimed``).
 HANDED_IN = "this item's result was already handed in"
@@ -132,12 +140,25 @@ class _Verdicts:
     ticks ask. A final verdict (``visible``) is kept, the oldest of :data:`VERDICTS_KEPT`
     dropped first; one not visible yet is not, since the volume may still show it. While one
     caller verifies a result, another waits for its verdict up to ``wait_s`` -- or, with
-    ``None``, does not wait and gets ``None``: the tick leaves it to the caller already on it."""
+    ``None``, does not wait and gets ``None``: the tick leaves it to the caller already on it.
+
+    P2-R26: a result too big to hash on the caller's thread is :meth:`submit`-ted to ONE
+    background thread (a daemon, started when the service begins serving, or by the first
+    submit): a FIFO of at most :data:`VERIFY_QUEUE_MAX` results, deduplicated by the same
+    in-flight Events -- a queued result counts as being verified. Its final verdict is kept as
+    above; its latest one that is not final is kept too, until :meth:`known` hands it out once,
+    so a tick can act on "still not visible" (the grace) instead of waiting forever."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._kept: OrderedDict[_VerdictKey, results.Verdict] = OrderedDict()
+        #: Queued for, or under way in, any thread: who asks meanwhile waits or skips.
         self._running: dict[_VerdictKey, threading.Event] = {}
+        #: The background verifier's latest not-final verdicts, until read (:meth:`known`).
+        self._latest: OrderedDict[_VerdictKey, results.Verdict] = OrderedDict()
+        self._queue: OrderedDict[_VerdictKey, Callable[[], results.Verdict]] = OrderedDict()
+        self._wake = threading.Condition(self._lock)
+        self._thread: threading.Thread | None = None
 
     def get(self, key: _VerdictKey, check: Callable[[], results.Verdict], *,
             wait_s: float | None) -> results.Verdict | None:
@@ -163,11 +184,82 @@ class _Verdicts:
         finally:
             with self._lock:
                 if verdict is not None and verdict.visible:
-                    self._kept[key] = verdict
-                    while len(self._kept) > VERDICTS_KEPT:
-                        self._kept.popitem(last=False)
+                    self._keep(key, verdict)
                 self._running.pop(key, None)
             running.set()
+
+    def _keep(self, key: _VerdictKey, verdict: results.Verdict) -> None:
+        """Caller holds the lock."""
+        self._latest.pop(key, None)
+        self._kept[key] = verdict
+        while len(self._kept) > VERDICTS_KEPT:
+            self._kept.popitem(last=False)
+
+    def known(self, key: _VerdictKey) -> tuple[results.Verdict | None, bool]:
+        """What is known of ``key`` without checking anything: ``(verdict, in_progress)``. The
+        kept final verdict; else, while a check of it is queued or under way, ``(None, True)``;
+        else the background verifier's latest not-final verdict (handed out once: whoever asks
+        next checks again)."""
+        with self._lock:
+            kept = self._kept.get(key)
+            if kept is not None:
+                self._kept.move_to_end(key)
+                return kept, False
+            if key in self._running:
+                return None, True
+            return self._latest.pop(key, None), False
+
+    def submit(self, key: _VerdictKey, check: Callable[[], results.Verdict]) -> bool:
+        """Queue ``check`` for the background verifier. True when a verdict is coming (queued
+        now, already queued or under way, or kept); False when the queue is full -- offered
+        again later. Never blocks, never checks anything."""
+        with self._lock:
+            if key in self._kept or key in self._running:
+                return True
+            if len(self._queue) >= VERIFY_QUEUE_MAX:
+                return False
+            self._running[key] = threading.Event()
+            self._queue[key] = check
+            self._wake.notify()
+            started = self._thread is not None
+        if not started:
+            self.start()
+        return True
+
+    def start(self) -> None:
+        """Start the background verifier, once (a daemon: it holds nothing durable)."""
+        with self._lock:
+            if self._thread is not None:
+                return
+            self._thread = threading.Thread(target=self._serve, name="lab-workload-verifier",
+                                            daemon=True)
+        self._thread.start()
+
+    def _serve(self) -> None:
+        while True:
+            with self._lock:
+                while not self._queue:
+                    self._wake.wait()
+                key, check = self._queue.popitem(last=False)
+                done = self._running[key]
+            verdict: results.Verdict | None = None
+            try:
+                verdict = check()
+            except Exception as e:  # noqa: BLE001 -- the verifier outlives any one result
+                sys.stderr.write(f"lab-controller workloads: verifying {key[0]} {key[1]} "
+                                 f"attempt {key[2]} failed: {type(e).__name__}: {e}; a later "
+                                 "tick checks it again\n")
+            finally:
+                with self._lock:
+                    if verdict is not None and verdict.visible:
+                        self._keep(key, verdict)
+                    elif verdict is not None:
+                        self._latest[key] = verdict
+                        self._latest.move_to_end(key)
+                        while len(self._latest) > VERDICTS_KEPT:
+                            self._latest.popitem(last=False)
+                    self._running.pop(key, None)
+                done.set()
 
 
 class _Entry:
@@ -338,6 +430,7 @@ class WorkloadService:
             if ids:
                 with self._workers_lock:
                     self._ever_claimed.setdefault(wid, set()).update(ids)
+        self._verdicts.start()  # P2-R26: big results are hashed there, never on a tick
         self.started_at = self._now()
 
     def loaded(self) -> dict[str, WorkloadSpec]:
@@ -1130,19 +1223,46 @@ class WorkloadService:
         return results.result_digest(files), len(files)
 
     def _verify(self, wid: str, key: str, n: int, digest: str | None, *,
-                wait_s: float | None) -> results.Verdict | None:
+                wait_s: float | None, start: bool = True) -> results.Verdict | None:
         """Attempt ``n`` of ``key`` verified against ``digest`` (``None``: its own
         ``result.json``) -- once per result (I4): kept by ``(wid, key, n, result.json's
         sha256)``. A verification of it already running is waited for up to ``wait_s``
-        (``None``: not at all); ``None`` when it is not over by then. Never under a lock."""
+        (``None``: not at all); ``None`` when it is not over by then. Never under a lock.
+
+        P2-R26: a result over VERIFY_INLINE_MAX_BYTES (a stat walk, nothing read) is never
+        hashed here: it goes to the background verifier and this answers ``None`` until its
+        verdict is in -- at once, without waiting. ``start`` false (the tick is past its
+        deadline): nothing is read at all -- only a verdict already known, else ``None``."""
         adir = results.attempt_dir(self.dir / wid, key, n)
+        if not start:
+            return None if digest is None else self._verdicts.known((wid, key, n, digest))[0]
         named = digest if digest is not None else results.committed_digest(adir)
         if named is None:  # no result.json to name it by yet: nothing hashed, nothing kept
-            return results.verify_committed(adir, None, max_files=RESULT_FILES_MAX)
-        return self._verdicts.get(
-            (wid, key, n, named),
-            lambda: results.verify_committed(adir, named, max_files=RESULT_FILES_MAX),
-            wait_s=wait_s)
+            try:
+                return results.verify_committed(adir, None, max_files=RESULT_FILES_MAX,
+                                                max_bytes=VERIFY_INLINE_MAX_BYTES)
+            except results.OverBytes:  # it became visible just now, and is big: next time
+                return None
+        vkey = (wid, key, n, named)
+        verdict, in_progress = self._verdicts.known(vkey)
+        if verdict is not None or (in_progress and wait_s is None):
+            return verdict
+
+        def deferred() -> results.Verdict:
+            return results.verify_committed(adir, named, max_files=RESULT_FILES_MAX)
+
+        size = results.committed_bytes(adir)
+        if size is not None and size > VERIFY_INLINE_MAX_BYTES:
+            self._verdicts.submit(vkey, deferred)
+            return None
+        try:
+            return self._verdicts.get(
+                vkey, lambda: results.verify_committed(adir, named, max_files=RESULT_FILES_MAX,
+                                                       max_bytes=VERIFY_INLINE_MAX_BYTES),
+                wait_s=wait_s)
+        except results.OverBytes:  # it grew visible past the stat walk above: hashed there
+            self._verdicts.submit(vkey, deferred)
+            return None
 
     def complete(self, wid: str, worker_id: str, lease_id: str,
                  files: dict[str, Any]) -> dict[str, Any]:
@@ -1151,9 +1271,10 @@ class WorkloadService:
         ``committed/`` against that digest (outside the lock). Verified: ``accepted``. Visible
         but different: the attempt failed. Not visible yet: pending, and the tick re-checks it
         within VERIFY_GRACE_S. Resent after a lost reply: the same answer. Over
-        VERIFY_INLINE_MAX_BYTES (a stat walk, nothing read), or being verified by the tick or
-        another complete right now: pending at once -- one result is hashed once (I4), and
-        never at length in this (HTTP) thread.
+        VERIFY_INLINE_MAX_BYTES (a stat walk, nothing read): handed to the background verifier
+        and answered pending at once (P2-R26) -- never hashed at length in this (HTTP) thread.
+        Being verified by another complete or the tick right now: that check is waited for, up
+        to CLAIM_WAIT_MAX_S, then pending -- one result is hashed once (I4).
 
         A late complete -- its lease expired, its worker kept running -- is the first verified
         result if nothing was accepted and no other attempt holds the item: it is checked the
@@ -1186,9 +1307,7 @@ class WorkloadService:
                     entry.completed[lease_id] = at
                 key, n = it.key, att.n
                 is_late = False
-        size = results.committed_bytes(results.attempt_dir(self.dir / wid, key, n))
-        verdict = (None if size is not None and size > VERIFY_INLINE_MAX_BYTES  # I4: the tick's
-                   else self._verify(wid, key, n, digest, wait_s=CLAIM_WAIT_MAX_S))
+        verdict = self._verify(wid, key, n, digest, wait_s=CLAIM_WAIT_MAX_S)
         if verdict is None:  # too big to hash here, or still being verified elsewhere: pending
             verdict = results.Verdict(False, False, "being verified")
         final = (self._reason(wid, str(verdict.reason))  # masked outside the lock
@@ -1354,20 +1473,26 @@ class WorkloadService:
 
     # -- the controller's tick -------------------------------------------------------------
 
-    def tick(self, wid: str, now: datetime, workers: list[WorkerView]) -> WorkloadDecision:
+    def tick(self, wid: str, now: datetime, workers: list[WorkerView], *,
+             verify_until: float | None = None) -> WorkloadDecision:
         """Decide for ``wid`` and apply what is the service's own: clear fences, re-verify
-        completed results, fail those still unverified after the grace, expire silent leases.
-        The controller acts on the rest (``start_workers``, ``cancel_workers``).
+        completed results, fail those still unverified after the grace (or, still being
+        verified, after VERIFY_HARD_CAP_S), expire silent leases. The controller acts on the
+        rest (``start_workers``, ``cancel_workers``).
 
         A silent lease is checked against its attempt's directory first: a ``committed/``
         that verifies against its own ``result.json`` is accepted (the worker died between
         commit and ack), and its group stays fenced until that worker job is gone. Before a
         fence is cleared, the gone worker's last lost attempt is checked the same way -- its
         directory is final now -- and accepted if it verifies and nothing else won (P2-R11).
-        The volume is read, and reasons masked, outside the lock -- for at most
-        VERIFY_BUDGET_S a tick, oldest first, each result once (I4); each action then re-checks
-        that its lease is still the one decided on -- a heartbeat, complete or release in
-        between wins."""
+        The volume is read, and reasons masked, outside the lock -- oldest first, each result
+        once (I4), and no check begins once :attr:`monotonic` reaches ``verify_until`` (P2-R26:
+        the controller passes one deadline for its whole pass; ``None``: VERIFY_BUDGET_S from
+        now); past it only verdicts already known are used, and the rest waits for the next
+        tick. A result over VERIFY_INLINE_MAX_BYTES is never hashed here: the background
+        verifier does, and a later tick acts on its verdict. Each action then re-checks that
+        its lease is still the one decided on -- a heartbeat, complete or release in between
+        wins."""
         entry = self._entry(wid)
         todo: list[tuple[LeaseView, int, str | None, datetime | None]] = []
         # key, fenced worker, lost n, its lease, when it was lost
@@ -1411,25 +1536,25 @@ class WorkloadService:
                 todo.append((by_lease[lease], sums[lease][0], None, entry.seen.get(lease)))
         checked: list[tuple[LeaseView, results.Verdict, datetime | None, bool]] = []
         lost_checks: list[tuple[str, str, str, results.Verdict]] = []
-        # The volume, read outside the lock: oldest first, for at most VERIFY_BUDGET_S (I4) --
-        # what is left waits for the next tick, which decides it again. A result a complete
-        # is verifying right now is left to it (None), as is one cut by the budget.
+        # The volume, read outside the lock: oldest first, and no check begins past the
+        # deadline (I4, P2-R26) -- what is left waits for the next tick, which decides it again.
+        # A result being verified elsewhere (a complete, the background verifier) is left to it
+        # (None), as is one cut by the deadline.
         order = sorted([(v.completion_claimed_at or v.last_seen, 0, i)
                         for i, (v, _, _, _) in enumerate(todo)]
                        + [(lost_at, 1, i) for i, (_, _, _, _, lost_at) in enumerate(fences)])
-        began = self.monotonic()
-        for n_run, (_, kind, i) in enumerate(order):
-            if n_run and self.monotonic() - began >= VERIFY_BUDGET_S:
-                break
+        until = self.monotonic() + VERIFY_BUDGET_S if verify_until is None else verify_until
+        for _, kind, i in order:
+            start = self.monotonic() < until
             if kind == 0:
                 v, n, expected, seen = todo[i]
                 # completed: the digest complete named; expiring: whatever result.json says
-                verdict = self._verify(wid, v.key, n, expected, wait_s=None)
+                verdict = self._verify(wid, v.key, n, expected, wait_s=None, start=start)
                 if verdict is not None:
                     checked.append((v, verdict, seen, v.completion_claimed_at is not None))
             else:
                 key, fenced, n, lease, _ = fences[i]
-                verdict = self._verify(wid, key, n, None, wait_s=None)
+                verdict = self._verify(wid, key, n, None, wait_s=None, start=start)
                 if verdict is not None:
                     lost_checks.append((key, fenced, lease, verdict))
         unverified = set(decision.fail_unverified)
@@ -1437,6 +1562,12 @@ class WorkloadService:
                                               f"{VERIFY_GRACE_S:g}s: {verdict.reason}")
                 for v, verdict, _, completed in checked
                 if completed and not verdict.ok and v.lease_id in unverified}
+        # P2-R26: still no verdict VERIFY_HARD_CAP_S after its complete -- its check is queued
+        # or under way, or never got a turn -- fails all the same, with the plain reason
+        late = set(decision.verify_overdue) - {v.lease_id for v, _, _, _ in checked}
+        overdue = [v for v, _, _, _ in todo if v.lease_id in late]
+        capped = (self._reason(wid, f"result not verified within {VERIFY_HARD_CAP_S:g}s: its "
+                                    "check never finished") if overdue else None)
         # an expiring attempt's committed result that is there but refused (over the file
         # limit, a changed file): the plain reason goes with its lease_expired
         refused = {v.lease_id: self._reason(wid, f"{model.LOST_REASON}; its committed result "
@@ -1452,6 +1583,9 @@ class WorkloadService:
                 else:
                     self._expire(wid, entry, v, verdict, seen, now,
                                  refused=refused.get(v.lease_id))
+            for v in overdue:
+                self._settle(wid, entry, v.key, v.lease_id,
+                             results.Verdict(False, False, capped), now, fail_with=capped)
             for key, fenced, lease, verdict in lost_checks:
                 self._accept_lost(wid, entry, key, lease, verdict, now)
                 self._clear_fence(wid, entry, key, fenced, now)

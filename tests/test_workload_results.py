@@ -14,6 +14,7 @@ from lab.openshift.workload.results import (
     RESULT_FILES_MAX,
     RESULT_JSON,
     STAGING,
+    OverBytes,
     Verdict,
     attempt_dir,
     commit_staging,
@@ -129,6 +130,30 @@ def test_a_result_over_the_file_limit_is_refused_before_any_file_is_read(
     assert verify_committed(adir, digest_of(adir), max_files=3).reason == v.reason
     assert verify_committed(adir, None, max_files=4).ok
     assert RESULT_FILES_MAX == 10_000
+
+
+def test_a_result_over_the_byte_limit_is_sized_not_hashed(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """``max_bytes`` (P2-R26): the files found summing to more raise OverBytes from the stat
+    walk, before any is read -- the caller's own size check can be stale by the time this one
+    runs. At or under it, the result verifies as usual."""
+    from lab.openshift.workload import results
+
+    adir = staged(tmp_path / "a", {"a": b"x" * 600, "b": b"y" * 500})
+    commit_staging(adir)
+    hashed: list[Path] = []
+    real = results._hash
+
+    def spy(path: Path, *, sync: bool = False) -> tuple[str, int]:
+        hashed.append(path)
+        return real(path, sync=sync)
+
+    monkeypatch.setattr(results, "_hash", spy)
+    with pytest.raises(OverBytes) as e:
+        verify_committed(adir, None, max_bytes=1099)
+    assert e.value.total == 1100 and hashed == []
+    assert verify_committed(adir, None, max_bytes=1100).ok
+    assert len(hashed) == 2
 
 
 def test_a_symlink_is_never_committed_or_hashed(tmp_path: Path) -> None:

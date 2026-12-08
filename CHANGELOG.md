@@ -57,9 +57,18 @@ with a **BREAKING** entry and an upgrade note.
   - **Result verification is bounded and done once per result**: `complete` and the tick
     share verdicts by `(workload, item, attempt, result_sha256)` -- a resent `complete`, or a
     tick while a `complete` is hashing, waits for or reuses that verdict instead of hashing
-    again; the tick verifies for at most 5 s (`VERIFY_BUDGET_S`), oldest first, carrying the
-    rest to the next tick; and `complete` answers `pending` at once for a result over 256 MiB
-    (a stat walk, nothing read), which the tick then verifies.
+    again. **One verification deadline per controller tick** (P2-R26): the workload pass
+    starts checks for at most 5 s in all (`VERIFY_BUDGET_S`), every workload's together, and
+    none begins past it -- the budget no longer restarts per workload, nor runs a workload's
+    first check uncut; the rest waits for the next tick, oldest first. **A result over 256 MiB
+    is never hashed on an HTTP thread or the tick's** (a stat walk sizes it, nothing is read):
+    `complete` answers `pending` at once and hands it to the controller's one background
+    verifier thread (a bounded, deduplicated queue), and a later tick acts on its verdict -- so
+    one large result can no longer stretch the tick before a window close, nor trip the
+    liveness probe. A result whose check is queued or under way is never failed by the 120 s
+    verification grace, which counts only a result that is not visible or does not match; one
+    still unchecked 3600 s after its `complete` fails with that plain reason
+    (`VERIFY_HARD_CAP_S`).
   - **`lab reconcile` attributes workload workers**: a worker Job whose `lab-workload` label
     names a workload this project created (the pointer `lab workload create` writes, or the
     user-global index entry for the workload id) is listed under the new

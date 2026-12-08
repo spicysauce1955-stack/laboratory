@@ -59,6 +59,15 @@ def attempt_dir(wdir: Path, key: str, n: int) -> Path:
     return wdir / "items" / item_dir_name(key) / "attempts" / str(n)
 
 
+class OverBytes(Exception):
+    """:func:`verify_committed`'s ``max_bytes`` is exceeded: nothing of the result was hashed
+    (a stat walk sized it). The caller verifies it where a long hash may run (P2-R26)."""
+
+    def __init__(self, total: int) -> None:
+        super().__init__(f"the result holds {total} bytes")
+        self.total = total
+
+
 class Verdict(NamedTuple):
     ok: bool
     #: ``committed/`` (and its ``result.json``) could be read: a not-ok verdict is final. When
@@ -115,9 +124,11 @@ def _hash(path: Path, *, sync: bool = False) -> tuple[str, int]:
         os.close(fd)
 
 
-def _walk(top: Path) -> tuple[list[tuple[str, Path]], list[Path]]:
+def _walk(top: Path, sizes: dict[str, int] | None = None
+          ) -> tuple[list[tuple[str, Path]], list[Path]]:
     """Every regular file under ``top`` (relative POSIX name, path) and every directory. A link
-    or special file raises ``ValueError`` naming it; nothing is followed."""
+    or special file raises ``ValueError`` naming it; nothing is followed. ``sizes``: filled
+    with each file's size, from the same ``lstat``."""
     files: list[tuple[str, Path]] = []
     dirs = [top]
 
@@ -128,11 +139,14 @@ def _walk(top: Path) -> tuple[list[tuple[str, Path]], list[Path]]:
         for name in sorted(dirnames) + sorted(filenames):
             p = Path(root, name)
             rel = p.relative_to(top).as_posix()
-            mode = p.lstat().st_mode
+            st = p.lstat()
+            mode = st.st_mode
             if stat.S_ISDIR(mode):
                 dirs.append(p)
             elif stat.S_ISREG(mode):
                 files.append((rel, p))
+                if sizes is not None:
+                    sizes[rel] = st.st_size
             else:
                 raise ValueError(f"{rel!r} is a link or special file; a result holds regular "
                                  "files only")
@@ -232,14 +246,19 @@ def committed_bytes(adir: Path) -> int | None:
 
 
 def verify_committed(adir: Path, result_sha256: str | None, *,
-                     max_files: int = RESULT_FILES_MAX) -> Verdict:
+                     max_files: int = RESULT_FILES_MAX, max_bytes: int | None = None) -> Verdict:
     """Is ``adir``'s committed result whole, and the one named? ``result.json`` must hash to
     ``result_sha256`` (``None``: whatever it hashes to -- the attempt's own result, as a lease
     expiry or a late result checks it), list at most ``max_files`` files, and ``committed/``
     must hold exactly those files, each of its size and hashing to its sha256. Not visible (no
     ``committed/`` or ``result.json`` yet, or an I/O error) is ``visible=False``, which the grace
     re-checks, as is a listed file not (yet) in ``committed/``; anything else that differs is
-    final. An ``ok`` verdict carries the digest and the file count -- all the ledger keeps."""
+    final. An ``ok`` verdict carries the digest and the file count -- all the ledger keeps.
+
+    ``max_bytes``: when the files found sum to more (a stat walk, before any of them is read),
+    raise :class:`OverBytes` instead of hashing them -- a caller that must not hash at length
+    learns it from the same walk it would hash, so a result that becomes visible between a
+    caller's own size check and this one is never hashed whole by mistake."""
     committed = adir / COMMITTED
     try:
         mode = os.lstat(committed).st_mode
@@ -269,8 +288,9 @@ def verify_committed(adir: Path, result_sha256: str | None, *,
     if len(listed) > max_files:
         return Verdict(False, True, f"a result holds at most {max_files} files; this one lists "
                                     f"{len(listed)}")
+    sizes: dict[str, int] = {}
     try:
-        found, _ = _walk(committed)
+        found, _ = _walk(committed, sizes)
     except ValueError as e:
         return Verdict(False, True, f"{COMMITTED}/ holds {e}")
     except OSError as e:
@@ -284,6 +304,10 @@ def verify_committed(adir: Path, result_sha256: str | None, *,
         # the grace, and failed only after it.
         return Verdict(False, False, f"{_names(missing)} listed in {RESULT_JSON} is not in "
                                      f"{COMMITTED}/ (yet)")
+    if max_bytes is not None:
+        total = sum(size for rel, size in sizes.items() if rel != RESULT_JSON)
+        if total > max_bytes:
+            raise OverBytes(total)
     for rel, p in found:
         if rel == RESULT_JSON:
             continue
@@ -301,6 +325,7 @@ def verify_committed(adir: Path, result_sha256: str | None, *,
     return Verdict(True, True, None, digest, len(listed))
 
 
-__all__ = ["COMMITTED", "RESULT_FILES_MAX", "RESULT_JSON", "STAGING", "Listing", "Verdict",
-           "attempt_dir", "commit_staging", "committed_bytes", "committed_digest", "group_dir_name", "item_dir_name", "parse_listing",
-           "render_result_json", "result_digest", "verify_committed"]
+__all__ = ["COMMITTED", "RESULT_FILES_MAX", "RESULT_JSON", "STAGING", "Listing", "OverBytes",
+           "Verdict", "attempt_dir", "commit_staging", "committed_bytes", "committed_digest",
+           "group_dir_name", "item_dir_name", "parse_listing", "render_result_json",
+           "result_digest", "verify_committed"]

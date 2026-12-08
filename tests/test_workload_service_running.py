@@ -1177,7 +1177,8 @@ def test_a_verdict_is_kept_for_the_tick_after_a_pending_complete(
 def test_a_big_result_is_pending_at_once_and_accepted_by_a_later_tick(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """I4: complete never hashes a result over VERIFY_INLINE_MAX_BYTES in the HTTP thread (a
-    stat walk sums its sizes, nothing is read): it answers pending, and the tick verifies it."""
+    stat walk sums its sizes, nothing is read): it answers pending, the background verifier
+    hashes it (P2-R26), and a later tick accepts it."""
     from lab.openshift.workload import service as service_mod
 
     monkeypatch.setattr(service_mod, "VERIFY_INLINE_MAX_BYTES", 1000)
@@ -1187,14 +1188,18 @@ def test_a_big_result_is_pending_at_once_and_accepted_by_a_later_tick(
     big = commit(tmp_path, a, {"x": b"x" * 600, "y": b"y" * 600})
     small = commit(tmp_path, b, {"x": b"x" * 600})
     calls = counting_verify(monkeypatch)
+    hashers = gated_hash(monkeypatch)  # the thread of every data-file read
     assert s.complete(WID, W1, a["lease_id"], big) == {"accepted": False, "pending": True,
                                                        "reason": None}
-    assert calls == []
+    assert threading.current_thread() not in hashers  # never in complete's (HTTP) thread
     assert s.complete(WID, W2, b["lease_id"], small)["accepted"] is True  # under it: inline
-    assert len(calls) == 1
+    assert hashers.count(threading.current_thread()) == 1  # small's one file, here
     clock.advance(1)
-    s.tick(WID, clock(), [view(W1), view(W2)])
-    assert len(calls) == 2 and it(s, "g1/p0")["state"] == "succeeded"
+    # P2-R26: complete handed the big one to the service's background verifier, which hashes
+    # it -- never complete's thread nor the tick's; a tick acts on its verdict
+    ticks_until(s, clock, [view(W1), view(W2)], lambda: it(s, "g1/p0")["state"] == "succeeded")
+    assert len(calls) == 2  # each result verified once
+    assert hashers.count(threading.current_thread()) == 1 and len(hashers) == 3
     assert it(s, "g1/p0")["history"][0]["result_sha256"] == result_digest(big)
 
 
@@ -1219,6 +1224,133 @@ def test_the_tick_stops_verifying_at_its_budget_oldest_first(
     s.tick(WID, clock(), [view(W1), view(W2), view(W3)])
     assert len(calls) == 3 and it(s, leases[2]["key"])["state"] == "succeeded"
 
+
+
+# -- P2-R26: verification is bounded per controller tick ------------------------------------
+
+
+def gated_hash(monkeypatch: pytest.MonkeyPatch, gate: threading.Event | None = None,
+               tick_thread: threading.Thread | None = None) -> list[threading.Thread]:
+    """The thread of every data-file read of a verification (``results._hash``). ``gate``: each
+    read waits for it. ``tick_thread``: a read there raises at once -- what P2-R26 forbids for a
+    result over VERIFY_INLINE_MAX_BYTES. Install it after the commits (they hash too)."""
+    from lab.openshift.workload import results as results_mod
+
+    real = results_mod._hash
+    threads: list[threading.Thread] = []
+
+    def hashing(path: Path, **kw: Any) -> tuple[str, int]:
+        threads.append(threading.current_thread())
+        if tick_thread is not None and threading.current_thread() is tick_thread:
+            raise AssertionError(f"{path.name} was hashed on the tick thread")
+        if gate is not None:
+            assert gate.wait(30)
+        return real(path, **kw)
+
+    monkeypatch.setattr(results_mod, "_hash", hashing)
+    return threads
+
+
+def ticks_until(s: WorkloadService, clock: Clock, views: list[WorkerView],
+                done: Callable[[], bool], within_s: float = 10.0) -> None:
+    """Tick (the clock held) until ``done``: the background verifier's verdict lands, and the
+    tick after it acts on it."""
+    deadline = time.monotonic() + within_s
+    while not done():
+        assert time.monotonic() < deadline, "no verdict from the background verifier"
+        time.sleep(0.01)
+        s.tick(WID, clock(), views)
+
+
+def test_a_result_over_the_inline_max_is_never_hashed_on_the_tick_thread(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """P2-R26: the tick thread never reads a result over VERIFY_INLINE_MAX_BYTES (a stat walk
+    sizes it): the service's one background verifier hashes it, and a later tick acts on the
+    verdict -- an expiry's check (its worker died after the commit) and a completion's alike."""
+    from lab.openshift.workload import service as service_mod
+
+    monkeypatch.setattr(service_mod, "VERIFY_INLINE_MAX_BYTES", 1000)
+    s, clock, _ = started(tmp_path)
+    a = s.claim(WID, W1, wait_s=0)["item"]
+    b = s.claim(WID, W2, wait_s=0)["item"]
+    killed = commit(tmp_path, a, {"x": b"x" * 600, "y": b"y" * 600})  # no complete: W1 dies
+    big = commit(tmp_path, b, {"x": b"x" * 2000})
+    hashers = gated_hash(monkeypatch, tick_thread=threading.current_thread())
+    assert s.complete(WID, W2, b["lease_id"], big) == {
+        "accepted": False, "pending": True, "reason": None}
+    views = [view(W1, gone=True), view(W2)]
+    assert s.tick(WID, clock(), views).expire == [a["lease_id"]]
+    ticks_until(s, clock, views, lambda: it(s, "g1/p0")["state"] == "succeeded"
+                and it(s, "g2/p0")["state"] == "succeeded")
+    assert hashers and threading.current_thread() not in hashers
+    assert len(hashers) == 3  # each file once, whichever ticks asked meanwhile
+    got = it(s, "g1/p0")
+    assert got["accepted_attempt"] == 1 and got["fenced"]  # accepted at expiry: fenced
+    assert got["history"][0]["result_sha256"] == result_digest(killed)
+    assert it(s, "g2/p0")["history"][0]["result_sha256"] == result_digest(big)
+
+
+def test_a_big_result_being_verified_is_not_failed_at_the_verify_grace(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """P2-R26: VERIFY_GRACE_S counts only "not visible / not matching". A result whose check is
+    queued or under way in the background verifier is never failed by it -- it is accepted when
+    the check ends."""
+    from lab.openshift.workload import service as service_mod
+
+    monkeypatch.setattr(service_mod, "VERIFY_INLINE_MAX_BYTES", 1000)
+    s, clock, _ = started(tmp_path)
+    a = s.claim(WID, W1, wait_s=0)["item"]
+    big = commit(tmp_path, a, {"x": b"x" * 2000})
+    gate = threading.Event()
+    hashers = gated_hash(monkeypatch, gate, tick_thread=threading.current_thread())
+    try:
+        assert s.complete(WID, W1, a["lease_id"], big)["pending"] is True
+        clock.advance(VERIFY_GRACE_S + 1)
+        for _ in range(3):  # past the grace, tick after tick: still being verified
+            d = s.tick(WID, clock(), [view(W1)])
+            assert d.fail_unverified == [a["lease_id"]]
+            got = it(s, "g1/p0")
+            assert got["state"] == "running", got
+            assert got["history"][0]["outcome"] == "completion_claimed"
+    finally:
+        gate.set()
+    ticks_until(s, clock, [view(W1)], lambda: it(s, "g1/p0")["state"] == "succeeded")
+    assert it(s, "g1/p0")["accepted_attempt"] == 1
+    assert len(hashers) == 1 and kinds(tmp_path).count("attempt_failed") == 0
+
+
+def test_the_hard_cap_fails_a_result_whose_check_never_finishes(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """P2-R26: a result whose check never ends is not pending forever: VERIFY_HARD_CAP_S after
+    its complete, the attempt fails with the plain reason. A verdict that lands later changes
+    nothing."""
+    from lab.openshift.workload import service as service_mod
+    from lab.openshift.workload.decide import VERIFY_HARD_CAP_S
+
+    monkeypatch.setattr(service_mod, "VERIFY_INLINE_MAX_BYTES", 1000)
+    s, clock, _ = started(tmp_path)
+    a = s.claim(WID, W1, wait_s=0)["item"]
+    big = commit(tmp_path, a, {"x": b"x" * 2000})
+    gate = threading.Event()
+    gated_hash(monkeypatch, gate, tick_thread=threading.current_thread())
+    try:
+        assert s.complete(WID, W1, a["lease_id"], big)["pending"] is True
+        clock.advance(VERIFY_HARD_CAP_S - 1)
+        assert s.tick(WID, clock(), [view(W1)]).verify_overdue == []
+        assert it(s, "g1/p0")["state"] == "running"
+        clock.advance(2)
+        assert s.tick(WID, clock(), [view(W1)]).verify_overdue == [a["lease_id"]]
+        got = it(s, "g1/p0")
+        assert got["state"] == "queued" and got["history"][0]["outcome"] == "failed"
+        assert got["history"][0]["reason"] == (
+            f"result not verified within {VERIFY_HARD_CAP_S:g}s: its check never finished")
+    finally:
+        gate.set()
+    for _ in range(20):  # the check ends now: its verdict is for an attempt already failed
+        time.sleep(0.02)
+        s.tick(WID, clock(), [view(W1)])
+    assert kinds(tmp_path).count("accepted") == 0
+    assert it(s, "g1/p0")["state"] == "queued"
 
 # -- M4: claims stop when the volume is nearly full ----------------------------------------
 

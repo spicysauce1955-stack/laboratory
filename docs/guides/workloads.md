@@ -80,8 +80,11 @@ What you get on each item:
   lab. The commit writes `result.json` beside your files (each file's name, size and SHA-256).
   The lab checks every file against it before it accepts the result, and keeps only the
   SHA-256 of `result.json` itself, never the file list. A half-written result is never
-  accepted. A result of up to 256 MiB is checked before `complete()` returns; a bigger one is
-  checked by the lab within a tick or two after, and the worker moves on meanwhile. Once the
+  accepted. A result of up to 256 MiB is checked before `complete()` returns. A bigger one is
+  checked by the controller in the background, one result at a time and as fast as the volume
+  reads it, while the worker moves on; it is accepted at the controller's first tick (every 30
+  seconds) after its check ends. A result still being checked is never failed for taking long;
+  one whose check has not ended an hour after `complete()` fails with that reason. Once the
   result is handed in, the item takes no more checkpoints.
   (`item.commit()` and `item.ack()` are the two halves, if you need them apart.)
 - `item.group_dir`, `item.checkpoint_dir`, `item.checkpoint_path`, `item.has_checkpoint`: see

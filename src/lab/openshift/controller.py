@@ -170,7 +170,12 @@ from lab.openshift.schedule import Interval, Schedule, open_interval, schedule_f
 from lab.openshift.state import TERMINAL, JobRecord, VolumeStore
 from lab.openshift.workload.decide import WorkerView, WorkloadDecision
 from lab.openshift.workload.model import BLOCKED_PREFIX, WorkerCounts, WorkloadSpec
-from lab.openshift.workload.service import TOKEN_FILE, WorkloadError, WorkloadService
+from lab.openshift.workload.service import (
+    TOKEN_FILE,
+    VERIFY_BUDGET_S,
+    WorkloadError,
+    WorkloadService,
+)
 from lab.openshift.wrapper import DISK_FULL_BELOW_BYTES, TIMEOUT_EXIT_CODE
 
 #: ``in_progress`` only from :func:`release_detailed` with ``lingering="in_progress"`` (a cancel
@@ -800,11 +805,12 @@ class Controller:
         so the decision below stops and finishes them as it does a ``lab cancel`` -- and, only
         with ``creates`` (a window open before its ``close - grace``), create ``start_workers``
         new worker jobs, which the same tick's decision may start; a blocked workload gets one
-        probe every BLOCKED_PROBE_S instead (:meth:`_note_duds`, P2-R16). A worker job's record
-        is read here (they are few) unless the close-time pass just read it (``read``); a
-        terminal one is forgotten by the service (its calls are refused from then on) and
-        dropped once it is gone. One workload's error never stops another. First, the jobs
-        whose spec could not be read at start are read again (:meth:`_classify`)."""
+        probe every BLOCKED_PROBE_S instead (:meth:`_note_duds`, P2-R16). Every workload's
+        tick shares one verification deadline, VERIFY_BUDGET_S from the first (P2-R26). A worker
+        job's record is read here (they are few) unless the close-time pass just read it
+        (``read``); a terminal one is forgotten by the service (its calls are refused from then
+        on) and dropped once it is gone. One workload's error never stops another. First, the
+        jobs whose spec could not be read at start are read again (:meth:`_classify`)."""
         svc = self.workloads
         assert svc is not None and t.cancel is not None
         loaded = svc.loaded()
@@ -840,13 +846,18 @@ class Controller:
                         and not svc.worker_claimed(wid, jid)):
                     duds.setdefault(wid, []).append(rec.end_reason or "failed")
         counts: dict[str, WorkerCounts] = {}
+        # P2-R26: ONE verification deadline for the whole pass, on the service's clock: past
+        # it no workload's tick begins a check (the rest waits for the next tick), so the pass
+        # verifies for VERIFY_BUDGET_S however many workloads have results due.
+        verify_until = svc.monotonic() + VERIFY_BUDGET_S
         for wid, ws in loaded.items():
             run = self._note_duds(wid, duds.get(wid, []), wid in claimed, t)
             live = [(v, r) for v, r in seen[wid] if not v.terminal]
             created = 0
             decision: WorkloadDecision | None = None
             try:
-                decision = svc.tick(wid, t.now, [v for v, _ in seen[wid]])
+                decision = svc.tick(wid, t.now, [v for v, _ in seen[wid]],
+                                    verify_until=verify_until)
             except Exception as exc:  # noqa: BLE001 -- one workload never stops the others
                 why = exc.message if isinstance(exc, WorkloadError) else _describe(exc)
                 t.out.errors.append(f"workload {wid}: its tick failed: {why}")

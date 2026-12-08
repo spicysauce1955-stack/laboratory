@@ -25,7 +25,13 @@ from fakes.fake_kube import FakeKube
 from fakes.ocp_world import SETTINGS, World, make_spec, make_world, record_segment
 from test_openshift_controller import QUOTA, QUOTA_SUMMARY, OrderedStore
 from test_workload_model import WID, spec
-from test_workload_service_running import append, commit
+from test_workload_service_running import (
+    WID_B,
+    append,
+    commit,
+    counting_verify,
+    listing,
+)
 
 from lab.models import JobState
 from lab.openshift import admin
@@ -160,9 +166,10 @@ def restart(r: Rig, tmp_path: Path, at: datetime, fails: dict[str, int]) -> Rest
     views: list[list[WorkerView]] = []
     real = svc.tick
 
-    def spy(wid: str, now: datetime, workers: list[WorkerView]) -> WorkloadDecision:
+    def spy(wid: str, now: datetime, workers: list[WorkerView],
+            **kw: Any) -> WorkloadDecision:
         views.append(list(workers))
-        return real(wid, now, workers)
+        return real(wid, now, workers, **kw)
 
     svc.tick = spy  # type: ignore[method-assign]
     c.rebuild_workers()
@@ -556,9 +563,10 @@ def test_a_close_tick_stops_live_workers_before_the_workload_pass(tmp_path: Path
     store.log = log
     real = r.svc.tick
 
-    def logged(wid: str, now: datetime, workers: list[WorkerView]) -> WorkloadDecision:
+    def logged(wid: str, now: datetime, workers: list[WorkerView],
+               **kw: Any) -> WorkloadDecision:
         log.append(("workload_tick", wid))
-        return real(wid, now, workers)
+        return real(wid, now, workers, **kw)
 
     r.svc.tick = logged  # type: ignore[method-assign]
     s = r.tick(NIGHT_OPEN)
@@ -1077,3 +1085,43 @@ def test_blocked_is_not_the_progress_while_a_worker_still_runs_an_item(tmp_path:
     st = r.svc.status(WID)
     assert st["progress"] == "working"
     assert st["waiting_reason"] == f"blocked: {NEVER} (1 worker still running)"
+
+
+
+# ------------------------------------------------------------------------------ P2-R26
+
+
+def test_one_verification_deadline_spans_every_workload_of_a_tick(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """P2-R26: the workload pass sets ONE verification deadline for the whole tick
+    (VERIFY_BUDGET_S, 5 s): it never restarts per workload, and no workload's first check runs
+    uncut past it. Two workloads, each with two results whose ``complete`` came before the
+    volume showed them; each check takes 3 s. The tick verifies two and stops at the shared
+    deadline; the next tick, with a fresh one, verifies the other workload's two."""
+    r = rig(tmp_path, groups={"g1": 1, "g2": 1})
+    r.svc.put_bundle(WID_B, [b"workload b"])
+    assert r.svc.create(spec(workload_id=WID_B))[0] == 201
+    append(r.svc, {"g1": 1, "g2": 1}, wid=WID_B)
+    r.tick(T0)  # the window is read: claims may be granted
+    held: list[tuple[str, dict[str, Any]]] = []
+    for n, wid in enumerate((WID, WID, WID_B, WID_B)):
+        w = f"20261207-12010{n}-a1a1a1"
+        r.svc.register_worker(wid, w)
+        got = r.svc.claim(wid, w, wait_s=0)["item"]
+        files = {"r.txt": w.encode()}
+        assert r.svc.complete(wid, w, got["lease_id"], listing(files))["pending"] is True
+        commit(r.root, got, files)  # the volume shows it now
+        held.append((wid, got))
+    now = [0.0]
+    r.svc.monotonic = lambda: now[0]
+    calls = counting_verify(monkeypatch, tick_s=now)
+
+    def states() -> list[str]:
+        return [next(i for i in r.svc.items(wid, limit=50)["items"]
+                     if i["key"] == got["key"])["state"] for wid, got in held]
+
+    r.tick(T0 + timedelta(seconds=30))
+    assert len(calls) == 2, calls  # 0 -> 3 -> 6 s: past the deadline, no third check begins
+    assert states() == ["succeeded", "succeeded", "running", "running"]
+    r.tick(T0 + timedelta(seconds=60))
+    assert len(calls) == 4 and states() == ["succeeded"] * 4
