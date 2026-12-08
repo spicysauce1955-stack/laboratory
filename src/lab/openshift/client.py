@@ -482,7 +482,11 @@ class ProxyTransport:
 
 def _proxy_thread(tunnel: Any) -> threading.Thread | None:
     """The thread running ``tunnel``'s proxy loop; kubernetes keeps no handle to it, so it is
-    found by its target (a bound method of this very PortForward)."""
+    found by its target (a bound method of this very PortForward). ``None`` -- a response with
+    no tunnel -- has none: matched by identity, it would find any thread whose target has no
+    ``__self__``, the main thread among them, and the close would join it (L-5)."""
+    if tunnel is None:
+        return None
     for t in threading.enumerate():
         if getattr(getattr(t, "_target", None), "__self__", None) is tunnel:
             return t
@@ -498,6 +502,8 @@ def _close_tunnel(tunnel: Any) -> None:
     cycle until some later GC pass. So: close our end, let the proxy thread finish (at most
     websocket-client's 3 s close handshake), then shut the websocket down if it is still open.
     """
+    if tunnel is None:
+        return
     _close_quietly(tunnel)
     proxy = _proxy_thread(tunnel)
     if proxy is not None and proxy is not threading.current_thread():

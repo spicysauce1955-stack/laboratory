@@ -975,3 +975,24 @@ def test_a_503_from_the_controller_keeps_its_reply_for_the_caller() -> None:
     assert isinstance(err, ControllerUnavailable)
     assert err.reply == {"ok": False, "reason": "tick stale",
                          "last_tick_at": "2026-12-02T10:00:00+00:00", "error": "tick stale: ..."}
+
+
+def test_closing_a_response_with_no_tunnel_joins_no_thread() -> None:
+    """A response with no tunnel (a direct HTTP transport) must not go looking for one. With
+    ``None``, ``_proxy_thread`` matched any thread whose target has no ``__self__`` -- the main
+    thread among them -- and the close joined it for ``_REAP_TIMEOUT``. Serial callers were the
+    main thread and skipped themselves; the concurrent ``results --to`` (L-5) waited 5 s a file."""
+    from lab.openshift import client as ocp_client
+
+    assert ocp_client._proxy_thread(None) is None
+    took: list[float] = []
+
+    def close_from_a_worker() -> None:
+        t0 = time.monotonic()
+        ocp_client._close_tunnel(None)
+        took.append(time.monotonic() - t0)
+
+    t = threading.Thread(target=close_from_a_worker)
+    t.start()
+    t.join(ocp_client._REAP_TIMEOUT + 5)
+    assert took and took[0] < 1.0
