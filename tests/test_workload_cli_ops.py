@@ -220,10 +220,20 @@ def test_a_corrupted_download_exits_1_naming_the_file(run: Any, tmp_path: Path) 
     assert list(leaf.iterdir()) == [leaf / RESULT_JSON]
 
 
-def test_retry_and_results_help_name_their_options(run: Any) -> None:
-    assert "--items" in run("retry", "--help").stdout
-    text = run("results", "--help").stdout
-    assert "--to" in text and "--limit" in text and "--cursor" in text
+def test_retry_and_results_help_name_their_options() -> None:
+    """Asserted on the commands' parameters, not on `--help` text: under GitHub Actions rich
+    renders help with ANSI styling that splits `--items`, so a text search passed locally and
+    failed the v0.15.0 release build (as `test_cli_dashboard_has_a_limit_flag` found before)."""
+    import typer
+
+    workload = typer.main.get_command(cli.app).commands["workload"]  # type: ignore[attr-defined]
+
+    def shown(name: str) -> set[str]:
+        return {opt for p in workload.commands[name].params if not getattr(p, "hidden", False)
+                for opt in getattr(p, "opts", [])}
+
+    assert "--items" in shown("retry")
+    assert {"--to", "--limit", "--cursor"} <= shown("results")
 
 
 # ------------------------------------------------------------------ the library
