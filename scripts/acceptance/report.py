@@ -74,6 +74,11 @@ CHECKS: dict[str, str] = {
     "items_expected": "Every item we asked for finished successfully",
     "replayed_append": "Sending the same batch twice added nothing the second time",
     "workers_killed": "Workers were killed while working on items",
+    "worker_pods_within_cap": ("No more worker pods were running at any sampled moment than the "
+                               "cap allows"),
+    "results_downloaded": ("Every result was downloaded and checked against its recorded "
+                           "checksum"),
+    "schedule_restored": "The cluster's schedule was put back exactly as it was before the run",
     "completed": "The run reached its end",
 }
 
@@ -206,8 +211,25 @@ def _measurements(result: dict[str, Any]) -> list[str]:
     if result.get("client_restart_s") is not None:
         out.append(f"- **Client restart:** a new client, given only the workload ID, read the "
                    f"status in {_num(result['client_restart_s'], ' s', 3)}.")
+    dl = result.get("download") or {}
+    if dl:
+        out.append(
+            f"- **Results download** (after the run, to check the values; not part of the rates "
+            f"above): {_num(dl.get('results'))} results, {_num(dl.get('files_downloaded'))} "
+            f"files fetched ({_num(dl.get('files_present'))} already there) in "
+            f"{_num(dl.get('wall_s'), ' s', 1)}, {_num(dl.get('files_per_s'), ' files per second')}"
+            f", in {_num(dl.get('pages'))} pages of {_num(dl.get('page_size'))}"
+            f" (pages retried: {_num(dl.get('retries'))})"
+            + (f". **It stopped:** {dl['error']}." if dl.get("error") else "."))
     conc = result.get("concurrency") or {}
-    if conc:
+    if conc and "max_worker_pods_running_sampled" in conc:
+        out.append(
+            f"- **Work in flight at once** (cap {_num(conc.get('cap'))}): items counted against "
+            f"the cap at most {_num(conc.get('max_leases_out'))}, from the workload's record; "
+            f"worker pods running at once, from the cluster sampled every 10 s: at most "
+            f"{_num(conc.get('max_worker_pods_running_sampled'))} "
+            f"({_num(conc.get('pod_samples'))} samples).")
+    elif conc:
         procs = conc.get("max_worker_processes_at_once")
         out.append(
             f"- **Work in flight at once** (cap {_num(conc.get('cap'))}): items counted against "
