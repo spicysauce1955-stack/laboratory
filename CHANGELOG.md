@@ -33,6 +33,13 @@ with a **BREAKING** entry and an upgrade note.
     expires at the next tick instead (through the normal expiry: a committed result is still
     accepted), so recovery from a lost pod stays fast -- including in the first tick after a
     restart.
+  - **A lost attempt's fence holds for the verification grace** (P2-R25): an item whose lease
+    ran out with nothing accepted keeps its group fenced until 120 s after the loss (the
+    ledger's time, so a controller restart or the worker dropped from the controller's view
+    changes nothing), even when the worker job is gone sooner. A gone worker's commit that the
+    volume showed up to a minute late used to be thrown away -- the fence cleared, its check
+    found nothing and the item ran again (on its last attempt: `failed`, a valid result on
+    disk). Now the check runs after the grace and accepts it as the attempt that made it.
   - **A paused or finished workload stops every worker holding no item at the next tick**,
     started or not (its claims already answer stop); a worker still running an item is told to
     stop on its heartbeat and is stopped once it has released. A caught-up open workload keeps

@@ -12,6 +12,7 @@ from typing import NamedTuple
 from pydantic import BaseModel, Field
 
 from lab.openshift.workload.model import (
+    Item,
     ItemState,
     WorkloadPhase,
     WorkloadState,
@@ -24,6 +25,9 @@ from lab.openshift.workload.model import (
 #: gone expires at once.
 LEASE_TTL_S = 300.0
 RESTART_GRACE_S = 300.0
+#: How long a result that is not visible (or not whole) yet is re-checked before it counts as
+#: missing -- for a completed result, and (P2-R25) for a lost attempt's fence, which holds this
+#: long after the loss so that its fence-clear check sees what the volume shows late.
 VERIFY_GRACE_S = 120.0
 CANCEL_RUNNING_AFTER_S = 120.0
 
@@ -55,6 +59,23 @@ class WorkloadDecision(BaseModel):
     fail_unverified: list[str] = Field(default_factory=list)
     clear_fences: list[str] = Field(default_factory=list)
     waiting: str | None = None
+
+
+def _held_for_verify(item: Item, fenced: str, now: datetime) -> bool:
+    """P2-R25: whether ``item``'s fence on ``fenced`` holds even though that worker is gone (or
+    no longer listed): the item has no accepted result and the worker's last ``lost`` attempt
+    ended less than VERIFY_GRACE_S ago. A gone worker's commit may show on the volume up to a
+    minute late; the fence-clear check, the lost result's last chance, must not run before it
+    can. Timed by the ledger (the attempt's end), so a restart or the worker dropped from the
+    views changes nothing."""
+    if item.accepted_attempt is not None:
+        return False
+    lost = next((a for a in reversed(item.history)
+                 if a.worker_id == fenced and a.outcome == "lost"), None)
+    if lost is None:
+        return False
+    ended = lost.ended_at or lost.claimed_at
+    return (now - ended).total_seconds() < VERIFY_GRACE_S
 
 
 def decide_workload(state: WorkloadState, now: datetime, *, workers: list[WorkerView],
@@ -116,7 +137,8 @@ def decide_workload(state: WorkloadState, now: datetime, *, workers: list[Worker
 
     clear = [it.key for it in state.items.values()
              if it.fence_worker is not None
-             and (it.fence_worker not in by_id or by_id[it.fence_worker].gone)]
+             and (it.fence_worker not in by_id or by_id[it.fence_worker].gone)
+             and not _held_for_verify(it, it.fence_worker, now)]
 
     waiting: str | None = None
     if state.paused:

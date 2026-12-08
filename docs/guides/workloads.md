@@ -350,6 +350,9 @@ for the next page (`null` means the end). The MCP tool returns 100 at a time.
 item may run again on another worker. The first result that verifies is the one accepted. The
 other attempt is recorded as `superseded` and is never returned. A result that was saved just
 before its worker died is accepted when its lease runs out, and the item does not run again.
+A network volume can show such a result up to a minute late, so an item whose lease ran out with
+nothing accepted waits two minutes (the verification grace) before it runs again; a result that
+shows up by then is still accepted, as the item's first attempt.
 
 **The manifest** is the record for your paper: every item, its state, its parameter values (and
 their digest), every attempt (worker, times, outcome, reason, whether it started from a
@@ -408,8 +411,9 @@ Workers are ordinary OpenShift jobs to the lab, so everything in the
   workers while it was down, so it gives them a full lease period to check in again. A worker
   rides out a controller outage of up to 5 minutes; a longer one ends it (see section 11).
 - **A worker heartbeats every 20 seconds; a lease runs out after 300 seconds of silence**, or at
-  once when the worker's job is gone. Then the item can be given to another worker (only once
-  the old worker job is gone).
+  once when the worker's job is gone. Then the item can be given to another worker -- only once
+  the old worker job is gone and, when nothing of the item was accepted, at least 120 seconds
+  after the lease ran out (a result the volume shows late is still accepted).
 - **One item per worker at a time.**
 - **A result holds at most 10,000 files, and the list of their names must fit in 4 MiB.** Pack
   bulky outputs into one file, or write them to the group folder. The limit holds however the

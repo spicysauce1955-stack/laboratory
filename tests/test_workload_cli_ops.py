@@ -35,6 +35,7 @@ from lab.openshift.client import (
     ControllerUnavailable,
     WorkloadsUnsupported,
 )
+from lab.openshift.workload.decide import VERIFY_GRACE_S
 from lab.openshift.workload.results import (
     COMMITTED,
     RESULT_JSON,
@@ -573,6 +574,7 @@ def _p2r11(tmp_path: Path) -> tuple[WorkloadService, dict[str, Any], dict[str, A
     a = claim(s, WID, W1)
     clock.advance(GONE_LONG_AGO)
     s.tick(WID, clock(), [view(W1)])  # W1's lease expires: attempt 1 is lost
+    clock.advance(VERIFY_GRACE_S)  # P2-R25: its fence holds the verify grace from the loss
     s.tick(WID, clock(), [view(W1, gone=True)])  # and W1 is reported gone (wrongly)
     b = claim(s, WID, W2)
     assert (b["key"], b["attempt"]) == ("g1/p0", 2)

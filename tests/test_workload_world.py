@@ -221,10 +221,12 @@ def test_the_fixtures_faults_fire_once_and_both_items_still_succeed(
 
 def test_a_killed_worker_is_a_lost_pod_and_its_item_runs_again(make_world: MakeWorld) -> None:
     """``kill_worker``: no segment record, the worker job ends ``failed`` (pod lost), the item's
-    lease expires and its group stays fenced until that job is gone -- then a new worker's
-    second attempt succeeds with the oracle's value."""
+    lease expires and its group stays fenced until that job is gone and, with nothing accepted,
+    for the verify grace after the loss (P2-R25) -- then a new worker's second attempt succeeds
+    with the oracle's value. The replacement worker, created at the expiry, idles 5 s: longer
+    than that hold (3 s scaled), so it waits the fence out rather than idling out under it."""
     deadline = time.monotonic() + BUDGET_S
-    world = make_world(LAB_FIXTURE_ITEM_SLEEP_S="2")
+    world = make_world(LAB_FIXTURE_ITEM_SLEEP_S="2", LAB_WORKLOAD_IDLE_S="5")
     cl, wid = _create(world, ["g0000"], max_workers=1, k=3)
     _until("a worker holds the item", lambda: cl.workload_status(wid)["items"]["running"] == 1,
            deadline, world, wid)

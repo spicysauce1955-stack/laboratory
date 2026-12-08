@@ -8,6 +8,7 @@ from typing import Any
 from lab.openshift.workload.decide import (
     LEASE_TTL_S,
     RESTART_GRACE_S,
+    VERIFY_GRACE_S,
     LeaseView,
     WorkerView,
     WorkloadDecision,
@@ -51,6 +52,9 @@ def lease(key: str = "g1/p0", lid: str = "L1", wid: str = "j1", seen_s: float = 
 
 
 LONG_AGO = NOW - timedelta(hours=1)
+#: P2-R25: a lost attempt's fence holds VERIFY_GRACE_S from the loss; a loss this long ago
+#: has served it.
+GRACE_AGO = NOW - timedelta(seconds=VERIFY_GRACE_S)
 
 
 def decide(st: WorkloadState, workers: list[WorkerView] | None = None,
@@ -193,8 +197,8 @@ def test_completion_claimed_is_verified_not_expired() -> None:
 
 def test_fence_cleared_only_when_worker_gone() -> None:
     st = state({"a": 2})
-    ev(st, "claimed", key="a/p0", worker_id="j1", lease_id="L1")
-    ev(st, "lease_expired", key="a/p0", lease_id="L1", worker_id="j1")
+    ev(st, "claimed", at=GRACE_AGO, key="a/p0", worker_id="j1", lease_id="L1")
+    ev(st, "lease_expired", at=GRACE_AGO, key="a/p0", lease_id="L1", worker_id="j1")
     assert decide(st, workers=[worker("j1", terminal=True)]).clear_fences == []
     assert decide(st, workers=[worker("j1", started=True)]).clear_fences == []
     assert decide(st, workers=[worker("j1", terminal=True, gone=True)]).clear_fences == ["a/p0"]
@@ -236,8 +240,8 @@ def test_fenced_zombie_does_not_serve_but_holds_a_limit_slot() -> None:
 
 def test_started_fence_holder_is_cancelled_then_not_again() -> None:
     st = state({"a": 2})
-    ev(st, "claimed", key="a/p0", worker_id="j1", lease_id="L1")
-    ev(st, "lease_expired", key="a/p0", lease_id="L1", worker_id="j1")
+    ev(st, "claimed", at=GRACE_AGO, key="a/p0", worker_id="j1", lease_id="L1")
+    ev(st, "lease_expired", at=GRACE_AGO, key="a/p0", lease_id="L1", worker_id="j1")
     assert decide(st, workers=[worker("j1", started=True)]).cancel_workers == ["j1"]
     d = decide(st, workers=[worker("j1", terminal=True, gone=True)])
     assert d.cancel_workers == [] and d.clear_fences == ["a/p0"]
@@ -277,3 +281,32 @@ def test_an_open_workload_never_cancels_a_started_worker_holding_no_lease() -> N
     ev(caught_up, "claimed", key="a/p0", worker_id="B", lease_id="L1")
     ev(caught_up, "accepted", key="a/p0", lease_id="L1")
     assert decide(caught_up, workers=ws).cancel_workers == []
+
+
+def test_a_lost_attempts_fence_holds_for_the_verify_grace() -> None:
+    """P2-R25: a gone worker's commit may show on the volume up to a minute after its lease
+    expired. A fence on an item with no accepted attempt holds until the fenced worker's last
+    lost attempt ended VERIFY_GRACE_S ago -- the ledger's time, so a worker dropped from the
+    views (or a restart) clears nothing early -- and the fence-clear check then runs on a
+    volume that had the grace to show the result."""
+    lost_at = NOW - timedelta(seconds=VERIFY_GRACE_S - 1)
+    st = state({"a": 2})
+    ev(st, "claimed", at=lost_at, key="a/p0", worker_id="j1", lease_id="L1")
+    ev(st, "lease_expired", at=lost_at, key="a/p0", lease_id="L1", worker_id="j1")
+    assert decide(st, workers=[worker("j1", terminal=True, gone=True)]).clear_fences == []
+    assert decide(st, workers=[]).clear_fences == []  # dropped from the views: still held
+    at_grace = decide_workload(st, lost_at + timedelta(seconds=VERIFY_GRACE_S), workers=[],
+                               leases=[], started_at=LONG_AGO, window_open=True)
+    assert at_grace.clear_fences == ["a/p0"]
+    # on the last attempt too: the item is failed, and a valid result may still win it
+    last = state({"a": 1})
+    last.spec.max_attempts = 1
+    ev(last, "claimed", at=lost_at, key="a/p0", worker_id="j1", lease_id="L1")
+    ev(last, "lease_expired", at=lost_at, key="a/p0", lease_id="L1", worker_id="j1")
+    assert last.items["a/p0"].state.value == "failed"
+    assert decide(last, workers=[]).clear_fences == []
+    # an item whose result is accepted has nothing left to wait for: cleared once gone
+    done = state({"a": 1})
+    ev(done, "claimed", key="a/p0", worker_id="j1", lease_id="L1")
+    ev(done, "accepted", key="a/p0", lease_id="L1", fence_worker="j1")
+    assert decide(done, workers=[]).clear_fences == ["a/p0"]

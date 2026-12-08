@@ -320,6 +320,7 @@ def test_complete_accepts_once_and_supersedes_late_duplicate(tmp_path: Path) -> 
     clock.advance(GONE_LONG_AGO)  # W1 goes silent: its lease expires, g1 is fenced
     assert s.tick(WID, clock(), [view(W1)]).expire == [first["lease_id"]]
     assert it(s, "g1/p0")["state"] == "queued" and it(s, "g1/p0")["fenced"]
+    clock.advance(VERIFY_GRACE_S)  # P2-R25: a lost attempt's fence holds the verify grace
     s.tick(WID, clock(), [view(W1, gone=True)])  # reported gone: the fence clears
     second = s.claim(WID, W2, wait_s=0)["item"]
     assert (second["key"], second["attempt"]) == ("g1/p0", 2)
@@ -406,6 +407,7 @@ def test_a_late_complete_not_yet_visible_is_pending_then_accepted_at_fence_clear
         "accepted": False, "pending": True, "reason": None}
     assert it(s, "g1/p0")["state"] == "queued"
     commit(tmp_path, a, {"r.txt": b"late"})  # visible now; the worker then dies
+    clock.advance(VERIFY_GRACE_S)  # P2-R25: the fence holds the verify grace from the loss
     s.tick(WID, clock(), [view(W1, gone=True)])
     got = it(s, "g1/p0")
     assert got["state"] == "succeeded" and got["accepted_attempt"] == 1 and not got["fenced"]
@@ -424,6 +426,7 @@ def test_a_commit_after_expiry_without_complete_is_accepted_at_fence_clear(
     sums = commit(tmp_path, a, {"r.txt": b"x"})
     assert s.tick(WID, clock(), [view(W1)]).clear_fences == []  # alive: nothing yet
     assert it(s, "g1/p0")["state"] == "queued"
+    clock.advance(VERIFY_GRACE_S)  # P2-R25: the fence holds the verify grace from the loss
     d = s.tick(WID, clock(), [view(W1, gone=True)])
     assert d.clear_fences == ["g1/p0"]
     got = it(s, "g1/p0")
@@ -441,6 +444,7 @@ def test_a_lost_attempt_with_a_bad_commit_is_not_accepted_at_fence_clear(
     s.tick(WID, clock(), [view(W1)])
     commit(tmp_path, a, {"r.txt": b"x"})
     (tmp_path / a["attempt_dir"] / "committed" / "r.txt").write_bytes(b"truncat")
+    clock.advance(VERIFY_GRACE_S)  # P2-R25: the fence holds the verify grace from the loss
     s.tick(WID, clock(), [view(W1, gone=True)])
     got = it(s, "g1/p0")
     assert got["state"] == "queued" and not got["fenced"]
@@ -663,6 +667,7 @@ def test_tick_returns_the_decision_and_clears_fences_of_absent_workers(tmp_path:
     clock.advance(GONE_LONG_AGO)
     s.tick(WID, clock(), [view(W1)])
     assert it(s, a["key"])["fenced"]
+    clock.advance(VERIFY_GRACE_S)  # P2-R25: the fence holds the verify grace from the loss
     assert s.tick(WID, clock(), []).clear_fences == [a["key"]]  # no such worker job: gone
     assert not it(s, a["key"])["fenced"]
     window.value = (False, None, 0.0)
@@ -857,6 +862,7 @@ def test_an_expiry_never_accepts_a_result_over_the_file_limit(tmp_path: Path,
     assert got["state"] == "queued" and got["accepted_attempt"] is None and got["fenced"]
     assert got["history"][0]["outcome"] == "lost" and OVER in got["history"][0]["reason"]
     assert OVER in got["last_reason"]
+    clock.advance(VERIFY_GRACE_S)  # P2-R25: the fence holds the verify grace from the loss
     s.tick(WID, clock(), [view(W1, gone=True)])  # the fence-clear check refuses it too
     got = it(s, "g1/p0")
     assert got["accepted_attempt"] is None and not got["fenced"]
@@ -872,6 +878,7 @@ def test_a_fence_clear_never_accepts_a_late_commit_over_the_file_limit(
     commit(tmp_path, a, FOUR)  # the cut-off worker commits after its expiry
     e = err(lambda: s.complete(WID, W1, a["lease_id"], commit_listing(tmp_path, a)))
     assert e.status == 400  # a late complete is held to the limit too
+    clock.advance(VERIFY_GRACE_S)  # P2-R25: the fence holds the verify grace from the loss
     s.tick(WID, clock(), [view(W1, gone=True)])
     got = it(s, "g1/p0")
     assert got["accepted_attempt"] is None and got["state"] == "queued" and not got["fenced"]
@@ -911,12 +918,62 @@ def test_an_empty_result_committed_after_expiry_is_accepted_at_fence_clear(
     s.tick(WID, clock(), [view(W1)])
     assert it(s, "g1/p0")["history"][0]["outcome"] == "lost"
     assert commit(tmp_path, a, {}) == {}  # the cut-off worker commits an empty result
+    clock.advance(VERIFY_GRACE_S)  # P2-R25: the fence holds the verify grace from the loss
     d = s.tick(WID, clock(), [view(W1, gone=True)])
     assert d.clear_fences == ["g1/p0"]
     got = it(s, "g1/p0")
     assert got["state"] == "succeeded" and got["accepted_attempt"] == 1 and not got["fenced"]
     assert got["history"][0]["files"] == 0
 
+
+@pytest.mark.parametrize("max_attempts", [3, 1])
+def test_a_gone_workers_commit_the_volume_shows_late_is_accepted_as_attempt_1(
+        tmp_path: Path, max_attempts: int) -> None:
+    """P2-R25: W1 commits and dies; the volume shows ``committed/`` only 60 s after its lease
+    expired (gone fast path, P2-R21). The worker is dropped from the views a tick later --
+    which used to clear the fence at once, re-queue the item and hand it out as attempt 2,
+    throwing the valid result away (on the last attempt: ``failed`` with it on disk). The fence
+    now holds VERIFY_GRACE_S from the loss, so its check finds the result: attempt 1 wins."""
+    s, clock, _ = started(tmp_path, max_attempts=max_attempts)
+    a = s.claim(WID, W1, wait_s=0)["item"]
+    clock.advance(30)
+    assert s.tick(WID, clock(), [view(W1, gone=True)]).expire == [a["lease_id"]]
+    got = it(s, "g1/p0")
+    assert got["history"][0]["outcome"] == "lost" and got["fenced"]
+    clock.advance(30)
+    d = s.tick(WID, clock(), [])  # W1 dropped from the views; nothing visible yet
+    assert d.clear_fences == [] and it(s, "g1/p0")["fenced"]
+    b = s.claim(WID, W2, wait_s=0)["item"]
+    assert b["group"] == "g2"  # g1 stays held: no attempt 2
+    clock.advance(30)
+    sums = commit(tmp_path, a, {"r.txt": b"done"})  # visible 60 s after the expiry
+    assert s.tick(WID, clock(), [view(W2)]).clear_fences == []
+    clock.advance(VERIFY_GRACE_S - 60)
+    assert s.tick(WID, clock(), [view(W2)]).clear_fences == ["g1/p0"]
+    got = it(s, "g1/p0")
+    assert got["state"] == "succeeded" and got["accepted_attempt"] == 1 and not got["fenced"]
+    assert got["attempts"] == 1 and [h["outcome"] for h in got["history"]] == ["accepted"]
+    assert got["history"][0]["result_sha256"] == result_digest(sums)
+    assert kinds(tmp_path).count("accepted") == 1
+    assert s.claim(WID, W3, wait_s=0)["item"]["key"] == "g1/p1"  # the group is free now
+
+
+def test_the_fence_hold_counts_from_the_ledger_across_a_restart(tmp_path: Path) -> None:
+    """P2-R25: the hold is timed by the lost attempt's end in the ledger, never by memory: a
+    controller restarted inside it keeps the fence, and its check accepts the late result."""
+    s, clock, _ = started(tmp_path)
+    a = s.claim(WID, W1, wait_s=0)["item"]
+    s.tick(WID, clock(), [view(W1, gone=True)])
+    clock.advance(VERIFY_GRACE_S / 2)
+    s2 = WorkloadService(tmp_path, now=clock)
+    s2.load_all()
+    assert s2.tick(WID, clock(), []).clear_fences == [] and it(s2, "g1/p0")["fenced"]
+    sums = commit(tmp_path, a, {"r.txt": b"late"})
+    clock.advance(VERIFY_GRACE_S / 2)
+    assert s2.tick(WID, clock(), []).clear_fences == ["g1/p0"]
+    got = it(s2, "g1/p0")
+    assert got["state"] == "succeeded" and got["accepted_attempt"] == 1 and not got["fenced"]
+    assert got["history"][0]["result_sha256"] == result_digest(sums)
 
 # -- I2: an accepted item's checkpoint is removed -------------------------------------------
 

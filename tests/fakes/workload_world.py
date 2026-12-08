@@ -37,7 +37,12 @@ loss (:meth:`ProcessKube.kill_worker`) leaves no segment record, and at 120 s th
 job -- and so its item's fence, and its group -- would wait two minutes of a world whose lease is
 three seconds. A normal exit is never judged by it: the reaper writes the record *before* the
 Job's phase says the pod ended. The controller's ``release_poll_s`` is 0.05 s (an instance
-setting), so a release confirms as soon as the process is gone. Constants are process-global:
+setting), so a release confirms as soon as the process is gone. ``claim_wait_s`` overrides the
+scaled ``CLAIM_WAIT_MAX_S``: the SDK's own claim wait is not scaled (30 s), so with the scaled
+cap every empty claim answer looks early to it and an idle worker sleeps up to 1 s between
+long-polls -- which never happens on a real cluster, where the two are equal. A world whose
+idle workers must see a stop as promptly as real ones (the acceptance test) passes the
+production 30 s. Constants are process-global:
 **one world at a time** -- building a second while one is live raises, so a leaked or nested
 world fails loudly instead of leaving the constants scaled.
 
@@ -117,7 +122,8 @@ _scaled_by: list[str] = []
 _scaled_lock = threading.Lock()
 
 
-def _scale(lease_ttl_s: float, record_grace_s: float | None) -> dict[tuple[ModuleType, str], Any]:
+def _scale(lease_ttl_s: float, record_grace_s: float | None,
+           claim_wait_s: float | None = None) -> dict[tuple[ModuleType, str], Any]:
     """Set every scaled constant; return what was there before (for :func:`_restore`). Raises
     while another world holds them: the constants are process-global."""
     if not lease_ttl_s > 0:
@@ -136,6 +142,8 @@ def _scale(lease_ttl_s: float, record_grace_s: float | None) -> dict[tuple[Modul
             setattr(mod, name, value * factor)
         if record_grace_s is not None:
             controller_mod.RECORD_GRACE_S = record_grace_s
+        if claim_wait_s is not None:
+            service.CLAIM_WAIT_MAX_S = claim_wait_s
     except BaseException:
         _restore(saved)  # and the guard with it: a half-scaled world is no world
         raise
@@ -545,12 +553,12 @@ class WorkloadWorld:
     """The controller pod and its cluster, in this process (see the module docstring)."""
 
     def __init__(self, root: Path, *, lease_ttl_s: float = 7.5, tick_s: float = 0.5,
-                 record_grace_s: float | None = None,
+                 record_grace_s: float | None = None, claim_wait_s: float | None = None,
                  worker_env: Mapping[str, str] | None = None,
                  entrypoint: Path = FIXTURE) -> None:
         self.root = root
         self.tick_s = tick_s
-        self._saved = _scale(lease_ttl_s, record_grace_s)
+        self._saved = _scale(lease_ttl_s, record_grace_s, claim_wait_s)
         try:
             self.kube = ProcessKube(
                 root, worker_env=worker_env, entrypoint=entrypoint,

@@ -36,6 +36,7 @@ from lab.openshift.state import JobExists, VolumeStore
 from lab.openshift.workload.decide import (
     CANCEL_RUNNING_AFTER_S,
     LEASE_TTL_S,
+    VERIFY_GRACE_S,
     WorkerView,
     WorkloadDecision,
 )
@@ -284,9 +285,11 @@ def test_lost_worker_lease_expires_and_group_freed_after_release(tmp_path: Path)
     del r.w.kube.delete_errors[name]
     r.tick(T0 + timedelta(seconds=PAST_TTL + 60))  # the release is confirmed: the worker job is gone
     assert r.w.store.record(w1).active_job is None and r.workers() == [w1]
-    r.tick(T0 + timedelta(seconds=PAST_TTL + 90))  # the pass sees it gone: the fence clears
+    r.tick(T0 + timedelta(seconds=PAST_TTL + 90))  # the pass sees it gone ...
+    assert r.item("g1/p0")["fenced"]  # ... P2-R25: the fence holds the verify grace from the loss
+    r.tick(T0 + timedelta(seconds=PAST_TTL + VERIFY_GRACE_S))  # then the fence clears
     assert not r.item("g1/p0")["fenced"]
-    s = r.tick(T0 + timedelta(seconds=PAST_TTL + 120))
+    s = r.tick(T0 + timedelta(seconds=PAST_TTL + VERIFY_GRACE_S + 30))
     [w2] = set(r.workers()) - {w1}
     assert s.started == [w2]
     again = r.svc.claim(WID, w2, wait_s=0)["item"]
@@ -971,7 +974,9 @@ def test_a_gone_workers_lease_expires_at_the_next_tick_not_after_the_ttl(
     r.tick(T0 + timedelta(seconds=60))  # far inside the 300 s lease
     it = r.item("g1/p0")
     assert it["history"][0]["outcome"] == "lost" and it["state"] == "queued"
-    r.tick(T0 + timedelta(seconds=90))  # the worker is gone: its fence clears
+    r.tick(T0 + timedelta(seconds=90))  # the worker is gone, but the loss is 30 s old ...
+    assert r.item("g1/p0")["fenced"]  # ... P2-R25: the fence holds the verify grace
+    r.tick(T0 + timedelta(seconds=60 + VERIFY_GRACE_S))  # then it clears
     assert not r.item("g1/p0")["fenced"]
 
 
@@ -986,7 +991,7 @@ def test_a_gone_workers_lease_expires_at_the_first_tick_after_a_restart(
     it = item_of(new.svc, "g1/p0")
     assert it["history"][0]["outcome"] == "lost" and it["state"] == "queued", it
     assert any(v.job_id == w1 and v.gone for v in new.views[0])
-    new.tick(at + timedelta(seconds=30))
+    new.tick(at + timedelta(seconds=VERIFY_GRACE_S))  # P2-R25: the fence held the grace
     assert not item_of(new.svc, "g1/p0")["fenced"]
 
 

@@ -39,10 +39,11 @@ Every check is recorded before any is asserted, so a failing run still writes
 printed); ``LAB_ACCEPTANCE_OUT=<dir>`` also copies both there.
 
 **Timing is scaled.** The world's lease is LEASE_TTL_S (production: 120 s), and its record grace,
-heartbeat and claim long-poll scale with it, so recovery times here are the world's; the live
-runner measures a real cluster's. The full size runs in the default suite (about 20 s on the
-developer machine, against the 10 minutes that would have made it opt-in); ``-m acceptance``
-selects it alone.
+heartbeat and verification grace scale with it, so recovery times here are the world's; the live
+runner measures a real cluster's. The claim long-poll does not (CLAIM_WAIT_S): idle workers
+long-poll as on a cluster, so a finished workload's stop reaches them at once. The full size
+runs in the default suite (about 20 s on the developer machine, against the 10 minutes that
+would have made it opt-in); ``-m acceptance`` selects it alone.
 """
 
 from __future__ import annotations
@@ -94,6 +95,12 @@ ITEM_SLEEP_S = "0.002"
 LEASE_TTL_S = 10.0
 PRODUCTION_LEASE_TTL_S = 120.0
 TICK_S = 0.5
+#: The controller's claim long-poll, NOT scaled: the SDK's own claim wait is 30 s, so at the
+#: scaled 1 s every empty answer looked early to it and an idle worker slept up to 1 s between
+#: long-polls (never so on a cluster). P2-R25's fence hold leaves workers idle for seconds at
+#: the end of the run, and a sleeping one could miss the finished workload's stop answer until
+#: the controller's next tick stopped it (SIGTERM) -- a harness artifact, not a fault.
+CLAIM_WAIT_S = 30.0
 NEW_GROUPS, P2_GROUPS, FINAL_GROUPS = 100, 200, 10
 FAULTS = {"p3m": ("g0300", {"k": 3, "fault": "die_mid"}),
           "p3c": ("g0301", {"k": 3, "fault": "die_after_commit"})}
@@ -972,6 +979,7 @@ def world(tmp_path: Path) -> Iterator[WorkloadWorld]:
     """A started world, stopped -- every worker killed and reaped, the constants restored --
     however the test ends."""
     w = WorkloadWorld(tmp_path / "lab-data", lease_ttl_s=LEASE_TTL_S, tick_s=TICK_S,
+                      claim_wait_s=CLAIM_WAIT_S,
                       worker_env={"LAB_FIXTURE_ITEM_SLEEP_S": ITEM_SLEEP_S})
     try:
         w.start()
