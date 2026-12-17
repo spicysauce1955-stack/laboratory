@@ -10,6 +10,16 @@ module never needs ``vastai-sdk``. Three rules shape it:
   error text passes through ``lab.redact`` and has query strings stripped. Instance rows are
   projected onto a whitelist (raw rows carry ``onstart`` and ``extra_env``).
 * **Politeness:** at least ``min_interval_s`` (monotonic) between any two SDK calls.
+
+Two more, for the loop's money rules:
+
+* **A listing is whole or it is an error** (:class:`VastListingError`). A page cap reached, a
+  page token seen twice (the API ignores a page parameter it does not know and serves page one
+  again) or a page that is not a list of rows raises: a partial listing would read as "these
+  rentals are gone", which is how live machines get forgotten.
+* **A rent is a refusal only when Vast said so** (:attr:`RentResult.refused`). An exception
+  without a 4xx answer, a timeout, an unreadable reply or "created but no id" may have created a
+  rental that bills; the loop keeps such a slice committed until its label sweep finds it.
 """
 
 from __future__ import annotations
@@ -27,6 +37,16 @@ from lab.redact import redact
 
 _URL_QUERY = re.compile(r"(https?://[^\s?'\"]+)\?[^\s'\"]*")
 _MAX_PAGES = 200
+#: Rows per page of the v1 listing (the API's own maximum).
+_PAGE_LIMIT = 25
+#: Default ceiling on an offer's bandwidth prices, $/GB each way (ruling R21b). Bandwidth is
+#: billed by Vast on top of ``dph_total`` and is **not** in a fleet's ``spent_usd``, so offers
+#: that could make it matter are not rented.
+MAX_INET_COST_PER_GB = 0.02
+
+
+class VastListingError(RuntimeError):
+    """The account's rentals could not be read whole. Never a partial list."""
 
 # Fields of an instance row we keep. Never ``onstart``/``extra_env``/``jupyter_token``.
 INSTANCE_FIELDS = (
@@ -70,6 +90,7 @@ class Offer:
     inet_down_cost_per_gb: float | None
     geolocation: str | None
     dlperf: float | None
+    inet_up_cost_per_gb: float | None = None
 
     @classmethod
     def from_vast(cls, d: Any) -> Offer | None:
@@ -103,13 +124,19 @@ class Offer:
             inet_down_cost_per_gb=_num(d.get("inet_down_cost")),
             geolocation=geo if isinstance(geo, str) else None,
             dlperf=_num(d.get("dlperf")),
+            inet_up_cost_per_gb=_num(d.get("inet_up_cost")),
         )
 
 
 @dataclass(frozen=True)
 class RentResult:
+    """``instance_id`` when Vast created one. Without it, ``refused`` says Vast definitively
+    created nothing (an error reply, or an HTTP 4xx answer to the one request sent); otherwise
+    the outcome is unknown and a rental may exist and bill."""
+
     instance_id: int | None
     error: str | None
+    refused: bool = False
 
 
 def fleet_label(run_id: str, index: int, *, project: str | None = None) -> str:
@@ -124,6 +151,20 @@ def run_label_re(run_id: str, project: str | None) -> re.Pattern[str]:
 
 def _norm_gpu(name: str) -> str:
     return re.sub(r"[\s_]+", "_", name.strip().lower())
+
+
+def vast_gpu_name(name: str) -> str:
+    """A GPU model as Vast's ``gpu_name`` spells it: ``RTX_4090``, ``RTX_4090:1`` and the
+    sky-catalog ``RTX4090`` all become ``RTX 4090`` (underscores are spaces, a ``:count`` is
+    dropped, and an ``RTX``/``GTX`` prefix is split from its number)."""
+    base = name.split(":", 1)[0].strip()
+    base = re.sub(r"[\s_]+", " ", base)
+    return re.sub(r"^([RG]TX)(\d)", r"\1 \2", base, flags=re.IGNORECASE)
+
+
+def _http_status(e: BaseException) -> int | None:
+    status = getattr(getattr(e, "response", None), "status_code", None)
+    return status if isinstance(status, int) else None
 
 
 def _safe_text(text: object) -> str:
@@ -170,20 +211,24 @@ class VastFleet:
         gpu_names: list[str] | None,
         disk_gb: int,
         min_reliability: float = 0.95,
-        max_inet_cost_per_gb: float = 0.02,
+        max_inet_up_cost_per_gb: float = MAX_INET_COST_PER_GB,
+        max_inet_down_cost_per_gb: float = MAX_INET_COST_PER_GB,
         limit: int = 300,
         dead: DeadHostMemo | None = None,
         min_cuda: float | None = None,
     ) -> list[Offer]:
         """Rentable single-node offers, cheapest first. Filters are applied locally as well as in
-        the query, so a feed that ignores part of the query cannot widen the result."""
+        the query, so a feed that ignores part of the query cannot widen the result. Bandwidth
+        ($/GB up and down) is capped by default: it is billed outside ``dph_total``, and so
+        outside the fleet's ``spent_usd``. An offer that does not state a price passes."""
         parts = [
             "num_gpus=1",
             f"reliability>={min_reliability}",
             "rentable=true",
             "rented=false",
             f"disk_space>={disk_gb}",
-            f"inet_down_cost<={max_inet_cost_per_gb}",
+            f"inet_up_cost<={max_inet_up_cost_per_gb}",
+            f"inet_down_cost<={max_inet_down_cost_per_gb}",
         ]
         if min_cuda is not None:
             parts.append(f"cuda_vers>={min_cuda}")
@@ -203,7 +248,10 @@ class VastFleet:
                 continue
             if o.disk_gb is not None and o.disk_gb < disk_gb:
                 continue
-            if o.inet_down_cost_per_gb is not None and o.inet_down_cost_per_gb > max_inet_cost_per_gb:
+            down, up = o.inet_down_cost_per_gb, o.inet_up_cost_per_gb
+            if down is not None and down > max_inet_down_cost_per_gb:
+                continue
+            if up is not None and up > max_inet_up_cost_per_gb:
                 continue
             if min_cuda is not None and (o.cuda_max_good is None or o.cuda_max_good < min_cuda):
                 continue
@@ -237,13 +285,17 @@ class VastFleet:
                 cancel_unavail=True,
             )
         except Exception as e:  # noqa: BLE001 — any SDK/HTTP failure is a failed rent
-            return RentResult(None, _safe_text(e))
+            # Only an HTTP 4xx is Vast's own answer that it created nothing (the loop's client
+            # sends each request once, so it answers *our* request). A timeout, a dropped
+            # connection or a 5xx may have created a rental whose reply was lost.
+            status = _http_status(e)
+            return RentResult(None, _safe_text(e), refused=status is not None and status < 500)
         if not isinstance(resp, dict):
             return RentResult(None, "create_instance returned an unreadable response")
         if resp.get("success") is not True:
             # Only the error fields: the whole dict may carry instance_api_key.
             detail = resp.get("msg") or resp.get("error") or "create_instance did not succeed"
-            return RentResult(None, _safe_text(detail))
+            return RentResult(None, _safe_text(detail), refused=resp.get("success") is False)
         try:
             return RentResult(int(resp["new_contract"]), None)
         except (KeyError, TypeError, ValueError):
@@ -269,6 +321,11 @@ class VastFleet:
 
     # -- listing ------------------------------------------------------------------------------
     def _all_instances(self) -> list[dict[str, Any]]:
+        """Every rental on the account, or :class:`VastListingError` — never part of them.
+
+        The v1 listing pages with ``after_token`` (the parameter vastai-sdk's own CLI sends; an
+        unknown one is ignored and page one is served again, which the repeated-token check
+        turns into an error rather than a silently short listing)."""
         client = self._get_client()
         rows: list[Any] = []
         if hasattr(client, "show_instances_v1"):
@@ -277,27 +334,48 @@ class VastFleet:
             for _ in range(_MAX_PAGES):
                 params: dict[str, Any] = {
                     "order_by": json.dumps([{"col": "id", "dir": "asc"}]),
-                    "limit": 25,
+                    "limit": _PAGE_LIMIT,
                 }
                 if token:
-                    params["next_token"] = token
+                    params["after_token"] = token
                 page = self._call("show_instances_v1", params)
                 if isinstance(page, dict):
-                    rows.extend(page.get("instances") or [])
-                    nxt = page.get("next_token")
+                    chunk, nxt = page.get("instances"), page.get("next_token")
+                elif isinstance(page, list):
+                    chunk, nxt = page, None
                 else:
-                    rows.extend(page or [])
-                    nxt = None
-                if not nxt or str(nxt) in seen:
+                    raise VastListingError(
+                        f"the instance listing returned a {type(page).__name__}, not a page"
+                    )
+                if not isinstance(chunk, list):
+                    raise VastListingError("an instance listing page carries no list of rows")
+                rows.extend(chunk)
+                if not nxt:
                     break
+                if str(nxt) in seen:
+                    raise VastListingError(
+                        "the instance listing repeated a page token: it cannot be read whole"
+                    )
                 seen.add(str(nxt))
                 token = str(nxt)
+            else:
+                raise VastListingError(
+                    f"the instance listing did not end within {_MAX_PAGES} pages"
+                )
         else:
             page = self._call("show_instances")
-            rows = list(page or [])
-        return [r for r in rows if isinstance(r, dict)]
+            if not isinstance(page, list):
+                raise VastListingError(
+                    f"the instance listing returned a {type(page).__name__}, not a list"
+                )
+            rows = list(page)
+        if not all(isinstance(r, dict) for r in rows):
+            raise VastListingError("a listed instance is not a readable row")
+        return rows
 
     def instances_for_run(self, run_id: str, project: str) -> list[dict[str, Any]]:
+        """This run's rentals (the anchored label match), projected onto
+        :data:`INSTANCE_FIELDS`. Raises when the account cannot be listed whole."""
         pat = run_label_re(run_id, project)
         out: list[dict[str, Any]] = []
         for r in self._all_instances():

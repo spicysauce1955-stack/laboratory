@@ -836,6 +836,46 @@ MCP: `workload_create`, `_append`, `_status`, `_items`, `_manifest`, `_results`,
 - Commands that change a workload refuse a controller older than this lab (or of another major
   version): re-run `lab openshift setup`. Reads never check.
 
+## 7c. Vast fleets (`lab sweep --embarrassingly-parallel`)
+
+For many independent tasks (grid x seeds, hundreds to thousands) on a few rented GPUs, under one
+hard budget. The whole sweep is **one run id**. A detached loop on this machine rents Vast boxes
+directly, hands each box one task at a time through R2, checks every result and destroys
+everything at the end. Needs the `fleet` extra, a Vast key and R2: `uv run lab doctor --cloud fleet`.
+Full guide:
+[Vast fleets](https://github.com/spicysauce1955-stack/laboratory/blob/main/docs/guides/vast-fleet.md).
+
+```bash
+uv run lab sweep -c "python experiments/capacity.py" --grid alpha=0.5,1.0 --seeds 0-199 \
+  --embarrassingly-parallel --accelerators RTX4090 --machines 4 --budget 12 --timeout 30m \
+  --verifier checks/capacity.py:check --yes
+uv run lab wait <run_id>            # then: lab fetch <run_id>  -> runs/<run_id>/tasks/<task_id>/
+```
+
+- **`--budget` is required and hard.** At the cap every machine is destroyed and the run ends
+  `failed` / `budget exhausted: k/n tasks verified (…)`. `succeeded` means **every** task verified.
+  Without a terminal, `--yes` (MCP: `yes=True`) is required, or it exits 4 and rents nothing.
+- **Bandwidth is not in `spent_usd`** (nor in the budget): Vast bills it per GB, and the lab only
+  rents offers at ≤ $0.02/GB up and down. Keep bundles and task outputs small.
+- Fixed mode: `--accelerators <one model>` + `--machines N`. `--optimize --max-machines N` lets
+  the loop rent and release live. `--timeout` is **per task**, `--disk-size` **per machine**.
+  `RTX4090`/`RTX_4090` reach Vast as `RTX 4090`; other models need Vast's own spelling. A name
+  Vast doesn't know matches no offer, and the run then waits at $0 (decision log: `no rentable
+  offer`) until you `lab cancel` it.
+- A task runs as `uv run --frozen --no-default-groups --project <--uv-project> <command>
+  <key=value…>` with the seed in `LAB_SEED`. **Don't prefix the command with `uv run`**,
+  `uv.lock` must be current, and dependency groups are not installed.
+- Every result is checked by sha256 and, with `--verifier file.py:func` (stdlib-only,
+  `func(result_dir) -> bool`, runs **here**), by your check. A wrong result destroys and strikes
+  the box, and the task is retried elsewhere (≤ 3 attempts).
+- Watch: `lab status`/`lab wait` (teardown exit codes as usual: 3 failed, 6 unknown), `lab list`
+  (spend = `manifest.fleet.spent_usd`), and `lab logs <run_id>` (the decision log: every rent,
+  assign, extend, release and destroy with its reason). `lab cancel` stops it at the next tick
+  (≤ 30 s) and ends it `cancelled`.
+- **Keep this machine awake.** The loop lives here. If it stops heartbeating (sleep, lost network,
+  crash), each box deletes itself within ~10 min (dead-man): money is safe, but the work stops.
+  A loop that died ends `failed` / `fleet loop died` at the next `lab status`/`lab wait`.
+
 ## 8. Reproducibility & manifests
 
 Every job writes `runs/<job_id>/manifest.json` (schema: `lab.models.JobManifest`)
