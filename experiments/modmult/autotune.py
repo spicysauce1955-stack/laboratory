@@ -133,7 +133,8 @@ def choose(k: Any, buf: Any, batch: int) -> dict[str, Any]:
     )
     summary = ", ".join(f"{r['tpi']}x{r['block']}:{r['modmults_per_s']:.3g}" for r in rows)
     print(
-        f"[modmult] autotune {k.cache_tag or 'gpu-own'} {k.device_name} sm_{k.cc} batch={batch} in {result['tune_s']}s "
+        f"[modmult] autotune {k.cache_tag or 'gpu-own'} {k.device_name} sm_{k.cc} batch={batch} "
+        f"in {result['tune_s']}s "
         f"-> tpi={result['tpi']} block={result['block']} (tpi x block: modmults/s) {summary}",
         file=sys.stderr,
     )

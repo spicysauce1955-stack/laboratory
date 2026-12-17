@@ -7,8 +7,9 @@ Own uv project (does not depend on `laboratory`).
         python experiments/modmult/modmult.py work=400 batch=8 backend=cpu
 
 Keys: `work` (total modmults, multiple of `batch`, and >= `batch`), `batch` (chains, default 1024), `bits`,
-`modulus_seed`, `backend=auto|cpu|gpu-own|gpu-cgbn` (`auto` = `gpu-own` when a CUDA device is
-usable and `bits <= 2048`, else `cpu`).
+`modulus_seed`, `backend=auto|cpu|gpu-own|gpu-cgbn`. `auto` = `gpu-cgbn` when a CUDA device is
+usable, `bits <= 2048` and its cubin can be built (nvcc found or fetched, `g++` present), else
+`gpu-own` on a GPU, else `cpu` -- gpu-cgbn won the kernel race on all four cards raced (see below).
 Outputs: `result.json`, `verification.json`, `metrics.jsonl`, `effective_config.json`, and for
 the GPU backends also `gpu.json` (device, arch, compiler, tuning table, kernel-only rate).
 `verify.py:check(dir)` is stdlib-only. Derivation is in `derive.py` (shared).
@@ -48,13 +49,15 @@ conversion runs at TPI=32 only: upstream never implemented the distributed-limb 
 `bn2mont` needs when a thread holds more limbs than the group has threads (TPI=4 at 2048 bits).
 
 It is built with **nvcc** (`gpu_cgbn/build.py`) into a cubin for the device's own `sm_XY`, cached
-in `~/.cache/lab-modmult/cgbn/` (key: kernel + headers + nvcc version + flags, ~1 s to build),
+in `<cache>/cgbn/` (`<cache>` = `$MODMULT_CACHE_DIR` or `~/.cache/lab-modmult`; key: kernel +
+headers + nvcc version + flags, ~1 s to build),
 and loaded with `cupy.RawModule(path=...)`, so buffers, launches and timing are CuPy's as for
 gpu-own. nvcc is the first of `$MODMULT_NVCC`, `nvcc` on `PATH`, `$CUDA_HOME/bin/nvcc`,
 `/usr/local/cuda/bin/nvcc` that can target the card; failing that, NVIDIA's redistributable
-`cuda_nvcc` 12.9.86 archive is downloaded once (81 MB, SHA-256 pinned, ~12 s;
-`MODMULT_NVCC_FETCH=0` forbids it). The `nvidia-cuda-nvcc-cu12` pip wheel cannot do this: it
-ships `ptxas` and libnvvm but no `nvcc`/`cicc`/`cudafe++`. nvcc preprocesses with the host
+`cuda_nvcc` 12.9.86 archive is downloaded once into `~/.cache/lab-modmult/` (81 MB, SHA-256
+pinned, ~12 s; `MODMULT_NVCC_HOME` moves it, `MODMULT_NVCC_FETCH=0` forbids it). The
+`nvidia-cuda-nvcc-cu12` pip wheel cannot do this: it ships `ptxas` and libnvvm but no
+`nvcc`/`cicc`/`cudafe++`. nvcc preprocesses with the host
 compiler even for `-cubin`, so `g++` must be installed.
 
 ## Kernel race
@@ -64,4 +67,10 @@ current card -- 3 x 60 s each at batch 65536, then 3 x 20 s each at batch 4096 -
 self-checked and `verify.check`ed, and the two kernels' calibration results compared chain by
 chain. It prints one JSON document (also `$LAB_RUN_DIR/race.json`): device, cc, SMs, driver,
 compilers, per-run kernel-only and end-to-end modmults/s, the autotuned config, and $ per 10^12
-modmults when `hourly_usd=` is given. Results: `research/18-vast-fleet/kernel-race.md`.
+modmults when `hourly_usd=` is given. For a card SkyPilot's Vast catalog does not carry (no
+Turing at all), `vast_direct_race.py` rents one Vast GPU directly and runs the same payload; it is
+an operator tool that imports `laboratory`, not part of this project, and it is **paid**.
+Results: `research/18-vast-fleet/kernel-race.md` -- gpu-cgbn
+won on T4 (sm_75), RTX 3090 (sm_86), RTX 4090 (sm_89) and RTX 5090 (sm_120) at both batches, so
+`auto` picks it; gpu-own stays as the explicit backend and as `auto`'s fallback when nvcc or `g++`
+is unavailable.

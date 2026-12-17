@@ -2,11 +2,11 @@
 
 A task runs ``batch`` independent chains, each ``x = work // batch`` sequential steps of
 ``r = r * a % m``. Parameters (``key=value`` argv): work, batch=1024, bits=2048, modulus_seed=0,
-backend=auto|cpu|gpu-own|gpu-cgbn (auto = gpu-own when a CUDA device is usable and bits <= 2048,
-else cpu). Env: LAB_SEED, LAB_RUN_DIR. Outputs in $LAB_RUN_DIR: result.json, verification.json,
-metrics.jsonl (cumulative ``modmults``, ``modmults_per_s``), effective_config.json, and for GPU
-backends gpu.json (device, arch, tuning table, kernel-only rate). Exit non-zero if the self-check
-fails. No dependency on ``lab``.
+backend=auto|cpu|gpu-own|gpu-cgbn (auto = gpu-cgbn when a CUDA device is usable, bits <= 2048 and
+its cubin can be built, else gpu-own on a GPU, else cpu). Env: LAB_SEED, LAB_RUN_DIR. Outputs in
+$LAB_RUN_DIR: result.json, verification.json, metrics.jsonl (cumulative ``modmults``,
+``modmults_per_s``), effective_config.json, and for GPU backends gpu.json (device, arch, tuning
+table, kernel-only rate). Exit non-zero if the self-check fails. No dependency on ``lab``.
 """
 
 from __future__ import annotations
@@ -97,13 +97,25 @@ def run_chains_cpu(
 
 
 def resolve_backend(backend: str, bits: int) -> str:
-    """``auto`` -> ``gpu-own`` when a CUDA device is usable (and bits fit its 2048-bit limbs)."""
+    """``auto`` -> the GPU kernel that won the race when a CUDA device is usable (and bits fit
+    the 2048-bit limbs), else ``cpu``.
+
+    The race (research/18-vast-fleet/kernel-race.md, 2026-12-17) had one winner on every card:
+    gpu-cgbn beat gpu-own on Turing, Ampere, Ada and Blackwell at batch 65536 and 4096. So auto
+    takes gpu-cgbn whenever its cubin can be built (nvcc found or fetched, a host g++), and falls
+    back to gpu-own -- which needs neither -- when it cannot.
+    """
     if backend != "auto":
         return backend
     if bits <= 2048:
         import gpu_own
 
         if gpu_own.gpu_available():
+            import gpu_cgbn
+
+            if gpu_cgbn.usable():
+                return "gpu-cgbn"
+            print("[modmult] auto: gpu-cgbn unavailable here, using gpu-own", file=sys.stderr)
             return "gpu-own"
     return "cpu"
 

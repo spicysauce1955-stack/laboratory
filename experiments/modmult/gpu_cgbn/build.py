@@ -3,12 +3,16 @@
 * **nvcc:** the first of ``$MODMULT_NVCC``, ``nvcc`` on ``PATH``, ``$CUDA_HOME/bin/nvcc``,
   ``/usr/local/cuda/bin/nvcc`` that lists the target architecture (``nvcc --list-gpu-arch``); if
   none does, NVIDIA's own redistributable ``cuda_nvcc`` archive at a pinned version and SHA-256
-  (``NVCC_REDIST``, ~81 MB) is downloaded once into ``<cache>/cuda_nvcc-<version>/`` (set
-  ``MODMULT_NVCC_FETCH=0`` to forbid that). The ``nvidia-cuda-nvcc-cu12`` *pip wheel* is no
-  substitute: it ships ``ptxas`` and libnvvm but no ``nvcc``/``cicc``/``cudafe++``.
+  (``NVCC_REDIST``, ~81 MB) is downloaded once into ``<nvcc home>/cuda_nvcc-<version>/`` (set
+  ``MODMULT_NVCC_FETCH=0`` to forbid that). ``<nvcc home>`` is ``$MODMULT_NVCC_HOME`` or
+  ``~/.cache/lab-modmult``, deliberately *not* ``$MODMULT_CACHE_DIR``: pointing the tune/cubin
+  cache somewhere fresh (as tests do) must not cost another 81 MB download. The
+  ``nvidia-cuda-nvcc-cu12`` *pip wheel* is no substitute: it ships ``ptxas`` and libnvvm but no
+  ``nvcc``/``cicc``/``cudafe++``.
 * nvcc preprocesses with the host compiler even for ``-cubin``, so ``g++``/``gcc`` must exist.
 * Headers: the redistributable nvcc has no ``cuda_runtime.h``/``cuda.h``; they come from the
-  ``nvidia-cuda-runtime-cu12`` wheel (already a dependency for gpu-own). A toolkit nvcc uses its own.
+  ``nvidia-cuda-runtime-cu12`` wheel (already a dependency for gpu-own). A toolkit nvcc uses its
+  own.
 * **Cache:** ``<cache>/cgbn/chain-<key>-sm_<cc>.cubin`` where ``<key>`` hashes the kernel source,
   every vendored CGBN header, the nvcc version and the flags. ``<cache>`` is ``$MODMULT_CACHE_DIR``
   or ``~/.cache/lab-modmult`` (shared with the gpu-own autotune cache).
@@ -63,6 +67,11 @@ def cache_dir() -> Path:
     return Path(env) if env else Path.home() / ".cache" / "lab-modmult"
 
 
+def nvcc_home() -> Path:
+    env = os.environ.get("MODMULT_NVCC_HOME")
+    return Path(env) if env else Path.home() / ".cache" / "lab-modmult"
+
+
 def _log(msg: str) -> None:
     print(f"[modmult] {msg}", file=sys.stderr)
 
@@ -100,14 +109,14 @@ def _candidates() -> list[tuple[Path, str]]:
     if home:
         out.append((Path(home) / "bin" / "nvcc", "CUDA_HOME"))
     out.append((SYSTEM_NVCC, "/usr/local/cuda"))
-    fetched = cache_dir() / f"cuda_nvcc-{NVCC_REDIST['version']}" / "bin" / "nvcc"
+    fetched = nvcc_home() / f"cuda_nvcc-{NVCC_REDIST['version']}" / "bin" / "nvcc"
     out.append((fetched, "fetched"))
     return out
 
 
 def fetch_nvcc() -> Path:
     """Download + verify + unpack NVIDIA's pinned redistributable nvcc; return its bin/nvcc."""
-    dest = cache_dir() / f"cuda_nvcc-{NVCC_REDIST['version']}"
+    dest = nvcc_home() / f"cuda_nvcc-{NVCC_REDIST['version']}"
     nvcc = dest / "bin" / "nvcc"
     if nvcc.exists():
         return nvcc

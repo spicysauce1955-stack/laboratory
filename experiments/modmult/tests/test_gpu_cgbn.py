@@ -94,12 +94,32 @@ def test_find_nvcc_picks_one_that_targets_the_arch(
     monkeypatch.setenv("PATH", str(tmp_path / "empty"))
     monkeypatch.delenv("CUDA_HOME", raising=False)
     monkeypatch.delenv("CUDA_PATH", raising=False)
-    monkeypatch.setenv("MODMULT_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.setenv("MODMULT_NVCC_HOME", str(tmp_path / "home"))
     monkeypatch.setattr(build, "SYSTEM_NVCC", tmp_path / "none" / "nvcc")
     got = build.find_nvcc("86", fetch=False)
     assert (got.path, got.version, got.origin) == (fake, "12.4.131", "MODMULT_NVCC")
     with pytest.raises(build.BuildError, match="sm_120"):  # 12.4 cannot target Blackwell
         build.find_nvcc("120", fetch=False)
+
+
+@pytest.mark.parametrize(
+    ("gpu", "cgbn", "bits", "want"),
+    [
+        (True, True, 2048, "gpu-cgbn"),  # the race winner on every card raced
+        (True, False, 2048, "gpu-own"),  # no nvcc / no g++: the nvrtc kernel still runs
+        (False, False, 2048, "cpu"),
+        (True, True, 2049, "cpu"),  # past the 2048-bit limbs
+    ],
+)
+def test_auto_prefers_cgbn_and_falls_back(
+    gpu: bool, cgbn: bool, bits: int, want: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import modmult
+
+    monkeypatch.setattr(gpu_own, "gpu_available", lambda: gpu)
+    monkeypatch.setattr(gpu_cgbn, "usable", lambda: cgbn)
+    assert modmult.resolve_backend("auto", bits) == want
+    assert modmult.resolve_backend("gpu-own", bits) == "gpu-own"  # explicit is never rewritten
 
 
 def test_source_key_depends_on_nvcc_version() -> None:

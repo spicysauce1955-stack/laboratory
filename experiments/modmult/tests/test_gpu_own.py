@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 import autotune
+import gpu_cgbn
 import gpu_own
 from derive import derive_chain_starts, derive_modulus_and_multiplier
 
@@ -178,13 +179,15 @@ def test_entrypoint_gpu_own_and_auto(tmp_path: Path) -> None:
             check=True, env={**env, "LAB_RUN_DIR": str(out)}, cwd=HERE,
         )
         res = json.loads((out / "result.json").read_text())
-        assert res["backend"] == "gpu-own" and "gpu-own" in res["device"]
+        want = "gpu-own" if backend == "gpu-own" or not gpu_cgbn.usable() else "gpu-cgbn"
+        assert res["backend"] == want and want in res["device"]
         assert json.loads((out / "verification.json").read_text())["passed"] is True
         m, a = derive_modulus_and_multiplier(0, 2048)
         starts = derive_chain_starts(4, 128, m)
         assert [int(h, 16) for h in res["results_hex"]] == expected(m, a, starts, 32)
         gpu = json.loads((out / "gpu.json").read_text())
         assert gpu["config"]["tpi"] in gpu_own.TPIS and gpu["kernel_modmults_per_s"] > 0
+        assert gpu["compiler"].startswith("nvrtc" if want == "gpu-own" else "nvcc")
         rows = [json.loads(s) for s in (out / "metrics.jsonl").read_text().splitlines()]
         mm = [r["value"] for r in rows if r["name"] == "modmults"]
         assert mm == sorted(mm) and mm[-1] == 4096

@@ -217,7 +217,7 @@ def run_chains_gpu(
     if details is not None:
         details.update({
             "device": k.device_name, "cc": k.cc, "arch": k.arch, "sm_count": k.sm_count,
-            "nvrtc": k.nvrtc, "driver": k.driver, "cupy": k.cupy_version,
+            "compiler": k.compiler, "nvrtc": k.nvrtc, "driver": k.driver, "cupy": k.cupy_version,
             "source_hash": k.source_hash, "compile_s": round(k.compile_s, 3),
             "kernels": {str(t): v for t, v in k.kernel_info.items()},
             "config": {"tpi": tpi, "block": block}, "tune": tune,
