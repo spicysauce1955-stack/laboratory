@@ -38,19 +38,19 @@ machine gets a task first, and adds one kind of release.
 
 1. **Opening spread.** With nothing rented yet, it rents one machine of each of
    `explore_models` GPU models (only `--accelerators` models if given), chosen to **span the
-   price range** of the offers:
-   - the cheapest model;
-   - the most expensive model whose first slice fits the per-model share,
-     `explore_frac x budget / (explore_models + 2)`;
-   - the rest, the models nearest to prices evenly spaced between those two (by each model's
-     best offer).
+   price range** of the offers, the best-priced offer of each:
+   - **The cheapest model per hour, always.** It is rented at any budget the run can afford at
+     all. This is the baseline's own choice, so it is a **normal rent**: not exploration, never
+     counted in `explore_usd`. Its reason starts with `baseline`.
+   - The most expensive model whose first slice fits the per-model share,
+     `explore_frac x budget / (explore_models + 2)`.
+   - The rest are the models nearest to prices evenly spaced between those two.
 
-   Each model gets its best-priced offer. The share keeps the spread to at most
-   `explore_models / (explore_models + 2)` of the exploration allowance, which leaves room to
-   explore two more models later. The spread commits at most `budget x (1 - reserve_frac)`. On
-   a small budget few models fit the share. Below about `26 x` the cheapest model's hourly
-   price (with the default slice and boot window), not even that model fits, and the run opens
-   with one machine (rule 7).
+   The members other than the cheapest are exploration. They use at most
+   `(explore_models - 1) / (explore_models + 2)` of the exploration allowance, which leaves
+   room for two more models, and they commit at most `budget x (1 - reserve_frac)`. On a small
+   budget few or none of them fit the share, roughly below `26 x` a model's hourly price with
+   the default slice and boot window. The run then opens with the cheapest model alone.
 2. **Rent by the binding constraint.** Offers of measured models are rented only while all of
    these hold:
    - the projected total **with** the offer (its boot included, rule 3) is at most
@@ -68,17 +68,20 @@ machine gets a task first, and adds one kind of release.
    - If the **slots** run out first with headroom left (`--max-machines`, or no more tasks to
      add machines for), the tick is **cap-bound**: it ranks by predicted speed. One more cheap
      machine cannot be added, so a faster one finishes sooner. Each offer must still fit.
-3. **Dead launches are priced.** An addition's boot is costed at the median boot time x its
-   price, divided by `1 - p_dead`. Here `p_dead` is its model's dead-launch rate in this run:
+3. **Dead launches are priced.** An addition costs its median boot plus `p / (1 - p)` boot
+   windows, at its price. A dead launch bills its whole boot window: the boot allowance plus
+   the destroy lead, 1260 s by default. Here `p` is the model's dead-launch rate in this run:
    `(dead + 2 x 0.42) / (launches + 2)`. `0.42` is the measured Vast rate (240 of 571 launches,
    2026-09). A launch counts as dead if it never sent a ready status within the boot
    allowance. A model whose launches keep dying gets an ever larger boot cost, and stops being
    chosen once that cost no longer fits. At equal rank, the model whose launches live goes
    first.
-4. **Exploration.** One unmeasured model at a time (none in the fleet is unmeasured) is
-   explored, cheapest per hour first. It is rented only while the first slices of all
-   exploration rentals, the spread's included, stay within `explore_frac x budget`, and only if
-   the projection still fits with its whole slice counted as spent.
+4. **Exploration.** One model at a time is explored, cheapest per hour first, and only a model
+   no machine in the fleet runs. A new one starts only when no machine rented to measure a model
+   is still without a rate; the cheapest model's rent is not one of those. It is rented only
+   while the first slices of all exploration rentals, the spread's included, stay within
+   `explore_frac x budget`, and only if the projection still fits with its whole slice counted
+   as spent.
 5. **Release worst value.** When the projected total exceeds the **budget**, machines are dropped
    from the plan worst forward `$/cycle` first, for as long as each drop lowers the projection
    and until it fits. The last machine with a rate is never dropped.
@@ -99,8 +102,9 @@ machine gets a task first, and adds one kind of release.
 7. **Hand-out, fastest first.** Idle machines take pending tasks fastest first. Near the end, the
    slow ones are the ones left without a task, and a machine with no task is released at once.
 8. **Never stalled.** With no working machine and tasks pending, one machine is rented whatever
-   the projection says: the best predicted value, else the cheapest offer. Like a fixed fleet,
-   the run works until the budget itself stops it, rather than waiting at $0.
+   the projection says: the best predicted value, else the cheapest offer (a normal rent, like
+   the cheapest model in the spread). Like a fixed fleet, the run works until the budget itself
+   stops it, rather than waiting at $0.
 
 **The projection.** With `W` cycles left and working machines at prices `p_i` ($/s) and rates
 `r_i`, each machine does its share `W r_i / R` (where `R = sum r_i`) at `p_i / r_i`. So:
@@ -110,7 +114,7 @@ projected total = spent + W x (sum p_i) / R      # the work, at each machine's f
                 + sum p_i x billing tail         # every machine pays its tail when it ends
                 + slice left of machines with no rate yet   # taken as spent, doing no work
                 + lead + tail of machines on their way out
-                + boot of the offer being added  # median boot x its price / (1 - p_dead)
+                + boot of the offer being added  # (median boot + p/(1-p) x boot window) x price
 remaining work time = W / R
 ```
 
@@ -147,11 +151,12 @@ the figures it used in `numbers`. Unknown figures are left out, never written as
 | `limit_usd` | rent | `budget x (1 - reserve_frac)`. |
 | `remaining_cycles` | rent, release | Cycles of tasks not yet verified or failed. |
 | `slice_usd`, `dph`, `committed_usd` | rent | Its slice, price, and what is committed with it. |
-| `boot_usd`, `median_boot_s`, `p_dead` | rent, upgrade | The boot cost added to the projection (already divided by `1 - p_dead`), the boot time it assumes, and the model's dead-launch rate. |
+| `boot_usd`, `median_boot_s`, `p_dead` | rent, upgrade | The boot cost added to the projection (median boot plus `p/(1-p)` boot windows, at its price), the boot time it assumes, and the model's dead-launch rate. |
 | `spread_share_usd`, `spread_cap_usd` | spread rent | The per-model share, and the most the spread may use. |
 | `released_cps`, `candidate_cps`, `speedup`, `candidate_offer_id`, `candidate_dph`, `candidate_task_s`, `work_time_before_s` | upgrade | The swap: the released machine's measured rate, the offer it makes room for, and the work time it was weighed against. |
 | `explore_usd`, `explore_cap_usd` | rent | Exploration spend so far (with this rent) and the allowance. |
 | `usd_per_cycle`, `cps`, `whole_usd_per_cycle` | release | The released machine's forward and realised `$/cycle` and its rate. |
 
 Reasons that start with `opening spread` or name an `unmeasured` model are the exploration
-rents. `fleet_eval` counts them by those words, so a value rent never uses them.
+rents. `fleet_eval` counts them by those words, so a value rent never uses them, and neither do
+the normal rents of the cheapest model (`baseline: ...`, and the never-stalled rent).

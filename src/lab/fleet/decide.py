@@ -61,12 +61,14 @@ from :mod:`lab.fleet.predict`; every Rent and Release carries the figures it use
 (for ``Decision.numbers``), including ``regime_code`` (0 budget-bound, 1 cap-bound). Each
 tick, with work pending and offers readable:
 
-* **Opening spread** (nothing rented yet, R31): ``explore_models`` models spanning the price
-  range of the eligible offers -- the cheapest model, the most expensive one whose first slice
-  fits the per-model share ``explore_frac x budget / (explore_models + 2)``, and the rest
-  nearest to prices evenly spaced between -- the best-priced offer of each. So the spread uses
-  at most ``explore_models / (explore_models + 2)`` of the exploration allowance, leaving room
-  for two more models; it commits no more than ``budget x (1 - reserve_frac)``.
+* **Opening spread** (nothing rented yet, R31/R33): ``explore_models`` models spanning the
+  price range of the eligible offers, the best-priced offer of each. Its floor is the cheapest
+  model per hour, rented at any budget the run can afford (R10) as a *normal* rent -- the
+  baseline's own choice, never exploration. The others are the most expensive model whose
+  first slice fits the per-model share ``explore_frac x budget / (explore_models + 2)`` and the
+  models nearest to prices evenly spaced between; they are exploration, use at most
+  ``(explore_models - 1) / (explore_models + 2)`` of the allowance (room for two more models),
+  and commit no more than ``budget x (1 - reserve_frac)``.
 * **Rent by the binding constraint** (R30): offers of measured models, each only while the
   projected total *with* it (its boot included) stays within ``budget x (1 - reserve_frac)``,
   the remaining work at the planned fleet's rate takes longer than twice the median boot, and
@@ -75,13 +77,15 @@ tick, with work pending and offers readable:
   is **budget-bound** and ranks by $ per cycle (an offer within ``VALUE_TIE_FRAC`` of the best
   that is faster goes first); if the slots run out first with headroom left, it is
   **cap-bound** and ranks by predicted speed.
-* **Dead launches priced** (R32): an addition's boot costs the median boot at its price over
-  ``1 - p_dead`` of its model (this run's dead-launch rate, smoothed toward the measured 0.42);
-  at equal rank the model whose launches live goes first.
-* **Exploration**: one unmeasured model at a time (none in the fleet is unmeasured), cheapest
-  per hour first, only while the first slices of every exploration rental (the spread's
-  included, ``MachineRecord.explore_usd``) stay within ``explore_frac x budget``, and only when
-  the projection with its whole slice still fits.
+* **Dead launches priced** (R32, amended): an addition costs its median boot plus
+  ``p / (1 - p)`` boot windows (allowance + destroy lead: what a dead launch bills) at its
+  price, ``p`` its model's dead-launch rate this run smoothed toward the measured 0.42; at equal
+  rank the model whose launches live goes first.
+* **Exploration**: one model at a time (no machine rented to measure a model is still without
+  a rate; the baseline's is not one), of a model no fleet machine runs, cheapest per hour
+  first, only while the first slices of every exploration rental (the spread's included,
+  ``MachineRecord.explore_usd``) stay within ``explore_frac x budget``, and only when the
+  projection with its whole slice still fits.
 * **Release worst value**: when the projected total exceeds the budget, machines are dropped
   from the plan worst forward $ per cycle first, for as long as each drop lowers the projection
   and until it fits; never the last machine with a rate. An idle one is released now (no task is
@@ -95,8 +99,9 @@ tick, with work pending and offers readable:
 * **Hand-out**: the fastest idle machines take pending tasks first, so the slow ones are the
   ones left without a task (and released) near the end.
 * **Never stalled**: with no working machine and tasks pending, one machine is rented whatever
-  the projection says (best predicted value, else the cheapest offer) -- like a fixed fleet, the
-  run works until the budget itself stops it rather than waiting at $0 forever.
+  the projection says (best predicted value, else the cheapest offer: a normal rent, as R33) --
+  like a fixed fleet, the run works until the budget itself stops it rather than waiting at $0
+  forever.
 """
 
 from __future__ import annotations
@@ -700,6 +705,7 @@ class _Plan:
     boot_s: float
     dead: Mapping[str, DeadRate] = field(default_factory=dict)
     tasks_left: int = 0
+    window_s: float = 0.0  # a dead launch's boot window: allowance + destroy lead
 
     def projection(
         self, spec: FleetSpec, add: Sequence[Member] = (), extra: float = 0.0
@@ -714,9 +720,10 @@ class _Plan:
         return p_dead(self.dead, gpu_name)
 
     def boot_usd(self, o: Offer) -> float:
-        """What adding ``o`` costs before it works: the median boot at its price, over the
-        chance its model's launches come up (R32)."""
-        return o.dph_total * self.boot_s / 3600.0 / (1.0 - self.p_dead(o.gpu_name))
+        """What adding ``o`` costs before it works (R32, amended): its median boot, plus
+        ``p / (1 - p)`` dead launches -- each billing its whole boot window -- at its price."""
+        p = self.p_dead(o.gpu_name)
+        return o.dph_total * (self.boot_s + p / (1.0 - p) * self.window_s) / 3600.0
 
 
 def _held_usd(m: MachineRecord, now: datetime, tail: float) -> float:
@@ -757,7 +764,7 @@ def _plan(
         spent=state.spent_usd(now, billing_tail_s=tail), remaining=sum(t.cycles for t in left),
         members=tuple(members), extra=out_usd, boot_s=median_boot_s(state),
         dead=dead_launch_rates(state, now, boot_allowance_s=spec.boot_allowance_s),
-        tasks_left=len(left),
+        tasks_left=len(left), window_s=float(_boot_window_s(spec)),
     )
 
 
@@ -1124,23 +1131,35 @@ def _optimize_rentals(
         return rent_slice_usd(o.dph_total, spec, budget - committed)
 
     if not state.machines:
-        # The opening spread (R31): explore_models models spanning the price range of those
-        # whose first slice fits a share of the allowance small enough to leave room for
-        # SPREAD_ROOM_MODELS more.
+        # The opening spread (R31): explore_models models spanning the price range. Its floor
+        # (R33) is the cheapest model's best offer -- the baseline's own choice, a normal rent
+        # at any budget the run can afford -- and the others are the models whose first slice
+        # fits a share of the allowance small enough to leave room for SPREAD_ROOM_MODELS more.
         share = cap / (spec.explore_models + SPREAD_ROOM_MODELS)
         best: dict[str, Offer] = {}
         for o in eligible:  # cheapest first: a model's first offer is its best-priced
             best.setdefault(gpu_key(o.gpu_name), o)
-        fit = [(g, o, s) for g, o in best.items()
-               if (s := fits(o)) is not None and s <= share + 1e-12]
+        models = list(best.items())
+        fit = [(g, o, 0.0) for g, o in models[:1]] + [
+            (g, o, s) for g, o in models[1:]
+            if (s := fits(o)) is not None and s <= share + 1e-12
+        ]
         picks = _spread_picks(fit, min(spec.explore_models, count))
         lo = picks[0][1].dph_total if picks else 0.0
         hi = picks[-1][1].dph_total if picks else 0.0
-        for i, (_g, o, _s) in enumerate(picks, start=1):
+        for i, (g, o, _s) in enumerate(picks, start=1):
             s = fits(o)
-            if o.machine_id in hosts or s is None or s > share + 1e-12:
+            if o.machine_id in hosts or s is None:
                 continue
-            if committed + s > limit + 1e-12:
+            if i == 1 and g == models[0][0]:
+                take(o, s, (
+                    f"baseline: offer {o.offer_id} (host {o.machine_id}), the best-priced "
+                    f"{o.gpu_name} at ${o.dph_total:.3f}/h, the cheapest model per hour -- what "
+                    "a fixed fleet would rent, so a normal rent outside the allowance for trying "
+                    "new models"
+                ), False, pred.predict(o), None, None, None)
+                continue
+            if s > share + 1e-12 or committed + s > limit + 1e-12:
                 continue
             take(o, s, (
                 f"opening spread: offer {o.offer_id} (host {o.machine_id}), the best-priced "
@@ -1191,10 +1210,16 @@ def _optimize_rentals(
             ), False, p, before, after, c.boot_usd)
         added, extra = chosen.added, chosen.extra
 
-        exploring = any(pred.model(m.gpu_name) is None for m in fleet)
+        # One model explored at a time: a machine rented to measure a model (explore_usd > 0)
+        # that has not measured it yet. The baseline's rent (R33) is not one. A model with a
+        # machine in the fleet is being measured already.
+        exploring = any(m.explore_usd > 0 and pred.model(m.gpu_name) is None for m in fleet)
+        in_fleet = {gpu_key(m.gpu_name) for m in fleet}
         if not exploring and len(rents) < count and not _near_end(plan, proj):
             for o in eligible:
                 if pred.model(o.gpu_name) is not None or o.machine_id in hosts:
+                    continue
+                if gpu_key(o.gpu_name) in in_fleet:
                     continue
                 s = fits(o)
                 if s is None or tally + s > cap + 1e-12:
@@ -1223,14 +1248,16 @@ def _optimize_rentals(
             s = fits(o)
             if s is None:
                 continue
+            # With nothing measured that fits, it is the cheapest offer: the baseline's choice,
+            # a normal rent like the spread's floor (R33).
             what = (f"the best predicted value (${(p.usd_per_cycle or 0) * 1e9:.4g} per 1e9 "
                     f"cycles, {p.basis}, n={p.n})" if p.usd_per_cycle is not None
-                    else "the cheapest per hour of an unmeasured model")
+                    else "the cheapest offer per hour, the baseline's choice")
             take(o, s, (
                 f"the fleet is empty and {pending} tasks are pending: offer {o.offer_id} (host "
                 f"{o.machine_id}, {o.gpu_name}) at ${o.dph_total:.3f}/h, {what}, whatever the "
                 "projection says -- the run works until the budget stops it, never waits at $0"
-            ), p.usd_per_cycle is None, p, None, None, None)
+            ), False, p, None, None, None)
             break
     return rents, regime
 

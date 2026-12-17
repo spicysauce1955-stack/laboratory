@@ -29,8 +29,9 @@ everything it holds. Every rated machine pays the billing tail when it ends.
 **Dead launches** (:func:`dead_launch_rates`, ruling R32): a model's dead-launch rate in this
 run is its launches that never sent a ready status within the boot allowance over its launches
 that resolved either way, smoothed toward :data:`DEAD_PRIOR` (the measured Vast rate: 240 of 571
-launches, 2026-09) with weight :data:`DEAD_PRIOR_WEIGHT`. ``lab.fleet.decide`` scales the boot
-cost of an addition by ``1 / (1 - p_dead)``: the boots paid per machine that comes up.
+launches, 2026-09) with weight :data:`DEAD_PRIOR_WEIGHT`. ``lab.fleet.decide`` prices an
+addition at its median boot plus ``p / (1 - p)`` dead launches, each billing its whole boot
+window: the expected boot spend per machine that comes up.
 """
 
 from __future__ import annotations

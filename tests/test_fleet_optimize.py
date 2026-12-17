@@ -188,7 +188,11 @@ def test_opening_spread_spans_price_range() -> None:
     rents = _of(decide(sp, initial_state(sp), SPREAD_OFFERS, T0), Rent)
     # $0.05 .. $1.80: targets $0.633 and $1.217 -> the A6000 ($0.80) and the 4090 ($0.30)
     assert [r.offer.offer_id for r in rents] == [2, 6, 9, 7]
-    for r in rents:
+    base, *spread = rents
+    # R33: the cheapest model's best offer is the baseline's own choice -- a normal rent
+    assert not base.explore and not fe.EXPLORE_RE.search(base.reason)
+    assert "baseline" in base.reason and "regime_code" in base.numbers
+    for r in spread:
         assert r.explore and fe.EXPLORE_RE.search(r.reason) and "opening spread" in r.reason
         assert r.numbers["basis_code"] == 0 and r.numbers["budget_usd"] == sp.budget_usd
         assert "predicted_usd_per_cycle" not in r.numbers  # unmeasured: no figure is invented
@@ -212,12 +216,39 @@ def test_opening_spread_spans_price_range() -> None:
     spa = _ospec(n_tasks=20, accelerators=["RTX_3090", "H100 SXM"])
     assert [r.offer.offer_id for r in _of(decide(spa, initial_state(spa), SPREAD_OFFERS, T0),
                                           Rent)] == [5, 7]
-    # Nothing fits the share (a tiny budget): no spread -- the empty fleet still rents the
-    # cheapest, so the run never waits at $0.
+    # Nothing fits the share (a tiny budget): the cheapest model still opens the run (R33)
     tiny = _ospec(n_tasks=20, budget_usd=0.2)
     assert _first_slice(0.05, tiny) > tiny.explore_frac * 0.2 / 6
     (r,) = _of(decide(tiny, initial_state(tiny), SPREAD_OFFERS, T0), Rent)
-    assert r.offer.offer_id == 2 and "fleet is empty" in r.reason and r.explore
+    assert r.offer.offer_id == 2 and "baseline" in r.reason and not r.explore
+
+
+def test_cheapest_model_opens_spread_and_is_not_exploration() -> None:
+    """R33: at any budget the run can afford at all, the cheapest-per-hour model's best offer
+    opens the run as a normal rent -- the baseline's own choice, never charged to the
+    exploration allowance -- even where the reserve would leave no room for it. While it
+    boots, it is not "the model being explored": the next tick explores another model."""
+    sp = _ospec(n_tasks=20, budget_usd=1.0)  # share $0.0167: no model fits it
+    (r,) = _of(decide(sp, initial_state(sp), SPREAD_OFFERS, T0), Rent)
+    assert r.offer.offer_id == 2 and not r.explore
+    st = apply_action(sp, initial_state(sp), r, T0, instance_id=7001)
+    assert st.machines["m01"].explore_usd == 0.0
+    t1 = T0 + timedelta(seconds=30)
+    st = apply_observation(st, Observation(statuses={"m01": None}, results={}, verified={},
+                                           instances_alive={7001}), sp, t1)
+    nxt = _of(decide(sp, st, SPREAD_OFFERS, t1), Rent)
+    assert [(x.offer.gpu_name, x.explore) for x in nxt] == [("RTX 3070", True)]
+    assert fe.EXPLORE_RE.search(nxt[0].reason)
+    assert nxt[0].numbers["explore_usd"] == pytest.approx(nxt[0].slice_usd)  # 3060 not counted
+    # affordable at all is enough: a budget the reserve would leave too small for its slice
+    one = _first_slice(0.05, sp)
+    small = _ospec(n_tasks=20, budget_usd=round(one * 1.05, 6))
+    assert one > small.budget_usd * (1 - small.reserve_frac)
+    (rs,) = _of(decide(small, initial_state(small), SPREAD_OFFERS, T0), Rent)
+    assert rs.offer.offer_id == 2 and rs.slice_usd <= small.budget_usd
+    # a budget that cannot pay a minimum useful slice rents nothing (R10)
+    broke = _ospec(n_tasks=20, budget_usd=0.001)
+    assert not _of(decide(broke, initial_state(broke), SPREAD_OFFERS, T0), Rent)
 
 
 def test_spread_leaves_exploration_room() -> None:
@@ -227,16 +258,17 @@ def test_spread_leaves_exploration_room() -> None:
         for e in (1, 2, 4, 6):
             sp = _ospec(n_tasks=20, budget_usd=budget, explore_models=e)
             cap = sp.explore_frac * budget
-            spent = sum(r.slice_usd for r in _of(decide(sp, initial_state(sp), SPREAD_OFFERS, T0),
-                                                 Rent))
-            assert spent <= cap * e / (e + 2) + 1e-12, (budget, e, spent)
-            assert cap - spent >= 2 * cap / (e + 2) - 1e-12
+            rents = _of(decide(sp, initial_state(sp), SPREAD_OFFERS, T0), Rent)
+            assert rents and not rents[0].explore  # the baseline: not exploration (R33)
+            spent = sum(r.slice_usd for r in rents if r.explore)
+            assert spent <= cap * (e - 1) / (e + 2) + 1e-12, (budget, e, spent)
+            assert cap - spent >= 3 * cap / (e + 2) - 1e-12
     # After the spread, the room left explores another model: the four spread models measured,
     # each carrying its first slice as exploration spend, and a fifth model on offer.
     sp = _ospec(n_tasks=40, cycles=1e10)
     spread = _of(decide(sp, initial_state(sp), SPREAD_OFFERS, T0), Rent)
     fleet = [_M(f"m{i + 1:02d}", r.offer.gpu_name, r.offer.dph_total, 1e6 * (i + 1), done=0,
-                explore_usd=r.slice_usd) for i, r in enumerate(spread)]
+                explore_usd=r.slice_usd if r.explore else 0.0) for i, r in enumerate(spread)]
     st, now = _fleet(sp, fleet, 1500)
     for m in fleet:
         st = _with_rate(st, m.key, m.cps, now)
@@ -246,11 +278,15 @@ def test_spread_leaves_exploration_room() -> None:
     assert explored[0].numbers["explore_usd"] <= sp.explore_frac * sp.budget_usd + 1e-12
 
 
-def test_opening_rent_is_recorded_as_exploration_spend() -> None:
+def test_spread_rent_is_recorded_as_exploration_spend() -> None:
     sp = _ospec(n_tasks=4)
-    (r, *_) = _of(decide(sp, initial_state(sp), [_offer(1, 0.3)], T0), Rent)
-    st = apply_action(sp, initial_state(sp), r, T0, instance_id=7001)
-    assert st.machines["m01"].explore_usd == pytest.approx(r.slice_usd)
+    base, r = _of(decide(sp, initial_state(sp), [_offer(1, 0.3), _offer(2, 0.5, "RTX 5090")],
+                         T0), Rent)
+    assert (base.explore, r.explore) == (False, True)
+    st = apply_action(sp, initial_state(sp), base, T0, instance_id=7000)
+    assert st.machines["m01"].explore_usd == 0.0  # the baseline's choice (R33)
+    st = apply_action(sp, st, r, T0, instance_id=7001)
+    assert st.machines["m02"].explore_usd == pytest.approx(r.slice_usd)
     # an unknown-outcome create keeps its slice, so its exploration spend is kept too
     st2 = apply_action(sp, initial_state(sp), r, T0, rent_unknown=True)
     assert st2.machines["m01"].explore_usd == pytest.approx(r.slice_usd)
@@ -566,8 +602,8 @@ def test_upgrade_swaps_slowest_at_cap_with_headroom() -> None:
 
 
 def test_dead_launch_rate_penalises_model() -> None:
-    """R32: an addition's boot is priced at boot / (1 - p_dead), p_dead the model's dead-launch
-    rate this run smoothed toward 0.42 (weight 2). X is 2% better value than Y, but its launches
+    """R32: an addition costs its median boot plus p / (1 - p) boot windows at its price, p the
+    model's dead-launch rate this run smoothed toward 0.42 (weight 2). X is 2% better value than Y, but its launches
     keep dying: where X's priced boot crosses the limit and Y's does not, Y is rented. Without
     those dead launches X would be."""
     sp = _ospec(n_tasks=12, cycles=1e10, max_machines=2)
@@ -593,8 +629,11 @@ def test_dead_launch_rate_penalises_model() -> None:
     (rx,) = _of(decide(sp, dying, [ox], now), Rent)
     p = (30 + 2 * 0.42) / (31 + 2)
     assert rx.numbers["p_dead"] == pytest.approx(p)
+    # R32 amended: a dead launch bills its whole boot window (allowance + destroy lead), so an
+    # addition costs its median boot plus p / (1 - p) windows, at its price
+    window = sp.boot_allowance_s + 2 * sp.tick_s
     assert rx.numbers["boot_usd"] == pytest.approx(
-        x[1] * rx.numbers["median_boot_s"] / 3600 / (1 - p))
+        x[1] * (rx.numbers["median_boot_s"] + p / (1 - p) * window) / 3600)
     tx, ty = total(dying, ox), total(dying, oy)
     assert tx > ty  # X's boot, priced for its dead launches, outweighs its 2% better value
     budget = (tx + ty) / 2 / (1 - sp.reserve_frac)

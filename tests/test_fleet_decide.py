@@ -1691,6 +1691,7 @@ def _simulate(
                         "regime_code"} <= set(a.numbers), (seed, a)
                 assert all(math.isfinite(v) for v in a.numbers.values()), (seed, a)
                 kind = ("spread" if "opening spread" in a.reason
+                        else "baseline" if a.reason.startswith("baseline")
                         else "fallback" if "fleet is empty" in a.reason
                         else "explore" if a.explore else "exploit")
                 if seen is not None:
@@ -1805,6 +1806,6 @@ def test_committed_invariant_optimize_mode() -> None:
              for seed in range(200, 300)]
     assert sum(k for k, _ in runs) > 3000
     assert sum(stopped for _, stopped in runs) >= 0.9 * len(runs)
-    for kind in ("spread", "explore", "exploit", "fallback", "value_release", "upgrade",
-                 "budget-bound", "cap-bound"):
+    for kind in ("baseline", "spread", "explore", "exploit", "fallback", "value_release",
+                 "upgrade", "budget-bound", "cap-bound"):
         assert seen[kind] >= 5, seen
