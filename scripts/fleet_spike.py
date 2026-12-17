@@ -18,9 +18,12 @@ What one invocation does:
    chain). Each step reports to R2 *before* it runs, so a step that kills the box is still timed.
 5. Poll ``show_instances`` every 15 s (all Vast calls >= 2 s apart) and R2 every 5 s, recording
    timestamps, until the rental vanishes or the observation window ends.
-6. ``finally``: destroy every rental this process created, by id, up to 3 attempts >= 2 s apart;
-   verify by listing that no rental with our label remains; delete the R2 prefix; re-check that
-   every rental that was not ours is still listed (read-only).
+6. ``finally`` (SIGINT/SIGTERM/SIGHUP ignored from here on): destroy every rental this process
+   created *plus any listed under the run's fresh label* (an interrupted create can commit with
+   its id never recorded), by id, up to 3 attempts >= 2 s apart; verify by listing that no rental
+   with our label remains (twice, a poll apart, if a create never returned); delete the R2
+   prefix; re-check that every rental that was not ours is still listed (read-only); always
+   write the results file; exit 3 if teardown was not verified.
 
 Secrets: nothing secret is printed or written. Every string that leaves this process goes through
 :func:`safe` (``lab.redact`` + query strings stripped from URLs); pre-signed URLs only ever exist
@@ -489,10 +492,12 @@ def run(args: argparse.Namespace) -> int:  # noqa: C901 — a linear operator sc
         if args.probe_error:
             # A create on a long-dead ask id: shows the error shape without renting anything.
             t0 = time.time()
+            res["create_unsettled"] = True
             try:
                 r = vast.call("create_instance", id=1, image=args.image, disk=args.disk,
                               label=label, onstart_cmd="true", runtype=args.runtype,
                               cancel_unavail=True)
+                res["create_unsettled"] = False
                 res["probe_error"] = {"returned": scrub(r), "s": time.time() - t0}
                 if isinstance(r, dict) and r.get("new_contract"):
                     created.append(int(r["new_contract"]))  # destroyed in finally
@@ -507,15 +512,22 @@ def run(args: argparse.Namespace) -> int:  # noqa: C901 — a linear operator sc
                 f"dph_total={offer.get('dph_total'):.4f} machine={offer.get('machine_id')} "
                 f"{offer.get('geolocation')}")
             res["t_create_call"] = t0 = time.time()
+            # Cleared only by a normal return: a create that raised or was interrupted may
+            # still be committed server-side after we stopped listening (teardown re-checks).
+            res["create_unsettled"] = True
             try:
                 resp = vast.call("create_instance", id=int(offer["id"]), image=args.image,
                                  disk=args.disk, label=label, onstart_cmd=stage1,
                                  env={"LAB_SPIKE_JOB": job_id}, runtype=args.runtype,
                                  cancel_unavail=True)
+                res["create_unsettled"] = False
                 res["t_create_return"] = time.time()
                 res["create_s"] = res["t_create_return"] - t0
                 res["create_response"] = scrub(resp)
-                say(f"create_instance returned in {res['create_s']:.2f}s: {safe(resp)}")
+                # scrub() before safe(): the response carries the box's own key under a
+                # key name, as a bare 64-hex value safe() alone has no shape to catch.
+                say(f"create_instance returned in {res['create_s']:.2f}s: "
+                    f"{safe(scrub(resp))}")
                 if isinstance(resp, dict) and resp.get("new_contract"):
                     iid = int(resp["new_contract"])
                     created.append(iid)
@@ -639,8 +651,25 @@ def run(args: argparse.Namespace) -> int:  # noqa: C901 — a linear operator sc
         say(f"crash: {http_error_detail(e)}")
         return 1
     finally:
-        rc_blocked = _teardown(vast, created, label, others_before, res)
-        _r2_cleanup(s3, bucket, prefix, res)
+        # A second Ctrl-C (or a SIGTERM/SIGHUP) must not abort the teardown half-way: from here
+        # on every signal that could interrupt it is ignored. SIGKILL cannot be, which is what
+        # the state file and the label are for.
+        for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            signal.signal(sig, signal.SIG_IGN)
+        still: list[int] = []
+        verified = False
+        try:
+            still, verified = _teardown(vast, created, label, others_before, res)
+        except BaseException as e:  # noqa: BLE001 — the results file must still be written
+            still = list(created)
+            res["errors"].append({"teardown_crash": http_error_detail(e)})
+            say(f"teardown crashed: {http_error_detail(e)}")
+        res["teardown_verified"] = verified
+        try:
+            _r2_cleanup(s3, bucket, prefix, res)
+        except BaseException as e:  # noqa: BLE001
+            res["errors"].append({"r2_cleanup_crash": safe(e)})
+            say(f"R2 cleanup crashed: {safe(e)}")
         res["vast_calls"] = vast.calls
         res["log"] = say.lines
         # Belt and braces: a bare 64-hex run is what a Vast key looks like with its name lost.
@@ -651,58 +680,104 @@ def run(args: argparse.Namespace) -> int:  # noqa: C901 — a linear operator sc
             out = json.dumps({"error": "results withheld: a secret-shaped string survived"})
         Path(args.out).write_text(out, encoding="utf-8")
         say(f"results written to {args.out}")
-        if rc_blocked:
-            say(f"BLOCKED: rental(s) still listed after teardown: {rc_blocked}")
+        if still or not verified:
+            say(f"BLOCKED: teardown not verified for label {label}; "
+                f"still listed: {still}, created: {created}")
             sys.exit(3)
 
 
+def _destroy(vast: PacedVast, iid: int, res: dict[str, Any]) -> None:
+    """Destroy one rental by id: up to 3 attempts, >= 2 s apart (the pacing enforces the gap)."""
+    for attempt in range(1, 4):
+        t0 = time.time()
+        try:
+            r = vast.call("destroy_instance", id=iid)
+            res["destroy"].append({"id": iid, "attempt": attempt, "t": t0,
+                                   "s": time.time() - t0, "response": scrub(r)})
+            say(f"destroy {iid} attempt {attempt}: {safe(scrub(r))}")
+            if isinstance(r, dict) and r.get("success"):
+                return
+        except Exception as e:  # noqa: BLE001
+            det = http_error_detail(e)
+            res["destroy"].append({"id": iid, "attempt": attempt, "t": t0,
+                                   "s": time.time() - t0, "raised": det})
+            say(f"destroy {iid} attempt {attempt} raised: {det}")
+            if det.get("status_code") == 404:
+                return  # nothing by that id — the listing confirms
+        time.sleep(VAST_MIN_GAP_S)
+
+
 def _teardown(vast: PacedVast, created: list[int], label: str,
-              others_before: dict[int, dict[str, Any]], res: dict[str, Any]) -> list[int]:
-    """Destroy what we created (by id only), verify by listing; return ids still listed."""
-    for iid in created:
-        if iid in others_before:  # cannot happen (fresh label); never act on another's rental
-            say(f"REFUSING to destroy {iid}: it was listed before this run")
-            continue
-        for attempt in range(1, 4):
-            t0 = time.time()
-            try:
-                r = vast.call("destroy_instance", id=iid)
-                res["destroy"].append({"id": iid, "attempt": attempt, "t": t0,
-                                       "s": time.time() - t0, "response": scrub(r)})
-                say(f"destroy {iid} attempt {attempt}: {safe(r)}")
-                if isinstance(r, dict) and r.get("success"):
-                    break
-            except Exception as e:  # noqa: BLE001
-                det = http_error_detail(e)
-                res["destroy"].append({"id": iid, "attempt": attempt, "t": t0,
-                                       "s": time.time() - t0, "raised": det})
-                say(f"destroy {iid} attempt {attempt} raised: {det}")
-                if det.get("status_code") == 404:
-                    break  # nothing by that id — the listing below confirms
-            time.sleep(VAST_MIN_GAP_S)
+              others_before: dict[int, dict[str, Any]],
+              res: dict[str, Any]) -> tuple[list[int], bool]:
+    """Destroy every rental of this run (by id), verify by listing.
+
+    Returns ``(ids still listed, verified)``; ``verified`` is True only when a listing that
+    answered showed nothing of ours.
+
+    "Every rental of this run" is ``created`` plus anything listed under the run's label. The
+    label is fresh (timestamp + random job id, refused at start if already listed), so an exact
+    match is provably ours. That is what catches a create interrupted after the server committed
+    it but before ``created.append`` ran: the finally would otherwise destroy nothing. A create
+    that never returned normally (``create_unsettled``) may commit *after* the first listing, so
+    it needs a second clean listing one poll later before the run counts as clean.
+    """
+    def claim(rows: list[dict[str, Any]]) -> list[int]:
+        new = [int(r["id"]) for r in rows
+               if r.get("label") == label and r.get("id") is not None
+               and int(r["id"]) not in created and int(r["id"]) not in others_before]
+        new = sorted(set(new))
+        if new:
+            created.extend(new)
+            res.setdefault("claimed_by_label", []).extend(new)
+            say(f"teardown: listed under our label but never recorded as created: {new}")
+        return new
+
+    try:
+        claim(vast.call("show_instances"))
+    except Exception as e:  # noqa: BLE001
+        res["verify"].append({"t": time.time(), "label_sweep_raised": http_error_detail(e)})
+        say(f"teardown label sweep failed: {http_error_detail(e)}")
+
+    destroyed: set[int] = set()
+    clean_needed = 2 if res.get("create_unsettled") else 1
+    clean = 0
     still: list[int] = []
     for check in range(8):
+        for iid in [i for i in created if i not in destroyed]:
+            destroyed.add(iid)
+            if iid in others_before:  # cannot happen (fresh label); never act on another's
+                say(f"REFUSING to destroy {iid}: it was listed before this run")
+                continue
+            _destroy(vast, iid, res)
         try:
             rows = vast.call("show_instances")
-            still = [int(r["id"]) for r in rows
-                     if int(r["id"]) in created or r.get("label") == label]
             v1 = v1_by_label(vast, label)
+            if claim(rows) or claim(v1["rows"]):
+                clean = 0
+                continue  # a late arrival: destroy it at the top of the next round
+            still = [int(r["id"]) for r in rows if int(r["id"]) in created]
             res["verify"].append({"t": time.time(), "listed": still,
                                   "v1_rows": len(v1["rows"]), "v1_total": v1["total_instances"]})
             say(f"verify {check + 1}: ours still listed={still} v1 label rows={len(v1['rows'])}")
-            if not still and not v1["rows"]:
-                res["t_verified_gone"] = time.time()
-                after = {int(r["id"]): project(r, ("label", "actual_status", "intended_status",
-                                                   "gpu_name"))
-                         for r in rows if int(r["id"]) not in created}
-                res["others_after"] = after
-                res["others_check"] = check_others(others_before, after)
-                say(f"others: {res['others_check']}")
-                return []
+            if still or v1["rows"]:
+                clean = 0
+            else:
+                clean += 1
+                if clean >= clean_needed:
+                    res["t_verified_gone"] = time.time()
+                    after = {int(r["id"]): project(r, ("label", "actual_status",
+                                                       "intended_status", "gpu_name"))
+                             for r in rows if int(r["id"]) not in created}
+                    res["others_after"] = after
+                    res["others_check"] = check_others(others_before, after)
+                    say(f"others: {res['others_check']}")
+                    return [], True
         except Exception as e:  # noqa: BLE001
             res["verify"].append({"t": time.time(), "raised": http_error_detail(e)})
+            clean = 0
         time.sleep(VAST_POLL_S)
-    return still or created
+    return still or list(created), False
 
 
 def _r2_cleanup(s3: Any, bucket: str, prefix: str, res: dict[str, Any]) -> None:

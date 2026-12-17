@@ -1,20 +1,31 @@
 # Spike: a direct Vast rental's lifecycle (Task 1 of the Vast-fleet plan)
 
-Date: 2026-12-17. Script: `scripts/fleet_spike.py` (operator script, paid). Evidence: per-run
-timelines, box reports and API responses in `spike-runs.json` (no secrets, no pre-signed URLs).
-Spend: **$0.017 actual**, as Vast's own charges API reports it (see *Cost*); cap $2. Three
-rentals, never more than one alive at a time. All three were destroyed and checked gone. The four `lab-break-hashes-*` rentals were listed,
-running and still carried their labels before and after every run (read-only checks).
+Date: 2026-12-17. Script: `scripts/fleet_spike.py` (operator script, paid). The runs used
+it as committed in `411bd66`. A later fix changed only its teardown and exit path (it now
+claims and destroys anything under the run's label, ignores signals while tearing down,
+and always writes its results), not what it measures. Evidence:
+- `spike-runs.json`: per-run timelines, box reports and API responses, as the script recorded
+  them.
+- `spike-charges.json`: Vast's own charges and contract records for the three rentals, fetched
+  read-only after the runs and projected to ids, labels, timestamps, billed hours and amounts.
+
+Neither file holds secrets or pre-signed URLs. A figure in neither file is marked
+*operator-read*: it was read by hand from a read-only query and not recorded.
+
+Spend: **$0.017 actual**, as Vast's own charges API reports it (see *Cost*). The cap was $2.
+There were three rentals, never more than one alive at a time. All three were destroyed and
+checked gone. The four `lab-break-hashes-*` rentals were listed and running, and still carried
+their labels, before and after every run (read-only checks).
 
 ## Answers
 
 | # | Question | Answer |
 |---|---|---|
-| 1 | How a box ends its own rental | **`DELETE https://console.vast.ai/api/v0/instances/$CONTAINER_ID/` with `Authorization: Bearer $CONTAINER_API_KEY`**: HTTP 200 `{"success": true}` in ~1.2 s. The rental left `show_instances` within one poll (≤ 13 s), and the contract's `deleted_at` is the moment of the call. It worked on 2 hosts and 2 images. **`poweroff` / `shutdown` do nothing on Vast** (see below). |
+| 1 | How a box ends its own rental | **`DELETE https://console.vast.ai/api/v0/instances/$CONTAINER_ID/` with `Authorization: Bearer $CONTAINER_API_KEY`**: HTTP 200 `{"success": true}` in ~1.2 s. The rental left `show_instances` within one poll (≤ 13 s), and the contract's `deleted_at` is the moment of the call. It worked on 2 hosts and 2 images. **`poweroff` / `shutdown` did nothing in the one configuration tested**: run 2, `runtype="ssh"`, `nvidia/cuda:12.8.1-devel-ubuntu22.04`, machine 42769, a single run (see below; not a general Vast result). |
 | 2 | `create_instance` kwargs | `create_instance(id=<offer id>, image=..., disk=<GB>, label=..., onstart_cmd=<script text>, env={"K": "v"}, runtype="ssh", cancel_unavail=True)`. onstart limit: 16 KB (Vast docs). Our 1,923-char onstart worked. |
 | 3 | Pre-signed R2 GET/PUT from inside | **Both work** with curl and with python3 `urllib`, on all 3 boxes. The GET payload's sha256 matched. A PUT with no Content-Type is fine. |
 | 4 | Boot time (created → onstart's first line) | Warm host: **36 s** (`vastai/base-image:cuda-12.8.1-auto`) and **42 s** (`nvidia/cuda:12.8.1-devel-ubuntu22.04`). Cold host, devel image: **302 s** (pull ~170 s + Vast's own ssh-layer `docker build` ~130 s). Recommended default: `vastai/base-image:cuda-12.8.1-auto` (reasons below). |
-| 5 | Billed `dph_total` vs offer | **Identical** in all 3 runs: $0.051111/h on the instance and on the offer ($0.040 GPU + 40 GB at $0.20/GB-month = $0.01111). **But the billed *hours* run 1–4.3 min past deletion** (see *Billing tail*), so budget a tail. |
+| 5 | Billed `dph_total` vs offer | **Identical** in all 3 runs: $0.051111/h on the instance and on the offer ($0.040 GPU + 40 GB at $0.20/GB-month = $0.01111). **But the billed *hours* ran 1.1–4.3 min past deletion** (see *Billing tail*), so budget a tail. |
 | 6 | `create_instance` speed and shapes; booting status | HTTP 0.85–1.05 s. Success: `{"success": true, "new_contract": <instance id>, "instance_api_key": <secret>}`. Errors: `HTTPError` (shapes below). While booting: `actual_status` None → `loading` (with pull/build progress in `status_msg`) → `running`. |
 
 ## 1. Ending the rental from inside the box
@@ -47,8 +58,9 @@ got HTTP 404 `{"success": false, "error": "no_such_instance", ...}`, and the lab
 its own instance (`GET /api/v0/instances/$CONTAINER_ID/` → 200). It **cannot** list the account
 (`GET /api/v1/instances/` → 401). We did not test acting on another instance: the rules forbid it.
 
-**poweroff and friends (run 2, `--end-method poweroff`, devel image).** Each command was reported
-to R2 before it ran and again 10 s after:
+**poweroff and friends (run 2 only: `--end-method poweroff`, `runtype="ssh"`,
+`nvidia/cuda:12.8.1-devel-ubuntu22.04`, machine 42769, one run).** Each command was reported to
+R2 before it ran and again 10 s after:
 
 | command | rc | output |
 |---|---|---|
@@ -61,19 +73,31 @@ to R2 before it ran and again 10 s after:
 The box was still alive afterwards. The instance stayed `actual_status=running` (and billing) for
 five more minutes, until the laptop destroyed it (`{"success": True}` in 1.1 s; contract
 `deleted_at` +418 s). Nothing ever went to `exited`/`stopped`, so the "does storage keep billing
-after poweroff" question never came up: on Vast, poweroff does not even stop the container. Per
-Vast's docs, a *stopped* instance keeps billing storage.
+after poweroff" question never came up: in this configuration poweroff did not even stop the
+container. Per Vast's docs, a *stopped* instance keeps billing storage.
 
-**This contradicts CLAUDE.md and `lab.backends.skypilot`'s docstring table** ("Vast: `poweroff`
-ends the rental"). That table needs correcting in a later task. The same docstring's other line
-("a no-op inside an unprivileged container") is the one that matches what we measured.
+**What this shows, and what it does not.** It is one run on one host, with one image and one
+runtype. Under `runtype="ssh"`, Vast's `/.launch` was PID 1 and the container had no
+`CAP_SYS_BOOT`, so no poweroff variant could act. We did not test:
+- other runtypes (with `args`, the image's own entrypoint is PID 1);
+- other images;
+- other hosts.
+
+The result is at odds with CLAUDE.md and `lab.backends.skypilot`'s docstring table ("Vast:
+`poweroff` ends the rental"). But those describe **SkyPilot-launched** boxes, and this spike did
+not exercise SkyPilot's launch path (its runtype, image and onstart). So correcting CLAUDE.md and
+the docstring needs a check on the SkyPilot launch path first. A separate task (B1) is doing that
+check now. The same docstring's other line ("a no-op inside an unprivileged container") is the
+one that matches what we measured here.
 
 **For Task 4 (`end_rental()` in the stdlib worker):**
 - Primary method: the same DELETE via `urllib.request` (method `DELETE`, Bearer header, body `{}`),
   retried with backoff. Treat HTTP 200 with `success: true` as done; also treat 404
   `no_such_instance` as done (already gone).
-- Do **not** count on `poweroff -f` as a fallback; it cannot work in these containers. If the
-  DELETE keeps failing, the laptop's destroy (by id) plus reconcile are the only mechanisms left.
+- Do **not** count on `poweroff -f` as a fallback. In the one configuration tested (run 2,
+  `runtype="ssh"`, as in all three spike rentals) it could not work. If the worker's boxes are
+  created the same way, expect the same until a test shows otherwise. If the DELETE keeps failing, the laptop's destroy (by id)
+  plus reconcile are the only mechanisms left.
   Untested alternative: `PUT .../instances/$CONTAINER_ID/ {"state": "stopped"}` with the same
   key. It would stop GPU billing but keep the disk.
 - Hygiene: the worker should **remove `CONTAINER_API_KEY` from the task's environment** before
@@ -180,7 +204,9 @@ into `gpu` ($0.040/h), `disk` ($0.011/h) and bandwidth ($0 here) lines.
 
 ### Billing tail: hours are billed past deletion
 
-Disk bills from creation, so the disk line gives the cleanest measure of the tail.
+Disk bills from creation, so the disk line gives the cleanest measure of the tail. Source:
+`spike-charges.json`, which holds the settled billed hours and the contracts' `start_date` /
+`deleted_at`. Vast rounds billed hours to 0.001 h, i.e. ±1.8 s.
 
 | run | ended by | lifetime (start → `deleted_at`) | billed disk h | billed GPU h | tail (disk) |
 |---|---|---|---|---|---|
@@ -189,35 +215,46 @@ Disk bills from creation, so the disk line gives the cleanest measure of the tai
 | 3 | self-DELETE | 378 s (0.105 h) | 0.176 (634 s) | 0.101 | **+256 s** |
 
 The charges did not jump straight to their final value; they **kept growing after the rental
-had left every listing**. Run 1 read 0.032 h right after deletion and 0.088 h minutes later.
-Run 3's GPU-hours, read at intervals after its 14:57:34 deletion:
+had left every listing**. The intermediate readings below are *operator-read*: hand-run
+read-only charges queries, not in the recorded evidence. Only the settled values are in
+`spike-charges.json`. Run 1 read 0.032 h right after deletion and 0.088 h minutes later. Run 3's
+GPU-hours, read at intervals after its 14:57:34 deletion:
 
 | UTC | 14:58:09 | 14:59:47 | 15:00:01 | 15:01:33 | 15:03:04 | 15:04:35 → 15:07:37 |
 |---|---|---|---|---|---|---|
 | GPU h | 0.033 | 0.055 | 0.067 | 0.089 | 0.101 | 0.101 (settled) |
 | disk h | 0.108 | 0.130 | 0.141 | 0.164 | 0.176 | 0.176 (settled) |
 
-**The box was not still running during the tail.** After its DELETE, stage 2 sleeps 90 s and
-then PUTs `status-afterdelete.json`. Its pre-signed URL stayed valid for an hour after the
-script's R2 cleanup, yet the bucket held no objects under `fleet-spike/` afterwards. So both
-self-deleted containers were dead within 90 s. The tail is on the billing side, and its
-mechanism is unknown. In this sample of 3, a self-DELETE left a longer tail (3.4–4.3 min) than
-a destroy from the laptop (1.1 min).
+**Was the box still running during the tail? Not determined.** After its DELETE, stage 2 sleeps
+90 s and then PUTs `status-afterdelete.json`. The script never looked for that object. Its
+observe loop ended as soon as the rental left the listing, 10–13 s after the DELETE. Teardown and
+the R2 cleanup ran straight after, well before the 90 s were up.
+
+A later listing of `fleet-spike/` was empty (*operator-read*), but that does not settle it
+either. A missing PUT fits a dead container, but it also fits a container whose network was cut,
+or an upload that failed. Nothing recorded whether, or when, the box tried.
+
+So the tail may be purely on the billing side, or the container may have lived through part of
+it. Its mechanism is unknown. In this sample of 3, a self-DELETE left a longer tail (3.4 and
+4.3 min) than a destroy from the laptop (1.1 min).
 
 What this means for the fleet:
 - A machine's `spent` is **not final** at `dph_total × (deleted_at − start)`. The committed-budget
   invariant should hold each ended machine's slice open for a **billing tail** before releasing
-  it. Use **≥ 5 min × billed `dph_total`**: the worst observed tail was 4.3 min. Read the real
+  it. Use **≥ 5 min × billed `dph_total`**: the worst observed tail was 4.3 min (run 3, 255 s,
+  from `spike-charges.json`). Read the real
   figure afterwards from the charges API (`show_invoices_v1(charges=True)`, source
   `instance-<id>`).
 - At $0.70/h (an RTX 5090) a 5-minute tail is about $0.06 per machine. That is small, but a run
   that churns machines pays it every time. This argues for letting the laptop destroy idle
   machines it can reach, and keeping the box's self-DELETE as the dead-man path. With n = 3 that
   difference is not proven.
-- On the cold host (run 3), GPU billing started partway through loading. The settled GPU hours
-  (0.101) are below the disk hours (0.176), so the image pull was not billed as GPU time.
+- On the cold host (run 3) the settled GPU hours (0.101) are below the disk hours (0.176), by
+  about the ~300 s the pull and build took. That *suggests* the load was not billed as GPU time;
+  it is an inference from one cold run.
 - Task 7's live smoke should re-measure the tail at a realistic price, with more than one
-  sample.
+  sample. To settle whether the box lives through the tail, it should keep polling R2 for the
+  after-delete report for ≥ 2 min after the rental leaves the listing, before it cleans up.
 
 ## 6. `create_instance` / listing behaviour
 
@@ -259,8 +296,9 @@ What this means for the fleet:
 
 ## Cost
 
-Vast charges API (`show_invoices_v1(charges=True)`, per `instance-<id>`). These are the
-settled figures: unchanged across the last three reads, 15:04–15:08 UTC:
+Vast charges API (`show_invoices_v1(charges=True)`, per `instance-<id>`), recorded in
+`spike-charges.json` (read at 15:23 UTC). These are the settled figures. Three hand reads at
+15:04–15:08 UTC (*operator-read*) gave the same values:
 
 | run | instance | GPU | disk | bandwidth | total |
 |---|---|---|---|---|---|
@@ -277,8 +315,10 @@ R2: a few dozen requests, negligible. Cap: $2.
   **account** API key: `sky/provision/vast/utils.py` writes it to `~/.vast_api_key` from the
   onstart. The direct-rental path avoids this entirely; nothing but pre-signed URLs reached our
   boxes.
-- The box saw 24 cores and 32 GB RAM on GTX 1080 hosts (`nproc`, `/proc/meminfo`), which is
-  probably the host's, not an allotment. Don't size worker parallelism from `nproc` alone.
+- The box's `nproc` / `/proc/meminfo` `MemTotal` showed 24 cores and ~31 GiB on machine 42769
+  (runs 1 and 2), and 4 cores and ~16 GiB on machine 45110 (run 3). The offers listed
+  `cpu_cores_effective` 6 and 2. So `nproc` exceeded the rental's listed share on both hosts.
+  Don't size worker parallelism from `nproc` alone.
 - `search_offers(query, order="dph_total", limit, storage=<disk GB>)` with
   `num_gpus=1 reliability>=0.95 rentable=true rented=false cuda_vers>=12.8 disk_space>=40
   inet_down>=200 dph_total<=0.2` returned in 0.7–2.9 s. The cheapest qualifying offers
