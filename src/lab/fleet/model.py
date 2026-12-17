@@ -13,6 +13,17 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validato
 # Here because FleetSpec checks its slice against it (decide re-exports it).
 DESTROY_LEAD_TICKS = 2
 
+# Ruling R39: until a listing has shown a machine's billed dph, its money (slice, extensions,
+# spend and billing tail) is counted at its offer's price times this. Every direct rental
+# observed so far billed exactly its offer; billing above it is an anomaly, but the budget is
+# a hard cap. Once a billed price is seen it is used as is.
+UNSEEN_DPH_FACTOR = 1.10
+
+
+def unseen_dph(offer_dph: float) -> float:
+    """The hourly price money is counted at before a machine's billed price is seen (R39)."""
+    return offer_dph * UNSEEN_DPH_FACTOR
+
 
 class _Wire(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -131,9 +142,10 @@ class MachineRecord(BaseModel):
     @property
     def dph(self) -> float:
         """The hourly price money is counted at: the highest billed price seen once known, else
-        the offer's. A billed reading of 0 is a misread, never a free machine."""
+        the offer's times :data:`UNSEEN_DPH_FACTOR` (R39). A billed reading of 0 is a misread,
+        never a free machine."""
         billed = self.billed_dph
-        return billed if billed is not None and billed > 0 else self.offer_dph
+        return billed if billed is not None and billed > 0 else unseen_dph(self.offer_dph)
 
     def spent_usd(self, now: AwareDatetime, *, billing_tail_s: float) -> float:
         """``dph`` x time rented. An ended machine includes Vast's billing tail after deletion

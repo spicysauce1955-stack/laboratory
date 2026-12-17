@@ -5,14 +5,26 @@ No IO and no clock. Each tick the loop reads the world, folds it in with
 with :func:`apply_action`. Every function returns a new state and leaves its input untouched, and
 the same inputs always give the same actions in the same order.
 
-**Money (ruling R10).** A live machine commits its ``slice_usd``, which pays for its run up to
-``deadline_at`` *plus* Vast's billing tail (up to 366 s measured after a rental is deleted;
-``spec.billing_tail_s`` reserves 600, ruling R37). An ended machine commits what it cost, tail
-included. Slices are only ever cut from the uncommitted budget (one running total per tick,
-extends before rents), so no Rent or Extend takes ``committed_usd(now)`` past the budget. Only evidence that
-money was already spent past a slice can: an observed overrun, or a machine taken for gone that
-is listed again -- and then the run stops. The deadline is derived from the slice at the *billed* price once the
-listing shows it (ruling R4): a box billing above its offer ends sooner instead of overspending.
+**Money (rulings R10, R39).** A live machine commits its ``slice_usd``, which pays for its run
+up to ``deadline_at`` *plus* Vast's billing tail (up to 366 s measured after a rental is
+deleted; ``spec.billing_tail_s`` reserves 600, ruling R37). An ended machine commits what it
+cost, tail included. Until a listing shows a machine's billed price, all of it -- slice,
+extensions, spend and tail -- is priced at the offer x ``UNSEEN_DPH_FACTOR`` (1.10, R39; every
+direct rental observed so far billed exactly its offer). Once the listing shows the billed
+price, the deadline is derived from the slice at that price (ruling R4): a box billing above
+the price it was sized at ends sooner instead of overspending, and one billing its offer gets
+the 10% back as run time. Slices are only ever cut from the uncommitted budget (one running
+total per tick, extends before rents), so no Rent or Extend takes ``committed_usd(now)`` past
+the budget. Only evidence that money was already spent past a slice can: an observed overrun,
+or a machine taken for gone that is listed again -- and then the run stops.
+
+**The one path past the cap (R39).** A machine billing more than 1.10x its offer whose price
+no readable listing has shown overspends by ``(billed - 1.10 x offer) x (its life + tail)``,
+with nothing to observe and so no stop. It is bounded because it lasts only while the machine
+is unseen: a readable listing that shows the machine shows its price (any excess from then on
+is observed evidence under R10), and two readable listings in a row that miss it end it. So it
+runs only while listings are unreadable or the loop is away -- and a machine whose worker runs
+is deleted by that worker at its deadline, which was set at the 1.10x price.
 
 **Ending is observed, never assumed (Review Focus #2).** A machine is ended only when two
 readable listings in a row do not show its instance (one can be a partial listing), or one does
@@ -127,6 +139,7 @@ from datetime import datetime, timedelta
 from typing import Literal
 
 from lab.fleet.model import DESTROY_LEAD_TICKS as DESTROY_LEAD_TICKS
+from lab.fleet.model import UNSEEN_DPH_FACTOR as UNSEEN_DPH_FACTOR
 from lab.fleet.model import (
     Attempt,
     FleetMode,
@@ -138,6 +151,7 @@ from lab.fleet.model import (
     ResultRecord,
     TaskRecord,
     TaskState,
+    unseen_dph,
 )
 from lab.fleet.predict import (
     BASIS_CODE,
@@ -300,13 +314,14 @@ def initial_state(spec: FleetSpec) -> FleetState:
 def _deadline(rented_at: datetime, slice_usd: float, dph: float, billing_tail_s: float) -> datetime:
     run_s = slice_usd / dph * 3600.0 - billing_tail_s
     # Floored to the microsecond, so a machine ended at its deadline never costs more than its
-    # slice through rounding.
-    return rented_at + timedelta(microseconds=math.floor(run_s * 1e6))
+    # slice through rounding -- after a nanosecond's tolerance, so a slice priced at a factor
+    # (R39) and divided by it again lands on the second it was sized for (at most ~1e-13 $).
+    return rented_at + timedelta(microseconds=math.floor(run_s * 1e6 + 1e-3))
 
 
 def slice_deadline(m: MachineRecord, billing_tail_s: float) -> datetime:
     """When ``m``'s slice runs out: ``rented_at + slice / dph - tail``, at the billed price once
-    known, else the offer's (ruling R4). The tail is part of the slice, so the box must be gone
+    known, else the offer's times ``UNSEEN_DPH_FACTOR`` (rulings R4, R39). The tail is part of the slice, so the box must be gone
     by this time for its whole bill to fit the slice."""
     return _deadline(m.rented_at, m.slice_usd, m.dph, billing_tail_s)
 
@@ -327,14 +342,17 @@ def _min_slice_usd(dph: float, spec: FleetSpec) -> float:
 
 
 def rent_slice_usd(dph: float, spec: FleetSpec, uncommitted: float) -> float | None:
-    """A new rental's slice: ``slice_s`` of run -- or its boot window, if longer, so a box that
-    boots slowly is not cut off before its allowance -- plus the billing tail at ``dph``, capped
-    by the uncommitted budget (a box not yet ready is topped up to its window later, as the budget
-    allows); ``None`` when that cannot pay for the tail plus a minimum useful run."""
+    """A new rental's slice for an offer at ``dph``: ``slice_s`` of run -- or its boot window, if
+    longer, so a box that boots slowly is not cut off before its allowance -- plus the billing
+    tail, priced at :func:`~lab.fleet.model.unseen_dph` (R39: no billed price is seen before
+    the rent), capped by the uncommitted budget (a box not yet ready is topped up to its window
+    later, as the budget allows); ``None`` when that cannot pay for the tail plus a minimum
+    useful run."""
+    price = unseen_dph(dph)
     run_s = max(spec.slice_s, _boot_window_s(spec))
-    want = dph * (run_s + spec.billing_tail_s) / 3600.0
+    want = price * (run_s + spec.billing_tail_s) / 3600.0
     got = min(want, uncommitted)
-    return got if got >= _min_slice_usd(dph, spec) else None
+    return got if got >= _min_slice_usd(price, spec) else None
 
 
 def _secs(a: datetime, b: datetime) -> float:
@@ -645,7 +663,7 @@ def choose_rentals(
         slice_usd = rent_slice_usd(o.dph_total, spec, uncommitted)
         if slice_usd is None:
             break  # cheapest first: no later offer fits either
-        run_s = slice_usd / o.dph_total * 3600.0 - spec.billing_tail_s
+        run_s = slice_usd / unseen_dph(o.dph_total) * 3600.0 - spec.billing_tail_s
         rents.append(Rent(
             offer=o,
             slice_usd=slice_usd,
@@ -1268,8 +1286,8 @@ def _optimize_rentals(
             # cheapest model up to open_n machines in all (the floor above counted), as many
             # as half the slots and a quarter of the budget in first slices of its best offer.
             g0, o0 = models[0]
-            first_usd = o0.dph_total * (max(spec.slice_s, _boot_window_s(spec))
-                                        + spec.billing_tail_s) / 3600.0
+            first_usd = unseen_dph(o0.dph_total) * (max(spec.slice_s, _boot_window_s(spec))
+                                                    + spec.billing_tail_s) / 3600.0
             open_n = min(spec.max_machines // 2,
                          math.floor(WARM_START_FRAC * budget / first_usd + 1e-9))
             have = sum(gpu_key(r.offer.gpu_name) == g0 for r in rents)
@@ -1722,7 +1740,7 @@ def apply_action(
             key=key, instance_id=instance_id, offer_id=o.offer_id, vast_machine_id=o.machine_id,
             gpu_name=o.gpu_name, offer_dph=o.dph_total, rented_at=now,
             slice_usd=action.slice_usd, explore_usd=action.slice_usd if action.explore else 0.0,
-            deadline_at=_deadline(now, action.slice_usd, o.dph_total, tail),
+            deadline_at=_deadline(now, action.slice_usd, unseen_dph(o.dph_total), tail),
             phase=MachinePhase.booting if instance_id is not None else MachinePhase.requested,
         )
         return st.model_copy(update={"machines": {**st.machines, key: m}})

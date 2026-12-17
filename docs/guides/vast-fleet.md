@@ -124,11 +124,23 @@ arrived.
 `--budget` is a **hard cap on what the run commits**. Each machine holds a *slice* of the budget
 that pays for its time up to its deadline **plus Vast's billing tail** (Vast keeps billing after
 a delete: 1-4.3 min in the spike, 6.1 min in the first live run; 10 min is reserved, ruling
-R37). Slices come only from the uncommitted budget, so no rent or extension can take the
-committed total past the cap. A machine billing above its offer gets a shorter deadline instead
-of overspending. The run stops when what it has spent (ended machines
-with their tail, live ones up to now) reaches the budget, or when committed money exceeds it
-(evidence that a machine outlived its slice).
+R37). Until a listing shows what a machine is billed, its money (slice, extensions, spend and
+tail) is counted at **its offer's price x 1.10** (ruling R39): every direct rental observed so
+far billed exactly its offer, but the cap is meant to be hard. Once the billed price is seen it
+is used as is. Slices come only from the uncommitted budget, so no rent or extension can take
+the committed total past the cap. A machine billing above the price its slice was sized at gets
+a shorter deadline instead of overspending, and one billing its offer gets the 10% back as run
+time. The run stops when what it has spent (ended machines with their tail, live ones up to
+now) reaches the budget, or when committed money exceeds it (evidence that a machine outlived
+its slice).
+
+**The one path past the cap.** A machine billed more than 1.10x its offer, whose price no
+readable listing has shown, overspends by `(billed - 1.10 x offer) x (its life + 10 min)`
+without the loop being able to see it. This is the only way past `--budget`, and it is bounded:
+the first readable listing that shows the machine shows its price (any excess after that is
+evidence, and the run stops on it), and two readable listings in a row that miss it end it. So it
+lasts only while listings are unreadable or the loop is away, and a machine whose worker runs
+deletes itself at its deadline, which was set at the 1.10x price.
 
 **What `spent_usd` counts:** Vast's billed hourly price (`dph_total`, read from the live
 instance) times each machine's time, plus the billing tail. It is the run's single money figure:
@@ -211,15 +223,15 @@ failed search therefore rents nothing, and the one after it can.
    The members other than the cheapest are exploration. They use at most
    `(explore_models - 1) / (explore_models + 2)` of the exploration allowance, which leaves
    room for two more models, and they commit at most `budget x (1 - reserve_frac)`. On a small
-   budget few or none of them fit the share, roughly below `31 x` a model's hourly price with
+   budget few or none of them fit the share, roughly below `34 x` a model's hourly price with
    the default slice and boot window. The run then opens with the cheapest model alone.
 
    **Warm start.** Besides the spread, the cheapest model is rented up to
    `open_n = min(max_machines // 2, floor(0.25 x budget / its first slice))` machines in all,
    the spread's one counted, cheapest offer first. Its first slice is the best offer's price
-   over the first slice's length (slice or boot window, plus the billing tail: 1860 s by
-   default). An optimise run therefore never opens slower than the fixed fleet it is compared
-   with. These are normal rents (`warm start: ...`), not exploration.
+   x 1.10 (R39) over the first slice's length (slice or boot window, plus the billing tail:
+   1860 s by default). An optimise run therefore never opens slower than the fixed fleet it is
+   compared with. These are normal rents (`warm start: ...`), not exploration.
 2. **Rent by the binding constraint.** Offers of measured models are rented only while all of
    these hold:
    - the projected total **with** the offer (its boot included, rule 3) is at most

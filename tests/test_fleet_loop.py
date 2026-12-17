@@ -55,6 +55,7 @@ from lab.fleet.model import (
     MachineStatus,
     ResultRecord,
     TaskState,
+    unseen_dph,
 )
 from lab.fleet.vast import VastFleet, fleet_label
 from lab.models import BackendInfo, JobState, ResourceRequest
@@ -483,7 +484,8 @@ def test_loop_end_to_end_optimise_with_fakes(tmp_path: Path,
     the reason first, so ``fleet_eval`` reads them); the manifest carries the projection; and
     ``fleet_eval.summarize_run`` reads the run's files whole."""
     world = _opt_world()
-    store, spec = _setup(tmp_path, world, n_tasks=16, budget=4.0, mode=FleetMode.optimize,
+    # $4.50: a spread share of $0.075 fits the 3090's first slice at its unseen price (R39)
+    store, spec = _setup(tmp_path, world, n_tasks=16, budget=4.5, mode=FleetMode.optimize,
                          accelerators=None, machines=None, max_machines=8)
     seen: list[tuple[set[str] | None, dict[str, float]]] = []
     real_decide = loop_mod.decide
@@ -743,13 +745,14 @@ def test_loop_rewrites_assignments_every_tick_with_fresh_heartbeat_and_deadline(
         st = FleetState.model_validate_json(sbody)
         assert by_tick[t][0].deadline_at == st.machines["m01"].deadline_at
     # The first slice pays the longer of slice_s and the boot window (allowance + destroy lead)
-    # at the offer's $0.30; the first listing's billed $0.45 then moved the deadline in (the box
-    # is ready by the next tick, so it is not topped back up to its window).
+    # at $0.33, the offer's $0.30 x 1.10 while no billed price is seen (R39); the first
+    # listing's billed $0.45 then moved the deadline in (the box is ready by the next tick, so
+    # it is not topped back up to its window).
     rented = datetime.fromtimestamp(T0, timezone.utc)
     d0, d1 = by_tick[ticks[0]][0].deadline_at, by_tick[ticks[1]][0].deadline_at
     run_s = max(spec.slice_s, spec.boot_allowance_s + DESTROY_LEAD_TICKS * spec.tick_s)
     assert run_s > spec.slice_s  # the case the boot-window rule changes
-    slice_usd = 0.30 * (run_s + spec.billing_tail_s) / 3600
+    slice_usd = unseen_dph(0.30) * (run_s + spec.billing_tail_s) / 3600
     assert _state_at(states, ticks[0]).machines["m01"].slice_usd == pytest.approx(slice_usd)
     assert (d0 - rented).total_seconds() == pytest.approx(run_s, abs=1e-3)
     assert (d1 - rented).total_seconds() == pytest.approx(

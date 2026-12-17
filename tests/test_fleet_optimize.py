@@ -43,6 +43,7 @@ from lab.fleet.model import (
     ResultRecord,
     TaskRecord,
     TaskState,
+    unseen_dph,
 )
 from lab.fleet.predict import DEFAULT_BOOT_S, median_boot_s
 from lab.fleet.vast import Offer
@@ -111,7 +112,8 @@ class _M:
 
 
 def _fleet(sp: FleetSpec, ms: list[_M], now_s: float) -> tuple[FleetState, datetime]:
-    """A state with ``ms`` live and measured, observed at ``now_s`` (listed, statuses fresh)."""
+    """A state with ``ms`` live and measured, observed at ``now_s`` (listed, so billed at their
+    offers as far as the loop knows; statuses fresh)."""
     cycles = {t.task_id: t.cycles for t in sp.tasks}
     st = initial_state(sp)
     tasks = dict(st.tasks)
@@ -145,7 +147,8 @@ def _fleet(sp: FleetSpec, ms: list[_M], now_s: float) -> tuple[FleetState, datet
     }
     st = apply_observation(st, Observation(
         statuses=statuses, results={}, verified={},
-        instances_alive={5000 + i for i in range(len(ms))}), sp, now)
+        instances_alive={5000 + i for i in range(len(ms))},
+        billed_dph={m.key: m.dph for m in ms}), sp, now)
     return st, now
 
 
@@ -175,7 +178,9 @@ SPREAD_OFFERS = [
 
 
 def _first_slice(dph: float, sp: FleetSpec) -> float:
-    return dph * (max(sp.slice_s, sp.boot_allowance_s + 2 * sp.tick_s) + sp.billing_tail_s) / 3600
+    """A rent's first slice at an offer of ``dph``: priced as unseen (R39)."""
+    return unseen_dph(dph) * (
+        max(sp.slice_s, sp.boot_allowance_s + 2 * sp.tick_s) + sp.billing_tail_s) / 3600
 
 
 def test_opening_spread_spans_price_range() -> None:
@@ -183,8 +188,9 @@ def test_opening_spread_spans_price_range() -> None:
     filtered offers -- the cheapest model, the most expensive one whose first slice fits the
     per-model share (explore_frac x budget / (explore_models + 2)), and models evenly spaced
     between by their best offer's price -- one best-priced offer each, one per host."""
-    # $60: share $1.00, a first slice of 1860 s (R37's 600 s tail) fits up to $1.94/h
-    sp = _ospec(n_tasks=20, budget_usd=60.0)
+    # $66: share $1.10, a first slice of 1860 s (R37's 600 s tail) priced at the offer x 1.10
+    # (R39) fits offers up to $1.94/h
+    sp = _ospec(n_tasks=20, budget_usd=66.0)
     assert sp.explore_models == 4
     share = sp.explore_frac * sp.budget_usd / (sp.explore_models + 2)
     assert share >= _first_slice(1.80, sp)
@@ -204,21 +210,21 @@ def test_opening_spread_spans_price_range() -> None:
         assert r.slice_usd <= share + 1e-12
         assert r.numbers["spread_share_usd"] == pytest.approx(share)
         assert "regime_code" in r.numbers
-    # The per-model share limits the top: at $30 (share $0.50, up to $0.97/h) the H100 is out
+    # The per-model share limits the top: at $30 (share $0.50, up to $0.88/h) the H100 is out
     # and the A6000 is the most expensive model; targets $0.30 and $0.55 -> 4090, 3090.
     sp30 = _ospec(n_tasks=20, budget_usd=30.0)
     assert _first_slice(1.80, sp30) > sp30.explore_frac * 30.0 / 6 >= _first_slice(0.80, sp30)
     assert [r.offer.offer_id for r in _of(decide(sp30, initial_state(sp30), SPREAD_OFFERS, T0),
                                           Rent)] == [2, 5, 6, 9, 1]
     # Fewer machines than models: the range is still spanned -- both ends first, then between.
-    sp2 = _ospec(n_tasks=2, budget_usd=60.0)
+    sp2 = _ospec(n_tasks=2, budget_usd=66.0)
     assert [r.offer.offer_id for r in _of(decide(sp2, initial_state(sp2), SPREAD_OFFERS, T0),
                                           Rent)] == [2, 7]
-    sp3 = _ospec(n_tasks=20, max_machines=3, budget_usd=60.0)  # target $0.925 -> the A6000
+    sp3 = _ospec(n_tasks=20, max_machines=3, budget_usd=66.0)  # target $0.925 -> the A6000
     assert [r.offer.offer_id for r in _of(decide(sp3, initial_state(sp3), SPREAD_OFFERS, T0),
                                           Rent)] == [2, 9, 7]
     # restricted to the named models (the 3090's other offer is the warm start)
-    spa = _ospec(n_tasks=20, accelerators=["RTX_3090", "H100 SXM"], budget_usd=60.0)
+    spa = _ospec(n_tasks=20, accelerators=["RTX_3090", "H100 SXM"], budget_usd=66.0)
     assert [r.offer.offer_id for r in _of(decide(spa, initial_state(spa), SPREAD_OFFERS, T0),
                                           Rent)] == [5, 7, 4]
     # Nothing fits the share (a tiny budget): the cheapest model still opens the run (R33),
@@ -719,7 +725,7 @@ def test_warm_start_rents_cheapest_model_up_to_open_n() -> None:
     # the spread keeps its other three models
     assert sorted(r.offer.gpu_name for r in rents if r.explore) == [
         "RTX 3070", "RTX 4090", "RTX A6000"]
-    # the money binds: floor(0.25 x $0.50 / $0.0258) = 4
+    # the money binds: floor(0.25 x $0.50 / $0.0284) = 4 (first slices at the unseen price)
     sp_b = _ospec(n_tasks=40, budget_usd=0.5)
     assert math.floor(0.25 * 0.5 / _first_slice(0.05, sp_b)) == 4
     assert len(_opening(sp_b)[1]) == 4
