@@ -1,0 +1,168 @@
+"""2048-bit modular-multiplication throughput benchmark (a general compute test workload).
+
+A task runs ``batch`` independent chains, each ``x = work // batch`` sequential steps of
+``r = r * a % m``. Parameters (``key=value`` argv): work, batch=1024, bits=2048, modulus_seed=0,
+backend=auto|cpu|gpu-own|gpu-cgbn. Env: LAB_SEED, LAB_RUN_DIR. Outputs in $LAB_RUN_DIR:
+result.json, verification.json, metrics.jsonl (cumulative ``modmults``, ``modmults_per_s``),
+effective_config.json. Exit non-zero if the self-check fails. No dependency on ``lab``.
+"""
+
+from __future__ import annotations
+
+import json
+import multiprocessing as mp
+import os
+import random
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+from derive import derive_chain_starts, derive_modulus_and_multiplier
+
+DEFAULTS: dict[str, str] = {
+    "work": "1048576", "batch": "1024", "bits": "2048", "modulus_seed": "0", "backend": "auto",
+}
+BACKENDS = ("auto", "cpu", "gpu-own", "gpu-cgbn")
+REPORT_EVERY_S = 5.0  # progress is flushed at least this often (contract: <= 10 s)
+SLICE = 256  # steps between progress checks inside a worker
+
+
+def parse_args(argv: list[str]) -> dict[str, str]:
+    out = dict(DEFAULTS)
+    for tok in argv:
+        if "=" not in tok or tok.startswith("-"):
+            continue
+        k, _, v = tok.partition("=")
+        if k not in DEFAULTS:
+            raise SystemExit(f"unknown config key: {k}")
+        out[k] = v
+    return out
+
+
+def _worker(args: tuple[int, int, list[int], int, Any]) -> list[int]:
+    """Advance ``starts`` by x steps each; report (steps_done_this_slice * len) to the queue."""
+    m, a, starts, x, q = args
+    import gmpy2
+
+    mm, aa = gmpy2.mpz(m), gmpy2.mpz(a)
+    rs = [gmpy2.mpz(s) for s in starts]
+    done = 0
+    while done < x:
+        n = min(SLICE, x - done)
+        for _ in range(n):
+            rs = [(r * aa) % mm for r in rs]
+        done += n
+        q.put(n * len(rs))
+    return [int(r) for r in rs]
+
+
+def cpu_cores() -> int:
+    return max(1, len(os.sched_getaffinity(0)))
+
+
+def run_chains_cpu(
+    m: int, a: int, starts: list[int], x: int, on_progress: Any
+) -> list[int]:
+    nproc = min(cpu_cores(), len(starts))
+    parts = [starts[i::nproc] for i in range(nproc)]
+    ctx = mp.get_context("spawn")
+    with ctx.Manager() as mgr:
+        q = mgr.Queue()
+        with ctx.Pool(nproc) as pool:
+            res = pool.map_async(_worker, [(m, a, p, x, q) for p in parts])
+            total = 0
+            last = time.monotonic()
+            while not res.ready():
+                res.wait(0.5)
+                while not q.empty():
+                    total += q.get()
+                    on_progress(total, force=False)
+                if time.monotonic() - last >= REPORT_EVERY_S:
+                    on_progress(total, force=True)
+                    last = time.monotonic()
+            out = res.get()
+            while not q.empty():
+                total += q.get()
+            on_progress(total, force=True)
+    results = [0] * len(starts)
+    for i, chunk in enumerate(out):
+        results[i::nproc] = chunk
+    return results
+
+
+def run_chains(
+    m: int, a: int, starts: list[int], x: int, backend: str, on_progress: Any
+) -> tuple[list[int], str]:
+    """Backend dispatch point. Returns (final values, device label). GPU backends plug in here."""
+    if backend in ("auto", "cpu"):
+        return run_chains_cpu(m, a, starts, x, on_progress), f"cpu x{cpu_cores()}"
+    raise SystemExit(f"backend {backend!r} is not available in this build")
+
+
+class Metrics:
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self.step = 0
+
+    def log(self, name: str, value: float) -> None:
+        with self.path.open("a") as f:
+            f.write(json.dumps({"name": name, "value": value, "step": self.step}) + "\n")
+
+
+def main(argv: list[str]) -> int:
+    cfg = parse_args(argv)
+    run_dir = Path(os.environ.get("LAB_RUN_DIR", "runs/local-dev"))
+    run_dir.mkdir(parents=True, exist_ok=True)
+    seed = int(os.environ.get("LAB_SEED", "0"))
+    work, batch, bits = int(cfg["work"]), int(cfg["batch"]), int(cfg["bits"])
+    mseed, backend = int(cfg["modulus_seed"]), cfg["backend"]
+    if backend not in BACKENDS:
+        raise SystemExit(f"backend must be one of {BACKENDS}")
+    if batch < 1 or work < batch or work % batch:
+        raise SystemExit("work must be a positive multiple of batch")
+    x = work // batch
+    (run_dir / "effective_config.json").write_text(
+        json.dumps({k: cfg[k] for k in argv_keys(argv)}, indent=2, sort_keys=True)
+    )
+
+    m, a = derive_modulus_and_multiplier(mseed, bits)
+    starts = derive_chain_starts(seed, batch, m)
+    metrics = Metrics(run_dir / "metrics.jsonl")
+    t0 = time.monotonic()
+    state = {"last": 0.0}
+
+    def on_progress(total: int, force: bool) -> None:
+        now = time.monotonic()
+        if force or now - state["last"] >= REPORT_EVERY_S:
+            state["last"] = now
+            metrics.step += 1
+            metrics.log("modmults", total)
+
+    results, device = run_chains(m, a, starts, x, backend, on_progress)
+    elapsed = max(time.monotonic() - t0, 1e-9)
+    metrics.step += 1
+    metrics.log("modmults", work)
+    metrics.log("modmults_per_s", work / elapsed)
+
+    resolved = "cpu" if backend == "auto" else backend
+    (run_dir / "result.json").write_text(json.dumps({
+        "bits": bits, "x": x, "batch": batch, "modulus_seed": mseed, "seed": seed,
+        "backend": resolved, "device": device, "results_hex": [format(r, "x") for r in results],
+    }))
+    k = min(16, batch)
+    picks = random.Random(f"selfcheck:{seed}").sample(range(batch), k)
+    ax = pow(a, x, m)
+    passed = all(results[i] == starts[i] * ax % m for i in picks)
+    (run_dir / "verification.json").write_text(json.dumps({"passed": passed, "checked": k}))
+    if not passed:
+        print("self-check FAILED", file=sys.stderr)
+    return 0 if passed else 1
+
+
+def argv_keys(argv: list[str]) -> list[str]:
+    return [t.partition("=")[0] for t in argv if "=" in t and not t.startswith("-")]
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))
