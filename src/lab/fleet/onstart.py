@@ -45,19 +45,23 @@ over() {{ [ "$(date +%s)" -ge "$D" ]; }}
 bye() {{
   echo "lab-fleet: deadline passed, no healthy worker: ending the rental"
   A="https://console.vast.ai/api/v0/instances/$CONTAINER_ID/"
-  H="Authorization: Bearer $CONTAINER_API_KEY"
+  H="Authorization: Bearer $CONTAINER_API_KEY" B="$W.end" Y='"success": *true'
   while :; do
-    c=$(curl -sS -o "$W.end" -w '%{{http_code}}' -X DELETE -H "$H" \\
+    : >"$B"
+    c=$(printf '%s\\n' "$H" | curl -sS -m 120 -o "$B" -w '%{{http_code}}' -X DELETE -H @- \\
       -H 'Content-Type: application/json' -d '{{}}' "$A")
-    case "$c" in 200) exit 0;; 404) grep -q no_such_instance "$W.end" && exit 0;; esac
-    wget -q -O /dev/null --method=DELETE --header="$H" --body-data='{{}}' "$A" && exit 0
+    case "$c" in 200) grep -q "$Y" "$B" && exit 0;; 404) grep -q no_such_instance "$B" && exit 0;; esac
+    # wget takes headers only on argv (curl reads the key from stdin)
+    wget -q -T 60 -t 1 -O "$B" --method=DELETE --header="$H" --body-data='{{}}' "$A" &&
+      grep -q "$Y" "$B" && exit 0
     echo "lab-fleet: end rental failed ($c)"; sleep 30
   done
 }}
 command -v python3 >/dev/null 2>&1 || (export DEBIAN_FRONTEND=noninteractive
   apt-get update -qq && apt-get install -y -qq --no-install-recommends python3 ca-certificates)
 t=5
-until curl -fsS -o "$W" "$U" || wget -q -O "$W" "$U" || python3 -c 'import sys, urllib.request as r
+until curl -fsS -m 120 -o "$W" "$U" || wget -q -T 60 -t 1 -O "$W" "$U" || python3 -c 'import sys
+import urllib.request as r
 u, w = sys.argv[1:3]
 d = r.urlopen(u, timeout=60).read()
 open(w, "wb").write(d)' "$U" "$W"; do

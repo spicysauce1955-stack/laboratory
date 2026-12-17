@@ -848,27 +848,76 @@ def test_onstart_refuses_without_a_deadline():
 
 
 FAKE_CURL = """#!/bin/sh
-printf '%s\\n' "$@" >> "$REC"
-for a in "$@"; do [ "$a" = DELETE ] && {{ printf 200; exit 0; }}; done
+printf '%s\\n' --CALL-- "$@" >> "$REC"
+o=""; del=""; prev=""
+for a in "$@"; do
+  [ "$prev" = -o ] && o=$a
+  [ "$a" = DELETE ] && del=1
+  prev=$a
+done
+if [ -n "$del" ]; then
+  cat >> "$REC.stdin"
+  n=$(cat "$REC.n" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "$REC.n"
+  if [ "$n" -le "${FAIL_FIRST:-0}" ]; then
+    printf '{"success": false, "error": "rate_limited"}' > "$o"
+  else
+    printf '{"success": true}' > "$o"
+  fi
+  printf 200; exit 0
+fi
 [ -n "$FETCH_OK" ] || exit 22
-while [ $# -gt 0 ]; do [ "$1" = -o ] && {{ echo 'import sys; sys.exit(3)' > "$2"; exit 0; }}; shift; done
+[ -n "$o" ] && { echo 'import sys; sys.exit(3)' > "$o"; exit 0; }
 exit 22
+"""
+FAKE_WGET = """#!/bin/sh
+printf '%s\\n' --CALL-- "$@" >> "$WREC"
+exit 8
 """
 
 
-@pytest.mark.parametrize(
-    "case", ["fetch-never-succeeds", "no-python3", "fetch-fails-until-deadline"])
+def _calls(rec: Path) -> list[list[str]]:
+    """The argv of each recorded invocation."""
+    if not rec.exists():
+        return []
+    out: list[list[str]] = []
+    for line in rec.read_text().split("\n"):
+        if line == "--CALL--":
+            out.append([])
+        elif out:
+            out[-1].append(line)
+    return [c[:-1] if c and c[-1] == "" else c for c in out]
+
+
+def _running(needle: str) -> list[int]:
+    """Live processes whose command line mentions ``needle`` (a zombie's cmdline is empty)."""
+    pids = []
+    for d in Path("/proc").iterdir():
+        if d.name.isdigit():
+            try:
+                if needle.encode() in (d / "cmdline").read_bytes():
+                    pids.append(int(d.name))
+            except OSError:
+                continue
+    return pids
+
+
+@pytest.mark.parametrize("case", ["fetch-never-succeeds", "no-python3",
+                                  "fetch-fails-until-deadline", "first-delete-not-success"])
 def test_onstart_last_resort_ends_the_rental_past_the_deadline(tmp_path, case):
-    """Past the boot deadline with no worker running, the shell ends the rental itself."""
-    fakebin, rec = tmp_path / "bin", tmp_path / "curl.rec"
+    """Past the boot deadline with no worker running, the shell ends the rental itself — and
+    only a 200 that says ``success: true`` (or a 404 ``no_such_instance``) counts as ended."""
+    fakebin, rec, wrec = tmp_path / "bin", tmp_path / "curl.rec", tmp_path / "wget.rec"
     fakebin.mkdir()
     # Only fakes and plain tools on PATH: the DELETE below must never reach a real curl/Vast.
     for tool in ("sh", "date", "sleep", "nohup", "cat", "grep"):
         real = shutil.which(tool)
         assert real
-        (fakebin / tool).symlink_to(real)
-    (fakebin / "curl").write_text(FAKE_CURL.format())
-    (fakebin / "wget").write_text("#!/bin/sh\nexit 8\n")
+        if not (tool == "sleep" and case == "first-delete-not-success"):
+            (fakebin / tool).symlink_to(real)
+    if case == "first-delete-not-success":  # skip the 30 s between DELETE rounds
+        (fakebin / "sleep").write_text("#!/bin/sh\nexit 0\n")
+    (fakebin / "curl").write_text(FAKE_CURL)
+    (fakebin / "wget").write_text(FAKE_WGET)
     if case != "no-python3":  # python3 present but its urllib fetch fails too
         (fakebin / "python3").write_text("#!/bin/sh\nexit 1\n")
     for f in fakebin.iterdir():
@@ -880,23 +929,46 @@ def test_onstart_last_resort_ends_the_rental_past_the_deadline(tmp_path, case):
     script = build_onstart("https://worker.fake.test/w.py?sig=1", ["--x"],
                            deadline_epoch=deadline, worker_path=str(tmp_path / "w.py"),
                            log_path=str(tmp_path / "w.log"))
-    env = {"PATH": path, "HOME": str(tmp_path), "REC": str(rec), "CONTAINER_ID": "4242",
-           "CONTAINER_API_KEY": "instance-key-from-env"}
+    env = {"PATH": path, "HOME": str(tmp_path), "REC": str(rec), "WREC": str(wrec),
+           "CONTAINER_ID": "4242", "CONTAINER_API_KEY": "instance-key-from-env"}
     if case == "no-python3":
         env["FETCH_OK"] = "1"
-    subprocess.run(["sh", "-c", script], env=env, check=True, timeout=30)
+    if case == "first-delete-not-success":
+        env["FAIL_FIRST"] = "1"
+    supervisor = str(tmp_path / "w-supervisor.sh")
+    try:
+        subprocess.run(["sh", "-c", script], env=env, check=True, timeout=30)
 
-    def deleted() -> bool:
-        return rec.exists() and "DELETE" in rec.read_text().split("\n")
+        def deletes() -> list[list[str]]:
+            return [c for c in _calls(rec) if "DELETE" in c]
 
-    if case == "fetch-fails-until-deadline":
-        time.sleep(1)
-        assert not deleted(), "nothing is ended before the deadline"
-    _wait(deleted, 15)
-    argv = rec.read_text().split("\n")
-    i = argv.index("DELETE")
-    assert argv[i - 1] == "-X"
-    assert "Authorization: Bearer instance-key-from-env" in argv  # expanded from the env
-    assert "https://console.vast.ai/api/v0/instances/4242/" in argv
-    assert argv[argv.index("-d") + 1] == "{}"
-    _wait(lambda: "ending the rental" in (tmp_path / "w.log").read_text(), 5)
+        if case == "fetch-fails-until-deadline":
+            time.sleep(1)
+            assert not deletes(), "nothing is ended before the deadline"
+        _wait(lambda: deletes() and not _running(supervisor), 15)  # it ended, then it exited
+    finally:
+        for pid in _running(supervisor):
+            os.kill(pid, signal.SIGKILL)
+
+    want = 2 if case == "first-delete-not-success" else 1  # a 200 with success:false retries
+    assert len(deletes()) == want
+    for argv in deletes():
+        assert argv[argv.index("DELETE") - 1] == "-X"
+        assert argv[argv.index("-H") + 1] == "@-"  # the header comes from stdin...
+        assert not any("instance-key-from-env" in a for a in argv)  # ...so the key is off argv
+        assert argv[argv.index("-m") + 1] == "120"
+        assert "https://console.vast.ai/api/v0/instances/4242/" in argv
+        assert argv[argv.index("-d") + 1] == "{}"
+    # The key reached curl on stdin, expanded from the env at run time.
+    assert (rec.parent / "curl.rec.stdin").read_text() == (
+        "Authorization: Bearer instance-key-from-env\n" * want)
+    for argv in [c for c in _calls(rec) if "DELETE" not in c]:  # the worker fetch is bounded
+        assert argv[argv.index("-m") + 1] == "120"
+    wget_calls = _calls(wrec)
+    if case != "no-python3":  # there the curl fetch succeeds, so wget never runs
+        assert wget_calls, "wget was tried as the fallback"
+    for argv in wget_calls:
+        assert argv[argv.index("-T") + 1] == "60" and argv[argv.index("-t") + 1] == "1"
+    if case == "first-delete-not-success":
+        assert any("--method=DELETE" in c for c in wget_calls)
+    assert "ending the rental" in (tmp_path / "w.log").read_text()
