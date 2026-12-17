@@ -78,9 +78,9 @@ def _rent(spec: FleetSpec, st: FleetState, offer: Offer, now: datetime, instance
 
 
 def _status(key: str, phase: str, at: datetime, task: str | None = None,
-            attempt: int | None = None) -> MachineStatus:
+            attempt: int | None = None, seq: int = 1) -> MachineStatus:
     return MachineStatus.model_validate(dict(
-        machine_key=key, seq_seen=1, phase=phase, task_id=task, attempt=attempt,
+        machine_key=key, seq_seen=seq, phase=phase, task_id=task, attempt=attempt,
         cycles_done=None, rate_cps=None, last_log_line=None, heartbeat_at=at, error=None,
     ))
 
@@ -218,10 +218,11 @@ def test_lease_expiry_requeues_task() -> None:
     st = apply_observation(st, _obs(alive=alive, statuses={
         m1: _status(m1, "running", t2, "t0", 1), m2: _status(m2, "idle", t2)}), sp, t2)
     assert st.tasks["t0"].attempts[-1].outcome == "running"
-    # An unreadable status is no news: it never expires a lease.
+    # An unreadable status is no news: it never expires a lease (the loop ticking all along).
     t3 = t2 + timedelta(seconds=400)
-    st = apply_observation(st, _obs(alive=alive, statuses={m1: None, m2: _status(m2, "idle", t3)}),
-                           sp, t3)
+    for now in [t2 + timedelta(seconds=30 * i) for i in range(1, 14)] + [t3]:
+        st = apply_observation(st, _obs(alive=alive, statuses={
+            m1: None, m2: _status(m2, "idle", now)}), sp, now)
     assert st.tasks["t0"].state is TaskState.assigned
     # A readable status whose last word on the attempt is older than the lease: lost.
     st = apply_observation(st, _obs(alive=alive, statuses={
@@ -805,6 +806,139 @@ def test_silence_is_measured_on_the_loop_clock(skew_s: int) -> None:
     assert all(a.outcome == "running" for a in attempts)
 
 
+def test_loop_gap_is_not_machine_silence() -> None:
+    """Fix round 3 (probe R1): the loop is down 20 min (laptop asleep, restart from saved state)
+    while both workers keep heartbeating. On its first tick back one status read fails and the
+    other works: the gap is the loop's, not the box's -- it is not destroyed or struck. Silence
+    is still detected, counted in ticks the loop was running."""
+    sp = _spec(n_tasks=6, machines=2, lease_s=300)
+    st, (k1, k2), t = _ready_fleet(sp, 2)
+    now = t
+    for i in range(1, 6):
+        now = t + timedelta(seconds=30 * i)
+        st = apply_observation(st, _obs(alive={5000, 5001}, statuses={
+            k1: _status(k1, "idle", now), k2: _status(k2, "idle", now)}), sp, now)
+    st = FleetState.model_validate_json(st.model_dump_json())
+    back = now + timedelta(minutes=20)
+    destroyed_at = None
+    for i in range(0, 20):  # k1's reads keep failing from here on; k2's work
+        now = back + timedelta(seconds=30 * i)
+        st = apply_observation(st, _obs(alive={5000, 5001}, statuses={
+            k1: None, k2: _status(k2, "idle", now)}), sp, now)
+        if _destroys_of(decide(sp, st, [], now), k1):
+            destroyed_at = now
+            break
+    assert destroyed_at is not None and destroyed_at > back
+    assert (destroyed_at - back).total_seconds() <= sp.lease_s
+
+
+def test_task_finished_during_a_loop_gap_is_not_lost() -> None:
+    """Fix round 3 (probe R6): an 8-min loop gap while a task finishes; the first result read
+    after it fails. The attempt's lease does not count the gap, so the result read next tick
+    lands -- it is not taken for lost and redone."""
+    sp = _spec(n_tasks=3, machines=1, lease_s=300)
+    st, (k,), t = _ready_fleet(sp, 1)
+    st = apply_action(sp, st, Assign(k, "t0", 1, reason="test"), t)
+    now = t + timedelta(seconds=30)
+    st = apply_observation(st, _obs(alive={5000}, statuses={
+        k: _status(k, "running", now, "t0", 1)}), sp, now)
+    st = FleetState.model_validate_json(st.model_dump_json())
+    now2 = now + timedelta(minutes=8)
+    st = apply_observation(st, _obs(alive={5000}, statuses={k: _status(k, "idle", now2)},
+                                    results={("t0", 1): None}), sp, now2)
+    assert st.tasks["t0"].attempts[0].outcome == "running"
+    now3 = now2 + timedelta(seconds=30)
+    st = apply_observation(st, _obs(alive={5000}, statuses={k: _status(k, "idle", now3)},
+                                    results={("t0", 1): _result("t0", 1, k, now + timedelta(
+                                        minutes=4))}, verified={("t0", 1): True}), sp, now3)
+    assert st.tasks["t0"].state is TaskState.verified
+
+
+def test_slow_loop_still_detects_a_silent_box() -> None:
+    """Fix round 3: the gap allowance is not a reset. A loop that takes 5 min every tick counts
+    two ticks' worth of each, so a box that really went silent is still destroyed."""
+    sp = _spec(n_tasks=3, machines=2, lease_s=300)
+    st, (k1, k2), t = _ready_fleet(sp, 2)
+    frozen = _status(k1, "idle", t)
+    hit = None
+    for i in range(1, 12):
+        now = t + timedelta(seconds=300 * i)
+        st = apply_observation(st, _obs(alive={5000, 5001}, statuses={
+            k1: frozen, k2: _status(k2, "idle", now)}), sp, now)
+        acts = decide(sp, st, [], now)
+        assert not _destroys_of(acts, k2)
+        if _destroys_of(acts, k1):
+            hit = i
+            break
+    counted = 2 * sp.tick_s
+    assert hit is not None and hit <= sp.lease_s // counted + 1
+
+
+def test_loop_gap_does_not_count_against_boot() -> None:
+    """Fix round 3: the boot allowance is not spent by a loop gap either -- a box that booted
+    while the loop was away and whose first status read after it fails is not a dead launch."""
+    sp = _spec(n_tasks=2, machines=1, boot_allowance_s=600)
+    st = initial_state(sp)
+    st, k = _rent(sp, st, _offer(1, 0.5), T0, instance_id=9001)
+    st = apply_observation(st, _obs(alive={9001}), sp, T0 + timedelta(seconds=30))
+    back = T0 + timedelta(minutes=30)
+    st = apply_observation(st, _obs(alive={9001}, statuses={k: None}), sp, back)
+    assert not _destroys_of(decide(sp, st, [], back), k)
+    # Still no ready status after a boot allowance of ticks: a dead launch after all.
+    now = back
+    while not _destroys_of(decide(sp, st, [], now), k):
+        now += timedelta(seconds=30)
+        st = apply_observation(st, _obs(alive={9001}, statuses={k: None}), sp, now)
+        assert now - back <= timedelta(seconds=sp.boot_allowance_s)
+    (d,) = _destroys_of(decide(sp, st, [], now), k)
+    assert d.strike and "dead launch" in d.reason
+
+
+def test_partial_instance_keys_never_free_money() -> None:
+    """Fix round 3 (probe R4, ruling R20): a listed instance missing from ``instance_keys`` could
+    be any unknown rental's -- a partial map must not release one as never created."""
+    sp = _spec(n_tasks=3, machines=2, budget_usd=5.0)
+    st = initial_state(sp)
+    (r, _) = _of(decide(sp, st, [_offer(1, 0.5), _offer(2, 0.5)], T0), Rent)
+    st = apply_action(sp, st, r, T0, rent_unknown=True)
+    for keys in ({}, {111: "another-run"}):  # 424242 is in neither map
+        s2 = st
+        for sec in (90, 120):
+            s2 = apply_observation(s2, _obs(alive={424242, 111} if keys else {424242},
+                                            keys=keys), sp, T0 + timedelta(seconds=sec))
+        assert s2.machines["m01"].ended_at is None, keys
+        assert _committed(s2, sp, T0 + timedelta(seconds=120)) == pytest.approx(r.slice_usd)
+
+
+def test_extend_that_cannot_cover_now_keeps_the_overrun() -> None:
+    """Fix round 3 (probe R5): offer $0.10, billed $0.45 learned late -- the billed deadline is
+    21 min past. No extension the budget allows brings it back, so decide destroys it without
+    extending; and an Extend applied anyway that leaves the deadline past keeps the overrun."""
+    sp = _spec(n_tasks=2, machines=1, slice_s=1200, budget_usd=8.0)
+    st = initial_state(sp)
+    st, k = _rent(sp, st, _offer(1, 0.10), T0, instance_id=9001)
+    t = T0 + timedelta(seconds=1300)
+    st = apply_observation(st, _obs(alive={9001}, statuses={k: _status(k, "idle", t)},
+                                    billed={k: 0.45}), sp, t)
+    assert st.machines[k].overran_at == t
+    acts = decide(sp, st, [], t)
+    assert [type(a) for a in acts if getattr(a, "machine_key", None) == k] == [Destroy]
+    st2 = apply_action(sp, st, Extend(k, add_usd=0.15, reason="test"), t)
+    assert st2.machines[k].deadline_at < t and st2.machines[k].overran_at == t
+
+
+def test_a_changed_seq_seen_is_life() -> None:
+    """Fix round 3: "changed" is heartbeat_at *or* seq_seen. A worker with a coarse clock that
+    keeps acknowledging new assignment seqs is not silent."""
+    sp = _spec(n_tasks=3, machines=2, lease_s=300)
+    st, (k1, k2), t = _ready_fleet(sp, 2)
+    for i in range(1, 30):
+        now = t + timedelta(seconds=30 * i)
+        st = apply_observation(st, _obs(alive={5000, 5001}, statuses={
+            k1: _status(k1, "idle", t, seq=1 + i), k2: _status(k2, "idle", now)}), sp, now)
+        assert not _destroys_of(decide(sp, st, [], now), k1)
+
+
 def test_machine_missing_from_a_listing_is_not_assigned() -> None:
     """Fix round 2, N4 (case D): one readable listing without an idle box may mean its host is
     gone. It is not handed a task until a listing shows it again."""
@@ -825,8 +959,9 @@ def test_silent_machine_is_not_assigned_during_a_store_outage() -> None:
     sp = _spec(n_tasks=2, machines=1, lease_s=300)
     st, (k,), t = _ready_fleet(sp, 1)
     assert [a.machine_key for a in _of(decide(sp, st, [], t), Assign)] == [k]
-    now = t + timedelta(seconds=sp.lease_s + 30)
-    st = apply_observation(st, _obs(alive={5000}, statuses={k: None}), sp, now)
+    for i in range(1, sp.lease_s // 30 + 2):  # the loop ticks; no status read works
+        now = t + timedelta(seconds=30 * i)
+        st = apply_observation(st, _obs(alive={5000}, statuses={k: None}), sp, now)
     acts = decide(sp, st, [], now)
     assert not _of(acts, Assign) and not _of(acts, Destroy) and not _of(acts, Extend)
 
@@ -1031,8 +1166,8 @@ def _simulate(seed: int, *, failures: bool) -> tuple[int, bool]:
     Every world has dead launches, hosts dying at arbitrary times, billed != offer, unreadable
     and partial listings, unreadable statuses and results, dead workers on listed boxes, failed
     and unknown destroys, failed and unknown-outcome creates, worker clocks off by up to 15 min,
-    listings with and without labels, and (in 40% of seeds) budgets tight enough that rents and
-    extends meet at the cap. ``failures`` adds what the design does
+    listings with and without labels, the loop itself away for 2.5-20 min at a time, and (in 40%
+    of seeds) budgets tight enough that rents and extends meet at the cap. ``failures`` adds what the design does
     not assume away: boxes whose watchdog never ends them, dead workers without one, a box left
     out of several listings in a row, destroys reported confirmed that did not happen, hosts
     no delete ends for up to 100 min (observed overruns), and another run's instance in the
@@ -1118,6 +1253,7 @@ def _simulate(seed: int, *, failures: bool) -> tuple[int, bool]:
 
     prev = T0
     k = 0
+    away = 0  # ticks the loop is not running for (asleep, restarting, one slow tick)
     for k in range(400):
         now = T0 + timedelta(seconds=k * tick)
         # -- the world moves on -----------------------------------------------------------
@@ -1144,6 +1280,11 @@ def _simulate(seed: int, *, failures: bool) -> tuple[int, bool]:
                     results[(task, n)] = (_result(task, n, b.key, done, exit_code=code),
                                           outcome != "wrong")
                     b.job = None
+        if away:  # the world moves on; the loop reads, decides and writes nothing
+            away -= 1
+            continue
+        if k and rng.random() < 0.01:
+            away = rng.randint(5, 40)
         # -- what the loop reads ------------------------------------------------------------
         readable = rng.random() > 0.15
         alive: set[int] | None = None

@@ -96,6 +96,7 @@ class MachineRecord(BaseModel):
     last_heartbeat_at: AwareDatetime | None = None
     last_seq_seen: int | None = None
     heard_at: AwareDatetime | None = None  # loop time its status last changed: silence is from here
+    loop_gap_s: float = 0.0  # loop-gap time it lived through (beyond a normal tick): not its boot
     status_read_at: AwareDatetime | None = None  # last tick its status object was readable
     last_listed_at: AwareDatetime | None = None  # last readable listing that showed the instance
     unlisted_reads: int = 0  # consecutive readable listings without it (it ends at 2)
@@ -216,6 +217,9 @@ class FleetState(BaseModel):
     tasks: dict[str, TaskRecord] = Field(default_factory=dict)
     next_machine_index: int = 1
     stopped_reason: str | None = None
+    # When the loop last folded in an observation: a longer gap than a normal tick is the loop's
+    # absence, and lab.fleet.decide never counts it as a machine's silence or boot time.
+    observed_at: AwareDatetime | None = None
 
     def spent_usd(self, now: AwareDatetime, *, billing_tail_s: float) -> float:
         return sum(m.spent_usd(now, billing_tail_s=billing_tail_s) for m in self.machines.values())

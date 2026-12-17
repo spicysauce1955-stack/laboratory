@@ -63,9 +63,13 @@ from lab.fleet.vast import Offer
 # It also keeps a 1.6x billed-over-offer surprise from putting a fresh box's deadline before the
 # first listing that reveals the billed price.
 MIN_RUN_S = 300
-# A deleted instance stays listed ~10-13 s (spike). The 300 s tail reserve exceeds the 258 s
-# measured maximum by 42 s, which covers this; only a box listed longer past its deadline is an
-# overrun.
+# A deleted instance stays listed ~10-13 s (spike), so only a box listed more than this past its
+# deadline is an observed overrun. The price is a blind window: listings come a tick apart, so a
+# box whose watchdog and destroys all failed can live up to LISTING_LAG_S + tick_s - Vast's lag
+# (~50 s at tick_s=30) past its deadline and still be charged only to the deadline. That comes
+# out of the 300 s tail reserve, leaving ~250 s against the 258 s measured maximum tail: at
+# worst ~8 s of its dph under-counted, once per such box. A smaller allowance would charge every
+# box a watchdog ended on time to when it was seen gone (and stop full-budget runs on it).
 LISTING_LAG_S = 30
 # A just-created instance missing from the listing is not yet evidence that it is gone.
 NEW_RENTAL_GRACE_S = 60
@@ -74,6 +78,10 @@ NEW_RENTAL_GRACE_S = 60
 HOST_FAILURE_LIMIT = 2
 # Readable listings in a row without an instance before it is taken for gone (one can be partial).
 UNLISTED_READS_TO_END = 2
+# Time between two observations beyond this many ticks is the loop's absence (asleep, restarted,
+# one slow tick): it is never counted as a machine's silence, an attempt's lease or boot time.
+# Not a reset -- a loop slow on every tick still counts this much of each.
+LOOP_GAP_ALLOWANCE_TICKS = 2
 
 
 # -- actions -------------------------------------------------------------------------------------
@@ -139,9 +147,9 @@ class Observation:
     ``billed_dph`` maps machine key to the ``dph_total`` the listing shows for its instance; the
     state keeps the highest reading, so a lower one never re-prices the past.
     ``instance_keys`` maps a listed instance to the machine key its label names (any other
-    string for another run's label; leave unlabelled ones out). With it, an instance this state
-    cannot place stands only for the unknown rental its label names; without it (``None``,
-    labels not read) it could be any of them."""
+    string for another run's label or none). With it, an instance this state cannot place stands
+    only for the unknown rental its label names; one missing from the map, or no map (``None``,
+    labels not read), could be any of them."""
 
     statuses: Mapping[str, MachineStatus | None]
     results: Mapping[tuple[str, int], ResultRecord | None]
@@ -294,6 +302,24 @@ def apply_observation(
     st = state.model_copy(deep=True)
     cycles_of = {t.task_id: t.cycles for t in spec.tasks}
 
+    # 0. the loop's own absence: time since its last observation beyond a normal tick moves every
+    # silence, lease and boot clock forward by as much, so only time it was ticking counts
+    gap = 0.0
+    if st.observed_at is not None:
+        gap = max(0.0, _secs(now, st.observed_at) - LOOP_GAP_ALLOWANCE_TICKS * spec.tick_s)
+    st.observed_at = now
+    if gap > 0:
+        shift = timedelta(seconds=gap)
+        for m in st.machines.values():
+            if m.ended_at is None:
+                m.loop_gap_s += gap
+                if m.heard_at is not None:
+                    m.heard_at += shift
+        for task in st.tasks.values():
+            for a in task.attempts:
+                if _in_flight(a):
+                    a.heard_at = (a.heard_at or a.started_at) + shift
+
     # 1. results of attempts still running
     for task in st.tasks.values():
         for a in task.attempts:
@@ -371,7 +397,9 @@ def apply_observation(
             # A create whose outcome is unknown: its instance can only be one this state cannot
             # place (and, labels read, one labelled for it), so a listing showing none counts
             # against it -- and its status proves it.
-            could_be = any(keys_of is None or keys_of.get(i) == key for i in unplaced)
+            could_be = any(
+                keys_of is None or i not in keys_of or keys_of[i] == key for i in unplaced
+            )
             if s is not None or could_be:
                 m.unlisted_reads = 0
             elif alive is not None and settled:
@@ -613,12 +641,13 @@ def decide(
                 ),
             ))
             continue
-        if m.ready_at is None and age >= spec.boot_allowance_s:
+        booted_for = age - m.loop_gap_s  # the loop's own gaps are not the box's boot time
+        if m.ready_at is None and booted_for >= spec.boot_allowance_s:
             destroys.append(Destroy(
                 k,
                 reason=(
                     f"dead launch: {k} sent no ready status within the {spec.boot_allowance_s}s "
-                    f"boot allowance ({age:.0f}s since rental)"
+                    f"boot allowance ({booted_for:.0f}s of loop ticks since rental)"
                 ),
                 strike=True,
             ))
@@ -662,9 +691,14 @@ def decide(
         )
         if (busy[k] or pending) and not stalled and remaining < spec.slice_s / 2:
             add = min(m.dph * spec.slice_s / 3600.0, budget - committed)
-            if add >= m.dph * spec.tick_s / 3600.0:
+            extended = _deadline(m.rented_at, m.slice_usd + add, m.dph, tail)
+            if add >= m.dph * spec.tick_s / 3600.0 and _secs(extended, now) < lead:
+                # Past its deadline by more than an extension buys (a billed price learned late):
+                # it is destroyed either way, so no money is reserved for it.
+                why = f"+${add:.4f} would still leave it {-_secs(extended, now):.0f}s past due"
+            elif add >= m.dph * spec.tick_s / 3600.0:
                 committed += add
-                deadline = _deadline(m.rented_at, m.slice_usd + add, m.dph, tail)
+                deadline = extended
                 extends.append(Extend(
                     k,
                     add_usd=add,
