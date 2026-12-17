@@ -44,8 +44,12 @@ agent-usable **MCP** interface + a CLI, live observability, and cost-bounded aut
   only begin inside the boot allowance, so `timeout` ends the entrypoint a full margin inside the
   total. Sized to the slowest legitimate boot and deliberately **not** fitted to the one incident,
   whose mechanism is unproven — `actual_usd` is `hourly x supervisor wall`, i.e. the lab's estimate
-  of its own blindness, not a Vast invoice. Remember what `poweroff` is worth per cloud: it ends a
-  Vast rental, turns a GCP compute leak into a disk leak, and **does nothing on DO** — so
+  of its own blindness, not a Vast invoice. Remember what the on-box backstop is worth per cloud:
+  on **Vast `poweroff` does nothing** (no systemd, no `CAP_SYS_BOOT`; measured 2026-12-17,
+  `research/18-vast-fleet/`), so `SELF_DESTRUCT_CMD` first DELETEs the instance through Vast's
+  per-instance API (`CONTAINER_ID` + `CONTAINER_API_KEY`, read from `/proc/1/environ` when the
+  ssh/Ray session lacks them) — that, not `poweroff`, is what ends a Vast rental; on GCP `poweroff`
+  turns a compute leak into a disk leak; and it **does nothing on DO** — so
   `--backend cpu --cloud do` gains nothing from any on-box backstop, and teardown + reconcile stay
   its only mechanisms. Mid-run rows are mirrored to `<job_id>/_partial/` (whole lines only, marked
   with the producing job's own `_shard_status`, sentinels never eligible so a dead job can't be
