@@ -121,7 +121,7 @@ def _account() -> FakeVast:
 def _use_vast(monkeypatch: pytest.MonkeyPatch, fake: FakeVast) -> None:
     monkeypatch.setattr(
         fleet_backend, "_vast_fleet",
-        lambda: VastFleet(fake, min_interval_s=0.0, sleep=lambda s: None),
+        lambda **kw: VastFleet(fake, min_interval_s=0.0, sleep=lambda s: None),
     )
 
 
@@ -383,7 +383,7 @@ def test_a_hung_vast_call_is_bounded(tmp_path: Path, monkeypatch: pytest.MonkeyP
 def test_a_slow_vast_round_stops_at_its_budget(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Twenty rentals, each destroy taking 10 s of the round's clock: a round stops sending
+    """Twenty rentals, each destroy taking 9 s of the round's clock: a round stops sending
     destroys once its budget is spent and leaves the rest to the next poll — never clean early."""
     home = tmp_path / "runs"
     store = _fleet_run(home, alive=False)
@@ -391,7 +391,7 @@ def test_a_slow_vast_round_stops_at_its_budget(
 
     class SlowVast(FakeVast):
         def destroy_instance(self, **kw: Any) -> dict[str, Any]:
-            ticks[0] += 10.0
+            ticks[0] += 9.0
             return super().destroy_instance(**kw)
 
     ours = [{"id": 9000 + i, "label": fleet_label(RUN, i, project=PROJECT)} for i in range(1, 21)]
@@ -411,6 +411,113 @@ def test_a_slow_vast_round_stops_at_its_budget(
     assert store.read_manifest(RUN).teardown_status == "succeeded"
     assert sorted(_destroyed(fake)) == [i["id"] for i in ours]
     assert [i["id"] for i in fake.instances] == [7001]
+
+
+@pytest.mark.parametrize(
+    "missing",
+    [RuntimeError("No API key found"), ImportError("No module named 'vastai_sdk'")],
+    ids=["no-key", "no-sdk"],
+)
+def test_status_never_raises_when_the_vast_client_cannot_be_built(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, missing: Exception
+) -> None:
+    """No Vast key or no vastai-sdk: `lab status`/`wait`/MCP status on a dead-loop run must not
+    crash (exit 1). Each round is an `unknown` carrying the error; the run ends with teardown
+    `unknown` after its rounds — never `succeeded`, since nothing could be looked at."""
+    home = tmp_path / "runs"
+    store = _fleet_run(home, alive=False)
+
+    def no_client() -> Any:
+        raise missing
+
+    monkeypatch.setattr(sp, "_get_vast_client", no_client)
+    backend = FleetBackend(
+        home=home, repo=home.parent, sleep=lambda s: None, finalize_spacing_s=0.0
+    )
+
+    assert backend.status(RUN) is JobState.running
+    errors = store.read_runtime(RUN)["fleet_finalize"]["detail"]["errors"]
+    assert "Vast client unavailable" in errors[0] and type(missing).__name__ in errors[0]
+    assert backend.status(RUN) is JobState.running
+    assert backend.status(RUN) is JobState.failed
+    m = store.read_manifest(RUN)
+    assert m.teardown_status == "unknown"
+    assert "Vast client unavailable" in str(m.teardown_detail)
+
+
+def test_a_listing_cut_off_by_the_round_deadline_is_unreadable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The deadline is checked inside a paginated listing too: one poll stays within its budget,
+    and a listing that did not finish is unreadable (`unknown`) — never a complete, empty one."""
+    home = tmp_path / "runs"
+    store = _fleet_run(home, alive=False)
+    ticks = [0.0]
+
+    class SlowPages(FakeVast):
+        def show_instances_v1(self, params: dict[str, Any]) -> dict[str, Any]:
+            ticks[0] += 15.0  # each page "takes" 15 s of the round's clock
+            return super().show_instances_v1(params)
+
+    others = [{"id": 5000 + i, "label": f"someone-else-{i}"} for i in range(10)]
+    ours = _account().instances[:2]
+    fake = SlowPages(instances=[*others, *ours], page_size=1)  # ours on the last pages
+    _use_raw_vast(monkeypatch, fake, bound_s=15.0)
+    backend = FleetBackend(
+        home=home, repo=home.parent, sleep=lambda s: None, clock=lambda: ticks[0],
+        finalize_spacing_s=0.0,
+    )
+
+    assert backend.status(RUN) is JobState.running  # not final: left to the next round
+    pages = [n for n, _ in fake.calls if n == "show_instances_v1"]
+    assert len(pages) == 4  # 60 s budget / 15 s a page — the 5th page is never sent
+    detail = store.read_runtime(RUN)["fleet_finalize"]["detail"]
+    assert detail["listed"] is None and detail["status"] == "unknown"
+    assert "deadline" in " ".join(detail["errors"])
+    assert _destroyed(fake) == []
+    assert store.read_manifest(RUN).teardown_status is None
+
+
+def test_rounds_leave_a_lagging_listing_time_to_catch_up(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Vast keeps listing a destroyed instance for a while. Polled at `lab wait`'s 10 s, the
+    rounds must still put the last confirming re-list >= 60 s after the destroys, so a clean
+    teardown whose listing lags 50 s ends `succeeded`, not `unknown` (exit 6, R10)."""
+    home = tmp_path / "runs"
+    store = _fleet_run(home, alive=False)
+    wall = [1000.0]
+    gone_at: dict[int, float] = {}
+
+    class LaggingVast(FakeVast):
+        def destroy_instance(self, **kw: Any) -> dict[str, Any]:
+            self._rec("destroy_instance", **kw)
+            gone_at.setdefault(kw["id"], wall[0] + 50.0)
+            return {"success": True}
+
+        def show_instances_v1(self, params: dict[str, Any]) -> dict[str, Any]:
+            self.instances = [
+                i for i in self.instances if i["id"] not in gone_at or wall[0] < gone_at[i["id"]]
+            ]
+            return super().show_instances_v1(params)
+
+    fake = LaggingVast(instances=_account().instances)
+    _use_vast(monkeypatch, fake)
+    backend = FleetBackend(home=home, repo=home.parent, sleep=lambda s: None, wall=lambda: wall[0])
+
+    assert fleet_backend._FINALIZE_SPACING_S * (fleet_backend._FINALIZE_ATTEMPTS - 1) >= (
+        fleet_backend.VAST_LISTING_LAG_S
+    )
+    states = []
+    for _ in range(12):
+        states.append(backend.status(RUN))
+        if states[-1] is not JobState.running:
+            break
+        wall[0] += 10.0
+    assert states[-1] is JobState.failed
+    assert store.read_manifest(RUN).teardown_status == "succeeded"
+    assert wall[0] - 1000.0 >= 60.0
+    assert sorted(i["id"] for i in fake.instances) == [7001, 7002]
 
 
 def test_read_path_vast_client_has_no_retries_and_a_short_timeout(
@@ -539,7 +646,7 @@ def test_cancel_during_submit_never_spawns_the_loop(
 
 
 def test_a_run_with_its_spec_but_no_recorded_loop_is_protected(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """A submit killed between the spawn and the pid record may have left a loop running
     unrecorded: past the start grace, a poll still never destroys its rentals and reconcile
@@ -557,12 +664,31 @@ def test_a_run_with_its_spec_but_no_recorded_loop_is_protected(
     assert _backend(home).status(RUN) is JobState.running
     assert fleet_backend.finalize_due(store, store.read_manifest(RUN)) is False  # reconcile too
     assert fake.calls == []
+    # ...but never silently: one stderr line naming the remedy (stdout stays JSON-only).
+    out, err = capsys.readouterr()
+    assert out == ""
+    assert len(err.strip().splitlines()) == 1
+    assert RUN in err and f"lab cancel {RUN}" in err
 
     assert _backend(home).cancel(RUN) is JobState.cancelled
     m = store.read_manifest(RUN)
     assert m.teardown_status == "succeeded"
     assert sorted(_destroyed(fake)) == [9001, 9002]
     assert sorted(i["id"] for i in fake.instances) == [7001, 7002]
+
+
+def test_a_starting_run_is_not_reported_as_unrecorded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    home = tmp_path / "runs"
+    store = _fleet_run(home, alive=False)
+    store.update_manifest(RUN, started_at=None, created_at=now(), fleet=FleetRuntime())
+    store.runtime_path(RUN).write_text("{}")
+    _use_vast(monkeypatch, _account())
+
+    assert _backend(home).status(RUN) is JobState.running
+    assert fleet_backend.fleet_unrecorded(store, store.read_manifest(RUN)) is False
+    assert capsys.readouterr().err == ""
 
 
 def _submittable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, JobStore, Any]:
@@ -733,6 +859,45 @@ def test_reconcile_protects_running_fleet_machines(
     m = store.read_manifest(RUN)
     assert m.status is JobState.failed and m.end_reason == "fleet loop died"
     assert m.teardown_status == "succeeded"
+
+
+def test_reconcile_reports_an_unrecorded_fleet_run_and_its_rentals(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A run with its spec but no recorded loop pid, past the grace: its rentals are protected
+    (its loop may be running unrecorded) — but reconcile names the run and the rental ids, and
+    says `lab cancel` on stderr. Never destroyed, dry run or `--apply`."""
+    repo = tmp_path / PROJECT
+    repo.mkdir()
+    subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True)
+    monkeypatch.chdir(repo)
+    monkeypatch.setattr(core_mod, "local_project", lambda: PROJECT)
+    home = repo / "runs"
+    store = _fleet_run(home, alive=False)  # 30 min old: past the grace
+    store.update_manifest(RUN, fleet=FleetRuntime(tasks_total=2))
+    store.runtime_path(RUN).write_text(
+        json.dumps({"cluster": sp.cluster_name_for(RUN, project=PROJECT)})
+    )
+    fake = _account()
+    _fake_clouds(monkeypatch, fake)
+    _use_vast(monkeypatch, fake)
+    lab = Lab(backend=LocalBackend(home=home, repo=repo), repo=repo, home=home)
+
+    for apply in (False, True):
+        report = lab.reconcile(apply=apply)
+        assert report["fleet_unrecorded"] == [
+            {
+                "job_id": RUN,
+                "cluster": sp.cluster_name_for(RUN, project=PROJECT),
+                "rentals": [9001, 9002],
+            }
+        ]
+        assert report["orphans"] == [] and report["unsupervised"] == []
+        err = capsys.readouterr().err
+        assert RUN in err and "9001" in err and f"lab cancel {RUN}" in err
+    assert _destroyed(fake) == []
+    assert sorted(i["id"] for i in fake.instances) == [7001, 7002, 9001, 9002]
+    assert store.read_manifest(RUN).status is JobState.running
 
 
 # ------------------------------------------------------------------------------------ spend

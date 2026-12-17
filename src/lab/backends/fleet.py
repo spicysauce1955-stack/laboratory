@@ -16,16 +16,20 @@ starts it, watches that it is alive, and cleans up after it when it is not:
   run's rentals; ``failed`` when a destroy was definitively refused; ``unknown`` otherwise —
   including whenever the listing cannot be read, or the run's spec (which names the project its
   labels were minted under) cannot. An empty match against an unprovable pattern proves nothing.
-* **Cleaning up after a dead loop is bounded and exclusive.** It runs inside read paths
-  (``status``, ``wait``, the MCP ``status`` tool, ``reconcile --apply``), so it holds a
+* **Cleaning up after a dead loop is bounded, exclusive and never raises.** It runs inside read
+  paths (``status``, ``wait``, the MCP ``status`` tool, ``reconcile --apply``), so it holds a
   non-blocking per-run lock (a concurrent poller returns the current state at once), makes one
-  destroy round and one re-list per poll, under a time budget, through an SDK client with a short
-  timeout and no retries, each call bounded again here. A round that cannot confirm leaves the run
-  to the next poll — at most :data:`_FINALIZE_ATTEMPTS` rounds, at least
-  :data:`_FINALIZE_SPACING_S` apart, however often it is polled — and then to ``lab reconcile``.
-* **A loop that may be running is never cleaned up after.** A run with its spec but no recorded
-  loop pid is protected (never destroyed, never finalised by a poll): its loop may be running
-  unrecorded, and a loop that never started has no rentals, so protecting it costs $0.
+  destroy round and one re-list per poll under one deadline (:data:`_FINALIZE_BUDGET_S`, checked
+  inside every call, pages of a listing included), through an SDK client with a short timeout and
+  no retries. A Vast client that cannot even be built (no key, no ``vastai-sdk``) is an
+  ``unknown`` round like any other. A round that cannot confirm leaves the run to the next poll —
+  at most :data:`_FINALIZE_ATTEMPTS` rounds, at least :data:`_FINALIZE_SPACING_S` apart (end to
+  start), however often it is polled — and then to ``lab reconcile``.
+* **A loop that may be running is never cleaned up after — and is never silent.** A run with its
+  spec but no recorded loop pid is protected (never destroyed, never finalised by a poll): its
+  loop may be running unrecorded, and a loop that never started has no rentals, so protecting it
+  costs $0. Past the start grace ``status`` says so on stderr and ``reconcile`` lists it, with its
+  rentals, under ``fleet_unrecorded``; ``lab cancel`` is what ends it.
 * **Nothing secret reaches the loop's environment.** ``LAB_FLEET_END_CMD`` (the worker's test
   hook) and every ``CONTAINER_*`` variable are removed before the spawn.
 
@@ -119,9 +123,16 @@ _LOOP_START_GRACE_S = 300.0
 _VAST_CALL_TIMEOUT_S = 15.0  # the SDK's own per-request timeout, set on its client
 _VAST_CALL_BOUND_S = 20.0  # our bound on any one call, whatever the SDK does
 _VAST_MIN_INTERVAL_S = 2.0  # politeness between calls (VastFleet's default)
-_FINALIZE_BUDGET_S = 60.0  # no new call is started past this, within one round
+_FINALIZE_BUDGET_S = 60.0  # one round's deadline, enforced inside every call (and page)
 _FINALIZE_ATTEMPTS = 3  # rounds before an unconfirmed teardown is recorded as unknown
-_FINALIZE_SPACING_S = 15.0  # least time between rounds, however often the run is polled
+# Least time from one round's end to the next one's start, however often the run is polled. Vast
+# keeps listing a destroyed instance for a while (~13 s measured in the spike), so the last
+# confirming re-list must come well after the first destroy: with 3 rounds it lands at least
+# (3 - 1) x 30 = 60 s after the end of the round that sent it — a clean teardown never reads
+# `unknown` (and `lab wait` never exits 6) just because the listing lagged.
+_FINALIZE_SPACING_S = 30.0
+#: The least time between the first destroy and the last confirming re-list (see above).
+VAST_LISTING_LAG_S = 60.0
 
 # How long `lab cancel` waits for a live loop to stop its machines and record the verdict itself
 # (its own destroy-and-confirm ladder) before returning the still-running state.
@@ -161,12 +172,17 @@ def _vast_client() -> Any:
     return client
 
 
-def _vast_fleet() -> VastFleet:
-    """The Vast client for a read-path destroy round: every call bounded (see ``_vast_client``)."""
+def _vast_fleet(
+    *, deadline: float | None = None, clock: Callable[[], float] = time.monotonic
+) -> VastFleet:
+    """The Vast client for a read-path destroy round: every call bounded (see ``_vast_client``),
+    and none started or left running past ``deadline`` (on ``clock``). Builds the SDK client, so
+    it raises when there is none to build (no key, no ``vastai-sdk``); its caller guards it."""
     from lab.fleet.vast import VastFleet
 
     return VastFleet(
-        BoundedClient(_vast_client(), _VAST_CALL_BOUND_S), min_interval_s=_VAST_MIN_INTERVAL_S
+        BoundedClient(_vast_client(), _VAST_CALL_BOUND_S, deadline=deadline, clock=clock),
+        min_interval_s=_VAST_MIN_INTERVAL_S,
     )
 
 
@@ -196,24 +212,40 @@ def _spawn_loop(argv: list[str], *, cwd: Path, env: dict[str, str], log_path: Pa
 
 
 class BoundedClient:
-    """A proxy over an SDK client whose every method call is abandoned after ``bound_s``.
+    """A proxy over an SDK client whose every method call is abandoned after ``bound_s`` — or at
+    ``deadline`` (on ``clock``), whichever is sooner; past the deadline no call is started.
 
     The call runs in a daemon thread; past the bound the caller gets :class:`TimeoutError` and
     the thread is left to finish (or die with the process) — the answer it may still get is not
-    trusted, so an abandoned destroy reads ``unknown``, never confirmed. Attribute lookups pass
-    straight through, so ``hasattr(client, "show_instances_v1")`` answers for the SDK."""
+    trusted, so an abandoned destroy reads ``unknown``, never confirmed, and a listing cut off
+    between its pages raises rather than return the pages it had. Attribute lookups pass straight
+    through, so ``hasattr(client, "show_instances_v1")`` answers for the SDK."""
 
-    def __init__(self, inner: Any, bound_s: float) -> None:
+    def __init__(
+        self,
+        inner: Any,
+        bound_s: float,
+        *,
+        deadline: float | None = None,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
         self._inner = inner
         self._bound_s = bound_s
+        self._deadline = deadline
+        self._clock = clock
 
     def __getattr__(self, name: str) -> Any:
         attr = getattr(self._inner, name)
         if not callable(attr):
             return attr
-        bound_s = self._bound_s
 
         def call(*args: Any, **kwargs: Any) -> Any:
+            bound_s = self._bound_s
+            if self._deadline is not None:
+                left = self._deadline - self._clock()
+                if left <= 0:
+                    raise TimeoutError(f"Vast {name} not sent: the round's deadline has passed")
+                bound_s = min(bound_s, left)
             box: dict[str, Any] = {}
 
             def run() -> None:
@@ -297,6 +329,19 @@ def finalize_due(store: JobStore, m: JobManifest) -> bool:
     return True
 
 
+def fleet_unrecorded(store: JobStore, m: JobManifest) -> bool:
+    """A run :func:`finalize_due` protects because its loop may be running unrecorded: no loop
+    pid recorded past the start grace, its spec on disk, no stop requested. Never cleaned up
+    after automatically — so ``status`` and ``reconcile`` must *say* so, with the remedy
+    (``lab cancel``), or its rentals would bill unseen."""
+    if m.status in _TERMINAL or fleet_loop_alive(store, m) is not None:
+        return False
+    if _age_s(m) <= _LOOP_START_GRACE_S:
+        return False
+    job_dir = store.job_dir(m.job_id)
+    return (job_dir / SPEC_FILE).exists() and not (job_dir / STOP_FILE).exists()
+
+
 def teardown_verdict(outcomes: dict[int, str], remaining: list[int] | None) -> str:
     """A run's ``teardown_status`` from its destroy outcomes and the listing read after them
     (``remaining is None``: that listing could not be read).
@@ -320,19 +365,22 @@ def destroy_round(
     project: str,
     *,
     clock: Callable[[], float] = time.monotonic,
-    budget_s: float = _FINALIZE_BUDGET_S,
+    deadline: float | None = None,
 ) -> tuple[str, dict[str, Any]]:
     """One bounded destroy round over ``run_id``'s rentals — list (anchored label match,
     :meth:`VastFleet.instances_for_run`, nothing broader), destroy each, re-list once. Returns
-    ``(teardown_status, teardown_detail)`` by :func:`teardown_verdict`'s rules. No new call is
-    started once ``budget_s`` is spent (what was not reached is left to the next round). Never
-    raises: a call that fails or times out is an ``unknown``, not a crash."""
-    started = clock()
+    ``(teardown_status, teardown_detail)`` by :func:`teardown_verdict`'s rules. No destroy or
+    re-list is started past ``deadline`` (on ``clock``; default: :data:`_FINALIZE_BUDGET_S` from
+    now) — what was not reached is left to the next round. ``vast`` should enforce the same
+    deadline inside its calls (:func:`_vast_fleet`), so a listing it cuts off reads as unreadable,
+    never as complete. Never raises: a call that fails or times out is an ``unknown``."""
+    if deadline is None:
+        deadline = clock() + _FINALIZE_BUDGET_S
     outcomes: dict[int, str] = {}
     errors: list[str] = []
 
     def spent() -> bool:
-        return clock() - started > budget_s
+        return clock() >= deadline
 
     def listing() -> list[int] | None:
         try:
@@ -354,11 +402,11 @@ def destroy_round(
     if listed:
         for iid in listed:
             if spent():
-                errors.append(f"round budget ({budget_s:g}s) spent before every destroy was sent")
+                errors.append("round deadline passed before every destroy was sent")
                 break
             outcomes[iid] = vast.destroy(iid)
         if spent():
-            errors.append(f"round budget ({budget_s:g}s) spent before the confirming re-list")
+            errors.append("round deadline passed before the confirming re-list")
             remaining = None
         else:
             remaining = listing()
@@ -388,6 +436,7 @@ class FleetBackend:
         *,
         sleep: Callable[[float], None] = time.sleep,
         clock: Callable[[], float] = time.monotonic,
+        wall: Callable[[], float] = time.time,
         cancel_wait_s: float = _CANCEL_LOOP_WAIT_S,
         finalize_spacing_s: float = _FINALIZE_SPACING_S,
         finalize_attempts: int = _FINALIZE_ATTEMPTS,
@@ -395,7 +444,8 @@ class FleetBackend:
         self.store = JobStore(Path(home))
         self.repo = Path(repo) if repo else Path.cwd()
         self._sleep = sleep
-        self._clock = clock
+        self._clock = clock  # in-process durations (round deadline, cancel wait)
+        self._wall = wall  # persisted across polls/processes (round spacing)
         self._cancel_wait_s = cancel_wait_s
         self._finalize_spacing_s = finalize_spacing_s
         self._finalize_attempts = max(1, finalize_attempts)
@@ -609,11 +659,35 @@ class FleetBackend:
         (a concurrent poller gets the current state back at once), until the teardown is
         confirmed, definitively failed, or :data:`_FINALIZE_ATTEMPTS` rounds have not confirmed
         it; then the run ends ``failed``/``fleet loop died`` (``cancelled`` when a stop had been
-        requested) with that verdict as its ``teardown_status``."""
+        requested) with that verdict as its ``teardown_status``.
+
+        A read path, so it never raises over the cleanup: whatever goes wrong there is one stderr
+        line and the recorded state. A run protected because its loop may be running unrecorded
+        (:func:`fleet_unrecorded`) gets one stderr line naming ``lab cancel``."""
         m = self.store.read_manifest(job_id)
-        if m.status in _TERMINAL or not finalize_due(self.store, m):
+        if m.status in _TERMINAL:
             return m.status
-        return self._finalize_dead(job_id, cancelled=False)
+        if not finalize_due(self.store, m):
+            if fleet_unrecorded(self.store, m):
+                print(
+                    f"[lab] fleet run {job_id}: no loop is recorded for it "
+                    f"{_age_s(m) / 60:.0f} min after submit — one may be running unrecorded, so "
+                    f"its machines are protected and never destroyed automatically; "
+                    f"`lab cancel {job_id}` stops it and destroys its own rentals",
+                    file=sys.stderr,
+                )
+            return m.status
+        try:
+            return self._finalize_dead(job_id, cancelled=False)
+        except Exception as e:  # noqa: BLE001 — a read path: report, keep the recorded state
+            print(
+                f"[lab] fleet run {job_id}: could not clean up after its dead loop "
+                f"({_safe_error(e)}); state as recorded — the next poll retries, or run "
+                "`lab reconcile`",
+                file=sys.stderr,
+            )
+            events.note("fleet.finalize_error", job_id=job_id, error=_safe_error(e))
+            return self.store.read_manifest(job_id).status
 
     def _finalize_dead(self, job_id: str, *, cancelled: bool) -> JobState:
         with self._run_lock(job_id, blocking=False) as held:
@@ -663,31 +737,49 @@ class FleetBackend:
             )
             return self._finish(job_id, status, reason, "unknown", detail)
         last_at = progress.get("last_at")
-        if last_at is not None and time.time() - float(last_at) < self._finalize_spacing_s:
+        if last_at is not None and self._wall() - float(last_at) < self._finalize_spacing_s:
             return m.status  # the last round was moments ago; the next poll re-checks
 
         attempts += 1
         # Counted before any Vast call, so a round killed by a caller's timeout still counts.
         self.store.write_runtime(
             job_id,
-            **{FINALIZE_STATE: {**progress, "attempts": attempts, "last_at": time.time()}},
+            **{FINALIZE_STATE: {**progress, "attempts": attempts, "last_at": self._wall()}},
         )
-        verdict, detail = destroy_round(_vast_fleet(), job_id, spec.project, clock=self._clock)
+        verdict, detail = self._round(job_id, spec.project)
         detail["round"] = attempts
         if verdict == "unknown" and attempts < self._finalize_attempts:
-            self.store.write_runtime(
-                job_id,
-                **{FINALIZE_STATE: {"attempts": attempts, "last_at": time.time(), "detail": detail}},
-            )
+            # `last_at` = the round's *end*: the spacing runs from here, so the last confirming
+            # re-list comes at least (attempts - 1) x spacing after this round's destroys.
+            pending = {"attempts": attempts, "last_at": self._wall(), "detail": detail}
+            self.store.write_runtime(job_id, **{FINALIZE_STATE: pending})
+            why = (detail.get("errors") or ["still listed"])[-1]
             print(
                 f"[lab] fleet run {job_id}: its loop is gone and its machines are not confirmed "
-                f"destroyed yet (round {attempts}/{self._finalize_attempts}); the next "
+                f"destroyed yet (round {attempts}/{self._finalize_attempts}: {why}); the next "
                 "`lab status`/`lab wait` poll re-checks",
                 file=sys.stderr,
             )
             events.note("fleet.finalize_pending", job_id=job_id, round=attempts)
             return m.status
         return self._finish(job_id, status, reason, verdict, detail)
+
+    def _round(self, job_id: str, project: str) -> tuple[str, dict[str, Any]]:
+        """One destroy round under one deadline. Building the Vast client is inside the guard:
+        no key or no ``vastai-sdk`` is an ``unknown`` round carrying the error, never a raise."""
+        deadline = self._clock() + _FINALIZE_BUDGET_S
+        try:
+            vast = _vast_fleet(deadline=deadline, clock=self._clock)
+        except Exception as e:  # noqa: BLE001 — unreadable is a verdict (unknown), not a crash
+            return "unknown", {
+                "status": "unknown",
+                "via": "fleet destroy round (instances_for_run)",
+                "listed": None,
+                "outcomes": {},
+                "remaining": None,
+                "errors": [f"Vast client unavailable: {_safe_error(e)}"],
+            }
+        return destroy_round(vast, job_id, project, clock=self._clock, deadline=deadline)
 
     def _finish(
         self, job_id: str, status: JobState, reason: str, verdict: str, detail: dict[str, Any]

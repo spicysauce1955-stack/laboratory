@@ -2877,6 +2877,12 @@ class Lab:
         NOT protect its cluster: the canonical leak is a supervisor crash that freezes the
         manifest at ``running`` — counting that cluster as healthy would hide the still-billing
         box from every pass. Such jobs are reported under ``unsupervised``.
+
+        A Vast fleet run is protected while its loop lives and is ``unsupervised`` once the loop
+        is provably gone (``lab.backends.fleet.finalize_due``). One with its spec but no
+        recorded loop pid past the start grace may have a loop running unrecorded: its rentals
+        stay protected and are never destroyed here, but the run and their ids are listed under
+        ``fleet_unrecorded`` (and named on stderr with the remedy, ``lab cancel <job_id>``).
         """
         from lab.backends.skypilot import (  # local import: skypilot is an optional extra
             _instance_label,
@@ -2988,6 +2994,9 @@ class Lab:
         # Which backend finalises each unsupervised job under `--apply` (its own, never one
         # assumed from the entry's shape, which stays `{job_id, cluster}`).
         unsupervised_backend: dict[str, str] = {}
+        # Fleet runs protected only because their loop may be running unrecorded (spec, no
+        # pid, past the grace): reported with the rentals they protect, never destroyed.
+        fleet_unrecorded_runs: dict[str, dict[str, Any]] = {}
         for j in self.list_jobs():
             if j.status in _TERMINAL_STATES:
                 continue
@@ -3001,12 +3010,16 @@ class Lab:
                 # pid, whose loop may be running unrecorded). Once gone, its rentals are this
                 # store's orphans — provably ours, since the run is in this runs/. Not a ghost
                 # candidate: a fleet between rentals legitimately has no machine at all.
-                from lab.backends.fleet import finalize_due
+                from lab.backends.fleet import finalize_due, fleet_unrecorded
 
                 if finalize_due(self.store, j):
                     unsupervised.append({"job_id": j.job_id, "cluster": cluster})
                     unsupervised_backend[j.job_id] = "fleet"
                     continue  # loop gone -> its machines are NOT protected
+                if fleet_unrecorded(self.store, j):
+                    fleet_unrecorded_runs[j.job_id] = {
+                        "job_id": j.job_id, "cluster": cluster, "rentals": [],
+                    }
                 aliases = {cluster, f"lab-{j.job_id}"}
                 if recorded := runtime.get("cluster"):
                     aliases.add(str(recorded))
@@ -3170,6 +3183,8 @@ class Lab:
             matched = next((c for c in protected if c.lower() in label), None)
             if matched is not None:
                 matched_clusters.add(matched)
+                if (unrecorded := fleet_unrecorded_runs.get(protected[matched])) is not None:
+                    unrecorded["rentals"].append(inst.get("id"))
                 continue
             orphans.append({"id": inst.get("id"), "label": label})
         orphans = _ours_only("orphans", orphans, lambda o: str(o["label"]))
@@ -3456,6 +3471,21 @@ class Lab:
                 }
             )
 
+        for entry in fleet_unrecorded_runs.values():
+            rentals = entry["rentals"]
+            held = (
+                f"protects {len(rentals)} rental(s) {rentals}"
+                if rentals
+                else "protects no listed rental"
+                + ("" if vast_pass == "ran" else f" (Vast pass: {vast_pass})")
+            )
+            print(
+                f"[lab] reconcile: fleet run {entry['job_id']} has no recorded loop — one may be "
+                f"running unrecorded, so it {held}, never destroyed; `lab cancel "
+                f"{entry['job_id']}` stops it and destroys its own rentals",
+                file=sys.stderr,
+            )
+
         return {
             "vast_pass": vast_pass,
             # "ran" or why it did not — a skewed client cannot read a destroy's result, so the
@@ -3488,6 +3518,10 @@ class Lab:
             # with --apply" would be wrong advice (the reasoning `gcp_unmatched` already used).
             "other_projects": other_projects,
             "unattributed": unattributed,
+            # Fleet runs with their spec but no recorded loop pid, past the start grace: their
+            # rentals are protected (a loop may be running unrecorded) and never destroyed here,
+            # but never silent either — `lab cancel <job_id>` is what ends one. Additive.
+            "fleet_unrecorded": list(fleet_unrecorded_runs.values()),
             **ocp,  # openshift_pass / _orphans / _destroyed / _other_projects / _unattributed
             # Every destroy that did NOT confirm success, across all passes. Empty on a dry run
             # (nothing was attempted) and on a fully-confirmed cleanup. Non-empty means the cloud
