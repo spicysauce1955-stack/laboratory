@@ -860,14 +860,16 @@ uv run lab wait <run_id>            # then: lab fetch <run_id>  -> runs/<run_id>
 - Fixed mode: `--accelerators <one model>` + `--machines N`. `--optimize --max-machines N` lets
   the loop rent and release live. `--timeout` is **per task**, `--disk-size` **per machine**.
   `RTX4090`/`RTX_4090` reach Vast as `RTX 4090`; other models need Vast's own spelling. A name
-  Vast doesn't know matches no offer, and the run then waits at $0 (decision log: `no rentable
-  offer`) until you `lab cancel` it.
+  Vast doesn't know matches no offer: the run rents nothing ($0) and, after 30 min with no
+  machine, ends `failed` / `no matching offers for 30m (…)`.
 - A task runs as `uv run --frozen --no-default-groups --project <--uv-project> <command>
   <key=value…>` with the seed in `LAB_SEED`. **Don't prefix the command with `uv run`**,
   `uv.lock` must be current, and dependency groups are not installed.
 - Every result is checked by sha256 and, with `--verifier file.py:func` (stdlib-only,
   `func(result_dir) -> bool`, runs **here**), by your check. A wrong result destroys and strikes
-  the box, and the task is retried elsewhere (≤ 3 attempts).
+  the box, and the task is retried elsewhere (≤ 3 attempts). A verifier that **raises** strikes
+  nothing: the run ends `failed` / `verifier raised: …`, so test the verifier first. A run whose
+  loop refuses to start ends `fleet loop never started: …` with nothing rented.
 - Watch: `lab status`/`lab wait` (teardown exit codes as usual: 3 failed, 6 unknown), `lab list`
   (spend = `manifest.fleet.spent_usd`), and `lab logs <run_id>` (the decision log: every rent,
   assign, extend, release and destroy with its reason). `lab cancel` stops it at the next tick

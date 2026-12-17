@@ -47,7 +47,7 @@ Imports neither ``vastai-sdk`` nor ``boto3`` at module scope.
 
 from __future__ import annotations
 
-import functools
+import hashlib
 import importlib.util
 import os
 import re
@@ -65,7 +65,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from types import FrameType
-from typing import Any, Literal, TypeVar
+from typing import Any, Literal
 
 from lab._util import atomic_write_text, process_start_time
 from lab.backends.fleet import (
@@ -84,6 +84,7 @@ from lab.backends.fleet import (
 from lab.fleet.coord import FleetStore
 from lab.fleet.decide import (
     NEW_RENTAL_GRACE_S,
+    UNLISTED_READS_TO_END,
     Action,
     Assign,
     Destroy,
@@ -115,6 +116,8 @@ from lab.fleet.onstart import build_onstart, worker_args
 from lab.fleet.vast import Offer, VastFleet, fleet_label, vast_gpu_name
 from lab.models import JobManifest, JobState
 from lab.placement import DeadHostMemo, machine_key
+from lab.redact import redact
+from lab.storage import ObjectTooLarge, R2Store
 from lab.store import JobStore
 
 #: Offer searches at most this often (Vast politeness, Global Constraints).
@@ -128,8 +131,26 @@ R2_URL_MAX_S = 604800
 #: A machine's URLs outlive its capped life by this much (signing happens a little after the
 #: rent's ``now``; the worker's last status PUTs come after its deadline).
 URL_SLACK_S = 3600
-#: Per-tick bound on downloading and verifying results, at most a fifth of the lease.
+#: How long a tick waits for result checks in flight, at most a fifth of the lease. A check
+#: that takes longer keeps running in its own thread and is collected by a later tick.
 VERIFY_BUDGET_MAX_S = 60.0
+#: Result checks (download, extract, hash, verify) running at once.
+MAX_CHECKS = 2
+#: A result may stay undecided this long, from its first check (the download, extraction or
+#: verifier still running, or failing here), before the run stops: a fault on this side that no
+#: machine can fix -- re-running the task would only buy the same failure again.
+UNDECIDED_MAX_S = 1800.0
+#: R26: with work pending and no machine alive or committed, the run ends after this long --
+#: an offer search that matches nothing must not wait forever.
+NO_OFFER_TIMEOUT_S = 1800.0
+#: R27: what a loop that refuses to start (nothing rented) leads its ``end_reason`` with -- the
+#: backend's own never-started marker, which the evaluation harness reads as "measured nothing".
+NEVER_STARTED_PREFIX = "fleet loop never started"
+#: The loop's R2 client: every call bounded, so a slow bucket cannot stretch a tick past the
+#: lease (2 retries = 3 attempts).
+R2_CONNECT_TIMEOUT_S = 10
+R2_READ_TIMEOUT_S = 30
+R2_ATTEMPTS = 3
 #: A wall clock this far from the loop's own time is reported (each time it moves this much).
 CLOCK_DIVERGENCE_S = 60.0
 #: Consecutive failing ticks before the loop stops the run rather than keep paying for it.
@@ -157,9 +178,6 @@ _CUDA_TAG = re.compile(r"cuda[-_:]?(\d+)\.(\d+)", re.IGNORECASE)
 
 #: Names of the signals received (set by :func:`main`'s handlers, read every tick).
 _SIGNALS: list[str] = []
-
-T = TypeVar("T")
-
 
 # ------------------------------------------------------------------------------- small helpers
 
@@ -193,8 +211,25 @@ def task_command(command: str) -> str:
 
 def scrub(text: str) -> str:
     """``text`` with every URL's query string (a pre-signed signature) cut. Deliberately not
-    ``lab.redact``, which would mask every ``*_key`` field (``machine_key`` included)."""
+    ``lab.redact``, which would mask every ``*_key`` field (``machine_key`` included): this is
+    for decisions and state. Log lines and error texts go through :func:`_err`/:func:`_log`."""
     return _URL_QUERY.sub(r"\1?<query-redacted>", text)
+
+
+def _err(e: BaseException) -> str:
+    """An exception as text that may be logged, recorded or shown: redacted and scrubbed.
+    vastai-sdk sends ``api_key`` in the query string and requests quotes the URL without its
+    scheme (``/api/v1/instances/?limit=25&api_key=…``), which :func:`scrub` alone misses."""
+    return scrub(redact(f"{type(e).__name__}: {e}"))[:500]
+
+
+def _dur(seconds: float) -> str:
+    """``1800`` → ``30m``, ``5400`` → ``1h30m``, ``45`` → ``45s``."""
+    s = int(seconds)
+    if s < 60:
+        return f"{s}s"
+    h, m = divmod(s // 60, 60)
+    return f"{h}h{m}m" if h and m else (f"{h}h" if h else f"{m}m")
 
 
 def _min_cuda(image: str) -> float | None:
@@ -205,37 +240,21 @@ def _min_cuda(image: str) -> float | None:
 
 
 def _safe_dir(task_id: str) -> str:
+    """A task's directory name: the id itself when it is a safe name, else the id cleaned plus
+    ``~`` and a hash of the id. ``~`` is never in a safe name, so no two ids share a dir."""
     cleaned = re.sub(r"[^A-Za-z0-9._=,+-]", "_", task_id)
-    return "_" if cleaned in ("", ".", "..") else cleaned
-
-
-def _bounded(fn: Callable[[], T], timeout_s: float) -> tuple[bool, T | None]:
-    """Run ``fn`` in a daemon thread for at most ``timeout_s``: ``(True, value)`` when it
-    returned, ``(False, None)`` when it did not (it is abandoned, and nothing it does later is
-    trusted). Exceptions propagate."""
-    box: dict[str, Any] = {}
-
-    def run() -> None:
-        try:
-            box["value"] = fn()
-        except BaseException as e:  # noqa: BLE001 — re-raised in the caller
-            box["error"] = e
-
-    t = threading.Thread(target=run, name="lab-fleet-verify", daemon=True)
-    t.start()
-    t.join(max(0.0, timeout_s))
-    if t.is_alive():
-        return False, None
-    if "error" in box:
-        raise box["error"]
-    return True, box.get("value")
+    if cleaned == task_id and cleaned not in ("", ".", ".."):
+        return cleaned
+    digest = hashlib.sha256(task_id.encode()).hexdigest()[:12]
+    return f"{cleaned if cleaned not in ('', '.', '..') else '_'}~{digest}"
 
 
 def _log(msg: str) -> None:
-    """One stderr line (the loop's log file). Never raises."""
+    """One stderr line (the loop's log file, which ``lab logs`` can print), redacted: tracebacks
+    and exception texts carry whatever the failing call put in them. Never raises."""
     try:
         stamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-        print(f"{stamp} lab-fleet-loop: {scrub(msg)}", file=sys.stderr, flush=True)
+        print(f"{stamp} lab-fleet-loop: {scrub(redact(msg))}", file=sys.stderr, flush=True)
     except Exception:  # noqa: BLE001
         pass
 
@@ -268,9 +287,15 @@ def _extract_listed(tar_path: Path, dest: Path, names: set[str]) -> None:
         t.extractall(dest, members=members, filter="data")
 
 
-def _files_match(root: Path, record: ResultRecord) -> bool:
-    import hashlib
+def _tar_cap(r: ResultRecord) -> int:
+    """The most bytes a result's archive may hold: the files its record lists, plus tar headers
+    and padding (≤ 1 KiB a file, room for 64 directories), gzip's worst case and 1 MiB. A bigger
+    archive does not match its record: the download stops there."""
+    listed = sum(d.bytes for d in r.files.values())
+    return listed + listed // 64 + 1024 * (len(r.files) + 64) + (1 << 20)
 
+
+def _files_match(root: Path, record: ResultRecord) -> bool:
     for rel, digest in record.files.items():
         p = (root / rel).resolve()
         if root.resolve() not in p.parents or not p.is_file():
@@ -297,6 +322,27 @@ def _headline(reason: str) -> str:
     if reason.startswith("all ") and "tasks terminal" in reason:
         return "tasks failed"
     return reason
+
+
+@dataclass(frozen=True)
+class _Outcome:
+    """What one result check found. ``verdict`` ``None``: not decided here (``cause`` says
+    why). ``local_fault``: the fault is this side's (the verifier raised) -- the run stops, and
+    no machine is blamed."""
+
+    verdict: bool | None
+    files: Path | None = None
+    cause: str = ""
+    local_fault: bool = False
+
+
+@dataclass
+class _Check:
+    """One result's check, running in its own daemon thread across ticks."""
+
+    staging: Path
+    thread: threading.Thread
+    box: dict[str, Any]
 
 
 @dataclass(frozen=True)
@@ -330,6 +376,9 @@ class FleetLoop:
         memo: DeadHostMemo | None,
         max_ticks: int | None,
         teardown_sleep: Callable[[float], None] | None = None,
+        verify_wait_s: float | None = None,
+        undecided_max_s: float = UNDECIDED_MAX_S,
+        no_offer_timeout_s: float = NO_OFFER_TIMEOUT_S,
     ) -> None:
         self.run_id = run_id
         self.jobs = JobStore(Path(home))
@@ -359,6 +408,20 @@ class FleetLoop:
         self._verified_dirs: dict[tuple[str, int], Path] = {}
         self._verifier: Callable[[Path], Any] | None = None
         self._decisions_dirty = False
+        # result checks: in flight, abandoned (their thread still running), and undecided ones
+        # with when their first check started and why the last one did not decide
+        self._verify_wait_s = verify_wait_s
+        self.undecided_max_s = undecided_max_s
+        self._checks: dict[tuple[str, int], _Check] = {}
+        self._abandoned: list[_Check] = []
+        self._undecided_since: dict[tuple[str, int], float] = {}
+        self._undecided_cause: dict[tuple[str, int], str] = {}
+        # a stop this side decided (a verifier that raised, a result undecided too long, R26)
+        self._local_stop: _Stop | None = None
+        # R26: since when no machine has been alive or committed with work pending, and why
+        self.no_offer_timeout_s = no_offer_timeout_s
+        self._unserved_since: float | None = None
+        self._unserved_cause = ""
         self.spec: FleetSpec
         self.dspec: FleetSpec
         self.state: FleetState
@@ -407,13 +470,17 @@ class FleetLoop:
         try:
             return FleetSpec.model_validate_json(path.read_text())
         except (OSError, ValueError) as local_err:
+            here = _err(local_err)
             try:
                 text = self.fs.r2.get_text(self.fs.spec_key())
+                if text is None:
+                    raise _StartRefused(f"the run's spec is unreadable ({here}; none in R2)")
+                return FleetSpec.model_validate_json(text)
+            except _StartRefused:
+                raise
             except Exception as e:  # noqa: BLE001
-                raise _StartRefused(f"the run's spec is unreadable ({local_err}; R2: {e})") from e
-            if text is None:
-                raise _StartRefused(f"the run's spec is unreadable ({local_err})") from local_err
-            return FleetSpec.model_validate_json(text)
+                raise _StartRefused(
+                    f"the run's spec is unreadable ({here}; R2: {_err(e)})") from e
 
     def _load_state(self) -> FleetState:
         """The state a previous loop of this run left (a restart), else a fresh one."""
@@ -423,7 +490,7 @@ class FleetLoop:
         try:
             st = FleetState.model_validate_json(path.read_text())
         except (OSError, ValueError) as e:
-            raise _StartRefused(f"{STATE_FILE} is unreadable: {e}") from e
+            raise _StartRefused(f"{STATE_FILE} is unreadable: {_err(e)}") from e
         if st.spec_digest != self.spec.digest():
             raise _StartRefused(f"{STATE_FILE} belongs to a different spec")
         return st
@@ -477,13 +544,13 @@ class FleetLoop:
             self.dspec = self._decision_spec(self.spec)
             self.state = self._load_state()
         except _StartRefused as e:
-            _log(f"refusing to start: {e}")
+            _log(f"refusing to start: {e}")  # built from _err texts
             self._end_unstarted(str(e), rented=(self.job_dir / STATE_FILE).exists())
             return
         try:
             m = self.jobs.read_manifest(self.run_id)
         except Exception as e:  # noqa: BLE001
-            _log(f"refusing to start: the manifest is unreadable ({e})")
+            _log(f"refusing to start: the manifest is unreadable ({_err(e)})")
             return
         if m.status in _TERMINAL:
             _log(f"run {self.run_id} is already {m.status.value}: nothing to run")
@@ -497,20 +564,31 @@ class FleetLoop:
         try:
             self._record_pid(now)
         except Exception as e:  # noqa: BLE001 — unrecorded, the loop must not rent
-            _log(f"could not record this loop's pid ({type(e).__name__}: {e}): renting nothing")
-            self._refuse(f"fleet loop could not record its pid ({type(e).__name__}: {e})", now)
+            _log(f"could not record this loop's pid ({_err(e)}): renting nothing")
+            self._refuse(f"could not record its pid ({_err(e)})", now)
             return
         if self.spec.verifier:
             try:
                 self._verifier = _load_verifier(self.repo, self.spec.verifier)
             except Exception as e:  # noqa: BLE001
-                self._refuse(f"verifier {self.spec.verifier} could not be loaded: {e}", now)
+                self._refuse(f"verifier {self.spec.verifier} could not be loaded: {_err(e)}", now)
                 return
+        try:  # every rent builds one: a run whose onstart cannot be built must not start
+            self._sample_onstart(now)
+        except Exception as e:  # noqa: BLE001
+            self._refuse(f"its machines' onstart script cannot be built: {_err(e)}", now)
+            return
         _log(
             f"run {self.run_id}: {len(self.spec.tasks)} task(s), budget "
             f"${self.spec.budget_usd:.2f}, {self.spec.mode.value} mode, pid {self.pid}"
         )
         self._ticks()
+
+    def _sample_onstart(self, now: datetime) -> str:
+        """The longest onstart this run can need: a 4-digit machine key and a deadline at the
+        end of a machine's capped life (its URLs are as long as any)."""
+        deadline = datetime.fromtimestamp(now.timestamp() + self._life_cap_s, tz=timezone.utc)
+        return self._onstart("m9999", deadline)
 
     def _ticks(self) -> None:
         ticks = 0
@@ -523,14 +601,14 @@ class FleetLoop:
                 errors = 0
             except Exception as e:  # noqa: BLE001 — a tick bug must not leave machines unwatched
                 errors += 1
-                _log(f"tick failed ({errors}/{MAX_TICK_ERRORS}): {type(e).__name__}: {e}\n"
+                _log(f"tick failed ({errors}/{MAX_TICK_ERRORS}): {_err(e)}\n"
                      + traceback.format_exc())
                 if errors >= MAX_TICK_ERRORS:
-                    reason = f"fleet loop error: {type(e).__name__}: {e}"
+                    reason = f"fleet loop error: {_err(e)}"
                     self._finalize(_Stop(JobState.failed, reason), self.now(), waited=False)
                     return
             if self.state.stopped_reason is not None:
-                self._finalize(stop, self.now())
+                self._finalize(stop or self._local_stop, self.now())
                 return
             ticks += 1
             if self.max_ticks is not None and ticks >= self.max_ticks:
@@ -570,9 +648,14 @@ class FleetLoop:
         self._check_clock(now)
         self._written = set()
         rows = self._list()
-        obs = self._observe(rows, now)
+        stopping = stop is not None or self.state.stopped_reason is not None
+        obs = self._observe(rows, now, stopping=stopping)
         self.state = apply_observation(self.state, obs, self.dspec, now)
         self._keep_verified()
+        if stop is None and self.state.stopped_reason is None:
+            stop = self._local_stop or self._unserved_stop()
+            if stop is not None:
+                self._local_stop = stop
         if stop is not None and self.state.stopped_reason is None:
             self.state = apply_action(self.dspec, self.state, StopAll(stop.reason), now)
             self._record(now, "stop_all", None, stop.reason)
@@ -591,7 +674,8 @@ class FleetLoop:
         try:
             rows = self.vast.instances_for_run(self.run_id, self.spec.project)
         except Exception as e:  # noqa: BLE001 — unreadable is "no news", never "gone"
-            _log(f"listing this run's rentals failed: {type(e).__name__}: {e}")
+            _log(f"listing this run's rentals failed: {_err(e)}")
+            self._unserved_cause = f"this run's rentals could not be listed ({_err(e)})"
             self._rows = {}
             return None
         by_id: dict[int, dict[str, Any]] = {}
@@ -613,7 +697,9 @@ class FleetLoop:
         anchored pattern)."""
         return label.rsplit("-", 1)[1]
 
-    def _observe(self, rows: list[dict[str, Any]] | None, now: datetime) -> Observation:
+    def _observe(
+        self, rows: list[dict[str, Any]] | None, now: datetime, *, stopping: bool = False
+    ) -> Observation:
         alive: set[int] | None = None
         keys: dict[int, str] | None = None
         billed: dict[str, float] = {}
@@ -631,7 +717,7 @@ class FleetLoop:
         for key, m in sorted(self.state.machines.items()):
             if m.ended_at is None:
                 statuses[key] = self._read_status(key)
-        results, verified = self._read_results(now)
+        results, verified = self._read_results(now, stopping=stopping)
         return Observation(
             statuses=statuses, results=results, verified=verified,
             instances_alive=alive, billed_dph=billed, instance_keys=keys,
@@ -648,7 +734,7 @@ class FleetLoop:
             try:
                 self.state = adopt_instance(self.dspec, self.state, key, iid, now)
             except ValueError as e:
-                _log(f"instance {iid} could not be adopted for {key}: {e}")
+                _log(f"instance {iid} could not be adopted for {key}: {_err(e)}")
             else:
                 self._record(
                     now, "rent", key,
@@ -672,18 +758,23 @@ class FleetLoop:
         try:
             return self.fs.read_status(key)
         except Exception as e:  # noqa: BLE001 — unreadable is "no news"
-            _log(f"status of {key} unreadable: {type(e).__name__}: {e}")
+            _log(f"status of {key} unreadable: {_err(e)}")
             return None
 
     def _read_results(
-        self, now: datetime
+        self, now: datetime, *, stopping: bool = False
     ) -> tuple[dict[tuple[str, int], ResultRecord | None], dict[tuple[str, int], bool]]:
-        """Every running attempt's uploaded result, and the verdicts reached within this tick's
-        verification budget (a result not verified in time stays pending to the next tick)."""
+        """Every running attempt's uploaded result, and the verdicts reached so far.
+
+        Each result is checked (downloaded, extracted, hashed, verified) once, in its own thread
+        that lives across ticks: a tick starts the checks it has room for, waits a little for
+        them (none on a stop: its destroys come first) and collects those that finished. A check
+        that could not decide is started again on a later tick; a result undecided for
+        ``undecided_max_s`` from its first check stops the run, as does a verifier that raises
+        -- faults on this side, which no machine is struck for."""
         results: dict[tuple[str, int], ResultRecord | None] = {}
         verified: dict[tuple[str, int], bool] = {}
-        budget_s = min(VERIFY_BUDGET_MAX_S, self.spec.lease_s / 5)
-        deadline = self.clock() + budget_s
+        eligible: list[tuple[tuple[str, int], ResultRecord, str]] = []
         for task in sorted(self.state.tasks.values(), key=lambda t: t.task_id):
             for a in task.attempts:
                 if a.outcome != "running":
@@ -692,91 +783,194 @@ class FleetLoop:
                 try:
                     r = self.fs.read_result(*rkey)
                 except Exception as e:  # noqa: BLE001
-                    _log(f"result of {task.task_id} attempt {a.n} unreadable: {e}")
+                    _log(f"result of {task.task_id} attempt {a.n} unreadable: {_err(e)}")
                     r = None
                 results[rkey] = r
                 if r is None or (r.task_id, r.attempt, r.machine_key) != (*rkey, a.machine_key):
                     continue
                 if r.exit_code != 0 or r.self_check == "failed":
                     continue  # failed or wrong whatever the files say: nothing to verify
-                left = deadline - self.clock()
-                if left <= 0:
+                eligible.append((rkey, r, a.machine_key))
+        wanted = {rkey for rkey, _, _ in eligible}
+        for rkey in [k for k in self._checks if k not in wanted]:
+            self._abandoned.append(self._checks.pop(rkey))  # no verdict is needed any more
+        for rkey in [k for k in self._undecided_since if k not in wanted]:
+            self._undecided_since.pop(rkey, None)
+            self._undecided_cause.pop(rkey, None)
+        self._reap_abandoned()
+        if not stopping:
+            self._run_checks([(rkey, r) for rkey, r, _ in eligible])
+        for rkey, _r, machine in eligible:
+            check = self._checks.get(rkey)
+            if check is None or check.thread.is_alive():
+                continue
+            del self._checks[rkey]
+            out: _Outcome | None = check.box.get("value")
+            if out is None:  # the check itself broke: a fault here, decided by a later one
+                err = check.box.get("error")
+                out = _Outcome(None, cause=f"checking it failed here: {_err(err)}" if isinstance(
+                    err, BaseException) else "checking it failed here")
+                shutil.rmtree(check.staging, ignore_errors=True)
+            tid, n = rkey
+            if out.verdict is None:
+                self._undecided_cause[rkey] = out.cause
+                _log(f"{tid} attempt {n} from {machine} not decided: {out.cause}")
+                if out.local_fault and self._local_stop is None:
+                    self._local_stop = _Stop(JobState.failed, out.cause)
+                continue
+            verified[rkey] = out.verdict
+            self._undecided_since.pop(rkey, None)
+            self._undecided_cause.pop(rkey, None)
+            if out.verdict and out.files is not None:
+                self._verified_dirs[rkey] = out.files
+            if not out.verdict:
+                self._record(now, "skip", machine,
+                             f"{tid} attempt {n} from {machine} failed verification: {out.cause}")
+        if not stopping and self._local_stop is None:
+            for rkey, since in sorted(self._undecided_since.items()):
+                if rkey in verified or self.clock() - since < self.undecided_max_s:
                     continue
-                try:
-                    done, out = _bounded(functools.partial(self._verify, r), left)
-                except Exception as e:  # noqa: BLE001 — a local fault is not the machine's
-                    _log(f"verifying {task.task_id} attempt {a.n} failed locally: {e}")
-                    continue
-                if not done or out is None:
-                    continue
-                verdict, files = out
-                if verdict is None:
-                    continue
-                verified[rkey] = verdict
-                if verdict and files is not None:
-                    self._verified_dirs[rkey] = files
-                if not verdict:
-                    self._record(
-                        now, "skip", a.machine_key,
-                        f"{task.task_id} attempt {a.n} from {a.machine_key} failed verification",
-                    )
+                cause = self._undecided_cause.get(rkey) or "its check is still running"
+                self._local_stop = _Stop(
+                    JobState.failed,
+                    f"result of {rkey[0]} attempt {rkey[1]} could not be verified for "
+                    f"{_dur(self.undecided_max_s)} ({cause})",
+                )
+                break
         return results, verified
 
-    def _verify(self, r: ResultRecord) -> tuple[bool | None, Path | None]:
-        """``(True, dir)`` when every listed file matches its digest and the verifier accepts
-        the dir; ``(False, None)`` for a wrong result; ``(None, None)`` when it could not be
-        decided here (R2 or local disk trouble), to retry next tick."""
-        staging = self.job_dir / ".staging" / f"{_safe_dir(r.task_id)}-{r.attempt}-{uuid.uuid4().hex[:8]}"
+    def _verify_wait(self) -> float:
+        if self._verify_wait_s is not None:
+            return self._verify_wait_s
+        return min(VERIFY_BUDGET_MAX_S, self.spec.lease_s / 5)
+
+    def _run_checks(self, queue: list[tuple[tuple[str, int], ResultRecord]]) -> None:
+        """Start checks for the results in ``queue`` that have none, at most
+        :data:`MAX_CHECKS` running at once, and wait up to :meth:`_verify_wait` (real time)
+        for them, starting more as slots free."""
+        todo = [(rkey, r) for rkey, r in queue if rkey not in self._checks]
+        end = time.monotonic() + self._verify_wait()
+        while True:
+            running = [c for c in self._checks.values() if c.thread.is_alive()]
+            while todo and len(running) < MAX_CHECKS:
+                rkey, r = todo.pop(0)
+                running.append(self._start_check(rkey, r))
+            left = end - time.monotonic()
+            if not running or left <= 0:
+                return
+            running[0].thread.join(min(left, 0.02))
+
+    def _start_check(self, rkey: tuple[str, int], r: ResultRecord) -> _Check:
+        self._undecided_since.setdefault(rkey, self.clock())
+        staging = (self.job_dir / ".staging"
+                   / f"{_safe_dir(r.task_id)}-{r.attempt}-{uuid.uuid4().hex[:8]}")
+        box: dict[str, Any] = {}
+
+        def run() -> None:
+            try:
+                box["value"] = self._verify(r, staging)
+            except BaseException as e:  # noqa: BLE001 — reported by the tick that collects it
+                box["error"] = e
+
+        t = threading.Thread(target=run, name="lab-fleet-check", daemon=True)
+        check = _Check(staging=staging, thread=t, box=box)
+        self._checks[rkey] = check
+        t.start()
+        return check
+
+    def _reap_abandoned(self) -> None:
+        """Remove the staging of abandoned checks once their threads are done."""
+        alive = []
+        for c in self._abandoned:
+            if c.thread.is_alive():
+                alive.append(c)
+            else:
+                shutil.rmtree(c.staging, ignore_errors=True)
+        self._abandoned = alive
+
+    def _verify(self, r: ResultRecord, staging: Path) -> _Outcome:
+        """One result's check (in its own thread): the archive streamed to disk and capped at
+        what its record lists (:func:`_tar_cap`), its listed files extracted and hashed, then
+        the verifier. A wrong result is the machine's; a failure here is not."""
         tar_path = staging / "result.tar.gz"
+
+        def drop(out: _Outcome) -> _Outcome:
+            shutil.rmtree(staging, ignore_errors=True)
+            return out
+
         try:
-            got = self.fs.fetch_result_tar(r.task_id, r.attempt, tar_path)
-        except Exception as e:  # noqa: BLE001 — transient: decide next tick
-            _log(f"downloading {r.task_id} attempt {r.attempt} failed: {e}")
-            shutil.rmtree(staging, ignore_errors=True)
-            return None, None
+            got = self.fs.fetch_result_tar(r.task_id, r.attempt, tar_path,
+                                           max_bytes=_tar_cap(r))
+        except ObjectTooLarge:
+            return drop(_Outcome(False, cause=(
+                f"its archive is larger than the {len(r.files)} file(s) its record lists "
+                f"({_tar_cap(r):,} bytes at most)")))
+        except Exception as e:  # noqa: BLE001 — R2 or this disk: decide later
+            return drop(_Outcome(None, cause=f"downloading it failed: {_err(e)}"))
         if got is None:  # the worker writes the tar before the JSON: a JSON without it is wrong
-            shutil.rmtree(staging, ignore_errors=True)
-            return False, None
+            return drop(_Outcome(False, cause="its record has no archive"))
         files = staging / "files"
         try:
             _extract_listed(tar_path, files, set(r.files))
         except OSError as e:
-            _log(f"extracting {r.task_id} attempt {r.attempt} failed locally: {e}")
-            shutil.rmtree(staging, ignore_errors=True)
-            return None, None
-        except Exception:  # noqa: BLE001 — a corrupt or hostile archive is a wrong result
-            shutil.rmtree(staging, ignore_errors=True)
-            return False, None
-        ok = _files_match(files, r)
-        if ok and self._verifier is not None:
-            try:
-                ok = bool(self._verifier(files))
-            except Exception as e:  # noqa: BLE001 — an unverifiable result is not accepted
-                _log(f"verifier raised on {r.task_id} attempt {r.attempt}: "
-                     f"{type(e).__name__}: {e}")
-                ok = False
+            return drop(_Outcome(None, cause=f"extracting it failed here: {_err(e)}"))
+        except Exception as e:  # noqa: BLE001 — a corrupt or hostile archive is a wrong result
+            return drop(_Outcome(False, cause=f"its archive is unreadable: {_err(e)}"))
+        tar_path.unlink(missing_ok=True)
+        try:
+            ok = _files_match(files, r)
+        except OSError as e:
+            return drop(_Outcome(None, cause=f"hashing it failed here: {_err(e)}"))
         if not ok:
-            shutil.rmtree(staging, ignore_errors=True)
-            return False, None
-        return True, files
+            return drop(_Outcome(False, cause="a file does not match its sha256"))
+        if self._verifier is not None:
+            try:
+                accepted = bool(self._verifier(files))
+            except Exception as e:  # noqa: BLE001 — the verifier's fault, not the machine's
+                return drop(_Outcome(None, cause=f"verifier raised: {_err(e)}",
+                                     local_fault=True))
+            if not accepted:
+                return drop(_Outcome(False, cause="the verifier rejected it"))
+        return _Outcome(True, files=files)
 
     def _keep_verified(self) -> None:
-        """Move each verified result whose attempt is now ``ok`` into ``tasks/<task_id>/``;
-        drop the rest."""
+        """Move each verified result whose attempt is now ``ok`` into ``tasks/<task_id>/`` and
+        drop the rest. A move that fails leaves the result where it is, to be moved by a later
+        tick: it may be the only copy of what the run paid for."""
         for (tid, n), files in list(self._verified_dirs.items()):
             task = self.state.tasks.get(tid)
             ok = task is not None and any(a.n == n and a.outcome == "ok" for a in task.attempts)
             if ok:
-                dest = self.job_dir / TASKS_DIR / _safe_dir(tid)
                 try:
-                    if dest.exists():
-                        shutil.rmtree(dest)
-                    dest.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.move(str(files), str(dest))
+                    self._move_into_tasks(tid, files)
                 except OSError as e:
-                    _log(f"keeping the verified output of {tid} failed: {e}")
+                    _log(f"keeping the verified output of {tid} failed ({_err(e)}): it stays "
+                         f"in {files} and is moved again next tick")
+                    continue
             shutil.rmtree(files.parent, ignore_errors=True)
             del self._verified_dirs[(tid, n)]
+
+    def _move_into_tasks(self, tid: str, files: Path) -> None:
+        """``files`` → ``tasks/<dir>/`` by renames: first beside it, then swapped in, so neither
+        the new output nor an existing one is ever lost half-way."""
+        dest = self.job_dir / TASKS_DIR / _safe_dir(tid)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        tag = uuid.uuid4().hex[:8]
+        incoming = dest.parent / f".{dest.name}.incoming-{tag}"
+        shutil.move(str(files), str(incoming))
+        old = None
+        if dest.exists():
+            old = dest.parent / f".{dest.name}.old-{tag}"
+            os.rename(dest, old)
+        try:
+            os.rename(incoming, dest)
+        except OSError:
+            if old is not None:
+                os.rename(old, dest)
+            shutil.move(str(incoming), str(files))  # back where a later tick looks for it
+            raise
+        if old is not None:
+            shutil.rmtree(old, ignore_errors=True)
 
     # -- offers --------------------------------------------------------------------------------
     def _current_offers(self, now: datetime) -> list[Offer] | None:
@@ -793,10 +987,16 @@ class FleetLoop:
                     min_cuda=_min_cuda(self.spec.image),
                 )
             except Exception as e:  # noqa: BLE001 — Vast unreadable: rent nothing
-                _log(f"offer search failed: {type(e).__name__}: {e}")
+                _log(f"offer search failed: {_err(e)}")
+                self._unserved_cause = f"the offer search failed ({_err(e)})"
                 self._offers, self._offers_at = None, None
                 return None
             self._offers_at = self.clock()
+            if not self._offers:
+                self._unserved_cause = (
+                    "the offer search matched nothing for "
+                    f"{', '.join(self.dspec.accelerators or ['any GPU'])}"
+                )
             if not self._offers and not self._offers_empty_noted:
                 self._offers_empty_noted = True
                 self._note(
@@ -809,6 +1009,29 @@ class FleetLoop:
             elif self._offers:
                 self._offers_empty_noted = False
         return list(self._offers) if self._offers is not None else []
+
+    def _unserved_stop(self) -> _Stop | None:
+        """R26: the stop for a run that has had work pending and no machine alive or committed
+        for ``no_offer_timeout_s`` of loop time (an offer search that matches nothing, offers
+        that all refuse, onstarts that cannot be built); ``None`` until then."""
+        pending = any(
+            t.task_id not in self.state.tasks
+            or self.state.tasks[t.task_id].state is TaskState.pending
+            for t in self.spec.tasks
+        )
+        live = any(m.ended_at is None for m in self.state.machines.values())
+        if live or not pending:
+            self._unserved_since = None
+            return None
+        if self._unserved_since is None:
+            self._unserved_since = self.clock()
+            return None
+        if self.clock() - self._unserved_since < self.no_offer_timeout_s:
+            return None
+        cause = self._unserved_cause or "nothing could be rented"
+        return _Stop(
+            JobState.failed, f"no matching offers for {_dur(self.no_offer_timeout_s)} ({cause})"
+        )
 
     def _drop_offer(self, offer: Offer) -> None:
         if self._offers is not None:
@@ -871,7 +1094,7 @@ class FleetLoop:
             self._record(
                 now, "skip", m.key,
                 f"not assigned: writing {action.task_id} attempt {action.attempt} for {m.key} "
-                f"failed ({type(e).__name__}: {e}); retried next tick",
+                f"failed ({_err(e)}); retried next tick",
             )
             return
         self._written.add(m.key)
@@ -892,8 +1115,9 @@ class FleetLoop:
             onstart = self._onstart(key, self._worker_deadline(pending.machines[key]))
         except Exception as e:  # noqa: BLE001 — nothing was sent: nothing can exist
             self._drop_offer(offer)
+            self._unserved_cause = f"the onstart could not be built ({_err(e)})"
             self._record(now, "skip", key, f"not renting offer {offer.offer_id}: the onstart "
-                         f"could not be built ({type(e).__name__}: {e})")
+                         f"could not be built ({_err(e)})")
             return
         before = self.state
         # Written ahead: from the moment the call is sent a rental may exist and bill.
@@ -921,6 +1145,9 @@ class FleetLoop:
         elif result.refused:
             self.state = apply_action(self.dspec, before, action, now)
             self._drop_offer(offer)
+            self._unserved_cause = (
+                f"every offer tried was refused (last: offer {offer.offer_id}: {result.error})"
+            )
             self._record(now, "rent", key, f"{action.reason} -> refused by Vast, nothing "
                          f"created ({result.error})", numbers)
         else:
@@ -1024,7 +1251,7 @@ class FleetLoop:
                 self.fs.write_assignment(key, self._assignment(m, now, run=run, release=release))
                 self._written.add(key)
             except Exception as e:  # noqa: BLE001 — the worker's dead-man covers a lasting gap
-                _log(f"writing {key}'s assignment failed: {type(e).__name__}: {e}")
+                _log(f"writing {key}'s assignment failed: {_err(e)}")
 
     # -- persistence ---------------------------------------------------------------------------
     def _save_state_local(self) -> None:
@@ -1055,7 +1282,7 @@ class FleetLoop:
         try:
             self.fs.write_state(self.state)
         except Exception as e:  # noqa: BLE001
-            _log(f"writing the state to R2 failed: {type(e).__name__}: {e}")
+            _log(f"writing the state to R2 failed: {_err(e)}")
         path = self.job_dir / DECISIONS_FILE
         if self._decisions:
             with path.open("a") as f:
@@ -1068,14 +1295,14 @@ class FleetLoop:
                 self.fs.r2.put_text(self.fs.decisions_key(), path.read_text())
                 self._decisions_dirty = False
             except Exception as e:  # noqa: BLE001
-                _log(f"writing the decisions to R2 failed: {type(e).__name__}: {e}")
+                _log(f"writing the decisions to R2 failed: {_err(e)}")
         try:
             self.jobs.update_manifest(
                 self.run_id, only_if_active=True,
                 fields_from=lambda cur: {"fleet": self._runtime(cur, now)},
             )
         except Exception as e:  # noqa: BLE001
-            _log(f"updating the manifest failed: {type(e).__name__}: {e}")
+            _log(f"updating the manifest failed: {_err(e)}")
 
     # -- ending --------------------------------------------------------------------------------
     def _finalize(self, stop: _Stop | None, now: datetime, *, waited: bool = True) -> None:
@@ -1091,6 +1318,7 @@ class FleetLoop:
         remaining: list[int] | None = None
         errors: list[str] = []
         rounds = 0
+        empty_reads = 0
         if not self._ever_rented():
             remaining = []
             via = LOOP_NOTHING_RENTED_VIA
@@ -1119,8 +1347,19 @@ class FleetLoop:
                 newest = max((m.rented_at for m in self.state.machines.values()), default=None)
                 settled = newest is None or (now - newest).total_seconds() >= NEW_RENTAL_GRACE_S
                 if ids is not None and not ids and settled:
-                    remaining = []
-                    break
+                    # A machine whose destroy reply was lost is still open after one empty
+                    # listing; the decision core closes it (billing tail counted) on the second
+                    # readable listing without it -- so read once more before the verdict.
+                    empty_reads += 1
+                    still_open = any(m.ended_at is None for m in self.state.machines.values())
+                    if not still_open or empty_reads >= UNLISTED_READS_TO_END:
+                        remaining = []
+                        break
+                    self._persist(now)
+                    self.teardown_sleep(TEARDOWN_SPACING_S)
+                    continue
+                if ids:
+                    empty_reads = 0
                 if rounds >= TEARDOWN_ROUNDS:
                     remaining = ids
                     break
@@ -1160,8 +1399,24 @@ class FleetLoop:
         }
         if errors:
             detail["errors"] = errors[-3:]
+        self._keep_verified()
         self._record_end(stop, verdict, detail)
-        shutil.rmtree(self.job_dir / ".staging", ignore_errors=True)
+        self._clean_staging()
+
+    def _clean_staging(self) -> None:
+        """Remove the run's staging, except verified outputs whose move into ``tasks/`` kept
+        failing: those are the only local copy, and are reported instead."""
+        keep = {files.parent for files in self._verified_dirs.values()}
+        staging = self.job_dir / ".staging"
+        if not staging.is_dir():
+            return
+        for child in staging.iterdir():
+            if child not in keep:
+                shutil.rmtree(child, ignore_errors=True)
+        for files in self._verified_dirs.values():
+            _log(f"a verified output could not be moved into {TASKS_DIR}/: it is kept in {files}")
+        if not keep:
+            shutil.rmtree(staging, ignore_errors=True)
 
     def _record_end(self, stop: _Stop | None, verdict: str, detail: dict[str, Any]) -> None:
         now = self.now()
@@ -1197,7 +1452,7 @@ class FleetLoop:
                 teardown_detail=detail,
             )
         except Exception as e:  # noqa: BLE001
-            _log(f"recording the run's end failed: {type(e).__name__}: {e}")
+            _log(f"recording the run's end failed: {_err(e)}")
         if verdict != TEARDOWN_CONFIRMED:
             _log(f"teardown {verdict}: machines may still be billing — verify on Vast and run "
                  f"`lab reconcile` ({detail})")
@@ -1211,18 +1466,21 @@ class FleetLoop:
             self._end_unstarted(reason, rented=False)
 
     def _end_unstarted(self, reason: str, *, rented: bool) -> None:
-        """End a run the loop never rented for (``rented``: it may have, and cannot tell)."""
+        """End a run the loop never rented for (``rented``: it may have, and cannot tell). With
+        nothing rented the ``end_reason`` leads with :data:`NEVER_STARTED_PREFIX` (R27): the run
+        measured nothing, and the evaluation harness reads it so."""
         verdict = "unknown" if rented else TEARDOWN_CONFIRMED
         detail = {"status": verdict,
                   "via": LOOP_UNNAMED_VIA if rented else LOOP_NOTHING_RENTED_VIA}
+        end_reason = reason if rented else f"{NEVER_STARTED_PREFIX}: {reason}"
         try:
             self.jobs.update_manifest(
                 self.run_id, only_if_active=True, status=JobState.failed,
-                ended_at=self.now(), end_reason=scrub(reason)[:300],
+                ended_at=self.now(), end_reason=scrub(redact(end_reason))[:300],
                 teardown_status=verdict, teardown_detail=detail,
             )
         except Exception as e:  # noqa: BLE001
-            _log(f"recording the refusal failed: {type(e).__name__}: {e}")
+            _log(f"recording the refusal failed: {_err(e)}")
 
 
 def run_loop(
@@ -1238,6 +1496,9 @@ def run_loop(
     wall: Callable[[], float] = time.time,
     memo: DeadHostMemo | None = None,
     teardown_sleep: Callable[[float], None] | None = None,
+    verify_wait_s: float | None = None,
+    undecided_max_s: float = UNDECIDED_MAX_S,
+    no_offer_timeout_s: float = NO_OFFER_TIMEOUT_S,
 ) -> None:
     """Run fleet run ``run_id`` to its end (see the module docstring).
 
@@ -1245,10 +1506,15 @@ def run_loop(
     clock read once at start. ``max_ticks`` (tests) returns after that many ticks *without*
     ending the run. ``memo`` defaults to the job store's ``DeadHostMemo``. ``teardown_sleep``
     (default ``sleep``) spaces the teardown rounds: the process passes one a signal cannot cut
-    short, since a signal is exactly what starts a teardown."""
+    short, since a signal is exactly what starts a teardown. ``verify_wait_s`` (default
+    ``min(60 s, lease/5)``) is how long a tick waits for result checks in flight;
+    ``undecided_max_s`` and ``no_offer_timeout_s`` bound a result that cannot be decided and a
+    run that can rent nothing (R26)."""
     FleetLoop(
         run_id, home=home, repo=repo, vast=vast, store=store, clock=clock, sleep=sleep,
         wall=wall, memo=memo, max_ticks=max_ticks, teardown_sleep=teardown_sleep,
+        verify_wait_s=verify_wait_s, undecided_max_s=undecided_max_s,
+        no_offer_timeout_s=no_offer_timeout_s,
     ).run()
 
 
@@ -1269,6 +1535,22 @@ def _loop_vast_client() -> Any:
         if hasattr(http, "timeout"):
             http.timeout = VAST_CALL_TIMEOUT_S
     return client
+
+
+def _loop_r2_store() -> R2Store | None:
+    """The run's R2 store with every call bounded (connect 10 s, read 30 s, 2 retries): a slow
+    bucket must not stretch a tick past the lease. ``None`` when R2 is not configured."""
+    from botocore.config import Config  # type: ignore[import-untyped]
+
+    from lab import storage
+
+    if not storage.r2_enabled():
+        return None
+    return storage.R2Store.from_env(config=Config(
+        connect_timeout=R2_CONNECT_TIMEOUT_S,
+        read_timeout=R2_READ_TIMEOUT_S,
+        retries={"total_max_attempts": R2_ATTEMPTS, "mode": "standard"},
+    ))
 
 
 def _on_signal(signum: int, frame: FrameType | None) -> None:
@@ -1297,22 +1579,21 @@ def main(argv: list[str] | None = None) -> int:
     _SIGNALS.clear()
     for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         signal.signal(sig, _on_signal)
-    from lab.backends.fleet import _r2_store
     from lab.env import load_lab_env
 
     try:
         load_lab_env(repo)
-        r2 = _r2_store()
+        r2 = _loop_r2_store()
         if r2 is None:
             raise RuntimeError("R2 is not configured (LAB_R2_ENDPOINT and credentials)")
         vast = VastFleet(BoundedClient(_loop_vast_client(), VAST_CALL_BOUND_S))
     except Exception as e:  # noqa: BLE001 — nothing rented yet: end the run, say why
-        _log(f"fleet loop could not start: {type(e).__name__}: {e}")
+        _log(f"fleet loop could not start: {_err(e)}")
         loop = FleetLoop(
             run_id, home=home, repo=repo, vast=VastFleet(None), store=None,  # type: ignore[arg-type]
             clock=elapsed_clock, sleep=time.sleep, wall=time.time, memo=None, max_ticks=None,
         )
-        loop._end_unstarted(f"fleet loop could not start: {type(e).__name__}: {e}",
+        loop._end_unstarted(f"its clients could not be built: {_err(e)}",
                             rented=(loop.job_dir / STATE_FILE).exists())
         return 1
     run_loop(

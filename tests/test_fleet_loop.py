@@ -20,6 +20,7 @@ import json
 import os
 import shlex
 import tarfile
+from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -40,6 +41,7 @@ from lab.backends.fleet import (
     destroy_round,
 )
 from lab.fleet.coord import FleetStore
+from lab.fleet.decide import DESTROY_LEAD_TICKS
 from lab.fleet.loop import run_loop, task_command
 from lab.fleet.model import (
     Assignment,
@@ -148,7 +150,10 @@ class SimWorker:
         }
         buf = io.BytesIO()
         with tarfile.open(fileobj=buf, mode="w:gz") as t:
-            for name, data in files.items():
+            packed = dict(files)
+            if self.key in self.world.bloat:  # an archive far bigger than its record lists
+                packed["junk.bin"] = os.urandom(3 << 20)
+            for name, data in packed.items():
                 info = tarfile.TarInfo(name)
                 info.size = len(data)
                 t.addfile(info, io.BytesIO(data))
@@ -238,6 +243,7 @@ class World(FakeVast):
         self.workers: dict[int, SimWorker] = {}
         self.ignore_release = False
         self.tamper: set[str] = set()
+        self.bloat: set[str] = set()
         self.ambiguous_offers: set[int] = set()
         self.refuse_offers: set[int] = set()
         self.on_create: list[Any] = []
@@ -353,6 +359,10 @@ def _decisions(store: JobStore) -> list[dict[str, Any]]:
 
 def _state(store: JobStore) -> FleetState:
     return FleetState.model_validate_json((store.job_dir(RUN) / STATE_FILE).read_text())
+
+
+def _state_at(states: list[tuple[float, bytes]], t: float) -> FleetState:
+    return FleetState.model_validate_json(next(b for at, b in states if at == t))
 
 
 def _record_writes(world: World, key: str) -> list[tuple[float, bytes]]:
@@ -510,7 +520,9 @@ def test_loop_records_pid_before_first_rent_and_refuses_if_it_cannot(
         m = store2.read_manifest(RUN)
         assert m.status is JobState.failed and "pid" in (m.end_reason or "")
         assert m.teardown_status == "succeeded"
-        _assert_not_a_dead_loop(m)  # the loop's own refusal, never the backend's markers
+        # R27: read as never started (VOID), never as the backend's dead-loop cleanup
+        assert (m.end_reason or "").startswith(loop_mod.NEVER_STARTED_PREFIX + ": ")
+        assert not str((m.teardown_detail or {}).get("via")).startswith(DEAD_LOOP_VIAS)
 
 
 def test_loop_honours_stop_marker_before_first_rent(tmp_path: Path) -> None:
@@ -580,12 +592,16 @@ def test_loop_rewrites_assignments_every_tick_with_fresh_heartbeat_and_deadline(
     for (t, sbody) in states:
         st = FleetState.model_validate_json(sbody)
         assert by_tick[t][0].deadline_at == st.machines["m01"].deadline_at
-    # the first listing's billed price ($0.45) moved the deadline in from the offer's ($0.30)
+    # The first slice pays the longer of slice_s and the boot window (allowance + destroy lead)
+    # at the offer's $0.30; the first listing's billed $0.45 then moved the deadline in (the box
+    # is ready by the next tick, so it is not topped back up to its window).
     rented = datetime.fromtimestamp(T0, timezone.utc)
     d0, d1 = by_tick[ticks[0]][0].deadline_at, by_tick[ticks[1]][0].deadline_at
-    slice_usd = 0.30 * (spec.slice_s + spec.billing_tail_s) / 3600
-    assert (d0 - rented).total_seconds() == pytest.approx(
-        slice_usd / 0.30 * 3600 - spec.billing_tail_s, abs=1e-3)
+    run_s = max(spec.slice_s, spec.boot_allowance_s + DESTROY_LEAD_TICKS * spec.tick_s)
+    assert run_s > spec.slice_s  # the case the boot-window rule changes
+    slice_usd = 0.30 * (run_s + spec.billing_tail_s) / 3600
+    assert _state_at(states, ticks[0]).machines["m01"].slice_usd == pytest.approx(slice_usd)
+    assert (d0 - rented).total_seconds() == pytest.approx(run_s, abs=1e-3)
     assert (d1 - rented).total_seconds() == pytest.approx(
         slice_usd / 0.45 * 3600 - spec.billing_tail_s, abs=1e-3)
     assert _state(store).machines["m01"].billed_dph == pytest.approx(0.45)
@@ -884,7 +900,7 @@ def test_loop_main_wires_a_signal_proof_teardown_sleep(tmp_path: Path,
     seen: dict[str, Any] = {}
     monkeypatch.setattr(loop_mod, "run_loop", lambda run_id, **kw: seen.update(kw))
     monkeypatch.setattr(signal, "signal", lambda *a: None)  # leave pytest's handlers alone
-    monkeypatch.setattr("lab.backends.fleet._r2_store",
+    monkeypatch.setattr(loop_mod, "_loop_r2_store",
                         lambda: R2Store("https://r2.fake.test", "bkt", client=FakeS3()))
     monkeypatch.setattr(loop_mod, "_loop_vast_client", lambda: FakeVast())
     monkeypatch.setenv(loop_mod.HOME_ENV, str(tmp_path / "runs"))
@@ -892,3 +908,336 @@ def test_loop_main_wires_a_signal_proof_teardown_sleep(tmp_path: Path,
     assert loop_mod.main([RUN]) == 0
     assert seen["sleep"] is loop_mod._sleep_unless_signalled
     assert seen["teardown_sleep"] is time.sleep
+
+
+# ------------------------------------------------------------------------- fix round 1 (6b)
+
+FAKE_KEY = "SECRETKEY" + "0123456789abcdef" * 2
+
+
+def test_loop_never_logs_the_vast_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """vastai-sdk sends ``api_key`` in the query string, and requests quotes the URL without its
+    scheme, so a ConnectionError carries the key past a scrub of ``https://…?`` queries. Every
+    log line, decision and end reason must go out without it."""
+    msg = ("HTTPConnectionPool(host='console.vast.ai', port=443): Max retries exceeded with url: "
+           f"/api/v1/instances/?limit=25&api_key={FAKE_KEY} (Caused by NewConnectionError("
+           "'<urllib3.connection.HTTPSConnection object>: Failed to establish a new connection'))")
+    # a listing that fails, and an offer search that fails, the way the SDK's do
+    world = World()
+    store, _ = _setup(tmp_path / "a", world)
+    world.raise_on["show_instances_v1"] = ConnectionError(msg)
+    _run(world, store, tmp_path / "a", max_ticks=3)
+    del world.raise_on["show_instances_v1"]
+    world.raise_on["search_offers"] = ConnectionError(msg)
+    _run(world, store, tmp_path / "a", max_ticks=3)
+    # a tick that fails outright: its traceback is logged, and three in a row end the run
+    world2 = World()
+    store2, _ = _setup(tmp_path / "b", world2)
+
+    def boom(*a: Any, **k: Any) -> Any:
+        raise RuntimeError(msg)
+
+    monkeypatch.setattr(loop_mod, "decide", boom)
+    _run(world2, store2, tmp_path / "b", max_ticks=5)
+
+    err = capsys.readouterr().err
+    assert "api_key" in err and "Traceback" in err  # the failures were logged ...
+    assert FAKE_KEY not in err  # ... without the key
+    for st in (store, store2):
+        for p in st.job_dir(RUN).rglob("*"):
+            if p.is_file():
+                assert FAKE_KEY not in p.read_text(errors="ignore"), p
+    for w in (world, world2):
+        assert not any(FAKE_KEY.encode() in b for b in w.s3.blobs.values())
+    m2 = store2.read_manifest(RUN)
+    assert m2.status is JobState.failed and "fleet loop error" in (m2.end_reason or "")
+
+
+def _result_gets(
+    world: World, *, gate: Any = None, fail: Exception | None = None
+) -> list[tuple[float, str]]:
+    """Every GET of a result archive, as (world time, key); ``gate`` (an Event) holds each GET
+    until it is set, ``fail`` makes each one raise."""
+    seen: list[tuple[float, str]] = []
+    orig = world.s3.get_object
+
+    def get_object(Bucket: str, Key: str) -> Any:
+        if Key.endswith("result.tar.gz"):
+            seen.append((world.t, Key))
+            if fail is not None:
+                raise fail
+            if gate is not None:
+                gate.wait(30)
+        return orig(Bucket=Bucket, Key=Key)
+
+    world.s3.get_object = get_object  # type: ignore[method-assign]
+    return seen
+
+
+def test_loop_verifies_a_result_slower_than_a_tick(tmp_path: Path) -> None:
+    """A result whose download outlasts a tick's wait keeps one check in flight across ticks
+    and is decided when it finishes -- never restarted (and re-downloaded) every tick."""
+    import threading
+
+    world = World()
+    store, _ = _setup(tmp_path, world)
+    gate = threading.Event()
+    gets = _result_gets(world, gate=gate)
+
+    def sleep(s: float) -> None:
+        world.sleep(s)
+        if world.t >= 600.0:
+            gate.set()  # R2 answers after ~8 minutes of loop time
+
+    try:
+        run_loop(
+            RUN, home=store.home, repo=tmp_path / "repo",
+            vast=VastFleet(world, min_interval_s=0.0, sleep=lambda s: None),
+            store=FleetStore(world.r2, RUN), clock=world.clock, sleep=sleep,
+            wall=world.loop_wall, max_ticks=400, verify_wait_s=0.01,
+        )
+    finally:
+        gate.set()
+    m = store.read_manifest(RUN)
+    assert m.status is JobState.succeeded, m.end_reason
+    counts = Counter(k for _, k in gets)
+    assert len(counts) == 4 and set(counts.values()) == {1}, counts
+    assert min(t for t, _ in gets) < 600.0  # downloads started long before R2 answered
+
+
+def test_loop_stops_when_a_result_stays_undecided(tmp_path: Path) -> None:
+    """A result that cannot be decided here (R2 keeps failing) is a local fault: the run stops
+    with the cause once it has been undecided too long, and no machine is blamed for it."""
+    world = World()
+    store, _ = _setup(tmp_path, world)
+    gets = _result_gets(world, fail=OSError("R2 read timed out"))
+    _run(world, store, tmp_path, max_ticks=400, undecided_max_s=600.0)
+
+    m = store.read_manifest(RUN)
+    assert m.status is JobState.failed
+    reason = m.end_reason or ""
+    assert reason.startswith("result of t"), reason
+    assert "could not be verified for 10m" in reason and "downloading it failed" in reason, reason
+    memo = DeadHostMemo.for_home(store.home)
+    assert memo.strikes(machine_key("vast", 1001)) == memo.strikes(machine_key("vast", 1002)) == 0
+    assert not any(a.outcome == "wrong" for t in _state(store).tasks.values() for a in t.attempts)
+    assert m.teardown_status == "succeeded"
+    assert gets  # it kept trying: one download per result per tick at most
+    per_tick = Counter((t, k) for t, k in gets)
+    assert max(per_tick.values()) == 1
+
+
+
+def test_loop_verifier_exception_is_a_local_fault(tmp_path: Path) -> None:
+    """A verifier that raises says nothing about the machine: no strike, no destroy for it, no
+    task burned. The run stops and says why."""
+    world = World()
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "verify.py").write_text("def check(result_dir):\n    raise ValueError('verifier bug')\n")
+    store, _ = _setup(tmp_path, world, verifier="verify.py:check")
+    _run(world, store, tmp_path)
+
+    m = store.read_manifest(RUN)
+    assert m.status is JobState.failed
+    assert (m.end_reason or "").startswith("verifier raised: ValueError: verifier bug"), m.end_reason
+    memo = DeadHostMemo.for_home(store.home)
+    assert memo.strikes(machine_key("vast", 1001)) == memo.strikes(machine_key("vast", 1002)) == 0
+    assert not any(a.outcome == "wrong" for t in _state(store).tasks.values() for a in t.attempts)
+    assert not any(d["kind"] == "destroy" and (d.get("numbers") or {}).get("strike")
+                   for d in _decisions(store))
+    assert m.teardown_status == "succeeded"
+
+
+def test_loop_stop_starts_no_verification(tmp_path: Path) -> None:
+    """On a stop the tick spends nothing on results: its destroys go out first."""
+    world = World()
+    store, _ = _setup(tmp_path, world)
+    gets = _result_gets(world)
+    orig = world.s3.put_url
+
+    def put_url(url: str, body: Any) -> Any:  # how the workers upload
+        out = orig(url, body)
+        if "result.json" in url:  # the user cancels as the first result lands
+            (store.job_dir(RUN) / STOP_FILE).write_text("{}")
+        return out
+
+    world.s3.put_url = put_url  # type: ignore[method-assign]
+    _run(world, store, tmp_path)
+    m = store.read_manifest(RUN)
+    assert m.status is JobState.cancelled
+    assert gets == []
+
+
+@pytest.mark.parametrize("why", ["no offer matches", "every offer is refused"])
+def test_loop_ends_when_nothing_can_be_rented(tmp_path: Path, why: str) -> None:
+    """R26: a run that can rent nothing does not wait forever: after 30 minutes with no machine
+    alive or committed it ends failed, saying so."""
+    world = World(offers=[]) if why == "no offer matches" else World()
+    if why == "every offer is refused":
+        world.refuse_offers = {1, 2, 3, 4}
+    store, _ = _setup(tmp_path, world)
+    _run(world, store, tmp_path, max_ticks=200)  # 100 minutes of ticks
+
+    m = store.read_manifest(RUN)
+    assert m.status is JobState.failed
+    assert (m.end_reason or "").startswith("no matching offers for 30m ("), m.end_reason
+    assert world.ours() == []
+    assert m.ended_at is not None
+    waited = (m.ended_at - datetime.fromtimestamp(T0, timezone.utc)).total_seconds()
+    assert 1800.0 <= waited < 1800.0 + 60.0
+    _assert_not_a_dead_loop(m)
+
+
+@pytest.mark.parametrize("why", ["pid", "spec", "onstart"])
+def test_loop_refusal_reads_as_never_started(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, why: str
+) -> None:
+    """R27: a loop that refuses to start rents nothing and ends with the backend's
+    never-started marker, which the evaluation harness reads as VOID."""
+    from lab.backends import fleet as backend
+
+    world = World()
+    store, _ = _setup(tmp_path, world)
+
+    def boom(*a: Any, **k: Any) -> Any:
+        raise ValueError("onstart is 3,612 chars, over the 3,500 budget")
+
+    if why == "pid":
+        def no_disk(*a: Any, **k: Any) -> Any:
+            raise OSError("No space left on device")
+
+        monkeypatch.setattr(JobStore, "write_runtime", no_disk)
+    elif why == "spec":
+        (store.job_dir(RUN) / SPEC_FILE).unlink()  # and none in R2
+    else:
+        monkeypatch.setattr(loop_mod, "build_onstart", boom)
+    _run(world, store, tmp_path, max_ticks=3)
+
+    assert world.calls_named("create_instance") == []
+    assert world.calls_named("search_offers") == []
+    m = store.read_manifest(RUN)
+    assert m.status is JobState.failed
+    assert backend.LOOP_NEVER_STARTED.startswith(loop_mod.NEVER_STARTED_PREFIX)
+    assert loop_mod.NEVER_STARTED_PREFIX == "fleet loop never started"  # the harness's prefix
+    assert (m.end_reason or "").startswith(loop_mod.NEVER_STARTED_PREFIX + ": "), m.end_reason
+    assert m.teardown_status == "succeeded"
+    if why == "onstart":
+        assert "onstart" in (m.end_reason or "") and "3,500" in (m.end_reason or "")
+
+
+class _DestroyReplyLost(World):
+    """A destroy that works, but whose reply never arrives (a read timeout): ``unknown``."""
+
+    def destroy_instance(self, **kw: Any) -> dict[str, Any]:
+        super().destroy_instance(**kw)
+        raise FakeVastError("Read timed out. (read timeout=45)")
+
+
+def test_loop_closes_machines_whose_destroy_reply_was_lost(tmp_path: Path) -> None:
+    """A machine whose destroy outcome was unknown is closed by the teardown's listings (two
+    readable ones without it), with its billing tail: the final spend is not short by it."""
+    world = _DestroyReplyLost()
+    world.ignore_release = True  # only the loop's destroys end machines
+    store, spec = _setup(tmp_path, world)
+    _run(world, store, tmp_path)
+
+    m = store.read_manifest(RUN)
+    st = _state(store)
+    assert m.status is JobState.succeeded, m.end_reason
+    assert m.teardown_status == "succeeded"
+    assert world.ours() == []
+    assert st.machines and all(x.ended_at is not None for x in st.machines.values())
+    assert m.fleet is not None and m.fleet.machines_live == 0
+    tail = spec.billing_tail_s
+    expected = sum(
+        x.dph * ((x.ended_at - x.rented_at).total_seconds() + tail) / 3600  # type: ignore[operator]
+        for x in st.machines.values()
+    )
+    assert m.fleet.spent_usd == pytest.approx(expected)
+
+
+def test_loop_r2_client_has_bounded_timeouts(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A slow R2 must not stretch a tick past the lease: the loop's client bounds every call."""
+    from lab import storage
+
+    seen: dict[str, Any] = {}
+
+    def from_env(cls: Any = None, *, config: Any = None) -> Any:
+        seen["config"] = config
+        return "store"
+
+    monkeypatch.setattr(storage, "r2_enabled", lambda: True)
+    monkeypatch.setattr(storage.R2Store, "from_env", classmethod(from_env))
+    assert loop_mod._loop_r2_store() == "store"
+    cfg = seen["config"]
+    assert cfg.connect_timeout == 10 and cfg.read_timeout == 30
+    assert cfg.retries == {"total_max_attempts": 3, "mode": "standard"}  # 2 retries
+
+
+def test_task_dirs_never_collide() -> None:
+    ids = ["a/b", "a_b", "a:b", "..", ".", "", "a b", "t1", "alpha=0.5,seed=3"]
+    dirs = [loop_mod._safe_dir(i) for i in ids]
+    assert len(set(dirs)) == len(ids), dirs
+    assert loop_mod._safe_dir("t1") == "t1"  # a safe id is its own dir name
+    assert loop_mod._safe_dir("alpha=0.5,seed=3") == "alpha=0.5,seed=3"
+    assert all("/" not in d and d not in ("", ".", "..") for d in dirs)
+
+
+def test_loop_keeps_a_verified_output_whose_move_failed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A verified result whose move into tasks/ fails is kept and moved later -- never deleted
+    as if it had been moved (it is the only local copy)."""
+    world = World()
+    store, _ = _setup(tmp_path, world, n_tasks=2, machines=1)
+    import shutil
+
+    real_rename, real_move = os.rename, shutil.move
+    failures = {"left": 2}
+
+    def failing(real: Any) -> Any:
+        def call(src: Any, dst: Any, *a: Any) -> Any:
+            if failures["left"] > 0 and TASKS_DIR in Path(str(dst)).parts:
+                failures["left"] -= 1
+                raise OSError("disk hiccup")
+            return real(src, dst, *a)
+        return call
+
+    monkeypatch.setattr(os, "rename", failing(real_rename))  # every way a move can go
+    monkeypatch.setattr(shutil, "move", failing(real_move))
+    _run(world, store, tmp_path)
+    m = store.read_manifest(RUN)
+    assert m.status is JobState.succeeded, m.end_reason
+    assert failures["left"] == 0  # the moves did fail ...
+    for i in range(2):  # ... and the outputs still arrived
+        assert (store.job_dir(RUN) / TASKS_DIR / f"t{i}" / "out.txt").exists()
+
+
+def test_result_download_is_streamed_and_capped(tmp_path: Path) -> None:
+    from lab.storage import ObjectTooLarge
+
+    s3 = FakeS3()
+    r2 = R2Store("https://r2.fake.test", "bkt", client=s3)
+    s3.blobs["big"] = os.urandom(3 << 20)
+    assert r2.get_to_file("big", tmp_path / "a" / "big") == 3 << 20
+    assert (tmp_path / "a" / "big").read_bytes() == s3.blobs["big"]
+    with pytest.raises(ObjectTooLarge):
+        r2.get_to_file("big", tmp_path / "b" / "big", max_bytes=1 << 20)
+    assert not (tmp_path / "b" / "big").exists()  # no partial file left behind
+    assert r2.get_to_file("missing", tmp_path / "c") is None
+
+
+def test_loop_rejects_an_oversized_result_archive(tmp_path: Path) -> None:
+    """An archive far bigger than the files its record lists is not downloaded whole: the
+    download stops at the cap and the result is wrong (the machine is struck)."""
+    world = World()
+    world.bloat = {"m01"}
+    store, _ = _setup(tmp_path, world)
+    _run(world, store, tmp_path)
+    m = store.read_manifest(RUN)
+    assert m.status is JobState.succeeded, m.end_reason
+    assert DeadHostMemo.for_home(store.home).strikes(machine_key("vast", 1001)) == 1
+    assert any("larger than" in d["reason"] for d in _decisions(store))

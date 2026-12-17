@@ -176,10 +176,10 @@ def pytest_configure(config: pytest.Config) -> None:
     _ocp_client.client_for_job = _no_real_client  # type: ignore[assignment]
     _real_r2_init = _R2Store.__init__
 
-    def _r2_fakes_only(self, endpoint, bucket="lab-artifacts", client=None):  # type: ignore[no-untyped-def]
+    def _r2_fakes_only(self, endpoint, bucket="lab-artifacts", client=None, **kw):  # type: ignore[no-untyped-def]
         if client is None:
             _no_real_client()
-        _real_r2_init(self, endpoint, bucket, client)
+        _real_r2_init(self, endpoint, bucket, client, **kw)
 
     _R2Store.__init__ = _r2_fakes_only  # type: ignore[method-assign]
 
@@ -209,13 +209,13 @@ def _no_developer_dotenv(monkeypatch: pytest.MonkeyPatch, request: pytest.Fixtur
 
     real_init = R2Store.__init__
 
-    def _fake_clients_only(self, endpoint, bucket="lab-artifacts", client=None):  # type: ignore[no-untyped-def]
+    def _fake_clients_only(self, endpoint, bucket="lab-artifacts", client=None, **kw):  # type: ignore[no-untyped-def]
         if client is None:
             raise AssertionError(
                 "a test tried to build a real R2 (boto3) client — pass a fake `client=` to "
                 "R2Store or monkeypatch the store factory in this test"
             )
-        real_init(self, endpoint, bucket, client)
+        real_init(self, endpoint, bucket, client, **kw)
 
     monkeypatch.setattr(R2Store, "__init__", _fake_clients_only)
 

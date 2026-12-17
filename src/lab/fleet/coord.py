@@ -77,14 +77,14 @@ class FleetStore:
             events.note("fleet_result_malformed", task=task_id, attempt=attempt, error=str(e)[:200])
             return None
 
-    def fetch_result_tar(self, task_id: str, attempt: int, dest: Path) -> Path | None:
-        data = self.r2.get_bytes(self.result_tar_key(task_id, attempt))
-        if data is None:
-            return None
-        dest = Path(dest)
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_bytes(data)
-        return dest
+    def fetch_result_tar(
+        self, task_id: str, attempt: int, dest: Path, *, max_bytes: int | None = None
+    ) -> Path | None:
+        """The result archive streamed to ``dest`` (``None`` if there is none); more than
+        ``max_bytes`` raises :class:`lab.storage.ObjectTooLarge`."""
+        size = self.r2.get_to_file(self.result_tar_key(task_id, attempt), Path(dest),
+                                   max_bytes=max_bytes)
+        return None if size is None else Path(dest)
 
     def write_state(self, s: FleetState) -> None:
         self.r2.put_text(self.state_key(), s.model_dump_json())

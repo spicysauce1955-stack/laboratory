@@ -52,8 +52,10 @@ Flags that mean nothing here are **refused**, never dropped. That covers `--pric
 `rtx_4090` and `"RTX 4090"` all reach Vast as `RTX 4090`: underscores become spaces, a missing
 space after `RTX`/`GTX` is inserted, and a `:1` count is dropped. Any other model must be given
 in Vast's own spelling. A name Vast does not know matches **no offer**. The run then rents
-nothing and waits, noting `no rentable offer` in its decision log (`lab logs`), until you
-`lab cancel` it. It spends $0 while it waits.
+nothing, notes `no rentable offer` in its decision log (`lab logs`), and spends $0. After **30
+minutes** with work pending and no machine alive or committed it ends `failed` / `no matching
+offers for 30m (…)`, with the cause in the parentheses: nothing matched, every offer was
+refused, or the offer search or listing kept failing.
 
 ## What a task is
 
@@ -80,20 +82,33 @@ metrics through `log_metric`, and exit non-zero on failure. `--timeout` ends a t
 ## Results and verification
 
 A machine uploads `result.tar.gz`, then `result.json`, which carries a sha256 for every file.
-The JSON is written last, so its presence means the tar is complete. Each tick the loop downloads
-the new results and:
+The JSON is written last, so its presence means the tar is complete. The loop checks each new
+result once:
 
-1. accepts only exit code 0 from the run it assigned (same task, attempt and machine);
-2. checks every listed file against its sha256 (always);
-3. runs `--verifier` when one is given. It is loaded from the repo with `importlib`, must be
-   stdlib-only, and gets the extracted result directory. Verification is bounded per tick by
-   `min(60 s, lease/5)`; what doesn't fit waits for the next tick.
+1. it accepts only exit code 0 from the run it assigned (same task, attempt and machine);
+2. it streams the archive to disk, stopping at the size its record allows (the listed files plus
+   tar and gzip overhead). An archive bigger than that is a wrong result;
+3. it checks every listed file against its sha256 (always);
+4. it runs `--verifier` when one is given. The verifier is loaded from the repo with
+   `importlib`, must be stdlib-only, and gets the extracted result directory.
 
-A **wrong** result (checksum mismatch, verifier `False`, or a verifier that raises) is never
-kept. The machine that produced it is destroyed and **struck** in the dead-host memo (keyed by
-Vast's physical `machine_id`, so a re-rent of the same box is skipped). The task is retried
-elsewhere, up to 3 attempts. A verified result is moved to `runs/<run_id>/tasks/<task_id>/`,
-which is what `lab fetch` returns.
+A check runs in its own thread, at most two at a time. A tick waits up to `min(60 s, lease/5)`
+for the checks in flight. A check that takes longer is **not restarted**: it keeps running and a
+later tick collects its verdict. A result that cannot be decided on this side is retried on a
+later tick, for example because R2 or the local disk keeps failing. If it is still undecided 30
+minutes after its first check, the run ends `failed` / `result of <task> attempt <n> could not
+be verified for 30m (…)`: that fault is on this side, so renting more machines would not fix it.
+On a stop, no new check starts, so the destroys go out first.
+
+A **wrong** result (an oversized archive, a checksum mismatch, or a verifier returning `False`)
+is never kept. The machine that produced it is destroyed and **struck** in the dead-host memo,
+keyed by Vast's physical `machine_id` so a re-rent of the same box is skipped. The task is
+retried elsewhere, up to 3 attempts. A **verifier that raises** is a fault in the verifier, not
+the machine: no machine is struck or destroyed for it, and the run ends `failed` / `verifier
+raised: …`. A verified result is moved to `runs/<run_id>/tasks/<task_id>/`, which is what
+`lab fetch` returns. A task id that is not a safe directory name gets a short hash suffix
+(`a_b~1f2e…`). A move that fails is retried, and the output is never deleted until it has
+arrived.
 
 ## Money
 
@@ -127,11 +142,23 @@ locally.
 | `failed` | `tasks failed: 598/600 tasks verified (all 600 tasks terminal: 598 verified, 2 failed)` |
 | `failed` | `stopped to protect the budget: …` (committed money exceeded the cap) |
 | `failed` | `fleet loop stopped by SIGTERM: 37/600 tasks verified` |
+| `failed` | `no matching offers for 30m (…): 0/600 tasks verified` |
+| `failed` | `verifier raised: ValueError: …: 37/600 tasks verified` |
+| `failed` | `fleet loop never started: could not record its pid (…)`: refused, nothing rented |
 | `cancelled` | `cancelled by user: 37/600 tasks verified` |
+
+A loop that refuses to start rents nothing. Its `end_reason` leads with the backend's
+never-started marker, which the evaluation harness reads as "measured nothing". Refusal causes
+include an unreadable spec, a pid that cannot be recorded, a verifier that cannot be loaded,
+and clients that cannot be built. Another is an onstart script that cannot be built: the loop
+builds the longest one the run can need before its first rent, and refuses one over the plan's
+3,500-character budget (Vast's own limit is 16 KB).
 
 Every end goes through the same teardown. The loop destroys every rental of the run, then
 re-reads the run's own listing (up to 5 rounds, 30 s apart, re-destroying whatever is still
-listed). The spacing holds even after a signal, because Vast's listing lags a destroy.
+listed). The spacing holds even after a signal, because Vast's listing lags a destroy. A machine
+whose destroy reply was lost is closed by a second empty listing, with its billing tail counted,
+so the final `spent_usd` and `machines_live` are right.
 `teardown_status` is written **in the same manifest update** as the terminal status:
 
 - `succeeded`: a readable listing showed none of the run's rentals.
@@ -167,7 +194,9 @@ the cost of the run. **Keep the laptop awake for the run's duration** (`caffeina
 
 The loop's clock is the wall time at start plus elapsed time (`CLOCK_BOOTTIME` on Linux, so a
 suspend counts). A wall-clock jump (NTP, a manual change) is logged to the decision log and
-stderr and moves no deadline. Rentals are never sent secrets: the create call's `env` is empty.
+stderr and moves no deadline. Every R2 call the loop makes is bounded (connect 10 s, read 30 s,
+2 retries), so a slow bucket cannot stretch a tick past a machine's lease. Rentals are never
+sent secrets: the create call's `env` is empty.
 A machine gets pre-signed R2 URLs scoped to this run's keys, valid for `max_run_s + 1 h` and
 capped at R2's 7-day maximum. A run therefore cannot outlive its URLs: every machine's deadline
 is capped at its rent time plus `max_run_s` (default 7 days minus 1 hour).
@@ -197,7 +226,7 @@ Under `runs/<run_id>/`:
 | `fleet_spec.json` | The run's spec (tasks, budget, mode, timings) |
 | `fleet_state.json` | `FleetState`: every machine and task attempt; the source of truth for money |
 | `fleet_decisions.jsonl` | Every rent/assign/extend/release/destroy/stop with its reason (`lab logs`) |
-| `fleet_loop.log` | The loop process's stderr (URL query strings scrubbed) |
+| `fleet_loop.log` | The loop process's stderr, redacted: credentials such as the `api_key` vastai-sdk puts in its URLs, and pre-signed query strings |
 | `fleet_stop` | The cancel marker |
 | `tasks/<task_id>/` | Verified outputs |
 
