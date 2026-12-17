@@ -121,7 +121,12 @@ agent-usable **MCP** interface + a CLI, live observability, and cost-bounded aut
   reproduce the run (null SHA, or `git_dirty` without a `diff_ref`) — enforced on create only, so
   legacy manifests still read. A dirty `submit` auto-snapshots the diff+untracked into
   `code_diff.tar.gz` (`capture_diff`/`apply_diff`), mirrored to R2; `--no-dirty`/`allow_dirty=false`
-  refuses instead. Deferred paths set `diff_ref` to the bundle key. Timeout `end_reason` carries the
+  refuses instead. Deferred paths set `diff_ref` to the bundle key. A SkyPilot job uploads a copy
+  made at submit with SkyPilot's own rsync filter into `~/.lab/workdirs/<runs-dir key>/<job_id>/`
+  (`LAB_WORKDIRS_DIR`; **never inside the work tree**, where capture_diff/bundles/pytest would see
+  it; path recorded in `_runtime.json`, cleanup reads it from there) and checked against
+  commit+diff (mismatch = submit refused, job `failed`), never the live tree at launch
+  (`lab.backends.sky_workdir`; bundle trees are not copied). Timeout `end_reason` carries the
   wall ("timed out after Ns wall-clock cap"). Guide: `docs/guides/provenance-and-timeouts.md`.
 - **CPU backend (FR P1-1):** `lab submit --backend cpu` provisions a cheap multi-core **DigitalOcean**
   droplet (default **4 vCPU + 50 GB volume**, up to 48; on-demand) via SkyPilot — sugar over skypilot +
@@ -226,6 +231,36 @@ agent-usable **MCP** interface + a CLI, live observability, and cost-bounded aut
   reporting `seeds_present` vs expected and naming missing seeds on partial failure;
   `lab sweep-retry` resubmits only the missing shards. A `SweepPlan` under the `sweep_id` is the
   cell→shards map. Guide: `docs/guides/sharded-sweeps.md`.
+- **Vast fleets (`lab sweep --embarrassingly-parallel`, `fleet` extra):** the whole grid x seeds
+  is ONE run whose tasks a detached laptop-side loop (`python -m lab.fleet.loop <run_id>`,
+  spawned by `FleetBackend`) hands to Vast machines it rents **directly** (no SkyPilot), through
+  R2 (`fleet/<run_id>/`), under a hard `--budget`. Pure decisions live in `lab.fleet.decide`; the
+  loop only reads the world, applies actions and persists. **Money has one source of truth,
+  `FleetState.spent_usd/committed_usd`** (billed `dph_total` x time + a 5 min billing tail per
+  machine), mirrored to `manifest.fleet.spent_usd` for `lab list`. **Bandwidth is not in it**, so
+  `VastFleet.search` caps offers at $0.02/GB up and down instead. The loop sees **only**
+  `instances_for_run` (anchored on this run's label), and a listing that is not whole raises
+  (`VastListingError`, R24) rather than returning a shorter list: a partial listing once read as
+  "the machine is gone". It pages with **`after_token`**, because Vast ignores any other name and
+  serves page one again. A create is "nothing rented" only on Vast's explicit refusal; an unknown
+  outcome keeps its slice and is adopted by label later (the loop's Vast client makes **one
+  attempt per request**, because an SDK retry of a create that succeeded can come back as "offer
+  gone"). Workers bound their own lives (deadline + dead-man on the loop's heartbeat, deleting the
+  rental through Vast's per-instance API), so the loop rewrites every assignment every tick. Its
+  time is wall-at-start + `CLOCK_BOOTTIME` elapsed, so a wall-clock jump moves no deadline. Ends:
+  `succeeded` iff every task verified, else `failed` (`budget exhausted: k/n tasks verified (…)`)
+  or `cancelled` (`fleet_stop`). `teardown_status` is written **in the same update**
+  (`only_if_active`), after up to 5 confirm rounds 30 s apart that a signal cannot shorten. The
+  loop's `teardown_detail.via` is `fleet loop teardown`; **never** reuse the backend's dead-loop
+  markers (`fleet loop died`, `via` `fleet destroy round …`/`none`), which `scripts/fleet_eval.py`
+  reads as "measured nothing". A loop that *refuses* to start (nothing rented) does lead with the
+  backend's `fleet loop never started` prefix (R27), and is read as VOID too. **Every log line
+  and error text is redacted** (`_log`/`_err`). vastai-sdk sends `api_key` in the query string,
+  and requests quotes the URL without its scheme, so a URL-query scrub alone leaked the key into
+  `fleet_loop.log`. Results are checked in threads that live across ticks: one download each,
+  streamed and capped at what the record lists. A verifier that raises **or returns anything but
+  a bool** (`None` from a missing `return`) is a local fault: no strike, and the run stops. A
+  run that can rent nothing ends after 30 min (R26). Guide: `docs/guides/vast-fleet.md`.
 
 - **Agent-UX hardening (field report 2026-08-05):** entrypoints report consumed config via
   `$LAB_RUN_DIR/effective_config.json` (helper: `lab.experiment.get_overrides`); a succeeded job

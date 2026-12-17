@@ -25,7 +25,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NoReturn
 
 from lab import events
 from lab._util import (
@@ -35,6 +35,7 @@ from lab._util import (
     pid_alive,
     process_start_time,
 )
+from lab.backends.sky_workdir import discard_snapshot, freeze_workdir
 from lab.manifest import repo_root, sha256_file
 from lab.metrics import METRICS_FILE, read_points
 from lab.models import ArtifactRecord, JobManifest, JobState, ResourceRequest
@@ -2619,21 +2620,31 @@ class SkyPilotBackend:
         reap_supervisors()
         job_dir = self.store.job_dir(manifest.job_id)
         job_dir.mkdir(parents=True, exist_ok=True)
-        # Supervisor's stdout/stderr (incl. sky.launch streamed logs) -> the job log file (FR-D1).
-        logf = self.store.logs_path(manifest.job_id).open("w")
+        # Freeze the code now: SkyPilot uploads the workdir only after provisioning, and the live
+        # tree by then is not what the manifest records (FR-B1, see `lab.backends.sky_workdir`).
+        # Recorded before the supervisor exists, so it can never read a runtime file without it.
+        try:
+            freeze_workdir(self.store, manifest, self.repo)
+        except BaseException as e:  # noqa: BLE001 — a Ctrl-C mid-copy must not strand the job
+            self._fail_before_launch(manifest.job_id, "workdir snapshot failed", e)
         # Group the supervisor's own ledger call into this submit's session, even when
         # LAB_SESSION_ID was never a real env var (the common case: this process generated one
         # in memory) — plain env inheritance would miss that. job_id stays the join key either
         # way (see run_job's events.begin call).
         child_env = {**os.environ, "LAB_SESSION_ID": events.session_id()}
-        proc = subprocess.Popen(
-            [sys.executable, "-m", "lab.sky_runner", str(job_dir)],
-            stdout=logf,
-            stderr=subprocess.STDOUT,
-            cwd=str(self.repo),
-            start_new_session=True,
-            env=child_env,
-        )
+        try:
+            # Supervisor's stdout/stderr (incl. sky.launch streamed logs) -> the job log (FR-D1).
+            logf = self.store.logs_path(manifest.job_id).open("w")
+            proc = subprocess.Popen(
+                [sys.executable, "-m", "lab.sky_runner", str(job_dir)],
+                stdout=logf,
+                stderr=subprocess.STDOUT,
+                cwd=str(self.repo),
+                start_new_session=True,
+                env=child_env,
+            )
+        except BaseException as e:  # noqa: BLE001 — no supervisor: nothing else will end the job
+            self._fail_before_launch(manifest.job_id, "could not start the supervisor", e)
         self.store.write_runtime(
             manifest.job_id,
             runner_pid=proc.pid,
@@ -2646,6 +2657,28 @@ class SkyPilotBackend:
         # and it stays valid for exactly as long as *this* process lives (F5).
         _register_supervisor(manifest.job_id, proc, self.store)
         return manifest.job_id
+
+    def _fail_before_launch(self, job_id: str, what: str, exc: BaseException) -> NoReturn:
+        """End a job that never reached its supervisor, and raise.
+
+        Nothing was launched, and nothing but this call knows it: without a supervisor the job
+        would read ``queued`` forever with its workdir snapshot on disk. So delete the copy, end
+        the job ``failed`` with the reason, and raise — a failure as :class:`LabError` (a
+        handled refusal, not a crash), an interrupt unchanged.
+        """
+        from lab.core import LabError  # lazy: avoid import cycle
+
+        discard_snapshot(self.store, job_id)
+        if isinstance(exc, Exception):
+            reason = f"{what}, nothing launched: {exc}"
+        else:
+            reason = f"{what}: interrupted ({type(exc).__name__}), nothing launched"
+        self.store.update_manifest(
+            job_id, status=JobState.failed, ended_at=now(), end_reason=reason[:300]
+        )
+        if isinstance(exc, Exception):
+            raise LabError(reason) from exc
+        raise exc
 
     def status(self, job_id: str) -> JobState:
         m = self.store.read_manifest(job_id)
@@ -2690,7 +2723,7 @@ class SkyPilotBackend:
                 # deliberate act and, worse, make a cancel indistinguishable from the supervisor
                 # failure this branch exists to catch.
                 cancelling = bool(rt.get("cancelling"))
-                return self.store.update_manifest(
+                final = self.store.update_manifest(
                     job_id,
                     only_if_active=True,  # a verdict the supervisor recorded before dying stands
                     status=JobState.cancelled if cancelling else JobState.failed,
@@ -2705,6 +2738,12 @@ class SkyPilotBackend:
                         else dead_supervisor_reason(exit_record)
                     ),
                 ).status
+                discard_snapshot(self.store, job_id)  # its supervisor never got to
+                return final
+        else:
+            # Cheap (one `lexists`), and the net for a supervisor that died after recording its
+            # verdict but before removing its workdir snapshot.
+            discard_snapshot(self.store, job_id)
         return m.status
 
     def tail_logs(
@@ -2772,9 +2811,11 @@ class SkyPilotBackend:
         except Exception:  # noqa: BLE001 - best-effort; teardown below is what matters
             pass
         tear_down_and_record(sky, cluster, self.store, job_id, m.resources.cloud or "vast")
-        return self.store.update_manifest(
+        final = self.store.update_manifest(
             job_id, status=JobState.cancelled, ended_at=now(), end_reason="cancelled by user"
         ).status
+        discard_snapshot(self.store, job_id)
+        return final
 
     def collect_artifacts(self, job_id: str, dest: str) -> list[ArtifactRecord]:
         # The supervisor rsyncs the remote run dir into output/ before teardown; read it locally.
