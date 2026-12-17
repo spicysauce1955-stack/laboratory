@@ -25,6 +25,7 @@ Two more, for the loop's money rules:
 from __future__ import annotations
 
 import json
+import math
 import re
 import time
 from collections.abc import Callable
@@ -216,11 +217,22 @@ class VastFleet:
         limit: int = 300,
         dead: DeadHostMemo | None = None,
         min_cuda: float | None = None,
+        price_bands: int = 1,
     ) -> list[Offer]:
         """Rentable single-node offers, cheapest first. Filters are applied locally as well as in
         the query, so a feed that ignores part of the query cannot widen the result. Bandwidth
         ($/GB up and down) is capped by default: it is billed outside ``dph_total``, and so
-        outside the fleet's ``spent_usd``. An offer that does not state a price passes."""
+        outside the fleet's ``spent_usd``. An offer that does not state a price passes.
+
+        ``price_bands`` > 1 (optimise mode) reaches past the ``limit`` cheapest rows, which can
+        be two or three popular cheap models: each further query asks for the ``limit`` cheapest
+        rows at or above a price floor -- the dearest row seen so far, or twice the last floor
+        (the cheapest row's price, for the first) when that is higher -- so the floors at least
+        double and the whole price range is reached in a few queries. It stops at a query that
+        returns fewer than ``limit`` rows (everything above its floor was in it), one that adds
+        no new offer (a feed that ignores the floor), one that fails (offers are advisory, unlike
+        a listing of our rentals: what was seen is kept; the first query failing still raises),
+        or after ``price_bands`` queries."""
         parts = [
             "num_gpus=1",
             f"reliability>={min_reliability}",
@@ -234,13 +246,37 @@ class VastFleet:
             parts.append(f"cuda_vers>={min_cuda}")
         if gpu_names:
             parts.append("gpu_name in [" + ",".join(n.strip().replace(" ", "_") for n in gpu_names) + "]")
-        raw = self._call(
-            "search_offers", query=" ".join(parts), order="dph_total", limit=limit, storage=disk_gb
-        )
+        rows: dict[int, Any] = {}
+        floor: float | None = None
+        for _ in range(max(1, price_bands)):
+            band = [f"dph_total>={math.floor(floor * 1e4) / 1e4:.4f}"] if floor else []
+            try:
+                raw = self._call(
+                    "search_offers", query=" ".join(parts + band), order="dph_total",
+                    limit=limit, storage=disk_gb,
+                )
+            except Exception:
+                if not band:
+                    raise  # the first query: the search failed, as it always did
+                break  # offers are advisory: a later band failing keeps what was seen
+            page = raw if isinstance(raw, list) else []
+            prices: list[float] = []
+            new = 0
+            for row in page:
+                o = Offer.from_vast(row)
+                if o is None:
+                    continue
+                prices.append(o.dph_total)
+                if o.offer_id not in rows:
+                    rows[o.offer_id] = row
+                    new += 1
+            if len(page) < limit or not new or not prices:
+                break
+            floor = max(max(prices), 2.0 * (floor if floor is not None else min(prices)))
         struck = dead.dead_keys("vast", kind="machine") if dead is not None else set()
         wanted = {_norm_gpu(n) for n in gpu_names} if gpu_names else None
         out: list[Offer] = []
-        for row in raw if isinstance(raw, list) else []:
+        for row in rows.values():
             o = Offer.from_vast(row)
             if o is None or o.num_gpus != 1 or o.reliability < min_reliability:
                 continue

@@ -781,6 +781,30 @@ def _plan(
     )
 
 
+def projected_total(
+    spec: FleetSpec,
+    state: FleetState,
+    now: datetime,
+    *,
+    in_task_rates: Mapping[str, float] | None = None,
+) -> float | None:
+    """The run's projected total as optimise mode plans it at ``now``, before this tick's
+    decisions: what is spent, the remaining work at the working fleet's rates, every working
+    machine's billing tail, the slice left of machines with no rate, and the lead and tail of
+    machines being released. ``None`` while work remains and no machine has a rate (unknown,
+    never zero); once every task is settled and every machine ended, what was spent. For
+    ``FleetRuntime.projected_total_usd``."""
+    pred = Predictor.from_state(state, now, in_task_rates=in_task_rates or {})
+    live = [state.machines[k] for k in sorted(state.machines)
+            if state.machines[k].ended_at is None]
+    plan = _plan(
+        spec, state, now, pred,
+        fleet=[m for m in live if m.phase is not MachinePhase.releasing],
+        leaving=[m for m in live if m.phase is MachinePhase.releasing],
+    )
+    return plan.projection(spec).total_usd
+
+
 def _finite(**kw: float | None) -> dict[str, float]:
     """``Decision.numbers`` carries finite floats only: unknown figures are left out."""
     return {k: float(v) for k, v in kw.items() if v is not None and math.isfinite(v)}
@@ -1089,7 +1113,9 @@ def _diversify(
 ) -> _Diversify | None:
     """R36's limit this tick, or ``None`` once it has lapsed: two models have a verified rate,
     or no machine of the opening (those rented at the run's first rental time) is still inside
-    its boot window (not ready, not ended, younger than the window)."""
+    its boot window (not ready, not ended, younger than the window). The opening is found by
+    time because :mod:`lab.fleet.loop` records every action of a tick at that tick's one
+    ``now``: the first tick's rents share the earliest ``rented_at``."""
     if pred.measured_models() >= 2 or not state.machines:
         return None
     opened = min(m.rented_at for m in state.machines.values())

@@ -11,10 +11,17 @@ and the only writer of the run's progress. Every tick (``spec.tick_s``) it:
    optional ``spec.verifier`` (``path/to/file.py:func(result_dir) -> bool``, stdlib-only, loaded
    from the repo) — inside a per-tick time bound, so a slow download never stalls a tick;
 3. folds that in (:func:`~lab.fleet.decide.apply_observation`), refreshes offers (at most every
-   :data:`OFFER_REFRESH_S`), asks :func:`~lab.fleet.decide.decide` and carries the actions out;
+   :data:`OFFER_REFRESH_S`), asks :func:`~lab.fleet.decide.decide` and carries the actions out.
+   In optimise mode the search reaches past the cheapest rows in up to
+   :data:`OPTIMISE_PRICE_BANDS` price bands (so the opening spread sees the dearer models), and
+   ``decide`` is given each machine's in-task rate: the latest ``rate_cps`` a status carried
+   for the attempt it is running now;
 4. writes every live machine's assignment (fresh ``loop_heartbeat_at``, current ``deadline_at``:
    the worker's dead-man and deadline hang on it), then persists ``fleet_state.json`` and
-   ``fleet_decisions.jsonl`` (locally and in R2) and ``manifest.fleet``.
+   ``fleet_decisions.jsonl`` (locally and in R2) and ``manifest.fleet`` (in optimise mode with
+   ``projected_total_usd``). A rent or release records the figures the decision core used
+   (``action.numbers``) with the loop's own beside them, its reason first, so the evaluation
+   harness reads both.
 
 The decision core is pure and has the money rules; this module keeps the IO honest for it:
 
@@ -98,10 +105,12 @@ from lab.fleet.decide import (
     apply_observation,
     decide,
     initial_state,
+    projected_total,
 )
 from lab.fleet.model import (
     Assignment,
     Decision,
+    FleetMode,
     FleetRuntime,
     FleetSpec,
     FleetState,
@@ -122,6 +131,10 @@ from lab.store import JobStore
 
 #: Offer searches at most this often (Vast politeness, Global Constraints).
 OFFER_REFRESH_S = 120.0
+#: Optimise mode's offer search: at most this many queries (2 s apart), each the cheapest rows
+#: above a price floor that at least doubles (``VastFleet.search``'s ``price_bands``), so the
+#: hundreds of rows of a few cheap models cannot hide the dearer ones the spread spans to.
+OPTIMISE_PRICE_BANDS = 8
 #: Destroy-and-re-list rounds after a stop, and the wait between them. Vast keeps listing a
 #: deleted instance ~10-13 s (spike), so one round's re-list comes well after its destroys.
 TEARDOWN_ROUNDS = 5
@@ -426,6 +439,9 @@ class FleetLoop:
         self._offers: list[Offer] | None = None
         self._offers_at: float | None = None
         self._offers_empty_noted = False
+        # optimise mode: the latest in-task rate each machine's status carried, and for which
+        # attempt (a status that cannot be read this tick is no news, not "no rate")
+        self._rates: dict[str, tuple[tuple[str, int], float]] = {}
         self._rows: dict[int, dict[str, Any]] = {}
         self._decisions: list[Decision] = []
         self._written: set[str] = set()
@@ -677,6 +693,7 @@ class FleetLoop:
         stopping = stop is not None or self.state.stopped_reason is not None
         obs = self._observe(rows, now, stopping=stopping)
         self.state = apply_observation(self.state, obs, self.dspec, now)
+        self._note_rates(obs.statuses)
         self._keep_verified()
         if stop is None and self.state.stopped_reason is None:
             stop = self._local_stop or self._unserved_stop()
@@ -689,7 +706,8 @@ class FleetLoop:
         offers = None
         if rows is not None and self.state.stopped_reason is None:
             offers = self._current_offers(now)
-        for action in decide(self.dspec, self.state, offers, now):
+        for action in decide(self.dspec, self.state, offers, now,
+                             in_task_rates=self._in_task_rates()):
             self._apply(action, now)
         self._write_assignments(now)
         self._persist(now)
@@ -1052,6 +1070,8 @@ class FleetLoop:
                     disk_gb=self.spec.disk_gb,
                     dead=self.memo,
                     min_cuda=_min_cuda(self.spec.image),
+                    price_bands=(OPTIMISE_PRICE_BANDS if self.spec.mode is FleetMode.optimize
+                                 else 1),
                 )
             except Exception as e:  # noqa: BLE001 — Vast unreadable: rent nothing
                 _log(f"offer search failed: {_err(e)}")
@@ -1131,7 +1151,7 @@ class FleetLoop:
                 self._strike(self.state.machines[action.machine_key])
             self.state = apply_action(self.dspec, self.state, action, now)
             self._record(now, "release", action.machine_key, action.reason,
-                         {"strike": float(action.strike)})
+                         {**action.numbers, "strike": float(action.strike)})
         elif isinstance(action, Extend):
             self.state = apply_action(self.dspec, self.state, action, now)
             self._record(now, "extend", action.machine_key, action.reason,
@@ -1200,6 +1220,7 @@ class FleetLoop:
             env={},  # visible to the whole account: never anything secret
         )
         numbers = {
+            **action.numbers,  # optimise mode's figures (fixed mode has none)
             "offer_id": float(offer.offer_id), "dph": offer.dph_total,
             "slice_usd": action.slice_usd,
         }
@@ -1307,6 +1328,27 @@ class FleetLoop:
         _, tid, n = max(runs)
         return tid, n
 
+    def _note_rates(self, statuses: Mapping[str, MachineStatus | None]) -> None:
+        """Keep the in-task rate each status read this tick carries, with the attempt it
+        names (a status without a rate leaves the last one in place)."""
+        for key, s in statuses.items():
+            if (s is not None and s.rate_cps is not None and s.task_id is not None
+                    and s.attempt is not None):
+                self._rates[key] = ((s.task_id, s.attempt), s.rate_cps)
+
+    def _in_task_rates(self) -> dict[str, float]:
+        """Optimise mode's provisional rates for ``decide``: each live machine's latest in-task
+        rate, only while it names the attempt that machine is running now -- a rate of a task it
+        has finished is not one of the task it runs. Empty in fixed mode."""
+        if self.spec.mode is not FleetMode.optimize:
+            return {}
+        out: dict[str, float] = {}
+        for key, (run, rate) in sorted(self._rates.items()):
+            m = self.state.machines.get(key)
+            if m is not None and m.ended_at is None and self._in_flight(key) == run:
+                out[key] = rate
+        return out
+
     def _write_assignments(self, now: datetime) -> None:
         """Every live machine's assignment, every tick (those an Assign wrote this tick
         excepted): ``release`` once it is ending, else its running task, else ``idle``."""
@@ -1341,6 +1383,10 @@ class FleetLoop:
             "loop_pid": self.pid,
             "loop_heartbeat_at": now,
             "stopped_reason": self.state.stopped_reason,
+            "projected_total_usd": (
+                projected_total(self.dspec, self.state, now, in_task_rates=self._in_task_rates())
+                if self.spec.mode is FleetMode.optimize else None
+            ),
         })
 
     def _persist(self, now: datetime) -> None:

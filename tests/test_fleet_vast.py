@@ -48,6 +48,79 @@ def test_search_applies_filters_and_sorts() -> None:
     assert name == "search_offers" and kw["storage"] == 30 and kw["order"] == "dph_total"
 
 
+def _market_rows() -> list[dict[str, Any]]:
+    """400 cheap rows of two models, then six dearer models a few rows each."""
+    rows = [_o(i, gpu_name="RTX 3060" if i % 2 else "RTX 3070", dph_total=0.03 + i * 1e-5)
+            for i in range(1, 401)]
+    dear = [("RTX 3090", 0.12), ("RTX 4080", 0.20), ("RTX 4090", 0.35), ("RTX 5090", 0.60),
+            ("A100 PCIE", 0.90), ("H100 SXM", 1.80)]
+    for j, (gpu, dph) in enumerate(dear):
+        rows += [_o(1000 + 10 * j + k, gpu_name=gpu, dph_total=dph + k * 0.01) for k in range(3)]
+    return rows
+
+
+def test_search_one_query_by_default() -> None:
+    """Fixed mode's search: the cheapest ``limit`` rows, one query, as before."""
+    fake = FakeVast(offers=_market_rows(), honor_search=True)
+    got = _fleet(fake).search(gpu_names=None, disk_gb=30)
+    assert len(fake.calls) == 1 and len(got) == 300
+    assert {o.gpu_name for o in got} == {"RTX 3060", "RTX 3070"}
+
+
+def test_search_price_bands_reach_past_the_cheapest_rows() -> None:
+    """Optimise mode: the 300 cheapest rows are two popular models, so further queries ask for
+    the cheapest rows at or above a rising price floor -- the dearest row seen, or twice the last
+    floor when higher -- until one returns fewer than ``limit`` rows. Every model is seen."""
+    fake = FakeVast(offers=_market_rows(), honor_search=True)
+    got = _fleet(fake).search(gpu_names=None, disk_gb=30, price_bands=8)
+    assert {o.gpu_name for o in got} == {
+        "RTX 3060", "RTX 3070", "RTX 3090", "RTX 4080", "RTX 4090", "RTX 5090", "A100 PCIE",
+        "H100 SXM"}
+    # the first page and everything from the second floor up, each once: the 100 rows of the
+    # two popular models between the first page's top and that floor are not fetched
+    assert len({o.offer_id for o in got}) == len(got) == 300 + 18
+    assert [o.dph_total for o in got] == sorted(o.dph_total for o in got)
+    queries = [kw["query"] for name, kw in fake.calls if name == "search_offers"]
+    assert 2 <= len(queries) <= 8
+    assert "dph_total>=" not in queries[0]
+    floors = [float(re.search(r"dph_total>=([0-9.]+)", q).group(1))  # type: ignore[union-attr]
+              for q in queries[1:]]
+    # twice the cheapest ($0.03001), above the first page's dearest ($0.033): the dense
+    # band of the two popular models is skipped, not paged through 300 rows at a time
+    assert floors == sorted(floors) and floors[0] == pytest.approx(0.06, abs=1e-4)
+    # the bands stop as soon as one returns fewer than limit rows
+    small = FakeVast(offers=_market_rows()[:200], honor_search=True)
+    _fleet(small).search(gpu_names=None, disk_gb=30, price_bands=8)
+    assert len(small.calls) == 1
+
+
+def test_search_price_bands_stop_when_the_feed_ignores_the_floor() -> None:
+    """A feed that ignores the price floor serves the same rows again: nothing new, so the
+    search stops instead of asking up to ``price_bands`` times for nothing."""
+    fake = FakeVast(offers=_market_rows())  # ignores query and limit: 418 rows every time
+    got = _fleet(fake).search(gpu_names=None, disk_gb=30, price_bands=8, limit=100)
+    assert len(fake.calls) == 2 and len(got) == 418
+
+
+def test_search_band_failure_keeps_what_was_seen() -> None:
+    """Offers are advisory (unlike the listing of our rentals): a later band that fails ends the
+    banding with the rows already seen; a first query that fails still raises, as before."""
+    fake = FakeVast(offers=_market_rows(), honor_search=True)
+    orig = fake.search_offers
+
+    def flaky(**kw: Any) -> list[Any]:
+        if "dph_total>=" in str(kw.get("query")):
+            raise FakeVastError("429 Too Many Requests", 429)
+        return orig(**kw)
+
+    fake.search_offers = flaky  # type: ignore[method-assign]
+    got = _fleet(fake).search(gpu_names=None, disk_gb=30, price_bands=8)
+    assert len(got) == 300 and {o.gpu_name for o in got} == {"RTX 3060", "RTX 3070"}
+    fake.raise_on["search_offers"] = FakeVastError("429 Too Many Requests", 429)
+    with pytest.raises(FakeVastError):
+        _fleet(fake).search(gpu_names=None, disk_gb=30, price_bands=8)
+
+
 def test_search_skips_struck_machine_ids(tmp_path: Any) -> None:
     memo = DeadHostMemo(tmp_path / "m.json", strikes=1)
     memo.record(machine_key("vast", 1001))

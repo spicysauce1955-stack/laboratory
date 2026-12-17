@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 
@@ -18,8 +19,12 @@ class FakeVast:
         instances: list[dict[str, Any]] | None = None,
         *,
         page_size: int = 2,
+        honor_search: bool = False,
     ) -> None:
         self.offers: list[Any] = list(offers or [])
+        # search_offers like Vast's: a ``dph_total>=X`` part of the query filters, ``order``
+        # sorts and ``limit`` caps (off: every offer, as the older tests expect)
+        self.honor_search = honor_search
         self.instances: list[dict[str, Any]] = list(instances or [])
         self.calls: list[tuple[str, dict[str, Any]]] = []
         self.page_size = page_size
@@ -38,7 +43,19 @@ class FakeVast:
 
     def search_offers(self, **kw: Any) -> list[Any]:
         r = self._rec("search_offers", **kw)
-        return list(self.offers) if r is None else r
+        if r is not None:
+            return r  # type: ignore[no-any-return]
+        if not self.honor_search:
+            return list(self.offers)
+        rows = [o for o in self.offers if isinstance(o, dict)]
+        for part in str(kw.get("query", "")).split():
+            m = re.fullmatch(r"dph_total>=([0-9.]+)", part)
+            if m:
+                rows = [o for o in rows if float(o.get("dph_total") or 0) >= float(m.group(1))]
+        if kw.get("order") == "dph_total":
+            rows.sort(key=lambda o: (float(o.get("dph_total") or 0), o.get("id")))
+        limit = kw.get("limit")
+        return rows[:limit] if isinstance(limit, int) else rows
 
     def create_instance(self, **kw: Any) -> dict[str, Any]:
         r = self._rec("create_instance", **kw)
