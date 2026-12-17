@@ -33,9 +33,27 @@ def machine(key="m01", *, offer=0.30, billed=None, hours=2.0, ended=True, slice_
 
 
 def test_spent_uses_billed_dph_over_offer():
+    # Updated for ruling R10 (Task 5): spent/committed take the billing tail explicitly, so a
+    # caller cannot leave it out by accident. With a zero tail the original numbers still hold.
     m = machine(offer=0.30, billed=0.45, hours=2.0)
-    assert m.spent_usd(T0 + timedelta(hours=9)) == pytest.approx(0.90)
-    assert machine(offer=0.30, billed=None).spent_usd(T0) == pytest.approx(0.60)
+    assert m.spent_usd(T0 + timedelta(hours=9), billing_tail_s=0) == pytest.approx(0.90)
+    assert machine(offer=0.30, billed=None).spent_usd(T0, billing_tail_s=0) == pytest.approx(0.60)
+    assert m.dph == 0.45 and machine(offer=0.30, billed=None).dph == 0.30
+    # A billed reading of 0 is a misread, never a free machine: money counts at the offer price.
+    assert machine(offer=0.30, billed=0.0).dph == 0.30
+
+
+def test_ended_machine_spend_includes_billing_tail():
+    """R10: Vast keeps billing 1-4.3 min after a rental is deleted; an ended machine's spend (and
+    so what it commits) includes the reserved tail. A live machine counts up to now only."""
+    m = machine(offer=0.30, billed=0.45, hours=2.0)
+    assert m.spent_usd(T0 + timedelta(hours=9), billing_tail_s=300) == pytest.approx(
+        0.45 * (2.0 + 300 / 3600))
+    assert m.committed_usd(T0 + timedelta(hours=9), billing_tail_s=300) == pytest.approx(
+        0.45 * (2.0 + 300 / 3600))
+    live = machine(offer=0.30, ended=False, slice_usd=1.0)
+    assert live.spent_usd(T0 + timedelta(hours=1), billing_tail_s=300) == pytest.approx(0.30)
+    assert live.committed_usd(T0 + timedelta(hours=1), billing_tail_s=300) == 1.0
 
 
 def test_committed_never_counts_ended_slice():
@@ -47,8 +65,12 @@ def test_committed_never_counts_ended_slice():
         },
         tasks={}, next_machine_index=3, stopped_reason=None,
     )
-    assert st.committed_usd(T0 + timedelta(hours=1)) == pytest.approx(0.5 + 2.0)
-    assert st.spent_usd(T0 + timedelta(hours=1)) == pytest.approx(0.5 + 0.5)
+    now = T0 + timedelta(hours=1)
+    assert st.committed_usd(now, billing_tail_s=0) == pytest.approx(0.5 + 2.0)
+    assert st.spent_usd(now, billing_tail_s=0) == pytest.approx(0.5 + 0.5)
+    # R10: the ended machine also commits its billing tail; the live one its slice.
+    assert st.committed_usd(now, billing_tail_s=300) == pytest.approx(0.5 * (1 + 300 / 3600) + 2.0)
+    assert st.spent_usd(now, billing_tail_s=300) == pytest.approx(0.5 * (1 + 300 / 3600) + 0.5)
 
 
 def test_verified_cycles():
@@ -96,6 +118,7 @@ def test_spec_defaults_and_digest():
     s = FleetSpec(**_spec_kwargs())
     assert (s.max_machines, s.reserve_frac, s.lease_s, s.deadman_s, s.max_run_s) == (
         20, 0.10, 300, 600, 601200)
+    assert s.billing_tail_s == 300  # R10: 5 min reserved for Vast's post-delete billing
     assert s.digest() == FleetSpec(**_spec_kwargs()).digest()
     assert s.digest() != s.model_copy(update={"budget_usd": 9.0}).digest()
 
