@@ -1,0 +1,1329 @@
+{
+ "what": "Task 7 live fixed-fleet smoke: run files projected to ids/labels/times/amounts, the account listing before/after (ids + labels only), the offer search used to choose the GPU, and Vast's own charges/contract times for the run's two rentals, all read-only. No secrets, no pre-signed URLs.",
+ "run_id": "20261217-195340-e552d1",
+ "spec": {
+  "run_id": "20261217-195340-e552d1",
+  "project": "vast-fleet",
+  "command": "python experiments/modmult/modmult.py",
+  "uv_project": "experiments/modmult",
+  "budget_usd": 3.0,
+  "mode": "fixed",
+  "accelerators": [
+   "GTX 1080"
+  ],
+  "machines": 2,
+  "max_machines": 20,
+  "reserve_frac": 0.1,
+  "explore_models": 4,
+  "explore_frac": 0.1,
+  "image": "vastai/base-image:cuda-12.8.1-auto",
+  "disk_gb": 30,
+  "cycles_metric": "modmults",
+  "task_timeout_s": null,
+  "verifier": "experiments/modmult/verify.py:check",
+  "max_attempts": 3,
+  "lease_s": 300,
+  "deadman_s": 600,
+  "boot_allowance_s": 1200,
+  "slice_s": 1200,
+  "billing_tail_s": 300,
+  "max_run_s": 601200,
+  "tick_s": 30,
+  "tasks": 8
+ },
+ "manifest": {
+  "status": "succeeded",
+  "end_reason": "all 8 tasks verified",
+  "started_at": "2026-12-17T19:53:48.379972Z",
+  "ended_at": "2026-12-17T20:13:58.248881Z",
+  "teardown_status": "succeeded",
+  "teardown_detail": {
+   "status": "succeeded",
+   "via": "fleet loop teardown",
+   "rounds": 0,
+   "outcomes": {},
+   "remaining": []
+  },
+  "fleet": {
+   "tasks_total": 8,
+   "tasks_verified": 8,
+   "tasks_failed": 0,
+   "cycles_verified": 137438953472.0,
+   "spent_usd": 0.03959419819583333,
+   "committed_usd": 0.03959419819583333,
+   "projected_total_usd": null,
+   "machines_live": 0,
+   "machines_total": 2,
+   "loop_pid": 3473932,
+   "loop_heartbeat_at": "2026-12-17T20:13:58.248881Z",
+   "stopped_reason": "all 8 tasks terminal: 8 verified, 0 failed"
+  }
+ },
+ "machines": {
+  "m01": {
+   "instance_id": 66478733,
+   "vast_machine_id": 43213,
+   "gpu_name": "GTX 1080",
+   "offer_dph": 0.04833333333333333,
+   "billed_dph": 0.04833333333333333,
+   "rented_at": "2026-12-17T19:53:48.382938Z",
+   "ready_at": "2026-12-17T19:55:18.383325Z",
+   "ended_at": "2026-12-17T20:13:57.464630Z",
+   "end_reason": "run stopped (all 8 tasks terminal: 8 verified, 0 failed): destroy every live machine",
+   "destroy_outcome": "confirmed",
+   "cycles_verified": 68719476736.0,
+   "slice_usd": 0.03705555555555555
+  },
+  "m02": {
+   "instance_id": 66478746,
+   "vast_machine_id": 45110,
+   "gpu_name": "GTX 1080",
+   "offer_dph": 0.04833333333333333,
+   "billed_dph": 0.04833333333333333,
+   "rented_at": "2026-12-17T19:53:48.382938Z",
+   "ready_at": "2026-12-17T19:55:18.383325Z",
+   "ended_at": "2026-12-17T20:12:48.386353Z",
+   "end_reason": "m02 is idle and no task is pending",
+   "destroy_outcome": "confirmed",
+   "cycles_verified": 68719476736.0,
+   "slice_usd": 0.03705555555555555
+  }
+ },
+ "tasks": {
+  "42c5b7e8-s0": {
+   "state": "verified",
+   "attempts": [
+    {
+     "n": 1,
+     "machine_key": "m01",
+     "started_at": "2026-12-17T19:55:18.383325Z",
+     "ended_at": "2026-12-17T19:59:29.871108Z",
+     "outcome": "ok",
+     "cycles": 17179869184.0,
+     "exit_code": 0,
+     "heard_at": "2026-12-17T19:59:18.383991Z"
+    }
+   ],
+   "backend": "gpu-cgbn",
+   "device": "NVIDIA GeForce GTX 1080",
+   "arch": "sm_61",
+   "compiler": "nvcc 12.8.93 (PATH)",
+   "nvcc_compile_s": 2.217,
+   "config": {
+    "block": 64,
+    "tpi": 8
+   },
+   "kernel_modmults_per_s": 76160309.82496107,
+   "end_to_end_s": 230.563,
+   "e2e_modmults_per_s": 74512638.29924108,
+   "self_check": {
+    "passed": true,
+    "checked": 16
+   }
+  },
+  "42c5b7e8-s1": {
+   "state": "verified",
+   "attempts": [
+    {
+     "n": 1,
+     "machine_key": "m02",
+     "started_at": "2026-12-17T19:55:18.383325Z",
+     "ended_at": "2026-12-17T19:59:15.689102Z",
+     "outcome": "ok",
+     "cycles": 17179869184.0,
+     "exit_code": 0,
+     "heard_at": "2026-12-17T19:59:18.383991Z"
+    }
+   ],
+   "backend": "gpu-cgbn",
+   "device": "NVIDIA GeForce GTX 1080",
+   "arch": "sm_61",
+   "compiler": "nvcc 12.8.93 (PATH)",
+   "nvcc_compile_s": 2.627,
+   "config": {
+    "block": 64,
+    "tpi": 8
+   },
+   "kernel_modmults_per_s": 82142374.02940822,
+   "end_to_end_s": 214.748,
+   "e2e_modmults_per_s": 80000006.81876294,
+   "self_check": {
+    "passed": true,
+    "checked": 16
+   }
+  },
+  "42c5b7e8-s2": {
+   "state": "verified",
+   "attempts": [
+    {
+     "n": 1,
+     "machine_key": "m01",
+     "started_at": "2026-12-17T19:59:48.384059Z",
+     "ended_at": "2026-12-17T20:03:53.659061Z",
+     "outcome": "ok",
+     "cycles": 17179869184.0,
+     "exit_code": 0,
+     "heard_at": "2026-12-17T20:03:48.384634Z"
+    }
+   ],
+   "backend": "gpu-cgbn",
+   "device": "NVIDIA GeForce GTX 1080",
+   "arch": "sm_61",
+   "compiler": "nvcc 12.8.93 (PATH)",
+   "nvcc_compile_s": 0.0,
+   "config": {
+    "block": 64,
+    "tpi": 8
+   },
+   "kernel_modmults_per_s": 75166650.98269856,
+   "end_to_end_s": 229.166,
+   "e2e_modmults_per_s": 74966861.63559434,
+   "self_check": {
+    "passed": true,
+    "checked": 16
+   }
+  },
+  "42c5b7e8-s3": {
+   "state": "verified",
+   "attempts": [
+    {
+     "n": 1,
+     "machine_key": "m02",
+     "started_at": "2026-12-17T19:59:48.384059Z",
+     "ended_at": "2026-12-17T20:03:39.795444Z",
+     "outcome": "ok",
+     "cycles": 17179869184.0,
+     "exit_code": 0,
+     "heard_at": "2026-12-17T20:03:18.384518Z"
+    }
+   ],
+   "backend": "gpu-cgbn",
+   "device": "NVIDIA GeForce GTX 1080",
+   "arch": "sm_61",
+   "compiler": "nvcc 12.8.93 (PATH)",
+   "nvcc_compile_s": 0.0,
+   "config": {
+    "block": 64,
+    "tpi": 8
+   },
+   "kernel_modmults_per_s": 81775522.85657474,
+   "end_to_end_s": 210.79,
+   "e2e_modmults_per_s": 81502283.9486449,
+   "self_check": {
+    "passed": true,
+    "checked": 16
+   }
+  },
+  "42c5b7e8-s4": {
+   "state": "verified",
+   "attempts": [
+    {
+     "n": 1,
+     "machine_key": "m02",
+     "started_at": "2026-12-17T20:03:48.384634Z",
+     "ended_at": "2026-12-17T20:07:31.658316Z",
+     "outcome": "ok",
+     "cycles": 17179869184.0,
+     "exit_code": 0,
+     "heard_at": "2026-12-17T20:07:18.385323Z"
+    }
+   ],
+   "backend": "gpu-cgbn",
+   "device": "NVIDIA GeForce GTX 1080",
+   "arch": "sm_61",
+   "compiler": "nvcc 12.8.93 (PATH)",
+   "nvcc_compile_s": 0.0,
+   "config": {
+    "block": 64,
+    "tpi": 8
+   },
+   "kernel_modmults_per_s": 81591755.74335429,
+   "end_to_end_s": 211.238,
+   "e2e_modmults_per_s": 81329328.1517103,
+   "self_check": {
+    "passed": true,
+    "checked": 16
+   }
+  },
+  "42c5b7e8-s5": {
+   "state": "verified",
+   "attempts": [
+    {
+     "n": 1,
+     "machine_key": "m01",
+     "started_at": "2026-12-17T20:04:18.384963Z",
+     "ended_at": "2026-12-17T20:08:23.415331Z",
+     "outcome": "ok",
+     "cycles": 17179869184.0,
+     "exit_code": 0,
+     "heard_at": "2026-12-17T20:08:18.385472Z"
+    }
+   ],
+   "backend": "gpu-cgbn",
+   "device": "NVIDIA GeForce GTX 1080",
+   "arch": "sm_61",
+   "compiler": "nvcc 12.8.93 (PATH)",
+   "nvcc_compile_s": 0.0,
+   "config": {
+    "block": 64,
+    "tpi": 8
+   },
+   "kernel_modmults_per_s": 75224672.15109311,
+   "end_to_end_s": 228.945,
+   "e2e_modmults_per_s": 75039385.12030193,
+   "self_check": {
+    "passed": true,
+    "checked": 16
+   }
+  },
+  "42c5b7e8-s6": {
+   "state": "verified",
+   "attempts": [
+    {
+     "n": 1,
+     "machine_key": "m02",
+     "started_at": "2026-12-17T20:07:48.385397Z",
+     "ended_at": "2026-12-17T20:11:34.761620Z",
+     "outcome": "ok",
+     "cycles": 17179869184.0,
+     "exit_code": 0,
+     "heard_at": "2026-12-17T20:11:18.385985Z"
+    }
+   ],
+   "backend": "gpu-cgbn",
+   "device": "NVIDIA GeForce GTX 1080",
+   "arch": "sm_61",
+   "compiler": "nvcc 12.8.93 (PATH)",
+   "nvcc_compile_s": 0.0,
+   "config": {
+    "block": 64,
+    "tpi": 8
+   },
+   "kernel_modmults_per_s": 81628918.35269788,
+   "end_to_end_s": 211.149,
+   "e2e_modmults_per_s": 81363769.92689776,
+   "self_check": {
+    "passed": true,
+    "checked": 16
+   }
+  },
+  "42c5b7e8-s7": {
+   "state": "verified",
+   "attempts": [
+    {
+     "n": 1,
+     "machine_key": "m01",
+     "started_at": "2026-12-17T20:08:48.385517Z",
+     "ended_at": "2026-12-17T20:12:52.864622Z",
+     "outcome": "ok",
+     "cycles": 17179869184.0,
+     "exit_code": 0,
+     "heard_at": "2026-12-17T20:12:48.386353Z"
+    }
+   ],
+   "backend": "gpu-cgbn",
+   "device": "NVIDIA GeForce GTX 1080",
+   "arch": "sm_61",
+   "compiler": "nvcc 12.8.93 (PATH)",
+   "nvcc_compile_s": 0.0,
+   "config": {
+    "block": 64,
+    "tpi": 8
+   },
+   "kernel_modmults_per_s": 75234255.98877423,
+   "end_to_end_s": 228.942,
+   "e2e_modmults_per_s": 75040266.90565172,
+   "self_check": {
+    "passed": true,
+    "checked": 16
+   }
+  }
+ },
+ "decisions": [
+  {
+   "at": "2026-12-17T19:53:48.382938Z",
+   "kind": "rent",
+   "target": "m01",
+   "reason": "fixed fleet of GTX 1080: cheapest eligible offer 64382403 (host 43213) at $0.048/h; slice $0.0209 = 1260s run + 300s billing tail, $3.0000 was uncommitted -> instance 66478733",
+   "numbers": {
+    "offer_id": 64382403.0,
+    "dph": 0.04833333333333333,
+    "slice_usd": 0.020944444444444443,
+    "instance_id": 66478733.0
+   }
+  },
+  {
+   "at": "2026-12-17T19:53:48.382938Z",
+   "kind": "rent",
+   "target": "m02",
+   "reason": "fixed fleet of GTX 1080: cheapest eligible offer 64392724 (host 45110) at $0.048/h; slice $0.0209 = 1260s run + 300s billing tail, $2.9791 was uncommitted -> instance 66478746",
+   "numbers": {
+    "offer_id": 64392724.0,
+    "dph": 0.04833333333333333,
+    "slice_usd": 0.020944444444444443,
+    "instance_id": 66478746.0
+   }
+  },
+  {
+   "at": "2026-12-17T19:55:18.383325Z",
+   "kind": "assign",
+   "target": "m01",
+   "reason": "m01 is idle: 42c5b7e8-s0 attempt 1 of at most 3",
+   "numbers": {
+    "attempt": 1.0
+   }
+  },
+  {
+   "at": "2026-12-17T19:55:18.383325Z",
+   "kind": "assign",
+   "target": "m02",
+   "reason": "m02 is idle: 42c5b7e8-s1 attempt 1 of at most 3",
+   "numbers": {
+    "attempt": 1.0
+   }
+  },
+  {
+   "at": "2026-12-17T19:59:48.384059Z",
+   "kind": "assign",
+   "target": "m01",
+   "reason": "m01 is idle: 42c5b7e8-s2 attempt 1 of at most 3",
+   "numbers": {
+    "attempt": 1.0
+   }
+  },
+  {
+   "at": "2026-12-17T19:59:48.384059Z",
+   "kind": "assign",
+   "target": "m02",
+   "reason": "m02 is idle: 42c5b7e8-s3 attempt 1 of at most 3",
+   "numbers": {
+    "attempt": 1.0
+   }
+  },
+  {
+   "at": "2026-12-17T20:03:48.384634Z",
+   "kind": "assign",
+   "target": "m02",
+   "reason": "m02 is idle: 42c5b7e8-s4 attempt 1 of at most 3",
+   "numbers": {
+    "attempt": 1.0
+   }
+  },
+  {
+   "at": "2026-12-17T20:04:18.384963Z",
+   "kind": "assign",
+   "target": "m01",
+   "reason": "m01 is idle: 42c5b7e8-s5 attempt 1 of at most 3",
+   "numbers": {
+    "attempt": 1.0
+   }
+  },
+  {
+   "at": "2026-12-17T20:04:48.384959Z",
+   "kind": "extend",
+   "target": "m01",
+   "reason": "m01 has 600s of slice left (< 600s) and work to do: +$0.0161 = 1200s at $0.048/h; committed $0.0580 of $3.00",
+   "numbers": {
+    "add_usd": 0.01611111111111111
+   }
+  },
+  {
+   "at": "2026-12-17T20:04:48.384959Z",
+   "kind": "extend",
+   "target": "m02",
+   "reason": "m02 has 600s of slice left (< 600s) and work to do: +$0.0161 = 1200s at $0.048/h; committed $0.0741 of $3.00",
+   "numbers": {
+    "add_usd": 0.01611111111111111
+   }
+  },
+  {
+   "at": "2026-12-17T20:07:48.385397Z",
+   "kind": "assign",
+   "target": "m02",
+   "reason": "m02 is idle: 42c5b7e8-s6 attempt 1 of at most 3",
+   "numbers": {
+    "attempt": 1.0
+   }
+  },
+  {
+   "at": "2026-12-17T20:08:48.385517Z",
+   "kind": "assign",
+   "target": "m01",
+   "reason": "m01 is idle: 42c5b7e8-s7 attempt 1 of at most 3",
+   "numbers": {
+    "attempt": 1.0
+   }
+  },
+  {
+   "at": "2026-12-17T20:11:48.386056Z",
+   "kind": "release",
+   "target": "m02",
+   "reason": "m02 is idle and no task is pending",
+   "numbers": {
+    "strike": 0.0
+   }
+  },
+  {
+   "at": "2026-12-17T20:12:18.386229Z",
+   "kind": "destroy",
+   "target": "m02",
+   "reason": "m02 is ending (m02 is idle and no task is pending) but is not confirmed gone (still listed, or the listing is unreadable): destroy by id -> destroy confirmed",
+   "numbers": {
+    "instance_id": 66478746.0,
+    "strike": 0.0
+   }
+  },
+  {
+   "at": "2026-12-17T20:13:18.386341Z",
+   "kind": "stop_all",
+   "target": null,
+   "reason": "all 8 tasks terminal: 8 verified, 0 failed",
+   "numbers": {}
+  },
+  {
+   "at": "2026-12-17T20:13:18.386341Z",
+   "kind": "destroy",
+   "target": "m01",
+   "reason": "run stopped (all 8 tasks terminal: 8 verified, 0 failed): destroy every live machine -> destroy confirmed",
+   "numbers": {
+    "instance_id": 66478733.0,
+    "strike": 0.0
+   }
+  }
+ ],
+ "offer_search": {
+  "read_at_utc": "2026-12-17T19:53:12Z",
+  "disk_gb": 30,
+  "min_cuda": 12.8,
+  "offers_total": 300,
+  "models": [
+   {
+    "gpu": "GTX 1080",
+    "n": 6,
+    "cheapest_dph": 0.0483,
+    "second_dph": 0.0483,
+    "cc": 610,
+    "geo": [
+     "South Korea, KR"
+    ]
+   },
+   {
+    "gpu": "GTX 1070 Ti",
+    "n": 2,
+    "cheapest_dph": 0.0483,
+    "second_dph": 0.0483,
+    "cc": 610,
+    "geo": [
+     "South Korea, KR"
+    ]
+   },
+   {
+    "gpu": "Titan Xp",
+    "n": 3,
+    "cheapest_dph": 0.0483,
+    "second_dph": 0.0483,
+    "cc": 610,
+    "geo": [
+     "South Korea, KR"
+    ]
+   },
+   {
+    "gpu": "GTX 1070",
+    "n": 4,
+    "cheapest_dph": 0.055,
+    "second_dph": 0.055,
+    "cc": 610,
+    "geo": [
+     "South Korea, KR"
+    ]
+   },
+   {
+    "gpu": "RTX 3060",
+    "n": 26,
+    "cheapest_dph": 0.0656,
+    "second_dph": 0.0656,
+    "cc": 860,
+    "geo": [
+     "British Columbia, CA",
+     "China, CN",
+     "Connecticut, US",
+     "Czechia, CZ"
+    ]
+   },
+   {
+    "gpu": "GTX 1080 Ti",
+    "n": 5,
+    "cheapest_dph": 0.0672,
+    "second_dph": 0.0683,
+    "cc": 610,
+    "geo": [
+     "South Korea, KR"
+    ]
+   },
+   {
+    "gpu": "RTX 2060",
+    "n": 6,
+    "cheapest_dph": 0.0683,
+    "second_dph": 0.0683,
+    "cc": 750,
+    "geo": [
+     "South Korea, KR"
+    ]
+   },
+   {
+    "gpu": "RTX 2070S",
+    "n": 5,
+    "cheapest_dph": 0.0683,
+    "second_dph": 0.0683,
+    "cc": 750,
+    "geo": [
+     "South Korea, KR"
+    ]
+   },
+   {
+    "gpu": "RTX 2070",
+    "n": 3,
+    "cheapest_dph": 0.0683,
+    "second_dph": 0.075,
+    "cc": 750,
+    "geo": [
+     "Massachusetts, US",
+     "Ontario, CA",
+     "South Korea, KR"
+    ]
+   },
+   {
+    "gpu": "RTX 2060S",
+    "n": 3,
+    "cheapest_dph": 0.0723,
+    "second_dph": 0.0911,
+    "cc": 750,
+    "geo": [
+     "Quebec, CA",
+     "Vietnam, VN"
+    ]
+   },
+   {
+    "gpu": "RTX 4060",
+    "n": 4,
+    "cheapest_dph": 0.0726,
+    "second_dph": 0.09,
+    "cc": 890,
+    "geo": [
+     "Australia, AU",
+     "British Columbia, CA",
+     "China, CN",
+     "Vietnam, VN"
+    ]
+   },
+   {
+    "gpu": "Q RTX 4000",
+    "n": 1,
+    "cheapest_dph": 0.075,
+    "second_dph": null,
+    "cc": 750,
+    "geo": [
+     "United Kingdom, GB"
+    ]
+   },
+   {
+    "gpu": "RTX 3060 Ti",
+    "n": 8,
+    "cheapest_dph": 0.075,
+    "second_dph": 0.075,
+    "cc": 860,
+    "geo": [
+     "Colorado, US",
+     "France, FR",
+     "New Zealand, NZ",
+     "North Macedonia, MK"
+    ]
+   },
+   {
+    "gpu": "RTX 3060 laptop",
+    "n": 5,
+    "cheapest_dph": 0.0751,
+    "second_dph": 0.0831,
+    "cc": 860,
+    "geo": [
+     "New Zealand, NZ"
+    ]
+   },
+   {
+    "gpu": "RTX 3070",
+    "n": 8,
+    "cheapest_dph": 0.0856,
+    "second_dph": 0.0883,
+    "cc": 860,
+    "geo": [
+     "California, US",
+     "Quebec, CA",
+     "Sweden, SE",
+     "Texas, US"
+    ]
+   },
+   {
+    "gpu": "GTX 1660 Ti",
+    "n": 1,
+    "cheapest_dph": 0.0883,
+    "second_dph": null,
+    "cc": 750,
+    "geo": [
+     "United Kingdom, GB"
+    ]
+   },
+   {
+    "gpu": "RTX 4060 Ti",
+    "n": 16,
+    "cheapest_dph": 0.0889,
+    "second_dph": 0.0897,
+    "cc": 890,
+    "geo": [
+     "Arizona, US",
+     "Australia, AU",
+     "British Columbia, CA",
+     "Florida, US"
+    ]
+   },
+   {
+    "gpu": "RTX A4000",
+    "n": 10,
+    "cheapest_dph": 0.0922,
+    "second_dph": 0.0922,
+    "cc": 860,
+    "geo": [
+     "Japan, JP",
+     "Kentucky, US",
+     "Massachusetts, US",
+     "Poland, PL"
+    ]
+   },
+   {
+    "gpu": "RTX 5060 Ti",
+    "n": 30,
+    "cheapest_dph": 0.0922,
+    "second_dph": 0.0968,
+    "cc": 1200,
+    "geo": [
+     "Australia, AU",
+     "Brazil, BR",
+     "California, US",
+     "China, CN"
+    ]
+   },
+   {
+    "gpu": "RTX 2080 Ti",
+    "n": 5,
+    "cheapest_dph": 0.0967,
+    "second_dph": 0.0967,
+    "cc": 750,
+    "geo": [
+     "China, CN",
+     "Thailand, TH",
+     "Vietnam, VN"
+    ]
+   },
+   {
+    "gpu": "Tesla V100",
+    "n": 8,
+    "cheapest_dph": 0.0989,
+    "second_dph": 0.1367,
+    "cc": 700,
+    "geo": [
+     "British Columbia, CA",
+     "China, CN",
+     "Czechia, CZ",
+     "France, FR"
+    ]
+   },
+   {
+    "gpu": "RTX 5060",
+    "n": 2,
+    "cheapest_dph": 0.0989,
+    "second_dph": 0.1006,
+    "cc": 1200,
+    "geo": [
+     "California, US",
+     "Latvia, LV"
+    ]
+   },
+   {
+    "gpu": "RTX 3070 Ti",
+    "n": 3,
+    "cheapest_dph": 0.1017,
+    "second_dph": 0.195,
+    "cc": 860,
+    "geo": [
+     "Massachusetts, US",
+     "Norway, NO",
+     "South Carolina, US"
+    ]
+   },
+   {
+    "gpu": "RTX 4070",
+    "n": 3,
+    "cheapest_dph": 0.11,
+    "second_dph": 0.1611,
+    "cc": 890,
+    "geo": [
+     "China, CN",
+     "Washington, US"
+    ]
+   },
+   {
+    "gpu": "Tesla P40",
+    "n": 1,
+    "cheapest_dph": 0.1137,
+    "second_dph": null,
+    "cc": 610,
+    "geo": [
+     "Thailand, TH"
+    ]
+   },
+   {
+    "gpu": "RTX 4070S",
+    "n": 3,
+    "cheapest_dph": 0.1161,
+    "second_dph": 0.1233,
+    "cc": 890,
+    "geo": [
+     "China, CN",
+     "United States, US"
+    ]
+   },
+   {
+    "gpu": "RTX 3080",
+    "n": 19,
+    "cheapest_dph": 0.1203,
+    "second_dph": 0.1211,
+    "cc": 860,
+    "geo": [
+     "Argentina, AR",
+     "Austria, AT",
+     "British Columbia, CA",
+     "Chile, CL"
+    ]
+   },
+   {
+    "gpu": "RTX 3080 Ti",
+    "n": 10,
+    "cheapest_dph": 0.1283,
+    "second_dph": 0.1344,
+    "cc": 860,
+    "geo": [
+     "Bulgaria, BG",
+     "California, US",
+     "France, FR",
+     "Germany, DE"
+    ]
+   },
+   {
+    "gpu": "RTX 5070",
+    "n": 14,
+    "cheapest_dph": 0.1283,
+    "second_dph": 0.1283,
+    "cc": 1200,
+    "geo": [
+     "British Columbia, CA",
+     "France, FR",
+     "New York, US",
+     "Quebec, CA"
+    ]
+   },
+   {
+    "gpu": "RTX 4070 Ti",
+    "n": 4,
+    "cheapest_dph": 0.1367,
+    "second_dph": 0.1739,
+    "cc": 890,
+    "geo": [
+     "China, CN",
+     "Ireland, IE",
+     "Mexico, MX"
+    ]
+   },
+   {
+    "gpu": "A16",
+    "n": 1,
+    "cheapest_dph": 0.1378,
+    "second_dph": null,
+    "cc": 860,
+    "geo": [
+     "Hungary, HU"
+    ]
+   },
+   {
+    "gpu": "Q RTX 6000",
+    "n": 2,
+    "cheapest_dph": 0.1417,
+    "second_dph": 0.1417,
+    "cc": 750,
+    "geo": [
+     "Michigan, US",
+     "Minnesota, US"
+    ]
+   },
+   {
+    "gpu": "Tesla T4",
+    "n": 1,
+    "cheapest_dph": 0.1428,
+    "second_dph": null,
+    "cc": 750,
+    "geo": [
+     "Pennsylvania, US"
+    ]
+   },
+   {
+    "gpu": "RTX 4070S Ti",
+    "n": 11,
+    "cheapest_dph": 0.1489,
+    "second_dph": 0.15,
+    "cc": 890,
+    "geo": [
+     "China, CN",
+     "Germany, DE",
+     "Hong Kong, HK",
+     "Latvia, LV"
+    ]
+   },
+   {
+    "gpu": "RTX 3090",
+    "n": 19,
+    "cheapest_dph": 0.15,
+    "second_dph": 0.1561,
+    "cc": 860,
+    "geo": [
+     "Argentina, AR",
+     "Arizona, US",
+     "Austria, AT",
+     "California, US"
+    ]
+   },
+   {
+    "gpu": "RTX 5070 Ti",
+    "n": 20,
+    "cheapest_dph": 0.155,
+    "second_dph": 0.155,
+    "cc": 1200,
+    "geo": [
+     "Alberta, CA",
+     "China, CN",
+     "Florida, US",
+     "France, FR"
+    ]
+   },
+   {
+    "gpu": "Q RTX 5000",
+    "n": 1,
+    "cheapest_dph": 0.1739,
+    "second_dph": null,
+    "cc": 750,
+    "geo": [
+     "Quebec, CA"
+    ]
+   },
+   {
+    "gpu": "RTX 5080",
+    "n": 8,
+    "cheapest_dph": 0.1817,
+    "second_dph": 0.2072,
+    "cc": 1200,
+    "geo": [
+     "China, CN",
+     "Hong Kong, HK",
+     "Indonesia, ID",
+     "Massachusetts, US"
+    ]
+   },
+   {
+    "gpu": "RTX 4080S",
+    "n": 8,
+    "cheapest_dph": 0.1844,
+    "second_dph": 0.2083,
+    "cc": 890,
+    "geo": [
+     "Belgium, BE",
+     "China, CN",
+     "France, FR",
+     "Indiana, US"
+    ]
+   },
+   {
+    "gpu": "RTX 4000Ada",
+    "n": 4,
+    "cheapest_dph": 0.2039,
+    "second_dph": 0.2111,
+    "cc": 890,
+    "geo": [
+     "Japan, JP",
+     "Romania, RO",
+     "Utah, US",
+     "Virginia, US"
+    ]
+   },
+   {
+    "gpu": "RTX 4080",
+    "n": 3,
+    "cheapest_dph": 0.21,
+    "second_dph": 0.235,
+    "cc": 890,
+    "geo": [
+     "Germany, DE",
+     "Japan, JP",
+     "United Kingdom, GB"
+    ]
+   },
+   {
+    "gpu": "L4",
+    "n": 1,
+    "cheapest_dph": 0.22,
+    "second_dph": null,
+    "cc": 890,
+    "geo": [
+     "California, US"
+    ]
+   },
+   {
+    "gpu": "RTX PRO 4000",
+    "n": 1,
+    "cheapest_dph": 0.2272,
+    "second_dph": null,
+    "cc": 1200,
+    "geo": [
+     "Alberta, CA"
+    ]
+   },
+   {
+    "gpu": "A10",
+    "n": 1,
+    "cheapest_dph": 0.235,
+    "second_dph": null,
+    "cc": 860,
+    "geo": [
+     "Minnesota, US"
+    ]
+   },
+   {
+    "gpu": "Q RTX 8000",
+    "n": 1,
+    "cheapest_dph": 0.2567,
+    "second_dph": null,
+    "cc": 750,
+    "geo": [
+     "California, US"
+    ]
+   }
+  ]
+ },
+ "account_before": {
+  "read_at_utc": "2026-12-17T19:53:00Z",
+  "instances": [
+   {
+    "id": 66245048,
+    "label": "lab-break-hashes-20261216-161551-f8f88d-3dd12990-head"
+   },
+   {
+    "id": 66245156,
+    "label": "lab-break-hashes-20261216-161639-e091ec-3dd12990-head"
+   },
+   {
+    "id": 66245271,
+    "label": "lab-break-hashes-20261216-161728-10cebd-3dd12990-head"
+   },
+   {
+    "id": 66245402,
+    "label": "lab-break-hashes-20261216-161816-568d3b-3dd12990-head"
+   }
+  ]
+ },
+ "account_after": {
+  "read_at_utc": "2026-12-17T20:14:19Z",
+  "instances": [
+   {
+    "id": 66245048,
+    "label": "lab-break-hashes-20261216-161551-f8f88d-3dd12990-head"
+   },
+   {
+    "id": 66245156,
+    "label": "lab-break-hashes-20261216-161639-e091ec-3dd12990-head"
+   },
+   {
+    "id": 66245271,
+    "label": "lab-break-hashes-20261216-161728-10cebd-3dd12990-head"
+   },
+   {
+    "id": 66245402,
+    "label": "lab-break-hashes-20261216-161816-568d3b-3dd12990-head"
+   }
+  ]
+ },
+ "vast_charges_reads": {
+  "1": {
+   "instance_ids": [
+    66478733,
+    66478746
+   ],
+   "charges_fetched_at": 1797538682.0907261,
+   "pages": 1,
+   "charges": [
+    {
+     "source": "instance-66478746",
+     "label": null,
+     "amount": 0.016,
+     "items": [
+      {
+       "type": "gpu",
+       "description": "0.303 hours at $0.040/hour",
+       "amount": 0.012
+      },
+      {
+       "type": "disk",
+       "description": "0.303 hours at $0.008/hour",
+       "amount": 0.003
+      },
+      {
+       "type": "bwd",
+       "description": "0.3 GB Downloaded at $0.003/GB",
+       "amount": 0.001
+      },
+      {
+       "type": "bwu",
+       "description": "Bandwidth (upload)",
+       "amount": 0.0
+      }
+     ]
+    },
+    {
+     "source": "instance-66478733",
+     "label": null,
+     "amount": 0.02,
+     "items": [
+      {
+       "type": "gpu",
+       "description": "0.390 hours at $0.040/hour",
+       "amount": 0.016
+      },
+      {
+       "type": "disk",
+       "description": "0.390 hours at $0.008/hour",
+       "amount": 0.003
+      },
+      {
+       "type": "bwd",
+       "description": "0.3 GB Downloaded at $0.003/GB",
+       "amount": 0.001
+      },
+      {
+       "type": "bwu",
+       "description": "Bandwidth (upload)",
+       "amount": 0.0
+      }
+     ]
+    }
+   ],
+   "contracts": [
+    {
+     "id": 66478733,
+     "label": "lab-vast-fleet-20261217-195340-e552d1-m01",
+     "start_date": 1797537234.5641766,
+     "deleted_at": 1797538402.2851064,
+     "machine_id": null,
+     "gpu_name": null,
+     "dph_total": null,
+     "onstart_chars": null
+    },
+    {
+     "id": 66478746,
+     "label": "lab-vast-fleet-20261217-195340-e552d1-m02",
+     "start_date": 1797537237.4333208,
+     "deleted_at": 1797538327.7090518,
+     "machine_id": null,
+     "gpu_name": null,
+     "dph_total": null,
+     "onstart_chars": null
+    }
+   ]
+  },
+  "2": {
+   "instance_ids": [
+    66478733,
+    66478746
+   ],
+   "charges_fetched_at": 1797539469.7783327,
+   "pages": 1,
+   "charges": [
+    {
+     "source": "instance-66478746",
+     "label": null,
+     "amount": 0.016,
+     "items": [
+      {
+       "type": "gpu",
+       "description": "0.303 hours at $0.040/hour",
+       "amount": 0.012
+      },
+      {
+       "type": "disk",
+       "description": "0.303 hours at $0.008/hour",
+       "amount": 0.003
+      },
+      {
+       "type": "bwd",
+       "description": "0.3 GB Downloaded at $0.003/GB",
+       "amount": 0.001
+      },
+      {
+       "type": "bwu",
+       "description": "Bandwidth (upload)",
+       "amount": 0.0
+      }
+     ]
+    },
+    {
+     "source": "instance-66478733",
+     "label": null,
+     "amount": 0.022,
+     "items": [
+      {
+       "type": "gpu",
+       "description": "0.426 hours at $0.040/hour",
+       "amount": 0.017
+      },
+      {
+       "type": "disk",
+       "description": "0.426 hours at $0.008/hour",
+       "amount": 0.004
+      },
+      {
+       "type": "bwd",
+       "description": "0.3 GB Downloaded at $0.003/GB",
+       "amount": 0.001
+      },
+      {
+       "type": "bwu",
+       "description": "Bandwidth (upload)",
+       "amount": 0.0
+      }
+     ]
+    }
+   ],
+   "contracts": [
+    {
+     "id": 66478733,
+     "label": "lab-vast-fleet-20261217-195340-e552d1-m01",
+     "start_date": 1797537234.5641766,
+     "deleted_at": 1797538402.2851064,
+     "machine_id": null,
+     "gpu_name": null,
+     "dph_total": null,
+     "onstart_chars": null
+    },
+    {
+     "id": 66478746,
+     "label": "lab-vast-fleet-20261217-195340-e552d1-m02",
+     "start_date": 1797537237.4333208,
+     "deleted_at": 1797538327.7090518,
+     "machine_id": null,
+     "gpu_name": null,
+     "dph_total": null,
+     "onstart_chars": null
+    }
+   ]
+  },
+  "3": {
+   "instance_ids": [
+    66478733,
+    66478746
+   ],
+   "charges_fetched_at": 1797540079.0415478,
+   "pages": 1,
+   "charges": [
+    {
+     "source": "instance-66478746",
+     "label": null,
+     "amount": 0.016,
+     "items": [
+      {
+       "type": "gpu",
+       "description": "0.303 hours at $0.040/hour",
+       "amount": 0.012
+      },
+      {
+       "type": "disk",
+       "description": "0.303 hours at $0.008/hour",
+       "amount": 0.003
+      },
+      {
+       "type": "bwd",
+       "description": "0.3 GB Downloaded at $0.003/GB",
+       "amount": 0.001
+      },
+      {
+       "type": "bwu",
+       "description": "Bandwidth (upload)",
+       "amount": 0.0
+      }
+     ]
+    },
+    {
+     "source": "instance-66478733",
+     "label": null,
+     "amount": 0.022,
+     "items": [
+      {
+       "type": "gpu",
+       "description": "0.426 hours at $0.040/hour",
+       "amount": 0.017
+      },
+      {
+       "type": "disk",
+       "description": "0.426 hours at $0.008/hour",
+       "amount": 0.004
+      },
+      {
+       "type": "bwd",
+       "description": "0.3 GB Downloaded at $0.003/GB",
+       "amount": 0.001
+      },
+      {
+       "type": "bwu",
+       "description": "Bandwidth (upload)",
+       "amount": 0.0
+      }
+     ]
+    }
+   ],
+   "contracts": [
+    {
+     "id": 66478733,
+     "label": "lab-vast-fleet-20261217-195340-e552d1-m01",
+     "start_date": 1797537234.5641766,
+     "deleted_at": 1797538402.2851064,
+     "machine_id": null,
+     "gpu_name": null,
+     "dph_total": null,
+     "onstart_chars": null
+    },
+    {
+     "id": 66478746,
+     "label": "lab-vast-fleet-20261217-195340-e552d1-m02",
+     "start_date": 1797537237.4333208,
+     "deleted_at": 1797538327.7090518,
+     "machine_id": null,
+     "gpu_name": null,
+     "dph_total": null,
+     "onstart_chars": null
+    }
+   ]
+  }
+ },
+ "worker_final_status_r2_last_modified": {
+  "m01": "2026-12-17T20:13:34+00:00",
+  "m02": "2026-12-17T20:12:06+00:00"
+ },
+ "onstart_chars": {
+  "m01": 3231,
+  "longest_possible_m9999": 3242,
+  "budget": 3500
+ }
+}
