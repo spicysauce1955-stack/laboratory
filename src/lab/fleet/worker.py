@@ -1058,8 +1058,9 @@ def _thread(target: Callable[[], None], name: str) -> threading.Thread:
 
 
 def _interval_s(text: str) -> float:
-    """A poll interval: a finite number of seconds above 0 (0 would spin on R2; a negative or
-    NaN one breaks the waits; an infinite one never reads an assignment)."""
+    """A poll or heartbeat interval or the dead-man: a finite number of seconds above 0 (0 would
+    spin on R2 or end the rental at once; a negative or NaN one breaks the waits; an infinite
+    one never reads an assignment, never publishes, or never ends a rental its loop lost)."""
     try:
         v = float(text)
     except ValueError:
@@ -1076,14 +1077,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--assign-url", required=True)
     p.add_argument("--status-url", required=True)
     p.add_argument("--deadline-epoch", type=float, required=True)
-    p.add_argument("--deadman-s", type=float, default=600.0)
+    p.add_argument("--deadman-s", type=_interval_s, default=600.0)
     p.add_argument("--run-id", default=None, help="LAB_RUN_ID for tasks (else $LAB_RUN_ID)")
     p.add_argument("--work-dir", default="~/lab-fleet")
     p.add_argument("--poll-s", type=_interval_s, default=10.0,
                    help="assignment poll interval while a task runs")
     p.add_argument("--idle-poll-s", type=_interval_s, default=2.0,
                    help="assignment poll interval with no task (idle, or a result delivered)")
-    p.add_argument("--heartbeat-s", type=float, default=15.0)
+    p.add_argument("--heartbeat-s", type=_interval_s, default=15.0)
     return p.parse_args(argv)
 
 

@@ -34,11 +34,15 @@ Vast call: it folds in what it read as a tick whose listing could not be read, s
 core rents nothing, ends no machine on absence and still enforces deadlines; it carries out
 only assignments, extends and releases, and leaves every Rent, Destroy and StopAll to the next
 scheduled tick, which decides afresh from the listing. At most one runs per
-:data:`RESULT_POLL_S`; the poll stops reading and none starts once a scheduled tick is due, and
-one that is running reads statuses and waits for checks only until then. The scheduled ticks
-keep their fixed rate -- late, at most, by the rest of a hand-off tick that was under way when
-one fell due (a read in flight, its decisions and the assignments they write). A hand-off tick
-is not an observation for the loop-gap accounting: it leaves the state's ``observed_at`` as the
+:data:`RESULT_POLL_S`; the poll stops reading and none starts once a scheduled tick is due or
+after a failed poll read, and one that is running reads statuses and waits for checks only
+until then. The poll and a hand-off tick's status reads go through a client with short limits
+(:data:`POLL_R2_READ_TIMEOUT_S`); after a failed status read a hand-off tick decides and writes
+nothing, and after a failed write it writes nothing more. The scheduled ticks keep their fixed
+rate -- late, at most, by the rest of a hand-off tick that was under way when one fell due (a
+short-limit read in flight, its decisions and the assignments they write; one write on a store
+that began to hang after its reads can take the loop client's full bound). A hand-off tick is
+not an observation for the loop-gap accounting: it leaves the state's ``observed_at`` as the
 scheduled tick set it, and does not run at all when the loop has been away.
 
 The decision core is pure and has the money rules; this module keeps the IO honest for it:
@@ -189,9 +193,10 @@ NEVER_STARTED_PREFIX = "fleet loop never started"
 R2_CONNECT_TIMEOUT_S = 10
 R2_READ_TIMEOUT_S = 30
 R2_ATTEMPTS = 3
-#: The result poll's own R2 client (R38). The poll is opportunistic -- the scheduled tick reads
-#: every result anyway -- so a hung read gives up fast (one attempt) rather than hold the loop
-#: past a scheduled tick by the loop client's 3 x (10 + 30) s.
+#: The R2 client of the result poll and of a hand-off tick's status reads (R38). Both are
+#: opportunistic -- the scheduled tick reads every result and status anyway -- so a hung read
+#: gives up fast (one attempt) rather than hold the loop past a scheduled tick by the loop
+#: client's 3 x (10 + 30) s. Writes stay on the loop's client: they need a definite outcome.
 POLL_R2_CONNECT_TIMEOUT_S = 3
 POLL_R2_READ_TIMEOUT_S = 5
 POLL_R2_ATTEMPTS = 1
@@ -456,7 +461,8 @@ class FleetLoop:
         self.repo = Path(repo)
         self.vast = vast
         self.fs = store
-        # the result poll's reads (R38): a client with short limits, else ``store``'s
+        # the result poll's and hand-off status reads (R38): a client with short limits, else
+        # ``store``'s
         self.poll_fs = poll_store if poll_store is not None else store
         self.clock = clock
         self.sleep = sleep
@@ -512,6 +518,7 @@ class FleetLoop:
         # a hand-off tick's time left before the scheduled tick is due: the most it waits
         # for the checks it starts (R38)
         self._check_cap_s: float | None = None
+        self._status_read_failures = 0  # how many status reads raised (a hand-off stops at one)
         self.spec: FleetSpec
         self.dspec: FleetSpec
         self.state: FleetState
@@ -712,7 +719,8 @@ class FleetLoop:
         whose result landed still waits for its idle status (R38). A poll comes only after a
         full :attr:`result_poll_s` of sleep that ends before the tick is due, and stops reading
         once it is due; a hand-off tick starts only if the tick is still not due after the
-        poll, and reads statuses and waits for checks only until it is. So at most one
+        poll and no poll read failed (R2 is failing: the scheduled tick does it all), and
+        reads statuses and waits for checks only until it is. So at most one
         hand-off tick runs per interval, none starts once the tick is due, and the scheduled
         tick is late at most by what a hand-off tick had under way when it fell due: one read
         in flight, then its decisions and the assignments they write. A signal cuts the wait
@@ -729,8 +737,8 @@ class FleetLoop:
             if _SIGNALS or self.clock() >= due:
                 return
             try:
-                fresh, landed = self._poll_results(due)
-                if (landed or self._handoff_keys) and self.clock() < due:
+                fresh, landed, failed = self._poll_results(due)
+                if (landed or self._handoff_keys) and not failed and self.clock() < due:
                     self._handoff_tick(fresh, due)
             except Exception as e:  # noqa: BLE001 — the scheduled tick does all of it anyway
                 _log(f"hand-off tick failed (the scheduled tick goes on): {_err(e)}\n"
@@ -902,10 +910,13 @@ class FleetLoop:
         )
         return False
 
-    def _read_status(self, key: str) -> MachineStatus | None:
+    def _read_status(self, key: str, *, fs: FleetStore | None = None) -> MachineStatus | None:
+        """Machine ``key``'s status through ``fs`` (default the loop's store); a read that
+        raises is "no news" and counted in ``_status_read_failures``."""
         try:
-            return self.fs.read_status(key)
+            return (fs or self.fs).read_status(key)
         except Exception as e:  # noqa: BLE001 — unreadable is "no news"
+            self._status_read_failures += 1
             _log(f"status of {key} unreadable: {_err(e)}")
             return None
 
@@ -1004,12 +1015,13 @@ class FleetLoop:
     # -- hand-off ticks (R38) -------------------------------------------------------------------
     def _poll_results(
         self, due: float
-    ) -> tuple[dict[tuple[str, int], ResultRecord | None], bool]:
+    ) -> tuple[dict[tuple[str, int], ResultRecord | None], bool, bool]:
         """R2 reads only: the result JSON of every attempt in flight (running, no result read
-        yet), until the scheduled tick is ``due`` (loop clock). What was read, and whether any
-        is the result of the run it names (same task, attempt and machine). The first read that
-        fails ends the poll -- R2 is slow or failing, and the scheduled tick reads every result
-        again -- as does the tick falling due: an attempt not read is no news. The reads go
+        yet), until the scheduled tick is ``due`` (loop clock). What was read, whether any is
+        the result of the run it names (same task, attempt and machine), and whether a read
+        failed. The first read that fails ends the poll -- R2 is slow or failing, and the
+        scheduled tick reads every result again -- as does the tick falling due: an attempt
+        not read is no news. The reads go
         through :attr:`poll_fs`, whose client gives up fast (:data:`POLL_R2_READ_TIMEOUT_S`),
         so a hung read delays the scheduled tick by about that at most."""
         fresh: dict[tuple[str, int], ResultRecord | None] = {}
@@ -1019,17 +1031,17 @@ class FleetLoop:
                 if a.outcome != "running" or a.ended_at is not None:
                     continue
                 if self.clock() >= due:
-                    return fresh, landed
+                    return fresh, landed, False
                 rkey = (task.task_id, a.n)
                 try:
                     r = self.poll_fs.read_result(*rkey)
                 except Exception:  # noqa: BLE001 — no news; the scheduled tick reads it again
-                    return fresh, landed
+                    return fresh, landed, True
                 fresh[rkey] = r
                 if r is not None and (r.task_id, r.attempt, r.machine_key) == (*rkey,
                                                                                a.machine_key):
                     landed = True
-        return fresh, landed
+        return fresh, landed, False
 
     def _delivered(self, results: Mapping[tuple[str, int], ResultRecord | None]) -> set[str]:
         """The machines whose attempt in flight (in the state before ``results`` is folded in)
@@ -1064,8 +1076,12 @@ class FleetLoop:
         delivered it gets its next task now, not on the next scheduled tick.
 
         It reads R2 only -- nothing more for the results (``fresh``, the poll's reads), then the
-        status of each machine that delivered one or still waits for its idle status, until
-        the scheduled tick is ``due`` (one not read is no news) -- and never calls Vast. It
+        status of each machine that delivered one or still waits for its idle status, through
+        the poll's short-limit client, until the scheduled tick is ``due`` or a read fails
+        (one not read is no news) -- and never calls Vast. After a failed status read it folds
+        what it read but decides and writes nothing: R2 is failing, and an assignment write
+        goes through the loop's client (it needs a definite outcome), which a hung store would
+        hold for up to its full bound. A write that fails ends the tick's writes. It
         verifies results with the same bounded checks as a scheduled tick, waiting for them
         only until ``due`` (a check still running then goes on in its thread and a later tick
         collects it).
@@ -1107,10 +1123,14 @@ class FleetLoop:
             keys = sorted(k for k in delivered | self._handoff_keys
                           if k in self.state.machines and self.state.machines[k].ended_at is None)
             statuses: dict[str, MachineStatus | None] = {}
+            failures = self._status_read_failures
             for k in keys:
                 if self.clock() >= due:
                     break  # the scheduled tick reads every status
-                statuses[k] = self._read_status(k)
+                statuses[k] = self._read_status(k, fs=self.poll_fs)
+                if self._status_read_failures > failures:
+                    break  # R2 is failing: read no more, and write nothing (below)
+            store_failing = self._status_read_failures > failures
             read_at = {k: self.state.machines[k].status_read_at for k in statuses}
             obs = Observation(statuses=statuses, results=results, verified=verified,
                               instances_alive=None)
@@ -1121,7 +1141,7 @@ class FleetLoop:
             self.state = self.state.model_copy(update={"machines": machines, "observed_at": last})
             self._note_rates(statuses)
             self._keep_verified()
-            if self._local_stop is None:
+            if self._local_stop is None and not store_failing:
                 actions = decide(self.dspec, self.state, None, now,
                                  in_task_rates=self._in_task_rates())
                 if not any(isinstance(a, StopAll) for a in actions):
@@ -1130,7 +1150,11 @@ class FleetLoop:
                         if isinstance(action, (Assign, Extend, Release)):
                             self._apply(action, now)
                             told.add(action.machine_key)
-                    self._write_assignments(now, only=told)
+                            if isinstance(action, Assign) and action.machine_key not in (
+                                    self._written):
+                                break  # its write failed: no more writes on this tick
+                    else:
+                        self._write_assignments(now, only=told, stop_at_failure=True)
             self._handoff_keys = {k for k in keys if self._awaits_handoff(k)}
             self._persist(now, mirror=False)
         finally:
@@ -1607,10 +1631,13 @@ class FleetLoop:
                 out[key] = rate
         return out
 
-    def _write_assignments(self, now: datetime, *, only: set[str] | None = None) -> None:
+    def _write_assignments(
+        self, now: datetime, *, only: set[str] | None = None, stop_at_failure: bool = False
+    ) -> None:
         """Every live machine's assignment, every tick (those an Assign wrote this tick
         excepted): ``release`` once it is ending, else its running task, else ``idle``.
-        ``only`` (a hand-off tick): just these machines'."""
+        ``only`` (a hand-off tick): just these machines'; ``stop_at_failure`` (a hand-off
+        tick): no more writes after one fails -- the scheduled tick rewrites them all."""
         for key, m in sorted(self.state.machines.items()):
             if m.ended_at is not None or key in self._written:
                 continue
@@ -1623,6 +1650,8 @@ class FleetLoop:
                 self._written.add(key)
             except Exception as e:  # noqa: BLE001 — the worker's dead-man covers a lasting gap
                 _log(f"writing {key}'s assignment failed: {_err(e)}")
+                if stop_at_failure:
+                    return
 
     # -- persistence ---------------------------------------------------------------------------
     def _save_state_local(self) -> None:
@@ -1943,8 +1972,9 @@ def _loop_r2_store() -> R2Store | None:
 
 
 def _poll_r2_store() -> R2Store | None:
-    """The result poll's R2 store (R38): connect 3 s, read 5 s, one attempt. The poll is
-    opportunistic, so a hung read must not hold the loop past a scheduled tick."""
+    """The R2 store of the result poll and a hand-off tick's status reads (R38): connect 3 s,
+    read 5 s, one attempt. They are opportunistic, so a hung read must not hold the loop past
+    a scheduled tick."""
     return _bounded_r2_store(POLL_R2_CONNECT_TIMEOUT_S, POLL_R2_READ_TIMEOUT_S, POLL_R2_ATTEMPTS)
 
 

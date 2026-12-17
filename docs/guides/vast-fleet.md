@@ -147,16 +147,23 @@ stop is left to the next scheduled tick, which decides again from the listing.
 
 Hand-off ticks give way to the scheduled tick. At most one runs per 5 s. The poll stops
 reading once a scheduled tick is due, and stops at its first failed read. No hand-off tick
-starts once the scheduled tick is due. One already running reads statuses and waits for checks
-only until then. So every scheduled tick, and with it every destroy and every stop, comes on
-the 30 s schedule. It is late only by what a hand-off tick still had under way when the tick
-fell due: one R2 request in flight, then its decisions and the assignments they write. That is
-well under a second on a healthy store. The poll's reads go through their own R2 client with
-short limits (3 s to connect, 5 s to read, one attempt), so a hung poll read delays the
-scheduled tick by about 8 s at most. A hand-off tick's status reads and result downloads use the
-loop's client (10 s to connect, 30 s to read, 3 attempts), as a scheduled tick's do. On a
-slow store, hand-off ticks drop out. In simulation, with 20 machines and 0.5 s per R2 read, the
-scheduled tick's own reads fill most of the interval. The bounded poll never reaches a
+starts once the scheduled tick is due, or after a poll read failed. One already running reads
+statuses and waits for checks only until then. So every scheduled tick, and with it every
+destroy and every stop, comes on the 30 s schedule. It is late only by what a hand-off tick
+still had under way when the tick fell due. On a healthy store that is well under a second.
+
+On a store that hangs, the poll and a hand-off tick's status reads go through their own R2
+client with short limits (3 s to connect, 5 s to read, one attempt). A hung read of either
+delays the scheduled tick by about 8 s at most. After a failed status read, a hand-off tick
+decides and writes nothing. Result downloads cannot delay the scheduled tick: checks run in
+their own threads, and a hand-off tick waits for them only until the tick is due. One case
+remains. If R2 starts hanging after a hand-off tick's reads succeeded, that tick's assignment
+write still goes through the loop's client (10 s to connect, 30 s to read, 3 attempts), because
+a write needs a definite outcome. It can then hold the scheduled tick for up to about
+3 x (10 + 30) s = 120 s, once: after a failed write, a hand-off tick writes nothing more.
+
+On a slow store, hand-off ticks drop out. In simulation, with 20 machines and 0.5 s per R2 read,
+the scheduled tick's own reads fill most of the interval. The bounded poll never reaches a
 hand-off, and the loop is back to scheduled ticks only.
 
 A hand-off tick reads only a few machines' statuses, so it does not count as an observation for

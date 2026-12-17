@@ -2144,9 +2144,9 @@ def test_handoff_tick_is_not_an_observation_for_the_loop_gap(
     read: list[str] = []
     real_status = loop_mod.FleetLoop._read_status
 
-    def read_status(self: loop_mod.FleetLoop, key: str) -> Any:
+    def read_status(self: loop_mod.FleetLoop, key: str, **kw: Any) -> Any:
         read.append(key)
-        return None if key == fail["key"] else real_status(self, key)
+        return None if key == fail["key"] else real_status(self, key, **kw)
 
     unchanged: list[bool] = []
     away: dict[str, Any] = {}
@@ -2299,8 +2299,8 @@ def test_no_silent_destroy_when_the_store_fails_after_a_handoff_read(
     read: list[str] = []
     real_status = loop_mod.FleetLoop._read_status
 
-    def read_status(self: loop_mod.FleetLoop, key: str) -> Any:
-        s = real_status(self, key)
+    def read_status(self: loop_mod.FleetLoop, key: str, **kw: Any) -> Any:
+        s = real_status(self, key, **kw)
         if s is not None:
             read.append(key)
         return s
@@ -2331,21 +2331,36 @@ def test_no_silent_destroy_when_the_store_fails_after_a_handoff_read(
 
 
 class _HangingS3:
-    """``world.s3`` as one R2 client sees it: while ``hung["on"]``, a result-JSON read hangs to
-    this client's own bound (``limit_s`` of simulated time: connect + read timeouts x attempts)
-    and then fails, as botocore's timeouts end it."""
+    """``world.s3`` as one R2 client sees it: while ``hung["on"]``, a call ``hangs(method,
+    key)`` names (default: result-JSON reads) hangs to this client's own bound (``limit_s`` of
+    simulated time: connect + read timeouts x attempts) and then fails, as botocore's timeouts
+    end it. ``working``: the machines go on meanwhile (else only the clock moves)."""
 
-    def __init__(self, world: World, limit_s: float, hung: dict[str, bool]) -> None:
+    def __init__(self, world: World, limit_s: float, hung: dict[str, bool],
+                 hangs: Any = None, *, working: bool = False) -> None:
         self.world, self.limit_s, self.hung = world, limit_s, hung
+        self.hangs = hangs or (lambda method, key: method == "get" and key.endswith(
+            "/result.json"))
+        self.working = working
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self.world.s3, name)
 
-    def get_object(self, Bucket: str, Key: str) -> Any:
-        if self.hung["on"] and Key.endswith("/result.json"):
-            self.world.t += self.limit_s
+    def _hang(self, method: str, key: str) -> None:
+        if self.hung["on"] and self.hangs(method, key):
+            if self.working:
+                self.world.sleep(self.limit_s)
+            else:
+                self.world.t += self.limit_s
             raise TimeoutError("Read timeout on endpoint URL")
+
+    def get_object(self, Bucket: str, Key: str) -> Any:
+        self._hang("get", Key)
         return self.world.s3.get_object(Bucket=Bucket, Key=Key)
+
+    def put_object(self, Bucket: str, Key: str, Body: Any) -> None:
+        self._hang("put", Key)
+        self.world.s3.put_object(Bucket=Bucket, Key=Key, Body=Body)
 
 
 def test_hung_poll_read_cannot_hold_the_scheduled_tick(
@@ -2428,3 +2443,91 @@ def test_main_gives_the_poll_its_own_r2_client(tmp_path: Path,
     monkeypatch.chdir(tmp_path)
     assert loop_mod.main([RUN]) == 0
     assert seen["store"].r2 is main_r2 and seen["poll_store"].r2 is poll_r2
+
+
+@pytest.mark.parametrize(("what", "lag_s", "lockstep"), [
+    # status reads hang; the poll is healthy, so hand-off ticks start and read statuses
+    ("status", 0.0, False),
+    # every call hangs; the idle statuses lag their results by 20 s, so the scheduled tick
+    # leaves delivered machines awaiting a hand-off -- which must not start after a failed poll
+    ("all", 20.0, False),
+    # status reads and assignment writes hang, results do not: hand-off ticks start, and a
+    # failed status read must end one before it writes anything
+    ("status_and_puts", 0.0, False),
+    # machines in lockstep: m01's status reads fine, m02's hangs, and writes hang -- the
+    # hand-off tick must not decide (an Assign for m01 would hang on its write)
+    ("m02_status_and_puts", 0.0, True),
+    # only writes hang (the residual): a hand-off tick's first Assign write hangs to the loop
+    # client's bound, and it writes nothing more -- late by one write's bound, not two
+    ("puts", 0.0, True),
+])
+def test_hung_store_cannot_hold_the_scheduled_tick_through_a_handoff(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, what: str, lag_s: float, lockstep: bool,
+) -> None:
+    """R2 hangs between scheduled ticks (each call to its client's bound, the machines working
+    on). A hand-off tick reads statuses through the poll's short client and, after a failed
+    read, decides and writes nothing; none starts after a failed poll. The scheduled tick is
+    then late by about the short limit (8 s) at most -- unless R2 hangs only on writes, when a
+    hand-off tick's one assignment write (the loop's client: a write needs a definite outcome)
+    holds it for that client's bound (120 s), once."""
+    world = _handoff_world()
+    world.status_lag_s = lag_s
+    if not lockstep:
+        world.task_s_by_key = {"m01": 37.0, "m02": 41.0, "m03": 43.0, "m04": 47.0}
+    store, spec = _setup(tmp_path, world, n_tasks=400, machines=4, budget=50.0)
+    long_s = loop_mod.R2_ATTEMPTS * (loop_mod.R2_CONNECT_TIMEOUT_S + loop_mod.R2_READ_TIMEOUT_S)
+    short_s = loop_mod.POLL_R2_ATTEMPTS * (
+        loop_mod.POLL_R2_CONNECT_TIMEOUT_S + loop_mod.POLL_R2_READ_TIMEOUT_S)
+    hung = {"on": False}
+
+    def hangs(method: str, key: str) -> bool:
+        if what == "status":
+            return method == "get" and key.endswith("/status.json")
+        if what == "status_and_puts":
+            return method == "put" or key.endswith("/status.json")
+        if what == "m02_status_and_puts":
+            return method == "put" or key.endswith("/m02/status.json")
+        if what == "puts":
+            return method == "put"
+        return True
+
+    def r2(limit_s: float) -> FleetStore:
+        return FleetStore(R2Store("https://r2.fake.test", "bkt", client=_HangingS3(
+            world, limit_s, hung, hangs, working=True)), RUN)
+
+    starts: list[float] = []
+    real_tick = loop_mod.FleetLoop._tick
+
+    def tick(self: loop_mod.FleetLoop, stop: Any) -> None:
+        starts.append(world.t)
+        hung["on"] = False  # R2 answers the scheduled tick ...
+        real_tick(self, stop)
+        hung["on"] = 200.0 <= world.t < 500.0  # ... and hangs between ticks for a while
+
+    handoffs: list[float] = []  # hand-off ticks started while R2 hung
+    real_handoff = loop_mod.FleetLoop._handoff_tick
+
+    def handoff(self: loop_mod.FleetLoop, *a: Any, **kw: Any) -> None:
+        if hung["on"]:
+            handoffs.append(world.t)
+        real_handoff(self, *a, **kw)
+
+    monkeypatch.setattr(loop_mod.FleetLoop, "_tick", tick)
+    monkeypatch.setattr(loop_mod.FleetLoop, "_handoff_tick", handoff)
+    run_loop(
+        RUN, home=store.home, repo=tmp_path / "repo",
+        vast=VastFleet(world, min_interval_s=0.0, sleep=lambda s: None),
+        store=r2(long_s), poll_store=r2(short_s), clock=world.clock, sleep=world.sleep,
+        wall=world.loop_wall, max_ticks=30,
+    )
+    gaps = [b - a for a, b in zip(starts, starts[1:])]
+    assert len(gaps) == 29
+    if what == "puts":
+        assert spec.tick_s + short_s < max(gaps) <= spec.tick_s + long_s + 1e-6, gaps
+    else:
+        assert max(gaps) <= spec.tick_s + short_s + 1e-6, gaps
+    if what == "all":
+        assert not handoffs  # every poll failed: no hand-off tick ran
+    else:
+        assert handoffs  # hand-off ticks ran into the hung store
+    assert not [d for d in _decisions(store) if d["kind"] == "destroy" and "silent" in d["reason"]]

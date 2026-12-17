@@ -408,11 +408,12 @@ def test_worker_polls_fast_when_idle(tmp_path, server, boxes):
     assert assign_gets(t0, time.monotonic()) <= 1, box.log
 
 
-@pytest.mark.parametrize("flag", ["--poll-s", "--idle-poll-s"])
+@pytest.mark.parametrize("flag", ["--poll-s", "--idle-poll-s", "--heartbeat-s", "--deadman-s"])
 @pytest.mark.parametrize("value", ["0", "-1", "nan", "inf"])
 def test_worker_poll_intervals_must_be_positive(flag, value, capsys):
-    """A poll interval of 0 would spin on R2, a negative or NaN one breaks the waits, and an
-    infinite one never reads an assignment: the worker refuses them at the command line."""
+    """A poll or heartbeat interval of 0 would spin on R2, a negative or NaN one breaks the
+    waits, an infinite one never reads an assignment or publishes; a dead-man of 0 or less ends
+    the rental at once, an infinite one never: the worker refuses them at the command line."""
     args = ["--machine-key", "m01", "--assign-url", "u", "--status-url", "s",
             "--deadline-epoch", "1", flag, value]
     with pytest.raises(SystemExit) as e:
