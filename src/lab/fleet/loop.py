@@ -189,6 +189,12 @@ NEVER_STARTED_PREFIX = "fleet loop never started"
 R2_CONNECT_TIMEOUT_S = 10
 R2_READ_TIMEOUT_S = 30
 R2_ATTEMPTS = 3
+#: The result poll's own R2 client (R38). The poll is opportunistic -- the scheduled tick reads
+#: every result anyway -- so a hung read gives up fast (one attempt) rather than hold the loop
+#: past a scheduled tick by the loop client's 3 x (10 + 30) s.
+POLL_R2_CONNECT_TIMEOUT_S = 3
+POLL_R2_READ_TIMEOUT_S = 5
+POLL_R2_ATTEMPTS = 1
 #: A wall clock this far from the loop's own time is reported (each time it moves this much).
 CLOCK_DIVERGENCE_S = 60.0
 #: Consecutive failing ticks before the loop stops the run rather than keep paying for it.
@@ -442,6 +448,7 @@ class FleetLoop:
         undecided_max_s: float = UNDECIDED_MAX_S,
         no_offer_timeout_s: float = NO_OFFER_TIMEOUT_S,
         result_poll_s: float | None = RESULT_POLL_S,
+        poll_store: FleetStore | None = None,
     ) -> None:
         self.run_id = run_id
         self.jobs = JobStore(Path(home))
@@ -449,6 +456,8 @@ class FleetLoop:
         self.repo = Path(repo)
         self.vast = vast
         self.fs = store
+        # the result poll's reads (R38): a client with short limits, else ``store``'s
+        self.poll_fs = poll_store if poll_store is not None else store
         self.clock = clock
         self.sleep = sleep
         # teardown's spacing is what lets Vast's listing catch up with a destroy: it is kept even
@@ -1000,7 +1009,9 @@ class FleetLoop:
         yet), until the scheduled tick is ``due`` (loop clock). What was read, and whether any
         is the result of the run it names (same task, attempt and machine). The first read that
         fails ends the poll -- R2 is slow or failing, and the scheduled tick reads every result
-        again -- as does the tick falling due: an attempt not read is no news."""
+        again -- as does the tick falling due: an attempt not read is no news. The reads go
+        through :attr:`poll_fs`, whose client gives up fast (:data:`POLL_R2_READ_TIMEOUT_S`),
+        so a hung read delays the scheduled tick by about that at most."""
         fresh: dict[tuple[str, int], ResultRecord | None] = {}
         landed = False
         for task in sorted(self.state.tasks.values(), key=lambda t: t.task_id):
@@ -1011,7 +1022,7 @@ class FleetLoop:
                     return fresh, landed
                 rkey = (task.task_id, a.n)
                 try:
-                    r = self.fs.read_result(*rkey)
+                    r = self.poll_fs.read_result(*rkey)
                 except Exception:  # noqa: BLE001 — no news; the scheduled tick reads it again
                     return fresh, landed
                 fresh[rkey] = r
@@ -1866,6 +1877,7 @@ def run_loop(
     undecided_max_s: float = UNDECIDED_MAX_S,
     no_offer_timeout_s: float = NO_OFFER_TIMEOUT_S,
     result_poll_s: float | None = RESULT_POLL_S,
+    poll_store: FleetStore | None = None,
 ) -> None:
     """Run fleet run ``run_id`` to its end (see the module docstring).
 
@@ -1877,12 +1889,15 @@ def run_loop(
     ``min(60 s, lease/5)``) is how long a tick waits for result checks in flight;
     ``undecided_max_s`` and ``no_offer_timeout_s`` bound a result that cannot be decided and a
     run that can rent nothing (R26). ``result_poll_s`` (default :data:`RESULT_POLL_S`; ``None``
-    turns hand-off ticks off) is how often results are polled between ticks (R38)."""
+    turns hand-off ticks off) is how often results are polled between ticks (R38);
+    ``poll_store`` (default ``store``) is the store those polls read through -- in production
+    one whose client has short limits (:func:`_poll_r2_store`)."""
     FleetLoop(
         run_id, home=home, repo=repo, vast=vast, store=store, clock=clock, sleep=sleep,
         wall=wall, memo=memo, max_ticks=max_ticks, teardown_sleep=teardown_sleep,
         verify_wait_s=verify_wait_s, undecided_max_s=undecided_max_s,
         no_offer_timeout_s=no_offer_timeout_s, result_poll_s=result_poll_s,
+        poll_store=poll_store,
     ).run()
 
 
@@ -1905,9 +1920,9 @@ def _loop_vast_client() -> Any:
     return client
 
 
-def _loop_r2_store() -> R2Store | None:
-    """The run's R2 store with every call bounded (connect 10 s, read 30 s, 2 retries): a slow
-    bucket must not stretch a tick past the lease. ``None`` when R2 is not configured."""
+def _bounded_r2_store(connect_s: int, read_s: int, attempts: int) -> R2Store | None:
+    """The run's R2 store, every call bounded by these limits. ``None`` when R2 is not
+    configured."""
     from botocore.config import Config  # type: ignore[import-untyped]
 
     from lab import storage
@@ -1915,10 +1930,22 @@ def _loop_r2_store() -> R2Store | None:
     if not storage.r2_enabled():
         return None
     return storage.R2Store.from_env(config=Config(
-        connect_timeout=R2_CONNECT_TIMEOUT_S,
-        read_timeout=R2_READ_TIMEOUT_S,
-        retries={"total_max_attempts": R2_ATTEMPTS, "mode": "standard"},
+        connect_timeout=connect_s,
+        read_timeout=read_s,
+        retries={"total_max_attempts": attempts, "mode": "standard"},
     ))
+
+
+def _loop_r2_store() -> R2Store | None:
+    """The run's R2 store with every call bounded (connect 10 s, read 30 s, 2 retries): a slow
+    bucket must not stretch a tick past the lease. ``None`` when R2 is not configured."""
+    return _bounded_r2_store(R2_CONNECT_TIMEOUT_S, R2_READ_TIMEOUT_S, R2_ATTEMPTS)
+
+
+def _poll_r2_store() -> R2Store | None:
+    """The result poll's R2 store (R38): connect 3 s, read 5 s, one attempt. The poll is
+    opportunistic, so a hung read must not hold the loop past a scheduled tick."""
+    return _bounded_r2_store(POLL_R2_CONNECT_TIMEOUT_S, POLL_R2_READ_TIMEOUT_S, POLL_R2_ATTEMPTS)
 
 
 def _on_signal(signum: int, frame: FrameType | None) -> None:
@@ -1954,6 +1981,7 @@ def main(argv: list[str] | None = None) -> int:
         r2 = _loop_r2_store()
         if r2 is None:
             raise RuntimeError("R2 is not configured (LAB_R2_ENDPOINT and credentials)")
+        poll_r2 = _poll_r2_store()
         vast = VastFleet(BoundedClient(_loop_vast_client(), VAST_CALL_BOUND_S))
     except Exception as e:  # noqa: BLE001 — nothing rented yet: end the run, say why
         _log(f"fleet loop could not start: {_err(e)}")
@@ -1967,6 +1995,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         run_loop(
             run_id, home=home, repo=repo, vast=vast, store=FleetStore(r2, run_id),
+            poll_store=FleetStore(poll_r2, run_id) if poll_r2 is not None else None,
             clock=elapsed_clock, sleep=_sleep_unless_signalled, wall=time.time,
             teardown_sleep=time.sleep,
         )

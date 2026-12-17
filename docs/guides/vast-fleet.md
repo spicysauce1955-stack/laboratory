@@ -151,8 +151,10 @@ starts once the scheduled tick is due. One already running reads statuses and wa
 only until then. So every scheduled tick, and with it every destroy and every stop, comes on
 the 30 s schedule. It is late only by what a hand-off tick still had under way when the tick
 fell due: one R2 request in flight, then its decisions and the assignments they write. That is
-well under a second on a healthy store. A request that hangs is cut off by the loop's R2
-timeouts (10 s to connect, 30 s to read, 3 attempts), as it would be on a scheduled tick. On a
+well under a second on a healthy store. The poll's reads go through their own R2 client with
+short limits (3 s to connect, 5 s to read, one attempt), so a hung poll read delays the
+scheduled tick by about 8 s at most. A hand-off tick's status reads and result downloads use the
+loop's client (10 s to connect, 30 s to read, 3 attempts), as a scheduled tick's do. On a
 slow store, hand-off ticks drop out. In simulation, with 20 machines and 0.5 s per R2 read, the
 scheduled tick's own reads fill most of the interval. The bounded poll never reaches a
 hand-off, and the loop is back to scheduled ticks only.

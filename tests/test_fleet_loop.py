@@ -2328,3 +2328,103 @@ def test_no_silent_destroy_when_the_store_fails_after_a_handoff_read(
     silent = [d for d in _decisions(store) if d["kind"] == "destroy" and "silent" in d["reason"]]
     assert not silent, silent
     assert store.read_manifest(RUN).status is JobState.running
+
+
+class _HangingS3:
+    """``world.s3`` as one R2 client sees it: while ``hung["on"]``, a result-JSON read hangs to
+    this client's own bound (``limit_s`` of simulated time: connect + read timeouts x attempts)
+    and then fails, as botocore's timeouts end it."""
+
+    def __init__(self, world: World, limit_s: float, hung: dict[str, bool]) -> None:
+        self.world, self.limit_s, self.hung = world, limit_s, hung
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.world.s3, name)
+
+    def get_object(self, Bucket: str, Key: str) -> Any:
+        if self.hung["on"] and Key.endswith("/result.json"):
+            self.world.t += self.limit_s
+            raise TimeoutError("Read timeout on endpoint URL")
+        return self.world.s3.get_object(Bucket=Bucket, Key=Key)
+
+
+def test_hung_poll_read_cannot_hold_the_scheduled_tick(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The result poll is opportunistic, so its reads have their own short R2 limits (connect
+    3 s, read 5 s, one attempt); the scheduled tick keeps the loop's (10 s, 30 s, 3 attempts).
+    R2 answers every scheduled tick (each takes 6 s here) but hangs on result reads between
+    them: a poll that starts just before the tick is due delays it by about the short limit,
+    never the loop's 120 s."""
+    world = _handoff_world()
+    store, spec = _setup(tmp_path, world, n_tasks=40, machines=2)
+    long_s = loop_mod.R2_ATTEMPTS * (loop_mod.R2_CONNECT_TIMEOUT_S + loop_mod.R2_READ_TIMEOUT_S)
+    short_s = loop_mod.POLL_R2_ATTEMPTS * (
+        loop_mod.POLL_R2_CONNECT_TIMEOUT_S + loop_mod.POLL_R2_READ_TIMEOUT_S)
+    assert (long_s, short_s) == (120, 8)
+    hung = {"on": False}
+
+    def r2(limit_s: float) -> FleetStore:
+        return FleetStore(R2Store("https://r2.fake.test", "bkt",
+                                  client=_HangingS3(world, limit_s, hung)), RUN)
+
+    starts: list[float] = []
+    real_tick = loop_mod.FleetLoop._tick
+
+    def tick(self: loop_mod.FleetLoop, stop: Any) -> None:
+        starts.append(world.t)
+        hung["on"] = False  # R2 answers the scheduled tick ...
+        real_tick(self, stop)
+        world.t += 6.0  # ... which takes 6 s: the interval's second poll starts at 24 s
+        hung["on"] = 200.0 <= world.t < 400.0  # ... and hangs on the polls between ticks
+
+    monkeypatch.setattr(loop_mod.FleetLoop, "_tick", tick)
+    run_loop(
+        RUN, home=store.home, repo=tmp_path / "repo",
+        vast=VastFleet(world, min_interval_s=0.0, sleep=lambda s: None),
+        store=r2(long_s), poll_store=r2(short_s), clock=world.clock, sleep=world.sleep,
+        wall=world.loop_wall, max_ticks=20,
+    )
+    gaps = [b - a for a, b in zip(starts, starts[1:])]
+    hung_gaps = [g for a, g in zip(starts, gaps) if 200.0 <= a + 6.0 < 400.0]
+    assert hung_gaps and max(hung_gaps) > spec.tick_s  # a hung poll did run past due ...
+    assert max(gaps) <= spec.tick_s + short_s + 1e-6, gaps  # ... by the short limit at most
+
+
+def test_poll_r2_client_has_short_timeouts(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The result poll's own client: connect 3 s, read 5 s, one attempt (no retry)."""
+    from lab import storage
+
+    seen: dict[str, Any] = {}
+
+    def from_env(cls: Any = None, *, config: Any = None) -> Any:
+        seen["config"] = config
+        return "poll store"
+
+    monkeypatch.setattr(storage, "r2_enabled", lambda: True)
+    monkeypatch.setattr(storage.R2Store, "from_env", classmethod(from_env))
+    assert loop_mod._poll_r2_store() == "poll store"
+    cfg = seen["config"]
+    assert (cfg.connect_timeout, cfg.read_timeout) == (3, 5)
+    assert cfg.retries == {"total_max_attempts": 1, "mode": "standard"}
+    assert loop_mod._loop_r2_store() == "poll store"  # (the same fake) -- and the loop's
+    cfg = seen["config"]
+    assert (cfg.connect_timeout, cfg.read_timeout) == (10, 30)  # client keeps its limits
+
+
+def test_main_gives_the_poll_its_own_r2_client(tmp_path: Path,
+                                               monkeypatch: pytest.MonkeyPatch) -> None:
+    import signal
+
+    seen: dict[str, Any] = {}
+    main_r2 = R2Store("https://r2.fake.test", "bkt", client=FakeS3())
+    poll_r2 = R2Store("https://r2.fake.test", "bkt", client=FakeS3())
+    monkeypatch.setattr(loop_mod, "run_loop", lambda run_id, **kw: seen.update(kw))
+    monkeypatch.setattr(signal, "signal", lambda *a: None)  # leave pytest's handlers alone
+    monkeypatch.setattr(loop_mod, "_loop_r2_store", lambda: main_r2)
+    monkeypatch.setattr(loop_mod, "_poll_r2_store", lambda: poll_r2)
+    monkeypatch.setattr(loop_mod, "_loop_vast_client", lambda: FakeVast())
+    monkeypatch.setenv(loop_mod.HOME_ENV, str(tmp_path / "runs"))
+    monkeypatch.chdir(tmp_path)
+    assert loop_mod.main([RUN]) == 0
+    assert seen["store"].r2 is main_r2 and seen["poll_store"].r2 is poll_r2
