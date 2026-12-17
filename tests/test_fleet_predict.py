@@ -17,6 +17,7 @@ from lab.fleet.model import (
 )
 from lab.fleet.predict import (
     DEFAULT_BOOT_S,
+    PROVISIONAL_DISCOUNT,
     Member,
     Prediction,
     Predictor,
@@ -134,8 +135,10 @@ def test_provisional_rate_until_the_first_verified_task() -> None:
     p = Predictor.from_state(st, _at(500), in_task_rates=rates)
     got = p.predict(_offer(1, 0.36, gpu="RTX 3090"))
     assert (got.basis, got.n) == ("provisional", 2)
-    assert got.cps == pytest.approx(2e9)
-    assert got.usd_per_cycle == pytest.approx(0.36 / 3600 / 2e9)
+    # R35: an in-task rate leaves out start-up, so it is discounted until it is verified
+    assert PROVISIONAL_DISCOUNT == 0.8
+    assert got.cps == pytest.approx(0.8 * 2e9)
+    assert got.usd_per_cycle == pytest.approx(0.36 / 3600 / (0.8 * 2e9))
     # one verified task on the model: measured machines alone decide, provisional ones drop out
     st2 = _state([_machine("m01", "RTX 3090"), _machine("m02", "RTX 3090")],
                  [("t0", "m02", 100, 1100, 5e11)])
@@ -158,7 +161,8 @@ def test_rate_for_a_machine_prefers_its_own_then_its_model() -> None:
     own = p.rate_for(st.machines["m01"])
     assert own is not None and (own.cps, own.basis) == (pytest.approx(1e9), "measured")
     prov = p.rate_for(st.machines["m02"])
-    assert prov is not None and (prov.cps, prov.basis) == (pytest.approx(3e9), "provisional")
+    assert prov is not None and (prov.cps, prov.basis) == (pytest.approx(0.8 * 3e9),
+                                                           "provisional")
     model = p.rate_for(st.machines["m03"])  # booting: its model's measured median
     assert model is not None and (model.cps, model.basis) == (pytest.approx(1e9), "measured")
     other = _machine("m04", "RTX 3090")

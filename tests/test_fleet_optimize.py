@@ -186,9 +186,11 @@ def test_opening_spread_spans_price_range() -> None:
     assert sp.explore_models == 4
     share = sp.explore_frac * sp.budget_usd / (sp.explore_models + 2)
     rents = _of(decide(sp, initial_state(sp), SPREAD_OFFERS, T0), Rent)
-    # $0.05 .. $1.80: targets $0.633 and $1.217 -> the A6000 ($0.80) and the 4090 ($0.30)
-    assert [r.offer.offer_id for r in rents] == [2, 6, 9, 7]
-    base, *spread = rents
+    # $0.05 .. $1.80: targets $0.633 and $1.217 -> the A6000 ($0.80) and the 4090 ($0.30);
+    # then the warm start (R34) takes the cheapest model's other host, offer 1
+    assert [r.offer.offer_id for r in rents] == [2, 6, 9, 7, 1]
+    assert "warm start" in rents[-1].reason and not rents[-1].explore
+    base, *spread = rents[:-1]
     # R33: the cheapest model's best offer is the baseline's own choice -- a normal rent
     assert not base.explore and not fe.EXPLORE_RE.search(base.reason)
     assert "baseline" in base.reason and "regime_code" in base.numbers
@@ -204,23 +206,25 @@ def test_opening_spread_spans_price_range() -> None:
     sp30 = _ospec(n_tasks=20, budget_usd=30.0)
     assert _first_slice(1.80, sp30) > sp30.explore_frac * 30.0 / 6 >= _first_slice(0.80, sp30)
     assert [r.offer.offer_id for r in _of(decide(sp30, initial_state(sp30), SPREAD_OFFERS, T0),
-                                          Rent)] == [2, 5, 6, 9]
+                                          Rent)] == [2, 5, 6, 9, 1]
     # Fewer machines than models: the range is still spanned -- both ends first, then between.
     sp2 = _ospec(n_tasks=2)
     assert [r.offer.offer_id for r in _of(decide(sp2, initial_state(sp2), SPREAD_OFFERS, T0),
                                           Rent)] == [2, 7]
-    sp3 = _ospec(n_tasks=20, max_machines=3)  # target $0.925 -> the A6000
+    sp3 = _ospec(n_tasks=20, max_machines=3)  # target $0.925 -> the A6000; open_n = 3 // 2
     assert [r.offer.offer_id for r in _of(decide(sp3, initial_state(sp3), SPREAD_OFFERS, T0),
                                           Rent)] == [2, 9, 7]
-    # restricted to the named models
+    # restricted to the named models (the 3090's other offer is the warm start)
     spa = _ospec(n_tasks=20, accelerators=["RTX_3090", "H100 SXM"])
     assert [r.offer.offer_id for r in _of(decide(spa, initial_state(spa), SPREAD_OFFERS, T0),
-                                          Rent)] == [5, 7]
-    # Nothing fits the share (a tiny budget): the cheapest model still opens the run (R33)
+                                          Rent)] == [5, 7, 4]
+    # Nothing fits the share (a tiny budget): the cheapest model still opens the run (R33),
+    # and a quarter of $0.20 pays two first slices of it (R34)
     tiny = _ospec(n_tasks=20, budget_usd=0.2)
     assert _first_slice(0.05, tiny) > tiny.explore_frac * 0.2 / 6
-    (r,) = _of(decide(tiny, initial_state(tiny), SPREAD_OFFERS, T0), Rent)
+    r, w = _of(decide(tiny, initial_state(tiny), SPREAD_OFFERS, T0), Rent)
     assert r.offer.offer_id == 2 and "baseline" in r.reason and not r.explore
+    assert w.offer.offer_id == 1 and "warm start" in w.reason and not w.explore
 
 
 def test_cheapest_model_opens_spread_and_is_not_exploration() -> None:
@@ -229,13 +233,14 @@ def test_cheapest_model_opens_spread_and_is_not_exploration() -> None:
     exploration allowance -- even where the reserve would leave no room for it. While it
     boots, it is not "the model being explored": the next tick explores another model."""
     sp = _ospec(n_tasks=20, budget_usd=1.0)  # share $0.0167: no model fits it
-    (r,) = _of(decide(sp, initial_state(sp), SPREAD_OFFERS, T0), Rent)
-    assert r.offer.offer_id == 2 and not r.explore
+    r, w = _of(decide(sp, initial_state(sp), SPREAD_OFFERS, T0), Rent)  # w: warm start (R34)
+    assert (r.offer.offer_id, w.offer.offer_id) == (2, 1) and not r.explore and not w.explore
     st = apply_action(sp, initial_state(sp), r, T0, instance_id=7001)
-    assert st.machines["m01"].explore_usd == 0.0
+    st = apply_action(sp, st, w, T0, instance_id=7002)
+    assert st.machines["m01"].explore_usd == st.machines["m02"].explore_usd == 0.0
     t1 = T0 + timedelta(seconds=30)
-    st = apply_observation(st, Observation(statuses={"m01": None}, results={}, verified={},
-                                           instances_alive={7001}), sp, t1)
+    st = apply_observation(st, Observation(statuses={"m01": None, "m02": None}, results={},
+                                           verified={}, instances_alive={7001, 7002}), sp, t1)
     nxt = _of(decide(sp, st, SPREAD_OFFERS, t1), Rent)
     assert [(x.offer.gpu_name, x.explore) for x in nxt] == [("RTX 3070", True)]
     assert fe.EXPLORE_RE.search(nxt[0].reason)
@@ -647,6 +652,123 @@ def test_dead_launch_rate_penalises_model() -> None:
     # at equal value and speed, the model whose launches live is preferred
     (r_eq,) = _of(decide(sp, dying, [_offer(72, 0.5, x[0]), oy], now), Rent)
     assert r_eq.offer.offer_id == 71
+
+
+# --------------------------------------------------------------------------------------------
+# Phase 1d: R34 warm start, R35 discounted provisional rates, R36 diversify until evidence
+
+
+WARM_OFFERS = [_offer(100 + i, 0.05 + 0.001 * i, "RTX 3060") for i in range(14)] + [
+    _offer(3, 0.07, "RTX 3070"), _offer(6, 0.30, "RTX 4090"), _offer(9, 0.80, "RTX A6000")]
+
+
+def _opening(sp: FleetSpec) -> tuple[list[Rent], list[Rent]]:
+    rents = _of(decide(sp, initial_state(sp), WARM_OFFERS, T0), Rent)
+    return rents, [r for r in rents if r.offer.gpu_name == "RTX 3060"]
+
+
+def test_warm_start_rents_cheapest_model_up_to_open_n() -> None:
+    """R34: optimise never opens slower than the fixed fleet it is compared with. Besides the
+    spread, the cheapest model is rented up to open_n = min(max_machines // 2, floor(0.25 x
+    budget / the first slice of its best offer)) machines in all, the baseline counted -- normal
+    rents, cheapest first, never exploration."""
+    sp = _ospec(n_tasks=40)  # $50, 20 slots: half the slots binds
+    rents, cheap = _opening(sp)
+    assert len(cheap) == 10 == sp.max_machines // 2
+    assert [r.offer.offer_id for r in cheap] == list(range(100, 110))
+    for r in cheap:
+        assert not r.explore and not fe.EXPLORE_RE.search(r.reason)
+        assert "regime_code" in r.numbers
+    assert "baseline" in cheap[0].reason
+    assert all("warm start" in r.reason for r in cheap[1:])
+    assert cheap[1].numbers["warm_start_n"] == 10
+    # the spread keeps its other three models
+    assert sorted(r.offer.gpu_name for r in rents if r.explore) == [
+        "RTX 3070", "RTX 4090", "RTX A6000"]
+    # the money binds: floor(0.25 x $0.50 / $0.0217) = 5
+    sp_b = _ospec(n_tasks=40, budget_usd=0.5)
+    assert math.floor(0.25 * 0.5 / _first_slice(0.05, sp_b)) == 5
+    assert len(_opening(sp_b)[1]) == 5
+    # a quarter of the budget pays one first slice: the baseline alone
+    rents_1, cheap_1 = _opening(_ospec(n_tasks=40, budget_usd=0.15))
+    assert len(rents_1) == len(cheap_1) == 1 and "baseline" in cheap_1[0].reason
+    # the slots bind: max_machines 6 gives 3; five tasks leave one slot after the spread's 4
+    assert len(_opening(_ospec(n_tasks=40, max_machines=6))[1]) == 3
+    rents5, cheap5 = _opening(_ospec(n_tasks=5))
+    assert len(rents5) == 5 and len(cheap5) == 2
+
+
+def test_provisional_rate_discounted_in_ranking_and_projection() -> None:
+    """R35: a model rated only by in-task readings is planned at 0.8 x that rate -- in the $ per
+    cycle it is ranked by and in the projection -- until its first verified task."""
+    sp = _ospec(n_tasks=20, cycles=1e10)
+    st, now = _fleet(sp, [_M("m01", "RTX 4090", 0.5, 4e6, done=0, busy="t0")], 1500)
+    offer = _offer(21, 0.5, "RTX 4090")
+    (r,) = _of(decide(sp, st, [offer], now, in_task_rates={"m01": 4e6}), Rent)
+    assert r.numbers["basis_code"] == 1
+    assert r.numbers["predicted_cps"] == pytest.approx(0.8 * 4e6)
+    assert r.numbers["predicted_usd_per_cycle"] == pytest.approx(0.5 / 3600 / (0.8 * 4e6))
+    assert r.numbers["fleet_cps"] == pytest.approx(2 * 0.8 * 4e6)
+    # its first verified task: the measured rate, undiscounted
+    st2 = _with_rate(st, "m01", 4e6, now)
+    (r2,) = _of(decide(sp, st2, [offer], now, in_task_rates={"m01": 4e6}), Rent)
+    assert r2.numbers["basis_code"] == 2
+    assert r2.numbers["predicted_cps"] == pytest.approx(4e6)
+
+
+def _booting(key: str, gpu: str, dph: float, i: int, sp: FleetSpec, rented_s: float = 0.0,
+             explore: bool = False) -> MachineRecord:
+    """A machine rented at ``rented_s`` that has not been ready yet."""
+    s = _first_slice(dph, sp)
+    return MachineRecord(
+        key=key, instance_id=6000 + i, offer_id=600 + i, vast_machine_id=9600 + i,
+        gpu_name=gpu, offer_dph=dph, rented_at=_at(rented_s), slice_usd=s,
+        deadline_at=_at(rented_s + s / dph * 3600 - sp.billing_tail_s),
+        explore_usd=s if explore else 0.0, phase=MachinePhase.booting)
+
+
+def test_diversify_until_two_models_are_verified() -> None:
+    """R36: while fewer than two models have a verified rate and a machine of the opening is
+    still inside its boot window, no model takes more than half of the free slots -- those the
+    opening left, whether still free or rented since -- so the rest wait for a second model's
+    evidence. It lapses when the opening's machines are ready or dead, or two models are
+    verified."""
+    sp = _ospec(n_tasks=40, cycles=1e10, max_machines=12)
+    a = [_offer(200 + i, 0.2, "RTX 3060") for i in range(12)]
+    st, now = _fleet(sp, [_M("m01", "RTX 3060", 0.2, 1e6, done=0, busy="t0")], 600)
+    st = _with_rate(st, "m01", 1e6, now)
+    b = _booting("m02", "RTX 4090", 0.5, 2, sp, explore=True)  # the spread's, booting
+    st_b = st.model_copy(update={"machines": {**st.machines, "m02": b}})
+    rents = _of(decide(sp, st_b, a, now), Rent)  # 10 free slots: 5 to the one verified model
+    assert len(rents) == 5 and all(r.offer.gpu_name == "RTX 3060" for r in rents)
+    # Next tick, those five booting: half of the free slots is spent on the model already
+    later = {f"m{3 + i:02d}": _booting(f"m{3 + i:02d}", "RTX 3060", 0.2, 3 + i, sp,
+                                       rented_s=600) for i in range(5)}
+    st_c = st_b.model_copy(update={"machines": {**st_b.machines, **later}})
+    assert not _of(decide(sp, st_c, a[5:], now + timedelta(seconds=30)), Rent)
+    # lapses: the spread's machine ready, ...
+    ready = b.model_copy(update={"ready_at": _at(500), "phase": MachinePhase.idle})
+    st_r = st.model_copy(update={"machines": {**st.machines, "m02": ready}})
+    assert len(_of(decide(sp, st_r, a, now), Rent)) == 10
+    # ... gone, ...
+    gone = b.model_copy(update={"ended_at": _at(550), "phase": MachinePhase.ended})
+    st_g = st.model_copy(update={"machines": {**st.machines, "m02": gone}})
+    assert len(_of(decide(sp, st_g, a, now), Rent)) == 11  # its slot is free too
+    # ... past its boot window (dead), ...
+    st_d, now_d = _fleet(sp, [_M("m01", "RTX 3060", 0.2, 1e6, done=0, busy="t0")],
+                         sp.boot_allowance_s + 2 * sp.tick_s + 30)
+    st_d = _with_rate(st_d, "m01", 1e6, now_d)
+    long = b.model_copy(update={"slice_usd": 2.0, "deadline_at": _at(9000)})
+    st_d = st_d.model_copy(update={"machines": {**st_d.machines, "m02": long}})
+    assert len([r for r in _of(decide(sp, st_d, a, now_d), Rent)
+                if r.offer.gpu_name == "RTX 3060"]) == 10
+    # ... or a second model verified while it boots
+    st2, now2 = _fleet(sp, [_M("m01", "RTX 3060", 0.2, 1e6, done=0, busy="t0"),
+                            _M("m03", "RTX 3070", 0.25, 1.3e6, done=0, busy="t1")], 600)
+    st2 = _with_rate(_with_rate(st2, "m01", 1e6, now2), "m03", 1.3e6, now2)
+    st2 = st2.model_copy(update={"machines": {**st2.machines, "m02": b}})
+    c = [_offer(300 + i, 0.25, "RTX 3070") for i in range(12)]
+    assert len(_of(decide(sp, st2, a + c, now2), Rent)) == 9
 
 
 # --------------------------------------------------------------------------------------------

@@ -22,8 +22,9 @@ machine gets a task first, and adds one kind of release.
   start-up, waits for a task and failed attempts count against it. Boot does not.
 - Before that, the worker's **in-task rate** is used. This is the `--cycles-metric` value between
   its first and latest points inside the running task, so it is *provisional*: it leaves out
-  start-up, reads high, and the first verified task replaces it. An entrypoint that never logs
-  the metric is measured only by finished tasks.
+  start-up and reads high. It is therefore planned at **0.8x** its reading, in ranking and in
+  the projection alike, until the first verified task replaces it. An entrypoint that never
+  logs the metric is measured only by finished tasks.
 - **A GPU model's rate** is the median over this run's machines of that model, ended machines
   included. Measured machines count; provisional ones count only while none is measured.
 - **An offer's prediction** is its own hourly price divided by its model's rate. A model no
@@ -51,6 +52,13 @@ machine gets a task first, and adds one kind of release.
    room for two more models, and they commit at most `budget x (1 - reserve_frac)`. On a small
    budget few or none of them fit the share, roughly below `26 x` a model's hourly price with
    the default slice and boot window. The run then opens with the cheapest model alone.
+
+   **Warm start.** Besides the spread, the cheapest model is rented up to
+   `open_n = min(max_machines // 2, floor(0.25 x budget / its first slice))` machines in all,
+   the spread's one counted, cheapest offer first. Its first slice is the best offer's price
+   over the first slice's length (slice or boot window, plus the billing tail: 1560 s by
+   default). An optimise run therefore never opens slower than the fixed fleet it is compared
+   with. These are normal rents (`warm start: ...`), not exploration.
 2. **Rent by the binding constraint.** Offers of measured models are rented only while all of
    these hold:
    - the projected total **with** the offer (its boot included, rule 3) is at most
@@ -68,6 +76,13 @@ machine gets a task first, and adds one kind of release.
    - If the **slots** run out first with headroom left (`--max-machines`, or no more tasks to
      add machines for), the tick is **cap-bound**: it ranks by predicted speed. One more cheap
      machine cannot be added, so a faster one finishes sooner. Each offer must still fit.
+
+   **Diversify until there is evidence.** While fewer than two models have a verified rate and
+   a machine of the opening is still inside its boot window, no model takes more than half of
+   the free slots. The free slots are those free now plus those rented since the opening, so
+   the half holds across ticks rather than halving again each tick. The rest wait for a second
+   model's evidence. The rule lapses as soon as the opening's machines are ready or dead, so it
+   lasts at most one boot window.
 3. **Dead launches are priced.** An addition costs its median boot plus `p / (1 - p)` boot
    windows, at its price. A dead launch bills its whole boot window: the boot allowance plus
    the destroy lead, 1260 s by default. Here `p` is the model's dead-launch rate in this run:
@@ -153,10 +168,13 @@ the figures it used in `numbers`. Unknown figures are left out, never written as
 | `slice_usd`, `dph`, `committed_usd` | rent | Its slice, price, and what is committed with it. |
 | `boot_usd`, `median_boot_s`, `p_dead` | rent, upgrade | The boot cost added to the projection (median boot plus `p/(1-p)` boot windows, at its price), the boot time it assumes, and the model's dead-launch rate. |
 | `spread_share_usd`, `spread_cap_usd` | spread rent | The per-model share, and the most the spread may use. |
+| `warm_start_n` | warm-start rent | `open_n`: how many machines of the cheapest model the opening rents in all. |
+| `diversify_half_slots` | rent | While the diversify rule holds: the most free slots one model may take. |
 | `released_cps`, `candidate_cps`, `speedup`, `candidate_offer_id`, `candidate_dph`, `candidate_task_s`, `work_time_before_s` | upgrade | The swap: the released machine's measured rate, the offer it makes room for, and the work time it was weighed against. |
 | `explore_usd`, `explore_cap_usd` | rent | Exploration spend so far (with this rent) and the allowance. |
 | `usd_per_cycle`, `cps`, `whole_usd_per_cycle` | release | The released machine's forward and realised `$/cycle` and its rate. |
 
 Reasons that start with `opening spread` or name an `unmeasured` model are the exploration
 rents. `fleet_eval` counts them by those words, so a value rent never uses them, and neither do
-the normal rents of the cheapest model (`baseline: ...`, and the never-stalled rent).
+the normal rents of the cheapest model (`baseline: ...`, `warm start: ...`, and the
+never-stalled rent).

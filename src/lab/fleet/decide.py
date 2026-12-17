@@ -69,6 +69,10 @@ tick, with work pending and offers readable:
   models nearest to prices evenly spaced between; they are exploration, use at most
   ``(explore_models - 1) / (explore_models + 2)`` of the allowance (room for two more models),
   and commit no more than ``budget x (1 - reserve_frac)``.
+* **Warm start** (R34): besides the spread, the cheapest model is rented up to ``open_n =
+  min(max_machines // 2, floor(0.25 x budget / its first slice))`` machines in all (the
+  spread's floor counted), cheapest offer first: optimise never opens slower than the fixed
+  fleet it is compared with. These are normal rents, not exploration.
 * **Rent by the binding constraint** (R30): offers of measured models, each only while the
   projected total *with* it (its boot included) stays within ``budget x (1 - reserve_frac)``,
   the remaining work at the planned fleet's rate takes longer than twice the median boot, and
@@ -80,7 +84,14 @@ tick, with work pending and offers readable:
 * **Dead launches priced** (R32, amended): an addition costs its median boot plus
   ``p / (1 - p)`` boot windows (allowance + destroy lead: what a dead launch bills) at its
   price, ``p`` its model's dead-launch rate this run smoothed toward the measured 0.42; at equal
-  rank the model whose launches live goes first.
+  rank the model whose launches live goes first. A provisional (in-task) rate is planned at
+  0.8 x its reading until it is verified (R35, :data:`lab.fleet.predict.PROVISIONAL_DISCOUNT`).
+* **Diversify until there is evidence** (R36): while fewer than two models have a verified rate
+  and a machine of the opening (the machines rented at the run's first rental time) is still
+  inside its boot window -- not ready, not ended, younger than the window -- no model takes
+  more than half of the free slots: those free now plus those rented since the opening, so the
+  half holds across ticks. It lapses when the opening's machines are ready or dead, so it lasts
+  at most one boot window.
 * **Exploration**: one model at a time (no machine rented to measure a model is still without
   a rate; the baseline's is not one), of a model no fleet machine runs, cheapest per hour
   first, only while the first slices of every exploration rental (the spread's included,
@@ -183,6 +194,8 @@ VALUE_TIE_FRAC = 0.10
 UPGRADE_SPEEDUP = 1.5
 # The opening spread leaves room for this many more unmeasured models in the allowance.
 SPREAD_ROOM_MODELS = 2
+# R34: the warm start may put this much of the budget into first slices of the cheapest model.
+WARM_START_FRAC = 0.25
 
 
 # -- actions -------------------------------------------------------------------------------------
@@ -1014,20 +1027,26 @@ def _fill(
     committed: float,
     hosts: Set[int],
     proj: Projection,
+    diversify: _Diversify | None = None,
 ) -> tuple[_Fill, Projection]:
     """Take candidates in ``order`` while fewer than ``count`` are taken and the work left is
     longer than twice the median boot: each needs its slice from the uncommitted budget (R10)
     and the projection with it (its priced boot included) within ``budget x (1 -
-    reserve_frac)``. ``money_cut``: one was refused for money."""
+    reserve_frac)``, and (R36) its model room under ``diversify``. ``money_cut``: one was
+    refused for money."""
     budget = spec.budget_usd
     limit = budget * (1.0 - spec.reserve_frac)
     out = _Fill(committed=committed)
     used = set(hosts)
+    taken: dict[str, int] = {}
     for c in order:
         if len(out.picks) >= count or _near_end(plan, proj):
             break
         o = c.offer
         if o.machine_id in used:
+            continue
+        g = gpu_key(o.gpu_name)
+        if diversify is not None and taken.get(g, 0) >= diversify.room(g):
             continue
         s = rent_slice_usd(o.dph_total, spec, budget - out.committed)
         if s is None:
@@ -1043,8 +1062,49 @@ def _fill(
         out.extra += c.boot_usd
         out.committed += s
         used.add(o.machine_id)
+        taken[g] = taken.get(g, 0) + 1
         proj = trial
     return out, proj
+
+
+@dataclass(frozen=True)
+class _Diversify:
+    """R36 while it holds: ``half`` of the free slots (free now, or rented since the opening)
+    and how many of them each model (``gpu_key``) has taken already."""
+
+    half: int
+    since: Mapping[str, int]
+
+    def room(self, model: str) -> int:
+        return self.half - self.since.get(model, 0)
+
+
+def _diversify(
+    spec: FleetSpec,
+    state: FleetState,
+    now: datetime,
+    pred: Predictor,
+    fleet: Sequence[MachineRecord],
+    count: int,
+) -> _Diversify | None:
+    """R36's limit this tick, or ``None`` once it has lapsed: two models have a verified rate,
+    or no machine of the opening (those rented at the run's first rental time) is still inside
+    its boot window (not ready, not ended, younger than the window)."""
+    if pred.measured_models() >= 2 or not state.machines:
+        return None
+    opened = min(m.rented_at for m in state.machines.values())
+    window = _boot_window_s(spec)
+    if not any(
+        m.rented_at == opened and m.ended_at is None and m.ready_at is None
+        and _secs(now, m.rented_at) < window
+        for m in state.machines.values()
+    ):
+        return None
+    since: dict[str, int] = {}
+    for m in fleet:
+        if m.rented_at > opened:
+            since[gpu_key(m.gpu_name)] = since.get(gpu_key(m.gpu_name), 0) + 1
+    return _Diversify(half=(count + sum(since.values())) // 2, since=since)
 
 
 def _near_end(plan: _Plan, p: Projection) -> bool:
@@ -1084,6 +1144,7 @@ def _optimize_rentals(
     count: int,
     uncommitted: float,
     pending: int,
+    now: datetime,
 ) -> tuple[list[Rent], str]:
     """Optimise mode's rents this tick (see the module docstring) and the regime they were
     ranked in: the opening spread, else rents ranked by the binding constraint, then at most
@@ -1169,6 +1230,32 @@ def _optimize_rentals(
                 f"{SPREAD_ROOM_MODELS}); unmeasured, so this measures it"
             ), True, pred.predict(o), None, None, None,
                 spread_share_usd=share, spread_cap_usd=share * spec.explore_models)
+        if models:
+            # R34, warm start: never open slower than the fixed fleet compared with -- the
+            # cheapest model up to open_n machines in all (the floor above counted), as many
+            # as half the slots and a quarter of the budget in first slices of its best offer.
+            g0, o0 = models[0]
+            first_usd = o0.dph_total * (max(spec.slice_s, _boot_window_s(spec))
+                                        + spec.billing_tail_s) / 3600.0
+            open_n = min(spec.max_machines // 2,
+                         math.floor(WARM_START_FRAC * budget / first_usd + 1e-9))
+            have = sum(gpu_key(r.offer.gpu_name) == g0 for r in rents)
+            for o in eligible:
+                if len(rents) >= count or have >= open_n:
+                    break
+                if gpu_key(o.gpu_name) != g0 or o.machine_id in hosts:
+                    continue
+                s = fits(o)
+                if s is None:
+                    break  # cheapest first: no later offer fits either
+                have += 1
+                take(o, s, (
+                    f"warm start: offer {o.offer_id} (host {o.machine_id}, {o.gpu_name}) at "
+                    f"${o.dph_total:.3f}/h, the cheapest model per hour, machine {have} of "
+                    f"{open_n} = min({spec.max_machines} slots // 2, {WARM_START_FRAC:.0%} of "
+                    f"the budget over its ${first_usd:.4f} first slice) -- what a fixed fleet "
+                    "would rent, so a normal rent"
+                ), False, pred.predict(o), None, None, None, warm_start_n=float(open_n))
     else:
         proj = plan.projection(spec)
         cands = [
@@ -1176,8 +1263,10 @@ def _optimize_rentals(
             for o in eligible
             if (p := pred.predict(o)).usd_per_cycle is not None and p.cps is not None
         ]
+        div = _diversify(spec, state, now, pred, fleet, count)
         by_value, value_proj = _fill(spec, plan, _value_order(cands), count=count,
-                                     committed=committed, hosts=hosts, proj=proj)
+                                     committed=committed, hosts=hosts, proj=proj,
+                                     diversify=div)
         if cands and not _near_end(plan, proj):
             # R30: the money runs out before the slots -> rank by $ per cycle; the slots run out
             # first, headroom left -> rank by speed (each still within the limit).
@@ -1187,7 +1276,7 @@ def _optimize_rentals(
             (by_value, value_proj)
             if regime == "budget-bound"
             else _fill(spec, plan, _speed_order(cands), count=count, committed=committed,
-                       hosts=hosts, proj=proj)
+                       hosts=hosts, proj=proj, diversify=div)
         )
         for c, s, before, after in chosen.picks:
             o, p = c.offer, c.pred
@@ -1207,7 +1296,10 @@ def _optimize_rentals(
                 f"{spec.reserve_frac:.0%} reserve); {plan.remaining:.4g} cycles left, "
                 + (f"{before.finish_s:.0f}s at the fleet's rate (> 2 x {plan.boot_s:.0f}s "
                    "median boot)" if before.finish_s is not None else "no fleet rate yet")
-            ), False, p, before, after, c.boot_usd)
+                + (f"; at most {div.half} of the free slots per model until two models are "
+                   "verified (R36)" if div is not None else "")
+            ), False, p, before, after, c.boot_usd,
+                diversify_half_slots=float(div.half) if div is not None else None)
         added, extra = chosen.added, chosen.extra
 
         # One model explored at a time: a machine rented to measure a model (explore_usd > 0)
@@ -1530,7 +1622,7 @@ def decide(
             rents, regime = _optimize_rentals(
                 spec, state, offers, pred=pred, plan=plan, fleet=fleet,
                 count=min(len(queue) - len(booting), spec.max_machines - len(live)),
-                uncommitted=budget - committed, pending=len(queue),
+                uncommitted=budget - committed, pending=len(queue), now=now,
             )
         else:
             target = spec.machines if spec.machines is not None else 1

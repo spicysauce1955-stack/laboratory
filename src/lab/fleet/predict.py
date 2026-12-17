@@ -10,7 +10,8 @@ verified cycles over the seconds from ``ready_at`` to the end of its latest veri
 per-task start-up, hand-out waits and failed attempts in between included, boot excluded.
 Before that, the worker's in-task rate (``MachineStatus.rate_cps``: the cycles metric between
 its first and latest points within the running task) is *provisional*: it leaves out start-up,
-so it reads high, and the first verified task replaces it.
+so it reads high, and is planned with at :data:`PROVISIONAL_DISCOUNT` x its value (ruling R35)
+-- in ranking and in the projection alike -- until the first verified task replaces it.
 
 **A model's rate** is the median over its machines (ended ones included) of the measured rates;
 the provisional ones only while none is measured. An offer's predicted $ per cycle is *its own*
@@ -57,6 +58,9 @@ DEFAULT_BOOT_S = 300.0
 #: 571 Vast launches in the 2026-09 campaign, 240 dead), and how many launches it weighs.
 DEAD_PRIOR = 0.42
 DEAD_PRIOR_WEIGHT = 2.0
+#: A provisional (in-task, unverified) rate is planned at this fraction of what it reads (R35):
+#: it leaves out per-task start-up, so it reads high until a verified task measures the rest.
+PROVISIONAL_DISCOUNT = 0.8
 
 
 def gpu_key(name: str) -> str:
@@ -190,7 +194,8 @@ class Predictor:
     ) -> Predictor:
         """``in_task_rates`` maps machine key to the in-task rate its latest status carried;
         keys of no machine of ``state`` and values that are not a positive finite number are
-        ignored."""
+        ignored. A machine without a verified task is rated at :data:`PROVISIONAL_DISCOUNT` x
+        its in-task rate (R35), and so is its model while none of its machines is measured."""
         machines: dict[str, Rate] = {}
         for key in sorted(state.machines):
             m = state.machines[key]
@@ -200,7 +205,7 @@ class Predictor:
                 continue
             provisional = _rate(in_task_rates.get(key))
             if provisional is not None:
-                machines[key] = Rate(provisional, "provisional")
+                machines[key] = Rate(provisional * PROVISIONAL_DISCOUNT, "provisional")
         by_model: dict[str, dict[str, list[float]]] = {}
         for key, r in machines.items():
             model = gpu_key(state.machines[key].gpu_name)
@@ -211,6 +216,10 @@ class Predictor:
             xs = rates[basis]
             models[model] = Rate(float(statistics.median(xs)), basis, len(xs))
         return cls(machines, models)
+
+    def measured_models(self) -> int:
+        """How many models have a verified rate (``measured``) in this run."""
+        return sum(r.basis == "measured" for r in self._models.values())
 
     def model(self, gpu_name: str) -> Rate | None:
         """The model's rate, or ``None`` when no machine of it has measured anything."""
