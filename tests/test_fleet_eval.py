@@ -36,7 +36,7 @@ SIBLING = "20261218-090000-eee555"
 FOREIGN = "lab-break-hashes-20261216-161551-f8f88d-m01"
 W = float(2**37)  # one task's modmults
 T0 = datetime(2026, 12, 18, 10, 0, tzinfo=UTC)
-WORKLOAD = "seeds=0-3;work=137438953472;batch=65536;timeout=60m"
+WORKLOAD = "seeds=0-3;work=137438953472;batch=65536;timeout=120m"  # the protocol's timeout
 
 
 def at(minutes: float) -> str:
@@ -105,6 +105,7 @@ def write_run(
     task_files: dict[str, dict[str, Any]] | None = None,
     skip: tuple[str, ...] = (),
     budget: float = 8.0,
+    max_machines: int = 20,
 ) -> Path:
     d = runs / run_id
     d.mkdir(parents=True, exist_ok=True)
@@ -126,6 +127,7 @@ def write_run(
     spec = {
         "run_id": run_id, "project": PROJ, "command": "python experiments/modmult/modmult.py",
         "uv_project": "experiments/modmult", "budget_usd": budget, "mode": mode,
+        "max_machines": max_machines,
         "image": "vastai/base-image:cuda-12.8.1-auto", "disk_gb": 30,
         "verifier": "experiments/modmult/verify.py:check", "cycles_metric": "modmults",
         "tasks": [{"task_id": t, "overrides": [], "seed": i, "cycles": W}
@@ -237,7 +239,7 @@ def test_parse_workload_builds_sweep_args() -> None:
     args = wl.sweep_args()
     assert args[args.index("--seeds") + 1] == "0-3"
     assert "work=137438953472" in args and "batch=65536" in args
-    assert args[args.index("--timeout") + 1] == "60m"
+    assert args[args.index("--timeout") + 1] == "120m"
 
 
 @pytest.mark.parametrize("bad", [
@@ -326,9 +328,13 @@ def test_summary_of_a_complete_optimised_run(tmp_path: Path) -> None:
     assert s["tasks_verified"] == 4 and s["tasks_total"] == 4 and s["complete"]
     assert s["t_last_verified_s"] == pytest.approx(15 * 60)
     assert s["wall_s"] == pytest.approx(31 * 60)
-    assert s["spent_usd"] == pytest.approx(0.40)  # the run's own figure
+    assert s["spent_usd"] == pytest.approx(0.40)  # the larger of the two figures
     # state-derived spend: 0.20*0.5h + 0.60*25/60 h + 0.10*20/60 h
     assert s["spent_state_usd"] == pytest.approx(0.10 + 0.25 + 0.10 / 3)
+    assert s["spent_manifest_usd"] == pytest.approx(0.40)
+    assert any("spend disagrees" in p for p in s["problems"])  # 0.40 vs 0.383
+    # r_avg for the sizing formula: the mean per-task rate over every verified task
+    assert s["task_rate_mean_gmodmults_per_s"] == pytest.approx((0.45 + 0.99 + 0.98 + 0.46) / 4)
     assert s["usd_per_gmodmult"] == pytest.approx(0.40 / (4 * W / 1e9))
     assert s["avg_gmodmults_per_s"] == pytest.approx(4 * W / 900 / 1e9)
     # dead launches: the machine that never became ready, and what it cost
@@ -472,11 +478,15 @@ class FakeLab:
     """Stands in for ``uv run lab``: a sweep writes a finished fake run, a wait returns."""
 
     def __init__(self, runs: Path, *, wait_rc: int = 0, opt_spent: float = 0.40,
-                 leak_after: str | None = None, fake_vast: FakeVast | None = None) -> None:
+                 leak_after: str | None = None, fake_vast: FakeVast | None = None,
+                 replies: dict[int, tuple[int, str]] | None = None,
+                 opt_skip: tuple[str, ...] = ()) -> None:
         self.runs = runs
         self.calls: list[list[str]] = []
         self.wait_rc = wait_rc
         self.opt_spent = opt_spent
+        self.replies = replies or {}  # sweep ordinal -> (rc, stdout), replacing a real sweep
+        self.opt_skip = opt_skip
         self.ids = iter([OPT, BASE, OPT2, BASE2])
         self.leak_after = leak_after
         self.fake_vast = fake_vast
@@ -485,9 +495,12 @@ class FakeLab:
         self.calls.append(cmd)
         verb = cmd[cmd.index("lab") + 1]
         if verb == "sweep":
+            n = len(self.sweeps()) - 1
+            if n in self.replies:
+                return self.replies[n]
             run_id = next(self.ids)
             if "--optimize" in cmd:
-                full_optimised_run(self.runs, run_id, spent=self.opt_spent)
+                full_optimised_run(self.runs, run_id, spent=self.opt_spent, skip=self.opt_skip)
             else:
                 partial_baseline_run(self.runs, run_id)
             return 0, json.dumps({"sweep_id": run_id, "count": 1, "job_ids": [run_id]}, indent=2)
@@ -532,11 +545,20 @@ def test_pair_runs_optimised_then_sized_baseline(tmp_path: Path) -> None:
     assert "--optimize" in sweeps[0] and "--yes" in sweeps[0]
     b = sweeps[1]
     assert "--optimize" not in b and "--yes" in b
-    # T_opt = the optimised run's wall (31 min); 8 / (0.116 * 31/60) = 133 -> capped at 20
+    # T_opt = the optimised run's time to its last verified task (15 min), not its wall-clock
+    # (31 min, recorded beside it): 8 / (0.116 * 15/60) = 275.9 -> 275 -> capped at 20
     assert b[b.index("--accelerators") + 1] == "Tesla_T4"
     assert b[b.index("--machines") + 1] == "20"
-    assert rec["baseline_rule"]["t_opt_s"] == pytest.approx(31 * 60)
-    assert rec["baseline_rule"]["machines_raw"] == 133
+    rule = rec["baseline_rule"]
+    assert rule["t_opt_s"] == pytest.approx(15 * 60)
+    assert rule["t_opt_source"] == "time to the last verified task"
+    assert rule["wall_s"] == pytest.approx(31 * 60)
+    assert rule["machines_raw"] == 275 and rule["capped"]
+    assert [t["take"] for t in rec["baseline_rule_history"]] == [1]
+    # both arms' spend is recorded, conservatively, plus the pair's total
+    assert rec["optimised"]["spent_usd"] == pytest.approx(0.40)
+    assert rec["baseline"]["spent_usd"] == pytest.approx(0.232)
+    assert rec["total_spent_usd"] == pytest.approx(0.632)
     # identical tasks in both arms
     def task_args(c: list[str]) -> list[str]:
         i = c.index("--seeds")
@@ -583,6 +605,9 @@ def test_pair_refuses_the_next_run_while_a_rental_of_ours_survives(tmp_path: Pat
     assert any(r["id"] == 77 for r in rec["survivor_check"]["survivors"][OPT])
     assert not any(c[0] == "destroy_instance" for c in fake.calls)  # never destroys itself
     assert any(i["id"] == 77 for i in fake.instances)
+    # the rule is taken only after both gates pass, so a refusal leaves no take behind
+    assert "baseline_rule" not in rec and not rec.get("baseline_rule_history")
+    assert not any(c[0] == "search_offers" for c in fake.calls)
 
 
 def test_pair_checks_earlier_pairs_runs_before_starting(tmp_path: Path) -> None:
@@ -636,6 +661,202 @@ def test_pair_stops_when_wait_gives_up(tmp_path: Path) -> None:
     assert rc == fe.EXIT_RUN and len(lab.sweeps()) == 1
 
 
+def _without_arm_flags(cmd: list[str]) -> list[str]:
+    out, skip = [], 0
+    for a in cmd:
+        if skip:
+            skip -= 1
+        elif a in ("--accelerators", "--machines"):
+            skip = 1
+        elif a != "--optimize":
+            out.append(a)
+    return out
+
+
+def test_pair_arms_get_identical_args_apart_from_the_fleet(tmp_path: Path) -> None:
+    lab = FakeLab(tmp_path / "runs")
+    rc, _ = fe.run_pair(pair_opts(tmp_path), runner=lab, vast=fleet(market()),
+                        sleep=lambda s: None)
+    assert rc == fe.EXIT_OK
+    opt, base = lab.sweeps()
+    assert _without_arm_flags(opt) == _without_arm_flags(base)
+    for flag, value in (("--budget", "8"), ("--max-machines", "20"), ("--timeout", "120m"),
+                        ("--verifier", fe.VERIFIER), ("--command", fe.COMMAND)):
+        assert opt[opt.index(flag) + 1] == value == base[base.index(flag) + 1], flag
+
+
+def test_pair_never_retries_a_sweep_that_exited_0_without_a_readable_id(tmp_path: Path) -> None:
+    fake = market()
+    lab = FakeLab(tmp_path / "runs", replies={0: (0, "Submitted.\n(no json here)")})
+    rc, rec = fe.run_pair(pair_opts(tmp_path), runner=lab, vast=fleet(fake),
+                          sleep=lambda s: None)
+    assert rc == fe.EXIT_RUN
+    assert rec["optimised"]["submitting_at"]  # kept: the run may exist and bill
+    assert "--optimised-run-id" in rec["status"] and "lab list" in rec["status"]
+    # a plain re-run refuses to submit again ...
+    lab2 = FakeLab(tmp_path / "runs")
+    rc, rec = fe.run_pair(pair_opts(tmp_path), runner=lab2, vast=fleet(fake),
+                          sleep=lambda s: None)
+    assert rc == fe.EXIT_RUN and lab2.calls == []
+    # ... and adopting the run the operator found resumes without a second optimised sweep
+    full_optimised_run(tmp_path / "runs", OPT)
+    lab3 = FakeLab(tmp_path / "runs")
+    lab3.ids = iter([BASE])
+    rc, rec = fe.run_pair(pair_opts(tmp_path, optimised_run_id=OPT), runner=lab3,
+                          vast=fleet(fake), sleep=lambda s: None)
+    assert rc == fe.EXIT_OK, rec["status"]
+    assert len(lab3.sweeps()) == 1 and "--optimize" not in lab3.sweeps()[0]
+    assert rec["optimised"]["run_id"] == OPT and rec["optimised"]["adopted"]
+
+
+def test_pair_retries_a_failed_sweep_only_when_it_named_no_run(tmp_path: Path) -> None:
+    lab = FakeLab(tmp_path / "runs", replies={0: (1, "error: preflight refused")})
+    rc, rec = fe.run_pair(pair_opts(tmp_path), runner=lab, vast=fleet(market()),
+                          sleep=lambda s: None)
+    assert rc == fe.EXIT_RUN and "submitting_at" not in rec["optimised"]
+    assert rec["optimised"]["sweep_exit"] == 1
+    lab2 = FakeLab(tmp_path / "runs")
+    rc, rec = fe.run_pair(pair_opts(tmp_path), runner=lab2, vast=fleet(market()),
+                          sleep=lambda s: None)
+    assert rc == fe.EXIT_OK and len(lab2.sweeps()) == 2
+
+
+def test_pair_tracks_a_run_id_even_from_a_failing_sweep(tmp_path: Path) -> None:
+    full_optimised_run(tmp_path / "runs", OPT)
+    reply = json.dumps({"sweep_id": OPT, "count": 1, "job_ids": [OPT]})
+    lab = FakeLab(tmp_path / "runs", replies={0: (1, reply)})
+    lab.ids = iter([BASE])
+    rc, rec = fe.run_pair(pair_opts(tmp_path), runner=lab, vast=fleet(market()),
+                          sleep=lambda s: None)
+    assert rc == fe.EXIT_OK, rec["status"]
+    assert rec["optimised"]["run_id"] == OPT and rec["optimised"]["sweep_exit"] == 1
+    assert "submitting_at" not in rec["optimised"]
+
+
+def test_money_gate_never_trusts_a_default_zero_spend(tmp_path: Path) -> None:
+    # The manifest says $0 (FleetRuntime's default, written at submit) and there is no
+    # fleet_state.json to confirm it: the optimised run counts as the whole budget.
+    lab = FakeLab(tmp_path / "runs", opt_spent=0.0, opt_skip=("fleet_state.json",))
+    rc, rec = fe.run_pair(pair_opts(tmp_path, spent_so_far=84.5), runner=lab,
+                          vast=fleet(market()), sleep=lambda s: None)
+    assert rc == fe.EXIT_MONEY, rec["status"]  # 84.5 + 8 (not 0) + 8 > 100
+    assert rec["optimised"]["spent_usd"] == pytest.approx(8.0)
+    assert "default" in rec["optimised"]["spent_source"]
+    assert len(lab.sweeps()) == 1
+
+
+def test_money_gate_takes_the_state_spend_over_a_zero_manifest(tmp_path: Path) -> None:
+    lab = FakeLab(tmp_path / "runs", opt_spent=0.0)
+    rc, rec = fe.run_pair(pair_opts(tmp_path), runner=lab, vast=fleet(market()),
+                          sleep=lambda s: None)
+    assert rc == fe.EXIT_OK
+    assert rec["optimised"]["spent_usd"] == pytest.approx(0.10 + 0.25 + 0.10 / 3)
+    assert rec["optimised"]["spent_source"].endswith("= fleet_state")
+    s = fe.summarize_run(fe.load_run(tmp_path / "eval" / "pair-1" / "optimised"))
+    assert any("spend disagrees" in p for p in s["problems"])
+
+
+@pytest.mark.parametrize("wait_rc", [3, 6])
+def test_wait_teardown_warnings_continue_to_the_survivor_gate(tmp_path: Path,
+                                                              wait_rc: int) -> None:
+    fake = market()
+    lab = FakeLab(tmp_path / "runs", wait_rc=wait_rc, leak_after=OPT, fake_vast=fake)
+    rc, rec = fe.run_pair(pair_opts(tmp_path), runner=lab, vast=fleet(fake),
+                          sleep=lambda s: None)
+    # lab wait's warning does not stop the pair; the survivor gate does, on real evidence
+    assert rc == fe.EXIT_SURVIVOR and len(lab.sweeps()) == 1
+    assert f"exited {wait_rc}" in rec["optimised"]["teardown_warning"]
+    assert rec["survivor_check"]["survivors"][OPT]
+    # with nothing surviving, the same warning lets the pair finish
+    clean = FakeLab(tmp_path / "runs2", wait_rc=wait_rc)
+    rc, rec = fe.run_pair(pair_opts(tmp_path, out=tmp_path / "eval2" / "pair-1",
+                                    runs_dir=tmp_path / "runs2"),
+                          runner=clean, vast=fleet(market()), sleep=lambda s: None)
+    assert rc == fe.EXIT_OK and len(clean.sweeps()) == 2
+    assert rec["baseline"]["teardown_warning"] and rec["survivor_check"]["ok"]
+
+
+def test_baseline_rule_is_retaken_on_resume_and_every_take_is_kept(tmp_path: Path) -> None:
+    lab = FakeLab(tmp_path / "runs", replies={1: (1, "error: no capacity")})
+    rc, rec = fe.run_pair(pair_opts(tmp_path), runner=lab, vast=fleet(market()),
+                          sleep=lambda s: None)
+    assert rc == fe.EXIT_RUN and "run_id" not in rec["baseline"]
+    assert [t["take"] for t in rec["baseline_rule_history"]] == [1]
+    cheaper = FakeVast(offers=[raw_offer(9, "Tesla T4", 0.09)], instances=[])
+    lab2 = FakeLab(tmp_path / "runs")
+    lab2.ids = iter([BASE])
+    rc, rec = fe.run_pair(pair_opts(tmp_path), runner=lab2, vast=fleet(cheaper),
+                          sleep=lambda s: None)
+    assert rc == fe.EXIT_OK, rec["status"]
+    hist = rec["baseline_rule_history"]
+    assert [t["take"] for t in hist] == [1, 2] and "re-take" in hist[1]["why"]
+    assert hist[0]["dph_cheapest"] == pytest.approx(0.116)
+    assert rec["baseline_rule"]["dph_cheapest"] == pytest.approx(0.09)
+    assert rec["baseline"]["rule_take"] == 2
+
+
+def test_baseline_rule_falls_back_to_the_wall_clock_and_says_so(tmp_path: Path) -> None:
+    runs = tmp_path / "runs"
+    d = full_optimised_run(runs, OPT)
+    state = json.loads((d / "fleet_state.json").read_text())
+    for t in state["tasks"].values():
+        t["state"] = "failed"
+    (d / "fleet_state.json").write_text(json.dumps(state))
+    man = json.loads((d / "manifest.json").read_text())
+    man["fleet"].update(tasks_verified=0, tasks_failed=4, cycles_verified=0.0)
+    (d / "manifest.json").write_text(json.dumps(man))
+    t = fe.t_opt_of(fe.load_run(d))
+    assert t["t_opt_s"] == pytest.approx(31 * 60)
+    assert t["t_opt_source"].startswith("FALLBACK wall-clock")
+    assert "incomplete" in t["t_opt_note"]
+
+
+def test_resume_refuses_a_changed_max_machines(tmp_path: Path) -> None:
+    full_optimised_run(tmp_path / "runs", OPT)  # its fleet_spec says max_machines 20
+    out = tmp_path / "eval" / "pair-1"
+    out.mkdir(parents=True)
+    (out / "pair.json").write_text(json.dumps({
+        "budget_usd": 8.0, "workload": WORKLOAD, "optimised": {"run_id": OPT}}))
+    lab = FakeLab(tmp_path / "runs")
+    rc, rec = fe.run_pair(pair_opts(tmp_path, max_machines=10), runner=lab,
+                          vast=fleet(market()), sleep=lambda s: None)
+    assert rc == fe.EXIT_USAGE and lab.calls == []
+    assert "--max-machines 20" in rec["status"]
+    assert "max_machines" not in json.loads((out / "pair.json").read_text())
+
+
+def test_resume_refuses_an_adopt_id_that_differs_from_the_recorded_one(tmp_path: Path) -> None:
+    out = tmp_path / "eval" / "pair-1"
+    out.mkdir(parents=True)
+    (out / "pair.json").write_text(json.dumps({
+        "budget_usd": 8.0, "workload": WORKLOAD, "optimised": {"run_id": OPT}}))
+    lab = FakeLab(tmp_path / "runs")
+    rc, rec = fe.run_pair(pair_opts(tmp_path, optimised_run_id=OPT2), runner=lab,
+                          vast=fleet(market()), sleep=lambda s: None)
+    assert rc == fe.EXIT_USAGE and lab.calls == []
+    assert OPT2 in rec["status"] and OPT in rec["status"]
+    assert json.loads((out / "pair.json").read_text())["optimised"] == {"run_id": OPT}
+
+
+def _summ(complete: bool, verified: int, total: int = 4,
+          t_last: float | None = 900.0) -> dict[str, Any]:
+    return {"complete": complete, "tasks_verified": verified, "tasks_total": total,
+            "t_last_verified_s": t_last, "usd_per_gmodmult": 1e-4,
+            "avg_gmodmults_per_s": 1.0, "spent_usd": 1.0}
+
+
+def test_compare_names_a_winner_in_every_case() -> None:
+    both = fe.compare(_summ(True, 4, t_last=600.0), _summ(True, 4, t_last=900.0))
+    assert both["winner"] == "optimised" and both["time_ratio"] == pytest.approx(1.5)
+    only_base = fe.compare(_summ(False, 3), _summ(True, 4))
+    assert only_base["winner"] == "baseline" and only_base["time_ratio"] is None
+    assert "only the baseline arm" in only_base["outcome"]
+    neither = fe.compare(_summ(False, 1), _summ(False, 2))
+    assert neither["winner"] == "baseline"
+    assert neither["verified_fraction_ratio"] == pytest.approx(0.5)
+    assert fe.compare(None, _summ(True, 4))["winner"] is None
+
+
 # ------------------------------------------------------------------------------- report
 
 
@@ -649,8 +870,9 @@ def write_pair(eval_dir: Path, name: str, runs: Path, opt: str, base: str,
     (out / "pair.json").write_text(json.dumps({
         "budget_usd": 8.0, "workload": WORKLOAD, "optimised": {"run_id": opt},
         "baseline": {"run_id": base},
-        "baseline_rule": {"gpu_name": "Tesla T4", "dph_cheapest": 0.116, "machines": 2,
-                          "t_opt_s": 1860.0},
+        "baseline_rule": {"gpu_name": "Tesla T4", "dph_cheapest": 0.116, "machines": 20,
+                          "machines_raw": 275, "capped": True, "offers_of_model": 1,
+                          "t_opt_s": 900.0, "t_opt_source": "time to the last verified task"},
     }))
 
 
@@ -665,6 +887,9 @@ def test_report_aggregates_pairs_and_spread(tmp_path: Path) -> None:
     base_cost = 0.232 / (2 * W / 1e9)
     assert c1["usd_per_gmodmult_ratio"] == pytest.approx(base_cost / opt_cost)
     assert c1["time_ratio"] is None and "incomplete" in c1["time_note"]
+    # one arm complete: that arm wins, whatever the ratios say
+    assert c1["winner"] == "optimised" and "only the optimised arm" in c1["outcome"]
+    assert rep["winners"] == {"optimised": 2}
     assert c1["throughput_ratio"] == pytest.approx((4 * W / 900) / (2 * W / 2400))
     spread = rep["spread"]["usd_per_gmodmult_ratio"]
     assert spread["n"] == 2 and spread["min"] < spread["max"]
@@ -686,23 +911,56 @@ def test_report_names_a_missing_arm(tmp_path: Path) -> None:
     fe.render_markdown(rep)  # renders without crashing
 
 
+def test_report_shows_the_cap_the_supply_and_both_spends(tmp_path: Path) -> None:
+    eval_dir, runs = tmp_path / "eval", tmp_path / "runs-elsewhere"
+    write_pair(eval_dir, "pair-1", runs, OPT, BASE, 0.40)
+    md = fe.render_markdown(fe.build_report(eval_dir, runs_dir=tmp_path / "no-runs"))
+    assert "20 x Tesla T4 @ $0.1160/h; raw 275, capped" in md
+    assert "1 offer(s) of the model < N=20" in md
+    assert "0.400 (0.400 / 0.383)" in md  # headline (manifest / state)
+    assert "| pair-1 | optimised | only the optimised arm" in md
+
+
 # ------------------------------------------------------------------------------- sizing + extras
 
 
 def test_size_workload_reproduces_the_protocols_provisional_value() -> None:
-    out = fe.size_workload(budget=8.0, usd_per_gmodmult=0.25e-3, rate_mid=4.5e8, rate_avg=6e8)
+    out = fe.size_workload(budget=8.0, usd_per_gmodmult=0.25e-3, rate_mid_gps=0.45,
+                           rate_avg_gps=0.6)
     assert out["x"] == 2**21 and out["work_per_task"] == 2**37
     assert out["n_tasks"] == 140
     assert out["tasks"] == "seeds=0-139;work=137438953472;batch=65536;timeout=120m"
     assert out["expected_frac_of_budget"] == pytest.approx(0.60, abs=0.01)
+    assert out["task_min_at_rate_mid"] == pytest.approx(2**37 / 0.45e9 / 60)
     assert 30 <= out["est_wall_min"] <= 60
     wl = fe.parse_workload(out["tasks"])  # the harness accepts what the formula prints
     assert wl.n_tasks() == 140
 
 
-def test_size_workload_refuses_nonsense() -> None:
-    with pytest.raises(ValueError):
-        fe.size_workload(budget=8.0, usd_per_gmodmult=0.0, rate_mid=4.5e8)
+@pytest.mark.parametrize("kw, why", [
+    (dict(usd_per_gmodmult=0.0), "positive"),
+    # summarize prints Gmodmult/s; modmults/s here would size ~0.6 tasks of ~2^50 steps
+    (dict(rate_mid_gps=4.5e8), "Gmodmult/s"),
+    (dict(usd_per_gmodmult=0.25), "not \\$ per 10\\^12"),  # $/10^12 instead of $/Gmodmult
+    (dict(task_s=60.0), "min at rate_mid"),  # a 1-minute task
+    (dict(task_s=1800.0), "min at rate_mid"),  # a 30-minute task
+    (dict(usd_per_gmodmult=1e-6), "implausible"),  # ~35,000 tasks
+])
+def test_size_workload_refuses_nonsense_and_units_slips(kw: dict[str, Any], why: str) -> None:
+    args: dict[str, Any] = dict(budget=8.0, usd_per_gmodmult=0.25e-3, rate_mid_gps=0.45)
+    args.update(kw)
+    with pytest.raises(ValueError, match=why):
+        fe.size_workload(**args)
+
+
+def test_size_cli_takes_gmodmults_per_s_and_refuses_modmults_per_s(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    ok = ["size", "--usd-per-gmodmult", "0.00025", "--rate-mid-gmodmults-per-s", "0.45"]
+    assert fe.main(ok) == fe.EXIT_OK
+    assert json.loads(capsys.readouterr().out)["n_tasks"] == 140
+    bad = ["size", "--usd-per-gmodmult", "0.00025", "--rate-mid-gmodmults-per-s", "450000000"]
+    assert fe.main(bad) == fe.EXIT_USAGE
 
 
 def test_exploration_attribution_accepts_offer_ids_and_counts_unmatched(tmp_path: Path) -> None:

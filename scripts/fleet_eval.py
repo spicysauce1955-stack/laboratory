@@ -10,12 +10,16 @@ Three commands:
 1. Refuse if ``--spent-so-far`` (the ledger's total) + B would exceed ``--money-cap``.
 2. Refuse if any rental of an evaluation run survives (``VastFleet.instances_for_run``, read-only,
    re-checked over a settle window because Vast keeps listing a destroyed instance for a while).
-3. Run the **optimised** arm (``--optimize``), ``lab wait`` for it, snapshot its files.
-4. Size the **baseline** by the fixed rule: the cheapest-per-hour single-GPU model among the
-   filtered offers right now, ``N = max(1, floor(B / (dph_cheapest x T_opt_hours)))``, capped at
-   20 (and at ``--max-machines``), where ``T_opt`` is the optimised run's wall-clock.
-5. Repeat 1-2 (the money check now counts the optimised run's spend), run the baseline (a fixed
-   fleet of N x that model), wait, snapshot, and check once more that nothing of ours survives.
+3. Run the **optimised** arm (``--optimize``), ``lab wait`` for it, snapshot its files, and
+   record its spend conservatively (the largest readable figure; the whole B when unknown).
+4. Repeat 1-2 (the money check now counts the optimised run's spend).
+5. Only then, right before the submit, size the **baseline** by the fixed rule: the
+   cheapest-per-hour single-GPU model among the filtered offers right now,
+   ``N = max(1, floor(B / (dph_cheapest x T_opt_hours)))``, capped at 20 (and at
+   ``--max-machines``), where ``T_opt`` is the optimised run's time to its last verified task.
+   Every take of the rule is kept in ``baseline_rule_history``.
+6. Run the baseline (a fixed fleet of N x that model), wait, snapshot, record its spend, and
+   check once more that nothing of ours survives.
 
 It never destroys anything (that is each run's own teardown) and never runs a benchmark locally:
 it only runs ``uv run lab sweep|wait`` and reads files. ``pair.json`` in ``--out`` records every
@@ -36,13 +40,14 @@ stdout carries JSON (or the markdown report); diagnostics go to stderr.
 
 Secrets: nothing secret is read into this process beyond what ``lab.env.load_lab_env`` puts in the
 environment for the Vast client; error texts pass through ``lab.redact`` with URL query strings
-stripped; snapshots are scrubbed the same way and never include ``result.json`` (tens of MB of
-results per task) or task logs.
+stripped; snapshots have URL query strings stripped (not ``lab.redact``, which masks the values of
+structured ``*_key`` fields such as ``machine_key``) and never include ``result.json`` (tens of MB
+of results per task) or task logs.
 
 Usage (from the repo root)::
 
     uv run python scripts/fleet_eval.py pair --budget 8 --spent-so-far 21.40 \\
-        --tasks 'seeds=0-139;work=137438953472;batch=65536;timeout=60m' \\
+        --tasks 'seeds=0-139;work=137438953472;batch=65536;timeout=120m' \\
         --out research/18-vast-fleet/eval/pair-1
     uv run python scripts/fleet_eval.py report --write
 """
@@ -229,7 +234,7 @@ class Workload:
 
 
 def parse_workload(spec: str) -> Workload:
-    """``seeds=0-139;work=137438953472;batch=65536;timeout=60m``. ``seeds`` and ``work`` are
+    """``seeds=0-139;work=137438953472;batch=65536;timeout=120m``. ``seeds`` and ``work`` are
     required; ``batch`` defaults to 65536; ``timeout`` is the per-task timeout; every other key is
     a grid key (``k=v1,v2``). Refuses a ``work`` that is not a multiple of ``batch`` — the fixture
     would refuse it on the machine, after we paid for the boot."""
@@ -274,36 +279,66 @@ def parse_workload(spec: str) -> Workload:
 # ----------------------------------------------------------------------------- sizing
 
 
+#: Plausibility bounds for the sizing inputs. Their job is to catch a units slip (modmults/s fed
+#: where Gmodmult/s is meant, or $/10^12 where $/Gmodmult is meant), which would otherwise size
+#: a run of one task or of hundreds of thousands.
+RATE_GPS_RANGE = (0.01, 100.0)  # Gmodmult/s per card; an RTX 3090 is about 0.45
+USD_PER_GMOD_RANGE = (1e-6, 1e-1)  # the kernel race measured 1.4e-4 to 2.1e-4
+TASK_MIN_RANGE = (2.0, 10.0)  # minutes per task on a mid card (decided)
+N_TASKS_RANGE = (20, 2000)
+
+
 def size_workload(
     *,
     budget: float,
     usd_per_gmodmult: float,
-    rate_mid: float,
+    rate_mid_gps: float,
     frac: float = 0.60,
     task_s: float = 300.0,
     batch: int = int(DEFAULT_BATCH),
     timeout: str = "120m",
     boot_s: float = 600.0,
     machines_eff: float = 15.0,
-    rate_avg: float | None = None,
+    rate_avg_gps: float | None = None,
 ) -> dict[str, Any]:
-    """The protocol's sizing formula (eval-protocol.md, "Workload"). A task is ``batch`` chains of
-    ``x`` steps, ``x`` the power of two nearest ``rate_mid x task_s / batch`` (so ``work`` is an
-    exact multiple of ``batch``); the run is as many tasks as make the expected all-in spend
-    ``frac x budget`` at ``usd_per_gmodmult``. Also returns the expected spend and a rough
-    wall-clock (boot + work / (machines_eff x rate_avg)) for the 30-60 min check. Pure."""
+    """The protocol's sizing formula (eval-protocol.md, "Workload"). **One unit throughout:
+    rates in Gmodmult/s and cost in $ per Gmodmult, exactly as ``summarize`` prints them.**
+
+    A task is ``batch`` chains of ``x`` steps, ``x`` the power of two nearest
+    ``rate_mid x task_s / batch`` (so ``work`` is an exact multiple of ``batch``); the run is as
+    many tasks as make the expected all-in spend ``frac x budget`` at ``usd_per_gmodmult``. Also
+    returns the expected spend and a rough wall-clock (boot + work / (machines_eff x rate_avg))
+    for the 30-60 min check. Refuses (``ValueError``) inputs outside plausible ranges, a task
+    outside 2-10 min at ``rate_mid``, and an implausible task count. Pure."""
     for name, v in (("budget", budget), ("usd_per_gmodmult", usd_per_gmodmult),
-                    ("rate_mid", rate_mid), ("frac", frac), ("task_s", task_s),
+                    ("rate_mid_gps", rate_mid_gps), ("frac", frac), ("task_s", task_s),
                     ("machines_eff", machines_eff)):
         if not (math.isfinite(v) and v > 0):
             raise ValueError(f"{name} must be positive (got {v})")
     if batch < 1:
         raise ValueError(f"batch must be at least 1 (got {batch})")
+    avg_gps = rate_avg_gps if rate_avg_gps is not None else rate_mid_gps
+    for name, v in (("rate_mid_gps", rate_mid_gps), ("rate_avg_gps", avg_gps)):
+        if not RATE_GPS_RANGE[0] <= v <= RATE_GPS_RANGE[1]:
+            raise ValueError(
+                f"{name}={v:g} is outside {RATE_GPS_RANGE} Gmodmult/s: rates are in Gmodmult/s "
+                "(summarize's *_gmodmults_per_s; an RTX 3090 is about 0.45), not modmults/s")
+    if not USD_PER_GMOD_RANGE[0] <= usd_per_gmodmult <= USD_PER_GMOD_RANGE[1]:
+        raise ValueError(
+            f"usd_per_gmodmult={usd_per_gmodmult:g} is outside {USD_PER_GMOD_RANGE}: it is $ per "
+            "10^9 modmults (summarize's usd_per_gmodmult), not $ per 10^12")
+    rate_mid = rate_mid_gps * 1e9
     x = 2 ** max(0, round(math.log2(max(1.0, rate_mid * task_s / batch))))
     work = batch * x
+    task_min = work / rate_mid / 60.0
+    if not TASK_MIN_RANGE[0] <= task_min <= TASK_MIN_RANGE[1]:
+        raise ValueError(f"a task takes {task_min:.2f} min at rate_mid; the protocol wants "
+                         f"{TASK_MIN_RANGE[0]:g}-{TASK_MIN_RANGE[1]:g} min (check --task-min)")
     n = max(1, round(frac * budget / usd_per_gmodmult * 1e9 / work))
+    if not N_TASKS_RANGE[0] <= n <= N_TASKS_RANGE[1]:
+        raise ValueError(f"{n} tasks is implausible (expected {N_TASKS_RANGE[0]}-"
+                         f"{N_TASKS_RANGE[1]}); check the units of the inputs")
     total = n * work
-    avg = rate_avg or rate_mid
     return {
         "tasks": f"seeds=0-{n - 1};work={work};batch={batch};timeout={timeout}",
         "n_tasks": n,
@@ -312,11 +347,12 @@ def size_workload(
         "total_modmults": float(total),
         "expected_usd": total / 1e9 * usd_per_gmodmult,
         "expected_frac_of_budget": total / 1e9 * usd_per_gmodmult / budget,
-        "task_s_at_rate_mid": work / rate_mid,
-        "est_wall_min": (boot_s + total / (machines_eff * avg)) / 60.0,
-        "inputs": {"budget": budget, "usd_per_gmodmult": usd_per_gmodmult, "rate_mid": rate_mid,
-                   "frac": frac, "task_s": task_s, "batch": batch, "boot_s": boot_s,
-                   "machines_eff": machines_eff, "rate_avg": avg},
+        "task_min_at_rate_mid": task_min,
+        "est_wall_min": (boot_s + total / (machines_eff * avg_gps * 1e9)) / 60.0,
+        "inputs": {"budget": budget, "usd_per_gmodmult": usd_per_gmodmult,
+                   "rate_mid_gps": rate_mid_gps, "rate_avg_gps": avg_gps, "frac": frac,
+                   "task_s": task_s, "batch": batch, "boot_s": boot_s,
+                   "machines_eff": machines_eff},
     }
 
 
@@ -609,7 +645,8 @@ def snapshot_run(src: Path, dest: Path) -> dict[str, Any]:
 
 
 def run_wall_s(rf: RunFiles) -> tuple[float | None, str]:
-    """The run's wall-clock (``T_opt`` for the baseline rule) and where it came from."""
+    """The run's wall-clock and where it came from. Recorded beside ``T_opt``, and ``T_opt``'s
+    fallback only when no task was verified (see :func:`t_opt_of`)."""
     man = rf.manifest or {}
     start = _ts(man.get("started_at")) or _ts(man.get("created_at"))
     end = _ts(man.get("ended_at"))
@@ -737,12 +774,23 @@ def summarize_run(
     cycles = _pick(_num(fleet.get("cycles_verified")) if "cycles_verified" in fleet else None,
                    cycles_state, "cycles_verified", problems)
 
+    # A state with no machines means nothing was rented: a true $0, unlike a missing state.
     spent_state = (sum(v for v in spend_by_machine.values() if v is not None)
-                   if machines else None)
-    spent = _num(fleet.get("spent_usd"))
-    spent_source = "manifest.fleet.spent_usd"
-    if spent is None:
-        spent, spent_source = spent_state, ("fleet_state machines" if machines else "unknown")
+                   if have_state else None)
+    spent_manifest = _num(fleet.get("spent_usd"))
+    known_spend = [v for v in (spent_manifest, spent_state) if v is not None]
+    # The headline is the larger: the manifest's 0.0 may be FleetRuntime's default, and the loop
+    # may price at the highest billed $/h it saw.
+    spent = max(known_spend) if known_spend else None
+    spent_source = (
+        "max(manifest.fleet.spent_usd, fleet_state)" if len(known_spend) == 2
+        else "manifest.fleet.spent_usd" if spent_manifest is not None
+        else "fleet_state machines" if spent_state is not None else "unknown")
+    if (spent_manifest is not None and spent_state is not None
+            and abs(spent_manifest - spent_state)
+            > max(0.01, 0.02 * max(spent_manifest, spent_state))):
+        problems.append(f"spend disagrees: manifest.fleet.spent_usd ${spent_manifest:.4f} vs "
+                        f"fleet_state ${spent_state:.4f} (the headline uses the larger)")
 
     ends = [a["end"] for a in accepted.values() if a["end"] is not None]
     t_last = max(ends) if ends else None
@@ -800,6 +848,7 @@ def summarize_run(
             e["_rates"].append(tf["rate"])
         if tf.get("kernel_rate"):
             e["_krates"].append(tf["kernel_rate"])
+    all_rates = [r for e in models.values() for r in e["_rates"]]
     for e in models.values():
         rates, krates = e.pop("_rates"), e.pop("_krates")
         e["kernels"] = dict(e["kernels"])
@@ -975,11 +1024,18 @@ def summarize_run(
         "t_last_verified_s": t_last_s,
         "spent_usd": spent,
         "spent_source": spent_source,
+        "spent_manifest_usd": spent_manifest,
         "spent_state_usd": spent_state,
+        "committed_usd": _num(fleet.get("committed_usd")),
         "over_budget": (spent > budget + 1e-9) if spent is not None and budget else None,
         "cycles_verified": cycles,
         "usd_per_gmodmult": usd_per_gmod,
         "avg_gmodmults_per_s": avg_rate,
+        # Per-task end-to-end rates over every verified task (all models): the protocol's r_avg.
+        "task_rate_mean_gmodmults_per_s": (statistics.fmean(all_rates) / 1e9
+                                           if all_rates else None),
+        "task_rate_median_gmodmults_per_s": (statistics.median(all_rates) / 1e9
+                                             if all_rates else None),
         "dead_launches": dead_launches,
         "gpu_models": models,
         "answers": answers,
@@ -988,6 +1044,56 @@ def summarize_run(
         "missing": list(rf.missing),
         "problems": problems,
     }
+
+
+def t_opt_of(rf: RunFiles) -> dict[str, Any]:
+    """``T_opt`` for the baseline rule: the optimised run's **time to its last verified task**
+    (the method's "time the paired optimised run took"). The wall-clock is recorded beside it and
+    used only when no task was verified, with that named in ``t_opt_source``."""
+    s = summarize_run(rf)
+    wall, wall_src = run_wall_s(rf)
+    out: dict[str, Any] = {
+        "t_last_verified_s": s["t_last_verified_s"], "wall_s": wall, "wall_source": wall_src,
+        "opt_complete": s["complete"], "opt_tasks_verified": s["tasks_verified"],
+        "opt_tasks_total": s["tasks_total"],
+    }
+    t_last = s["t_last_verified_s"]
+    if t_last is not None and t_last > 0:
+        out.update(t_opt_s=t_last, t_opt_source="time to the last verified task")
+    elif wall is not None and wall > 0:
+        out.update(t_opt_s=wall,
+                   t_opt_source=f"FALLBACK wall-clock ({wall_src}): no verified task to time")
+    else:
+        out.update(t_opt_s=None, t_opt_source="unreadable (no verified task and no wall-clock)")
+    if not s["complete"]:
+        out["t_opt_note"] = (f"the optimised run was incomplete ({s['tasks_verified']}/"
+                             f"{s['tasks_total']} verified)")
+    return out
+
+
+def conservative_spend(rf: RunFiles, budget: float) -> tuple[float, str]:
+    """What a finished run is counted as having spent, for the money gate and ``pair.json``:
+    the largest of the manifest's ``spent_usd`` and ``committed_usd`` and the state-derived
+    spend; the whole ``budget`` when none is readable, or when the only evidence is a manifest
+    $0 (``FleetRuntime.spent_usd`` defaults to 0.0 and is written at submit) with no
+    ``fleet_state.json`` to confirm it."""
+    fleet = _dict(_dict(rf.manifest).get("fleet"))
+    s = summarize_run(rf, budget_usd=budget)
+    known = {k: v for k, v in (("manifest.fleet.spent_usd", _num(fleet.get("spent_usd"))),
+                               ("manifest.fleet.committed_usd", _num(fleet.get("committed_usd"))),
+                               ("fleet_state", s["spent_state_usd"])) if v is not None}
+    if not known:
+        return budget, "unreadable: counted as the full budget"
+    unpriced = sum(_int(e.get("machines_unpriced")) or 0 for e in s["gpu_models"].values())
+    if set(known) == {"fleet_state"} and unpriced:
+        return budget, (f"only fleet_state is readable and {unpriced} machine(s) in it have no "
+                        "price, so its sum is a lower bound: counted as the full budget")
+    name = max(known, key=lambda k: known[k])
+    value = known[name]
+    if value <= 0 and rf.state is None:
+        return budget, ("the manifest says $0, which may be its default, and there is no "
+                        "fleet_state.json to confirm it: counted as the full budget")
+    return value, f"max of {', '.join(sorted(known))} = {name}"
 
 
 # ----------------------------------------------------------------------------- lab commands
@@ -1137,6 +1243,12 @@ def _known_runs(eval_dir: Path, rec: dict[str, Any], extra: Iterable[str]) -> li
     return [i for i in dict.fromkeys(ids) if isinstance(i, str) and _RUN_ID_RE.fullmatch(i)]
 
 
+def _adopt_msg(arm: str, why: str) -> str:
+    return (f"refused: {why}, so it may have created a paid run that nothing tracks. Find it with "
+            f"`uv run lab list` and pass --{arm}-run-id <id> to adopt it (or delete the {arm} "
+            "entry from pair.json if `lab list` shows none)")
+
+
 def run_pair(
     opts: PairOptions,
     *,
@@ -1146,7 +1258,13 @@ def run_pair(
     now: Callable[[], datetime] = lambda: datetime.now(UTC),
 ) -> tuple[int, dict[str, Any]]:
     """One optimised run then its baseline. Returns ``(exit code, pair record)``; the record is
-    also ``<out>/pair.json``, rewritten after every step."""
+    also ``<out>/pair.json``, rewritten after every step.
+
+    Before each submit, in this order: a run whose submit began but whose id was never recorded
+    refuses (it may exist and bill); the money gate; the survivor gate; only then the arm is
+    prepared — for the baseline that is where the rule is taken, so it is never staler than the
+    gates' settle time, and a resume that has no baseline run yet takes it again (every take is
+    kept in ``baseline_rule_history``)."""
     out = opts.out
     eval_dir = opts.eval_dir or out.parent
     out.mkdir(parents=True, exist_ok=True)
@@ -1163,18 +1281,39 @@ def run_pair(
         say(status)
         return code, rec
 
-    if rec.get("budget_usd") not in (None, opts.budget) or rec.get("workload") not in (
-        None, opts.workload_spec
-    ):
-        return EXIT_USAGE, {**rec, "status": (
-            f"refused: {path} was started with budget {rec.get('budget_usd')} and workload "
-            f"{rec.get('workload')!r}; use a new --out for a different pair")}
+    def refuse_usage(msg: str) -> tuple[int, dict[str, Any]]:
+        say(f"refused: {msg}")
+        return EXIT_USAGE, {**rec, "status": f"refused: {msg}"}  # pair.json left untouched
+
+    # -- a resume must be the same pair
+    for key, want in (("budget_usd", opts.budget), ("workload", opts.workload_spec),
+                      ("max_machines", opts.max_machines)):
+        if rec.get(key) not in (None, want):
+            return refuse_usage(f"{path} was started with {key}={rec.get(key)!r}, not {want!r}; "
+                                "use a new --out for a different pair")
+    for arm, adopt in (("optimised", opts.optimised_run_id), ("baseline", opts.baseline_run_id)):
+        recorded = _dict(rec.get(arm)).get("run_id")
+        if adopt and recorded and adopt != recorded:
+            return refuse_usage(f"--{arm}-run-id {adopt} differs from the recorded {arm} run "
+                                f"{recorded}")
+    opt_known = opts.optimised_run_id or _dict(rec.get("optimised")).get("run_id")
+    if isinstance(opt_known, str):
+        d = _run_dir_for(opt_known, opts, eval_dir)
+        if d is None and (out / "optimised" / "fleet_spec.json").is_file():
+            d = out / "optimised"
+        opt_spec = (_load_obj(d / "fleet_spec.json") if d is not None else None) or {}
+        ran_with = _int(opt_spec.get("max_machines"))
+        if ran_with is not None and ran_with != opts.max_machines:
+            return refuse_usage(f"the optimised run {opt_known} ran with --max-machines "
+                                f"{ran_with}; its baseline must use the same, not "
+                                f"{opts.max_machines}")
+
     rec.update(pair=out.name, budget_usd=opts.budget, workload=opts.workload_spec,
                money_cap_usd=opts.money_cap, spent_so_far_usd=opts.spent_so_far,
                max_machines=opts.max_machines)
     for arm, adopt in (("optimised", opts.optimised_run_id), ("baseline", opts.baseline_run_id)):
         a = rec.setdefault(arm, {})
-        if adopt:
+        if adopt and not a.get("run_id"):
             a.update(run_id=adopt, adopted=True)
             a.pop("submitting_at", None)
     save()
@@ -1187,15 +1326,19 @@ def run_pair(
         save()
         return rep
 
-    def run_arm(arm: str, committed: float, build: Callable[[], list[str]]) -> int | None:
+    def arm_files(arm: str, run_id: str) -> RunFiles:
+        snap = out / arm
+        return load_run(snap if (snap / "manifest.json").is_file() else opts.runs_dir / run_id)
+
+    Prepared = list[str] | tuple[int, str]
+
+    def run_arm(arm: str, committed: float, prepare: Callable[[], Prepared]) -> int | None:
         a = rec[arm]
         if not a.get("run_id"):
             if a.get("submitting_at"):
-                stop(EXIT_RUN, (
-                    f"refused: a {arm} submit began at {a['submitting_at']} but its run id was "
-                    "never recorded, so it may have created a paid run. Find it with `uv run lab "
-                    f"list` and pass --{arm}-run-id <id> to adopt it (or delete the {arm} entry "
-                    "from pair.json if there is none)"))
+                stop(EXIT_RUN, _adopt_msg(
+                    arm, f"a {arm} submit began at {a['submitting_at']} but its run id was "
+                         "never recorded"))
                 return EXIT_RUN
             why = money_refusal(spent_so_far=opts.spent_so_far, budget=opts.budget,
                                 cap=opts.money_cap, committed=committed)
@@ -1210,20 +1353,30 @@ def run_pair(
                     f"{sorted(rep.errors)}). This harness never destroys; the run's own "
                     "teardown and `lab reconcile` (dry run first) are the remedies"))
                 return EXIT_SURVIVOR
-            cmd = build()
-            a.update(command=cmd, submitting_at=iso(now()))
+            prepared = prepare()  # after both gates: nothing below waits before the submit
+            if isinstance(prepared, tuple):
+                stop(*prepared)
+                return prepared[0]
+            a.update(command=prepared, submitting_at=iso(now()))
             save()
-            rc, stdout = runner(cmd)
-            run_id = parse_run_id(stdout) if rc == 0 else None
+            rc, stdout = runner(prepared)
+            run_id = parse_run_id(stdout)  # whatever the exit code: an id is a run to track
             a["sweep_exit"] = rc
             if run_id is None:
-                # lab refuses before claiming a run id, and a failed submit rents nothing
-                # (Task 6a), so a non-zero exit without an id is safe to retry.
-                a.pop("submitting_at", None)
                 a["sweep_output"] = safe_text(stdout, limit=2000)
-                stop(EXIT_RUN, f"the {arm} sweep exited {rc} without a run id; see sweep_output")
+                if rc != 0:
+                    # lab refuses before claiming a run id, and a failed submit rents nothing
+                    # (Task 6a): a non-zero exit that names no run is safe to retry.
+                    a.pop("submitting_at", None)
+                    stop(EXIT_RUN, (f"the {arm} sweep exited {rc} without a run id (nothing was "
+                                    "created); see sweep_output, then re-run to retry"))
+                    return EXIT_RUN
+                # Exit 0 means lab created a run; we just could not read which. Never retry.
+                stop(EXIT_RUN, _adopt_msg(arm, f"the {arm} sweep exited 0 but its output named "
+                                               "no run id we could read"))
                 return EXIT_RUN
             a.update(run_id=run_id, submitted_at=iso(now()))
+            a.pop("submitting_at", None)
             save()
         run_id = a["run_id"]
         rc, stdout = runner([*LAB, "wait", run_id, "--timeout", opts.wait_timeout])
@@ -1244,6 +1397,8 @@ def run_pair(
             a["snapshot"] = snapshot_run(src, out / arm)
         else:
             a["snapshot"] = {"from": str(src), "missing": ["run directory"]}
+        spent, spent_src = conservative_spend(arm_files(arm, run_id), opts.budget)
+        a.update(spent_usd=spent, spent_source=spent_src)
         save()
         return None
 
@@ -1252,53 +1407,56 @@ def run_pair(
         opts.workload, budget=opts.budget, max_machines=opts.max_machines, optimize=True))
     if code is not None:
         return code, rec
-    opt_id = rec["optimised"]["run_id"]
-    opt_dir = out / "optimised" if (out / "optimised" / "manifest.json").is_file() else (
-        opts.runs_dir / opt_id)
-    opt_files = load_run(opt_dir)
-    opt_spent = _num(_dict(_dict(opt_files.manifest).get("fleet")).get("spent_usd"))
-    if opt_spent is None:
-        opt_spent = opts.budget  # unreadable: count the whole budget, never zero
-        rec["optimised"]["spent_note"] = "spend unreadable; counted as the full budget"
-    rec["optimised"]["spent_usd"] = opt_spent
+    opt_id = str(rec["optimised"]["run_id"])
+    opt_spent = float(rec["optimised"]["spent_usd"])
 
-    # -- the baseline rule, taken once, right after the optimised run
-    if "baseline_rule" not in rec and not rec["baseline"].get("run_id"):
-        why = money_refusal(spent_so_far=opts.spent_so_far, budget=opts.budget,
-                            cap=opts.money_cap, committed=opt_spent)
-        if why:
-            return stop(EXIT_MONEY, f"refused before the baseline run: {why}")
-        t_opt_s, t_src = run_wall_s(opt_files)
-        if t_opt_s is None or t_opt_s <= 0:
-            return stop(EXIT_RUN, f"cannot size the baseline: optimised run wall-clock {t_src}")
+    def take_rule() -> Prepared:
+        """The baseline rule, taken now: right before the submit, after both gates."""
+        history = rec.setdefault("baseline_rule_history", [])
+        n = len(history) + 1
+        why = "first take" if n == 1 else (
+            "re-take: the baseline had not been submitted when the pair resumed")
+        opt_files = arm_files("optimised", opt_id)
+        t = t_opt_of(opt_files)
+        if t["t_opt_s"] is None:
+            msg = f"cannot size the baseline: the optimised run's T_opt is {t['t_opt_source']}"
+            history.append({"take": n, "at": iso(now()), "why": why, "failed": msg})
+            return EXIT_RUN, msg
         disk = opts.disk_gb or _int(_dict(opt_files.spec).get("disk_gb")) or DEFAULT_DISK_GB
         try:
             offers = vast.search(gpu_names=None, disk_gb=disk, min_cuda=opts.min_cuda)
-        except Exception as e:  # noqa: BLE001
-            return stop(EXIT_RUN, (f"offer search failed ({safe_text(e)}); re-run to retry — "
-                                   "the rule is taken when a search succeeds"))
-        try:
-            plan = baseline_rule(offers, budget_usd=opts.budget, t_opt_hours=t_opt_s / 3600.0,
+            plan = baseline_rule(offers, budget_usd=opts.budget,
+                                 t_opt_hours=t["t_opt_s"] / 3600.0,
                                  cap=min(opts.baseline_cap, opts.max_machines))
-        except ValueError as e:
-            return stop(EXIT_RUN, f"cannot size the baseline: {e}")
-        rec["baseline_rule"] = {
-            **plan.as_dict(), "t_opt_s": t_opt_s, "t_opt_source": t_src,
-            "searched_at": iso(now()), "disk_gb": disk, "min_cuda": opts.min_cuda,
+        except Exception as e:  # noqa: BLE001 — a failed search or no usable offer
+            msg = (f"cannot size the baseline ({safe_text(e)}); re-run to retry — the rule is "
+                   "taken again right before the submit")
+            history.append({"take": n, "at": iso(now()), "why": why, "failed": msg})
+            return EXIT_RUN, msg
+        take = {
+            **plan.as_dict(), **t, "take": n, "why": why, "searched_at": iso(now()),
+            "disk_gb": disk, "min_cuda": opts.min_cuda,
             "offer_filters": "VastFleet.search: num_gpus=1, reliability>=0.95, rentable, "
                              f"disk>={disk} GB, inet_down<=0.02 $/GB, cuda>={opts.min_cuda}",
         }
+        history.append(take)
+        rec["baseline_rule"] = take
+        rec["baseline"]["rule_take"] = n
         save()
-        say(f"baseline: {plan.machines} x {plan.gpu_name} at ${plan.dph_cheapest:.4f}/h "
-            f"(raw {plan.machines_raw}, T_opt {t_opt_s / 60:.1f} min)")
-    rule = _dict(rec.get("baseline_rule"))
+        say(f"baseline (take {n}): {plan.machines} x {plan.gpu_name} at "
+            f"${plan.dph_cheapest:.4f}/h (raw {plan.machines_raw}"
+            f"{', capped' if plan.capped else ''}; T_opt {t['t_opt_s'] / 60:.1f} min from "
+            f"{t['t_opt_source']})")
+        return sweep_cmd(opts.workload, budget=opts.budget, max_machines=opts.max_machines,
+                         optimize=False, accelerators=plan.gpu_name.replace(" ", "_"),
+                         machines=plan.machines)
 
     # -- baseline arm
-    code = run_arm("baseline", opt_spent, lambda: sweep_cmd(
-        opts.workload, budget=opts.budget, max_machines=opts.max_machines, optimize=False,
-        accelerators=str(rule["gpu_name"]).replace(" ", "_"), machines=int(rule["machines"])))
+    code = run_arm("baseline", opt_spent, take_rule)
     if code is not None:
         return code, rec
+    rec["total_spent_usd"] = opt_spent + float(rec["baseline"]["spent_usd"])
+    save()
 
     rep = survivors_ok()
     if not rep.ok:
@@ -1315,30 +1473,58 @@ def _ratio(a: float | None, b: float | None) -> float | None:
     return a / b if a is not None and b else None
 
 
+def _vfrac(s: dict[str, Any]) -> float | None:
+    v, t = s.get("tasks_verified"), s.get("tasks_total")
+    return v / t if isinstance(v, int) and isinstance(t, int) and t > 0 else None
+
+
 def compare(opt: dict[str, Any] | None, base: dict[str, Any] | None) -> dict[str, Any]:
-    """Baseline over optimised for time and $/Gmodmult (> 1 = the optimiser did better);
-    optimised over baseline for throughput (> 1 = the optimiser did better)."""
+    """One pair's verdict and ratios. Time, $/Gmodmult and spend are baseline / optimised;
+    throughput and verified fraction are optimised / baseline; every ratio > 1 means the
+    optimiser did better (for spend: spent less).
+
+    ``winner`` and ``outcome``: both arms complete → the faster by time to the last verified
+    task; exactly one complete → that arm; neither → the larger verified fraction."""
+    empty: dict[str, Any] = {k: None for k in RATIO_KEYS}
     if opt is None or base is None:
-        return {"time_ratio": None, "usd_per_gmodmult_ratio": None, "throughput_ratio": None,
-                "spend_ratio": None, "time_note": "an arm is missing"}
-    note = ""
+        return {**empty, "winner": None, "outcome": "an arm is missing", "time_note": ""}
+    v_opt, v_base = _vfrac(opt), _vfrac(base)
+    vf_ratio = _ratio(v_opt, v_base)
+    frac = (f"optimised {opt['tasks_verified']}/{opt['tasks_total']}, baseline "
+            f"{base['tasks_verified']}/{base['tasks_total']} verified")
     time_ratio = None
+    note = ""
+
+    def by(r: float | None) -> str | None:
+        return None if r is None else "optimised" if r > 1 else "baseline" if r < 1 else "tie"
+
     if opt["complete"] and base["complete"]:
         time_ratio = _ratio(base["t_last_verified_s"], opt["t_last_verified_s"])
+        winner = by(time_ratio)
+        outcome = (f"both complete; time ratio {_f(time_ratio)}" if time_ratio is not None
+                   else "both complete; time to the last verified task unreadable")
+    elif opt["complete"] != base["complete"]:
+        winner = "optimised" if opt["complete"] else "baseline"
+        outcome = f"only the {winner} arm verified every task ({frac})"
+        note = "incomplete: time to the last verified task is not comparable"
     else:
-        note = (f"incomplete (optimised {opt['tasks_verified']}/{opt['tasks_total']}, baseline "
-                f"{base['tasks_verified']}/{base['tasks_total']} verified): time to the last "
-                "verified task is not comparable; compare $/Gmodmult and throughput")
+        winner = by(vf_ratio)
+        outcome = f"neither complete ({frac}); verified-fraction ratio {_f(vf_ratio)}"
+        note = "incomplete: time to the last verified task is not comparable"
     return {
         "time_ratio": time_ratio,
         "usd_per_gmodmult_ratio": _ratio(base["usd_per_gmodmult"], opt["usd_per_gmodmult"]),
         "throughput_ratio": _ratio(opt["avg_gmodmults_per_s"], base["avg_gmodmults_per_s"]),
         "spend_ratio": _ratio(base["spent_usd"], opt["spent_usd"]),
+        "verified_fraction_ratio": vf_ratio,
+        "winner": winner,
+        "outcome": outcome,
         "time_note": note,
     }
 
 
-RATIO_KEYS = ("time_ratio", "usd_per_gmodmult_ratio", "throughput_ratio", "spend_ratio")
+RATIO_KEYS = ("time_ratio", "usd_per_gmodmult_ratio", "throughput_ratio", "spend_ratio",
+              "verified_fraction_ratio")
 
 
 def _spread(values: list[float | None]) -> dict[str, Any]:
@@ -1363,7 +1549,11 @@ def build_report(eval_dir: Path, *, runs_dir: Path = DEFAULT_RUNS_DIR,
         budget = _num(rec.get("budget_usd"))
         entry: dict[str, Any] = {"name": pdir.name, "budget_usd": budget,
                                  "status": rec.get("status"), "workload": rec.get("workload"),
-                                 "baseline_rule": rec.get("baseline_rule"), "missing": []}
+                                 "baseline_rule": rec.get("baseline_rule"),
+                                 "baseline_rule_takes": len(rec.get("baseline_rule_history")
+                                                            or ([1] if rec.get("baseline_rule")
+                                                                else [])),
+                                 "missing": []}
         for arm in ARMS:
             run_id = _dict(rec.get(arm)).get("run_id")
             if (pdir / arm / "manifest.json").is_file():
@@ -1384,6 +1574,7 @@ def build_report(eval_dir: Path, *, runs_dir: Path = DEFAULT_RUNS_DIR,
         entry["comparison"] = compare(entry["optimised"], entry["baseline"])
         pairs.append(entry)
     spread = {k: _spread([p["comparison"][k] for p in pairs]) for k in RATIO_KEYS}
+    winners = dict(Counter(str(p["comparison"]["winner"]) for p in pairs))
     by_model: dict[str, dict[str, dict[str, Any]]] = {}
     for p in pairs:
         for arm in ARMS:
@@ -1408,7 +1599,7 @@ def build_report(eval_dir: Path, *, runs_dir: Path = DEFAULT_RUNS_DIR,
             agg["usd_per_gmodmult"] = (agg["usd"] / agg["gmodmult_verified"]
                                        if agg["gmodmult_verified"] else None)
     return {"generated_at": iso(datetime.now(UTC)), "eval_dir": str(eval_dir), "pairs": pairs,
-            "spread": spread, "by_model": by_model}
+            "spread": spread, "winners": winners, "by_model": by_model}
 
 
 def _f(x: Any, nd: int = 2) -> str:
@@ -1430,6 +1621,26 @@ def _m(seconds: float | None) -> str:
     return _f(seconds / 60.0, 1) if seconds is not None else "–"
 
 
+def _rule_text(r: dict[str, Any], takes: int) -> str:
+    """The baseline rule as the reader needs it: N x model at $/h, the raw N and whether the cap
+    bound, the model's supply against N, T_opt and its source, and how many takes there were."""
+    if not r:
+        return "–"
+    n, raw, offers = _int(r.get("machines")), _int(r.get("machines_raw")), _int(r.get(
+        "offers_of_model"))
+    parts = [f"{n} x {r.get('gpu_name')} @ ${_f(_num(r.get('dph_cheapest')), 4)}/h",
+             f"raw {_f(raw)}" + (", capped" if r.get("capped") else "")]
+    if offers is not None:
+        parts.append(f"{offers} offer(s) of the model" + (
+            f" < N={n}" if n is not None and offers < n else ""))
+    src = str(r.get("t_opt_source") or "")
+    parts.append(f"T_opt {_m(_num(r.get('t_opt_s')))} min"
+                 + (" (wall-clock fallback)" if src.startswith("FALLBACK") else ""))
+    if takes > 1:
+        parts.append(f"{takes} takes (see baseline_rule_history)")
+    return "; ".join(parts)
+
+
 def _table(head: list[str], rows: list[list[str]]) -> list[str]:
     out = ["| " + " | ".join(head) + " |", "|" + "---|" * len(head)]
     out += ["| " + " | ".join(r) + " |" for r in rows]
@@ -1438,19 +1649,24 @@ def _table(head: list[str], rows: list[list[str]]) -> list[str]:
 
 def render_markdown(rep: dict[str, Any]) -> str:
     L: list[str] = [f"# Fleet evaluation summary (generated {rep['generated_at']})", "",
-                    "Ratios: time and $/Gmodmult are baseline / optimised, throughput is "
-                    "optimised / baseline; > 1 means the optimiser did better.", ""]
+                    "Ratios: time, $/Gmodmult and spend are baseline / optimised; throughput "
+                    "and verified fraction are optimised / baseline. Every ratio > 1 means the "
+                    "optimiser did better (for spend: it spent less). $/Gmodmult = spend / "
+                    "(verified modmults / 10^9); $/10^12 = $/Gmodmult x 1000.", ""]
     runs = [(p, arm, p[arm]) for p in rep["pairs"] for arm in ARMS if p[arm] is not None]
 
     L += ["## Per run", ""]
     L += _table(
         ["pair", "arm", "run", "status", "GPU models (machines)", "verified/total",
-         "t last verified (min)", "wall (min)", "spent $", "$/Gmodmult", "$/10^12",
+         "t last verified (min)", "wall (min)", "spent $ (manifest / state)", "$/Gmodmult",
+         "$/10^12",
          "avg Gmodmult/s", "dead launches", "answers checked", "teardown"],
         [[p["name"], arm, str(s["run_id"]), _f(s["status"]),
           ", ".join(f"{k} ({v['machines']})" for k, v in s["gpu_models"].items()) or "–",
           f"{_f(s['tasks_verified'])}/{_f(s['tasks_total'])}", _m(s["t_last_verified_s"]),
-          _m(s["wall_s"]), _f(s["spent_usd"], 3), _f(s["usd_per_gmodmult"], 6),
+          _m(s["wall_s"]),
+          f"{_f(s['spent_usd'], 3)} ({_f(s['spent_manifest_usd'], 3)} / "
+          f"{_f(s['spent_state_usd'], 3)})", _f(s["usd_per_gmodmult"], 6),
           _t(s["usd_per_gmodmult"]), _f(s["avg_gmodmults_per_s"], 2),
           f"{s['dead_launches']['count']} (${s['dead_launches']['usd']:.3f})",
           _f(s["answers"]["all_checked"]), _f(s["teardown_status"])]
@@ -1459,14 +1675,18 @@ def render_markdown(rep: dict[str, Any]) -> str:
     L += ["", "## Pairs", ""]
     rows = []
     for p in rep["pairs"]:
-        c, r = p["comparison"], _dict(p["baseline_rule"])
-        rule = (f"{r.get('machines')} x {r.get('gpu_name')} @ ${_f(_num(r.get('dph_cheapest')), 4)}"
-                f"/h, T_opt {_m(_num(r.get('t_opt_s')))} min" if r else "–")
-        rows.append([p["name"], _f(c["time_ratio"]), _f(c["usd_per_gmodmult_ratio"]),
-                     _f(c["throughput_ratio"]), _f(c["spend_ratio"]), rule,
-                     c["time_note"] or "", "; ".join(p["missing"]) or ""])
-    L += _table(["pair", "time ratio", "$/Gmodmult ratio", "throughput ratio", "spend ratio",
-                 "baseline rule", "note", "missing"], rows)
+        c = p["comparison"]
+        rows.append([p["name"], _f(c["winner"]), c["outcome"], _f(c["time_ratio"]),
+                     _f(c["usd_per_gmodmult_ratio"]), _f(c["throughput_ratio"]),
+                     _f(c["spend_ratio"]), _f(c["verified_fraction_ratio"]),
+                     _rule_text(_dict(p["baseline_rule"]), p["baseline_rule_takes"]),
+                     "; ".join(p["missing"]) or ""])
+    L += _table(["pair", "winner", "outcome", "time ratio", "$/Gmodmult ratio",
+                 "throughput ratio", "spend ratio", "verified-fraction ratio", "baseline rule",
+                 "missing"], rows)
+    if rep.get("winners"):
+        L += ["", "Winners across pairs: " + ", ".join(
+            f"{k} {v}" for k, v in sorted(rep["winners"].items())) + "."]
 
     L += ["", "## Spread across pairs", ""]
     L += _table(["metric", "per pair", "n", "min", "median", "max"],
@@ -1612,9 +1832,10 @@ def _cmd_summarize(ns: argparse.Namespace) -> int:
 def _cmd_size(ns: argparse.Namespace) -> int:
     try:
         out = size_workload(
-            budget=ns.budget, usd_per_gmodmult=ns.usd_per_gmodmult, rate_mid=ns.rate_mid,
-            frac=ns.frac, task_s=ns.task_min * 60.0, batch=ns.batch, timeout=ns.timeout,
-            boot_s=ns.boot_min * 60.0, machines_eff=ns.machines_eff, rate_avg=ns.rate_avg)
+            budget=ns.budget, usd_per_gmodmult=ns.usd_per_gmodmult,
+            rate_mid_gps=ns.rate_mid_gps, frac=ns.frac, task_s=ns.task_min * 60.0,
+            batch=ns.batch, timeout=ns.timeout, boot_s=ns.boot_min * 60.0,
+            machines_eff=ns.machines_eff, rate_avg_gps=ns.rate_avg_gps)
     except ValueError as e:
         say(str(e))
         return EXIT_USAGE
@@ -1630,7 +1851,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     p = sub.add_parser("pair", help="PAID: one optimised run, then its sized baseline")
     p.add_argument("--budget", type=float, required=True, help="B in USD, per run")
     p.add_argument("--tasks", required=True,
-                   help="workload, e.g. 'seeds=0-139;work=137438953472;batch=65536;timeout=60m'")
+                   help="workload, e.g. 'seeds=0-139;work=137438953472;batch=65536;timeout=120m'")
     p.add_argument("--out", required=True, help="pair dir, e.g. research/18-vast-fleet/eval/pair-1")
     p.add_argument("--spent-so-far", type=float, required=True,
                    help="the money ledger's total spend so far, USD")
@@ -1673,11 +1894,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     m.add_argument("--bin-min", type=float, default=5.0)
     m.set_defaults(func=_cmd_summarize)
 
-    z = sub.add_parser("size", help="the protocol's workload sizing formula (pure arithmetic)")
+    z = sub.add_parser("size", help="the protocol's workload sizing formula (pure arithmetic); "
+                       "every input in summarize's units: Gmodmult/s and $ per Gmodmult")
     z.add_argument("--usd-per-gmodmult", type=float, required=True,
-                   help="all-in $ per 10^9 modmults of an optimise run (Task 9's)")
-    z.add_argument("--rate-mid", type=float, required=True,
-                   help="end-to-end modmults/s of one task on a mid card (RTX 3090 class)")
+                   help="all-in $ per 10^9 modmults of an optimise run (summarize's "
+                        "usd_per_gmodmult)")
+    z.add_argument("--rate-mid-gmodmults-per-s", dest="rate_mid_gps", type=float, required=True,
+                   help="end-to-end Gmodmult/s of one task on a mid card (summarize's "
+                        "gpu_models[<RTX 3090 class>].median_task_gmodmults_per_s)")
     z.add_argument("--budget", type=float, default=8.0)
     z.add_argument("--frac", type=float, default=0.60)
     z.add_argument("--task-min", type=float, default=5.0)
@@ -1685,7 +1909,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     z.add_argument("--timeout", default="120m")
     z.add_argument("--boot-min", type=float, default=10.0)
     z.add_argument("--machines-eff", type=float, default=15.0)
-    z.add_argument("--rate-avg", type=float, default=None)
+    z.add_argument("--rate-avg-gmodmults-per-s", dest="rate_avg_gps", type=float, default=None,
+                   help="per-machine Gmodmult/s across the fleet (summarize's "
+                        "task_rate_mean_gmodmults_per_s); default: --rate-mid-gmodmults-per-s")
     z.set_defaults(func=_cmd_size)
 
     ns = ap.parse_args(argv)

@@ -28,9 +28,12 @@ by hourly price, which is what the lab does today. Both runs get the same tasks 
 
 The baseline's terms:
 
-- `T_opt` is the paired optimised run's **wall-clock**, from the manifest's `started_at` (else
-  `created_at`) to its `ended_at`. If those times are unreadable, `T_opt` falls back to the
-  first rental to the last machine end in `fleet_state.json`; `pair.json` names the source used.
+- `T_opt` is the paired optimised run's **time to its last verified task** (the same measure the
+  comparison uses; see [Measurements](#measurements)). Its wall-clock (manifest `started_at`, else
+  `created_at`, to `ended_at`) is recorded beside it. `T_opt` falls back to the wall-clock only
+  when no task was verified, and `pair.json`'s `t_opt_source` then says `FALLBACK wall-clock`. If
+  the optimised run was incomplete, `t_opt_note` says so: `T_opt` is then the time to its last
+  verified task, not to the end of the work.
 - `dph_cheapest` is that model's cheapest offer, as `dph_total` (compute plus storage for the
   requested disk).
 - The filters are those of `VastFleet.search`, which are also the fleet's own:
@@ -45,8 +48,9 @@ The baseline's terms:
 - The cap is `min(20, --max-machines)`, which is 20 in this protocol.
 
 **What the cap does in practice.** With B = $8 and `T_opt` near 0.75 h, `floor(8 /
-(dph x 0.75))` reaches 20 for any `dph` below about $0.53/h, so the cap binds for every plausible
-cheapest card. In practice the baseline is therefore **20 x the cheapest-per-hour card**. Both arms
+(dph x 0.75))` is at least 20 for any `dph` up to 8 / (20 x 0.75) = $0.53/h, so the cap binds for
+every plausible cheapest card (a shorter `T_opt` only raises the raw N). The report prints the
+rule as, for example, "20 x Tesla T4 @ $0.1160/h; raw 275, capped". In practice the baseline is therefore **20 x the cheapest-per-hour card**. Both arms
 then have the same machine ceiling and differ in how they choose machines: by hourly price
 (baseline) or by measured $ per modmult and time to finish (optimised). The binding cap also means
 the baseline does not spend B within `T_opt`. It spends `20 x dph` per hour until the work or the
@@ -71,28 +75,49 @@ step is `fleet_eval.py pair` and is recorded in `research/18-vast-fleet/eval/pai
    - The harness **never destroys anything**. A survivor is the run's own teardown problem; the
      remedy is the run's teardown, then a `lab reconcile` dry run, applied only to what is ours.
 3. **Optimised run.** `uv run lab sweep --embarrassingly-parallel --optimize --budget 8
-   --max-machines 20 <workload> --yes`. The run id is recorded at once. Then `uv run lab wait
-   <run_id> --timeout 8h`.
+   --max-machines 20 <workload> --yes`. The run id is read from the output whatever the exit code
+   and recorded at once. Then `uv run lab wait <run_id> --timeout 8h`.
 4. **Snapshot.** The run's record is copied into `pair-<n>/optimised/`:
    - copied: the manifest, `fleet_spec.json`, `fleet_state.json`, `fleet_decisions.jsonl`, and
      per task `metrics.jsonl`, `verification.json`, `gpu.json` and `effective_config.json`;
    - not copied: `result.json` (about 19 MB gzipped per task) and logs;
    - URL query strings are stripped.
-5. **Baseline rule.** The money check runs again, now counting the optimised run's recorded
-   `spent_usd` (the whole B if that is unreadable). One offer search is made; `N` and the model
-   are computed and recorded with the 12 cheapest models seen. The rule is taken once: a resumed
-   pair reuses the recorded rule.
-6. **Baseline run.** The survivor check runs again. Then `uv run lab sweep --embarrassingly-parallel
-   --budget 8 --accelerators <Model_Name> --machines N --max-machines 20 <same workload> --yes`,
-   `lab wait`, snapshot into `pair-<n>/baseline/`.
+
+   The run's spend is recorded as `optimised.spent_usd`, conservatively: the largest of the
+   manifest's `spent_usd` and `committed_usd` and the spend derived from `fleet_state.json`. It is
+   the whole B when none of them is readable, when the only evidence is a manifest $0 with no
+   `fleet_state.json` (`FleetRuntime.spent_usd` defaults to 0.0 and is written at submit), or when
+   only the state is readable and some of its machines have no price. `spent_source` names which.
+5. **Baseline gates.** The money check runs again, now counting the optimised run's
+   `spent_usd`. Then the survivor check runs again.
+6. **Baseline rule, then baseline run.** Only after both gates pass, and with nothing between it
+   and the submit, one offer search is made and `N` and the model are computed (with the 12
+   cheapest models seen). The rule is never older than the submit it sizes. Then `uv run lab sweep
+   --embarrassingly-parallel --budget 8 --accelerators <Model_Name> --machines N --max-machines 20
+   <same workload> --yes`, `lab wait`, a snapshot into `pair-<n>/baseline/`, and
+   `baseline.spent_usd` by the same rule as step 4. `pair.json` gets `total_spent_usd`, the sum of
+   the two.
+   - Every take of the rule is appended to `baseline_rule_history`, failed takes included, and
+     `baseline.rule_take` names the one the baseline ran with.
+   - A resumed pair whose baseline was never submitted takes the rule **again** (a stale rule
+     must not size a later launch). The history keeps the earlier takes, and the report shows the
+     number of takes, so a re-take cannot quietly pick a better market.
 7. **Final survivor check.** Exit 0 only when every evaluation run's rentals are gone.
 
 **Resume and failure rules:**
 
 - Re-running the same `pair` command resumes. A recorded run id is never resubmitted.
+- A resume must be the same pair. It refuses (exit 2, `pair.json` untouched) when `--budget`,
+  `--tasks` or `--max-machines` differs from the recorded value or, for `--max-machines`, from
+  the optimised run's own `fleet_spec.json`. An `--optimised-run-id`/`--baseline-run-id` that
+  differs from a recorded run id is refused the same way.
+- A sweep that exits 0 is taken to have created a run. If its output names no run id that can be
+  read, the pair stops (exit 5) with the submit still marked as begun. A sweep that exits non-zero
+  and names no run id created nothing (lab refuses before claiming an id), so it is safe to
+  re-run. A run id in the output is tracked whatever the exit code.
 - A submit that began but never recorded its id refuses to continue (exit 5) until the run is
-  adopted with `--optimised-run-id` or `--baseline-run-id`. Such a submit may have created a paid
-  run.
+  adopted with `--optimised-run-id` or `--baseline-run-id` (find it with `uv run lab list`). Such
+  a submit may have created a paid run.
 - `lab wait` exits 1 (gave up) or 2: stop (exit 5). The run stays bounded by its own budget.
 - `lab wait` exits 3 or 6 (teardown leaked or unknown): this is recorded, and the survivor check
   decides. The provider's listing is the authority.
@@ -124,36 +149,47 @@ The workload is the 2048-bit modmult fixture (`experiments/modmult`):
 A task is `batch = 65536` chains of `x` steps, so `work = 65536 x x` modmults. `work` must be a
 multiple of the batch, and the harness refuses anything else before paying for a boot.
 
+**Units.** One unit throughout, the one `summarize` prints: rates in **Gmodmult/s** (10^9
+modmults/s) and cost in **$ per Gmodmult**. `$ per 10^12` (the kernel race's unit) is $ per
+Gmodmult x 1000 and appears only as a second column in the report.
+
 **Sizing formula** (`fleet_eval.py size`, pure arithmetic):
 
-- `x = 2^round(log2(r_mid x t_task / batch))`. This is a power of two, so `work` is an exact
-  multiple of the batch.
-  - `r_mid`: one task's end-to-end modmults/s on a mid card (RTX 3090 class).
+- `x = 2^round(log2(r_mid x 10^9 x t_task / batch))`. This is a power of two, so `work` is an
+  exact multiple of the batch.
+  - `r_mid`: one task's end-to-end Gmodmult/s on a mid card (RTX 3090 class).
   - `t_task = 5 min`. The 2-10 min band keeps tasks short enough to spread over many machines.
-- `n = round(f x B / (c_eff x work))` tasks, seeds `0..n-1`.
+- `n = round(f x B / (c_eff x work / 10^9))` tasks, seeds `0..n-1`.
   - `f = 0.60`: the optimised run should need about 60 % of B.
-  - `c_eff`: the **all-in** $ per modmult of an optimise run, i.e. `spent_usd /
-    cycles_verified`. It includes billed boot, exploration, dead launches and the tail.
-- Check: `T_est = t_boot + n x work / (M_eff x r_avg)` must land in **30-60 min**.
+  - `c_eff`: the **all-in** $ per Gmodmult of an optimise run, i.e. `spent_usd /
+    (cycles_verified / 10^9)`. It includes billed boot, exploration, dead launches and the tail.
+- Check: `T_est = t_boot + n x work / (M_eff x r_avg x 10^9)` must land in **30-60 min**.
   - `M_eff = 15`, about 75 % of the 20-machine ceiling, which allows for ramp-up.
   - If `T_est > 60 min`, lower `f` until `T_est <= 55 min`. B is never raised.
   - If `T_est < 30 min`, raise `f` to at most 0.75. If it is still under 30 min, accept that and
     record it. Money outranks the time window.
-- Per-task timeout `120m`. It covers cards down to about 1/24 of an RTX 3090's rate (a task on a
-  T4 at 1.5e8/s takes about 15 min). A tighter timeout would make the baseline's result about our
-  timeout rather than its card.
+- Per-task timeout `120m`. A task takes about 5.1 min on an RTX 3090, so the timeout covers cards
+  down to 5.1 / 120, about 1/24 of its rate (a task on a T4 at 0.15 Gmodmult/s takes about
+  15 min). A tighter timeout would make the baseline's result about our timeout rather than its
+  card.
+- `size` **refuses** (exit 2) a rate outside 0.01-100 Gmodmult/s, a cost outside 10^-6 to 0.1 $ per
+  Gmodmult, a task that takes less than 2 or more than 10 min at `r_mid`, and a task count outside
+  20-2000. These bounds exist to catch a units slip (modmults/s where Gmodmult/s is meant, or $
+  per 10^12 where $ per Gmodmult is meant), which would otherwise size a run of one task or of
+  hundreds of thousands.
 
 **Provisional inputs**, from `research/18-vast-fleet/kernel-race.md` (CGBN, batch 65536,
 kernel-only rates, which are within 1 % of end-to-end):
 
 | input | provisional value | source |
 |---|---|---|
-| `r_mid` | 4.5e8 modmults/s | RTX 3090: 4.22e8 (1x box), 4.79e8 (2x box) |
-| `r_avg` | 6e8 modmults/s | a mix of 3090s (4.5e8) and 4090s (9.9e8) |
-| `c_eff` | **$0.25 per 10^12** | best per-card $/10^12: 3090 1x 0.137, 4090 0.173, 5090 0.180, T4 0.213 (billed $/h 0.208, 0.616, 0.776, 0.116); about 1.4x for billed boot (5-14 min per machine; 14 of 25 billed min on the T4 race box), exploration (at most 10 % of B by `explore_frac`), dead launches and the tail |
+| `r_mid` | 0.45 Gmodmult/s | RTX 3090: 0.422 (1x box), 0.479 (2x box) |
+| `r_avg` | 0.6 Gmodmult/s | a mix of 3090s (0.45) and 4090s (0.99) |
+| `c_eff` | **$0.00025 per Gmodmult** ($0.25 per 10^12) | best per-card $/10^12: 3090 1x 0.137, 4090 0.173, 5090 0.180, T4 0.213 (billed $/h 0.208, 0.616, 0.776, 0.116); about 1.4x for billed boot (5-14 min per machine; 14 of 25 billed min on the T4 race box), exploration (at most 10 % of B by `explore_frac`), dead launches and the tail |
 | `t_boot` | 10 min | the race boxes: 731-1562 s wall, boot included |
 
-The formula's output, `fleet_eval.py size --usd-per-gmodmult 0.00025 --rate-mid 4.5e8 --rate-avg 6e8`:
+The formula's output, `fleet_eval.py size --usd-per-gmodmult 0.00025
+--rate-mid-gmodmults-per-s 0.45 --rate-avg-gmodmults-per-s 0.6`:
 
 | | value |
 |---|---|
@@ -170,14 +206,18 @@ The formula's output, `fleet_eval.py size --usd-per-gmodmult 0.00025 --rate-mid 
 
 After Task 9, before pair 1:
 
-1. `uv run python scripts/fleet_eval.py summarize runs/<task-9 run id>`. Read these figures:
-   - `usd_per_gmodmult`, which gives `c_eff`;
-   - the RTX 3090-class `median_task_gmodmults_per_s` (or the closest mid card measured), which
-     gives `r_mid`;
-   - the mean per-task rate, which gives `r_avg`;
+1. `uv run python scripts/fleet_eval.py summarize runs/<task-9 run id>`. Read these figures,
+   all already in the units `size` takes:
+   - `usd_per_gmodmult` ($ per Gmodmult), which gives `c_eff`;
+   - `gpu_models["RTX 3090"].median_task_gmodmults_per_s` (Gmodmult/s; or the closest mid card
+     measured), which gives `r_mid`;
+   - `task_rate_mean_gmodmults_per_s` (Gmodmult/s, the mean end-to-end rate over every verified
+     task, i.e. per machine), which gives `r_avg`;
    - `optimiser.median_boot_s`, which gives `t_boot`.
-2. `uv run python scripts/fleet_eval.py size --usd-per-gmodmult <c_eff> --rate-mid <r_mid>
-   --rate-avg <r_avg> --boot-min <t_boot/60>`, then apply the time check above.
+2. `uv run python scripts/fleet_eval.py size --usd-per-gmodmult <c_eff>
+   --rate-mid-gmodmults-per-s <r_mid> --rate-avg-gmodmults-per-s <r_avg> --boot-min
+   <t_boot/60>`, then apply the time check above. Copy the figures as printed: `size` refuses
+   values in other units.
 3. Write the output's `tasks` string here, with the inputs used, and commit it.
 
 **Final workload:** _(set after Task 9)_
@@ -186,8 +226,9 @@ After Task 9, before pair 1:
 
 - At most **6 runs x $8 = $48**, the plan's Task 11 cap. Each run's budget is its own hard cap.
 - The harness refuses a run unless `ledger total + (this pair's optimised spend) + $8 <= $100`.
-- Between pairs, add each run's spend to the money ledger (both runs' `spent_usd` are in
-  `pair.json`) before passing `--spent-so-far` for the next pair.
+- Between pairs, add the pair's spend to the money ledger (`optimised.spent_usd`,
+  `baseline.spent_usd` and their sum `total_spent_usd` are in `pair.json`, each by the
+  conservative rule of step 4) before passing `--spent-so-far` for the next pair.
 - Resuming a pair after the ledger already counts its optimised run double-counts that run. That
   is conservative, and the $24 reserve absorbs it.
 - `spent_usd` is the lab's figure: billed $/h x rental time. It does **not** include:
@@ -205,10 +246,13 @@ These are computed by `fleet_eval.py report` from the snapshots alone; it never 
   attempts, minus the run's start. Comparable between arms only when both verified every task.
   Otherwise the pair's time ratio is left empty, with the reason.
 - **Wall-clock.** From the run's start to its end, teardown included.
-- **Dollars spent.** `manifest.fleet.spent_usd`. A state-derived figure (each machine's billed or
-  offer $/h x rented time) is shown next to it.
-- **Achieved $ per Gmodmult.** Spend / verified modmults x 1e9; $/10^12 is shown too, the unit of
-  the kernel race. This is comparable even when a run is incomplete.
+- **Dollars spent.** The larger of `manifest.fleet.spent_usd` and the state-derived figure (each
+  machine's billed or offer $/h x rented time, the loop's own formula). Both are shown next to it
+  as "headline (manifest / state)", and a difference over max($0.01, 2 %) is listed as a problem:
+  for a finished run they should agree, so a gap means a stale or defaulted manifest.
+- **Achieved $ per Gmodmult.** Spend / (verified modmults / 10^9); $/10^12 (= $ per Gmodmult x
+  1000) is shown too, the unit of the kernel race. This is comparable even when a run is
+  incomplete.
 - **Modmults/s over time.** In 5-min bins, each verified task's modmults are spread evenly over its
   accepted attempt. Each bin is shown with the machines live, $/h live, and the rents, releases
   and destroys from the decision log in that bin. Also the average: verified modmults / time to
@@ -236,21 +280,38 @@ These are computed by `fleet_eval.py report` from the snapshots alone; it never 
     last verified task.
   - *Projected vs actual spend:* keys matching `projected_total`, compared with the run's spend.
 
-Per pair:
+Per pair, an **outcome** with a winner, decided in this order:
+
+- both arms verified every task: the faster by time to the last verified task (`time_ratio`);
+- exactly one arm verified every task: that arm wins, whatever its ratios;
+- neither did: the larger verified fraction (`verified_fraction_ratio`).
+
+And the ratios:
 
 - `time_ratio` = baseline / optimised time to the last verified task (only if both are complete);
-- `usd_per_gmodmult_ratio` = baseline / optimised;
-- `throughput_ratio` = optimised / baseline average modmults/s;
-- `spend_ratio` = baseline / optimised.
+- `usd_per_gmodmult_ratio` = baseline / optimised $ per Gmodmult;
+- `throughput_ratio` = optimised / baseline average Gmodmult/s;
+- `spend_ratio` = baseline / optimised spend;
+- `verified_fraction_ratio` = optimised / baseline fraction of tasks verified.
 
 For every ratio, > 1 means the optimiser did better (for spend, that it spent less). Across pairs,
-every ratio is reported per pair with its n, min, median and max. **No mean alone:** one pair
-mostly measures the market's luck.
+every ratio is reported per pair with its n, min, median and max, and the winners are counted.
+**No mean alone:** one pair mostly measures the market's luck.
 
 ## Known biases and limits (stated before the data)
 
 - **Order.** The optimised run always goes first, so the baseline meets a market 1-2 h later. It
   is the same order in every pair, so this is a bias and not noise. Its direction is unknown.
+- **Dead-host memory carries over (order effect, known direction).** `DeadHostMemo` is
+  home-wide, not per run (`dead_host_memo.json`, 6 h TTL, a host is dead after 2 strikes), and
+  `VastFleet.search` takes it. If the fleet consults it, hosts that failed to boot in the
+  optimised run are skipped by the baseline that follows, and by later pairs within 6 h. That
+  favours the baseline (and later pairs) on dead launches, and it is the same in every pair.
+  Dead launches are reported per arm and per pair, so the effect is visible but not removed. The
+  harness's own rule search does not pass the memo, so the rule sees the whole filtered market.
+- **`T_opt` from an incomplete optimised run.** The time to its last verified task is then shorter
+  than the time to finish the work, which raises the raw N. With the cap binding this rarely
+  changes N, and `t_opt_note` records it.
 - **Supply.** The baseline model's offer count is recorded (`offers_of_model`). If fewer than N are
   on offer, the fixed fleet gets fewer machines than the rule asked for; this is reported, not
   corrected.
