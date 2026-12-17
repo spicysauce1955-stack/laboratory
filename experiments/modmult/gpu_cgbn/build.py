@@ -16,6 +16,9 @@
 * **Cache:** ``<cache>/cgbn/chain-<key>-sm_<cc>.cubin`` where ``<key>`` hashes the kernel source,
   every vendored CGBN header, the nvcc version and the flags. ``<cache>`` is ``$MODMULT_CACHE_DIR``
   or ``~/.cache/lab-modmult`` (shared with the gpu-own autotune cache).
+* **A failed fetch is remembered** in ``<nvcc home>/cuda_nvcc-<version>.fetch-failed`` (time +
+  reason) for ``FETCH_RETRY_AFTER_S``: on a box whose network cannot deliver 81 MB, every later
+  task falls straight back to gpu-own instead of retrying the download. Delete the file to retry.
 
 Standard library only.
 """
@@ -23,6 +26,7 @@ Standard library only.
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -49,6 +53,9 @@ NVCC_REDIST = {
     "cuda_nvcc-linux-x86_64-12.9.86-archive.tar.xz",
     "sha256": "7a1a5b652e5ef85c82b721d10672fc9a2dbaab44e9bd3c65a69517bf53998c35",
 }
+
+
+FETCH_RETRY_AFTER_S = 6 * 3600  # how long a failed nvcc fetch keeps later tasks from retrying
 
 
 class BuildError(RuntimeError):
@@ -114,22 +121,59 @@ def _candidates() -> list[tuple[Path, str]]:
     return out
 
 
+def fetch_failed_marker() -> Path:
+    return nvcc_home() / f"cuda_nvcc-{NVCC_REDIST['version']}.fetch-failed"
+
+
+def _recent_fetch_failure() -> str | None:
+    """Why an earlier fetch on this box failed, if it did within ``FETCH_RETRY_AFTER_S``."""
+    marker = fetch_failed_marker()
+    try:
+        rec = json.loads(marker.read_text())
+        age = time.time() - float(rec["t"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    if not 0 <= age < FETCH_RETRY_AFTER_S:
+        return None
+    return f"{age / 60:.0f} min ago: {rec.get('reason', '?')}"
+
+
 def fetch_nvcc() -> Path:
-    """Download + verify + unpack NVIDIA's pinned redistributable nvcc; return its bin/nvcc."""
+    """Download + verify + unpack NVIDIA's pinned redistributable nvcc; return its bin/nvcc.
+
+    Any failure (network, truncated read, hash, unpack) raises ``BuildError`` and is recorded in
+    ``fetch_failed_marker()``, so later tasks on this box skip the download for a while."""
     dest = nvcc_home() / f"cuda_nvcc-{NVCC_REDIST['version']}"
     nvcc = dest / "bin" / "nvcc"
     if nvcc.exists():
         return nvcc
+    earlier = _recent_fetch_failure()
+    if earlier:
+        raise BuildError(f"nvcc fetch failed on this box {earlier}; not retrying "
+                         f"(delete {fetch_failed_marker()} to retry)")
+    try:
+        _download_nvcc(dest, nvcc)
+    except Exception as e:  # noqa: BLE001 - every failure is remembered, then reported
+        reason = f"{type(e).__name__}: {e}"[:300]
+        try:
+            fetch_failed_marker().write_text(json.dumps({"t": time.time(), "reason": reason}))
+        except OSError:
+            pass
+        if isinstance(e, BuildError):
+            raise
+        raise BuildError(f"could not fetch nvcc ({reason})") from e
+    fetch_failed_marker().unlink(missing_ok=True)
+    return nvcc
+
+
+def _download_nvcc(dest: Path, nvcc: Path) -> None:
     dest.parent.mkdir(parents=True, exist_ok=True)
     t0 = time.monotonic()
     with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
         archive = Path(tmp) / "cuda_nvcc.tar.xz"
-        try:
-            with urllib.request.urlopen(NVCC_REDIST["url"], timeout=120) as resp, \
-                    archive.open("wb") as f:
-                shutil.copyfileobj(resp, f, 1 << 20)
-        except OSError as e:
-            raise BuildError(f"could not download nvcc ({e})") from e
+        with urllib.request.urlopen(NVCC_REDIST["url"], timeout=120) as resp, \
+                archive.open("wb") as f:
+            shutil.copyfileobj(resp, f, 1 << 20)
         digest = hashlib.sha256(archive.read_bytes()).hexdigest()
         if digest != NVCC_REDIST["sha256"]:
             raise BuildError(f"nvcc archive sha256 mismatch: {digest}")
@@ -143,7 +187,6 @@ def fetch_nvcc() -> Path:
             if not nvcc.exists():  # a concurrent fetch may have won the rename
                 raise
     _log(f"fetched nvcc {NVCC_REDIST['version']} in {time.monotonic() - t0:.1f}s -> {dest}")
-    return nvcc
 
 
 def find_nvcc(cc: str, fetch: bool | None = None) -> Nvcc:

@@ -20,10 +20,10 @@ end-to-end rates are in each `race.json`.
 
 | card (cc, SMs) | batch | gpu-own | gpu-cgbn | CGBN lead | $/h billed | gpu-own $/10^12 | gpu-cgbn $/10^12 |
 |---|---|---|---|---|---|---|---|
-| Tesla T4 (sm_75, 40 SMs) | 65536 | **1.028** (1.000-1.079, 7.7 %) | **1.504** (1.476-1.533, 3.8 %) | gpu-cgbn +46.3 % | 0.1156 | 0.312 | 0.214 |
+| Tesla T4 (sm_75, 40 SMs) | 65536 | **1.028** (1.000-1.079, 7.7 %) | **1.504** (1.476-1.533, 3.8 %) | gpu-cgbn +46.3 % | 0.1156 | 0.312 | 0.213 |
 | Tesla T4 (sm_75, 40 SMs) | 4096 | **0.914** (0.914-0.915, 0.1 %) | **1.253** (1.252-1.254, 0.1 %) | gpu-cgbn +37.0 % | 0.1156 | 0.351 | 0.256 |
-| RTX 3090, 2x box (sm_86, 82 SMs) | 65536 | **3.399** (3.395-3.401, 0.2 %) | **4.786** (4.783-4.788, 0.1 %) | gpu-cgbn +40.8 % | 0.3140 (0.6281 for 2 GPUs) | 0.257 | 0.182 |
-| RTX 3090, 2x box (sm_86, 82 SMs) | 4096 | **2.831** (2.831-2.832, 0.0 %) | **3.724** (3.723-3.725, 0.1 %) | gpu-cgbn +31.6 % | 0.3140 (0.6281 for 2 GPUs) | 0.308 | 0.234 |
+| RTX 3090, 2x box (sm_86, 82 SMs) | 65536 | **3.399** (3.395-3.401, 0.2 %) | **4.786** (4.783-4.788, 0.1 %) | gpu-cgbn +40.8 % | 0.3141 (0.6281 for 2 GPUs) | 0.257 | 0.182 |
+| RTX 3090, 2x box (sm_86, 82 SMs) | 4096 | **2.831** (2.831-2.832, 0.0 %) | **3.724** (3.723-3.725, 0.1 %) | gpu-cgbn +31.6 % | 0.3141 (0.6281 for 2 GPUs) | 0.308 | 0.234 |
 | RTX 3090, 1x box (sm_86, 82 SMs) | 65536 | **3.014** (2.994-3.049, 1.8 %) | **4.220** (4.217-4.224, 0.2 %) | gpu-cgbn +40.0 % | 0.2081 | 0.192 | 0.137 |
 | RTX 3090, 1x box (sm_86, 82 SMs) | 4096 | **2.568** (2.553-2.593, 1.6 %) | **3.367** (3.347-3.378, 0.9 %) | gpu-cgbn +31.1 % | 0.2081 | 0.225 | 0.172 |
 | RTX 4090 (sm_89, 128 SMs) | 65536 | **7.401** (7.375-7.443, 0.9 %) | **9.915** (9.911-9.919, 0.1 %) | gpu-cgbn +34.0 % | 0.6163 | 0.231 | 0.173 |
@@ -32,7 +32,10 @@ end-to-end rates are in each `race.json`.
 | RTX 5090 (sm_120, 170 SMs) | 4096 | **8.056** (8.054-8.058, 0.0 %) | **8.647** (8.638-8.666, 0.3 %) | gpu-cgbn +7.3 % | 0.7763 | 0.268 | 0.249 |
 
 `$/10^12` = billed $/h / (mean kernel-only rate x 3600) x 10^12. Billed $/h is Vast's `dph_total`
-for the rental (compute + storage), read from the rental itself, not from the catalog.
+for the rental (compute + storage), read from the rental itself, not from the catalog. Both tables
+are the verbatim output of `python experiments/modmult/race_table.py
+research/18-vast-fleet/kernel-race/index.json`, which reads the committed raw files (see
+[Evidence files](#evidence-files)) and refuses any whose checks did not pass.
 
 The RTX 3090 was raced twice, on two hosts:
 
@@ -41,8 +44,9 @@ The RTX 3090 was raced twice, on two hosts:
 - **1x box.** A direct rental of a single card on another host. That card runs a 240 W power
   limit against 280 W on the 2x box; it is 12 % slower in absolute terms, with the same CGBN lead.
 
-Autotuned configs (threads per number x block). The autotune times every variant on the task's
-own data for ~1 s before each run:
+Autotuned configs (threads per number x block). The autotune ran once per kernel and batch, in
+that batch's calibration run, timing every variant on the task's own data for ~1 s. All three
+timed runs then read the winner from the tune cache (`tune_source` in each run):
 
 | card | batch | gpu-own | gpu-cgbn |
 |---|---|---|---|
@@ -77,7 +81,7 @@ own data for ~1 s before each run:
   its lead. Across cards, at batch 65536 with gpu-cgbn, the 1x 3090 is cheapest per work at
   $0.137 per 10^12. Next come the 4090 ($0.173), the 5090 ($0.180) and the 3090 bought as half
   of a 2x box ($0.182). The T4
-  is the cheapest card per hour ($0.116) and the dearest per work ($0.214). These are one day's
+  is the cheapest card per hour ($0.116) and the dearest per work ($0.213). These are one day's
   Vast prices for one host each, so treat the ranking as an observation, not a constant.
 
 ## Decision
@@ -160,9 +164,10 @@ tests check:
 - the `backend=gpu-cgbn` entrypoint end to end;
 - a compile for sm_75/86/89/120 without spills.
 
-Locally, without a GPU, 33 tests pass and the GPU tests skip. With an nvcc present, the four
-compile tests also run, for 37. `auto`'s resolution order is tested with the device and the build
-mocked. In the race itself:
+Locally, without a GPU, 50 tests pass and the GPU tests skip. With an nvcc present, the four
+compile tests also run, for 54. These counts are as of fix round 1. `auto`'s resolution order is
+tested with the device and the build mocked, and so is its fallback to gpu-own on any CGBN build
+or load failure. In the race itself:
 
 - 12 timed runs per card, every one passing the self-check and `verify.check`;
 - calibration digests identical between the two kernels at both batches.
@@ -191,6 +196,15 @@ resolved to gpu-cgbn and its `gpu.json` names nvcc.
   - the bundle and results via R2 pre-signed URLs;
   - the box ends its own rental through the per-instance API;
   - a destroy by id in a `finally`, verified against the listing.
+
+  The races here ran an earlier version of the harness. That version ended the rental only after
+  the payload finished, and relied on the client to destroy a box that hung. Since fix round 1,
+  the box bounds itself:
+  - a `setsid` watchdog, started before the re-run guard, ends the rental `--hard-cap` + 10 min
+    after the onstart starts;
+  - every payload step runs under `timeout`;
+  - a re-run of the onstart (a restarted container) ends the rental at once;
+  - `direct.json` records `git_head` and `bundle_sha256`.
 - **RTX 3090.** The 3090 run needed three `lab submit`s.
   - Two launches (`20261217-154533-7c6d8a`, `20261217-155950-3cb2b7`) hit the 480 s provision
     timeout while machine 158530 pulled SkyPilot's image for the first time.
@@ -203,6 +217,36 @@ resolved to gpu-cgbn and its `gpu.json` names nvcc.
   The 1x card was added as a direct rental to get a true single-card price. The first host
   (machine 158248) could not start the container, failing with `failed to inject CDI devices`.
   It was destroyed after 194 s, and the harness now gives up on a host after two daemon errors.
+
+- **Batch 4096 ran 20 s per run, not 60 s.** The brief fixed 3 x 60 s at batch 65536 and asked
+  for one smaller batch as well; `race.py` defaults `small_seconds=20` to keep each box's race
+  under ~10 minutes. The 4096 rows are therefore 3 x 20 s per kernel. Their spreads are at most
+  1.6 %, so the shorter window did not make them noisier than the 60 s rows.
+
+## Evidence files
+
+All in `research/18-vast-fleet/kernel-race/`. `index.json` maps each row to its file, its billed
+$/h and where that came from, and the code that ran.
+
+| card | race | rental record | on-box tests |
+|---|---|---|---|
+| Tesla T4 | `t4-rental-66443866.race.json` | `t4-rental-66443866.direct.json` | `t4-rental-66443866.pytest.txt` |
+| RTX 3090, 2x box | `rtx3090-2x-job-20261217-160819-fc2557.race.json` | lab job `20261217-160819-fc2557` | in the job's `logs.txt` |
+| RTX 3090, 1x box | `rtx3090-1x-rental-66447110.race.json` | `rtx3090-1x-rental-66447110.direct.json` | `rtx3090-1x-rental-66447110.pytest.txt` |
+| RTX 4090 | `rtx4090-job-20261217-154522-b0dedf.race.json` | lab job `20261217-154522-b0dedf` | in the job's `logs.txt` |
+| RTX 5090 | `rtx5090-job-20261217-154529-b45b65.race.json` | lab job `20261217-154529-b45b65` | in the job's `logs.txt` |
+| (no race) | -- | `rtx3090-1x-rental-66446581-container-failed.direct.json` | -- |
+
+- **Code versions.**
+  - The 4090 and 5090 jobs ran `cdca3d5` from a clean tree.
+  - The 3090 2x job ran `cdca3d5` plus the working tree as SkyPilot synced it. Kernels,
+    `race.py` and the autotune were unchanged there; see `index.json`.
+  - The direct rentals ran `git archive` of `cdca3d5`'s `experiments/modmult` (101084 bytes,
+    sha256 `25a24fb4...`). That is reconstructed from the logged bundle size and the commit
+    times, not recorded at the time. The harness now writes `git_head` and `bundle_sha256` into
+    `direct.json`.
+- **Not kept.** The lab jobs' `logs.txt` and manifests stay in the lab's job store and R2, not
+  in git.
 
 ## Spend
 

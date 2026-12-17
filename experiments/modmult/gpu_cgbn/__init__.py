@@ -37,14 +37,20 @@ MAX_BATCH = gpu_own.MAX_BATCH
 
 def usable() -> bool:
     """A CUDA device is usable and nvcc for its architecture is present (or fetchable, see
-    ``build.find_nvcc``); builds and loads the cubin as a side effect."""
+    ``build.find_nvcc``); builds and loads the cubin as a side effect.
+
+    *Any* failure to build or load the cubin -- a missing nvcc or g++, a failed or truncated
+    fetch, an nvcc timeout, a driver error at module load -- returns False with the reason on
+    stderr, so ``backend=auto`` falls back to gpu-own instead of costing the task.
+    """
     if not gpu_own.gpu_available():
         return False
     try:
         kernels()
         return True
-    except (build.BuildError, OSError) as e:
-        print(f"[modmult] gpu-cgbn not usable: {e}", file=sys.stderr)
+    except Exception as e:  # noqa: BLE001 - auto must survive whatever CGBN's build throws
+        msg = str(e).strip().splitlines()[0][:300] if str(e).strip() else ""
+        print(f"[modmult] gpu-cgbn not usable ({type(e).__name__}: {msg})", file=sys.stderr)
         return False
 
 

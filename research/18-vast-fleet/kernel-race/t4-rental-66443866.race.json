@@ -1,0 +1,1092 @@
+{
+ "all_checks_passed": true,
+ "cc": "75",
+ "cupy": "14.3.0",
+ "device": "Tesla T4",
+ "driver_cuda_version": 13000,
+ "gpu_cgbn": {
+  "arch": "sm_75",
+  "cgbn_commit": "114601b07ae8c3e4d46b250208ea8d9def7a12f0",
+  "compile_s": 0.015,
+  "compiler": "nvcc 12.8.93 (PATH)",
+  "nvcc_compile_s": 0.0,
+  "regs": {
+   "16": 48,
+   "32": 30,
+   "4": 114,
+   "8": 72
+  }
+ },
+ "gpu_own": {
+  "arch": "sm_75",
+  "compile_s": 0.023,
+  "compiler": "nvrtc 12.9",
+  "regs": {
+   "1": 152,
+   "16": 32,
+   "32": 22,
+   "4": 68,
+   "8": 44
+  }
+ },
+ "hourly_usd": null,
+ "nvidia_smi": {
+  "clocks.max.sm": "1590 MHz",
+  "driver_version": "580.126.09",
+  "memory.total": "16384 MiB",
+  "name": "Tesla T4",
+  "pcie.link.gen.max": "3",
+  "power.limit": "70.00 W"
+ },
+ "race_wall_s": 563.5,
+ "races": [
+  {
+   "batch": 65536,
+   "calibration": {
+    "gpu-cgbn": {
+     "backend": "gpu-cgbn",
+     "batch": 65536,
+     "config": {
+      "block": 64,
+      "tpi": 4
+     },
+     "end_to_end_modmults_per_s": 3280698.623977842,
+     "exit": 0,
+     "kernel_modmults_per_s": 152142388.4559908,
+     "kernel_s": 0.027568,
+     "launches": 1,
+     "results_sha256": "01c9bca6750045f7f6d1f532604f78fc0c322bb46aaf235c84523081f22c8d36",
+     "seed": 1000,
+     "self_check": {
+      "checked": 16,
+      "passed": true
+     },
+     "tune": {
+      "batch": 65536,
+      "block": 64,
+      "modmults_per_s": 178254630.9158,
+      "source": "measured",
+      "table": [
+       {
+        "block": 64,
+        "modmults_per_s": 178254630.9158,
+        "seconds": 0.082722,
+        "steps": 225,
+        "tpi": 4
+       },
+       {
+        "block": 128,
+        "modmults_per_s": 160965624.33337075,
+        "seconds": 0.064736,
+        "steps": 159,
+        "tpi": 4
+       },
+       {
+        "block": 256,
+        "modmults_per_s": 164719182.63596225,
+        "seconds": 0.064852,
+        "steps": 163,
+        "tpi": 4
+       },
+       {
+        "block": 512,
+        "modmults_per_s": 165626553.37682313,
+        "seconds": 0.04036,
+        "steps": 102,
+        "tpi": 4
+       },
+       {
+        "block": 64,
+        "modmults_per_s": 153250222.44591862,
+        "seconds": 0.072699,
+        "steps": 170,
+        "tpi": 8
+       },
+       {
+        "block": 128,
+        "modmults_per_s": 151664862.9715545,
+        "seconds": 0.070002,
+        "steps": 162,
+        "tpi": 8
+       },
+       {
+        "block": 256,
+        "modmults_per_s": 149502573.78399685,
+        "seconds": 0.069699,
+        "steps": 159,
+        "tpi": 8
+       },
+       {
+        "block": 512,
+        "modmults_per_s": 150996302.71394044,
+        "seconds": 0.054687,
+        "steps": 126,
+        "tpi": 8
+       },
+       {
+        "block": 64,
+        "modmults_per_s": 124266812.37250061,
+        "seconds": 0.074361,
+        "steps": 141,
+        "tpi": 16
+       },
+       {
+        "block": 128,
+        "modmults_per_s": 121658823.52677564,
+        "seconds": 0.072184,
+        "steps": 134,
+        "tpi": 16
+       },
+       {
+        "block": 256,
+        "modmults_per_s": 122605363.77583653,
+        "seconds": 0.071092,
+        "steps": 133,
+        "tpi": 16
+       },
+       {
+        "block": 512,
+        "modmults_per_s": 122181179.88724858,
+        "seconds": 0.069194,
+        "steps": 129,
+        "tpi": 16
+       },
+       {
+        "block": 64,
+        "modmults_per_s": 92266840.25887296,
+        "seconds": 0.07387,
+        "steps": 104,
+        "tpi": 32
+       },
+       {
+        "block": 128,
+        "modmults_per_s": 91086440.6623772,
+        "seconds": 0.068352,
+        "steps": 95,
+        "tpi": 32
+       },
+       {
+        "block": 256,
+        "modmults_per_s": 93025818.99989784,
+        "seconds": 0.069745,
+        "steps": 99,
+        "tpi": 32
+       },
+       {
+        "block": 512,
+        "modmults_per_s": 93679578.28355922,
+        "seconds": 0.068558,
+        "steps": 98,
+        "tpi": 32
+       }
+      ],
+      "tpi": 4,
+      "tune_s": 1.106,
+      "tuned_at": "2026-12-17T16:03:49Z"
+     },
+     "tune_source": "measured",
+     "verify_check": true,
+     "wall_s": 2.356,
+     "work": 4194304,
+     "x": 64
+    },
+    "gpu-own": {
+     "backend": "gpu-own",
+     "batch": 65536,
+     "config": {
+      "block": 64,
+      "tpi": 8
+     },
+     "end_to_end_modmults_per_s": 3123317.535544053,
+     "exit": 0,
+     "kernel_modmults_per_s": 102987779.58446604,
+     "kernel_s": 0.040726,
+     "launches": 1,
+     "results_sha256": "01c9bca6750045f7f6d1f532604f78fc0c322bb46aaf235c84523081f22c8d36",
+     "seed": 1000,
+     "self_check": {
+      "checked": 16,
+      "passed": true
+     },
+     "tune": {
+      "batch": 65536,
+      "block": 64,
+      "modmults_per_s": 115993749.80234773,
+      "source": "measured",
+      "table": [
+       {
+        "block": 64,
+        "modmults_per_s": 54691518.36091733,
+        "seconds": 0.061113,
+        "steps": 51,
+        "tpi": 1
+       },
+       {
+        "block": 128,
+        "modmults_per_s": 62939820.27129214,
+        "seconds": 0.056227,
+        "steps": 54,
+        "tpi": 1
+       },
+       {
+        "block": 256,
+        "modmults_per_s": 77791745.11070909,
+        "seconds": 0.056444,
+        "steps": 67,
+        "tpi": 1
+       },
+       {
+        "block": 64,
+        "modmults_per_s": 68520190.04576378,
+        "seconds": 0.061213,
+        "steps": 64,
+        "tpi": 4
+       },
+       {
+        "block": 128,
+        "modmults_per_s": 68520190.04576378,
+        "seconds": 0.061213,
+        "steps": 64,
+        "tpi": 4
+       },
+       {
+        "block": 256,
+        "modmults_per_s": 103701704.0264885,
+        "seconds": 0.040446,
+        "steps": 64,
+        "tpi": 4
+       },
+       {
+        "block": 512,
+        "modmults_per_s": 106297090.38007036,
+        "seconds": 0.057954,
+        "steps": 94,
+        "tpi": 4
+       },
+       {
+        "block": 64,
+        "modmults_per_s": 115993749.80234773,
+        "seconds": 0.063845,
+        "steps": 113,
+        "tpi": 8
+       },
+       {
+        "block": 128,
+        "modmults_per_s": 110643012.23140045,
+        "seconds": 0.060417,
+        "steps": 102,
+        "tpi": 8
+       },
+       {
+        "block": 256,
+        "modmults_per_s": 110798762.33932132,
+        "seconds": 0.05974,
+        "steps": 101,
+        "tpi": 8
+       },
+       {
+        "block": 512,
+        "modmults_per_s": 110705902.57017808,
+        "seconds": 0.05979,
+        "steps": 101,
+        "tpi": 8
+       },
+       {
+        "block": 64,
+        "modmults_per_s": 103313015.72109312,
+        "seconds": 0.060263,
+        "steps": 95,
+        "tpi": 16
+       },
+       {
+        "block": 128,
+        "modmults_per_s": 101463447.20462723,
+        "seconds": 0.059423,
+        "steps": 92,
+        "tpi": 16
+       },
+       {
+        "block": 256,
+        "modmults_per_s": 102432775.51542555,
+        "seconds": 0.057582,
+        "steps": 90,
+        "tpi": 16
+       },
+       {
+        "block": 512,
+        "modmults_per_s": 100092968.87566297,
+        "seconds": 0.059582,
+        "steps": 91,
+        "tpi": 16
+       },
+       {
+        "block": 64,
+        "modmults_per_s": 91722179.95003359,
+        "seconds": 0.05073,
+        "steps": 71,
+        "tpi": 32
+       },
+       {
+        "block": 128,
+        "modmults_per_s": 86898565.78999896,
+        "seconds": 0.049021,
+        "steps": 65,
+        "tpi": 32
+       },
+       {
+        "block": 256,
+        "modmults_per_s": 86910060.05197659,
+        "seconds": 0.045998,
+        "steps": 61,
+        "tpi": 32
+       },
+       {
+        "block": 512,
+        "modmults_per_s": 88247578.39745532,
+        "seconds": 0.046044,
+        "steps": 62,
+        "tpi": 32
+       },
+       {
+        "block": 512,
+        "skipped": "too many resources",
+        "tpi": 1
+       }
+      ],
+      "tpi": 8,
+      "tune_s": 1.1,
+      "tuned_at": "2026-12-17T16:03:46Z"
+     },
+     "tune_source": "measured",
+     "verify_check": true,
+     "wall_s": 2.484,
+     "work": 4194304,
+     "x": 64
+    }
+   },
+   "calibration_identical_results": true,
+   "runs": [
+    {
+     "backend": "gpu-own",
+     "batch": 65536,
+     "config": {
+      "block": 64,
+      "tpi": 8
+     },
+     "end_to_end_modmults_per_s": 107661305.77360137,
+     "exit": 0,
+     "kernel_modmults_per_s": 107927406.51956698,
+     "kernel_s": 64.484043,
+     "launches": 129,
+     "results_sha256": "510e4ae1c07423fa3425caec034dc47e7a62eed4c2bcb640b29c3b1c78c81ad0",
+     "round": 1,
+     "seed": 1001,
+     "self_check": {
+      "checked": 16,
+      "passed": true
+     },
+     "tune_source": "cache /root/.cache/lab-modmult/Tesla_T4-75.json",
+     "verify_check": true,
+     "wall_s": 65.739,
+     "work": 6959595520,
+     "x": 106195
+    },
+    {
+     "backend": "gpu-cgbn",
+     "batch": 65536,
+     "config": {
+      "block": 64,
+      "tpi": 4
+     },
+     "end_to_end_modmults_per_s": 152960994.8832715,
+     "exit": 0,
+     "kernel_modmults_per_s": 153309210.6773342,
+     "kernel_s": 69.762365,
+     "launches": 140,
+     "results_sha256": "4248ae266c7af710160eb76d0a0b16b8f903be98f56e2c1d67ad12c79aead58f",
+     "round": 1,
+     "seed": 1001,
+     "self_check": {
+      "checked": 16,
+      "passed": true
+     },
+     "tune_source": "cache /root/.cache/lab-modmult/Tesla_T4-75-cgbn.json",
+     "verify_check": true,
+     "wall_s": 71.02,
+     "work": 10695213056,
+     "x": 163196
+    },
+    {
+     "backend": "gpu-cgbn",
+     "batch": 65536,
+     "config": {
+      "block": 64,
+      "tpi": 4
+     },
+     "end_to_end_modmults_per_s": 149862908.64158824,
+     "exit": 0,
+     "kernel_modmults_per_s": 150197767.5802687,
+     "kernel_s": 71.207537,
+     "launches": 143,
+     "results_sha256": "adc039a933350a11f3eca9c9897be86ec252a07a422c0124b80ed34226391a19",
+     "round": 2,
+     "seed": 1002,
+     "self_check": {
+      "checked": 16,
+      "passed": true
+     },
+     "tune_source": "cache /root/.cache/lab-modmult/Tesla_T4-75-cgbn.json",
+     "verify_check": true,
+     "wall_s": 72.466,
+     "work": 10695213056,
+     "x": 163196
+    },
+    {
+     "backend": "gpu-own",
+     "batch": 65536,
+     "config": {
+      "block": 64,
+      "tpi": 8
+     },
+     "end_to_end_modmults_per_s": 100175535.55411623,
+     "exit": 0,
+     "kernel_modmults_per_s": 100407872.75572614,
+     "kernel_s": 69.313245,
+     "launches": 139,
+     "results_sha256": "b14215f958d7f0536ea0ac1f09db69f0c2c043e347750a9416801a12e8c36814",
+     "round": 2,
+     "seed": 1002,
+     "self_check": {
+      "checked": 16,
+      "passed": true
+     },
+     "tune_source": "cache /root/.cache/lab-modmult/Tesla_T4-75.json",
+     "verify_check": true,
+     "wall_s": 70.574,
+     "work": 6959595520,
+     "x": 106195
+    },
+    {
+     "backend": "gpu-own",
+     "batch": 65536,
+     "config": {
+      "block": 64,
+      "tpi": 8
+     },
+     "end_to_end_modmults_per_s": 99810883.35878134,
+     "exit": 0,
+     "kernel_modmults_per_s": 100043095.2623283,
+     "kernel_s": 69.565976,
+     "launches": 140,
+     "results_sha256": "cf48a1b6c447d90044830104680a9cebc45fc2e872bff312b197cee8d1f1eed9",
+     "round": 3,
+     "seed": 1003,
+     "self_check": {
+      "checked": 16,
+      "passed": true
+     },
+     "tune_source": "cache /root/.cache/lab-modmult/Tesla_T4-75.json",
+     "verify_check": true,
+     "wall_s": 70.817,
+     "work": 6959595520,
+     "x": 106195
+    },
+    {
+     "backend": "gpu-cgbn",
+     "batch": 65536,
+     "config": {
+      "block": 64,
+      "tpi": 4
+     },
+     "end_to_end_modmults_per_s": 147248323.1217132,
+     "exit": 0,
+     "kernel_modmults_per_s": 147567934.17438185,
+     "kernel_s": 72.476538,
+     "launches": 145,
+     "results_sha256": "87276a5b9912f0c9b5fe49c425c77a3ed4f112b5e781caabd53c8659dfeb447a",
+     "round": 3,
+     "seed": 1003,
+     "self_check": {
+      "checked": 16,
+      "passed": true
+     },
+     "tune_source": "cache /root/.cache/lab-modmult/Tesla_T4-75-cgbn.json",
+     "verify_check": true,
+     "wall_s": 73.726,
+     "work": 10695213056,
+     "x": 163196
+    }
+   ],
+   "seconds_per_run": 60.0,
+   "summary": {
+    "gpu-cgbn": {
+     "all_checks_passed": true,
+     "configs": [
+      "tpi=4 block=64"
+     ],
+     "end_to_end_modmults_per_s": {
+      "max": 152960994.8832715,
+      "mean": 150024075.54885766,
+      "min": 147248323.1217132,
+      "spread_pct": 3.807836669320368,
+      "stdev": 2859743.9995260895
+     },
+     "kernel_modmults_per_s": {
+      "max": 153309210.6773342,
+      "mean": 150358304.14399493,
+      "min": 147567934.17438185,
+      "spread_pct": 3.8183966862608663,
+      "stdev": 2874002.9509480186
+     }
+    },
+    "gpu-own": {
+     "all_checks_passed": true,
+     "configs": [
+      "tpi=8 block=64"
+     ],
+     "end_to_end_modmults_per_s": {
+      "max": 107661305.77360137,
+      "mean": 102549241.56216632,
+      "min": 99810883.35878134,
+      "spread_pct": 7.65527106318093,
+      "stdev": 4430930.2840675535
+     },
+     "kernel_modmults_per_s": {
+      "max": 107927406.51956698,
+      "mean": 102792791.51254047,
+      "min": 100043095.2623283,
+      "spread_pct": 7.67010131860931,
+      "stdev": 4450445.944813708
+     }
+    }
+   },
+   "winner": "gpu-cgbn",
+   "winner_margin_pct": 46.27319866651503
+  },
+  {
+   "batch": 4096,
+   "calibration": {
+    "gpu-cgbn": {
+     "backend": "gpu-cgbn",
+     "batch": 4096,
+     "config": {
+      "block": 64,
+      "tpi": 4
+     },
+     "end_to_end_modmults_per_s": 285755.25988489605,
+     "exit": 0,
+     "kernel_modmults_per_s": 105933370.72153662,
+     "kernel_s": 0.002475,
+     "launches": 1,
+     "results_sha256": "1be4cf187d48d7e667e545d3fb7f25f35ffa3109aeaea7fe4c433e14a5ac9bdf",
+     "seed": 2000,
+     "self_check": {
+      "checked": 16,
+      "passed": true
+     },
+     "tune": {
+      "batch": 4096,
+      "block": 64,
+      "modmults_per_s": 138417935.50729403,
+      "source": "measured",
+      "table": [
+       {
+        "block": 64,
+        "modmults_per_s": 138417935.50729403,
+        "seconds": 0.062349,
+        "steps": 2107,
+        "tpi": 4
+       },
+       {
+        "block": 128,
+        "modmults_per_s": 121766968.94332296,
+        "seconds": 0.047362,
+        "steps": 1408,
+        "tpi": 4
+       },
+       {
+        "block": 256,
+        "modmults_per_s": 129967615.44167052,
+        "seconds": 0.041191,
+        "steps": 1307,
+        "tpi": 4
+       },
+       {
+        "block": 512,
+        "modmults_per_s": 133630271.18337478,
+        "seconds": 0.035893,
+        "steps": 1171,
+        "tpi": 4
+       },
+       {
+        "block": 64,
+        "modmults_per_s": 123885829.37482023,
+        "seconds": 0.066158,
+        "steps": 2001,
+        "tpi": 8
+       },
+       {
+        "block": 128,
+        "modmults_per_s": 124658621.58204012,
+        "seconds": 0.054215,
+        "steps": 1650,
+        "tpi": 8
+       },
+       {
+        "block": 256,
+        "modmults_per_s": 112284865.3123924,
+        "seconds": 0.055229,
+        "steps": 1514,
+        "tpi": 8
+       },
+       {
+        "block": 512,
+        "modmults_per_s": 118993930.9853564,
+        "seconds": 0.046676,
+        "steps": 1356,
+        "tpi": 8
+       },
+       {
+        "block": 64,
+        "modmults_per_s": 105016285.97158271,
+        "seconds": 0.067827,
+        "steps": 1739,
+        "tpi": 16
+       },
+       {
+        "block": 128,
+        "modmults_per_s": 107663783.28607497,
+        "seconds": 0.05855,
+        "steps": 1539,
+        "tpi": 16
+       },
+       {
+        "block": 256,
+        "modmults_per_s": 101787129.55687761,
+        "seconds": 0.059476,
+        "steps": 1478,
+        "tpi": 16
+       },
+       {
+        "block": 512,
+        "modmults_per_s": 91714697.68752,
+        "seconds": 0.059398,
+        "steps": 1330,
+        "tpi": 16
+       },
+       {
+        "block": 64,
+        "modmults_per_s": 85128069.79439901,
+        "seconds": 0.062166,
+        "steps": 1292,
+        "tpi": 32
+       },
+       {
+        "block": 128,
+        "modmults_per_s": 81469761.84623522,
+        "seconds": 0.063298,
+        "steps": 1259,
+        "tpi": 32
+       },
+       {
+        "block": 256,
+        "modmults_per_s": 81844873.14047058,
+        "seconds": 0.061657,
+        "steps": 1232,
+        "tpi": 32
+       },
+       {
+        "block": 512,
+        "modmults_per_s": 78357098.32391454,
+        "seconds": 0.06184,
+        "steps": 1183,
+        "tpi": 32
+       }
+      ],
+      "tpi": 4,
+      "tune_s": 0.906,
+      "tuned_at": "2026-12-17T16:10:58Z"
+     },
+     "tune_source": "measured",
+     "verify_check": true,
+     "wall_s": 0.982,
+     "work": 262144,
+     "x": 64
+    },
+    "gpu-own": {
+     "backend": "gpu-own",
+     "batch": 4096,
+     "config": {
+      "block": 64,
+      "tpi": 8
+     },
+     "end_to_end_modmults_per_s": 257421.4325859127,
+     "exit": 0,
+     "kernel_modmults_per_s": 80382195.40597217,
+     "kernel_s": 0.003261,
+     "launches": 1,
+     "results_sha256": "1be4cf187d48d7e667e545d3fb7f25f35ffa3109aeaea7fe4c433e14a5ac9bdf",
+     "seed": 2000,
+     "self_check": {
+      "checked": 16,
+      "passed": true
+     },
+     "tune": {
+      "batch": 4096,
+      "block": 64,
+      "modmults_per_s": 95886328.62719001,
+      "source": "measured",
+      "table": [
+       {
+        "block": 64,
+        "modmults_per_s": 60513384.137740165,
+        "seconds": 0.06146,
+        "steps": 908,
+        "tpi": 1
+       },
+       {
+        "block": 128,
+        "modmults_per_s": 85139747.81927127,
+        "seconds": 0.057298,
+        "steps": 1191,
+        "tpi": 1
+       },
+       {
+        "block": 256,
+        "modmults_per_s": 55496078.36786449,
+        "seconds": 0.056462,
+        "steps": 765,
+        "tpi": 1
+       },
+       {
+        "block": 64,
+        "modmults_per_s": 84813643.43441641,
+        "seconds": 0.06341,
+        "steps": 1313,
+        "tpi": 4
+       },
+       {
+        "block": 128,
+        "modmults_per_s": 82214988.33692695,
+        "seconds": 0.052959,
+        "steps": 1063,
+        "tpi": 4
+       },
+       {
+        "block": 256,
+        "modmults_per_s": 81815483.51623566,
+        "seconds": 0.056322,
+        "steps": 1125,
+        "tpi": 4
+       },
+       {
+        "block": 512,
+        "modmults_per_s": 85643029.60923764,
+        "seconds": 0.056148,
+        "steps": 1174,
+        "tpi": 4
+       },
+       {
+        "block": 64,
+        "modmults_per_s": 95886328.62719001,
+        "seconds": 0.061598,
+        "steps": 1442,
+        "tpi": 8
+       },
+       {
+        "block": 128,
+        "modmults_per_s": 91050484.62708929,
+        "seconds": 0.055468,
+        "steps": 1233,
+        "tpi": 8
+       },
+       {
+        "block": 256,
+        "modmults_per_s": 83446851.50881906,
+        "seconds": 0.052668,
+        "steps": 1073,
+        "tpi": 8
+       },
+       {
+        "block": 512,
+        "modmults_per_s": 84618860.92945927,
+        "seconds": 0.0516,
+        "steps": 1066,
+        "tpi": 8
+       },
+       {
+        "block": 64,
+        "modmults_per_s": 88484245.68758014,
+        "seconds": 0.057354,
+        "steps": 1239,
+        "tpi": 16
+       },
+       {
+        "block": 128,
+        "modmults_per_s": 89992166.77880895,
+        "seconds": 0.050112,
+        "steps": 1101,
+        "tpi": 16
+       },
+       {
+        "block": 256,
+        "modmults_per_s": 84398956.65539569,
+        "seconds": 0.049696,
+        "steps": 1024,
+        "tpi": 16
+       },
+       {
+        "block": 512,
+        "modmults_per_s": 77731867.30843748,
+        "seconds": 0.04753,
+        "steps": 902,
+        "tpi": 16
+       },
+       {
+        "block": 64,
+        "modmults_per_s": 83162800.38934937,
+        "seconds": 0.047036,
+        "steps": 955,
+        "tpi": 32
+       },
+       {
+        "block": 128,
+        "modmults_per_s": 77253614.06552798,
+        "seconds": 0.043901,
+        "steps": 828,
+        "tpi": 32
+       },
+       {
+        "block": 256,
+        "modmults_per_s": 77678622.1291376,
+        "seconds": 0.042764,
+        "steps": 811,
+        "tpi": 32
+       },
+       {
+        "block": 512,
+        "modmults_per_s": 74178061.20994745,
+        "seconds": 0.038432,
+        "steps": 696,
+        "tpi": 32
+       },
+       {
+        "block": 512,
+        "skipped": "too many resources",
+        "tpi": 1
+       }
+      ],
+      "tpi": 8,
+      "tune_s": 1.005,
+      "tuned_at": "2026-12-17T16:10:57Z"
+     },
+     "tune_source": "measured",
+     "verify_check": true,
+     "wall_s": 1.084,
+     "work": 262144,
+     "x": 64
+    }
+   },
+   "calibration_identical_results": true,
+   "runs": [
+    {
+     "backend": "gpu-own",
+     "batch": 4096,
+     "config": {
+      "block": 64,
+      "tpi": 8
+     },
+     "end_to_end_modmults_per_s": 91457442.48869179,
+     "exit": 0,
+     "kernel_modmults_per_s": 91495897.93786219,
+     "kernel_s": 20.959657,
+     "launches": 42,
+     "results_sha256": "75806eb78da1df85db9f4cb80ea46d9cde248d7aa0cddeb9f1555563578d1669",
+     "round": 1,
+     "seed": 2001,
+     "self_check": {
+      "checked": 16,
+      "passed": true
+     },
+     "tune_source": "cache /root/.cache/lab-modmult/Tesla_T4-75.json",
+     "verify_check": true,
+     "wall_s": 21.035,
+     "work": 1917722624,
+     "x": 468194
+    },
+    {
+     "backend": "gpu-cgbn",
+     "batch": 4096,
+     "config": {
+      "block": 64,
+      "tpi": 4
+     },
+     "end_to_end_modmults_per_s": 125317270.55698638,
+     "exit": 0,
+     "kernel_modmults_per_s": 125372942.87642603,
+     "kernel_s": 22.080963,
+     "launches": 45,
+     "results_sha256": "5d8492d3fc52ca5626412704bd5823e8df1d6579d74d55165b84d2be0b0d0344",
+     "round": 1,
+     "seed": 2001,
+     "self_check": {
+      "checked": 16,
+      "passed": true
+     },
+     "tune_source": "cache /root/.cache/lab-modmult/Tesla_T4-75-cgbn.json",
+     "verify_check": true,
+     "wall_s": 22.157,
+     "work": 2768355328,
+     "x": 675868
+    },
+    {
+     "backend": "gpu-cgbn",
+     "batch": 4096,
+     "config": {
+      "block": 64,
+      "tpi": 4
+     },
+     "end_to_end_modmults_per_s": 125193842.02459556,
+     "exit": 0,
+     "kernel_modmults_per_s": 125245059.47718035,
+     "kernel_s": 22.103509,
+     "launches": 45,
+     "results_sha256": "b8049a58b81de57e9c3d3851d795a5b7e9c02c537ae03d591672e8dc33e33db3",
+     "round": 2,
+     "seed": 2002,
+     "self_check": {
+      "checked": 16,
+      "passed": true
+     },
+     "tune_source": "cache /root/.cache/lab-modmult/Tesla_T4-75-cgbn.json",
+     "verify_check": true,
+     "wall_s": 22.179,
+     "work": 2768355328,
+     "x": 675868
+    },
+    {
+     "backend": "gpu-own",
+     "batch": 4096,
+     "config": {
+      "block": 64,
+      "tpi": 8
+     },
+     "end_to_end_modmults_per_s": 91362081.32056734,
+     "exit": 0,
+     "kernel_modmults_per_s": 91409084.41357416,
+     "kernel_s": 20.979563,
+     "launches": 42,
+     "results_sha256": "9066d1bbd4c86039a6fa06eb37f053f16f329764c48df22c8bb7d6dbced5e619",
+     "round": 2,
+     "seed": 2002,
+     "self_check": {
+      "checked": 16,
+      "passed": true
+     },
+     "tune_source": "cache /root/.cache/lab-modmult/Tesla_T4-75.json",
+     "verify_check": true,
+     "wall_s": 21.06,
+     "work": 1917722624,
+     "x": 468194
+    },
+    {
+     "backend": "gpu-own",
+     "batch": 4096,
+     "config": {
+      "block": 64,
+      "tpi": 8
+     },
+     "end_to_end_modmults_per_s": 91403274.97299369,
+     "exit": 0,
+     "kernel_modmults_per_s": 91442460.32945997,
+     "kernel_s": 20.971905,
+     "launches": 42,
+     "results_sha256": "b796d661c95b00539f35105bfec003b7fc33f11dbb72865379b9bbecef01d7de",
+     "round": 3,
+     "seed": 2003,
+     "self_check": {
+      "checked": 16,
+      "passed": true
+     },
+     "tune_source": "cache /root/.cache/lab-modmult/Tesla_T4-75.json",
+     "verify_check": true,
+     "wall_s": 21.047,
+     "work": 1917722624,
+     "x": 468194
+    },
+    {
+     "backend": "gpu-cgbn",
+     "batch": 4096,
+     "config": {
+      "block": 64,
+      "tpi": 4
+     },
+     "end_to_end_modmults_per_s": 125161685.21926613,
+     "exit": 0,
+     "kernel_modmults_per_s": 125213945.99255702,
+     "kernel_s": 22.109002,
+     "launches": 45,
+     "results_sha256": "e5589832a91f59b754fb9fdfae40dfd64fbf593a2058388a588949ab9d0b1f2f",
+     "round": 3,
+     "seed": 2003,
+     "self_check": {
+      "checked": 16,
+      "passed": true
+     },
+     "tune_source": "cache /root/.cache/lab-modmult/Tesla_T4-75-cgbn.json",
+     "verify_check": true,
+     "wall_s": 22.185,
+     "work": 2768355328,
+     "x": 675868
+    }
+   ],
+   "seconds_per_run": 20.0,
+   "summary": {
+    "gpu-cgbn": {
+     "all_checks_passed": true,
+     "configs": [
+      "tpi=4 block=64"
+     ],
+     "end_to_end_modmults_per_s": {
+      "max": 125317270.55698638,
+      "mean": 125224265.93361603,
+      "min": 125161685.21926613,
+      "spread_pct": 0.12424535816622326,
+      "stdev": 82133.48895818787
+     },
+     "kernel_modmults_per_s": {
+      "max": 125372942.87642603,
+      "mean": 125277316.1153878,
+      "min": 125213945.99255702,
+      "spread_pct": 0.1269159404106021,
+      "stdev": 84263.69503735527
+     }
+    },
+    "gpu-own": {
+     "all_checks_passed": true,
+     "configs": [
+      "tpi=8 block=64"
+     ],
+     "end_to_end_modmults_per_s": {
+      "max": 91457442.48869179,
+      "mean": 91407599.59408426,
+      "min": 91362081.32056734,
+      "spread_pct": 0.10432520769380738,
+      "stdev": 47827.448784122564
+     },
+     "kernel_modmults_per_s": {
+      "max": 91495897.93786219,
+      "mean": 91449147.56029876,
+      "min": 91409084.41357416,
+      "spread_pct": 0.09493092784794556,
+      "stdev": 43791.395182679786
+     }
+    }
+   },
+   "winner": "gpu-cgbn",
+   "winner_margin_pct": 36.99123442652517
+  }
+ ],
+ "runtime_cuda_version": 12090,
+ "sm_count": 40
+}

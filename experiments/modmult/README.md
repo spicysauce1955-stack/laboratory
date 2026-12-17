@@ -69,7 +69,11 @@ chain. It prints one JSON document (also `$LAB_RUN_DIR/race.json`): device, cc, 
 compilers, per-run kernel-only and end-to-end modmults/s, the autotuned config, and $ per 10^12
 modmults when `hourly_usd=` is given. For a card SkyPilot's Vast catalog does not carry (no
 Turing at all), `vast_direct_race.py` rents one Vast GPU directly and runs the same payload; it is
-an operator tool that imports `laboratory`, not part of this project, and it is **paid**.
+an operator tool that imports `laboratory`, not part of this project, and it is **paid**. The box
+bounds its own lifetime: a detached watchdog ends the rental `--hard-cap` + 10 min after the
+onstart starts, whatever the client does, and every payload step runs under `timeout`.
+`race_table.py <index.json>` rebuilds the write-up's tables ($ per 10^12 included) from the raw
+`race.json` files.
 Results: `research/18-vast-fleet/kernel-race.md` -- gpu-cgbn
 won on T4 (sm_75), RTX 3090 (sm_86), RTX 4090 (sm_89) and RTX 5090 (sm_120) at both batches, so
 `auto` picks it; gpu-own stays as the explicit backend and as `auto`'s fallback when nvcc or `g++`

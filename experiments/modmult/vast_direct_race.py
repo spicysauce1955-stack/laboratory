@@ -13,11 +13,19 @@ race jobs: the modmult test suite, then ``race.py``.
 4. ``create_instance`` labelled ``lab-laboratory-<job_id>-m01`` (fresh, anchored) with an onstart
    that fetches the bundle, installs uv, runs the payload, PUTs the results, then ends its own
    rental (DELETE with the Vast-injected per-instance key, spike finding R8).
+   **The box bounds its own lifetime** (``render_onstart``), independent of this process: first
+   thing, before the re-run guard, the onstart starts a detached (``setsid``) watchdog that ends
+   the rental ``--hard-cap`` + ``WATCHDOG_MARGIN_S`` after the onstart began; every payload step
+   runs under ``timeout``; a re-run of the onstart (a restarted container) ends the rental at
+   once instead of idling. Ending = ``DELETE /instances/$CONTAINER_ID/`` with the per-instance
+   key fed to curl on stdin (never argv), retried until Vast confirms (200 ``"success": true``
+   or 404 ``no_such_instance``). ``poweroff`` is not used: it does nothing in a Vast container.
 5. Poll R2 every 15 s and Vast every 30 s (calls >= 2 s apart) until the results land, the
    rental vanishes, or ``--hard-cap``.
 6. ``finally`` (signals ignored): destroy every rental this process created plus anything under
    the fresh label, by id, up to 3 attempts; verify by listing (twice if a create was unsettled);
-   delete the R2 prefix; confirm every rental that was not ours is still listed.
+   delete the R2 prefix; confirm every rental that was not ours is still listed. ``direct.json``
+   records ``git_head`` and ``bundle_sha256`` (what the box ran) and the on-box bounds.
 
 Secrets: whole instance rows are never printed (they carry ``onstart``); ``create_instance``'s
 response is reduced to ``success``/``new_contract``; pre-signed URLs exist only in the onstart.
@@ -31,6 +39,7 @@ rules, so run it from the repo root with the repo's venv, e.g.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import io
 import json
 import re
@@ -52,6 +61,14 @@ PRESIGN_TTL_S = 2 * 3600
 OTHER_PREFIX = "lab-break-hashes-"
 VAST_API = "https://console.vast.ai/api/v0/instances"
 STATUS_KEYS = ("boot", "synced", "done")
+URL_KEYS = ("bundle", "results", *STATUS_KEYS)
+# On-box bounds. Observed: uv sync <= 4 min, the test suite <= 2.1 min, race.py <= 9.4 min.
+SYNC_TIMEOUT_S = 900
+PYTEST_TIMEOUT_S = 600
+RACE_TIMEOUT_S = 1500
+WATCHDOG_MARGIN_S = 600  # the on-box watchdog fires --hard-cap + this after the onstart starts
+RACE_CMD = ('timeout -k 30 @@T_RACE@@ uv run python race.py > "$F3/out/race_stdout.json" '
+            '2> "$F3/out/race_stderr.txt"; X=$?')
 
 _URL_QUERY = re.compile(r"(https?://[^\s'\"?]+)\?[^\s'\"]*")
 
@@ -90,33 +107,62 @@ def rows_of(x: Any) -> list[dict[str, Any]]:
 
 ONSTART = r"""#!/bin/bash
 # lab modmult kernel race (job @@JOB@@): fetch bundle, run tests + race.py, upload, end rental.
-exec >>/root/f3.log 2>&1
-put() { curl -sS -o /dev/null -w '%{http_code}' --retry 4 --retry-delay 3 -X PUT \
+# The box bounds its own life: a detached watchdog ends the rental @@WATCHDOG_S@@ s from now
+# whatever the client or the payload do, and every payload step runs under `timeout`.
+F3=${F3_HOME:-/root}
+exec >>"$F3/f3.log" 2>&1
+cat >"$F3/f3-end.sh" <<'EOS'
+# End this rental through Vast's per-instance API; retry until Vast confirms it (200 with
+# "success": true, or 404 no_such_instance). The key reaches curl on stdin, never on argv.
+I=${CONTAINER_ID:-$(tr '\0' '\n' </proc/1/environ 2>/dev/null | sed -n 's/^CONTAINER_ID=//p')}
+K=${CONTAINER_API_KEY:-$(tr '\0' '\n' </proc/1/environ 2>/dev/null |
+  sed -n 's/^CONTAINER_API_KEY=//p')}
+[ -n "$I" ] && [ -n "$K" ] || { echo "f3-end ($1): no CONTAINER_ID/CONTAINER_API_KEY"; exit 1; }
+B=$(mktemp)
+while :; do
+  : >"$B"
+  c=$(printf '%s\n' "Authorization: Bearer $K" | curl -q -s -m 60 -o "$B" -w '%{http_code}' \
+    -X DELETE -H @- -H 'Content-Type: application/json' -d '{}' "@@VAST_API@@/$I/")
+  case "$c" in
+    200) grep -q '"success": *true' "$B" && { echo "f3-end ($1): rental ended"; exit 0; } ;;
+    404) grep -q no_such_instance "$B" && { echo "f3-end ($1): already gone"; exit 0; } ;;
+  esac
+  echo "f3-end ($1): DELETE answered '${c:-nothing}', retrying in 20 s"; sleep 20
+done
+EOS
+W=setsid; command -v setsid >/dev/null || W=nohup
+$W bash -c 'sleep "$1"; exec bash "$2" watchdog' f3-watchdog @@WATCHDOG_S@@ "$F3/f3-end.sh" \
+  </dev/null >>"$F3/f3.log" 2>&1 &
+[ -e "$F3/.f3-ran" ] && { echo "onstart re-run (restart?): ending the rental";
+  exec bash "$F3/f3-end.sh" rerun; }
+touch "$F3/.f3-ran"
+put() { curl -q -sS -m 120 -o /dev/null -w '%{http_code}' --retry 4 --retry-delay 3 -X PUT \
   --upload-file "$2" "$1"; }
-ping() { printf '{"event":"%s","t":%s}\n' "$2" "$(date +%s)" >/tmp/p.json; put "$1" /tmp/p.json; }
-[ -e /root/.f3-ran ] && exit 0; touch /root/.f3-ran
+ping() { printf '{"event":"%s","t":%s}\n' "$2" "$(date +%s)" >"$F3/p.json"; put "$1" "$F3/p.json"; }
 export DEBIAN_FRONTEND=noninteractive
-command -v curl >/dev/null || (apt-get update -qq && apt-get install -y -qq curl ca-certificates)
+command -v curl >/dev/null || timeout 600 bash -c \
+  'apt-get update -qq && apt-get install -y -qq curl ca-certificates'
 ping '@@U_boot@@' boot
-mkdir -p /root/w && cd /root/w
-curl -fsS --retry 8 --retry-all-errors --retry-delay 3 -o b.tgz '@@U_bundle@@' && tar xzf b.tgz
-command -v uv >/dev/null || curl -LsSf https://astral.sh/uv/install.sh | sh
-export PATH=/root/.local/bin:$PATH
-command -v g++ >/dev/null || (apt-get update -qq && apt-get install -y -qq g++ >/dev/null)
-mkdir -p /root/out; export LAB_RUN_DIR=/root/out LAB_SEED=0 CUDA_VISIBLE_DEVICES=0
-cd experiments/modmult && uv sync --frozen > /root/out/sync.log 2>&1
+mkdir -p "$F3/w" && cd "$F3/w"
+curl -q -fsS -m 300 --retry 8 --retry-all-errors --retry-delay 3 -o b.tgz '@@U_bundle@@' &&
+  tar xzf b.tgz
+command -v uv >/dev/null || curl -q -LsSf -m 300 https://astral.sh/uv/install.sh | sh
+export PATH=$HOME/.local/bin:/root/.local/bin:$PATH
+command -v g++ >/dev/null || timeout 600 bash -c \
+  'apt-get update -qq && apt-get install -y -qq g++ >/dev/null'
+mkdir -p "$F3/out"; export LAB_RUN_DIR="$F3/out" LAB_SEED=0 CUDA_VISIBLE_DEVICES=0
+cd experiments/modmult && timeout -k 30 @@T_SYNC@@ uv sync --frozen > "$F3/out/sync.log" 2>&1
 ping '@@U_synced@@' synced
 { nvidia-smi --query-gpu=index,name,driver_version,clocks.max.sm,power.limit --format=csv
-  command -v nvcc; nvcc --version | tail -1; command -v g++; } > /root/out/env.txt 2>&1
-uv run pytest tests -q -rs --durations=8 > /root/out/pytest.txt 2>&1; T=$?
-uv run python race.py > /root/out/race_stdout.json 2> /root/out/race_stderr.txt; R=$?
-echo "pytest=$T race=$R" > /root/out/exit.txt
-cp /root/f3.log /root/out/onstart.log 2>/dev/null
-tar czf /root/results.tgz -C /root/out . && put '@@U_results@@' /root/results.tgz
+  command -v nvcc; nvcc --version | tail -1; command -v g++; } > "$F3/out/env.txt" 2>&1
+timeout -k 30 @@T_PYTEST@@ uv run pytest tests -q -rs --durations=8 > "$F3/out/pytest.txt" 2>&1
+T=$?
+@@RACE_CMD@@
+echo "pytest=$T race=$X" > "$F3/out/exit.txt"
+cp "$F3/f3.log" "$F3/out/onstart.log" 2>/dev/null
+tar czf "$F3/results.tgz" -C "$F3/out" . && put '@@U_results@@' "$F3/results.tgz"
 ping '@@U_done@@' done
-A="Authorization: Bearer $CONTAINER_API_KEY"
-[ -n "$CONTAINER_ID" ] && curl -sS -o /dev/null -X DELETE -H "$A" \
-  -H 'Content-Type: application/json' -d '{}' "@@VAST_API@@/$CONTAINER_ID/"
+exec bash "$F3/f3-end.sh" done
 """
 
 
@@ -127,6 +173,37 @@ def bundle_bytes() -> bytes:
         names = tf.getnames()
     assert any(n.endswith("race.py") for n in names) and not any(".env" in n for n in names)
     return out
+
+
+def render_onstart(job_id: str, urls: dict[str, str], *, watchdog_s: float,
+                   no_race: bool = False) -> str:
+    """The onstart for one rental: ``urls`` holds the pre-signed URLs (``URL_KEYS``); the box
+    ends its own rental ``watchdog_s`` after the onstart starts. Pure: no network, no lab."""
+    steps = SYNC_TIMEOUT_S + PYTEST_TIMEOUT_S + RACE_TIMEOUT_S
+    if not watchdog_s >= steps + 300:
+        raise ValueError(f"watchdog_s={watchdog_s} leaves no time for the payload's own "
+                         f"bounds ({steps} s) plus the upload; raise --hard-cap")
+    if set(urls) != set(URL_KEYS):
+        raise ValueError(f"need pre-signed URLs for {URL_KEYS}, got {sorted(urls)}")
+    for u in urls.values():
+        if not u.startswith("https://") or "'" in u or "\n" in u or "@@" in u:
+            raise ValueError("unembeddable pre-signed URL")
+    race = "X=0  # --no-race: tests only" if no_race else RACE_CMD
+    out = ONSTART.replace("@@RACE_CMD@@", race)
+    subs = {"JOB": job_id, "VAST_API": VAST_API, "WATCHDOG_S": str(int(watchdog_s)),
+            "T_SYNC": str(SYNC_TIMEOUT_S), "T_PYTEST": str(PYTEST_TIMEOUT_S),
+            "T_RACE": str(RACE_TIMEOUT_S)}
+    subs.update({f"U_{k}": v for k, v in urls.items()})
+    for k, v in subs.items():
+        out = out.replace(f"@@{k}@@", v)
+    if "@@" in out or len(out.encode()) >= 15_000:
+        raise ValueError("onstart has an unfilled placeholder or is over 15 KB")
+    return out
+
+
+def git_head() -> str:
+    return subprocess.run(["git", "rev-parse", "HEAD"], cwd=REPO, capture_output=True,
+                          text=True, check=True).stdout.strip()
 
 
 def run(args: argparse.Namespace) -> int:  # noqa: C901 - linear operator script
@@ -182,6 +259,9 @@ def run(args: argparse.Namespace) -> int:  # noqa: C901 - linear operator script
             raise SystemExit("no offer under the price cap")
 
         body = bundle_bytes()
+        res["git_head"] = git_head()
+        res["bundle_sha256"] = hashlib.sha256(body).hexdigest()
+        res["bundle_bytes"] = len(body)
         s3.put_object(Bucket=bucket, Key=prefix + "bundle.tgz", Body=body)
 
         def presign(op: str, key: str) -> str:
@@ -191,18 +271,17 @@ def run(args: argparse.Namespace) -> int:  # noqa: C901 - linear operator script
                 raise ValueError("unembeddable pre-signed URL")
             return u
 
-        onstart = ONSTART.replace("@@JOB@@", job_id).replace("@@VAST_API@@", VAST_API)
-        onstart = onstart.replace("@@U_bundle@@", presign("get_object", "bundle.tgz"))
-        onstart = onstart.replace("@@U_results@@", presign("put_object", "results.tgz"))
-        for k in STATUS_KEYS:
-            onstart = onstart.replace(f"@@U_{k}@@", presign("put_object", f"status-{k}.json"))
-        if args.no_race:
-            line = ("uv run python race.py > /root/out/race_stdout.json "
-                    "2> /root/out/race_stderr.txt; R=$?")
-            assert line in onstart
-            onstart = onstart.replace(line, "R=0  # --no-race: tests only")
-        assert "@@" not in onstart and len(onstart.encode()) < 15_000
-        say(f"bundle {len(body)} bytes, onstart {len(onstart)} chars")
+        urls = {"bundle": presign("get_object", "bundle.tgz"),
+                "results": presign("put_object", "results.tgz")}
+        urls.update({k: presign("put_object", f"status-{k}.json") for k in STATUS_KEYS})
+        watchdog_s = args.hard_cap + WATCHDOG_MARGIN_S
+        onstart = render_onstart(job_id, urls, watchdog_s=watchdog_s, no_race=args.no_race)
+        res["on_box"] = {"watchdog_s": watchdog_s, "sync_timeout_s": SYNC_TIMEOUT_S,
+                         "pytest_timeout_s": PYTEST_TIMEOUT_S, "race_timeout_s": RACE_TIMEOUT_S,
+                         "no_race": args.no_race}
+        say(f"bundle {len(body)} bytes sha256 {res['bundle_sha256'][:12]} (HEAD "
+            f"{res['git_head'][:12]}), onstart {len(onstart)} chars, on-box watchdog "
+            f"{watchdog_s:.0f} s")
         if args.dry_run:
             return 0
 

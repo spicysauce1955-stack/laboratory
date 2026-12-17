@@ -1,0 +1,1092 @@
+{
+ "all_checks_passed": true,
+ "cc": "89",
+ "cupy": "14.3.0",
+ "device": "NVIDIA GeForce RTX 4090",
+ "driver_cuda_version": 13030,
+ "gpu_cgbn": {
+  "arch": "sm_89",
+  "cgbn_commit": "114601b07ae8c3e4d46b250208ea8d9def7a12f0",
+  "compile_s": 0.009,
+  "compiler": "nvcc 12.9.86 (fetched)",
+  "nvcc_compile_s": 0.0,
+  "regs": {
+   "16": 46,
+   "32": 32,
+   "4": 118,
+   "8": 72
+  }
+ },
+ "gpu_own": {
+  "arch": "sm_89",
+  "compile_s": 0.014,
+  "compiler": "nvrtc 12.9",
+  "regs": {
+   "1": 152,
+   "16": 32,
+   "32": 24,
+   "4": 64,
+   "8": 38
+  }
+ },
+ "hourly_usd": null,
+ "nvidia_smi": {
+  "clocks.max.sm": "3105 MHz",
+  "driver_version": "610.57.04",
+  "memory.total": "24564 MiB",
+  "name": "NVIDIA GeForce RTX 4090",
+  "pcie.link.gen.max": "4",
+  "power.limit": "300.00 W"
+ },
+ "race_wall_s": 543.7,
+ "races": [
+  {
+   "batch": 65536,
+   "calibration": {
+    "gpu-cgbn": {
+     "backend": "gpu-cgbn",
+     "batch": 65536,
+     "config": {
+      "block": 64,
+      "tpi": 4
+     },
+     "end_to_end_modmults_per_s": 3786359.4790824596,
+     "exit": 0,
+     "kernel_modmults_per_s": 838800405.617981,
+     "kernel_s": 0.005,
+     "launches": 1,
+     "results_sha256": "01c9bca6750045f7f6d1f532604f78fc0c322bb46aaf235c84523081f22c8d36",
+     "seed": 1000,
+     "self_check": {
+      "checked": 16,
+      "passed": true
+     },
+     "tune": {
+      "batch": 65536,
+      "block": 64,
+      "modmults_per_s": 1099573510.8523116,
+      "source": "measured",
+      "table": [
+       {
+        "block": 64,
+        "modmults_per_s": 1099573510.8523116,
+        "seconds": 0.05978,
+        "steps": 1003,
+        "tpi": 4
+       },
+       {
+        "block": 128,
+        "modmults_per_s": 1045323766.7923647,
+        "seconds": 0.055986,
+        "steps": 893,
+        "tpi": 4
+       },
+       {
+        "block": 256,
+        "modmults_per_s": 1063492843.3347169,
+        "seconds": 0.04745,
+        "steps": 770,
+        "tpi": 4
+       },
+       {
+        "block": 512,
+        "modmults_per_s": 1060119637.5122267,
+        "seconds": 0.030353,
+        "steps": 491,
+        "tpi": 4
+       },
+       {
+        "block": 64,
+        "modmults_per_s": 987157559.6639978,
+        "seconds": 0.069442,
+        "steps": 1046,
+        "tpi": 8
+       },
+       {
+        "block": 128,
+        "modmults_per_s": 966572075.8709143,
+        "seconds": 0.068955,
+        "steps": 1017,
+        "tpi": 8
+       },
+       {
+        "block": 256,
+        "modmults_per_s": 969578106.8627923,
+        "seconds": 0.066849,
+        "steps": 989,
+        "tpi": 8
+       },
+       {
+        "block": 512,
+        "modmults_per_s": 973212810.6878736,
+        "seconds": 0.053131,
+        "steps": 789,
+        "tpi": 8
+       },
+       {
+        "block": 64,
+        "modmults_per_s": 813487300.8293334,
+        "seconds": 0.069364,
+        "steps": 861,
+        "tpi": 16
+       },
+       {
+        "block": 128,
+        "modmults_per_s": 806937557.4661323,
+        "seconds": 0.069196,
+        "steps": 852,
+        "tpi": 16
+       },
+       {
+        "block": 256,
+        "modmults_per_s": 810983070.812579,
+        "seconds": 0.06877,
+        "steps": 851,
+        "tpi": 16
+       },
+       {
+        "block": 512,
+        "modmults_per_s": 815815990.475421,
+        "seconds": 0.068362,
+        "steps": 851,
+        "tpi": 16
+       },
+       {
+        "block": 64,
+        "modmults_per_s": 649555508.4325507,
+        "seconds": 0.071534,
+        "steps": 709,
+        "tpi": 32
+       },
+       {
+        "block": 128,
+        "modmults_per_s": 596728433.6554571,
+        "seconds": 0.075121,
+        "steps": 684,
+        "tpi": 32
+       },
+       {
+        "block": 256,
+        "modmults_per_s": 567102699.972621,
+        "seconds": 0.069916,
+        "steps": 605,
+        "tpi": 32
+       },
+       {
+        "block": 512,
+        "modmults_per_s": 570969761.4371797,
+        "seconds": 0.068868,
+        "steps": 600,
+        "tpi": 32
+       }
+      ],
+      "tpi": 4,
+      "tune_s": 1.018,
+      "tuned_at": "2026-12-17T15:49:25Z"
+     },
+     "tune_source": "measured",
+     "verify_check": true,
+     "wall_s": 1.696,
+     "work": 4194304,
+     "x": 64
+    },
+    "gpu-own": {
+     "backend": "gpu-own",
+     "batch": 65536,
+     "config": {
+      "block": 256,
+      "tpi": 1
+     },
+     "end_to_end_modmults_per_s": 3476013.534671316,
+     "exit": 0,
+     "kernel_modmults_per_s": 641680181.3863,
+     "kernel_s": 0.006536,
+     "launches": 1,
+     "results_sha256": "01c9bca6750045f7f6d1f532604f78fc0c322bb46aaf235c84523081f22c8d36",
+     "seed": 1000,
+     "self_check": {
+      "checked": 16,
+      "passed": true
+     },
+     "tune": {
+      "batch": 65536,
+      "block": 256,
+      "modmults_per_s": 788206113.4022965,
+      "source": "measured",
+      "table": [
+       {
+        "block": 64,
+        "modmults_per_s": 618817158.0796715,
+        "seconds": 0.059836,
+        "steps": 565,
+        "tpi": 1
+       },
+       {
+        "block": 128,
+        "modmults_per_s": 781403076.8104846,
+        "seconds": 0.044535,
+        "steps": 531,
+        "tpi": 1
+       },
+       {
+        "block": 256,
+        "modmults_per_s": 788206113.4022965,
+        "seconds": 0.053962,
+        "steps": 649,
+        "tpi": 1
+       },
+       {
+        "block": 64,
+        "modmults_per_s": 660559478.7494113,
+        "seconds": 0.058238,
+        "steps": 587,
+        "tpi": 4
+       },
+       {
+        "block": 128,
+        "modmults_per_s": 678555268.199008,
+        "seconds": 0.058915,
+        "steps": 610,
+        "tpi": 4
+       },
+       {
+        "block": 256,
+        "modmults_per_s": 687538983.3055379,
+        "seconds": 0.058717,
+        "steps": 616,
+        "tpi": 4
+       },
+       {
+        "block": 512,
+        "modmults_per_s": 688951933.6195496,
+        "seconds": 0.058026,
+        "steps": 610,
+        "tpi": 4
+       },
+       {
+        "block": 64,
+        "modmults_per_s": 769710951.3851259,
+        "seconds": 0.060367,
+        "steps": 709,
+        "tpi": 8
+       },
+       {
+        "block": 128,
+        "modmults_per_s": 746254789.633356,
+        "seconds": 0.058225,
+        "steps": 663,
+        "tpi": 8
+       },
+       {
+        "block": 256,
+        "modmults_per_s": 750867808.0687617,
+        "seconds": 0.057256,
+        "steps": 656,
+        "tpi": 8
+       },
+       {
+        "block": 512,
+        "modmults_per_s": 757263743.4670367,
+        "seconds": 0.054436,
+        "steps": 629,
+        "tpi": 8
+       },
+       {
+        "block": 64,
+        "modmults_per_s": 653814106.5357859,
+        "seconds": 0.057736,
+        "steps": 576,
+        "tpi": 16
+       },
+       {
+        "block": 128,
+        "modmults_per_s": 653257970.430974,
+        "seconds": 0.057785,
+        "steps": 576,
+        "tpi": 16
+       },
+       {
+        "block": 256,
+        "modmults_per_s": 655702036.825299,
+        "seconds": 0.056471,
+        "steps": 565,
+        "tpi": 16
+       },
+       {
+        "block": 512,
+        "modmults_per_s": 651532901.7951953,
+        "seconds": 0.052507,
+        "steps": 522,
+        "tpi": 16
+       },
+       {
+        "block": 64,
+        "modmults_per_s": 558590601.0545112,
+        "seconds": 0.044348,
+        "steps": 378,
+        "tpi": 32
+       },
+       {
+        "block": 128,
+        "modmults_per_s": 525805486.550182,
+        "seconds": 0.047737,
+        "steps": 383,
+        "tpi": 32
+       },
+       {
+        "block": 256,
+        "modmults_per_s": 528305108.46052194,
+        "seconds": 0.048007,
+        "steps": 387,
+        "tpi": 32
+       },
+       {
+        "block": 512,
+        "modmults_per_s": 530663533.53422475,
+        "seconds": 0.046435,
+        "steps": 376,
+        "tpi": 32
+       },
+       {
+        "block": 512,
+        "skipped": "too many resources",
+        "tpi": 1
+       }
+      ],
+      "tpi": 1,
+      "tune_s": 1.04,
+      "tuned_at": "2026-12-17T15:49:23Z"
+     },
+     "tune_source": "measured",
+     "verify_check": true,
+     "wall_s": 1.82,
+     "work": 4194304,
+     "x": 64
+    }
+   },
+   "calibration_identical_results": true,
+   "runs": [
+    {
+     "backend": "gpu-own",
+     "batch": 65536,
+     "config": {
+      "block": 256,
+      "tpi": 1
+     },
+     "end_to_end_modmults_per_s": 743044794.767853,
+     "exit": 0,
+     "kernel_modmults_per_s": 744257482.8941423,
+     "kernel_s": 63.542996,
+     "launches": 128,
+     "results_sha256": "969880949804a0a997dda1969685471f64f2b43e2cd2598df5b8188d9525e1f9",
+     "round": 1,
+     "seed": 1001,
+     "self_check": {
+      "checked": 16,
+      "passed": true
+     },
+     "tune_source": "cache /root/.cache/lab-modmult/NVIDIA_GeForce_RTX_4090-89.json",
+     "verify_check": true,
+     "wall_s": 64.25,
+     "work": 47292350464,
+     "x": 721624
+    },
+    {
+     "backend": "gpu-cgbn",
+     "batch": 65536,
+     "config": {
+      "block": 64,
+      "tpi": 4
+     },
+     "end_to_end_modmults_per_s": 989682516.1374179,
+     "exit": 0,
+     "kernel_modmults_per_s": 991139784.3824707,
+     "kernel_s": 66.564143,
+     "launches": 134,
+     "results_sha256": "7f9d39c8d2941a1fa5ffffd6b63b8c140a127211a2d78dcb033eb915ed04f072",
+     "round": 1,
+     "seed": 1001,
+     "self_check": {
+      "checked": 16,
+      "passed": true
+     },
+     "tune_source": "cache /root/.cache/lab-modmult/NVIDIA_GeForce_RTX_4090-89-cgbn.json",
+     "verify_check": true,
+     "wall_s": 67.268,
+     "work": 65974370304,
+     "x": 1006689
+    },
+    {
+     "backend": "gpu-cgbn",
+     "batch": 65536,
+     "config": {
+      "block": 64,
+      "tpi": 4
+     },
+     "end_to_end_modmults_per_s": 990592879.1012052,
+     "exit": 0,
+     "kernel_modmults_per_s": 991947512.6457573,
+     "kernel_s": 66.509941,
+     "launches": 133,
+     "results_sha256": "e28504fec896a84c7e73a2103a3260f4b5998082519ab65f3b0af46c81bd6db4",
+     "round": 2,
+     "seed": 1002,
+     "self_check": {
+      "checked": 16,
+      "passed": true
+     },
+     "tune_source": "cache /root/.cache/lab-modmult/NVIDIA_GeForce_RTX_4090-89-cgbn.json",
+     "verify_check": true,
+     "wall_s": 67.195,
+     "work": 65974370304,
+     "x": 1006689
+    },
+    {
+     "backend": "gpu-own",
+     "batch": 65536,
+     "config": {
+      "block": 256,
+      "tpi": 1
+     },
+     "end_to_end_modmults_per_s": 737277542.4435747,
+     "exit": 0,
+     "kernel_modmults_per_s": 738370529.1777979,
+     "kernel_s": 64.049618,
+     "launches": 129,
+     "results_sha256": "2bfbf1d35049387bc5cc8fadce4e64f3ebe18d83662564d857f9833704e6f67b",
+     "round": 2,
+     "seed": 1002,
+     "self_check": {
+      "checked": 16,
+      "passed": true
+     },
+     "tune_source": "cache /root/.cache/lab-modmult/NVIDIA_GeForce_RTX_4090-89.json",
+     "verify_check": true,
+     "wall_s": 64.734,
+     "work": 47292350464,
+     "x": 721624
+    },
+    {
+     "backend": "gpu-own",
+     "batch": 65536,
+     "config": {
+      "block": 256,
+      "tpi": 1
+     },
+     "end_to_end_modmults_per_s": 736396639.3190417,
+     "exit": 0,
+     "kernel_modmults_per_s": 737548184.5920686,
+     "kernel_s": 64.121032,
+     "launches": 129,
+     "results_sha256": "e218ac2d81cdf839d1a557cd6c1b2315a3cc8e4cb244813e433a82fd71f3a208",
+     "round": 3,
+     "seed": 1003,
+     "self_check": {
+      "checked": 16,
+      "passed": true
+     },
+     "tune_source": "cache /root/.cache/lab-modmult/NVIDIA_GeForce_RTX_4090-89.json",
+     "verify_check": true,
+     "wall_s": 64.824,
+     "work": 47292350464,
+     "x": 721624
+    },
+    {
+     "backend": "gpu-cgbn",
+     "batch": 65536,
+     "config": {
+      "block": 64,
+      "tpi": 4
+     },
+     "end_to_end_modmults_per_s": 989947947.8677942,
+     "exit": 0,
+     "kernel_modmults_per_s": 991357562.9090137,
+     "kernel_s": 66.54952,
+     "launches": 133,
+     "results_sha256": "e2fdf1b2bed38fece83ce3b6d16a2694a071e724687789a2eede77db77e32205",
+     "round": 3,
+     "seed": 1003,
+     "self_check": {
+      "checked": 16,
+      "passed": true
+     },
+     "tune_source": "cache /root/.cache/lab-modmult/NVIDIA_GeForce_RTX_4090-89-cgbn.json",
+     "verify_check": true,
+     "wall_s": 67.239,
+     "work": 65974370304,
+     "x": 1006689
+    }
+   ],
+   "seconds_per_run": 60.0,
+   "summary": {
+    "gpu-cgbn": {
+     "all_checks_passed": true,
+     "configs": [
+      "tpi=4 block=64"
+     ],
+     "end_to_end_modmults_per_s": {
+      "max": 990592879.1012052,
+      "mean": 990074447.702139,
+      "min": 989682516.1374179,
+      "spread_pct": 0.09194894039535877,
+      "stdev": 468179.2792572955
+     },
+     "kernel_modmults_per_s": {
+      "max": 991947512.6457573,
+      "mean": 991481619.9790806,
+      "min": 991139784.3824707,
+      "spread_pct": 0.08146679141703433,
+      "stdev": 417910.1031360349
+     }
+    },
+    "gpu-own": {
+     "all_checks_passed": true,
+     "configs": [
+      "tpi=1 block=256"
+     ],
+     "end_to_end_modmults_per_s": {
+      "max": 743044794.767853,
+      "mean": 738906325.5101565,
+      "min": 736396639.3190417,
+      "spread_pct": 0.8997291292940639,
+      "stdev": 3610982.335373235
+     },
+     "kernel_modmults_per_s": {
+      "max": 744257482.8941423,
+      "mean": 740058732.2213362,
+      "min": 737548184.5920686,
+      "spread_pct": 0.906589978600118,
+      "stdev": 3659397.909999865
+     }
+    }
+   },
+   "winner": "gpu-cgbn",
+   "winner_margin_pct": 33.97336951934633
+  },
+  {
+   "batch": 4096,
+   "calibration": {
+    "gpu-cgbn": {
+     "backend": "gpu-cgbn",
+     "batch": 4096,
+     "config": {
+      "block": 64,
+      "tpi": 8
+     },
+     "end_to_end_modmults_per_s": 530177.5429896028,
+     "exit": 0,
+     "kernel_modmults_per_s": 626325131.6067941,
+     "kernel_s": 0.000419,
+     "launches": 1,
+     "results_sha256": "1be4cf187d48d7e667e545d3fb7f25f35ffa3109aeaea7fe4c433e14a5ac9bdf",
+     "seed": 2000,
+     "self_check": {
+      "checked": 16,
+      "passed": true
+     },
+     "tune": {
+      "batch": 4096,
+      "block": 64,
+      "modmults_per_s": 1017902358.706181,
+      "source": "measured",
+      "table": [
+       {
+        "block": 64,
+        "modmults_per_s": 698914878.4689629,
+        "seconds": 0.026718,
+        "steps": 4559,
+        "tpi": 4
+       },
+       {
+        "block": 128,
+        "modmults_per_s": 736202305.7926319,
+        "seconds": 0.02527,
+        "steps": 4542,
+        "tpi": 4
+       },
+       {
+        "block": 256,
+        "modmults_per_s": 546717861.6192739,
+        "seconds": 0.032275,
+        "steps": 4308,
+        "tpi": 4
+       },
+       {
+        "block": 512,
+        "modmults_per_s": 306533036.5137953,
+        "seconds": 0.040769,
+        "steps": 3051,
+        "tpi": 4
+       },
+       {
+        "block": 64,
+        "modmults_per_s": 1017902358.706181,
+        "seconds": 0.021049,
+        "steps": 5231,
+        "tpi": 8
+       },
+       {
+        "block": 128,
+        "modmults_per_s": 974614527.5287821,
+        "seconds": 0.021984,
+        "steps": 5231,
+        "tpi": 8
+       },
+       {
+        "block": 256,
+        "modmults_per_s": 855386019.7283717,
+        "seconds": 0.026978,
+        "steps": 5634,
+        "tpi": 8
+       },
+       {
+        "block": 512,
+        "modmults_per_s": 503053341.0773231,
+        "seconds": 0.042592,
+        "steps": 5231,
+        "tpi": 8
+       },
+       {
+        "block": 64,
+        "modmults_per_s": 769632570.5160261,
+        "seconds": 0.027839,
+        "steps": 5231,
+        "tpi": 16
+       },
+       {
+        "block": 128,
+        "modmults_per_s": 765115467.508025,
+        "seconds": 0.032501,
+        "steps": 6071,
+        "tpi": 16
+       },
+       {
+        "block": 256,
+        "modmults_per_s": 758534987.9483707,
+        "seconds": 0.024715,
+        "steps": 4577,
+        "tpi": 16
+       },
+       {
+        "block": 512,
+        "modmults_per_s": 796520362.4419196,
+        "seconds": 0.028972,
+        "steps": 5634,
+        "tpi": 16
+       },
+       {
+        "block": 64,
+        "modmults_per_s": 584175903.9179999,
+        "seconds": 0.031903,
+        "steps": 4550,
+        "tpi": 32
+       },
+       {
+        "block": 128,
+        "modmults_per_s": 565053690.1075294,
+        "seconds": 0.029648,
+        "steps": 4090,
+        "tpi": 32
+       },
+       {
+        "block": 256,
+        "modmults_per_s": 590120499.8771652,
+        "seconds": 0.036475,
+        "steps": 5255,
+        "tpi": 32
+       },
+       {
+        "block": 512,
+        "modmults_per_s": 593588641.4415023,
+        "seconds": 0.036096,
+        "steps": 5231,
+        "tpi": 32
+       }
+      ],
+      "tpi": 8,
+      "tune_s": 0.487,
+      "tuned_at": "2026-12-17T15:56:04Z"
+     },
+     "tune_source": "measured",
+     "verify_check": true,
+     "wall_s": 0.529,
+     "work": 262144,
+     "x": 64
+    },
+    "gpu-own": {
+     "backend": "gpu-own",
+     "batch": 4096,
+     "config": {
+      "block": 64,
+      "tpi": 8
+     },
+     "end_to_end_modmults_per_s": 389410.196022613,
+     "exit": 0,
+     "kernel_modmults_per_s": 571701506.485577,
+     "kernel_s": 0.000459,
+     "launches": 1,
+     "results_sha256": "1be4cf187d48d7e667e545d3fb7f25f35ffa3109aeaea7fe4c433e14a5ac9bdf",
+     "seed": 2000,
+     "self_check": {
+      "checked": 16,
+      "passed": true
+     },
+     "tune": {
+      "batch": 4096,
+      "block": 64,
+      "modmults_per_s": 806518044.641244,
+      "source": "measured",
+      "table": [
+       {
+        "block": 64,
+        "modmults_per_s": 160947822.79696918,
+        "seconds": 0.054105,
+        "steps": 2126,
+        "tpi": 1
+       },
+       {
+        "block": 128,
+        "modmults_per_s": 160975243.46283045,
+        "seconds": 0.054096,
+        "steps": 2126,
+        "tpi": 1
+       },
+       {
+        "block": 256,
+        "modmults_per_s": 108378819.46747859,
+        "seconds": 0.056841,
+        "steps": 1504,
+        "tpi": 1
+       },
+       {
+        "block": 64,
+        "modmults_per_s": 524338414.8892086,
+        "seconds": 0.029872,
+        "steps": 3824,
+        "tpi": 4
+       },
+       {
+        "block": 128,
+        "modmults_per_s": 522817621.80091727,
+        "seconds": 0.034511,
+        "steps": 4405,
+        "tpi": 4
+       },
+       {
+        "block": 256,
+        "modmults_per_s": 352799817.20134556,
+        "seconds": 0.047729,
+        "steps": 4111,
+        "tpi": 4
+       },
+       {
+        "block": 512,
+        "modmults_per_s": 182391393.4281924,
+        "seconds": 0.053268,
+        "steps": 2372,
+        "tpi": 4
+       },
+       {
+        "block": 64,
+        "modmults_per_s": 806518044.641244,
+        "seconds": 0.022371,
+        "steps": 4405,
+        "tpi": 8
+       },
+       {
+        "block": 128,
+        "modmults_per_s": 806391316.1815678,
+        "seconds": 0.024097,
+        "steps": 4744,
+        "tpi": 8
+       },
+       {
+        "block": 256,
+        "modmults_per_s": 698291442.1939008,
+        "seconds": 0.024114,
+        "steps": 4111,
+        "tpi": 8
+       },
+       {
+        "block": 512,
+        "modmults_per_s": 371064463.48751664,
+        "seconds": 0.044916,
+        "steps": 4069,
+        "tpi": 8
+       },
+       {
+        "block": 64,
+        "modmults_per_s": 650189809.861084,
+        "seconds": 0.024279,
+        "steps": 3854,
+        "tpi": 16
+       },
+       {
+        "block": 128,
+        "modmults_per_s": 616865418.0498407,
+        "seconds": 0.024044,
+        "steps": 3621,
+        "tpi": 16
+       },
+       {
+        "block": 256,
+        "modmults_per_s": 620270819.9951029,
+        "seconds": 0.027147,
+        "steps": 4111,
+        "tpi": 16
+       },
+       {
+        "block": 512,
+        "modmults_per_s": 649665562.7181911,
+        "seconds": 0.024494,
+        "steps": 3885,
+        "tpi": 16
+       },
+       {
+        "block": 64,
+        "modmults_per_s": 530443980.76745373,
+        "seconds": 0.030053,
+        "steps": 3892,
+        "tpi": 32
+       },
+       {
+        "block": 128,
+        "modmults_per_s": 512500001.04600406,
+        "seconds": 0.030802,
+        "steps": 3854,
+        "tpi": 32
+       },
+       {
+        "block": 256,
+        "modmults_per_s": 540532973.809197,
+        "seconds": 0.029204,
+        "steps": 3854,
+        "tpi": 32
+       },
+       {
+        "block": 512,
+        "modmults_per_s": 550990966.7539974,
+        "seconds": 0.02697,
+        "steps": 3628,
+        "tpi": 32
+       },
+       {
+        "block": 512,
+        "skipped": "too many resources",
+        "tpi": 1
+       }
+      ],
+      "tpi": 8,
+      "tune_s": 0.665,
+      "tuned_at": "2026-12-17T15:56:03Z"
+     },
+     "tune_source": "measured",
+     "verify_check": true,
+     "wall_s": 0.708,
+     "work": 262144,
+     "x": 64
+    }
+   },
+   "calibration_identical_results": true,
+   "runs": [
+    {
+     "backend": "gpu-own",
+     "batch": 4096,
+     "config": {
+      "block": 64,
+      "tpi": 8
+     },
+     "end_to_end_modmults_per_s": 688795452.626896,
+     "exit": 0,
+     "kernel_modmults_per_s": 689040638.663609,
+     "kernel_s": 23.409881,
+     "launches": 47,
+     "results_sha256": "a09079b588a6812b33ed376b0fd7491283772666152a86446e04de290855b13c",
+     "round": 1,
+     "seed": 2001,
+     "self_check": {
+      "checked": 16,
+      "passed": true
+     },
+     "tune_source": "cache /root/.cache/lab-modmult/NVIDIA_GeForce_RTX_4090-89.json",
+     "verify_check": true,
+     "wall_s": 23.453,
+     "work": 16130359296,
+     "x": 3938076
+    },
+    {
+     "backend": "gpu-cgbn",
+     "batch": 4096,
+     "config": {
+      "block": 64,
+      "tpi": 8
+     },
+     "end_to_end_modmults_per_s": 856903509.6403935,
+     "exit": 0,
+     "kernel_modmults_per_s": 857192385.865571,
+     "kernel_s": 23.749681,
+     "launches": 48,
+     "results_sha256": "808e7586b29605702837337e5afc2ce0fb9ebb0c633c94a0848694987467a80d",
+     "round": 1,
+     "seed": 2001,
+     "self_check": {
+      "checked": 16,
+      "passed": true
+     },
+     "tune_source": "cache /root/.cache/lab-modmult/NVIDIA_GeForce_RTX_4090-89-cgbn.json",
+     "verify_check": true,
+     "wall_s": 23.793,
+     "work": 20358045696,
+     "x": 4970226
+    },
+    {
+     "backend": "gpu-cgbn",
+     "batch": 4096,
+     "config": {
+      "block": 64,
+      "tpi": 8
+     },
+     "end_to_end_modmults_per_s": 856927840.1392035,
+     "exit": 0,
+     "kernel_modmults_per_s": 857163633.578898,
+     "kernel_s": 23.750478,
+     "launches": 48,
+     "results_sha256": "66c44b548be9c94fc392b48cdb582bf1a2062812cfa5533cc75e92ab516840e3",
+     "round": 2,
+     "seed": 2002,
+     "self_check": {
+      "checked": 16,
+      "passed": true
+     },
+     "tune_source": "cache /root/.cache/lab-modmult/NVIDIA_GeForce_RTX_4090-89-cgbn.json",
+     "verify_check": true,
+     "wall_s": 23.792,
+     "work": 20358045696,
+     "x": 4970226
+    },
+    {
+     "backend": "gpu-own",
+     "batch": 4096,
+     "config": {
+      "block": 64,
+      "tpi": 8
+     },
+     "end_to_end_modmults_per_s": 688918071.3332322,
+     "exit": 0,
+     "kernel_modmults_per_s": 689159998.0738825,
+     "kernel_s": 23.405826,
+     "launches": 47,
+     "results_sha256": "7935989084053fff18f1ebae4b896a51bad0e5f4d8c69fba8841c82b2de9d28c",
+     "round": 2,
+     "seed": 2002,
+     "self_check": {
+      "checked": 16,
+      "passed": true
+     },
+     "tune_source": "cache /root/.cache/lab-modmult/NVIDIA_GeForce_RTX_4090-89.json",
+     "verify_check": true,
+     "wall_s": 23.449,
+     "work": 16130359296,
+     "x": 3938076
+    },
+    {
+     "backend": "gpu-own",
+     "batch": 4096,
+     "config": {
+      "block": 64,
+      "tpi": 8
+     },
+     "end_to_end_modmults_per_s": 689515605.4058849,
+     "exit": 0,
+     "kernel_modmults_per_s": 689793612.4495713,
+     "kernel_s": 23.384327,
+     "launches": 47,
+     "results_sha256": "514cd3c210880eb342898a0d968ce2ed4ae407bb05cb3fe7b56edb0a93a4e7a7",
+     "round": 3,
+     "seed": 2003,
+     "self_check": {
+      "checked": 16,
+      "passed": true
+     },
+     "tune_source": "cache /root/.cache/lab-modmult/NVIDIA_GeForce_RTX_4090-89.json",
+     "verify_check": true,
+     "wall_s": 23.43,
+     "work": 16130359296,
+     "x": 3938076
+    },
+    {
+     "backend": "gpu-cgbn",
+     "batch": 4096,
+     "config": {
+      "block": 64,
+      "tpi": 8
+     },
+     "end_to_end_modmults_per_s": 856045811.7576013,
+     "exit": 0,
+     "kernel_modmults_per_s": 856345214.5250349,
+     "kernel_s": 23.773176,
+     "launches": 48,
+     "results_sha256": "4be64926cb64c285da86eab9892b79abf5370e5f906fc0577e1788bfa6763e97",
+     "round": 3,
+     "seed": 2003,
+     "self_check": {
+      "checked": 16,
+      "passed": true
+     },
+     "tune_source": "cache /root/.cache/lab-modmult/NVIDIA_GeForce_RTX_4090-89-cgbn.json",
+     "verify_check": true,
+     "wall_s": 23.817,
+     "work": 20358045696,
+     "x": 4970226
+    }
+   ],
+   "seconds_per_run": 20.0,
+   "summary": {
+    "gpu-cgbn": {
+     "all_checks_passed": true,
+     "configs": [
+      "tpi=8 block=64"
+     ],
+     "end_to_end_modmults_per_s": {
+      "max": 856927840.1392035,
+      "mean": 856625720.5123993,
+      "min": 856045811.7576013,
+      "spread_pct": 0.10296543291680445,
+      "stdev": 502363.0322901586
+     },
+     "kernel_modmults_per_s": {
+      "max": 857192385.865571,
+      "mean": 856900411.3231679,
+      "min": 856345214.5250349,
+      "spread_pct": 0.09886462059552202,
+      "stdev": 481029.40345693013
+     }
+    },
+    "gpu-own": {
+     "all_checks_passed": true,
+     "configs": [
+      "tpi=8 block=64"
+     ],
+     "end_to_end_modmults_per_s": {
+      "max": 689515605.4058849,
+      "mean": 689076376.4553376,
+      "min": 688795452.626896,
+      "spread_pct": 0.10450986328879246,
+      "stdev": 385292.6031407417
+     },
+     "kernel_modmults_per_s": {
+      "max": 689793612.4495713,
+      "mean": 689331416.3956876,
+      "min": 689040638.663609,
+      "spread_pct": 0.10923247773898132,
+      "stdev": 404698.11140458006
+     }
+    }
+   },
+   "winner": "gpu-cgbn",
+   "winner_margin_pct": 24.308915993362024
+  }
+ ],
+ "runtime_cuda_version": 12090,
+ "sm_count": 128
+}

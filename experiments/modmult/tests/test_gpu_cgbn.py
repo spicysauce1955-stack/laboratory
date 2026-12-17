@@ -5,6 +5,7 @@ fetching (``MODMULT_NVCC=/path/to/nvcc`` points at one); the pure helpers run ev
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import subprocess
@@ -120,6 +121,69 @@ def test_auto_prefers_cgbn_and_falls_back(
     monkeypatch.setattr(gpu_cgbn, "usable", lambda: cgbn)
     assert modmult.resolve_backend("auto", bits) == want
     assert modmult.resolve_backend("gpu-own", bits) == "gpu-own"  # explicit is never rewritten
+
+
+class CUDADriverError(RuntimeError):
+    """Stands in for cupy_backends' CUDADriverError (a driver refusing the cubin at load)."""
+
+
+@pytest.mark.parametrize(
+    "exc",
+    [
+        subprocess.TimeoutExpired(["nvcc", "-cubin"], 900),
+        http.client.IncompleteRead(b"partial", 81_000_000),
+        CUDADriverError("CUDA_ERROR_INVALID_SOURCE: device kernel image is invalid"),
+        build.BuildError("nvcc needs a host compiler (g++/gcc) on PATH, even for -cubin"),
+        OSError(28, "No space left on device"),
+        ValueError(""),
+    ],
+    ids=lambda e: type(e).__name__,
+)
+def test_auto_falls_back_to_gpu_own_on_any_cgbn_failure(
+    exc: Exception, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import modmult
+
+    def broken() -> None:
+        raise exc
+
+    monkeypatch.setattr(gpu_own, "gpu_available", lambda: True)
+    monkeypatch.setattr(gpu_cgbn, "kernels", broken)
+    assert gpu_cgbn.usable() is False
+    assert modmult.resolve_backend("auto", 2048) == "gpu-own"
+    err = capsys.readouterr().err
+    assert f"gpu-cgbn not usable ({type(exc).__name__}" in err
+    assert "using gpu-own" in err
+
+
+def test_failed_nvcc_fetch_is_remembered(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("MODMULT_NVCC_HOME", str(tmp_path))
+    opened: list[object] = []
+
+    def truncated(*args: object, **kwargs: object) -> object:
+        opened.append(args)
+        raise http.client.IncompleteRead(b"x" * 10, 81_000_000)
+
+    monkeypatch.setattr(build.urllib.request, "urlopen", truncated)
+    for _ in range(3):  # three tasks on one box: one download attempt
+        with pytest.raises(build.BuildError):
+            build.fetch_nvcc()
+    assert len(opened) == 1
+    marker = build.fetch_failed_marker()
+    rec = json.loads(marker.read_text())
+    assert "IncompleteRead" in rec["reason"]
+    with pytest.raises(build.BuildError, match="not retrying"):
+        build.fetch_nvcc()
+    assert len(opened) == 1
+    rec["t"] -= build.FETCH_RETRY_AFTER_S + 1  # past the window, the next task tries again
+    marker.write_text(json.dumps(rec))
+    with pytest.raises(build.BuildError):
+        build.fetch_nvcc()
+    assert len(opened) == 2
+    marker.write_text("not json")  # a broken marker never blocks a fetch
+    with pytest.raises(build.BuildError):
+        build.fetch_nvcc()
+    assert len(opened) == 3
 
 
 def test_source_key_depends_on_nvcc_version() -> None:

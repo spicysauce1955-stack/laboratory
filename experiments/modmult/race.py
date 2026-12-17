@@ -35,6 +35,7 @@ from typing import Any
 import gpu_cgbn
 import gpu_own
 import modmult
+import race_table
 import verify
 
 BACKENDS = ("gpu-own", "gpu-cgbn")
@@ -192,7 +193,7 @@ def main(argv: list[str]) -> int:
         for race in doc["races"]:
             for b in BACKENDS:
                 mean = race["summary"][b]["kernel_modmults_per_s"]["mean"]
-                race["summary"][b]["usd_per_1e12_modmults"] = hourly / 3600.0 / mean * 1e12
+                race["summary"][b]["usd_per_1e12_modmults"] = race_table.usd_per_1e12(hourly, mean)
     ok = all(race["calibration_identical_results"] and all(
         race["summary"][b]["all_checks_passed"] for b in BACKENDS) for race in doc["races"])
     ok = ok and all(c["exit"] == 0 and c["self_check"]["passed"] and c["verify_check"]
