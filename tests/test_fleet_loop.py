@@ -750,6 +750,44 @@ def test_loop_verifier_rejection_destroys_and_redoes(tmp_path: Path) -> None:
     assert any(a.outcome == "wrong" for t in _state(store).tasks.values() for a in t.attempts)
 
 
+def test_load_verifier_imports_a_module_beside_it(tmp_path: Path) -> None:
+    """Regression (T7 smoke prep): ``experiments/modmult/verify.py`` imports its sibling
+    ``derive``; the loader ran the file with no path to that directory, so the loop refused to
+    start (``No module named 'derive'``). The directory is on ``sys.path`` while the file loads,
+    and only then."""
+    import sys
+
+    sub = tmp_path / "repo" / "checks"
+    sub.mkdir(parents=True)
+    sibling = f"lab_t7_sibling_{os.getpid()}"
+    (sub / f"{sibling}.py").write_text("ANSWER = True\n")
+    (sub / "verify.py").write_text(
+        f"from {sibling} import ANSWER\n\ndef check(result_dir):\n    return ANSWER\n"
+    )
+    before = list(sys.path)
+    try:
+        fn = loop_mod._load_verifier(tmp_path / "repo", "checks/verify.py:check")
+        assert fn(tmp_path) is True
+        assert sys.path == before
+    finally:
+        sys.modules.pop(sibling, None)
+
+
+def test_load_verifier_loads_the_modmult_fixture_verifier() -> None:
+    """The smoke's own verifier (``scripts/fleet_eval.py``'s ``VERIFIER``) loads through the
+    loop's loader. Loading only: nothing is computed."""
+    import sys
+
+    repo = Path(__file__).resolve().parents[1]
+    had_derive = "derive" in sys.modules
+    try:
+        fn = loop_mod._load_verifier(repo, "experiments/modmult/verify.py:check")
+        assert callable(fn)
+    finally:
+        if not had_derive:
+            sys.modules.pop("derive", None)
+
+
 def test_loop_checksum_mismatch_is_a_wrong_result(tmp_path: Path) -> None:
     world = World()
     world.tamper = {"m01"}  # m01's records do not match its tars

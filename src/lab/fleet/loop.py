@@ -261,7 +261,12 @@ def _log(msg: str) -> None:
 
 def _load_verifier(repo: Path, ref: str) -> Callable[[Path], Any]:
     """``path/to/file.py:func`` (relative to the repo) → the function, loaded from the file
-    alone (``spec_from_file_location``): it runs in the loop's environment, not the task's."""
+    (``spec_from_file_location``): it runs in the loop's environment, not the task's.
+
+    While the file executes, its own directory leads ``sys.path``, as it would for ``python
+    file.py``, so it may import a module beside it (``experiments/modmult/verify.py`` imports
+    ``derive``; without this the loop refused to start the smoke's own verifier). ``sys.path``
+    is restored afterwards, so that directory cannot shadow a module the loop imports later."""
     path_s, sep, func = ref.rpartition(":")
     if not sep or not path_s or not func:
         raise ValueError(f"verifier {ref!r} is not path/to/file.py:func")
@@ -272,7 +277,12 @@ def _load_verifier(repo: Path, ref: str) -> Callable[[Path], Any]:
     if spec is None or spec.loader is None:
         raise ValueError(f"verifier file {path_s} cannot be loaded")
     module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    saved_path = list(sys.path)
+    sys.path.insert(0, str(path.parent))
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        sys.path[:] = saved_path
     fn = getattr(module, func, None)
     if not callable(fn):
         raise ValueError(f"verifier {ref!r}: {func} is not a function in {path_s}")
