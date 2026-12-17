@@ -548,6 +548,40 @@ def test_loop_end_to_end_optimise_with_fakes(tmp_path: Path,
     assert 0 <= o["blind_rent_usd"] <= s["spent_usd"] + 1e-9
 
 
+def test_loop_destroys_go_out_before_the_offer_search(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Review fix 2: the offer search (in optimise mode up to 8 queries, 2 s apart) runs after
+    the tick's actions, for the next tick, so it never stands between the tick's ``now`` and
+    its destroys. Only on a tick with no live machine, where there is nothing to delay, does it
+    run first. Vast calls here are really spaced (``min_interval_s`` 2 s of simulated time)."""
+    monkeypatch.setattr(loop_mod, "OFFER_REFRESH_S", 0.0)  # every tick refreshes
+    world = World(boot_s=10_000.0)  # no box ever comes up: each is destroyed at its window
+    store, _ = _setup(tmp_path, world)
+    run_loop(
+        RUN, home=store.home, repo=tmp_path / "repo",
+        vast=VastFleet(world, min_interval_s=2.0, clock=world.clock, sleep=world.sleep),
+        store=FleetStore(world.r2, RUN), clock=world.clock, sleep=world.sleep,
+        wall=world.loop_wall, max_ticks=60,
+    )
+    ticks: list[list[str]] = []
+    for name, _kw in world.calls:  # a tick starts with its listing (one call per page)
+        if name == "show_instances_v1" and (not ticks or ticks[-1][-1] != name):
+            ticks.append([])
+        if ticks:
+            ticks[-1].append(name)
+    both = [t for t in ticks if "destroy_instance" in t and "search_offers" in t]
+    assert both, "no tick both destroyed and searched"
+    for t in both:
+        last_destroy = max(i for i, n in enumerate(t) if n == "destroy_instance")
+        assert last_destroy < t.index("search_offers"), t
+    # the first tick (nothing live) searched before it rented
+    first = ticks[0]
+    assert first.index("search_offers") < first.index("create_instance")
+    # each search's bands, and why it stopped, are in the loop's log
+    assert "offer search: band 1 (cheapest): " in capsys.readouterr().err
+
+
 def test_loop_unknown_destroy_sets_teardown_unknown(tmp_path: Path) -> None:
     world = World()
     world.ignore_release = True  # a box that does not end itself

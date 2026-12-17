@@ -6,10 +6,10 @@ with :func:`apply_action`. Every function returns a new state and leaves its inp
 the same inputs always give the same actions in the same order.
 
 **Money (ruling R10).** A live machine commits its ``slice_usd``, which pays for its run up to
-``deadline_at`` *plus* Vast's billing tail (1-4.3 min measured after a rental is deleted;
-``spec.billing_tail_s`` reserves 5). An ended machine commits what it cost, tail included. Slices
-are only ever cut from the uncommitted budget (one running total per tick, extends before
-rents), so no Rent or Extend takes ``committed_usd(now)`` past the budget. Only evidence that
+``deadline_at`` *plus* Vast's billing tail (up to 366 s measured after a rental is deleted;
+``spec.billing_tail_s`` reserves 600, ruling R37). An ended machine commits what it cost, tail
+included. Slices are only ever cut from the uncommitted budget (one running total per tick,
+extends before rents), so no Rent or Extend takes ``committed_usd(now)`` past the budget. Only evidence that
 money was already spent past a slice can: an observed overrun, or a machine taken for gone that
 is listed again -- and then the run stops. The deadline is derived from the slice at the *billed* price once the
 listing shows it (ruling R4): a box billing above its offer ends sooner instead of overspending.
@@ -99,9 +99,12 @@ tick, with work pending and offers readable:
   projection with its whole slice still fits.
 * **Release worst value**: when the projected total exceeds the budget, machines are dropped
   from the plan worst forward $ per cycle first, for as long as each drop lowers the projection
-  and until it fits; never the last machine with a rate. An idle one is released now (no task is
-  lost); a busy one finishes its task first -- it is never handed another, and is released at
-  the first tick it is idle and still the worst.
+  and until it fits; never the last ready machine with a rate (a booting one works only once it
+  is ready, and may be a dead launch). An idle one is released now (no task is lost). A busy one
+  is never interrupted: it is left out of this tick's plan but keeps its task (and its extends),
+  and nothing marks it -- at the first tick it is idle it is judged afresh, released if the
+  projection still exceeds the budget and it is still the worst, otherwise handed the next task
+  like any other.
 * **Upgrade** (R30, cap-bound): at the ``max_machines`` cap with headroom, the slowest measured
   machine is released for an offer predicted ``UPGRADE_SPEEDUP`` x faster when the projection
   with the swap fits and the work left is longer than twice the median boot plus one task on
@@ -160,8 +163,8 @@ MIN_RUN_S = 300
 # deadline is an observed overrun. The price is a blind window: listings come a tick apart, so a
 # box whose watchdog and destroys all failed can live up to LISTING_LAG_S + tick_s - Vast's lag
 # (~50 s at tick_s=30) past its deadline and still be charged only to the deadline. That comes
-# out of the 300 s tail reserve, leaving ~250 s against the 258 s measured maximum tail: at
-# worst ~8 s of its dph under-counted, once per such box. A smaller allowance would charge every
+# out of the 600 s tail reserve (R37), leaving ~550 s against the 366 s measured maximum tail,
+# so it is not under-counted. A smaller allowance would charge every
 # box a watchdog ended on time to when it was seen gone (and stop full-budget runs on it).
 LISTING_LAG_S = 30
 # A just-created instance missing from the listing is not yet evidence that it is gone.
@@ -819,10 +822,11 @@ def _value_releases(
     idle: Set[str],
 ) -> tuple[list[Release], _Plan]:
     """When the projected total exceeds the budget: drop machines from the plan worst forward $
-    per cycle first (ready ones with a rate; never the last one with a rate), while each drop
-    lowers the projection and until it fits. Idle ones are released; a busy one stays to finish
-    its task (counted at its rate) and is released when it is idle. Returns the releases and
-    the plan without every dropped machine."""
+    per cycle first (ready ones with a rate; never the last ready one with a rate), while each
+    drop lowers the projection and until it fits. Idle ones are released; a busy one keeps its
+    task (counted at its rate) and is judged afresh at its first idle tick -- released only if
+    this rule picks it again then. Returns the releases and the plan without every dropped
+    machine."""
     budget = spec.budget_usd
     tail = spec.billing_tail_s
     proj = plan.projection(spec)
@@ -843,7 +847,10 @@ def _value_releases(
     for m in order:
         if proj.total_usd is None or proj.total_usd <= budget:
             break
-        if sum(1 for x in plan.members if x.cps) <= 1:
+        # Never the last *ready* machine with a rate: a booting one is rated through its model
+        # but works only once ready, and may be a dead launch (review fix 1).
+        if sum(1 for x in plan.members if x.cps and x.key in state.machines
+               and state.machines[x.key].ready_at is not None) <= 1:
             break
         mem = rated[m.key]
         cps = mem.cps or 1.0

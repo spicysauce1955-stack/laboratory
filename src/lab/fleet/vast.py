@@ -186,6 +186,9 @@ class VastFleet:
         self._clock = clock
         self._sleep = sleep
         self._last: float | None = None
+        #: What the last :meth:`search` did, one line per query and why it stopped (the loop
+        #: logs it).
+        self.last_search: list[str] = []
 
     def _get_client(self) -> Any:
         if self._client is None:
@@ -193,6 +196,11 @@ class VastFleet:
 
             self._client = skypilot._get_vast_client()
         return self._client
+
+    def _next_call_at(self) -> float:
+        """When the next SDK call could start (now, or after the politeness spacing)."""
+        now = self._clock()
+        return now if self._last is None else max(now, self._last + self._min_interval_s)
 
     def _call(self, method: str, *args: Any, **kwargs: Any) -> Any:
         client = self._get_client()
@@ -218,6 +226,7 @@ class VastFleet:
         dead: DeadHostMemo | None = None,
         min_cuda: float | None = None,
         price_bands: int = 1,
+        max_s: float | None = None,
     ) -> list[Offer]:
         """Rentable single-node offers, cheapest first. Filters are applied locally as well as in
         the query, so a feed that ignores part of the query cannot widen the result. Bandwidth
@@ -232,7 +241,9 @@ class VastFleet:
         returns fewer than ``limit`` rows (everything above its floor was in it), one that adds
         no new offer (a feed that ignores the floor), one that fails (offers are advisory, unlike
         a listing of our rentals: what was seen is kept; the first query failing still raises),
-        or after ``price_bands`` queries."""
+        after ``price_bands`` queries, or when the next query could not start within ``max_s``
+        of the first (by this client's clock, politeness spacing included). ``last_search``
+        records each query's floor, rows and distinct models, and why the search stopped."""
         parts = [
             "num_gpus=1",
             f"reliability>={min_reliability}",
@@ -248,31 +259,52 @@ class VastFleet:
             parts.append("gpu_name in [" + ",".join(n.strip().replace(" ", "_") for n in gpu_names) + "]")
         rows: dict[int, Any] = {}
         floor: float | None = None
-        for _ in range(max(1, price_bands)):
-            band = [f"dph_total>={math.floor(floor * 1e4) / 1e4:.4f}"] if floor else []
+        log: list[str] = []
+        self.last_search = log
+        started = self._clock()
+        bands = max(1, price_bands)
+        why = "one band asked for" if bands == 1 else f"all {bands} bands asked for were used"
+        for k in range(1, bands + 1):
+            if k > 1 and max_s is not None and self._next_call_at() - started >= max_s:
+                why = f"the {max_s:g} s wall-time cap"
+                break
+            floor_txt = f"{math.floor(floor * 1e4) / 1e4:.4f}" if floor else None
+            band = [f"dph_total>={floor_txt}"] if floor_txt else []
             try:
                 raw = self._call(
                     "search_offers", query=" ".join(parts + band), order="dph_total",
                     limit=limit, storage=disk_gb,
                 )
-            except Exception:
+            except Exception as e:
                 if not band:
                     raise  # the first query: the search failed, as it always did
-                break  # offers are advisory: a later band failing keeps what was seen
+                # offers are advisory: a later band failing keeps what was seen
+                why = f"band {k} failed ({_safe_text(e)[:120]}); keeping what was seen"
+                break
             page = raw if isinstance(raw, list) else []
             prices: list[float] = []
+            models: set[str] = set()
             new = 0
             for row in page:
                 o = Offer.from_vast(row)
                 if o is None:
                     continue
                 prices.append(o.dph_total)
+                models.add(o.gpu_name)
                 if o.offer_id not in rows:
                     rows[o.offer_id] = row
                     new += 1
-            if len(page) < limit or not new or not prices:
+            where = f">= ${floor_txt}/h" if floor_txt else "cheapest"
+            log.append(f"band {k} ({where}): {len(page)} rows, {len(models)} models")
+            if len(page) < limit:
+                why = (f"a short page ({len(page)} < {limit} rows) held everything above its "
+                       "floor")
+                break
+            if not new or not prices:
+                why = "a band added no new offer (a feed ignoring the floor, or unparsed rows)"
                 break
             floor = max(max(prices), 2.0 * (floor if floor is not None else min(prices)))
+        log.append(f"stopped: {why}")
         struck = dead.dead_keys("vast", kind="machine") if dead is not None else set()
         wanted = {_norm_gpu(n) for n in gpu_names} if gpu_names else None
         out: list[Offer] = []

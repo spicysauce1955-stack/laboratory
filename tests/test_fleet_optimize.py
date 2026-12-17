@@ -44,6 +44,7 @@ from lab.fleet.model import (
     TaskRecord,
     TaskState,
 )
+from lab.fleet.predict import DEFAULT_BOOT_S, median_boot_s
 from lab.fleet.vast import Offer
 
 REPO = Path(__file__).resolve().parents[1]
@@ -182,9 +183,11 @@ def test_opening_spread_spans_price_range() -> None:
     filtered offers -- the cheapest model, the most expensive one whose first slice fits the
     per-model share (explore_frac x budget / (explore_models + 2)), and models evenly spaced
     between by their best offer's price -- one best-priced offer each, one per host."""
-    sp = _ospec(n_tasks=20)  # $50: share $0.833, a first slice of 1560 s fits up to $1.92/h
+    # $60: share $1.00, a first slice of 1860 s (R37's 600 s tail) fits up to $1.94/h
+    sp = _ospec(n_tasks=20, budget_usd=60.0)
     assert sp.explore_models == 4
     share = sp.explore_frac * sp.budget_usd / (sp.explore_models + 2)
+    assert share >= _first_slice(1.80, sp)
     rents = _of(decide(sp, initial_state(sp), SPREAD_OFFERS, T0), Rent)
     # $0.05 .. $1.80: targets $0.633 and $1.217 -> the A6000 ($0.80) and the 4090 ($0.30);
     # then the warm start (R34) takes the cheapest model's other host, offer 1
@@ -201,27 +204,28 @@ def test_opening_spread_spans_price_range() -> None:
         assert r.slice_usd <= share + 1e-12
         assert r.numbers["spread_share_usd"] == pytest.approx(share)
         assert "regime_code" in r.numbers
-    # The per-model share limits the top: at $30 (share $0.50, up to $1.15/h) the H100 is out
+    # The per-model share limits the top: at $30 (share $0.50, up to $0.97/h) the H100 is out
     # and the A6000 is the most expensive model; targets $0.30 and $0.55 -> 4090, 3090.
     sp30 = _ospec(n_tasks=20, budget_usd=30.0)
     assert _first_slice(1.80, sp30) > sp30.explore_frac * 30.0 / 6 >= _first_slice(0.80, sp30)
     assert [r.offer.offer_id for r in _of(decide(sp30, initial_state(sp30), SPREAD_OFFERS, T0),
                                           Rent)] == [2, 5, 6, 9, 1]
     # Fewer machines than models: the range is still spanned -- both ends first, then between.
-    sp2 = _ospec(n_tasks=2)
+    sp2 = _ospec(n_tasks=2, budget_usd=60.0)
     assert [r.offer.offer_id for r in _of(decide(sp2, initial_state(sp2), SPREAD_OFFERS, T0),
                                           Rent)] == [2, 7]
-    sp3 = _ospec(n_tasks=20, max_machines=3)  # target $0.925 -> the A6000; open_n = 3 // 2
+    sp3 = _ospec(n_tasks=20, max_machines=3, budget_usd=60.0)  # target $0.925 -> the A6000
     assert [r.offer.offer_id for r in _of(decide(sp3, initial_state(sp3), SPREAD_OFFERS, T0),
                                           Rent)] == [2, 9, 7]
     # restricted to the named models (the 3090's other offer is the warm start)
-    spa = _ospec(n_tasks=20, accelerators=["RTX_3090", "H100 SXM"])
+    spa = _ospec(n_tasks=20, accelerators=["RTX_3090", "H100 SXM"], budget_usd=60.0)
     assert [r.offer.offer_id for r in _of(decide(spa, initial_state(spa), SPREAD_OFFERS, T0),
                                           Rent)] == [5, 7, 4]
     # Nothing fits the share (a tiny budget): the cheapest model still opens the run (R33),
-    # and a quarter of $0.20 pays two first slices of it (R34)
-    tiny = _ospec(n_tasks=20, budget_usd=0.2)
-    assert _first_slice(0.05, tiny) > tiny.explore_frac * 0.2 / 6
+    # and a quarter of $0.25 pays two first slices of it (R34)
+    tiny = _ospec(n_tasks=20, budget_usd=0.25)
+    assert _first_slice(0.05, tiny) > tiny.explore_frac * 0.25 / 6
+    assert math.floor(0.25 * 0.25 / _first_slice(0.05, tiny)) == 2
     r, w = _of(decide(tiny, initial_state(tiny), SPREAD_OFFERS, T0), Rent)
     assert r.offer.offer_id == 2 and "baseline" in r.reason and not r.explore
     assert w.offer.offer_id == 1 and "warm start" in w.reason and not w.explore
@@ -364,19 +368,23 @@ def test_rents_best_value_not_cheapest_hourly() -> None:
 
 
 def test_no_rent_near_end() -> None:
-    """Remaining work at the fleet's rate no longer than 2 x the median boot: renting stops."""
-    fleet = [_M("m01", "RTX 4090", 0.5, 4e6, done=1, busy="t1"),
-             _M("m02", "RTX 4090", 0.5, 4e6, done=1, busy="t3")]
+    """Remaining work at the fleet's rate no longer than 2 x the *measured* median boot: renting
+    stops. Both machines booted in 150 s, not the 300 s assumed before any boot is seen."""
+    fleet = [_M("m01", "RTX 4090", 0.5, 4e6, done=1, busy="t1", ready_s=150.0),
+             _M("m02", "RTX 4090", 0.5, 4e6, done=1, busy="t3", ready_s=150.0)]
     offers = [_offer(21, 0.5, "RTX 4090")]
-    # 4 tasks of 1e9: 2 verified, 2 running, plus one pending: 3e9 cycles at 8e6/s = 375 s,
-    # under 2 x 300 s (median boot)
-    sp = _ospec(n_tasks=5, cycles=1e9)
+    # 2 verified, 2 running, plus one pending, of 7e8 each: 2.1e9 cycles at 8e6/s = 262 s,
+    # under 2 x 150 s
+    sp = _ospec(n_tasks=5, cycles=7e8)
     st, now = _fleet(sp, fleet, 1500)
+    assert median_boot_s(st) == 150.0 != DEFAULT_BOOT_S
     assert _of(decide(sp, st, offers, now), Rent) == []
-    # the same fleet with ten times the work left rents
-    sp2 = _ospec(n_tasks=5, cycles=1e10)
-    st2, now2 = _fleet(sp2, fleet, 3000)
-    assert _of(decide(sp2, st2, offers, now2), Rent)
+    # 1e9 each: 3e9 cycles = 375 s -- over 2 x 150 s, so it rents (under 2 x 300 s, the default
+    # boot would have stopped it)
+    sp1 = _ospec(n_tasks=5, cycles=1e9)
+    st1, now1 = _fleet(sp1, fleet, 1500)
+    assert 2 * median_boot_s(st1) < 3e9 / 8e6 < 2 * DEFAULT_BOOT_S
+    assert _of(decide(sp1, st1, offers, now1), Rent)
 
 
 def test_releases_worst_value_when_projection_over_budget() -> None:
@@ -415,6 +423,32 @@ def test_releases_worst_value_when_projection_over_budget() -> None:
     st_r, now_r = _fleet(rich, fleet, 3000)
     st_r = _with_rate(_with_rate(st_r, "m01", 1e6, now_r), "m03", 1e6, now_r)
     assert not _of(decide(rich, st_r, [], now_r), Release)
+
+
+def test_value_release_never_releases_the_last_ready_machine() -> None:
+    """Review fix 1: a booting machine is rated through its model, but it works only once it
+    is ready (and may be a dead launch). The last *ready* machine with a rate is never released
+    for value, whatever a booting one of a better model promises."""
+    sp = _ospec(n_tasks=14, cycles=1e10, budget_usd=5.0)
+    fleet = [_M("m01", "RTX 3060", 0.6, 1e6, done=0), _M("m02", "RTX 4090", 0.5, 4e6, done=1)]
+    st, now = _fleet(sp, fleet, 3000)
+    st = _with_rate(st, "m01", 1e6, now)
+    # m02 ended (its model stays measured); m03, a 4090, still boots
+    m2 = st.machines["m02"].model_copy(update={"ended_at": _at(2900),
+                                               "phase": MachinePhase.ended})
+    m3 = MachineRecord(key="m03", instance_id=5999, offer_id=999, vast_machine_id=9999,
+                       gpu_name="RTX 4090", offer_dph=0.5, rented_at=_at(2950), slice_usd=0.5,
+                       deadline_at=_at(2950 + 3000), phase=MachinePhase.booting)
+    st = st.model_copy(update={"machines": {**st.machines, "m02": m2, "m03": m3},
+                               "next_machine_index": 4})
+    for offers in ([], [_offer(40, 0.5, "RTX 4090"), _offer(41, 0.6, "RTX 3060")]):
+        acts = decide(sp, st, offers, now)
+        assert not [r for r in _of(acts, Release) if r.machine_key == "m01"]
+        assert [a.machine_key for a in _of(acts, Assign)] == ["m01"]
+    # once m03 is ready, m01 is no longer the last ready machine: it goes for value
+    ready = m3.model_copy(update={"ready_at": _at(2990), "phase": MachinePhase.running})
+    st_r = st.model_copy(update={"machines": {**st.machines, "m03": ready}})
+    assert [r.machine_key for r in _of(decide(sp, st_r, [], now), Release)] == ["m01"]
 
 
 def _with_rate(st: FleetState, key: str, cps: float, now: datetime) -> FleetState:
@@ -685,10 +719,10 @@ def test_warm_start_rents_cheapest_model_up_to_open_n() -> None:
     # the spread keeps its other three models
     assert sorted(r.offer.gpu_name for r in rents if r.explore) == [
         "RTX 3070", "RTX 4090", "RTX A6000"]
-    # the money binds: floor(0.25 x $0.50 / $0.0217) = 5
+    # the money binds: floor(0.25 x $0.50 / $0.0258) = 4
     sp_b = _ospec(n_tasks=40, budget_usd=0.5)
-    assert math.floor(0.25 * 0.5 / _first_slice(0.05, sp_b)) == 5
-    assert len(_opening(sp_b)[1]) == 5
+    assert math.floor(0.25 * 0.5 / _first_slice(0.05, sp_b)) == 4
+    assert len(_opening(sp_b)[1]) == 4
     # a quarter of the budget pays one first slice: the baseline alone
     rents_1, cheap_1 = _opening(_ospec(n_tasks=40, budget_usd=0.15))
     assert len(rents_1) == len(cheap_1) == 1 and "baseline" in cheap_1[0].reason
@@ -1004,9 +1038,11 @@ def test_simulated_market_finishes_within_budget() -> None:
     model.
 
     Never over budget, either way -- the world's own bill, billing tails included. Optimise
-    finishes no later than the fixed fleet in at least 15 of 20: a regression guard against an
-    optimiser that does worse than not optimising, not a claim about how much better it is."""
-    wins = 0
+    finishes no later than the fixed fleet in at least 7 of the 10 ordinary (even) markets and
+    9 of the 10 built for it to win (odd), each half asserted on its own so a strong half
+    cannot hide a weak one: a regression guard against an optimiser that does worse than not
+    optimising, not a claim about how much better it is."""
+    wins = {0: 0, 1: 0}
     rows = []
     for seed in range(20):
         mk = _market(seed)
@@ -1017,6 +1053,7 @@ def test_simulated_market_finishes_within_budget() -> None:
             assert r.max_committed <= mk.budget + 1e-9, (seed, r.max_committed, mk.budget)
         o = opt.finish_s if opt.finish_s is not None else math.inf
         f = fix.finish_s if fix.finish_s is not None else math.inf
-        wins += o <= f
+        wins[seed % 2] += o <= f
         rows.append((seed, o, f, round(opt.bill, 3), round(fix.bill, 3), mk.budget, opt.models))
-    assert wins >= 15, rows
+    assert wins[0] >= 7, ("ordinary markets", wins, rows)
+    assert wins[1] >= 9, ("built-to-win markets", wins, rows)

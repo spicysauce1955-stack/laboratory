@@ -122,10 +122,11 @@ arrived.
 ## Money
 
 `--budget` is a **hard cap on what the run commits**. Each machine holds a *slice* of the budget
-that pays for its time up to its deadline **plus Vast's billing tail** (Vast keeps billing 1-4.3
-min after a delete; 5 min is reserved). Slices come only from the uncommitted budget, so no rent
-or extension can take the committed total past the cap. A machine billing above its offer gets a
-shorter deadline instead of overspending. The run stops when what it has spent (ended machines
+that pays for its time up to its deadline **plus Vast's billing tail** (Vast keeps billing after
+a delete: 1-4.3 min in the spike, 6.1 min in the first live run; 10 min is reserved, ruling
+R37). Slices come only from the uncommitted budget, so no rent or extension can take the
+committed total past the cap. A machine billing above its offer gets a shorter deadline instead
+of overspending. The run stops when what it has spent (ended machines
 with their tail, live ones up to now) reaches the budget, or when committed money exceeds it
 (evidence that a machine outlived its slice).
 
@@ -187,8 +188,15 @@ a floor. The floor is the dearest row seen so far, or twice the previous floor i
 (twice the cheapest price, for the first), so it at least doubles each time. The search stops at
 the first band that returns fewer than 300 rows, because that band held everything above its
 floor. A band that fails ends the search with what was already seen; only a failing first query
-means "no offers this tick". A dense run of rows between bands (more offers of models already
-seen) is skipped rather than paged through. A fixed fleet makes the one query, as before.
+means "no offers this tick". No band starts more than 20 s after the first. A dense run of rows
+between bands (more offers of models already seen) is skipped rather than paged through. A fixed
+fleet makes the one query, as before. The loop's log has one `offer search:` line per search:
+each band's rows and distinct models, and why it stopped.
+
+A tick decides on the offers it already holds and refreshes them **after** its destroys,
+extends and assignments, for the next tick, so a search never delays a destroy. Only a tick with
+no live machine searches first. With machines live, the tick right after a loop restart or a
+failed search therefore rents nothing, and the one after it can.
 
 1. **Opening spread.** With nothing rented yet, it rents one machine of each of
    `explore_models` GPU models (only `--accelerators` models if given), chosen to **span the
@@ -203,13 +211,13 @@ seen) is skipped rather than paged through. A fixed fleet makes the one query, a
    The members other than the cheapest are exploration. They use at most
    `(explore_models - 1) / (explore_models + 2)` of the exploration allowance, which leaves
    room for two more models, and they commit at most `budget x (1 - reserve_frac)`. On a small
-   budget few or none of them fit the share, roughly below `26 x` a model's hourly price with
+   budget few or none of them fit the share, roughly below `31 x` a model's hourly price with
    the default slice and boot window. The run then opens with the cheapest model alone.
 
    **Warm start.** Besides the spread, the cheapest model is rented up to
    `open_n = min(max_machines // 2, floor(0.25 x budget / its first slice))` machines in all,
    the spread's one counted, cheapest offer first. Its first slice is the best offer's price
-   over the first slice's length (slice or boot window, plus the billing tail: 1560 s by
+   over the first slice's length (slice or boot window, plus the billing tail: 1860 s by
    default). An optimise run therefore never opens slower than the fixed fleet it is compared
    with. These are normal rents (`warm start: ...`), not exploration.
 2. **Rent by the binding constraint.** Offers of measured models are rented only while all of
@@ -254,9 +262,11 @@ seen) is skipped rather than paged through. A fixed fleet makes the one query, a
    from the plan worst forward `$/cycle` first, for as long as each drop lowers the projection
    and until it fits. The last machine with a rate is never dropped.
    - An **idle** machine is released at once, so no task is lost.
-   - A **busy** machine is never interrupted. It finishes its current task (the plan counts that
-     task at its rate), is never handed another, and is released at the first tick it is idle
-     and still the worst. A nearly finished task is therefore never thrown away.
+   - A **busy** machine is never interrupted. It keeps its current task (the plan counts that
+     task at its rate) and nothing marks it: at the first tick it is idle the rule is applied
+     afresh. If the projection still exceeds the budget and it is still the worst it is released
+     then; otherwise (the projection now fits, or another machine is now worse) it is handed the
+     next task like any other. A nearly finished task is therefore never thrown away.
 6. **Upgrade at the cap.** At `--max-machines` with headroom, the slowest measured machine is
    released for an offer predicted at least **1.5x** faster when all of these hold:
    - the projection with the swap fits `budget x (1 - reserve_frac)`;

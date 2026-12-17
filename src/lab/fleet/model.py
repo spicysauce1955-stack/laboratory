@@ -54,9 +54,11 @@ class FleetSpec(_Wire):
     deadman_s: int = 600
     boot_allowance_s: int = 1200
     slice_s: int = 1200
-    # Vast keeps billing 1-4.3 min after a rental is deleted (spike, 2026-12-17). Every machine's
-    # slice and every ended machine's spend reserve this tail (ruling R10).
-    billing_tail_s: int = 300
+    # Vast keeps billing after a rental is deleted: 64, 204, 256 and 366 s measured (spike and
+    # first live smoke, 2026-12-17). Every machine's slice and every ended machine's spend
+    # reserve this tail (ruling R10); R37 doubled it from 300 s once 366 s was seen, because the
+    # budget is a hard cap.
+    billing_tail_s: int = 600
     max_run_s: int = 601200
     tick_s: int = 30
 

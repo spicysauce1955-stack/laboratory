@@ -10,12 +10,14 @@ and the only writer of the run's progress. Every tick (``spec.tick_s``) it:
 2. verifies uploaded results — every file against the record's sha256 and size, then the
    optional ``spec.verifier`` (``path/to/file.py:func(result_dir) -> bool``, stdlib-only, loaded
    from the repo) — inside a per-tick time bound, so a slow download never stalls a tick;
-3. folds that in (:func:`~lab.fleet.decide.apply_observation`), refreshes offers (at most every
-   :data:`OFFER_REFRESH_S`), asks :func:`~lab.fleet.decide.decide` and carries the actions out.
-   In optimise mode the search reaches past the cheapest rows in up to
-   :data:`OPTIMISE_PRICE_BANDS` price bands (so the opening spread sees the dearer models), and
-   ``decide`` is given each machine's in-task rate: the latest ``rate_cps`` a status carried
-   for the attempt it is running now;
+3. folds that in (:func:`~lab.fleet.decide.apply_observation`), asks
+   :func:`~lab.fleet.decide.decide` with the cached offers and carries the actions out. In
+   optimise mode ``decide`` is given each machine's in-task rate: the latest ``rate_cps`` a
+   status carried for the attempt it is running now. Offers are refreshed (at most every
+   :data:`OFFER_REFRESH_S`) *after* the tick's actions and assignments, for the next tick, so a
+   search -- in optimise mode up to :data:`OPTIMISE_PRICE_BANDS` price bands, 2 s apart, capped
+   at :data:`OFFER_SEARCH_MAX_S` -- never stands between the tick's ``now`` and its destroys;
+   only a tick with no live machine, which has nothing to delay, searches first;
 4. writes every live machine's assignment (fresh ``loop_heartbeat_at``, current ``deadline_at``:
    the worker's dead-man and deadline hang on it), then persists ``fleet_state.json`` and
    ``fleet_decisions.jsonl`` (locally and in R2) and ``manifest.fleet`` (in optimise mode with
@@ -135,6 +137,9 @@ OFFER_REFRESH_S = 120.0
 #: above a price floor that at least doubles (``VastFleet.search``'s ``price_bands``), so the
 #: hundreds of rows of a few cheap models cannot hide the dearer ones the spread spans to.
 OPTIMISE_PRICE_BANDS = 8
+#: No further price band is started once this much time has passed since a search's first
+#: query (``VastFleet.search``'s ``max_s``): it bounds how long a refresh stretches its tick.
+OFFER_SEARCH_MAX_S = 20.0
 #: Destroy-and-re-list rounds after a stop, and the wait between them. Vast keeps listing a
 #: deleted instance ~10-13 s (spike), so one round's re-list comes well after its destroys.
 TEARDOWN_ROUNDS = 5
@@ -703,13 +708,24 @@ class FleetLoop:
             self.state = apply_action(self.dspec, self.state, StopAll(stop.reason), now)
             self._record(now, "stop_all", None, stop.reason)
             _log(f"stopping: {stop.reason}")
+        # Offers: the cache, refreshed after this tick's actions for the next one, so a search
+        # (several queries 2 s apart) never delays a destroy, an extend or an assignment. With
+        # no live machine there is nothing to delay: then it searches first, and the run's
+        # first rents are not a tick late. A cache holding nothing (a restarted loop, or a last
+        # refresh that failed) reads as Vast unreadable: nothing is rented until the next tick.
         offers = None
-        if rows is not None and self.state.stopped_reason is None:
-            offers = self._current_offers(now)
+        readable = rows is not None and self.state.stopped_reason is None
+        searched = False
+        if readable and not any(m.ended_at is None for m in self.state.machines.values()):
+            offers, searched = self._current_offers(now), True
+        elif readable:
+            offers = list(self._offers) if self._offers is not None else None
         for action in decide(self.dspec, self.state, offers, now,
                              in_task_rates=self._in_task_rates()):
             self._apply(action, now)
         self._write_assignments(now)
+        if readable and not searched and self.state.stopped_reason is None:
+            self._current_offers(now)
         self._persist(now)
 
     def _list(self) -> list[dict[str, Any]] | None:
@@ -1072,7 +1088,9 @@ class FleetLoop:
                     min_cuda=_min_cuda(self.spec.image),
                     price_bands=(OPTIMISE_PRICE_BANDS if self.spec.mode is FleetMode.optimize
                                  else 1),
+                    max_s=OFFER_SEARCH_MAX_S,
                 )
+                _log("offer search: " + "; ".join(self.vast.last_search))
             except Exception as e:  # noqa: BLE001 — Vast unreadable: rent nothing
                 _log(f"offer search failed: {_err(e)}")
                 self._unserved_cause = f"the offer search failed ({_err(e)})"

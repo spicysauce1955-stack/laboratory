@@ -121,6 +121,45 @@ def test_search_band_failure_keeps_what_was_seen() -> None:
         _fleet(fake).search(gpu_names=None, disk_gb=30, price_bands=8)
 
 
+def test_search_bands_stop_at_their_wall_time_cap() -> None:
+    """``max_s`` caps the bands by the search's own clock: once that much time has passed, no
+    further band is started (the first query always runs)."""
+    t = [0.0]
+
+    def clock() -> float:
+        return t[0]
+
+    def sleep(s: float) -> None:
+        t[0] += s
+
+    fake = FakeVast(offers=_market_rows() + [
+        _o(5000 + i, gpu_name="RTX 3090", dph_total=0.06 + i * 1e-5) for i in range(400)],
+        honor_search=True)
+    fleet = VastFleet(fake, min_interval_s=2.0, clock=clock, sleep=sleep)
+    fleet.search(gpu_names=None, disk_gb=30, price_bands=8)
+    uncapped = len(fake.calls)
+    fake.calls.clear()
+    fleet = VastFleet(fake, min_interval_s=2.0, clock=clock, sleep=sleep)
+    fleet.search(gpu_names=None, disk_gb=30, price_bands=8, max_s=3.0)
+    assert uncapped >= 3 and len(fake.calls) == 2  # t=0 and t=2; at t=4 the cap has passed
+    assert "wall-time cap" in fleet.last_search[-1]
+
+
+def test_search_reports_each_band() -> None:
+    """``last_search`` says, per query, its floor, rows and distinct models, and why the
+    search stopped -- the loop logs it."""
+    fake = FakeVast(offers=_market_rows(), honor_search=True)
+    fleet = _fleet(fake)
+    fleet.search(gpu_names=None, disk_gb=30, price_bands=8)
+    first, second, why = fleet.last_search
+    assert first == "band 1 (cheapest): 300 rows, 2 models"
+    assert second == "band 2 (>= $0.0600/h): 18 rows, 6 models"
+    assert why == "stopped: a short page (18 < 300 rows) held everything above its floor"
+    fleet.search(gpu_names=None, disk_gb=30)
+    assert fleet.last_search == ["band 1 (cheapest): 300 rows, 2 models",
+                                 "stopped: one band asked for"]
+
+
 def test_search_skips_struck_machine_ids(tmp_path: Any) -> None:
     memo = DeadHostMemo(tmp_path / "m.json", strikes=1)
     memo.record(machine_key("vast", 1001))

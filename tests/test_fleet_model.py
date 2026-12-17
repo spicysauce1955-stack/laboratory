@@ -118,7 +118,8 @@ def test_spec_defaults_and_digest():
     s = FleetSpec(**_spec_kwargs())
     assert (s.max_machines, s.reserve_frac, s.lease_s, s.deadman_s, s.max_run_s) == (
         20, 0.10, 300, 600, 601200)
-    assert s.billing_tail_s == 300  # R10: 5 min reserved for Vast's post-delete billing
+    # R10, R37: 10 min reserved for Vast's post-delete billing (366 s was measured)
+    assert s.billing_tail_s == 600
     assert s.digest() == FleetSpec(**_spec_kwargs()).digest()
     assert s.digest() != s.model_copy(update={"budget_usd": 9.0}).digest()
 

@@ -464,7 +464,7 @@ def test_extend_never_exceeds_budget() -> None:
     sp = _spec(n_tasks=2, machines=1, budget_usd=0.30, slice_s=1200)
     st, (k,), t = _ready_fleet(sp, 1, dph=0.5)
     first = st.machines[k].slice_usd
-    assert first == pytest.approx(0.5 * 1500 / 3600)
+    assert first == pytest.approx(0.5 * (1200 + sp.billing_tail_s) / 3600)
     st = apply_action(sp, st, Assign(k, "t0", 1, reason="test"), t)
     # 500 s of slice left (< slice_s/2) with a task running: extend, by no more than is left.
     t = T0 + timedelta(seconds=700)
@@ -503,8 +503,9 @@ def test_restarted_worker_stuck_booting_is_not_extended() -> None:
 def test_slice_deadline_uses_billed_dph() -> None:
     """Ruling R4 / Review Focus #4: offer $0.30, instance bills $0.45 -> deadline at $0.45."""
     sp = _spec(n_tasks=1, machines=1, slice_s=1200)
+    tail = sp.billing_tail_s
     st = initial_state(sp)
-    slice_usd = 0.30 * (1200 + 300) / 3600  # $0.125: 1200 s of run + 300 s tail at the offer
+    slice_usd = 0.30 * (1200 + tail) / 3600  # $0.15: 1200 s of run + the tail at the offer
     st, key = _rent(sp, st, _offer(1, 0.30), T0, instance_id=9001, slice_usd=slice_usd)
     at_offer = T0 + timedelta(seconds=1200)
     assert abs((st.machines[key].deadline_at - at_offer).total_seconds()) < 1e-3
@@ -514,7 +515,7 @@ def test_slice_deadline_uses_billed_dph() -> None:
     st = apply_observation(st, _obs(alive={9001}, statuses={key: _status(key, "idle", t)},
                                     billed={key: 0.45}), sp, t)
     m = st.machines[key]
-    expected = T0 + timedelta(seconds=slice_usd / 0.45 * 3600 - 300)  # 700 s, not 1200 s
+    expected = T0 + timedelta(seconds=slice_usd / 0.45 * 3600 - tail)  # 600 s, not 1200 s
     assert abs((m.deadline_at - expected).total_seconds()) < 1e-3
     assert slice_deadline(m, sp.billing_tail_s) == m.deadline_at
     assert m.slice_usd == pytest.approx(slice_usd)  # the money committed does not move
@@ -523,13 +524,13 @@ def test_slice_deadline_uses_billed_dph() -> None:
     st = apply_observation(st, _obs(alive=set()), sp, gone - timedelta(seconds=30))
     st = apply_observation(st, _obs(alive=set()), sp, gone)
     assert st.machines[key].ended_at is not None
-    assert st.machines[key].committed_usd(gone, billing_tail_s=300) == pytest.approx(slice_usd)
+    assert st.machines[key].committed_usd(gone, billing_tail_s=tail) == pytest.approx(slice_usd)
     # With no budget to extend, decide destroys it ahead of that deadline, judged at the billed
-    # price: 40 s left at $0.45 (at the offer's $0.30 there would still be 540 s).
+    # price: 40 s left at $0.45 (at the offer's $0.30 there would still be 640 s).
     sp2 = _spec(n_tasks=1, machines=1, slice_s=1200, budget_usd=slice_usd)
     st2 = initial_state(sp2)
     st2, k2 = _rent(sp2, st2, _offer(1, 0.30), T0, instance_id=9001, slice_usd=slice_usd)
-    near = T0 + timedelta(seconds=660)
+    near = T0 + timedelta(seconds=560)
     assert _of(decide(sp2, st2, [], near), Destroy) == []
     st2.machines[k2] = st2.machines[k2].model_copy(update={"billed_dph": 0.45})
     assert [d.machine_key for d in _of(decide(sp2, st2, [], near), Destroy)] == [k2]
@@ -674,21 +675,22 @@ def test_observed_overrun_is_counted_until_seen_gone() -> None:
     its end is never assumed to be the deadline again."""
     sp = _spec(n_tasks=1, machines=1, budget_usd=8.0)
     st = initial_state(sp)
-    st, k = _rent(sp, st, _offer(1, 1.0), T0, instance_id=9001, slice_usd=1.0)  # deadline +3300 s
+    tail = sp.billing_tail_s
+    st, k = _rent(sp, st, _offer(1, 1.0), T0, instance_id=9001, slice_usd=1.0)  # deadline +3000 s
     t = T0 + timedelta(seconds=3400)
     st = apply_observation(st, _obs(alive={9001}), sp, t)
     assert st.machines[k].overran_at == t
-    assert _committed(st, sp, t) == pytest.approx(1.0 * (3400 + 300) / 3600)
+    assert _committed(st, sp, t) == pytest.approx(1.0 * (3400 + tail) / 3600)
     # An hour of unreadable listings: it may still be billing, so the commitment keeps growing.
     t2 = t + timedelta(hours=1)
     st = apply_observation(st, _obs(alive=None), sp, t2)
-    assert _committed(st, sp, t2) == pytest.approx(1.0 * (3400 + 3600 + 300) / 3600)
+    assert _committed(st, sp, t2) == pytest.approx(1.0 * (3400 + 3600 + tail) / 3600)
     # Then gone from two readable listings: it ends no earlier than it was seen gone.
     st = apply_observation(st, _obs(alive=set()), sp, t2 + timedelta(seconds=30))
     st = apply_observation(st, _obs(alive=set()), sp, t2 + timedelta(seconds=60))
     m = st.machines[k]
     assert m.ended_at is not None and m.ended_at >= t2 + timedelta(seconds=30)
-    assert _committed(st, sp, t2 + timedelta(seconds=60)) >= 1.0 * (7030 + 300) / 3600
+    assert _committed(st, sp, t2 + timedelta(seconds=60)) >= 1.0 * (7030 + tail) / 3600
 
 
 def test_listing_lag_after_a_watchdog_end_is_not_an_overspend() -> None:
@@ -1275,7 +1277,7 @@ def test_reappearing_instance_is_live_again_and_destroyed() -> None:
 def test_extend_and_rent_share_the_uncommitted_budget() -> None:
     """Important 3: an Extend and a Rent in the same tick draw on one running total; the rent
     gets only what the extension left."""
-    sp = _spec(n_tasks=3, machines=2, budget_usd=0.55, slice_s=1200)
+    sp = _spec(n_tasks=3, machines=2, budget_usd=0.67, slice_s=1200)
     st, (m1, m2), t = _ready_fleet(sp, 2)
     st = apply_action(sp, st, Assign(m1, "t0", 1, reason="test"), t)
     for s in (90, 120):  # m2 died early
@@ -1337,7 +1339,7 @@ def test_unknown_rental_stays_committed_until_resolved() -> None:
     m = st_c.machines["m01"]
     assert m.ended_at == T0 + timedelta(seconds=120)
     assert _committed(st_c, sp, T0 + timedelta(seconds=120)) == pytest.approx(
-        0.5 * (120 + 300) / 3600)
+        0.5 * (120 + sp.billing_tail_s) / 3600)
     # Found after all: live again, and destroyed.
     st_d = adopt_instance(sp, st_c, "m01", 4242, T0 + timedelta(seconds=150))
     assert st_d.machines["m01"].ended_at is None
@@ -1408,7 +1410,8 @@ def test_never_ready_box_cut_short_by_the_budget_is_not_struck() -> None:
     when the slice runs out. Only one at its boot allowance in wall time is a dead launch: one
     that had 1140 s of its 1200 s is not proven dead, and striking it would put a healthy host
     in DeadHostMemo for good."""
-    short = 1.0 * (1180 + 300) / 3600  # a $1/h box paid to +1180, and no budget to top it up
+    # a $1/h box paid to +1180 (and the tail), and no budget to top it up
+    short = 1.0 * (1180 + _spec().billing_tail_s) / 3600
     sp = _spec(n_tasks=4, machines=1, budget_usd=short)
     at, d, extends, _ = _run_box(sp, _every(30, 30), slice_usd=short)
     assert extends == 0 and at == T0 + timedelta(seconds=1140)
@@ -1499,12 +1502,14 @@ def _simulate(
     stops; committed <= budget unless an overrun has been seen; no busy machine is reassigned;
     attempts are never reused; no Rent without offers; nothing is sent to a machine without an
     instance id; ``decide`` is deterministic. Without ``failures`` (design assumptions hold),
-    the simulated world's own bill also stays within the budget.
+    the simulated world's own bill also stays within the budget, but for the price difference
+    of boxes billing above their offer whose billed price no listing has shown yet (R4's limit).
 
     ``mode=optimize`` runs the same world against optimise mode (random ``max_machines``,
     reserve, spread size, exploration allowance and model restriction; five GPU models; in-task
     rates, some of them garbage) and also asserts that every optimise Rent and value Release
-    carries its figures. ``seen`` counts which optimise paths ran.
+    carries its figures, and that value releases and upgrades only ever go to idle machines.
+    ``seen`` counts which optimise paths ran.
     """
     rng = random.Random(seed)
     tick = 30
@@ -1561,12 +1566,22 @@ def _simulate(
             assert c <= sp.budget_usd + 1e-9, (seed, where, c, sp.budget_usd)
         if not failures and not overrun_seen():
             # The world's own bill if every box still alive were deleted now (each billing
-            # its full tail afterwards) fits too: the accounting is never optimistic.
-            bill = sum(
-                b.billed * (((b.gone_at or now) - b.rented_at).total_seconds() + tail) / 3600
-                for b in boxes.values()
+            # its full tail afterwards) fits too: the accounting is never optimistic -- except
+            # by what a box billing above its offer spends past it while no listing has shown
+            # the loop its billed price (the deadline follows the billed price only once a
+            # listing shows it, R4; a loop away or unreadable listings can hide it for a whole
+            # life). That known limit is bounded here exactly, not waved through.
+            def life_h(b: _Box) -> float:
+                return (((b.gone_at or now) - b.rented_at).total_seconds() + tail) / 3600
+
+            bill = sum(b.billed * life_h(b) for b in boxes.values())
+            unseen = sum(
+                (b.billed - st.machines[b.key].offer_dph) * life_h(b) for b in boxes.values()
+                if st.machines[b.key].billed_dph is None
+                and b.billed > st.machines[b.key].offer_dph
             )
-            assert bill <= sp.budget_usd + 1e-9, (seed, where, "world bill", bill)
+            assert bill <= sp.budget_usd + unseen + 1e-9, (seed, where, "world bill", bill,
+                                                           unseen)
 
     def new_box(key: str, iid: int, offer: Offer, now: datetime, adopted: bool) -> _Box:
         ratio = 1.0 if rng.random() < 0.5 else rng.uniform(0.7, 1.6)
@@ -1682,6 +1697,8 @@ def _simulate(
         }
         actions = decide(sp, st, offers, now, in_task_rates=rates)
         assert decide(sp, st, offers, now, in_task_rates=rates) == actions  # deterministic
+        busy_keys = {x.machine_key for t in st.tasks.values() for x in t.attempts
+                     if x.outcome == "running" and x.ended_at is None}  # as decide saw them
         if before > sp.budget_usd + 1e-9:  # only an observed overrun can do this: stop
             assert st.stopped_reason or isinstance(actions[0], StopAll), (seed, before)
         for a in actions:
@@ -1704,6 +1721,8 @@ def _simulate(
             if optimize and isinstance(a, Release) and "worst value" in a.reason:
                 assert {"projected_total_usd", "projection_before_usd", "usd_per_cycle",
                         "budget_usd"} <= set(a.numbers), (seed, a)
+                # only ever an idle machine: a busy one keeps its task (review minor)
+                assert a.machine_key not in busy_keys, (seed, a)
                 if seen is not None:
                     seen["value_release"] += 1
             if optimize and isinstance(a, Release) and a.reason.startswith("upgrade"):

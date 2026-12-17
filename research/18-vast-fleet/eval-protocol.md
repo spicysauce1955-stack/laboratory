@@ -252,7 +252,8 @@ After Task 9, before pair 1:
 - Resuming a pair after the ledger already counts its optimised run double-counts that run. That
   is conservative, and the $24 reserve absorbs it.
 - `spent_usd` is the lab's figure: billed $/h x rental time. It does **not** include:
-  - Vast's billing tail (1-4.3 min after deletion, spike);
+  - Vast's billing tail (1-4.3 min after deletion in the spike, 6.1 min in the first live run;
+    the loop reserves 10 min for it, ruling R37);
   - bandwidth. Each task uploads its result (about 19 MB gzipped, about 2.7 GB per run at 140
     tasks) at the host's `inet_up_cost`, which no filter bounds.
 
@@ -290,7 +291,11 @@ These are computed by `fleet_eval.py report` from the snapshots alone; it never 
   present and passed, and wrong results (attempts the loop's verifier rejected) are counted.
 - **Optimiser signals** (meaningful for the optimised arm; shown for both):
   - *Exploration spend:* spend on machines whose rent decision's reason names exploration
-    (`explor|opening|spread|unmeasured`), as $ and as % of B.
+    (`explor|opening|spread|unmeasured`), as $ and as % of B. This counts each such machine's
+    **whole-life** spend, extensions included, while `explore_frac` bounds only their **first
+    slices** (`MachineRecord.explore_usd`): a spread machine that turns out good keeps working
+    and keeps billing under the same reason. So `exploration_frac_of_budget > 0.10` is expected
+    by construction and is not, on its own, a breach of the exploration allowance.
   - *Blind-rent spend:* spend on machines rented before their model had any verified result. This
     is a definition that needs no wording from the decision log.
   - *Churn:* rents, releases, destroys and extends, plus median machine lifetime and median boot.
