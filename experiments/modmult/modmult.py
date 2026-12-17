@@ -2,9 +2,11 @@
 
 A task runs ``batch`` independent chains, each ``x = work // batch`` sequential steps of
 ``r = r * a % m``. Parameters (``key=value`` argv): work, batch=1024, bits=2048, modulus_seed=0,
-backend=auto|cpu|gpu-own|gpu-cgbn. Env: LAB_SEED, LAB_RUN_DIR. Outputs in $LAB_RUN_DIR:
-result.json, verification.json, metrics.jsonl (cumulative ``modmults``, ``modmults_per_s``),
-effective_config.json. Exit non-zero if the self-check fails. No dependency on ``lab``.
+backend=auto|cpu|gpu-own|gpu-cgbn (auto = gpu-own when a CUDA device is usable and bits <= 2048,
+else cpu). Env: LAB_SEED, LAB_RUN_DIR. Outputs in $LAB_RUN_DIR: result.json, verification.json,
+metrics.jsonl (cumulative ``modmults``, ``modmults_per_s``), effective_config.json, and for GPU
+backends gpu.json (device, arch, tuning table, kernel-only rate). Exit non-zero if the self-check
+fails. No dependency on ``lab``.
 """
 
 from __future__ import annotations
@@ -94,12 +96,35 @@ def run_chains_cpu(
     return results
 
 
+def resolve_backend(backend: str, bits: int) -> str:
+    """``auto`` -> ``gpu-own`` when a CUDA device is usable (and bits fit its 2048-bit limbs)."""
+    if backend != "auto":
+        return backend
+    if bits <= 2048:
+        import gpu_own
+
+        if gpu_own.gpu_available():
+            return "gpu-own"
+    return "cpu"
+
+
 def run_chains(
-    m: int, a: int, starts: list[int], x: int, backend: str, on_progress: Any
+    m: int, a: int, starts: list[int], x: int, backend: str, on_progress: Any,
+    details: dict[str, Any] | None = None,
 ) -> tuple[list[int], str]:
-    """Backend dispatch point. Returns (final values, device label). GPU backends plug in here."""
-    if backend in ("auto", "cpu"):
+    """Backend dispatch point. Returns (final values, device label). GPU backends plug in here;
+    they fill ``details`` (written to gpu.json) when it is given."""
+    backend = resolve_backend(backend, m.bit_length())
+    if backend == "cpu":
         return run_chains_cpu(m, a, starts, x, on_progress), f"cpu x{cpu_cores()}"
+    if backend == "gpu-own":
+        import gpu_own
+
+        if m.bit_length() > gpu_own.MAX_BITS:
+            raise SystemExit(f"backend gpu-own supports bits <= {gpu_own.MAX_BITS}")
+        if not gpu_own.gpu_available():
+            raise SystemExit("backend gpu-own needs a usable CUDA device (none found)")
+        return gpu_own.run_chains_gpu(m, a, starts, x, on_progress, details=details)
     raise SystemExit(f"backend {backend!r} is not available in this build")
 
 
@@ -146,13 +171,16 @@ def main(argv: list[str]) -> int:
             metrics.step += 1
             metrics.log("modmults", total)
 
-    results, device = run_chains(m, a, starts, x, backend, on_progress)
+    resolved = resolve_backend(backend, bits)
+    details: dict[str, Any] = {}
+    results, device = run_chains(m, a, starts, x, resolved, on_progress, details)
     elapsed = max(time.monotonic() - t0, 1e-9)
     metrics.step += 1
     metrics.log("modmults", work)
     metrics.log("modmults_per_s", work / elapsed)
-
-    resolved = "cpu" if backend == "auto" else backend
+    if details:
+        details["end_to_end_s"] = round(elapsed, 3)
+        (run_dir / "gpu.json").write_text(json.dumps(details, indent=1, sort_keys=True))
     (run_dir / "result.json").write_text(json.dumps({
         "bits": bits, "x": x, "batch": batch, "modulus_seed": mseed, "seed": seed,
         "backend": resolved, "device": device, "results_hex": [format(r, "x") for r in results],

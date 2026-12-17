@@ -3,10 +3,17 @@ name = "modmult"
 version = "0.1.0"
 description = "2048-bit modular-multiplication throughput benchmark (general compute test workload)"
 requires-python = ">=3.12"
-dependencies = ["gmpy2>=2.2"]
-
-[project.optional-dependencies]
-gpu = ["cupy-cuda12x"]
+# cupy-cuda12x is a main dependency (ruling R5): backend=gpu-own compiles its kernel at start-up
+# with NVRTC. CuPy 14 links the CUDA runtime statically and finds NVRTC through cuda-pathfinder, so
+# the small nvidia-cuda-nvrtc-cu12 wheel is all a stock CUDA-12+ driver box needs (no toolkit, no
+# devel image). The full `cupy-cuda12x[ctk]` extra would also work but pulls ~3 GB of cuBLAS/cuFFT/
+# cuSPARSE/cuSOLVER that this benchmark never loads. On a machine without a GPU, cupy still installs
+# and imports; backend=auto then falls back to the CPU path.
+dependencies = [
+    "gmpy2>=2.2",
+    "cupy-cuda12x>=14,<15",
+    "nvidia-cuda-nvrtc-cu12>=12.8,<13",
+]
 
 [dependency-groups]
 dev = ["pytest>=8"]
