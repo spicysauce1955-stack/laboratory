@@ -48,7 +48,7 @@ REMOTE_RUN_DIR = "/tmp/lab_run"
 TIMEOUT_SENTINEL = ".lab_timed_out"  # written by the run script when `timeout` kills the job
 SUCCESS_SENTINEL = ".lab_success"  # written only on a clean exit-0; gates the `succeeded` label
 TIMEOUT_KILL_GRACE_S = 30  # SIGTERM -> wait -> SIGKILL grace for a process that ignores TERM
-SELF_DESTRUCT_MARGIN_S = 600  # instance self-poweroff backstop fires at wall + this (§6)
+SELF_DESTRUCT_MARGIN_S = 600  # instance self-destruct backstop fires at wall + this (§6)
 DEFAULT_AUTOSTOP_MIN = 5  # safety-net teardown if the supervisor process dies
 # Provisioning watchdog: a healthy Vast host reaches UP in ~2-4 min, so 8 min clears
 # slow-but-alive hosts while catching ones stuck in "loading" forever (a dead offer).
@@ -311,7 +311,7 @@ def _safe_segment(value: str) -> str:
 # ---------------------------------------------------------------------------
 #
 # Every wall-clock guarantee the lab makes is anchored to the moment the *entrypoint* starts:
-# GNU `timeout` wraps the entrypoint, and the `poweroff` backstop in `build_run_script` is armed
+# GNU `timeout` wraps the entrypoint, and the self-destruct backstop in `build_run_script` is armed
 # by the run script. Provisioning, workdir sync and `uv sync` all happen in front of that, and a
 # box that hangs there is bounded by nothing that runs on it.
 #
@@ -369,10 +369,51 @@ better-informed one: it can cancel the request, rotate accelerators and record a
 box-side backstop must never fire *first* and pre-empt it, so it starts from that number and
 doubles it."""
 
-SELF_DESTRUCT_CMD = "sudo poweroff -f || poweroff -f || sudo shutdown -h now || shutdown -h now"
-"""What "stop billing" means from inside the box. See :func:`build_run_script` for the per-cloud
-table of what this actually releases — it is defence in depth behind teardown, not a substitute
-for it. Named so tests can exercise the watchdog without a privileged call."""
+VAST_INSTANCES_URL = "https://console.vast.ai/api/v0/instances"
+"""Vast's per-instance endpoint. ``DELETE <url>/<id>/`` with the instance's own key ends the
+rental: 200 ``success: true``, or 404 ``no_such_instance`` when it is already gone."""
+
+PID1_ENVIRON_VAR = "LAB_PID1_ENVIRON"
+"""Overrides where :data:`SELF_DESTRUCT_CMD` reads PID 1's environment (default
+``/proc/1/environ``). Exists for tests, which run the real command against a fake file."""
+
+POWEROFF_CMD = "sudo poweroff -f || poweroff -f || sudo shutdown -h now || shutdown -h now"
+"""The OS-level half of :data:`SELF_DESTRUCT_CMD`: what ends the machine where powering it off
+ends anything (GCP). Not relied on for Vast: it failed in the one Vast configuration measured (no
+systemd, no ``CAP_SYS_BOOT``) — see :func:`build_run_script`."""
+
+_SELF_DESTRUCT_RETRY_GAP_S = 10  # between the (three) DELETE tries; only on a 5xx / no answer
+
+# Vast first, then the OS. Vast hands its instance `CONTAINER_ID` and `CONTAINER_API_KEY` (a key
+# scoped to that one instance) in the environment of the onstart and of PID 1 only; SkyPilot runs
+# setup over ssh and the run script under a Ray worker, which need not inherit them, so they are
+# read from PID 1's environ when this process lacks them. Both must be present, so a GCP or DO box
+# (neither variable) goes straight to the poweroff chain exactly as before. Constraints, all
+# load-bearing: one line with no single quote (both callers wrap it in `bash -c '...'`); quiet
+# (no `set -x`, curl silent, output discarded); the key never on a command line — `echo` is a
+# bash builtin and curl reads the header as config on stdin (`-K -`), so neither `ps` nor
+# `/proc/<pid>/cmdline` ever shows it.
+SELF_DESTRUCT_CMD = (
+    f"lab_pe=${{{PID1_ENVIRON_VAR}:-/proc/1/environ}}; "
+    'lab_cid=$CONTAINER_ID; lab_key=$CONTAINER_API_KEY; '
+    '[ -n "$lab_cid" ] || lab_cid=$(tr "\\000" "\\n" 2>/dev/null < "$lab_pe" '
+    '| sed -n "s/^CONTAINER_ID=//p" | head -n 1); '
+    '[ -n "$lab_key" ] || lab_key=$(tr "\\000" "\\n" 2>/dev/null < "$lab_pe" '
+    '| sed -n "s/^CONTAINER_API_KEY=//p" | head -n 1); '
+    'if [ -n "$lab_cid" ] && [ -n "$lab_key" ]; then '
+    "for lab_try in 1 2 3; do "
+    'lab_code=$(echo "header = \\"Authorization: Bearer $lab_key\\"" '
+    "| curl -s -m 30 -o /dev/null -w \"%{http_code}\" -K - -X DELETE "
+    '-H "Content-Type: application/json" -d "{}" '
+    f'"{VAST_INSTANCES_URL}/$lab_cid/" 2>/dev/null); '
+    'case "$lab_code" in 200|404) break;; esac; '
+    f'[ "$lab_try" -lt 3 ] && sleep {_SELF_DESTRUCT_RETRY_GAP_S}; '
+    "done; fi; " + POWEROFF_CMD
+)
+"""What "stop billing" means from inside the box: the Vast per-instance ``DELETE`` when the box is
+a Vast instance, then :data:`POWEROFF_CMD` regardless. See :func:`build_run_script` for the
+per-cloud table of what this actually releases — it is defence in depth behind teardown, not a
+substitute for it. Named so tests can exercise the watchdog without a privileged call."""
 
 
 def boot_allowance_s(manifest: JobManifest) -> int:
@@ -411,10 +452,11 @@ def build_boot_watchdog(manifest: JobManifest) -> list[str]:
     Survives everything it is meant to survive. ``nohup setsid`` puts it in its own session, so
     neither the ssh session that ran setup, nor SkyPilot's own process group, nor ``timeout``'s
     group-kill of the entrypoint tree, nor the death of the local supervisor can take it with
-    them. It needs no network, no credentials and no lab code on the box: it is ``bash``,
-    ``date`` and ``sleep``.
+    them. It needs no lab code on the box: it is ``bash``, ``date`` and ``sleep`` until a deadline
+    passes, and then :data:`SELF_DESTRUCT_CMD` — whose Vast half needs the network and the
+    instance's own key, both of which the box already has.
 
-    It also retires itself rather than powering off a machine that is no longer its own. Two
+    It also retires itself rather than destroying a machine that is no longer its own. Two
     markers, both checked before either deadline:
 
     * ``owner`` holds a token minted at arming. A relaunch onto the same cluster name (the
@@ -423,7 +465,7 @@ def build_boot_watchdog(manifest: JobManifest) -> list[str]:
       is now using.
     * ``disarm`` is the operator's (and an adopting supervisor's) explicit escape hatch.
 
-    It does not fight teardown. The run script's existing ``poweroff`` sits at
+    It does not fight teardown. The run script's existing backstop sits at
     ``run_start + wall + margin``, which is always at or before the total deadline here — the
     boot phase is the entire difference — so a clean teardown races nothing that it did not
     already race before this existed.
@@ -523,25 +565,30 @@ def build_run_script(manifest: JobManifest) -> str:
     * **Primary:** the entrypoint runs under GNU ``timeout`` — see :func:`_wall_clock_wrap` for the
       group-kill/sentinel mechanics. When it fires the host goes idle and SkyPilot's autostop /
       ``down=True`` tears it down with no supervisor involved.
-    * **Backstop:** a detached ``poweroff`` watchdog at ``wall + SELF_DESTRUCT_MARGIN_S``. This is
-      best-effort only — it is a no-op inside an unprivileged container — so it is defence in depth
-      behind ``timeout``, not the mechanism we rely on.
+    * **Backstop:** a detached :data:`SELF_DESTRUCT_CMD` at ``wall + SELF_DESTRUCT_MARGIN_S`` —
+      defence in depth behind ``timeout``, not the mechanism we rely on.
 
-    **What ``poweroff`` actually stops is per-cloud** (GCP-LEAK-9) — it is not the hard backstop
-    the word suggests:
+    **What the backstop actually stops is per-cloud** (GCP-LEAK-9; the Vast DELETE live-verified
+    2026-12-17, ``research/18-vast-fleet/``) — it is not the hard backstop the word suggests:
 
-    ===== ================================= ==========================================
-    Cloud ``poweroff`` does                 Still billing afterwards
-    ===== ================================= ==========================================
-    Vast  ends the rental                   nothing
-    GCP   TERMINATEs the VM; compute stops  **the persistent disk, indefinitely**
-    DO    powers the droplet off            **the whole droplet, at full price**
-    ===== ================================= ==========================================
+    ===== ========================================== ==========================================
+    Cloud The backstop does                          Still billing afterwards
+    ===== ========================================== ==========================================
+    Vast  DELETEs its own instance (per-instance     nothing — after Vast's own 1.1-4.3 min
+          key); ``poweroff`` is not relied on        billing tail past deletion
+    GCP   ``poweroff`` TERMINATEs the VM             **the persistent disk, indefinitely**
+    DO    nothing (``poweroff`` powers it off)       **the whole droplet, at full price**
+    ===== ========================================== ==========================================
 
-    So on GCP this converts a compute leak into a storage leak — a real improvement, but not a
-    release of resources. The actual teardown path is ``down=True`` + autostop, with
-    ``lab reconcile``'s unattached-disk pass as the net behind it; on DO the backstop stops
-    nothing at all and teardown is the only mechanism.
+    On Vast ``poweroff`` was measured to fail in one configuration — a direct rental (runtype
+    ssh, the nvidia/cuda devel image, one host) with no systemd and no ``CAP_SYS_BOOT``, where
+    every link exited 1 and the container kept running and billing — and it has not been
+    observed on a SkyPilot-launched box. So the command no longer relies on it there and asks
+    Vast's API first; the DELETE is what was live-verified on a SkyPilot box. On GCP
+    this converts a compute leak into a storage leak — a real improvement, but not a release of
+    resources. The actual teardown path is ``down=True`` + autostop, with ``lab reconcile``'s
+    unattached-disk pass as the net behind it; on DO the backstop stops nothing at all and
+    teardown is the only mechanism.
     """
     timeout = parse_duration(manifest.resources.timeout)
     lines = [
@@ -567,9 +614,9 @@ def build_run_script(manifest: JobManifest) -> str:
         # a boot-phase hang. `mkdir -p` because a job submitted without a cap arms no watchdog
         # and this must still not be able to fail the run.
         f'mkdir -p "{BOOT_WATCHDOG_DIR}" 2>/dev/null; touch "{BOOT_WATCHDOG_DIR}/started"',
-        # Best-effort backstop (a no-op in unprivileged containers): power the box off at
-        # wall+margin so billing can't run far past the cap if teardown is wedged. Detached in its
-        # own session so `timeout`'s group-kill above never touches it (§6 cost cap).
+        # Best-effort backstop: end the rental (Vast) or power the box off (GCP) at wall+margin
+        # so billing can't run far past the cap if teardown is wedged. Detached in its own
+        # session so `timeout`'s group-kill above never touches it (§6 cost cap).
         f"nohup setsid bash -c 'sleep {wall + SELF_DESTRUCT_MARGIN_S}; "
         f"{SELF_DESTRUCT_CMD}' >/dev/null 2>&1 </dev/null &",
         *_wall_clock_wrap(manifest.run.entrypoint_command, wall),
@@ -1916,7 +1963,7 @@ def robust_teardown(
                 "error": f"sky.down: {last_err}; do-direct: {type(e).__name__}: {e}",
             }
     if cloud != "vast":
-        # No provider-direct fallback for this cloud; sky.down + autostop + the poweroff
+        # No provider-direct fallback for this cloud; sky.down + autostop + the on-box
         # backstop + `lab reconcile` (sky.status pass) are the safety net. Nothing here can
         # settle an unreadable reply, so say "unknown" rather than raising a leak alarm we
         # cannot stand behind — a `failed` that is usually wrong teaches operators to ignore
