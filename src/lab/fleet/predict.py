@@ -25,6 +25,12 @@ seconds. Forward, not :func:`machine_usd_per_cycle`: that one counts the whole r
 included, which is already in ``spent`` -- using it for the future would count boot twice. A
 machine with no rate (an unmeasured model) does no work in the plan and is taken to spend
 everything it holds. Every rated machine pays the billing tail when it ends.
+
+**Dead launches** (:func:`dead_launch_rates`, ruling R32): a model's dead-launch rate in this
+run is its launches that never sent a ready status within the boot allowance over its launches
+that resolved either way, smoothed toward :data:`DEAD_PRIOR` (the measured Vast rate: 240 of 571
+launches, 2026-09) with weight :data:`DEAD_PRIOR_WEIGHT`. ``lab.fleet.decide`` scales the boot
+cost of an addition by ``1 / (1 - p_dead)``: the boots paid per machine that comes up.
 """
 
 from __future__ import annotations
@@ -46,6 +52,10 @@ BASIS_CODE: dict[str, float] = {"unmeasured": 0.0, "provisional": 1.0, "measured
 #: A boot time to plan with before any machine of the run has been ready (cold boots measure
 #: ~300 s, warm ~40 s).
 DEFAULT_BOOT_S = 300.0
+#: The dead-launch rate a model is assumed to have before this run launches any (CLAUDE.md:
+#: 571 Vast launches in the 2026-09 campaign, 240 dead), and how many launches it weighs.
+DEAD_PRIOR = 0.42
+DEAD_PRIOR_WEIGHT = 2.0
 
 
 def gpu_key(name: str) -> str:
@@ -107,6 +117,49 @@ def median_boot_s(state: FleetState) -> float:
 
 
 @dataclass(frozen=True)
+class DeadRate:
+    """A model's launches in this run that resolved (``launches``: ready, or dead) and how many
+    were dead, with the smoothed rate ``p`` (see the module docstring)."""
+
+    dead: int
+    launches: int
+
+    @property
+    def p(self) -> float:
+        return (self.dead + DEAD_PRIOR_WEIGHT * DEAD_PRIOR) / (self.launches + DEAD_PRIOR_WEIGHT)
+
+
+def dead_launch_rates(
+    state: FleetState, now: datetime, *, boot_allowance_s: float
+) -> dict[str, DeadRate]:
+    """Per model (``gpu_key``): launches that resolved and how many were dead. A placed machine
+    (one with an instance id) that was ever ready is a live launch; one never ready that lived
+    to its boot allowance (ended or not) is a dead one -- what ``decide`` strikes. One still
+    booting, or ended before its allowance (the run or the budget ended it), is neither."""
+    counts: dict[str, list[int]] = {}
+    for key in sorted(state.machines):
+        m = state.machines[key]
+        if m.instance_id is None:
+            continue
+        if m.ready_at is not None:
+            dead = 0
+        elif ((m.ended_at or now) - m.rented_at).total_seconds() >= boot_allowance_s:
+            dead = 1
+        else:
+            continue
+        c = counts.setdefault(gpu_key(m.gpu_name), [0, 0])
+        c[0] += dead
+        c[1] += 1
+    return {k: DeadRate(d, n) for k, (d, n) in counts.items()}
+
+
+def p_dead(rates: Mapping[str, DeadRate], gpu_name: str) -> float:
+    """``gpu_name``'s smoothed dead-launch rate; :data:`DEAD_PRIOR` for a model with none."""
+    r = rates.get(gpu_key(gpu_name))
+    return r.p if r is not None else DeadRate(0, 0).p
+
+
+@dataclass(frozen=True)
 class Prediction:
     usd_per_cycle: float | None
     cps: float | None
@@ -161,6 +214,10 @@ class Predictor:
     def model(self, gpu_name: str) -> Rate | None:
         """The model's rate, or ``None`` when no machine of it has measured anything."""
         return self._models.get(gpu_key(gpu_name))
+
+    def own(self, m: MachineRecord) -> Rate | None:
+        """``m``'s own rate (measured, else provisional), ``None`` without one of its own."""
+        return self._machines.get(m.key)
 
     def rate_for(self, m: MachineRecord) -> Rate | None:
         """``m``'s own rate (measured, else provisional), else its model's, else ``None``."""

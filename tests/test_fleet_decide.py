@@ -1524,6 +1524,8 @@ def _simulate(
             accelerators=rng.choice([None, None, ["RTX_4090", "RTX 3090"], ["H100 SXM"]]),
             reserve_frac=rng.choice([0.0, 0.1, 0.3]), explore_models=rng.randint(1, 4),
             explore_frac=rng.choice([0.05, 0.1, 0.5]),
+            # more tasks than machines often enough for the cap to bind with work left (swaps)
+            n_tasks=rng.choice([rng.randint(1, 10), rng.randint(10, 30)]),
         )
     sp = _spec(**kw)  # type: ignore[arg-type]
     tail = sp.billing_tail_s
@@ -1685,19 +1687,36 @@ def _simulate(
         for a in actions:
             assert a.reason
             if optimize and isinstance(a, Rent):
-                assert {"budget_usd", "basis_code", "slice_usd", "remaining_cycles"} <= set(
-                    a.numbers), (seed, a)
+                assert {"budget_usd", "basis_code", "slice_usd", "remaining_cycles",
+                        "regime_code"} <= set(a.numbers), (seed, a)
                 assert all(math.isfinite(v) for v in a.numbers.values()), (seed, a)
                 kind = ("spread" if "opening spread" in a.reason
                         else "fallback" if "fleet is empty" in a.reason
                         else "explore" if a.explore else "exploit")
                 if seen is not None:
                     seen[kind] += 1
+                    if kind == "exploit":
+                        seen["budget-bound" if a.numbers["regime_code"] == 0 else "cap-bound"] += 1
+            if optimize and isinstance(a, Release):
+                assert "regime_code" in a.numbers, (seed, a)  # every one says its regime (R30)
+                assert all(math.isfinite(v) for v in a.numbers.values()), (seed, a)
             if optimize and isinstance(a, Release) and "worst value" in a.reason:
                 assert {"projected_total_usd", "projection_before_usd", "usd_per_cycle",
                         "budget_usd"} <= set(a.numbers), (seed, a)
                 if seen is not None:
                     seen["value_release"] += 1
+            if optimize and isinstance(a, Release) and a.reason.startswith("upgrade"):
+                n = a.numbers
+                assert n["regime_code"] == 1 and n["candidate_cps"] >= 1.5 * n["released_cps"]
+                assert n["projected_total_usd"] <= sp.budget_usd * (1 - sp.reserve_frac) + 1e-9
+                # never mid-task: nothing is running on it, and nothing in the fleet is booting
+                assert not [t for t in st.tasks.values() for x in t.attempts
+                            if x.machine_key == a.machine_key and x.outcome == "running"
+                            and x.ended_at is None], (seed, a)
+                assert all(m.ready_at is not None for m in st.machines.values()
+                           if m.ended_at is None and m.phase is not MachinePhase.releasing)
+                if seen is not None:
+                    seen["upgrade"] += 1
             if not isinstance(a, (Rent, StopAll)):
                 assert st.machines[a.machine_key].instance_id is not None, (seed, a)
             if isinstance(a, Rent):
@@ -1751,6 +1770,9 @@ def _simulate(
             if isinstance(a, (Rent, Extend)):  # decide itself never crosses the cap
                 c = st.committed_usd(now, billing_tail_s=tail)
                 assert c <= sp.budget_usd + 1e-9, (seed, type(a).__name__, c, sp.budget_usd)
+            if isinstance(a, Rent):  # nor max_machines (an upgrade waits for the slot to free)
+                live_now = sum(1 for m in st.machines.values() if m.ended_at is None)
+                assert live_now <= sp.max_machines, (seed, live_now, sp.max_machines)
             check(now, type(a).__name__)
         # the loop rewrites every machine's assignment, deadline included, each tick
         for b in boxes.values():
@@ -1774,7 +1796,8 @@ def test_committed_invariant_optimize_mode() -> None:
     """The same property harness, against optimise mode: Rent/Extend never take committed past
     the budget, a run over it stops, the world's bill fits when the design's assumptions hold --
     with unknown rents, adoption, loop gaps, billed > offer and failures as in fixed mode. It
-    must also have exercised every optimise path, or it proves nothing about them."""
+    must also have exercised every optimise path -- both regimes and upgrade swaps (never
+    mid-task, never past max_machines) included -- or it proves nothing about them."""
     seen: Counter[str] = Counter()
     runs = [_simulate(seed, failures=False, mode=FleetMode.optimize, seen=seen)
             for seed in range(200)]
@@ -1782,5 +1805,6 @@ def test_committed_invariant_optimize_mode() -> None:
              for seed in range(200, 300)]
     assert sum(k for k, _ in runs) > 3000
     assert sum(stopped for _, stopped in runs) >= 0.9 * len(runs)
-    for kind in ("spread", "explore", "exploit", "fallback", "value_release"):
+    for kind in ("spread", "explore", "exploit", "fallback", "value_release", "upgrade",
+                 "budget-bound", "cap-bound"):
         assert seen[kind] >= 5, seen

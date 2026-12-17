@@ -55,19 +55,29 @@ nothing it could be, or its deadline passes -- then it ends with its whole slice
 later find still goes through :func:`adopt_instance`.
 
 **Optimise mode** (``FleetMode.optimize``) changes only what is rented, which idle machine
-takes a task first, and adds one kind of Release; every rule above holds as in fixed mode, and
+takes a task first, and adds two kinds of Release; every rule above holds as in fixed mode, and
 its Rents take their slices from the same running uncommitted total. Rates and projections come
-from :mod:`lab.fleet.predict`; every Rent and value Release carries the figures it used in
-``numbers`` (for ``Decision.numbers``). Each tick, with work pending and offers readable:
+from :mod:`lab.fleet.predict`; every Rent and Release carries the figures it used in ``numbers``
+(for ``Decision.numbers``), including ``regime_code`` (0 budget-bound, 1 cap-bound). Each
+tick, with work pending and offers readable:
 
-* **Opening spread** (nothing rented yet): the best-priced offer of each of the
-  ``explore_models`` cheapest-per-hour GPU models (only ``spec.accelerators`` when given),
-  while what is committed stays within ``budget x (1 - reserve_frac)``.
-* **Rent by value**: offers of measured models, best predicted $ per cycle first, while the
-  projected total *with* the offer (its boot included) stays within ``budget x (1 -
-  reserve_frac)``, the remaining work at the planned fleet's rate takes longer than twice the
-  median boot, and fewer than ``max_machines`` are live (and no more than the pending tasks
-  booting machines will not take).
+* **Opening spread** (nothing rented yet, R31): ``explore_models`` models spanning the price
+  range of the eligible offers -- the cheapest model, the most expensive one whose first slice
+  fits the per-model share ``explore_frac x budget / (explore_models + 2)``, and the rest
+  nearest to prices evenly spaced between -- the best-priced offer of each. So the spread uses
+  at most ``explore_models / (explore_models + 2)`` of the exploration allowance, leaving room
+  for two more models; it commits no more than ``budget x (1 - reserve_frac)``.
+* **Rent by the binding constraint** (R30): offers of measured models, each only while the
+  projected total *with* it (its boot included) stays within ``budget x (1 - reserve_frac)``,
+  the remaining work at the planned fleet's rate takes longer than twice the median boot, and
+  fewer than ``max_machines`` are live (and no more than the pending tasks booting machines will
+  not take). Filling those slots best $ per cycle first: if the money runs out first, the tick
+  is **budget-bound** and ranks by $ per cycle (an offer within ``VALUE_TIE_FRAC`` of the best
+  that is faster goes first); if the slots run out first with headroom left, it is
+  **cap-bound** and ranks by predicted speed.
+* **Dead launches priced** (R32): an addition's boot costs the median boot at its price over
+  ``1 - p_dead`` of its model (this run's dead-launch rate, smoothed toward the measured 0.42);
+  at equal rank the model whose launches live goes first.
 * **Exploration**: one unmeasured model at a time (none in the fleet is unmeasured), cheapest
   per hour first, only while the first slices of every exploration rental (the spread's
   included, ``MachineRecord.explore_usd``) stay within ``explore_frac x budget``, and only when
@@ -77,6 +87,11 @@ from :mod:`lab.fleet.predict`; every Rent and value Release carries the figures 
   and until it fits; never the last machine with a rate. An idle one is released now (no task is
   lost); a busy one finishes its task first -- it is never handed another, and is released at
   the first tick it is idle and still the worst.
+* **Upgrade** (R30, cap-bound): at the ``max_machines`` cap with headroom, the slowest measured
+  machine is released for an offer predicted ``UPGRADE_SPEEDUP`` x faster when the projection
+  with the swap fits and the work left is longer than twice the median boot plus one task on
+  the offer. Only when it is idle and nothing in the fleet is booting (one swap in flight); the
+  offer is rented once the released machine is gone, so ``max_machines`` is never exceeded.
 * **Hand-out**: the fastest idle machines take pending tasks first, so the slow ones are the
   ones left without a task (and released) near the end.
 * **Never stalled**: with no working machine and tasks pending, one machine is rented whatever
@@ -107,13 +122,16 @@ from lab.fleet.model import (
 )
 from lab.fleet.predict import (
     BASIS_CODE,
+    DeadRate,
     Member,
     Prediction,
     Predictor,
     Projection,
+    dead_launch_rates,
     gpu_key,
     machine_usd_per_cycle,
     median_boot_s,
+    p_dead,
     project,
 )
 from lab.fleet.vast import Offer
@@ -149,6 +167,17 @@ LOOP_GAP_ALLOWANCE_TICKS = 2
 # most DESTROY_LEAD_TICKS: a box held this short of its allowance whose slice then runs out is
 # still struck as a dead launch.
 BOOT_GAP_GRACE_TICKS = 2
+# Optimise mode (rulings R30-R32). What limits the fleet this tick, as ``Decision.numbers``
+# carries it (floats only): the money ("budget-bound": rank by $ per cycle) or the machine
+# slots ("cap-bound": rank by speed).
+REGIME_CODE: dict[str, float] = {"budget-bound": 0.0, "cap-bound": 1.0}
+# Budget-bound, an offer within this fraction of the best predicted $ per cycle that is faster
+# goes first.
+VALUE_TIE_FRAC = 0.10
+# At the cap, a machine is swapped out only for a candidate predicted at least this much faster.
+UPGRADE_SPEEDUP = 1.5
+# The opening spread leaves room for this many more unmeasured models in the allowance.
+SPREAD_ROOM_MODELS = 2
 
 
 # -- actions -------------------------------------------------------------------------------------
@@ -669,6 +698,8 @@ class _Plan:
     members: tuple[Member, ...]
     extra: float
     boot_s: float
+    dead: Mapping[str, DeadRate] = field(default_factory=dict)
+    tasks_left: int = 0
 
     def projection(
         self, spec: FleetSpec, add: Sequence[Member] = (), extra: float = 0.0
@@ -678,6 +709,14 @@ class _Plan:
             members=[*self.members, *add], billing_tail_s=spec.billing_tail_s,
             extra_usd=self.extra + extra,
         )
+
+    def p_dead(self, gpu_name: str) -> float:
+        return p_dead(self.dead, gpu_name)
+
+    def boot_usd(self, o: Offer) -> float:
+        """What adding ``o`` costs before it works: the median boot at its price, over the
+        chance its model's launches come up (R32)."""
+        return o.dph_total * self.boot_s / 3600.0 / (1.0 - self.p_dead(o.gpu_name))
 
 
 def _held_usd(m: MachineRecord, now: datetime, tail: float) -> float:
@@ -710,13 +749,15 @@ def _plan(
         min(_held_usd(m, now, tail), m.dph * (_lead_s(spec) + tail) / 3600.0) for m in leaving
     )
     done = (TaskState.verified, TaskState.failed)
-    remaining = sum(
-        t.cycles for t in spec.tasks
+    left = [
+        t for t in spec.tasks
         if t.task_id not in state.tasks or state.tasks[t.task_id].state not in done
-    )
+    ]
     return _Plan(
-        spent=state.spent_usd(now, billing_tail_s=tail), remaining=remaining,
+        spent=state.spent_usd(now, billing_tail_s=tail), remaining=sum(t.cycles for t in left),
         members=tuple(members), extra=out_usd, boot_s=median_boot_s(state),
+        dead=dead_launch_rates(state, now, boot_allowance_s=spec.boot_allowance_s),
+        tasks_left=len(left),
     )
 
 
@@ -790,6 +831,7 @@ def _value_releases(
                     f"is ${trial.total_usd:.4f} without it. It has no task running: released"
                 ),
                 numbers=_finite(
+                    regime_code=REGIME_CODE["budget-bound"],
                     usd_per_cycle=upc, cps=cps,
                     basis_code=BASIS_CODE[r.basis] if r else None,
                     whole_usd_per_cycle=whole,
@@ -803,6 +845,227 @@ def _value_releases(
     return out, plan
 
 
+def _upgrade(
+    spec: FleetSpec,
+    state: FleetState,
+    now: datetime,
+    pred: Predictor,
+    plan: _Plan,
+    *,
+    live: Sequence[MachineRecord],
+    fleet: Sequence[MachineRecord],
+    idle: Set[str],
+    pending: int,
+    offers: Sequence[Offer],
+) -> tuple[Release | None, _Plan]:
+    """R30's upgrade: at the ``max_machines`` cap with headroom, release the slowest machine
+    (measured) for a candidate predicted at least ``UPGRADE_SPEEDUP`` faster, when the
+    projection with the swap (the candidate's priced boot in) stays within ``budget x (1 -
+    reserve_frac)`` and the work left is longer than twice the median boot plus one task on
+    the candidate. Only an idle one is released (it is never interrupted: a busy slowest
+    waits for its next idle tick), and only while nothing in the fleet is booting -- one swap
+    in flight at a time. The offer is rented when the released machine is gone and its slot
+    frees (cap-bound: fastest first), so ``max_machines`` is never exceeded. Returns the
+    release and the plan without the released machine."""
+    limit = spec.budget_usd * (1.0 - spec.reserve_frac)
+    tail = spec.billing_tail_s
+    if len(live) < spec.max_machines or any(m.ready_at is None for m in fleet):
+        return None, plan
+    proj = plan.projection(spec)
+    if proj.total_usd is None or proj.total_usd > limit or proj.finish_s is None:
+        return None, plan
+    measured = [
+        (r.cps, m.key, m) for m in fleet
+        if m.instance_id is not None and (r := pred.own(m)) is not None
+        and r.basis == "measured"
+    ]
+    if not measured or plan.tasks_left <= 0:
+        return None, plan
+    cps0, _, slow = min(measured)
+    # never mid-task; and a task must be left for the replacement once the other idle take theirs
+    if slow.key not in idle or pending - (len(idle) - 1) < 1:
+        return None, plan
+    mem = next((x for x in plan.members if x.key == slow.key), None)
+    if mem is None:
+        return None, plan
+    out_plan = replace(
+        plan,
+        members=tuple(x for x in plan.members if x.key != slow.key),
+        extra=plan.extra + min(_held_usd(slow, now, tail),
+                               slow.dph * (_lead_s(spec) + tail) / 3600.0),
+    )
+    task_cycles = plan.remaining / plan.tasks_left
+    cands = [
+        _Cand(o, p, plan.p_dead(o.gpu_name), plan.boot_usd(o))
+        for o in _eligible_offers(spec, state, offers)
+        if (p := pred.predict(o)).cps is not None and p.cps >= UPGRADE_SPEEDUP * cps0
+    ]
+    for c in _speed_order(cands):
+        o = c.offer
+        task_s = task_cycles / c.cps
+        if proj.finish_s <= 2.0 * plan.boot_s + task_s:
+            continue
+        trial = out_plan.projection(
+            spec, [Member(f"offer {o.offer_id}", o.dph_total / 3600.0, c.cps)], c.boot_usd)
+        if trial.total_usd is None or trial.total_usd > limit:
+            continue
+        release = Release(
+            slow.key,
+            reason=(
+                f"upgrade (cap-bound): {slow.key} ({slow.gpu_name}, {cps0:.4g} cycles/s measured) "
+                f"is the slowest of {len(live)} machines at the max_machines cap; offer "
+                f"{o.offer_id} ({o.gpu_name}, ${o.dph_total:.3f}/h) is predicted at "
+                f"{c.cps:.4g} cycles/s ({c.cps / cps0:.2f}x >= {UPGRADE_SPEEDUP}x; dead launches "
+                f"p={c.p_dead:.2f}). With the swap the projected total is "
+                f"${trial.total_usd:.4f} <= ${limit:.4f}, and {proj.finish_s:.0f}s of work is "
+                f"left (> 2 x {plan.boot_s:.0f}s median boot + {task_s:.0f}s for one task on "
+                f"it). It has no task running: released; its slot is rented when it is gone"
+            ),
+            numbers={**_finite(
+                regime_code=REGIME_CODE["cap-bound"], released_cps=cps0,
+                usd_per_cycle=mem.usd_per_s / cps0, basis_code=BASIS_CODE["measured"],
+                candidate_offer_id=float(o.offer_id), candidate_dph=o.dph_total,
+                candidate_cps=c.cps, speedup=c.cps / cps0, candidate_task_s=task_s,
+                p_dead=c.p_dead, boot_usd=c.boot_usd, median_boot_s=plan.boot_s,
+                work_time_before_s=proj.finish_s, remaining_work_time_s=trial.finish_s,
+                projection_before_usd=proj.total_usd, projected_total_usd=trial.total_usd,
+                budget_usd=spec.budget_usd, limit_usd=limit,
+                remaining_cycles=plan.remaining,
+            )},
+        )
+        return release, out_plan
+    return None, plan
+
+
+def _headroom_regime(spec: FleetSpec, plan: _Plan) -> str:
+    """The regime when no rent is weighed this tick: cap-bound while the projection has
+    headroom under ``budget x (1 - reserve_frac)``, budget-bound otherwise (or unknown)."""
+    total = plan.projection(spec).total_usd
+    limit = spec.budget_usd * (1.0 - spec.reserve_frac)
+    return "cap-bound" if total is not None and total <= limit else "budget-bound"
+
+
+@dataclass(frozen=True)
+class _Cand:
+    """A measured offer: its prediction, its model's dead-launch rate and its priced boot."""
+
+    offer: Offer
+    pred: Prediction
+    p_dead: float
+    boot_usd: float
+
+    @property
+    def upc(self) -> float:
+        return self.pred.usd_per_cycle or math.inf
+
+    @property
+    def cps(self) -> float:
+        return self.pred.cps or 0.0
+
+
+def _value_order(cands: Sequence[_Cand]) -> list[_Cand]:
+    """Budget-bound ranking: best predicted $ per cycle first -- except that offers within
+    ``VALUE_TIE_FRAC`` of the best go first, fastest first. Ties: model dead-launch rate, price,
+    offer id."""
+    if not cands:
+        return []
+    best = min(c.upc for c in cands)
+
+    def key(c: _Cand) -> tuple[int, float, float, float, float, int]:
+        near = c.upc <= best * (1.0 + VALUE_TIE_FRAC)
+        return (0 if near else 1, -c.cps if near else c.upc, c.upc, c.p_dead,
+                c.offer.dph_total, c.offer.offer_id)
+
+    return sorted(cands, key=key)
+
+
+def _speed_order(cands: Sequence[_Cand]) -> list[_Cand]:
+    """Cap-bound ranking: fastest predicted first. Ties: $ per cycle, model dead-launch rate,
+    price, offer id."""
+    return sorted(cands, key=lambda c: (-c.cps, c.upc, c.p_dead, c.offer.dph_total,
+                                        c.offer.offer_id))
+
+
+@dataclass
+class _Fill:
+    """A dry run of renting candidates in one order: what is taken (with the projection before
+    and after each), what that leaves planned, and whether the money cut it short."""
+
+    picks: list[tuple[_Cand, float, Projection, Projection]] = field(default_factory=list)
+    added: list[Member] = field(default_factory=list)
+    extra: float = 0.0
+    committed: float = 0.0
+    money_cut: bool = False
+
+
+def _fill(
+    spec: FleetSpec,
+    plan: _Plan,
+    order: Sequence[_Cand],
+    *,
+    count: int,
+    committed: float,
+    hosts: Set[int],
+    proj: Projection,
+) -> tuple[_Fill, Projection]:
+    """Take candidates in ``order`` while fewer than ``count`` are taken and the work left is
+    longer than twice the median boot: each needs its slice from the uncommitted budget (R10)
+    and the projection with it (its priced boot included) within ``budget x (1 -
+    reserve_frac)``. ``money_cut``: one was refused for money."""
+    budget = spec.budget_usd
+    limit = budget * (1.0 - spec.reserve_frac)
+    out = _Fill(committed=committed)
+    used = set(hosts)
+    for c in order:
+        if len(out.picks) >= count or _near_end(plan, proj):
+            break
+        o = c.offer
+        if o.machine_id in used:
+            continue
+        s = rent_slice_usd(o.dph_total, spec, budget - out.committed)
+        if s is None:
+            out.money_cut = True
+            continue
+        add = Member(f"offer {o.offer_id}", o.dph_total / 3600.0, c.cps)
+        trial = plan.projection(spec, [*out.added, add], out.extra + c.boot_usd)
+        if trial.total_usd is None or trial.total_usd > limit:
+            out.money_cut = True
+            continue
+        out.picks.append((c, s, proj, trial))
+        out.added.append(add)
+        out.extra += c.boot_usd
+        out.committed += s
+        used.add(o.machine_id)
+        proj = trial
+    return out, proj
+
+
+def _near_end(plan: _Plan, p: Projection) -> bool:
+    """The work left at the planned fleet's rate takes no longer than twice the median boot: a
+    machine rented now would hardly work before the end."""
+    return p.finish_s is not None and p.finish_s <= 2.0 * plan.boot_s
+
+
+def _spread_picks(
+    fit: Sequence[tuple[str, Offer, float]], k: int
+) -> list[tuple[str, Offer, float]]:
+    """``k`` of ``fit`` (models with their best offer, cheapest first) spanning its price range
+    (R31): the cheapest, the most expensive, and the rest nearest to prices evenly spaced between
+    (ties: the cheaper, then the model)."""
+    if k <= 0 or not fit:
+        return []
+    k = min(k, len(fit))
+    lo, hi = fit[0][1].dph_total, fit[-1][1].dph_total
+    chosen = [0] if k == 1 else [0, len(fit) - 1]
+    for i in range(1, k - 1):
+        target = lo + i * (hi - lo) / (k - 1)
+        j = min((j for j in range(len(fit)) if j not in chosen),
+                key=lambda j: (abs(fit[j][1].dph_total - target), fit[j][1].dph_total,
+                               fit[j][0]))
+        chosen.append(j)
+    return [fit[j] for j in sorted(chosen)]
+
+
 def _optimize_rentals(
     spec: FleetSpec,
     state: FleetState,
@@ -814,12 +1077,14 @@ def _optimize_rentals(
     count: int,
     uncommitted: float,
     pending: int,
-) -> list[Rent]:
-    """Optimise mode's rents this tick (see the module docstring): the opening spread, else
-    rents by predicted value, then at most one exploration; with no working machine and nothing
-    chosen, one rent whatever the projection says. Slices come from ``uncommitted`` (R10)."""
+) -> tuple[list[Rent], str]:
+    """Optimise mode's rents this tick (see the module docstring) and the regime they were
+    ranked in: the opening spread, else rents ranked by the binding constraint, then at most
+    one exploration; with no working machine and nothing chosen, one rent whatever the
+    projection says. Slices come from ``uncommitted`` (R10)."""
+    regime = _headroom_regime(spec, plan)
     if count <= 0:
-        return []
+        return [], regime
     budget = spec.budget_usd
     limit = budget * (1.0 - spec.reserve_frac)
     committed = budget - uncommitted
@@ -830,7 +1095,8 @@ def _optimize_rentals(
     hosts: set[int] = set()
 
     def take(o: Offer, slice_usd: float, reason: str, explore: bool, p: Prediction,
-             before: Projection | None, after: Projection | None, boot_usd: float | None) -> None:
+             before: Projection | None, after: Projection | None, boot_usd: float | None,
+             **more: float | None) -> None:
         nonlocal committed, tally
         committed += slice_usd
         tally += slice_usd if explore else 0.0
@@ -849,7 +1115,8 @@ def _optimize_rentals(
                 remaining_cycles=plan.remaining,
                 remaining_work_time_s=after.finish_s if after else None,
                 fleet_cps=after.fleet_cps if after else None, boot_usd=boot_usd,
-                median_boot_s=plan.boot_s, explore_usd=tally, explore_cap_usd=cap,
+                median_boot_s=plan.boot_s, p_dead=plan.p_dead(o.gpu_name),
+                explore_usd=tally, explore_cap_usd=cap, **more,
             ),
         ))
 
@@ -857,67 +1124,75 @@ def _optimize_rentals(
         return rent_slice_usd(o.dph_total, spec, budget - committed)
 
     if not state.machines:
-        # The opening spread: the best-priced offer of each of the explore_models cheapest
-        # models, committing no more than the reserve leaves.
-        models: list[str] = []
-        for o in eligible:
-            g = gpu_key(o.gpu_name)
-            if len(rents) >= count:
-                break
-            if o.machine_id in hosts or g in models:
-                continue
-            models.append(g)
-            if len(models) > spec.explore_models:
-                break
+        # The opening spread (R31): explore_models models spanning the price range of those
+        # whose first slice fits a share of the allowance small enough to leave room for
+        # SPREAD_ROOM_MODELS more.
+        share = cap / (spec.explore_models + SPREAD_ROOM_MODELS)
+        best: dict[str, Offer] = {}
+        for o in eligible:  # cheapest first: a model's first offer is its best-priced
+            best.setdefault(gpu_key(o.gpu_name), o)
+        fit = [(g, o, s) for g, o in best.items()
+               if (s := fits(o)) is not None and s <= share + 1e-12]
+        picks = _spread_picks(fit, min(spec.explore_models, count))
+        lo = picks[0][1].dph_total if picks else 0.0
+        hi = picks[-1][1].dph_total if picks else 0.0
+        for i, (_g, o, _s) in enumerate(picks, start=1):
             s = fits(o)
-            if s is None or committed + s > limit + 1e-12:
+            if o.machine_id in hosts or s is None or s > share + 1e-12:
+                continue
+            if committed + s > limit + 1e-12:
                 continue
             take(o, s, (
                 f"opening spread: offer {o.offer_id} (host {o.machine_id}), the best-priced "
-                f"{o.gpu_name} at ${o.dph_total:.3f}/h, model {len(models)} of the "
-                f"{spec.explore_models} cheapest per hour; unmeasured, so this measures it"
-            ), True, pred.predict(o), None, None, None)
+                f"{o.gpu_name} at ${o.dph_total:.3f}/h, model {i} of {len(picks)} spread over "
+                f"${lo:.3f}-${hi:.3f}/h (models whose first slice fits the ${share:.4f} share, "
+                f"{spec.explore_frac:.0%} of the budget over {spec.explore_models}+"
+                f"{SPREAD_ROOM_MODELS}); unmeasured, so this measures it"
+            ), True, pred.predict(o), None, None, None,
+                spread_share_usd=share, spread_cap_usd=share * spec.explore_models)
     else:
-        added: list[Member] = []  # this tick's rents, in the plan from now on
-        extra = 0.0
         proj = plan.projection(spec)
-
-        def near_end(p: Projection) -> bool:
-            return p.finish_s is not None and p.finish_s <= 2.0 * plan.boot_s
-
-        ranked = sorted(
-            ((pred.predict(o), o) for o in eligible),
-            key=lambda po: (po[0].usd_per_cycle or math.inf, -(po[0].cps or 0.0),
-                            po[1].dph_total, po[1].offer_id),
+        cands = [
+            _Cand(o, p, plan.p_dead(o.gpu_name), plan.boot_usd(o))
+            for o in eligible
+            if (p := pred.predict(o)).usd_per_cycle is not None and p.cps is not None
+        ]
+        by_value, value_proj = _fill(spec, plan, _value_order(cands), count=count,
+                                     committed=committed, hosts=hosts, proj=proj)
+        if cands and not _near_end(plan, proj):
+            # R30: the money runs out before the slots -> rank by $ per cycle; the slots run out
+            # first, headroom left -> rank by speed (each still within the limit).
+            short = by_value.money_cut and len(by_value.picks) < count
+            regime = "budget-bound" if short else "cap-bound"
+        chosen, proj = (
+            (by_value, value_proj)
+            if regime == "budget-bound"
+            else _fill(spec, plan, _speed_order(cands), count=count, committed=committed,
+                       hosts=hosts, proj=proj)
         )
-        for p, o in ranked:
-            if len(rents) >= count or near_end(proj):
-                break
-            if p.usd_per_cycle is None or p.cps is None or o.machine_id in hosts:
-                continue
-            s = fits(o)
-            if s is None:
-                continue
-            boot = o.dph_total * plan.boot_s / 3600.0
-            add = Member(f"offer {o.offer_id}", o.dph_total / 3600.0, p.cps)
-            trial = plan.projection(spec, [*added, add], extra + boot)
-            if trial.total_usd is None or trial.total_usd > limit:
-                continue
+        for c, s, before, after in chosen.picks:
+            o, p = c.offer, c.pred
+            upc, cps = c.upc, c.cps
+            why = (
+                f"budget-bound, best predicted value: offer {o.offer_id} (host {o.machine_id}, "
+                f"{o.gpu_name}) at ${o.dph_total:.3f}/h, ${upc * 1e9:.4g} per 1e9 cycles at "
+                f"{cps:.4g} cycles/s"
+                if regime == "budget-bound" else
+                f"cap-bound, fastest predicted: offer {o.offer_id} (host {o.machine_id}, "
+                f"{o.gpu_name}) at ${o.dph_total:.3f}/h, {cps:.4g} cycles/s at "
+                f"${upc * 1e9:.4g} per 1e9 cycles"
+            )
             take(o, s, (
-                f"best predicted value: offer {o.offer_id} (host {o.machine_id}, {o.gpu_name}) "
-                f"at ${o.dph_total:.3f}/h, ${p.usd_per_cycle * 1e9:.4g} per 1e9 cycles at "
-                f"{p.cps:.4g} cycles/s ({p.basis}, n={p.n}); projected total "
-                f"${trial.total_usd:.4f} with it <= ${limit:.4f} (budget less "
+                f"{why} ({p.basis}, n={p.n}; dead launches p={c.p_dead:.2f}); projected total "
+                f"${after.total_usd or 0.0:.4f} with it <= ${limit:.4f} (budget less "
                 f"{spec.reserve_frac:.0%} reserve); {plan.remaining:.4g} cycles left, "
-                + (f"{proj.finish_s:.0f}s at the fleet's rate (> 2 x {plan.boot_s:.0f}s "
-                   "median boot)" if proj.finish_s is not None else "no fleet rate yet")
-            ), False, p, proj, trial, boot)
-            added.append(add)
-            extra += boot
-            proj = trial
+                + (f"{before.finish_s:.0f}s at the fleet's rate (> 2 x {plan.boot_s:.0f}s "
+                   "median boot)" if before.finish_s is not None else "no fleet rate yet")
+            ), False, p, before, after, c.boot_usd)
+        added, extra = chosen.added, chosen.extra
 
         exploring = any(pred.model(m.gpu_name) is None for m in fleet)
-        if not exploring and len(rents) < count and not near_end(proj):
+        if not exploring and len(rents) < count and not _near_end(plan, proj):
             for o in eligible:
                 if pred.model(o.gpu_name) is not None or o.machine_id in hosts:
                     continue
@@ -957,7 +1232,7 @@ def _optimize_rentals(
                 "projection says -- the run works until the budget stops it, never waits at $0"
             ), p.usd_per_cycle is None, p, None, None, None)
             break
-    return rents
+    return rents, regime
 
 
 def decide(
@@ -1178,8 +1453,18 @@ def decide(
             leaving=[m for m in live if m.key in out or m.phase is MachinePhase.releasing],
         )
         value_out, plan = _value_releases(spec, state, now, pred, plan, {m.key for m in idle})
+        if not value_out and offers is not None and not out and not any(
+            m.phase is MachinePhase.releasing for m in live
+        ):
+            swap, plan = _upgrade(
+                spec, state, now, pred, plan, live=live,
+                fleet=[m for m in live if m.phase is not MachinePhase.releasing],
+                idle={m.key for m in idle}, pending=len(pending), offers=offers,
+            )
+            value_out += [swap] if swap is not None else []
         dropped = {r.machine_key for r in value_out}
-        # A machine released for value needs no more slice: its extend is taken back.
+        # A machine released for value (or an upgrade) needs no more slice: its extend is
+        # taken back.
         committed -= sum(e.add_usd for e in extends if e.machine_key in dropped)
         extends = [e for e in extends if e.machine_key not in dropped]
         releases += value_out
@@ -1209,12 +1494,13 @@ def decide(
         ))
 
     rents: list[Rent] = []
+    regime: str | None = None
     if offers is not None and queue:
         ending = {d.machine_key for d in destroys} | {r.machine_key for r in releases}
         fleet = [m for m in live if m.key not in ending and m.phase is not MachinePhase.releasing]
         booting = [m for m in fleet if m.ready_at is None]
         if optimize and pred is not None and plan is not None:
-            rents = _optimize_rentals(
+            rents, regime = _optimize_rentals(
                 spec, state, offers, pred=pred, plan=plan, fleet=fleet,
                 count=min(len(queue) - len(booting), spec.max_machines - len(live)),
                 uncommitted=budget - committed, pending=len(queue),
@@ -1229,6 +1515,15 @@ def decide(
             rents = choose_rentals(
                 spec, state, offers, now, count=count, uncommitted=budget - committed
             )
+
+    if optimize and plan is not None:
+        # Every optimise Rent and Release says which regime it was decided in (R30); the
+        # value and upgrade releases carry their own.
+        code = REGIME_CODE[regime or _headroom_regime(spec, plan)]
+        rents = [r if "regime_code" in r.numbers
+                 else replace(r, numbers={**r.numbers, "regime_code": code}) for r in rents]
+        releases = [r if "regime_code" in r.numbers
+                    else replace(r, numbers={**r.numbers, "regime_code": code}) for r in releases]
 
     destroys.sort(key=lambda a: a.machine_key)
     releases.sort(key=lambda a: a.machine_key)

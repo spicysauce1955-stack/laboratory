@@ -36,31 +36,69 @@ machine gets a task first, and adds one kind of release.
 
 ## How it decides (each tick with tasks pending)
 
-1. **Opening spread.** With nothing rented yet, it rents the best-priced offer of each of the
-   `explore_models` cheapest-per-hour GPU models (only `--accelerators` models if given). The
-   spread commits at most `budget x (1 - reserve_frac)`.
-2. **Rent by value.** Offers of measured models are taken best predicted `$/cycle` first, while
-   all of these hold:
-   - the projected total **with** the offer (its boot included) is at most
+1. **Opening spread.** With nothing rented yet, it rents one machine of each of
+   `explore_models` GPU models (only `--accelerators` models if given), chosen to **span the
+   price range** of the offers:
+   - the cheapest model;
+   - the most expensive model whose first slice fits the per-model share,
+     `explore_frac x budget / (explore_models + 2)`;
+   - the rest, the models nearest to prices evenly spaced between those two (by each model's
+     best offer).
+
+   Each model gets its best-priced offer. The share keeps the spread to at most
+   `explore_models / (explore_models + 2)` of the exploration allowance, which leaves room to
+   explore two more models later. The spread commits at most `budget x (1 - reserve_frac)`. On
+   a small budget few models fit the share. Below about `26 x` the cheapest model's hourly
+   price (with the default slice and boot window), not even that model fits, and the run opens
+   with one machine (rule 7).
+2. **Rent by the binding constraint.** Offers of measured models are rented only while all of
+   these hold:
+   - the projected total **with** the offer (its boot included, rule 3) is at most
      `budget x (1 - reserve_frac)`;
    - the remaining work at the planned fleet's rate takes longer than **twice the median boot**
      (near the end a new machine cannot pay back its boot);
    - fewer than `--max-machines` machines are live, and no more are rented than there are
      pending tasks that booting machines will not take.
-3. **Exploration.** One unmeasured model at a time (none in the fleet is unmeasured) is
+
+   Which offers go first depends on what limits the fleet this tick. It fills the open slots
+   best predicted `$/cycle` first:
+   - If the **money** runs out before the slots, the tick is **budget-bound**: it ranks by
+     predicted `$/cycle`, which buys the most cycles per dollar. An offer within 10% of the
+     best `$/cycle` that is faster goes first.
+   - If the **slots** run out first with headroom left (`--max-machines`, or no more tasks to
+     add machines for), the tick is **cap-bound**: it ranks by predicted speed. One more cheap
+     machine cannot be added, so a faster one finishes sooner. Each offer must still fit.
+3. **Dead launches are priced.** An addition's boot is costed at the median boot time x its
+   price, divided by `1 - p_dead`. Here `p_dead` is its model's dead-launch rate in this run:
+   `(dead + 2 x 0.42) / (launches + 2)`. `0.42` is the measured Vast rate (240 of 571 launches,
+   2026-09). A launch counts as dead if it never sent a ready status within the boot
+   allowance. A model whose launches keep dying gets an ever larger boot cost, and stops being
+   chosen once that cost no longer fits. At equal rank, the model whose launches live goes
+   first.
+4. **Exploration.** One unmeasured model at a time (none in the fleet is unmeasured) is
    explored, cheapest per hour first. It is rented only while the first slices of all
    exploration rentals, the spread's included, stay within `explore_frac x budget`, and only if
    the projection still fits with its whole slice counted as spent.
-4. **Release worst value.** When the projected total exceeds the **budget**, machines are dropped
+5. **Release worst value.** When the projected total exceeds the **budget**, machines are dropped
    from the plan worst forward `$/cycle` first, for as long as each drop lowers the projection
    and until it fits. The last machine with a rate is never dropped.
    - An **idle** machine is released at once, so no task is lost.
    - A **busy** machine is never interrupted. It finishes its current task (the plan counts that
      task at its rate), is never handed another, and is released at the first tick it is idle
      and still the worst. A nearly finished task is therefore never thrown away.
-5. **Hand-out, fastest first.** Idle machines take pending tasks fastest first. Near the end, the
+6. **Upgrade at the cap.** At `--max-machines` with headroom, the slowest measured machine is
+   released for an offer predicted at least **1.5x** faster when all of these hold:
+   - the projection with the swap fits `budget x (1 - reserve_frac)`;
+   - the work left takes longer than twice the median boot plus one task on the offer;
+   - the slowest machine is idle (a busy one is never interrupted: it waits for its next idle
+     tick);
+   - nothing in the fleet is booting, so only one swap is ever in flight.
+
+   The offer is rented once the released machine is gone and its slot frees, so
+   `--max-machines` is never exceeded.
+7. **Hand-out, fastest first.** Idle machines take pending tasks fastest first. Near the end, the
    slow ones are the ones left without a task, and a machine with no task is released at once.
-6. **Never stalled.** With no working machine and tasks pending, one machine is rented whatever
+8. **Never stalled.** With no working machine and tasks pending, one machine is rented whatever
    the projection says: the best predicted value, else the cheapest offer. Like a fixed fleet,
    the run works until the budget itself stops it, rather than waiting at $0.
 
@@ -72,7 +110,7 @@ projected total = spent + W x (sum p_i) / R      # the work, at each machine's f
                 + sum p_i x billing tail         # every machine pays its tail when it ends
                 + slice left of machines with no rate yet   # taken as spent, doing no work
                 + lead + tail of machines on their way out
-                + boot of the offer being added  # median boot x its price
+                + boot of the offer being added  # median boot x its price / (1 - p_dead)
 remaining work time = W / R
 ```
 
@@ -93,11 +131,12 @@ no flags for them.
 
 ## What the decision log shows
 
-Every optimise `rent` and value `release` in `fleet_decisions.jsonl` carries a reason in words
-and the figures it used in `numbers`. Unknown figures are left out, never written as 0.
+Every optimise `rent` and `release` in `fleet_decisions.jsonl` carries a reason in words and
+the figures it used in `numbers`. Unknown figures are left out, never written as 0.
 
 | Key | On | Meaning |
 |-----|----|---------|
+| `regime_code` | rent, release | `0` budget-bound, `1` cap-bound; the reason says it in words. Before anything is measured there is no headroom to show, so it reads `0`. A worst-value release is always `0`, an upgrade always `1`. |
 | `predicted_usd_per_cycle`, `predicted_cps` | rent | The offer's prediction. Absent when its model is unmeasured. |
 | `basis_code` | rent, release | `2` measured, `1` provisional, `0` unmeasured. |
 | `prediction_n` | rent | How many machines the model's median is of. |
@@ -108,7 +147,9 @@ and the figures it used in `numbers`. Unknown figures are left out, never writte
 | `limit_usd` | rent | `budget x (1 - reserve_frac)`. |
 | `remaining_cycles` | rent, release | Cycles of tasks not yet verified or failed. |
 | `slice_usd`, `dph`, `committed_usd` | rent | Its slice, price, and what is committed with it. |
-| `boot_usd`, `median_boot_s` | rent | The boot cost added to the projection, and the boot time it assumes. |
+| `boot_usd`, `median_boot_s`, `p_dead` | rent, upgrade | The boot cost added to the projection (already divided by `1 - p_dead`), the boot time it assumes, and the model's dead-launch rate. |
+| `spread_share_usd`, `spread_cap_usd` | spread rent | The per-model share, and the most the spread may use. |
+| `released_cps`, `candidate_cps`, `speedup`, `candidate_offer_id`, `candidate_dph`, `candidate_task_s`, `work_time_before_s` | upgrade | The swap: the released machine's measured rate, the offer it makes room for, and the work time it was weighed against. |
 | `explore_usd`, `explore_cap_usd` | rent | Exploration spend so far (with this rent) and the allowance. |
 | `usd_per_cycle`, `cps`, `whole_usd_per_cycle` | release | The released machine's forward and realised `$/cycle` and its rate. |
 
