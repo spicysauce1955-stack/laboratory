@@ -62,6 +62,27 @@ def test_cache_store_load_and_corrupt_file(tmp_path: Path) -> None:
     assert autotune.load_entry(p, "k") == {"tpi": 8, "block": 256}
 
 
+@pytest.mark.parametrize("arch", ["75", "80", "86", "89", "90", "120"])
+def test_kernel_compiles_for(arch: str) -> None:
+    """NVRTC needs no GPU: compile montmul.cu for each target architecture with the options
+    cupy.RawModule uses, including the CUDA toolkit include dir it always adds (on a stock Vast box
+    that lookup failed until nvidia-cuda-runtime-cu12 became a dependency)."""
+    pytest.importorskip("cupy")
+    from cupy._core import core
+    from cupy.cuda import nvrtc
+
+    include = core.add_runtime_include_dirs(())  # raises if the headers cannot be found
+    opts = [*include, "-std=c++17", f"-arch=sm_{arch}", "--device-as-default-execution-space"]
+    prog = nvrtc.createProgram(gpu_own.SOURCE.read_text(), "montmul.cu", [], [])
+    for name in gpu_own.KERNEL_NAMES:
+        nvrtc.addNameExpression(prog, name)
+    try:
+        nvrtc.compileProgram(prog, opts)
+    except nvrtc.NVRTCError as e:
+        pytest.fail(f"sm_{arch}: {e}\n{nvrtc.getProgramLog(prog)}")
+    assert len(nvrtc.getCUBIN(prog)) > 10_000  # SASS for that exact architecture
+
+
 @pytest.mark.skipif(HAVE_GPU, reason="checks the no-GPU path")
 def test_without_gpu_auto_is_cpu_and_gpu_own_refuses(tmp_path: Path) -> None:
     import modmult

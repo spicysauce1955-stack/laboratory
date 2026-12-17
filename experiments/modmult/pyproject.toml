@@ -4,15 +4,19 @@ version = "0.1.0"
 description = "2048-bit modular-multiplication throughput benchmark (general compute test workload)"
 requires-python = ">=3.12"
 # cupy-cuda12x is a main dependency (ruling R5): backend=gpu-own compiles its kernel at start-up
-# with NVRTC. CuPy 14 links the CUDA runtime statically and finds NVRTC through cuda-pathfinder, so
-# the small nvidia-cuda-nvrtc-cu12 wheel is all a stock CUDA-12+ driver box needs (no toolkit, no
-# devel image). The full `cupy-cuda12x[ctk]` extra would also work but pulls ~3 GB of cuBLAS/cuFFT/
-# cuSPARSE/cuSOLVER that this benchmark never loads. On a machine without a GPU, cupy still installs
-# and imports; backend=auto then falls back to the CPU path.
+# with NVRTC. CuPy 14 links the CUDA runtime statically and finds the rest through cuda-pathfinder
+# in pip wheels, so a stock CUDA-12+ driver box needs no toolkit and no devel image, only:
+#   nvidia-cuda-nvrtc-cu12    libnvrtc (12.8+ for Blackwell sm_120)
+#   nvidia-cuda-runtime-cu12  the cudart *headers*: cupy.RawModule always adds the toolkit include
+#                             dir and fails without it, even for header-free code (seen on Vast)
+# The full `cupy-cuda12x[ctk]` extra would also work but pulls ~3 GB of cuBLAS/cuFFT/cuSPARSE/
+# cuSOLVER that this benchmark never loads. On a machine without a GPU, cupy still installs and
+# imports; backend=auto then falls back to the CPU path.
 dependencies = [
     "gmpy2>=2.2",
     "cupy-cuda12x>=14,<15",
     "nvidia-cuda-nvrtc-cu12>=12.8,<13",
+    "nvidia-cuda-runtime-cu12>=12.8,<13",
 ]
 
 [dependency-groups]

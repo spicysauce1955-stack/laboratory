@@ -30,6 +30,9 @@ TPIS = (1, 4, 8, 16, 32)  # threads per number
 BLOCKS = (64, 128, 256, 512)  # threads per block
 Y_A, Y_R2, Y_ONE = 0, 1, 2  # c_y rows: a*R mod m, R^2 mod m, 1
 SOURCE = Path(__file__).with_name("montmul.cu")
+KERNEL_NAMES = tuple(f"chain_kernel<{t}>" for t in TPIS) + tuple(
+    f"finalize_kernel<{t}>" for t in TPIS
+)
 LAUNCH_TARGET_S = 0.5  # each chain launch is sized to about this long
 
 
@@ -77,9 +80,10 @@ class Kernels:
         self.sm_count = int(props["multiProcessorCount"])
         src = SOURCE.read_text()
         self.source_hash = hashlib.sha256(src.encode()).hexdigest()[:16]
-        names = [f"chain_kernel<{t}>" for t in TPIS] + [f"finalize_kernel<{t}>" for t in TPIS]
         t0 = time.monotonic()
-        self.module = cp.RawModule(code=src, options=("-std=c++17",), name_expressions=names)
+        self.module = cp.RawModule(
+            code=src, options=("-std=c++17",), name_expressions=list(KERNEL_NAMES)
+        )
         self.chain = {t: self.module.get_function(f"chain_kernel<{t}>") for t in TPIS}
         self.final = {t: self.module.get_function(f"finalize_kernel<{t}>") for t in TPIS}
         # Reading the attributes forces the (lazy) compile + load, so it is timed here.
