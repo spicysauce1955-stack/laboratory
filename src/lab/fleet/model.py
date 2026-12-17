@@ -50,6 +50,9 @@ class FleetSpec(_Wire):
     deadman_s: int = 600
     boot_allowance_s: int = 1200
     slice_s: int = 1200
+    # Vast keeps billing 1-4.3 min after a rental is deleted (spike, 2026-12-17). Every machine's
+    # slice and every ended machine's spend reserve this tail (ruling R10).
+    billing_tail_s: int = 300
     max_run_s: int = 601200
     tick_s: int = 30
 
@@ -89,11 +92,29 @@ class MachineRecord(BaseModel):
     cycles_verified: float = 0.0
     destroy_outcome: Literal["confirmed", "failed", "unknown"] | None = None
 
-    def spent_usd(self, now: AwareDatetime) -> float:
-        """(billed price if known, else the offer's) x hours from rent to end (or now)."""
-        end = self.ended_at or now
-        hours = max(0.0, (end - self.rented_at).total_seconds() / 3600.0)
-        return (self.billed_dph if self.billed_dph is not None else self.offer_dph) * hours
+    @property
+    def dph(self) -> float:
+        """The hourly price money is counted at: the billed price once known, else the offer's.
+        A billed reading of 0 is a misread, never a free machine."""
+        billed = self.billed_dph
+        return billed if billed is not None and billed > 0 else self.offer_dph
+
+    def spent_usd(self, now: AwareDatetime, *, billing_tail_s: float) -> float:
+        """``dph`` x time rented. An ended machine includes Vast's billing tail after deletion
+        (ruling R10); a live one counts from rent to ``now``. The tail is a required keyword so
+        no caller can leave it out by accident."""
+        if self.ended_at is not None:
+            seconds = (self.ended_at - self.rented_at).total_seconds() + billing_tail_s
+        else:
+            seconds = (now - self.rented_at).total_seconds()
+        return self.dph * max(0.0, seconds) / 3600.0
+
+    def committed_usd(self, now: AwareDatetime, *, billing_tail_s: float) -> float:
+        """What this rental holds of the budget: an ended one what it cost (tail included), a
+        live one its slice, which pays for its run to ``deadline_at`` plus the tail."""
+        if self.ended_at is not None:
+            return self.spent_usd(now, billing_tail_s=billing_tail_s)
+        return self.slice_usd
 
 
 class TaskState(StrEnum):
@@ -180,14 +201,14 @@ class FleetState(BaseModel):
     next_machine_index: int = 1
     stopped_reason: str | None = None
 
-    def spent_usd(self, now: AwareDatetime) -> float:
-        return sum(m.spent_usd(now) for m in self.machines.values())
+    def spent_usd(self, now: AwareDatetime, *, billing_tail_s: float) -> float:
+        return sum(m.spent_usd(now, billing_tail_s=billing_tail_s) for m in self.machines.values())
 
-    def committed_usd(self, now: AwareDatetime) -> float:
-        """Spent of ended machines + the slice of live ones (an ended slice is never counted)."""
+    def committed_usd(self, now: AwareDatetime, *, billing_tail_s: float) -> float:
+        """Spent of ended machines (billing tail included) + the slice of live ones (an ended
+        slice is never counted). ``lab.fleet.decide`` keeps this <= the budget (R10)."""
         return sum(
-            m.spent_usd(now) if m.ended_at is not None else m.slice_usd
-            for m in self.machines.values()
+            m.committed_usd(now, billing_tail_s=billing_tail_s) for m in self.machines.values()
         )
 
     def verified_cycles(self) -> float:

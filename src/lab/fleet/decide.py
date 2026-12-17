@@ -1,0 +1,683 @@
+"""Pure fleet decisions: what to rent, hand out, extend, release or destroy, under a hard budget.
+
+No IO and no clock. Each tick the loop reads the world, folds it in with
+:func:`apply_observation`, asks :func:`decide`, carries out each action and records what happened
+with :func:`apply_action`. Every function returns a new state and leaves its input untouched, and
+the same inputs always give the same actions in the same order.
+
+**Money (ruling R10).** A live machine commits its ``slice_usd``, which pays for its run up to
+``deadline_at`` *plus* Vast's billing tail (1-4.3 min measured after a rental is deleted;
+``spec.billing_tail_s`` reserves 5). An ended machine commits what it cost, tail included. Slices
+are only ever cut from the uncommitted budget, so ``committed_usd(now) <= budget`` holds after
+every applied action. The deadline is derived from the slice at the *billed* price once the
+listing shows it (ruling R4): a box billing above its offer ends sooner instead of overspending.
+
+**Ending is observed, never assumed (Review Focus #2).** A machine is ended only when a readable
+listing no longer shows its instance. A destroy or release that has not been confirmed that way
+leaves it live: its slice stays committed and the destroy is retried every tick. Its end time is
+taken as ``min(seen gone, deadline)``, because the worker's own watchdog ends the rental at the
+deadline; a box seen alive past its deadline has its slice raised to what it has cost so far, so
+an overrun is counted rather than hidden.
+"""
+
+from __future__ import annotations
+
+import math
+import re
+from collections.abc import Mapping, Sequence, Set
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from typing import Literal
+
+from lab.fleet.model import (
+    Attempt,
+    FleetMode,
+    FleetSpec,
+    FleetState,
+    MachinePhase,
+    MachineRecord,
+    MachineStatus,
+    ResultRecord,
+    TaskRecord,
+    TaskState,
+)
+from lab.fleet.vast import Offer
+
+# A rental shorter than this (after the billing tail) buys mostly boot: ~40 s warm, ~300 s cold.
+# It also keeps a 1.6x billed-over-offer surprise from putting a fresh box's deadline before the
+# first listing that reveals the billed price.
+MIN_RUN_S = 300
+# A deleted instance stays listed ~10-13 s (spike). The 300 s tail reserve exceeds the 258 s
+# measured maximum by 42 s, which covers this; only a box listed longer past its deadline is an
+# overrun.
+LISTING_LAG_S = 30
+# A just-created instance missing from the listing is not yet evidence that it is gone.
+NEW_RENTAL_GRACE_S = 60
+# A machine that fails this many different tasks in a row (tasks that did not fail elsewhere) is
+# the host's fault.
+HOST_FAILURE_LIMIT = 2
+
+
+# -- actions -------------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Rent:
+    offer: Offer
+    slice_usd: float
+    reason: str
+
+
+@dataclass(frozen=True)
+class Release:
+    """Tell the worker to end its own rental. ``strike`` asks the loop to strike the host's
+    ``machine_id`` in ``DeadHostMemo`` (set once, on the first end request for a fault)."""
+
+    machine_key: str
+    reason: str
+    strike: bool = False
+
+
+@dataclass(frozen=True)
+class Destroy:
+    """Destroy the rental by instance id now (dead launch, wrong answers, slice running out,
+    an unconfirmed release or destroy, or a stopped run)."""
+
+    machine_key: str
+    reason: str
+    strike: bool = False
+
+
+@dataclass(frozen=True)
+class Assign:
+    """Hand ``task_id`` to an idle machine as attempt ``attempt`` (always a new number: the worker
+    ignores a repeat of the same (task, attempt))."""
+
+    machine_key: str
+    task_id: str
+    attempt: int
+    reason: str
+
+
+@dataclass(frozen=True)
+class Extend:
+    machine_key: str
+    add_usd: float
+    reason: str
+
+
+@dataclass(frozen=True)
+class StopAll:
+    reason: str
+
+
+Action = Rent | Release | Destroy | Assign | Extend | StopAll
+
+
+@dataclass(frozen=True)
+class Observation:
+    """What the loop read this tick. A missing key or ``None`` value means "no news" (not there
+    yet, or unreadable); ``instances_alive=None`` means the Vast listing was unreadable."""
+
+    statuses: Mapping[str, MachineStatus | None]
+    results: Mapping[tuple[str, int], ResultRecord | None]
+    verified: Mapping[tuple[str, int], bool]
+    instances_alive: Set[int] | None
+
+
+# -- small pure helpers --------------------------------------------------------------------------
+
+
+def initial_state(spec: FleetSpec) -> FleetState:
+    """A run's state before anything is rented: every task pending."""
+    return FleetState(
+        spec_digest=spec.digest(),
+        tasks={
+            t.task_id: TaskRecord(task_id=t.task_id, state=TaskState.pending) for t in spec.tasks
+        },
+    )
+
+
+def _deadline(rented_at: datetime, slice_usd: float, dph: float, billing_tail_s: float) -> datetime:
+    run_s = slice_usd / dph * 3600.0 - billing_tail_s
+    # Floored to the microsecond, so a machine ended at its deadline never costs more than its
+    # slice through rounding.
+    return rented_at + timedelta(microseconds=math.floor(run_s * 1e6))
+
+
+def slice_deadline(m: MachineRecord, billing_tail_s: float) -> datetime:
+    """When ``m``'s slice runs out: ``rented_at + slice / dph - tail``, at the billed price once
+    known, else the offer's (ruling R4). The tail is part of the slice, so the box must be gone
+    by this time for its whole bill to fit the slice."""
+    return _deadline(m.rented_at, m.slice_usd, m.dph, billing_tail_s)
+
+
+def _min_slice_usd(dph: float, spec: FleetSpec) -> float:
+    return dph * (spec.billing_tail_s + min(MIN_RUN_S, spec.slice_s)) / 3600.0
+
+
+def rent_slice_usd(dph: float, spec: FleetSpec, uncommitted: float) -> float | None:
+    """A new rental's slice: ``slice_s`` of run plus the billing tail at ``dph``, capped by the
+    uncommitted budget; ``None`` when that cannot pay for the tail plus a minimum useful run."""
+    want = dph * (spec.slice_s + spec.billing_tail_s) / 3600.0
+    got = min(want, uncommitted)
+    return got if got >= _min_slice_usd(dph, spec) else None
+
+
+def _gpu_key(name: str) -> str:
+    """``RTX_4090``, ``RTX 4090`` and ``RTX_4090:1`` name the same model."""
+    return re.sub(r"[\s_]+", "_", name.split(":", 1)[0].strip().lower())
+
+
+def _secs(a: datetime, b: datetime) -> float:
+    return (a - b).total_seconds()
+
+
+def _attempts_on(st: FleetState, key: str) -> list[tuple[str, Attempt]]:
+    return [(t.task_id, a) for t in st.tasks.values() for a in t.attempts if a.machine_key == key]
+
+
+def _in_flight(a: Attempt) -> bool:
+    """Running and no result uploaded yet: the machine is busy with it."""
+    return a.outcome == "running" and a.ended_at is None
+
+
+def _settle(task: TaskRecord, max_attempts: int) -> None:
+    outcomes = [a.outcome for a in task.attempts]
+    if "ok" in outcomes:
+        task.state = TaskState.verified
+    elif "running" in outcomes:
+        task.state = TaskState.assigned
+    elif len(task.attempts) >= max_attempts:
+        task.state = TaskState.failed
+    else:
+        task.state = TaskState.pending
+
+
+def _failed_on(st: FleetState) -> dict[str, set[str]]:
+    out: dict[str, set[str]] = {}
+    for t in st.tasks.values():
+        for a in t.attempts:
+            if a.outcome == "failed":
+                out.setdefault(t.task_id, set()).add(a.machine_key)
+    return out
+
+
+def _host_streak(st: FleetState, key: str, failed_on: dict[str, set[str]]) -> list[str]:
+    """The distinct tasks ``key`` failed in a row, oldest first, skipping failures of tasks that
+    also failed on another machine (those are the task's fault, not the host's)."""
+    events = sorted(
+        (a.ended_at or a.started_at, tid, a.n, a.outcome)
+        for tid, a in _attempts_on(st, key)
+        if a.outcome in ("ok", "failed")
+    )
+    streak: list[str] = []
+    for _, tid, _, outcome in events:
+        if outcome == "ok":
+            streak = []
+        elif failed_on.get(tid, set()) - {key}:
+            continue
+        elif tid not in streak:
+            streak.append(tid)
+    return streak
+
+
+def _lose(a: Attempt, now: datetime) -> None:
+    a.outcome = "lost"
+    a.ended_at = a.ended_at or now
+
+
+# -- observation ---------------------------------------------------------------------------------
+
+
+def apply_observation(
+    state: FleetState, obs: Observation, spec: FleetSpec, now: datetime
+) -> FleetState:
+    """Fold one tick's reads into the state: results (ok/failed/wrong), wrong machines' unverified
+    results redone, machines ended (only on a readable listing), overruns counted, phases from
+    status, leases expired (lost), tasks settled, and each machine's derived numbers."""
+    tail = spec.billing_tail_s
+    st = state.model_copy(deep=True)
+    cycles_of = {t.task_id: t.cycles for t in spec.tasks}
+
+    # 1. results of attempts still running
+    for task in st.tasks.values():
+        for a in task.attempts:
+            if a.outcome != "running":
+                continue
+            rkey = (task.task_id, a.n)
+            r = obs.results.get(rkey)
+            if r is None or (r.task_id, r.attempt, r.machine_key) != (*rkey, a.machine_key):
+                continue
+            a.ended_at = min(max(r.ended_at, a.started_at), now)
+            a.exit_code = r.exit_code
+            a.cycles = r.cycles if r.cycles is not None else cycles_of.get(task.task_id)
+            verdict = obs.verified.get(rkey)
+            if r.exit_code != 0:
+                a.outcome = "failed"
+            elif r.self_check == "failed" or verdict is False:
+                a.outcome = "wrong"
+            elif verdict is True:
+                a.outcome = "ok"
+            # else: uploaded, verification pending -- stays running with ended_at set
+
+    # 2. a machine that returned a wrong answer: its other unverified results are redone
+    condemned = {
+        a.machine_key for t in st.tasks.values() for a in t.attempts if a.outcome == "wrong"
+    }
+    for task in st.tasks.values():
+        for a in task.attempts:
+            if a.outcome == "running" and a.machine_key in condemned:
+                _lose(a, now)
+
+    # 3. machines: billed deadline, listing, overrun, status, lease
+    for key in sorted(st.machines):
+        m = st.machines[key]
+        if m.ended_at is not None:
+            continue
+        m.deadline_at = slice_deadline(m, tail)
+        alive = obs.instances_alive
+        listed = None if alive is None or m.instance_id is None else m.instance_id in alive
+        if listed is False and _secs(now, m.rented_at) >= NEW_RENTAL_GRACE_S:
+            m.ended_at = max(m.rented_at, min(now, m.deadline_at))
+            m.phase = MachinePhase.ended
+            m.end_reason = m.end_reason or "instance no longer listed"
+            for _, a in _attempts_on(st, key):
+                if _in_flight(a):
+                    _lose(a, now)
+            continue
+        if listed is True and _secs(now, m.deadline_at) > LISTING_LAG_S:
+            # Alive past its deadline: what it has cost so far (plus its tail) is committed.
+            m.slice_usd = max(m.slice_usd, m.dph * (_secs(now, m.rented_at) + tail) / 3600.0)
+            m.deadline_at = slice_deadline(m, tail)
+
+        s = obs.statuses.get(key)
+        if s is not None and s.machine_key != key:
+            s = None
+        if s is not None:
+            for tid, a in _attempts_on(st, key):
+                if not _in_flight(a):
+                    continue
+                heard = a.started_at
+                if (s.task_id, s.attempt) == (tid, a.n):
+                    heard = max(heard, s.heartbeat_at)
+                if _secs(now, heard) > spec.lease_s:
+                    _lose(a, now)
+        busy = any(_in_flight(a) for _, a in _attempts_on(st, key))
+        if m.phase is not MachinePhase.releasing and s is not None:
+            if s.phase == "ending":
+                m.phase = MachinePhase.releasing
+                m.end_reason = m.end_reason or "worker is ending its own rental"
+            elif s.phase in ("idle", "running", "uploading"):
+                if m.ready_at is None:
+                    m.ready_at = min(max(s.heartbeat_at, m.rented_at), now)
+                m.phase = (
+                    MachinePhase.running if busy or s.phase != "idle" else MachinePhase.idle
+                )
+            elif not busy:  # booting / syncing (also a worker restarted by onstart)
+                m.phase = MachinePhase.booting
+        if busy and m.phase in (MachinePhase.idle, MachinePhase.booting, MachinePhase.requested):
+            m.phase = MachinePhase.running
+
+    # 4. tasks, then each machine's derived numbers
+    for task in st.tasks.values():
+        _settle(task, spec.max_attempts)
+    failed_on = _failed_on(st)
+    for key, m in st.machines.items():
+        m.consecutive_task_failures = len(_host_streak(st, key, failed_on))
+        m.cycles_verified = sum(
+            a.cycles or 0.0 for _, a in _attempts_on(st, key) if a.outcome == "ok"
+        )
+    return st
+
+
+# -- decisions -----------------------------------------------------------------------------------
+
+
+def _eligible_offers(
+    spec: FleetSpec, state: FleetState, offers: Sequence[Offer]
+) -> list[Offer]:
+    """Offers this run may rent, cheapest first (ties by offer id): the wanted model(s), single
+    GPU, never an offer or a host this run has already rented (a host that ended here -- dead,
+    wrong or released -- is not taken again within the run)."""
+    models: set[str] | None
+    if spec.mode is FleetMode.fixed:
+        models = {_gpu_key(spec.accelerators[0])} if spec.accelerators else set()
+    else:
+        models = {_gpu_key(a) for a in spec.accelerators} if spec.accelerators else None
+    used_offers = {m.offer_id for m in state.machines.values()}
+    used_hosts = {m.vast_machine_id for m in state.machines.values()}
+    out = [
+        o
+        for o in offers
+        if o.num_gpus == 1
+        and (models is None or _gpu_key(o.gpu_name) in models)
+        and o.offer_id not in used_offers
+        and o.machine_id not in used_hosts
+    ]
+    return sorted(out, key=lambda o: (o.dph_total, o.offer_id))
+
+
+def choose_rentals(
+    spec: FleetSpec,
+    state: FleetState,
+    offers: Sequence[Offer],
+    now: datetime,
+    *,
+    count: int,
+    uncommitted: float,
+) -> list[Rent]:
+    """What to rent this tick: at most ``count`` machines whose slices fit ``uncommitted``.
+
+    Fixed mode rents the cheapest offers of ``spec.accelerators[0]``. Optimize mode (Task 8)
+    chooses by predicted $ per cycle and plugs in here; until then it rents nothing."""
+    if count <= 0 or spec.mode is not FleetMode.fixed or not spec.accelerators:
+        return []
+    model = spec.accelerators[0]
+    rents: list[Rent] = []
+    hosts: set[int] = set()
+    for o in _eligible_offers(spec, state, offers):
+        if len(rents) >= count:
+            break
+        if o.machine_id in hosts:  # two offers on one box: rent it once
+            continue
+        slice_usd = rent_slice_usd(o.dph_total, spec, uncommitted)
+        if slice_usd is None:
+            break  # cheapest first: no later offer fits either
+        run_s = slice_usd / o.dph_total * 3600.0 - spec.billing_tail_s
+        rents.append(Rent(
+            offer=o,
+            slice_usd=slice_usd,
+            reason=(
+                f"fixed fleet of {model}: cheapest eligible offer {o.offer_id} (host "
+                f"{o.machine_id}) at ${o.dph_total:.3f}/h; slice ${slice_usd:.4f} = {run_s:.0f}s "
+                f"run + {spec.billing_tail_s}s billing tail, ${uncommitted:.4f} was uncommitted"
+            ),
+        ))
+        uncommitted -= slice_usd
+        hosts.add(o.machine_id)
+    return rents
+
+
+def _stop_reason(
+    spec: FleetSpec,
+    state: FleetState,
+    offers: Sequence[Offer] | None,
+    now: datetime,
+    live: list[MachineRecord],
+    pending: list[str],
+    committed: float,
+) -> str | None:
+    tail = spec.billing_tail_s
+    budget = spec.budget_usd
+    states = [
+        state.tasks[t.task_id].state if t.task_id in state.tasks else TaskState.pending
+        for t in spec.tasks
+    ]
+    if all(s in (TaskState.verified, TaskState.failed) for s in states):
+        ok = sum(s is TaskState.verified for s in states)
+        return f"all {len(states)} tasks terminal: {ok} verified, {len(states) - ok} failed"
+    # What the run will have cost if everything ends now: ended machines as recorded, live ones
+    # up to now (or their deadline, which their own watchdog enforces) plus their billing tail.
+    spent = sum(
+        m.spent_usd(now, billing_tail_s=tail)
+        if m.ended_at is not None
+        else m.dph * (max(0.0, _secs(min(now, slice_deadline(m, tail)), m.rented_at)) + tail) / 3600
+        for m in state.machines.values()
+    )
+    if spent >= budget:
+        return f"spent ${spent:.4f} (billing tails included) reached the ${budget:.2f} budget"
+    if not live and pending:
+        left = budget - committed
+        if left <= 0:
+            return f"budget exhausted: ${committed:.4f} of ${budget:.2f} spent, tasks unfinished"
+        if offers is not None:
+            eligible = _eligible_offers(spec, state, offers)
+            if eligible and rent_slice_usd(eligible[0].dph_total, spec, left) is None:
+                return (
+                    f"budget exhausted: ${left:.4f} left cannot pay a {MIN_RUN_S}s run plus the "
+                    f"{tail}s billing tail at the cheapest eligible offer "
+                    f"(${eligible[0].dph_total:.3f}/h); {len(pending)} tasks unfinished"
+                )
+    return None
+
+
+def decide(
+    spec: FleetSpec, state: FleetState, offers: Sequence[Offer] | None, now: datetime
+) -> list[Action]:
+    """This tick's actions, in a fixed order: StopAll, destroys, releases, extends, assigns, rents
+    (machines by key, offers by price then id). ``offers=None`` means Vast is unreadable: nothing
+    is rented, but nothing that ends a machine is held back."""
+    tail = spec.billing_tail_s
+    budget = spec.budget_usd
+    lead = 2 * spec.tick_s  # destroy this far ahead of a deadline, so the box is gone by it
+    live = [state.machines[k] for k in sorted(state.machines) if state.machines[k].ended_at is None]
+    committed = state.committed_usd(now, billing_tail_s=tail)
+
+    def task_state(tid: str) -> TaskState:
+        rec = state.tasks.get(tid)
+        return rec.state if rec is not None else TaskState.pending
+
+    pending = [t.task_id for t in spec.tasks if task_state(t.task_id) is TaskState.pending]
+
+    stopped = state.stopped_reason
+    actions: list[Action] = []
+    if stopped is None:
+        stopped = _stop_reason(spec, state, offers, now, live, pending, committed)
+        if stopped is not None:
+            actions.append(StopAll(reason=stopped))
+    if stopped is not None:
+        actions += [
+            Destroy(m.key, reason=f"run stopped ({stopped}): destroy every live machine")
+            for m in live
+        ]
+        return actions
+
+    failed_on = _failed_on(state)
+    busy = {m.key: any(_in_flight(a) for _, a in _attempts_on(state, m.key)) for m in live}
+    wrong = {
+        a.machine_key: (t.task_id, a.n)
+        for t in state.tasks.values()
+        for a in t.attempts
+        if a.outcome == "wrong"
+    }
+    destroys: list[Destroy] = []
+    releases: list[Release] = []
+    extends: list[Extend] = []
+    idle: list[MachineRecord] = []
+    for m in live:
+        k = m.key
+        age = _secs(now, m.rented_at)
+        if k in wrong:
+            tid, n = wrong[k]
+            destroys.append(Destroy(
+                k,
+                reason=(
+                    f"{k} returned a wrong result for {tid} attempt {n}: destroy it and never "
+                    f"rent host {m.vast_machine_id} again"
+                ),
+                strike=m.destroy_outcome is None,
+            ))
+            continue
+        if m.phase is MachinePhase.releasing:
+            destroys.append(Destroy(
+                k,
+                reason=(
+                    f"{k} is ending ({m.end_reason or 'release requested'}) but is not confirmed "
+                    "gone (still listed, or the listing is unreadable): destroy by id"
+                ),
+            ))
+            continue
+        if m.ready_at is None and age >= spec.boot_allowance_s:
+            destroys.append(Destroy(
+                k,
+                reason=(
+                    f"dead launch: {k} sent no ready status within the {spec.boot_allowance_s}s "
+                    f"boot allowance ({age:.0f}s since rental)"
+                ),
+                strike=True,
+            ))
+            continue
+        if m.consecutive_task_failures >= HOST_FAILURE_LIMIT:
+            streak = _host_streak(state, k, failed_on)
+            releases.append(Release(
+                k,
+                reason=(
+                    f"{k} failed {len(streak)} different tasks in a row ({', '.join(streak)}) "
+                    "that did not fail elsewhere: the host's fault"
+                ),
+                strike=True,
+            ))
+            continue
+        deadline = slice_deadline(m, tail)
+        remaining = _secs(deadline, now)
+        # A box that was ready and went back to booting (its worker restarted) is never a dead
+        # launch; not extending it is what bounds a restart loop.
+        stalled = m.ready_at is not None and m.phase is MachinePhase.booting
+        why = (
+            "no work is left for it" if not (busy[k] or pending)
+            else "its worker went back to booting after being ready" if stalled
+            else f"the budget cannot extend it (${budget - committed:.4f} uncommitted)"
+        )
+        if (busy[k] or pending) and not stalled and remaining < spec.slice_s / 2:
+            add = min(m.dph * spec.slice_s / 3600.0, budget - committed)
+            if add >= m.dph * spec.tick_s / 3600.0:
+                committed += add
+                deadline = _deadline(m.rented_at, m.slice_usd + add, m.dph, tail)
+                extends.append(Extend(
+                    k,
+                    add_usd=add,
+                    reason=(
+                        f"{k} has {remaining:.0f}s of slice left (< {spec.slice_s / 2:.0f}s) and "
+                        f"work to do: +${add:.4f} = {add / m.dph * 3600:.0f}s at "
+                        f"${m.dph:.3f}/h; committed ${committed:.4f} of ${budget:.2f}"
+                    ),
+                ))
+                remaining = _secs(deadline, now)
+        if remaining < lead:
+            destroys.append(Destroy(
+                k,
+                reason=(
+                    f"{k}'s slice runs out in {remaining:.0f}s at ${m.dph:.3f}/h and is not "
+                    f"extended: {why}"
+                ),
+            ))
+            continue
+        if m.phase is MachinePhase.idle and not busy[k]:
+            idle.append(m)
+
+    # Hand out: each idle machine takes the first pending task (spec order) that has not already
+    # failed on it, else the first pending task. Never a busy machine: a newer assignment naming
+    # another task kills the running one.
+    queue = list(pending)
+    assigns: list[Assign] = []
+    for m in idle:
+        if not queue:
+            releases.append(Release(m.key, reason=f"{m.key} is idle and no task is pending"))
+            continue
+        tried_here = {
+            tid for tid, a in _attempts_on(state, m.key) if a.outcome in ("failed", "lost")
+        }
+        tid = next((t for t in queue if t not in tried_here), queue[0])
+        queue.remove(tid)
+        rec = state.tasks.get(tid)
+        n = max((a.n for a in rec.attempts), default=0) + 1 if rec is not None else 1
+        assigns.append(Assign(
+            m.key, tid, n,
+            reason=f"{m.key} is idle: {tid} attempt {n} of at most {spec.max_attempts}",
+        ))
+
+    rents: list[Rent] = []
+    if offers is not None and queue:
+        ending = {d.machine_key for d in destroys} | {r.machine_key for r in releases}
+        fleet = [m for m in live if m.key not in ending and m.phase is not MachinePhase.releasing]
+        booting = [m for m in fleet if m.ready_at is None]
+        target = spec.machines if spec.machines is not None else 1
+        count = min(
+            target - len(fleet),
+            len(queue) - len(booting),
+            spec.max_machines - len(live),
+        )
+        rents = choose_rentals(
+            spec, state, offers, now, count=count, uncommitted=budget - committed
+        )
+
+    destroys.sort(key=lambda a: a.machine_key)
+    releases.sort(key=lambda a: a.machine_key)
+    return [*actions, *destroys, *releases, *extends, *assigns, *rents]
+
+
+# -- applying what was done ----------------------------------------------------------------------
+
+
+def apply_action(
+    spec: FleetSpec,
+    state: FleetState,
+    action: Action,
+    now: datetime,
+    *,
+    instance_id: int | None = None,
+    destroy_outcome: Literal["confirmed", "failed", "unknown"] | None = None,
+) -> FleetState:
+    """Record that the loop carried out ``action`` at ``now``.
+
+    ``Rent``: the machine takes key ``m<NN>`` from ``next_machine_index`` (the suffix of its
+    label), which advances either way; ``instance_id=None`` means Vast created no instance and
+    nothing is recorded. ``Destroy``: ``destroy_outcome`` is the API's verdict (missing reads as
+    ``unknown``); the machine is *not* ended by it, only by a later listing without it.
+    """
+    tail = spec.billing_tail_s
+    if isinstance(action, StopAll):
+        return state.model_copy(update={"stopped_reason": state.stopped_reason or action.reason})
+    if isinstance(action, Rent):
+        index = state.next_machine_index
+        st = state.model_copy(update={"next_machine_index": index + 1})
+        if instance_id is None:
+            return st
+        key = f"m{index:02d}"
+        if key in st.machines:
+            raise ValueError(f"machine key {key} already in use")
+        o = action.offer
+        m = MachineRecord(
+            key=key, instance_id=instance_id, offer_id=o.offer_id, vast_machine_id=o.machine_id,
+            gpu_name=o.gpu_name, offer_dph=o.dph_total, rented_at=now,
+            slice_usd=action.slice_usd,
+            deadline_at=_deadline(now, action.slice_usd, o.dph_total, tail),
+            phase=MachinePhase.booting,
+        )
+        return st.model_copy(update={"machines": {**st.machines, key: m}})
+
+    m = state.machines[action.machine_key]
+    if isinstance(action, Assign):
+        task = state.tasks.get(action.task_id) or TaskRecord(
+            task_id=action.task_id, state=TaskState.pending
+        )
+        if any(a.n == action.attempt for a in task.attempts):
+            raise ValueError(f"{action.task_id} attempt {action.attempt} already exists")
+        attempt = Attempt(
+            n=action.attempt, machine_key=m.key, started_at=now, outcome="running"
+        )
+        task = task.model_copy(
+            update={"state": TaskState.assigned, "attempts": [*task.attempts, attempt]}
+        )
+        m = m.model_copy(update={"phase": MachinePhase.running})
+        return state.model_copy(update={
+            "tasks": {**state.tasks, task.task_id: task},
+            "machines": {**state.machines, m.key: m},
+        })
+    if m.ended_at is not None:
+        return state  # already gone: nothing to extend or end
+    if isinstance(action, Extend):
+        m = m.model_copy(update={"slice_usd": m.slice_usd + action.add_usd})
+        m = m.model_copy(update={"deadline_at": slice_deadline(m, tail)})
+    elif isinstance(action, Release):
+        m = m.model_copy(update={
+            "phase": MachinePhase.releasing, "end_reason": m.end_reason or action.reason,
+        })
+    else:  # Destroy
+        m = m.model_copy(update={
+            "phase": MachinePhase.releasing,
+            "end_reason": m.end_reason or action.reason,
+            "destroy_outcome": destroy_outcome or "unknown",
+        })
+    return state.model_copy(update={"machines": {**state.machines, m.key: m}})
