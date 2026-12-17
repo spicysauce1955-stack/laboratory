@@ -43,7 +43,7 @@ from lab.backends.fleet import (
     destroy_round,
 )
 from lab.fleet.coord import FleetStore
-from lab.fleet.decide import DESTROY_LEAD_TICKS
+from lab.fleet.decide import DESTROY_LEAD_TICKS, Destroy, Rent
 from lab.fleet.loop import run_loop, task_command
 from lab.fleet.model import (
     Assignment,
@@ -125,16 +125,32 @@ class SimWorker:
         self.alive = True
         self.end_reason: str | None = None
         self.gpu = ""  # set by World.create_instance: what a task takes depends on it
+        self.next_poll_at = 0.0  # World.busy_poll_s set: when the next assignment read is due
+        self.delivered_at: float | None = None  # its last result's PUT, until a new task starts
+        self.idle_at: float | None = None  # World.status_lag_s: when "idle" is published
+        self.lagging: tuple[str, int] | None = None  # the run whose "idle" lags
 
     @property
     def task_s(self) -> float:
+        if self.key in self.world.task_s_by_key:
+            return self.world.task_s_by_key[self.key]
         return self.world.task_s_by_gpu.get(self.gpu, self.world.task_s)
 
     def end(self, reason: str) -> None:
         self.alive, self.end_reason = False, reason
         self.world.remove(self.iid)
 
+    def _poll_due(self, now: float) -> bool:
+        """Every step, or -- ``World.busy_poll_s`` set -- the real worker's cadence: every
+        ``idle_poll_s`` with no task, every ``busy_poll_s`` while one runs, and at once on going
+        idle."""
+        return self.world.busy_poll_s is None or now >= self.next_poll_at - 1e-9
+
     def _poll(self, now: float) -> None:
+        w = self.world
+        if w.busy_poll_s is not None:
+            idle_s = w.idle_poll_s if w.idle_poll_s is not None else w.busy_poll_s
+            self.next_poll_at = now + (idle_s if self.current is None else w.busy_poll_s)
         try:
             body = self.world.s3.fetch_url(self.assign_url)
         except Exception:  # noqa: BLE001 — not written yet
@@ -200,7 +216,8 @@ class SimWorker:
             if now >= self.deadline:
                 self.end("deadline before boot")
             return
-        self._poll(now)
+        if self._poll_due(now):
+            self._poll(now)
         if now >= self.deadline:
             self.end("deadline")
             return
@@ -216,15 +233,30 @@ class SimWorker:
             if not w.ignore_release:
                 self.end("released")
                 return
+        if self.idle_at is not None:  # a delivered result whose "idle" status lags
+            if now < self.idle_at:
+                self._publish("uploading", now, self.lagging)
+                return
+            self.idle_at = None
         if a.action == "run" and a.task is not None and a.attempt is not None:
             run = (a.task.task_id, a.attempt)
             if run not in self.done:
                 if self.current is None or self.current[:2] != run:
                     self.current = (*run, now)
+                    if self.delivered_at is not None:  # result PUT -> next task started
+                        w.gaps.append((self.key, self.delivered_at, now))
+                        self.delivered_at = None
                 if now - self.current[2] >= self.task_s:
                     self._deliver(a, self.current[2], now)
                     self.done.add(run)
                     self.current = None
+                    self.delivered_at = now
+                    w.deliveries.append(w.t)  # simulated seconds, as world.t
+                    self.next_poll_at = now  # the real worker's poll wakes on going idle
+                    if w.status_lag_s:
+                        self.idle_at, self.lagging = now + w.status_lag_s, run
+                        self._publish("uploading", now, run)
+                        return
                     self._publish("idle", now)
                     return
                 self._publish("running", now, run)
@@ -257,6 +289,7 @@ class World(FakeVast):
         self.jump = 0.0
         self.boot_s, self.task_s, self.billed_factor = boot_s, task_s, billed_factor
         self.task_s_by_gpu: dict[str, float] = {}  # a task's time on a model (else task_s)
+        self.task_s_by_key: dict[str, float] = {}  # ... on one machine (before the model's)
         self.rates = False  # workers report an in-task rate while running (--cycles-metric)
         self.s3 = FakeS3()
         self.r2 = R2Store("https://r2.fake.test", "bkt", client=self.s3)
@@ -268,6 +301,14 @@ class World(FakeVast):
         self.refuse_offers: set[int] = set()
         self.on_create: list[Any] = []
         self.row_dph: Any = "billed"  # what a listed row carries as dph_total; else this value
+        # the workers' step (simulated seconds between two looks at the world), and their
+        # assignment reads: every step (None), else the real worker's two intervals
+        self.step_s = 5.0
+        self.idle_poll_s: float | None = None
+        self.busy_poll_s: float | None = None
+        self.status_lag_s = 0.0  # after a delivery, "uploading" this long before "idle"
+        self.gaps: list[tuple[str, float, float]] = []  # (machine, result PUT, next task start)
+        self.deliveries: list[float] = []  # when (world.t) each result JSON was PUT
 
     # clocks
     def true_wall(self) -> float:
@@ -283,7 +324,7 @@ class World(FakeVast):
     def sleep(self, s: float) -> None:
         end = self.t + s
         while self.t < end - 1e-9:
-            self.t = min(end, self.t + 5.0)
+            self.t = min(end, self.t + self.step_s)
             for w in list(self.workers.values()):
                 w.step()
 
@@ -1719,3 +1760,312 @@ def test_loop_moves_an_output_stranded_by_a_failed_rename(
     assert not [p for p in tasks.iterdir() if p.name.startswith(".")]  # nothing left hidden
     err = capsys.readouterr().err
     assert ".t0.incoming-" in err  # the log named where the output really was
+
+
+# ------------------------------------------------------------------- hand-off ticks (R38, Task 12)
+#: The real worker's assignment reads (``lab.fleet.worker``): with no task, and while one runs.
+IDLE_POLL_S, BUSY_POLL_S = 2.0, 10.0
+
+
+def _handoff_world(**kw: Any) -> World:
+    """Workers that look at the world every simulated second and read their assignment at the
+    real worker's cadence; ~2.3-minute tasks (a 4090's in the evaluation workload)."""
+    world = World(**{"task_s": 137.0, **kw})
+    world.step_s = 1.0
+    world.idle_poll_s, world.busy_poll_s = IDLE_POLL_S, BUSY_POLL_S
+    return world
+
+
+def _spy_handoffs(
+    monkeypatch: pytest.MonkeyPatch, world: World, *, takes_s: float = 0.0
+) -> list[dict[str, Any]]:
+    """Every hand-off tick: when it started and ended, the Vast calls it made, and whether it
+    was a retry for a status that still lagged (no new result). ``takes_s``: simulated time
+    each one takes."""
+    seen: list[dict[str, Any]] = []
+    real = loop_mod.FleetLoop._handoff_tick
+
+    def spy(self: loop_mod.FleetLoop, *a: Any, **kw: Any) -> Any:
+        rec = {"t": world.t, "calls": len(world.calls), "retry": bool(self._handoff_keys)}
+        try:
+            return real(self, *a, **kw)
+        finally:
+            world.t += takes_s
+            rec["calls"] = len(world.calls) - rec["calls"]
+            rec["end"] = world.t
+            seen.append(rec)
+
+    monkeypatch.setattr(loop_mod.FleetLoop, "_handoff_tick", spy)
+    return seen
+
+
+def _spy_ticks(monkeypatch: pytest.MonkeyPatch, world: World) -> list[float]:
+    """When each scheduled tick started."""
+    starts: list[float] = []
+    real = loop_mod.FleetLoop._tick
+
+    def spy(self: loop_mod.FleetLoop, stop: Any) -> None:
+        starts.append(world.t)
+        real(self, stop)
+
+    monkeypatch.setattr(loop_mod.FleetLoop, "_tick", spy)
+    return starts
+
+
+def test_handoff_tick_assigns_next_task_within_seconds(tmp_path: Path) -> None:
+    """The measured idle gap (smoke-fixed.md: 9-33 s, mean 21 s) came from the loop noticing a
+    result only on its 30 s tick, plus the worker's 10 s poll. With hand-off ticks, a result is
+    seen within ``RESULT_POLL_S`` and the machine's next task goes out at once; the idle worker
+    reads it within its 2 s idle poll. Simulated, same workload, with and without."""
+    gaps: dict[str, list[float]] = {}
+    for name, poll, idle in (("before", None, BUSY_POLL_S),
+                             ("after", loop_mod.RESULT_POLL_S, IDLE_POLL_S)):
+        home = tmp_path / name
+        home.mkdir()
+        world = _handoff_world()
+        world.idle_poll_s = idle
+        store, _ = _setup(home, world, n_tasks=12, machines=2)
+        _run(world, store, home, result_poll_s=poll)
+        m = store.read_manifest(RUN)
+        assert m.status is JobState.succeeded, m.end_reason
+        assert m.teardown_status == "succeeded"
+        gaps[name] = [start - put for _, put, start in world.gaps]
+        assert len(gaps[name]) == 10  # every task after each machine's first
+        if name == "after":
+            handoff = [d for d in _decisions(store) if d.get("tick") == "handoff"]
+            assert [d["kind"] for d in handoff].count("assign") >= 8, handoff
+            assert all(set(d) == {"at", "kind", "target", "reason", "numbers", "tick"}
+                       for d in handoff)
+            scheduled = [d for d in _decisions(store) if "tick" not in d]
+            assert scheduled  # a scheduled tick's lines are unchanged: no "tick" key
+            s = fe.summarize_run(fe.load_run(store.job_dir(RUN)))  # the eval still reads it
+            assert s["problems"] == [] or not any("decisions" in p for p in s["problems"])
+    after, before = gaps["after"], gaps["before"]
+    # result PUT -> seen (<= one poll) -> handed off (the tick's work: no simulated time here)
+    # -> read by the idle worker (<= one idle poll), on a 1 s simulation step
+    bound = loop_mod.RESULT_POLL_S + IDLE_POLL_S + world.step_s
+    assert max(after) <= bound, after
+    mean_after, mean_before = sum(after) / len(after), sum(before) / len(before)
+    assert mean_before >= 12.0, before  # the old shape: half a tick plus half a busy poll
+    assert mean_after <= mean_before / 3, (mean_after, mean_before)
+
+
+def test_handoff_tick_makes_no_vast_calls(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A hand-off tick reads R2 only: no listing, no offer search, no create, no destroy."""
+    world = _handoff_world()
+    store, _ = _setup(tmp_path, world, n_tasks=10, machines=2)
+    seen = _spy_handoffs(monkeypatch, world)
+    _run(world, store, tmp_path)
+    assert store.read_manifest(RUN).status is JobState.succeeded
+    assert len(seen) >= 3, seen  # the two boxes deliver in step: one hand-off serves both
+    assert [h["calls"] for h in seen] == [0] * len(seen)
+    assert world.calls  # the scheduled ticks did call Vast: the counter works
+    assigned = [d for d in _decisions(store) if d.get("tick") == "handoff"
+                and d["kind"] == "assign"]
+    assert len(assigned) >= 6, assigned
+
+
+def test_handoff_tick_never_rents(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A hand-off tick decides with ``offers=None`` (no listing was read: no Rent, no ending on
+    absence) and carries out only what needs no Vast call -- assignments, extends, releases. A
+    Rent, a Destroy or a StopAll is left to the scheduled tick, even when the decision core
+    returns one: here one of each is injected into every hand-off tick's decisions."""
+    world = _handoff_world()
+    store, _ = _setup(tmp_path, world, n_tasks=10, machines=2)
+    handing_off = [False]
+    offers_seen: list[Any] = []
+    cached: list[Any] = []
+    real_decide = loop_mod.decide
+
+    def spy_decide(sp: FleetSpec, st: FleetState, offers: Any, now: datetime, **kw: Any) -> Any:
+        actions = list(real_decide(sp, st, offers, now, **kw))
+        if offers:
+            cached[:] = offers
+        if handing_off[0]:
+            offers_seen.append(offers)
+            live = sorted(k for k, m in st.machines.items()
+                          if m.ended_at is None and m.instance_id is not None)
+            actions += [Destroy(live[0], reason="injected destroy"),
+                        Rent(cached[0], slice_usd=0.05, reason="injected rent")]
+        return actions
+
+    real_tick = loop_mod.FleetLoop._handoff_tick
+
+    def spy_tick(self: loop_mod.FleetLoop, *a: Any, **kw: Any) -> Any:
+        handing_off[0] = True
+        try:
+            return real_tick(self, *a, **kw)
+        finally:
+            handing_off[0] = False
+
+    monkeypatch.setattr(loop_mod, "decide", spy_decide)
+    monkeypatch.setattr(loop_mod.FleetLoop, "_handoff_tick", spy_tick)
+    _run(world, store, tmp_path)
+
+    m = store.read_manifest(RUN)
+    assert m.status is JobState.succeeded, m.end_reason
+    assert offers_seen and all(o is None for o in offers_seen)
+    handoff = [d for d in _decisions(store) if d.get("tick") == "handoff"]
+    assert {d["kind"] for d in handoff} <= {"assign", "extend", "release", "skip"}, handoff
+    assert any(d["kind"] == "assign" for d in handoff)
+    assert not any("injected" in d["reason"] for d in _decisions(store))
+    assert len(world.calls_named("create_instance")) == 2  # the scheduled ticks' fleet of two
+    stops = [d for d in _decisions(store) if d["kind"] == "stop_all"]
+    assert stops and all("tick" not in d for d in stops)  # the run is ended by a scheduled tick
+
+
+def test_scheduled_tick_not_starved_by_handoffs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Short tasks on four machines: nearly every poll finds a new result, so hand-off ticks run
+    back to back, and each is made to take 3 s. The scheduled tick (listing, offer refresh)
+    still comes every ``tick_s``, late by at most one hand-off tick's duration; hand-off ticks
+    start at least ``RESULT_POLL_S`` apart."""
+    world = _handoff_world(task_s=4.0)
+    store, spec = _setup(tmp_path, world, n_tasks=120, machines=4)
+    seen = _spy_handoffs(monkeypatch, world, takes_s=3.0)
+    starts = _spy_ticks(monkeypatch, world)
+    _run(world, store, tmp_path)
+    assert store.read_manifest(RUN).status is JobState.succeeded
+    assert len(starts) >= 6
+    for a, b in zip(starts, starts[1:]):
+        assert spec.tick_s - 1e-6 <= b - a <= spec.tick_s + 3.0 + 1e-6, starts
+    busy = [(a, b) for a, b in zip(starts, starts[1:]) if b > 90.0]  # boxes up and working
+    assert busy and all(sum(1 for h in seen if a < h["t"] < b) >= 3 for a, b in busy), (
+        starts, [h["t"] for h in seen])
+    hs = [h["t"] for h in seen]
+    assert all(b - a >= loop_mod.RESULT_POLL_S - 1e-6 for a, b in zip(hs, hs[1:])), hs
+
+
+def test_handoff_retries_a_status_that_lags_its_result(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The worker PUTs its "idle" status just after the result JSON; a hand-off tick that reads
+    the status in between sees "uploading", which the decision core does not hand a task to.
+    The machine is then retried on the next poll, not left to the scheduled tick."""
+    world = _handoff_world()
+    world.status_lag_s = 3.0
+    store, _ = _setup(tmp_path, world, n_tasks=12, machines=2)
+    seen = _spy_handoffs(monkeypatch, world)
+    _run(world, store, tmp_path)
+    assert store.read_manifest(RUN).status is JobState.succeeded
+    assert any(h["retry"] for h in seen), seen
+    gaps = [start - put for _, put, start in world.gaps]
+    assert len(gaps) == 10
+    # seen (<= one poll), status still "uploading", retried (one more poll), read (idle poll)
+    assert max(gaps) <= 2 * loop_mod.RESULT_POLL_S + IDLE_POLL_S + world.step_s, gaps
+
+
+def test_handoff_status_read_is_not_evidence_for_the_scheduled_tick(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``decide`` destroys a silent machine only when status reads work *this tick*
+    (``MachineRecord.status_read_at`` within ``tick_s``). A hand-off tick reads a few statuses
+    between scheduled ticks; it must not answer that question for the next scheduled tick, so
+    it leaves ``status_read_at`` as the scheduled tick set it."""
+    world = _handoff_world()
+    store, _ = _setup(tmp_path, world, n_tasks=10, machines=2)
+    checked: list[bool] = []
+    real = loop_mod.FleetLoop._handoff_tick
+
+    def spy(self: loop_mod.FleetLoop, *a: Any, **kw: Any) -> Any:
+        before = {k: m.status_read_at for k, m in self.state.machines.items()}
+        try:
+            return real(self, *a, **kw)
+        finally:
+            checked.append(all(self.state.machines[k].status_read_at == at
+                               for k, at in before.items()))
+
+    monkeypatch.setattr(loop_mod.FleetLoop, "_handoff_tick", spy)
+    _run(world, store, tmp_path)
+    assert store.read_manifest(RUN).status is JobState.succeeded
+    assert checked and all(checked)
+
+
+def test_r2_read_rate_bounded(tmp_path: Path) -> None:
+    """The R2 cost of hand-off ticks, stated and bounded. N = 20 machines busy on ~2.3-minute
+    tasks (R ~ 8.6 results a minute), tick_s = 30 s, RESULT_POLL_S = 5 s. The loop's GETs a
+    minute:
+
+    * result JSONs: 2 scheduled ticks x N + 10 polls (5 between two ticks) x <= N in flight
+      = <= 240 (before: 40);
+    * statuses: 2 scheduled ticks x N, plus one per result in its hand-off tick = 40 + R;
+    * archives: one per result, its check (as before) = R;
+
+    so <= 280 + 2R, ~300 a minute (~5 a second), against 80 + R before. PUTs: the scheduled
+    ticks' 2 x (N assignments + state + decisions) = 44 a minute as before, plus one
+    assignment per result handed off (and per extend or release) -- a hand-off tick leaves the
+    R2 mirrors of the state and decisions to the scheduled tick."""
+    n = 20
+    world = _handoff_world(offers=[_offer(i) for i in range(1, n + 5)])
+    # 120-158 s a task (mean ~139 s): the boxes drift apart, as real ones do
+    world.task_s_by_key = {f"m{i + 1:02d}": 120.0 + 2 * i for i in range(n)}
+    store, spec = _setup(tmp_path, world, n_tasks=400, machines=n, budget=50.0)
+    gets: list[tuple[float, str]] = []
+    puts: list[tuple[float, str]] = []
+    real_get, real_put = world.s3.get_object, world.s3.put_object
+
+    def get_object(Bucket: str, Key: str) -> Any:
+        gets.append((world.t, Key))
+        return real_get(Bucket=Bucket, Key=Key)
+
+    def put_object(Bucket: str, Key: str, Body: Any) -> None:
+        puts.append((world.t, Key))
+        real_put(Bucket=Bucket, Key=Key, Body=Body)
+
+    world.s3.get_object = get_object  # type: ignore[method-assign]
+    world.s3.put_object = put_object  # type: ignore[method-assign]
+    _run(world, store, tmp_path, max_ticks=24)  # 12 minutes
+    assert store.read_manifest(RUN).status is JobState.running  # still working: steady state
+
+    lo, hi = 240.0, 720.0  # minutes 4-11: every box up and busy
+    minutes = (hi - lo) / 60
+    r = sum(1 for t in world.deliveries if lo <= t < hi)
+    assert r >= 50
+    got = [k for t, k in gets if lo <= t < hi]
+    per_min = 60 / spec.tick_s
+    polls = spec.tick_s / loop_mod.RESULT_POLL_S - 1
+    # a result that landed just before the window may be handed off and checked inside it
+    edge = n
+    result_jsons = sum(k.endswith("/result.json") for k in got)
+    statuses = sum(k.endswith("/status.json") for k in got)
+    assert result_jsons <= minutes * per_min * (2 + polls) * n  # 240 a minute
+    assert statuses <= minutes * per_min * n + r + edge  # 40 a minute + one per result
+    assert len(got) <= minutes * per_min * (2 + polls) * n + minutes * per_min * n + 2 * r + 2 * edge
+    sent = [k for t, k in puts if lo <= t < hi]
+    assert len(sent) <= minutes * per_min * (n + 2) + r + edge
+
+
+def test_handoff_check_wait_ends_when_the_scheduled_tick_is_due(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A hand-off tick verifies with the same bounded checks, but waits for them only until the
+    scheduled tick is due -- a slow check goes on in its thread -- so a verifier can never hold
+    the scheduled tick (its listing, its destroys) back by the 60 s check budget."""
+    world = _handoff_world()
+    store, spec = _setup(tmp_path, world, n_tasks=10, machines=2)
+    starts = _spy_ticks(monkeypatch, world)
+    seen = _spy_handoffs(monkeypatch, world)
+    waits: list[tuple[float, float]] = []
+    real = loop_mod.FleetLoop._run_checks
+
+    def spy(self: loop_mod.FleetLoop, queue: Any) -> None:
+        waits.append((world.t, self._verify_wait()))
+        real(self, queue)
+
+    monkeypatch.setattr(loop_mod.FleetLoop, "_run_checks", spy)
+    _run(world, store, tmp_path)
+    assert store.read_manifest(RUN).status is JobState.succeeded
+    budget = min(loop_mod.VERIFY_BUDGET_MAX_S, spec.lease_s / 5)
+    assert budget > spec.tick_s  # else the cap could never bind
+    handoff_at = {h["t"] for h in seen}
+    assert handoff_at
+    checked = 0
+    for t, wait in waits:
+        if t not in handoff_at:
+            assert wait == budget  # a scheduled tick: the full budget, as before
+            continue
+        due = next(s for s in starts if s > t)  # the scheduled tick this hand-off preceded
+        assert 0 < wait <= due - t + 1e-6, (t, wait, due)
+        checked += 1
+    assert checked

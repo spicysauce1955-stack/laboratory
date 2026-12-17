@@ -101,7 +101,7 @@ class FleetStore:
         old = self.r2.get_text(self.decisions_key()) or ""
         if old and not old.endswith("\n"):
             old += "\n"
-        self.r2.put_text(self.decisions_key(), old + "".join(d.model_dump_json() + "\n" for d in ds))
+        self.r2.put_text(self.decisions_key(), old + "".join(d.to_line() + "\n" for d in ds))
 
 
 Method = Literal["get_object", "put_object"]

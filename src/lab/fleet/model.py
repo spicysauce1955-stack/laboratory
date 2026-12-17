@@ -247,6 +247,13 @@ class Decision(_Wire):
     target: str | None = None
     reason: str
     numbers: dict[str, float] = Field(default_factory=dict)
+    # "handoff": decided on a hand-off tick (R38, lab.fleet.loop), between scheduled ones
+    tick: Literal["handoff"] | None = None
+
+    def to_line(self) -> str:
+        """One ``fleet_decisions.jsonl`` line. ``tick`` appears only on a hand-off tick's
+        decisions, so a scheduled tick's line is what it always was."""
+        return self.model_dump_json(exclude={"tick"} if self.tick is None else None)
 
 
 class FleetState(BaseModel):

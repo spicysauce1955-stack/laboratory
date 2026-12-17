@@ -50,6 +50,13 @@ pre-signed URLs (same task and attempt, any ``seq``) rescues a delivery whose UR
 the laptop this means: read a result only from its JSON key, and keep a machine's lease while its
 status heartbeats ``uploading``.
 
+**Polling (ruling R38).** The assignment is read every ``--poll-s`` (10 s) while a task runs and
+every ``--idle-poll-s`` (2 s) while the machine has no task -- idle, or its result just
+delivered, when the next assignment is due any moment: the loop hands a delivered machine its
+next task within seconds (its hand-off ticks, :mod:`lab.fleet.loop`). Going idle wakes the poll
+at once, and a newer assignment wakes the main thread at once, so the worker's share of the gap
+between a result and the next task is at most one idle poll.
+
 Status (``MachineStatus``) is PUT on every phase change and every ``heartbeat_s`` (15 s), with the
 latest value of the cycles metric from ``metrics.jsonl`` and the rate between its first and latest
 points. ``seq_seen`` is -1 until an assignment has been read. Pre-signed query strings never reach
@@ -547,6 +554,7 @@ class Worker:
         self.run_id: str = ns.run_id if ns.run_id is not None else os.environ.get("LAB_RUN_ID", "")
         self.deadman_s = float(ns.deadman_s)
         self.poll_s = float(ns.poll_s)
+        self.idle_poll_s = float(ns.idle_poll_s)
         self.heartbeat_s = float(ns.heartbeat_s)
         self.work = Path(ns.work_dir).expanduser()
         self.bundle = self.work / "bundle"
@@ -564,6 +572,10 @@ class Worker:
         self.hb_seen = time.monotonic()
         self.assign: Assign | None = None
         self.got_assign = threading.Event()
+        # R38: set on going idle (the poll reads at once, then every idle_poll_s) and on every
+        # assignment read (the idle main thread looks at it at once)
+        self.wake_poll = threading.Event()
+        self.new_assign = threading.Event()
         self.phase = "booting"
         self.task_id: str | None = None
         self.attempt: int | None = None
@@ -642,7 +654,15 @@ class Worker:
                 log(f"assignment malformed, ignored: {type(e).__name__}: {e}")
             except Exception as e:  # noqa: BLE001 — the poll thread must not die
                 log(f"assignment poll failed: {type(e).__name__}: {e}")
-            time.sleep(self.poll_s)
+            self.wake_poll.wait(self.poll_interval())
+            self.wake_poll.clear()
+
+    def poll_interval(self) -> float:
+        """``idle_poll_s`` while the machine has no task (idle, or its result just delivered:
+        the next assignment is due any moment), else ``poll_s``."""
+        with self.lock:
+            idle = self.phase == "idle"
+        return self.idle_poll_s if idle else self.poll_s
 
     def accept(self, a: Assign) -> None:
         with self.lock:
@@ -654,6 +674,7 @@ class Worker:
                 self.hb_value = a.loop_heartbeat_at
                 self.hb_seen = time.monotonic()
         self.got_assign.set()
+        self.new_assign.set()
 
     def current(self) -> Assign | None:
         with self.lock:
@@ -714,7 +735,9 @@ class Worker:
                 self.cycles = self.rate = None
                 self.last_log = None
                 self.tail = self.task_log = None
-        self.publish()
+        self.publish()  # first: the loop hands a task to a machine whose status reads idle
+        if phase == "idle":
+            self.wake_poll.set()
 
     # ---- ending ------------------------------------------------------------------------------
 
@@ -787,7 +810,8 @@ class Worker:
                 idle = self.phase == "idle"
             if not idle:
                 self.set_phase("idle")
-            time.sleep(self.poll_s)
+            self.new_assign.wait(self.idle_poll_s)  # woken by the poll's next read
+            self.new_assign.clear()
 
     def _setup(self) -> bool:
         ready = self.work / "bundle.ready"
@@ -1043,7 +1067,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--deadman-s", type=float, default=600.0)
     p.add_argument("--run-id", default=None, help="LAB_RUN_ID for tasks (else $LAB_RUN_ID)")
     p.add_argument("--work-dir", default="~/lab-fleet")
-    p.add_argument("--poll-s", type=float, default=10.0)
+    p.add_argument("--poll-s", type=float, default=10.0,
+                   help="assignment poll interval while a task runs")
+    p.add_argument("--idle-poll-s", type=float, default=2.0,
+                   help="assignment poll interval with no task (idle, or a result delivered)")
     p.add_argument("--heartbeat-s", type=float, default=15.0)
     return p.parse_args(argv)
 
