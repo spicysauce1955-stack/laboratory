@@ -11,11 +11,14 @@ Both of the box's own lifetime bounds end in `SELF_DESTRUCT_CMD`: the boot watch
 
     sudo poweroff -f || poweroff -f || sudo shutdown -h now || shutdown -h now
 
-The spike measured that inside a Vast container every link exits 1 (`System has not been booted
-with systemd…` / `Failed to reboot: Operation not permitted`; `CapEff` has no `CAP_SYS_BOOT`), and
-the instance stayed `running` and billing. So on Vast neither bound ever ended a rental. Only the
-laptop's supervisor teardown, SkyPilot's autostop and `lab reconcile` did. CLAUDE.md and the
-`build_run_script` docstring table said the opposite ("Vast: `poweroff` ends the rental").
+The spike measured, in one configuration (a direct rental, runtype ssh, the nvidia/cuda devel
+image, one host, one run), that every link exits 1 (`System has not been booted with systemd…` /
+`Failed to reboot: Operation not permitted`; `CapEff` has no `CAP_SYS_BOOT`), and the instance
+stayed `running` and billing. It has not been checked on a SkyPilot-launched box (see *What this
+does not show*). So on Vast neither bound could be counted on to end a rental; what could was
+the laptop's supervisor teardown, SkyPilot's autostop and `lab reconcile`. CLAUDE.md and the
+`build_run_script` docstring table said the opposite ("Vast: `poweroff` ends the rental"),
+which nothing had measured.
 
 ## The fix
 
@@ -29,7 +32,8 @@ laptop's supervisor teardown, SkyPilot's autostop and `lab reconcile` did. CLAUD
    `Authorization: Bearer $CONTAINER_API_KEY` (the request the spike measured working: JSON
    content type, body `{}`). 200 or 404 (`no_such_instance`, already gone) end the loop.
    Anything else (5xx, `000` = no answer) is retried up to three tries, 10 s apart, 30 s cap each.
-3. Then the unchanged poweroff chain. On Vast it is a harmless no-op. On GCP it is still what
+3. Then the unchanged poweroff chain. On Vast it is no longer relied on (where measured, it
+   failed harmlessly). On GCP it is still what
    TERMINATEs the VM. A box without both variables (GCP, DO) goes straight here, silently, with
    the chain's own exit status.
 
@@ -40,6 +44,11 @@ reads the header as config on stdin with `-K -`, so `ps`/`/proc/<pid>/cmdline` n
 The tests run the real generated shell with recording fakes for `curl`, `sudo`, `poweroff`,
 `shutdown` and `sleep` first on `PATH`, plus one test with the real curl against a loopback
 server that checks method, path, Bearer header, content type and body.
+
+**What this changes on a Vast box:** the run script's wall + margin backstop (armed at run start,
+fires at `wall + 600 s` — 600 s after `timeout`'s TERM, about 570 s after its KILL at the end of
+the 30 s grace) now really deletes the instance, which it never could before; so do the boot
+watchdog's two deadlines.
 
 ## Live evidence
 
@@ -104,11 +113,17 @@ A third read at 15:53:48 returned the same 0.092 h and $0.026, so the figure had
 
 **Spend: $0.026** (cap $1). The two refused submits rented nothing ($0). Billed 0.092 h = 331 s
 against a rental that existed for 141.7 s (`start_date` → `deleted_at`): Vast kept billing
-**~3.2 min past the deletion**, inside the 1–4.3 min tail the spike measured. That tail is
+**~3.2 min past the deletion**, inside the 1.1–4.3 min tail the spike measured. That tail is
 Vast's, not the backstop's — the rental was gone from every listing 13 s after the DELETE.
 
 ## What this does not show
 
+- **`poweroff` on a SkyPilot-launched box.** The only poweroff measurement is the spike's single
+  direct rental (runtype ssh, nvidia/cuda devel image, one host, one run). The live job here
+  measured the DELETE, not poweroff: it read no `CapEff`, did not look at PID 1's init and never
+  ran the chain on its own. So "poweroff fails on Vast" is established for that configuration
+  only. The fix does not depend on the answer, because the DELETE runs first on any box that has
+  both variables, and the docs now say only that `poweroff` is not relied on.
 - **The timers themselves on a real box.** The live run fired the command from the job, in the
   run script's own detached form, not from the boot watchdog's or the run script's timer. Those
   timers are unchanged, and `TestItSurvivesBeingEmbedded` runs both generated scripts end to end

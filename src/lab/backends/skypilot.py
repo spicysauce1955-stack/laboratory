@@ -379,7 +379,8 @@ PID1_ENVIRON_VAR = "LAB_PID1_ENVIRON"
 
 POWEROFF_CMD = "sudo poweroff -f || poweroff -f || sudo shutdown -h now || shutdown -h now"
 """The OS-level half of :data:`SELF_DESTRUCT_CMD`: what ends the machine where powering it off
-ends anything (GCP). A no-op in a Vast container — no systemd, no ``CAP_SYS_BOOT``."""
+ends anything (GCP). Not relied on for Vast: it failed in the one Vast configuration measured (no
+systemd, no ``CAP_SYS_BOOT``) — see :func:`build_run_script`."""
 
 _SELF_DESTRUCT_RETRY_GAP_S = 10  # between the (three) DELETE tries; only on a 5xx / no answer
 
@@ -567,20 +568,23 @@ def build_run_script(manifest: JobManifest) -> str:
     * **Backstop:** a detached :data:`SELF_DESTRUCT_CMD` at ``wall + SELF_DESTRUCT_MARGIN_S`` —
       defence in depth behind ``timeout``, not the mechanism we rely on.
 
-    **What the backstop actually stops is per-cloud** (GCP-LEAK-9; Vast measured 2026-12-17,
-    ``research/18-vast-fleet/``) — it is not the hard backstop the word suggests:
+    **What the backstop actually stops is per-cloud** (GCP-LEAK-9; the Vast DELETE live-verified
+    2026-12-17, ``research/18-vast-fleet/``) — it is not the hard backstop the word suggests:
 
     ===== ========================================== ==========================================
     Cloud The backstop does                          Still billing afterwards
     ===== ========================================== ==========================================
-    Vast  DELETEs its own instance (per-instance     nothing — after Vast's own 1-4 min billing
-          key); ``poweroff`` alone is a no-op here   tail past deletion
+    Vast  DELETEs its own instance (per-instance     nothing — after Vast's own 1.1-4.3 min
+          key); ``poweroff`` is not relied on        billing tail past deletion
     GCP   ``poweroff`` TERMINATEs the VM             **the persistent disk, indefinitely**
     DO    nothing (``poweroff`` powers it off)       **the whole droplet, at full price**
     ===== ========================================== ==========================================
 
-    On Vast ``poweroff`` cannot work at all (no systemd, no ``CAP_SYS_BOOT``: it exits 1 and the
-    container keeps running and billing), which is why the command asks Vast's API first. On GCP
+    On Vast ``poweroff`` was measured to fail in one configuration — a direct rental (runtype
+    ssh, the nvidia/cuda devel image, one host) with no systemd and no ``CAP_SYS_BOOT``, where
+    every link exited 1 and the container kept running and billing — and it has not been
+    observed on a SkyPilot-launched box. So the command no longer relies on it there and asks
+    Vast's API first; the DELETE is what was live-verified on a SkyPilot box. On GCP
     this converts a compute leak into a storage leak — a real improvement, but not a release of
     resources. The actual teardown path is ``down=True`` + autostop, with ``lab reconcile``'s
     unattached-disk pass as the net behind it; on DO the backstop stops nothing at all and

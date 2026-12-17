@@ -1,11 +1,13 @@
 """The on-box backstop must actually end a Vast rental (Task B1, research/18-vast-fleet).
 
-Measured on 2026-12-17 (``research/18-vast-fleet/spike.md`` §1): inside a Vast container
-``poweroff``, ``poweroff -f`` and ``shutdown -h now`` all exit 1 -- there is no systemd as PID 1
-and no ``CAP_SYS_BOOT`` -- and the instance kept running, and billing, until the laptop destroyed
-it. So ``SELF_DESTRUCT_CMD``, which both the boot watchdog and the run script's wall + margin
-backstop end in, never ended a Vast rental: only the supervisor's teardown and ``lab reconcile``
-did. What does work, measured on two hosts and two images, is the instance deleting itself:
+Measured on 2026-12-17 (``research/18-vast-fleet/spike.md`` §1) in one configuration -- a direct
+rental, runtype ssh, the nvidia/cuda devel image, one host: ``poweroff``, ``poweroff -f`` and
+``shutdown -h now`` all exited 1 (no systemd as PID 1, no ``CAP_SYS_BOOT``) and the instance kept
+running, and billing, until the laptop destroyed it. It has not been observed on a
+SkyPilot-launched box. Either way ``SELF_DESTRUCT_CMD``, which both the boot watchdog and the run
+script's wall + margin backstop end in, could not be counted on to end a Vast rental, so it no
+longer relies on ``poweroff`` there. What does work, measured on two hosts and two images (and
+live on a SkyPilot-launched box in this task), is the instance deleting itself:
 ``DELETE https://console.vast.ai/api/v0/instances/$CONTAINER_ID/`` with
 ``Authorization: Bearer $CONTAINER_API_KEY`` (200 ``success: true``; 404 ``no_such_instance`` =
 already gone).

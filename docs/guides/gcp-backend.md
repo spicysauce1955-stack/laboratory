@@ -262,9 +262,10 @@ GCP has **two teardown channels**, mirroring the Vast design:
   compute leak into a storage leak. That is a real improvement (compute is the expensive part),
   but it is not a release of resources, and nothing on the box will ever release the disk. The
   actual teardown path is `down=True` + autostop; `lab reconcile`'s unattached-disk pass is the
-  net behind it. (For contrast: on Vast `poweroff` does nothing at all, so the backstop ends the
-  rental through Vast's per-instance API instead and nothing survives; on DO it powers the
-  droplet off and you keep paying full price for the whole droplet.)
+  net behind it. (For contrast: on Vast the backstop does not rely on `poweroff`, which failed in
+  the one Vast configuration measured; it ends the rental through Vast's per-instance API instead
+  and nothing survives. On DO it powers the droplet off and you keep paying full price for the
+  whole droplet.)
 - **The GCP passes only claim what SkyPilot actually created.** A resource is ours only if it
   matches the real node shape `lab-…-<head|worker>-<uuid8>-<compute|tpu|mig>` — e.g.
   `lab-20260811-144501-c5b340-3dd12990-head-c0h9pkx0-compute`, where `3dd12990` is the SkyPilot
