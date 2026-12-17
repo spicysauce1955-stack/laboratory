@@ -1,0 +1,218 @@
+"""Fleet data models. Pure pydantic; no boto3/vastai imports. Wire models forbid unknown fields
+and every datetime is timezone-aware (UTC)."""
+
+from __future__ import annotations
+
+import hashlib
+from enum import StrEnum
+from typing import Literal
+
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
+
+
+class _Wire(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class FleetMode(StrEnum):
+    fixed = "fixed"
+    optimize = "optimize"
+
+
+class FleetTask(_Wire):
+    task_id: str
+    overrides: list[str]
+    seed: int
+    cycles: float
+
+
+class FleetSpec(_Wire):
+    run_id: str
+    project: str
+    command: str
+    uv_project: str = "."
+    tasks: list[FleetTask]
+    budget_usd: float
+    mode: FleetMode
+    accelerators: list[str] | None = None
+    machines: int | None = None
+    max_machines: int = 20
+    reserve_frac: float = 0.10
+    explore_models: int = 4
+    explore_frac: float = 0.10
+    image: str
+    disk_gb: int = 30
+    cycles_metric: str | None = None
+    task_timeout_s: int | None = None
+    verifier: str | None = None
+    max_attempts: int = 3
+    lease_s: int = 300
+    deadman_s: int = 600
+    boot_allowance_s: int = 1200
+    slice_s: int = 1200
+    max_run_s: int = 601200
+    tick_s: int = 30
+
+    def digest(self) -> str:
+        """sha256 of the canonical JSON (sorted keys, no whitespace)."""
+        import json
+
+        canon = json.dumps(self.model_dump(mode="json"), sort_keys=True, separators=(",", ":"))
+        return hashlib.sha256(canon.encode()).hexdigest()
+
+
+class MachinePhase(StrEnum):
+    requested = "requested"
+    booting = "booting"
+    idle = "idle"
+    running = "running"
+    releasing = "releasing"
+    ended = "ended"
+
+
+class MachineRecord(BaseModel):
+    key: str
+    instance_id: int | None = None
+    offer_id: int
+    vast_machine_id: int
+    gpu_name: str
+    offer_dph: float
+    billed_dph: float | None = None
+    rented_at: AwareDatetime
+    ready_at: AwareDatetime | None = None
+    ended_at: AwareDatetime | None = None
+    end_reason: str | None = None
+    slice_usd: float
+    deadline_at: AwareDatetime
+    phase: MachinePhase
+    consecutive_task_failures: int = 0
+    cycles_verified: float = 0.0
+    destroy_outcome: Literal["confirmed", "failed", "unknown"] | None = None
+
+    def spent_usd(self, now: AwareDatetime) -> float:
+        """(billed price if known, else the offer's) x hours from rent to end (or now)."""
+        end = self.ended_at or now
+        hours = max(0.0, (end - self.rented_at).total_seconds() / 3600.0)
+        return (self.billed_dph if self.billed_dph is not None else self.offer_dph) * hours
+
+
+class TaskState(StrEnum):
+    pending = "pending"
+    assigned = "assigned"
+    verified = "verified"
+    failed = "failed"
+
+
+class Attempt(BaseModel):
+    n: int
+    machine_key: str
+    started_at: AwareDatetime
+    ended_at: AwareDatetime | None = None
+    outcome: Literal["running", "ok", "failed", "lost", "wrong"] | None = None
+    cycles: float | None = None
+    exit_code: int | None = None
+
+
+class TaskRecord(BaseModel):
+    task_id: str
+    state: TaskState
+    attempts: list[Attempt] = Field(default_factory=list)
+
+
+class Assignment(_Wire):
+    seq: int
+    action: Literal["run", "idle", "release"]
+    task: FleetTask | None = None
+    attempt: int | None = None
+    result_tar_put_url: str | None = None
+    result_json_put_url: str | None = None
+    bundle_url: str
+    command: str
+    uv_project: str
+    cycles_metric: str | None = None
+    task_timeout_s: int | None = None
+    loop_heartbeat_at: AwareDatetime
+    deadline_at: AwareDatetime
+
+
+class MachineStatus(_Wire):
+    machine_key: str
+    seq_seen: int
+    phase: Literal["booting", "syncing", "idle", "running", "uploading", "ending"]
+    task_id: str | None = None
+    attempt: int | None = None
+    cycles_done: float | None = None
+    rate_cps: float | None = None
+    last_log_line: str | None = None
+    heartbeat_at: AwareDatetime
+    error: str | None = None
+
+
+class FileDigest(_Wire):
+    bytes: int
+    sha256: str
+
+
+class ResultRecord(_Wire):
+    task_id: str
+    attempt: int
+    machine_key: str
+    exit_code: int
+    cycles: float | None = None
+    started_at: AwareDatetime
+    ended_at: AwareDatetime
+    files: dict[str, FileDigest]
+    self_check: Literal["passed", "failed", "none"]
+
+
+class Decision(_Wire):
+    at: AwareDatetime
+    kind: Literal["rent", "release", "assign", "extend", "destroy", "stop_all", "skip"]
+    target: str | None = None
+    reason: str
+    numbers: dict[str, float] = Field(default_factory=dict)
+
+
+class FleetState(BaseModel):
+    spec_digest: str
+    machines: dict[str, MachineRecord] = Field(default_factory=dict)
+    tasks: dict[str, TaskRecord] = Field(default_factory=dict)
+    next_machine_index: int = 1
+    stopped_reason: str | None = None
+
+    def spent_usd(self, now: AwareDatetime) -> float:
+        return sum(m.spent_usd(now) for m in self.machines.values())
+
+    def committed_usd(self, now: AwareDatetime) -> float:
+        """Spent of ended machines + the slice of live ones (an ended slice is never counted)."""
+        return sum(
+            m.spent_usd(now) if m.ended_at is not None else m.slice_usd
+            for m in self.machines.values()
+        )
+
+    def verified_cycles(self) -> float:
+        """Cycles of tasks whose accepted attempt is verified."""
+        total = 0.0
+        for t in self.tasks.values():
+            if t.state is TaskState.verified:
+                ok = [a for a in t.attempts if a.outcome == "ok" and a.cycles is not None]
+                if ok:
+                    total += ok[-1].cycles or 0.0
+        return total
+
+
+class FleetRuntime(BaseModel):
+    """Manifest summary of a fleet run (JobManifest.fleet)."""
+
+    tasks_total: int = 0
+    tasks_verified: int = 0
+    tasks_failed: int = 0
+    cycles_verified: float = 0.0
+    spent_usd: float = 0.0
+    committed_usd: float = 0.0
+    projected_total_usd: float | None = None
+    machines_live: int = 0
+    machines_total: int = 0
+    loop_pid: int | None = None
+    loop_heartbeat_at: AwareDatetime | None = None
+    stopped_reason: str | None = None

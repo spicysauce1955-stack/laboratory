@@ -14,7 +14,7 @@ from __future__ import annotations
 import os
 import stat
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 R2_CREDENTIALS_FILE = Path.home() / ".cloudflare" / "r2.credentials"
 DEFAULT_BUCKET = "lab-artifacts"
@@ -139,6 +139,27 @@ class R2Store:
                 return None
             raise
         return body.decode()
+
+    def get_bytes(self, key: str) -> bytes | None:
+        """The object's bytes, or None if the key doesn't exist."""
+        try:
+            body: bytes = self._s3.get_object(Bucket=self.bucket, Key=key)["Body"].read()
+        except Exception as e:  # noqa: BLE001 — boto raises dynamic ClientError subclasses
+            if "NoSuchKey" in str(e) or _error_code(e) in ("NoSuchKey", "404"):
+                return None
+            raise
+        return body
+
+    def presigned_url(
+        self, key: str, method: Literal["get_object", "put_object"], expires_s: int
+    ) -> str:
+        """A time-limited URL for one object and one method (SigV4 caps validity at 7 days)."""
+        if not 0 < expires_s <= 604800:
+            raise ValueError(f"expires_s must be in 1..604800 (7 days), got {expires_s}")
+        url: str = self._s3.generate_presigned_url(
+            method, Params={"Bucket": self.bucket, "Key": key}, ExpiresIn=expires_s
+        )
+        return url
 
     def exists(self, key: str) -> bool:
         """True if the object exists, False only when the store *says* it does not.

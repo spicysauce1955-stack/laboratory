@@ -1,0 +1,116 @@
+import subprocess
+import sys
+from datetime import datetime, timedelta, timezone
+
+import pytest
+from pydantic import ValidationError
+
+from lab.fleet.model import (
+    Assignment,
+    FleetMode,
+    FleetSpec,
+    FleetState,
+    FleetTask,
+    MachinePhase,
+    MachineRecord,
+    MachineStatus,
+    ResultRecord,
+    TaskRecord,
+    TaskState,
+)
+
+T0 = datetime(2026, 12, 17, 12, 0, tzinfo=timezone.utc)
+
+
+def machine(key="m01", *, offer=0.30, billed=None, hours=2.0, ended=True, slice_usd=1.0):
+    return MachineRecord(
+        key=key, instance_id=1, offer_id=2, vast_machine_id=3, gpu_name="RTX_4090",
+        offer_dph=offer, billed_dph=billed, rented_at=T0,
+        ready_at=None, ended_at=T0 + timedelta(hours=hours) if ended else None,
+        end_reason=None, slice_usd=slice_usd, deadline_at=T0 + timedelta(hours=3),
+        phase=MachinePhase.ended if ended else MachinePhase.running,
+    )
+
+
+def test_spent_uses_billed_dph_over_offer():
+    m = machine(offer=0.30, billed=0.45, hours=2.0)
+    assert m.spent_usd(T0 + timedelta(hours=9)) == pytest.approx(0.90)
+    assert machine(offer=0.30, billed=None).spent_usd(T0) == pytest.approx(0.60)
+
+
+def test_committed_never_counts_ended_slice():
+    st = FleetState(
+        spec_digest="d",
+        machines={
+            "m01": machine("m01", offer=0.5, hours=1.0, ended=True, slice_usd=5.0),
+            "m02": machine("m02", offer=0.5, ended=False, slice_usd=2.0),
+        },
+        tasks={}, next_machine_index=3, stopped_reason=None,
+    )
+    assert st.committed_usd(T0 + timedelta(hours=1)) == pytest.approx(0.5 + 2.0)
+    assert st.spent_usd(T0 + timedelta(hours=1)) == pytest.approx(0.5 + 0.5)
+
+
+def test_verified_cycles():
+    st = FleetState(
+        spec_digest="d", machines={}, next_machine_index=1, stopped_reason=None,
+        tasks={"a": TaskRecord(task_id="a", state=TaskState.verified, attempts=[])},
+    )
+    assert st.verified_cycles() == 0.0
+
+
+def test_wire_models_refuse_unknown_fields():
+    now = T0
+    with pytest.raises(ValidationError):
+        MachineStatus(
+            machine_key="m01", seq_seen=1, phase="idle", task_id=None, attempt=None,
+            cycles_done=None, rate_cps=None, last_log_line=None, heartbeat_at=now,
+            error=None, surprise=1,
+        )
+    with pytest.raises(ValidationError):
+        Assignment(
+            seq=1, action="idle", task=None, attempt=None, result_tar_put_url=None,
+            result_json_put_url=None, bundle_url="u", command="c", uv_project=".",
+            cycles_metric=None, task_timeout_s=None, loop_heartbeat_at=now,
+            deadline_at=now, extra_field=1,
+        )
+    with pytest.raises(ValidationError):
+        ResultRecord(
+            task_id="t", attempt=1, machine_key="m", exit_code=0, cycles=1.0, started_at=now,
+            ended_at=now, files={}, self_check="none", nope=1,
+        )
+    with pytest.raises(ValidationError):
+        FleetSpec(**_spec_kwargs(), nope=1)
+
+
+def _spec_kwargs():
+    return dict(
+        run_id="r", project="p", command="c", tasks=[FleetTask(task_id="t", overrides=[], seed=0,
+                                                              cycles=1.0)],
+        budget_usd=8.0, mode=FleetMode.fixed, accelerators=None, machines=2, image="img",
+        cycles_metric=None, task_timeout_s=None, verifier=None,
+    )
+
+
+def test_spec_defaults_and_digest():
+    s = FleetSpec(**_spec_kwargs())
+    assert (s.max_machines, s.reserve_frac, s.lease_s, s.deadman_s, s.max_run_s) == (
+        20, 0.10, 300, 600, 601200)
+    assert s.digest() == FleetSpec(**_spec_kwargs()).digest()
+    assert s.digest() != s.model_copy(update={"budget_usd": 9.0}).digest()
+
+
+def test_fleet_imports_without_extra():
+    code = (
+        "import sys\n"
+        "for n in ('boto3','botocore','vastai','vastai_sdk'): sys.modules[n]=None\n"
+        "import lab.fleet.model, lab.fleet.coord, lab.models\n"
+    )
+    r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+
+
+def test_manifest_fleet_field_defaults_none():
+    from lab.models import JobManifest
+
+    assert JobManifest.model_fields["fleet"].default is None

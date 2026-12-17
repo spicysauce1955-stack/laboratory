@@ -1,6 +1,5 @@
 """R2QueueStore satisfies the same contract as LocalQueueStore, over a dict-backed fake S3."""
 
-import io
 import threading
 import time
 from datetime import datetime, timedelta, timezone
@@ -14,45 +13,7 @@ from lab.models import CodeRef, JobSpec
 from lab.scheduler.models import ControlConfig, Guardrails, Registration, RegState
 from lab.scheduler.r2queue import DEFAULT_LIST_CONCURRENCY, R2QueueStore, _list_concurrency
 from lab.storage import R2Store
-
-
-class FakeS3:
-    def __init__(self) -> None:
-        self.blobs: dict[str, bytes] = {}
-
-    def put_object(self, Bucket: str, Key: str, Body: bytes) -> None:
-        self.blobs[Key] = Body if isinstance(Body, bytes) else Body.encode()
-
-    def get_object(self, Bucket: str, Key: str) -> dict:
-        if Key not in self.blobs:
-            raise self._missing()
-        return {"Body": io.BytesIO(self.blobs[Key])}
-
-    def delete_object(self, Bucket: str, Key: str) -> None:
-        self.blobs.pop(Key, None)
-
-    def head_object(self, Bucket: str, Key: str) -> dict:
-        if Key not in self.blobs:
-            raise self._missing()
-        return {}
-
-    def list_objects_v2(self, Bucket: str, Prefix: str, **kw) -> dict:
-        keys = sorted(k for k in self.blobs if k.startswith(Prefix))
-        return {"Contents": [{"Key": k} for k in keys], "IsTruncated": False}
-
-    def upload_file(self, Filename: str, Bucket: str, Key: str) -> None:
-        self.blobs[Key] = Path(Filename).read_bytes()
-
-    def download_file(self, Bucket: str, Key: str, Filename: str) -> None:
-        Path(Filename).write_bytes(self.blobs[Key])
-
-    @staticmethod
-    def _missing() -> Exception:
-        import botocore.exceptions
-
-        return botocore.exceptions.ClientError(
-            {"Error": {"Code": "NoSuchKey"}}, "GetObject"
-        )
+from fakes.fake_s3 import FakeS3  # noqa: F401 — re-exported for other tests
 
 
 def make_q() -> tuple[R2QueueStore, FakeS3]:

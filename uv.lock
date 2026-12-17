@@ -2055,6 +2055,10 @@ do = [
     { name = "pydo" },
     { name = "skypilot", extra = ["do"] },
 ]
+fleet = [
+    { name = "boto3" },
+    { name = "vastai-sdk" },
+]
 gcp = [
     { name = "pip" },
     { name = "skypilot", extra = ["gcp"] },
@@ -2083,6 +2087,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "boto3", marker = "extra == 'fleet'", specifier = ">=1.34" },
     { name = "boto3", marker = "extra == 'r2'", specifier = ">=1.34" },
     { name = "fastmcp", specifier = ">=2" },
     { name = "hydra-core", specifier = ">=1.3" },
@@ -2099,9 +2104,10 @@ requires-dist = [
     { name = "skypilot", extras = ["gcp"], marker = "extra == 'gcp'", specifier = ">=0.12" },
     { name = "skypilot", extras = ["vast"], marker = "extra == 'skypilot'", specifier = ">=0.12" },
     { name = "typer", specifier = ">=0.12" },
+    { name = "vastai-sdk", marker = "extra == 'fleet'", specifier = ">=1.0" },
     { name = "vastai-sdk", marker = "extra == 'skypilot'", specifier = ">=1.0" },
 ]
-provides-extras = ["skypilot", "do", "gcp", "r2", "tracking", "openshift"]
+provides-extras = ["skypilot", "do", "gcp", "r2", "fleet", "tracking", "openshift"]
 
 [package.metadata.requires-dev]
 dev = [
