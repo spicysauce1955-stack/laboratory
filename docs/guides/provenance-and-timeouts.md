@@ -56,6 +56,34 @@ Inspect the result:
 - **Deferred jobs** (`lab register` / `lab register-sweep`): `diff_ref` is the registration's
   **bundle key** — the queued code bundle already contains the full dirty state.
 
+### What a SkyPilot job uploads: the code as it was at submit
+
+SkyPilot copies the workdir to the box only once provisioning has finished — often minutes after
+`lab submit` returned, and again on every launch attempt. So the lab no longer hands it your live
+working tree. At submit, before anything is launched, it copies what SkyPilot would upload into
+`runs/<job_id>/workdir/`, and every launch attempt uploads that copy. Keep editing while a job
+provisions: those edits are not in it, which is what its manifest already said.
+
+- **Same files as before.** The copy uses the filter SkyPilot itself applies to a workdir upload:
+  your `.skyignore` *instead of* `.gitignore` when you have one, otherwise `.gitignore` plus
+  `.git/info/exclude`. A git-ignored data file that your `.skyignore` does not list is still
+  uploaded; `.env` stays home exactly when it did (list it in `.skyignore` if you have one —
+  `lab init` does).
+- **Checked against the manifest.** The copy's tracked and new files must equal the recorded
+  `git_commit` + `code_diff.tar.gz`. If you edit a file in the second between the lab recording
+  your code and taking the copy, the submit is refused (`workdir snapshot failed, nothing
+  launched: … main.py (changed)`), the job is marked `failed` and nothing is rented — resubmit.
+  Git-ignored files, `.git` and submodule contents were never part of the record and are not
+  checked.
+- **Deleted when no longer needed:** as soon as the box is up (SkyPilot has synced by then), and
+  on every other way the job ends.
+- **Size:** a copy over 500 MB prints a warning on stderr and still launches — that much was
+  already being uploaded. Keep large files out with `.skyignore`.
+
+Only a live git checkout is copied. Deferred jobs (`lab register`) and `lab confirm` re-runs launch
+from a code bundle extracted from the recorded tarball, which already is the recorded code, and
+are unchanged.
+
 ### Refusing dirty submits
 
 If you'd rather *not* run from a dirty tree (e.g. to force a commit-first discipline), refuse
@@ -164,6 +192,8 @@ non-interactive shell) it refuses and exits `4` rather than prompting — pass `
 | Submit, dirty tree (default) | diff snapshotted, `diff_ref` set, job runs |
 | Submit, dirty tree, `--no-dirty` | refused with an actionable error |
 | Dirty + R2 configured | `diff_ref` is a durable `r2://…` URI |
+| SkyPilot job, edits after submit | not uploaded: every attempt uploads `runs/<job_id>/workdir/`, frozen at submit |
+| Tree edited *during* the submit | refused, job `failed`, nothing launched — resubmit |
 | Deferred (`register`/`register-sweep`), dirty | `diff_ref` = the code bundle key |
 | Job exceeds `--timeout` | killed + torn down; `status: timed_out`, `end_reason` names the wall |
 | Old manifest on disk | still reads; never blocks |

@@ -35,6 +35,8 @@ from lab._util import (
     pid_alive,
     process_start_time,
 )
+from lab.backends.sky_workdir import RUNTIME_KEY as SNAPSHOT_RUNTIME_KEY
+from lab.backends.sky_workdir import discard_snapshot, freeze_workdir
 from lab.manifest import repo_root, sha256_file
 from lab.metrics import METRICS_FILE, read_points
 from lab.models import ArtifactRecord, JobManifest, JobState, ResourceRequest
@@ -2572,6 +2574,22 @@ class SkyPilotBackend:
         reap_supervisors()
         job_dir = self.store.job_dir(manifest.job_id)
         job_dir.mkdir(parents=True, exist_ok=True)
+        # Freeze the code now: SkyPilot uploads the workdir only after provisioning, and the live
+        # tree by then is not what the manifest records (FR-B1, see `lab.backends.sky_workdir`).
+        # Recorded before the supervisor exists, so it can never read a runtime file without it.
+        try:
+            snapshot = freeze_workdir(self.store, manifest, self.repo)
+        except Exception as e:  # noqa: BLE001 — any failure to freeze refuses the launch
+            from lab.core import LabError  # lazy: avoid import cycle
+
+            discard_snapshot(self.store, manifest.job_id)
+            reason = f"workdir snapshot failed, nothing launched: {e}"
+            self.store.update_manifest(
+                manifest.job_id, status=JobState.failed, ended_at=now(), end_reason=reason[:300]
+            )
+            raise LabError(reason) from e
+        if snapshot is not None:
+            self.store.write_runtime(manifest.job_id, **{SNAPSHOT_RUNTIME_KEY: str(snapshot)})
         # Supervisor's stdout/stderr (incl. sky.launch streamed logs) -> the job log file (FR-D1).
         logf = self.store.logs_path(manifest.job_id).open("w")
         # Group the supervisor's own ledger call into this submit's session, even when
@@ -2643,7 +2661,7 @@ class SkyPilotBackend:
                 # deliberate act and, worse, make a cancel indistinguishable from the supervisor
                 # failure this branch exists to catch.
                 cancelling = bool(rt.get("cancelling"))
-                return self.store.update_manifest(
+                final = self.store.update_manifest(
                     job_id,
                     only_if_active=True,  # a verdict the supervisor recorded before dying stands
                     status=JobState.cancelled if cancelling else JobState.failed,
@@ -2658,6 +2676,12 @@ class SkyPilotBackend:
                         else dead_supervisor_reason(exit_record)
                     ),
                 ).status
+                discard_snapshot(self.store, job_id)  # its supervisor never got to
+                return final
+        else:
+            # Cheap (one `lexists`), and the net for a supervisor that died after recording its
+            # verdict but before removing its workdir snapshot.
+            discard_snapshot(self.store, job_id)
         return m.status
 
     def tail_logs(
@@ -2725,9 +2749,11 @@ class SkyPilotBackend:
         except Exception:  # noqa: BLE001 - best-effort; teardown below is what matters
             pass
         tear_down_and_record(sky, cluster, self.store, job_id, m.resources.cloud or "vast")
-        return self.store.update_manifest(
+        final = self.store.update_manifest(
             job_id, status=JobState.cancelled, ended_at=now(), end_reason="cancelled by user"
         ).status
+        discard_snapshot(self.store, job_id)
+        return final
 
     def collect_artifacts(self, job_id: str, dest: str) -> list[ArtifactRecord]:
         # The supervisor rsyncs the remote run dir into output/ before teardown; read it locally.

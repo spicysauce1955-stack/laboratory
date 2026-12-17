@@ -1,0 +1,479 @@
+"""SkyPilot jobs upload the code frozen at submit, not the live tree at launch (FR-B1).
+
+The bug, as measured (F3, job ``20261217-…-fc2557``): the supervisor built every task with
+``workdir=Path.cwd()``, the *live* working tree, and SkyPilot rsyncs a workdir only once
+provisioning has finished — 13 minutes after submit in that case. The job ran four tests that
+were written during its provisioning, while its manifest recorded the commit and
+``code_diff.tar.gz`` captured at submit, which do not contain them. Nothing failed; the
+provenance was simply wrong. Every launch attempt (rotation, transient retries) widened the
+window.
+
+Hermetic: ``sky`` is a fake module and the supervisor is never spawned; the only real tools
+used are git and rsync, on throwaway repos under ``tmp_path``. The ignore-rule test uses
+SkyPilot's own rsync code (``LocalProcessCommandRunner``) as the oracle, so what the snapshot
+keeps is asserted against what SkyPilot would upload, not against our reading of it.
+"""
+
+from __future__ import annotations
+
+import io
+import os
+import subprocess
+import sys
+import tarfile
+import types
+from pathlib import Path
+from typing import Any
+
+import pytest
+from core_fixtures import make_repo
+from helpers import PYTHON
+
+import lab.backends.skypilot as sky_backend
+import lab.core as core_mod
+import lab.sky_runner as runner_mod
+from lab import placement as P
+from lab._util import process_start_time
+from lab.backends.skypilot import ProvisionTimeout, SkyPilotBackend
+from lab.core import Lab, LabError
+from lab.manifest import apply_diff
+from lab.models import JobSpec, JobState, ResourceRequest
+
+
+# --------------------------------------------------------------------------------------------
+# Fixtures: a SkyPilot lab over a throwaway repo, with the supervisor captured, not spawned
+# --------------------------------------------------------------------------------------------
+
+
+def _sky_lab(repo: Path) -> Lab:
+    home = repo / "runs"
+    return Lab(backend=SkyPilotBackend(home=home, repo=repo), repo=repo, home=home)
+
+
+class _NotSpawned:
+    """Stands in for the supervisor's ``Popen``: alive (``poll() is None``) under our own pid."""
+
+    def __init__(self) -> None:
+        self.pid = os.getpid()
+
+    def poll(self) -> int | None:
+        return None
+
+
+def _capture_spawn(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
+    """Record the supervisor's argv instead of starting it. Only ``skypilot``'s own name for the
+    module is replaced, so git and rsync (and everything else) still run for real."""
+    spawned: list[list[str]] = []
+
+    def _popen(argv: list[str], **kw: Any) -> _NotSpawned:
+        spawned.append(list(argv))
+        return _NotSpawned()
+
+    monkeypatch.setattr(
+        sky_backend, "subprocess", types.SimpleNamespace(Popen=_popen, STDOUT=subprocess.STDOUT)
+    )
+    monkeypatch.setattr(sky_backend, "_register_supervisor", lambda *a, **k: None)
+    return spawned
+
+
+def _res(**kw: Any) -> ResourceRequest:
+    return ResourceRequest(cloud="vast", accelerators="RTX4090:1", timeout="10m", **kw)
+
+
+def _submit(lab: Lab, command: str = "python main.py", **res: Any) -> str:
+    return lab.submit(JobSpec(command=command, resources=_res(**res)), preflight=False)
+
+
+def _snapshot(lab: Lab, job_id: str) -> Path:
+    return lab.store.job_dir(job_id) / "workdir"
+
+
+def _tree(root: Path) -> dict[str, tuple[str, bytes | str]]:
+    """Every file and symlink under ``root`` (``.git`` left out), by relative path."""
+    out: dict[str, tuple[str, bytes | str]] = {}
+    for dirpath, dirnames, filenames in os.walk(root):
+        rel_dir = Path(dirpath).relative_to(root)
+        if rel_dir == Path("."):
+            dirnames[:] = [d for d in dirnames if d != ".git"]
+            filenames = [f for f in filenames if f != ".git"]
+        for name in [*filenames, *(d for d in dirnames if (Path(dirpath) / d).is_symlink())]:
+            p = Path(dirpath) / name
+            rel = (rel_dir / name).as_posix()
+            out[rel] = ("link", os.readlink(p)) if p.is_symlink() else ("file", p.read_bytes())
+    return out
+
+
+# --------------------------------------------------------------------------------------------
+# A fake ``sky`` for the supervisor (the slice the launch and run paths touch)
+# --------------------------------------------------------------------------------------------
+
+
+class _FakeSky(types.ModuleType):
+    def __init__(self) -> None:
+        super().__init__("sky")
+        self.launches: list[str] = []
+        self.on_queue: list[Any] = []
+
+    def launch(self, task: Any, cluster_name: str, **kw: Any) -> str:
+        self.launches.append(cluster_name)
+        return f"req-{len(self.launches)}"
+
+    def api_cancel(self, request_id: Any) -> None:
+        return None
+
+    def stream_and_get(self, request_id: Any) -> tuple[int, Any]:
+        return 1, types.SimpleNamespace(
+            launched_resources=types.SimpleNamespace(
+                use_spot=False, instance_type="1x-RTX_4090-32-65536", region="Maryland, US, NA",
+                zone=None,
+            )
+        )
+
+    def tail_logs(self, *a: Any, **k: Any) -> None:
+        return None
+
+    def get(self, x: Any) -> Any:
+        return x
+
+    def queue(self, cluster: str, skip_finished: bool = False) -> Any:
+        for hook in self.on_queue:
+            hook()
+        return [{"job_id": 1, "status": types.SimpleNamespace(name="SUCCEEDED")}]
+
+    def status(self, *a: Any, **k: Any) -> Any:
+        return []
+
+
+def _install(
+    monkeypatch: pytest.MonkeyPatch,
+    sky: _FakeSky,
+    *,
+    timeouts: int = 0,
+    build_task: Any = None,
+) -> None:
+    """Wire the fake sky and the seams ``run_job`` would otherwise take to a real cloud."""
+    attempts = {"n": 0}
+
+    def _provision(sky_mod: Any, request_id: Any, *, timeout_s: float) -> tuple[Any, Any]:
+        attempts["n"] += 1
+        if attempts["n"] <= timeouts:
+            raise ProvisionTimeout(f"provisioning did not complete within {timeout_s:.0f}s")
+        return sky_mod.stream_and_get(request_id)
+
+    def _teardown(sky_mod: Any, cluster: str, st: Any, jid: str, cloud: str = "vast", **kw: Any):
+        st.update_manifest(jid, teardown_status="succeeded")
+        return True
+
+    monkeypatch.setitem(sys.modules, "sky", sky)
+    monkeypatch.setattr(runner_mod, "build_task", build_task or (lambda *a, **k: "task"))
+    monkeypatch.setattr(runner_mod, "provision_with_watchdog", _provision)
+    monkeypatch.setattr(runner_mod, "tear_down_and_record", _teardown)
+    monkeypatch.setattr(runner_mod, "resolve_cost", lambda *a, **k: runner_mod.CostInfo())
+    monkeypatch.setattr(runner_mod, "_rsync_down", lambda *a, **k: None)
+    monkeypatch.setattr(runner_mod, "r2_enabled", lambda: False)
+    monkeypatch.setattr(runner_mod, "confirm_success", lambda final, out: final)
+    monkeypatch.setattr(runner_mod, "vast_machine_id", lambda cluster, client=None: "41234")
+    monkeypatch.setattr(runner_mod, "vast_balance", lambda *a, **k: None)
+    monkeypatch.setattr(P, "affordable_under_cap", lambda res, a: True)
+
+
+# --------------------------------------------------------------------------------------------
+# The brief's four
+# --------------------------------------------------------------------------------------------
+
+
+def test_skypilot_workdir_is_snapshot_taken_at_submit(tmp_path, monkeypatch):
+    """Edits made after submit returns never reach the box, on any launch attempt."""
+    repo = make_repo(tmp_path, {"main.py": "print('committed')\n"})
+    (repo / "main.py").write_text("print('dirty at submit')\n")
+    _capture_spawn(monkeypatch)
+    lab = _sky_lab(repo)
+    # A pool and one dead offer: two launch attempts, so "every attempt" is more than one.
+    job_id = _submit(lab, accelerator_pool="RTX3090:1")
+
+    # The window the bug lived in: the researcher keeps working while the job provisions.
+    (repo / "main.py").write_text("print('edited during provisioning')\n")
+    (repo / "test_written_later.py").write_text("def test_x():\n    pass\n")
+
+    seen: list[tuple[Path, str, bool]] = []
+
+    def _build_task(manifest: Any, workdir: Path, *, memo: Any = None) -> str:
+        wd = Path(workdir)
+        seen.append((wd, (wd / "main.py").read_text(), (wd / "test_written_later.py").exists()))
+        return "task"
+
+    sky = _FakeSky()
+    _install(monkeypatch, sky, timeouts=1, build_task=_build_task)
+
+    assert runner_mod.run_job(lab.store.job_dir(job_id)) == 0
+
+    assert len(sky.launches) == 2 and len(seen) == 2
+    for workdir, main_py, later_exists in seen:
+        assert workdir == _snapshot(lab, job_id)
+        assert main_py == "print('dirty at submit')\n"
+        assert later_exists is False
+
+
+def test_snapshot_matches_recorded_code(tmp_path, monkeypatch):
+    """The snapshot is exactly ``git archive <sha>`` + ``apply_diff(code_diff)``: modified,
+    deleted, untracked and symlinked files all as the manifest records them."""
+    repo = make_repo(
+        tmp_path,
+        {"main.py": "x = 1\n", "lib/gone.py": "gone\n", "lib/kept.py": "kept\n", "t.txt": "t\n"},
+    )
+    (repo / "main.py").write_text("x = 2\n")  # modified, tracked
+    (repo / "lib" / "gone.py").unlink()  # deleted, tracked
+    (repo / "lib" / "new.py").write_text("new = 1\n")  # untracked, not ignored
+    os.symlink("t.txt", repo / "link")  # untracked symlink
+    _capture_spawn(monkeypatch)
+    lab = _sky_lab(repo)
+
+    job_id = _submit(lab)
+
+    m = lab.store.read_manifest(job_id)
+    assert m.code.git_dirty is True
+    expected = tmp_path / "expected"
+    expected.mkdir()
+    archive = subprocess.run(
+        ["git", "-C", str(repo), "archive", "--format=tar", m.code.git_commit],
+        check=True, capture_output=True,
+    ).stdout
+    with tarfile.open(fileobj=io.BytesIO(archive)) as t:
+        t.extractall(expected, filter="data")
+    apply_diff(lab.store.job_dir(job_id) / "code_diff.tar.gz", expected)
+
+    assert _tree(_snapshot(lab, job_id)) == _tree(expected)
+    assert lab.store.read_runtime(job_id)["workdir_snapshot"] == str(_snapshot(lab, job_id))
+
+
+def _sky_oracle(repo: Path, dest: Path) -> None:
+    """What SkyPilot itself uploads from ``repo``: its own rsync code, run locally."""
+    from sky.utils.command_runner import LocalProcessCommandRunner
+
+    LocalProcessCommandRunner().rsync(str(repo), str(dest), up=True, stream_logs=False)
+
+
+@pytest.mark.parametrize("skyignore", [False, True], ids=["gitignore", "skyignore"])
+def test_snapshot_respects_ignore_rules(tmp_path, monkeypatch, skyignore):
+    """The snapshot keeps exactly what SkyPilot would have uploaded from the live tree.
+
+    Without a ``.skyignore`` SkyPilot filters by ``.gitignore``: git-ignored data and ``.env``
+    stay home. With one, SkyPilot reads ONLY ``.skyignore`` — so git-ignored files it does not
+    list are uploaded today and must not silently disappear, and ``.env`` stays home only
+    because the ``.skyignore`` lists it.
+    """
+    files = {"main.py": "print(1)\n", ".gitignore": "runs/\n.env\ndata/\n*.log\n"}
+    if skyignore:
+        files[".skyignore"] = "runs\n.env\n.git\n"
+    repo = make_repo(tmp_path, files)
+    (repo / ".env").write_text("LAB_SECRET=do-not-upload\n")
+    (repo / "data").mkdir()
+    (repo / "data" / "inputs.bin").write_bytes(b"\x00\x01")
+    (repo / "debug.log").write_text("log\n")
+    _capture_spawn(monkeypatch)
+    lab = _sky_lab(repo)
+
+    job_id = _submit(lab)
+
+    oracle = tmp_path / "oracle"
+    _sky_oracle(repo, oracle)
+    snap = _snapshot(lab, job_id)
+    assert _tree(snap) == _tree(oracle)
+    assert (snap / ".git").exists() == (oracle / ".git").exists()
+    assert not (snap / ".env").exists()  # never newly uploaded
+    if skyignore:
+        assert (snap / "data" / "inputs.bin").exists()  # git-ignored, uploaded as before
+        assert (snap / "debug.log").exists()
+        assert not (snap / ".git").exists()
+    else:
+        assert not (snap / "data").exists()
+        assert not (snap / "debug.log").exists()
+
+
+class TestSnapshotRemovedAfterTerminal:
+    def test_snapshot_removed_after_terminal(self, tmp_path, monkeypatch):
+        """Freed once the box is up (SkyPilot has synced by then), and gone at the end."""
+        repo = make_repo(tmp_path, {"main.py": "print(1)\n"})
+        _capture_spawn(monkeypatch)
+        lab = _sky_lab(repo)
+        job_id = _submit(lab)
+        snap = _snapshot(lab, job_id)
+        assert snap.is_dir()
+        assert lab.store.list_job_ids() == [job_id]  # the job store does not see it as a job
+
+        sky = _FakeSky()
+        during_run: list[bool] = []
+        sky.on_queue.append(lambda: during_run.append(snap.exists()))
+        _install(monkeypatch, sky)
+
+        assert runner_mod.run_job(lab.store.job_dir(job_id)) == 0
+
+        assert lab.store.read_manifest(job_id).status is JobState.succeeded
+        assert during_run and not any(during_run)  # already gone while the job ran
+        assert not snap.exists()
+
+    def test_a_failed_launch_removes_it_too(self, tmp_path, monkeypatch):
+        repo = make_repo(tmp_path, {"main.py": "print(1)\n"})
+        _capture_spawn(monkeypatch)
+        lab = _sky_lab(repo)
+        job_id = _submit(lab)
+        _install(monkeypatch, _FakeSky(), timeouts=99)
+
+        assert runner_mod.run_job(lab.store.job_dir(job_id)) == 1
+
+        assert lab.store.read_manifest(job_id).status is JobState.failed
+        assert not _snapshot(lab, job_id).exists()
+
+    def test_a_dead_supervisors_job_is_cleaned_up_by_status(self, tmp_path, monkeypatch):
+        """The supervisor was SIGKILLed mid-launch: the status read that finalizes the job
+        removes the snapshot, since nothing else ever will."""
+        repo = make_repo(tmp_path, {"main.py": "print(1)\n"})
+        _capture_spawn(monkeypatch)
+        lab = _sky_lab(repo)
+        job_id = _submit(lab)
+        p = subprocess.Popen([PYTHON, "-c", "pass"])
+        start = process_start_time(p.pid)
+        p.wait()
+        lab.store.update_manifest(job_id, status=JobState.running)
+        lab.store.write_runtime(job_id, runner_pid=p.pid, runner_start_time=start)
+        monkeypatch.setitem(sys.modules, "sky", types.ModuleType("sky"))
+        monkeypatch.setattr(sky_backend, "tear_down_and_record", lambda *a, **k: True)
+
+        assert lab.backend.status(job_id) is JobState.failed
+
+        assert not _snapshot(lab, job_id).exists()
+
+
+# --------------------------------------------------------------------------------------------
+# Fail closed, and the paths that must stay as they were
+# --------------------------------------------------------------------------------------------
+
+
+def test_a_tree_that_changes_mid_submit_fails_closed(tmp_path, monkeypatch):
+    """An edit landing between ``capture_diff`` and the snapshot would make the job run code its
+    manifest does not record: refuse, before anything is launched."""
+    repo = make_repo(tmp_path, {"main.py": "x = 1\n"})
+    (repo / "main.py").write_text("x = 2\n")
+    real_capture = core_mod.capture_diff
+
+    def _capture_then_edit(repo_: Path, dest: Path) -> str | None:
+        blob = real_capture(repo_, dest)
+        (repo / "main.py").write_text("x = 3\n")
+        (repo / "sneaked_in.py").write_text("y = 1\n")
+        return blob
+
+    monkeypatch.setattr(core_mod, "capture_diff", _capture_then_edit)
+    spawned = _capture_spawn(monkeypatch)
+    lab = _sky_lab(repo)
+
+    with pytest.raises(LabError) as err:
+        _submit(lab)
+
+    assert "main.py" in str(err.value) and "sneaked_in.py" in str(err.value)
+    assert spawned == []  # no supervisor: nothing was launched
+    [job_id] = lab.store.list_job_ids()
+    m = lab.store.read_manifest(job_id)
+    assert m.status is JobState.failed
+    assert "snapshot" in (m.end_reason or "")
+    assert not _snapshot(lab, job_id).exists()
+
+
+def test_a_missing_snapshot_fails_the_launch_instead_of_uploading_the_live_tree(
+    tmp_path, monkeypatch
+):
+    repo = make_repo(tmp_path, {"main.py": "print(1)\n"})
+    _capture_spawn(monkeypatch)
+    lab = _sky_lab(repo)
+    job_id = _submit(lab)
+    import shutil
+
+    shutil.rmtree(_snapshot(lab, job_id))
+    sky = _FakeSky()
+    _install(monkeypatch, sky)
+
+    assert runner_mod.run_job(lab.store.job_dir(job_id)) == 1
+
+    assert sky.launches == []
+    m = lab.store.read_manifest(job_id)
+    assert m.status is JobState.failed
+    assert "snapshot" in (m.end_reason or "")
+
+
+def test_a_large_snapshot_warns_but_still_launches(tmp_path, monkeypatch, capsys):
+    import lab.backends.sky_workdir as sky_workdir
+
+    repo = make_repo(tmp_path, {"main.py": "print(1)\n" * 100})
+    monkeypatch.setattr(sky_workdir, "SNAPSHOT_WARN_BYTES", 10)
+    spawned = _capture_spawn(monkeypatch)
+    lab = _sky_lab(repo)
+
+    _submit(lab)
+
+    assert len(spawned) == 1
+    err = capsys.readouterr().err
+    assert "workdir" in err and ".skyignore" in err
+
+
+def test_a_bundle_tree_is_launched_as_before(tmp_path, monkeypatch):
+    """The scheduler (and ``lab confirm``) launch from an extracted bundle — a plain directory
+    written once from the registration's own tarball, not a live tree. It is not snapshotted,
+    even where it sits inside a checkout (the scheduler host's ``runs/`` usually does)."""
+    from helpers import make_manifest
+
+    repo = make_repo(tmp_path)
+    bundle = repo / "runs" / "_bundles" / "reg-1"
+    bundle.mkdir(parents=True)
+    (bundle / "main.py").write_text("print(1)\n")
+    spawned = _capture_spawn(monkeypatch)
+    backend = SkyPilotBackend(home=repo / "runs", repo=bundle)
+    m = make_manifest("20261217-120000-abcdef", "python main.py")
+    backend.store.create(m)
+
+    backend.submit(m)
+
+    assert len(spawned) == 1
+    assert "workdir_snapshot" not in backend.store.read_runtime(m.job_id)
+    assert not (backend.store.job_dir(m.job_id) / "workdir").exists()
+
+
+def test_the_snapshot_filter_is_skypilots(tmp_path):
+    """Pinned to SkyPilot's own constants: an upgrade that changes how it filters a workdir
+    upload must fail here rather than silently diverge from the snapshot."""
+    import shlex
+
+    from sky.utils import command_runner
+
+    from lab.backends.sky_workdir import upload_filter_args
+
+    (tmp_path / ".git" / "info").mkdir(parents=True)
+    (tmp_path / ".git" / "info" / "exclude").write_text("")
+    assert upload_filter_args(tmp_path) == [
+        *shlex.split(command_runner.RSYNC_FILTER_GITIGNORE),
+        *shlex.split(
+            command_runner.RSYNC_EXCLUDE_OPTION.format(
+                shlex.quote(str(tmp_path.resolve() / command_runner.GIT_EXCLUDE))
+            )
+        ),
+    ]
+    (tmp_path / ".skyignore").write_text(".env\n")
+    assert upload_filter_args(tmp_path) == shlex.split(command_runner.RSYNC_FILTER_SKYIGNORE)
+
+
+def test_a_job_store_the_tree_does_not_ignore_is_not_copied_into_itself(tmp_path, monkeypatch):
+    """``runs/`` is git-ignored in every project ``lab init`` sets up; where it is not, SkyPilot
+    uploaded it as it was, and still does — minus the snapshots, which would otherwise nest every
+    in-flight one inside the next. The job store's own bookkeeping (this job's manifest, written
+    after the capture) is not code and does not fail the check."""
+    repo = make_repo(tmp_path, {".gitignore": ".env\n", "main.py": "print(1)\n"})
+    other = repo / "runs" / "20261217-000000-aaaaaa" / "workdir"
+    other.mkdir(parents=True)
+    (other / "main.py").write_text("print(1)\n")  # another job's, still provisioning
+    spawned = _capture_spawn(monkeypatch)
+    lab = _sky_lab(repo)
+
+    job_id = _submit(lab)
+
+    assert len(spawned) == 1
+    snap = _snapshot(lab, job_id)
+    assert (snap / "runs" / job_id / "manifest.json").exists()  # uploaded as before
+    assert not any(p.name == "workdir" for p in (snap / "runs").rglob("*"))
