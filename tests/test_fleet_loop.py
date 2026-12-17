@@ -267,6 +267,7 @@ class World(FakeVast):
         self.ambiguous_offers: set[int] = set()
         self.refuse_offers: set[int] = set()
         self.on_create: list[Any] = []
+        self.row_dph: Any = "billed"  # what a listed row carries as dph_total; else this value
 
     # clocks
     def true_wall(self) -> float:
@@ -307,7 +308,8 @@ class World(FakeVast):
         iid = self.next_id
         self.instances.append({
             "id": iid, "label": kw["label"], "machine_id": offer["machine_id"],
-            "dph_total": round(offer["dph_total"] * self.billed_factor, 6),
+            "dph_total": (round(offer["dph_total"] * self.billed_factor, 6)
+                          if self.row_dph == "billed" else self.row_dph),
             "gpu_name": offer["gpu_name"], "actual_status": "running",
             "onstart": kw["onstart_cmd"], "extra_env": kw["env"],
         })
@@ -602,6 +604,61 @@ def test_loop_destroys_go_out_before_the_offer_search(
     assert first.index("search_offers") < first.index("create_instance")
     # each search's bands, and why it stopped, are in the loop's log
     assert "offer search: band 1 (cheapest): " in capsys.readouterr().err
+
+
+def test_loop_saves_the_state_before_any_search_on_a_live_tick(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fix round 2: the post-action offer refresh runs after ``_persist``. Whenever a search
+    starts with machines live, the saved ``fleet_state.json`` is the state the tick's
+    assignments were written from, so a loop killed mid-search leaves no worker holding a
+    deadline (an extend's) the saved state does not commit."""
+    monkeypatch.setattr(loop_mod, "OFFER_REFRESH_S", 0.0)  # every tick refreshes
+    world = World(task_s=2500.0)  # long tasks: the boxes are extended while they run
+    store, _ = _setup(tmp_path, world, n_tasks=6, machines=2, budget=3.0)
+    state_file = store.job_dir(RUN) / loop_mod.STATE_FILE
+    checked, unsaved = 0, []  # collected, not asserted in the spy: the loop catches a tick's
+    real = loop_mod.FleetLoop._current_offers  # exceptions, which would hide the failure
+
+    def spy(self: loop_mod.FleetLoop, now: datetime) -> Any:
+        nonlocal checked
+        if any(m.ended_at is None for m in self.state.machines.values()):
+            if FleetState.model_validate_json(state_file.read_text()) != self.state:
+                unsaved.append(now)
+            checked += 1
+        return real(self, now)
+
+    monkeypatch.setattr(loop_mod.FleetLoop, "_current_offers", spy)
+    _run(world, store, tmp_path, max_ticks=200)
+    assert unsaved == [] and checked > 10, (len(unsaved), checked)
+    extends = [d for d in _decisions(store) if d["kind"] == "extend"]
+    assert extends  # the deadlines did move while searches ran
+
+
+def test_loop_logs_once_per_machine_whose_listed_row_has_no_price(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """R39: a machine listed in a row without a usable ``dph_total`` stays unpriced -- its money
+    at the offer x 1.10 -- with the loop present every tick. That is logged, once per machine,
+    so it would be seen live."""
+    for row_dph in (None, "n/a", 0.0):
+        world = World()
+        world.row_dph = row_dph
+        store, _ = _setup(tmp_path / str(row_dph), world)
+        _run(world, store, tmp_path / str(row_dph), max_ticks=12)
+        err = capsys.readouterr().err
+        st = _state(store)
+        keys = sorted(st.machines)
+        assert len(keys) == 2
+        for k in keys:
+            assert err.count(f"{k}'s listed row has no usable dph_total") == 1, (row_dph, err)
+            assert not st.machines[k].billed_dph  # never priced: None, or 0 (a misread)
+            assert st.machines[k].dph == pytest.approx(
+                unseen_dph(st.machines[k].offer_dph))
+    world = World()  # priced rows: nothing logged
+    store, _ = _setup(tmp_path / "priced", world)
+    _run(world, store, tmp_path / "priced", max_ticks=12)
+    assert "has no usable dph_total" not in capsys.readouterr().err
 
 
 def test_loop_unknown_destroy_sets_teardown_unknown(tmp_path: Path) -> None:

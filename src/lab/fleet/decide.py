@@ -19,12 +19,14 @@ the budget. Only evidence that money was already spent past a slice can: an obse
 or a machine taken for gone that is listed again -- and then the run stops.
 
 **The one path past the cap (R39).** A machine billing more than 1.10x its offer whose price
-no readable listing has shown overspends by ``(billed - 1.10 x offer) x (its life + tail)``,
-with nothing to observe and so no stop. It is bounded because it lasts only while the machine
-is unseen: a readable listing that shows the machine shows its price (any excess from then on
-is observed evidence under R10), and two readable listings in a row that miss it end it. So it
-runs only while listings are unreadable or the loop is away -- and a machine whose worker runs
-is deleted by that worker at its deadline, which was set at the 1.10x price.
+the loop has not seen overspends by ``(billed - 1.10 x offer) x (its life + tail)``, with
+nothing to observe and so no stop. Its price stays unseen while listings are unreadable or the
+loop is away, and also while readable listings show the machine in a row with no usable
+``dph_total`` (missing, unparseable or 0; the loop logs that once per machine). It is bounded:
+the first row that does carry the price ends it (any excess from then on is observed evidence
+under R10); two readable listings in a row that miss the machine end it; and the machine lives
+at most to its deadline, set at the 1.10x price -- the loop destroys a listed machine ahead of
+it, and a machine whose worker runs is deleted by that worker there.
 
 **Ending is observed, never assumed (Review Focus #2).** A machine is ended only when two
 readable listings in a row do not show its instance (one can be a partial listing), or one does

@@ -13,17 +13,17 @@ and the only writer of the run's progress. Every tick (``spec.tick_s``) it:
 3. folds that in (:func:`~lab.fleet.decide.apply_observation`), asks
    :func:`~lab.fleet.decide.decide` with the cached offers and carries the actions out. In
    optimise mode ``decide`` is given each machine's in-task rate: the latest ``rate_cps`` a
-   status carried for the attempt it is running now. Offers are refreshed (at most every
-   :data:`OFFER_REFRESH_S`) *after* the tick's actions and assignments, for the next tick, so a
-   search -- in optimise mode up to :data:`OPTIMISE_PRICE_BANDS` price bands, 2 s apart, capped
-   at :data:`OFFER_SEARCH_MAX_S` -- never stands between the tick's ``now`` and its destroys;
-   only a tick with no live machine, which has nothing to delay, searches first;
+   status carried for the attempt it is running now;
 4. writes every live machine's assignment (fresh ``loop_heartbeat_at``, current ``deadline_at``:
    the worker's dead-man and deadline hang on it), then persists ``fleet_state.json`` and
    ``fleet_decisions.jsonl`` (locally and in R2) and ``manifest.fleet`` (in optimise mode with
    ``projected_total_usd``). A rent or release records the figures the decision core used
    (``action.numbers``) with the loop's own beside them, its reason first, so the evaluation
-   harness reads both.
+   harness reads both. Only then are offers refreshed (at most every :data:`OFFER_REFRESH_S`),
+   for the next tick, so a search -- in optimise mode up to :data:`OPTIMISE_PRICE_BANDS` price
+   bands, 2 s apart, capped at :data:`OFFER_SEARCH_MAX_S` -- never stands between the tick's
+   ``now`` and its destroys, nor between what workers were told and the saved state; only a
+   tick with no live machine, which has nothing to delay, searches first (in step 3).
 
 The decision core is pure and has the money rules; this module keeps the IO honest for it:
 
@@ -444,6 +444,9 @@ class FleetLoop:
         self._offers: list[Offer] | None = None
         self._offers_at: float | None = None
         self._offers_empty_noted = False
+        # machines whose listed row had no usable dph_total, logged once each (R39: their money
+        # stays at the offer x 1.10 while no row prices them)
+        self._unpriced_logged: set[str] = set()
         # optimise mode: the latest in-task rate each machine's status carried, and for which
         # attempt (a status that cannot be read this tick is no news, not "no rate")
         self._rates: dict[str, tuple[tuple[str, int], float]] = {}
@@ -708,10 +711,12 @@ class FleetLoop:
             self.state = apply_action(self.dspec, self.state, StopAll(stop.reason), now)
             self._record(now, "stop_all", None, stop.reason)
             _log(f"stopping: {stop.reason}")
-        # Offers: the cache, refreshed after this tick's actions for the next one, so a search
-        # (several queries 2 s apart) never delays a destroy, an extend or an assignment. With
-        # no live machine there is nothing to delay: then it searches first, and the run's
-        # first rents are not a tick late. A cache holding nothing (a restarted loop, or a last
+        # Offers: the cache, refreshed after this tick's actions -- and after the state they
+        # changed is saved -- for the next one, so a search (several queries 2 s apart) never
+        # delays a destroy, an extend or an assignment, nor leaves workers holding deadlines the
+        # saved state does not (a loop killed mid-search). The cache is in memory only. With no
+        # live machine there is nothing to delay: then it searches first, and the run's first
+        # rents are not a tick late. A cache holding nothing (a restarted loop, or a last
         # refresh that failed) reads as Vast unreadable: nothing is rented until the next tick.
         offers = None
         readable = rows is not None and self.state.stopped_reason is None
@@ -724,9 +729,9 @@ class FleetLoop:
                              in_task_rates=self._in_task_rates()):
             self._apply(action, now)
         self._write_assignments(now)
+        self._persist(now)
         if readable and not searched and self.state.stopped_reason is None:
             self._current_offers(now)
-        self._persist(now)
 
     def _list(self) -> list[dict[str, Any]] | None:
         """This run's rentals, or ``None`` when they cannot be read whole (a row without a
@@ -773,6 +778,12 @@ class FleetLoop:
                     dph = VastFleet.billed_dph(row)
                     if dph is not None:
                         billed[key] = dph
+                    if (dph is None or dph <= 0) and key not in self._unpriced_logged:
+                        self._unpriced_logged.add(key)
+                        _log(f"{key}'s listed row has no usable dph_total "
+                             f"({str(row.get('dph_total'))[:40]!r}): its money is counted at "
+                             "the highest billed price seen, or at its offer x 1.10 while none "
+                             "has been (R39); logged once per machine")
         statuses: dict[str, MachineStatus | None] = {}
         for key, m in sorted(self.state.machines.items()):
             if m.ended_at is None:
