@@ -867,8 +867,10 @@ uv run lab wait <run_id>            # then: lab fetch <run_id>  -> runs/<run_id>
   `uv.lock` must be current, and dependency groups are not installed.
 - Every result is checked by sha256 and, with `--verifier file.py:func` (stdlib-only,
   `func(result_dir) -> bool`, runs **here**), by your check. A wrong result destroys and strikes
-  the box, and the task is retried elsewhere (≤ 3 attempts). A verifier that **raises** strikes
-  nothing: the run ends `failed` / `verifier raised: …`, so test the verifier first. A run whose
+  the box, and the task is retried elsewhere (≤ 3 attempts). The verifier must return an actual
+  `True`/`False` (`False` for output it can't parse). One that **raises or returns anything
+  else** (`None` from a missing `return`) strikes nothing: the run ends `failed`, so test the
+  verifier first. A run whose
   loop refuses to start ends `fleet loop never started: …` with nothing rented.
 - Watch: `lab status`/`lab wait` (teardown exit codes as usual: 3 failed, 6 unknown), `lab list`
   (spend = `manifest.fleet.spent_usd`), and `lab logs <run_id>` (the decision log: every rent,

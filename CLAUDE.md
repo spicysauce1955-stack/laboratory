@@ -253,9 +253,9 @@ agent-usable **MCP** interface + a CLI, live observability, and cost-bounded aut
   and error text is redacted** (`_log`/`_err`). vastai-sdk sends `api_key` in the query string,
   and requests quotes the URL without its scheme, so a URL-query scrub alone leaked the key into
   `fleet_loop.log`. Results are checked in threads that live across ticks: one download each,
-  streamed and capped at what the record lists. A verifier that raises is a local fault: no
-  strike, and the run stops. A run that can rent nothing ends after 30 min (R26). Guide:
-  `docs/guides/vast-fleet.md`.
+  streamed and capped at what the record lists. A verifier that raises **or returns anything but
+  a bool** (`None` from a missing `return`) is a local fault: no strike, and the run stops. A
+  run that can rent nothing ends after 30 min (R26). Guide: `docs/guides/vast-fleet.md`.
 
 - **Agent-UX hardening (field report 2026-08-05):** entrypoints report consumed config via
   `$LAB_RUN_DIR/effective_config.json` (helper: `lab.experiment.get_overrides`); a succeeded job

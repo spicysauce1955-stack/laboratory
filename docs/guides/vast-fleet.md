@@ -92,10 +92,19 @@ result once:
 4. it runs `--verifier` when one is given. The verifier is loaded from the repo with
    `importlib`, must be stdlib-only, and gets the extracted result directory.
 
+**Writing a verifier.** It must answer with an actual `True` or `False`. Return `False` for
+output it cannot parse or does not like: that is how the result is judged wrong. Anything else
+ends the run `failed` as a fault in the verifier, with no machine struck. That covers an
+exception (`verifier raised: …`) and a value that is not a bool, such as `None` from a
+forgotten `return` (`verifier returned NoneType, not a bool`). The distinction matters: a
+verifier that said "no" for its own bug would destroy and strike every healthy machine in turn.
+
 A check runs in its own thread, at most two at a time. A tick waits up to `min(60 s, lease/5)`
-for the checks in flight. A check that takes longer is **not restarted**: it keeps running and a
-later tick collects its verdict. A result that cannot be decided on this side is retried on a
-later tick, for example because R2 or the local disk keeps failing. If it is still undecided 30
+for the checks **it started**, and only polls checks started by earlier ticks, so one slow
+result does not hold every tick. A check that takes longer is **not restarted**: it keeps
+running and a later tick collects its verdict. A result JSON that cannot be read for a tick is
+no news: the check in flight is kept. A result that cannot be decided on this side is retried
+on a later tick, for example because R2 or the local disk keeps failing. If it is still undecided 30
 minutes after its first check, the run ends `failed` / `result of <task> attempt <n> could not
 be verified for 30m (…)`: that fault is on this side, so renting more machines would not fix it.
 On a stop, no new check starts, so the destroys go out first.
@@ -103,9 +112,9 @@ On a stop, no new check starts, so the destroys go out first.
 A **wrong** result (an oversized archive, a checksum mismatch, or a verifier returning `False`)
 is never kept. The machine that produced it is destroyed and **struck** in the dead-host memo,
 keyed by Vast's physical `machine_id` so a re-rent of the same box is skipped. The task is
-retried elsewhere, up to 3 attempts. A **verifier that raises** is a fault in the verifier, not
-the machine: no machine is struck or destroyed for it, and the run ends `failed` / `verifier
-raised: …`. A verified result is moved to `runs/<run_id>/tasks/<task_id>/`, which is what
+retried elsewhere, up to 3 attempts. A **verifier that raises or returns a non-bool** is a fault
+in the verifier, not the machine: no machine is struck or destroyed for it, and the run ends
+`failed`. A verified result is moved to `runs/<run_id>/tasks/<task_id>/`, which is what
 `lab fetch` returns. A task id that is not a safe directory name gets a short hash suffix
 (`a_b~1f2e…`). A move that fails is retried, and the output is never deleted until it has
 arrived.
@@ -144,6 +153,7 @@ locally.
 | `failed` | `fleet loop stopped by SIGTERM: 37/600 tasks verified` |
 | `failed` | `no matching offers for 30m (…): 0/600 tasks verified` |
 | `failed` | `verifier raised: ValueError: …: 37/600 tasks verified` |
+| `failed` | `verifier returned NoneType, not a bool: 0/600 tasks verified` |
 | `failed` | `fleet loop never started: could not record its pid (…)`: refused, nothing rented |
 | `cancelled` | `cancelled by user: 37/600 tasks verified` |
 
@@ -195,7 +205,11 @@ the cost of the run. **Keep the laptop awake for the run's duration** (`caffeina
 The loop's clock is the wall time at start plus elapsed time (`CLOCK_BOOTTIME` on Linux, so a
 suspend counts). A wall-clock jump (NTP, a manual change) is logged to the decision log and
 stderr and moves no deadline. Every R2 call the loop makes is bounded (connect 10 s, read 30 s,
-2 retries), so a slow bucket cannot stretch a tick past a machine's lease. Rentals are never
+2 retries), so no single call hangs. One call can still take about 100 s, and a tick makes
+several, so a slow or failing bucket can stretch a tick well past a machine's lease. A long R2
+outage is covered by the workers' dead-man on the loop's heartbeat (above), at the cost of the
+run. If the loop process itself crashes, the error is logged redacted to `fleet_loop.log`, and
+the next `lab status`/`lab wait`/`lab cancel` cleans up as for a dead loop. Rentals are never
 sent secrets: the create call's `env` is empty.
 A machine gets pre-signed R2 URLs scoped to this run's keys, valid for `max_run_s + 1 h` and
 capped at R2's 7-day maximum. A run therefore cannot outlive its URLs: every machine's deadline

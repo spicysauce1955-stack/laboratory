@@ -345,6 +345,20 @@ class _Check:
     box: dict[str, Any]
 
 
+class _Stranded(Exception):
+    """A verified output's move into ``tasks/`` failed. ``where``: where the output is now
+    (``None``: nowhere -- there is nothing left to move)."""
+
+    def __init__(self, where: Path | None, cause: BaseException) -> None:
+        super().__init__(str(cause))
+        self.where = where
+        self.cause = cause
+
+
+def _first_existing(*paths: Path) -> Path | None:
+    return next((p for p in paths if p.exists()), None)
+
+
 @dataclass(frozen=True)
 class _Stop:
     """Why the loop is stopping from outside the decision core. ``status`` is the terminal
@@ -416,6 +430,8 @@ class FleetLoop:
         self._abandoned: list[_Check] = []
         self._undecided_since: dict[tuple[str, int], float] = {}
         self._undecided_cause: dict[tuple[str, int], str] = {}
+        # the last result record read for each running attempt: a read that fails is no news
+        self._last_results: dict[tuple[str, int], ResultRecord] = {}
         # a stop this side decided (a verifier that raised, a result undecided too long, R26)
         self._local_stop: _Stop | None = None
         # R26: since when no machine has been alive or committed with work pending, and why
@@ -775,6 +791,7 @@ class FleetLoop:
         results: dict[tuple[str, int], ResultRecord | None] = {}
         verified: dict[tuple[str, int], bool] = {}
         eligible: list[tuple[tuple[str, int], ResultRecord, str]] = []
+        last, self._last_results = self._last_results, {}
         for task in sorted(self.state.tasks.values(), key=lambda t: t.task_id):
             for a in task.attempts:
                 if a.outcome != "running":
@@ -782,9 +799,12 @@ class FleetLoop:
                 rkey = (task.task_id, a.n)
                 try:
                     r = self.fs.read_result(*rkey)
-                except Exception as e:  # noqa: BLE001
+                except Exception as e:  # noqa: BLE001 — no news: keep what was read before,
+                    # so a check in flight (and its undecided clock) survives the blip
                     _log(f"result of {task.task_id} attempt {a.n} unreadable: {_err(e)}")
-                    r = None
+                    r = last.get(rkey)
+                if r is not None:
+                    self._last_results[rkey] = r
                 results[rkey] = r
                 if r is None or (r.task_id, r.attempt, r.machine_key) != (*rkey, a.machine_key):
                     continue
@@ -847,18 +867,24 @@ class FleetLoop:
     def _run_checks(self, queue: list[tuple[tuple[str, int], ResultRecord]]) -> None:
         """Start checks for the results in ``queue`` that have none, at most
         :data:`MAX_CHECKS` running at once, and wait up to :meth:`_verify_wait` (real time)
-        for them, starting more as slots free."""
+        for the ones *this tick* started, starting more as slots free. Checks from earlier
+        ticks are only polled: one slow result must not make every tick wait out the budget
+        (decide would read the gaps as a loop that stalled)."""
         todo = [(rkey, r) for rkey, r in queue if rkey not in self._checks]
         end = time.monotonic() + self._verify_wait()
+        mine: list[_Check] = []
         while True:
             running = [c for c in self._checks.values() if c.thread.is_alive()]
             while todo and len(running) < MAX_CHECKS:
                 rkey, r = todo.pop(0)
-                running.append(self._start_check(rkey, r))
+                check = self._start_check(rkey, r)
+                running.append(check)
+                mine.append(check)
+            waiting = [c for c in mine if c.thread.is_alive()]
             left = end - time.monotonic()
-            if not running or left <= 0:
+            if not waiting or left <= 0:
                 return
-            running[0].thread.join(min(left, 0.02))
+            waiting[0].thread.join(min(left, 0.02))
 
     def _start_check(self, rkey: tuple[str, int], r: ResultRecord) -> _Check:
         self._undecided_since.setdefault(rkey, self.clock())
@@ -925,11 +951,15 @@ class FleetLoop:
             return drop(_Outcome(False, cause="a file does not match its sha256"))
         if self._verifier is not None:
             try:
-                accepted = bool(self._verifier(files))
+                answer = self._verifier(files)
             except Exception as e:  # noqa: BLE001 — the verifier's fault, not the machine's
                 return drop(_Outcome(None, cause=f"verifier raised: {_err(e)}",
                                      local_fault=True))
-            if not accepted:
+            if not isinstance(answer, bool):  # a forgotten ``return`` is None: not a "no"
+                return drop(_Outcome(
+                    None, cause=f"verifier returned {type(answer).__name__}, not a bool",
+                    local_fault=True))
+            if not answer:
                 return drop(_Outcome(False, cause="the verifier rejected it"))
         return _Outcome(True, files=files)
 
@@ -943,32 +973,59 @@ class FleetLoop:
             if ok:
                 try:
                     self._move_into_tasks(tid, files)
-                except OSError as e:
-                    _log(f"keeping the verified output of {tid} failed ({_err(e)}): it stays "
-                         f"in {files} and is moved again next tick")
+                except _Stranded as s:
+                    if s.where is None:
+                        _log(f"the verified output of {tid} is no longer in {files} "
+                             f"({_err(s.cause)}): there is nothing left to move")
+                        del self._verified_dirs[(tid, n)]
+                        continue
+                    _log(f"keeping the verified output of {tid} failed ({_err(s.cause)}): it "
+                         f"is in {s.where} and is moved again next tick")
+                    self._verified_dirs[(tid, n)] = s.where
                     continue
-            shutil.rmtree(files.parent, ignore_errors=True)
+            self._drop_staging(files)
             del self._verified_dirs[(tid, n)]
+
+    def _drop_staging(self, files: Path) -> None:
+        """Remove a result's staging (its check's directory), or ``files`` itself when it no
+        longer lives there -- never the directory a stranded output was found in."""
+        if files.parent.parent == self.job_dir / ".staging":
+            shutil.rmtree(files.parent, ignore_errors=True)
+        elif files.name.startswith("."):  # a stranded ``.<task>.incoming-…`` beside tasks/
+            shutil.rmtree(files, ignore_errors=True)
 
     def _move_into_tasks(self, tid: str, files: Path) -> None:
         """``files`` → ``tasks/<dir>/`` by renames: first beside it, then swapped in, so neither
-        the new output nor an existing one is ever lost half-way."""
+        the new output nor an existing one is ever lost half-way. On failure the output is put
+        back where it was if it can be; :class:`_Stranded` names where it really is."""
+        if not files.exists():
+            raise _Stranded(None, FileNotFoundError(f"{files} does not exist"))
         dest = self.job_dir / TASKS_DIR / _safe_dir(tid)
-        dest.parent.mkdir(parents=True, exist_ok=True)
         tag = uuid.uuid4().hex[:8]
         incoming = dest.parent / f".{dest.name}.incoming-{tag}"
-        shutil.move(str(files), str(incoming))
-        old = None
-        if dest.exists():
-            old = dest.parent / f".{dest.name}.old-{tag}"
-            os.rename(dest, old)
         try:
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(files), str(incoming))
+        except OSError as e:
+            raise _Stranded(_first_existing(files, incoming), e) from e
+        old = None
+        try:
+            if dest.exists():
+                old = dest.parent / f".{dest.name}.old-{tag}"
+                os.rename(dest, old)
             os.rename(incoming, dest)
-        except OSError:
-            if old is not None:
-                os.rename(old, dest)
-            shutil.move(str(incoming), str(files))  # back where a later tick looks for it
-            raise
+        except OSError as e:
+            if old is not None and old.exists() and not dest.exists():
+                try:
+                    os.rename(old, dest)
+                except OSError as e2:
+                    _log(f"the earlier output of {tid} could not be put back ({_err(e2)}): it "
+                         f"is in {old}")
+            try:
+                shutil.move(str(incoming), str(files))  # back where it was
+            except OSError:
+                pass  # it stays in ``incoming``, which _Stranded names
+            raise _Stranded(_first_existing(files, incoming), e) from e
         if old is not None:
             shutil.rmtree(old, ignore_errors=True)
 
@@ -1022,6 +1079,7 @@ class FleetLoop:
         live = any(m.ended_at is None for m in self.state.machines.values())
         if live or not pending:
             self._unserved_since = None
+            self._unserved_cause = ""  # a cause belongs to the stretch it was found in
             return None
         if self._unserved_since is None:
             self._unserved_since = self.clock()
@@ -1406,8 +1464,8 @@ class FleetLoop:
     def _clean_staging(self) -> None:
         """Remove the run's staging, except verified outputs whose move into ``tasks/`` kept
         failing: those are the only local copy, and are reported instead."""
-        keep = {files.parent for files in self._verified_dirs.values()}
         staging = self.job_dir / ".staging"
+        keep = {f.parent for f in self._verified_dirs.values() if f.parent.parent == staging}
         if not staging.is_dir():
             return
         for child in staging.iterdir():
@@ -1596,11 +1654,16 @@ def main(argv: list[str] | None = None) -> int:
         loop._end_unstarted(f"its clients could not be built: {_err(e)}",
                             rented=(loop.job_dir / STATE_FILE).exists())
         return 1
-    run_loop(
-        run_id, home=home, repo=repo, vast=vast, store=FleetStore(r2, run_id),
-        clock=elapsed_clock, sleep=_sleep_unless_signalled, wall=time.time,
-        teardown_sleep=time.sleep,
-    )
+    try:
+        run_loop(
+            run_id, home=home, repo=repo, vast=vast, store=FleetStore(r2, run_id),
+            clock=elapsed_clock, sleep=_sleep_unless_signalled, wall=time.time,
+            teardown_sleep=time.sleep,
+        )
+    except (Exception, KeyboardInterrupt) as e:  # never let Python print it raw: no redaction
+        # the run stays active, so the backend's own cleanup ends it ("fleet loop died")
+        _log(f"fleet loop crashed: {_err(e)}\n" + traceback.format_exc())
+        return 1
     return 0
 
 

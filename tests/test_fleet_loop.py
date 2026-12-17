@@ -1241,3 +1241,213 @@ def test_loop_rejects_an_oversized_result_archive(tmp_path: Path) -> None:
     assert m.status is JobState.succeeded, m.end_reason
     assert DeadHostMemo.for_home(store.home).strikes(machine_key("vast", 1001)) == 1
     assert any("larger than" in d["reason"] for d in _decisions(store))
+
+
+# ------------------------------------------------------------------------- fix round 2 (6b)
+
+
+@pytest.mark.parametrize(("body", "type_name"), [
+    ("    ok = result_dir.exists()\n", "NoneType"),  # a missing ``return``
+    ("    return 'yes'\n", "str"),
+    ("    return 1\n", "int"),
+], ids=["None", "str", "int"])
+def test_loop_verifier_must_answer_true_or_false(
+    tmp_path: Path, body: str, type_name: str
+) -> None:
+    """Only ``True`` and ``False`` are answers. Anything else (a forgotten ``return`` above all)
+    is the verifier's fault, not the machine's: no strike, and the run stops saying so."""
+    world = World()
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "verify.py").write_text("def check(result_dir):\n" + body)
+    store, _ = _setup(tmp_path, world, verifier="verify.py:check")
+    _run(world, store, tmp_path)
+
+    m = store.read_manifest(RUN)
+    assert m.status is JobState.failed
+    assert (m.end_reason or "").startswith(
+        f"verifier returned {type_name}, not a bool"), m.end_reason
+    memo = DeadHostMemo.for_home(store.home)
+    assert memo.strikes(machine_key("vast", 1001)) == memo.strikes(machine_key("vast", 1002)) == 0
+    assert not any(a.outcome == "wrong" for t in _state(store).tasks.values() for a in t.attempts)
+    assert m.teardown_status == "succeeded"
+
+
+def test_loop_main_logs_a_crash_redacted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Whatever escapes the loop (even out of its own error handling) is logged through the
+    redactor and ends the process non-zero -- never printed raw by Python."""
+    import signal
+
+    msg = f"Max retries exceeded with url: /api/v1/instances/?limit=25&api_key={FAKE_KEY}"
+
+    def crash(run_id: str, **kw: Any) -> None:
+        try:
+            raise ConnectionError(msg)
+        except ConnectionError:
+            raise RuntimeError(f"teardown failed too: {msg}")  # noqa: B904 — chained implicitly
+
+    monkeypatch.setattr(loop_mod, "run_loop", crash)
+    monkeypatch.setattr(signal, "signal", lambda *a: None)
+    monkeypatch.setattr(loop_mod, "_loop_r2_store",
+                        lambda: R2Store("https://r2.fake.test", "bkt", client=FakeS3()))
+    monkeypatch.setattr(loop_mod, "_loop_vast_client", lambda: FakeVast())
+    monkeypatch.setenv(loop_mod.HOME_ENV, str(tmp_path / "runs"))
+    monkeypatch.chdir(tmp_path)
+    assert loop_mod.main([RUN]) != 0
+    err = capsys.readouterr().err
+    assert "fleet loop crashed" in err and "Traceback" in err and "api_key" in err
+    assert "ConnectionError" in err  # the chained cause is logged too ...
+    assert FAKE_KEY not in err  # ... and redacted
+
+
+def test_loop_keeps_a_check_through_a_result_read_blip(tmp_path: Path) -> None:
+    """A result JSON that cannot be read for a tick is no news: the check in flight is kept (one
+    download per result) and so is its undecided clock."""
+    import threading
+
+    world = World()
+    store, _ = _setup(tmp_path, world)
+    gate = threading.Event()
+    gets = _result_gets(world, gate=gate)
+    blip: dict[str, Any] = {"at": None, "failed": 0}
+    inner = world.s3.get_object
+
+    def get_object(Bucket: str, Key: str) -> Any:
+        if Key.endswith("result.json") and gets and world.t > gets[0][0]:
+            if blip["at"] is None:
+                blip["at"] = world.t
+            if blip["at"] == world.t:  # every result read fails for one tick
+                blip["failed"] += 1
+                raise OSError("R2 read timed out (3 attempts)")
+        return inner(Bucket=Bucket, Key=Key)
+
+    world.s3.get_object = get_object  # type: ignore[method-assign]
+
+    def sleep(s: float) -> None:
+        world.sleep(s)
+        if world.t >= 600.0:
+            gate.set()
+
+    try:
+        run_loop(
+            RUN, home=store.home, repo=tmp_path / "repo",
+            vast=VastFleet(world, min_interval_s=0.0, sleep=lambda s: None),
+            store=FleetStore(world.r2, RUN), clock=world.clock, sleep=sleep,
+            wall=world.loop_wall, max_ticks=400, verify_wait_s=0.01,
+        )
+    finally:
+        gate.set()
+    m = store.read_manifest(RUN)
+    assert m.status is JobState.succeeded, m.end_reason
+    assert blip["failed"] > 0
+    counts = Counter(k for _, k in gets)
+    assert len(counts) == 4 and set(counts.values()) == {1}, counts
+
+
+def test_loop_a_slow_check_does_not_hold_every_tick(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A tick waits only for the checks it started itself: one slow result does not make every
+    later tick wait out the whole verification budget."""
+    import threading
+    import time
+
+    world = World()
+    store, _ = _setup(tmp_path, world)
+    gate = threading.Event()
+    inner = world.s3.get_object
+
+    def get_object(Bucket: str, Key: str) -> Any:
+        if Key.endswith("/t0/1/result.tar.gz"):
+            gate.wait(30)  # t0's download is slow
+        return inner(Bucket=Bucket, Key=Key)
+
+    world.s3.get_object = get_object  # type: ignore[method-assign]
+    waits: list[float] = []
+    real = loop_mod.FleetLoop._run_checks
+
+    def timed(self: Any, queue: Any) -> None:
+        t = time.monotonic()
+        real(self, queue)
+        waits.append(time.monotonic() - t)
+
+    monkeypatch.setattr(loop_mod.FleetLoop, "_run_checks", timed)
+
+    def sleep(s: float) -> None:
+        world.sleep(s)
+        if world.t >= 900.0:
+            gate.set()
+
+    try:
+        run_loop(
+            RUN, home=store.home, repo=tmp_path / "repo",
+            vast=VastFleet(world, min_interval_s=0.0, sleep=lambda s: None),
+            store=FleetStore(world.r2, RUN), clock=world.clock, sleep=sleep,
+            wall=world.loop_wall, max_ticks=400, verify_wait_s=0.25,
+        )
+    finally:
+        gate.set()
+    m = store.read_manifest(RUN)
+    assert m.status is JobState.succeeded, m.end_reason
+    held = [w for w in waits if w >= 0.2]
+    assert len(held) <= 2, (len(held), len(waits))  # only the tick(s) that started t0's check
+
+
+def test_unserved_cause_is_cleared_when_a_machine_is_alive(tmp_path: Path) -> None:
+    """R26's cause belongs to the current stretch without a machine: one from before a machine
+    was alive must not be reported for a later stretch."""
+    world = World()
+    store, _ = _setup(tmp_path, world)
+    _run(world, store, tmp_path, max_ticks=3)  # machines rented and alive
+    loop = loop_mod.FleetLoop(
+        RUN, home=store.home, repo=tmp_path / "repo",
+        vast=VastFleet(world, min_interval_s=0.0, sleep=lambda s: None),
+        store=FleetStore(world.r2, RUN), clock=world.clock, sleep=world.sleep,
+        wall=world.loop_wall, memo=None, max_ticks=None,
+    )
+    loop.spec = loop._load_spec()
+    loop.state = loop._load_state()
+    assert any(mc.ended_at is None for mc in loop.state.machines.values())
+    loop._unserved_since, loop._unserved_cause = 0.0, "every offer tried was refused (old)"
+    assert loop._unserved_stop() is None
+    assert loop._unserved_since is None and loop._unserved_cause == ""
+
+
+def test_loop_moves_an_output_stranded_by_a_failed_rename(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """When the swap into tasks/ fails and so does the move back, the output is in the hidden
+    incoming dir: the log says so, and the next tick moves it from there -- not from a staging
+    path that no longer exists."""
+    import shutil
+
+    world = World()
+    store, _ = _setup(tmp_path, world, n_tasks=1, machines=1)
+    real_rename, real_move = os.rename, shutil.move
+    failed = {"rename": 0, "back": 0}
+
+    def rename(src: Any, dst: Any, *a: Any) -> Any:
+        if ".incoming-" in str(src) and not failed["rename"]:
+            failed["rename"] += 1
+            raise OSError("disk hiccup")
+        return real_rename(src, dst, *a)
+
+    def move(src: Any, dst: Any, *a: Any) -> Any:
+        if ".incoming-" in str(src) and ".staging" in str(dst) and not failed["back"]:
+            failed["back"] += 1
+            raise OSError("disk hiccup again")
+        return real_move(src, dst, *a)
+
+    monkeypatch.setattr(os, "rename", rename)
+    monkeypatch.setattr(shutil, "move", move)
+    _run(world, store, tmp_path)
+    m = store.read_manifest(RUN)
+    assert m.status is JobState.succeeded, m.end_reason
+    assert failed == {"rename": 1, "back": 1}
+    tasks = store.job_dir(RUN) / TASKS_DIR
+    assert (tasks / "t0" / "out.txt").exists()
+    assert not [p for p in tasks.iterdir() if p.name.startswith(".")]  # nothing left hidden
+    err = capsys.readouterr().err
+    assert ".t0.incoming-" in err  # the log named where the output really was
