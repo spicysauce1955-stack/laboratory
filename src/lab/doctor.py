@@ -64,6 +64,8 @@ QUICK_CHECKS = (
     # later, in a window (E1); its passing verdict is cached per uv.lock (_LOCK_DEPENDENT).
     "ocp_login", "ocp_controller", "ocp_schedule", "ocp_quota", "ocp_storage", "ocp_gpu",
     "ocp_mounts", "ocp_secrets", "ocp_egress",
+    # Vast fleet runs: local presence checks only (no API call, no secret read).
+    "fleet_extra", "vast_key", "r2",
 )
 
 # Checks that are never served from cache. Two reasons, both load-bearing:
@@ -77,7 +79,7 @@ QUICK_CHECKS = (
 #     a cached verdict to a pod that holds its GPUs and never starts.
 _NEVER_CACHE = frozenset(
     {"adc", "project", "catalog", "local", "ocp_login", "ocp_schedule", "ocp_quota",
-     "ocp_secrets"}
+     "ocp_secrets", "fleet_extra", "vast_key", "r2"}
 )
 
 # Checks whose verdict depends on the *shape* being launched, not just the account. Their cache
@@ -770,6 +772,61 @@ def check_do_token(res: ResourceRequest, ctx: dict[str, Any]) -> CheckResult:
     )
 
 
+def check_fleet_extra(res: ResourceRequest, ctx: dict[str, Any]) -> CheckResult:
+    """The ``fleet`` extra (vastai-sdk + boto3) is installed: the loop rents through one and
+    coordinates through the other. Looked up, not imported."""
+    from importlib.util import find_spec
+
+    missing = [m for m in ("vastai_sdk", "boto3") if find_spec(m) is None]
+    if missing:
+        return _fail(
+            "fleet_extra",
+            f"not installed: {', '.join(missing)}",
+            "install the fleet extra: uv add 'laboratory[fleet]' (or uv sync --extra fleet)",
+        )
+    return _ok("fleet_extra", "vastai-sdk and boto3 are installed")
+
+
+def _vast_key_files() -> list[Path]:
+    """Where vastai-sdk looks for the API key after ``$VAST_API_KEY``: the XDG config file
+    (``$XDG_CONFIG_HOME``, else ``~/.config``) and the legacy ``~/.vast_api_key``."""
+    config = os.environ.get("XDG_CONFIG_HOME") or str(Path.home() / ".config")
+    return [Path(config) / "vastai" / "vast_api_key", Path.home() / ".vast_api_key"]
+
+
+def check_vast_key(res: ResourceRequest, ctx: dict[str, Any]) -> CheckResult:
+    """A Vast API key is *present* where vastai-sdk reads it. Presence only: the variable is
+    tested for being non-empty and the files for existing — the key itself is never read, and
+    never printed (FR-J1)."""
+    if os.environ.get("VAST_API_KEY"):
+        return _ok("vast_key", "found in $VAST_API_KEY (not read)")
+    for path in _vast_key_files():
+        if path.is_file():
+            return _ok("vast_key", f"found at {path} (not read)")
+    return _fail(
+        "vast_key",
+        "no Vast API key: $VAST_API_KEY is unset and none of "
+        + ", ".join(str(p) for p in _vast_key_files())
+        + " exists",
+        "vastai set api-key <KEY> (writes the config file), or export VAST_API_KEY",
+    )
+
+
+def check_fleet_r2(res: ResourceRequest, ctx: dict[str, Any]) -> CheckResult:
+    """R2 is configured: a fleet's machines get their code, assignments and result slots through
+    pre-signed R2 URLs, so without it nothing can be handed out."""
+    from lab.storage import r2_enabled
+
+    if r2_enabled():
+        return _ok("r2", "R2 is configured (LAB_R2_ENDPOINT + credentials)")
+    return _fail(
+        "r2",
+        "R2 is not configured: a fleet run coordinates its machines through it",
+        "set LAB_R2_ENDPOINT (in .env) and R2 credentials (~/.cloudflare/r2.credentials or "
+        "AWS_ACCESS_KEY_ID/AWS_SECRET_ACCESS_KEY)",
+    )
+
+
 # Ordered: later checks read what earlier ones put in ``ctx`` (credentials, the price estimate
 # that tells the quota checks which regions are worth asking about).
 _REGISTRY: dict[str, tuple[tuple[str, Any], ...]] = {
@@ -787,6 +844,14 @@ _REGISTRY: dict[str, tuple[tuple[str, Any], ...]] = {
     ),
     "vast": (("balance", check_vast_balance), ("catalog", check_catalog)),
     "do": (("token", check_do_token), ("catalog", check_catalog)),
+    # `lab sweep --embarrassingly-parallel`: direct Vast rentals coordinated through R2. The
+    # balance check calls the Vast API, so it runs under `lab doctor --cloud fleet` only.
+    "fleet": (
+        ("fleet_extra", check_fleet_extra),
+        ("vast_key", check_vast_key),
+        ("r2", check_fleet_r2),
+        ("balance", check_vast_balance),
+    ),
     "local": (("local", lambda _res, _ctx: check_local()),),
 }
 
@@ -812,9 +877,10 @@ def check_local() -> CheckResult:
 
 def validate_doctor_cloud(cloud: str | None) -> str | None:
     """The clouds `doctor` answers for: every launchable cloud (``validate_cloud``) plus
-    ``openshift`` (the cluster's own checks) and ``local``, the default backend — refusing it as "unknown" sent an agent asking a sensible
+    ``openshift`` (the cluster's own checks), ``fleet`` (``lab sweep --embarrassingly-parallel``:
+    the extra, a Vast key's presence, R2) and ``local``, the default backend — refusing it as "unknown" sent an agent asking a sensible
     question off to work around an error. Raises ``LabError`` for anything else."""
-    if cloud in ("local", "openshift"):
+    if cloud in ("local", "openshift", "fleet"):
         return cloud
     from lab.core import validate_cloud  # lab.core imports this module
 

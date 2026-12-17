@@ -373,8 +373,19 @@ def build_server(lab: Lab) -> FastMCP:
         mount: list[str] | None = None,
         secret_env: list[str] | None = None,
         expires: str | None = None,
+        embarrassingly_parallel: bool = False,
+        optimize: bool = False,
+        budget: float | None = None,
+        machines: int | None = None,
+        max_machines: int = 20,
+        work_key: str | None = None,
+        cycles_metric: str | None = None,
+        image: str | None = None,
+        uv_project: str = ".",
+        verifier: str | None = None,
+        yes: bool = False,
     ) -> dict[str, Any]:
-        """Submit a parameter-grid sweep (one job per point under a sweep_id); {sweep_id, job_ids} (FR-A5). with_pkg layers extra runtime packages via uv run --with. provision_timeout (skypilot, e.g. '10m'; per-cloud default: vast 8m, do 12m, gcp 20m; 15m when region/zone is pinned) aborts a host that never reaches UP. use_spot uses spot instances (skypilot); spot_fallback=False makes it spot-only. price_cap caps compute $/hr per job but is not a hard ceiling on Vast (see submit); price_cap_strict=True destroys a machine that bills above it. sweep_max_cost is an up-front admission cap: the sweep is refused if its total would exceed the daily budget (during-run enforcement is on register_sweep). disk_size sizes the boot/attached volume in GB (skypilot; DO volume size). cloud picks the skypilot cloud: vast (default) | do | gcp. backend="cpu" provisions a cheap CPU box (DigitalOcean by default, cloud="gcp" to override; default 4 vCPU + 50GB volume, up to 48; --accelerators rejected). With seeds + shard_size each cell's seeds are split into shards of at most shard_size, run as independent jobs (own timeout + teardown) and aggregated per cell; returns {sweep_id, cells:[{coords, shard_job_ids, aggregate_ref, seeds_expected, seeds_present, status}]}. results_file/seed_column name the per-run result table and its seed column; row_key (e.g. 'seed,alpha') names the columns identifying a row when an inner-loop axis writes multiple rows per seed. backend="openshift" runs every point on the OpenShift cluster inside its GPU windows, with mount/secret_env/expires as on submit."""
+        """Submit a parameter-grid sweep (one job per point under a sweep_id); {sweep_id, job_ids} (FR-A5). embarrassingly_parallel=True instead runs every (grid cell, seed) as an independent task of ONE fleet run on Vast machines the lab rents directly and returns {sweep_id: run_id, job_ids: [run_id]}; it requires budget (USD, a hard cap: at the cap every machine stops and unfinished tasks are reported) and yes=True (the MCP server has no terminal to confirm the budget at; without yes it refuses and rents nothing). Fixed mode (default) needs accelerators naming one GPU model (e.g. 'RTX_4090') and machines; optimize=True rents/releases live to finish soonest within budget, up to max_machines. work_key names the grid key whose value is a task's work in cycles (default 1 per task); cycles_metric the metric the entrypoint logs as cycles done; image the machines' container image (default vastai/base-image:cuda-12.8.1-auto); uv_project the uv project tasks run in; verifier 'path/file.py:func' checks each result on this machine; timeout is per task, disk_size per machine; cloud must be unset or 'vast'. Watch it with status/wait like any job. with_pkg layers extra runtime packages via uv run --with. provision_timeout (skypilot, e.g. '10m'; per-cloud default: vast 8m, do 12m, gcp 20m; 15m when region/zone is pinned) aborts a host that never reaches UP. use_spot uses spot instances (skypilot); spot_fallback=False makes it spot-only. price_cap caps compute $/hr per job but is not a hard ceiling on Vast (see submit); price_cap_strict=True destroys a machine that bills above it. sweep_max_cost is an up-front admission cap: the sweep is refused if its total would exceed the daily budget (during-run enforcement is on register_sweep). disk_size sizes the boot/attached volume in GB (skypilot; DO volume size). cloud picks the skypilot cloud: vast (default) | do | gcp. backend="cpu" provisions a cheap CPU box (DigitalOcean by default, cloud="gcp" to override; default 4 vCPU + 50GB volume, up to 48; --accelerators rejected). With seeds + shard_size each cell's seeds are split into shards of at most shard_size, run as independent jobs (own timeout + teardown) and aggregated per cell; returns {sweep_id, cells:[{coords, shard_job_ids, aggregate_ref, seeds_expected, seeds_present, status}]}. results_file/seed_column name the per-run result table and its seed column; row_key (e.g. 'seed,alpha') names the columns identifying a row when an inner-loop axis writes multiple rows per seed. backend="openshift" runs every point on the OpenShift cluster inside its GPU windows, with mount/secret_env/expires as on submit."""
         from lab.scheduler.queue import default_queue
 
         resources = ResourceRequest(
@@ -409,8 +420,19 @@ def build_server(lab: Lab) -> FastMCP:
                 seed_column=seed_column,
                 row_key=row_key,
                 allow_unknown_config=allow_unknown_config,
+                embarrassingly_parallel=embarrassingly_parallel,
+                optimize=optimize,
+                budget_usd=budget,
+                machines=machines,
+                max_machines=max_machines,
+                work_key=work_key,
+                cycles_metric=cycles_metric,
+                image=image,
+                uv_project=uv_project,
+                verifier=verifier,
+                yes=yes,
             )
-        except LabError as e:
+        except LabError as e:  # incl. ConfirmationRefused: an MCP call has no terminal to ask at
             raise ToolError(str(e)) from e
         if the_lab.store.has_sweep_plan(sweep_id):
             return the_lab.sweep_plan(sweep_id).view()
