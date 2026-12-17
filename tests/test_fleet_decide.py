@@ -21,6 +21,7 @@ from lab.fleet.decide import (
     Rent,
     StopAll,
     apply_action,
+    adopt_instance,
     apply_observation,
     decide,
     initial_state,
@@ -94,9 +95,10 @@ def _result(task: str, n: int, key: str, at: datetime, exit_code: int = 0,
 
 def _obs(*, alive: set[int] | None, statuses: dict[str, MachineStatus | None] | None = None,
          results: dict[tuple[str, int], ResultRecord | None] | None = None,
-         verified: dict[tuple[str, int], bool] | None = None) -> Observation:
+         verified: dict[tuple[str, int], bool] | None = None,
+         billed: dict[str, float] | None = None) -> Observation:
     return Observation(statuses=statuses or {}, results=results or {}, verified=verified or {},
-                       instances_alive=alive)
+                       instances_alive=alive, billed_dph=billed or {})
 
 
 def _committed(st: FleetState, spec: FleetSpec, now: datetime) -> float:
@@ -363,8 +365,10 @@ def test_idle_machines_released_when_queue_empty() -> None:
     st = apply_observation(st, _obs(alive={5000, 5001}), sp, t2)
     assert st.machines[m2].ended_at is None
     assert [d.machine_key for d in _of(decide(sp, st, [], t2), Destroy)] == [m2]
-    # Gone from a readable listing: ended.
+    # Gone from two readable listings in a row (one could be a partial listing): ended.
     st = apply_observation(st, _obs(alive={5000}), sp, t2 + timedelta(seconds=30))
+    assert st.machines[m2].ended_at is None
+    st = apply_observation(st, _obs(alive={5000}), sp, t2 + timedelta(seconds=60))
     assert st.machines[m2].phase is MachinePhase.ended
 
 
@@ -429,6 +433,7 @@ def test_stop_all_when_tasks_terminal_or_budget_exhausted() -> None:
     sp2 = _spec(n_tasks=2, machines=1, budget_usd=0.40)
     st2 = initial_state(sp2)
     st2, k2 = _rent(sp2, st2, _offer(1, 1.0), T0, instance_id=9001, slice_usd=0.38)
+    st2 = apply_observation(st2, _obs(alive=set()), sp2, T0 + timedelta(seconds=870))
     st2 = apply_observation(st2, _obs(alive=set()), sp2, T0 + timedelta(seconds=900))
     assert st2.machines[k2].phase is MachinePhase.ended
     acts2 = decide(sp2, st2, [_offer(2, 1.0)], T0 + timedelta(seconds=900))
@@ -486,10 +491,10 @@ def test_slice_deadline_uses_billed_dph() -> None:
     at_offer = T0 + timedelta(seconds=1200)
     assert abs((st.machines[key].deadline_at - at_offer).total_seconds()) < 1e-3
 
-    # The loop reads the instance's billed dph_total from the listing.
-    st.machines[key] = st.machines[key].model_copy(update={"billed_dph": 0.45})
+    # The listing shows the instance billing $0.45 (its dph_total).
     t = T0 + timedelta(seconds=30)
-    st = apply_observation(st, _obs(alive={9001}, statuses={key: _status(key, "idle", t)}), sp, t)
+    st = apply_observation(st, _obs(alive={9001}, statuses={key: _status(key, "idle", t)},
+                                    billed={key: 0.45}), sp, t)
     m = st.machines[key]
     expected = T0 + timedelta(seconds=slice_usd / 0.45 * 3600 - 300)  # 700 s, not 1200 s
     assert abs((m.deadline_at - expected).total_seconds()) < 1e-3
@@ -497,7 +502,9 @@ def test_slice_deadline_uses_billed_dph() -> None:
     assert m.slice_usd == pytest.approx(slice_usd)  # the money committed does not move
     # Ending at that deadline, it has cost exactly its slice at the billed price, tail included.
     gone = m.deadline_at + timedelta(seconds=20)
+    st = apply_observation(st, _obs(alive=set()), sp, gone - timedelta(seconds=30))
     st = apply_observation(st, _obs(alive=set()), sp, gone)
+    assert st.machines[key].ended_at is not None
     assert st.machines[key].committed_usd(gone, billing_tail_s=300) == pytest.approx(slice_usd)
     # With no budget to extend, decide destroys it ahead of that deadline, judged at the billed
     # price: 40 s left at $0.45 (at the offer's $0.30 there would still be 540 s).
@@ -522,36 +529,365 @@ def test_decide_is_deterministic() -> None:
 
 
 # --------------------------------------------------------------------------------------------
+# Fix round 1: silent machines, observed overruns, listings, unknown rentals, one spend
+
+
+def _destroys_of(acts: list, key: str) -> list[Destroy]:  # type: ignore[type-arg]
+    return [d for d in _of(acts, Destroy) if d.machine_key == key]
+
+
+def test_silent_machine_frozen_running_is_destroyed_not_extended() -> None:
+    """Critical 1, scenario 1: the worker died mid-task; its last status (running t0/1) stays
+    readable and never changes, and the instance stays listed. Before the fix it was extended
+    47 times over 15.9 h until all $8 were committed, with no task done."""
+    sp = _spec(n_tasks=2, machines=1, budget_usd=8.0, lease_s=300)
+    st, (k,), t = _ready_fleet(sp, 1)
+    st = apply_action(sp, st, Assign(k, "t0", 1, reason="test"), t)
+    frozen = _status(k, "running", t + timedelta(seconds=30), "t0", 1)  # its last word
+    first: list = []  # type: ignore[type-arg]
+    for i in range(1, 120):  # an hour of ticks; its destroys fail and it stays listed
+        now = t + timedelta(seconds=30 * i)
+        st = apply_observation(st, _obs(alive={5000}, statuses={k: frozen}), sp, now)
+        acts = decide(sp, st, [_offer(77, 0.4)], now)
+        assert not [e for e in _of(acts, Extend) if e.machine_key == k]
+        if _destroys_of(acts, k) and not first:
+            first = acts
+            assert (now - frozen.heartbeat_at).total_seconds() <= sp.lease_s + 2 * sp.tick_s
+        for a in acts:
+            if isinstance(a, Destroy):
+                st = apply_action(sp, st, a, now, destroy_outcome="failed")
+            elif not isinstance(a, Rent):
+                st = apply_action(sp, st, a, now)
+    (d,) = _destroys_of(first, k)
+    assert d.strike is True and "heartbeat" in d.reason
+    assert [r.offer.offer_id for r in _of(first, Rent)] == [77]  # replaced at once
+    assert st.tasks["t0"].state is TaskState.pending  # its attempt is lost, not stuck
+
+
+def test_silent_machine_unreadable_status_is_stalled_not_extended() -> None:
+    """Critical 1, scenario 2: the status object is unreadable every tick. With no status
+    readable anywhere it could be a store-wide outage, so it is not destroyed for staleness --
+    but it is not extended either, and its slice ends it."""
+    sp = _spec(n_tasks=2, machines=1, budget_usd=8.0, lease_s=300)
+    st, (k,), t = _ready_fleet(sp, 1)
+    st = apply_action(sp, st, Assign(k, "t0", 1, reason="test"), t)
+    first_slice = st.machines[k].slice_usd
+    destroyed = None
+    for i in range(1, 80):
+        now = t + timedelta(seconds=30 * i)
+        st = apply_observation(st, _obs(alive={5000}, statuses={k: None}), sp, now)
+        acts = decide(sp, st, [], now)
+        assert not _of(acts, Extend)
+        if _destroys_of(acts, k):
+            destroyed = (now, _destroys_of(acts, k)[0])
+            break
+    assert destroyed is not None
+    now, d = destroyed
+    assert d.strike is False and "not extended" in d.reason
+    assert now < st.machines[k].deadline_at
+    assert _committed(st, sp, now) == pytest.approx(first_slice)
+
+    # With another machine's status readable, the store works: the silent one is destroyed
+    # (and struck) once its last heartbeat is older than the lease.
+    sp2 = _spec(n_tasks=3, machines=2, lease_s=300)
+    st2, (m1, m2), t = _ready_fleet(sp2, 2)
+    for i in range(1, 30):
+        now = t + timedelta(seconds=30 * i)
+        st2 = apply_observation(st2, _obs(alive={5000, 5001}, statuses={
+            m1: None, m2: _status(m2, "idle", now)}), sp2, now)
+        acts = decide(sp2, st2, [], now)
+        if _destroys_of(acts, m1):
+            break
+    (d1,) = _destroys_of(acts, m1)
+    assert d1.strike is True
+    assert sp2.lease_s < (now - t).total_seconds() <= sp2.lease_s + 2 * sp2.tick_s
+    assert all(a.machine_key != m1 for a in _of(acts, Assign))
+    assert not _destroys_of(acts, m2)
+
+
+def test_silent_machine_frozen_idle_does_not_burn_attempts() -> None:
+    """Critical 1, scenario 3: the worker died right after reporting idle. Before the fix every
+    task was handed to it three times and every task ended failed in 33 min."""
+    sp = _spec(n_tasks=2, machines=1, lease_s=300)
+    st, (k,), t = _ready_fleet(sp, 1)
+    frozen = _status(k, "idle", t)
+    acts: list = []  # type: ignore[type-arg]
+    for i in range(0, 40):
+        now = t + timedelta(seconds=30 * i)
+        if i:
+            st = apply_observation(st, _obs(alive={5000}, statuses={k: frozen}), sp, now)
+        acts = decide(sp, st, [], now)
+        for a in acts:
+            st = apply_action(sp, st, a, now, destroy_outcome="unknown")
+        if _destroys_of(acts, k):
+            break
+    (d,) = _destroys_of(acts, k)
+    assert d.strike is True and "heartbeat" in d.reason
+    on_k = [(tid, a.n) for tid, task in st.tasks.items() for a in task.attempts]
+    assert len(on_k) <= 1  # at most one attempt was handed to the dead box
+    assert all(task.state is not TaskState.failed for task in st.tasks.values())
+
+
+def test_repeated_lost_attempts_blame_the_host() -> None:
+    """A worker that heartbeats 'idle' but never picks up its assignments loses every task it is
+    given: two different tasks lost in a row is the host's fault."""
+    sp = _spec(n_tasks=3, machines=1, lease_s=300)
+    st, (k,), t = _ready_fleet(sp, 1)
+    rel: list[Release] = []
+    for i in range(0, 60):
+        now = t + timedelta(seconds=30 * i)
+        if i:
+            st = apply_observation(st, _obs(alive={5000}, statuses={k: _status(k, "idle", now)}),
+                                   sp, now)
+        acts = decide(sp, st, [], now)
+        rel = [r for r in _of(acts, Release) if r.machine_key == k]
+        if rel:
+            break
+        for a in acts:
+            st = apply_action(sp, st, a, now)
+    assert rel and rel[0].strike is True and "t0" in rel[0].reason and "t1" in rel[0].reason
+    assert st.machines[k].consecutive_task_failures == 2
+    assert [a.outcome for a in st.tasks["t0"].attempts] == ["lost"]
+    assert all(task.state is TaskState.pending for task in st.tasks.values())
+
+
+def test_observed_overrun_is_counted_until_seen_gone() -> None:
+    """Important 1: once a box has been seen alive past its deadline its watchdog has failed, so
+    its end is never assumed to be the deadline again."""
+    sp = _spec(n_tasks=1, machines=1, budget_usd=8.0)
+    st = initial_state(sp)
+    st, k = _rent(sp, st, _offer(1, 1.0), T0, instance_id=9001, slice_usd=1.0)  # deadline +3300 s
+    t = T0 + timedelta(seconds=3400)
+    st = apply_observation(st, _obs(alive={9001}), sp, t)
+    assert st.machines[k].overran_at == t
+    assert _committed(st, sp, t) == pytest.approx(1.0 * (3400 + 300) / 3600)
+    # An hour of unreadable listings: it may still be billing, so the commitment keeps growing.
+    t2 = t + timedelta(hours=1)
+    st = apply_observation(st, _obs(alive=None), sp, t2)
+    assert _committed(st, sp, t2) == pytest.approx(1.0 * (3400 + 3600 + 300) / 3600)
+    # Then gone from two readable listings: it ends no earlier than it was seen gone.
+    st = apply_observation(st, _obs(alive=set()), sp, t2 + timedelta(seconds=30))
+    st = apply_observation(st, _obs(alive=set()), sp, t2 + timedelta(seconds=60))
+    m = st.machines[k]
+    assert m.ended_at is not None and m.ended_at >= t2 + timedelta(seconds=30)
+    assert _committed(st, sp, t2 + timedelta(seconds=60)) >= 1.0 * (7030 + 300) / 3600
+
+
+def test_end_is_never_before_the_last_listing() -> None:
+    """Listed a little past its deadline (inside the listing-lag allowance, so not an observed
+    overrun): when it is then seen gone, it is charged at least to when it was last listed."""
+    sp = _spec(n_tasks=1, machines=1)
+    st = initial_state(sp)
+    st, k = _rent(sp, st, _offer(1, 1.0), T0, instance_id=9001, slice_usd=1.0)  # deadline +3300 s
+    st = apply_observation(st, _obs(alive={9001}), sp, T0 + timedelta(seconds=3320))
+    assert st.machines[k].overran_at is None
+    st = apply_observation(st, _obs(alive=set()), sp, T0 + timedelta(seconds=3350))
+    st = apply_observation(st, _obs(alive=set()), sp, T0 + timedelta(seconds=3380))
+    assert st.machines[k].ended_at == T0 + timedelta(seconds=3320)
+    assert _committed(st, sp, T0 + timedelta(seconds=3380)) == pytest.approx((3320 + 300) / 3600)
+
+
+def test_one_missing_listing_does_not_end_a_machine() -> None:
+    """Important 2: one readable listing that omits a live box (a partial listing) is not
+    enough; its commitment stays, and nothing replaces it."""
+    sp = _spec(n_tasks=3, machines=1)
+    st, (k,), t = _ready_fleet(sp, 1)
+    slice0 = st.machines[k].slice_usd
+    t += timedelta(seconds=30)
+    st = apply_observation(st, _obs(alive=set(), statuses={k: _status(k, "idle", t)}), sp, t)
+    assert st.machines[k].ended_at is None and _committed(st, sp, t) == pytest.approx(slice0)
+    assert _of(decide(sp, st, [_offer(50, 0.5)], t), Rent) == []
+    t += timedelta(seconds=30)
+    st = apply_observation(st, _obs(alive={5000}, statuses={k: _status(k, "idle", t)}), sp, t)
+    assert st.machines[k].unlisted_reads == 0
+    assert _of(decide(sp, st, [_offer(50, 0.5)], t), Rent) == []
+
+
+def test_reappearing_instance_is_live_again_and_destroyed() -> None:
+    """Important 2: a box taken for gone that shows up again is live again -- its commitment is
+    restored and it is destroyed. If its freed money was already re-rented, that is an overspend
+    the run must stop on."""
+    sp = _spec(n_tasks=3, machines=1, budget_usd=0.25)
+    st = initial_state(sp)
+    st, k = _rent(sp, st, _offer(1, 0.5), T0, instance_id=9001)
+    slice0 = st.machines[k].slice_usd
+    st = apply_observation(st, _obs(alive=set()), sp, T0 + timedelta(seconds=90))
+    st = apply_observation(st, _obs(alive=set()), sp, T0 + timedelta(seconds=120))
+    assert st.machines[k].phase is MachinePhase.ended
+    now = T0 + timedelta(seconds=120)
+    (r,) = _of(decide(sp, st, [_offer(2, 0.5)], now), Rent)  # the freed money buys a new box
+    st = apply_action(sp, st, r, now, instance_id=9002)
+    assert _committed(st, sp, now) <= sp.budget_usd + 1e-12
+    now += timedelta(seconds=30)
+    st = apply_observation(st, _obs(alive={9001, 9002}), sp, now)
+    m = st.machines[k]
+    assert m.ended_at is None and m.phase is MachinePhase.releasing
+    assert m.committed_usd(now, billing_tail_s=sp.billing_tail_s) == pytest.approx(slice0)
+    acts = decide(sp, st, [], now)
+    assert isinstance(acts[0], StopAll) and "committed" in acts[0].reason
+    assert k in [d.machine_key for d in _of(acts, Destroy)]
+
+
+def test_extend_and_rent_share_the_uncommitted_budget() -> None:
+    """Important 3: an Extend and a Rent in the same tick draw on one running total; the rent
+    gets only what the extension left."""
+    sp = _spec(n_tasks=3, machines=2, budget_usd=0.55, slice_s=1200)
+    st, (m1, m2), t = _ready_fleet(sp, 2)
+    st = apply_action(sp, st, Assign(m1, "t0", 1, reason="test"), t)
+    for s in (90, 120):  # m2 died early
+        now = T0 + timedelta(seconds=s)
+        st = apply_observation(st, _obs(alive={5000}, statuses={
+            m1: _status(m1, "running", now, "t0", 1)}), sp, now)
+    assert st.machines[m2].phase is MachinePhase.ended
+    now = T0 + timedelta(seconds=700)  # m1 has 500 s left and a task: wants an extension
+    st = apply_observation(st, _obs(alive={5000}, statuses={
+        m1: _status(m1, "running", now, "t0", 1)}), sp, now)
+    before = _committed(st, sp, now)
+    acts = decide(sp, st, [_offer(9, 0.40)], now)
+    (e,) = _of(acts, Extend)
+    (r,) = _of(acts, Rent)
+    assert e.add_usd + r.slice_usd <= sp.budget_usd - before + 1e-12
+    assert r.slice_usd < _full_slice(sp, 0.40)  # capped by what the extension left
+    for a in acts:
+        st = apply_action(sp, st, a, now, instance_id=9100)
+    assert _committed(st, sp, now) <= sp.budget_usd + 1e-12
+
+
+def test_unknown_rental_stays_committed_until_resolved() -> None:
+    """Important 4: a create call whose outcome is unknown (timed out, raised) may have made a
+    box that bills. Its slice stays committed, with the deadline its worker was given at the
+    offer price, until the label sweep adopts it or two listings show nothing unplaced."""
+    sp = _spec(n_tasks=2, machines=1)
+    st = initial_state(sp)
+    (r,) = _of(decide(sp, st, [_offer(1, 0.5)], T0), Rent)
+    st = apply_action(sp, st, r, T0, rent_unknown=True)
+    m = st.machines["m01"]
+    assert m.instance_id is None and m.phase is MachinePhase.requested
+    assert _committed(st, sp, T0) == pytest.approx(r.slice_usd)
+    assert m.deadline_at == slice_deadline(m, sp.billing_tail_s)
+    assert st.next_machine_index == 2  # its label is never reused
+    # Not replaced while unresolved, and nothing is sent to a machine with no instance id --
+    # not a dead-launch destroy, and not a stop's destroy either.
+    acts = decide(sp, st, [_offer(2, 0.5)], T0 + timedelta(seconds=30))
+    assert acts == []
+    assert decide(sp, st, [_offer(2, 0.5)], T0 + timedelta(seconds=2 * sp.boot_allowance_s)) == []
+    stopped = apply_action(sp, st, StopAll(reason="test"), T0)
+    assert decide(sp, stopped, [], T0 + timedelta(seconds=30)) == []
+
+    # The label sweep finds it: adopted, then an ordinary booting machine.
+    st_a = adopt_instance(sp, st, "m01", 4242, T0 + timedelta(seconds=30))
+    assert st_a.machines["m01"].instance_id == 4242
+    assert st_a.machines["m01"].phase is MachinePhase.booting
+
+    # A listing showing an instance this state cannot place is not a miss: it may be this one.
+    st_b = st
+    for s in (90, 120, 150):
+        st_b = apply_observation(st_b, _obs(alive={777}), sp, T0 + timedelta(seconds=s))
+    assert st_b.machines["m01"].ended_at is None
+
+    # Two readable listings with nothing unplaced: released. It is charged as if it had existed
+    # until then (from rent time, tail included) -- it could have, and been billing.
+    st_c = apply_observation(st, _obs(alive=set()), sp, T0 + timedelta(seconds=90))
+    assert st_c.machines["m01"].ended_at is None
+    st_c = apply_observation(st_c, _obs(alive=set()), sp, T0 + timedelta(seconds=120))
+    m = st_c.machines["m01"]
+    assert m.ended_at == T0 + timedelta(seconds=120)
+    assert _committed(st_c, sp, T0 + timedelta(seconds=120)) == pytest.approx(
+        0.5 * (120 + 300) / 3600)
+    # Found after all: live again, and destroyed.
+    st_d = adopt_instance(sp, st_c, "m01", 4242, T0 + timedelta(seconds=150))
+    assert st_d.machines["m01"].ended_at is None
+    assert st_d.machines["m01"].phase is MachinePhase.releasing
+    assert "m01" in [d.machine_key for d in _of(decide(sp, st_d, [], T0 + timedelta(
+        seconds=150)), Destroy)]
+
+
+def test_billed_price_is_the_highest_reading() -> None:
+    """Minor promoted (R13 b): a lower billed reading never re-prices the past or pushes the
+    deadline back out."""
+    sp = _spec(n_tasks=1, machines=1)
+    st = initial_state(sp)
+    st, k = _rent(sp, st, _offer(1, 0.30), T0, instance_id=9001)
+    t = T0 + timedelta(seconds=30)
+    st = apply_observation(st, _obs(alive={9001}, billed={k: 0.45}), sp, t)
+    deadline = st.machines[k].deadline_at
+    st = apply_observation(st, _obs(alive={9001}, billed={k: 0.20}), sp, t + timedelta(seconds=30))
+    assert st.machines[k].dph == 0.45 and st.machines[k].deadline_at == deadline
+    st = apply_observation(st, _obs(alive={9001}, billed={k: 0.0}), sp, t + timedelta(seconds=60))
+    assert st.machines[k].dph == 0.45
+
+
+def test_stop_uses_the_model_spend() -> None:
+    """Minor promoted (R13 a): one definition of spent. A box past its deadline that no readable
+    listing has shown gone is counted as still billing; when that reaches the budget, stop."""
+    sp = _spec(n_tasks=2, machines=1, budget_usd=0.5)
+    st = initial_state(sp)
+    st, k = _rent(sp, st, _offer(1, 1.0), T0, instance_id=9001, slice_usd=0.5)
+    now = T0 + timedelta(seconds=1900)
+    st = apply_observation(st, _obs(alive=None), sp, now)
+    spent = st.spent_usd(now, billing_tail_s=sp.billing_tail_s)
+    assert spent >= sp.budget_usd and _committed(st, sp, now) <= sp.budget_usd
+    acts = decide(sp, st, [], now)
+    assert isinstance(acts[0], StopAll) and f"${spent:.4f}" in acts[0].reason
+
+
+# --------------------------------------------------------------------------------------------
 # The invariant: committed <= budget after every applied decision, tail included (R10)
 
 
 @dataclass
 class _Box:
-    """One simulated rental: what Vast and the worker do, which the loop only sees through ticks."""
+    """One simulated rental: what Vast and the worker really do. The loop sees it only through
+    ticks -- a listing (maybe unreadable or partial), a status object and results."""
 
     key: str
     instance_id: int
     rented_at: datetime
     billed: float
-    boot_at: datetime | None       # None: never comes up (dead launch)
-    dies_at: datetime              # the host vanishes on its own
-    told_deadline: datetime        # the deadline in the worker's latest assignment
+    boot_at: datetime | None  # None: never comes up (dead launch)
+    dies_at: datetime  # the host vanishes on its own
+    told_deadline: datetime  # the deadline in the worker's latest assignment
     told_at: datetime
+    watchdog: bool = True  # False: it does not end itself at its deadline
+    worker_dies_at: datetime | None = None  # the worker process dies, the box stays listed
+    frozen_status: bool = True  # after that: last status stays readable (else unreadable)
     gone_at: datetime | None = None
     release_at: datetime | None = None
-    bad: bool = False              # fails every task
+    bad: bool = False  # fails every task
     job: tuple[str, int, datetime, str] | None = None  # task, attempt, done_at, outcome
     last_status: MachineStatus | None = None
+    omitted_last: bool = False  # the previous readable listing left it out
+    adopted: bool = True  # False: made by a create call whose outcome the loop never learned
+    undeletable_until: datetime | None = None  # deletes (ours or its own) do nothing until then
+
+    def worker_alive(self, now: datetime) -> bool:
+        return self.worker_dies_at is None or now < self.worker_dies_at
 
 
-def _simulate(seed: int) -> int:
-    """One seeded random run. Asserts the invariant after the observation and after every applied
-    action; returns the number of ticks run."""
+def _simulate(seed: int, *, failures: bool) -> tuple[int, bool]:
+    """One seeded random run of the loop against a simulated Vast.
+
+    Every world has dead launches, hosts dying at arbitrary times, billed != offer, unreadable
+    and partial listings, unreadable statuses and results, dead workers on listed boxes, failed
+    and unknown destroys, failed and unknown-outcome creates, and (in 40% of seeds) budgets
+    tight enough that rents and extends meet at the cap. ``failures`` adds what the design does
+    not assume away: boxes whose watchdog never ends them, dead workers without one, a box left
+    out of several listings in a row, destroys reported confirmed that did not happen, and hosts
+    no delete ends for up to 100 min (observed overruns).
+
+    Always asserted: Rent/Extend never take committed past the budget; a run over its budget
+    stops; committed <= budget unless an overrun has been seen; no busy machine is reassigned;
+    attempts are never reused; no Rent without offers; nothing is sent to a machine without an
+    instance id; ``decide`` is deterministic. Without ``failures`` (design assumptions hold),
+    the simulated world's own bill also stays within the budget.
+    """
     rng = random.Random(seed)
     tick = 30
+    tight = rng.random() < 0.4
     sp = _spec(
         n_tasks=rng.randint(1, 10), machines=rng.randint(1, 4),
-        budget_usd=round(rng.uniform(0.1, 3.0), 2), slice_s=rng.choice([300, 600, 1200]),
+        budget_usd=round(rng.uniform(0.03, 0.3) if tight else rng.uniform(0.1, 3.0), 3),
+        slice_s=rng.choice([300, 600, 1200]),
         boot_allowance_s=rng.choice([300, 600]), lease_s=rng.choice([90, 300]), tick_s=tick,
     )
     tail = sp.billing_tail_s
@@ -566,95 +902,159 @@ def _simulate(seed: int) -> int:
     results: dict[tuple[str, int], tuple[ResultRecord, bool]] = {}
     st = initial_state(sp)
 
+    def overrun_seen() -> bool:
+        """The loop has evidence it spent past a slice: a box seen alive past its deadline, one
+        listed after its deadline before it went, or one taken for gone that came back. Only
+        these may take committed over the budget -- and the run must then stop."""
+        return any(
+            m.overran_at is not None
+            or (m.ended_at is not None and m.ended_at > m.deadline_at)
+            or (m.end_reason or "").startswith(("reappeared", "adopted after"))
+            for m in st.machines.values()
+        )
+
     def check(now: datetime, where: str) -> None:
         c = st.committed_usd(now, billing_tail_s=tail)
-        assert c <= sp.budget_usd + 1e-9, (seed, where, c, sp.budget_usd)
-        # The world's own bill if every box still alive were deleted now, each billing its full
-        # tail afterwards, also fits: the accounting above is never optimistic about reality.
-        bill = sum(
-            b.billed * (((b.gone_at or now) - b.rented_at).total_seconds() + tail) / 3600
-            for b in boxes.values()
+        if not overrun_seen():
+            assert c <= sp.budget_usd + 1e-9, (seed, where, c, sp.budget_usd)
+        if not failures and not overrun_seen():
+            # The world's own bill if every box still alive were deleted now (each billing
+            # its full tail afterwards) fits too: the accounting is never optimistic.
+            bill = sum(
+                b.billed * (((b.gone_at or now) - b.rented_at).total_seconds() + tail) / 3600
+                for b in boxes.values()
+            )
+            assert bill <= sp.budget_usd + 1e-9, (seed, where, "world bill", bill)
+
+    def new_box(key: str, iid: int, offer: Offer, now: datetime, adopted: bool) -> _Box:
+        ratio = 1.0 if rng.random() < 0.5 else rng.uniform(0.7, 1.6)
+        boot = None if rng.random() < 0.15 else now + timedelta(seconds=rng.uniform(20, 400))
+        b = _Box(
+            key=key, instance_id=iid, rented_at=now, billed=offer.dph_total * ratio,
+            boot_at=boot, dies_at=now + timedelta(seconds=rng.uniform(60, 20_000)),
+            told_deadline=st.machines[key].deadline_at, told_at=now, bad=rng.random() < 0.1,
+            adopted=adopted,
         )
-        assert bill <= sp.budget_usd + 1e-9, (seed, where, "world bill", bill, sp.budget_usd)
+        if boot is not None and rng.random() < 0.12:  # the worker dies, the box stays listed
+            b.worker_dies_at = boot + timedelta(seconds=rng.uniform(0, 2000))
+            b.frozen_status = rng.random() < 0.5
+            b.watchdog = not (failures and rng.random() < 0.5)
+        if failures and rng.random() < 0.2:
+            b.watchdog = False
+        if failures and rng.random() < 0.1:  # a host that will not die: an observed overrun
+            b.undeletable_until = now + timedelta(seconds=rng.uniform(600, 6000))
+            b.watchdog = False
+        return b
 
     prev = T0
+    k = 0
     for k in range(400):
         now = T0 + timedelta(seconds=k * tick)
         # -- the world moves on -----------------------------------------------------------
         for b in boxes.values():
             if b.gone_at is not None:
                 continue
-            ends = [b.dies_at, max(b.told_deadline, b.told_at)]  # host dies / worker's watchdog
+            ends = [b.dies_at]
+            if b.watchdog:
+                ends.append(max(b.told_deadline, b.told_at))
             if b.release_at is not None:
                 ends.append(b.release_at)  # the worker read "release" and deleted itself
+            if b.undeletable_until is not None and b.undeletable_until > now:
+                ends = [b.dies_at]
             if min(ends) <= now:
                 b.gone_at = min(ends)
-            if b.job is not None and b.job[2] <= (b.gone_at or now):  # finished before the end
+            if b.job is not None:
                 task, n, done, outcome = b.job
-                ok = outcome == "ok" and not b.bad
-                results[(task, n)] = (
-                    _result(task, n, b.key, done, exit_code=0 if ok or outcome == "wrong" else 1),
-                    outcome != "wrong",
-                )
-                b.job = None
+                end = b.gone_at or now
+                if b.worker_dies_at is not None:
+                    end = min(end, b.worker_dies_at)
+                if done <= end:  # finished and uploaded before the box or worker ended
+                    ok = outcome == "ok" and not b.bad
+                    code = 0 if ok or outcome == "wrong" else 1
+                    results[(task, n)] = (_result(task, n, b.key, done, exit_code=code),
+                                          outcome != "wrong")
+                    b.job = None
         # -- what the loop reads ------------------------------------------------------------
         readable = rng.random() > 0.15
-        alive = {b.instance_id for b in boxes.values() if b.gone_at is None} if readable else None
-        if readable:  # the loop copies each listed instance's billed dph_total into the state
+        alive: set[int] | None = None
+        billed: dict[str, float] = {}
+        if readable:
+            alive = set()
             for b in boxes.values():
-                if b.gone_at is None and st.machines[b.key].ended_at is None:
-                    st.machines[b.key] = st.machines[b.key].model_copy(
-                        update={"billed_dph": b.billed})
+                if b.gone_at is not None:
+                    continue
+                omit = rng.random() < 0.05 and (failures or not b.omitted_last)
+                b.omitted_last = omit
+                if omit:
+                    continue
+                alive.add(b.instance_id)
+                low = failures and rng.random() < 0.2  # a misreading, never above the truth
+                billed[b.key] = b.billed * (rng.uniform(0.5, 1.0) if low else 1.0)
+                if not b.adopted:  # the loop's label sweep finds an unknown create's box
+                    st = adopt_instance(sp, st, b.key, b.instance_id, now)
+                    b.adopted = True
         statuses: dict[str, MachineStatus | None] = {}
         for b in boxes.values():
-            if b.gone_at is None and b.boot_at is not None and b.boot_at <= now:
+            up = b.gone_at is None and b.boot_at is not None and b.boot_at <= now
+            if up and b.worker_alive(now):
                 if b.job is not None:
                     b.last_status = _status(b.key, "running", now, b.job[0], b.job[1])
                 else:
                     b.last_status = _status(b.key, "idle", now)
-            statuses[b.key] = None if rng.random() < 0.1 else b.last_status
+            dead_worker = not b.worker_alive(now)
+            readable_status = not (dead_worker and not b.frozen_status)
+            statuses[b.key] = (
+                b.last_status if readable_status and rng.random() >= 0.1 else None
+            )
         res_obs: dict[tuple[str, int], ResultRecord | None] = {}
         ver_obs: dict[tuple[str, int], bool] = {}
-        for key, (r, good) in results.items():
+        for rk, (r, good) in results.items():
             if rng.random() < 0.1:
-                res_obs[key] = None  # read failed this tick
+                res_obs[rk] = None  # read failed this tick
             else:
-                res_obs[key] = r
-                ver_obs[key] = good
-        st = apply_observation(st, Observation(statuses, res_obs, ver_obs, alive), sp, now)
+                res_obs[rk] = r
+                ver_obs[rk] = good
+        st = apply_observation(
+            st, Observation(statuses, res_obs, ver_obs, alive, billed), sp, now)
         check(now, "observe")
 
         # -- decide and act ------------------------------------------------------------------
         offers = None if rng.random() < 0.15 else [o for o in market if o.offer_id not in taken]
+        before = st.committed_usd(now, billing_tail_s=tail)
         actions = decide(sp, st, offers, now)
         assert decide(sp, st, offers, now) == actions  # deterministic
+        if before > sp.budget_usd + 1e-9:  # only an observed overrun can do this: stop
+            assert st.stopped_reason or isinstance(actions[0], StopAll), (seed, before)
         for a in actions:
             assert a.reason
+            if not isinstance(a, (Rent, StopAll)):
+                assert st.machines[a.machine_key].instance_id is not None, (seed, a)
             if isinstance(a, Rent):
                 assert offers is not None
                 taken.add(a.offer.offer_id)
                 key = f"m{st.next_machine_index:02d}"
-                iid = None if rng.random() < 0.1 else 50_000 + st.next_machine_index
-                st = apply_action(sp, st, a, now, instance_id=iid)
-                if iid is not None:
-                    ratio = 1.0 if rng.random() < 0.5 else rng.uniform(0.7, 1.6)
-                    boxes[key] = _Box(
-                        key=key, instance_id=iid, rented_at=now, billed=a.offer.dph_total * ratio,
-                        boot_at=None if rng.random() < 0.15
-                        else now + timedelta(seconds=rng.uniform(20, 400)),
-                        dies_at=now + timedelta(seconds=rng.uniform(60, 20_000)),
-                        told_deadline=st.machines[key].deadline_at, told_at=now,
-                        bad=rng.random() < 0.1,
-                    )
+                iid = 50_000 + st.next_machine_index
+                roll = rng.random()
+                if roll < 0.08:  # Vast said no: nothing was created
+                    st = apply_action(sp, st, a, now)
+                elif roll < 0.16:  # the call timed out: maybe it was created
+                    st = apply_action(sp, st, a, now, rent_unknown=True)
+                    if rng.random() < 0.5:
+                        boxes[key] = new_box(key, iid, a.offer, now, adopted=False)
+                else:
+                    st = apply_action(sp, st, a, now, instance_id=iid)
+                    boxes[key] = new_box(key, iid, a.offer, now, adopted=True)
             elif isinstance(a, Assign):
                 b = boxes[a.machine_key]
                 # never reassign a busy machine; every retry has a new attempt number
-                assert b.job is None or b.gone_at is not None, (seed, a)
+                assert b.job is None or b.gone_at is not None or not b.worker_alive(now), (
+                    seed, a)
                 assert (a.task_id, a.attempt) not in assigned, (seed, a)
                 assigned.add((a.task_id, a.attempt))
-                outcome = rng.choices(["ok", "failed", "wrong"], [0.8, 0.15, 0.05])[0]
-                done = now + timedelta(seconds=rng.uniform(20, 900))
-                b.job = (a.task_id, a.attempt, done, outcome)
+                if b.gone_at is None and b.worker_alive(now):
+                    outcome = rng.choices(["ok", "failed", "wrong"], [0.8, 0.15, 0.05])[0]
+                    b.job = (a.task_id, a.attempt,
+                             now + timedelta(seconds=rng.uniform(20, 900)), outcome)
                 st = apply_action(sp, st, a, now)
             elif isinstance(a, Destroy):
                 b = boxes[a.machine_key]
@@ -663,18 +1063,25 @@ def _simulate(seed: int) -> int:
                 else:
                     roll = rng.random()
                     verdict = "confirmed" if roll < 0.7 else "unknown" if roll < 0.85 else "failed"
-                    if verdict == "confirmed" or (verdict == "unknown" and rng.random() < 0.5):
+                    lied = failures and verdict == "confirmed" and rng.random() < 0.05
+                    took = (verdict == "confirmed" and not lied) or (
+                        verdict == "unknown" and rng.random() < 0.5)
+                    stuck = b.undeletable_until is not None and b.undeletable_until > now
+                    if took and not stuck:
                         b.gone_at = now
                 st = apply_action(sp, st, a, now, destroy_outcome=verdict)  # type: ignore[arg-type]
             elif isinstance(a, Release):
                 b = boxes[a.machine_key]
-                if rng.random() < 0.8:
+                if b.worker_alive(now) and rng.random() < 0.8:
                     b.release_at = now + timedelta(seconds=rng.uniform(5, 60))
                 st = apply_action(sp, st, a, now)
             else:
                 st = apply_action(sp, st, a, now)
+            if isinstance(a, (Rent, Extend)):  # decide itself never crosses the cap
+                c = st.committed_usd(now, billing_tail_s=tail)
+                assert c <= sp.budget_usd + 1e-9, (seed, type(a).__name__, c, sp.budget_usd)
             check(now, type(a).__name__)
-        # the loop rewrites every live machine's assignment, deadline included, each tick
+        # the loop rewrites every machine's assignment, deadline included, each tick
         for b in boxes.values():
             b.told_deadline = st.machines[b.key].deadline_at
             b.told_at = now
@@ -682,9 +1089,11 @@ def _simulate(seed: int) -> int:
         if st.stopped_reason and all(m.ended_at is not None for m in st.machines.values()):
             break
     assert prev >= T0
-    return k
+    return k, st.stopped_reason is not None
 
 
 def test_committed_invariant_holds_under_random_ticks() -> None:
-    ticks = [_simulate(seed) for seed in range(200)]
-    assert sum(ticks) > 2000  # the runs actually exercised the loop
+    runs = [_simulate(seed, failures=False) for seed in range(200)]
+    runs += [_simulate(seed, failures=True) for seed in range(200, 300)]
+    assert sum(k for k, _ in runs) > 3000  # the runs actually exercised the loop
+    assert sum(stopped for _, stopped in runs) >= 0.9 * len(runs)

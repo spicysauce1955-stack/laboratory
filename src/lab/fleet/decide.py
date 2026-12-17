@@ -8,16 +8,28 @@ the same inputs always give the same actions in the same order.
 **Money (ruling R10).** A live machine commits its ``slice_usd``, which pays for its run up to
 ``deadline_at`` *plus* Vast's billing tail (1-4.3 min measured after a rental is deleted;
 ``spec.billing_tail_s`` reserves 5). An ended machine commits what it cost, tail included. Slices
-are only ever cut from the uncommitted budget, so ``committed_usd(now) <= budget`` holds after
-every applied action. The deadline is derived from the slice at the *billed* price once the
+are only ever cut from the uncommitted budget (one running total per tick, extends before
+rents), so no Rent or Extend takes ``committed_usd(now)`` past the budget. Only evidence that
+money was already spent past a slice can: an observed overrun, or a machine taken for gone that
+is listed again -- and then the run stops. The deadline is derived from the slice at the *billed* price once the
 listing shows it (ruling R4): a box billing above its offer ends sooner instead of overspending.
 
-**Ending is observed, never assumed (Review Focus #2).** A machine is ended only when a readable
-listing no longer shows its instance. A destroy or release that has not been confirmed that way
-leaves it live: its slice stays committed and the destroy is retried every tick. Its end time is
-taken as ``min(seen gone, deadline)``, because the worker's own watchdog ends the rental at the
-deadline; a box seen alive past its deadline has its slice raised to what it has cost so far, so
-an overrun is counted rather than hidden.
+**Ending is observed, never assumed (Review Focus #2).** A machine is ended only when two
+readable listings in a row do not show its instance (one can be a partial listing), or one does
+after a destroy the API confirmed. A destroy or release that has not been confirmed that way
+leaves it live: its slice stays committed and the destroy is retried every tick. An ended
+machine whose instance is listed again is live again and is destroyed. Its end time is taken as
+``min(seen gone, deadline)``, because the worker's own watchdog ends the rental at the deadline
+-- unless it was ever seen alive past that deadline (``overran_at``): then the watchdog has failed,
+it commits what it would cost if deleted now for as long as it is not seen gone, and it ends
+where it was seen gone.
+
+**Silence (fix round 1).** A ready machine whose freshest readable heartbeat is older than the
+lease is silent: never extended or handed a task, and -- when status reads work for some machine
+this tick, so it is not a store-wide outage -- destroyed and struck. Without that its slice
+ends it. A create call whose outcome is unknown keeps its slice committed under its key until the
+loop's label sweep adopts the instance (:func:`adopt_instance`) or two listings show nothing it
+could be.
 """
 
 from __future__ import annotations
@@ -25,7 +37,7 @@ from __future__ import annotations
 import math
 import re
 from collections.abc import Mapping, Sequence, Set
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Literal
 
@@ -53,9 +65,11 @@ MIN_RUN_S = 300
 LISTING_LAG_S = 30
 # A just-created instance missing from the listing is not yet evidence that it is gone.
 NEW_RENTAL_GRACE_S = 60
-# A machine that fails this many different tasks in a row (tasks that did not fail elsewhere) is
-# the host's fault.
+# A machine that fails or loses this many different tasks in a row (failures of tasks that also
+# failed elsewhere excepted) is the host's fault.
 HOST_FAILURE_LIMIT = 2
+# Readable listings in a row without an instance before it is taken for gone (one can be partial).
+UNLISTED_READS_TO_END = 2
 
 
 # -- actions -------------------------------------------------------------------------------------
@@ -117,12 +131,15 @@ Action = Rent | Release | Destroy | Assign | Extend | StopAll
 @dataclass(frozen=True)
 class Observation:
     """What the loop read this tick. A missing key or ``None`` value means "no news" (not there
-    yet, or unreadable); ``instances_alive=None`` means the Vast listing was unreadable."""
+    yet, or unreadable); ``instances_alive=None`` means the Vast listing was unreadable.
+    ``billed_dph`` maps machine key to the ``dph_total`` the listing shows for its instance; the
+    state keeps the highest reading, so a lower one never re-prices the past."""
 
     statuses: Mapping[str, MachineStatus | None]
     results: Mapping[tuple[str, int], ResultRecord | None]
     verified: Mapping[tuple[str, int], bool]
     instances_alive: Set[int] | None
+    billed_dph: Mapping[str, float] = field(default_factory=dict)
 
 
 # -- small pure helpers --------------------------------------------------------------------------
@@ -204,18 +221,19 @@ def _failed_on(st: FleetState) -> dict[str, set[str]]:
 
 
 def _host_streak(st: FleetState, key: str, failed_on: dict[str, set[str]]) -> list[str]:
-    """The distinct tasks ``key`` failed in a row, oldest first, skipping failures of tasks that
-    also failed on another machine (those are the task's fault, not the host's)."""
+    """The distinct tasks ``key`` failed or lost in a row, oldest first. A failure of a task that
+    also failed on another machine is skipped (the task's fault, not the host's); a lost attempt
+    (lease expired, box gone) always counts -- losing tasks is what a broken host does."""
     events = sorted(
         (a.ended_at or a.started_at, tid, a.n, a.outcome)
         for tid, a in _attempts_on(st, key)
-        if a.outcome in ("ok", "failed")
+        if a.outcome in ("ok", "failed", "lost")
     )
     streak: list[str] = []
     for _, tid, _, outcome in events:
         if outcome == "ok":
             streak = []
-        elif failed_on.get(tid, set()) - {key}:
+        elif outcome == "failed" and failed_on.get(tid, set()) - {key}:
             continue
         elif tid not in streak:
             streak.append(tid)
@@ -225,6 +243,33 @@ def _host_streak(st: FleetState, key: str, failed_on: dict[str, set[str]]) -> li
 def _lose(a: Attempt, now: datetime) -> None:
     a.outcome = "lost"
     a.ended_at = a.ended_at or now
+
+
+def _end(st: FleetState, m: MachineRecord, now: datetime, reason: str) -> None:
+    """Take ``m`` for gone, as seen at ``now``. It is taken to have ended at its deadline (its
+    watchdog's doing) or at ``now`` if sooner -- but never before a listing last showed it, and
+    at ``now`` once it has been seen alive past its deadline: then nothing bounded it until it
+    was seen gone."""
+    if m.overran_at is not None:
+        end = now
+    else:
+        end = max(m.rented_at, min(now, m.deadline_at), m.last_listed_at or m.rented_at)
+    m.ended_at = end
+    m.phase = MachinePhase.ended
+    m.end_reason = m.end_reason or reason
+    for _, a in _attempts_on(st, m.key):
+        if _in_flight(a):
+            _lose(a, now)
+
+
+def _revive(m: MachineRecord, reason: str) -> None:
+    """An ended machine shown alive again: live (its commitment back) and on its way out. Any
+    earlier destroy verdict is void -- it did not end it."""
+    m.ended_at = None
+    m.phase = MachinePhase.releasing
+    m.end_reason = reason
+    m.unlisted_reads = 0
+    m.destroy_outcome = None
 
 
 # -- observation ---------------------------------------------------------------------------------
@@ -270,30 +315,54 @@ def apply_observation(
             if a.outcome == "running" and a.machine_key in condemned:
                 _lose(a, now)
 
-    # 3. machines: billed deadline, listing, overrun, status, lease
+    # 3. machines: billed price, listing (ended, revived, overrun), status, lease
+    alive = obs.instances_alive
+    known = {m.instance_id for m in st.machines.values() if m.instance_id is not None}
+    unplaced = alive is not None and bool(set(alive) - known)
     for key in sorted(st.machines):
         m = st.machines[key]
-        if m.ended_at is not None:
-            continue
-        m.deadline_at = slice_deadline(m, tail)
-        alive = obs.instances_alive
         listed = None if alive is None or m.instance_id is None else m.instance_id in alive
-        if listed is False and _secs(now, m.rented_at) >= NEW_RENTAL_GRACE_S:
-            m.ended_at = max(m.rented_at, min(now, m.deadline_at))
-            m.phase = MachinePhase.ended
-            m.end_reason = m.end_reason or "instance no longer listed"
-            for _, a in _attempts_on(st, key):
-                if _in_flight(a):
-                    _lose(a, now)
-            continue
-        if listed is True and _secs(now, m.deadline_at) > LISTING_LAG_S:
-            # Alive past its deadline: what it has cost so far (plus its tail) is committed.
-            m.slice_usd = max(m.slice_usd, m.dph * (_secs(now, m.rented_at) + tail) / 3600.0)
-            m.deadline_at = slice_deadline(m, tail)
-
+        if m.ended_at is not None:
+            if listed is not True:
+                continue
+            _revive(m, "reappeared in the listing after it was taken for gone")
+        reading = obs.billed_dph.get(key)
+        if reading is not None and reading > (m.billed_dph or 0.0):
+            m.billed_dph = reading  # the highest reading: a lower one never re-prices the past
+        m.deadline_at = slice_deadline(m, tail)
         s = obs.statuses.get(key)
         if s is not None and s.machine_key != key:
             s = None
+        if s is not None:
+            m.status_read_at = now
+            heartbeat = min(s.heartbeat_at, now)
+            if m.last_heartbeat_at is None or heartbeat > m.last_heartbeat_at:
+                m.last_heartbeat_at = heartbeat
+
+        settled = _secs(now, m.rented_at) >= NEW_RENTAL_GRACE_S
+        if listed is True:
+            m.last_listed_at = now
+            m.unlisted_reads = 0
+            if m.overran_at is None and _secs(now, m.deadline_at) > LISTING_LAG_S:
+                m.overran_at = now  # alive past its deadline: its watchdog did not end it
+        elif listed is False and settled:
+            m.unlisted_reads += 1
+            if m.unlisted_reads >= UNLISTED_READS_TO_END or m.destroy_outcome == "confirmed":
+                _end(st, m, now, f"instance no longer listed ({m.unlisted_reads} readable "
+                     "listing(s) without it)")
+                continue
+        elif m.instance_id is None:
+            # A create whose outcome is unknown: its instance can only be one this state cannot
+            # place, so a listing showing none counts against it -- and its status proves it.
+            if s is not None or unplaced:
+                m.unlisted_reads = 0
+            elif alive is not None and settled:
+                m.unlisted_reads += 1
+                if m.unlisted_reads >= UNLISTED_READS_TO_END:
+                    _end(st, m, now, "create outcome unknown and no unplaced instance in "
+                         f"{m.unlisted_reads} readable listings: never created")
+                    continue
+
         if s is not None:
             for tid, a in _attempts_on(st, key):
                 if not _in_flight(a):
@@ -417,16 +486,19 @@ def _stop_reason(
     if all(s in (TaskState.verified, TaskState.failed) for s in states):
         ok = sum(s is TaskState.verified for s in states)
         return f"all {len(states)} tasks terminal: {ok} verified, {len(states) - ok} failed"
-    # What the run will have cost if everything ends now: ended machines as recorded, live ones
-    # up to now (or their deadline, which their own watchdog enforces) plus their billing tail.
-    spent = sum(
-        m.spent_usd(now, billing_tail_s=tail)
-        if m.ended_at is not None
-        else m.dph * (max(0.0, _secs(min(now, slice_deadline(m, tail)), m.rented_at)) + tail) / 3600
-        for m in state.machines.values()
-    )
+    # One definition of spent and committed: the model's (ended machines with their billing
+    # tail, live ones up to now -- a box no listing has shown gone is taken to be billing).
+    spent = state.spent_usd(now, billing_tail_s=tail)
     if spent >= budget:
-        return f"spent ${spent:.4f} (billing tails included) reached the ${budget:.2f} budget"
+        return (
+            f"spent ${spent:.4f} (ended machines with their billing tail, live ones to now) "
+            f"reached the ${budget:.2f} budget"
+        )
+    if committed > budget + 1e-9:
+        return (
+            f"committed ${committed:.4f} exceeds the ${budget:.2f} budget (a machine outlived "
+            "its slice, or one taken for gone is listed again): stop before it grows"
+        )
     if not live and pending:
         left = budget - committed
         if left <= 0:
@@ -452,7 +524,14 @@ def decide(
     budget = spec.budget_usd
     lead = 2 * spec.tick_s  # destroy this far ahead of a deadline, so the box is gone by it
     live = [state.machines[k] for k in sorted(state.machines) if state.machines[k].ended_at is None]
+    # A rental whose create outcome is unknown has no instance id: nothing can be sent to it
+    # until the label sweep adopts it (adopt_instance), but it holds its slice and its place.
+    placed = [m for m in live if m.instance_id is not None]
     committed = state.committed_usd(now, billing_tail_s=tail)
+    # Status reads work this tick for some machine: silence is then the machine's, not the store's.
+    store_ok = any(
+        m.status_read_at is not None and _secs(now, m.status_read_at) < spec.tick_s for m in live
+    )
 
     def task_state(tid: str) -> TaskState:
         rec = state.tasks.get(tid)
@@ -469,12 +548,12 @@ def decide(
     if stopped is not None:
         actions += [
             Destroy(m.key, reason=f"run stopped ({stopped}): destroy every live machine")
-            for m in live
+            for m in placed
         ]
         return actions
 
     failed_on = _failed_on(state)
-    busy = {m.key: any(_in_flight(a) for _, a in _attempts_on(state, m.key)) for m in live}
+    busy = {m.key: any(_in_flight(a) for _, a in _attempts_on(state, m.key)) for m in placed}
     wrong = {
         a.machine_key: (t.task_id, a.n)
         for t in state.tasks.values()
@@ -485,9 +564,12 @@ def decide(
     releases: list[Release] = []
     extends: list[Extend] = []
     idle: list[MachineRecord] = []
-    for m in live:
+    for m in placed:
         k = m.key
         age = _secs(now, m.rented_at)
+        heard_at = m.last_heartbeat_at or m.ready_at
+        quiet = _secs(now, heard_at) if heard_at is not None else 0.0
+        silent = m.ready_at is not None and quiet > spec.lease_s
         if k in wrong:
             tid, n = wrong[k]
             destroys.append(Destroy(
@@ -518,13 +600,23 @@ def decide(
                 strike=True,
             ))
             continue
+        if silent and store_ok:
+            destroys.append(Destroy(
+                k,
+                reason=(
+                    f"{k} is silent: no fresh heartbeat for {quiet:.0f}s (> the {spec.lease_s}s "
+                    "lease) while other status reads work -- its worker is dead or stuck"
+                ),
+                strike=m.destroy_outcome is None,
+            ))
+            continue
         if m.consecutive_task_failures >= HOST_FAILURE_LIMIT:
             streak = _host_streak(state, k, failed_on)
             releases.append(Release(
                 k,
                 reason=(
-                    f"{k} failed {len(streak)} different tasks in a row ({', '.join(streak)}) "
-                    "that did not fail elsewhere: the host's fault"
+                    f"{k} failed or lost {len(streak)} different tasks in a row "
+                    f"({', '.join(streak)}) that did not fail elsewhere: the host's fault"
                 ),
                 strike=True,
             ))
@@ -532,11 +624,15 @@ def decide(
         deadline = slice_deadline(m, tail)
         remaining = _secs(deadline, now)
         # A box that was ready and went back to booting (its worker restarted) is never a dead
-        # launch; not extending it is what bounds a restart loop.
-        stalled = m.ready_at is not None and m.phase is MachinePhase.booting
+        # launch; not extending it is what bounds a restart loop. A silent one while no status
+        # is readable anywhere (a store outage, or its worker is dead) is neither destroyed for
+        # it nor fed: its slice ends it.
+        rebooting = m.ready_at is not None and m.phase is MachinePhase.booting
+        stalled = rebooting or silent
         why = (
             "no work is left for it" if not (busy[k] or pending)
-            else "its worker went back to booting after being ready" if stalled
+            else "its worker went back to booting after being ready" if rebooting
+            else f"no heartbeat for {quiet:.0f}s and no machine's status is readable" if silent
             else f"the budget cannot extend it (${budget - committed:.4f} uncommitted)"
         )
         if (busy[k] or pending) and not stalled and remaining < spec.slice_s / 2:
@@ -563,7 +659,7 @@ def decide(
                 ),
             ))
             continue
-        if m.phase is MachinePhase.idle and not busy[k]:
+        if m.phase is MachinePhase.idle and not busy[k] and not stalled:
             idle.append(m)
 
     # Hand out: each idle machine takes the first pending task (spec order) that has not already
@@ -617,14 +713,19 @@ def apply_action(
     now: datetime,
     *,
     instance_id: int | None = None,
+    rent_unknown: bool = False,
     destroy_outcome: Literal["confirmed", "failed", "unknown"] | None = None,
 ) -> FleetState:
     """Record that the loop carried out ``action`` at ``now``.
 
     ``Rent``: the machine takes key ``m<NN>`` from ``next_machine_index`` (the suffix of its
-    label), which advances either way; ``instance_id=None`` means Vast created no instance and
-    nothing is recorded. ``Destroy``: ``destroy_outcome`` is the API's verdict (missing reads as
-    ``unknown``); the machine is *not* ended by it, only by a later listing without it.
+    label), which advances either way. With ``instance_id`` it is a booting machine. Without
+    one, ``rent_unknown=True`` means the create call's outcome is unknown (timed out, raised, an
+    unreadable reply): an instance may exist and bill, so the machine is recorded with no id,
+    its slice committed and its deadline at the offer price, until :func:`adopt_instance` or two
+    listings resolve it. Without either, Vast definitively created nothing and nothing is
+    recorded. ``Destroy``: ``destroy_outcome`` is the API's verdict (missing reads as
+    ``unknown``); the machine is *not* ended by it, only by later listings without it.
     """
     tail = spec.billing_tail_s
     if isinstance(action, StopAll):
@@ -632,7 +733,7 @@ def apply_action(
     if isinstance(action, Rent):
         index = state.next_machine_index
         st = state.model_copy(update={"next_machine_index": index + 1})
-        if instance_id is None:
+        if instance_id is None and not rent_unknown:
             return st
         key = f"m{index:02d}"
         if key in st.machines:
@@ -643,7 +744,8 @@ def apply_action(
             gpu_name=o.gpu_name, offer_dph=o.dph_total, rented_at=now,
             slice_usd=action.slice_usd,
             deadline_at=_deadline(now, action.slice_usd, o.dph_total, tail),
-            phase=MachinePhase.booting,
+            phase=MachinePhase.booting if instance_id is not None else MachinePhase.requested,
+            end_reason=None if instance_id is not None else "create outcome unknown",
         )
         return st.model_copy(update={"machines": {**st.machines, key: m}})
 
@@ -681,3 +783,34 @@ def apply_action(
             "destroy_outcome": destroy_outcome or "unknown",
         })
     return state.model_copy(update={"machines": {**state.machines, m.key: m}})
+
+
+def adopt_instance(
+    spec: FleetSpec, state: FleetState, machine_key: str, instance_id: int, now: datetime
+) -> FleetState:
+    """The loop's label sweep found ``instance_id`` carrying ``machine_key``'s label: the
+    instance an unknown-outcome create (``apply_action(..., rent_unknown=True)``) made.
+
+    A machine still waiting is given its id and boots on as usual. One already released (two
+    listings showed nothing it could be) is live again, with its slice committed again, and is
+    destroyed: the money it held was freed and may be spent, so it is not put to work. Adopting
+    the id a machine already has changes nothing; any other id on a machine that has one is
+    refused -- two instances under one label is the sweep's finding to report, not to merge.
+    """
+    m = state.machines[machine_key]
+    if m.instance_id == instance_id:
+        return state
+    if m.instance_id is not None:
+        raise ValueError(
+            f"{machine_key} already has instance {m.instance_id}; refusing to adopt {instance_id}"
+        )
+    if any(o.instance_id == instance_id for o in state.machines.values()):
+        raise ValueError(f"instance {instance_id} already belongs to another machine")
+    m = m.model_copy(update={"instance_id": instance_id, "unlisted_reads": 0})
+    if m.ended_at is not None:
+        _revive(m, "adopted after its unknown create was taken for never made")
+    else:
+        m.phase = MachinePhase.booting if m.phase is MachinePhase.requested else m.phase
+        m.end_reason = None if m.end_reason == "create outcome unknown" else m.end_reason
+    m.deadline_at = slice_deadline(m, spec.billing_tail_s)
+    return state.model_copy(update={"machines": {**state.machines, machine_key: m}})

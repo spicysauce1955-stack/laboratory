@@ -91,11 +91,17 @@ class MachineRecord(BaseModel):
     consecutive_task_failures: int = 0
     cycles_verified: float = 0.0
     destroy_outcome: Literal["confirmed", "failed", "unknown"] | None = None
+    # Evidence lab.fleet.decide keeps between ticks (all observation times, never wall clock):
+    last_heartbeat_at: AwareDatetime | None = None  # freshest heartbeat any readable status gave
+    status_read_at: AwareDatetime | None = None  # last tick its status object was readable
+    last_listed_at: AwareDatetime | None = None  # last readable listing that showed the instance
+    unlisted_reads: int = 0  # consecutive readable listings without it (it ends at 2)
+    overran_at: AwareDatetime | None = None  # first seen alive past its deadline: watchdog failed
 
     @property
     def dph(self) -> float:
-        """The hourly price money is counted at: the billed price once known, else the offer's.
-        A billed reading of 0 is a misread, never a free machine."""
+        """The hourly price money is counted at: the highest billed price seen once known, else
+        the offer's. A billed reading of 0 is a misread, never a free machine."""
         billed = self.billed_dph
         return billed if billed is not None and billed > 0 else self.offer_dph
 
@@ -111,9 +117,15 @@ class MachineRecord(BaseModel):
 
     def committed_usd(self, now: AwareDatetime, *, billing_tail_s: float) -> float:
         """What this rental holds of the budget: an ended one what it cost (tail included), a
-        live one its slice, which pays for its run to ``deadline_at`` plus the tail."""
+        live one its slice, which pays for its run to ``deadline_at`` plus the tail. A live one
+        seen alive past its deadline (``overran_at``) has shown its own watchdog failed, so it
+        commits at least what it would cost if it were deleted now: that grows until a listing
+        shows it gone, unreadable listings included."""
         if self.ended_at is not None:
             return self.spent_usd(now, billing_tail_s=billing_tail_s)
+        if self.overran_at is not None:
+            so_far = self.dph * ((now - self.rented_at).total_seconds() + billing_tail_s) / 3600.0
+            return max(self.slice_usd, so_far)
         return self.slice_usd
 
 
@@ -206,7 +218,9 @@ class FleetState(BaseModel):
 
     def committed_usd(self, now: AwareDatetime, *, billing_tail_s: float) -> float:
         """Spent of ended machines (billing tail included) + the slice of live ones (an ended
-        slice is never counted). ``lab.fleet.decide`` keeps this <= the budget (R10)."""
+        slice is never counted). ``lab.fleet.decide`` never rents or extends past the budget
+        (R10); only evidence it already spent past a slice (an observed overrun, or a machine
+        taken for gone listed again) can take this over, and the run then stops."""
         return sum(
             m.committed_usd(now, billing_tail_s=billing_tail_s) for m in self.machines.values()
         )
