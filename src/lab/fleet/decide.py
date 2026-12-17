@@ -33,11 +33,15 @@ restarted, one slow tick: anything beyond ``LOOP_GAP_ALLOWANCE_TICKS`` between t
 observations) never counts as silence or against a lease; those clocks move forward by it
 instead. Deadlines and slices are never moved by a gap.
 
-**Booting.** A machine that has never sent a ready status is never extended: its first slice
-bounds a dead launch. Its boot clock counts a loop gap in full until it is
-``BOOT_GAP_GRACE_TICKS`` ticks short of the boot allowance and the rest as silence does: after a
-gap the loop still gets a couple of reads (a failed first read survives), and a gap postpones a
-dead launch by a few ticks at most, never hands the allowance back.
+**Booting.** A machine that has never sent a ready status lives at most to the end of its boot
+window: ``boot_allowance_s`` plus the destroy lead, wall time from its rental, which no loop gap
+moves. Its first slice covers the window when the budget allows, and it is extended only up to
+the window's end (a slice the budget cut short, or a billed price above the offer), so a box that
+boots slowly is not cut off before its allowance and a dead launch costs no more than the window.
+At its allowance in wall time, one whose slice ends inside the window is a dead launch. Its boot
+clock counts a loop gap in full until it is ``BOOT_GAP_GRACE_TICKS`` ticks short of the
+allowance and the rest as silence does: inside a first slice longer than the window, the loop
+still gets a couple of reads after a gap (a failed first read survives).
 
 **Unknown creates.** A create call whose outcome is unknown keeps its slice committed under its
 key until the loop's label sweep adopts the instance (:func:`adopt_instance`), two listings show
@@ -91,8 +95,13 @@ UNLISTED_READS_TO_END = 2
 # one slow tick): it is never counted as a machine's silence or an attempt's lease (boot time:
 # see BOOT_GAP_GRACE_TICKS). Not a reset -- a loop slow on every tick still counts this much.
 LOOP_GAP_ALLOWANCE_TICKS = 2
+# A box is destroyed this many ticks ahead of its deadline, so it is gone by it. A box not yet
+# ready may live to its boot allowance plus this lead (its boot window) and no longer.
+DESTROY_LEAD_TICKS = 2
 # After a loop gap a box not yet ready is left at least this many ticks of reads before its boot
-# allowance runs out (one failed first read after the gap, and one to spare) -- never more.
+# allowance runs out (one failed first read after the gap, and one to spare) -- never more. At
+# most DESTROY_LEAD_TICKS: a box held this short of its allowance whose slice then runs out is
+# still struck as a dead launch.
 BOOT_GAP_GRACE_TICKS = 2
 
 
@@ -198,14 +207,28 @@ def slice_deadline(m: MachineRecord, billing_tail_s: float) -> datetime:
     return _deadline(m.rented_at, m.slice_usd, m.dph, billing_tail_s)
 
 
+def _lead_s(spec: FleetSpec) -> int:
+    """Destroy this far ahead of a deadline, so the box is gone by it."""
+    return DESTROY_LEAD_TICKS * spec.tick_s
+
+
+def _boot_window_s(spec: FleetSpec) -> int:
+    """How long after its rental a box not yet ready may live: its boot allowance, plus the lead
+    a dead-launch destroy needs to land by then."""
+    return spec.boot_allowance_s + _lead_s(spec)
+
+
 def _min_slice_usd(dph: float, spec: FleetSpec) -> float:
     return dph * (spec.billing_tail_s + min(MIN_RUN_S, spec.slice_s)) / 3600.0
 
 
 def rent_slice_usd(dph: float, spec: FleetSpec, uncommitted: float) -> float | None:
-    """A new rental's slice: ``slice_s`` of run plus the billing tail at ``dph``, capped by the
-    uncommitted budget; ``None`` when that cannot pay for the tail plus a minimum useful run."""
-    want = dph * (spec.slice_s + spec.billing_tail_s) / 3600.0
+    """A new rental's slice: ``slice_s`` of run -- or its boot window, if longer, so a box that
+    boots slowly is not cut off before its allowance -- plus the billing tail at ``dph``, capped
+    by the uncommitted budget (a box not yet ready is topped up to its window later, as the budget
+    allows); ``None`` when that cannot pay for the tail plus a minimum useful run."""
+    run_s = max(spec.slice_s, _boot_window_s(spec))
+    want = dph * (run_s + spec.billing_tail_s) / 3600.0
     got = min(want, uncommitted)
     return got if got >= _min_slice_usd(dph, spec) else None
 
@@ -593,7 +616,7 @@ def decide(
     is rented, but nothing that ends a machine is held back."""
     tail = spec.billing_tail_s
     budget = spec.budget_usd
-    lead = 2 * spec.tick_s  # destroy this far ahead of a deadline, so the box is gone by it
+    lead = _lead_s(spec)  # destroy this far ahead of a deadline, so the box is gone by it
     live = [state.machines[k] for k in sorted(state.machines) if state.machines[k].ended_at is None]
     # A rental whose create outcome is unknown has no instance id: nothing can be sent to it
     # until the label sweep adopts it (adopt_instance), but it holds its slice and its place.
@@ -662,12 +685,20 @@ def decide(
             continue
         booted_for = age - m.loop_gap_s  # a loop gap postpones this by a few ticks at most
         never_ready = m.ready_at is None
-        if never_ready and booted_for >= spec.boot_allowance_s:
+        deadline = slice_deadline(m, tail)
+        # A box not yet ready lives at most to the end of its boot window, wall time from its
+        # rental (no loop gap moves it). At its allowance, one whose slice ends inside the window
+        # cannot wait for another tick -- on a slow loop the next comes after the window -- so it
+        # is judged now.
+        boot_limit = m.rented_at + timedelta(seconds=_boot_window_s(spec))
+        closing = age >= spec.boot_allowance_s and deadline <= boot_limit
+        if never_ready and (booted_for >= spec.boot_allowance_s or closing):
             destroys.append(Destroy(
                 k,
                 reason=(
                     f"dead launch: {k} sent no ready status within the {spec.boot_allowance_s}s "
-                    f"boot allowance ({booted_for:.0f}s of loop ticks since rental)"
+                    f"boot allowance ({age:.0f}s since rental, {booted_for:.0f}s on its boot "
+                    "clock)"
                 ),
                 strike=True,
             ))
@@ -694,20 +725,20 @@ def decide(
                 strike=True,
             ))
             continue
-        deadline = slice_deadline(m, tail)
         remaining = _secs(deadline, now)
         # A box that was ready and went back to booting (its worker restarted) is never a dead
         # launch; not extending it is what bounds a restart loop. A silent one while no status
         # is readable anywhere (a store outage, or its worker is dead) is neither destroyed for
-        # it nor fed: its slice ends it. Nor is one never ready: its first slice bounds a dead
-        # launch, whatever the loop's gaps did to its boot clock.
+        # it nor fed: its slice ends it. One never ready is extended only to its boot window's end.
         rebooting = m.ready_at is not None and m.phase is MachinePhase.booting
-        stalled = rebooting or silent or never_ready
+        stalled = rebooting or silent
         why = (
             "no work is left for it" if not (busy[k] or pending)
             else (
                 f"it has sent no ready status ({booted_for:.0f}s of its "
-                f"{spec.boot_allowance_s}s boot allowance) and only a ready box is extended"
+                f"{spec.boot_allowance_s}s boot allowance) and is extended only to the end of its "
+                f"boot window, {_boot_window_s(spec)}s after rental, as the budget allows "
+                f"(${budget - committed:.4f} uncommitted)"
             ) if never_ready
             else "its worker went back to booting after being ready" if rebooting
             else f"no new heartbeat for {quiet:.0f}s and no machine's status is readable"
@@ -715,7 +746,13 @@ def decide(
             else f"the budget cannot extend it (${budget - committed:.4f} uncommitted)"
         )
         if (busy[k] or pending) and not stalled and remaining < spec.slice_s / 2:
-            add = min(m.dph * spec.slice_s / 3600.0, budget - committed)
+            if never_ready:
+                # Straight to its boot window's end and never past it: the slice whose deadline
+                # is that end, at the price it bills (computed whole, so rounding can't overshoot).
+                window_usd = m.dph * (_boot_window_s(spec) + tail) / 3600.0
+                add = min(max(0.0, window_usd - m.slice_usd), budget - committed)
+            else:
+                add = min(m.dph * spec.slice_s / 3600.0, budget - committed)
             extended = _deadline(m.rented_at, m.slice_usd + add, m.dph, tail)
             if add >= m.dph * spec.tick_s / 3600.0 and _secs(extended, now) < lead:
                 # Even the most the budget allows leaves it past due or inside the destroy lead (a
@@ -737,12 +774,14 @@ def decide(
                         f"{k} has {remaining:.0f}s of slice left (< {spec.slice_s / 2:.0f}s) and "
                         f"work to do: +${add:.4f} = {add / m.dph * 3600:.0f}s at "
                         f"${m.dph:.3f}/h; committed ${committed:.4f} of ${budget:.2f}"
+                        + (" (not ready yet: to the end of its boot window at most)"
+                           if never_ready else "")
                     ),
                 ))
                 remaining = _secs(deadline, now)
         if remaining < lead:
-            # Never ready by a destroy lead short of its boot allowance: a dead launch (with the
-            # default 1200 s slice and allowance, this is how one ends).
+            # Never ready by a destroy lead short of its boot allowance (its window could not be
+            # covered in full): a dead launch. Held that short after a gap, it is struck too.
             dead = never_ready and booted_for + lead >= spec.boot_allowance_s
             destroys.append(Destroy(
                 k,
