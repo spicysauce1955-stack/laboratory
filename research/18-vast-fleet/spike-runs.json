@@ -1,0 +1,1285 @@
+{
+ "note": "Measurements from scripts/fleet_spike.py (2026-12-17). Times are seconds after the rental's Vast start_date unless named t_*. Box times use the box clock. Secrets, pre-signed URLs and other projects' rental details are not included.",
+ "runs": [
+  {
+   "job_id": "20261217-143914-6d5fb6",
+   "label": "lab-laboratory-20261217-143914-6d5fb6-m01",
+   "image": "vastai/base-image:cuda-12.8.1-auto",
+   "end_method": "api",
+   "runtype": "ssh",
+   "disk_gb": 40,
+   "instance_id": 66434015,
+   "offer": {
+    "id": 64073395,
+    "ask_contract_id": 64073395,
+    "machine_id": 42769,
+    "host_id": 159006,
+    "gpu_name": "GTX 1080",
+    "dph_total": 0.051111111111111114,
+    "dph_base": 0.04,
+    "storage_cost": 0.19999999999999998,
+    "reliability": 0.9944382,
+    "reliability2": 0.9944382,
+    "cuda_max_good": 13.0,
+    "driver_version": "580.196.07",
+    "inet_down": 372.9,
+    "inet_down_cost": 0.00390625,
+    "inet_up_cost": 0.00390625,
+    "geolocation": "South Korea, KR",
+    "disk_space": 381.25,
+    "compute_cap": 610,
+    "min_bid": 0.03333333333333333,
+    "verification": "verified",
+    "hosting_type": 0,
+    "static_ip": true,
+    "cpu_cores_effective": 6.0,
+    "cpu_ram": 8009
+   },
+   "create_http_s": 0.85,
+   "create_response_keys": [
+    "instance_api_key",
+    "new_contract",
+    "success"
+   ],
+   "probe_error": {
+    "raised": {
+     "type": "HTTPError",
+     "error": "400 Client Error: Bad Request for url: https://console.vast.ai/api/v0/asks/1/?<query-redacted>",
+     "status_code": 400,
+     "body": "{\"success\":false,\"error\":\"invalid_args\",\"msg\":\"error 404/3603: no_such_ask  Instance type by id 1 is not available.\",\"ask_id\":1}"
+    },
+    "s": 0.6723294258117676
+   },
+   "polls": [
+    {
+     "at": 0.5,
+     "actual_status": null,
+     "cur_state": "running",
+     "intended_status": "running",
+     "status_msg": null,
+     "dph_total": 0.05111111111111111,
+     "uptime_mins": null,
+     "inet_down_billed": null,
+     "inet_up_billed": null
+    },
+    {
+     "at": 16.5,
+     "actual_status": "loading",
+     "cur_state": "running",
+     "intended_status": "running",
+     "status_msg": null,
+     "dph_total": 0.05111111111111111,
+     "uptime_mins": null,
+     "inet_down_billed": null,
+     "inet_up_billed": null
+    },
+    {
+     "at": 33.4,
+     "actual_status": "running",
+     "cur_state": "running",
+     "intended_status": "running",
+     "status_msg": "success, running vastai/base-image_cuda-12.8.1-auto/ssh",
+     "dph_total": 0.05111111111111111,
+     "uptime_mins": null,
+     "inet_down_billed": null,
+     "inet_up_billed": null
+    },
+    {
+     "at": 55.2,
+     "actual_status": "running",
+     "cur_state": "running",
+     "intended_status": "running",
+     "status_msg": "success, running vastai/base-image_cuda-12.8.1-auto/ssh",
+     "dph_total": 0.05111111111111111,
+     "uptime_mins": null,
+     "inet_down_billed": null,
+     "inet_up_billed": null
+    },
+    {
+     "at": 72.0,
+     "actual_status": "running",
+     "cur_state": "running",
+     "intended_status": "running",
+     "status_msg": "success, running vastai/base-image_cuda-12.8.1-auto/ssh",
+     "dph_total": 0.05111111111111111,
+     "uptime_mins": null,
+     "inet_down_billed": 15667.2,
+     "inet_up_billed": 205.0
+    },
+    {
+     "at": 88.9,
+     "actual_status": "running",
+     "cur_state": "running",
+     "intended_status": "running",
+     "status_msg": "success, running vastai/base-image_cuda-12.8.1-auto/ssh",
+     "dph_total": 0.05111111111111111,
+     "uptime_mins": null,
+     "inet_down_billed": 15667.2,
+     "inet_up_billed": 205.0
+    },
+    {
+     "at": 105.6,
+     "actual_status": "running",
+     "cur_state": "running",
+     "intended_status": "running",
+     "status_msg": "success, running vastai/base-image_cuda-12.8.1-auto/ssh",
+     "dph_total": 0.05111111111111111,
+     "uptime_mins": null,
+     "inet_down_billed": 16281.6,
+     "inet_up_billed": 239.0
+    },
+    {
+     "at": 123.5,
+     "listed": false
+    }
+   ],
+   "v1_first_poll": {
+    "response_keys": [
+     "instances",
+     "instances_found",
+     "label_counts",
+     "next_token",
+     "success",
+     "total_instances"
+    ],
+    "total_instances": 1,
+    "rows": [
+     {
+      "id": 66434015,
+      "label": "lab-laboratory-20261217-143914-6d5fb6-m01",
+      "actual_status": null,
+      "cur_state": "running",
+      "intended_status": "running",
+      "status_msg": null,
+      "dph_total": 0.05111111111111111,
+      "start_date": 1797518363.8318195,
+      "machine_id": 42769,
+      "image_uuid": "vastai/base-image:cuda-12.8.1-auto"
+     }
+    ]
+   },
+   "r2_reports": {
+    "status-py.json": {
+     "laptop_seen": 42.0,
+     "r2_last_modified": 41.1,
+     "body": {
+      "event": "python_put"
+     }
+    },
+    "status-boot.json": {
+     "laptop_seen": 47.7,
+     "r2_last_modified": 43.7,
+     "body": {
+      "event": "boot",
+      "job": "20261217-143914-6d5fb6",
+      "mode": "api",
+      "t0_stage1": 36.1,
+      "t_bootstrap_start": 36.1,
+      "t_bootstrap_end": 36.1,
+      "bootstrap_rc": "skip",
+      "tools_before": " curl wget python3 nvcc nvidia-smi apt-get",
+      "installed": "",
+      "t_stage2": 37.6,
+      "env_names": "B0 B1 BR CONTAINER_API_KEY CONTAINER_ID CONTAINER_LABEL CONTAINER_RUNTIME CUDA_VERSION DATA_DIRECTORY DEBIAN_FRONTEND GPU_COUNT HAD HOME HOSTNAME IMAGE_TYPE JUPYTER_TOKEN LAB_SPIKE_JOB LC_CTYPE LD_LIBRARY_PATH LIBRARY_PATH NCCL_VERSION NEED NVARCH NVIDIA_CTK_LIBCUDA_DIR NVIDIA_DRIVER_CAPABILITIES NVIDIA_PRODUCT_NAME NVIDIA_REQUIRE_CUDA NVIDIA_VISIBLE_DEVICES NV_CUDA_CUDART_DEV_VERSION NV_CUDA_CUDART_VERSION NV_CUDA_LIB_VERSION NV_CUDA_NSIGHT_COMPUTE_DEV_PACKAGE NV_CUDA_NSIGHT_COMPUTE_VERSION NV_CUDNN_PACKAGE NV_CUDNN_PACKAGE_DEV NV_CUDNN_PACKAGE_NAME NV_CUDNN_VERSION NV_GPU NV_LIBCUBLAS_DEV_PACKAGE NV_LIBCUBLAS_DEV_PACKAGE_NAME NV_LIBCUBLAS_DEV_VERSION NV_LIBCUBLAS_PACKAGE NV_LIBCUBLAS_PACKAGE_NAME NV_LIBCUBLAS_VERSION NV_LIBCUSPARSE_DEV_VERSION NV_LIBCUSPARSE_VERSION NV_LIBNCCL_DEV_PACKAGE NV_LIBNCCL_DEV_PACKAGE_NAME NV_LIBNCCL_DEV_PACKAGE_VERSION NV_LIBNCCL_PACKAGE NV_LIBNCCL_PACKAGE_NAME NV_LIBNCCL_PACKAGE_VERSION NV_LIBNPP_DEV_PACKAGE NV_LIBNPP_DEV_VERSION NV_LIBNPP_PACKAGE NV_LIBNPP_VERSION NV_NVML_DEV_VERSION NV_NVPROF_DEV_PACKAGE NV_NVPROF_VERSION NV_NVTX_VERSION OLDPWD OPEN_BUTTON_TOKEN PATH PIP_BREAK_SYSTEM_PACKAGES PUBLIC_IPADDR PWD PYTHONUNBUFFERED PYTHON_VERSION SHLVL SSH_PUBLIC_KEY T0 TCLLIBPATH UV_CACHE_DIR UV_LINK_MODE UV_NO_CACHE UV_PYTHON_BIN_DIR UV_PYTHON_INSTALL_DIR VAST_CONTAINERLABEL VAST_CONTAINER_USER VAST_DEVICE_IDXS WORKSPACE _ ",
+      "pid1_env_names": "CONTAINER_API_KEY CONTAINER_ID CONTAINER_LABEL CONTAINER_RUNTIME CUDA_VERSION DATA_DIRECTORY DEBIAN_FRONTEND GPU_COUNT HOME HOSTNAME IMAGE_TYPE JUPYTER_TOKEN LAB_SPIKE_JOB LD_LIBRARY_PATH LIBRARY_PATH NCCL_VERSION NVARCH NVIDIA_CTK_LIBCUDA_DIR NVIDIA_DRIVER_CAPABILITIES NVIDIA_PRODUCT_NAME NVIDIA_REQUIRE_CUDA NVIDIA_VISIBLE_DEVICES NV_CUDA_CUDART_DEV_VERSION NV_CUDA_CUDART_VERSION NV_CUDA_LIB_VERSION NV_CUDA_NSIGHT_COMPUTE_DEV_PACKAGE NV_CUDA_NSIGHT_COMPUTE_VERSION NV_CUDNN_PACKAGE NV_CUDNN_PACKAGE_DEV NV_CUDNN_PACKAGE_NAME NV_CUDNN_VERSION NV_GPU NV_LIBCUBLAS_DEV_PACKAGE NV_LIBCUBLAS_DEV_PACKAGE_NAME NV_LIBCUBLAS_DEV_VERSION NV_LIBCUBLAS_PACKAGE NV_LIBCUBLAS_PACKAGE_NAME NV_LIBCUBLAS_VERSION NV_LIBCUSPARSE_DEV_VERSION NV_LIBCUSPARSE_VERSION NV_LIBNCCL_DEV_PACKAGE NV_LIBNCCL_DEV_PACKAGE_NAME NV_LIBNCCL_DEV_PACKAGE_VERSION NV_LIBNCCL_PACKAGE NV_LIBNCCL_PACKAGE_NAME NV_LIBNCCL_PACKAGE_VERSION NV_LIBNPP_DEV_PACKAGE NV_LIBNPP_DEV_VERSION NV_LIBNPP_PACKAGE NV_LIBNPP_VERSION NV_NVML_DEV_VERSION NV_NVPROF_DEV_PACKAGE NV_NVPROF_VERSION NV_NVTX_VERSION OPEN_BUTTON_TOKEN PATH PIP_BREAK_SYSTEM_PACKAGES PUBLIC_IPADDR PWD PYTHONUNBUFFERED PYTHON_VERSION SHLVL SSH_PUBLIC_KEY TCLLIBPATH UV_CACHE_DIR UV_LINK_MODE UV_NO_CACHE UV_PYTHON_BIN_DIR UV_PYTHON_INSTALL_DIR VAST_CONTAINERLABEL VAST_CONTAINER_USER VAST_DEVICE_IDXS WORKSPACE _ ",
+      "etc_environment_has_container_api_key": "…REDACTED…",
+      "has_container_id": 1,
+      "has_container_api_key": "…REDACTED…",
+      "lab_env_ok": 1,
+      "pid1_cmdline": "bash /.launch ",
+      "uid": "0",
+      "cap_eff": "00000000a80405fb ",
+      "cores": "24",
+      "mem_kb": "32807532",
+      "gpu": "NVIDIA GeForce GTX 1080, 580.196.07, 8192 MiB ",
+      "nvcc": "Build cuda_12.8.r12.8/compiler.35583870_0 ",
+      "nvrtc": "/usr/local/cuda/lib64/libnvrtc.so ",
+      "python": "Python 3.12.3 /usr/bin/python3 ",
+      "os": "Ubuntu 24.04.5 LTS ",
+      "curl_get": "200 0.831628",
+      "curl_get_sha_ok": 1,
+      "python_test": "get=200 sha_ok=1 put=200 s=3.10 v=3.12 ",
+      "onstart_shell": "/root/lab-spike-stage2.sh",
+      "t_put": 41.8
+     }
+    },
+    "status-intent.json": {
+     "laptop_seen": 111.6,
+     "r2_last_modified": 106.8,
+     "body": {
+      "event": "end_intent",
+      "method": "api_delete",
+      "t": 104.4,
+      "boot_put": "200"
+     }
+    },
+    "status-delete.json": {
+     "laptop_seen": 117.2,
+     "r2_last_modified": 115.3,
+     "body": {
+      "event": "delete_result",
+      "code": "200",
+      "body": "{success: true} ",
+      "t0": 112.1,
+      "t1": 113.2
+     }
+    },
+    "status-scope.json": {
+     "laptop_seen": 117.2,
+     "r2_last_modified": 111.4,
+     "body": {
+      "event": "scope",
+      "t": 109.4,
+      "get_self": "200",
+      "list_v1": "401 NoneType - "
+     }
+    }
+   },
+   "container_logs": {
+    "lines": 117,
+    "lab_spike_lines": [
+     "lab-spike stage1 start t=1797518399.899363108",
+     "lab-spike stage1 had=[ curl wget python3 nvcc nvidia-smi apt-get] installed=[] rc=skip",
+     "lab-spike stage2 start",
+     "lab-spike boot reported put=200"
+    ]
+   },
+   "end": "vanished",
+   "gone_observed_at": 123.5,
+   "destroy": [
+    {
+     "id": 66434015,
+     "attempt": 1,
+     "t": 124.4,
+     "s": 2.685244083404541,
+     "raised": {
+      "type": "HTTPError",
+      "error": "404 Client Error: Not Found for url: https://console.vast.ai/api/v0/instances/66434015/?<query-redacted>",
+      "status_code": 404,
+      "body": "{\"success\": false, \"error\": \"no_such_instance\", \"msg\": \"Instance 66434015 not found.\"}"
+     }
+    }
+   ],
+   "verify": [
+    {
+     "at": 132.8,
+     "listed": [],
+     "v1_rows": 0
+    }
+   ],
+   "others_check": {
+    "break_hashes_before": 4,
+    "break_hashes_after": 4,
+    "break_hashes_missing_after": [],
+    "break_hashes_relabelled": [],
+    "break_hashes_status_after": {
+     "66245048": "running",
+     "66245156": "running",
+     "66245271": "running",
+     "66245402": "running"
+    }
+   },
+   "r2_cleanup": {
+    "deleted": 7,
+    "left": 0
+   },
+   "vast_calls": 18
+  },
+  {
+   "job_id": "20261217-144227-b845a6",
+   "label": "lab-laboratory-20261217-144227-b845a6-m01",
+   "image": "nvidia/cuda:12.8.1-devel-ubuntu22.04",
+   "end_method": "poweroff",
+   "runtype": "ssh",
+   "disk_gb": 40,
+   "instance_id": 66434507,
+   "offer": {
+    "id": 64073397,
+    "ask_contract_id": 64073397,
+    "machine_id": 42769,
+    "host_id": 159006,
+    "gpu_name": "GTX 1080",
+    "dph_total": 0.051111111111111114,
+    "dph_base": 0.04,
+    "storage_cost": 0.19999999999999998,
+    "reliability": 0.9944382,
+    "reliability2": 0.9944382,
+    "cuda_max_good": 13.0,
+    "driver_version": "580.196.07",
+    "inet_down": 372.9,
+    "inet_down_cost": 0.00390625,
+    "inet_up_cost": 0.00390625,
+    "geolocation": "South Korea, KR",
+    "disk_space": 381.25,
+    "compute_cap": 610,
+    "min_bid": 0.03333333333333333,
+    "verification": "verified",
+    "hosting_type": 0,
+    "static_ip": true,
+    "cpu_cores_effective": 6.0,
+    "cpu_ram": 8009
+   },
+   "create_http_s": 0.92,
+   "create_response_keys": [
+    "instance_api_key",
+    "new_contract",
+    "success"
+   ],
+   "probe_error": null,
+   "polls": [
+    {
+     "at": 0.7,
+     "actual_status": null,
+     "cur_state": "running",
+     "intended_status": "running",
+     "status_msg": null,
+     "dph_total": 0.05111111111111111,
+     "uptime_mins": null,
+     "inet_down_billed": null,
+     "inet_up_billed": null
+    },
+    {
+     "at": 18.4,
+     "actual_status": null,
+     "cur_state": "running",
+     "intended_status": "running",
+     "status_msg": null,
+     "dph_total": 0.05111111111111111,
+     "uptime_mins": null,
+     "inet_down_billed": null,
+     "inet_up_billed": null
+    },
+    {
+     "at": 34.1,
+     "actual_status": "running",
+     "cur_state": "running",
+     "intended_status": "running",
+     "status_msg": "success, running nvidia/cuda_12.8.1-devel-ubuntu22.04/ssh",
+     "dph_total": 0.05111111111111111,
+     "uptime_mins": null,
+     "inet_down_billed": null,
+     "inet_up_billed": null
+    },
+    {
+     "at": 55.1,
+     "actual_status": "running",
+     "cur_state": "running",
+     "intended_status": "running",
+     "status_msg": "success, running nvidia/cuda_12.8.1-devel-ubuntu22.04/ssh",
+     "dph_total": 0.05111111111111111,
+     "uptime_mins": null,
+     "inet_down_billed": null,
+     "inet_up_billed": null
+    },
+    {
+     "at": 71.0,
+     "actual_status": "running",
+     "cur_state": "running",
+     "intended_status": "running",
+     "status_msg": "success, running nvidia/cuda_12.8.1-devel-ubuntu22.04/ssh",
+     "dph_total": 0.05111111111111111,
+     "uptime_mins": null,
+     "inet_down_billed": 16998.4,
+     "inet_up_billed": 186.0
+    },
+    {
+     "at": 88.0,
+     "actual_status": "running",
+     "cur_state": "running",
+     "intended_status": "running",
+     "status_msg": "success, running nvidia/cuda_12.8.1-devel-ubuntu22.04/ssh",
+     "dph_total": 0.05111111111111111,
+     "uptime_mins": null,
+     "inet_down_billed": 16998.4,
+     "inet_up_billed": 186.0
+    },
+    {
+     "at": 104.8,
+     "actual_status": "running",
+     "cur_state": "running",
+     "intended_status": "running",
+     "status_msg": "success, running nvidia/cuda_12.8.1-devel-ubuntu22.04/ssh",
+     "dph_total": 0.05111111111111111,
+     "uptime_mins": 1.358923820654551,
+     "inet_down_billed": 16998.4,
+     "inet_up_billed": 186.0
+    },
+    {
+     "at": 121.9,
+     "actual_status": "running",
+     "cur_state": "running",
+     "intended_status": "running",
+     "status_msg": "success, running nvidia/cuda_12.8.1-devel-ubuntu22.04/ssh",
+     "dph_total": 0.05111111111111111,
+     "uptime_mins": 1.6429789781570434,
+     "inet_down_billed": 17920.0,
+     "inet_up_billed": 232.0
+    },
+    {
+     "at": 139.3,
+     "actual_status": "running",
+     "cur_state": "running",
+     "intended_status": "running",
+     "status_msg": "success, running nvidia/cuda_12.8.1-devel-ubuntu22.04/ssh",
+     "dph_total": 0.05111111111111111,
+     "uptime_mins": 1.9336030721664428,
+     "inet_down_billed": 17920.0,
+     "inet_up_billed": 232.0
+    },
+    {
+     "at": 157.6,
+     "actual_status": "running",
+     "cur_state": "running",
+     "intended_status": "running",
+     "status_msg": "success, running nvidia/cuda_12.8.1-devel-ubuntu22.04/ssh",
+     "dph_total": 0.05111111111111111,
+     "uptime_mins": 2.238739776611328,
+     "inet_down_billed": 17920.0,
+     "inet_up_billed": 232.0
+    },
+    {
+     "at": 174.9,
+     "actual_status": "running",
+     "cur_state": "running",
+     "intended_status": "running",
+     "status_msg": "success, running nvidia/cuda_12.8.1-devel-ubuntu22.04/ssh",
+     "dph_total": 0.05111111111111111,
+     "uptime_mins": 2.5273823221524556,
+     "inet_down_billed": 17920.0,
+     "inet_up_billed": 232.0
+    },
+    {
+     "at": 192.7,
+     "actual_status": "running",
+     "cur_state": "running",
+     "intended_status": "running",
+     "status_msg": "success, running nvidia/cuda_12.8.1-devel-ubuntu22.04/ssh",
+     "dph_total": 0.05111111111111111,
+     "uptime_mins": 2.8231961250305178,
+     "inet_down_billed": 17920.0,
+     "inet_up_billed": 232.0
+    },
+    {
+     "at": 209.4,
+     "actual_status": "running",
+     "cur_state": "running",
+     "intended_status": "running",
+     "status_msg": "success, running nvidia/cuda_12.8.1-devel-ubuntu22.04/ssh",
+     "dph_total": 0.05111111111111111,
+     "uptime_mins": 3.100841490427653,
+     "inet_down_billed": 17920.0,
+     "inet_up_billed": 232.0
+    },
+    {
+     "at": 226.0,
+     "actual_status": "running",
+     "cur_state": "running",
+     "intended_status": "running",
+     "status_msg": "success, running nvidia/cuda_12.8.1-devel-ubuntu22.04/ssh",
+     "dph_total": 0.05111111111111111,
+     "uptime_mins": 3.3826794465382894,
+     "inet_down_billed": 18022.4,
+     "inet_up_billed": 255.0
+    },
+    {
+     "at": 242.9,
+     "actual_status": "running",
+     "cur_state": "running",
+     "intended_status": "running",
+     "status_msg": "success, running nvidia/cuda_12.8.1-devel-ubuntu22.04/ssh",
+     "dph_total": 0.05111111111111111,
+     "uptime_mins": 3.6607161005338034,
+     "inet_down_billed": 18022.4,
+     "inet_up_billed": 260.0
+    },
+    {
+     "at": 259.6,
+     "actual_status": "running",
+     "cur_state": "running",
+     "intended_status": "running",
+     "status_msg": "success, running nvidia/cuda_12.8.1-devel-ubuntu22.04/ssh",
+     "dph_total": 0.05111111111111111,
+     "uptime_mins": 3.9387514074643453,
+     "inet_down_billed": 18022.4,
+     "inet_up_billed": 260.0
+    },
+    {
+     "at": 276.3,
+     "actual_status": "running",
+     "cur_state": "running",
+     "intended_status": "running",
+     "status_msg": "success, running nvidia/cuda_12.8.1-devel-ubuntu22.04/ssh",
+     "dph_total": 0.05111111111111111,
+     "uptime_mins": 4.21640686194102,
+     "inet_down_billed": 18022.4,
+     "inet_up_billed": 260.0
+    },
+    {
+     "at": 293.1,
+     "actual_status": "running",
+     "cur_state": "running",
+     "intended_status": "running",
+     "status_msg": "success, running nvidia/cuda_12.8.1-devel-ubuntu22.04/ssh",
+     "dph_total": 0.05111111111111111,
+     "uptime_mins": 4.49721573193868,
+     "inet_down_billed": 18022.4,
+     "inet_up_billed": 260.0
+    },
+    {
+     "at": 309.7,
+     "actual_status": "running",
+     "cur_state": "running",
+     "intended_status": "running",
+     "status_msg": "success, running nvidia/cuda_12.8.1-devel-ubuntu22.04/ssh",
+     "dph_total": 0.05111111111111111,
+     "uptime_mins": 4.773895621299744,
+     "inet_down_billed": 18022.4,
+     "inet_up_billed": 260.0
+    },
+    {
+     "at": 326.4,
+     "actual_status": "running",
+     "cur_state": "running",
+     "intended_status": "running",
+     "status_msg": "success, running nvidia/cuda_12.8.1-devel-ubuntu22.04/ssh",
+     "dph_total": 0.05111111111111111,
+     "uptime_mins": 5.051363643010458,
+     "inet_down_billed": 18022.4,
+     "inet_up_billed": 260.0
+    },
+    {
+     "at": 343.0,
+     "actual_status": "running",
+     "cur_state": "running",
+     "intended_status": "running",
+     "status_msg": "success, running nvidia/cuda_12.8.1-devel-ubuntu22.04/ssh",
+     "dph_total": 0.05111111111111111,
+     "uptime_mins": 5.327711339791616,
+     "inet_down_billed": 18022.4,
+     "inet_up_billed": 260.0
+    },
+    {
+     "at": 359.8,
+     "actual_status": "running",
+     "cur_state": "running",
+     "intended_status": "running",
+     "status_msg": "success, running nvidia/cuda_12.8.1-devel-ubuntu22.04/ssh",
+     "dph_total": 0.05111111111111111,
+     "uptime_mins": 5.697511168320974,
+     "inet_down_billed": 18022.4,
+     "inet_up_billed": 260.0
+    },
+    {
+     "at": 376.7,
+     "actual_status": "running",
+     "cur_state": "running",
+     "intended_status": "running",
+     "status_msg": "success, running nvidia/cuda_12.8.1-devel-ubuntu22.04/ssh",
+     "dph_total": 0.05111111111111111,
+     "uptime_mins": 5.894770975907644,
+     "inet_down_billed": 18022.4,
+     "inet_up_billed": 260.0
+    },
+    {
+     "at": 393.8,
+     "actual_status": "running",
+     "cur_state": "running",
+     "intended_status": "running",
+     "status_msg": "success, running nvidia/cuda_12.8.1-devel-ubuntu22.04/ssh",
+     "dph_total": 0.05111111111111111,
+     "uptime_mins": 6.179283436139425,
+     "inet_down_billed": 18022.4,
+     "inet_up_billed": 260.0
+    },
+    {
+     "at": 411.0,
+     "actual_status": "running",
+     "cur_state": "running",
+     "intended_status": "running",
+     "status_msg": "success, running nvidia/cuda_12.8.1-devel-ubuntu22.04/ssh",
+     "dph_total": 0.05111111111111111,
+     "uptime_mins": 6.46549692551295,
+     "inet_down_billed": 18022.4,
+     "inet_up_billed": 263.0
+    }
+   ],
+   "v1_first_poll": {
+    "response_keys": [
+     "instances",
+     "instances_found",
+     "label_counts",
+     "next_token",
+     "success",
+     "total_instances"
+    ],
+    "total_instances": 1,
+    "rows": [
+     {
+      "id": 66434507,
+      "label": "lab-laboratory-20261217-144227-b845a6-m01",
+      "actual_status": null,
+      "cur_state": "running",
+      "intended_status": "running",
+      "status_msg": null,
+      "dph_total": 0.05111111111111111,
+      "start_date": 1797518554.461632,
+      "machine_id": 42769,
+      "image_uuid": "nvidia/cuda:12.8.1-devel-ubuntu22.04"
+     }
+    ]
+   },
+   "r2_reports": {
+    "status-py.json": {
+     "laptop_seen": 48.7,
+     "r2_last_modified": 46.4,
+     "body": {
+      "event": "python_put"
+     }
+    },
+    "status-boot.json": {
+     "laptop_seen": 54.4,
+     "r2_last_modified": 48.9,
+     "body": {
+      "event": "boot",
+      "job": "20261217-144227-b845a6",
+      "mode": "poweroff",
+      "t0_stage1": 42.2,
+      "t_bootstrap_start": 42.2,
+      "t_bootstrap_end": 42.2,
+      "bootstrap_rc": "skip",
+      "tools_before": " curl wget python3 nvcc nvidia-smi apt-get",
+      "installed": "",
+      "t_stage2": 43.1,
+      "env_names": "B0 B1 BR CONTAINER_API_KEY CONTAINER_ID CONTAINER_LABEL CONTAINER_RUNTIME CUDA_VERSION DEBIAN_FRONTEND GPU_COUNT HAD HOME HOSTNAME JUPYTER_TOKEN LAB_SPIKE_JOB LC_CTYPE LD_LIBRARY_PATH LIBRARY_PATH NCCL_VERSION NEED NVARCH NVIDIA_CTK_LIBCUDA_DIR NVIDIA_DRIVER_CAPABILITIES NVIDIA_PRODUCT_NAME NVIDIA_REQUIRE_CUDA NVIDIA_VISIBLE_DEVICES NV_CUDA_CUDART_DEV_VERSION NV_CUDA_CUDART_VERSION NV_CUDA_LIB_VERSION NV_CUDA_NSIGHT_COMPUTE_DEV_PACKAGE NV_CUDA_NSIGHT_COMPUTE_VERSION NV_GPU NV_LIBCUBLAS_DEV_PACKAGE NV_LIBCUBLAS_DEV_PACKAGE_NAME NV_LIBCUBLAS_DEV_VERSION NV_LIBCUBLAS_PACKAGE NV_LIBCUBLAS_PACKAGE_NAME NV_LIBCUBLAS_VERSION NV_LIBCUSPARSE_DEV_VERSION NV_LIBCUSPARSE_VERSION NV_LIBNCCL_DEV_PACKAGE NV_LIBNCCL_DEV_PACKAGE_NAME NV_LIBNCCL_DEV_PACKAGE_VERSION NV_LIBNCCL_PACKAGE NV_LIBNCCL_PACKAGE_NAME NV_LIBNCCL_PACKAGE_VERSION NV_LIBNPP_DEV_PACKAGE NV_LIBNPP_DEV_VERSION NV_LIBNPP_PACKAGE NV_LIBNPP_VERSION NV_NVML_DEV_VERSION NV_NVPROF_DEV_PACKAGE NV_NVPROF_VERSION NV_NVTX_VERSION OLDPWD OPEN_BUTTON_TOKEN PATH PUBLIC_IPADDR PWD SHLVL SSH_PUBLIC_KEY T0 VAST_CONTAINERLABEL VAST_CONTAINER_USER VAST_DEVICE_IDXS _ ",
+      "pid1_env_names": "CONTAINER_API_KEY CONTAINER_ID CONTAINER_LABEL CONTAINER_RUNTIME CUDA_VERSION GPU_COUNT HOME HOSTNAME JUPYTER_TOKEN LAB_SPIKE_JOB LD_LIBRARY_PATH LIBRARY_PATH NCCL_VERSION NVARCH NVIDIA_CTK_LIBCUDA_DIR NVIDIA_DRIVER_CAPABILITIES NVIDIA_PRODUCT_NAME NVIDIA_REQUIRE_CUDA NVIDIA_VISIBLE_DEVICES NV_CUDA_CUDART_DEV_VERSION NV_CUDA_CUDART_VERSION NV_CUDA_LIB_VERSION NV_CUDA_NSIGHT_COMPUTE_DEV_PACKAGE NV_CUDA_NSIGHT_COMPUTE_VERSION NV_GPU NV_LIBCUBLAS_DEV_PACKAGE NV_LIBCUBLAS_DEV_PACKAGE_NAME NV_LIBCUBLAS_DEV_VERSION NV_LIBCUBLAS_PACKAGE NV_LIBCUBLAS_PACKAGE_NAME NV_LIBCUBLAS_VERSION NV_LIBCUSPARSE_DEV_VERSION NV_LIBCUSPARSE_VERSION NV_LIBNCCL_DEV_PACKAGE NV_LIBNCCL_DEV_PACKAGE_NAME NV_LIBNCCL_DEV_PACKAGE_VERSION NV_LIBNCCL_PACKAGE NV_LIBNCCL_PACKAGE_NAME NV_LIBNCCL_PACKAGE_VERSION NV_LIBNPP_DEV_PACKAGE NV_LIBNPP_DEV_VERSION NV_LIBNPP_PACKAGE NV_LIBNPP_VERSION NV_NVML_DEV_VERSION NV_NVPROF_DEV_PACKAGE NV_NVPROF_VERSION NV_NVTX_VERSION OPEN_BUTTON_TOKEN PATH PUBLIC_IPADDR SSH_PUBLIC_KEY VAST_CONTAINERLABEL VAST_CONTAINER_USER VAST_DEVICE_IDXS ",
+      "etc_environment_has_container_api_key": "…REDACTED…",
+      "has_container_id": 1,
+      "has_container_api_key": "…REDACTED…",
+      "lab_env_ok": 1,
+      "pid1_cmdline": "/bin/sh -c while [ ! -e /.launch ]; do sleep 1; done; bash /.launch ",
+      "uid": "0",
+      "cap_eff": "00000000a80405fb ",
+      "cores": "24",
+      "mem_kb": "32807532",
+      "gpu": "NVIDIA GeForce GTX 1080, 580.196.07, 8192 MiB ",
+      "nvcc": "Build cuda_12.8.r12.8/compiler.35583870_0 ",
+      "nvrtc": "/usr/local/cuda/lib64/libnvrtc.so ",
+      "python": "Python 3.10.12 /usr/bin/python3 ",
+      "os": "Ubuntu 22.04.5 LTS ",
+      "curl_get": "200 0.820575",
+      "curl_get_sha_ok": 1,
+      "python_test": "get=200 sha_ok=1 put=200 s=2.96 v=3.10 ",
+      "onstart_shell": "/root/lab-spike-stage2.sh",
+      "t_put": 47.1
+     }
+    },
+    "status-po1i.json": {
+     "laptop_seen": 116.0,
+     "r2_last_modified": 111.5,
+     "body": {
+      "event": "intent",
+      "cmd": "poweroff",
+      "t": 109.5
+     }
+    },
+    "status-po1r.json": {
+     "laptop_seen": 127.8,
+     "r2_last_modified": 124.3,
+     "body": {
+      "event": "result",
+      "cmd": "poweroff",
+      "rc": 1,
+      "out": "System has not been booted with systemd as init system (PID 1). Can't operate. Failed to connect to bus: Host is down Failed to talk to init daemon.",
+      "t": 122.2
+     }
+    },
+    "status-po2i.json": {
+     "laptop_seen": 127.8,
+     "r2_last_modified": 127.0,
+     "body": {
+      "event": "intent",
+      "cmd": "poweroff -f",
+      "t": 125.0
+     }
+    },
+    "status-po2r.json": {
+     "laptop_seen": 145.2,
+     "r2_last_modified": 139.7,
+     "body": {
+      "event": "result",
+      "cmd": "poweroff -f",
+      "rc": 1,
+      "out": "Powering off. Failed to reboot: Operation not permitted",
+      "t": 137.7
+     }
+    },
+    "status-po3i.json": {
+     "laptop_seen": 145.2,
+     "r2_last_modified": 142.4,
+     "body": {
+      "event": "intent",
+      "cmd": "poweroff -ff",
+      "t": 140.4
+     }
+    },
+    "status-po3r.json": {
+     "laptop_seen": 156.5,
+     "r2_last_modified": 154.2,
+     "body": {
+      "event": "result",
+      "cmd": "poweroff -ff",
+      "rc": 1,
+      "out": "Powering off. Failed to reboot: Operation not permitted",
+      "t": 153.0
+     }
+    },
+    "status-po4i.json": {
+     "laptop_seen": 156.5,
+     "r2_last_modified": 156.0,
+     "body": {
+      "event": "intent",
+      "cmd": "shutdown -h now",
+      "t": 154.9
+     }
+    },
+    "status-po4r.json": {
+     "laptop_seen": 174.0,
+     "r2_last_modified": 168.8,
+     "body": {
+      "event": "result",
+      "cmd": "shutdown -h now",
+      "rc": 1,
+      "out": "System has not been booted with systemd as init system (PID 1). Can't operate. Failed to connect to bus: Host is down Failed to talk to init daemon.",
+      "t": 166.7
+     }
+    },
+    "status-po5i.json": {
+     "laptop_seen": 174.0,
+     "r2_last_modified": 171.5,
+     "body": {
+      "event": "intent",
+      "cmd": "kill -TERM 1",
+      "t": 169.5
+     }
+    },
+    "status-po5r.json": {
+     "laptop_seen": 186.2,
+     "r2_last_modified": 183.3,
+     "body": {
+      "event": "result",
+      "cmd": "kill -TERM 1",
+      "rc": 0,
+      "out": "",
+      "t": 182.2
+     }
+    },
+    "status-done.json": {
+     "laptop_seen": 191.9,
+     "r2_last_modified": 186.0,
+     "body": {
+      "event": "done_still_alive",
+      "t": 183.9
+     }
+    }
+   },
+   "container_logs": {
+    "lines": 102,
+    "lab_spike_lines": [
+     "lab-spike stage1 start t=1797518596.622305829",
+     "lab-spike stage1 had=[ curl wget python3 nvcc nvidia-smi apt-get] installed=[] rc=skip",
+     "lab-spike stage2 start",
+     "lab-spike boot reported put=200"
+    ]
+   },
+   "end": "observe_window_over",
+   "gone_observed_at": null,
+   "destroy": [
+    {
+     "id": 66434507,
+     "attempt": 1,
+     "t": 417.4,
+     "s": 1.129807472229004,
+     "response": {
+      "success": true
+     }
+    }
+   ],
+   "verify": [
+    {
+     "at": 424.2,
+     "listed": [],
+     "v1_rows": 0
+    }
+   ],
+   "others_check": {
+    "break_hashes_before": 4,
+    "break_hashes_after": 4,
+    "break_hashes_missing_after": [],
+    "break_hashes_relabelled": [],
+    "break_hashes_status_after": {
+     "66245048": "running",
+     "66245156": "running",
+     "66245271": "running",
+     "66245402": "running"
+    }
+   },
+   "r2_cleanup": {
+    "deleted": 15,
+    "left": 0
+   },
+   "vast_calls": 34
+  },
+  {
+   "job_id": "20261217-145109-8ac360",
+   "label": "lab-laboratory-20261217-145109-8ac360-m01",
+   "image": "nvidia/cuda:12.8.1-devel-ubuntu22.04",
+   "end_method": "api",
+   "runtype": "ssh",
+   "disk_gb": 40,
+   "instance_id": 66435758,
+   "offer": {
+    "id": 64392721,
+    "ask_contract_id": 64392721,
+    "machine_id": 45110,
+    "host_id": 159006,
+    "gpu_name": "GTX 1080",
+    "dph_total": 0.051111111111111114,
+    "dph_base": 0.04,
+    "storage_cost": 0.19999999999999998,
+    "reliability": 0.9972167,
+    "reliability2": 0.9972167,
+    "cuda_max_good": 13.0,
+    "driver_version": "580.196.07",
+    "inet_down": 612.5,
+    "inet_down_cost": 0.00390625,
+    "inet_up_cost": 0.00390625,
+    "geolocation": "South Korea, KR",
+    "disk_space": 76.25,
+    "compute_cap": 610,
+    "min_bid": 0.02666666666666667,
+    "verification": "verified",
+    "hosting_type": 0,
+    "static_ip": true,
+    "cpu_cores_effective": 2.0,
+    "cpu_ram": 7965
+   },
+   "create_http_s": 1.05,
+   "create_response_keys": [
+    "instance_api_key",
+    "new_contract",
+    "success"
+   ],
+   "probe_error": null,
+   "polls": [
+    {
+     "at": 0.7,
+     "actual_status": null,
+     "cur_state": "running",
+     "intended_status": "running",
+     "status_msg": null,
+     "dph_total": 0.05111111111111111,
+     "uptime_mins": null,
+     "inet_down_billed": null,
+     "inet_up_billed": null
+    },
+    {
+     "at": 16.7,
+     "actual_status": null,
+     "cur_state": "running",
+     "intended_status": "running",
+     "status_msg": null,
+     "dph_total": 0.05111111111111111,
+     "uptime_mins": null,
+     "inet_down_billed": null,
+     "inet_up_billed": null
+    },
+    {
+     "at": 33.6,
+     "actual_status": "loading",
+     "cur_state": "running",
+     "intended_status": "running",
+     "status_msg": "5601308b3ac6: Verifying Checksum\n5601308b3ac6: Download complete",
+     "dph_total": 0.05111111111111111,
+     "uptime_mins": null,
+     "inet_down_billed": null,
+     "inet_up_billed": null
+    },
+    {
+     "at": 50.4,
+     "actual_status": "loading",
+     "cur_state": "running",
+     "intended_status": "running",
+     "status_msg": "5601308b3ac6: Verifying Checksum\n5601308b3ac6: Download complete",
+     "dph_total": 0.05111111111111111,
+     "uptime_mins": null,
+     "inet_down_billed": null,
+     "inet_up_billed": null
+    },
+    {
+     "at": 67.5,
+     "actual_status": "loading",
+     "cur_state": "running",
+     "intended_status": "running",
+     "status_msg": "5601308b3ac6: Verifying Checksum\n5601308b3ac6: Download complete",
+     "dph_total": 0.05111111111111111,
+     "uptime_mins": null,
+     "inet_down_billed": null,
+     "inet_up_billed": null
+    },
+    {
+     "at": 84.3,
+     "actual_status": "loading",
+     "cur_state": "running",
+     "intended_status": "running",
+     "status_msg": "6b2035e8b73e: Verifying Checksum",
+     "dph_total": 0.05111111111111111,
+     "uptime_mins": null,
+     "inet_down_billed": null,
+     "inet_up_billed": null
+    },
+    {
+     "at": 101.5,
+     "actual_status": "loading",
+     "cur_state": "running",
+     "intended_status": "running",
+     "status_msg": "5601308b3ac6: Pull complete",
+     "dph_total": 0.05111111111111111,
+     "uptime_mins": null,
+     "inet_down_billed": null,
+     "inet_up_billed": null
+    },
+    {
+     "at": 118.3,
+     "actual_status": "loading",
+     "cur_state": "running",
+     "intended_status": "running",
+     "status_msg": "5601308b3ac6: Pull complete",
+     "dph_total": 0.05111111111111111,
+     "uptime_mins": null,
+     "inet_down_billed": null,
+     "inet_up_billed": null
+    },
+    {
+     "at": 135.2,
+     "actual_status": "loading",
+     "cur_state": "running",
+     "intended_status": "running",
+     "status_msg": "5601308b3ac6: Pull complete",
+     "dph_total": 0.05111111111111111,
+     "uptime_mins": null,
+     "inet_down_billed": null,
+     "inet_up_billed": null
+    },
+    {
+     "at": 152.3,
+     "actual_status": "loading",
+     "cur_state": "running",
+     "intended_status": "running",
+     "status_msg": "5601308b3ac6: Pull complete",
+     "dph_total": 0.05111111111111111,
+     "uptime_mins": null,
+     "inet_down_billed": null,
+     "inet_up_billed": null
+    },
+    {
+     "at": 169.3,
+     "actual_status": "loading",
+     "cur_state": "running",
+     "intended_status": "running",
+     "status_msg": "Status: Downloaded newer image for nvidia/cuda:12.8.1-devel-ubuntu22.04",
+     "dph_total": 0.05111111111111111,
+     "uptime_mins": null,
+     "inet_down_billed": null,
+     "inet_up_billed": null
+    },
+    {
+     "at": 186.6,
+     "actual_status": "loading",
+     "cur_state": "running",
+     "intended_status": "running",
+     "status_msg": "#4 [1/6] FROM docker.io/nvidia/cuda:12.8.1-devel-ubuntu22.04",
+     "dph_total": 0.05111111111111111,
+     "uptime_mins": null,
+     "inet_down_billed": null,
+     "inet_up_billed": null
+    },
+    {
+     "at": 203.9,
+     "actual_status": "loading",
+     "cur_state": "running",
+     "intended_status": "running",
+     "status_msg": "#6 8.271 Get:9 http://archive.ubuntu.com/ubuntu jammy/restricted amd64 Packages [164 kB]",
+     "dph_total": 0.05111111111111111,
+     "uptime_mins": null,
+     "inet_down_billed": null,
+     "inet_up_billed": null
+    },
+    {
+     "at": 221.2,
+     "actual_status": "loading",
+     "cur_state": "running",
+     "intended_status": "running",
+     "status_msg": "#6 19.99 Get:12 http://security.ubuntu.com/ubuntu jammy-security/restricted amd64 Packages [8311 kB]",
+     "dph_total": 0.05111111111111111,
+     "uptime_mins": null,
+     "inet_down_billed": null,
+     "inet_up_billed": null
+    },
+    {
+     "at": 238.4,
+     "actual_status": "loading",
+     "cur_state": "running",
+     "intended_status": "running",
+     "status_msg": "#6 43.13 Get:16 http://archive.ubuntu.com/ubuntu jammy-updates/main amd64 Packages [4978 kB]",
+     "dph_total": 0.05111111111111111,
+     "uptime_mins": null,
+     "inet_down_billed": null,
+     "inet_up_billed": null
+    },
+    {
+     "at": 255.2,
+     "actual_status": "loading",
+     "cur_state": "running",
+     "intended_status": "running",
+     "status_msg": "#6 54.28 Get:18 http://archive.ubuntu.com/ubuntu jammy-updates/restricted amd64 Packages [8613 kB]",
+     "dph_total": 0.05111111111111111,
+     "uptime_mins": null,
+     "inet_down_billed": null,
+     "inet_up_billed": null
+    },
+    {
+     "at": 272.1,
+     "actual_status": "loading",
+     "cur_state": "running",
+     "intended_status": "running",
+     "status_msg": "#7 6.893 Get:21 http://archive.ubuntu.com/ubuntu jammy-updates/main amd64 libpopt0 amd64 1.18-3ubuntu0.22.04.1 [28.4 kB]\n#7 6.895 Get:22 http://archive.ubuntu.com/ubuntu jammy-updates/main amd64 rsync amd64 3.2.8-0ubuntu0.22.04.2 [483 kB]\n#…",
+     "dph_total": 0.05111111111111111,
+     "uptime_mins": null,
+     "inet_down_billed": null,
+     "inet_up_billed": null
+    },
+    {
+     "at": 289.0,
+     "actual_status": "loading",
+     "cur_state": "running",
+     "intended_status": "running",
+     "status_msg": "#7 27.60 Setting up python3-wadllib (1.3.6-1) ...",
+     "dph_total": 0.05111111111111111,
+     "uptime_mins": null,
+     "inet_down_billed": null,
+     "inet_up_billed": null
+    },
+    {
+     "at": 305.9,
+     "actual_status": "running",
+     "cur_state": "running",
+     "intended_status": "running",
+     "status_msg": "success, running nvidia/cuda_12.8.1-devel-ubuntu22.04/ssh",
+     "dph_total": 0.05111111111111111,
+     "uptime_mins": null,
+     "inet_down_billed": null,
+     "inet_up_billed": null
+    },
+    {
+     "at": 322.8,
+     "actual_status": "running",
+     "cur_state": "running",
+     "intended_status": "running",
+     "status_msg": "success, running nvidia/cuda_12.8.1-devel-ubuntu22.04/ssh",
+     "dph_total": 0.05111111111111111,
+     "uptime_mins": null,
+     "inet_down_billed": null,
+     "inet_up_billed": null
+    },
+    {
+     "at": 339.4,
+     "actual_status": "running",
+     "cur_state": "running",
+     "intended_status": "running",
+     "status_msg": "success, running nvidia/cuda_12.8.1-devel-ubuntu22.04/ssh",
+     "dph_total": 0.05111111111111111,
+     "uptime_mins": null,
+     "inet_down_billed": null,
+     "inet_up_billed": null
+    },
+    {
+     "at": 356.1,
+     "actual_status": "running",
+     "cur_state": "running",
+     "intended_status": "running",
+     "status_msg": "success, running nvidia/cuda_12.8.1-devel-ubuntu22.04/ssh",
+     "dph_total": 0.05111111111111111,
+     "uptime_mins": null,
+     "inet_down_billed": 47.2,
+     "inet_up_billed": 13.2
+    },
+    {
+     "at": 373.3,
+     "actual_status": "running",
+     "cur_state": "running",
+     "intended_status": "running",
+     "status_msg": "success, running nvidia/cuda_12.8.1-devel-ubuntu22.04/ssh",
+     "dph_total": 0.05111111111111111,
+     "uptime_mins": null,
+     "inet_down_billed": 47.2,
+     "inet_up_billed": 13.2
+    },
+    {
+     "at": 391.2,
+     "listed": false
+    }
+   ],
+   "v1_first_poll": {
+    "response_keys": [
+     "instances",
+     "instances_found",
+     "label_counts",
+     "next_token",
+     "success",
+     "total_instances"
+    ],
+    "total_instances": 1,
+    "rows": [
+     {
+      "id": 66435758,
+      "label": "lab-laboratory-20261217-145109-8ac360-m01",
+      "actual_status": null,
+      "cur_state": "running",
+      "intended_status": "running",
+      "status_msg": null,
+      "dph_total": 0.05111111111111111,
+      "start_date": 1797519075.992235,
+      "machine_id": 45110,
+      "image_uuid": "nvidia/cuda:12.8.1-devel-ubuntu22.04"
+     }
+    ]
+   },
+   "r2_reports": {
+    "status-boot.json": {
+     "laptop_seen": 314.8,
+     "r2_last_modified": 309.3,
+     "body": {
+      "event": "boot",
+      "job": "20261217-145109-8ac360",
+      "mode": "api",
+      "t0_stage1": 301.6,
+      "t_bootstrap_start": 301.6,
+      "t_bootstrap_end": 301.6,
+      "bootstrap_rc": "skip",
+      "tools_before": " curl wget python3 nvcc nvidia-smi apt-get",
+      "installed": "",
+      "t_stage2": 302.9,
+      "env_names": "B0 B1 BR CONTAINER_API_KEY CONTAINER_ID CONTAINER_LABEL CONTAINER_RUNTIME CUDA_VERSION DEBIAN_FRONTEND GPU_COUNT HAD HOME HOSTNAME JUPYTER_TOKEN LAB_SPIKE_JOB LC_CTYPE LD_LIBRARY_PATH LIBRARY_PATH NCCL_VERSION NEED NVARCH NVIDIA_CTK_LIBCUDA_DIR NVIDIA_DRIVER_CAPABILITIES NVIDIA_PRODUCT_NAME NVIDIA_REQUIRE_CUDA NVIDIA_VISIBLE_DEVICES NV_CUDA_CUDART_DEV_VERSION NV_CUDA_CUDART_VERSION NV_CUDA_LIB_VERSION NV_CUDA_NSIGHT_COMPUTE_DEV_PACKAGE NV_CUDA_NSIGHT_COMPUTE_VERSION NV_GPU NV_LIBCUBLAS_DEV_PACKAGE NV_LIBCUBLAS_DEV_PACKAGE_NAME NV_LIBCUBLAS_DEV_VERSION NV_LIBCUBLAS_PACKAGE NV_LIBCUBLAS_PACKAGE_NAME NV_LIBCUBLAS_VERSION NV_LIBCUSPARSE_DEV_VERSION NV_LIBCUSPARSE_VERSION NV_LIBNCCL_DEV_PACKAGE NV_LIBNCCL_DEV_PACKAGE_NAME NV_LIBNCCL_DEV_PACKAGE_VERSION NV_LIBNCCL_PACKAGE NV_LIBNCCL_PACKAGE_NAME NV_LIBNCCL_PACKAGE_VERSION NV_LIBNPP_DEV_PACKAGE NV_LIBNPP_DEV_VERSION NV_LIBNPP_PACKAGE NV_LIBNPP_VERSION NV_NVML_DEV_VERSION NV_NVPROF_DEV_PACKAGE NV_NVPROF_VERSION NV_NVTX_VERSION OLDPWD OPEN_BUTTON_TOKEN PATH PUBLIC_IPADDR PWD SHLVL SSH_PUBLIC_KEY T0 VAST_CONTAINERLABEL VAST_CONTAINER_USER VAST_DEVICE_IDXS _ ",
+      "pid1_env_names": "CONTAINER_API_KEY CONTAINER_ID CONTAINER_LABEL CONTAINER_RUNTIME CUDA_VERSION GPU_COUNT HOME HOSTNAME JUPYTER_TOKEN LAB_SPIKE_JOB LD_LIBRARY_PATH LIBRARY_PATH NCCL_VERSION NVARCH NVIDIA_CTK_LIBCUDA_DIR NVIDIA_DRIVER_CAPABILITIES NVIDIA_PRODUCT_NAME NVIDIA_REQUIRE_CUDA NVIDIA_VISIBLE_DEVICES NV_CUDA_CUDART_DEV_VERSION NV_CUDA_CUDART_VERSION NV_CUDA_LIB_VERSION NV_CUDA_NSIGHT_COMPUTE_DEV_PACKAGE NV_CUDA_NSIGHT_COMPUTE_VERSION NV_GPU NV_LIBCUBLAS_DEV_PACKAGE NV_LIBCUBLAS_DEV_PACKAGE_NAME NV_LIBCUBLAS_DEV_VERSION NV_LIBCUBLAS_PACKAGE NV_LIBCUBLAS_PACKAGE_NAME NV_LIBCUBLAS_VERSION NV_LIBCUSPARSE_DEV_VERSION NV_LIBCUSPARSE_VERSION NV_LIBNCCL_DEV_PACKAGE NV_LIBNCCL_DEV_PACKAGE_NAME NV_LIBNCCL_DEV_PACKAGE_VERSION NV_LIBNCCL_PACKAGE NV_LIBNCCL_PACKAGE_NAME NV_LIBNCCL_PACKAGE_VERSION NV_LIBNPP_DEV_PACKAGE NV_LIBNPP_DEV_VERSION NV_LIBNPP_PACKAGE NV_LIBNPP_VERSION NV_NVML_DEV_VERSION NV_NVPROF_DEV_PACKAGE NV_NVPROF_VERSION NV_NVTX_VERSION OPEN_BUTTON_TOKEN PATH PUBLIC_IPADDR SSH_PUBLIC_KEY VAST_CONTAINERLABEL VAST_CONTAINER_USER VAST_DEVICE_IDXS ",
+      "etc_environment_has_container_api_key": "…REDACTED…",
+      "has_container_id": 1,
+      "has_container_api_key": "…REDACTED…",
+      "lab_env_ok": 1,
+      "pid1_cmdline": "/bin/sh -c while [ ! -e /.launch ]; do sleep 1; done; bash /.launch ",
+      "uid": "0",
+      "cap_eff": "00000000a80405fb ",
+      "cores": "4",
+      "mem_kb": "16313228",
+      "gpu": "NVIDIA GeForce GTX 1080, 580.196.07, 8192 MiB ",
+      "nvcc": "Build cuda_12.8.r12.8/compiler.35583870_0 ",
+      "nvrtc": "/usr/local/cuda/lib64/libnvrtc.so ",
+      "python": "Python 3.10.12 /usr/bin/python3 ",
+      "os": "Ubuntu 22.04.5 LTS ",
+      "curl_get": "200 1.555907",
+      "curl_get_sha_ok": 1,
+      "python_test": "get=200 sha_ok=1 put=200 s=2.79 v=3.10 ",
+      "onstart_shell": "/root/lab-spike-stage2.sh",
+      "t_put": 307.4
+     }
+    },
+    "status-py.json": {
+     "laptop_seen": 314.8,
+     "r2_last_modified": 306.7,
+     "body": {
+      "event": "python_put"
+     }
+    },
+    "status-intent.json": {
+     "laptop_seen": 372.5,
+     "r2_last_modified": 371.9,
+     "body": {
+      "event": "end_intent",
+      "method": "api_delete",
+      "t": 370.0,
+      "boot_put": "200"
+     }
+    },
+    "status-scope.json": {
+     "laptop_seen": 379.2,
+     "r2_last_modified": 376.7,
+     "body": {
+      "event": "scope",
+      "t": 374.6,
+      "get_self": "200",
+      "list_v1": "401 NoneType - "
+     }
+    },
+    "status-delete.json": {
+     "laptop_seen": 385.2,
+     "r2_last_modified": 380.4,
+     "body": {
+      "event": "delete_result",
+      "code": "200",
+      "body": "{success: true} ",
+      "t0": 377.4,
+      "t1": 378.6
+     }
+    }
+   },
+   "container_logs": {
+    "lines": 34,
+    "lab_spike_lines": [
+     "lab-spike stage1 start t=1797519377.547006162",
+     "lab-spike stage1 had=[ curl wget python3 nvcc nvidia-smi apt-get] installed=[] rc=skip",
+     "lab-spike stage2 start",
+     "lab-spike boot reported put=200"
+    ]
+   },
+   "end": "vanished",
+   "gone_observed_at": 391.2,
+   "destroy": [
+    {
+     "id": 66435758,
+     "attempt": 1,
+     "t": 392.1,
+     "s": 2.696472644805908,
+     "raised": {
+      "type": "HTTPError",
+      "error": "404 Client Error: Not Found for url: https://console.vast.ai/api/v0/instances/66435758/?<query-redacted>",
+      "status_code": 404,
+      "body": "{\"success\": false, \"error\": \"no_such_instance\", \"msg\": \"Instance 66435758 not found.\"}"
+     }
+    }
+   ],
+   "verify": [
+    {
+     "at": 400.5,
+     "listed": [],
+     "v1_rows": 0
+    }
+   ],
+   "others_check": {
+    "break_hashes_before": 4,
+    "break_hashes_after": 4,
+    "break_hashes_missing_after": [],
+    "break_hashes_relabelled": [],
+    "break_hashes_status_after": {
+     "66245048": "running",
+     "66245156": "running",
+     "66245271": "running",
+     "66245402": "running"
+    }
+   },
+   "r2_cleanup": {
+    "deleted": 7,
+    "left": 0
+   },
+   "vast_calls": 33
+  }
+ ]
+}
