@@ -11,7 +11,9 @@ Three commands:
 2. Refuse if any rental of an evaluation run survives (``VastFleet.instances_for_run``, read-only,
    re-checked over a settle window because Vast keeps listing a destroyed instance for a while).
 3. Run the **optimised** arm (``--optimize``), ``lab wait`` for it, snapshot its files, and
-   record its spend conservatively (the largest readable figure; the whole B when unknown).
+   record its spend conservatively (the largest readable figure; the whole B when unknown, and
+   at least B when its loop died). If its loop died or never ran, the pair is void: stop here,
+   before the baseline (R25).
 4. Repeat 1-2 (the money check now counts the optimised run's spend).
 5. Only then, right before the submit, size the **baseline** by the fixed rule: the
    cheapest-per-hour single-GPU model among the filtered offers right now,
@@ -97,6 +99,18 @@ EXIT_USAGE = 2
 EXIT_SURVIVOR = 3
 EXIT_MONEY = 4
 EXIT_RUN = 5
+
+#: How ``lab.backends.fleet`` (Task 6a) marks a run whose loop did not record its own verdict.
+#: Mirrored because this branch predates it; ``test_dead_loop_markers_match_the_backend`` pins
+#: them against the backend once it is importable.
+LOOP_DIED = "fleet loop died"  # end_reason of a run whose loop died
+LOOP_NEVER_STARTED = "fleet loop never started"  # end_reason prefix: no loop was recorded
+#: ``teardown_detail.via`` written only by the backend's dead-loop cleanup: its destroy round, or
+#: "none" when the spec was unreadable so nothing could be named.
+DEAD_LOOP_VIA_PREFIX = "fleet destroy round"
+DEAD_LOOP_VIA_NONE = "none"
+#: ``teardown_detail.via`` prefix of a run that ended before any loop ran (nothing was rented).
+NOTHING_RENTED_VIA_PREFIX = "none: the fleet loop never started"
 
 LAB = ["uv", "run", "lab"]
 ARMS = ("optimised", "baseline")
@@ -774,7 +788,9 @@ def summarize_run(
     cycles = _pick(_num(fleet.get("cycles_verified")) if "cycles_verified" in fleet else None,
                    cycles_state, "cycles_verified", problems)
 
-    # A state with no machines means nothing was rented: a true $0, unlike a missing state.
+    # A readable state with no machines sums to $0 here. That is a true $0 only if the loop lived
+    # to save its last state: a loop that saved, rented and died leaves a state that undercounts
+    # by any amount, so conservative_spend counts a dead loop's run as its whole budget.
     spent_state = (sum(v for v in spend_by_machine.values() if v is not None)
                    if have_state else None)
     spent_manifest = _num(fleet.get("spent_usd"))
@@ -791,6 +807,11 @@ def summarize_run(
             > max(0.01, 0.02 * max(spent_manifest, spent_state))):
         problems.append(f"spend disagrees: manifest.fleet.spent_usd ${spent_manifest:.4f} vs "
                         f"fleet_state ${spent_state:.4f} (the headline uses the larger)")
+    failure = loop_failure(rf)
+    if failure is not None:
+        problems.append(f"the run {failure['why']}: its pair is void"
+                        + ("; its spend figures may undercount" if failure["kind"] == "died"
+                           else ""))
 
     ends = [a["end"] for a in accepted.values() if a["end"] is not None]
     t_last = max(ends) if ends else None
@@ -1025,6 +1046,7 @@ def summarize_run(
         "spent_usd": spent,
         "spent_source": spent_source,
         "spent_manifest_usd": spent_manifest,
+        "loop_failure": failure,
         "spent_state_usd": spent_state,
         "committed_usd": _num(fleet.get("committed_usd")),
         "over_budget": (spent > budget + 1e-9) if spent is not None and budget else None,
@@ -1071,17 +1093,51 @@ def t_opt_of(rf: RunFiles) -> dict[str, Any]:
     return out
 
 
+def loop_failure(rf: RunFiles) -> dict[str, str] | None:
+    """Whether the run's fleet loop failed to record its own verdict, as ``{"kind", "why"}``:
+
+    * ``died``: ``end_reason`` (or ``fleet.stopped_reason``) is :data:`LOOP_DIED`, or the
+      teardown was the backend's dead-loop cleanup (``teardown_detail.via`` is its destroy round,
+      or ``"none"``). Everything the loop last saved may undercount, by any amount.
+    * ``never_started``: the run ended before any loop ran (nothing was rented).
+
+    Either way the run measured nothing, so its pair is void (R25). ``None`` otherwise."""
+    man = _dict(rf.manifest)
+    reasons = [str(man.get("end_reason") or ""),
+               str(_dict(man.get("fleet")).get("stopped_reason") or "")]
+    via = str(_dict(man.get("teardown_detail")).get("via") or "")
+    if any(r.startswith(LOOP_DIED) for r in reasons):
+        return {"kind": "died", "why": f"ended because its fleet loop died ({LOOP_DIED!r})"}
+    if via.startswith(DEAD_LOOP_VIA_PREFIX) or via == DEAD_LOOP_VIA_NONE:
+        return {"kind": "died", "why": (f"was torn down by the backend's dead-loop cleanup "
+                                        f"(end_reason {reasons[0]!r}, via {via!r})")}
+    if (any(r.startswith(LOOP_NEVER_STARTED) for r in reasons)
+            or via.startswith(NOTHING_RENTED_VIA_PREFIX)):
+        return {"kind": "never_started",
+                "why": f"ended before its fleet loop ran (end_reason {reasons[0]!r})"}
+    return None
+
+
 def conservative_spend(rf: RunFiles, budget: float) -> tuple[float, str]:
     """What a finished run is counted as having spent, for the money gate and ``pair.json``:
     the largest of the manifest's ``spent_usd`` and ``committed_usd`` and the state-derived
-    spend; the whole ``budget`` when none is readable, or when the only evidence is a manifest
-    $0 (``FleetRuntime.spent_usd`` defaults to 0.0 and is written at submit) with no
-    ``fleet_state.json`` to confirm it."""
+    spend. The whole ``budget`` instead when none is readable, when the only evidence is a
+    manifest $0 (``FleetRuntime.spent_usd`` defaults to 0.0 and is written at submit) with no
+    ``fleet_state.json`` to confirm it, or when only the state is readable and has unpriced
+    machines. ``max(evidence, budget)`` when the run's loop died (:func:`loop_failure`): its last
+    saved state may predate rentals, so no figure in its files is an upper bound."""
     fleet = _dict(_dict(rf.manifest).get("fleet"))
     s = summarize_run(rf, budget_usd=budget)
     known = {k: v for k, v in (("manifest.fleet.spent_usd", _num(fleet.get("spent_usd"))),
                                ("manifest.fleet.committed_usd", _num(fleet.get("committed_usd"))),
                                ("fleet_state", s["spent_state_usd"])) if v is not None}
+    died = loop_failure(rf)
+    if died is not None and died["kind"] == "died":
+        ev = max(known.values(), default=None)
+        return max(ev or 0.0, budget), (
+            f"the run's loop died, so its saved spend (${ev:.2f}) may undercount: counted as "
+            f"max(evidence, budget)" if ev is not None else
+            "the run's loop died and no spend is readable: counted as the full budget")
     if not known:
         return budget, "unreadable: counted as the full budget"
     unpriced = sum(_int(e.get("machines_unpriced")) or 0 for e in s["gpu_models"].values())
@@ -1189,7 +1245,6 @@ class PairOptions:
     eval_dir: Path | None = None  # where the other pairs live; default: out's parent
     project: str = REPO.name  # label project when a run's own spec cannot be read
     max_machines: int = DEFAULT_MAX_MACHINES
-    baseline_cap: int = BASELINE_CAP
     wait_timeout: str = DEFAULT_WAIT_TIMEOUT
     min_cuda: float = DEFAULT_MIN_CUDA
     disk_gb: int | None = None
@@ -1243,6 +1298,51 @@ def _known_runs(eval_dir: Path, rec: dict[str, Any], extra: Iterable[str]) -> li
     return [i for i in dict.fromkeys(ids) if isinstance(i, str) and _RUN_ID_RE.fullmatch(i)]
 
 
+TaskKey = tuple[tuple[str, ...], int, float]
+
+
+def workload_task_keys(workload: Workload) -> list[TaskKey]:
+    """The tasks ``lab sweep`` builds from this workload, as (sorted overrides, seed, cycles):
+    one per (grid cell, seed), overrides the cell's ``key=value`` items, cycles its ``work``
+    (``lab.core``'s fleet task builder). Sorted, so it compares as a multiset."""
+    seeds = parse_seeds(workload.seeds)
+    return sorted((tuple(sorted(f"{k}={v}" for k, v in cell.items())), seed,
+                   float(cell[WORK_KEY])) for cell in workload.cells() for seed in seeds)
+
+
+def spec_task_keys(spec: dict[str, Any]) -> list[TaskKey] | None:
+    """A ``fleet_spec.json``'s tasks in the form of :func:`workload_task_keys`; ``None`` if
+    their shape is unreadable."""
+    out: list[TaskKey] = []
+    for t in spec.get("tasks") or []:
+        ov, seed, cycles = _dict(t).get("overrides"), _int(_dict(t).get("seed")), _num(
+            _dict(t).get("cycles"))
+        if not isinstance(ov, list) or seed is None or cycles is None:
+            return None
+        out.append((tuple(sorted(str(o) for o in ov)), seed, cycles))
+    return sorted(out)
+
+
+def adopt_mismatch(rf: RunFiles | None, *, arm: str, budget: float,
+                   workload: Workload) -> str | None:
+    """Why the run ``rf`` cannot be this pair's ``arm``, or ``None`` if its spec matches: the
+    mode (optimise for the optimised arm, fixed for the baseline), the budget and the tasks."""
+    spec = rf.spec if rf is not None else None
+    if spec is None:
+        return ("its fleet_spec.json cannot be read (no runs/<id>/ and no snapshot), so it "
+                "cannot be shown to be this pair's run")
+    bad: list[str] = []
+    want = "optimize" if arm == "optimised" else "fixed"
+    if spec.get("mode") != want:
+        bad.append(f"its mode is {spec.get('mode')!r}, not {want!r}")
+    b = _num(spec.get("budget_usd"))
+    if b is None or abs(b - budget) > 1e-9:
+        bad.append(f"its budget is {spec.get('budget_usd')!r}, not {budget:g}")
+    if spec_task_keys(spec) != workload_task_keys(workload):
+        bad.append("its tasks are not this pair's --tasks")
+    return "; ".join(bad) or None
+
+
 def _adopt_msg(arm: str, why: str) -> str:
     return (f"refused: {why}, so it may have created a paid run that nothing tracks. Find it with "
             f"`uv run lab list` and pass --{arm}-run-id <id> to adopt it (or delete the {arm} "
@@ -1291,11 +1391,31 @@ def run_pair(
         if rec.get(key) not in (None, want):
             return refuse_usage(f"{path} was started with {key}={rec.get(key)!r}, not {want!r}; "
                                 "use a new --out for a different pair")
-    for arm, adopt in (("optimised", opts.optimised_run_id), ("baseline", opts.baseline_run_id)):
+    adopts = {"optimised": opts.optimised_run_id, "baseline": opts.baseline_run_id}
+    ids = {arm: adopts[arm] or _dict(rec.get(arm)).get("run_id") for arm in ARMS}
+    if ids["optimised"] and ids["optimised"] == ids["baseline"]:
+        return refuse_usage(f"run {ids['optimised']} cannot be both arms of the pair")
+    elsewhere = {i: pj.parent.name for pj in sorted(eval_dir.glob("*/pair.json"))
+                 if pj.resolve() != path.resolve()
+                 for i in (_dict(_dict(_load_obj(pj)).get(arm)).get("run_id") for arm in ARMS)
+                 if isinstance(i, str)}
+    for arm, adopt in adopts.items():
+        if not adopt:
+            continue
         recorded = _dict(rec.get(arm)).get("run_id")
-        if adopt and recorded and adopt != recorded:
+        if recorded and adopt != recorded:
             return refuse_usage(f"--{arm}-run-id {adopt} differs from the recorded {arm} run "
                                 f"{recorded}")
+        if adopt == recorded:
+            continue  # validated when it was adopted or submitted
+        if adopt in elsewhere:
+            return refuse_usage(f"--{arm}-run-id {adopt} is already a run of "
+                                f"{elsewhere[adopt]}")
+        d = _run_dir_for(adopt, opts, eval_dir)
+        why = adopt_mismatch(load_run(d) if d is not None else None, arm=arm,
+                             budget=opts.budget, workload=opts.workload)
+        if why:
+            return refuse_usage(f"--{arm}-run-id {adopt} is not this pair's {arm} run: {why}")
     opt_known = opts.optimised_run_id or _dict(rec.get("optimised")).get("run_id")
     if isinstance(opt_known, str):
         d = _run_dir_for(opt_known, opts, eval_dir)
@@ -1337,8 +1457,8 @@ def run_pair(
         if not a.get("run_id"):
             if a.get("submitting_at"):
                 stop(EXIT_RUN, _adopt_msg(
-                    arm, f"a {arm} submit began at {a['submitting_at']} but its run id was "
-                         "never recorded"))
+                    arm, f"the {arm} submit started at {a['submitting_at']} never recorded "
+                         "its run id"))
                 return EXIT_RUN
             why = money_refusal(spent_so_far=opts.spent_so_far, budget=opts.budget,
                                 cap=opts.money_cap, committed=committed)
@@ -1364,9 +1484,15 @@ def run_pair(
             a["sweep_exit"] = rc
             if run_id is None:
                 a["sweep_output"] = safe_text(stdout, limit=2000)
-                if rc != 0:
-                    # lab refuses before claiming a run id, and a failed submit rents nothing
-                    # (Task 6a): a non-zero exit that names no run is safe to retry.
+                if rc < 0:
+                    # Killed by a signal: lab may have spawned the detached loop already.
+                    stop(EXIT_RUN, _adopt_msg(arm, f"the {arm} sweep was killed by signal "
+                                                   f"{-rc} before it printed a run id"))
+                    return EXIT_RUN
+                if rc > 0:
+                    # A sweep that exits non-zero rents nothing (Task 6a: only the loop rents,
+                    # and a failed submit never starts one), so naming no run, it is safe to
+                    # retry.
                     a.pop("submitting_at", None)
                     stop(EXIT_RUN, (f"the {arm} sweep exited {rc} without a run id (nothing was "
                                     "created); see sweep_output, then re-run to retry"))
@@ -1409,6 +1535,15 @@ def run_pair(
         return code, rec
     opt_id = str(rec["optimised"]["run_id"])
     opt_spent = float(rec["optimised"]["spent_usd"])
+    void = loop_failure(arm_files("optimised", opt_id))
+    if void is not None:
+        # R25: the pair is void; spending up to B on its baseline would buy nothing.
+        rec["void"] = {"arm": "optimised", "run_id": opt_id, **void, "at": iso(now())}
+        return stop(EXIT_RUN, (
+            f"void: the optimised run {opt_id} {void['why']}. The pair is kept as it is and must "
+            "be re-run in a new --out (eval-protocol.md, \"Pairs are never dropped\"); no "
+            f"baseline is started for it. Its spend is counted as ${opt_spent:.2f}. The next "
+            "pair's survivor gate checks its rentals (`fleet_eval.py survivors` checks now)"))
 
     def take_rule() -> Prepared:
         """The baseline rule, taken now: right before the submit, after both gates."""
@@ -1427,7 +1562,7 @@ def run_pair(
             offers = vast.search(gpu_names=None, disk_gb=disk, min_cuda=opts.min_cuda)
             plan = baseline_rule(offers, budget_usd=opts.budget,
                                  t_opt_hours=t["t_opt_s"] / 3600.0,
-                                 cap=min(opts.baseline_cap, opts.max_machines))
+                                 cap=min(BASELINE_CAP, opts.max_machines))  # R22
         except Exception as e:  # noqa: BLE001 — a failed search or no usable offer
             msg = (f"cannot size the baseline ({safe_text(e)}); re-run to retry — the rule is "
                    "taken again right before the submit")
@@ -1456,6 +1591,10 @@ def run_pair(
     if code is not None:
         return code, rec
     rec["total_spent_usd"] = opt_spent + float(rec["baseline"]["spent_usd"])
+    base_id = str(rec["baseline"]["run_id"])
+    base_void = loop_failure(arm_files("baseline", base_id))
+    if base_void is not None:
+        rec["void"] = {"arm": "baseline", "run_id": base_id, **base_void, "at": iso(now())}
     save()
 
     rep = survivors_ok()
@@ -1463,6 +1602,10 @@ def run_pair(
         return stop(EXIT_SURVIVOR, (
             "both runs ended but a rental of ours survives or the listing could not be read: "
             f"{sorted(rep.survivors) or sorted(rep.errors)}"))
+    if base_void is not None:
+        return stop(EXIT_RUN, (
+            f"void: the baseline run {base_id} {base_void['why']}. The pair is kept as it is and "
+            "must be re-run in a new --out (eval-protocol.md, \"Pairs are never dropped\")"))
     return stop(EXIT_OK, "complete")
 
 
@@ -1508,8 +1651,11 @@ def compare(opt: dict[str, Any] | None, base: dict[str, Any] | None) -> dict[str
         outcome = f"only the {winner} arm verified every task ({frac})"
         note = "incomplete: time to the last verified task is not comparable"
     else:
-        winner = by(vf_ratio)
-        outcome = f"neither complete ({frac}); verified-fraction ratio {_f(vf_ratio)}"
+        # Decided on the fractions themselves: the ratio is for display and is empty when the
+        # baseline verified nothing.
+        winner = (None if v_opt is None or v_base is None else "optimised" if v_opt > v_base
+                  else "baseline" if v_opt < v_base else "tie")
+        outcome = (f"neither complete ({frac}); verified-fraction ratio {_f(vf_ratio)}")
         note = "incomplete: time to the last verified task is not comparable"
     return {
         "time_ratio": time_ratio,
@@ -1572,9 +1718,14 @@ def build_report(eval_dir: Path, *, runs_dir: Path = DEFAULT_RUNS_DIR,
             s["source"] = str(src)
             entry[arm] = s
         entry["comparison"] = compare(entry["optimised"], entry["baseline"])
+        voids = [f"{arm}: {s['loop_failure']['why']}" for arm in ARMS
+                 if (s := entry[arm]) is not None and s.get("loop_failure")]
+        if voids:  # R25: a run that measured nothing voids its pair; never counted as a win
+            entry["comparison"].update(winner="void", outcome=(
+                "VOID, re-run in a new pair (" + "; ".join(voids) + ")"))
         pairs.append(entry)
     spread = {k: _spread([p["comparison"][k] for p in pairs]) for k in RATIO_KEYS}
-    winners = dict(Counter(str(p["comparison"]["winner"]) for p in pairs))
+    winners = dict(Counter(p["comparison"]["winner"] or "undecided" for p in pairs))
     by_model: dict[str, dict[str, dict[str, Any]]] = {}
     for p in pairs:
         for arm in ARMS:
@@ -1636,6 +1787,8 @@ def _rule_text(r: dict[str, Any], takes: int) -> str:
     src = str(r.get("t_opt_source") or "")
     parts.append(f"T_opt {_m(_num(r.get('t_opt_s')))} min"
                  + (" (wall-clock fallback)" if src.startswith("FALLBACK") else ""))
+    if r.get("t_opt_note"):
+        parts.append(str(r["t_opt_note"]))
     if takes > 1:
         parts.append(f"{takes} takes (see baseline_rule_history)")
     return "; ".join(parts)
@@ -1782,7 +1935,7 @@ def _cmd_pair(ns: argparse.Namespace) -> int:
         spent_so_far=ns.spent_so_far, money_cap=ns.money_cap, runs_dir=Path(ns.runs_dir),
         eval_dir=Path(ns.eval_dir) if ns.eval_dir else None,
         project=ns.project or REPO.name, max_machines=ns.max_machines,
-        baseline_cap=ns.baseline_cap, wait_timeout=ns.wait_timeout, min_cuda=ns.min_cuda,
+        wait_timeout=ns.wait_timeout, min_cuda=ns.min_cuda,
         disk_gb=ns.disk_gb, also_check=tuple(ns.also_check or ()),
         optimised_run_id=ns.optimised_run_id, baseline_run_id=ns.baseline_run_id,
     )
@@ -1857,7 +2010,6 @@ def main(argv: Sequence[str] | None = None) -> int:
                    help="the money ledger's total spend so far, USD")
     p.add_argument("--money-cap", type=float, default=DEFAULT_MONEY_CAP)
     p.add_argument("--max-machines", type=int, default=DEFAULT_MAX_MACHINES)
-    p.add_argument("--baseline-cap", type=int, default=BASELINE_CAP)
     p.add_argument("--wait-timeout", default=DEFAULT_WAIT_TIMEOUT,
                    help="per `lab wait`; on timeout the harness stops (re-run to resume)")
     p.add_argument("--min-cuda", type=float, default=DEFAULT_MIN_CUDA)

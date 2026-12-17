@@ -106,6 +106,7 @@ def write_run(
     skip: tuple[str, ...] = (),
     budget: float = 8.0,
     max_machines: int = 20,
+    manifest_extra: dict[str, Any] | None = None,
 ) -> Path:
     d = runs / run_id
     d.mkdir(parents=True, exist_ok=True)
@@ -123,6 +124,7 @@ def write_run(
             "spent_usd": spent, "committed_usd": spent or 0.0, "machines_total": len(machines),
             "machines_live": 0, "stopped_reason": end_reason,
         },
+        **(manifest_extra or {}),
     }
     spec = {
         "run_id": run_id, "project": PROJ, "command": "python experiments/modmult/modmult.py",
@@ -130,8 +132,9 @@ def write_run(
         "max_machines": max_machines,
         "image": "vastai/base-image:cuda-12.8.1-auto", "disk_gb": 30,
         "verifier": "experiments/modmult/verify.py:check", "cycles_metric": "modmults",
-        "tasks": [{"task_id": t, "overrides": [], "seed": i, "cycles": W}
-                  for i, t in enumerate(tasks)],
+        # as lab sweep builds them from WORKLOAD: one per (cell, seed), the cell's items as argv
+        "tasks": [{"task_id": t, "overrides": ["work=137438953472", "batch=65536"], "seed": i,
+                   "cycles": W} for i, t in enumerate(tasks)],
     }
     state = {"spec_digest": "x", "machines": machines,
              "tasks": {k: {"task_id": k, **v} for k, v in tasks.items()},
@@ -480,13 +483,16 @@ class FakeLab:
     def __init__(self, runs: Path, *, wait_rc: int = 0, opt_spent: float = 0.40,
                  leak_after: str | None = None, fake_vast: FakeVast | None = None,
                  replies: dict[int, tuple[int, str]] | None = None,
-                 opt_skip: tuple[str, ...] = ()) -> None:
+                 opt_skip: tuple[str, ...] = (), opt_kw: dict[str, Any] | None = None,
+                 base_kw: dict[str, Any] | None = None) -> None:
         self.runs = runs
         self.calls: list[list[str]] = []
         self.wait_rc = wait_rc
         self.opt_spent = opt_spent
         self.replies = replies or {}  # sweep ordinal -> (rc, stdout), replacing a real sweep
         self.opt_skip = opt_skip
+        self.opt_kw = opt_kw or {}
+        self.base_kw = base_kw or {}
         self.ids = iter([OPT, BASE, OPT2, BASE2])
         self.leak_after = leak_after
         self.fake_vast = fake_vast
@@ -500,9 +506,10 @@ class FakeLab:
                 return self.replies[n]
             run_id = next(self.ids)
             if "--optimize" in cmd:
-                full_optimised_run(self.runs, run_id, spent=self.opt_spent, skip=self.opt_skip)
+                full_optimised_run(self.runs, run_id, spent=self.opt_spent, skip=self.opt_skip,
+                                   **self.opt_kw)
             else:
-                partial_baseline_run(self.runs, run_id)
+                partial_baseline_run(self.runs, run_id, **self.base_kw)
             return 0, json.dumps({"sweep_id": run_id, "count": 1, "job_ids": [run_id]}, indent=2)
         if verb == "wait":
             run_id = cmd[cmd.index("wait") + 1]
@@ -838,6 +845,160 @@ def test_resume_refuses_an_adopt_id_that_differs_from_the_recorded_one(tmp_path:
     assert json.loads((out / "pair.json").read_text())["optimised"] == {"run_id": OPT}
 
 
+DESTROY_ROUND = {"teardown_detail": {"status": "succeeded",
+                                     "via": "fleet destroy round (instances_for_run)"}}
+
+
+def test_dead_loop_markers_match_the_backend() -> None:
+    backend = pytest.importorskip("lab.backends.fleet")  # Task 6a; absent on this branch
+    import inspect
+    assert backend.LOOP_DIED == fe.LOOP_DIED
+    assert backend.LOOP_NEVER_STARTED.startswith(fe.LOOP_NEVER_STARTED)
+    assert backend._NOTHING_RENTED.startswith(fe.NOTHING_RENTED_VIA_PREFIX)
+    src = inspect.getsource(backend)
+    assert f'"via": "{fe.DEAD_LOOP_VIA_PREFIX}' in src and '"via": "none"' in src
+
+
+def test_a_dead_loops_empty_state_is_not_a_real_zero(tmp_path: Path) -> None:
+    # The loop saved an empty state, rented, and died before its next save: the manifest's 0.0
+    # and the state's 0.0 are both stale, and the backend only set stopped_reason.
+    d = write_run(tmp_path, OPT, machines={}, tasks={}, decisions=[], spent=0.0,
+                  status="failed", end_reason="fleet loop died", manifest_extra=DESTROY_ROUND)
+    rf = fe.load_run(d)
+    assert rf.state is not None and fe.summarize_run(rf)["spent_state_usd"] == 0.0
+    spent, why = fe.conservative_spend(rf, 8.0)
+    assert spent == pytest.approx(8.0) and "loop died" in why
+    assert fe.loop_failure(rf)["kind"] == "died"  # type: ignore[index]
+
+
+def test_a_dead_loops_spend_is_the_larger_of_its_evidence_and_the_budget(tmp_path: Path) -> None:
+    d = full_optimised_run(tmp_path, spent=9.5, status="failed", end_reason="fleet loop died")
+    spent, _ = fe.conservative_spend(fe.load_run(d), 8.0)
+    assert spent == pytest.approx(9.5)
+    # a cancel that found the loop dead: reason "cancelled by user", the backend's destroy round
+    d2 = full_optimised_run(tmp_path / "b", spent=0.4, status="cancelled",
+                            end_reason="cancelled by user", manifest_extra=DESTROY_ROUND)
+    rf = fe.load_run(d2)
+    assert fe.loop_failure(rf)["kind"] == "died"  # type: ignore[index]
+    assert fe.conservative_spend(rf, 8.0)[0] == pytest.approx(8.0)
+    assert any("void" in x for x in fe.summarize_run(rf)["problems"])
+    # a healthy run is not touched
+    assert fe.loop_failure(fe.load_run(full_optimised_run(tmp_path / "c"))) is None
+
+
+def test_pair_stops_before_the_baseline_when_the_optimised_loop_died(tmp_path: Path) -> None:
+    fake = market()
+    lab = FakeLab(tmp_path / "runs", opt_kw=dict(status="failed", end_reason="fleet loop died"))
+    rc, rec = fe.run_pair(pair_opts(tmp_path), runner=lab, vast=fleet(fake),
+                          sleep=lambda s: None)
+    assert rc == fe.EXIT_RUN and rec["status"].startswith("void:")
+    assert "new --out" in rec["status"]
+    assert len(lab.sweeps()) == 1  # no baseline bought for a void pair
+    assert not any(c[0] == "search_offers" for c in fake.calls)  # no rule taken either
+    assert rec["void"]["arm"] == "optimised" and rec["void"]["kind"] == "died"
+    assert rec["optimised"]["spent_usd"] == pytest.approx(8.0)  # max(0.40, B)
+    # a re-run of the same command stops again, never buys the baseline
+    lab2 = FakeLab(tmp_path / "runs")
+    rc, _ = fe.run_pair(pair_opts(tmp_path), runner=lab2, vast=fleet(fake),
+                        sleep=lambda s: None)
+    assert rc == fe.EXIT_RUN and lab2.sweeps() == []
+
+
+def test_pair_stops_before_the_baseline_when_the_optimised_loop_never_started(
+    tmp_path: Path,
+) -> None:
+    never = {"teardown_detail": {"status": "succeeded", "via": "none: the fleet loop never "
+                                 "started, and only the loop rents machines"}}
+    lab = FakeLab(tmp_path / "runs", opt_kw=dict(
+        status="failed", end_reason="fleet loop never started (its submit did not finish)",
+        manifest_extra=never))
+    rc, rec = fe.run_pair(pair_opts(tmp_path), runner=lab, vast=fleet(market()),
+                          sleep=lambda s: None)
+    assert rc == fe.EXIT_RUN and rec["void"]["kind"] == "never_started"
+    assert len(lab.sweeps()) == 1
+
+
+def test_a_dead_baseline_loop_voids_the_pair_after_the_survivor_check(tmp_path: Path) -> None:
+    lab = FakeLab(tmp_path / "runs", base_kw=dict(manifest_extra=DESTROY_ROUND))
+    rc, rec = fe.run_pair(pair_opts(tmp_path), runner=lab, vast=fleet(market()),
+                          sleep=lambda s: None)
+    assert rc == fe.EXIT_RUN and rec["status"].startswith("void: the baseline run")
+    assert rec["survivor_check"]["ok"] and len(lab.sweeps()) == 2
+    assert rec["baseline"]["spent_usd"] == pytest.approx(8.0)
+    assert rec["total_spent_usd"] == pytest.approx(8.40)
+
+
+def test_a_sweep_killed_by_a_signal_is_never_retried(tmp_path: Path) -> None:
+    lab = FakeLab(tmp_path / "runs", replies={0: (-9, "")})
+    rc, rec = fe.run_pair(pair_opts(tmp_path), runner=lab, vast=fleet(market()),
+                          sleep=lambda s: None)
+    assert rc == fe.EXIT_RUN and rec["optimised"]["submitting_at"]
+    assert "signal 9" in rec["status"] and "--optimised-run-id" in rec["status"]
+    lab2 = FakeLab(tmp_path / "runs")
+    rc, _ = fe.run_pair(pair_opts(tmp_path), runner=lab2, vast=fleet(market()),
+                        sleep=lambda s: None)
+    assert rc == fe.EXIT_RUN and lab2.calls == []
+
+
+def test_baseline_cap_follows_max_machines(tmp_path: Path) -> None:
+    lab = FakeLab(tmp_path / "runs", opt_kw=dict(max_machines=5))
+    rc, rec = fe.run_pair(pair_opts(tmp_path, max_machines=5), runner=lab,
+                          vast=fleet(market()), sleep=lambda s: None)
+    assert rc == fe.EXIT_OK, rec["status"]
+    b = lab.sweeps()[1]
+    assert b[b.index("--machines") + 1] == "5" and rec["baseline_rule"]["cap"] == 5
+
+
+def _adopt_setup(tmp_path: Path) -> Path:
+    out = tmp_path / "eval" / "pair-1"
+    out.mkdir(parents=True)
+    (out / "pair.json").write_text(json.dumps({
+        "budget_usd": 8.0, "workload": WORKLOAD, "optimised": {"submitting_at": at(0)}}))
+    return out
+
+
+@pytest.mark.parametrize("kw, why", [
+    (dict(mode="fixed"), "mode is 'fixed'"),
+    (dict(budget=6.0), "budget is 6.0"),
+    (dict(tasks_wrong=True), "tasks are not"),
+    (dict(no_run=True), "cannot be read"),
+])
+def test_adopting_a_run_that_is_not_this_pairs_is_refused(tmp_path: Path, kw: dict[str, Any],
+                                                         why: str) -> None:
+    out = _adopt_setup(tmp_path)
+    runs = tmp_path / "runs"
+    if not kw.get("no_run"):
+        d = full_optimised_run(runs, OPT, mode=kw.get("mode", "optimize"),
+                               budget=kw.get("budget", 8.0))
+        if kw.get("tasks_wrong"):
+            spec = json.loads((d / "fleet_spec.json").read_text())
+            spec["tasks"][0]["seed"] = 99
+            (d / "fleet_spec.json").write_text(json.dumps(spec))
+    before = (out / "pair.json").read_text()
+    lab = FakeLab(runs)
+    rc, rec = fe.run_pair(pair_opts(tmp_path, optimised_run_id=OPT), runner=lab,
+                          vast=fleet(market()), sleep=lambda s: None)
+    assert rc == fe.EXIT_USAGE and lab.calls == [], rec["status"]
+    assert why in rec["status"]
+    assert (out / "pair.json").read_text() == before
+
+
+def test_adopting_the_other_arms_or_another_pairs_run_is_refused(tmp_path: Path) -> None:
+    out = _adopt_setup(tmp_path)
+    (out / "pair.json").write_text(json.dumps({
+        "budget_usd": 8.0, "workload": WORKLOAD, "optimised": {"run_id": OPT},
+        "baseline": {"submitting_at": at(40)}}))
+    rc, rec = fe.run_pair(pair_opts(tmp_path, baseline_run_id=OPT), runner=FakeLab(tmp_path),
+                          vast=fleet(market()), sleep=lambda s: None)
+    assert rc == fe.EXIT_USAGE and "both arms" in rec["status"]
+    other = tmp_path / "eval" / "pair-0"
+    other.mkdir()
+    (other / "pair.json").write_text(json.dumps({"baseline": {"run_id": BASE2}}))
+    rc, rec = fe.run_pair(pair_opts(tmp_path, baseline_run_id=BASE2), runner=FakeLab(tmp_path),
+                          vast=fleet(market()), sleep=lambda s: None)
+    assert rc == fe.EXIT_USAGE and "already a run of pair-0" in rec["status"]
+
+
 def _summ(complete: bool, verified: int, total: int = 4,
           t_last: float | None = 900.0) -> dict[str, Any]:
     return {"complete": complete, "tasks_verified": verified, "tasks_total": total,
@@ -855,6 +1016,9 @@ def test_compare_names_a_winner_in_every_case() -> None:
     assert neither["winner"] == "baseline"
     assert neither["verified_fraction_ratio"] == pytest.approx(0.5)
     assert fe.compare(None, _summ(True, 4))["winner"] is None
+    zero = fe.compare(_summ(False, 1), _summ(False, 0))
+    assert zero["winner"] == "optimised" and zero["verified_fraction_ratio"] is None
+    assert fe.compare(_summ(False, 0), _summ(False, 0))["winner"] == "tie"
 
 
 # ------------------------------------------------------------------------------- report
@@ -919,6 +1083,39 @@ def test_report_shows_the_cap_the_supply_and_both_spends(tmp_path: Path) -> None
     assert "1 offer(s) of the model < N=20" in md
     assert "0.400 (0.400 / 0.383)" in md  # headline (manifest / state)
     assert "| pair-1 | optimised | only the optimised arm" in md
+
+
+def test_report_prints_t_opt_note_and_never_none(tmp_path: Path) -> None:
+    eval_dir, runs = tmp_path / "eval", tmp_path / "runs-elsewhere"
+    write_pair(eval_dir, "pair-1", runs, OPT, BASE, 0.40)
+    pj = eval_dir / "pair-1" / "pair.json"
+    rec = json.loads(pj.read_text())
+    rec["baseline_rule"]["t_opt_note"] = "the optimised run was incomplete (3/4 verified)"
+    pj.write_text(json.dumps(rec))
+    missing = eval_dir / "pair-2"
+    missing.mkdir()
+    (missing / "pair.json").write_text(json.dumps({"budget_usd": 8.0}))
+    rep = fe.build_report(eval_dir, runs_dir=tmp_path / "no-runs")
+    assert rep["winners"] == {"optimised": 1, "undecided": 1}
+    md = fe.render_markdown(rep)
+    assert "the optimised run was incomplete (3/4 verified)" in md
+    assert "None" not in md
+
+
+def test_report_marks_a_pair_with_a_dead_loop_void(tmp_path: Path) -> None:
+    eval_dir, runs = tmp_path / "eval", tmp_path / "runs"
+    out = eval_dir / "pair-1"
+    full_optimised_run(runs, OPT, status="failed", end_reason="fleet loop died")
+    partial_baseline_run(runs, BASE)
+    fe.snapshot_run(runs / OPT, out / "optimised")
+    fe.snapshot_run(runs / BASE, out / "baseline")
+    (out / "pair.json").write_text(json.dumps({
+        "budget_usd": 8.0, "optimised": {"run_id": OPT}, "baseline": {"run_id": BASE}}))
+    rep = fe.build_report(eval_dir, runs_dir=tmp_path / "no-runs")
+    c = rep["pairs"][0]["comparison"]
+    assert c["winner"] == "void" and c["outcome"].startswith("VOID")
+    assert rep["winners"] == {"void": 1}
+    assert "VOID, re-run in a new pair" in fe.render_markdown(rep)
 
 
 # ------------------------------------------------------------------------------- sizing + extras

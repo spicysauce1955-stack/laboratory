@@ -45,7 +45,8 @@ The baseline's terms:
   - `cuda_max_good>=12.8`, which the default image needs.
 - A multi-GPU offer never counts, even when it is cheaper per hour: every fleet machine is a
   single-GPU rental.
-- The cap is `min(20, --max-machines)`, which is 20 in this protocol.
+- The cap is `min(20, --max-machines)` (R22), which is 20 in this protocol. It is derived, not a
+  separate flag, so a resume cannot change it except through `--max-machines`, which is refused.
 
 **What the cap does in practice.** With B = $8 and `T_opt` near 0.75 h, `floor(8 /
 (dph x 0.75))` is at least 20 for any `dph` up to 8 / (20 x 0.75) = $0.53/h, so the cap binds for
@@ -87,7 +88,16 @@ step is `fleet_eval.py pair` and is recorded in `research/18-vast-fleet/eval/pai
    manifest's `spent_usd` and `committed_usd` and the spend derived from `fleet_state.json`. It is
    the whole B when none of them is readable, when the only evidence is a manifest $0 with no
    `fleet_state.json` (`FleetRuntime.spent_usd` defaults to 0.0 and is written at submit), or when
-   only the state is readable and some of its machines have no price. `spent_source` names which.
+   only the state is readable and some of its machines have no price. It is `max(evidence, B)`
+   when the run's **loop died**: `end_reason` "fleet loop died", or a teardown done by the
+   backend's dead-loop cleanup (`teardown_detail.via` "fleet destroy round …" or "none"). A loop
+   that saved its state, rented and died before the next save leaves files that undercount by
+   any amount, an empty `machines: {}` included. `spent_source` names which rule applied.
+
+   **A void pair stops here (R25).** If the optimised run's loop died, or the run ended before
+   any loop ran, it measured nothing: the pair is void, recorded as `void` in `pair.json`, and
+   the harness exits 5 **without starting the baseline**. Spending up to B on a baseline would buy
+   nothing. The pair is kept and re-run in a new `pair-<n>` (see "Pairs are never dropped").
 5. **Baseline gates.** The money check runs again, now counting the optimised run's
    `spent_usd`. Then the survivor check runs again.
 6. **Baseline rule, then baseline run.** Only after both gates pass, and with nothing between it
@@ -102,19 +112,26 @@ step is `fleet_eval.py pair` and is recorded in `research/18-vast-fleet/eval/pai
    - A resumed pair whose baseline was never submitted takes the rule **again** (a stale rule
      must not size a later launch). The history keeps the earlier takes, and the report shows the
      number of takes, so a re-take cannot quietly pick a better market.
-7. **Final survivor check.** Exit 0 only when every evaluation run's rentals are gone.
+7. **Final survivor check.** Exit 0 only when every evaluation run's rentals are gone and
+   neither run is void. A baseline whose loop died voids the pair too: the harness exits 5 after
+   this check.
 
 **Resume and failure rules:**
 
 - Re-running the same `pair` command resumes. A recorded run id is never resubmitted.
 - A resume must be the same pair. It refuses (exit 2, `pair.json` untouched) when `--budget`,
   `--tasks` or `--max-machines` differs from the recorded value or, for `--max-machines`, from
-  the optimised run's own `fleet_spec.json`. An `--optimised-run-id`/`--baseline-run-id` that
-  differs from a recorded run id is refused the same way.
-- A sweep that exits 0 is taken to have created a run. If its output names no run id that can be
-  read, the pair stops (exit 5) with the submit still marked as begun. A sweep that exits non-zero
-  and names no run id created nothing (lab refuses before claiming an id), so it is safe to
-  re-run. A run id in the output is tracked whatever the exit code.
+  the optimised run's own `fleet_spec.json`.
+- An `--optimised-run-id`/`--baseline-run-id` is refused the same way when it differs from a
+  recorded run id, names the other arm's run or another pair's run, or when its
+  `fleet_spec.json` cannot be read or does not match the pair: the mode (`optimize` for the
+  optimised arm, `fixed` for the baseline), the budget, and the tasks (one per grid cell and
+  seed, compared as overrides, seed and work).
+- A run id in a sweep's output is tracked whatever the exit code. With no readable id:
+  - exit 0: lab created a run. The pair stops (exit 5) with the submit still marked as begun;
+  - killed by a signal (negative exit): the detached loop may already have started. The same;
+  - any other non-zero exit: the submit **rents nothing** (only the loop rents, and a failed
+    submit never starts one), so the mark is cleared and a re-run retries.
 - A submit that began but never recorded its id refuses to continue (exit 5) until the run is
   adopted with `--optimised-run-id` or `--baseline-run-id` (find it with `uv run lab list`). Such
   a submit may have created a paid run.
@@ -129,6 +146,9 @@ step is `fleet_eval.py pair` and is recorded in `research/18-vast-fleet/eval/pai
 - A pair may be re-run only when a **harness or lab bug** (not the market) invalidated it. The
   re-run goes into a new `pair-<n>` directory, the invalid pair is kept, and the bug is named in
   the report.
+- A run whose loop died, or that ended before any loop ran, is such a case: the pair is void
+  (R25). The report marks it `VOID` with the reason, and it is never counted as a win for
+  either arm.
 
 Command per pair (the workload string is the [final one](#final-workload)):
 
@@ -284,7 +304,9 @@ Per pair, an **outcome** with a winner, decided in this order:
 
 - both arms verified every task: the faster by time to the last verified task (`time_ratio`);
 - exactly one arm verified every task: that arm wins, whatever its ratios;
-- neither did: the larger verified fraction (`verified_fraction_ratio`).
+- neither did: the larger verified fraction, compared directly (the ratio is only displayed, and
+  it is empty when the baseline verified nothing);
+- a void pair (a run whose loop died or never ran) has no winner and is shown as `VOID`.
 
 And the ratios:
 
@@ -295,8 +317,9 @@ And the ratios:
 - `verified_fraction_ratio` = optimised / baseline fraction of tasks verified.
 
 For every ratio, > 1 means the optimiser did better (for spend, that it spent less). Across pairs,
-every ratio is reported per pair with its n, min, median and max, and the winners are counted.
-**No mean alone:** one pair mostly measures the market's luck.
+every ratio is reported per pair with its n, min, median and max, and the winners are counted
+(void and undecided pairs separately). **No mean alone:** one pair mostly measures the market's
+luck.
 
 ## Known biases and limits (stated before the data)
 
