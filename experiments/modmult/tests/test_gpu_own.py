@@ -15,6 +15,7 @@ import pytest
 import autotune
 import gpu_cgbn
 import gpu_own
+import verify
 from derive import derive_chain_starts, derive_modulus_and_multiplier
 
 HERE = Path(__file__).resolve().parent.parent
@@ -184,7 +185,11 @@ def test_entrypoint_gpu_own_and_auto(tmp_path: Path) -> None:
         assert json.loads((out / "verification.json").read_text())["passed"] is True
         m, a = derive_modulus_and_multiplier(0, 2048)
         starts = derive_chain_starts(4, 128, m)
-        assert [int(h, 16) for h in res["results_hex"]] == expected(m, a, starts, 32)
+        want = expected(m, a, starts, 32)
+        assert res["results_sha256"] == verify.results_digest(want, 2048)
+        assert {int(i): int(h, 16) for i, h in res["sample"].items()} == {
+            i: want[i] for i in verify.sample_indices(4, res["results_sha256"], 128)}
+        assert verify.check(out) is True
         gpu = json.loads((out / "gpu.json").read_text())
         assert gpu["config"]["tpi"] in gpu_own.TPIS and gpu["kernel_modmults_per_s"] > 0
         assert gpu["compiler"].startswith("nvrtc" if want == "gpu-own" else "nvcc")
@@ -192,3 +197,20 @@ def test_entrypoint_gpu_own_and_auto(tmp_path: Path) -> None:
         mm = [r["value"] for r in rows if r["name"] == "modmults"]
         assert mm == sorted(mm) and mm[-1] == 4096
         assert any(r["name"] == "modmults_per_s" and r["value"] > 0 for r in rows)
+
+
+@needs_gpu
+def test_cross_backend_digest_equal(tmp_path: Path) -> None:
+    """cpu, gpu-own (and gpu-cgbn when buildable) commit to the same results_sha256."""
+    digests = {}
+    backends = ["cpu", "gpu-own", *(["gpu-cgbn"] if gpu_cgbn.usable() else [])]
+    for b in backends:
+        out = tmp_path / b
+        subprocess.run(
+            [sys.executable, str(HERE / "modmult.py"), "work=2048", "batch=64", f"backend={b}"],
+            check=True, cwd=HERE,
+            env={**os.environ, "LAB_SEED": "5", "LAB_RUN_DIR": str(out),
+                 "MODMULT_CACHE_DIR": str(tmp_path / "cache")},
+        )
+        digests[b] = json.loads((out / "result.json").read_text())["results_sha256"]
+    assert len(set(digests.values())) == 1, digests

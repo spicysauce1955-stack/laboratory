@@ -1,16 +1,39 @@
 """Independent check of a finished modmult task. Standard library only (no gmpy2): it runs in
-the lab's own process. ``check(result_dir)`` re-derives m, a, r0_i and compares 8 chains with
-``r0 * pow(a, x, m) % m``."""
+the lab's own process.
+
+Results are commit-then-sample: ``result.json`` carries ``results_sha256`` (sha256 over every chain
+result in index order, each fixed-width big-endian ``bits/8`` bytes) and ``sample`` (K = min(64,
+batch) chains, as ``{index: hex}``). The indices are a deterministic function of (``seed``,
+``results_sha256``), so they are unknowable until every result is committed to the digest.
+``check(dir)`` re-derives them, requires exactly those, and compares each with
+``r0 * pow(a, x, m) % m``. ``results_digest``/``sample_indices`` are shared with modmult.py, the
+single place results are serialised, so every backend produces the same digest."""
 
 from __future__ import annotations
 
+import hashlib
 import json
 import random
+import re
+from collections.abc import Iterable
 from pathlib import Path
 
 from derive import derive_chain_start, derive_modulus_and_multiplier
 
-CHECKED = 8
+SAMPLE_K = 64
+_DIGEST = re.compile(r"[0-9a-f]{64}")
+
+
+def results_digest(results: Iterable[int], bits: int) -> str:
+    h = hashlib.sha256()
+    width = bits // 8
+    for r in results:
+        h.update(r.to_bytes(width, "big"))
+    return h.hexdigest()
+
+
+def sample_indices(seed: int, digest: str, batch: int) -> list[int]:
+    return random.Random(f"sample:{seed}:{digest}").sample(range(batch), min(SAMPLE_K, batch))
 
 
 def check(result_dir: Path) -> bool:
@@ -18,14 +41,18 @@ def check(result_dir: Path) -> bool:
         res = json.loads((Path(result_dir) / "result.json").read_text())
         bits, x, batch = int(res["bits"]), int(res["x"]), int(res["batch"])
         seed, mseed = int(res["seed"]), int(res["modulus_seed"])
-        hexes = res["results_hex"]
-        if len(hexes) != batch or batch < 1 or x < 0:
+        digest, sample = res["results_sha256"], res["sample"]
+        if not isinstance(digest, str) or not _DIGEST.fullmatch(digest):
+            return False
+        if batch < 1 or x < 0 or bits % 8 or not isinstance(sample, dict):
+            return False
+        want = sample_indices(seed, digest, batch)
+        if sorted(sample) != sorted(str(i) for i in want):
             return False
         m, a = derive_modulus_and_multiplier(mseed, bits)
-        picks = random.Random(f"verify:{seed}").sample(range(batch), min(CHECKED, batch))
         ax = pow(a, x, m)
         return all(
-            int(hexes[i], 16) == derive_chain_start(seed, i, m) * ax % m for i in picks
+            int(sample[str(i)], 16) == derive_chain_start(seed, i, m) * ax % m for i in want
         )
     except (OSError, ValueError, KeyError, TypeError):
         return False

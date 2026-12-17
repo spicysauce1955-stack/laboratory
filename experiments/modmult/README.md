@@ -12,7 +12,13 @@ usable, `bits <= 2048` and its cubin can be built (nvcc found or fetched, `g++` 
 `gpu-own` on a GPU, else `cpu` -- gpu-cgbn won the kernel race on all four cards raced (see below).
 Outputs: `result.json`, `verification.json`, `metrics.jsonl`, `effective_config.json`, and for
 the GPU backends also `gpu.json` (device, arch, compiler, tuning table, kernel-only rate).
-`verify.py:check(dir)` is stdlib-only. Derivation is in `derive.py` (shared).
+`result.json` is compact (commit-then-sample): `results_sha256` (sha256 over all chain results in
+index order, each fixed-width big-endian `bits/8` bytes) plus `sample` = `{index: hex}` for
+min(64, batch) chains whose indices are a deterministic function of (`seed`, `results_sha256`), so
+they are unknown until every result is committed. This keeps the upload to a few KB instead of ~19 MB
+gzipped per task. `verify.py:check(dir)` is stdlib-only: it re-derives the indices, requires exactly
+those, and checks each against `r0 * pow(a, x, m) % m`; the digest is computed in `modmult.py`, once,
+for every backend. Derivation is in `derive.py` (shared).
 
 ## backend=gpu-own
 
@@ -64,8 +70,8 @@ compiler even for `-cubin`, so `g++` must be installed.
 
 `race.py` (for a rented GPU, not for local use) runs gpu-own and gpu-cgbn alternately on the
 current card -- 3 x 60 s each at batch 65536, then 3 x 20 s each at batch 4096 -- every run
-self-checked and `verify.check`ed, and the two kernels' calibration results compared chain by
-chain. It prints one JSON document (also `$LAB_RUN_DIR/race.json`): device, cc, SMs, driver,
+self-checked and `verify.check`ed, and the two kernels' calibration results compared by
+`results_sha256`. It prints one JSON document (also `$LAB_RUN_DIR/race.json`): device, cc, SMs, driver,
 compilers, per-run kernel-only and end-to-end modmults/s, the autotuned config, and $ per 10^12
 modmults when `hourly_usd=` is given. For a card SkyPilot's Vast catalog does not carry (no
 Turing at all), `vast_direct_race.py` rents one Vast GPU directly and runs the same payload; it is

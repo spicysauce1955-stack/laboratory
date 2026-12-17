@@ -21,7 +21,6 @@ modmults. Usage: ``python race.py [batch=65536] [small_batch=4096] [rounds=3] [s
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import statistics
@@ -85,7 +84,7 @@ def one_run(backend: str, batch: int, x: int, seed: int) -> dict[str, Any]:
         rows = [json.loads(s) for s in (d / "metrics.jsonl").read_text().splitlines()]
         e2e = [r["value"] for r in rows if r["name"] == "modmults_per_s"]
         res = json.loads((d / "result.json").read_text())
-        digest = hashlib.sha256("\n".join(res["results_hex"]).encode()).hexdigest()
+        digest = res["results_sha256"]
         return {
             "backend": backend, "batch": batch, "x": x, "work": x * batch, "seed": seed,
             "wall_s": round(wall, 3), "exit": rc,
