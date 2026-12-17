@@ -1,0 +1,166 @@
+from __future__ import annotations
+
+import re
+from typing import Any
+
+import pytest
+
+from lab.backends.skypilot import cluster_name_for
+from lab.fleet.vast import Offer, VastFleet, fleet_label, run_label_re
+from lab.placement import DeadHostMemo, machine_key
+from fakes.fake_vast import FakeVast, FakeVastError, FakeVastLegacy
+
+RUN = "20261217-101500-abc123"
+OTHER = "20261217-090000-ffffff"
+PROJ = "laboratory"
+
+
+def _o(i: int, **kw: Any) -> dict[str, Any]:
+    d: dict[str, Any] = {
+        "id": i, "machine_id": 1000 + i, "gpu_name": "RTX 4090", "num_gpus": 1,
+        "dph_total": 0.30, "reliability": 0.99, "cpu_cores_effective": 16.0, "compute_cap": 890,
+        "cuda_max_good": 12.9, "disk_space": 200.0, "inet_down_cost": 0.005,
+        "geolocation": "US", "dlperf": 50.0,
+    }
+    d.update(kw)
+    return d
+
+
+def _fleet(fake: Any) -> VastFleet:
+    return VastFleet(fake, min_interval_s=0.0, sleep=lambda s: None)
+
+
+def test_search_applies_filters_and_sorts() -> None:
+    fake = FakeVast(offers=[
+        _o(1, dph_total=0.5),
+        _o(2, dph_total=0.2),
+        _o(3, reliability=0.5),
+        _o(4, gpu_name="RTX 3090"),
+        _o(5, inet_down_cost=0.5),
+        _o(6, cuda_max_good=11.8),
+        _o(7, num_gpus=2),
+        _o(8, disk_space=10.0),
+        _o(9, dph_total=0.1, gpu_name="RTX_4090"),
+    ])
+    got = _fleet(fake).search(gpu_names=["RTX 4090"], disk_gb=30, min_cuda=12.8)
+    assert [o.offer_id for o in got] == [9, 2, 1]
+    name, kw = fake.calls[0]
+    assert name == "search_offers" and kw["storage"] == 30 and kw["order"] == "dph_total"
+
+
+def test_search_skips_struck_machine_ids(tmp_path: Any) -> None:
+    memo = DeadHostMemo(tmp_path / "m.json", strikes=1)
+    memo.record(machine_key("vast", 1001))
+    fake = FakeVast(offers=[_o(1), _o(2)])
+    got = _fleet(fake).search(gpu_names=None, disk_gb=30, dead=memo)
+    assert [o.offer_id for o in got] == [2]
+
+
+@pytest.mark.parametrize("bad", [None, "x", {}, {"id": 1}, _o(1, dph_total="abc"),
+                                 _o(1, dph_total=None), _o(1, machine_id=None),
+                                 _o(1, gpu_name=None), _o(1, reliability=None)])
+def test_offer_from_malformed_dict_is_none(bad: Any) -> None:
+    assert Offer.from_vast(bad) is None
+
+
+def test_search_ignores_malformed_rows() -> None:
+    fake = FakeVast(offers=[{"junk": 1}, None, _o(2)])
+    assert [o.offer_id for o in _fleet(fake).search(gpu_names=None, disk_gb=30)] == [2]
+
+
+def test_rent_success_passes_ruled_kwargs_and_hides_key() -> None:
+    fake = FakeVast()
+    offer = Offer.from_vast(_o(7))
+    assert offer is not None
+    r = _fleet(fake).rent(offer, label="l", image="img", disk_gb=30, onstart="x", env={"A": "b"})
+    assert r.error is None and r.instance_id == 9001
+    assert "k" * 64 not in repr(r)
+    assert fake.calls[0][1] == {
+        "id": 7, "image": "img", "disk": 30, "label": "l", "onstart_cmd": "x",
+        "env": {"A": "b"}, "runtype": "ssh", "cancel_unavail": True,
+    }
+
+
+def test_rent_error_dict_is_error_not_id() -> None:
+    fake = FakeVast()
+    fake.return_on["create_instance"] = {
+        "success": False, "error": "invalid_args", "msg": "no_such_ask", "instance_api_key": "s3cr3t"}
+    offer = Offer.from_vast(_o(7))
+    assert offer is not None
+    r = _fleet(fake).rent(offer, label="l", image="i", disk_gb=30, onstart="", env={})
+    assert r.instance_id is None and r.error and "s3cr3t" not in r.error
+
+
+def test_rent_exception_redacts_url_query() -> None:
+    fake = FakeVast()
+    fake.raise_on["create_instance"] = FakeVastError(
+        "400 for url: https://console.vast.ai/api/v0/asks/1/?api_key=SECRETKEY123")
+    offer = Offer.from_vast(_o(7))
+    assert offer is not None
+    r = _fleet(fake).rent(offer, label="l", image="i", disk_gb=30, onstart="", env={})
+    assert r.instance_id is None and r.error and "SECRETKEY123" not in r.error
+
+
+def test_destroy_raise_is_unknown() -> None:
+    fake = FakeVast()
+    fake.raise_on["destroy_instance"] = RuntimeError("boom")
+    assert _fleet(fake).destroy(1) == "unknown"
+
+
+def test_destroy_outcomes() -> None:
+    fake = FakeVast(instances=[{"id": 5, "label": "x"}])
+    f = _fleet(fake)
+    assert f.destroy(5) == "confirmed"
+    assert f.destroy(5) == "confirmed"  # 404 -> already gone
+    fake.return_on["destroy_instance"] = {"success": False, "error": "nope"}
+    assert f.destroy(6) == "failed"
+
+
+@pytest.mark.parametrize("cls", [FakeVast, FakeVastLegacy])
+def test_instances_for_run_never_matches_other_projects(cls: type) -> None:
+    ours = [f"lab-laboratory-{RUN}-m01", f"lab-laboratory-{RUN}-m12"]
+    labels: list[Any] = [
+        "lab-break-hashes-20261216-161551-f8f88d-head",
+        f"sky-lab-laboratory-{RUN}-x",
+        f"lab-laboratory-{OTHER}-m01",
+        f"lab-laboratory-{RUN}-m01-extra",
+        f"xlab-laboratory-{RUN}-m01",
+        None,
+        *ours,
+    ]
+    insts = [{"id": i, "label": lb, "onstart": "SECRET"} for i, lb in enumerate(labels, 1)]
+    insts.append({"id": 99})  # no label key at all
+    got = _fleet(cls(instances=insts)).instances_for_run(RUN, PROJ)
+    assert [g["label"] for g in got] == ours
+    assert all("onstart" not in g for g in got)
+
+
+def test_label_helpers_match_cluster_name_including_slug_drop() -> None:
+    assert fleet_label(RUN, 3, project=PROJ) == f"{cluster_name_for(RUN, project=PROJ)}-m03"
+    assert run_label_re(RUN, PROJ).match(fleet_label(RUN, 3, project=PROJ))
+    long_run = "20261217-101500-" + "a" * 30  # no budget left for the slug: legacy shape
+    assert cluster_name_for(long_run, project=PROJ) == f"lab-{long_run}"
+    lab = fleet_label(long_run, 1, project=PROJ)
+    assert lab == f"lab-{long_run}-m01" and run_label_re(long_run, PROJ).match(lab)
+    assert not run_label_re(RUN, PROJ).match(f"lab-{RUN}-m01")
+    assert isinstance(run_label_re(RUN, PROJ), re.Pattern)
+
+
+def test_calls_are_spaced_min_interval() -> None:
+    now = [100.0]
+    slept: list[float] = []
+
+    def sleep(s: float) -> None:
+        slept.append(s)
+        now[0] += s
+
+    fake = FakeVast(offers=[_o(1)])
+    f = VastFleet(fake, min_interval_s=2.0, clock=lambda: now[0], sleep=sleep)
+    f.search(gpu_names=None, disk_gb=30)
+    assert slept == []  # first call is free
+    now[0] += 0.5
+    f.destroy(1)
+    assert slept == [pytest.approx(1.5)]
+    now[0] += 5
+    f.instances_for_run(RUN, PROJ)
+    assert slept == [pytest.approx(1.5)]  # already >= 2s since last
