@@ -30,7 +30,6 @@ from typing import Any
 
 import pytest
 
-from lab.events.sanitize import mask_text
 from lab.fleet import worker as worker_mod
 from lab.fleet.model import Assignment, FleetTask, MachineStatus, ResultRecord
 from lab.fleet.onstart import build_onstart, worker_args
@@ -49,6 +48,7 @@ class Server:
         self.puts: list[tuple[str, bytes]] = []
         self.deletes: list[dict[str, Any]] = []
         self.delete_responses: list[tuple[int, dict[str, Any]]] = []
+        self.put_fail: dict[str, int] = {}  # path -> how many more PUTs to refuse with a 503
         self.lock = threading.Lock()
         self.base = ""
 
@@ -86,9 +86,13 @@ def _handler(srv: Server) -> type[BaseHTTPRequestHandler]:
             n = int(self.headers.get("Content-Length") or 0)
             body = self.rfile.read(n)
             with srv.lock:
-                srv.blobs[self._path()] = body
-                srv.puts.append((self._path(), body))
-            self.send_response(200)
+                refuse = srv.put_fail.get(self._path(), 0) > 0
+                if refuse:
+                    srv.put_fail[self._path()] -= 1
+                else:
+                    srv.blobs[self._path()] = body
+                    srv.puts.append((self._path(), body))
+            self.send_response(503 if refuse else 200)
             self.end_headers()
 
         def do_DELETE(self) -> None:  # noqa: N802
@@ -191,7 +195,7 @@ def _now() -> datetime:
 def _assignment(
     srv: Server, seq: int, action: str = "run", *, task_id: str = "t001", attempt: int = 1,
     mode: str = "ok", hb: datetime | None = None, deadline: datetime | None = None,
-    timeout_s: int | None = None,
+    timeout_s: int | None = None, json_path: str | None = None,
 ) -> str:
     run = action == "run"
     a = Assignment(
@@ -200,7 +204,8 @@ def _assignment(
         if run else None,
         attempt=attempt if run else None,
         result_tar_put_url=srv.url(f"/res/{task_id}/{attempt}.tar.gz") if run else None,
-        result_json_put_url=srv.url(f"/res/{task_id}/{attempt}.json") if run else None,
+        result_json_put_url=srv.url(json_path or f"/res/{task_id}/{attempt}.json")
+        if run else None,
         bundle_url=srv.url("/bundle.tar.gz"),
         command=f"{sys.executable} entry.py",
         uv_project=".",
@@ -221,7 +226,8 @@ class Box:
 
     @property
     def log(self) -> str:
-        return (self.tmp / "worker.log").read_text(errors="replace")
+        p = self.tmp / "worker.log"
+        return p.read_text(errors="replace") if p.exists() else "(no worker.log)"
 
     def uv_calls(self) -> list[str]:
         p = self.tmp / "uv.log"
@@ -231,6 +237,7 @@ class Box:
 def _start(
     tmp: Path, srv: Server, *, deadline_s: float = 3600, deadman_s: float = 600,
     python: str = sys.executable, end_cmd: bool = True, extra_env: dict[str, str] | None = None,
+    stdout: str | None = None,
 ) -> Box:
     bindir = tmp / "bin"
     bindir.mkdir(exist_ok=True)
@@ -259,7 +266,7 @@ def _start(
         deadman_s=deadman_s, run_id=RUN_ID,
     )
     args += ["--work-dir", str(tmp / "work"), "--poll-s", "0.2", "--heartbeat-s", "0.3"]
-    log = (tmp / "worker.log").open("wb")
+    log = open(stdout, "wb") if stdout else (tmp / "worker.log").open("wb")  # noqa: SIM115
     proc = subprocess.Popen([python, str(WORKER), *args], env=env, stdout=log,
                             stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
     return Box(tmp, srv, proc)
@@ -500,6 +507,158 @@ def test_restarted_worker_kills_the_orphan_and_skips_done_tasks(tmp_path, server
     assert sum(1 for p, _ in server.puts if p == "/res/t001/1.json") == 1
 
 
+@pytest.mark.skipif(not Path("/dev/full").exists(), reason="needs /dev/full")
+@pytest.mark.parametrize("deadline_s", [-10, 2], ids=["already-passed", "passes-later"])
+def test_worker_ends_rental_with_stdout_on_a_full_disk(tmp_path, server, boxes, deadline_s):
+    # Every log line raises ENOSPC. Already passed: the deadline fires before the first log line
+    # could; passes later: it fires from the running watchdog, through end()'s own log lines.
+    deadline = _now() + timedelta(seconds=deadline_s)  # the assignment agrees: no extension
+    server.put_json("/assign/m01.json", _assignment(server, 1, "idle", deadline=deadline))
+    box = _start(tmp_path, server, deadline_s=deadline_s, stdout="/dev/full")
+    boxes.append(box)
+    _wait(lambda: box.marker.exists(), max(deadline_s, 0) + 10, box)
+    assert box.proc.wait(10) == 0
+
+
+def _inproc_worker(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *more: str) -> Any:
+    """A Worker built in this process, never run: no threads, an unreachable status URL, no
+    credentials and no end hook, and a deadline and dead-man nothing in a test session reaches."""
+    for k in ("CONTAINER_ID", "CONTAINER_API_KEY", "LAB_FLEET_END_CMD"):
+        monkeypatch.delenv(k, raising=False)
+    ns = worker_mod.parse_args([
+        "--machine-key", "m01", "--assign-url", "http://127.0.0.1:9/a",
+        "--status-url", "http://127.0.0.1:9/s", "--deadline-epoch", "1e12",
+        "--deadman-s", "1e9", "--work-dir", str(tmp_path / "work"), *more,
+    ])
+    return worker_mod.Worker(ns)
+
+
+class _Stop(BaseException):
+    pass
+
+
+def _raise_enospc(*a: object, **k: object) -> None:
+    raise OSError(28, "No space left on device")
+
+
+def test_end_survives_failing_steps_and_never_returns_to_its_latcher(tmp_path, monkeypatch):
+    w = _inproc_worker(tmp_path, monkeypatch)
+    outcomes: list[Any] = [RuntimeError("boom"), (False, "DELETE HTTP 500"), (True, None)]
+    calls: list[str] = []
+
+    def fake_end_rental(*a: object, **k: object) -> Any:
+        calls.append("end_rental")
+        r = outcomes.pop(0)
+        if isinstance(r, BaseException):
+            raise r
+        return r
+
+    def fake_exit() -> None:
+        calls.append("exit")
+        raise _Stop  # stands in for os._exit: nothing after it may run
+
+    monkeypatch.setattr(worker_mod, "log", _raise_enospc)  # every log line fails
+    monkeypatch.setattr(w, "publish", _raise_enospc)  # and so does every status PUT
+    monkeypatch.setattr(worker_mod, "end_rental", fake_end_rental)
+    monkeypatch.setattr(worker_mod, "exit_process", fake_exit)
+    monkeypatch.setattr(worker_mod, "END_RETRY_S", 0.01)
+    with pytest.raises(_Stop):
+        w.end("deadline reached")
+    assert calls == ["end_rental", "end_rental", "end_rental", "exit"]
+    assert w.end("again") is None  # a later caller returns at once
+    assert calls[-1] == "exit"
+
+
+def test_watchdog_outlives_exceptions(tmp_path, monkeypatch):
+    w = _inproc_worker(tmp_path, monkeypatch)
+    results: list[Any] = [OSError("expired broke"), "deadline reached", "deadline reached"]
+    ends: list[str] = []
+    ticks: list[float] = []
+
+    def fake_expired() -> Any:
+        r = results.pop(0)
+        if isinstance(r, BaseException):
+            raise r
+        return r
+
+    def fake_end(reason: str) -> None:
+        ends.append(reason)
+        if len(ends) == 1:
+            _raise_enospc()
+
+    def fake_sleep(s: float) -> None:
+        ticks.append(s)
+        if len(ticks) == 3:
+            raise _Stop
+
+    monkeypatch.setattr(worker_mod, "log", _raise_enospc)
+    monkeypatch.setattr(w, "expired", fake_expired)
+    monkeypatch.setattr(w, "end", fake_end)
+    monkeypatch.setattr(worker_mod.time, "sleep", fake_sleep)
+    with pytest.raises(_Stop):
+        w._watchdog()
+    assert ends == ["deadline reached", "deadline reached"]
+
+
+@pytest.mark.parametrize("deadline", ["nan", "inf", "-1e300", "1e300", "-5"])
+def test_expired_never_raises_and_a_non_finite_deadline_has_passed(tmp_path, monkeypatch,
+                                                                   deadline):
+    w = _inproc_worker(tmp_path, monkeypatch)
+    w.deadline = worker_mod._finite_deadline(float(deadline))
+    reason = w.expired()
+    if deadline == "1e300":
+        assert reason is None
+    else:
+        assert reason and reason.startswith("deadline reached")
+
+
+def test_worker_retries_delivery_until_the_result_lands(tmp_path, server, boxes):
+    server.put_fail = {"/res/t001/1.tar.gz": 1, "/res/t001/1.json": 1}
+    server.put_json("/assign/m01.json", _assignment(server, 1))
+    box = _start(tmp_path, server)
+    boxes.append(box)
+    _wait(lambda: "/res/t001/1.json" in server.blobs, 20, box)
+    rec = ResultRecord.model_validate_json(server.blobs["/res/t001/1.json"])
+    assert rec.exit_code == 0 and rec.self_check == "passed"
+    assert [p for p, _ in server.puts if p.startswith("/res/")] == [
+        "/res/t001/1.tar.gz", "/res/t001/1.json"]
+    retrying = [s for s in server.statuses() if s.phase == "uploading" and s.error]
+    assert retrying and all("retrying" in (s.error or "") for s in retrying)
+    _wait(lambda: server.statuses()[-1].phase == "idle", 5, box)
+    assert server.statuses()[-1].error is None
+    done = json.loads((tmp_path / "work" / "done.json").read_text())
+    assert done == ["t001/1"]
+    assert sum(1 for c in box.uv_calls() if c.startswith("run ")) == 1
+
+
+def test_worker_delivery_takes_fresh_urls_and_stops_when_taken_away(tmp_path, server, boxes):
+    # The first JSON URL never works (say it expired); re-issuing the same run with a fresh one
+    # rescues the delivery without running the task again.
+    server.put_fail = {"/res/t001/1.json": 10**6, "/res/t002/1.json": 10**6}
+    server.put_json("/assign/m01.json", _assignment(server, 1))
+    box = _start(tmp_path, server)
+    boxes.append(box)
+
+    def uploading_with_error() -> bool:
+        st = server.statuses()
+        return bool(st) and st[-1].phase == "uploading" and bool(st[-1].error)
+
+    _wait(uploading_with_error, 20, box)
+    server.put_json("/assign/m01.json", _assignment(server, 2, json_path="/res/t001/1-fresh.json"))
+    _wait(lambda: "/res/t001/1-fresh.json" in server.blobs, 20, box)
+    ResultRecord.model_validate_json(server.blobs["/res/t001/1-fresh.json"])
+    _wait(lambda: (tmp_path / "work" / "done.json").exists(), 5, box)
+    # A delivery the loop takes away is abandoned and never recorded as done.
+    server.put_json("/assign/m01.json", _assignment(server, 3, task_id="t002"))
+    _wait(lambda: any(s.task_id == "t002" and s.phase == "uploading" and s.error
+                      for s in server.statuses()), 20, box)
+    server.put_json("/assign/m01.json", _assignment(server, 4, "idle"))
+    _wait(lambda: server.statuses()[-1].phase == "idle" and server.statuses()[-1].seq_seen == 4,
+          10, box)
+    assert json.loads((tmp_path / "work" / "done.json").read_text()) == ["t001/1"]
+    assert sum(1 for c in box.uv_calls() if c.startswith("run ")) == 2
+
+
 def test_worker_reports_ending_when_it_cannot_end_its_rental(tmp_path, server, boxes):
     server.put_json("/assign/m01.json", _assignment(server, 1, "release"))
     box = _start(tmp_path, server, end_cmd=False, extra_env={"CONTAINER_API_KEY": ""})
@@ -626,13 +785,17 @@ def test_onstart_under_size_limit_and_has_no_secret_shapes():
     for u in urls:
         assert u in script
         rest = rest.replace(u, "")
-    assert "X-Amz" not in rest and "https://" not in rest
-    # The ledger's deny-list masks any value after a flag *named* like a key; `--machine-key m01`
-    # is the brief's CLI and `m01` no secret, so judge the rest by value shape alone.
-    rest = rest.replace("--machine-key m01", "")
-    assert mask_text(rest) == rest
-    for shape in ("CONTAINER_API_KEY", "Bearer", "AKIA", "aws_secret", "VAST_API_KEY",
-                  "vast_api_key", "AWS_"):
+    assert "X-Amz" not in rest
+    # The last resort *names* the per-instance key; no key value is ever in the script. (The
+    # ledger's `mask_text` is a name/entropy deny-list and masks the references themselves, so
+    # the check is on values.)
+    assert re.findall(r"\$?CONTAINER_API_KEY\S*", rest) == ['$CONTAINER_API_KEY"']
+    assert re.findall(r"Bearer \S+", rest) == ['Bearer $CONTAINER_API_KEY"']
+    assert set(re.findall(r"https?://[^\s\"']+", rest)) == {
+        "https://console.vast.ai/api/v0/instances/$CONTAINER_ID/"}
+    assert not re.search(r"(?:AKIA|ASIA)[0-9A-Z]{16}", rest)
+    assert not re.search(r"[A-Za-z0-9+/=]{32,}", rest), "no long credential-like runs"
+    for shape in ("aws_secret", "VAST_API_KEY", "vast_api_key", "AWS_", "vast_api"):
         assert shape not in rest
     # A real POSIX sh parses it.
     assert subprocess.run(["sh", "-n"], input=script.encode()).returncode == 0
@@ -668,9 +831,72 @@ def test_onstart_fetches_and_starts_the_worker(tmp_path, server):
         (fakebin / f).chmod(0o755)
     out = tmp_path / "ran.txt"
     script = build_onstart(server.url("/worker.py"), [str(out), "--x", "a&b"],
+                           deadline_epoch=time.time() + 3600,
                            worker_path=str(tmp_path / "w.py"), log_path=str(tmp_path / "w.log"))
     env = {"PATH": f"{fakebin}{os.pathsep}/usr/bin{os.pathsep}/bin", "HOME": str(tmp_path)}
     subprocess.run(["sh", "-c", script], env=env, check=True, timeout=30)
     _wait(out.exists, 10)
     assert out.read_text().split()[2:] == ["--x", "a&b"]
     assert re.search(r"lab-fleet", (tmp_path / "w.log").read_text())
+
+
+def test_onstart_refuses_without_a_deadline():
+    with pytest.raises(ValueError, match="deadline"):
+        build_onstart("https://x.test/w?s=1", ["--machine-key", "m01"])
+    with pytest.raises(ValueError, match="deadline"):
+        build_onstart("https://x.test/w?s=1", [], deadline_epoch=float("nan"))
+
+
+FAKE_CURL = """#!/bin/sh
+printf '%s\\n' "$@" >> "$REC"
+for a in "$@"; do [ "$a" = DELETE ] && {{ printf 200; exit 0; }}; done
+[ -n "$FETCH_OK" ] || exit 22
+while [ $# -gt 0 ]; do [ "$1" = -o ] && {{ echo 'import sys; sys.exit(3)' > "$2"; exit 0; }}; shift; done
+exit 22
+"""
+
+
+@pytest.mark.parametrize(
+    "case", ["fetch-never-succeeds", "no-python3", "fetch-fails-until-deadline"])
+def test_onstart_last_resort_ends_the_rental_past_the_deadline(tmp_path, case):
+    """Past the boot deadline with no worker running, the shell ends the rental itself."""
+    fakebin, rec = tmp_path / "bin", tmp_path / "curl.rec"
+    fakebin.mkdir()
+    # Only fakes and plain tools on PATH: the DELETE below must never reach a real curl/Vast.
+    for tool in ("sh", "date", "sleep", "nohup", "cat", "grep"):
+        real = shutil.which(tool)
+        assert real
+        (fakebin / tool).symlink_to(real)
+    (fakebin / "curl").write_text(FAKE_CURL.format())
+    (fakebin / "wget").write_text("#!/bin/sh\nexit 8\n")
+    if case != "no-python3":  # python3 present but its urllib fetch fails too
+        (fakebin / "python3").write_text("#!/bin/sh\nexit 1\n")
+    for f in fakebin.iterdir():
+        if not f.is_symlink():
+            f.chmod(0o755)
+    path = str(fakebin)
+    assert shutil.which("curl", path=path) == str(fakebin / "curl")
+    deadline = time.time() + (2 if case == "fetch-fails-until-deadline" else -10)
+    script = build_onstart("https://worker.fake.test/w.py?sig=1", ["--x"],
+                           deadline_epoch=deadline, worker_path=str(tmp_path / "w.py"),
+                           log_path=str(tmp_path / "w.log"))
+    env = {"PATH": path, "HOME": str(tmp_path), "REC": str(rec), "CONTAINER_ID": "4242",
+           "CONTAINER_API_KEY": "instance-key-from-env"}
+    if case == "no-python3":
+        env["FETCH_OK"] = "1"
+    subprocess.run(["sh", "-c", script], env=env, check=True, timeout=30)
+
+    def deleted() -> bool:
+        return rec.exists() and "DELETE" in rec.read_text().split("\n")
+
+    if case == "fetch-fails-until-deadline":
+        time.sleep(1)
+        assert not deleted(), "nothing is ended before the deadline"
+    _wait(deleted, 15)
+    argv = rec.read_text().split("\n")
+    i = argv.index("DELETE")
+    assert argv[i - 1] == "-X"
+    assert "Authorization: Bearer instance-key-from-env" in argv  # expanded from the env
+    assert "https://console.vast.ai/api/v0/instances/4242/" in argv
+    assert argv[argv.index("-d") + 1] == "{}"
+    _wait(lambda: "ending the rental" in (tmp_path / "w.log").read_text(), 5)

@@ -38,6 +38,18 @@ its stdout/stderr go to ``$LAB_RUN_DIR/lab-task.log``. On exit the run dir is ta
 the ``ResultRecord`` (sha256 per file) is PUT — the JSON last, so its presence means the tar is
 complete. A timeout is exit code 124 (GNU ``timeout``'s), a signal ``128 + n``.
 
+**Delivery contract (the laptop's loop relies on it).** After a task exits, the worker stays in
+phase ``uploading`` until the result is delivered. It packages ``$LAB_RUN_DIR``, PUTs the tar,
+then PUTs the ``ResultRecord`` JSON. Each failed step is retried without limit, the wait
+doubling from 1 s to 60 s, with the error in the status. Nothing but the machine ending
+(deadline, dead-man, ``release``) or the newest assignment no longer naming this
+``(task_id, attempt)`` stops the retries, and then nothing is recorded as done. The run is marked
+done (never run again on this machine) only once the JSON PUT has succeeded. Each retry takes the
+URLs from the newest assignment when it still names this run, so re-issuing the run with fresh
+pre-signed URLs (same task and attempt, any ``seq``) rescues a delivery whose URLs expired. For
+the laptop this means: read a result only from its JSON key, and keep a machine's lease while its
+status heartbeats ``uploading``.
+
 Status (``MachineStatus``) is PUT on every phase change and every ``heartbeat_s`` (15 s), with the
 latest value of the cycles metric from ``metrics.jsonl`` and the rate between its first and latest
 points. ``seq_seen`` is -1 until an assignment has been read. Pre-signed query strings never reach
@@ -75,6 +87,9 @@ END_DELAYS: tuple[float, ...] = (2.0, 4.0, 8.0, 16.0, 30.0)
 END_RETRY_S = 60.0
 #: Backoff between attempts of a pre-signed GET/PUT.
 IO_DELAYS: tuple[float, ...] = (1.0, 2.0, 4.0, 8.0, 16.0)
+#: Result delivery retries without limit (the watchdog bounds it), doubling up to this cap.
+UPLOAD_FIRST_DELAY_S = 1.0
+UPLOAD_MAX_DELAY_S = 60.0
 #: Removed from this process's environment at start, so no child process ever inherits them.
 SCRUBBED_ENV = ("CONTAINER_API_KEY", "JUPYTER_TOKEN", "OPEN_BUTTON_TOKEN", "LAB_FLEET_END_CMD")
 TIMEOUT_EXIT = 124
@@ -85,8 +100,34 @@ TASK_LOG = "lab-task.log"
 
 
 def log(msg: str) -> None:
-    stamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    print(f"{stamp} lab-fleet-worker: {redact(msg, 1000)}", flush=True)
+    """Best effort, and never raises: a full disk (ENOSPC) or a dead stdout must not take down
+    the thread that is ending the rental."""
+    try:
+        stamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        print(f"{stamp} lab-fleet-worker: {redact(msg, 1000)}", flush=True)
+    except Exception:  # noqa: BLE001 — logging is never worth a stuck rental
+        pass
+
+
+def _quiet_log(msg: str) -> None:
+    """``log`` for the paths that must survive anything (the watchdog, the ending sequence): even
+    a ``log`` that raised would be swallowed here."""
+    try:
+        log(msg)
+    except BaseException:  # noqa: BLE001
+        pass
+
+
+def _finite_deadline(value: float) -> float:
+    """A deadline that compares: a non-finite one (``nan`` never compares true) is read as
+    already passed — fail closed, since only the laptop's own arithmetic produces deadlines."""
+    return value if math.isfinite(value) else 0.0
+
+
+def exit_process() -> None:
+    """End the process at once, skipping interpreter cleanup (which can block or fail on a dead
+    stdout). Indirect so tests can observe it."""
+    os._exit(0)
 
 
 _QUERY = re.compile(r"(https?://[^\s?'\"]+)\?[^\s'\"]*")
@@ -518,7 +559,7 @@ class Worker:
 
         self.lock = threading.Lock()
         self.publish_lock = threading.Lock()
-        self.deadline = float(ns.deadline_epoch)
+        self.deadline = _finite_deadline(float(ns.deadline_epoch))
         self.hb_value: float | None = None
         self.hb_seen = time.monotonic()
         self.assign: Assign | None = None
@@ -541,7 +582,8 @@ class Worker:
 
     def run(self) -> None:
         """Never returns: the process ends in :meth:`end` (``os._exit``)."""
-        _thread(self._watchdog, "watchdog")  # first, before anything can stall
+        _thread(self._watchdog, "watchdog")  # first, before anything can stall — even a log line
+        log(f"starting machine {self.key} (python {sys.version.split()[0]})")
         _thread(self._heartbeat, "heartbeat")
         _thread(self._poll, "poll")
         try:
@@ -551,19 +593,24 @@ class Worker:
         self._park()
 
     def _watchdog(self) -> None:
+        """Ticks for the life of the process. Nothing it calls may stop it: an exception is
+        logged (best effort) and the next tick tries again. ``end`` does not return to the
+        thread that latches it, and returns at once to any later caller."""
         tick = min(1.0, self.poll_s)
         while True:
-            reason = self.expired()
-            if reason:
-                self.end(reason)
-                return
+            try:
+                reason = self.expired()
+                if reason:
+                    self.end(reason)
+            except BaseException as e:  # noqa: BLE001 — the watchdog must outlive anything
+                _quiet_log(f"watchdog tick failed: {type(e).__name__}: {e}")
             time.sleep(tick)
 
     def expired(self) -> str | None:
         with self.lock:
             now = time.time()
             if now >= self.deadline:
-                return f"deadline reached ({datetime.fromtimestamp(self.deadline, timezone.utc)})"
+                return f"deadline reached (epoch {self.deadline:.0f})"  # formatting cannot raise
             local_age = time.monotonic() - self.hb_seen
             wall_age = now - self.hb_value if self.hb_value is not None else 0.0
             age = max(local_age, wall_age)
@@ -602,7 +649,7 @@ class Worker:
             if self.assign is not None and a.seq < self.assign.seq:
                 return  # an older instruction than one already acted on
             self.assign = a
-            self.deadline = a.deadline_at
+            self.deadline = _finite_deadline(a.deadline_at)
             if self.hb_value is None or a.loop_heartbeat_at > self.hb_value:
                 self.hb_value = a.loop_heartbeat_at
                 self.hb_seen = time.monotonic()
@@ -672,8 +719,13 @@ class Worker:
     # ---- ending ------------------------------------------------------------------------------
 
     def end(self, reason: str) -> None:
-        """Kill any task, then end the rental; exits the process once it is ended. Only the first
-        caller does this; a later one returns at once."""
+        """Kill any task, then end the rental, and exit the process once it is ended.
+
+        The first caller latches ``ending`` and **never returns**: from then on it is the only
+        thing that can end the rental (every later caller returns at once, and the main thread
+        parks), so no exception may escape it. Each step is guarded on its own — a failing log
+        line, task kill or status PUT cannot keep the DELETE from being attempted — and a failed
+        round is retried every ``END_RETRY_S`` for as long as the process lives."""
         with self.lock:
             if self.ending:
                 return
@@ -681,20 +733,28 @@ class Worker:
             self.phase = "ending"
             self.error = redact(reason)
             proc = self.proc
-        log(f"ending the rental: {reason}")
+        _quiet_log(f"ending the rental: {reason}")
         if proc is not None:
-            kill_group(proc)
-        self.publish()
+            _guarded("killing the task", lambda: kill_group(proc))
         while True:
-            ok, err = end_rental(self.container_id, self.api_key, end_cmd=self.end_cmd)
+            _guarded("publishing status", self.publish)
+            try:
+                ok, err = end_rental(self.container_id, self.api_key, end_cmd=self.end_cmd)
+            except BaseException as e:  # noqa: BLE001 — the latched ender must not die
+                ok, err = False, f"{type(e).__name__}: {e}"
             if ok:
-                log("rental ended")
-                sys.stdout.flush()
-                os._exit(0)
-            with self.lock:
-                self.error = redact(f"{reason}; end rental failed: {err}")
-            self.publish()
-            time.sleep(END_RETRY_S)
+                _quiet_log("rental ended")
+                exit_process()
+            try:
+                with self.lock:
+                    self.error = redact(f"{reason}; end rental failed: {err}")
+            except BaseException:  # noqa: BLE001
+                pass
+            _guarded("publishing status", self.publish)
+            try:
+                time.sleep(END_RETRY_S)
+            except BaseException:  # noqa: BLE001
+                pass
 
     def _park(self) -> None:
         while True:
@@ -834,9 +894,18 @@ class Worker:
         cycles = tail.poll()[0] if tail is not None else None
         timeout_msg = why if why and why.startswith("timed out") else None
         self.set_phase("uploading", error=timeout_msg)
-        self._upload(a, run_dir, code, cycles, started, ended)
-        self.done.add(a.run_key)
-        self._save_done()
+        if not self._deliver(a, run_dir, code, cycles, started, ended):
+            if not self.ending:
+                log(f"result for {a.run_key} abandoned: the loop took the run away")
+                self.set_phase("idle", clear_task=True)
+            return
+        self.done.add(a.run_key)  # only now: a delivered result is the only "done"
+        try:
+            self._save_done()
+        except OSError as e:  # the in-memory set still holds; only a restart would forget
+            log(f"recording {a.run_key} as done failed: {type(e).__name__}: {e}")
+        with self.lock:
+            self.error = timeout_msg  # the delivery is no longer a problem
         self.set_phase("idle", clear_task=True)
 
     def _wait_task(self, proc: subprocess.Popen[bytes], a: Assign) -> tuple[int, str | None]:
@@ -859,34 +928,68 @@ class Worker:
                 kill_group(proc)
                 return 128 + int(signal.SIGTERM), "preempted"
 
-    def _upload(self, a: Assign, run_dir: Path, code: int, cycles: float | None,
-                started: str, ended: str) -> None:
-        assert a.tar_url is not None and a.json_url is not None
+    def _deliver(self, a: Assign, run_dir: Path, code: int, cycles: float | None,
+                 started: str, ended: str) -> bool:
+        """Package the run dir, PUT the tar, then PUT the ResultRecord JSON — retrying each failed
+        step without limit, the wait doubling from ``UPLOAD_FIRST_DELAY_S`` to
+        ``UPLOAD_MAX_DELAY_S``, for as long as this run is still the machine's assignment (see
+        the module docstring's delivery contract). ``True`` once the JSON has landed; ``False``
+        when the machine is ending or the loop took the run away."""
         out_dir = self.work / "results"
-        out_dir.mkdir(parents=True, exist_ok=True)
         stem = f"{_safe_name(a.task_id or 'task')}-{a.attempt}"
         tar_path, json_path = out_dir / f"{stem}.tar.gz", out_dir / f"{stem}.json"
-        err: str | None
-        try:
-            record = {
-                "task_id": a.task_id, "attempt": a.attempt, "machine_key": self.key,
-                "exit_code": code, "cycles": cycles, "started_at": started, "ended_at": ended,
-                "files": digest_files(run_dir), "self_check": self_check(run_dir),
-            }
-            tar_dir(run_dir, tar_path)
-            json_path.write_text(json.dumps(record))
-        except (OSError, tarfile.TarError) as e:
-            err = f"packaging the result: {type(e).__name__}: {e}"
-        else:
-            # The tar first: the JSON's presence is what says the tar is complete.
-            err = put_file(a.tar_url, tar_path, "application/gzip")
-            if err is None:
-                err = put_file(a.json_url, json_path, "application/json")
-        if err is not None:
-            log(f"result upload for {a.run_key} failed: {err}")
+        delay = UPLOAD_FIRST_DELAY_S
+        packaged = tar_landed = False
+        while True:
+            # A re-issued assignment for the same run may carry fresh URLs (an old one expires).
+            cur = self.current()
+            src = cur if cur is not None and cur.run_key == a.run_key else a
+            assert src.tar_url is not None and src.json_url is not None
+            err: str | None
+            try:
+                if not packaged:
+                    out_dir.mkdir(parents=True, exist_ok=True)
+                    record = {
+                        "task_id": a.task_id, "attempt": a.attempt, "machine_key": self.key,
+                        "exit_code": code, "cycles": cycles, "started_at": started,
+                        "ended_at": ended, "files": digest_files(run_dir),
+                        "self_check": self_check(run_dir),
+                    }
+                    tar_dir(run_dir, tar_path)
+                    json_path.write_text(json.dumps(record))
+                    packaged = True
+                # The tar first: the JSON's presence is what says the tar is complete.
+                err = None
+                if not tar_landed:
+                    err = put_file(src.tar_url, tar_path, "application/gzip", delays=())
+                    tar_landed = err is None
+                if tar_landed:
+                    err = put_file(src.json_url, json_path, "application/json", delays=())
+                    if err is None:
+                        tar_path.unlink(missing_ok=True)
+                        return True
+            except (OSError, tarfile.TarError) as e:
+                err = f"packaging the result: {type(e).__name__}: {e}"
+            log(f"result for {a.run_key} not delivered: {err}; retrying in {delay:g}s")
             with self.lock:
-                self.error = redact(f"result upload failed: {err}")
-        tar_path.unlink(missing_ok=True)
+                self.error = redact(f"result upload retrying: {err}")
+            self.publish()
+            if not self._wait_while_mine(a, delay):
+                return False
+            delay = min(delay * 2, UPLOAD_MAX_DELAY_S)
+
+    def _wait_while_mine(self, a: Assign, seconds: float) -> bool:
+        """Sleep ``seconds``; ``False`` as soon as the machine is ending or the newest assignment
+        is no longer run ``a``."""
+        until = time.monotonic() + seconds
+        while True:
+            cur = self.current()
+            if self.ending or (cur is not None and cur.run_key != a.run_key):
+                return False
+            left = until - time.monotonic()
+            if left <= 0:
+                return True
+            time.sleep(min(0.25, left))
 
     # ---- restart bookkeeping -----------------------------------------------------------------
 
@@ -916,6 +1019,14 @@ class Worker:
         pgid_file.unlink(missing_ok=True)
 
 
+def _guarded(what: str, step: Callable[[], None]) -> None:
+    """Run one step of the ending sequence; whatever it raises is logged and swallowed."""
+    try:
+        step()
+    except BaseException as e:  # noqa: BLE001 — see Worker.end
+        _quiet_log(f"{what} failed: {type(e).__name__}: {e}")
+
+
 def _thread(target: Callable[[], None], name: str) -> threading.Thread:
     t = threading.Thread(target=target, name=name, daemon=True)
     t.start()
@@ -939,8 +1050,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 def main(argv: list[str] | None = None) -> int:
     ns = parse_args(argv)
-    worker = Worker(ns)
-    log(f"starting machine {worker.key} (python {sys.version.split()[0]})")
+    worker = Worker(ns)  # no I/O that can fail before the watchdog is armed in run()
     worker.run()
     return 0  # unreachable: run() ends the process
 
