@@ -34,6 +34,7 @@ KERNEL_NAMES = tuple(f"chain_kernel<{t}>" for t in TPIS) + tuple(
     f"finalize_kernel<{t}>" for t in TPIS
 )
 LAUNCH_TARGET_S = 0.5  # each chain launch is sized to about this long
+MAX_BATCH = 1 << 25  # kernel indices are 32-bit: 64 limbs x batch and batch x 32 lanes must fit
 
 
 def gpu_available() -> bool:
@@ -170,6 +171,8 @@ def run_chains_gpu(
     batch = len(starts)
     if batch < 1 or x < 0:
         raise SystemExit("gpu-own needs at least one chain")
+    if batch > MAX_BATCH:
+        raise SystemExit(f"gpu-own supports batch <= {MAX_BATCH} (32-bit kernel indexing)")
     k = kernels()
     cp = k.cp
     k.set_operands(m, a)
