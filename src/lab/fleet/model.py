@@ -7,7 +7,11 @@ import hashlib
 from enum import StrEnum
 from typing import Literal
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
+
+# lab.fleet.decide destroys a box this many ticks ahead of its deadline, so it is gone by it.
+# Here because FleetSpec checks its slice against it (decide re-exports it).
+DESTROY_LEAD_TICKS = 2
 
 
 class _Wire(BaseModel):
@@ -56,6 +60,20 @@ class FleetSpec(_Wire):
     max_run_s: int = 601200
     tick_s: int = 30
 
+    @model_validator(mode="after")
+    def _slice_outlasts_two_destroy_leads(self) -> FleetSpec:
+        """A box is extended once less than ``slice_s / 2`` of its slice is left and destroyed
+        once less than the destroy lead is: a slice under two leads would reach the destroy
+        point first, and no box would ever be extended."""
+        lead = DESTROY_LEAD_TICKS * self.tick_s
+        if self.slice_s < 2 * lead:
+            raise ValueError(
+                f"slice_s ({self.slice_s}s) must be at least twice the destroy lead ({lead}s = "
+                f"{DESTROY_LEAD_TICKS} ticks of {self.tick_s}s), or a box is destroyed before "
+                "its slice is ever extended"
+            )
+        return self
+
     def digest(self) -> str:
         """sha256 of the canonical JSON (sorted keys, no whitespace)."""
         import json
@@ -90,6 +108,10 @@ class MachineRecord(BaseModel):
     phase: MachinePhase
     consecutive_task_failures: int = 0
     cycles_verified: float = 0.0
+    # Optimise mode: its first slice when it was rented to measure a model nothing had measured
+    # (opening spread, exploration); 0 otherwise. lab.fleet.decide's exploration allowance sums
+    # these, so the tally only grows.
+    explore_usd: float = 0.0
     destroy_outcome: Literal["confirmed", "failed", "unknown"] | None = None
     # Evidence lab.fleet.decide keeps between ticks (all observation times, never wall clock):
     # The worker's own heartbeat_at/seq_seen as last read -- its clock, compared only with itself.

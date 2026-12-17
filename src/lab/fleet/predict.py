@@ -1,0 +1,236 @@
+"""Dollars per cycle: what this run's machines measured, what an offer is predicted to cost per
+cycle, and what finishing the remaining work is projected to cost.
+
+Pure: no IO and no clock (``now`` is passed in). :mod:`lab.fleet.decide` uses it in optimise
+mode; every figure it produces is meant to be quoted in the decision log, so each is one simple
+formula.
+
+**A machine's rate** (:func:`machine_rate_cps`) is *measured* once it has a verified task: its
+verified cycles over the seconds from ``ready_at`` to the end of its latest verified attempt --
+per-task start-up, hand-out waits and failed attempts in between included, boot excluded.
+Before that, the worker's in-task rate (``MachineStatus.rate_cps``: the cycles metric between
+its first and latest points within the running task) is *provisional*: it leaves out start-up,
+so it reads high, and the first verified task replaces it.
+
+**A model's rate** is the median over its machines (ended ones included) of the measured rates;
+the provisional ones only while none is measured. An offer's predicted $ per cycle is *its own*
+hourly price over that rate. A model no machine of this run has measured predicts nothing
+(``unmeasured``): Vast's DLPerf and the modmult kernel race measure other work, so they are not
+used as priors -- the run explores instead (``lab.fleet.decide``'s opening spread and allowance).
+
+**The projection** (:func:`project`) of finishing the remaining ``W`` cycles with machines at
+prices ``p_i`` ($/s) and rates ``r_i``: each does its share ``W r_i / R`` (``R = sum r_i``) at
+its forward $ per cycle ``p_i / r_i``, so the work costs ``W P / R`` and ends in ``W / R``
+seconds. Forward, not :func:`machine_usd_per_cycle`: that one counts the whole rental, boot
+included, which is already in ``spent`` -- using it for the future would count boot twice. A
+machine with no rate (an unmeasured model) does no work in the plan and is taken to spend
+everything it holds. Every rated machine pays the billing tail when it ends.
+"""
+
+from __future__ import annotations
+
+import math
+import re
+import statistics
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Literal
+
+from lab.fleet.model import FleetState, MachineRecord
+from lab.fleet.vast import Offer
+
+Basis = Literal["measured", "provisional", "unmeasured"]
+#: ``Decision.numbers`` carries floats only: the basis travels as this code.
+BASIS_CODE: dict[str, float] = {"unmeasured": 0.0, "provisional": 1.0, "measured": 2.0}
+#: A boot time to plan with before any machine of the run has been ready (cold boots measure
+#: ~300 s, warm ~40 s).
+DEFAULT_BOOT_S = 300.0
+
+
+def gpu_key(name: str) -> str:
+    """``RTX_4090``, ``RTX 4090`` and ``RTX_4090:1`` name the same model."""
+    return re.sub(r"[\s_]+", "_", name.split(":", 1)[0].strip().lower())
+
+
+def _rate(v: object) -> float | None:
+    """A usable rate: a positive finite number, else nothing (a misread status is no rate)."""
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        return None
+    f = float(v)
+    return f if math.isfinite(f) and f > 0 else None
+
+
+def machine_rate_cps(m: MachineRecord, state: FleetState, now: datetime) -> float | None:
+    """Verified cycles over the productive seconds since ``m`` was ready: from ``ready_at`` to
+    the end of its latest verified attempt (results after ``now`` are not counted). ``None``
+    before it was ready or has a verified task."""
+    if m.ready_at is None:
+        return None
+    cycles = 0.0
+    last: datetime | None = None
+    for t in state.tasks.values():
+        for a in t.attempts:
+            if a.machine_key != m.key or a.outcome != "ok" or a.ended_at is None:
+                continue
+            if a.ended_at > now or not a.cycles:
+                continue
+            cycles += a.cycles
+            last = a.ended_at if last is None else max(last, a.ended_at)
+    if last is None or cycles <= 0:
+        return None
+    seconds = (last - m.ready_at).total_seconds()
+    return cycles / seconds if seconds > 0 else None
+
+
+def machine_usd_per_cycle(
+    m: MachineRecord, now: datetime, *, billing_tail_s: float
+) -> float | None:
+    """What ``m`` has cost per verified cycle: its whole rental (boot, start-ups, idle time and,
+    once ended, the billing tail) at the billed price, over ``m.cycles_verified``. ``None``
+    before it has verified any. This is the realised value of a machine; plans use the forward
+    figure (price over rate), see the module docstring."""
+    if m.cycles_verified <= 0:
+        return None
+    return m.spent_usd(now, billing_tail_s=billing_tail_s) / m.cycles_verified
+
+
+def median_boot_s(state: FleetState) -> float:
+    """Median seconds from rental to the first ready status, over machines that were ready;
+    :data:`DEFAULT_BOOT_S` before any was."""
+    boots = [
+        (m.ready_at - m.rented_at).total_seconds()
+        for m in state.machines.values()
+        if m.ready_at is not None
+    ]
+    return float(statistics.median(boots)) if boots else DEFAULT_BOOT_S
+
+
+@dataclass(frozen=True)
+class Prediction:
+    usd_per_cycle: float | None
+    cps: float | None
+    basis: Basis
+    n: int
+
+
+@dataclass(frozen=True)
+class Rate:
+    """A rate (cycles/s), what it rests on, and how many machines it is the median of."""
+
+    cps: float
+    basis: Basis
+    n: int = 1
+
+
+class Predictor:
+    """Per-model rates from this run's machines, at one moment (see the module docstring)."""
+
+    def __init__(self, machines: Mapping[str, Rate], models: Mapping[str, Rate]) -> None:
+        self._machines = dict(machines)
+        self._models = dict(models)
+
+    @classmethod
+    def from_state(
+        cls, state: FleetState, now: datetime, *, in_task_rates: Mapping[str, float]
+    ) -> Predictor:
+        """``in_task_rates`` maps machine key to the in-task rate its latest status carried;
+        keys of no machine of ``state`` and values that are not a positive finite number are
+        ignored."""
+        machines: dict[str, Rate] = {}
+        for key in sorted(state.machines):
+            m = state.machines[key]
+            measured = machine_rate_cps(m, state, now)
+            if measured is not None:
+                machines[key] = Rate(measured, "measured")
+                continue
+            provisional = _rate(in_task_rates.get(key))
+            if provisional is not None:
+                machines[key] = Rate(provisional, "provisional")
+        by_model: dict[str, dict[str, list[float]]] = {}
+        for key, r in machines.items():
+            model = gpu_key(state.machines[key].gpu_name)
+            by_model.setdefault(model, {}).setdefault(r.basis, []).append(r.cps)
+        models: dict[str, Rate] = {}
+        for model, rates in by_model.items():
+            basis: Basis = "measured" if "measured" in rates else "provisional"
+            xs = rates[basis]
+            models[model] = Rate(float(statistics.median(xs)), basis, len(xs))
+        return cls(machines, models)
+
+    def model(self, gpu_name: str) -> Rate | None:
+        """The model's rate, or ``None`` when no machine of it has measured anything."""
+        return self._models.get(gpu_key(gpu_name))
+
+    def rate_for(self, m: MachineRecord) -> Rate | None:
+        """``m``'s own rate (measured, else provisional), else its model's, else ``None``."""
+        return self._machines.get(m.key) or self.model(m.gpu_name)
+
+    def predict(self, offer: Offer) -> Prediction:
+        """The offer's model rate at the offer's own price."""
+        r = self.model(offer.gpu_name)
+        if r is None:
+            return Prediction(usd_per_cycle=None, cps=None, basis="unmeasured", n=0)
+        return Prediction(
+            usd_per_cycle=offer.dph_total / 3600.0 / r.cps, cps=r.cps, basis=r.basis, n=r.n
+        )
+
+
+@dataclass(frozen=True)
+class Member:
+    """One machine (or offer being added) in a projection: its price in $/s and its rate;
+    ``cps=None`` is a machine with no rate, which holds ``hold_usd`` it may still spend."""
+
+    key: str
+    usd_per_s: float
+    cps: float | None
+    hold_usd: float = 0.0
+
+
+@dataclass(frozen=True)
+class Projection:
+    """The projected total of a run and its parts. ``total_usd``/``work_usd``/``finish_s`` are
+    ``None`` when work remains and no member has a rate: unknown, never zero."""
+
+    total_usd: float | None
+    spent_usd: float
+    work_usd: float | None
+    tail_usd: float
+    hold_usd: float
+    extra_usd: float
+    remaining_cycles: float
+    fleet_cps: float
+    finish_s: float | None
+
+
+def project(
+    *,
+    spent_usd: float,
+    remaining_cycles: float,
+    members: Iterable[Member],
+    billing_tail_s: float,
+    extra_usd: float = 0.0,
+) -> Projection:
+    """``spent + W P / R + tails + holds + extra`` (see the module docstring); ``extra_usd``
+    carries what the caller adds (machines ending, boot of additions)."""
+    ms = list(members)
+    rated = [m for m in ms if m.cps is not None and m.cps > 0]
+    fleet_cps = sum(m.cps or 0.0 for m in rated)
+    price = sum(m.usd_per_s for m in rated)
+    tail = price * billing_tail_s
+    hold = sum(m.hold_usd for m in ms if m.cps is None or m.cps <= 0)
+    work: float | None
+    finish: float | None
+    if remaining_cycles <= 0:
+        work, finish = 0.0, 0.0
+    elif fleet_cps > 0:
+        finish = remaining_cycles / fleet_cps
+        work = price * finish
+    else:
+        work, finish = None, None
+    total = None if work is None else spent_usd + work + tail + hold + extra_usd
+    return Projection(
+        total_usd=total, spent_usd=spent_usd, work_usd=work, tail_usd=tail, hold_usd=hold,
+        extra_usd=extra_usd, remaining_cycles=max(0.0, remaining_cycles), fleet_cps=fleet_cps,
+        finish_s=finish,
+    )

@@ -6,7 +6,9 @@ and the world is a seeded simulation.
 
 from __future__ import annotations
 
+import math
 import random
+from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
@@ -1374,6 +1376,69 @@ def test_stop_uses_the_model_spend() -> None:
 
 
 # --------------------------------------------------------------------------------------------
+# Task 8 ride-along fixes (from the Task 5 final review)
+
+
+@pytest.mark.parametrize("billed", [1.005, 1.01, 1.015, 1.019])
+@pytest.mark.parametrize("delta", [5, 10, 14])
+def test_slow_boot_billed_just_over_its_offer_is_topped_up_off_phase(
+    billed: float, delta: int
+) -> None:
+    """(a) probe_phase: a box billed 0.5-2% over its offer has a deadline short of its boot
+    window by less than one tick of its price. Its top-up used to need a whole tick's worth, so
+    with ticks 5-14 s off the rent's phase it was destroyed and struck at +1186..+1195 -- a
+    healthy box ready at +1190..+1199. The minimum top-up of a box not yet ready is one second
+    of its price now: it is topped up to its window's end and lives to be ready."""
+    sp = _spec(n_tasks=4, machines=1, budget_usd=50.0)
+    window_end = T0 + timedelta(seconds=sp.boot_allowance_s + DESTROY_LEAD_TICKS * sp.tick_s)
+    times = [T0 + timedelta(seconds=30 * i - delta) for i in range(1, 46)]
+    for ready_s in (1190, 1195, 1199):
+        at, d, extends, st = _run_box(sp, times, ready_s=ready_s, billed=billed)
+        assert d is None, (billed, delta, ready_s, at, d)
+        assert st.machines["m01"].ready_at is not None and extends >= 1
+    # never ready: topped up to the window's end and no further, then a struck dead launch
+    at, d, _, st = _run_box(sp, times, billed=billed)
+    # (floored to the microsecond, so it never ends past the window through rounding)
+    assert window_end - timedelta(milliseconds=1) <= st.machines["m01"].deadline_at <= window_end
+    assert d is not None and d.strike and "dead launch" in d.reason
+
+
+def test_never_ready_box_cut_short_by_the_budget_is_not_struck() -> None:
+    """(b) A box whose slice (cut short by the budget) ends inside its boot window is destroyed
+    when the slice runs out. Only one at its boot allowance in wall time is a dead launch: one
+    that had 1140 s of its 1200 s is not proven dead, and striking it would put a healthy host
+    in DeadHostMemo for good."""
+    short = 1.0 * (1180 + 300) / 3600  # a $1/h box paid to +1180, and no budget to top it up
+    sp = _spec(n_tasks=4, machines=1, budget_usd=short)
+    at, d, extends, _ = _run_box(sp, _every(30, 30), slice_usd=short)
+    assert extends == 0 and at == T0 + timedelta(seconds=1140)
+    assert d is not None and not d.strike and "dead launch" not in d.reason
+    assert "no ready status" in d.reason
+    # at its allowance in wall time it is struck, as before
+    at, d, _, _ = _run_box(_spec(n_tasks=4, machines=1, budget_usd=50.0), _every(30, 30))
+    assert at == T0 + timedelta(seconds=1200) and d is not None and d.strike
+
+
+def test_dead_launch_on_a_slow_loop_is_an_observed_overrun() -> None:
+    """(d) A dead launch has no worker, so no watchdog: only the loop's destroy ends it. A loop
+    ticking slower than the destroy lead can leave it up to one interval minus the lead past its
+    boot window -- here 230 s on 300 s ticks. It is then seen alive past its deadline: an
+    observed overrun (R10), which commits what it really cost, not a dead launch that cost
+    exactly its window."""
+    sp = _spec(n_tasks=4, machines=1, budget_usd=50.0)
+    lead = DESTROY_LEAD_TICKS * sp.tick_s
+    times = [T0 + timedelta(seconds=290 + 300 * i) for i in range(8)]
+    at, d, extends, st = _run_box(sp, times)
+    assert at == T0 + timedelta(seconds=1490) and d is not None and d.strike and extends == 0
+    m = st.machines["m01"]
+    window_end = T0 + timedelta(seconds=sp.boot_allowance_s + lead)
+    assert m.deadline_at == window_end and m.overran_at == at
+    assert (at - window_end).total_seconds() <= 300 - lead
+    assert _committed(st, sp, at) == pytest.approx(1.0 * (1490 + sp.billing_tail_s) / 3600)
+    assert _committed(st, sp, at) > m.slice_usd
+
+
+# --------------------------------------------------------------------------------------------
 # The invariant: committed <= budget after every applied decision, tail included (R10)
 
 
@@ -1407,7 +1472,17 @@ class _Box:
         return self.worker_dies_at is None or now < self.worker_dies_at
 
 
-def _simulate(seed: int, *, failures: bool) -> tuple[int, bool]:
+def _in_task_rate(b: _Box) -> float:
+    """Optimise mode's in-task rate for a box (no rng draw, so the fixed-mode stream is
+    untouched): mostly a rate, sometimes what a misread worker status could carry."""
+    bad = (0.0, -1.0, math.nan, math.inf)
+    return bad[b.instance_id % 4] if b.instance_id % 9 == 0 else 0.05 + b.instance_id % 13 * 0.4
+
+
+def _simulate(
+    seed: int, *, failures: bool, mode: FleetMode = FleetMode.fixed,
+    seen: Counter[str] | None = None,
+) -> tuple[int, bool]:
     """One seeded random run of the loop against a simulated Vast.
 
     Every world has dead launches, hosts dying at arbitrary times, billed != offer, unreadable
@@ -1425,20 +1500,35 @@ def _simulate(seed: int, *, failures: bool) -> tuple[int, bool]:
     attempts are never reused; no Rent without offers; nothing is sent to a machine without an
     instance id; ``decide`` is deterministic. Without ``failures`` (design assumptions hold),
     the simulated world's own bill also stays within the budget.
+
+    ``mode=optimize`` runs the same world against optimise mode (random ``max_machines``,
+    reserve, spread size, exploration allowance and model restriction; five GPU models; in-task
+    rates, some of them garbage) and also asserts that every optimise Rent and value Release
+    carries its figures. ``seen`` counts which optimise paths ran.
     """
     rng = random.Random(seed)
     tick = 30
     tight = rng.random() < 0.4
-    sp = _spec(
+    kw: dict[str, object] = dict(
         n_tasks=rng.randint(1, 10), machines=rng.randint(1, 4),
         budget_usd=round(rng.uniform(0.03, 0.3) if tight else rng.uniform(0.1, 3.0), 3),
         slice_s=rng.choice([300, 600, 1200]),
         boot_allowance_s=rng.choice([300, 600]), lease_s=rng.choice([90, 300]), tick_s=tick,
     )
+    optimize = mode is FleetMode.optimize
+    models = ["RTX 4090", "RTX 4090", "RTX 3090"]
+    if optimize:  # drawn after the fixed-mode draws: the fixed-mode stream is unchanged
+        models = ["RTX 4090", "RTX 3090", "RTX 3060", "H100 SXM", "RTX 5090"]
+        kw.update(
+            mode=FleetMode.optimize, machines=None, max_machines=rng.randint(1, 6),
+            accelerators=rng.choice([None, None, ["RTX_4090", "RTX 3090"], ["H100 SXM"]]),
+            reserve_frac=rng.choice([0.0, 0.1, 0.3]), explore_models=rng.randint(1, 4),
+            explore_frac=rng.choice([0.05, 0.1, 0.5]),
+        )
+    sp = _spec(**kw)  # type: ignore[arg-type]
     tail = sp.billing_tail_s
     market = [
-        _offer(i, round(rng.uniform(0.1, 1.2), 3),
-               gpu=rng.choice(["RTX 4090", "RTX 4090", "RTX 3090"]))
+        _offer(i, round(rng.uniform(0.1, 1.2), 3), gpu=rng.choice(models))
         for i in range(1, 40)
     ]
     labels_read = rng.random() < 0.5  # the loop passes each listed instance's label
@@ -1584,12 +1674,30 @@ def _simulate(seed: int, *, failures: bool) -> tuple[int, bool]:
         # -- decide and act ------------------------------------------------------------------
         offers = None if rng.random() < 0.15 else [o for o in market if o.offer_id not in taken]
         before = st.committed_usd(now, billing_tail_s=tail)
-        actions = decide(sp, st, offers, now)
-        assert decide(sp, st, offers, now) == actions  # deterministic
+        rates = {
+            b.key: _in_task_rate(b) for b in boxes.values()
+            if optimize and b.job is not None and b.gone_at is None and b.worker_alive(now)
+        }
+        actions = decide(sp, st, offers, now, in_task_rates=rates)
+        assert decide(sp, st, offers, now, in_task_rates=rates) == actions  # deterministic
         if before > sp.budget_usd + 1e-9:  # only an observed overrun can do this: stop
             assert st.stopped_reason or isinstance(actions[0], StopAll), (seed, before)
         for a in actions:
             assert a.reason
+            if optimize and isinstance(a, Rent):
+                assert {"budget_usd", "basis_code", "slice_usd", "remaining_cycles"} <= set(
+                    a.numbers), (seed, a)
+                assert all(math.isfinite(v) for v in a.numbers.values()), (seed, a)
+                kind = ("spread" if "opening spread" in a.reason
+                        else "fallback" if "fleet is empty" in a.reason
+                        else "explore" if a.explore else "exploit")
+                if seen is not None:
+                    seen[kind] += 1
+            if optimize and isinstance(a, Release) and "worst value" in a.reason:
+                assert {"projected_total_usd", "projection_before_usd", "usd_per_cycle",
+                        "budget_usd"} <= set(a.numbers), (seed, a)
+                if seen is not None:
+                    seen["value_release"] += 1
             if not isinstance(a, (Rent, StopAll)):
                 assert st.machines[a.machine_key].instance_id is not None, (seed, a)
             if isinstance(a, Rent):
@@ -1660,3 +1768,19 @@ def test_committed_invariant_holds_under_random_ticks() -> None:
     runs += [_simulate(seed, failures=True) for seed in range(200, 300)]
     assert sum(k for k, _ in runs) > 3000  # the runs actually exercised the loop
     assert sum(stopped for _, stopped in runs) >= 0.9 * len(runs)
+
+
+def test_committed_invariant_optimize_mode() -> None:
+    """The same property harness, against optimise mode: Rent/Extend never take committed past
+    the budget, a run over it stops, the world's bill fits when the design's assumptions hold --
+    with unknown rents, adoption, loop gaps, billed > offer and failures as in fixed mode. It
+    must also have exercised every optimise path, or it proves nothing about them."""
+    seen: Counter[str] = Counter()
+    runs = [_simulate(seed, failures=False, mode=FleetMode.optimize, seen=seen)
+            for seed in range(200)]
+    runs += [_simulate(seed, failures=True, mode=FleetMode.optimize, seen=seen)
+             for seed in range(200, 300)]
+    assert sum(k for k, _ in runs) > 3000
+    assert sum(stopped for _, stopped in runs) >= 0.9 * len(runs)
+    for kind in ("spread", "explore", "exploit", "fallback", "value_release"):
+        assert seen[kind] >= 5, seen

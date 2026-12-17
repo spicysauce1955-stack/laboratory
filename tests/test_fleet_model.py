@@ -137,3 +137,14 @@ def test_manifest_fleet_field_defaults_none():
     from lab.models import JobManifest
 
     assert JobManifest.model_fields["fleet"].default is None
+
+
+def test_slice_must_outlast_two_destroy_leads():
+    """Task 8 ride-along (c): a box is extended when less than ``slice_s / 2`` of its slice is
+    left and destroyed when less than the destroy lead (2 ticks) is. With ``slice_s`` under two
+    leads the destroy point comes first and no box is ever extended: refused at the spec."""
+    with pytest.raises(ValidationError, match="slice_s"):
+        FleetSpec(**_spec_kwargs(), slice_s=119, tick_s=30)
+    assert FleetSpec(**_spec_kwargs(), slice_s=120, tick_s=30).slice_s == 120
+    with pytest.raises(ValidationError, match="slice_s"):
+        FleetSpec(**_spec_kwargs(), tick_s=301)  # the default 1200 s slice vs a 602 s lead
