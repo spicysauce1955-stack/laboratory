@@ -92,7 +92,10 @@ class MachineRecord(BaseModel):
     cycles_verified: float = 0.0
     destroy_outcome: Literal["confirmed", "failed", "unknown"] | None = None
     # Evidence lab.fleet.decide keeps between ticks (all observation times, never wall clock):
-    last_heartbeat_at: AwareDatetime | None = None  # freshest heartbeat any readable status gave
+    # The worker's own heartbeat_at/seq_seen as last read -- its clock, compared only with itself.
+    last_heartbeat_at: AwareDatetime | None = None
+    last_seq_seen: int | None = None
+    heard_at: AwareDatetime | None = None  # loop time its status last changed: silence is from here
     status_read_at: AwareDatetime | None = None  # last tick its status object was readable
     last_listed_at: AwareDatetime | None = None  # last readable listing that showed the instance
     unlisted_reads: int = 0  # consecutive readable listings without it (it ends at 2)
@@ -144,6 +147,7 @@ class Attempt(BaseModel):
     outcome: Literal["running", "ok", "failed", "lost", "wrong"] | None = None
     cycles: float | None = None
     exit_code: int | None = None
+    heard_at: AwareDatetime | None = None  # loop time a changed status last named this attempt
 
 
 class TaskRecord(BaseModel):

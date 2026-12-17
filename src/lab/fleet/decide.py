@@ -24,12 +24,16 @@ machine whose instance is listed again is live again and is destroyed. Its end t
 it commits what it would cost if deleted now for as long as it is not seen gone, and it ends
 where it was seen gone.
 
-**Silence (fix round 1).** A ready machine whose freshest readable heartbeat is older than the
-lease is silent: never extended or handed a task, and -- when status reads work for some machine
-this tick, so it is not a store-wide outage -- destroyed and struck. Without that its slice
-ends it. A create call whose outcome is unknown keeps its slice committed under its key until the
-loop's label sweep adopts the instance (:func:`adopt_instance`) or two listings show nothing it
-could be.
+**Silence.** A ready machine whose status has not changed for longer than the lease -- timed on
+the loop's own clock from when it last saw the status change, never from the worker's
+timestamps -- is silent: never extended or handed a task, and, when status reads work for some
+machine this tick (so it is not a store-wide outage), destroyed and struck. Without that its
+slice ends it. Attempt leases are timed the same way.
+
+**Unknown creates.** A create call whose outcome is unknown keeps its slice committed under its
+key until the loop's label sweep adopts the instance (:func:`adopt_instance`), two listings show
+nothing it could be, or its deadline passes -- then it ends with its whole slice spent, and a
+later find still goes through :func:`adopt_instance`.
 """
 
 from __future__ import annotations
@@ -133,13 +137,18 @@ class Observation:
     """What the loop read this tick. A missing key or ``None`` value means "no news" (not there
     yet, or unreadable); ``instances_alive=None`` means the Vast listing was unreadable.
     ``billed_dph`` maps machine key to the ``dph_total`` the listing shows for its instance; the
-    state keeps the highest reading, so a lower one never re-prices the past."""
+    state keeps the highest reading, so a lower one never re-prices the past.
+    ``instance_keys`` maps a listed instance to the machine key its label names (any other
+    string for another run's label; leave unlabelled ones out). With it, an instance this state
+    cannot place stands only for the unknown rental its label names; without it (``None``,
+    labels not read) it could be any of them."""
 
     statuses: Mapping[str, MachineStatus | None]
     results: Mapping[tuple[str, int], ResultRecord | None]
     verified: Mapping[tuple[str, int], bool]
     instances_alive: Set[int] | None
     billed_dph: Mapping[str, float] = field(default_factory=dict)
+    instance_keys: Mapping[int, str] | None = None
 
 
 # -- small pure helpers --------------------------------------------------------------------------
@@ -247,13 +256,13 @@ def _lose(a: Attempt, now: datetime) -> None:
 
 def _end(st: FleetState, m: MachineRecord, now: datetime, reason: str) -> None:
     """Take ``m`` for gone, as seen at ``now``. It is taken to have ended at its deadline (its
-    watchdog's doing) or at ``now`` if sooner -- but never before a listing last showed it, and
-    at ``now`` once it has been seen alive past its deadline: then nothing bounded it until it
-    was seen gone."""
+    watchdog's doing) or at ``now`` if sooner; at ``now`` once it has been seen alive past its
+    deadline, since then nothing bounded it until it was seen gone. A listing up to
+    ``LISTING_LAG_S`` after the deadline is Vast's lag, not life, so it moves nothing here."""
     if m.overran_at is not None:
         end = now
     else:
-        end = max(m.rented_at, min(now, m.deadline_at), m.last_listed_at or m.rented_at)
+        end = max(m.rented_at, min(now, m.deadline_at))
     m.ended_at = end
     m.phase = MachinePhase.ended
     m.end_reason = m.end_reason or reason
@@ -318,7 +327,8 @@ def apply_observation(
     # 3. machines: billed price, listing (ended, revived, overrun), status, lease
     alive = obs.instances_alive
     known = {m.instance_id for m in st.machines.values() if m.instance_id is not None}
-    unplaced = alive is not None and bool(set(alive) - known)
+    unplaced = set(alive) - known if alive is not None else set()
+    keys_of = obs.instance_keys
     for key in sorted(st.machines):
         m = st.machines[key]
         listed = None if alive is None or m.instance_id is None else m.instance_id in alive
@@ -333,11 +343,17 @@ def apply_observation(
         s = obs.statuses.get(key)
         if s is not None and s.machine_key != key:
             s = None
+        # Silence is measured on the loop's clock: when it last saw the status *change*. The
+        # worker's timestamps are only compared with themselves -- its clock may be off by more
+        # than a lease, and a first read (a new machine, a restarted loop) is never silence.
+        changed = False
         if s is not None:
             m.status_read_at = now
-            heartbeat = min(s.heartbeat_at, now)
-            if m.last_heartbeat_at is None or heartbeat > m.last_heartbeat_at:
-                m.last_heartbeat_at = heartbeat
+            changed = m.heard_at is None or (s.heartbeat_at, s.seq_seen) != (
+                m.last_heartbeat_at, m.last_seq_seen)
+            if changed:
+                m.heard_at = now
+            m.last_heartbeat_at, m.last_seq_seen = s.heartbeat_at, s.seq_seen
 
         settled = _secs(now, m.rented_at) >= NEW_RENTAL_GRACE_S
         if listed is True:
@@ -353,8 +369,10 @@ def apply_observation(
                 continue
         elif m.instance_id is None:
             # A create whose outcome is unknown: its instance can only be one this state cannot
-            # place, so a listing showing none counts against it -- and its status proves it.
-            if s is not None or unplaced:
+            # place (and, labels read, one labelled for it), so a listing showing none counts
+            # against it -- and its status proves it.
+            could_be = any(keys_of is None or keys_of.get(i) == key for i in unplaced)
+            if s is not None or could_be:
                 m.unlisted_reads = 0
             elif alive is not None and settled:
                 m.unlisted_reads += 1
@@ -362,14 +380,20 @@ def apply_observation(
                     _end(st, m, now, "create outcome unknown and no unplaced instance in "
                          f"{m.unlisted_reads} readable listings: never created")
                     continue
+            if now >= m.deadline_at:
+                # Never held past its slice: any instance it made was told this deadline, so its
+                # watchdog ends it there. The whole slice stays spent; a later find still goes
+                # through adopt_instance, which revives it to be destroyed.
+                _end(st, m, now, "create outcome unknown and not adopted by its deadline")
+                continue
 
         if s is not None:
             for tid, a in _attempts_on(st, key):
                 if not _in_flight(a):
                     continue
-                heard = a.started_at
-                if (s.task_id, s.attempt) == (tid, a.n):
-                    heard = max(heard, s.heartbeat_at)
+                if changed and (s.task_id, s.attempt) == (tid, a.n):
+                    a.heard_at = now
+                heard = max(a.started_at, a.heard_at or a.started_at)
                 if _secs(now, heard) > spec.lease_s:
                     _lose(a, now)
         busy = any(_in_flight(a) for _, a in _attempts_on(st, key))
@@ -379,7 +403,7 @@ def apply_observation(
                 m.end_reason = m.end_reason or "worker is ending its own rental"
             elif s.phase in ("idle", "running", "uploading"):
                 if m.ready_at is None:
-                    m.ready_at = min(max(s.heartbeat_at, m.rented_at), now)
+                    m.ready_at = now
                 m.phase = (
                     MachinePhase.running if busy or s.phase != "idle" else MachinePhase.idle
                 )
@@ -567,8 +591,7 @@ def decide(
     for m in placed:
         k = m.key
         age = _secs(now, m.rented_at)
-        heard_at = m.last_heartbeat_at or m.ready_at
-        quiet = _secs(now, heard_at) if heard_at is not None else 0.0
+        quiet = _secs(now, m.heard_at) if m.heard_at is not None else 0.0
         silent = m.ready_at is not None and quiet > spec.lease_s
         if k in wrong:
             tid, n = wrong[k]
@@ -604,8 +627,9 @@ def decide(
             destroys.append(Destroy(
                 k,
                 reason=(
-                    f"{k} is silent: no fresh heartbeat for {quiet:.0f}s (> the {spec.lease_s}s "
-                    "lease) while other status reads work -- its worker is dead or stuck"
+                    f"{k} is silent: its status has not changed (no new heartbeat) for "
+                    f"{quiet:.0f}s (> the {spec.lease_s}s lease) while other status reads work "
+                    "-- its worker is dead or stuck"
                 ),
                 strike=m.destroy_outcome is None,
             ))
@@ -632,7 +656,8 @@ def decide(
         why = (
             "no work is left for it" if not (busy[k] or pending)
             else "its worker went back to booting after being ready" if rebooting
-            else f"no heartbeat for {quiet:.0f}s and no machine's status is readable" if silent
+            else f"no new heartbeat for {quiet:.0f}s and no machine's status is readable"
+            if silent
             else f"the budget cannot extend it (${budget - committed:.4f} uncommitted)"
         )
         if (busy[k] or pending) and not stalled and remaining < spec.slice_s / 2:
@@ -659,7 +684,8 @@ def decide(
                 ),
             ))
             continue
-        if m.phase is MachinePhase.idle and not busy[k] and not stalled:
+        # Not one a listing just left out either: its host may be gone (two misses end it).
+        if m.phase is MachinePhase.idle and not busy[k] and not stalled and not m.unlisted_reads:
             idle.append(m)
 
     # Hand out: each idle machine takes the first pending task (spec order) that has not already
@@ -745,7 +771,6 @@ def apply_action(
             slice_usd=action.slice_usd,
             deadline_at=_deadline(now, action.slice_usd, o.dph_total, tail),
             phase=MachinePhase.booting if instance_id is not None else MachinePhase.requested,
-            end_reason=None if instance_id is not None else "create outcome unknown",
         )
         return st.model_copy(update={"machines": {**st.machines, key: m}})
 
@@ -772,6 +797,10 @@ def apply_action(
     if isinstance(action, Extend):
         m = m.model_copy(update={"slice_usd": m.slice_usd + action.add_usd})
         m = m.model_copy(update={"deadline_at": slice_deadline(m, tail)})
+        if m.overran_at is not None and m.deadline_at > now:
+            # Within its slice again (a late billed price had put it past its deadline): its
+            # watchdog is judged afresh at the new deadline.
+            m = m.model_copy(update={"overran_at": None})
     elif isinstance(action, Release):
         m = m.model_copy(update={
             "phase": MachinePhase.releasing, "end_reason": m.end_reason or action.reason,
@@ -811,6 +840,5 @@ def adopt_instance(
         _revive(m, "adopted after its unknown create was taken for never made")
     else:
         m.phase = MachinePhase.booting if m.phase is MachinePhase.requested else m.phase
-        m.end_reason = None if m.end_reason == "create outcome unknown" else m.end_reason
     m.deadline_at = slice_deadline(m, spec.billing_tail_s)
     return state.model_copy(update={"machines": {**state.machines, machine_key: m}})
