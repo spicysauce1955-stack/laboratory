@@ -8,6 +8,9 @@ GPU, TPI=32 fills it with 32x fewer), so the result is cached per device in
 ``~/.cache/lab-modmult/<device-name>-<cc>.json`` under a key made of the kernel source hash and the
 batch rounded up to a power of two. ``MODMULT_CACHE_DIR`` overrides the directory. A cache that
 cannot be read or written is ignored: tuning again costs ~2 s, never correctness.
+
+The same tuner serves backend=gpu-cgbn: a kernel object supplies its own ``tpis``/``blocks`` and a
+``cache_tag`` (its file is ``<device-name>-<cc>-cgbn.json``).
 """
 
 from __future__ import annotations
@@ -29,9 +32,9 @@ def cache_dir() -> Path:
     return Path(env) if env else Path.home() / ".cache" / "lab-modmult"
 
 
-def cache_path(device_name: str, cc: str) -> Path:
+def cache_path(device_name: str, cc: str, tag: str = "") -> Path:
     slug = re.sub(r"[^A-Za-z0-9._-]+", "_", device_name).strip("_") or "gpu"
-    return cache_dir() / f"{slug}-{cc}.json"
+    return cache_dir() / (f"{slug}-{cc}-{tag}.json" if tag else f"{slug}-{cc}.json")
 
 
 def batch_bucket(batch: int) -> int:
@@ -75,7 +78,7 @@ def tune(k: Any, buf: Any, batch: int, budget_s: float = TUNE_BUDGET_S) -> dict[
 
     cp = k.cp
     scratch = buf.copy()
-    cands = [(t, b) for t in gpu_own.TPIS for b in gpu_own.BLOCKS if k.fits(t, b)]
+    cands = [(t, b) for t in k.tpis for b in k.blocks if k.fits(t, b)]
     per = budget_s / max(1, len(cands))
     start_ev, end_ev = cp.cuda.Event(), cp.cuda.Event()
 
@@ -102,7 +105,7 @@ def tune(k: Any, buf: Any, batch: int, budget_s: float = TUNE_BUDGET_S) -> dict[
         })
     skipped = [
         {"tpi": t, "block": b, "skipped": "too many resources"}
-        for t in gpu_own.TPIS for b in gpu_own.BLOCKS if not k.fits(t, b)
+        for t in k.tpis for b in k.blocks if not k.fits(t, b)
     ]
     timed_rows = [r for r in table if "modmults_per_s" in r]
     best = max(timed_rows, key=lambda r: r["modmults_per_s"])
@@ -115,7 +118,7 @@ def tune(k: Any, buf: Any, batch: int, budget_s: float = TUNE_BUDGET_S) -> dict[
 
 def choose(k: Any, buf: Any, batch: int) -> dict[str, Any]:
     """The cached choice for (device, kernel source, batch bucket), else a fresh tune."""
-    path = cache_path(k.device_name, k.cc)
+    path = cache_path(k.device_name, k.cc, k.cache_tag)
     key = cache_key(k.source_hash, batch)
     hit = load_entry(path, key)
     if hit is not None and k.fits(int(hit["tpi"]), int(hit["block"])):
@@ -123,14 +126,14 @@ def choose(k: Any, buf: Any, batch: int) -> dict[str, Any]:
         return hit
     result = tune(k, buf, batch)
     result["tuned_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-    store_entry(path, key, result, {"device": k.device_name, "cc": k.cc, "nvrtc": k.nvrtc})
+    store_entry(path, key, result, {"device": k.device_name, "cc": k.cc, "compiler": k.compiler})
     rows = sorted(
         (r for r in result["table"] if "modmults_per_s" in r),
         key=lambda r: -r["modmults_per_s"],
     )
     summary = ", ".join(f"{r['tpi']}x{r['block']}:{r['modmults_per_s']:.3g}" for r in rows)
     print(
-        f"[modmult] autotune {k.device_name} sm_{k.cc} batch={batch} in {result['tune_s']}s "
+        f"[modmult] autotune {k.cache_tag or 'gpu-own'} {k.device_name} sm_{k.cc} batch={batch} in {result['tune_s']}s "
         f"-> tpi={result['tpi']} block={result['block']} (tpi x block: modmults/s) {summary}",
         file=sys.stderr,
     )

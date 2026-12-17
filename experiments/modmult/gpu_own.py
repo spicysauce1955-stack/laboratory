@@ -69,6 +69,10 @@ def from_limbs(arr: Any) -> list[int]:
 class Kernels:
     """The compiled module for the current device, plus its constant operands."""
 
+    tpis = TPIS  # the autotune's candidates
+    blocks = BLOCKS
+    cache_tag = ""  # autotune cache file <device>-<cc>.json
+
     def __init__(self) -> None:
         import cupy as cp
 
@@ -107,6 +111,7 @@ class Kernels:
                 file=sys.stderr,
             )
         self.nvrtc = ".".join(str(v) for v in cp.cuda.nvrtc.getVersion())
+        self.compiler = f"nvrtc {self.nvrtc}"
         self.driver = cp.cuda.runtime.driverGetVersion()
         self.cupy_version = cp.__version__
 

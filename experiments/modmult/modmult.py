@@ -125,6 +125,19 @@ def run_chains(
         if not gpu_own.gpu_available():
             raise SystemExit("backend gpu-own needs a usable CUDA device (none found)")
         return gpu_own.run_chains_gpu(m, a, starts, x, on_progress, details=details)
+    if backend == "gpu-cgbn":
+        import gpu_cgbn
+        import gpu_own
+
+        if m.bit_length() > gpu_cgbn.MAX_BITS:
+            raise SystemExit(f"backend gpu-cgbn supports bits <= {gpu_cgbn.MAX_BITS}")
+        if not gpu_own.gpu_available():
+            raise SystemExit("backend gpu-cgbn needs a usable CUDA device (none found)")
+        try:
+            gpu_cgbn.kernels()
+        except gpu_cgbn.build.BuildError as e:
+            raise SystemExit(f"backend gpu-cgbn cannot build its CUDA kernels: {e}") from e
+        return gpu_cgbn.run_chains_cgbn(m, a, starts, x, on_progress, details=details)
     raise SystemExit(f"backend {backend!r} is not available in this build")
 
 
