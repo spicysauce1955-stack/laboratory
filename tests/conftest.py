@@ -37,6 +37,8 @@ def _isolate_event_ledger(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     # Same isolation for the machine-wide job index: a test must never claim a job in the
     # real `~/.lab/jobs`, nor read another project's real claims.
     monkeypatch.setenv("LAB_JOBS_INDEX_DIR", str(tmp_path / "lab-jobs"))
+    # And for SkyPilot workdir snapshots, a copy of the submitting tree per job.
+    monkeypatch.setenv("LAB_WORKDIRS_DIR", str(tmp_path / "lab-workdirs"))
     _record_module._current.set(None)
     yield
     _record_module._current.set(None)
@@ -133,6 +135,7 @@ def pytest_configure(config: pytest.Config) -> None:
         ("LAB_EVENTS_DIR", "events"),
         ("LAB_JOBS_INDEX_DIR", "jobs"),
         ("LAB_NOTES_DIR", "notes"),
+        ("LAB_WORKDIRS_DIR", "workdirs"),
     ):
         os.environ[name] = str(root / sub)
     os.environ["LAB_DOTENV"] = "0"
