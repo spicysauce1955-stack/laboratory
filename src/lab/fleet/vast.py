@@ -119,7 +119,7 @@ def fleet_label(run_id: str, index: int, *, project: str | None = None) -> str:
 
 def run_label_re(run_id: str, project: str | None) -> re.Pattern[str]:
     """Anchored full-label pattern for one run's rentals (and nothing else on the account)."""
-    return re.compile(rf"^{re.escape(cluster_name_for(run_id, project=project))}-m\d{{2,}}$")
+    return re.compile(rf"^{re.escape(cluster_name_for(run_id, project=project))}-m\d{{2,}}\Z")
 
 
 def _norm_gpu(name: str) -> str:
@@ -302,7 +302,7 @@ class VastFleet:
         out: list[dict[str, Any]] = []
         for r in self._all_instances():
             label = r.get("label")
-            if isinstance(label, str) and pat.match(label):
+            if isinstance(label, str) and pat.fullmatch(label):
                 out.append({k: r[k] for k in INSTANCE_FIELDS if k in r})
         return out
 

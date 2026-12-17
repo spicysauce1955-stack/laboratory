@@ -164,3 +164,41 @@ def test_calls_are_spaced_min_interval() -> None:
     now[0] += 5
     f.instances_for_run(RUN, PROJ)
     assert slept == [pytest.approx(1.5)]  # already >= 2s since last
+
+
+def test_calls_are_spaced_across_every_page_of_a_listing() -> None:
+    now = [0.0]
+    slept: list[float] = []
+
+    def sleep(s: float) -> None:
+        slept.append(s)
+        now[0] += s
+
+    insts = [{"id": i, "label": f"lab-laboratory-{RUN}-m{i:02d}"} for i in range(1, 6)]
+    fake = FakeVast(instances=insts, page_size=2)  # 5 rows -> 3 pages
+    f = VastFleet(fake, min_interval_s=2.0, clock=lambda: now[0], sleep=sleep)
+    assert len(f.instances_for_run(RUN, PROJ)) == 5
+    assert [n for n, _ in fake.calls] == ["show_instances_v1"] * 3
+    assert len(slept) == 2 and all(s >= 2.0 for s in slept)
+
+
+def test_prefix_colliding_run_ids_do_not_claim_each_other() -> None:
+    run_a = "20261217-101500-abc123"
+    run_b = run_a + "9"  # B's id extends A's
+    la, lb = f"lab-laboratory-{run_a}-m01", f"lab-laboratory-{run_b}-m01"
+    # A's label with extra "-m01"-like tail also must not leak into either run
+    insts = [{"id": 1, "label": la}, {"id": 2, "label": lb}]
+    f = _fleet(FakeVast(instances=insts))
+    assert [i["label"] for i in f.instances_for_run(run_a, PROJ)] == [la]
+    assert [i["label"] for i in f.instances_for_run(run_b, PROJ)] == [lb]
+    # and the other direction: B's label shape built from A plus "-m" digits only
+    assert not run_label_re(run_b, PROJ).fullmatch(la)
+    assert not run_label_re(run_a, PROJ).fullmatch(lb)
+
+
+def test_label_with_trailing_newline_is_not_ours() -> None:
+    good = f"lab-laboratory-{RUN}-m01"
+    insts = [{"id": 1, "label": good + "\n"}, {"id": 2, "label": good}]
+    got = _fleet(FakeVast(instances=insts)).instances_for_run(RUN, PROJ)
+    assert [g["id"] for g in got] == [2]
+    assert run_label_re(RUN, PROJ).match(good + "\n") is None
