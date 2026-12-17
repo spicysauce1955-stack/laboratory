@@ -1,0 +1,59 @@
+{
+ "about": "Raw evidence for research/18-vast-fleet/kernel-race.md (2026-12-17). The results and config tables there are the verbatim output of: python experiments/modmult/race_table.py research/18-vast-fleet/kernel-race/index.json. billed_usd_per_h is the rental's own Vast dph_total (compute + storage): lab jobs from the job manifest's cost.hourly_usd, direct rentals from direct.json's dph_total. The race uses GPU 0 only, so a box is costed per GPU (billed / gpus_billed).",
+ "code": {
+  "cdca3d5": "cdca3d513fa7aa5dcc416469ebaae8ea8aa7253d (feat(experiments): CGBN backend and kernel race)",
+  "direct_bundle": "git archive --format=tar.gz cdca3d5 experiments/modmult: 101084 bytes, sha256 25a24fb47b542f04744f02b7699795f93d29e7dc56ae9a88b3bde93718b73ed3. Reconstructed, not recorded at the time: the harness logged 'bundle 101084 bytes' for all three direct rentals, it archives HEAD, and HEAD was cdca3d5 from 15:45:07 to 16:40:51 UTC. From fix round 1 on, the harness records git_head and bundle_sha256 in direct.json."
+ },
+ "runs": [
+  {
+   "label": "Tesla T4",
+   "race": "t4-rental-66443866.race.json",
+   "billed_usd_per_h": 0.11555555555555555,
+   "gpus_billed": 1,
+   "how": "direct Vast rental 66443866 (vast_direct_race.py), machine 68004",
+   "direct": "t4-rental-66443866.direct.json",
+   "pytest": "t4-rental-66443866.pytest.txt",
+   "code": "direct_bundle (cdca3d5)"
+  },
+  {
+   "label": "RTX 3090, 2x box",
+   "race": "rtx3090-2x-job-20261217-160819-fc2557.race.json",
+   "billed_usd_per_h": 0.6281481481481481,
+   "gpus_billed": 2,
+   "how": "lab submit job 20261217-160819-fc2557, machine 158530",
+   "code": "cdca3d5 + the working tree at SkyPilot's workdir sync (16:21:43 UTC), which is not what the job's recorded diff_ref (captured at submit, 16:08) holds. Kernels, race.py and autotune were unchanged from cdca3d5; the tree also held the auto change, its tests and the gpu.json compiler key (69 tests passed on the box)."
+  },
+  {
+   "label": "RTX 3090, 1x box",
+   "race": "rtx3090-1x-rental-66447110.race.json",
+   "billed_usd_per_h": 0.20814814814814814,
+   "gpus_billed": 1,
+   "how": "direct Vast rental 66447110 (vast_direct_race.py), machine 156548",
+   "direct": "rtx3090-1x-rental-66447110.direct.json",
+   "pytest": "rtx3090-1x-rental-66447110.pytest.txt",
+   "code": "direct_bundle (cdca3d5)"
+  },
+  {
+   "label": "RTX 4090",
+   "race": "rtx4090-job-20261217-154522-b0dedf.race.json",
+   "billed_usd_per_h": 0.6162962962962963,
+   "gpus_billed": 1,
+   "how": "lab submit job 20261217-154522-b0dedf, machine 150322",
+   "code": "cdca3d5, clean tree"
+  },
+  {
+   "label": "RTX 5090",
+   "race": "rtx5090-job-20261217-154529-b45b65.race.json",
+   "billed_usd_per_h": 0.7762962962962963,
+   "gpus_billed": 1,
+   "how": "lab submit job 20261217-154529-b45b65, machine 150692",
+   "code": "cdca3d5, clean tree"
+  }
+ ],
+ "no_race": [
+  {
+   "direct": "rtx3090-1x-rental-66446581-container-failed.direct.json",
+   "why": "machine 158248 could not start the container (failed to inject CDI devices); destroyed after 194.5 s at $0.1951/h"
+  }
+ ]
+}
