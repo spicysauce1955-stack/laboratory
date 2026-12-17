@@ -247,8 +247,11 @@ agent-usable **MCP** interface + a CLI, live observability, and cost-bounded aut
   outcome keeps its slice and is adopted by label later (the loop's Vast client makes **one
   attempt per request**, because an SDK retry of a create that succeeded can come back as "offer
   gone"). Workers bound their own lives (deadline + dead-man on the loop's heartbeat, deleting the
-  rental through Vast's per-instance API), so the loop rewrites every assignment every tick. Its
-  time is wall-at-start + `CLOCK_BOOTTIME` elapsed, so a wall-clock jump moves no deadline. Ends:
+  rental through Vast's per-instance API), so the loop rewrites every assignment every scheduled
+  tick; a *hand-off tick* between two (R38: a result landed) writes only the assignments of the
+  machines it assigned, extended or released, never calls Vast, never starts (or keeps reading)
+  once a scheduled tick is due, and is no observation for loop-gap credit. Its time is
+  wall-at-start + `CLOCK_BOOTTIME` elapsed, so a wall-clock jump moves no deadline. Ends:
   `succeeded` iff every task verified, else `failed` (`budget exhausted: k/n tasks verified (…)`)
   or `cancelled` (`fleet_stop`). `teardown_status` is written **in the same update**
   (`only_if_active`), after up to 5 confirm rounds 30 s apart that a signal cannot shorten. The

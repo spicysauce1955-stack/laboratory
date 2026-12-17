@@ -121,6 +121,70 @@ in the verifier, not the machine: no machine is struck or destroyed for it, and 
 (`a_b~1f2e…`). A move that fails is retried, and the output is never deleted until it has
 arrived.
 
+## Between ticks: hand-off
+
+The loop's scheduled tick comes every 30 s: it reads the run's listing and every machine's
+status and result, decides, and may refresh the offers. Between two of them, a machine that
+delivers a result does not wait for the next one. Every **5 s** (`RESULT_POLL_S`) the loop reads
+the result JSON of each attempt in flight. When one has landed, it runs a **hand-off tick** at
+once: it verifies the result with the same checks, reads the status of the machine that
+delivered it, and hands that machine its next task. An idle worker reads its assignment every
+**2 s** (`--idle-poll-s`; every 10 s while a task runs), and going idle wakes its poll at once.
+The first live run measured 9-33 s (mean 21 s) between a result and the machine's next task.
+With hand-off ticks the gap is at most one poll, plus the tick's work, plus one idle poll
+(about 3 s on average in simulation, 7 s at most). The tick's work includes **checking the
+result**: the hand-off tick downloads the archive and runs the verifier before it decides, and
+waits for them up to the check budget (`min(60 s, lease / 5)`, never past the next scheduled
+tick). A small result adds a second or two. A large archive or a slow verifier adds its whole
+download and verify time to the gap. If the check is still running when the scheduled tick is
+due, the machine waits for that tick, as it did before hand-off ticks.
+
+A hand-off tick **never calls Vast**. It treats the tick as one whose listing could not be read,
+so the decision core rents nothing, ends no machine because it is missing from a listing, and
+still enforces deadlines. It carries out only what needs no Vast call: assignments, extends and
+releases. An extend is written to that machine's assignment at once. A rent, a destroy or a
+stop is left to the next scheduled tick, which decides again from the listing.
+
+Hand-off ticks give way to the scheduled tick. At most one runs per 5 s. The poll stops
+reading once a scheduled tick is due, and stops at its first failed read. No hand-off tick
+starts once the scheduled tick is due, or after a poll read failed. One already running reads
+statuses and waits for checks only until then. So every scheduled tick, and with it every
+destroy and every stop, comes on the 30 s schedule. It is late only by what a hand-off tick
+still had under way when the tick fell due. On a healthy store that is well under a second.
+
+On a store that hangs, the poll and a hand-off tick's status reads go through their own R2
+client with short limits (3 s to connect, 5 s to read, one attempt). A hung read of either
+delays the scheduled tick by about 8 s at most. After a failed status read, a hand-off tick
+decides and writes nothing. Result downloads cannot delay the scheduled tick: checks run in
+their own threads, and a hand-off tick waits for them only until the tick is due. One case
+remains. If R2 starts hanging after a hand-off tick's reads succeeded, that tick's assignment
+write still goes through the loop's client (10 s to connect, 30 s to read, 3 attempts), because
+a write needs a definite outcome. It can then hold the scheduled tick for up to about
+3 x (10 + 30) s = 120 s, once: after a failed write, a hand-off tick writes nothing more.
+
+On a slow store, hand-off ticks drop out. In simulation, with 20 machines and 0.5 s per R2 read,
+the scheduled tick's own reads fill most of the interval. The bounded poll never reaches a
+hand-off, and the loop is back to scheduled ticks only.
+
+A hand-off tick reads only a few machines' statuses, so it does not count as an observation for
+the loop's absence accounting. Time the loop is away (more than two ticks between observations)
+is credited to every machine's silence, lease and boot clock from the last *scheduled* tick,
+exactly as without hand-off ticks. When the loop has been away (scheduled ticks failed, or the
+laptop slept), no hand-off tick runs until a scheduled tick has credited the absence, so it is
+never credited twice. Likewise a hand-off tick's status reads do not count as evidence that
+status reads work for the next scheduled tick: a silent machine is destroyed only when that
+tick's own reads work.
+
+If the machine's status still reads `uploading` (the worker PUTs `idle` just after the result),
+the machine is retried on the next poll, until the next scheduled tick.
+
+The cost is R2 reads. With 20 machines busy on ~2.3-minute tasks, the loop makes about 300 GETs a
+minute (about 5 a second): 240 result-JSON reads, 40 + 1 per result status reads, and 1 archive
+download per result. Without hand-off ticks it made about 90. Its PUTs grow by one assignment per
+result handed off, from 44 to about 50 a minute. A hand-off tick saves the state and decision
+log locally and updates the manifest; the R2 copies of both wait for the scheduled tick. The
+decisions a hand-off tick makes carry `"tick": "handoff"` in `fleet_decisions.jsonl`.
+
 ## Money
 
 `--budget` is a **hard cap on what the run commits**. Each machine holds a *slice* of the budget
@@ -361,6 +425,10 @@ the figures it used in `numbers`. Unknown figures are left out, never written as
 | `explore_usd`, `explore_cap_usd` | rent | Exploration spend so far (with this rent) and the allowance. |
 | `usd_per_cycle`, `cps`, `whole_usd_per_cycle` | release | The released machine's forward and realised `$/cycle` and its rate. |
 
+A decision made on a hand-off tick (see [Between ticks: hand-off](#between-ticks-hand-off))
+carries `"tick": "handoff"`. Lines from scheduled ticks have no `tick` key. A hand-off tick only
+ever logs `assign`, `extend`, `release` and `skip`.
+
 Reasons that start with `opening spread` or name an `unmeasured` model are the exploration
 rents. `fleet_eval` counts them by those words, so a value rent never uses them, and neither do
 the normal rents of the cheapest model (`baseline: ...`, `warm start: ...`, and the
@@ -463,7 +531,7 @@ Under `runs/<run_id>/`:
 | `manifest.json` | `fleet` block: `loop_pid`, `tasks_total`/`tasks_verified`, `spent_usd`, `committed_usd`, `machines_live`, `stopped_reason`; in optimise mode also `projected_total_usd` |
 | `fleet_spec.json` | The run's spec (tasks, budget, mode, timings) |
 | `fleet_state.json` | `FleetState`: every machine and task attempt; the source of truth for money |
-| `fleet_decisions.jsonl` | Every rent/assign/extend/release/destroy/stop with its reason (`lab logs`) and, in `numbers`, the figures it used (optimise mode: see [What the decision log shows](#what-the-decision-log-shows)) |
+| `fleet_decisions.jsonl` | Every rent/assign/extend/release/destroy/stop with its reason (`lab logs`) and, in `numbers`, the figures it used (optimise mode: see [What the decision log shows](#what-the-decision-log-shows)); `"tick": "handoff"` on a hand-off tick's decisions |
 | `fleet_loop.log` | The loop process's stderr, redacted: credentials such as the `api_key` vastai-sdk puts in its URLs, and pre-signed query strings |
 | `fleet_stop` | The cancel marker |
 | `tasks/<task_id>/` | Verified outputs |

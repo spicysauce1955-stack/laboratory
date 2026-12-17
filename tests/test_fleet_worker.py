@@ -49,6 +49,7 @@ class Server:
         self.deletes: list[dict[str, Any]] = []
         self.delete_responses: list[tuple[int, dict[str, Any]]] = []
         self.put_fail: dict[str, int] = {}  # path -> how many more PUTs to refuse with a 503
+        self.gets: list[tuple[float, str]] = []  # (time.monotonic(), path) of every GET
         self.lock = threading.Lock()
         self.base = ""
 
@@ -72,6 +73,7 @@ def _handler(srv: Server) -> type[BaseHTTPRequestHandler]:
 
         def do_GET(self) -> None:  # noqa: N802
             with srv.lock:
+                srv.gets.append((time.monotonic(), self._path()))
                 body = srv.blobs.get(self._path())
             if body is None:
                 self.send_response(404)
@@ -237,7 +239,7 @@ class Box:
 def _start(
     tmp: Path, srv: Server, *, deadline_s: float = 3600, deadman_s: float = 600,
     python: str = sys.executable, end_cmd: bool = True, extra_env: dict[str, str] | None = None,
-    stdout: str | None = None,
+    stdout: str | None = None, extra_args: list[str] | None = None,
 ) -> Box:
     bindir = tmp / "bin"
     bindir.mkdir(exist_ok=True)
@@ -266,6 +268,7 @@ def _start(
         deadman_s=deadman_s, run_id=RUN_ID,
     )
     args += ["--work-dir", str(tmp / "work"), "--poll-s", "0.2", "--heartbeat-s", "0.3"]
+    args += extra_args or []  # argparse: a later flag wins
     log = open(stdout, "wb") if stdout else (tmp / "worker.log").open("wb")  # noqa: SIM115
     proc = subprocess.Popen([python, str(WORKER), *args], env=env, stdout=log,
                             stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
@@ -363,6 +366,60 @@ def test_worker_runs_task_and_uploads_result(tmp_path, server, boxes, python):
     assert box.proc.wait(10) == 0
     assert "per-instance-key-not-for-tasks" not in box.log
     assert "ab" * 32 not in box.log, "pre-signed query strings never reach the log"
+
+
+def test_worker_polls_fast_when_idle(tmp_path, server, boxes):
+    """R38 hand-off, the worker's half. With no task (idle, or a result just delivered) the
+    assignment is read every ``--idle-poll-s`` (default 2 s); while a task runs, every
+    ``--poll-s`` (default 10 s). Going idle wakes the poll at once and a new assignment wakes
+    the main thread at once, so a next task written right after a delivery starts within about
+    one idle poll -- not a busy poll (here 30 s) later, as before."""
+    ns = worker_mod.parse_args(["--machine-key", "m01", "--assign-url", "u", "--status-url", "s",
+                                "--deadline-epoch", "1"])
+    assert (ns.poll_s, ns.idle_poll_s) == (10.0, 2.0)
+
+    server.put_json("/assign/m01.json", _assignment(server, 1))
+    box = _start(tmp_path, server, extra_args=["--poll-s", "30", "--idle-poll-s", "0.2"])
+    boxes.append(box)
+    _wait(lambda: "/res/t001/1.json" in server.blobs, 20, box)
+    _wait(lambda: server.statuses()[-1].phase == "idle", 5, box)
+
+    def assign_gets(t0: float, t1: float) -> int:
+        with server.lock:
+            return sum(1 for t, p in server.gets if p == "/assign/m01.json" and t0 <= t < t1)
+
+    # idle (a result just delivered): about five reads a second
+    t0 = time.monotonic()
+    time.sleep(1.0)
+    assert assign_gets(t0, time.monotonic()) >= 3, box.log
+
+    # the next task starts within about one idle poll of being written
+    written = time.monotonic()
+    server.put_json("/assign/m01.json", _assignment(server, 2, task_id="t002", mode="sleep"))
+    _wait(lambda: any(s.phase == "running" and s.task_id == "t002"
+                      for s in server.statuses()), 10, box)
+    latency = time.monotonic() - written
+    assert latency < 3.0, (latency, box.log)
+
+    # while it runs: the busy interval (30 s here), so at most one read in two seconds
+    time.sleep(0.5)
+    t0 = time.monotonic()
+    time.sleep(2.0)
+    assert assign_gets(t0, time.monotonic()) <= 1, box.log
+
+
+@pytest.mark.parametrize("flag", ["--poll-s", "--idle-poll-s", "--heartbeat-s", "--deadman-s"])
+@pytest.mark.parametrize("value", ["0", "-1", "nan", "inf"])
+def test_worker_poll_intervals_must_be_positive(flag, value, capsys):
+    """A poll or heartbeat interval of 0 would spin on R2, a negative or NaN one breaks the
+    waits, an infinite one never reads an assignment or publishes; a dead-man of 0 or less ends
+    the rental at once, an infinite one never: the worker refuses them at the command line."""
+    args = ["--machine-key", "m01", "--assign-url", "u", "--status-url", "s",
+            "--deadline-epoch", "1", flag, value]
+    with pytest.raises(SystemExit) as e:
+        worker_mod.parse_args(args)
+    assert e.value.code == 2
+    assert flag in capsys.readouterr().err
 
 
 def test_worker_status_parses_as_machinestatus(tmp_path, server, boxes):
