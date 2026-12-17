@@ -70,14 +70,15 @@ def test_verify_rejects_one_wrong_sampled_chain(tmp_path: Path) -> None:
 
 
 def test_verify_rejects_chosen_indices(tmp_path: Path) -> None:
-    out = run(tmp_path)
+    out = run(tmp_path, extra=["batch=128", "work=256"])
     res = _load(out)
     # an honest-looking sample over indices the digest did not select
-    chosen = [i for i in range(8) if str(i) not in res["sample"]] or [0]
+    chosen = [i for i in range(128) if str(i) not in res["sample"]][:64]
+    assert len(chosen) == 64
     m, a = derive_modulus_and_multiplier(res["modulus_seed"], res["bits"])
     ax = pow(a, res["x"], m)
     res["sample"] = {
-        str(i): format(derive_chain_starts(res["seed"], 8, m)[i] * ax % m, "x") for i in chosen
+        str(i): format(derive_chain_starts(res["seed"], 128, m)[i] * ax % m, "x") for i in chosen
     }
     _save(out, res)
     assert verify.check(out) is False
@@ -167,3 +168,40 @@ def test_unknown_backend_refused(tmp_path: Path) -> None:
 def test_unknown_key_refused_but_config_written(tmp_path: Path) -> None:
     assert run_raw(tmp_path, [*ARGS, "typo=1"]).returncode != 0
     assert (tmp_path / "bad" / "effective_config.json").exists()
+
+
+def test_verify_rejects_tampered_digest_small_batch(tmp_path: Path) -> None:
+    out = run(tmp_path)  # batch=8 <= 64: every chain shipped, digest must match them
+    res = _load(out)
+    assert len(res["sample"]) == 8
+    res["results_sha256"] = "0" * 64
+    _save(out, res)
+    assert verify.check(out) is False
+
+
+def test_verify_rejects_extra_index(tmp_path: Path) -> None:
+    out = run(tmp_path, extra=["batch=128", "work=256"])
+    res = _load(out)
+    extra = next(i for i in range(128) if str(i) not in res["sample"])
+    res["sample"][str(extra)] = res["sample"][next(iter(res["sample"]))]
+    _save(out, res)
+    assert verify.check(out) is False
+
+
+def test_verify_never_raises_on_hostile_files(tmp_path: Path) -> None:
+    out = run(tmp_path)
+    good = _load(out)
+    cases = [
+        '{"bits": Infinity}', '[1, 2]', '"x"', "null", "{",
+        json.dumps({**good, "batch": 1e400}),
+        json.dumps({**good, "bits": 10**9}),
+        json.dumps({**good, "batch": 2**40}),
+        json.dumps({**good, "x": 2**80}),
+        json.dumps({**good, "x": -1}),
+        json.dumps({**good, "bits": float("inf")}),
+        json.dumps({**good, "sample": [1]}),
+        json.dumps({**good, "sample": {k: "zz" for k in good["sample"]}}),
+    ]
+    for text in cases:
+        (out / "result.json").write_text(text)
+        assert verify.check(out) is False, text
