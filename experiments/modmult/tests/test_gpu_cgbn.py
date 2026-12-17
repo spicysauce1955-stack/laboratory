@@ -17,6 +17,7 @@ import pytest
 import autotune
 import gpu_cgbn
 import gpu_own
+import verify
 from derive import derive_chain_starts, derive_modulus_and_multiplier
 from gpu_cgbn import build
 
@@ -321,7 +322,11 @@ def test_entrypoint_gpu_cgbn(tmp_path: Path) -> None:
     assert json.loads((out / "verification.json").read_text())["passed"] is True
     m, a = derive_modulus_and_multiplier(0, 2048)
     starts = derive_chain_starts(4, 128, m)
-    assert [int(h, 16) for h in res["results_hex"]] == expected(m, a, starts, 32)
+    want = expected(m, a, starts, 32)
+    assert res["results_sha256"] == verify.results_digest(want, 2048)
+    assert {int(i): int(h, 16) for i, h in res["sample"].items()} == {
+        i: want[i] for i in verify.sample_indices(4, res["results_sha256"], 128)}
+    assert verify.check(out) is True
     gpu = json.loads((out / "gpu.json").read_text())
     assert gpu["config"]["tpi"] in gpu_cgbn.TPIS and gpu["kernel_modmults_per_s"] > 0
     assert gpu["cgbn_commit"] == build.CGBN_COMMIT

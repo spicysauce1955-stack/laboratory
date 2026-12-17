@@ -4,7 +4,7 @@ A task runs ``batch`` independent chains, each ``x = work // batch`` sequential 
 ``r = r * a % m``. Parameters (``key=value`` argv): work, batch=1024, bits=2048, modulus_seed=0,
 backend=auto|cpu|gpu-own|gpu-cgbn (auto = gpu-cgbn when a CUDA device is usable, bits <= 2048 and
 its cubin can be built, else gpu-own on a GPU, else cpu). Env: LAB_SEED, LAB_RUN_DIR. Outputs in
-$LAB_RUN_DIR: result.json, verification.json, metrics.jsonl (cumulative ``modmults``,
+$LAB_RUN_DIR: result.json (digest + sampled chains, not every chain), verification.json, metrics.jsonl (cumulative ``modmults``,
 ``modmults_per_s``), effective_config.json, and for GPU backends gpu.json (device, arch, tuning
 table, kernel-only rate). Exit non-zero if the self-check fails. No dependency on ``lab``.
 """
@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from derive import derive_chain_starts, derive_modulus_and_multiplier
+from verify import results_digest, sample_indices
 
 DEFAULTS: dict[str, str] = {
     "work": "1048576", "batch": "1024", "bits": "2048", "modulus_seed": "0", "backend": "auto",
@@ -206,9 +207,12 @@ def main(argv: list[str]) -> int:
     if details:
         details["end_to_end_s"] = round(elapsed, 3)
         (run_dir / "gpu.json").write_text(json.dumps(details, indent=1, sort_keys=True))
+    # The one place results are serialised (every backend): commit to all of them, then sample.
+    digest = results_digest(results, bits)
+    sample = {str(i): format(results[i], "x") for i in sample_indices(seed, digest, batch)}
     (run_dir / "result.json").write_text(json.dumps({
         "bits": bits, "x": x, "batch": batch, "modulus_seed": mseed, "seed": seed,
-        "backend": resolved, "device": device, "results_hex": [format(r, "x") for r in results],
+        "backend": resolved, "device": device, "results_sha256": digest, "sample": sample,
     }))
     k = min(16, batch)
     picks = random.Random(f"selfcheck:{seed}").sample(range(batch), k)
