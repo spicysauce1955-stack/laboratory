@@ -408,6 +408,19 @@ def test_worker_polls_fast_when_idle(tmp_path, server, boxes):
     assert assign_gets(t0, time.monotonic()) <= 1, box.log
 
 
+@pytest.mark.parametrize("flag", ["--poll-s", "--idle-poll-s"])
+@pytest.mark.parametrize("value", ["0", "-1", "nan", "inf"])
+def test_worker_poll_intervals_must_be_positive(flag, value, capsys):
+    """A poll interval of 0 would spin on R2, a negative or NaN one breaks the waits, and an
+    infinite one never reads an assignment: the worker refuses them at the command line."""
+    args = ["--machine-key", "m01", "--assign-url", "u", "--status-url", "s",
+            "--deadline-epoch", "1", flag, value]
+    with pytest.raises(SystemExit) as e:
+        worker_mod.parse_args(args)
+    assert e.value.code == 2
+    assert flag in capsys.readouterr().err
+
+
 def test_worker_status_parses_as_machinestatus(tmp_path, server, boxes):
     server.put_json("/assign/m01.json", _assignment(server, 1))
     box = _start(tmp_path, server)

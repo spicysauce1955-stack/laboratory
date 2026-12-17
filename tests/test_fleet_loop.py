@@ -43,7 +43,7 @@ from lab.backends.fleet import (
     destroy_round,
 )
 from lab.fleet.coord import FleetStore
-from lab.fleet.decide import DESTROY_LEAD_TICKS, Destroy, Rent
+from lab.fleet.decide import DESTROY_LEAD_TICKS, LOOP_GAP_ALLOWANCE_TICKS, Destroy, Rent
 from lab.fleet.loop import run_loop, task_command
 from lab.fleet.model import (
     Assignment,
@@ -2069,3 +2069,262 @@ def test_handoff_check_wait_ends_when_the_scheduled_tick_is_due(
         assert 0 < wait <= due - t + 1e-6, (t, wait, due)
         checked += 1
     assert checked
+
+
+def _slow_r2(world: World, result_s: float, status_s: float) -> None:
+    """Every result-JSON read takes ``result_s`` and every status read ``status_s`` simulated
+    seconds (a slow R2)."""
+    real_get = world.s3.get_object
+
+    def get_object(Bucket: str, Key: str) -> Any:
+        if Key.endswith("/result.json"):
+            world.t += result_s
+        elif Key.endswith("/status.json"):
+            world.t += status_s
+        return real_get(Bucket=Bucket, Key=Key)
+
+    world.s3.get_object = get_object  # type: ignore[method-assign]
+
+
+@pytest.mark.parametrize(("result_s", "status_s", "n", "spread"), [
+    # the scheduled tick's own reads take 10 s; a poll over 20 attempts in flight takes 5 s,
+    # so the interval's second poll would run on past the scheduled tick
+    (0.25, 0.25, 20, True),
+    # 8 machines in lockstep: a hand-off tick reads 8 statuses, 16 s, from 21 s into the
+    # interval -- it would run on past the scheduled tick
+    (0.0, 2.0, 8, False),
+])
+def test_scheduled_tick_not_starved_by_slow_r2_reads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, result_s: float, status_s: float, n: int,
+    spread: bool,
+) -> None:
+    """A slow R2. The poll stops reading once the scheduled tick is due, no hand-off tick
+    starts then, and a hand-off tick reads statuses only until then: the scheduled tick (the
+    listing, the deadline, dead-launch and silent destroys) comes every ``tick_s``, late by at
+    most the one read that was in flight when it fell due. (At 0.5 s a read with 20 machines,
+    the bounded poll never gets far enough for a hand-off at all: the loop is back to
+    scheduled ticks only.)"""
+    read_s = max(result_s, status_s)
+    world = _handoff_world(offers=[_offer(i) for i in range(1, n + 5)])
+    if spread:
+        world.task_s_by_key = {f"m{i + 1:02d}": 120.0 + 2 * i for i in range(n)}
+    store, spec = _setup(tmp_path, world, n_tasks=400, machines=n, budget=50.0)
+    _slow_r2(world, result_s, status_s)
+    starts = _spy_ticks(monkeypatch, world)
+    started_before_due: list[float] = []
+    real = loop_mod.FleetLoop._handoff_tick
+
+    def spy(self: loop_mod.FleetLoop, fresh: Any, due: float) -> None:
+        started_before_due.append(due - world.t)
+        real(self, fresh, due)
+
+    monkeypatch.setattr(loop_mod.FleetLoop, "_handoff_tick", spy)
+    _run(world, store, tmp_path, max_ticks=24)
+    assert store.read_manifest(RUN).status is JobState.running  # still working: steady state
+    assert len(starts) == 24
+    for a, b in zip(starts, starts[1:]):
+        assert spec.tick_s - 1e-6 <= b - a <= spec.tick_s + read_s + 1e-6, (a, b, starts)
+    assert len(started_before_due) >= 3  # hand-off ticks still run
+    assert all(x > 0 for x in started_before_due), started_before_due
+
+
+def test_handoff_tick_is_not_an_observation_for_the_loop_gap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Time the loop is away (beyond LOOP_GAP_ALLOWANCE_TICKS ticks between two observations) is
+    credited to every silence, lease and boot clock. A hand-off tick reads a few machines'
+    statuses, not all, so it must not become the observation that credit is measured from:
+    a machine it did not read would lose up to a tick of credit after an absence. Here the
+    laptop sleeps 90 s right after a hand-off tick that did not read m02, and m02's status read
+    then fails: its quiet time at that scheduled tick is the allowance, as with no hand-off."""
+    world = _handoff_world()
+    world.task_s_by_key = {"m01": 37.0, "m02": 5000.0}  # m01 hands off often, m02 never
+    store, spec = _setup(tmp_path, world, n_tasks=40, machines=2)
+    fail = {"key": ""}
+    read: list[str] = []
+    real_status = loop_mod.FleetLoop._read_status
+
+    def read_status(self: loop_mod.FleetLoop, key: str) -> Any:
+        read.append(key)
+        return None if key == fail["key"] else real_status(self, key)
+
+    unchanged: list[bool] = []
+    away: dict[str, Any] = {}
+    real_handoff = loop_mod.FleetLoop._handoff_tick
+
+    def handoff(self: loop_mod.FleetLoop, *a: Any, **kw: Any) -> None:
+        before, n = self.state.observed_at, len(read)
+        real_handoff(self, *a, **kw)
+        unchanged.append(self.state.observed_at == before)
+        m02 = self.state.machines.get("m02")
+        if (not away and world.t >= 200.0 and m02 is not None and m02.ready_at is not None
+                and "m02" not in read[n:]):
+            away["at"] = world.t
+            world.sleep(90.0)  # the laptop sleeps; the machines go on
+            fail["key"] = "m02"
+
+    real_tick = loop_mod.FleetLoop._tick
+
+    def tick(self: loop_mod.FleetLoop, stop: Any) -> None:
+        prev = self.state.observed_at
+        real_tick(self, stop)
+        if fail["key"]:
+            fail["key"] = ""
+            now = self.state.observed_at
+            assert prev is not None and now is not None
+            away["absent_s"] = (now - prev).total_seconds()
+            heard = self.state.machines["m02"].heard_at
+            assert heard is not None
+            away["quiet_s"] = (now - heard).total_seconds()
+
+    monkeypatch.setattr(loop_mod.FleetLoop, "_read_status", read_status)
+    monkeypatch.setattr(loop_mod.FleetLoop, "_handoff_tick", handoff)
+    monkeypatch.setattr(loop_mod.FleetLoop, "_tick", tick)
+    _run(world, store, tmp_path, max_ticks=20)
+    assert unchanged and all(unchanged)
+    assert "quiet_s" in away, away
+    allowance = LOOP_GAP_ALLOWANCE_TICKS * spec.tick_s
+    assert away["absent_s"] > allowance + spec.tick_s  # a gap of over a tick was credited
+    assert away["quiet_s"] == pytest.approx(allowance, abs=1e-6), away
+
+
+def test_handoff_tick_never_shifts_the_clocks_itself(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A hand-off tick leaves ``observed_at`` as it was, so it must never credit a loop gap
+    itself: the next scheduled tick would credit the same absence again, and a boot clock adds
+    its credit up. After two scheduled ticks fail, the state's last observation is over
+    LOOP_GAP_ALLOWANCE_TICKS old: a hand-off tick then does nothing, and the next scheduled
+    tick credits the absence once."""
+    world = _handoff_world(task_s=4.0)
+    store, spec = _setup(tmp_path, world, n_tasks=200, machines=4)
+    allowance = LOOP_GAP_ALLOWANCE_TICKS * spec.tick_s
+    n_ticks = [0]
+    real_tick = loop_mod.FleetLoop._tick
+
+    def tick(self: loop_mod.FleetLoop, stop: Any) -> None:
+        n_ticks[0] += 1
+        if n_ticks[0] in (7, 8):  # t = 180 s and 210 s: the boxes are up and working
+            raise RuntimeError("injected tick failure")
+        real_tick(self, stop)
+
+    handing = [False]
+    entered: list[tuple[float, int]] = []  # (age of the last observation, folds it made)
+    folds: list[float] = []  # each hand-off fold: age of the last observation past the allowance
+    real_apply = loop_mod.apply_observation
+
+    def apply(state: FleetState, obs: Any, sp: FleetSpec, now: datetime) -> FleetState:
+        if handing[0]:
+            assert state.observed_at is not None
+            folds.append((now - state.observed_at).total_seconds() - allowance)
+        return real_apply(state, obs, sp, now)
+
+    real_handoff = loop_mod.FleetLoop._handoff_tick
+
+    def handoff(self: loop_mod.FleetLoop, *a: Any, **kw: Any) -> None:
+        assert self.state.observed_at is not None
+        age, n = (self.now() - self.state.observed_at).total_seconds(), len(folds)
+        handing[0] = True
+        try:
+            real_handoff(self, *a, **kw)
+        finally:
+            handing[0] = False
+            entered.append((age, len(folds) - n))
+
+    monkeypatch.setattr(loop_mod.FleetLoop, "_tick", tick)
+    monkeypatch.setattr(loop_mod.FleetLoop, "_handoff_tick", handoff)
+    monkeypatch.setattr(loop_mod, "apply_observation", apply)
+    _run(world, store, tmp_path)
+    assert store.read_manifest(RUN).status is JobState.succeeded
+    assert folds and all(f <= 1e-6 for f in folds), folds  # no hand-off fold credits a gap
+    stale = [(age, f) for age, f in entered if age > allowance]
+    assert stale and all(f == 0 for _, f in stale), entered  # ... it skips the tick instead
+
+
+def test_handoff_extend_rewrites_the_assignment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An Extend decided on a hand-off tick moves the machine's deadline in the state and is
+    written to that machine's assignment at once, so its watchdog keeps it running to the new
+    deadline (else it would end itself at the old one before the next scheduled tick). m01's
+    short tasks make nearly every decision a hand-off tick's; m02 and m03 are busy on one long
+    task each, so nothing but the extend itself writes their assignments there."""
+    world = _handoff_world(task_s=4.0)
+    world.task_s_by_key = {"m02": 5000.0, "m03": 5000.0}
+    store, spec = _setup(tmp_path, world, n_tasks=4000, machines=3, budget=50.0)
+    fs = FleetStore(world.r2, RUN)
+    # (machine, the deadline its assignment carries, the one the loop tells it), per extend;
+    # asserted after the run -- an assert in here would be caught as a failed hand-off tick
+    checked: list[tuple[str, datetime, datetime]] = []
+    real = loop_mod.FleetLoop._handoff_tick
+
+    def spy(self: loop_mod.FleetLoop, *a: Any, **kw: Any) -> None:
+        slices = {k: m.slice_usd for k, m in self.state.machines.items()}
+        real(self, *a, **kw)
+        for k, m in self.state.machines.items():
+            if m.slice_usd > slices.get(k, m.slice_usd):  # extended on this hand-off tick
+                told = Assignment.model_validate_json(world.s3.blobs[fs.assign_key(k)])
+                checked.append((k, told.deadline_at, self._worker_deadline(m)))
+
+    monkeypatch.setattr(loop_mod.FleetLoop, "_handoff_tick", spy)
+    _run(world, store, tmp_path, max_ticks=50)
+    extends = [d for d in _decisions(store) if d["kind"] == "extend" and d.get("tick")]
+    assert extends and checked, extends
+    assert all(told == want for _, told, want in checked), checked
+    assert {k for k, _, _ in checked} == {d["target"] for d in extends}
+    assert {"m02", "m03"} <= {k for k, _, _ in checked}, checked
+
+
+def test_no_silent_destroy_when_the_store_fails_after_a_handoff_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """m01's worker hangs (its status stops changing). Its silence crosses the lease at a
+    scheduled tick that comes just after a hand-off tick read another machine's status -- and
+    just after R2 stopped answering status reads. No status read works on that scheduled tick,
+    so the silence is not proved to be m01's: m01 must not be destroyed or struck for it (its
+    slice ends it). The hand-off tick's read is not the scheduled tick's evidence."""
+    world = _handoff_world()
+    world.task_s_by_key = {"m01": 5000.0, "m02": 6.0, "m03": 7.0}
+    store, spec = _setup(tmp_path, world, n_tasks=400, machines=3, budget=50.0)
+    outage = {"on": False, "at": 0.0}
+    real_get = world.s3.get_object
+
+    def get_object(Bucket: str, Key: str) -> Any:
+        if outage["on"] and Key.endswith("/status.json"):
+            raise RuntimeError("R2 is not answering")
+        return real_get(Bucket=Bucket, Key=Key)
+
+    world.s3.get_object = get_object  # type: ignore[method-assign]
+    hung = {"done": False}
+    read: list[str] = []
+    real_status = loop_mod.FleetLoop._read_status
+
+    def read_status(self: loop_mod.FleetLoop, key: str) -> Any:
+        s = real_status(self, key)
+        if s is not None:
+            read.append(key)
+        return s
+
+    real_handoff = loop_mod.FleetLoop._handoff_tick
+
+    def handoff(self: loop_mod.FleetLoop, fresh: Any, due: float) -> None:
+        if not hung["done"] and world.t >= 150.0:
+            w = next(w for w in world.workers.values() if w.key == "m01")
+            w.step = lambda: None  # type: ignore[method-assign]  # hung: alive, silent
+            hung["done"] = True
+        n = len(read)
+        real_handoff(self, fresh, due)
+        m01 = self.state.machines["m01"]
+        if outage["on"] or m01.ended_at is not None or m01.heard_at is None:
+            return
+        quiet_at_due = T0 + due - m01.heard_at.timestamp()
+        if quiet_at_due > spec.lease_s and len(read) > n:
+            outage.update(on=True, at=world.t)  # right after this hand-off tick's reads
+
+    monkeypatch.setattr(loop_mod.FleetLoop, "_read_status", read_status)
+    monkeypatch.setattr(loop_mod.FleetLoop, "_handoff_tick", handoff)
+    _run(world, store, tmp_path, max_ticks=22)
+    assert outage["on"], "the outage never began: no hand-off tick read a status in time"
+    silent = [d for d in _decisions(store) if d["kind"] == "destroy" and "silent" in d["reason"]]
+    assert not silent, silent
+    assert store.read_manifest(RUN).status is JobState.running

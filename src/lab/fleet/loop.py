@@ -34,8 +34,12 @@ Vast call: it folds in what it read as a tick whose listing could not be read, s
 core rents nothing, ends no machine on absence and still enforces deadlines; it carries out
 only assignments, extends and releases, and leaves every Rent, Destroy and StopAll to the next
 scheduled tick, which decides afresh from the listing. At most one runs per
-:data:`RESULT_POLL_S`, none starts once a scheduled tick is due, and the scheduled ticks keep
-their fixed rate -- late, at most, by one hand-off tick's duration.
+:data:`RESULT_POLL_S`; the poll stops reading and none starts once a scheduled tick is due, and
+one that is running reads statuses and waits for checks only until then. The scheduled ticks
+keep their fixed rate -- late, at most, by the rest of a hand-off tick that was under way when
+one fell due (a read in flight, its decisions and the assignments they write). A hand-off tick
+is not an observation for the loop-gap accounting: it leaves the state's ``observed_at`` as the
+scheduled tick set it, and does not run at all when the loop has been away.
 
 The decision core is pure and has the money rules; this module keeps the IO honest for it:
 
@@ -104,6 +108,7 @@ from lab.backends.fleet import (
 )
 from lab.fleet.coord import FleetStore
 from lab.fleet.decide import (
+    LOOP_GAP_ALLOWANCE_TICKS,
     NEW_RENTAL_GRACE_S,
     UNLISTED_READS_TO_END,
     Action,
@@ -696,12 +701,14 @@ class FleetLoop:
         it always had). Meanwhile, every :attr:`result_poll_s`, read the result JSONs of the
         attempts in flight and run a hand-off tick when one has landed, or while a machine
         whose result landed still waits for its idle status (R38). A poll comes only after a
-        full :attr:`result_poll_s` of sleep that ends before the tick is due, so at most one
-        hand-off tick runs per interval and none starts once the tick is due: the scheduled
-        tick is late by one hand-off tick's duration at most, and a hand-off tick waits for
-        result checks only until the tick is due. A signal cuts the wait short, as before. A
-        hand-off tick that fails is logged and the rest of the wait is slept: the scheduled
-        tick does everything it would have."""
+        full :attr:`result_poll_s` of sleep that ends before the tick is due, and stops reading
+        once it is due; a hand-off tick starts only if the tick is still not due after the
+        poll, and reads statuses and waits for checks only until it is. So at most one
+        hand-off tick runs per interval, none starts once the tick is due, and the scheduled
+        tick is late at most by what a hand-off tick had under way when it fell due: one read
+        in flight, then its decisions and the assignments they write. A signal cuts the wait
+        short, as before. A hand-off tick that fails is logged and the rest of the wait is
+        slept: the scheduled tick does everything it would have."""
         due = started + self.spec.tick_s
         poll = self.result_poll_s
         while True:
@@ -713,8 +720,8 @@ class FleetLoop:
             if _SIGNALS or self.clock() >= due:
                 return
             try:
-                fresh, landed = self._poll_results()
-                if landed or self._handoff_keys:
+                fresh, landed = self._poll_results(due)
+                if (landed or self._handoff_keys) and self.clock() < due:
                     self._handoff_tick(fresh, due)
             except Exception as e:  # noqa: BLE001 — the scheduled tick does all of it anyway
                 _log(f"hand-off tick failed (the scheduled tick goes on): {_err(e)}\n"
@@ -986,22 +993,27 @@ class FleetLoop:
         return results, verified
 
     # -- hand-off ticks (R38) -------------------------------------------------------------------
-    def _poll_results(self) -> tuple[dict[tuple[str, int], ResultRecord | None], bool]:
+    def _poll_results(
+        self, due: float
+    ) -> tuple[dict[tuple[str, int], ResultRecord | None], bool]:
         """R2 reads only: the result JSON of every attempt in flight (running, no result read
-        yet). What was read (a read that failed is left out: no news, and the scheduled tick
-        reads it again), and whether any is the result of the run it names (same task,
-        attempt and machine)."""
+        yet), until the scheduled tick is ``due`` (loop clock). What was read, and whether any
+        is the result of the run it names (same task, attempt and machine). The first read that
+        fails ends the poll -- R2 is slow or failing, and the scheduled tick reads every result
+        again -- as does the tick falling due: an attempt not read is no news."""
         fresh: dict[tuple[str, int], ResultRecord | None] = {}
         landed = False
         for task in sorted(self.state.tasks.values(), key=lambda t: t.task_id):
             for a in task.attempts:
                 if a.outcome != "running" or a.ended_at is not None:
                     continue
+                if self.clock() >= due:
+                    return fresh, landed
                 rkey = (task.task_id, a.n)
                 try:
                     r = self.fs.read_result(*rkey)
-                except Exception:  # noqa: BLE001
-                    continue
+                except Exception:  # noqa: BLE001 — no news; the scheduled tick reads it again
+                    return fresh, landed
                 fresh[rkey] = r
                 if r is not None and (r.task_id, r.attempt, r.machine_key) == (*rkey,
                                                                                a.machine_key):
@@ -1041,26 +1053,38 @@ class FleetLoop:
         delivered it gets its next task now, not on the next scheduled tick.
 
         It reads R2 only -- nothing more for the results (``fresh``, the poll's reads), then the
-        status of each machine that delivered one or still waits for its idle status -- and
-        never calls Vast. It verifies results with the same bounded checks as a scheduled tick,
-        waiting for them only until the scheduled tick is ``due`` (a check still running then
-        goes on in its thread and a later tick collects it).
+        status of each machine that delivered one or still waits for its idle status, until
+        the scheduled tick is ``due`` (one not read is no news) -- and never calls Vast. It
+        verifies results with the same bounded checks as a scheduled tick, waiting for them
+        only until ``due`` (a check still running then goes on in its thread and a later tick
+        collects it).
         Its observation is a tick's whose listing could not be read (``instances_alive=None``,
         no billed price): the decision core then ends no machine on absence and still enforces
         deadlines, and with ``offers=None`` rents nothing. Of the actions, only those that need
         no Vast call are carried out -- assignments, extends and releases, each written to its
         machine at once; a Rent, a Destroy or a StopAll is left to the next scheduled tick,
-        which decides afresh from the listing, so every destroy and every stop comes when it
-        did before. One ``now`` for the whole tick, as on a scheduled one; its decisions carry
-        ``tick: handoff``. The state and decisions are saved locally and the manifest updated;
-        their R2 mirrors wait for the scheduled tick (the decision log is sent whole each time).
+        which decides afresh from the listing (on its fixed schedule, late at most by the rest
+        of a hand-off tick under way when it fell due). One ``now`` for the whole tick, as on a
+        scheduled one; its decisions carry ``tick: handoff``. The state and decisions are saved
+        locally and the manifest updated; their R2 mirrors wait for the scheduled tick (the
+        decision log is sent whole each time).
 
         The statuses read here are not let to say that status reads work *this tick* for the
         next scheduled tick (``status_read_at``, the decision core's ``store_ok``): that tick's
-        silence verdicts rest on its own reads, as before."""
+        silence verdicts rest on its own reads, as before. Nor is the tick an observation for
+        the loop-gap accounting: ``observed_at`` is left as the scheduled tick set it, so a
+        loop absence is credited to every machine's silence, lease and boot clock from the
+        last scheduled tick, as before. For the same reason it does not run when the loop has
+        been away (``observed_at`` over ``LOOP_GAP_ALLOWANCE_TICKS`` ticks old: scheduled
+        ticks failed): its fold would credit that absence and the scheduled tick credit it
+        again."""
         if self.state.stopped_reason is not None or self._stop_requested() is not None:
             return  # the scheduled tick carries the stop
         now = self.now()
+        last = self.state.observed_at
+        if last is not None and (
+                (now - last).total_seconds() > LOOP_GAP_ALLOWANCE_TICKS * self.dspec.tick_s):
+            return  # the loop was away: the scheduled tick credits the absence, once
         self._handoff = True
         try:
             self._written = set()
@@ -1071,15 +1095,19 @@ class FleetLoop:
             # the result JSON, so the later read is the likelier to see it
             keys = sorted(k for k in delivered | self._handoff_keys
                           if k in self.state.machines and self.state.machines[k].ended_at is None)
-            statuses = {k: self._read_status(k) for k in keys}
-            read_at = {k: self.state.machines[k].status_read_at for k in keys}
+            statuses: dict[str, MachineStatus | None] = {}
+            for k in keys:
+                if self.clock() >= due:
+                    break  # the scheduled tick reads every status
+                statuses[k] = self._read_status(k)
+            read_at = {k: self.state.machines[k].status_read_at for k in statuses}
             obs = Observation(statuses=statuses, results=results, verified=verified,
                               instances_alive=None)
             self.state = apply_observation(self.state, obs, self.dspec, now)
             machines = dict(self.state.machines)
             for k, at in read_at.items():
                 machines[k] = machines[k].model_copy(update={"status_read_at": at})
-            self.state = self.state.model_copy(update={"machines": machines})
+            self.state = self.state.model_copy(update={"machines": machines, "observed_at": last})
             self._note_rates(statuses)
             self._keep_verified()
             if self._local_stop is None:

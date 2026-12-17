@@ -132,17 +132,42 @@ delivered it, and hands that machine its next task. An idle worker reads its ass
 **2 s** (`--idle-poll-s`; every 10 s while a task runs), and going idle wakes its poll at once.
 The first live run measured 9-33 s (mean 21 s) between a result and the machine's next task.
 With hand-off ticks the gap is at most one poll, plus the tick's work, plus one idle poll
-(about 3 s on average in simulation, 7 s at most).
+(about 3 s on average in simulation, 7 s at most). The tick's work includes **checking the
+result**: the hand-off tick downloads the archive and runs the verifier before it decides, and
+waits for them up to the check budget (`min(60 s, lease / 5)`, never past the next scheduled
+tick). A small result adds a second or two. A large archive or a slow verifier adds its whole
+download and verify time to the gap. If the check is still running when the scheduled tick is
+due, the machine waits for that tick, as it did before hand-off ticks.
 
 A hand-off tick **never calls Vast**. It treats the tick as one whose listing could not be read,
 so the decision core rents nothing, ends no machine because it is missing from a listing, and
 still enforces deadlines. It carries out only what needs no Vast call: assignments, extends and
-releases. A rent, a destroy or a stop is left to the next scheduled tick, which decides again
-from the listing, so every destroy and every stop happens on the same schedule as before. At most
-one hand-off tick runs per 5 s, and none starts once a scheduled tick is due. A hand-off tick
-waits for result checks only until then, so it delays a scheduled tick by its own duration at
-most. If the machine's status still reads `uploading` (the worker PUTs `idle` just after the
-result), the machine is retried on the next poll, until the next scheduled tick.
+releases. An extend is written to that machine's assignment at once. A rent, a destroy or a
+stop is left to the next scheduled tick, which decides again from the listing.
+
+Hand-off ticks give way to the scheduled tick. At most one runs per 5 s. The poll stops
+reading once a scheduled tick is due, and stops at its first failed read. No hand-off tick
+starts once the scheduled tick is due. One already running reads statuses and waits for checks
+only until then. So every scheduled tick, and with it every destroy and every stop, comes on
+the 30 s schedule. It is late only by what a hand-off tick still had under way when the tick
+fell due: one R2 request in flight, then its decisions and the assignments they write. That is
+well under a second on a healthy store. A request that hangs is cut off by the loop's R2
+timeouts (10 s to connect, 30 s to read, 3 attempts), as it would be on a scheduled tick. On a
+slow store, hand-off ticks drop out. In simulation, with 20 machines and 0.5 s per R2 read, the
+scheduled tick's own reads fill most of the interval. The bounded poll never reaches a
+hand-off, and the loop is back to scheduled ticks only.
+
+A hand-off tick reads only a few machines' statuses, so it does not count as an observation for
+the loop's absence accounting. Time the loop is away (more than two ticks between observations)
+is credited to every machine's silence, lease and boot clock from the last *scheduled* tick,
+exactly as without hand-off ticks. When the loop has been away (scheduled ticks failed, or the
+laptop slept), no hand-off tick runs until a scheduled tick has credited the absence, so it is
+never credited twice. Likewise a hand-off tick's status reads do not count as evidence that
+status reads work for the next scheduled tick: a silent machine is destroyed only when that
+tick's own reads work.
+
+If the machine's status still reads `uploading` (the worker PUTs `idle` just after the result),
+the machine is retried on the next poll, until the next scheduled tick.
 
 The cost is R2 reads. With 20 machines busy on ~2.3-minute tasks, the loop makes about 300 GETs a
 minute (about 5 a second): 240 result-JSON reads, 40 + 1 per result status reads, and 1 archive

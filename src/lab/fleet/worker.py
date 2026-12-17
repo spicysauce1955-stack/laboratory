@@ -1057,6 +1057,18 @@ def _thread(target: Callable[[], None], name: str) -> threading.Thread:
     return t
 
 
+def _interval_s(text: str) -> float:
+    """A poll interval: a finite number of seconds above 0 (0 would spin on R2; a negative or
+    NaN one breaks the waits; an infinite one never reads an assignment)."""
+    try:
+        v = float(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"not a number of seconds: {text!r}") from None
+    if not (math.isfinite(v) and v > 0):
+        raise argparse.ArgumentTypeError(f"must be a finite number of seconds > 0, not {text!r}")
+    return v
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(prog="lab-fleet-worker", description=__doc__.split("\n")[0]
                                 if __doc__ else None)
@@ -1067,9 +1079,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--deadman-s", type=float, default=600.0)
     p.add_argument("--run-id", default=None, help="LAB_RUN_ID for tasks (else $LAB_RUN_ID)")
     p.add_argument("--work-dir", default="~/lab-fleet")
-    p.add_argument("--poll-s", type=float, default=10.0,
+    p.add_argument("--poll-s", type=_interval_s, default=10.0,
                    help="assignment poll interval while a task runs")
-    p.add_argument("--idle-poll-s", type=float, default=2.0,
+    p.add_argument("--idle-poll-s", type=_interval_s, default=2.0,
                    help="assignment poll interval with no task (idle, or a result delivered)")
     p.add_argument("--heartbeat-s", type=float, default=15.0)
     return p.parse_args(argv)
