@@ -237,7 +237,7 @@ agent-usable **MCP** interface + a CLI, live observability, and cost-bounded aut
   R2 (`fleet/<run_id>/`), under a hard `--budget`. Pure decisions live in `lab.fleet.decide`; the
   loop only reads the world, applies actions and persists. **Money has one source of truth,
   `FleetState.spent_usd/committed_usd`** (billed `dph_total` x time + a 5 min billing tail per
-  machine), mirrored to `manifest.fleet.spent_usd` for `lab list`. **Bandwidth is not in it**, so
+  machine), mirrored to `manifest.fleet.spent_usd` for `lab list` and `lab status`'s `fleet` block. **Bandwidth is not in it**, so
   `VastFleet.search` caps offers at $0.02/GB up and down instead. The loop sees **only**
   `instances_for_run` (anchored on this run's label), and a listing that is not whole raises
   (`VastListingError`, R24) rather than returning a shorter list: a partial listing once read as

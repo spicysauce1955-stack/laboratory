@@ -872,7 +872,8 @@ uv run lab wait <run_id>            # then: lab fetch <run_id>  -> runs/<run_id>
   else** (`None` from a missing `return`) strikes nothing: the run ends `failed`, so test the
   verifier first. A run whose
   loop refuses to start ends `fleet loop never started: …` with nothing rented.
-- Watch: `lab status`/`lab wait` (teardown exit codes as usual: 3 failed, 6 unknown), `lab list`
+- Watch: `lab status`/`lab wait` (teardown exit codes as usual: 3 failed, 6 unknown; `lab status`
+  has a `fleet` block with tasks verified and `spent_usd`), `lab list`
   (spend = `manifest.fleet.spent_usd`), and `lab logs <run_id>` (the decision log: every rent,
   assign, extend, release and destroy with its reason). `lab cancel` stops it at the next tick
   (≤ 30 s) and ends it `cancelled`.

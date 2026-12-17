@@ -4090,7 +4090,14 @@ def _estimated_running_usd(m: JobManifest, state: str) -> float | None:
     unbounded estimate then climbs on every read over money nobody spent, which is precisely the
     wrong-most-of-the-time alarm this codebase keeps having to undo (R10). The box enforces its own
     ``--timeout``, so a job cannot bill past it and stay honest.
+
+    A Vast fleet run has no single-machine ``CostInfo``: its burn is ``fleet.spent_usd``, which
+    its loop keeps (billed $/h x each machine's time, tails included) and ``lab list`` already
+    counts. Reading it here adds no meter; before, a live fleet run's status showed no money at
+    all, so a "stop above $X" rule watching ``lab status`` could never fire (T7 smoke).
     """
+    if state == "running" and m.fleet is not None:
+        return round(m.fleet.spent_usd, 6)
     if state != "running" or m.cost is None or m.started_at is None:
         return None
     elapsed = duration_seconds(m.started_at, now())
@@ -4243,6 +4250,9 @@ def _status_fields(
         },
         "mirrored": mirrored,  # True = read from the scheduler mirror; may be a tick stale
         "openshift": _openshift_view(m),
+        # A Vast fleet run's own summary (tasks verified/total, spent/committed USD, machines
+        # live): the run's money and progress, as its loop last wrote them. None otherwise.
+        "fleet": m.fleet.model_dump(mode="json") if m.fleet is not None else None,
     }
 
 

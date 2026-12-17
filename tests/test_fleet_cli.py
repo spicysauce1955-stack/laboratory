@@ -287,3 +287,47 @@ def test_fleet_preflight_checks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
     assert "a-secret" not in by_name["vast_key"].detail
     assert by_name["r2"].status == "ok"
     assert doctor.validate_doctor_cloud("fleet") == "fleet"
+
+
+# ------------------------------------------------------------------------------- lab status
+
+
+def test_status_shows_a_fleet_runs_money_and_progress() -> None:
+    """Regression (T7 live smoke): ``lab status`` on a fleet run showed no money at all --
+    ``cost`` and ``estimated_running_usd`` were null and the ``fleet`` block was not in the
+    view -- so a "stop above $X" rule watching ``lab status`` could never fire. The view now
+    carries ``manifest.fleet`` and a live run's burn is ``fleet.spent_usd`` (the figure
+    ``lab list`` already counts; no new meter)."""
+    from datetime import timedelta
+
+    from helpers import make_manifest
+
+    from lab._util import now
+    from lab.core import _status_fields
+    from lab.fleet.model import FleetRuntime
+    from lab.models import BackendInfo
+
+    fleet = FleetRuntime(tasks_total=8, tasks_verified=3, spent_usd=0.0123456789,
+                         committed_usd=0.05, machines_live=2, machines_total=2)
+    live = make_manifest("20261217-195340-e552d1", "python x.py").model_copy(update={
+        "backend": BackendInfo(provisioner="fleet"),
+        "status": JobState.running,
+        "started_at": now() - timedelta(minutes=7),
+        "fleet": fleet,
+    })
+    view = _status_fields(live, state="running", mirrored=False)
+    assert view["cost"] is None  # a fleet run has no single-machine CostInfo
+    assert view["estimated_running_usd"] == pytest.approx(0.012346)
+    assert view["fleet"]["spent_usd"] == pytest.approx(0.0123456789)
+    assert view["fleet"]["committed_usd"] == 0.05
+    assert (view["fleet"]["tasks_verified"], view["fleet"]["tasks_total"]) == (3, 8)
+    assert view["fleet"]["machines_live"] == 2
+    json.dumps(view, default=str)  # the CLI prints it
+
+    done = live.model_copy(update={"status": JobState.succeeded, "ended_at": now()})
+    view = _status_fields(done, state="succeeded", mirrored=False)
+    assert view["estimated_running_usd"] is None  # a live estimate only, as for every job
+    assert view["fleet"]["spent_usd"] == pytest.approx(0.0123456789)
+
+    plain = make_manifest("20261217-195341-a1b2c3", "python x.py")
+    assert _status_fields(plain, state="queued", mirrored=False)["fleet"] is None

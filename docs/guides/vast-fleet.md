@@ -21,7 +21,9 @@ uv run lab sweep -c "python experiments/capacity.py" --seeds 0-999 \
 The sweep prints the budget to stderr and asks. With no terminal it exits **4** unless you pass
 `--yes`; the MCP `sweep` tool needs `yes=True`. Output: `{sweep_id, count: 1, job_ids: [run_id]}`,
 and `sweep_id` equals the run id. Watch the run like any job: `lab status`, `lab wait` (and
-`lab wait --sweep <id>`), `lab list`, `lab logs`, `lab cancel`, `lab fetch`.
+`lab wait --sweep <id>`), `lab list`, `lab logs`, `lab cancel`, `lab fetch`. `lab status` carries
+the run's `fleet` block (`tasks_verified`/`tasks_total`, `spent_usd`, `committed_usd`,
+`machines_live`), and while the run is live its `estimated_running_usd` is `fleet.spent_usd`.
 
 Prerequisites: the `fleet` extra, a Vast API key, and R2 configured, because every byte between
 the laptop and the machines goes through the bucket. `lab doctor --cloud fleet` checks all three.
@@ -131,8 +133,8 @@ with their tail, live ones up to now) reaches the budget, or when committed mone
 
 **What `spent_usd` counts:** Vast's billed hourly price (`dph_total`, read from the live
 instance) times each machine's time, plus the billing tail. It is the run's single money figure:
-`manifest.fleet.spent_usd`, `lab list`'s spend block and the decision log all read the same
-`FleetState`.
+`manifest.fleet.spent_usd`, `lab status`'s `fleet` block, `lab list`'s spend block and the
+decision log all read the same `FleetState`.
 
 **What it does not count: bandwidth.** Vast bills internet transfer per GB separately, and the
 lab does not meter it, so **bandwidth is excluded from `spent_usd`** and from the budget.
