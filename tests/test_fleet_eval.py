@@ -73,10 +73,14 @@ def fleet(fake: FakeVast) -> VastFleet:
 
 
 def machine(gpu: str, dph: float, rented: float, ready: float | None, ended: float | None,
-            *, billed: float | None = None, end_reason: str | None = None) -> dict[str, Any]:
+            *, billed: float | None = None, unseen: bool = False,
+            end_reason: str | None = None) -> dict[str, Any]:
+    """A machine record as the loop saves it. Listed, so billed at ``billed`` (default: its
+    offer) unless ``unseen``: no listing showed its price, so money counts it at x 1.10 (R39)."""
     return {
         "key": "", "instance_id": 1, "offer_id": 1, "vast_machine_id": 1, "gpu_name": gpu,
-        "offer_dph": dph, "billed_dph": billed, "rented_at": at(rented),
+        "offer_dph": dph, "billed_dph": None if unseen else (dph if billed is None else billed),
+        "rented_at": at(rented),
         "ready_at": at(ready) if ready is not None else None,
         "ended_at": at(ended) if ended is not None else None, "end_reason": end_reason,
         "slice_usd": 1.0, "deadline_at": at(120), "phase": "ended" if ended else "running",
@@ -107,7 +111,10 @@ def write_run(
     budget: float = 8.0,
     max_machines: int = 20,
     manifest_extra: dict[str, Any] | None = None,
+    billing_tail_s: int = 0,
 ) -> Path:
+    """A run's files. ``billing_tail_s`` is 0 by default so the hand-computed spends below are
+    $/h x rented time; the tail (and R39's unseen price) are tested on their own."""
     d = runs / run_id
     d.mkdir(parents=True, exist_ok=True)
     for k, m in machines.items():
@@ -129,7 +136,7 @@ def write_run(
     spec = {
         "run_id": run_id, "project": PROJ, "command": "python experiments/modmult/modmult.py",
         "uv_project": "experiments/modmult", "budget_usd": budget, "mode": mode,
-        "max_machines": max_machines,
+        "max_machines": max_machines, "billing_tail_s": billing_tail_s,
         "image": "vastai/base-image:cuda-12.8.1-auto", "disk_gb": 30,
         "verifier": "experiments/modmult/verify.py:check", "cycles_metric": "modmults",
         # as lab sweep builds them from WORKLOAD: one per (cell, seed), the cell's items as argv
@@ -366,6 +373,39 @@ def test_summary_of_a_complete_optimised_run(tmp_path: Path) -> None:
     pred = opt["finish_prediction"]
     assert pred["first"]["error_s"] == pytest.approx(60.0)  # predicted 16 min, actual 15 min
     assert opt["projected_total"]["last"]["value"] == pytest.approx(0.42)
+
+
+def test_state_spend_is_the_core_spent_definition(tmp_path: Path) -> None:
+    """R13: one definition of spent. The state-derived spend is the decision core's
+    ``MachineRecord.spent_usd`` -- billed $/h (or the offer's x 1.10 while unseen, R39) x time
+    rented, plus the run's billing tail once ended -- so a healthy run's manifest and state
+    agree, and "spend disagrees" means a real disagreement."""
+    machines = {
+        "m01": machine("RTX 3090", 0.18, 0, 5, 30, billed=0.20),  # seen above its offer
+        "m02": machine("RTX 4090", 0.60, 0, 6, 25, unseen=True),  # never priced by a listing
+    }
+    tasks = {"c0-s0": {"state": "verified", "attempts": [attempt("m01", 5, 10)]}}
+    # $0.20 x (30 + 10) min + $0.66 x (25 + 10) min: the 600 s tail on both
+    core = 0.20 * 40 / 60 + 0.60 * 1.10 * 35 / 60
+    d = write_run(tmp_path, OPT, machines=machines, tasks=tasks, decisions=[], spent=core,
+                  billing_tail_s=600)
+    s = fe.summarize_run(fe.load_run(d))
+    assert s["spent_state_usd"] == pytest.approx(core)
+    assert s["spent_manifest_usd"] == pytest.approx(core)
+    assert not [p for p in s["problems"] if "spend disagrees" in p], s["problems"]
+    # the old re-derivation ($/h x rented time, no tail, the offer when unseen) is 31% lower
+    assert 0.20 * 30 / 60 + 0.60 * 25 / 60 < 0.69 * core
+    # a manifest that leaves the tail out is a real disagreement
+    d2 = write_run(tmp_path / "b", OPT, machines=machines, tasks=tasks, decisions=[],
+                   spent=0.20 * 30 / 60 + 0.60 * 25 / 60, billing_tail_s=600)
+    assert any("spend disagrees" in p for p in fe.summarize_run(fe.load_run(d2))["problems"])
+    # a record the core cannot read has no spend, and says so
+    bad = {**machines, "m03": {"key": "m03", "gpu_name": "RTX 3060"}}
+    d3 = write_run(tmp_path / "c", OPT, machines=bad, tasks=tasks, decisions=[], spent=core,
+                   billing_tail_s=600)
+    s3 = fe.summarize_run(fe.load_run(d3))
+    assert s3["spent_state_usd"] == pytest.approx(core)
+    assert any("m03's record is unreadable" in p for p in s3["problems"])
 
 
 def test_summary_of_a_partially_failed_run(tmp_path: Path) -> None:

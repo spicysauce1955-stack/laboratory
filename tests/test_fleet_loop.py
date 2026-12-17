@@ -548,6 +548,26 @@ def test_loop_end_to_end_optimise_with_fakes(tmp_path: Path,
     assert o["releases"] == len(releases) > 0
     assert 0 <= o["blind_rent_machines"] <= o["machines_total"]
     assert 0 <= o["blind_rent_usd"] <= s["spent_usd"] + 1e-9
+    # one definition of spent (R13): the state-derived spend is the manifest's, tails included
+    assert s["spent_state_usd"] == pytest.approx(m.fleet.spent_usd, rel=1e-9)
+    assert not [p for p in s["problems"] if "spend disagrees" in p], s["problems"]
+
+
+def test_eval_sees_no_spend_disagreement_on_a_healthy_fleet_run(tmp_path: Path) -> None:
+    """A healthy simulated multi-machine run, billed above its offers (so every machine's
+    deadline moved and its tail is priced at the billed rate): ``fleet_eval``'s state-derived
+    spend is the decision core's, so it equals the manifest's and no "spend disagrees" fires.
+    It used to fire on every such run: the eval left the billing tail out."""
+    world = World(billed_factor=1.05)
+    store, spec = _setup(tmp_path, world, machines=3)
+    _run(world, store, tmp_path)
+    m = store.read_manifest(RUN)
+    assert m.status is JobState.succeeded and m.fleet is not None
+    assert m.fleet.machines_total >= 3
+    s = fe.summarize_run(fe.load_run(store.job_dir(RUN)))
+    assert s["spent_state_usd"] == pytest.approx(m.fleet.spent_usd, rel=1e-9)
+    assert s["spent_usd"] == pytest.approx(m.fleet.spent_usd, rel=1e-9)
+    assert not [p for p in s["problems"] if "spend disagrees" in p], s["problems"]
 
 
 def test_loop_destroys_go_out_before_the_offer_search(

@@ -72,6 +72,8 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from lab.fleet.model import FleetSpec, MachineRecord
+
 REPO = Path(__file__).resolve().parents[1]
 DEFAULT_EVAL_DIR = REPO / "research" / "18-vast-fleet" / "eval"
 DEFAULT_RUNS_DIR = REPO / "runs"
@@ -741,20 +743,37 @@ def summarize_run(
     def m_end(m: dict[str, Any]) -> datetime:
         return _ts(m.get("ended_at")) or t_end or now
 
+    # Spend has one definition (R13): the decision core's ``MachineRecord.spent_usd`` -- the
+    # billed $/h, or the offer's x 1.10 while unseen (R39), x time rented, plus the run's
+    # billing tail once ended (R10, R37) -- never a re-derivation here. A live machine counts to
+    # the run's end. A record that does not validate has no spend (named in ``problems``).
+    tail_s = _num(spec.get("billing_tail_s"))
+    if tail_s is None:
+        tail_s = float(FleetSpec.model_fields["billing_tail_s"].default)
+    records: dict[str, MachineRecord | None] = {}
+    for k, m in machines.items():
+        try:
+            records[k] = MachineRecord.model_validate(m)
+        except ValueError as e:
+            records[k] = None
+            problems.append(f"machine {k}'s record is unreadable, so its spend is unknown: "
+                            f"{safe_text(e, 200)}")
+
     def m_dph(m: dict[str, Any]) -> float | None:
+        rec = records.get(str(m.get("key")))
+        if rec is not None:
+            return rec.dph
         billed = _num(m.get("billed_dph"))
         return billed if billed is not None else _num(m.get("offer_dph"))
 
-    def m_spend(m: dict[str, Any]) -> float | None:
-        start, dph = _ts(m.get("rented_at")), m_dph(m)
-        if start is None or dph is None:
-            return None
-        return dph * max(0.0, (m_end(m) - start).total_seconds()) / 3600.0
+    def m_spend(k: str, m: dict[str, Any]) -> float | None:
+        rec = records.get(k)
+        return rec.spent_usd(m_end(m), billing_tail_s=tail_s) if rec is not None else None
 
     for k, m in machines.items():
         if m.get("ended_at") is None and t_end is not None:
             problems.append(f"machine {k} has no ended_at; counted to the run's end")
-    spend_by_machine = {k: m_spend(m) for k, m in machines.items()}
+    spend_by_machine = {k: m_spend(k, m) for k, m in machines.items()}
 
     # -- tasks: the accepted attempt of every verified task
     accepted: dict[str, dict[str, Any]] = {}

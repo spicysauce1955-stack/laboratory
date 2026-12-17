@@ -251,11 +251,13 @@ After Task 9, before pair 1:
   conservative rule of step 4) before passing `--spent-so-far` for the next pair.
 - Resuming a pair after the ledger already counts its optimised run double-counts that run. That
   is conservative, and the $24 reserve absorbs it.
-- `spent_usd` is the lab's figure: billed $/h x rental time. It does **not** include:
-  - Vast's billing tail (1-4.3 min after deletion in the spike, 6.1 min in the first live run;
-    the loop reserves 10 min for it, ruling R37);
-  - bandwidth. Each task uploads its result (about 19 MB gzipped, about 2.7 GB per run at 140
-    tasks) at the host's `inet_up_cost`, which no filter bounds.
+- `spent_usd` is the lab's figure, with one definition (R13): the decision core's
+  `MachineRecord.spent_usd`, summed over the run's machines. It is the billed $/h x rental time,
+  at the offer's $/h x 1.10 for a machine no listing priced (R39), plus the **reserved** billing
+  tail for each ended machine: 10 min since R37. Vast's measured tails were 1-4.3 min in the
+  spike and 6.1 min in the first live run, so the reserve is usually more than Vast bills. It
+  does **not** include bandwidth. Each task uploads its result (about 19 MB gzipped, about
+  2.7 GB per run at 140 tasks) at the host's `inet_up_cost`, which no filter bounds.
 
   Task 11 compares the ledger with Vast's own billing.
 
@@ -267,10 +269,15 @@ These are computed by `fleet_eval.py report` from the snapshots alone; it never 
   attempts, minus the run's start. Comparable between arms only when both verified every task.
   Otherwise the pair's time ratio is left empty, with the reason.
 - **Wall-clock.** From the run's start to its end, teardown included.
-- **Dollars spent.** The larger of `manifest.fleet.spent_usd` and the state-derived figure (each
-  machine's billed or offer $/h x rented time, the loop's own formula). Both are shown next to it
-  as "headline (manifest / state)", and a difference over max($0.01, 2 %) is listed as a problem:
-  for a finished run they should agree, so a gap means a stale or defaulted manifest.
+- **Dollars spent.** The larger of `manifest.fleet.spent_usd` and the state-derived figure.
+  `fleet_eval` computes the state figure by calling the same function the loop uses
+  (`MachineRecord.spent_usd` over `fleet_state.json`'s machines, with the run spec's
+  `billing_tail_s`; a machine still live counts to the run's end), and never re-derives it.
+  Both figures are shown next to the headline as "headline (manifest / state)". A difference
+  over max($0.01, 2 %) is listed as a problem ("spend disagrees"). A finished run's figures
+  agree, so a gap means a real disagreement: a stale or defaulted manifest, or a state the
+  manifest was not written from. A machine record the core cannot read has no spend and is
+  named as a problem.
 - **Achieved $ per Gmodmult.** Spend / (verified modmults / 10^9); $/10^12 (= $ per Gmodmult x
   1000) is shown too, the unit of the kernel race. This is comparable even when a run is
   incomplete.
@@ -292,8 +299,8 @@ These are computed by `fleet_eval.py report` from the snapshots alone; it never 
 - **Optimiser signals** (meaningful for the optimised arm; shown for both):
   - *Exploration spend:* spend on machines whose rent decision's reason names exploration
     (`explor|opening|spread|unmeasured`), as $ and as % of B. This counts each such machine's
-    **whole-life** spend, extensions included, while `explore_frac` bounds only their **first
-    slices** (`MachineRecord.explore_usd`): a spread machine that turns out good keeps working
+    **whole-life** spend, extensions and billing tail included, while `explore_frac` bounds
+    only their **first slices** (`MachineRecord.explore_usd`): a spread machine that turns out good keeps working
     and keeps billing under the same reason. So `exploration_frac_of_budget > 0.10` is expected
     by construction and is not, on its own, a breach of the exploration allowance.
   - *Blind-rent spend:* spend on machines rented before their model had any verified result. This
@@ -343,7 +350,8 @@ luck.
 - **Supply.** The baseline model's offer count is recorded (`offers_of_model`). If fewer than N are
   on offer, the fixed fleet gets fewer machines than the rule asked for; this is reported, not
   corrected.
-- **Bandwidth and the billing tail** are outside `spent_usd` (see [Money](#money)).
+- **Bandwidth** is outside `spent_usd`. The billing tail is inside it as the reserved 10 min,
+  which can differ from what Vast bills (see [Money](#money)).
 - **Three pairs** show the spread. They are not enough for a significance claim, and the report
   will not make one.
 - The report depends on the run files Task 6 writes. If those differ, the report names what is
