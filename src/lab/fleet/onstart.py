@@ -1,0 +1,133 @@
+"""The onstart script a fleet machine boots with, and the worker's command line.
+
+Vast runs the onstart as root after its own ``/.launch`` init (spike §2). Ours writes a small
+supervisor script and starts it detached under ``nohup``, logging to ``/var/log/lab-worker.log``.
+The supervisor:
+
+* fetches ``worker.py`` through its pre-signed GET — curl, then wget, then python3's urllib, since
+  images differ in what they ship (spike §4) — retrying **forever** with backoff capped at 60 s,
+  since an R2 or network blip must not leave the box unsupervised;
+* runs the worker in a restart loop: the worker exits 0 only once its rental is ended, so any
+  other exit is a crash, and a restarted worker re-arms its watchdog first thing;
+* is the **last resort** once the boot deadline (``--deadline-epoch``) has passed and no worker is
+  running — the fetch never succeeded, or the worker cannot start (no python3) or keeps crashing:
+  it ends the rental itself with the same ``DELETE /api/v0/instances/$CONTAINER_ID/`` the worker
+  uses (ruling R8), via curl then wget, until it lands. A worker whose slice was extended and that
+  then crashes past the boot deadline is ended too: a crashing worker is not one to keep paying.
+
+The script names ``$CONTAINER_ID``/``$CONTAINER_API_KEY`` (Vast puts them in the onstart's env)
+and embeds no key: the instance record (onstart and env) is readable by anyone holding the
+account key. The only credential in it is the worker's pre-signed URL (scoped, expiring), and the
+worker's own URLs in its arguments.
+"""
+
+from __future__ import annotations
+
+import math
+import os
+import shlex
+
+#: The plan's budget for the script (Vast's own limit is 16 KB).
+MAX_ONSTART_CHARS = 3500
+WORKER_PATH = "/root/lab-fleet-worker.py"
+LOG_PATH = "/var/log/lab-worker.log"
+
+_TEMPLATE = """#!/bin/sh
+# lab fleet onstart: a detached supervisor fetches the worker (pre-signed GET) and keeps it
+# running; past the deadline with no healthy worker it ends the rental itself.
+L={log}
+S={supervisor}
+echo "lab-fleet onstart $(date -u +%Y-%m-%dT%H:%M:%SZ)" >>"$L"
+cat >"$S" <<'EOS'
+W=$1 U=$2 D=$3
+shift 3
+over() {{ [ "$(date +%s)" -ge "$D" ]; }}
+bye() {{
+  echo "lab-fleet: deadline passed, no healthy worker: ending the rental"
+  A="https://console.vast.ai/api/v0/instances/$CONTAINER_ID/"
+  H="Authorization: Bearer $CONTAINER_API_KEY" B="$W.end" Y='"success": *true'
+  while :; do
+    : >"$B"
+    c=$(printf '%s\\n' "$H" | curl -sS -m 120 -o "$B" -w '%{{http_code}}' -X DELETE -H @- \\
+      -H 'Content-Type: application/json' -d '{{}}' "$A")
+    case "$c" in 200) grep -q "$Y" "$B" && exit 0;; 404) grep -q no_such_instance "$B" && exit 0;; esac
+    # wget takes headers only on argv (curl reads the key from stdin)
+    wget -q -T 60 -t 1 -O "$B" --method=DELETE --header="$H" --body-data='{{}}' "$A" &&
+      grep -q "$Y" "$B" && exit 0
+    echo "lab-fleet: end rental failed ($c)"; sleep 30
+  done
+}}
+command -v python3 >/dev/null 2>&1 || (export DEBIAN_FRONTEND=noninteractive
+  apt-get update -qq && apt-get install -y -qq --no-install-recommends python3 ca-certificates)
+t=5
+until curl -fsS -m 120 -o "$W" "$U" || wget -q -T 60 -t 1 -O "$W" "$U" || python3 -c 'import sys
+import urllib.request as r
+u, w = sys.argv[1:3]
+d = r.urlopen(u, timeout=60).read()
+open(w, "wb").write(d)' "$U" "$W"; do
+  over && bye
+  echo "lab-fleet: worker fetch failed, retry in $t s"; sleep "$t"
+  t=$((t * 2)); [ "$t" -le 60 ] || t=60
+done
+until python3 "$W" "$@"; do
+  echo "lab-fleet: worker exited $?"
+  over && bye
+  sleep 15
+done
+EOS
+nohup sh "$S" {worker} {url} {deadline} {args} >>"$L" 2>&1 </dev/null &
+echo "lab-fleet: supervisor started" >>"$L"
+"""
+
+
+def worker_args(
+    *,
+    machine_key: str,
+    assign_url: str,
+    status_url: str,
+    deadline_epoch: float,
+    deadman_s: float,
+    run_id: str,
+) -> list[str]:
+    """The worker's argv (after ``worker.py``): one place that pins the laptop/worker contract."""
+    return [
+        "--machine-key", machine_key,
+        "--assign-url", assign_url,
+        "--status-url", status_url,
+        "--deadline-epoch", repr(float(deadline_epoch)),
+        "--deadman-s", repr(float(deadman_s)),
+        "--run-id", run_id,
+    ]
+
+
+def build_onstart(
+    worker_url: str,
+    args: list[str],
+    *,
+    deadline_epoch: float | None = None,
+    worker_path: str = WORKER_PATH,
+    log_path: str = LOG_PATH,
+) -> str:
+    """A POSIX ``sh`` onstart (≤ 3,500 chars): a ``nohup``ed supervisor fetches ``worker_url``,
+    runs ``python3 worker.py <args>`` with a restart-on-crash loop, and ends the rental itself
+    once ``deadline_epoch`` has passed with no worker running. The deadline defaults to the
+    ``--deadline-epoch`` in ``args``; without one there is no last resort, so it is refused."""
+    if not worker_url.startswith(("https://", "http://")):
+        raise ValueError("worker_url must be an http(s) pre-signed URL")
+    if deadline_epoch is None and "--deadline-epoch" in args[:-1]:
+        deadline_epoch = float(args[args.index("--deadline-epoch") + 1])
+    if deadline_epoch is None or not math.isfinite(deadline_epoch):
+        raise ValueError("build_onstart needs a finite deadline (--deadline-epoch in args)")
+    script = _TEMPLATE.format(
+        log=shlex.quote(log_path),
+        supervisor=shlex.quote(os.path.splitext(worker_path)[0] + "-supervisor.sh"),
+        worker=shlex.quote(worker_path),
+        url=shlex.quote(worker_url),
+        deadline=int(deadline_epoch),
+        args=" ".join(shlex.quote(a) for a in args),
+    )
+    if len(script) > MAX_ONSTART_CHARS:
+        raise ValueError(
+            f"onstart is {len(script)} chars, over the {MAX_ONSTART_CHARS:,} budget"
+        )
+    return script

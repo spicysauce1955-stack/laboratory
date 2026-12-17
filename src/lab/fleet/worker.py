@@ -1,0 +1,1059 @@
+"""The fleet worker: the one program that runs on each rented machine.
+
+**Standard library only, Python >= 3.10.** It runs before any environment exists, on whatever
+python3 the image has (3.12 on ``vastai/base-image``, 3.10 on the cuda devel image), as a lone
+file fetched through a pre-signed URL. It knows nothing of ``lab`` and re-declares the wire shapes
+it needs (``Assignment`` in, ``MachineStatus`` and ``ResultRecord`` out — ``lab.fleet.model``);
+a test pins that what it writes validates as those models.
+
+Everything per run comes from the :class:`Assignment` the laptop's loop writes (ruling R1): the
+command, ``uv_project``, the cycles metric, the task timeout, the bundle URL, ``deadline_at`` and
+the loop's own heartbeat. The command line carries only where to read and write and the deadline
+it boots with.
+
+**The machine bounds its own life (Review Focus 1).** A watchdog thread arms before anything else
+— before the bundle download and before uv — and ends the rental:
+
+* at ``deadline_at`` (the newest assignment's; the laptop may move it either way: extend a slice,
+  or shorten it once the billed price turns out above the offer's), even while a task runs — the
+  task's process group is killed first;
+* when the loop looks dead: its ``loop_heartbeat_at`` is older than ``deadman_s`` by this box's
+  clock, *or* this box has not seen that heartbeat advance for ``deadman_s`` (an assignment that
+  cannot be read at all counts as not advancing). Either alone suffices, so neither a skewed clock
+  nor an unreachable bucket keeps a box alive.
+
+**Ending the rental (ruling R8, spike §1)** is ``DELETE /api/v0/instances/$CONTAINER_ID/`` with
+``Authorization: Bearer $CONTAINER_API_KEY``, retried with backoff; 200 ``success: true`` or 404
+``no_such_instance`` is done. There is no ``poweroff`` fallback: it does nothing in a Vast
+container. When it keeps failing, the status says ``ending`` with the error, so the laptop
+destroys by id — and the worker keeps retrying and heartbeating. ``LAB_FLEET_END_CMD`` (a shell
+command) replaces the DELETE for tests. The key, Vast's other injected tokens and the test hook
+are removed from this process's environment at start, so no child — uv, the installer, a task —
+ever inherits them.
+
+**Outputs.** A task runs as ``uv run --frozen --no-default-groups --project <uv_project> <command>
+<overrides…>`` from the bundle root, in its own process group, with ``LAB_RUN_ID``,
+``LAB_TASK_ID``, ``LAB_SEED``, ``LAB_ATTEMPT`` and ``LAB_RUN_DIR=<work>/tasks/<task>/<attempt>``;
+its stdout/stderr go to ``$LAB_RUN_DIR/lab-task.log``. On exit the run dir is tarred and PUT, then
+the ``ResultRecord`` (sha256 per file) is PUT — the JSON last, so its presence means the tar is
+complete. A timeout is exit code 124 (GNU ``timeout``'s), a signal ``128 + n``.
+
+**Delivery contract (the laptop's loop relies on it).** After a task exits, the worker stays in
+phase ``uploading`` until the result is delivered. It packages ``$LAB_RUN_DIR``, PUTs the tar,
+then PUTs the ``ResultRecord`` JSON. Each failed step is retried without limit, the wait
+doubling from 1 s to 60 s, with the error in the status. Nothing but the machine ending
+(deadline, dead-man, ``release``) or the newest assignment no longer naming this
+``(task_id, attempt)`` stops the retries, and then nothing is recorded as done. The run is marked
+done (never run again on this machine) only once the JSON PUT has succeeded. Each retry takes the
+URLs from the newest assignment when it still names this run, so re-issuing the run with fresh
+pre-signed URLs (same task and attempt, any ``seq``) rescues a delivery whose URLs expired. For
+the laptop this means: read a result only from its JSON key, and keep a machine's lease while its
+status heartbeats ``uploading``.
+
+Status (``MachineStatus``) is PUT on every phase change and every ``heartbeat_s`` (15 s), with the
+latest value of the cycles metric from ``metrics.jsonl`` and the rate between its first and latest
+points. ``seq_seen`` is -1 until an assignment has been read. Pre-signed query strings never reach
+the log or a status: :func:`redact` strips them from every message.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import math
+import os
+import re
+import shlex
+import shutil
+import signal
+import subprocess
+import sys
+import tarfile
+import threading
+import time
+import urllib.error
+import urllib.request
+from datetime import datetime, timezone
+from http.client import HTTPException
+from pathlib import Path
+from typing import IO, Any, Callable
+
+VAST_API = "https://console.vast.ai/api/v0"
+UV_INSTALLER = "https://astral.sh/uv/install.sh"
+#: Backoff between end-rental attempts (one more attempt than delays).
+END_DELAYS: tuple[float, ...] = (2.0, 4.0, 8.0, 16.0, 30.0)
+#: Between rounds of end-rental attempts once a round has failed.
+END_RETRY_S = 60.0
+#: Backoff between attempts of a pre-signed GET/PUT.
+IO_DELAYS: tuple[float, ...] = (1.0, 2.0, 4.0, 8.0, 16.0)
+#: Result delivery retries without limit (the watchdog bounds it), doubling up to this cap.
+UPLOAD_FIRST_DELAY_S = 1.0
+UPLOAD_MAX_DELAY_S = 60.0
+#: Removed from this process's environment at start, so no child process ever inherits them.
+SCRUBBED_ENV = ("CONTAINER_API_KEY", "JUPYTER_TOKEN", "OPEN_BUTTON_TOKEN", "LAB_FLEET_END_CMD")
+TIMEOUT_EXIT = 124
+HTTP_TIMEOUT_S = 30.0
+STATUS_TIMEOUT_S = 10.0
+KILL_GRACE_S = 3.0
+TASK_LOG = "lab-task.log"
+
+
+def log(msg: str) -> None:
+    """Best effort, and never raises: a full disk (ENOSPC) or a dead stdout must not take down
+    the thread that is ending the rental."""
+    try:
+        stamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        print(f"{stamp} lab-fleet-worker: {redact(msg, 1000)}", flush=True)
+    except Exception:  # noqa: BLE001 — logging is never worth a stuck rental
+        pass
+
+
+def _quiet_log(msg: str) -> None:
+    """``log`` for the paths that must survive anything (the watchdog, the ending sequence): even
+    a ``log`` that raised would be swallowed here."""
+    try:
+        log(msg)
+    except BaseException:  # noqa: BLE001
+        pass
+
+
+def _finite_deadline(value: float) -> float:
+    """A deadline that compares: a non-finite one (``nan`` never compares true) is read as
+    already passed — fail closed, since only the laptop's own arithmetic produces deadlines."""
+    return value if math.isfinite(value) else 0.0
+
+
+def exit_process() -> None:
+    """End the process at once, skipping interpreter cleanup (which can block or fail on a dead
+    stdout). Indirect so tests can observe it."""
+    os._exit(0)
+
+
+_QUERY = re.compile(r"(https?://[^\s?'\"]+)\?[^\s'\"]*")
+
+
+def redact(text: str, limit: int = 300) -> str:
+    """``text`` with every URL's query string (a pre-signed signature) cut, capped at ``limit``."""
+    return _QUERY.sub(r"\1?<redacted>", text)[:limit]
+
+
+def now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def parse_time(text: str) -> float:
+    """An ISO-8601 timestamp as epoch seconds. Accepts what pydantic writes (``Z``, 0–6 fraction
+    digits), which Python 3.10's ``fromisoformat`` does not; a naive time is read as UTC."""
+    s = text.strip()
+    if s[-1:] in ("Z", "z"):
+        s = s[:-1] + "+00:00"
+    m = re.match(r"^(.*T\d\d:\d\d:\d\d)\.(\d+)(.*)$", s)
+    if m:
+        s = f"{m.group(1)}.{(m.group(2) + '000000')[:6]}{m.group(3)}"
+    dt = datetime.fromisoformat(s)
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.timestamp()
+
+
+# -- HTTP ------------------------------------------------------------------------------------------
+
+
+def http_call(
+    method: str,
+    url: str,
+    *,
+    data: bytes | IO[bytes] | None = None,
+    headers: dict[str, str] | None = None,
+    timeout: float = HTTP_TIMEOUT_S,
+) -> tuple[int, bytes]:
+    """``(status, body)`` for any HTTP response, 2xx or not. Raises ``OSError`` when no response
+    came back at all (DNS, refused, timeout)."""
+    try:
+        req = urllib.request.Request(url, data=data, method=method, headers=headers or {})
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return int(resp.status), resp.read()
+    except urllib.error.HTTPError as e:
+        try:
+            body = e.read()
+        except Exception:  # noqa: BLE001 — the status is what matters
+            body = b""
+        return int(e.code), body
+    except (HTTPException, ValueError) as e:  # a garbled reply or URL: no response either
+        raise OSError(f"{type(e).__name__}: {e}") from e
+
+
+def get_to_file(url: str, dest: Path, delays: tuple[float, ...] = IO_DELAYS) -> str | None:
+    """GET ``url`` into ``dest`` with retries; ``None`` on success, else the last error."""
+    err = "not attempted"
+    for i in range(len(delays) + 1):
+        try:
+            req = urllib.request.Request(url, method="GET")
+            with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT_S) as resp, \
+                    dest.open("wb") as f:
+                shutil.copyfileobj(resp, f, 1 << 20)
+            return None
+        except urllib.error.HTTPError as e:
+            err = f"HTTP {e.code}"
+        except (OSError, HTTPException, ValueError) as e:
+            err = f"{type(e).__name__}: {e}"
+        if i < len(delays):
+            time.sleep(delays[i])
+    return redact(err)
+
+
+def put_file(url: str, path: Path, content_type: str,
+             delays: tuple[float, ...] = IO_DELAYS) -> str | None:
+    """PUT a file (streamed, with an explicit length: a pre-signed PUT refuses chunked bodies)
+    with retries; ``None`` on success, else the last error."""
+    err = "not attempted"
+    size = path.stat().st_size
+    for i in range(len(delays) + 1):
+        try:
+            with path.open("rb") as f:
+                status, _ = http_call("PUT", url, data=f, headers={
+                    "Content-Type": content_type, "Content-Length": str(size)})
+            if 200 <= status < 300:
+                return None
+            err = f"HTTP {status}"
+        except OSError as e:
+            err = f"{type(e).__name__}: {e}"
+        if i < len(delays):
+            time.sleep(delays[i])
+    return redact(err)
+
+
+# -- ending the rental -----------------------------------------------------------------------------
+
+
+def end_rental(
+    container_id: str | None,
+    api_key: str | None,
+    *,
+    end_cmd: str | None = None,
+    base_url: str = VAST_API,
+    delays: tuple[float, ...] = END_DELAYS,
+) -> tuple[bool, str | None]:
+    """End this machine's own rental: ``(True, None)`` once it is gone, else ``(False, error)``.
+
+    Without ``end_cmd``: ``DELETE {base_url}/instances/<id>/`` with the per-instance key (it can
+    touch only its own instance, spike §1), body ``{}``. HTTP 200 ``success: true`` and 404
+    ``no_such_instance`` are done; anything else is retried after each of ``delays``. The error
+    text never carries the key."""
+    if end_cmd is None and not (container_id and api_key):
+        return False, "cannot end rental: CONTAINER_ID/CONTAINER_API_KEY not in the environment"
+    err = "not attempted"
+    for i in range(len(delays) + 1):
+        if end_cmd is not None:
+            try:
+                rc = subprocess.run(end_cmd, shell=True, timeout=60,
+                                    stdin=subprocess.DEVNULL).returncode
+                if rc == 0:
+                    return True, None
+                err = f"end command exited {rc}"
+            except (OSError, subprocess.SubprocessError) as e:
+                err = f"end command failed: {type(e).__name__}"
+        else:
+            err = _delete_once(str(container_id), str(api_key), base_url)
+            if not err:
+                return True, None
+        log(f"end rental attempt {i + 1} failed: {err}")
+        if i < len(delays):
+            time.sleep(delays[i])
+    return False, err
+
+
+def _delete_once(container_id: str, api_key: str, base_url: str) -> str:
+    """One DELETE; ``""`` when the instance is gone, else what went wrong."""
+    url = f"{base_url.rstrip('/')}/instances/{container_id}/"
+    try:
+        status, body = http_call("DELETE", url, data=b"{}", headers={
+            "Authorization": f"Bearer {api_key}", "Content-Type": "application/json"})
+    except OSError as e:
+        return f"DELETE failed: {type(e).__name__}"
+    try:
+        obj = json.loads(body.decode("utf-8", "replace") or "null")
+    except ValueError:
+        obj = None
+    obj = obj if isinstance(obj, dict) else {}
+    if status == 200 and obj.get("success") is True:
+        return ""
+    if status == 404 and obj.get("error") == "no_such_instance":
+        return ""
+    detail = obj.get("error") or obj.get("msg") or ""
+    return f"DELETE HTTP {status} {str(detail)[:80]}".strip().replace(api_key, "<key>")
+
+
+# -- uv ----------------------------------------------------------------------------------------------
+
+
+def find_uv() -> str | None:
+    found = shutil.which("uv")
+    if found:
+        return found
+    home = Path(os.path.expanduser("~"))
+    for cand in (home / ".local" / "bin" / "uv", home / ".cargo" / "bin" / "uv"):
+        if cand.is_file() and os.access(cand, os.X_OK):
+            return str(cand)
+    return None
+
+
+def ensure_uv(work: Path) -> str | None:
+    """The path of a ``uv`` binary, installing it with the official installer when missing
+    (``curl … | sh``, else python's urllib fetches the installer). Its directory is put on
+    ``PATH`` so tasks find it too. ``None`` when it could not be installed."""
+    uv = find_uv()
+    if uv is None:
+        work.mkdir(parents=True, exist_ok=True)
+        env = {**os.environ, "UV_NO_MODIFY_PATH": "1", "INSTALLER_NO_MODIFY_PATH": "1"}
+        with (work / "uv-install.log").open("ab") as out:
+
+            def sh(*args: str) -> None:
+                try:
+                    subprocess.run(["sh", *args], env=env, stdout=out, stderr=subprocess.STDOUT,
+                                   stdin=subprocess.DEVNULL, timeout=600)
+                except (OSError, subprocess.SubprocessError) as e:
+                    log(f"uv installer failed: {type(e).__name__}")
+
+            # The pipe's status is sh's, which is 0 on an empty script: judge by the binary.
+            sh("-c", f"curl -LsSf {UV_INSTALLER} | sh")
+            uv = find_uv()
+            if uv is None:
+                script = work / "uv-install.sh"
+                if get_to_file(UV_INSTALLER, script, delays=(2.0, 4.0)) is None:
+                    sh(str(script))
+                uv = find_uv()
+    if uv is not None:
+        bindir = str(Path(uv).parent)
+        path = os.environ.get("PATH", "")
+        if bindir not in path.split(os.pathsep):
+            os.environ["PATH"] = bindir + (os.pathsep + path if path else "")
+    return uv
+
+
+# -- the assignment (re-declared from lab.fleet.model.Assignment) ------------------------------------
+
+
+class Assign:
+    """A parsed assignment. Raises ``ValueError``/``KeyError``/``TypeError`` on a bad shape."""
+
+    def __init__(self, d: dict[str, Any]) -> None:
+        self.seq = _int(d["seq"])
+        self.action = str(d["action"])
+        if self.action not in ("run", "idle", "release"):
+            raise ValueError(f"unknown action {self.action!r}")
+        self.bundle_url = _str(d["bundle_url"])
+        self.command = _str(d["command"])
+        self.uv_project = _str(d.get("uv_project") or ".")
+        metric = d.get("cycles_metric")
+        self.cycles_metric = _str(metric) if metric is not None else None
+        tmo = d.get("task_timeout_s")
+        self.task_timeout_s = float(tmo) if tmo is not None else None
+        self.loop_heartbeat_at = parse_time(_str(d["loop_heartbeat_at"]))
+        self.deadline_at = parse_time(_str(d["deadline_at"]))
+        self.task_id: str | None = None
+        self.seed = 0
+        self.overrides: list[str] = []
+        self.attempt: int | None = None
+        self.tar_url: str | None = None
+        self.json_url: str | None = None
+        if self.action == "run":
+            task = d["task"]
+            if not isinstance(task, dict):
+                raise TypeError("a run assignment needs a task")
+            self.task_id = _str(task["task_id"])
+            self.seed = _int(task["seed"])
+            overrides = task.get("overrides") or []
+            if not isinstance(overrides, list):
+                raise TypeError("overrides must be a list")
+            self.overrides = [_str(o) for o in overrides]
+            self.attempt = _int(d["attempt"])
+            self.tar_url = _str(d["result_tar_put_url"])
+            self.json_url = _str(d["result_json_put_url"])
+
+    @property
+    def run_key(self) -> str | None:
+        return f"{self.task_id}/{self.attempt}" if self.action == "run" else None
+
+
+def _str(v: object) -> str:
+    if not isinstance(v, str):
+        raise TypeError(f"expected a string, got {type(v).__name__}")
+    return v
+
+
+def _int(v: object) -> int:
+    if isinstance(v, bool) or not isinstance(v, int):
+        raise TypeError(f"expected an integer, got {type(v).__name__}")
+    return v
+
+
+def _safe_name(s: str) -> str:
+    cleaned = re.sub(r"[^A-Za-z0-9._-]", "_", s)
+    return "_" if cleaned in ("", ".", "..") else cleaned
+
+
+# -- metrics -----------------------------------------------------------------------------------------
+
+
+class MetricTail:
+    """Incremental reader of one series in ``metrics.jsonl``: the latest value, and the rate
+    between the first and latest points (by their ``wall_time``, else when this saw them)."""
+
+    def __init__(self, path: Path, name: str | None) -> None:
+        self.path, self.name = path, name
+        self.offset = 0
+        self.partial = b""
+        self.first: tuple[float, float] | None = None
+        self.last: tuple[float, float] | None = None
+        self.lock = threading.Lock()
+
+    def poll(self) -> tuple[float | None, float | None]:
+        with self.lock:
+            if self.name is not None:
+                self._read()
+            if self.last is None:
+                return None, None
+            rate = None
+            if self.first is not None and self.last[0] > self.first[0]:
+                rate = (self.last[1] - self.first[1]) / (self.last[0] - self.first[0])
+                rate = rate if rate >= 0 else None
+            return self.last[1], rate
+
+    def _read(self) -> None:
+        try:
+            with self.path.open("rb") as f:
+                f.seek(self.offset)
+                chunk = f.read(1 << 22)
+        except OSError:
+            return
+        self.offset += len(chunk)
+        lines = (self.partial + chunk).split(b"\n")
+        self.partial = lines.pop()  # a half-written last line waits for its newline
+        for line in lines:
+            try:
+                obj = json.loads(line.decode("utf-8", "replace"))
+            except ValueError:
+                continue
+            if not isinstance(obj, dict) or obj.get("name") != self.name:
+                continue
+            v, wt = obj.get("value"), obj.get("wall_time")
+            if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
+                continue
+            t = float(wt) if isinstance(wt, (int, float)) and not isinstance(wt, bool) \
+                else time.time()
+            if self.first is None:
+                self.first = (t, float(v))
+            self.last = (t, float(v))
+
+
+def last_line(path: Path, limit: int = 200) -> str | None:
+    try:
+        with path.open("rb") as f:
+            f.seek(0, os.SEEK_END)
+            size = f.tell()
+            f.seek(max(0, size - 4096))
+            tail = f.read()
+    except OSError:
+        return None
+    for raw in reversed(tail.splitlines()):
+        text = raw.decode("utf-8", "replace").strip()
+        if text:
+            return redact(text, limit)
+    return None
+
+
+# -- results -----------------------------------------------------------------------------------------
+
+
+def digest_files(root: Path) -> dict[str, dict[str, Any]]:
+    """``{relative posix path: {"bytes", "sha256"}}`` for every regular file under ``root``."""
+    out: dict[str, dict[str, Any]] = {}
+    for p in sorted(root.rglob("*"), key=lambda q: q.relative_to(root).as_posix()):
+        if p.is_symlink() or not p.is_file():
+            continue
+        h = hashlib.sha256()
+        with p.open("rb") as f:
+            for chunk in iter(lambda: f.read(1 << 20), b""):
+                h.update(chunk)
+        out[p.relative_to(root).as_posix()] = {"bytes": p.stat().st_size, "sha256": h.hexdigest()}
+    return out
+
+
+def tar_dir(root: Path, out: Path) -> None:
+    with tarfile.open(out, "w:gz") as t:
+        for p in sorted(root.rglob("*"), key=lambda q: q.relative_to(root).as_posix()):
+            t.add(str(p), arcname=p.relative_to(root).as_posix(), recursive=False)
+
+
+def self_check(run_dir: Path) -> str:
+    """``passed``/``failed`` from ``verification.json`` ``{"passed": bool}``; ``none`` when the
+    task wrote none. A file that does not say ``passed: true`` is ``failed`` (fail closed)."""
+    path = run_dir / "verification.json"
+    if not path.exists():
+        return "none"
+    try:
+        obj = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return "failed"
+    return "passed" if isinstance(obj, dict) and obj.get("passed") is True else "failed"
+
+
+def extract(tar_path: Path, dest: Path) -> None:
+    with tarfile.open(tar_path) as t:
+        if hasattr(tarfile, "data_filter"):
+            t.extractall(dest, filter="data")
+            return
+        for m in t.getmembers():  # pre-3.10.12: refuse what the data filter would
+            parts = Path(m.name).parts
+            if m.name.startswith("/") or ".." in parts or not (m.isfile() or m.isdir()):
+                raise ValueError(f"unsafe bundle member {m.name!r}")
+        t.extractall(dest)
+
+
+def kill_group(proc: subprocess.Popen[bytes], grace: float = KILL_GRACE_S) -> None:
+    """SIGTERM the task's process group, SIGKILL whatever is left after ``grace``."""
+    try:
+        os.killpg(proc.pid, signal.SIGTERM)
+    except (ProcessLookupError, PermissionError):
+        pass
+    try:
+        proc.wait(grace)
+    except subprocess.TimeoutExpired:
+        pass
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
+    try:
+        proc.wait(5)
+    except subprocess.TimeoutExpired:
+        pass
+
+
+def exit_code(rc: int) -> int:
+    return 128 - rc if rc < 0 else rc
+
+
+# -- the worker --------------------------------------------------------------------------------------
+
+
+class Worker:
+    def __init__(self, ns: argparse.Namespace) -> None:
+        self.key: str = ns.machine_key
+        self.assign_url: str = ns.assign_url
+        self.status_url: str = ns.status_url
+        self.run_id: str = ns.run_id if ns.run_id is not None else os.environ.get("LAB_RUN_ID", "")
+        self.deadman_s = float(ns.deadman_s)
+        self.poll_s = float(ns.poll_s)
+        self.heartbeat_s = float(ns.heartbeat_s)
+        self.work = Path(ns.work_dir).expanduser()
+        self.bundle = self.work / "bundle"
+        # The credentials leave the environment here, before any child process exists.
+        self.container_id = os.environ.get("CONTAINER_ID") or None
+        self.api_key = os.environ.get("CONTAINER_API_KEY") or None
+        self.end_cmd = os.environ.get("LAB_FLEET_END_CMD") or None
+        for name in SCRUBBED_ENV:
+            os.environ.pop(name, None)
+
+        self.lock = threading.Lock()
+        self.publish_lock = threading.Lock()
+        self.deadline = _finite_deadline(float(ns.deadline_epoch))
+        self.hb_value: float | None = None
+        self.hb_seen = time.monotonic()
+        self.assign: Assign | None = None
+        self.got_assign = threading.Event()
+        self.phase = "booting"
+        self.task_id: str | None = None
+        self.attempt: int | None = None
+        self.cycles: float | None = None
+        self.rate: float | None = None
+        self.last_log: str | None = None
+        self.error: str | None = None
+        self.proc: subprocess.Popen[bytes] | None = None
+        self.tail: MetricTail | None = None
+        self.task_log: Path | None = None
+        self.ending = False
+        self.uv = "uv"
+        self.done = self._load_done()
+
+    # ---- threads -----------------------------------------------------------------------------
+
+    def run(self) -> None:
+        """Never returns: the process ends in :meth:`end` (``os._exit``)."""
+        _thread(self._watchdog, "watchdog")  # first, before anything can stall — even a log line
+        log(f"starting machine {self.key} (python {sys.version.split()[0]})")
+        _thread(self._heartbeat, "heartbeat")
+        _thread(self._poll, "poll")
+        try:
+            self._main()
+        except BaseException as e:  # noqa: BLE001 — a crash must still end the rental
+            self.end(f"worker error: {type(e).__name__}: {e}")
+        self._park()
+
+    def _watchdog(self) -> None:
+        """Ticks for the life of the process. Nothing it calls may stop it: an exception is
+        logged (best effort) and the next tick tries again. ``end`` does not return to the
+        thread that latches it, and returns at once to any later caller."""
+        tick = min(1.0, self.poll_s)
+        while True:
+            try:
+                reason = self.expired()
+                if reason:
+                    self.end(reason)
+            except BaseException as e:  # noqa: BLE001 — the watchdog must outlive anything
+                _quiet_log(f"watchdog tick failed: {type(e).__name__}: {e}")
+            time.sleep(tick)
+
+    def expired(self) -> str | None:
+        with self.lock:
+            now = time.time()
+            if now >= self.deadline:
+                return f"deadline reached (epoch {self.deadline:.0f})"  # formatting cannot raise
+            local_age = time.monotonic() - self.hb_seen
+            wall_age = now - self.hb_value if self.hb_value is not None else 0.0
+            age = max(local_age, wall_age)
+            if age > self.deadman_s:
+                return (f"dead-man: no fresh loop heartbeat for {age:.0f}s "
+                        f"(limit {self.deadman_s:.0f}s)")
+        return None
+
+    def _heartbeat(self) -> None:
+        while True:
+            try:
+                self.refresh()
+                self.publish()
+            except Exception as e:  # noqa: BLE001 — the heartbeat thread must not die
+                log(f"heartbeat failed: {type(e).__name__}: {e}")
+            time.sleep(self.heartbeat_s)
+
+    def _poll(self) -> None:
+        while True:
+            try:
+                status, body = http_call("GET", self.assign_url)
+                if status == 200:
+                    self.accept(Assign(json.loads(body.decode("utf-8"))))
+                elif status != 404:  # 404: the loop has not written one yet
+                    log(f"assignment read: HTTP {status}")
+            except OSError as e:
+                log(f"assignment read failed: {type(e).__name__}: {e}")
+            except (ValueError, KeyError, TypeError) as e:
+                log(f"assignment malformed, ignored: {type(e).__name__}: {e}")
+            except Exception as e:  # noqa: BLE001 — the poll thread must not die
+                log(f"assignment poll failed: {type(e).__name__}: {e}")
+            time.sleep(self.poll_s)
+
+    def accept(self, a: Assign) -> None:
+        with self.lock:
+            if self.assign is not None and a.seq < self.assign.seq:
+                return  # an older instruction than one already acted on
+            self.assign = a
+            self.deadline = _finite_deadline(a.deadline_at)
+            if self.hb_value is None or a.loop_heartbeat_at > self.hb_value:
+                self.hb_value = a.loop_heartbeat_at
+                self.hb_seen = time.monotonic()
+        self.got_assign.set()
+
+    def current(self) -> Assign | None:
+        with self.lock:
+            return self.assign
+
+    # ---- status ------------------------------------------------------------------------------
+
+    def refresh(self) -> None:
+        with self.lock:
+            tail, task_log = self.tail, self.task_log
+        if tail is None:
+            return
+        cycles, rate = tail.poll()
+        line = last_line(task_log) if task_log is not None else None
+        with self.lock:
+            if self.tail is tail:
+                self.cycles, self.rate = cycles, rate
+                self.last_log = line
+
+    def snapshot(self) -> dict[str, Any]:
+        with self.lock:
+            return {
+                "machine_key": self.key,
+                "seq_seen": self.assign.seq if self.assign is not None else -1,
+                "phase": self.phase,
+                "task_id": self.task_id,
+                "attempt": self.attempt,
+                "cycles_done": self.cycles,
+                "rate_cps": self.rate,
+                "last_log_line": self.last_log,
+                "heartbeat_at": now_iso(),
+                "error": self.error,
+            }
+
+    def publish(self) -> None:
+        """PUT the status. The snapshot is taken under the publish lock, so PUTs land in the
+        order their snapshots were taken and a slow heartbeat never overwrites a newer phase."""
+        with self.publish_lock:
+            body = json.dumps(self.snapshot()).encode()
+            try:
+                status, _ = http_call("PUT", self.status_url, data=body,
+                                 headers={"Content-Type": "application/json"},
+                                 timeout=STATUS_TIMEOUT_S)
+                if not 200 <= status < 300:
+                    log(f"status PUT: HTTP {status}")
+            except OSError as e:
+                log(f"status PUT failed: {type(e).__name__}: {e}")
+
+    def set_phase(self, phase: str, *, error: str | None = None, clear_task: bool = False) -> None:
+        with self.lock:
+            if self.ending:
+                return
+            self.phase = phase
+            if error is not None:
+                self.error = error
+            if clear_task:
+                self.task_id = self.attempt = None
+                self.cycles = self.rate = None
+                self.last_log = None
+                self.tail = self.task_log = None
+        self.publish()
+
+    # ---- ending ------------------------------------------------------------------------------
+
+    def end(self, reason: str) -> None:
+        """Kill any task, then end the rental, and exit the process once it is ended.
+
+        The first caller latches ``ending`` and **never returns**: from then on it is the only
+        thing that can end the rental (every later caller returns at once, and the main thread
+        parks), so no exception may escape it. Each step is guarded on its own — a failing log
+        line, task kill or status PUT cannot keep the DELETE from being attempted — and a failed
+        round is retried every ``END_RETRY_S`` for as long as the process lives."""
+        with self.lock:
+            if self.ending:
+                return
+            self.ending = True
+            self.phase = "ending"
+            self.error = redact(reason)
+            proc = self.proc
+        _quiet_log(f"ending the rental: {reason}")
+        if proc is not None:
+            _guarded("killing the task", lambda: kill_group(proc))
+        while True:
+            _guarded("publishing status", self.publish)
+            try:
+                ok, err = end_rental(self.container_id, self.api_key, end_cmd=self.end_cmd)
+            except BaseException as e:  # noqa: BLE001 — the latched ender must not die
+                ok, err = False, f"{type(e).__name__}: {e}"
+            if ok:
+                _quiet_log("rental ended")
+                exit_process()
+            try:
+                with self.lock:
+                    self.error = redact(f"{reason}; end rental failed: {err}")
+            except BaseException:  # noqa: BLE001
+                pass
+            _guarded("publishing status", self.publish)
+            try:
+                time.sleep(END_RETRY_S)
+            except BaseException:  # noqa: BLE001
+                pass
+
+    def _park(self) -> None:
+        while True:
+            time.sleep(3600)
+
+    # ---- the main thread ---------------------------------------------------------------------
+
+    def _main(self) -> None:
+        self._kill_orphan()
+        self.publish()
+        self.got_assign.wait()
+        a = self.current()
+        assert a is not None
+        if a.action == "release":
+            self.end("released by the loop before setup")
+            return
+        if not self._setup():
+            return
+        self.set_phase("idle")
+        while not self.ending:
+            a = self.current()
+            assert a is not None
+            if a.action == "release":
+                self.end("released by the loop")
+                return
+            if a.action == "run" and a.run_key not in self.done:
+                self._run_task(a)
+                continue
+            with self.lock:
+                idle = self.phase == "idle"
+            if not idle:
+                self.set_phase("idle")
+            time.sleep(self.poll_s)
+
+    def _setup(self) -> bool:
+        ready = self.work / "bundle.ready"
+        if not ready.exists():
+            self.work.mkdir(parents=True, exist_ok=True)
+            tar_path = self.work / "bundle.tar.gz"
+            err: str | None = "not attempted"
+            for _ in range(3):  # each round re-reads the URL: an old one may have expired
+                a = self.current()
+                assert a is not None
+                err = get_to_file(a.bundle_url, tar_path)
+                if err is None:
+                    break
+            if err is not None:
+                self.end(f"bundle download failed: {err}")
+                return False
+            shutil.rmtree(self.bundle, ignore_errors=True)
+            self.bundle.mkdir(parents=True)
+            try:
+                extract(tar_path, self.bundle)
+            except (OSError, ValueError, tarfile.TarError) as e:
+                self.end(f"bundle unreadable: {type(e).__name__}: {e}")
+                return False
+            ready.touch()
+        self.set_phase("syncing")
+        uv = ensure_uv(self.work)
+        if uv is None:
+            self.end("uv is missing and could not be installed")
+            return False
+        self.uv = uv
+        a = self.current()
+        assert a is not None
+        sync_log = self.work / "uv-sync.log"
+        for attempt in range(3):
+            with sync_log.open("ab") as out:
+                try:
+                    rc = subprocess.run(
+                        [uv, "sync", "--frozen", "--no-default-groups", "--project",
+                         a.uv_project],
+                        cwd=self.bundle, stdout=out, stderr=subprocess.STDOUT,
+                        stdin=subprocess.DEVNULL, timeout=1800,
+                    ).returncode
+                except subprocess.TimeoutExpired:
+                    rc = TIMEOUT_EXIT
+            if rc == 0:
+                return True
+            log(f"uv sync attempt {attempt + 1} exited {rc}")
+            time.sleep(5 * (attempt + 1))
+        self.end(f"uv sync failed: {last_line(sync_log) or 'no output'}")
+        return False
+
+    def _run_task(self, a: Assign) -> None:
+        assert a.task_id is not None and a.attempt is not None and a.run_key is not None
+        run_dir = self.work / "tasks" / _safe_name(a.task_id) / str(a.attempt)
+        shutil.rmtree(run_dir, ignore_errors=True)
+        run_dir.mkdir(parents=True)
+        task_log = run_dir / TASK_LOG
+        env = dict(os.environ)
+        env.update({
+            "LAB_RUN_ID": self.run_id, "LAB_TASK_ID": a.task_id, "LAB_SEED": str(a.seed),
+            "LAB_ATTEMPT": str(a.attempt), "LAB_RUN_DIR": str(run_dir),
+        })
+        argv = [self.uv, "run", "--frozen", "--no-default-groups", "--project", a.uv_project,
+                *shlex.split(a.command), *a.overrides]
+        started = now_iso()
+        with task_log.open("wb") as out:
+            with self.lock:
+                if self.ending:
+                    return
+                self.phase, self.error = "running", None
+                self.task_id, self.attempt = a.task_id, a.attempt
+                self.cycles = self.rate = None
+                self.last_log = None
+                self.tail = MetricTail(run_dir / "metrics.jsonl", a.cycles_metric)
+                self.task_log = task_log
+                try:
+                    proc = subprocess.Popen(argv, cwd=self.bundle, env=env, stdout=out,
+                                            stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                                            start_new_session=True)
+                except OSError as e:
+                    proc = None
+                    self.error = redact(f"task did not start: {type(e).__name__}: {e}")
+                self.proc = proc
+            self.publish()
+            code: int
+            why: str | None
+            if proc is None:
+                code, why = 127, "did not start"
+            else:
+                (self.work / "task.pgid").write_text(str(proc.pid))
+                code, why = self._wait_task(proc, a)
+                with self.lock:
+                    self.proc = None
+                (self.work / "task.pgid").unlink(missing_ok=True)
+        if self.ending:
+            return
+        if why == "preempted":
+            log(f"task {a.run_key} preempted by a newer assignment")
+            self.set_phase("idle", clear_task=True)
+            return
+        ended = now_iso()
+        self.refresh()
+        tail = self.tail
+        cycles = tail.poll()[0] if tail is not None else None
+        timeout_msg = why if why and why.startswith("timed out") else None
+        self.set_phase("uploading", error=timeout_msg)
+        if not self._deliver(a, run_dir, code, cycles, started, ended):
+            if not self.ending:
+                log(f"result for {a.run_key} abandoned: the loop took the run away")
+                self.set_phase("idle", clear_task=True)
+            return
+        self.done.add(a.run_key)  # only now: a delivered result is the only "done"
+        try:
+            self._save_done()
+        except OSError as e:  # the in-memory set still holds; only a restart would forget
+            log(f"recording {a.run_key} as done failed: {type(e).__name__}: {e}")
+        with self.lock:
+            self.error = timeout_msg  # the delivery is no longer a problem
+        self.set_phase("idle", clear_task=True)
+
+    def _wait_task(self, proc: subprocess.Popen[bytes], a: Assign) -> tuple[int, str | None]:
+        t0 = time.monotonic()
+        while True:
+            try:
+                rc = proc.wait(timeout=0.25)
+                kill_group(proc, grace=0)  # stray children of the group do not outlive it
+                return exit_code(rc), None
+            except subprocess.TimeoutExpired:
+                pass
+            if self.ending:
+                kill_group(proc)
+                return TIMEOUT_EXIT, "ending"
+            if a.task_timeout_s is not None and time.monotonic() - t0 > a.task_timeout_s:
+                kill_group(proc)
+                return TIMEOUT_EXIT, f"timed out after {a.task_timeout_s:g}s"
+            cur = self.current()
+            if cur is not None and cur.run_key != a.run_key:
+                kill_group(proc)
+                return 128 + int(signal.SIGTERM), "preempted"
+
+    def _deliver(self, a: Assign, run_dir: Path, code: int, cycles: float | None,
+                 started: str, ended: str) -> bool:
+        """Package the run dir, PUT the tar, then PUT the ResultRecord JSON — retrying each failed
+        step without limit, the wait doubling from ``UPLOAD_FIRST_DELAY_S`` to
+        ``UPLOAD_MAX_DELAY_S``, for as long as this run is still the machine's assignment (see
+        the module docstring's delivery contract). ``True`` once the JSON has landed; ``False``
+        when the machine is ending or the loop took the run away."""
+        out_dir = self.work / "results"
+        stem = f"{_safe_name(a.task_id or 'task')}-{a.attempt}"
+        tar_path, json_path = out_dir / f"{stem}.tar.gz", out_dir / f"{stem}.json"
+        delay = UPLOAD_FIRST_DELAY_S
+        packaged = tar_landed = False
+        while True:
+            # A re-issued assignment for the same run may carry fresh URLs (an old one expires).
+            cur = self.current()
+            src = cur if cur is not None and cur.run_key == a.run_key else a
+            assert src.tar_url is not None and src.json_url is not None
+            err: str | None
+            try:
+                if not packaged:
+                    out_dir.mkdir(parents=True, exist_ok=True)
+                    record = {
+                        "task_id": a.task_id, "attempt": a.attempt, "machine_key": self.key,
+                        "exit_code": code, "cycles": cycles, "started_at": started,
+                        "ended_at": ended, "files": digest_files(run_dir),
+                        "self_check": self_check(run_dir),
+                    }
+                    tar_dir(run_dir, tar_path)
+                    json_path.write_text(json.dumps(record))
+                    packaged = True
+                # The tar first: the JSON's presence is what says the tar is complete.
+                err = None
+                if not tar_landed:
+                    err = put_file(src.tar_url, tar_path, "application/gzip", delays=())
+                    tar_landed = err is None
+                if tar_landed:
+                    err = put_file(src.json_url, json_path, "application/json", delays=())
+                    if err is None:
+                        tar_path.unlink(missing_ok=True)
+                        return True
+            except (OSError, tarfile.TarError) as e:
+                err = f"packaging the result: {type(e).__name__}: {e}"
+            log(f"result for {a.run_key} not delivered: {err}; retrying in {delay:g}s")
+            with self.lock:
+                self.error = redact(f"result upload retrying: {err}")
+            self.publish()
+            if not self._wait_while_mine(a, delay):
+                return False
+            delay = min(delay * 2, UPLOAD_MAX_DELAY_S)
+
+    def _wait_while_mine(self, a: Assign, seconds: float) -> bool:
+        """Sleep ``seconds``; ``False`` as soon as the machine is ending or the newest assignment
+        is no longer run ``a``."""
+        until = time.monotonic() + seconds
+        while True:
+            cur = self.current()
+            if self.ending or (cur is not None and cur.run_key != a.run_key):
+                return False
+            left = until - time.monotonic()
+            if left <= 0:
+                return True
+            time.sleep(min(0.25, left))
+
+    # ---- restart bookkeeping -----------------------------------------------------------------
+
+    def _load_done(self) -> set[str]:
+        try:
+            raw = json.loads((self.work / "done.json").read_text())
+        except (OSError, ValueError):
+            return set()
+        return {str(x) for x in raw} if isinstance(raw, list) else set()
+
+    def _save_done(self) -> None:
+        tmp = self.work / "done.json.tmp"
+        tmp.write_text(json.dumps(sorted(self.done)))
+        os.replace(tmp, self.work / "done.json")
+
+    def _kill_orphan(self) -> None:
+        """A previous worker that crashed mid-task left its task running in its own session."""
+        pgid_file = self.work / "task.pgid"
+        try:
+            pgid = int(pgid_file.read_text().strip())
+        except (OSError, ValueError):
+            return
+        try:
+            os.killpg(pgid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+        pgid_file.unlink(missing_ok=True)
+
+
+def _guarded(what: str, step: Callable[[], None]) -> None:
+    """Run one step of the ending sequence; whatever it raises is logged and swallowed."""
+    try:
+        step()
+    except BaseException as e:  # noqa: BLE001 — see Worker.end
+        _quiet_log(f"{what} failed: {type(e).__name__}: {e}")
+
+
+def _thread(target: Callable[[], None], name: str) -> threading.Thread:
+    t = threading.Thread(target=target, name=name, daemon=True)
+    t.start()
+    return t
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    p = argparse.ArgumentParser(prog="lab-fleet-worker", description=__doc__.split("\n")[0]
+                                if __doc__ else None)
+    p.add_argument("--machine-key", required=True)
+    p.add_argument("--assign-url", required=True)
+    p.add_argument("--status-url", required=True)
+    p.add_argument("--deadline-epoch", type=float, required=True)
+    p.add_argument("--deadman-s", type=float, default=600.0)
+    p.add_argument("--run-id", default=None, help="LAB_RUN_ID for tasks (else $LAB_RUN_ID)")
+    p.add_argument("--work-dir", default="~/lab-fleet")
+    p.add_argument("--poll-s", type=float, default=10.0)
+    p.add_argument("--heartbeat-s", type=float, default=15.0)
+    return p.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    ns = parse_args(argv)
+    worker = Worker(ns)  # no I/O that can fail before the watchdog is armed in run()
+    worker.run()
+    return 0  # unreachable: run() ends the process
+
+
+if __name__ == "__main__":
+    sys.exit(main())
