@@ -243,7 +243,10 @@ class VastFleet:
         a listing of our rentals: what was seen is kept; the first query failing still raises),
         after ``price_bands`` queries, or when the next query could not start within ``max_s``
         of the first (by this client's clock, politeness spacing included). ``last_search``
-        records each query's floor, rows and distinct models, and why the search stopped."""
+        records each query's floor, rows, distinct models and price range (and how many rows
+        came back below the floor, if any: Vast is trusted to honour it, and this is the
+        evidence), why the search stopped, and how many offers of how many models passed the
+        filters."""
         parts = [
             "num_gpus=1",
             f"reliability>={min_reliability}",
@@ -295,7 +298,15 @@ class VastFleet:
                     rows[o.offer_id] = row
                     new += 1
             where = f">= ${floor_txt}/h" if floor_txt else "cheapest"
-            log.append(f"band {k} ({where}): {len(page)} rows, {len(models)} models")
+            line = f"band {k} ({where}): {len(page)} rows, {len(models)} models"
+            if prices:
+                line += f", ${min(prices):.4f}-${max(prices):.4f}/h"
+            if floor_txt:
+                # Vast is asked for rows at or above the floor; say so if it served cheaper ones
+                below = sum(1 for p in prices if p < float(floor_txt))
+                if below:
+                    line += f", {below} below its floor"
+            log.append(line)
             if len(page) < limit:
                 why = (f"a short page ({len(page)} < {limit} rows) held everything above its "
                        "floor")
@@ -327,6 +338,8 @@ class VastFleet:
                 continue
             out.append(o)
         out.sort(key=lambda o: o.dph_total)
+        log.append(f"kept {len(out)} offers of {len({o.gpu_name for o in out})} models after "
+                   "the filters")
         return out
 
     # -- rent / destroy -----------------------------------------------------------------------

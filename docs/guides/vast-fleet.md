@@ -273,7 +273,8 @@ floor. A band that fails ends the search with what was already seen; only a fail
 means "no offers this tick". No band starts more than 20 s after the first. A dense run of rows
 between bands (more offers of models already seen) is skipped rather than paged through. A fixed
 fleet makes the one query, as before. The loop's log has one `offer search:` line per search:
-each band's rows and distinct models, and why it stopped.
+each band's rows, distinct models and price range (plus how many rows Vast served below the
+band's floor, if any), why it stopped, and how many offers of how many models passed the filters.
 
 A tick decides on the offers it already holds and refreshes them **after** its destroys,
 extends and assignments, for the next tick, so a search never delays a destroy. Only a tick with

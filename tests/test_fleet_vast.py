@@ -142,22 +142,43 @@ def test_search_bands_stop_at_their_wall_time_cap() -> None:
     fleet = VastFleet(fake, min_interval_s=2.0, clock=clock, sleep=sleep)
     fleet.search(gpu_names=None, disk_gb=30, price_bands=8, max_s=3.0)
     assert uncapped >= 3 and len(fake.calls) == 2  # t=0 and t=2; at t=4 the cap has passed
-    assert "wall-time cap" in fleet.last_search[-1]
+    assert "wall-time cap" in fleet.last_search[-2]
 
 
 def test_search_reports_each_band() -> None:
-    """``last_search`` says, per query, its floor, rows and distinct models, and why the
-    search stopped -- the loop logs it."""
+    """``last_search`` says, per query, its floor, rows, distinct models and price range, why
+    the search stopped, and what passed the filters -- the loop logs it."""
     fake = FakeVast(offers=_market_rows(), honor_search=True)
     fleet = _fleet(fake)
     fleet.search(gpu_names=None, disk_gb=30, price_bands=8)
-    first, second, why = fleet.last_search
-    assert first == "band 1 (cheapest): 300 rows, 2 models"
-    assert second == "band 2 (>= $0.0600/h): 18 rows, 6 models"
+    first, second, why, kept = fleet.last_search
+    assert first == "band 1 (cheapest): 300 rows, 2 models, $0.0300-$0.0330/h"
+    assert second == "band 2 (>= $0.0600/h): 18 rows, 6 models, $0.1200-$1.8200/h"
     assert why == "stopped: a short page (18 < 300 rows) held everything above its floor"
+    assert kept == "kept 318 offers of 8 models after the filters"
     fleet.search(gpu_names=None, disk_gb=30)
-    assert fleet.last_search == ["band 1 (cheapest): 300 rows, 2 models",
-                                 "stopped: one band asked for"]
+    assert fleet.last_search == ["band 1 (cheapest): 300 rows, 2 models, $0.0300-$0.0330/h",
+                                 "stopped: one band asked for",
+                                 "kept 300 offers of 2 models after the filters"]
+
+
+def test_search_names_rows_served_below_the_floor() -> None:
+    """The bands trust Vast to honour ``dph_total>=floor``. Rows served below it are counted in
+    that band's line, so a live run's log is the evidence either way (Task 8 review)."""
+    fake = FakeVast(offers=_market_rows(), honor_search=True)
+    orig = fake.search_offers
+
+    def leaky(**kw: Any) -> list[Any]:
+        rows = orig(**kw)
+        if "dph_total>=" in str(kw.get("query")):
+            rows = [_o(1, gpu_name="RTX 3060", dph_total=0.03001), *rows]
+        return rows
+
+    fake.search_offers = leaky  # type: ignore[method-assign]
+    fleet = _fleet(fake)
+    fleet.search(gpu_names=None, disk_gb=30, price_bands=8)
+    assert fleet.last_search[1] == (
+        "band 2 (>= $0.0600/h): 19 rows, 7 models, $0.0300-$1.8200/h, 1 below its floor")
 
 
 def test_search_skips_struck_machine_ids(tmp_path: Any) -> None:
