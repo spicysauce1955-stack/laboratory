@@ -50,6 +50,9 @@ class FleetSpec(_Wire):
     deadman_s: int = 600
     boot_allowance_s: int = 1200
     slice_s: int = 1200
+    # Vast keeps billing 1-4.3 min after a rental is deleted (spike, 2026-12-17). Every machine's
+    # slice and every ended machine's spend reserve this tail (ruling R10).
+    billing_tail_s: int = 300
     max_run_s: int = 601200
     tick_s: int = 30
 
@@ -88,12 +91,46 @@ class MachineRecord(BaseModel):
     consecutive_task_failures: int = 0
     cycles_verified: float = 0.0
     destroy_outcome: Literal["confirmed", "failed", "unknown"] | None = None
+    # Evidence lab.fleet.decide keeps between ticks (all observation times, never wall clock):
+    # The worker's own heartbeat_at/seq_seen as last read -- its clock, compared only with itself.
+    last_heartbeat_at: AwareDatetime | None = None
+    last_seq_seen: int | None = None
+    heard_at: AwareDatetime | None = None  # loop time its status last changed: silence is from here
+    loop_gap_s: float = 0.0  # loop-gap time it lived through (beyond a normal tick): not its boot
+    status_read_at: AwareDatetime | None = None  # last tick its status object was readable
+    last_listed_at: AwareDatetime | None = None  # last readable listing that showed the instance
+    unlisted_reads: int = 0  # consecutive readable listings without it (it ends at 2)
+    overran_at: AwareDatetime | None = None  # first seen alive past its deadline: watchdog failed
 
-    def spent_usd(self, now: AwareDatetime) -> float:
-        """(billed price if known, else the offer's) x hours from rent to end (or now)."""
-        end = self.ended_at or now
-        hours = max(0.0, (end - self.rented_at).total_seconds() / 3600.0)
-        return (self.billed_dph if self.billed_dph is not None else self.offer_dph) * hours
+    @property
+    def dph(self) -> float:
+        """The hourly price money is counted at: the highest billed price seen once known, else
+        the offer's. A billed reading of 0 is a misread, never a free machine."""
+        billed = self.billed_dph
+        return billed if billed is not None and billed > 0 else self.offer_dph
+
+    def spent_usd(self, now: AwareDatetime, *, billing_tail_s: float) -> float:
+        """``dph`` x time rented. An ended machine includes Vast's billing tail after deletion
+        (ruling R10); a live one counts from rent to ``now``. The tail is a required keyword so
+        no caller can leave it out by accident."""
+        if self.ended_at is not None:
+            seconds = (self.ended_at - self.rented_at).total_seconds() + billing_tail_s
+        else:
+            seconds = (now - self.rented_at).total_seconds()
+        return self.dph * max(0.0, seconds) / 3600.0
+
+    def committed_usd(self, now: AwareDatetime, *, billing_tail_s: float) -> float:
+        """What this rental holds of the budget: an ended one what it cost (tail included), a
+        live one its slice, which pays for its run to ``deadline_at`` plus the tail. A live one
+        seen alive past its deadline (``overran_at``) has shown its own watchdog failed, so it
+        commits at least what it would cost if it were deleted now: that grows until a listing
+        shows it gone, unreadable listings included."""
+        if self.ended_at is not None:
+            return self.spent_usd(now, billing_tail_s=billing_tail_s)
+        if self.overran_at is not None:
+            so_far = self.dph * ((now - self.rented_at).total_seconds() + billing_tail_s) / 3600.0
+            return max(self.slice_usd, so_far)
+        return self.slice_usd
 
 
 class TaskState(StrEnum):
@@ -111,6 +148,7 @@ class Attempt(BaseModel):
     outcome: Literal["running", "ok", "failed", "lost", "wrong"] | None = None
     cycles: float | None = None
     exit_code: int | None = None
+    heard_at: AwareDatetime | None = None  # loop time a changed status last named this attempt
 
 
 class TaskRecord(BaseModel):
@@ -179,15 +217,20 @@ class FleetState(BaseModel):
     tasks: dict[str, TaskRecord] = Field(default_factory=dict)
     next_machine_index: int = 1
     stopped_reason: str | None = None
+    # When the loop last folded in an observation: a longer gap than a normal tick is the loop's
+    # absence, and lab.fleet.decide never counts it as a machine's silence or boot time.
+    observed_at: AwareDatetime | None = None
 
-    def spent_usd(self, now: AwareDatetime) -> float:
-        return sum(m.spent_usd(now) for m in self.machines.values())
+    def spent_usd(self, now: AwareDatetime, *, billing_tail_s: float) -> float:
+        return sum(m.spent_usd(now, billing_tail_s=billing_tail_s) for m in self.machines.values())
 
-    def committed_usd(self, now: AwareDatetime) -> float:
-        """Spent of ended machines + the slice of live ones (an ended slice is never counted)."""
+    def committed_usd(self, now: AwareDatetime, *, billing_tail_s: float) -> float:
+        """Spent of ended machines (billing tail included) + the slice of live ones (an ended
+        slice is never counted). ``lab.fleet.decide`` never rents or extends past the budget
+        (R10); only evidence it already spent past a slice (an observed overrun, or a machine
+        taken for gone listed again) can take this over, and the run then stops."""
         return sum(
-            m.spent_usd(now) if m.ended_at is not None else m.slice_usd
-            for m in self.machines.values()
+            m.committed_usd(now, billing_tail_s=billing_tail_s) for m in self.machines.values()
         )
 
     def verified_cycles(self) -> float:
