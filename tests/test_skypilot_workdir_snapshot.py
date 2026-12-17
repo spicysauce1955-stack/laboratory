@@ -85,7 +85,12 @@ def _submit(lab: Lab, command: str = "python main.py", **res: Any) -> str:
 
 
 def _snapshot(lab: Lab, job_id: str) -> Path:
-    return lab.store.job_dir(job_id) / "workdir"
+    """Where the submit put the job's snapshot, as recorded (it is never inside the repo)."""
+    return Path(lab.store.read_runtime(job_id)["workdir_snapshot"])
+
+
+def _workdirs() -> Path:
+    return Path(os.environ["LAB_WORKDIRS_DIR"])  # tmp, per test (conftest)
 
 
 def _tree(root: Path) -> dict[str, tuple[str, bytes | str]]:
@@ -243,7 +248,8 @@ def test_snapshot_matches_recorded_code(tmp_path, monkeypatch):
     apply_diff(lab.store.job_dir(job_id) / "code_diff.tar.gz", expected)
 
     assert _tree(_snapshot(lab, job_id)) == _tree(expected)
-    assert lab.store.read_runtime(job_id)["workdir_snapshot"] == str(_snapshot(lab, job_id))
+    assert _snapshot(lab, job_id).is_relative_to(_workdirs())
+    assert not _snapshot(lab, job_id).is_relative_to(repo)
 
 
 def _sky_oracle(repo: Path, dest: Path) -> None:
@@ -370,6 +376,9 @@ def test_a_tree_that_changes_mid_submit_fails_closed(tmp_path, monkeypatch):
         _submit(lab)
 
     assert "main.py" in str(err.value) and "sneaked_in.py" in str(err.value)
+    # A real race, and named as one: the tree as git sees it now is what was copied.
+    assert "changed while the job was being submitted" in str(err.value)
+    assert "resubmit" in str(err.value)
     assert spawned == []  # no supervisor: nothing was launched
     [job_id] = lab.store.list_job_ids()
     m = lab.store.read_manifest(job_id)
@@ -433,7 +442,7 @@ def test_a_bundle_tree_is_launched_as_before(tmp_path, monkeypatch):
 
     assert len(spawned) == 1
     assert "workdir_snapshot" not in backend.store.read_runtime(m.job_id)
-    assert not (backend.store.job_dir(m.job_id) / "workdir").exists()
+    assert not _workdirs().exists() or not any(_workdirs().iterdir())
 
 
 def test_the_snapshot_filter_is_skypilots(tmp_path):
@@ -459,21 +468,222 @@ def test_the_snapshot_filter_is_skypilots(tmp_path):
     assert upload_filter_args(tmp_path) == shlex.split(command_runner.RSYNC_FILTER_SKYIGNORE)
 
 
-def test_a_job_store_the_tree_does_not_ignore_is_not_copied_into_itself(tmp_path, monkeypatch):
-    """``runs/`` is git-ignored in every project ``lab init`` sets up; where it is not, SkyPilot
-    uploaded it as it was, and still does — minus the snapshots, which would otherwise nest every
-    in-flight one inside the next. The job store's own bookkeeping (this job's manifest, written
-    after the capture) is not code and does not fail the check."""
+# --------------------------------------------------------------------------------------------
+# Fix round 1: the copy lives outside the work tree; every way out ends the job
+# --------------------------------------------------------------------------------------------
+
+
+def _untracked(repo: Path) -> list[str]:
+    out = subprocess.run(
+        ["git", "-C", str(repo), "ls-files", "--others", "--exclude-standard"],
+        check=True, capture_output=True, text=True,
+    ).stdout
+    return out.splitlines()
+
+
+def test_overlapping_dirty_submits_with_runs_not_ignored_both_succeed(tmp_path, monkeypatch):
+    """A sweep's shard 2 is submitted while shard 1 is still provisioning, in a project whose
+    ``runs/`` is not git-ignored. With the copy inside the tree, shard 2's ``capture_diff``
+    tripped over shard 1's copied ``.git`` (IsADirectoryError); without ``.git`` in it, every
+    later ``code_diff.tar.gz`` (and ``lab register`` bundle) carried a full copy of the tree."""
     repo = make_repo(tmp_path, {".gitignore": ".env\n", "main.py": "print(1)\n"})
-    other = repo / "runs" / "20261217-000000-aaaaaa" / "workdir"
-    other.mkdir(parents=True)
-    (other / "main.py").write_text("print(1)\n")  # another job's, still provisioning
+    (repo / "main.py").write_text("print('dirty')\n")
+    spawned = _capture_spawn(monkeypatch)
+    lab = _sky_lab(repo)
+
+    first = _submit(lab)
+    second = _submit(lab)  # shard 1's snapshot still exists: nothing has provisioned
+
+    assert len(spawned) == 2
+    for job_id in (first, second):
+        assert lab.store.read_manifest(job_id).status is JobState.queued
+        snap = _snapshot(lab, job_id)
+        assert (snap / "main.py").read_text() == "print('dirty')\n"
+        assert not snap.is_relative_to(repo)
+    # Nothing appeared under the work tree but the job store's own bookkeeping: no code a bare
+    # `pytest`, `mypy .` or `grep -r` would find, no second `.git`.
+    stray = [p for p in _untracked(repo) if p.endswith(".py") or "/.git/" in p]
+    assert stray == []
+    with tarfile.open(lab.store.job_dir(second) / "code_diff.tar.gz") as t:
+        names = t.getnames()
+    assert not [n for n in names if n.startswith("untracked/runs/") and n.endswith(".py")]
+
+
+def test_cleanup_reads_the_recorded_path(tmp_path, monkeypatch):
+    """The location depends on the environment; a later shell's need not match the submit's."""
+    repo = make_repo(tmp_path, {"main.py": "print(1)\n"})
+    _capture_spawn(monkeypatch)
+    lab = _sky_lab(repo)
+    job_id = _submit(lab)
+    snap = _snapshot(lab, job_id)
+    assert snap.is_dir()
+
+    monkeypatch.setenv("LAB_WORKDIRS_DIR", str(tmp_path / "somewhere-else"))
+    lab.store.update_manifest(job_id, status=JobState.failed)
+    lab.backend.status(job_id)
+
+    assert not snap.exists()
+
+
+def test_ctrl_c_during_the_freeze_fails_the_job_and_removes_the_copy(tmp_path, monkeypatch):
+    """Interrupted mid-copy: no supervisor exists, so nothing else would ever end the job."""
+    import lab.backends.sky_workdir as sky_workdir
+
+    repo = make_repo(tmp_path, {"main.py": "print(1)\n"})
+    real = sky_workdir.take_snapshot
+
+    def _interrupted(src: Path, dest: Path) -> None:
+        real(src, dest)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(sky_workdir, "take_snapshot", _interrupted)
+    spawned = _capture_spawn(monkeypatch)
+    lab = _sky_lab(repo)
+
+    with pytest.raises(KeyboardInterrupt):
+        _submit(lab)
+
+    assert spawned == []
+    [job_id] = lab.store.list_job_ids()
+    m = lab.store.read_manifest(job_id)
+    assert m.status is JobState.failed
+    assert "interrupted" in (m.end_reason or "") and "nothing launched" in (m.end_reason or "")
+    assert not _snapshot(lab, job_id).exists()
+
+
+def test_a_supervisor_that_cannot_start_fails_the_job_and_removes_the_copy(tmp_path, monkeypatch):
+    repo = make_repo(tmp_path, {"main.py": "print(1)\n"})
+
+    def _no_fork(argv: list[str], **kw: Any) -> Any:
+        raise OSError("fork failed")
+
+    monkeypatch.setattr(
+        sky_backend, "subprocess", types.SimpleNamespace(Popen=_no_fork, STDOUT=subprocess.STDOUT)
+    )
+    lab = _sky_lab(repo)
+
+    with pytest.raises(LabError, match="could not start the supervisor"):
+        _submit(lab)
+
+    [job_id] = lab.store.list_job_ids()
+    m = lab.store.read_manifest(job_id)
+    assert m.status is JobState.failed
+    assert "fork failed" in (m.end_reason or "")
+    assert not _snapshot(lab, job_id).exists()
+
+
+def test_a_copy_caught_mid_write_is_taken_again(tmp_path, monkeypatch):
+    """One mismatch is not yet a refusal: the copy is retaken once and judged again."""
+    import lab.backends.sky_workdir as sky_workdir
+
+    repo = make_repo(tmp_path, {"main.py": "print(1)\n"})
+    real = sky_workdir.take_snapshot
+    copies = {"n": 0}
+
+    def _first_copy_torn(src: Path, dest: Path) -> None:
+        real(src, dest)
+        copies["n"] += 1
+        if copies["n"] == 1:
+            (dest / "main.py").write_text("print(")  # a half-written save
+
+    monkeypatch.setattr(sky_workdir, "take_snapshot", _first_copy_torn)
     spawned = _capture_spawn(monkeypatch)
     lab = _sky_lab(repo)
 
     job_id = _submit(lab)
 
+    assert copies["n"] == 2 and len(spawned) == 1
+    assert (_snapshot(lab, job_id) / "main.py").read_text() == "print(1)\n"
+
+
+def _skip_worktree(repo: Path) -> None:
+    subprocess.run(
+        ["git", "-C", str(repo), "update-index", "--skip-worktree", "conf.yaml"], check=True
+    )
+    (repo / "conf.yaml").write_text("a: 2\n")  # git does not see it: not in the diff
+
+
+def _sparse(repo: Path) -> None:
+    subprocess.run(
+        ["git", "-C", str(repo), "sparse-checkout", "set", "--no-cone", "/*", "!/big/"],
+        check=True, capture_output=True,
+    )
+
+
+@pytest.mark.parametrize("make_lasting", [_skip_worktree, _sparse], ids=["skip-worktree", "sparse"])
+def test_a_lasting_mismatch_is_not_called_a_race(tmp_path, monkeypatch, make_lasting):
+    """A tree git cannot rebuild from its own record is refused on every resubmit, so telling
+    the user it was "edited while submitting — resubmit" sends them round a loop."""
+    repo = make_repo(tmp_path, {"main.py": "x = 1\n", "conf.yaml": "a: 1\n", "big/d.txt": "d\n"})
+    make_lasting(repo)
+    spawned = _capture_spawn(monkeypatch)
+    lab = _sky_lab(repo)
+
+    with pytest.raises(LabError) as err:
+        _submit(lab)
+
+    msg = str(err.value)
+    assert "not an edit during submit" in msg and "fails the same way" in msg
+    assert "sparse checkout" in msg and "skip-worktree" in msg and "LFS" in msg
+    assert "autocrlf" in msg
+    assert spawned == []
+    [job_id] = lab.store.list_job_ids()
+    m = lab.store.read_manifest(job_id)
+    assert m.status is JobState.failed and "not an edit during submit" in (m.end_reason or "")
+    assert not _snapshot(lab, job_id).exists()
+
+
+def test_a_missing_snapshot_is_recorded_as_a_refusal(tmp_path, monkeypatch):
+    """The ledger closes a deliberate refusal ``error`` — what a ``LabError`` refusal is on the
+    CLI — never ``crash``, and nothing that diagnoses a cloud's failure is consulted."""
+    import shutil
+
+    from lab.events import store as events_store
+
+    repo = make_repo(tmp_path, {"main.py": "print(1)\n"})
+    _capture_spawn(monkeypatch)
+    lab = _sky_lab(repo)
+    job_id = _submit(lab)
+    shutil.rmtree(_snapshot(lab, job_id))
+    sky = _FakeSky()
+    _install(monkeypatch, sky)
+
+    def _no_cloud_diagnosis(*a: Any, **k: Any) -> Any:
+        raise AssertionError("a refusal is not a launch failure")
+
+    monkeypatch.setattr(runner_mod, "vast_balance", _no_cloud_diagnosis)
+    monkeypatch.setattr(runner_mod, "_remember_capacity", _no_cloud_diagnosis)
+
+    assert runner_mod.run_job(lab.store.job_dir(job_id)) == 1
+
+    assert sky.launches == []
+    m = lab.store.read_manifest(job_id)
+    assert m.status is JobState.failed
+    assert (m.end_reason or "").startswith("refused before launch: ")
+    assert m.teardown_status == "succeeded"  # settled, so `lab wait` has nothing to doubt
+    closes = [
+        r for r in events_store.iter_records(events_store.day_files())
+        if r["phase"] == "close"
+    ]
+    assert closes[-1]["outcome"] == "error"
+    assert "snapshot taken at submit is gone" in closes[-1]["error"]["message"]
+
+
+def test_default_lab_over_a_live_checkout_takes_a_snapshot(tmp_path, monkeypatch):
+    """The CLI and MCP build their Lab here. Pinned so that no future caller of the backend can
+    quietly go back to uploading the live tree."""
+    repo = make_repo(tmp_path, {"main.py": "print(1)\n"})
+    monkeypatch.chdir(repo)
+    monkeypatch.delenv("LAB_REPO_DIR", raising=False)
+    spawned = _capture_spawn(monkeypatch)
+    lab = core_mod.default_lab(backend="skypilot")
+
+    job_id = _submit(lab)
+
     assert len(spawned) == 1
     snap = _snapshot(lab, job_id)
-    assert (snap / "runs" / job_id / "manifest.json").exists()  # uploaded as before
-    assert not any(p.name == "workdir" for p in (snap / "runs").rglob("*"))
+    assert (snap / "main.py").read_text() == "print(1)\n"
+    assert not snap.is_relative_to(repo)
+    from lab.backends.sky_workdir import launch_workdir
+
+    assert launch_workdir(lab.store, job_id) == snap  # what every launch attempt uploads

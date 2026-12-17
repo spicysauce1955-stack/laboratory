@@ -28,7 +28,7 @@ from typing import Any, TypeVar
 
 from lab import events
 from lab._util import actual_cost, duration_seconds, now, parse_duration, timeout_reason
-from lab.backends.sky_workdir import discard_snapshot, launch_workdir
+from lab.backends.sky_workdir import SnapshotError, discard_snapshot, launch_workdir
 from lab.backends.skypilot import (
     DEFAULT_AUTOSTOP_MIN,
     REMOTE_RUN_DIR,
@@ -1919,7 +1919,22 @@ def run_job(job_dir: Path, adopt: bool = False) -> int:
                 # The code frozen at submit, for every attempt: SkyPilot syncs the workdir only
                 # once a host is up, so handing it the live tree here let a job run edits made
                 # during its own provisioning, which its manifest does not record (FR-B1).
-                workdir = launch_workdir(store, job_id)
+                try:
+                    workdir = launch_workdir(store, job_id)
+                except SnapshotError as e:
+                    # A refusal, recorded as one: no cloud was asked for anything, so the
+                    # launch-error path's capacity memo and per-cloud diagnosis (a Vast balance
+                    # lookup) would only misattribute it. The teardown stays, as on every way
+                    # out of here: it is what gives `lab wait` a settled teardown to read.
+                    events.note("refused", why=str(e))
+                    store.update_manifest(
+                        job_id,
+                        status=JobState.failed,
+                        ended_at=now(),
+                        end_reason=f"refused before launch: {e}"[:300],
+                    )
+                    _teardown()
+                    return 1
 
                 def _rotate_to(nxt: ResourceRequest) -> None:
                     """Make ``nxt`` the job's spec — on disk *and* in memory.

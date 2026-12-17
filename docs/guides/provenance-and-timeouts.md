@@ -61,8 +61,13 @@ Inspect the result:
 SkyPilot copies the workdir to the box only once provisioning has finished — often minutes after
 `lab submit` returned, and again on every launch attempt. So the lab no longer hands it your live
 working tree. At submit, before anything is launched, it copies what SkyPilot would upload into
-`runs/<job_id>/workdir/`, and every launch attempt uploads that copy. Keep editing while a job
-provisions: those edits are not in it, which is what its manifest already said.
+`~/.lab/workdirs/<runs-dir key>/<job_id>/` (`LAB_WORKDIRS_DIR` overrides; the path is in the job's
+`_runtime.json` as `workdir_snapshot`), and every launch attempt uploads that copy. Keep editing
+while a job provisions: those edits are not in it, which is what its manifest already said.
+
+- **Never inside your project.** A copy under the work tree would be seen by everything that scans
+  it — the next submit's `code_diff.tar.gz` and `lab register`'s bundle, a bare `pytest`,
+  `mypy .`, `grep -r` — once per job in flight.
 
 - **Same files as before.** The copy uses the filter SkyPilot itself applies to a workdir upload:
   your `.skyignore` *instead of* `.gitignore` when you have one, otherwise `.gitignore` plus
@@ -70,11 +75,19 @@ provisions: those edits are not in it, which is what its manifest already said.
   uploaded; `.env` stays home exactly when it did (list it in `.skyignore` if you have one —
   `lab init` does).
 - **Checked against the manifest.** The copy's tracked and new files must equal the recorded
-  `git_commit` + `code_diff.tar.gz`. If you edit a file in the second between the lab recording
-  your code and taking the copy, the submit is refused (`workdir snapshot failed, nothing
-  launched: … main.py (changed)`), the job is marked `failed` and nothing is rented — resubmit.
+  `git_commit` + `code_diff.tar.gz`. A mismatching copy is taken once more (a file caught
+  mid-save settles); if it still differs, the submit is refused, the job is marked `failed` and
+  nothing is rented. The refusal says which of two things happened:
+  - `the tree changed while the job was being submitted … main.py (changed)` — you edited a file
+    in the second between the lab recording your code and taking the copy. Resubmit.
+  - `not an edit during submit: this tree cannot be rebuilt from its own git record` — git's view
+    of the tree differs from the files on disk, so every resubmit would be refused the same way:
+    a sparse checkout, `skip-worktree`/`assume-unchanged` files, Git LFS files left as pointers,
+    or line-ending/filter conversion (`core.autocrlf`, `.gitattributes`). Fix the tree first.
+
   Git-ignored files, `.git` and submodule contents were never part of the record and are not
-  checked.
+  checked, and neither is the job store (`runs/`) when your ignore files leave it in: the lab
+  writes the job's own manifest there during the submit.
 - **Deleted when no longer needed:** as soon as the box is up (SkyPilot has synced by then), and
   on every other way the job ends.
 - **Size:** a copy over 500 MB prints a warning on stderr and still launches — that much was
@@ -192,8 +205,9 @@ non-interactive shell) it refuses and exits `4` rather than prompting — pass `
 | Submit, dirty tree (default) | diff snapshotted, `diff_ref` set, job runs |
 | Submit, dirty tree, `--no-dirty` | refused with an actionable error |
 | Dirty + R2 configured | `diff_ref` is a durable `r2://…` URI |
-| SkyPilot job, edits after submit | not uploaded: every attempt uploads `runs/<job_id>/workdir/`, frozen at submit |
+| SkyPilot job, edits after submit | not uploaded: every attempt uploads `~/.lab/workdirs/…/<job_id>/`, frozen at submit |
 | Tree edited *during* the submit | refused, job `failed`, nothing launched — resubmit |
+| Sparse checkout / skip-worktree / LFS pointers / autocrlf mismatch | refused as "not an edit during submit" — resubmitting won't help |
 | Deferred (`register`/`register-sweep`), dirty | `diff_ref` = the code bundle key |
 | Job exceeds `--timeout` | killed + torn down; `status: timed_out`, `end_reason` names the wall |
 | Old manifest on disk | still reads; never blocks |

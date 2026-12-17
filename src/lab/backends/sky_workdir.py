@@ -7,9 +7,16 @@ commit and ``code_diff.tar.gz`` captured at submit: F3's job ``20261217-…-fc25
 written during its own provisioning, and nothing recorded them.
 
 So :meth:`SkyPilotBackend.submit` now copies what SkyPilot would upload into
-``<run dir>/workdir/`` before the supervisor starts, checks the copy against the recorded code, and
-every launch attempt uploads that copy. Four properties, each with its reason:
+``~/.lab/workdirs/<runs-dir key>/<job_id>/`` before the supervisor starts, checks the copy against
+the recorded code, and every launch attempt uploads that copy. Five properties, each with its
+reason:
 
+* **Outside the work tree.** Anything that scans the project would otherwise see a full copy of
+  it per job in flight: ``capture_diff`` and ``lab register``'s bundle (untracked files, so every
+  later ``code_diff.tar.gz`` grew by a copy, or crashed on its ``.git``), a bare ``pytest``
+  (collecting each copy's tests), ``mypy .``, ``grep -r``. User-global like the event ledger and
+  the job index, keyed by the job store so two checkouts never meet; ``LAB_WORKDIRS_DIR``
+  overrides. The path is recorded in ``_runtime.json`` and every cleanup reads it from there.
 * **Same filter as SkyPilot.** The copy is made by rsync with the filter SkyPilot's own
   ``CommandRunner._rsync`` applies to a workdir upload (:func:`upload_filter_args`, pinned to
   SkyPilot's constants by a test): a ``.skyignore`` *instead of* ``.gitignore`` when one exists,
@@ -21,6 +28,8 @@ every launch attempt uploads that copy. Four properties, each with its reason:
   records the code before the backend sees the job), so an edit landing in between would make the
   job run code its manifest does not hold. :func:`verify_snapshot` compares the copy with the
   recorded commit + diff and the submit is refused if they differ — nothing has been launched yet.
+  The copy is taken once more first (a file caught mid-write settles), and a refusal says whether
+  it was a race or a tree git cannot rebuild from its own record, which no resubmit would fix.
 * **Short-lived.** Once provisioning returns SkyPilot has synced, so the supervisor deletes the
   copy then, and again on every way out; a status read that finds the job terminal deletes it
   too (a supervisor that was SIGKILLed never got to).
@@ -33,8 +42,8 @@ anyone), which already is the recorded code; those launch exactly as before.
 from __future__ import annotations
 
 import filecmp
+import hashlib
 import os
-import re
 import shutil
 import stat
 import subprocess
@@ -43,18 +52,19 @@ import tempfile
 from collections.abc import Sequence
 from pathlib import Path
 
-from lab.manifest import apply_diff, git_work_tree
+from lab.manifest import apply_diff, capture_diff, git_work_tree
 from lab.models import JobManifest
 from lab.store import JobStore
 
-SNAPSHOT_DIRNAME = "workdir"
-"""``<run dir>/workdir/`` — beside ``code_diff.tar.gz``, outside ``output/`` (which is what gets
-collected, mirrored and exported)."""
+DEFAULT_ROOT = "~/.lab/workdirs"
+"""Where snapshots live, beside the other user-global ``~/.lab`` state (``LAB_WORKDIRS_DIR``
+overrides, blank means unset). Never inside a work tree: see the module docstring."""
 
 RUNTIME_KEY = "workdir_snapshot"
-"""The ``_runtime.json`` field naming the snapshot. Its presence is what tells the supervisor that
-a snapshot was taken, so a missing directory fails the launch instead of quietly uploading the
-live tree in its place."""
+"""The ``_runtime.json`` field naming the snapshot, written *before* the copy starts. Its presence
+is what tells the supervisor that a snapshot was taken, so a missing directory fails the launch
+instead of quietly uploading the live tree in its place; and it is the only way any cleanup finds
+the copy (the location depends on the environment, which a later process need not share)."""
 
 SNAPSHOT_WARN_BYTES = 500 * 1024 * 1024
 """Above this the submit warns on stderr. A warning, not a refusal: a workdir this large was
@@ -76,8 +86,18 @@ class SnapshotError(RuntimeError):
     """The workdir could not be frozen, or the frozen copy is not the code the manifest records."""
 
 
+def workdirs_root() -> Path:
+    override = (os.environ.get("LAB_WORKDIRS_DIR") or "").strip()
+    return Path(override).expanduser() if override else Path(DEFAULT_ROOT).expanduser()
+
+
 def snapshot_dir(store: JobStore, job_id: str) -> Path:
-    return store.job_dir(job_id) / SNAPSHOT_DIRNAME
+    """Where a new snapshot for this job goes. Keyed by the job store (the same key as
+    ``lab.openshift.objects.runs_dir_hash``, which cannot be imported from here without a
+    cycle), so job ids from two checkouts never share a directory. Only :func:`freeze_workdir`
+    calls this; everything after reads the recorded path."""
+    key = hashlib.sha256(str(store.home.resolve()).encode()).hexdigest()[:16]
+    return workdirs_root() / key / job_id
 
 
 def upload_filter_args(src: Path) -> list[str]:
@@ -97,12 +117,6 @@ def upload_filter_args(src: Path) -> list[str]:
     return args
 
 
-def _rsync_literal(text: str) -> str:
-    """``text`` as an rsync pattern that matches only itself. rsync reads backslash escapes only
-    in a pattern holding a wildcard character, so escape exactly when one is present."""
-    return re.sub(r"([\\*?\[])", r"\\\1", text) if re.search(r"[*?\[]", text) else text
-
-
 def _repo_relative(path: Path, repo: Path) -> str | None:
     """``path`` relative to the work-tree root ``repo``, or ``None`` when it lies outside."""
     try:
@@ -112,17 +126,7 @@ def _repo_relative(path: Path, repo: Path) -> str | None:
     return None if rel == Path(".") else rel.as_posix()
 
 
-def _snapshot_excludes(home: Path, repo: Path, dest: Path) -> list[str]:
-    """Keep the snapshots out of each other when the job store lives inside the repo and the
-    ignore files do not already leave it out (``lab init``'s do) — else each snapshot would copy
-    every in-flight one, and the one being written. They did not exist before snapshots did, so
-    leaving them out changes nothing SkyPilot used to upload."""
-    dirs = {p.resolve() for p in Path(home).glob(f"*/{SNAPSHOT_DIRNAME}")} | {dest.resolve()}
-    rels = sorted(r for d in dirs if (r := _repo_relative(d, repo)) is not None)
-    return [f"--exclude=/{_rsync_literal(rel)}/" for rel in rels]
-
-
-def take_snapshot(src: Path, dest: Path, *, extra_args: Sequence[str] = ()) -> None:
+def take_snapshot(src: Path, dest: Path) -> None:
     """Copy what SkyPilot would upload from ``src`` into ``dest`` (a real copy, links kept as
     links, exactly as SkyPilot's ``rsync -a`` would carry them)."""
     rsync = shutil.which("rsync")
@@ -134,8 +138,7 @@ def take_snapshot(src: Path, dest: Path, *, extra_args: Sequence[str] = ()) -> N
     src = Path(src).resolve()
     dest.parent.mkdir(parents=True, exist_ok=True)
     cmd = [
-        rsync, "-a", "--no-owner", "--no-group", *upload_filter_args(src), *extra_args,
-        f"{src}/", f"{dest}/",
+        rsync, "-a", "--no-owner", "--no-group", *upload_filter_args(src), f"{src}/", f"{dest}/",
     ]
     proc = subprocess.run(cmd, capture_output=True, text=True)
     if proc.returncode not in _RSYNC_OK:
@@ -204,7 +207,9 @@ def verify_snapshot(
       snapshot with its own ignore rules, read from the snapshot's ignore files).
 
     Paths under ``skip`` (the job store, when it lives inside the repo) are the lab's own
-    bookkeeping and change during every submit; they are never judged.
+    bookkeeping, written between the capture and the copy of every submit (this job's manifest
+    and diff): where the ignore files do not leave the store out, judging it would refuse every
+    submit. They are never judged.
 
     A check, not a proof: a file deleted after the capture and recreated after the copy would
     pass. It exists for the window between the two, which is the length of one submit.
@@ -266,19 +271,80 @@ def _tree_bytes(root: Path) -> int:
     return total
 
 
+_LASTING_CAUSES = (
+    "a sparse checkout, skip-worktree or assume-unchanged files, Git LFS files left as pointers, "
+    "or line-ending/filter conversion (core.autocrlf, .gitattributes eol/filter)"
+)
+
+
+def _listed(problems: list[str]) -> str:
+    shown = ", ".join(problems[:10])
+    return shown + (f" and {len(problems) - 10} more" if len(problems) > 10 else "")
+
+
+def _tree_as_recorded_now(repo: Path, snapshot: Path, skip: Sequence[str]) -> list[str] | None:
+    """Check ``snapshot`` against what ``Lab.submit`` would record for ``repo`` *now* (HEAD plus
+    a fresh ``capture_diff``): ``[]`` when they agree, the departures when they do not, ``None``
+    when the tree cannot be captured at all. Only ever run on a copy that already failed against
+    the manifest's record, to tell which of two causes it was."""
+    try:
+        head = _git(repo, "rev-parse", "HEAD").strip()
+        with tempfile.TemporaryDirectory(prefix="lab-workdir-recapture-") as td:
+            diff = capture_diff(repo, Path(td))
+            return verify_snapshot(
+                repo, snapshot, commit=head, diff_tarball=Path(diff) if diff else None, skip=skip
+            )
+    except Exception:  # noqa: BLE001 — a diagnosis that cannot run leaves the refusal standing
+        return None
+
+
+def _mismatch(problems: list[str], now: list[str] | None) -> SnapshotError:
+    """The refusal, diagnosis first (the manifest keeps 300 characters of it).
+
+    ``now`` is the copy checked against the tree as git records it *now*. Agreeing with that
+    while disagreeing with the manifest means the tree changed under the submit: a race, and a
+    resubmit records the new state. Disagreeing with both means git's record of this tree cannot
+    rebuild it, so every resubmit would be refused the same way — saying "resubmit" there sends
+    the user round a loop that never ends.
+    """
+    if now:
+        return SnapshotError(
+            "not an edit during submit: this tree cannot be rebuilt from its own git record, so "
+            f"resubmitting fails the same way (FR-B1). Likely {_LASTING_CAUSES}. Differs from "
+            f"the record: {_listed(problems)}"
+        )
+    return SnapshotError(
+        "the tree changed while the job was being submitted, so the code SkyPilot would upload "
+        "is not the code the manifest records (FR-B1); resubmit once it is settled. Differs "
+        f"from the record: {_listed(problems)}"
+    )
+
+
 def freeze_workdir(store: JobStore, manifest: JobManifest, repo: Path) -> Path | None:
     """Snapshot what SkyPilot would upload from ``repo`` for this job, checked against the
     manifest's code. Returns the snapshot, or ``None`` when ``repo`` is not the root of a live
     git work tree (an extracted bundle), which launches as it always has.
 
+    The snapshot's path is recorded (:data:`RUNTIME_KEY`) before the copy starts, so a submit
+    cut short anywhere after this point leaves a record :func:`discard_snapshot` can act on.
+
     Raises :class:`SnapshotError` when the copy cannot be made or does not match the record.
+    The caller deletes the copy (:func:`discard_snapshot`) on any way out but a return.
     """
     repo = Path(repo).resolve()
     root = git_work_tree(repo)
     if root is None or root.resolve() != repo:
         return None
     dest = snapshot_dir(store, manifest.job_id)
-    take_snapshot(repo, dest, extra_args=_snapshot_excludes(store.home, repo, dest))
+    if _repo_relative(dest, repo) is not None:
+        raise SnapshotError(
+            f"the workdir snapshot would land inside the work tree ({dest}), where every tool "
+            "that scans the project would see it; point LAB_WORKDIRS_DIR outside it"
+        )
+    store.write_runtime(manifest.job_id, **{RUNTIME_KEY: str(dest)})
+    # Owner-only: a copy carries whatever the upload does, `.env` included where a `.skyignore`
+    # does not list it, and outside the repo it no longer sits behind the repo's own permissions.
+    dest.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     diff: Path | None = None
     if manifest.code.git_dirty:
         # `Lab.submit` captures into the run dir and keeps that copy even when `diff_ref` names
@@ -290,19 +356,18 @@ def freeze_workdir(store: JobStore, manifest: JobManifest, repo: Path) -> Path |
                 "dir, so the snapshot cannot be checked against it"
             )
     home = _repo_relative(store.home, repo)
-    problems = verify_snapshot(
-        repo, dest, commit=manifest.code.git_commit, diff_tarball=diff,
-        skip=(home,) if home is not None else (),
-    )
-    if problems:
-        shown = ", ".join(problems[:10])
-        if len(problems) > 10:
-            shown += f" and {len(problems) - 10} more"
-        raise SnapshotError(
-            "the code SkyPilot would upload is not the code the manifest records (FR-B1): "
-            f"{shown} — most likely edited while the job was being submitted. Nothing was "
-            "launched; resubmit once the tree is settled"
+    skip = (home,) if home is not None else ()
+    problems: list[str] = []
+    for _attempt in range(2):  # once more on a mismatch: a file caught mid-write settles
+        _remove_tree(dest)
+        take_snapshot(repo, dest)
+        problems = verify_snapshot(
+            repo, dest, commit=manifest.code.git_commit, diff_tarball=diff, skip=skip
         )
+        if not problems:
+            break
+    if problems:
+        raise _mismatch(problems, _tree_as_recorded_now(repo, dest, skip))
     size = _tree_bytes(dest)
     if size > SNAPSHOT_WARN_BYTES:
         print(
@@ -328,14 +393,31 @@ def _make_writable(func: object, path: str, exc: BaseException) -> None:
         pass
 
 
+def _remove_tree(path: Path) -> None:
+    if os.path.lexists(path):
+        shutil.rmtree(path, onexc=_make_writable)
+
+
 def discard_snapshot(store: JobStore, job_id: str) -> None:
-    """Delete the job's snapshot. Idempotent and never raises: cleaning up must not turn a
-    finished job into a failed one, and a leftover copy costs disk, not correctness."""
-    path = snapshot_dir(store, job_id)
-    if not os.path.lexists(path):
+    """Delete the job's snapshot, wherever its submit recorded it. Idempotent and never raises:
+    cleaning up must not turn a finished job into a failed one, and a leftover copy costs disk,
+    not correctness.
+
+    The path is read, never recomputed: ``LAB_WORKDIRS_DIR`` in a later shell (a ``lab status``,
+    the supervisor) need not be what it was at submit. It is deleted only when it is named for
+    this job — a recorded path is still a path read from a file, and this is an ``rmtree``.
+    """
+    try:
+        recorded = store.read_runtime(job_id).get(RUNTIME_KEY)
+    except Exception:  # noqa: BLE001 — an unreadable runtime file must not fail a status read
+        return
+    if not recorded:
+        return
+    path = Path(recorded)
+    if not path.is_absolute() or path.name != job_id or not os.path.lexists(path):
         return
     try:
-        shutil.rmtree(path, onexc=_make_writable)
+        _remove_tree(path)
     except OSError as e:
         print(f"[lab] could not remove the workdir snapshot {path}: {e}", file=sys.stderr)
 

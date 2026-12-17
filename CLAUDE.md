@@ -114,8 +114,10 @@ agent-usable **MCP** interface + a CLI, live observability, and cost-bounded aut
   reproduce the run (null SHA, or `git_dirty` without a `diff_ref`) — enforced on create only, so
   legacy manifests still read. A dirty `submit` auto-snapshots the diff+untracked into
   `code_diff.tar.gz` (`capture_diff`/`apply_diff`), mirrored to R2; `--no-dirty`/`allow_dirty=false`
-  refuses instead. Deferred paths set `diff_ref` to the bundle key. A SkyPilot job uploads
-  `runs/<job_id>/workdir/`, copied at submit with SkyPilot's own rsync filter and checked against
+  refuses instead. Deferred paths set `diff_ref` to the bundle key. A SkyPilot job uploads a copy
+  made at submit with SkyPilot's own rsync filter into `~/.lab/workdirs/<runs-dir key>/<job_id>/`
+  (`LAB_WORKDIRS_DIR`; **never inside the work tree**, where capture_diff/bundles/pytest would see
+  it; path recorded in `_runtime.json`, cleanup reads it from there) and checked against
   commit+diff (mismatch = submit refused, job `failed`), never the live tree at launch
   (`lab.backends.sky_workdir`; bundle trees are not copied). Timeout `end_reason` carries the
   wall ("timed out after Ns wall-clock cap"). Guide: `docs/guides/provenance-and-timeouts.md`.
