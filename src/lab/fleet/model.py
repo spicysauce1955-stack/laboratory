@@ -7,7 +7,22 @@ import hashlib
 from enum import StrEnum
 from typing import Literal
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
+
+# lab.fleet.decide destroys a box this many ticks ahead of its deadline, so it is gone by it.
+# Here because FleetSpec checks its slice against it (decide re-exports it).
+DESTROY_LEAD_TICKS = 2
+
+# Ruling R39: until a listing has shown a machine's billed dph, its money (slice, extensions,
+# spend and billing tail) is counted at its offer's price times this. Every direct rental
+# observed so far billed exactly its offer; billing above it is an anomaly, but the budget is
+# a hard cap. Once a billed price is seen it is used as is.
+UNSEEN_DPH_FACTOR = 1.10
+
+
+def unseen_dph(offer_dph: float) -> float:
+    """The hourly price money is counted at before a machine's billed price is seen (R39)."""
+    return offer_dph * UNSEEN_DPH_FACTOR
 
 
 class _Wire(BaseModel):
@@ -50,11 +65,27 @@ class FleetSpec(_Wire):
     deadman_s: int = 600
     boot_allowance_s: int = 1200
     slice_s: int = 1200
-    # Vast keeps billing 1-4.3 min after a rental is deleted (spike, 2026-12-17). Every machine's
-    # slice and every ended machine's spend reserve this tail (ruling R10).
-    billing_tail_s: int = 300
+    # Vast keeps billing after a rental is deleted: 64, 204, 256 and 366 s measured (spike and
+    # first live smoke, 2026-12-17). Every machine's slice and every ended machine's spend
+    # reserve this tail (ruling R10); R37 doubled it from 300 s once 366 s was seen, because the
+    # budget is a hard cap.
+    billing_tail_s: int = 600
     max_run_s: int = 601200
     tick_s: int = 30
+
+    @model_validator(mode="after")
+    def _slice_outlasts_two_destroy_leads(self) -> FleetSpec:
+        """A box is extended once less than ``slice_s / 2`` of its slice is left and destroyed
+        once less than the destroy lead is: a slice under two leads would reach the destroy
+        point first, and no box would ever be extended."""
+        lead = DESTROY_LEAD_TICKS * self.tick_s
+        if self.slice_s < 2 * lead:
+            raise ValueError(
+                f"slice_s ({self.slice_s}s) must be at least twice the destroy lead ({lead}s = "
+                f"{DESTROY_LEAD_TICKS} ticks of {self.tick_s}s), or a box is destroyed before "
+                "its slice is ever extended"
+            )
+        return self
 
     def digest(self) -> str:
         """sha256 of the canonical JSON (sorted keys, no whitespace)."""
@@ -90,6 +121,10 @@ class MachineRecord(BaseModel):
     phase: MachinePhase
     consecutive_task_failures: int = 0
     cycles_verified: float = 0.0
+    # Optimise mode: its first slice when it was rented to measure a model nothing had measured
+    # (opening spread, exploration); 0 otherwise. lab.fleet.decide's exploration allowance sums
+    # these, so the tally only grows.
+    explore_usd: float = 0.0
     destroy_outcome: Literal["confirmed", "failed", "unknown"] | None = None
     # Evidence lab.fleet.decide keeps between ticks (all observation times, never wall clock):
     # The worker's own heartbeat_at/seq_seen as last read -- its clock, compared only with itself.
@@ -107,9 +142,10 @@ class MachineRecord(BaseModel):
     @property
     def dph(self) -> float:
         """The hourly price money is counted at: the highest billed price seen once known, else
-        the offer's. A billed reading of 0 is a misread, never a free machine."""
+        the offer's times :data:`UNSEEN_DPH_FACTOR` (R39). A billed reading of 0 is a misread,
+        never a free machine."""
         billed = self.billed_dph
-        return billed if billed is not None and billed > 0 else self.offer_dph
+        return billed if billed is not None and billed > 0 else unseen_dph(self.offer_dph)
 
     def spent_usd(self, now: AwareDatetime, *, billing_tail_s: float) -> float:
         """``dph`` x time rented. An ended machine includes Vast's billing tail after deletion

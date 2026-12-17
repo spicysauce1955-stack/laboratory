@@ -15,10 +15,12 @@ this project: the loop must never read, count or touch either.
 from __future__ import annotations
 
 import hashlib
+import importlib.util
 import io
 import json
 import os
 import shlex
+import sys
 import tarfile
 from collections import Counter
 from datetime import datetime, timezone
@@ -53,12 +55,20 @@ from lab.fleet.model import (
     MachineStatus,
     ResultRecord,
     TaskState,
+    unseen_dph,
 )
 from lab.fleet.vast import VastFleet, fleet_label
 from lab.models import BackendInfo, JobState, ResourceRequest
 from lab.placement import DeadHostMemo, machine_key
 from lab.storage import R2Store
 from lab.store import JobStore
+
+REPO = Path(__file__).resolve().parents[1]
+_eval_spec = importlib.util.spec_from_file_location("fleet_eval", REPO / "scripts/fleet_eval.py")
+assert _eval_spec is not None and _eval_spec.loader is not None
+fe = importlib.util.module_from_spec(_eval_spec)
+sys.modules.setdefault("fleet_eval", fe)
+_eval_spec.loader.exec_module(fe)
 
 PROJECT = "laboratory"
 RUN = "20261217-120000-abc123"
@@ -114,6 +124,11 @@ class SimWorker:
         self.done: set[tuple[str, int]] = set()
         self.alive = True
         self.end_reason: str | None = None
+        self.gpu = ""  # set by World.create_instance: what a task takes depends on it
+
+    @property
+    def task_s(self) -> float:
+        return self.world.task_s_by_gpu.get(self.gpu, self.world.task_s)
 
     def end(self, reason: str) -> None:
         self.alive, self.end_reason = False, reason
@@ -134,10 +149,13 @@ class SimWorker:
             self.hb, self.hb_seen = hb, now
 
     def _publish(self, phase: str, now: float, run: tuple[str, int] | None = None) -> None:
+        a = self.assign
+        rate = (a.task.cycles / self.task_s if self.world.rates and run and a is not None
+                and a.task is not None else None)
         st = MachineStatus(
             machine_key=self.key, seq_seen=self.assign.seq if self.assign else -1, phase=phase,
             task_id=run[0] if run else None, attempt=run[1] if run else None,
-            heartbeat_at=datetime.fromtimestamp(now, timezone.utc),
+            heartbeat_at=datetime.fromtimestamp(now, timezone.utc), rate_cps=rate,
         )
         self.world.s3.put_url(self.status_url, st.model_dump_json().encode())
 
@@ -203,7 +221,7 @@ class SimWorker:
             if run not in self.done:
                 if self.current is None or self.current[:2] != run:
                     self.current = (*run, now)
-                if now - self.current[2] >= w.task_s:
+                if now - self.current[2] >= self.task_s:
                     self._deliver(a, self.current[2], now)
                     self.done.add(run)
                     self.current = None
@@ -238,6 +256,8 @@ class World(FakeVast):
         self.jump_at: float | None = None
         self.jump = 0.0
         self.boot_s, self.task_s, self.billed_factor = boot_s, task_s, billed_factor
+        self.task_s_by_gpu: dict[str, float] = {}  # a task's time on a model (else task_s)
+        self.rates = False  # workers report an in-task rate while running (--cycles-metric)
         self.s3 = FakeS3()
         self.r2 = R2Store("https://r2.fake.test", "bkt", client=self.s3)
         self.workers: dict[int, SimWorker] = {}
@@ -247,6 +267,7 @@ class World(FakeVast):
         self.ambiguous_offers: set[int] = set()
         self.refuse_offers: set[int] = set()
         self.on_create: list[Any] = []
+        self.row_dph: Any = "billed"  # what a listed row carries as dph_total; else this value
 
     # clocks
     def true_wall(self) -> float:
@@ -287,11 +308,13 @@ class World(FakeVast):
         iid = self.next_id
         self.instances.append({
             "id": iid, "label": kw["label"], "machine_id": offer["machine_id"],
-            "dph_total": round(offer["dph_total"] * self.billed_factor, 6),
+            "dph_total": (round(offer["dph_total"] * self.billed_factor, 6)
+                          if self.row_dph == "billed" else self.row_dph),
             "gpu_name": offer["gpu_name"], "actual_status": "running",
             "onstart": kw["onstart_cmd"], "extra_env": kw["env"],
         })
         self.workers[iid] = SimWorker(self, iid, kw["onstart_cmd"])
+        self.workers[iid].gpu = offer["gpu_name"]
         if kw["id"] in self.ambiguous_offers:
             raise FakeVastError("HTTPSConnectionPool(host='console.vast.ai'): Read timed out.")
         return {"success": True, "new_contract": iid, "instance_api_key": "k" * 64}
@@ -325,14 +348,18 @@ def _setup(
         "fleet": FleetRuntime(tasks_total=n_tasks),
     })
     store.create(m)
+    fields: dict[str, Any] = dict(
+        budget_usd=budget, mode=FleetMode.fixed, accelerators=["RTX_4090"], machines=machines,
+        image="vastai/base-image:cuda-12.8.1-auto", verifier=verifier,
+    )
+    fields.update(spec_kw)  # an optimise run overrides mode, accelerators and machines
     spec = FleetSpec(
         run_id=RUN, project=PROJECT, command=command,
         tasks=[
             FleetTask(task_id=f"t{i}", overrides=[f"n={i}"], seed=i, cycles=10.0)
             for i in range(n_tasks)
         ],
-        budget_usd=budget, mode=FleetMode.fixed, accelerators=["RTX_4090"], machines=machines,
-        image="vastai/base-image:cuda-12.8.1-auto", verifier=verifier, **spec_kw,
+        **fields,
     )
     (store.job_dir(RUN) / SPEC_FILE).write_text(spec.model_dump_json())
     fs = FleetStore(world.r2, RUN)
@@ -430,6 +457,208 @@ def test_loop_end_to_end_fixed_fleet_with_fakes(tmp_path: Path) -> None:
         store.job_dir(RUN) / DECISIONS_FILE).read_text()
     kinds = [d["kind"] for d in _decisions(store)]
     assert kinds.count("rent") == 2 and kinds.count("assign") == 4 and "stop_all" in kinds
+
+
+#: Optimise-mode market: model, $/h, a task's seconds on it. 400 cheap rows of the two cheapest
+#: models hide the dearer ones from a search that stops at the 300 cheapest.
+OPT_MODELS = [("RTX 3060", 0.05, 240.0), ("RTX 3070", 0.08, 160.0), ("RTX 3090", 0.12, 90.0),
+              ("RTX 4090", 0.30, 40.0)]
+
+
+def _opt_world() -> World:
+    offers, i = [], 1
+    for gpu, dph, _ in OPT_MODELS:
+        for k in range(200 if dph < 0.1 else 6):
+            offers.append(_offer(i, round(dph + k * 1e-5, 6), gpu))
+            i += 1
+    world = World(offers)
+    world.honor_search = True  # like Vast: order, limit and the price floor are honoured
+    world.task_s_by_gpu = {g: t for g, _, t in OPT_MODELS}
+    world.rates = True
+    return world
+
+
+def test_loop_end_to_end_optimise_with_fakes(tmp_path: Path,
+                                            monkeypatch: pytest.MonkeyPatch) -> None:
+    """The loop drives optimise mode: the offer search reaches past the 300 cheapest rows, so
+    the opening spread sees every model; each tick passes the in-task rates of the attempts in
+    flight; every rent and release records the figures it was decided on (``action.numbers``,
+    the reason first, so ``fleet_eval`` reads them); the manifest carries the projection; and
+    ``fleet_eval.summarize_run`` reads the run's files whole."""
+    world = _opt_world()
+    # $4.50: a spread share of $0.075 fits the 3090's first slice at its unseen price (R39)
+    store, spec = _setup(tmp_path, world, n_tasks=16, budget=4.5, mode=FleetMode.optimize,
+                         accelerators=None, machines=None, max_machines=8)
+    seen: list[tuple[set[str] | None, dict[str, float]]] = []
+    real_decide = loop_mod.decide
+
+    def spy(sp: FleetSpec, st: FleetState, offers: Any, now: datetime, **kw: Any) -> Any:
+        rates = dict(kw.get("in_task_rates") or {})
+        for key in rates:  # only a machine with an attempt in flight has an in-task rate
+            assert any(a.machine_key == key and a.outcome == "running"
+                       for t in st.tasks.values() for a in t.attempts), key
+        seen.append(({o.gpu_name for o in offers} if offers is not None else None, rates))
+        return real_decide(sp, st, offers, now, **kw)
+
+    monkeypatch.setattr(loop_mod, "decide", spy)
+    _run(world, store, tmp_path)
+
+    m = store.read_manifest(RUN)
+    assert m.status is JobState.succeeded, m.end_reason
+    assert m.teardown_status == "succeeded", m.teardown_detail
+    assert m.fleet is not None and 0 < m.fleet.spent_usd <= spec.budget_usd
+    _assert_foreign_untouched(world)
+    assert world.ours() == []
+    # the search's price bands: every model reaches the decision core on the first tick
+    first = next(models for models, _ in seen if models is not None)
+    assert len(first) >= spec.explore_models == 4
+    searches = world.calls_named("search_offers")
+    assert len(searches) >= 2 and any("dph_total>=" in kw["query"] for kw in searches)
+    # in-task rates passed while tasks ran
+    assert any(rates for _, rates in seen)
+    assert all(v > 0 for _, rates in seen for v in rates.values())
+
+    ds = _decisions(store)
+    rents = [d for d in ds if d["kind"] == "rent" and "-> instance" in d["reason"]]
+    assert rents
+    for d in rents:
+        assert {"regime_code", "basis_code", "budget_usd", "offer_id", "dph", "slice_usd",
+                "instance_id"} <= set(d["numbers"]), d
+        assert d["reason"].startswith(("baseline:", "opening spread:", "warm start:",
+                                       "budget-bound", "cap-bound", "exploration",
+                                       "the fleet is empty")), d["reason"]
+    spread = [d for d in rents if d["reason"].startswith("opening spread:")]
+    assert len({d["reason"].split("best-priced ")[1].split(" at")[0] for d in spread}) >= 2
+    assert any("remaining_work_time_s" in d["numbers"] and "projected_total_usd" in d["numbers"]
+               for d in rents)
+    releases = [d for d in ds if d["kind"] == "release"]
+    assert releases and all({"strike", "regime_code"} <= set(d["numbers"]) for d in releases)
+    # the manifest's projection: at the end, everything verified, it is what was spent
+    assert m.fleet.projected_total_usd is not None
+    assert m.fleet.projected_total_usd == pytest.approx(m.fleet.spent_usd, rel=1e-6)
+
+    # the evaluation harness reads the run's files whole
+    s = fe.summarize_run(fe.load_run(store.job_dir(RUN)))
+    assert s["missing"] == [] and s["complete"] and s["loop_failure"] is None
+    o = s["optimiser"]
+    assert o["exploration_usd"] is not None and o["exploration_usd"] > 0
+    assert o["exploration_rents_unmatched"] == 0
+    assert o["projected_total"]["n"] > 0
+    assert o["projected_total"]["final_manifest"] == pytest.approx(m.fleet.spent_usd, rel=1e-6)
+    assert o["finish_prediction"]["n"] > 0
+    assert o["rents"] == sum(d["kind"] == "rent" for d in ds)
+    assert o["releases"] == len(releases) > 0
+    assert 0 <= o["blind_rent_machines"] <= o["machines_total"]
+    assert 0 <= o["blind_rent_usd"] <= s["spent_usd"] + 1e-9
+    # one definition of spent (R13): the state-derived spend is the manifest's, tails included
+    assert s["spent_state_usd"] == pytest.approx(m.fleet.spent_usd, rel=1e-9)
+    assert not [p for p in s["problems"] if "spend disagrees" in p], s["problems"]
+
+
+def test_eval_sees_no_spend_disagreement_on_a_healthy_fleet_run(tmp_path: Path) -> None:
+    """A healthy simulated multi-machine run, billed above its offers (so every machine's
+    deadline moved and its tail is priced at the billed rate): ``fleet_eval``'s state-derived
+    spend is the decision core's, so it equals the manifest's and no "spend disagrees" fires.
+    It used to fire on every such run: the eval left the billing tail out."""
+    world = World(billed_factor=1.05)
+    store, spec = _setup(tmp_path, world, machines=3)
+    _run(world, store, tmp_path)
+    m = store.read_manifest(RUN)
+    assert m.status is JobState.succeeded and m.fleet is not None
+    assert m.fleet.machines_total >= 3
+    s = fe.summarize_run(fe.load_run(store.job_dir(RUN)))
+    assert s["spent_state_usd"] == pytest.approx(m.fleet.spent_usd, rel=1e-9)
+    assert s["spent_usd"] == pytest.approx(m.fleet.spent_usd, rel=1e-9)
+    assert not [p for p in s["problems"] if "spend disagrees" in p], s["problems"]
+
+
+def test_loop_destroys_go_out_before_the_offer_search(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Review fix 2: the offer search (in optimise mode up to 8 queries, 2 s apart) runs after
+    the tick's actions, for the next tick, so it never stands between the tick's ``now`` and
+    its destroys. Only on a tick with no live machine, where there is nothing to delay, does it
+    run first. Vast calls here are really spaced (``min_interval_s`` 2 s of simulated time)."""
+    monkeypatch.setattr(loop_mod, "OFFER_REFRESH_S", 0.0)  # every tick refreshes
+    world = World(boot_s=10_000.0)  # no box ever comes up: each is destroyed at its window
+    store, _ = _setup(tmp_path, world)
+    run_loop(
+        RUN, home=store.home, repo=tmp_path / "repo",
+        vast=VastFleet(world, min_interval_s=2.0, clock=world.clock, sleep=world.sleep),
+        store=FleetStore(world.r2, RUN), clock=world.clock, sleep=world.sleep,
+        wall=world.loop_wall, max_ticks=60,
+    )
+    ticks: list[list[str]] = []
+    for name, _kw in world.calls:  # a tick starts with its listing (one call per page)
+        if name == "show_instances_v1" and (not ticks or ticks[-1][-1] != name):
+            ticks.append([])
+        if ticks:
+            ticks[-1].append(name)
+    both = [t for t in ticks if "destroy_instance" in t and "search_offers" in t]
+    assert both, "no tick both destroyed and searched"
+    for t in both:
+        last_destroy = max(i for i, n in enumerate(t) if n == "destroy_instance")
+        assert last_destroy < t.index("search_offers"), t
+    # the first tick (nothing live) searched before it rented
+    first = ticks[0]
+    assert first.index("search_offers") < first.index("create_instance")
+    # each search's bands, and why it stopped, are in the loop's log
+    assert "offer search: band 1 (cheapest): " in capsys.readouterr().err
+
+
+def test_loop_saves_the_state_before_any_search_on_a_live_tick(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fix round 2: the post-action offer refresh runs after ``_persist``. Whenever a search
+    starts with machines live, the saved ``fleet_state.json`` is the state the tick's
+    assignments were written from, so a loop killed mid-search leaves no worker holding a
+    deadline (an extend's) the saved state does not commit."""
+    monkeypatch.setattr(loop_mod, "OFFER_REFRESH_S", 0.0)  # every tick refreshes
+    world = World(task_s=2500.0)  # long tasks: the boxes are extended while they run
+    store, _ = _setup(tmp_path, world, n_tasks=6, machines=2, budget=3.0)
+    state_file = store.job_dir(RUN) / loop_mod.STATE_FILE
+    checked, unsaved = 0, []  # collected, not asserted in the spy: the loop catches a tick's
+    real = loop_mod.FleetLoop._current_offers  # exceptions, which would hide the failure
+
+    def spy(self: loop_mod.FleetLoop, now: datetime) -> Any:
+        nonlocal checked
+        if any(m.ended_at is None for m in self.state.machines.values()):
+            if FleetState.model_validate_json(state_file.read_text()) != self.state:
+                unsaved.append(now)
+            checked += 1
+        return real(self, now)
+
+    monkeypatch.setattr(loop_mod.FleetLoop, "_current_offers", spy)
+    _run(world, store, tmp_path, max_ticks=200)
+    assert unsaved == [] and checked > 10, (len(unsaved), checked)
+    extends = [d for d in _decisions(store) if d["kind"] == "extend"]
+    assert extends  # the deadlines did move while searches ran
+
+
+def test_loop_logs_once_per_machine_whose_listed_row_has_no_price(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """R39: a machine listed in a row without a usable ``dph_total`` stays unpriced -- its money
+    at the offer x 1.10 -- with the loop present every tick. That is logged, once per machine,
+    so it would be seen live."""
+    for row_dph in (None, "n/a", 0.0):
+        world = World()
+        world.row_dph = row_dph
+        store, _ = _setup(tmp_path / str(row_dph), world)
+        _run(world, store, tmp_path / str(row_dph), max_ticks=12)
+        err = capsys.readouterr().err
+        st = _state(store)
+        keys = sorted(st.machines)
+        assert len(keys) == 2
+        for k in keys:
+            assert err.count(f"{k}'s listed row has no usable dph_total") == 1, (row_dph, err)
+            assert not st.machines[k].billed_dph  # never priced: None, or 0 (a misread)
+            assert st.machines[k].dph == pytest.approx(
+                unseen_dph(st.machines[k].offer_dph))
+    world = World()  # priced rows: nothing logged
+    store, _ = _setup(tmp_path / "priced", world)
+    _run(world, store, tmp_path / "priced", max_ticks=12)
+    assert "has no usable dph_total" not in capsys.readouterr().err
 
 
 def test_loop_unknown_destroy_sets_teardown_unknown(tmp_path: Path) -> None:
@@ -593,13 +822,14 @@ def test_loop_rewrites_assignments_every_tick_with_fresh_heartbeat_and_deadline(
         st = FleetState.model_validate_json(sbody)
         assert by_tick[t][0].deadline_at == st.machines["m01"].deadline_at
     # The first slice pays the longer of slice_s and the boot window (allowance + destroy lead)
-    # at the offer's $0.30; the first listing's billed $0.45 then moved the deadline in (the box
-    # is ready by the next tick, so it is not topped back up to its window).
+    # at $0.33, the offer's $0.30 x 1.10 while no billed price is seen (R39); the first
+    # listing's billed $0.45 then moved the deadline in (the box is ready by the next tick, so
+    # it is not topped back up to its window).
     rented = datetime.fromtimestamp(T0, timezone.utc)
     d0, d1 = by_tick[ticks[0]][0].deadline_at, by_tick[ticks[1]][0].deadline_at
     run_s = max(spec.slice_s, spec.boot_allowance_s + DESTROY_LEAD_TICKS * spec.tick_s)
     assert run_s > spec.slice_s  # the case the boot-window rule changes
-    slice_usd = 0.30 * (run_s + spec.billing_tail_s) / 3600
+    slice_usd = unseen_dph(0.30) * (run_s + spec.billing_tail_s) / 3600
     assert _state_at(states, ticks[0]).machines["m01"].slice_usd == pytest.approx(slice_usd)
     assert (d0 - rented).total_seconds() == pytest.approx(run_s, abs=1e-3)
     assert (d1 - rented).total_seconds() == pytest.approx(

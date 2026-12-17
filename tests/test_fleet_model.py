@@ -17,6 +17,7 @@ from lab.fleet.model import (
     ResultRecord,
     TaskRecord,
     TaskState,
+    UNSEEN_DPH_FACTOR,
 )
 
 T0 = datetime(2026, 12, 17, 12, 0, tzinfo=timezone.utc)
@@ -37,10 +38,26 @@ def test_spent_uses_billed_dph_over_offer():
     # caller cannot leave it out by accident. With a zero tail the original numbers still hold.
     m = machine(offer=0.30, billed=0.45, hours=2.0)
     assert m.spent_usd(T0 + timedelta(hours=9), billing_tail_s=0) == pytest.approx(0.90)
-    assert machine(offer=0.30, billed=None).spent_usd(T0, billing_tail_s=0) == pytest.approx(0.60)
-    assert m.dph == 0.45 and machine(offer=0.30, billed=None).dph == 0.30
-    # A billed reading of 0 is a misread, never a free machine: money counts at the offer price.
-    assert machine(offer=0.30, billed=0.0).dph == 0.30
+    assert machine(offer=0.30, billed=0.30).spent_usd(T0, billing_tail_s=0) == pytest.approx(0.60)
+    assert m.dph == 0.45 and machine(offer=0.30, billed=0.30).dph == 0.30
+    # A billed reading of 0 is a misread, never a free machine: money counts as if unseen (R39).
+    assert machine(offer=0.30, billed=0.0).dph == pytest.approx(0.30 * UNSEEN_DPH_FACTOR)
+
+
+def test_unseen_billing_is_priced_at_offer_times_factor():
+    """R39: until a listing shows a machine's billed dph, its money -- spend, tail, and so what
+    an ended one commits -- is counted at the offer's price x 1.10. Once seen, the billed price
+    is used as is, below that or above it."""
+    assert UNSEEN_DPH_FACTOR == 1.10
+    unseen = machine(offer=0.30, billed=None, hours=2.0)
+    assert unseen.dph == pytest.approx(0.33)
+    assert unseen.spent_usd(T0, billing_tail_s=600) == pytest.approx(0.33 * (2.0 + 600 / 3600))
+    assert unseen.committed_usd(T0, billing_tail_s=600) == pytest.approx(
+        0.33 * (2.0 + 600 / 3600))
+    live = machine(offer=0.30, billed=None, ended=False)
+    assert live.spent_usd(T0 + timedelta(hours=1), billing_tail_s=600) == pytest.approx(0.33)
+    assert machine(offer=0.30, billed=0.30).dph == 0.30  # seen: billed exactly the offer
+    assert machine(offer=0.30, billed=0.40).dph == 0.40  # seen above the factor: as is
 
 
 def test_ended_machine_spend_includes_billing_tail():
@@ -51,7 +68,7 @@ def test_ended_machine_spend_includes_billing_tail():
         0.45 * (2.0 + 300 / 3600))
     assert m.committed_usd(T0 + timedelta(hours=9), billing_tail_s=300) == pytest.approx(
         0.45 * (2.0 + 300 / 3600))
-    live = machine(offer=0.30, ended=False, slice_usd=1.0)
+    live = machine(offer=0.30, billed=0.30, ended=False, slice_usd=1.0)
     assert live.spent_usd(T0 + timedelta(hours=1), billing_tail_s=300) == pytest.approx(0.30)
     assert live.committed_usd(T0 + timedelta(hours=1), billing_tail_s=300) == 1.0
 
@@ -60,8 +77,8 @@ def test_committed_never_counts_ended_slice():
     st = FleetState(
         spec_digest="d",
         machines={
-            "m01": machine("m01", offer=0.5, hours=1.0, ended=True, slice_usd=5.0),
-            "m02": machine("m02", offer=0.5, ended=False, slice_usd=2.0),
+            "m01": machine("m01", offer=0.5, billed=0.5, hours=1.0, ended=True, slice_usd=5.0),
+            "m02": machine("m02", offer=0.5, billed=0.5, ended=False, slice_usd=2.0),
         },
         tasks={}, next_machine_index=3, stopped_reason=None,
     )
@@ -118,7 +135,8 @@ def test_spec_defaults_and_digest():
     s = FleetSpec(**_spec_kwargs())
     assert (s.max_machines, s.reserve_frac, s.lease_s, s.deadman_s, s.max_run_s) == (
         20, 0.10, 300, 600, 601200)
-    assert s.billing_tail_s == 300  # R10: 5 min reserved for Vast's post-delete billing
+    # R10, R37: 10 min reserved for Vast's post-delete billing (366 s was measured)
+    assert s.billing_tail_s == 600
     assert s.digest() == FleetSpec(**_spec_kwargs()).digest()
     assert s.digest() != s.model_copy(update={"budget_usd": 9.0}).digest()
 
@@ -137,3 +155,14 @@ def test_manifest_fleet_field_defaults_none():
     from lab.models import JobManifest
 
     assert JobManifest.model_fields["fleet"].default is None
+
+
+def test_slice_must_outlast_two_destroy_leads():
+    """Task 8 ride-along (c): a box is extended when less than ``slice_s / 2`` of its slice is
+    left and destroyed when less than the destroy lead (2 ticks) is. With ``slice_s`` under two
+    leads the destroy point comes first and no box is ever extended: refused at the spec."""
+    with pytest.raises(ValidationError, match="slice_s"):
+        FleetSpec(**_spec_kwargs(), slice_s=119, tick_s=30)
+    assert FleetSpec(**_spec_kwargs(), slice_s=120, tick_s=30).slice_s == 120
+    with pytest.raises(ValidationError, match="slice_s"):
+        FleetSpec(**_spec_kwargs(), tick_s=301)  # the default 1200 s slice vs a 602 s lead
