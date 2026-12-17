@@ -876,8 +876,10 @@ def test_slow_loop_still_detects_a_silent_box() -> None:
 
 def test_loop_gap_does_not_count_against_boot() -> None:
     """Fix round 3: the boot allowance is not spent by a loop gap either -- a box that booted
-    while the loop was away and whose first status read after it fails is not a dead launch."""
-    sp = _spec(n_tasks=2, machines=1, boot_allowance_s=600)
+    while the loop was away and whose first status read after it fails is not a dead launch.
+    (Fix round 4: a slice that outlasts the gap -- a never-ready box is never extended, so with
+    the default 1200 s slice the gap would have ended its first slice instead.)"""
+    sp = _spec(n_tasks=2, machines=1, boot_allowance_s=600, slice_s=3600)
     st = initial_state(sp)
     st, k = _rent(sp, st, _offer(1, 0.5), T0, instance_id=9001)
     st = apply_observation(st, _obs(alive={9001}), sp, T0 + timedelta(seconds=30))
@@ -892,6 +894,139 @@ def test_loop_gap_does_not_count_against_boot() -> None:
         assert now - back <= timedelta(seconds=sp.boot_allowance_s)
     (d,) = _destroys_of(decide(sp, st, [], now), k)
     assert d.strike and "dead launch" in d.reason
+
+
+# --------------------------------------------------------------------------------------------
+# Fix round 4: never-ready boxes, the boot clock's gap grace, the gap allowance, clock steps
+
+
+def _run_dead_launch(
+    sp: FleetSpec, times: list[datetime], slice_usd: float | None = None
+) -> tuple[datetime | None, Destroy | None, int]:
+    """A $1/h box that never sends a status, observed at ``times`` (its Extends applied): when
+    and how it is first destroyed, and how many Extends it got before that."""
+    st = initial_state(sp)
+    st, k = _rent(sp, st, _offer(1, 1.0), T0, instance_id=9001, slice_usd=slice_usd)
+    extends = 0
+    for now in times:
+        st = apply_observation(st, _obs(alive={9001}, statuses={k: None}), sp, now)
+        acts = decide(sp, st, [], now)
+        for a in _of(acts, Extend):
+            extends += 1
+            st = apply_action(sp, st, a, now)
+        if d := _destroys_of(acts, k):
+            return now, d[0], extends
+    return None, None, extends
+
+
+def _every(first_s: int, step_s: int, n: int = 200) -> list[datetime]:
+    return [T0 + timedelta(seconds=first_s + step_s * i) for i in range(n)]
+
+
+def test_never_ready_box_is_never_extended() -> None:
+    """Fix round 4: a box that never sent a ready status is never extended, so its first slice
+    bounds a dead launch however the loop ticks. A loop slow on every tick (300 s), or away for
+    30 min, used to buy one Extends (4 Extends and $1.33 at 300 s ticks); 42% of Vast launches
+    are dead. With the default 1200 s slice and boot allowance the slice is what ends one, and
+    it is struck as a dead launch; a slice the budget cut short is not a dead launch."""
+    sp = _spec(n_tasks=4, machines=1, budget_usd=50.0)
+    assert sp.slice_s == sp.boot_allowance_s == 1200
+    gap = [T0 + timedelta(seconds=30), *_every(1830, 30)]
+    for times, by in ((_every(30, 30), 1200), (_every(300, 300), 1200), (gap, 1830)):
+        at, d, extends = _run_dead_launch(sp, times)
+        assert extends == 0
+        assert at is not None and at <= T0 + timedelta(seconds=by), (at, by)
+        assert d is not None and d.strike and "dead launch" in d.reason
+    # A 300 s slice (the budget's minimum): ended by it well inside the allowance, not struck.
+    at, d, extends = _run_dead_launch(sp, _every(30, 30), slice_usd=1.0 * 600 / 3600)
+    assert extends == 0 and at is not None and at <= T0 + timedelta(seconds=300)
+    assert d is not None and not d.strike and "no ready status" in d.reason
+
+
+def test_a_loop_gap_buys_a_booting_box_only_a_few_ticks() -> None:
+    """Fix round 4: the boot clock counts a loop gap in full up to two ticks short of the boot
+    allowance, and beyond that like silence. A box that booted while the loop was away survives
+    a failed first read after the gap, but no gap hands the allowance back (it used to: a box
+    rented before a 30-min gap had the whole allowance again after it). The slice outlasts the
+    allowance here, so the boot clock alone ends the box."""
+    sp = _spec(n_tasks=4, machines=1, budget_usd=50.0, slice_s=3600)
+    back = T0 + timedelta(seconds=1830)
+    at, d, extends = _run_dead_launch(sp, [T0 + timedelta(seconds=30), *_every(1830, 30)])
+    assert at == back + timedelta(seconds=2 * sp.tick_s)  # two more reads, then a dead launch
+    assert d is not None and d.strike and "dead launch" in d.reason and extends == 0
+    # A loop slow on every tick: wall time up to the hold, then two ticks' worth per tick.
+    at, d, _ = _run_dead_launch(sp, _every(300, 300))
+    assert at == T0 + timedelta(seconds=sp.boot_allowance_s + 300)
+    assert d is not None and d.strike and "dead launch" in d.reason
+
+
+def test_loop_gap_allowance_is_two_ticks() -> None:
+    """Fix round 4: of a 5-min interval between observations, two ticks count as silence and the
+    rest is the loop's absence -- pinned exactly, and by its effect: a box whose first read
+    after it fails is not destroyed as silent."""
+    sp = _spec(n_tasks=4, machines=2, lease_s=300)
+    st, (k1, k2), t = _ready_fleet(sp, 2)  # k1 last changed at t
+    for i in (1, 2):
+        now = t + timedelta(seconds=30 * i)
+        st = apply_observation(st, _obs(alive={5000, 5001}, statuses={
+            k1: _status(k1, "idle", t), k2: _status(k2, "idle", now)}), sp, now)
+    back = t + timedelta(seconds=60 + 300)
+    st = apply_observation(st, _obs(alive={5000, 5001}, statuses={
+        k1: None, k2: _status(k2, "idle", back)}), sp, back)
+    assert st.machines[k1].heard_at == t + timedelta(seconds=300 - 2 * sp.tick_s)
+    assert not _destroys_of(decide(sp, st, [], back), k1)
+
+
+def test_clock_stepped_back_then_forward_counts_the_correction_once() -> None:
+    """Fix round 4 (probe C): the loop's clock steps back an hour, and 20 min later forward
+    again. The forward step reads as a loop gap; silence and lease clocks move from no later
+    than the last observation, so times set on the old, right clock (already ahead of it) are
+    not moved a second time. A box frozen mid-task is found, and its task taken back, within a
+    lease of the correction, never extended meanwhile (it used to take an extra hour)."""
+    sp = _spec(n_tasks=6, machines=2, lease_s=300, slice_s=3600, budget_usd=50.0)
+    st, (k1, k2), t = _ready_fleet(sp, 2)
+    st = apply_action(sp, st, Assign(k1, "t0", 1, reason="test"), t)
+    frozen = _status(k1, "running", t, "t0", 1)
+    destroyed = lost = None
+    for i in range(1, 80):
+        true_now = t + timedelta(seconds=30 * i)
+        now = true_now - timedelta(hours=1) if 60 <= 30 * i < 1200 else true_now
+        st = apply_observation(st, _obs(alive={5000, 5001}, statuses={
+            k1: frozen, k2: _status(k2, "idle", now, seq=1 + i)}), sp, now)
+        acts = decide(sp, st, [], now)
+        assert not _destroys_of(acts, k2)
+        assert not [a for a in _of(acts, Extend) if a.machine_key == k1]
+        if lost is None and st.tasks["t0"].attempts[0].outcome == "lost":
+            lost = true_now
+        if destroyed is None and _destroys_of(acts, k1):
+            destroyed = true_now
+    bound = t + timedelta(seconds=1200 + sp.lease_s + 2 * sp.tick_s)
+    assert destroyed is not None and destroyed <= bound
+    assert lost is not None and lost <= bound
+
+
+def test_no_extend_reason_tells_past_due_from_inside_the_lead() -> None:
+    """Fix round 4: when even the affordable extension leaves a box inside the destroy lead, the
+    reason says how: past due, or not yet due but inside the lead (it used to print "would
+    still leave it -45s past due" for a deadline 45 s ahead)."""
+    sp = _spec(n_tasks=4, machines=1, slice_s=1200)
+    st = initial_state(sp)
+    st, k = _rent(sp, st, _offer(1, 1.0), T0, instance_id=9001)
+    now = st.machines[k].deadline_at - timedelta(seconds=10)
+    st = apply_observation(st, _obs(alive={9001}, statuses={k: _status(k, "idle", now)}), sp, now)
+    tight = _spec(n_tasks=4, machines=1, slice_s=1200,
+                  budget_usd=_committed(st, sp, now) + 1.0 * 35 / 3600)
+    (d,) = _destroys_of(decide(tight, st, [], now), k)
+    assert "would leave only 45s to its new deadline, inside the 60s destroy lead" in d.reason
+    assert "past due" not in d.reason
+    # A billed price learned late: past due by more than an extension buys.
+    st = initial_state(sp)
+    st, k = _rent(sp, st, _offer(1, 0.10), T0, instance_id=9001)
+    t = T0 + timedelta(seconds=1300)
+    st = apply_observation(st, _obs(alive={9001}, statuses={k: _status(k, "idle", t)},
+                                    billed={k: 0.45}), sp, t)
+    (d,) = _destroys_of(decide(sp, st, [], t), k)
+    assert "past due" in d.reason and "leave it -" not in d.reason
 
 
 def test_partial_instance_keys_never_free_money() -> None:

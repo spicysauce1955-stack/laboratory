@@ -28,7 +28,16 @@ where it was seen gone.
 the loop's own clock from when it last saw the status change, never from the worker's
 timestamps -- is silent: never extended or handed a task, and, when status reads work for some
 machine this tick (so it is not a store-wide outage), destroyed and struck. Without that its
-slice ends it. Attempt leases are timed the same way.
+slice ends it. Attempt leases are timed the same way. Time the loop itself was away (asleep,
+restarted, one slow tick: anything beyond ``LOOP_GAP_ALLOWANCE_TICKS`` between two
+observations) never counts as silence or against a lease; those clocks move forward by it
+instead. Deadlines and slices are never moved by a gap.
+
+**Booting.** A machine that has never sent a ready status is never extended: its first slice
+bounds a dead launch. Its boot clock counts a loop gap in full until it is
+``BOOT_GAP_GRACE_TICKS`` ticks short of the boot allowance and the rest as silence does: after a
+gap the loop still gets a couple of reads (a failed first read survives), and a gap postpones a
+dead launch by a few ticks at most, never hands the allowance back.
 
 **Unknown creates.** A create call whose outcome is unknown keeps its slice committed under its
 key until the loop's label sweep adopts the instance (:func:`adopt_instance`), two listings show
@@ -79,9 +88,12 @@ HOST_FAILURE_LIMIT = 2
 # Readable listings in a row without an instance before it is taken for gone (one can be partial).
 UNLISTED_READS_TO_END = 2
 # Time between two observations beyond this many ticks is the loop's absence (asleep, restarted,
-# one slow tick): it is never counted as a machine's silence, an attempt's lease or boot time.
-# Not a reset -- a loop slow on every tick still counts this much of each.
+# one slow tick): it is never counted as a machine's silence or an attempt's lease (boot time:
+# see BOOT_GAP_GRACE_TICKS). Not a reset -- a loop slow on every tick still counts this much.
 LOOP_GAP_ALLOWANCE_TICKS = 2
+# After a loop gap a box not yet ready is left at least this many ticks of reads before its boot
+# allowance runs out (one failed first read after the gap, and one to spare) -- never more.
+BOOT_GAP_GRACE_TICKS = 2
 
 
 # -- actions -------------------------------------------------------------------------------------
@@ -303,22 +315,29 @@ def apply_observation(
     cycles_of = {t.task_id: t.cycles for t in spec.tasks}
 
     # 0. the loop's own absence: time since its last observation beyond a normal tick moves every
-    # silence, lease and boot clock forward by as much, so only time it was ticking counts
-    gap = 0.0
-    if st.observed_at is not None:
-        gap = max(0.0, _secs(now, st.observed_at) - LOOP_GAP_ALLOWANCE_TICKS * spec.tick_s)
+    # silence and lease clock forward by as much, so only time it was ticking counts. Each moves
+    # from no later than that last observation: a time set before the clock stepped back is
+    # ahead of it, and moving it by the step's forward correction would count the step twice.
+    prev = st.observed_at or now
+    gap = max(0.0, _secs(now, prev) - LOOP_GAP_ALLOWANCE_TICKS * spec.tick_s)
     st.observed_at = now
     if gap > 0:
         shift = timedelta(seconds=gap)
+        # The boot clock counts the gap in full up to BOOT_GAP_GRACE_TICKS short of the
+        # allowance, and beyond that like silence: a gap postpones a dead launch a few ticks.
+        boot_hold = spec.boot_allowance_s - BOOT_GAP_GRACE_TICKS * spec.tick_s
         for m in st.machines.values():
-            if m.ended_at is None:
-                m.loop_gap_s += gap
-                if m.heard_at is not None:
-                    m.heard_at += shift
+            if m.ended_at is not None:
+                continue
+            if m.heard_at is not None:
+                m.heard_at = min(m.heard_at, prev) + shift
+            if m.ready_at is None:
+                booted = _secs(now, m.rented_at) - m.loop_gap_s
+                m.loop_gap_s += booted - max(booted - gap, min(booted, boot_hold))
         for task in st.tasks.values():
             for a in task.attempts:
                 if _in_flight(a):
-                    a.heard_at = (a.heard_at or a.started_at) + shift
+                    a.heard_at = min(a.heard_at or a.started_at, prev) + shift
 
     # 1. results of attempts still running
     for task in st.tasks.values():
@@ -641,8 +660,9 @@ def decide(
                 ),
             ))
             continue
-        booted_for = age - m.loop_gap_s  # the loop's own gaps are not the box's boot time
-        if m.ready_at is None and booted_for >= spec.boot_allowance_s:
+        booted_for = age - m.loop_gap_s  # a loop gap postpones this by a few ticks at most
+        never_ready = m.ready_at is None
+        if never_ready and booted_for >= spec.boot_allowance_s:
             destroys.append(Destroy(
                 k,
                 reason=(
@@ -679,11 +699,16 @@ def decide(
         # A box that was ready and went back to booting (its worker restarted) is never a dead
         # launch; not extending it is what bounds a restart loop. A silent one while no status
         # is readable anywhere (a store outage, or its worker is dead) is neither destroyed for
-        # it nor fed: its slice ends it.
+        # it nor fed: its slice ends it. Nor is one never ready: its first slice bounds a dead
+        # launch, whatever the loop's gaps did to its boot clock.
         rebooting = m.ready_at is not None and m.phase is MachinePhase.booting
-        stalled = rebooting or silent
+        stalled = rebooting or silent or never_ready
         why = (
             "no work is left for it" if not (busy[k] or pending)
+            else (
+                f"it has sent no ready status ({booted_for:.0f}s of its "
+                f"{spec.boot_allowance_s}s boot allowance) and only a ready box is extended"
+            ) if never_ready
             else "its worker went back to booting after being ready" if rebooting
             else f"no new heartbeat for {quiet:.0f}s and no machine's status is readable"
             if silent
@@ -693,9 +718,15 @@ def decide(
             add = min(m.dph * spec.slice_s / 3600.0, budget - committed)
             extended = _deadline(m.rented_at, m.slice_usd + add, m.dph, tail)
             if add >= m.dph * spec.tick_s / 3600.0 and _secs(extended, now) < lead:
-                # Past its deadline by more than an extension buys (a billed price learned late):
-                # it is destroyed either way, so no money is reserved for it.
-                why = f"+${add:.4f} would still leave it {-_secs(extended, now):.0f}s past due"
+                # Even the most the budget allows leaves it past due or inside the destroy lead (a
+                # billed price learned late, a spent budget): it is destroyed either way, so no
+                # money is reserved for it.
+                left = _secs(extended, now)
+                why = (
+                    f"+${add:.4f} would still leave it {-left:.0f}s past due" if left < 0
+                    else f"+${add:.4f} would leave only {left:.0f}s to its new deadline, inside "
+                    f"the {lead}s destroy lead"
+                )
             elif add >= m.dph * spec.tick_s / 3600.0:
                 committed += add
                 deadline = extended
@@ -710,12 +741,18 @@ def decide(
                 ))
                 remaining = _secs(deadline, now)
         if remaining < lead:
+            # Never ready by a destroy lead short of its boot allowance: a dead launch (with the
+            # default 1200 s slice and allowance, this is how one ends).
+            dead = never_ready and booted_for + lead >= spec.boot_allowance_s
             destroys.append(Destroy(
                 k,
                 reason=(
                     f"{k}'s slice runs out in {remaining:.0f}s at ${m.dph:.3f}/h and is not "
                     f"extended: {why}"
+                    + (f"; a dead launch: never rent host {m.vast_machine_id} again" if dead
+                       else "")
                 ),
+                strike=dead,
             ))
             continue
         # Not one a listing just left out either: its host may be gone (two misses end it).

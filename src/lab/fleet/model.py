@@ -96,7 +96,9 @@ class MachineRecord(BaseModel):
     last_heartbeat_at: AwareDatetime | None = None
     last_seq_seen: int | None = None
     heard_at: AwareDatetime | None = None  # loop time its status last changed: silence is from here
-    loop_gap_s: float = 0.0  # loop-gap time it lived through (beyond a normal tick): not its boot
+    # Loop-gap time its boot clock skipped while it was not ready (lab.fleet.decide skips a gap
+    # only down to a few ticks short of the boot allowance).
+    loop_gap_s: float = 0.0
     status_read_at: AwareDatetime | None = None  # last tick its status object was readable
     last_listed_at: AwareDatetime | None = None  # last readable listing that showed the instance
     unlisted_reads: int = 0  # consecutive readable listings without it (it ends at 2)
