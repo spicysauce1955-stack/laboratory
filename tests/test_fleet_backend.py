@@ -9,9 +9,12 @@ clients); the loop process is never spawned (``_spawn_loop`` is monkeypatched).
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
+import threading
+import time
 import types
 from datetime import timedelta
 from pathlib import Path
@@ -263,16 +266,168 @@ def test_status_leaves_a_live_loop_alone(tmp_path: Path, monkeypatch: pytest.Mon
 def test_status_dead_loop_unreadable_listing_is_unknown(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """A listing that cannot be read (here a 429) is never success. One round per poll; a round
+    that cannot confirm leaves the run to the next poll, and after `finalize_attempts` of them
+    the run ends with teardown `unknown` (confirmation left to `lab reconcile`)."""
     home = tmp_path / "runs"
     store = _fleet_run(home, alive=False)
     fake = _account()
     fake.raise_on["show_instances_v1"] = RuntimeError("429 Too Many Requests")
     _use_vast(monkeypatch, fake)
+    backend = FleetBackend(
+        home=home, repo=home.parent, sleep=lambda s: None, finalize_spacing_s=0.0
+    )
 
-    assert _backend(home).status(RUN) is JobState.failed
+    assert backend.status(RUN) is JobState.running  # round 1: not confirmed, not final
+    assert store.read_manifest(RUN).teardown_status is None
+    assert backend.status(RUN) is JobState.running  # round 2
+    assert backend.status(RUN) is JobState.failed  # round 3: recorded as unknown
     m = store.read_manifest(RUN)
+    assert m.end_reason == "fleet loop died"
     assert m.teardown_status == "unknown"  # never success when nothing could be read
+    assert [name for name, _ in fake.calls] == ["show_instances_v1"] * 3  # one listing a round
     assert _destroyed(fake) == []
+    assert backend.status(RUN) is JobState.failed
+    assert len(fake.calls) == 3  # terminal: no further Vast calls
+
+
+def test_dead_loop_rounds_are_spaced_however_often_it_is_polled(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A watch loop polling every second must not turn into a Vast call every second."""
+    home = tmp_path / "runs"
+    _fleet_run(home, alive=False)
+    fake = _account()
+    fake.raise_on["show_instances_v1"] = RuntimeError("429 Too Many Requests")
+    _use_vast(monkeypatch, fake)
+    backend = _backend(home)  # the default spacing between rounds
+
+    for _ in range(6):
+        assert backend.status(RUN) is JobState.running
+    assert len(fake.calls) == 1
+
+
+class _HangingVast(FakeVast):
+    """A Vast whose listing hangs until ``release`` is set (each call is recorded first)."""
+
+    def __init__(self, *args: Any, release: threading.Event, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self.release = release
+        self.entered = threading.Event()
+
+    def _rec(self, name: str, **kw: Any) -> Any:
+        result = super()._rec(name, **kw)
+        if name == "show_instances_v1" and not self.release.is_set():
+            self.entered.set()
+            self.release.wait(10)
+        return result
+
+
+def _use_raw_vast(monkeypatch: pytest.MonkeyPatch, fake: FakeVast, bound_s: float) -> None:
+    """Exercise the real read-path client construction (BoundedClient) over ``fake``."""
+    monkeypatch.setattr(fleet_backend, "_vast_client", lambda: fake)
+    monkeypatch.setattr(fleet_backend, "_VAST_CALL_BOUND_S", bound_s)
+    monkeypatch.setattr(fleet_backend, "_VAST_MIN_INTERVAL_S", 0.0)
+
+
+def test_a_second_concurrent_finalize_returns_at_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two pollers of one dead run: the first holds the run's finalize lock while Vast is slow;
+    the second returns the current state at once, with no Vast call of its own."""
+    home = tmp_path / "runs"
+    store = _fleet_run(home, alive=False)
+    release = threading.Event()
+    fake = _HangingVast(instances=_account().instances, release=release)
+    _use_raw_vast(monkeypatch, fake, bound_s=15.0)
+
+    first: list[JobState] = []
+    t = threading.Thread(target=lambda: first.append(_backend(home).status(RUN)))
+    t.start()
+    try:
+        assert fake.entered.wait(5), "the first finalize never reached Vast"
+        t0 = time.monotonic()
+        assert _backend(home).status(RUN) is JobState.running
+        assert time.monotonic() - t0 < 1.0
+        assert len(fake.calls) == 1  # the first poller's listing only
+    finally:
+        release.set()
+        t.join(15)
+    assert first == [JobState.failed]
+    m = store.read_manifest(RUN)
+    assert m.teardown_status == "succeeded"
+    assert sorted(_destroyed(fake)) == [9001, 9002]
+    assert sorted(i["id"] for i in fake.instances) == [7001, 7002]
+
+
+def test_a_hung_vast_call_is_bounded(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    home = tmp_path / "runs"
+    store = _fleet_run(home, alive=False)
+    release = threading.Event()
+    fake = _HangingVast(instances=_account().instances, release=release)
+    _use_raw_vast(monkeypatch, fake, bound_s=0.2)
+
+    try:
+        t0 = time.monotonic()
+        assert _backend(home).status(RUN) is JobState.running  # left to the next poll
+        assert time.monotonic() - t0 < 2.0
+    finally:
+        release.set()
+    progress = store.read_runtime(RUN)["fleet_finalize"]
+    assert progress["attempts"] == 1
+    assert "TimeoutError" in " ".join(progress["detail"]["errors"])
+    assert _destroyed(fake) == []
+    assert store.read_manifest(RUN).teardown_status is None
+
+
+def test_a_slow_vast_round_stops_at_its_budget(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Twenty rentals, each destroy taking 10 s of the round's clock: a round stops sending
+    destroys once its budget is spent and leaves the rest to the next poll — never clean early."""
+    home = tmp_path / "runs"
+    store = _fleet_run(home, alive=False)
+    ticks = [0.0]
+
+    class SlowVast(FakeVast):
+        def destroy_instance(self, **kw: Any) -> dict[str, Any]:
+            ticks[0] += 10.0
+            return super().destroy_instance(**kw)
+
+    ours = [{"id": 9000 + i, "label": fleet_label(RUN, i, project=PROJECT)} for i in range(1, 21)]
+    fake = SlowVast(instances=[*ours, {"id": 7001, "label": FOREIGN}], page_size=50)
+    _use_vast(monkeypatch, fake)
+    backend = FleetBackend(
+        home=home, repo=home.parent, sleep=lambda s: None, clock=lambda: ticks[0],
+        finalize_spacing_s=0.0,
+    )
+
+    assert backend.status(RUN) is JobState.running
+    first_round = len(_destroyed(fake))
+    assert 0 < first_round < 20
+    assert store.read_manifest(RUN).teardown_status is None
+    states = [backend.status(RUN) for _ in range(2)]
+    assert states[-1] is JobState.failed
+    assert store.read_manifest(RUN).teardown_status == "succeeded"
+    assert sorted(_destroyed(fake)) == [i["id"] for i in ours]
+    assert [i["id"] for i in fake.instances] == [7001]
+
+
+def test_read_path_vast_client_has_no_retries_and_a_short_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    http = types.SimpleNamespace(retry=3, timeout=120)
+    sdk = types.SimpleNamespace(client=http)
+    monkeypatch.setattr(sp, "_get_vast_client", lambda: sdk)
+    assert fleet_backend._vast_client() is sdk
+    assert http.retry == 1  # one attempt: vastai-sdk's `retry` counts tries, and 0 sends nothing
+    assert http.timeout == fleet_backend._VAST_CALL_TIMEOUT_S <= 30
+
+
+def test_vastai_sdk_still_exposes_the_knobs_we_set() -> None:
+    client_mod = pytest.importorskip("vastai.api.client")
+    http = client_mod.VastClient(api_key="not-a-key")
+    assert http.retry >= 1 and http.timeout is not None  # the names `_vast_client` sets
 
 
 def test_status_dead_loop_refused_destroy_is_failed(
@@ -339,6 +494,134 @@ def test_cancel_with_a_live_loop_leaves_the_stop_to_the_loop(
     assert (home / RUN / "fleet_stop").exists()
     assert fake.calls == []
     assert store.read_manifest(RUN).teardown_status is None
+
+
+def test_cancel_during_submit_never_spawns_the_loop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`lab cancel` landing between manifest creation and the spawn: cancel does not declare the
+    run over under a live submit; the submit sees the stop, never starts the loop, and only then
+    does the run end cancelled — nothing rented."""
+    repo = make_repo(tmp_path, {"x.py": "print('hi')\n"})
+    home = repo / "runs"
+    store = JobStore(home)
+    m = make_manifest(RUN, "python x.py").model_copy(
+        update={
+            "backend": BackendInfo(provisioner="fleet"),
+            "code": CodeRef(git_commit=current_commit(repo), git_dirty=False),
+        }
+    )
+    store.create(m)
+    monkeypatch.setattr(
+        fleet_backend, "_r2_store",
+        lambda: R2Store("https://r2.fake.test", "bkt", client=FakeS3()),
+    )
+    monkeypatch.setattr(
+        fleet_backend, "_spawn_loop", lambda *a, **k: pytest.fail("spawned after a cancel")
+    )
+    seen: list[JobState] = []
+    real_ship = FleetBackend._ship
+
+    def ship_then_cancel(self: FleetBackend, *args: Any) -> None:
+        real_ship(self, *args)
+        seen.append(FleetBackend(home=home, repo=repo).cancel(RUN))  # from another shell
+        seen.append(store.read_manifest(RUN).status)
+
+    monkeypatch.setattr(FleetBackend, "_ship", ship_then_cancel)
+    assert FleetBackend(home=home, repo=repo).submit(m, _spec(project=repo.name)) == RUN
+
+    assert seen == [JobState.queued, JobState.queued]
+    after = store.read_manifest(RUN)
+    assert after.status is JobState.cancelled
+    assert after.end_reason is not None and after.end_reason.startswith("cancelled by user")
+    assert after.teardown_status == "succeeded"  # the loop never started: nothing was rented
+    assert after.fleet is None or after.fleet.loop_pid is None
+
+
+def test_a_run_with_its_spec_but_no_recorded_loop_is_protected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A submit killed between the spawn and the pid record may have left a loop running
+    unrecorded: past the start grace, a poll still never destroys its rentals and reconcile
+    protects them (a loop that never started has none, so this costs $0). A user's cancel is
+    what ends it — and destroys the run's own rentals, since that is what was asked."""
+    home = tmp_path / "runs"
+    store = _fleet_run(home, alive=False)  # started 30 min ago: past the grace
+    store.update_manifest(RUN, fleet=FleetRuntime(tasks_total=2))
+    store.runtime_path(RUN).write_text(
+        json.dumps({"cluster": sp.cluster_name_for(RUN, project=PROJECT)})
+    )
+    fake = _account()
+    _use_vast(monkeypatch, fake)
+
+    assert _backend(home).status(RUN) is JobState.running
+    assert fleet_backend.finalize_due(store, store.read_manifest(RUN)) is False  # reconcile too
+    assert fake.calls == []
+
+    assert _backend(home).cancel(RUN) is JobState.cancelled
+    m = store.read_manifest(RUN)
+    assert m.teardown_status == "succeeded"
+    assert sorted(_destroyed(fake)) == [9001, 9002]
+    assert sorted(i["id"] for i in fake.instances) == [7001, 7002]
+
+
+def _submittable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, JobStore, Any]:
+    repo = make_repo(tmp_path, {"x.py": "print('hi')\n"})
+    home = repo / "runs"
+    store = JobStore(home)
+    m = make_manifest(RUN, "python x.py").model_copy(
+        update={
+            "backend": BackendInfo(provisioner="fleet"),
+            "code": CodeRef(git_commit=current_commit(repo), git_dirty=False),
+        }
+    )
+    store.create(m)
+    monkeypatch.setattr(
+        fleet_backend, "_r2_store",
+        lambda: R2Store("https://r2.fake.test", "bkt", client=FakeS3()),
+    )
+    return repo, store, m
+
+
+def test_submit_records_the_loop_even_if_one_record_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, store, m = _submittable(tmp_path, monkeypatch)
+    monkeypatch.setattr(fleet_backend, "_spawn_loop", lambda *a, **k: os.getpid())
+    backend = FleetBackend(home=store.home, repo=repo)
+
+    def disk_full(*a: Any, **k: Any) -> None:
+        raise OSError("No space left on device")
+
+    monkeypatch.setattr(backend.store, "write_runtime", disk_full)
+    assert backend.submit(m, _spec(project=repo.name)) == RUN  # the loop is running: no raise
+
+    after = store.read_manifest(RUN)
+    assert after.fleet is not None and after.fleet.loop_pid == os.getpid()
+    assert fleet_backend.fleet_loop_alive(store, after) is True
+
+
+def test_submit_merges_into_the_loops_first_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The loop may record its first figures before submit records its pid; submit merges
+    `loop_pid`/`tasks_total` into the manifest as read under its lock, never over it."""
+    repo, store, m = _submittable(tmp_path, monkeypatch)
+
+    def spawn(argv: list[str], *, cwd: Path, env: dict[str, str], log_path: Path) -> int:
+        store.update_manifest(
+            RUN, status=JobState.running, fleet=FleetRuntime(spent_usd=0.25, machines_live=1)
+        )
+        return os.getpid()
+
+    monkeypatch.setattr(fleet_backend, "_spawn_loop", spawn)
+    FleetBackend(home=store.home, repo=repo).submit(m, _spec(project=repo.name))
+
+    after = store.read_manifest(RUN)
+    assert after.status is JobState.running
+    assert after.fleet is not None
+    assert (after.fleet.spent_usd, after.fleet.machines_live) == (0.25, 1)
+    assert (after.fleet.loop_pid, after.fleet.tasks_total) == (os.getpid(), 2)
 
 
 # ------------------------------------------------------------------------------------ reads

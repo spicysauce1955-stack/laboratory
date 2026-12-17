@@ -2996,17 +2996,17 @@ class Lab:
             if j.backend.provisioner == "fleet":
                 # A fleet run's rentals are `<cluster>-mNN`, so protecting its cluster name
                 # protects every one of them (the Vast pass matches the name inside the label).
-                # Protected while its loop lives; once the loop is dead they are this store's
-                # orphans — provably ours, since the run is in this runs/. Not a ghost candidate:
-                # a fleet between rentals legitimately has no machine at all.
-                from lab.backends.fleet import fleet_loop_alive
+                # Protected unless its loop is provably gone — the rule `status` finalises by
+                # (`finalize_due`: a dead recorded pid; never a run with its spec but no recorded
+                # pid, whose loop may be running unrecorded). Once gone, its rentals are this
+                # store's orphans — provably ours, since the run is in this runs/. Not a ghost
+                # candidate: a fleet between rentals legitimately has no machine at all.
+                from lab.backends.fleet import finalize_due
 
-                alive = fleet_loop_alive(self.store, j)
-                age = (now() - (j.started_at or j.created_at)).total_seconds()
-                if alive is False or (alive is None and age > UNSUPERVISED_GRACE_S):
+                if finalize_due(self.store, j):
                     unsupervised.append({"job_id": j.job_id, "cluster": cluster})
                     unsupervised_backend[j.job_id] = "fleet"
-                    continue  # dead loop -> its machines are NOT protected
+                    continue  # loop gone -> its machines are NOT protected
                 aliases = {cluster, f"lab-{j.job_id}"}
                 if recorded := runtime.get("cluster"):
                     aliases.add(str(recorded))
