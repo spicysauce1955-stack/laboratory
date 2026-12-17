@@ -46,7 +46,6 @@ def test_verify_check_accepts_correct_and_rejects_tampered(tmp_path: Path) -> No
     out = run(tmp_path)
     assert verify.check(out) is True
     res = json.loads((out / "result.json").read_text())
-    res["results_hex"] = [h for h in res["results_hex"]]
     res["results_hex"] = [format(int(h, 16) ^ 1, "x") for h in res["results_hex"]]
     (out / "result.json").write_text(json.dumps(res))
     assert verify.check(out) is False
@@ -58,7 +57,8 @@ def test_metrics_lines_have_modmults(tmp_path: Path) -> None:
     rows = [json.loads(line) for line in (out / "metrics.jsonl").read_text().splitlines()]
     assert all({"name", "value", "step"} <= r.keys() for r in rows)
     mm = [r for r in rows if r["name"] == "modmults"]
-    assert mm and mm[-1]["value"] == 400
+    vals = [r["value"] for r in mm]
+    assert vals and vals == sorted(vals) and vals[-1] == 400
     assert any(r["name"] == "modmults_per_s" and r["value"] > 0 for r in rows)
 
 
@@ -67,3 +67,27 @@ def test_task_determined_by_seed(tmp_path: Path) -> None:
     a2 = json.loads((run(tmp_path / "b", 1) / "result.json").read_text())["results_hex"]
     b = json.loads((run(tmp_path, 2) / "result.json").read_text())["results_hex"]
     assert a1 == a2 and a1 != b
+
+
+def run_raw(tmp_path: Path, args: list[str]) -> subprocess.CompletedProcess[bytes]:
+    env = {**os.environ, "LAB_RUN_DIR": str(tmp_path / "bad"), "LAB_SEED": "0"}
+    return subprocess.run(
+        [sys.executable, str(HERE / "modmult.py"), *args], env=env, cwd=HERE, capture_output=True
+    )
+
+
+def test_work_not_multiple_of_batch_refused(tmp_path: Path) -> None:
+    assert run_raw(tmp_path, ["bits=2048", "work=401", "batch=8"]).returncode != 0
+
+
+def test_batch_greater_than_work_refused(tmp_path: Path) -> None:
+    assert run_raw(tmp_path, ["bits=2048", "work=4", "batch=8"]).returncode != 0
+
+
+def test_unknown_backend_refused(tmp_path: Path) -> None:
+    assert run_raw(tmp_path, [*ARGS, "backend=bogus"]).returncode != 0
+
+
+def test_unknown_key_refused_but_config_written(tmp_path: Path) -> None:
+    assert run_raw(tmp_path, [*ARGS, "typo=1"]).returncode != 0
+    assert (tmp_path / "bad" / "effective_config.json").exists()

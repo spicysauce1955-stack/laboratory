@@ -15,6 +15,7 @@ import os
 import random
 import sys
 import time
+from concurrent.futures import FIRST_EXCEPTION, ProcessPoolExecutor, wait
 from pathlib import Path
 from typing import Any
 
@@ -34,8 +35,6 @@ def parse_args(argv: list[str]) -> dict[str, str]:
         if "=" not in tok or tok.startswith("-"):
             continue
         k, _, v = tok.partition("=")
-        if k not in DEFAULTS:
-            raise SystemExit(f"unknown config key: {k}")
         out[k] = v
     return out
 
@@ -67,24 +66,28 @@ def run_chains_cpu(
     nproc = min(cpu_cores(), len(starts))
     parts = [starts[i::nproc] for i in range(nproc)]
     ctx = mp.get_context("spawn")
+    total = 0
+    last = time.monotonic()
     with ctx.Manager() as mgr:
         q = mgr.Queue()
-        with ctx.Pool(nproc) as pool:
-            res = pool.map_async(_worker, [(m, a, p, x, q) for p in parts])
-            total = 0
-            last = time.monotonic()
-            while not res.ready():
-                res.wait(0.5)
+        with ProcessPoolExecutor(nproc, mp_context=ctx) as pool:
+            futs = [pool.submit(_worker, (m, a, p, x, q)) for p in parts]
+            while True:
+                done, pending = wait(futs, timeout=0.5, return_when=FIRST_EXCEPTION)
                 while not q.empty():
                     total += q.get()
                     on_progress(total, force=False)
+                for f in done:
+                    f.result()  # a dead/raising worker raises here: fail fast, no spinning
+                if not pending:
+                    break
                 if time.monotonic() - last >= REPORT_EVERY_S:
                     on_progress(total, force=True)
                     last = time.monotonic()
-            out = res.get()
-            while not q.empty():
-                total += q.get()
-            on_progress(total, force=True)
+            out = [f.result() for f in futs]
+        while not q.empty():
+            total += q.get()
+        on_progress(total, force=True)
     results = [0] * len(starts)
     for i, chunk in enumerate(out):
         results[i::nproc] = chunk
@@ -114,6 +117,13 @@ def main(argv: list[str]) -> int:
     cfg = parse_args(argv)
     run_dir = Path(os.environ.get("LAB_RUN_DIR", "runs/local-dev"))
     run_dir.mkdir(parents=True, exist_ok=True)
+    consumed = {k: cfg[k] for k in argv_keys(argv) if k in DEFAULTS}
+    (run_dir / "effective_config.json").write_text(
+        json.dumps(consumed, indent=2, sort_keys=True)
+    )
+    unknown = [k for k in argv_keys(argv) if k not in DEFAULTS]
+    if unknown:
+        raise SystemExit(f"unknown config key(s): {', '.join(unknown)}")
     seed = int(os.environ.get("LAB_SEED", "0"))
     work, batch, bits = int(cfg["work"]), int(cfg["batch"]), int(cfg["bits"])
     mseed, backend = int(cfg["modulus_seed"]), cfg["backend"]
@@ -122,9 +132,6 @@ def main(argv: list[str]) -> int:
     if batch < 1 or work < batch or work % batch:
         raise SystemExit("work must be a positive multiple of batch")
     x = work // batch
-    (run_dir / "effective_config.json").write_text(
-        json.dumps({k: cfg[k] for k in argv_keys(argv)}, indent=2, sort_keys=True)
-    )
 
     m, a = derive_modulus_and_multiplier(mseed, bits)
     starts = derive_chain_starts(seed, batch, m)
