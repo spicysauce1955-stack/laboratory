@@ -63,8 +63,12 @@ class FakeVast:
         return list(self.instances) if r is None else r  # type: ignore[no-any-return]
 
     def show_instances_v1(self, params: dict[str, Any]) -> dict[str, Any]:
-        self._rec("show_instances_v1", params=params)
-        start = int(params.get("next_token") or 0)
+        r = self._rec("show_instances_v1", params=params)
+        if r is not None:
+            return r  # type: ignore[no-any-return]
+        # Vast's v1 listing pages with ``after_token`` (vastai-sdk's own CLI sends it); like the
+        # real API, any other parameter name is ignored and page one comes back again.
+        start = int(params.get("after_token") or 0)
         chunk = self.instances[start : start + self.page_size]
         end = start + self.page_size
         return {"instances": chunk, "next_token": str(end) if end < len(self.instances) else None}

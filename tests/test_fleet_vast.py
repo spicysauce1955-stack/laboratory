@@ -202,3 +202,123 @@ def test_label_with_trailing_newline_is_not_ours() -> None:
     got = _fleet(FakeVast(instances=insts)).instances_for_run(RUN, PROJ)
     assert [g["id"] for g in got] == [2]
     assert run_label_re(RUN, PROJ).match(good + "\n") is None
+
+
+# -- R24: the listing fails closed ---------------------------------------------------------------
+
+
+class _Pages(FakeVast):
+    """A v1 listing whose pages come from ``pager(after_token) -> page``."""
+
+    def __init__(self, pager: Any) -> None:
+        super().__init__()
+        self.pager = pager
+
+    def show_instances_v1(self, params: dict[str, Any]) -> Any:
+        self._rec("show_instances_v1", params=params)
+        return self.pager(params.get("after_token"))
+
+
+def test_listing_fails_closed_on_partial_pagination() -> None:
+    from lab.fleet.vast import VastListingError
+
+    ours = {"id": 1, "label": f"lab-laboratory-{RUN}-m01"}
+
+    # a token that never ends: refused at the page cap, never the pages read so far
+    endless = _Pages(lambda tok: {"instances": [ours], "next_token": str(int(tok or 0) + 1)})
+    with pytest.raises(VastListingError):
+        _fleet(endless).instances_for_run(RUN, PROJ)
+
+    # a repeated token (e.g. a page parameter the API ignores) would re-read page one forever
+    loop = _Pages(lambda tok: {"instances": [ours], "next_token": "same"})
+    with pytest.raises(VastListingError):
+        _fleet(loop).instances_for_run(RUN, PROJ)
+
+    # pages that are not lists of rows
+    for bad in (None, "oops", 42, {"instances": None}, {"instances": "x"}, {"next_token": None},
+                {"instances": [ours, "not-a-row"]}):
+        with pytest.raises(VastListingError):
+            _fleet(_Pages(lambda tok, b=bad: b)).instances_for_run(RUN, PROJ)
+
+    # the legacy listing too
+    legacy = FakeVastLegacy()
+    legacy.show_instances = lambda: None  # type: ignore[method-assign]
+    with pytest.raises(VastListingError):
+        _fleet(legacy).instances_for_run(RUN, PROJ)
+
+    # a whole listing over several pages still reads
+    insts = [{"id": i, "label": f"lab-laboratory-{RUN}-m{i:02d}"} for i in range(1, 8)]
+    whole = FakeVast(instances=insts, page_size=3)
+    assert [r["id"] for r in _fleet(whole).instances_for_run(RUN, PROJ)] == list(range(1, 8))
+
+
+def test_listing_pages_with_the_api_after_token() -> None:
+    insts = [{"id": i, "label": f"lab-laboratory-{RUN}-m{i:02d}"} for i in range(1, 6)]
+    fake = FakeVast(instances=insts, page_size=2)
+    _fleet(fake).instances_for_run(RUN, PROJ)
+    sent = [kw["params"] for name, kw in fake.calls if name == "show_instances_v1"]
+    assert [p.get("after_token") for p in sent] == [None, "2", "4"]
+    assert all("next_token" not in p for p in sent)
+
+
+# -- R21(b): bandwidth is never billed by surprise -------------------------------------------------
+
+
+def test_search_filters_bandwidth_cost() -> None:
+    fake = FakeVast(offers=[
+        _o(1, inet_up_cost=0.005),
+        _o(2, inet_up_cost=0.05),
+        _o(3, inet_down_cost=0.05),
+        _o(4, inet_up_cost=0.02, inet_down_cost=0.02),
+        _o(5, inet_up_cost=None),
+    ])
+    f = _fleet(fake)
+    got = f.search(gpu_names=None, disk_gb=30)
+    assert sorted(o.offer_id for o in got) == [1, 4, 5]
+    q = fake.calls[-1][1]["query"]
+    assert "inet_up_cost<=0.02" in q and "inet_down_cost<=0.02" in q
+    loose = f.search(gpu_names=None, disk_gb=30, max_inet_up_cost_per_gb=0.1,
+                     max_inet_down_cost_per_gb=0.1)
+    assert sorted(o.offer_id for o in loose) == [1, 2, 3, 4, 5]
+    strict = f.search(gpu_names=None, disk_gb=30, max_inet_up_cost_per_gb=0.001)
+    assert [o.offer_id for o in strict] == [5]  # unknown cost is the feed's to filter
+    assert got[0].inet_up_cost_per_gb == pytest.approx(0.005)
+
+
+# -- rent outcomes: a definite refusal vs an unknown outcome ---------------------------------------
+
+
+@pytest.mark.parametrize("reply,refused", [
+    ({"success": False, "error": "invalid_args", "msg": "no_such_ask"}, True),
+    (FakeVastError("400 Client Error: Bad Request", 400), True),
+    (FakeVastError("429 Too Many Requests", 429), True),
+    (FakeVastError("Read timed out."), False),
+    (FakeVastError("502 Bad Gateway", 502), False),
+    (TimeoutError("Vast create_instance did not answer within 60s"), False),
+    ("not a dict", False),
+    ({"success": True}, False),
+    ({"success": True, "new_contract": "x"}, False),
+])
+def test_rent_tells_a_refusal_from_an_unknown_outcome(reply: Any, refused: bool) -> None:
+    fake = FakeVast()
+    if isinstance(reply, BaseException):
+        fake.raise_on["create_instance"] = reply
+    else:
+        fake.return_on["create_instance"] = reply
+    offer = Offer.from_vast(_o(7))
+    assert offer is not None
+    r = _fleet(fake).rent(offer, label="l", image="i", disk_gb=30, onstart="", env={})
+    assert r.instance_id is None and r.error
+    assert r.refused is refused
+
+
+def test_vast_gpu_name_spelling() -> None:
+    from lab.fleet.vast import vast_gpu_name
+
+    assert vast_gpu_name("RTX_4090") == "RTX 4090"
+    assert vast_gpu_name("RTX_4090:1") == "RTX 4090"
+    assert vast_gpu_name("RTX4090") == "RTX 4090"
+    assert vast_gpu_name("rtx3090") == "rtx 3090"
+    assert vast_gpu_name("A100_SXM4") == "A100 SXM4"
+    assert vast_gpu_name("H100 SXM") == "H100 SXM"
+    assert vast_gpu_name("L40S") == "L40S"
