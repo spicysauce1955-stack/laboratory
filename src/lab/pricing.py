@@ -158,6 +158,9 @@ def failed_launch_reason(m: JobManifest) -> str | None:
         return None
     if is_unbilled(m):
         return None
+    if m.backend.provisioner == "fleet":
+        # Many rentals, no single launch to have failed: its loop records why it stopped.
+        return None
     cost = m.cost
     # `enforce_price_cap` fires exactly on this pair (strict + a definitive over-cap verdict) and
     # returns straight to teardown, so the pair on a terminal non-succeeded job *is* the destroy.
@@ -264,6 +267,9 @@ def realized_spend(manifests: Iterable[JobManifest], *, at: datetime) -> dict[st
     * a job that started and has no readable rate is **unknown**: named in ``unknown_cost_jobs``
       and left out of the total entirely, never silently added as zero.
 
+    A **Vast fleet run** (``manifest.fleet`` set) is counted at ``fleet.spent_usd``, which its
+    loop keeps current from each machine's billed rate; live, it is also in ``running_usd``.
+
     Returns ``{realized_usd, jobs_counted, running_usd, running_jobs, unknown_cost_jobs,
     unsupervised_suspect_jobs, scope}``. ``running_usd`` is the still-accruing part of
     ``realized_usd``, not a separate sum.
@@ -276,6 +282,16 @@ def realized_spend(manifests: Iterable[JobManifest], *, at: datetime) -> dict[st
     suspects: list[str] = []
 
     for m in manifests:
+        if m.fleet is not None:
+            # A Vast fleet run: its loop keeps `fleet.spent_usd` (billed $/h x rented time, summed
+            # over every machine it rented) current, and it is the run's one money figure — a
+            # fleet run has no single-machine CostInfo, which is not "unknown" here.
+            total += m.fleet.spent_usd
+            counted += 1
+            if m.status not in _TERMINAL_STATES:
+                running += m.fleet.spent_usd
+                running_jobs.append(m.job_id)
+            continue
         cost = m.cost
         if cost is not None and cost.actual_usd is not None:
             total += cost.actual_usd

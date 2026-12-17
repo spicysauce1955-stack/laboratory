@@ -31,6 +31,7 @@ from lab._util import (
     wrap_with_extras,
 )
 from lab.core import (
+    ConfirmationRefused,
     Lab,
     LabError,
     default_lab,
@@ -616,9 +617,59 @@ def sweep(
         help="openshift: fail the job if it has not finished by then — a duration from submit "
         "(7d, +36h) or an ISO time (default 7d)",
     ),
+    embarrassingly_parallel: bool = typer.Option(
+        False, "--embarrassingly-parallel",
+        help="run every (grid cell, seed) as an independent task of ONE fleet run on Vast "
+        "machines the lab rents directly, under a hard --budget (one run id; --timeout is per "
+        "task, --disk-size per machine)",
+    ),
+    optimize: bool = typer.Option(
+        False, "--optimize",
+        help="with --embarrassingly-parallel: rent/release machines live to finish soonest "
+        "within --budget (default: a fixed fleet of --machines x one --accelerators model)",
+    ),
+    budget: float | None = typer.Option(
+        None, "--budget",
+        help="with --embarrassingly-parallel (required): hard cap in USD; at the cap every "
+        "machine stops and unfinished tasks are reported",
+    ),
+    machines: int | None = typer.Option(
+        None, "--machines", help="fleet size of a fixed fleet (required without --optimize)"
+    ),
+    max_machines: int = typer.Option(
+        20, "--max-machines", help="most machines a fleet run rents at once (--optimize)"
+    ),
+    work_key: str | None = typer.Option(
+        None, "--work-key",
+        help="grid key whose value is a task's work in cycles (default: every task is 1 cycle)",
+    ),
+    cycles_metric: str | None = typer.Option(
+        None, "--cycles-metric",
+        help="metric the entrypoint logs as cycles done, for live per-machine rates",
+    ),
+    image: str | None = typer.Option(
+        None, "--image",
+        help="container image of fleet machines (default vastai/base-image:cuda-12.8.1-auto)",
+    ),
+    uv_project: str = typer.Option(
+        ".", "--uv-project", help="uv project (relative to the repo) each fleet task runs in"
+    ),
+    verifier: str | None = typer.Option(
+        None, "--verifier",
+        help="path/to/file.py:func(result_dir) -> bool, run on this machine for every result",
+    ),
+    yes: bool = typer.Option(
+        False, "--yes", "-y",
+        help="accept the fleet run's --budget without a prompt (required with no terminal; "
+        "without it there exits 4)",
+    ),
 ) -> None:
     """Submit a parameter-grid sweep: one job per point under a sweep_id (FR-A5). A seeds-only
-    sweep (no --grid) is one cell sharded over --seeds."""
+    sweep (no --grid) is one cell sharded over --seeds.
+
+    With --embarrassingly-parallel the whole grid x seeds is instead ONE fleet run on directly
+    rented Vast machines, bounded by --budget: it prints the budget to stderr and asks (exit 4
+    with no terminal and no --yes), then prints {sweep_id, count: 1, job_ids: [run_id]}."""
     resources = ResourceRequest(
         cpus=cpus, memory=memory, gpus=gpus, disk_size=disk_size, accelerators=accelerators,
         cloud=cloud, region=region, zone=zone, max_hourly_usd=price_cap,
@@ -654,7 +705,24 @@ def sweep(
             seed_column=seed_column,
             row_key=row_key,
             allow_unknown_config=allow_unknown_config,
+            embarrassingly_parallel=embarrassingly_parallel,
+            optimize=optimize,
+            budget_usd=budget,
+            machines=machines,
+            max_machines=max_machines,
+            work_key=work_key,
+            cycles_metric=cycles_metric,
+            image=image,
+            uv_project=uv_project,
+            verifier=verifier,
+            yes=yes,
         )
+    except ConfirmationRefused as e:
+        # Nothing was created. Exit 4 (reconcile --apply's contract for the same refusal), so a
+        # script can tell "needs --yes" from a real error.
+        typer.echo(str(e), err=True)
+        _emit({"aborted": True, "error": str(e)})
+        _fail(ConfirmationRefused.exit_code, e)
     except LabError as e:
         # A sweep refused partway also names the sweep_id + ids it already launched.
         _emit({"error": str(e), **getattr(e, "details", {})})
@@ -1595,7 +1663,7 @@ def reconcile(
 @app.command()
 def doctor(
     cloud: str | None = typer.Option(
-        None, "--cloud", help="vast | do | gcp | openshift | local (default vast; local has nothing to check)"
+        None, "--cloud", help="vast | do | gcp | openshift | fleet | local (default vast; local has nothing to check; fleet = sweep --embarrassingly-parallel)"
     ),
     accelerators: str | None = typer.Option(
         None, "--gpu", "--accelerators", help="check quota for this accelerator, e.g. T4:1"

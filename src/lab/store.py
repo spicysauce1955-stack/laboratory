@@ -16,7 +16,7 @@ import os
 import shlex
 import shutil
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -167,10 +167,19 @@ class JobStore:
             os.close(fd)  # closing the descriptor releases the lock
 
     def update_manifest(
-        self, job_id: str, *, only_if_active: bool = False, **fields: Any
+        self,
+        job_id: str,
+        *,
+        only_if_active: bool = False,
+        fields_from: Callable[[JobManifest], dict[str, Any]] | None = None,
+        **fields: Any,
     ) -> JobManifest:
         """Read-modify-write the manifest's mutable fields (used by runner/backend), under the
         job's manifest lock (see ``_manifest_lock``).
+
+        ``fields_from`` computes more fields from the manifest *as read under the lock* — for a
+        write that merges into a nested object (``fleet``) another process also writes, where
+        a copy taken before the lock would put back what that process just wrote.
 
         Two invariants hold under that lock, whoever the caller is:
 
@@ -195,9 +204,11 @@ class JobStore:
         """
         with self._manifest_lock(job_id):
             current = self.read_manifest(job_id)
+            if current.status in _TERMINAL_STATES and only_if_active:
+                return current
+            if fields_from is not None:
+                fields = {**fields, **fields_from(current)}
             if current.status in _TERMINAL_STATES:
-                if only_if_active:
-                    return current
                 status = fields.get("status")
                 if status is not None and JobState(status) not in _TERMINAL_STATES:
                     from lab import events
