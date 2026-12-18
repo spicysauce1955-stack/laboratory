@@ -42,6 +42,8 @@ from lab.fleet.model import (
     FleetSpec,
     FleetState,
     FleetTask,
+    MachinePhase,
+    MachineRecord,
     TaskRecord,
     TaskState,
 )
@@ -252,6 +254,91 @@ def test_status_finalizes_dead_loop(tmp_path: Path, monkeypatch: pytest.MonkeyPa
     assert sorted(i["id"] for i in fake.instances) == [7001, 7002]  # never touched
 
 
+def _dead_loop_state(home: Path, machines: list[tuple[str, int | None, float]],
+                     wall: float) -> None:
+    """The dead loop's last saved ``fleet_state.json``: ``(key, instance id, rented s before
+    wall)`` each, all open (the loop died before it ended them)."""
+    from datetime import datetime, timezone
+
+    spec = _spec()
+    st = FleetState(spec_digest=spec.digest(), machines={
+        key: MachineRecord(
+            key=key, instance_id=iid, offer_id=100 + i, vast_machine_id=900 + i,
+            gpu_name="RTX 4090", offer_dph=0.3, slice_usd=0.5,
+            rented_at=datetime.fromtimestamp(wall - age, timezone.utc),
+            deadline_at=datetime.fromtimestamp(wall - age + 1800, timezone.utc),
+            phase=MachinePhase.requested if iid is None else MachinePhase.running)
+        for i, (key, iid, age) in enumerate(machines)
+    })
+    (home / RUN / "fleet_state.json").write_text(st.model_dump_json())
+
+
+def test_dead_loop_cleanup_never_confirms_on_an_empty_listing_a_new_rental_may_be_missing_from(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Final review I-B: a loop that died seconds after a create whose outcome is unknown left
+    a ``requested`` machine in its state, and the first listing does not show it yet. One empty
+    listing finished the run ``succeeded`` -- ``lab wait`` exit 0 while a box bills to its
+    dead-man. The loop's own rule now holds here too: an empty listing is no evidence for a
+    rental less than ``NEW_RENTAL_GRACE_S`` old, and a create whose outcome is unknown needs a
+    second empty listing in a later round (at least the 30 s spacing later)."""
+    from lab.fleet.decide import NEW_RENTAL_GRACE_S
+
+    home = tmp_path / "runs"
+    store = _fleet_run(home, alive=False)
+    fake = FakeVast(instances=[{"id": 7001, "label": FOREIGN}])  # none of this run's listed
+    _use_vast(monkeypatch, fake)
+    t = [time.time()]
+    backend = FleetBackend(home=home, repo=home.parent, sleep=lambda s: None,
+                           wall=lambda: t[0])
+    _dead_loop_state(home, [("m01", 9001, 1800.0), ("m02", None, 5.0)], t[0])
+
+    assert backend.status(RUN) is JobState.running  # round 1: 5 s old, outcome unknown
+    m = store.read_manifest(RUN)
+    assert m.teardown_status is None and m.status is JobState.running
+    t[0] += 31.0
+    assert backend.status(RUN) is JobState.running  # round 2: an empty read, but 36 s old
+    t[0] += 31.0
+    assert 5.0 + 62.0 >= NEW_RENTAL_GRACE_S
+    assert backend.status(RUN) is JobState.failed  # round 3: past its grace, read empty twice
+    m = store.read_manifest(RUN)
+    assert m.teardown_status == "succeeded" and m.end_reason == "fleet loop died"
+    assert _destroyed(fake) == []
+
+
+def test_dead_loop_cleanup_needs_a_second_empty_listing_for_an_unknown_create(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Final review I-B: an unknown-outcome create past its grace still needs a second empty
+    listing, a round later; an unreadable state (it may hold a recent rental) needs a second
+    empty listing a grace later; and with no recent rental and no unknown create one empty
+    listing confirms, as before."""
+    from lab.fleet.decide import NEW_RENTAL_GRACE_S
+
+    for case in ("unknown create", "unreadable state", "settled"):
+        home = tmp_path / case.replace(" ", "_") / "runs"
+        store = _fleet_run(home, alive=False)
+        fake = FakeVast(instances=[])
+        _use_vast(monkeypatch, fake)
+        t = [time.time()]
+        backend = FleetBackend(home=home, repo=home.parent, sleep=lambda s: None,
+                               wall=lambda: t[0])
+        if case == "unreadable state":
+            (home / RUN / "fleet_state.json").write_text("{not json")
+        else:
+            _dead_loop_state(home, [("m01", 9001, 1800.0)]
+                             + ([("m02", None, 600.0)] if case == "unknown create" else []), t[0])
+        if case != "settled":
+            assert backend.status(RUN) is JobState.running, case
+            assert store.read_manifest(RUN).teardown_status is None, case
+            t[0] += 31.0
+        if case == "unreadable state":
+            assert backend.status(RUN) is JobState.running, case  # 31 s: inside a grace
+            t[0] += NEW_RENTAL_GRACE_S
+        assert backend.status(RUN) is JobState.failed, case
+        assert store.read_manifest(RUN).teardown_status == "succeeded", case
+
+
 def test_status_leaves_a_live_loop_alone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     home = tmp_path / "runs"
     store = _fleet_run(home, alive=True)
@@ -328,6 +415,32 @@ def _use_raw_vast(monkeypatch: pytest.MonkeyPatch, fake: FakeVast, bound_s: floa
     monkeypatch.setattr(fleet_backend, "_vast_client", lambda: fake)
     monkeypatch.setattr(fleet_backend, "_VAST_CALL_BOUND_S", bound_s)
     monkeypatch.setattr(fleet_backend, "_VAST_MIN_INTERVAL_S", 0.0)
+
+
+def test_cleanup_rounds_share_one_vast_politeness_clock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Final review minor 12: each cleanup round builds its own Vast client, and each client
+    spaced only its own calls -- so ``lab wait a b c`` over three dead loops sent the next
+    run's listing right after the last run's re-list. One politeness clock per process now:
+    every call any round makes is at least the interval after the one before."""
+    interval = 0.25
+    times: list[float] = []
+
+    class _Timed(FakeVast):
+        def _rec(self, name: str, **kw: Any) -> Any:
+            times.append(time.monotonic())
+            return super()._rec(name, **kw)
+
+    monkeypatch.setattr(fleet_backend, "_vast_client", lambda: _Timed(instances=[]))
+    monkeypatch.setattr(fleet_backend, "_VAST_MIN_INTERVAL_S", interval)
+    for i in range(3):  # three dead runs, each finalised by its own round (and client)
+        home = tmp_path / f"h{i}" / "runs"
+        _fleet_run(home, alive=False)
+        assert _backend(home).status(RUN) is JobState.failed
+    assert len(times) >= 3, times
+    gaps = [b - a for a, b in zip(times, times[1:])]
+    assert min(gaps) >= interval - 0.02, gaps
 
 
 def test_a_second_concurrent_finalize_returns_at_once(
@@ -643,6 +756,40 @@ def test_cancel_during_submit_never_spawns_the_loop(
     assert after.end_reason is not None and after.end_reason.startswith("cancelled by user")
     assert after.teardown_status == "succeeded"  # the loop never started: nothing was rented
     assert after.fleet is None or after.fleet.loop_pid is None
+
+
+def test_ctrl_c_before_the_spawn_ends_the_run_failed_and_reraises(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Final review minor 11: a Ctrl-C while the code is shipped (before any loop exists) left
+    the run ``queued`` forever -- ``_ship``'s guard caught ``Exception`` only. It ends the run
+    ``failed`` with nothing rented (teardown confirmed: no loop, no rental) and re-raises the
+    interrupt, so the shell still sees it."""
+    repo = make_repo(tmp_path, {"x.py": "print('hi')\n"})
+    home = repo / "runs"
+    store = JobStore(home)
+    m = make_manifest(RUN, "python x.py").model_copy(
+        update={
+            "backend": BackendInfo(provisioner="fleet"),
+            "code": CodeRef(git_commit=current_commit(repo), git_dirty=False),
+        }
+    )
+    store.create(m)
+    monkeypatch.setattr(
+        fleet_backend, "_spawn_loop", lambda *a, **k: pytest.fail("spawned after a Ctrl-C")
+    )
+
+    def interrupted(self: FleetBackend, *args: Any) -> None:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(FleetBackend, "_ship", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        FleetBackend(home=home, repo=repo).submit(m, _spec(project=repo.name))
+    after = store.read_manifest(RUN)
+    assert after.status is JobState.failed
+    assert after.end_reason is not None and "interrupted" in after.end_reason
+    assert "KeyboardInterrupt" in after.end_reason
+    assert after.teardown_status == "succeeded"  # the loop never started: nothing was rented
 
 
 def test_a_run_with_its_spec_but_no_recorded_loop_is_protected(

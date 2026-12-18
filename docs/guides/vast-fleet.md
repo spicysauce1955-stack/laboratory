@@ -80,7 +80,9 @@ uv run --frozen --no-default-groups --project <uv_project> <command> <key=value 
 ```
 
 from the root of the run's code bundle (the committed tree at submit, plus the dirty diff,
-exactly as for other backends). It runs in its own process group with `LAB_RUN_DIR`,
+exactly as for other backends). The bundle is a `git archive` of that commit, so paths marked
+`export-ignore` in `.gitattributes` are not shipped, Git LFS files arrive as their pointers, and
+submodules arrive as empty directories: a task that needs any of them must fetch it itself. It runs in its own process group with `LAB_RUN_DIR`,
 `LAB_RUN_ID`, `LAB_TASK_ID`, `LAB_SEED` and `LAB_ATTEMPT` set; the seed travels as `LAB_SEED`,
 not as an override. The Experiment Contract is unchanged: write outputs to `$LAB_RUN_DIR`, log
 metrics through `log_metric`, and exit non-zero on failure. `--timeout` ends a task with exit 124.
@@ -655,8 +657,10 @@ A loop that refuses to start rents nothing. Its `end_reason` leads with the back
 never-started marker, which the evaluation harness reads as "measured nothing". Refusal causes
 include an unreadable spec, a pid that cannot be recorded, a verifier that cannot be loaded,
 and clients that cannot be built. Another is an onstart script that cannot be built: the loop
-builds the longest one the run can need before its first rent, and refuses one over the plan's
-3,500-character budget (Vast's own limit is 16 KB).
+builds the longest one the run can need before its first rent, and refuses one over its
+12,000-byte budget (Vast's own limit is 16 KB, per its CLI docs). A loop restarted under a newer
+lab refuses the state its earlier loop saved (`fleet_state.json belongs to a different spec`):
+the state is tied to a digest of the spec as the lab that wrote it modelled it.
 
 Every end goes through the same teardown. The loop destroys every rental of the run, then
 re-reads the run's own listing (up to 5 rounds, 30 s apart, re-destroying whatever is still
@@ -675,7 +679,11 @@ so the final `spent_usd` and `machines_live` are right.
 loop ended the run itself. If the loop process **dies**, the next `lab status`/`lab wait`/
 `lab cancel` runs the backend's own anchored destroy round and finalizes `failed` /
 `fleet loop died` with `via` `fleet destroy round (…)`. These markers are distinct on purpose:
-the evaluation harness reads the backend's as "this run measured nothing".
+the evaluation harness reads the backend's as "this run measured nothing". That round keeps the
+loop's rule for an empty listing: it confirms nothing while the dead loop's `fleet_state.json`
+holds a rental under 60 s old (a new instance may not be listed yet), and a create whose outcome
+was unknown, or a state file that cannot be read, needs a second empty listing in a later poll
+(at least 30 s later). Until then the run stays `running`.
 
 **Stopping.** `lab cancel <run_id>` writes `runs/<run_id>/fleet_stop`. The loop honours it on its
 next tick (30 s), and also before its first rent, so a cancel right after submit rents nothing.
@@ -694,7 +702,10 @@ and **deletes its own rental**:
 
 So a laptop that sleeps, loses its network or crashes stops paying within about 10 minutes, at
 the cost of the run. **Keep the laptop awake for the run's duration** (`caffeinate`,
-`systemd-inhibit`).
+`systemd-inhibit`). **Keep its clock right, too:** the heartbeat and the deadline are the
+laptop's times read by the box's clock, so a laptop clock more than about 10 minutes behind the
+boxes' makes every box end itself at its first assignment (its dead-man reads the loop's
+heartbeat as already stale). Check with `timedatectl` (NTP synchronized: yes).
 
 The loop's clock is the wall time at start plus elapsed time (`CLOCK_BOOTTIME` on Linux, so a
 suspend counts). A wall-clock jump (NTP, a manual change) is logged to the decision log and

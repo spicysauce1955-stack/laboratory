@@ -45,7 +45,8 @@ def r2_enabled() -> bool:
 
 
 class ObjectTooLarge(ValueError):
-    """An object larger than the caller allowed (:meth:`R2Store.get_to_file`)."""
+    """An object larger than the caller allowed (:meth:`R2Store.get_to_file`,
+    :meth:`R2Store.get_bytes`)."""
 
 
 class R2Store:
@@ -155,15 +156,34 @@ class R2Store:
             raise
         return body.decode()
 
-    def get_bytes(self, key: str) -> bytes | None:
-        """The object's bytes, or None if the key doesn't exist."""
+    def get_bytes(self, key: str, *, max_bytes: int | None = None) -> bytes | None:
+        """The object's bytes, or None if the key doesn't exist. With ``max_bytes``, an object
+        larger than that raises :class:`ObjectTooLarge`, read no further than the first chunk
+        past it (a host-written object is never trusted to be small)."""
         try:
-            body: bytes = self._s3.get_object(Bucket=self.bucket, Key=key)["Body"].read()
+            if max_bytes is None:
+                body: bytes = self._s3.get_object(Bucket=self.bucket, Key=key)["Body"].read()
+                return body
+            stream = self._s3.get_object(Bucket=self.bucket, Key=key)["Body"]
         except Exception as e:  # noqa: BLE001 — boto raises dynamic ClientError subclasses
             if "NoSuchKey" in str(e) or _error_code(e) in ("NoSuchKey", "404"):
                 return None
             raise
-        return body
+        chunks: list[bytes] = []
+        size = 0
+        try:
+            while True:
+                chunk = stream.read(1 << 16)
+                if not chunk:
+                    return b"".join(chunks)
+                size += len(chunk)
+                if size > max_bytes:
+                    raise ObjectTooLarge(f"{key} is larger than {max_bytes:,} bytes")
+                chunks.append(chunk)
+        finally:
+            close = getattr(stream, "close", None)
+            if callable(close):
+                close()
 
     def get_to_file(self, key: str, dest: Path, *, max_bytes: int | None = None) -> int | None:
         """Stream the object to ``dest`` (never whole in memory): its size, or ``None`` if the

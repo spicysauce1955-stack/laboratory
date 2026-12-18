@@ -19,8 +19,9 @@ and the only writer of the run's progress. Every tick (``spec.tick_s``) it:
    ``fleet_decisions.jsonl`` (locally and in R2) and ``manifest.fleet`` (in optimise mode with
    ``projected_total_usd``). A rent or release records the figures the decision core used
    (``action.numbers``) with the loop's own beside them, its reason first, so the evaluation
-   harness reads both. Only then are offers refreshed (at most every :data:`OFFER_REFRESH_S`),
-   for the next tick, so a search -- in optimise mode up to :data:`OPTIMISE_PRICE_BANDS` price
+   harness reads both. Only then are offers refreshed (at most every :data:`OFFER_REFRESH_S`,
+   a failed search included: offers read as unreadable until the next is due), for the next
+   tick, so a search -- in optimise mode up to :data:`OPTIMISE_PRICE_BANDS` price
    bands, 2 s apart, capped at :data:`OFFER_SEARCH_MAX_S` -- never stands between the tick's
    ``now`` and its destroys, nor between what workers were told and the saved state; only a
    tick with no live machine, which has nothing to delay, searches first (in step 3).
@@ -147,6 +148,7 @@ from lab.fleet.decide import (
 from lab.fleet.model import (
     Assignment,
     Decision,
+    FileDigest,
     FleetMode,
     FleetRuntime,
     FleetSpec,
@@ -372,11 +374,15 @@ def _load_verifier(repo: Path, ref: str) -> Callable[[Path], Any]:
     return fn  # type: ignore[no-any-return]
 
 
-def _extract_listed(tar_path: Path, dest: Path, names: set[str]) -> None:
-    """Extract only the regular files the result record lists (the data filter refuses
-    anything that would land outside ``dest``)."""
+def _extract_listed(tar_path: Path, dest: Path, files: Mapping[str, FileDigest]) -> None:
+    """Extract only the regular files the result record lists, each only when its size is the
+    record's: the download is capped (:func:`_tar_cap`), but gzip is not, and a member listed
+    at a few bytes could otherwise unpack to gigabytes here. A member left out fails the hash
+    check (:func:`_files_match`) as a wrong result. The data filter refuses anything that
+    would land outside ``dest``."""
     with tarfile.open(tar_path) as t:
-        members = [m for m in t.getmembers() if m.isfile() and m.name in names]
+        members = [m for m in t.getmembers()
+                   if m.isfile() and m.name in files and m.size == files[m.name].bytes]
         t.extractall(dest, members=members, filter="data")
 
 
@@ -514,6 +520,10 @@ class FleetLoop:
         self._drift_reported = 0.0
         self._offers: list[Offer] | None = None
         self._offers_at: float | None = None
+        # when the last offer search failed: none is tried again for OFFER_REFRESH_S after it
+        # (offers read as unreadable meanwhile), so Vast is searched at most that often even
+        # while it is down
+        self._search_failed_at: float | None = None
         self._offers_empty_noted = False
         # was the last scheduled tick's listing readable? A hand-off tick decides on the offer
         # cache only then (:meth:`_handoff_offers`)
@@ -1372,7 +1382,7 @@ class FleetLoop:
             return drop(_Outcome(False, cause="its record has no archive"))
         files = staging / "files"
         try:
-            _extract_listed(tar_path, files, set(r.files))
+            _extract_listed(tar_path, files, r.files)
         except OSError as e:
             return drop(_Outcome(None, cause=f"extracting it failed here: {_err(e)}"))
         except Exception as e:  # noqa: BLE001 — a corrupt or hostile archive is a wrong result
@@ -1481,8 +1491,15 @@ class FleetLoop:
 
     def _current_offers(self, now: datetime) -> list[Offer] | None:
         """The cached offers, refreshed at most every :data:`OFFER_REFRESH_S` while there is
-        pending work; ``None`` when a refresh failed (nothing is rented then)."""
+        pending work; ``None`` when a refresh failed (nothing is rented then) -- and for
+        :data:`OFFER_REFRESH_S` after it, with no new search: a failed search counts against
+        the refresh interval like any other (final review: it was retried every tick while
+        Vast was down). The cache stays dropped meanwhile, so a hand-off tick decides with no
+        offers either (:meth:`_handoff_offers`)."""
         pending = any(t.state is TaskState.pending for t in self.state.tasks.values())
+        failed = self._search_failed_at
+        if pending and failed is not None and self.clock() - failed < OFFER_REFRESH_S:
+            return None
         stale = self._offers_at is None or self.clock() - self._offers_at >= OFFER_REFRESH_S
         if pending and stale:
             try:
@@ -1500,8 +1517,10 @@ class FleetLoop:
                 _log(f"offer search failed: {_err(e)}")
                 self._unserved_cause = f"the offer search failed ({_err(e)})"
                 self._offers, self._offers_at = None, None
+                self._search_failed_at = self.clock()
                 return None
             self._offers_at = self.clock()
+            self._search_failed_at = None
             if not self._offers:
                 self._unserved_cause = (
                     "the offer search matched nothing for "

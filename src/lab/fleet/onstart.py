@@ -27,8 +27,12 @@ import math
 import os
 import shlex
 
-#: The plan's budget for the script (Vast's own limit is 16 KB).
-MAX_ONSTART_CHARS = 3500
+#: The budget for the script. Vast's own limit is 16 KB: "``--onstart-cmd`` is limited to
+#: 16KB" (https://docs.vast.ai/cli/commands, ``vastai create instance``; vastai-sdk 1.0.13 itself
+#: states no limit), so 12,000 leaves a quarter of it spare. The plan's 3,500 left 258
+#: characters at the first live run -- the three pre-signed URLs are most of the script and grow
+#: with the R2 endpoint and bucket name (final review). Counted in bytes, as Vast's is.
+MAX_ONSTART_CHARS = 12000
 WORKER_PATH = "/root/lab-fleet-worker.py"
 LOG_PATH = "/var/log/lab-worker.log"
 
@@ -108,7 +112,7 @@ def build_onstart(
     worker_path: str = WORKER_PATH,
     log_path: str = LOG_PATH,
 ) -> str:
-    """A POSIX ``sh`` onstart (≤ 3,500 chars): a ``nohup``ed supervisor fetches ``worker_url``,
+    """A POSIX ``sh`` onstart (≤ :data:`MAX_ONSTART_CHARS`): a ``nohup``ed supervisor fetches ``worker_url``,
     runs ``python3 worker.py <args>`` with a restart-on-crash loop, and ends the rental itself
     once ``deadline_epoch`` has passed with no worker running. The deadline defaults to the
     ``--deadline-epoch`` in ``args``; without one there is no last resort, so it is refused."""
@@ -126,8 +130,7 @@ def build_onstart(
         deadline=int(deadline_epoch),
         args=" ".join(shlex.quote(a) for a in args),
     )
-    if len(script) > MAX_ONSTART_CHARS:
-        raise ValueError(
-            f"onstart is {len(script)} chars, over the {MAX_ONSTART_CHARS:,} budget"
-        )
+    size = len(script.encode())
+    if size > MAX_ONSTART_CHARS:
+        raise ValueError(f"onstart is {size:,} bytes, over the {MAX_ONSTART_CHARS:,} budget")
     return script

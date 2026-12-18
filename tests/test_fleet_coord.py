@@ -41,6 +41,53 @@ def test_read_status_malformed_is_none():
     assert fs.read_status("m01") == st
 
 
+def test_host_written_records_that_are_not_utf8_or_too_large_are_malformed(monkeypatch):
+    """Final review minor 9: a status or result a box wrote that is not UTF-8 raised out of the
+    read (a decode error, read as a failed store read), and one of any size was read whole into
+    memory. Both are malformed now: ``None`` plus a note; and only up to
+    ``HOST_JSON_MAX_BYTES`` is ever read."""
+    import lab.fleet.coord as coord_mod
+
+    notes: list[tuple[str, dict]] = []
+    monkeypatch.setattr(coord_mod.events, "note", lambda kind, **f: notes.append((kind, f)))
+    fs, fake = make()
+    st = MachineStatus(
+        machine_key="m01", seq_seen=3, phase="idle", task_id=None, attempt=None,
+        cycles_done=None, rate_cps=None, last_log_line=None, heartbeat_at=NOW, error=None,
+    )
+    fake.blobs[fs.status_key("m01")] = b"\xff\xfe" + st.model_dump_json().encode()
+    assert fs.read_status("m01") is None
+    fake.blobs[fs.result_json_key("t1", 1)] = b"\x80not utf-8"
+    assert fs.read_result("t1", 1) is None
+    assert [k for k, _ in notes] == ["fleet_status_malformed", "fleet_result_malformed"]
+    assert notes[0][1]["machine"] == "m01" and notes[1][1]["task"] == "t1"
+    # over the cap: refused without reading it whole (the read stops a chunk past the cap)
+    reads: list[int] = []
+    big = b" " * (4 * coord_mod.HOST_JSON_MAX_BYTES) + st.model_dump_json().encode()
+    fake.blobs[fs.status_key("m01")] = big
+    real_get = fake.get_object
+
+    def get_object(Bucket, Key):
+        out = real_get(Bucket=Bucket, Key=Key)
+        body = out["Body"]
+
+        def read(n=-1):
+            data = body.__class__.read(body, n)
+            reads.append(len(data))
+            return data
+
+        out["Body"] = type("B", (), {"read": staticmethod(read)})()
+        return out
+
+    monkeypatch.setattr(fake, "get_object", get_object)
+    assert fs.read_status("m01") is None
+    assert notes[-1][0] == "fleet_status_malformed" and "larger than" in notes[-1][1]["error"]
+    assert sum(reads) <= coord_mod.HOST_JSON_MAX_BYTES + (1 << 16) < len(big)
+    # at the cap, and a well-formed record: read as before
+    fake.blobs[fs.status_key("m01")] = st.model_dump_json().encode()
+    assert fs.read_status("m01") == st
+
+
 def test_presign_put_then_fake_put_roundtrip(tmp_path):
     fs, fake = make()
     key = fs.result_json_key("t1", 1)
