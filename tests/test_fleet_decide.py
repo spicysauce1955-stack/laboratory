@@ -23,6 +23,7 @@ from lab.fleet.decide import (
     Observation,
     Release,
     Rent,
+    Skip,
     StopAll,
     apply_action,
     adopt_instance,
@@ -1770,10 +1771,23 @@ def _simulate(
                         else "baseline" if a.reason.startswith("baseline")
                         else "fallback" if "fleet is empty" in a.reason
                         else "explore" if a.explore else "exploit")
+                if kind == "exploit" and a.numbers["regime_code"] == 1:
+                    # Task 14: a cap-bound rent is within the value ceiling it was checked at
+                    n = a.numbers
+                    assert n["predicted_usd_per_cycle"] <= (
+                        n["cap_value_mult"] * n["cap_value_ref_upc"] * (1 + 1e-9)), (seed, a)
                 if seen is not None:
                     seen[kind] += 1
                     if kind == "exploit":
                         seen["budget-bound" if a.numbers["regime_code"] == 0 else "cap-bound"] += 1
+            if isinstance(a, Skip):
+                # the value ceiling's one line a tick, optimise mode only, after the rents
+                assert optimize and a is actions[-1], (seed, a)
+                n = a.numbers
+                assert n["cap_value_skipped"] >= 1 and n["regime_code"] == 1, (seed, a)
+                assert n["cap_value_skipped_upc"] > n["cap_value_mult"] * n["cap_value_ref_upc"]
+                if seen is not None:
+                    seen["value_ceiling"] += 1
             if optimize and isinstance(a, Release):
                 assert "regime_code" in a.numbers, (seed, a)  # every one says its regime (R30)
                 assert all(math.isfinite(v) for v in a.numbers.values()), (seed, a)
@@ -1803,7 +1817,7 @@ def _simulate(
                            if m.ended_at is None and m.phase is not MachinePhase.releasing)
                 if seen is not None:
                     seen["upgrade"] += 1
-            if not isinstance(a, (Rent, StopAll)):
+            if not isinstance(a, (Rent, StopAll, Skip)):
                 assert st.machines[a.machine_key].instance_id is not None, (seed, a)
             if isinstance(a, Rent):
                 assert offers is not None
@@ -1904,7 +1918,8 @@ def test_committed_invariant_optimize_mode() -> None:
     assert sum(k for k, _ in runs) > 3000
     assert sum(stopped for _, stopped in runs) >= 0.9 * len(runs)
     for kind in ("baseline", "spread", "explore", "exploit", "fallback", "value_release",
-                 "upgrade", "budget-bound", "cap-bound", "backup", "superseded", "held"):
+                 "upgrade", "budget-bound", "cap-bound", "backup", "superseded", "held",
+                 "value_ceiling"):
         assert seen[kind] >= 5, seen
 
 

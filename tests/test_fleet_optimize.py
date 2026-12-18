@@ -20,6 +20,7 @@ from pathlib import Path
 
 import pytest
 
+import lab.fleet.decide as decide_mod
 from lab.fleet.decide import (
     Assign,
     Destroy,
@@ -1499,6 +1500,272 @@ def test_old_state_without_superseded_loads() -> None:
     again = FleetState.model_validate_json(new.model_dump_json())
     assert [(a.outcome, a.backup) for a in again.tasks["t0"].attempts] == [
         ("ok", False), ("superseded", True)]
+
+
+# --------------------------------------------------------------------------------------------
+# Task 14: never overpay for speed (the cap-bound value ceiling), backups by earliest finish
+
+
+L3060 = ("RTX 3060 Laptop GPU", 0.12, 1.89e8)  # model, $/h, cycles/s (Task 13-live, run 2)
+S1660 = ("GTX 1660 SUPER", 0.064, 1.057e8)
+
+
+def _skips(actions: list) -> list:  # type: ignore[type-arg]
+    """The tick's ``Skip`` decisions (Task 14): a choice the decision core did not make."""
+    return [a for a in actions if type(a).__name__ == "Skip"]
+
+
+def _upc(dph: float, cps: float) -> float:
+    return dph / 3600 / cps
+
+
+def _run2_fleet(sp: FleetSpec) -> tuple[FleetState, datetime]:
+    """Run 2 of Task 13-live at 06:09:46, in small: a 3060 laptop and a 1660 S measured, both
+    busy, the fleet's average about $1.7e-4 per 1e9 cycles."""
+    st, now = _fleet(sp, [_M("m01", *L3060, done=0, busy="t0"),
+                          _M("m02", *S1660, done=0, busy="t1")], 1500)
+    return _with_rate(_with_rate(st, "m01", L3060[2], now), "m02", S1660[2], now), now
+
+
+RUN2_REF = (L3060[1] + S1660[1]) / 3600 / (L3060[2] + S1660[2])
+
+
+def test_cap_bound_skips_offer_over_value_ceiling(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Run 2's shape: cap-bound with three free slots, the faster model with no offer left, and
+    three offers of the measured 1660 S at $0.064, $0.175 and $1.478/h -- one model, one
+    predicted speed. Ranked by speed alone they were taken cheapest first with no upper limit,
+    the last at 23x the first's $ per cycle. With the value ceiling (3 x the planned fleet's
+    $ per cycle) the $1.478 offer is not rented, and the tick's decisions say so once."""
+    sp = _ospec(n_tasks=40, cycles=1e11, max_machines=5)
+    st, now = _run2_fleet(sp)
+    assert RUN2_REF * 1e9 == pytest.approx(1.734e-4, rel=1e-3)
+    offers = [_offer(60, 0.064, S1660[0]), _offer(61, 0.175, S1660[0]),
+              _offer(62, 1.478, S1660[0])]
+    acts = decide(sp, st, offers, now)
+    rents = _of(acts, Rent)
+    assert [r.offer.offer_id for r in rents] == [60, 61]
+    for r in rents:
+        assert r.reason.startswith("cap-bound, fastest predicted") and r.numbers["regime_code"] == 1
+        assert r.numbers["cap_value_ref_upc"] == pytest.approx(RUN2_REF)
+        assert r.numbers["cap_value_mult"] == 3.0
+        assert r.numbers["predicted_usd_per_cycle"] <= 3.0 * RUN2_REF
+    (sk,) = _skips(acts)
+    n = sk.numbers
+    assert n["cap_value_skipped"] == 1
+    assert n["cap_value_skipped_upc"] == pytest.approx(_upc(1.478, S1660[2]))
+    assert n["cap_value_ref_upc"] == pytest.approx(RUN2_REF)
+    assert n["cap_value_mult"] == 3.0 and n["regime_code"] == 1
+    assert "offer 62" in sk.reason and "value ceiling" in sk.reason, sk.reason
+    assert _eval_reads(dict(n)) == ([], [])
+    assert acts[-1] is sk  # one line per tick, after the rents
+    # without the ceiling (c421f8b), the $1.478 offer is the third rent
+    monkeypatch.setattr(decide_mod, "CAP_VALUE_MULT", math.inf)
+    free = decide(sp, st, offers, now)
+    assert [r.offer.offer_id for r in _of(free, Rent)] == [60, 61, 62]
+    assert not _skips(free)
+
+
+def test_cap_bound_rents_cheap_slow_offer_under_ceiling(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The ceiling bounds $ per cycle, not speed: with the faster model's only offer at 10x its
+    usual price (over the ceiling), the free slot goes to the slower model's cheap offer, well
+    within it. An empty slot is the answer only when nothing under the ceiling is left."""
+    sp = _ospec(n_tasks=40, cycles=1e11, max_machines=3)
+    st, now = _run2_fleet(sp)
+    dear = _offer(70, 1.2, L3060[0])  # 10x the 3060 laptop's $0.12
+    cheap = _offer(71, 0.07, S1660[0])
+    acts = decide(sp, st, [dear, cheap], now)
+    (r,) = _of(acts, Rent)
+    assert r.offer.offer_id == 71 and r.numbers["regime_code"] == 1
+    (sk,) = _skips(acts)
+    assert sk.numbers["cap_value_skipped"] == 1
+    assert sk.numbers["cap_value_skipped_upc"] == pytest.approx(_upc(1.2, L3060[2]))
+    # nothing under the ceiling: the slot stays empty this tick, and the log says why
+    acts2 = decide(sp, st, [dear], now)
+    assert not _of(acts2, Rent)
+    assert [s.numbers["cap_value_skipped"] for s in _skips(acts2)] == [1]
+    # without the ceiling the dear, fast offer is taken
+    monkeypatch.setattr(decide_mod, "CAP_VALUE_MULT", math.inf)
+    assert [x.offer.offer_id for x in _of(decide(sp, st, [dear, cheap], now), Rent)] == [70]
+
+
+def test_value_ceiling_reference_without_fleet_rate_is_best_candidate() -> None:
+    """No planned machine has a rate (the only live one is an unmeasured model still booting),
+    but two models were measured on machines that have ended: the reference is the best $ per
+    cycle among the tick's candidates. The 4090 at 5x the 3060's $ per cycle is over 3x it; at
+    2.5x it is not, and is rented first (cap-bound: the faster)."""
+    sp = _ospec(n_tasks=40, cycles=1e10, max_machines=2)
+    st, now = _fleet(sp, [_M("m01", "RTX 3060", 0.05, 1e6, done=0),
+                          _M("m02", "RTX 4090", 1.0, 4e6, done=0)], 1500)
+    st = _with_rate(_with_rate(st, "m01", 1e6, now), "m02", 4e6, now)
+    ended = {k: m.model_copy(update={"ended_at": _at(1400), "phase": MachinePhase.ended})
+             for k, m in st.machines.items()}
+    boot = _booting("m03", "RTX 5090", 0.6, 3, sp, rented_s=1400)
+    st = st.model_copy(update={"machines": {**ended, "m03": boot}, "next_machine_index": 4})
+    best = _upc(0.05, 1e6)
+    a, b5, b25 = (_offer(80, 0.05, "RTX 3060"), _offer(81, 0.05 * 5 * 4, "RTX 4090"),
+                  _offer(82, 0.05 * 2.5 * 4, "RTX 4090"))
+    acts = decide(sp, st, [a, b5], now)
+    (r,) = _of(acts, Rent)
+    assert r.offer.offer_id == 80 and r.numbers["regime_code"] == 1
+    assert r.numbers["cap_value_ref_upc"] == pytest.approx(best)
+    (sk,) = _skips(acts)
+    assert sk.numbers["cap_value_ref_upc"] == pytest.approx(best)
+    assert sk.numbers["cap_value_skipped_upc"] == pytest.approx(5 * best)
+    assert "no planned machine has a rate" in sk.reason, sk.reason
+    (r2,) = _of(decide(sp, st, [a, b25], now), Rent)
+    assert r2.offer.offer_id == 82
+
+
+def test_upgrade_refuses_offer_over_value_ceiling(monkeypatch: pytest.MonkeyPatch) -> None:
+    """R30's upgrade at the cap: the fastest candidate (a measured 5090 at $4/h, 3.6x the
+    fleet's $ per cycle) is over the ceiling, so the swap is to the 4090 at $0.50 instead; with
+    the 5090 alone no swap is made, and the log says what the ceiling skipped."""
+    sp = _ospec(n_tasks=20, cycles=1e9, max_machines=2)
+    st, now = _fleet(sp, [_M("m01", "RTX 3060", 0.2, 1e6),
+                          _M("m02", "RTX 4090", 0.5, 4e6, busy="t19"),
+                          _M("m03", "RTX 5090", 0.6, 8e6)], 1500)
+    m03 = st.machines["m03"].model_copy(update={"ended_at": _at(1450),
+                                                "phase": MachinePhase.ended})
+    st = st.model_copy(update={"machines": {**st.machines, "m03": m03}})
+    ref = (0.2 + 0.5) / 3600 / (1e6 + 4e6)
+    dear, ok = _offer(50, 4.0, "RTX 5090"), _offer(51, 0.5, "RTX 4090")
+    assert _upc(4.0, 8e6) > 3 * ref > _upc(0.5, 4e6)
+    acts = decide(sp, st, [dear, ok], now)
+    (rel,) = _of(acts, Release)
+    assert rel.machine_key == "m01" and rel.reason.startswith("upgrade")
+    assert rel.numbers["candidate_offer_id"] == 51
+    (sk,) = _skips(acts)
+    assert sk.numbers["cap_value_skipped"] == 1
+    assert sk.numbers["cap_value_skipped_upc"] == pytest.approx(_upc(4.0, 8e6))
+    assert sk.numbers["cap_value_ref_upc"] == pytest.approx(ref)
+    assert "offer 50" in sk.reason and "upgrade" in sk.reason, sk.reason
+    # the 5090 alone: no swap
+    acts2 = decide(sp, st, [dear], now)
+    assert not _of(acts2, Release) and len(_skips(acts2)) == 1
+    # without the ceiling (c421f8b) the swap is to the 5090
+    monkeypatch.setattr(decide_mod, "CAP_VALUE_MULT", math.inf)
+    (rel3,) = _of(decide(sp, st, [dear, ok], now), Release)
+    assert rel3.numbers["candidate_offer_id"] == 50
+
+
+def test_budget_bound_ranking_unchanged_by_ceiling(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Budget-bound, the tick ranks by $ per cycle already: the ceiling is not applied. An
+    offer at 4.5x the fleet's $ per cycle is still rented when the money reaches it, and the
+    tick's actions are exactly those with no ceiling at all."""
+    rich = _ospec(n_tasks=12, cycles=1e10, max_machines=20)
+    st, now = _ab_fleet(rich)
+    ref = _upc(A_SLOW[1], A_SLOW[2])  # the one live machine, m01
+    offers = [_offer(90, 0.2, A_SLOW[0]), _offer(91, 0.25, A_SLOW[0]),
+              _offer(92, 0.9, A_SLOW[0]), _offer(93, 3.0, A_SLOW[0])]
+    assert _upc(0.9, A_SLOW[2]) > 3 * ref
+    monkeypatch.setattr(decide_mod, "CAP_VALUE_MULT", math.inf)
+    totals = [r.numbers["projected_total_usd"] for r in _of(decide(rich, st, offers, now), Rent)]
+    assert len(totals) == 4
+    budget = (totals[2] + totals[3]) / 2 / (1 - rich.reserve_frac)
+    sp = _ospec(n_tasks=12, cycles=1e10, max_machines=20, budget_usd=budget)
+    free = decide(sp, st, offers, now)
+    monkeypatch.setattr(decide_mod, "CAP_VALUE_MULT", 3.0)
+    acts = decide(sp, st, offers, now)
+    assert acts == free
+    rents = _of(acts, Rent)
+    assert [r.offer.offer_id for r in rents] == [90, 91, 92]
+    assert all(r.numbers["regime_code"] == 0 and "cap_value_ref_upc" not in r.numbers
+               for r in rents)
+    assert not _skips(acts)
+
+
+def _wait_world(fast_cps: float, fast_started_ago: float,
+                ) -> tuple[FleetSpec, FleetState, datetime]:
+    """Nothing pending. t4 runs on the slow m03 (1000 s a task, 1 s in); m02, a 3070 (752 s a
+    task), is idle; m01, a 4090, is busy on t3, ``fast_started_ago`` into it, and was ready just
+    before its first task (a machine's rate counts from ready to its latest verified end)."""
+    sp = _ospec(n_tasks=5, cycles=1e9)
+    ready = 3000 - fast_started_ago - 1e9 / fast_cps
+    st, now = _fleet(sp, [_M("m01", "RTX 4090", 0.5, fast_cps, busy="t3", ready_s=ready),
+                          _M("m02", "RTX 3070", 0.3, 1.33e6),
+                          _M("m03", "RTX 3060", 0.2, 1e6, busy="t4")], 3000)
+    st = _ago(st, "t3", 1, now - timedelta(seconds=fast_started_ago))
+    return sp, st, now
+
+
+def test_backup_waits_for_much_faster_busy_machine() -> None:
+    """Task 13-live, finding 2: s31's one backup went to the first idle machine that qualified
+    (a 1660 S), 40 s before a faster 3060 laptop went idle. Placed by the hand-out's own rule,
+    the backup of t4 waits for the 4090 m01 -- free in 100 s, it ends t4 at +350 s against the
+    idle 3070's +752 s, sooner by more than the 188 s hold margin. No backup starts now, and the
+    idle m02 is released (its reason names the wait). When m01 is idle, it takes the backup."""
+    sp, st, now = _wait_world(4e6, 150)
+    acts = decide(sp, st, [], now)
+    assert not _of(acts, Assign), acts
+    (rel,) = _of(acts, Release)
+    assert rel.machine_key == "m02" and not rel.strike
+    assert "backup of t4 waits for m01" in rel.reason, rel.reason
+    assert rel.numbers["backup_wait_end_s"] == pytest.approx(350.0)
+    assert rel.numbers["own_end_s"] == pytest.approx(1e9 / 1.33e6)
+    assert rel.numbers["hold_margin_s"] == pytest.approx(0.25 * 1e9 / 1.33e6)
+    assert "held_tasks" not in rel.numbers
+    assert _eval_reads(dict(rel.numbers)) == ([], [])
+    # m01 delivers t3 and is idle: it backs t4 up
+    later = now + timedelta(seconds=100)
+    st2 = apply_action(sp, st, rel, now)
+    st2 = _seen(st2, sp, later, {"m01": _status("m01", "idle", later, seq=2),
+                                 "m03": _status("m03", "running", later, "t4", 1, seq=2)},
+                {("t3", 1): _res("t3", 1, "m01", later)}, {("t3", 1): True})
+    (b,) = _of(decide(sp, st2, [], later), Assign)
+    assert (b.machine_key, b.task_id, b.backup) == ("m01", "t4", True)
+
+
+def test_backup_starts_on_idle_machine_when_margin_not_met() -> None:
+    """The busy 4090 (500 s a task here) frees in 150 s and would end t4 at +650 s, against the
+    idle 3070's +752 s: sooner, but by less than the 188 s margin. The backup starts now on
+    the idle machine, and its reason says by how much the busy one would have been sooner."""
+    sp, st, now = _wait_world(2e6, 350)
+    (b,) = _of(decide(sp, st, [], now), Assign)
+    assert (b.machine_key, b.task_id, b.backup) == ("m02", "t4", True)
+    assert "m01 would end it at +650s against its +752s, sooner by less than the 188s hold " \
+        "margin" in b.reason, b.reason
+    # the idle machine sooner than any busy one: it starts at once, with no such note
+    sp2, st2, now2 = _wait_world(2e6, 100)  # m01 ends t4 at +900 s
+    (b2,) = _of(decide(sp2, st2, [], now2), Assign)
+    assert (b2.machine_key, b2.backup) == ("m02", True) and "would end it" not in b2.reason
+
+
+def test_backup_on_hand_off_tick_follows_same_rule() -> None:
+    """A hand-off tick (R38) decides backups by the same rule: m02 delivers its last task and
+    goes idle on a hand-off tick -- an observation with no listing, no offers -- while the
+    4090 m01 frees in ~100 s. No backup starts on m02, which is released; on the next
+    hand-off, m01 delivers t3 and takes the backup of t4."""
+    sp = _ospec(n_tasks=6, cycles=1e9)
+    st, now = _fleet(sp, [_M("m01", "RTX 4090", 0.5, 4e6, busy="t3", ready_s=2601),
+                          _M("m02", "RTX 3070", 0.3, 1.33e6, busy="t5", ready_s=1497),
+                          _M("m03", "RTX 3060", 0.2, 1e6, busy="t4")], 3000)
+    st = _ago(st, "t3", 1, now - timedelta(seconds=149))
+    st = _ago(st, "t4", 1, now)
+    st = _ago(st, "t5", 1, now - timedelta(seconds=751))
+
+    def handoff(state: FleetState, at: datetime, key: str, tid: str) -> FleetState:
+        """As ``FleetLoop._handoff_tick`` folds it: the delivering machine's status and its
+        result, no listing (``instances_alive=None``), and the scheduled tick's clocks kept."""
+        last = state.observed_at
+        out = apply_observation(state, Observation(
+            statuses={key: _status(key, "idle", at, seq=7)},
+            results={(tid, 1): _res(tid, 1, key, at)}, verified={(tid, 1): True},
+            instances_alive=None), sp, at)
+        return out.model_copy(update={"observed_at": last})
+
+    h1 = now + timedelta(seconds=1)
+    st1 = handoff(st, h1, "m02", "t5")
+    assert st1.tasks["t5"].state is TaskState.verified
+    acts = decide(sp, st1, None, h1)
+    assert not _of(acts, Assign), acts
+    assert [(r.machine_key, "backup of t4 waits for m01" in r.reason)
+            for r in _of(acts, Release)] == [("m02", True)]
+    for r in _of(acts, Release):
+        st1 = apply_action(sp, st1, r, h1)
+    h2 = now + timedelta(seconds=101)
+    st2 = handoff(st1, h2, "m01", "t3")
+    (b,) = _of(decide(sp, st2, None, h2), Assign)
+    assert (b.machine_key, b.task_id, b.backup) == ("m01", "t4", True)
 
 
 def test_fixed_mode_market_decisions_unchanged() -> None:
