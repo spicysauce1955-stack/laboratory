@@ -372,7 +372,8 @@ doubles it."""
 
 VAST_INSTANCES_URL = "https://console.vast.ai/api/v0/instances"
 """Vast's per-instance endpoint. ``DELETE <url>/<id>/`` with the instance's own key ends the
-rental: 200 ``success: true``, or 404 ``no_such_instance`` when it is already gone."""
+rental: 200 ``success: true``, or 404 ``no_such_instance`` when it is already gone (the body is
+checked, not just the status)."""
 
 PID1_ENVIRON_VAR = "LAB_PID1_ENVIRON"
 """Overrides where :data:`SELF_DESTRUCT_CMD` reads PID 1's environment (default
@@ -393,7 +394,10 @@ _SELF_DESTRUCT_RETRY_GAP_S = 10  # between the (three) DELETE tries; only on a 5
 # load-bearing: one line with no single quote (both callers wrap it in `bash -c '...'`); quiet
 # (no `set -x`, curl silent, output discarded); the key never on a command line — `echo` is a
 # bash builtin and curl reads the header as config on stdin (`-K -`), so neither `ps` nor
-# `/proc/<pid>/cmdline` ever shows it.
+# `/proc/<pid>/cmdline` ever shows it. A status alone is not an answer (final review, as the fleet
+# worker reads it): 200 is done only with `"success": true` in the body and 404 only with
+# `no_such_instance`; anything else -- a proxy's 200, a refusal, a 404 from the wrong path -- is
+# retried like a 5xx. The body stays in a shell variable and is never printed.
 SELF_DESTRUCT_CMD = (
     f"lab_pe=${{{PID1_ENVIRON_VAR}:-/proc/1/environ}}; "
     'lab_cid=$CONTAINER_ID; lab_key=$CONTAINER_API_KEY; '
@@ -403,11 +407,14 @@ SELF_DESTRUCT_CMD = (
     '| sed -n "s/^CONTAINER_API_KEY=//p" | head -n 1); '
     'if [ -n "$lab_cid" ] && [ -n "$lab_key" ]; then '
     "for lab_try in 1 2 3; do "
-    'lab_code=$(echo "header = \\"Authorization: Bearer $lab_key\\"" '
-    "| curl -s -m 30 -o /dev/null -w \"%{http_code}\" -K - -X DELETE "
+    'lab_out=$(echo "header = \\"Authorization: Bearer $lab_key\\"" '
+    '| curl -s -m 30 -w " %{http_code}" -K - -X DELETE '
     '-H "Content-Type: application/json" -d "{}" '
     f'"{VAST_INSTANCES_URL}/$lab_cid/" 2>/dev/null); '
-    'case "$lab_code" in 200|404) break;; esac; '
+    'case "${lab_out##* }" in '
+    '200) case "$lab_out" in *\\"success\\":true*|*\\"success\\":\\ true*) break;; esac;; '
+    '404) case "$lab_out" in *\\"no_such_instance\\"*) break;; esac;; '
+    "esac; "
     f'[ "$lab_try" -lt 3 ] && sleep {_SELF_DESTRUCT_RETRY_GAP_S}; '
     "done; fi; " + POWEROFF_CMD
 )
@@ -2665,6 +2672,11 @@ class SkyPilotBackend:
         would read ``queued`` forever with its workdir snapshot on disk. So delete the copy, end
         the job ``failed`` with the reason, and raise — a failure as :class:`LabError` (a
         handled refusal, not a crash), an interrupt unchanged.
+
+        Its teardown is settled in the same update: nothing was launched, so nothing can be
+        billing (``succeeded``, ``via`` naming why). Left unset, ``lab wait`` read the job as
+        "teardown not confirmed" and exited 6 — verify on the provider — for a job that never
+        rented anything (final review).
         """
         from lab.core import LabError  # lazy: avoid import cycle
 
@@ -2674,7 +2686,12 @@ class SkyPilotBackend:
         else:
             reason = f"{what}: interrupted ({type(exc).__name__}), nothing launched"
         self.store.update_manifest(
-            job_id, status=JobState.failed, ended_at=now(), end_reason=reason[:300]
+            job_id, status=JobState.failed, ended_at=now(), end_reason=reason[:300],
+            teardown_status="succeeded",
+            teardown_detail={
+                "at": now().isoformat(), "status": "succeeded",
+                "via": f"none: nothing launched ({what})",
+            },
         )
         if isinstance(exc, Exception):
             raise LabError(reason) from exc

@@ -89,7 +89,11 @@ while a job provisions: those edits are not in it, which is what its manifest al
   checked, and neither is the job store (`runs/`) when your ignore files leave it in: the lab
   writes the job's own manifest there during the submit.
 - **Deleted when no longer needed:** as soon as the box is up (SkyPilot has synced by then), and
-  on every other way the job ends.
+  on every other way the job ends. A submit that fails or is interrupted before its supervisor
+  starts ends the job `failed` (`… nothing launched`, teardown `succeeded`: nothing can be
+  billing) and deletes the copy. A `lab submit` killed outright (`SIGKILL`) in that window runs
+  no cleanup at all: it can leave a `queued` SkyPilot job with nothing launched and its copy on
+  disk under `~/.lab/workdirs/`. `lab cancel <job_id>` ends it and deletes the copy.
 - **Size:** a copy over 500 MB prints a warning on stderr and still launches — that much was
   already being uploaded. Keep large files out with `.skyignore`.
 

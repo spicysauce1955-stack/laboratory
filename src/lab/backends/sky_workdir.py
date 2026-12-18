@@ -87,8 +87,12 @@ class SnapshotError(RuntimeError):
 
 
 def workdirs_root() -> Path:
+    """Where snapshots go, always absolute: a relative ``LAB_WORKDIRS_DIR`` is resolved against
+    this process's cwd. Recorded as given, it was read against whatever cwd came later (git's
+    check of the copy, the supervisor, a ``lab status`` elsewhere), and :func:`discard_snapshot`
+    never deletes a relative recorded path, so every such copy stayed on disk (final review)."""
     override = (os.environ.get("LAB_WORKDIRS_DIR") or "").strip()
-    return Path(override).expanduser() if override else Path(DEFAULT_ROOT).expanduser()
+    return (Path(override) if override else Path(DEFAULT_ROOT)).expanduser().resolve()
 
 
 def snapshot_dir(store: JobStore, job_id: str) -> Path:
