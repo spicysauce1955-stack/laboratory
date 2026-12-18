@@ -389,14 +389,33 @@ def test_no_rent_near_end() -> None:
     # under 2 x 150 s
     sp = _ospec(n_tasks=5, cycles=7e8)
     st, now = _fleet(sp, fleet, 1500)
-    assert median_boot_s(st) == 150.0 != DEFAULT_BOOT_S
+    assert median_boot_s(st, now) == 150.0 != DEFAULT_BOOT_S
     assert _of(decide(sp, st, offers, now), Rent) == []
     # 1e9 each: 3e9 cycles = 375 s -- over 2 x 150 s, so it rents (under 2 x 300 s, the default
     # boot would have stopped it)
     sp1 = _ospec(n_tasks=5, cycles=1e9)
     st1, now1 = _fleet(sp1, fleet, 1500)
-    assert 2 * median_boot_s(st1) < 3e9 / 8e6 < 2 * DEFAULT_BOOT_S
+    assert 2 * median_boot_s(st1, now1) < 3e9 / 8e6 < 2 * DEFAULT_BOOT_S
     assert _of(decide(sp1, st1, offers, now1), Rent)
+
+
+def test_rents_count_machines_still_booting_in_the_boot_estimate() -> None:
+    """Task 14, item 3, in the decisions: two machines booted in 150 s, three more have been
+    booting for 600-800 s. A rent's priced boot (R32), its near-end test and R30's work-left
+    test use the median of [150, 150, 600, 700, 800] = 600 s, not the 150 s finished boots
+    alone read."""
+    sp = _ospec(n_tasks=40, cycles=1e10, max_machines=20)
+    st, now = _fleet(sp, [_M("m01", "RTX 4090", 0.5, 4e6, done=0, ready_s=150.0, busy="t0"),
+                          _M("m02", "RTX 4090", 0.5, 4e6, done=0, ready_s=150.0, busy="t1")],
+                     1500)
+    st = _with_rate(_with_rate(st, "m01", 4e6, now), "m02", 4e6, now)
+    boots = {f"m{3 + i:02d}": _booting(f"m{3 + i:02d}", "RTX 4090", 0.5, 3 + i, sp,
+                                       rented_s=1500 - age)
+             for i, age in enumerate((600, 700, 800))}
+    st = st.model_copy(update={"machines": {**st.machines, **boots}, "next_machine_index": 6})
+    assert median_boot_s(st, now) == pytest.approx(600)
+    rents = _of(decide(sp, st, [_offer(21, 0.5, "RTX 4090")], now), Rent)
+    assert rents and rents[0].numbers["median_boot_s"] == pytest.approx(600)
 
 
 def test_releases_worst_value_when_projection_over_budget() -> None:

@@ -906,7 +906,7 @@ def _plan(
     ]
     return _Plan(
         spent=state.spent_usd(now, billing_tail_s=tail), remaining=sum(t.cycles for t in left),
-        members=tuple(members), extra=out_usd, boot_s=median_boot_s(state),
+        members=tuple(members), extra=out_usd, boot_s=median_boot_s(state, now),
         dead=dead_launch_rates(state, now, boot_allowance_s=spec.boot_allowance_s),
         tasks_left=len(left), window_s=float(_boot_window_s(spec)),
     )
