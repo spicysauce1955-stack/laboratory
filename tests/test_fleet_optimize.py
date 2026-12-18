@@ -14,7 +14,7 @@ import random
 import statistics
 import sys
 import zlib
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -1840,6 +1840,7 @@ class _Market:
     cycles: float
     budget: float
     cheapest_model: str
+    outliers: frozenset[int] = frozenset()  # offer ids listed far above their model's price
 
     def offers(self, t_s: float, taken: set[int]) -> list[Offer]:
         """What a search at ``t_s`` returns (refreshed every 120 s): prices drift +-5%."""
@@ -1853,7 +1854,43 @@ class _Market:
         return out
 
 
-def _market(seed: int) -> _Market:
+#: Price outliers (Task 14): some offers of a model listed at this many times its usual price --
+#: run 2 of Task 13-live rented a GTX 1660 S at 23x that model's cheapest offer.
+OUTLIER_FACTOR = (3.0, 25.0)
+
+
+def _market(seed: int, *, outliers: bool = False) -> _Market:
+    """Seed ``seed``'s market. ``outliers`` adds, from a stream of its own (so every other
+    draw, the budget included, is the clean market's), 1-3 offers at ``OUTLIER_FACTOR`` x
+    their model's usual price to about half the models -- otherwise ordinary hosts of that
+    model, listed from the start."""
+    mk = _clean_market(seed)
+    if not outliers:
+        return mk
+    orng = random.Random(30_000 + seed)
+    hosts = list(mk.hosts)
+    extra: set[int] = set()
+    for model in sorted({h.gpu for h in mk.hosts}):
+        if orng.random() >= 0.5:
+            continue
+        same = [h for h in mk.hosts if h.gpu == model]
+        usual = statistics.median(h.base_dph for h in same)
+        rate = statistics.median(h.cps for h in same)
+        for _ in range(orng.randint(1, 3)):
+            oid = len(hosts) + 1
+            hosts.append(_Host(
+                offer_id=oid, machine_id=50_000 + oid, gpu=model,
+                base_dph=usual * orng.uniform(*OUTLIER_FACTOR),
+                cps=rate * orng.uniform(_SPREAD_LO, _SPREAD_HI),
+                dead=orng.random() < 0.1, boot_s=orng.uniform(60, 600),
+                billed_ratio=orng.uniform(1.0, 1.04), on_s=0.0, off_s=math.inf,
+                phase=orng.uniform(0, 2 * math.pi),
+            ))
+            extra.add(oid)
+    return replace(mk, hosts=hosts, outliers=frozenset(extra))
+
+
+def _clean_market(seed: int) -> _Market:
     rng = random.Random(seed)
     hosts: list[_Host] = []
     for name, price, cps in CATALOG:
@@ -1930,6 +1967,11 @@ class _Run:
     superseded: int = 0  # attempts ended because another attempt of their task verified first
     held_releases: int = 0  # idle machines released because their tasks wait for faster ones
     rents_by_regime: dict[int, int] = field(default_factory=dict)  # regime_code -> rents
+    # Task 14: the numbers of every cap-bound rent ranked by speed, the ticks whose value
+    # ceiling skipped an offer, and the rents of a market's price outliers.
+    cap_rents: list[dict[str, float]] = field(default_factory=list)
+    ceiling_skips: int = 0
+    outlier_rents: int = 0
 
 
 def _task_noise(lo: float, hi: float, tid: str, n: int, key: str) -> float:
@@ -1960,8 +2002,9 @@ def _run_market(mk: _Market, mode: FleetMode, machines: int = 6,
     finish: float | None = None
     first_assign: dict[str, float] = {}
     handed: set[str] = set()
-    backups = held = 0
+    backups = held = skips = outlier_rents = 0
     regimes: dict[int, int] = {}
+    cap_rents: list[dict[str, float]] = []
     for k in range(4000):
         t = k * tick
         now = _at(t)
@@ -2010,10 +2053,14 @@ def _run_market(mk: _Market, mode: FleetMode, machines: int = 6,
         # anything else (lab.fleet.worker's ``preempted``)
         dropped = {(tid, x.n) for tid, task in st.tasks.items() for x in task.attempts
                    if x.outcome == "superseded"}
+        skips += any("cap_value_skipped" in getattr(a, "numbers", {}) for a in acts)
         for a in acts:
             if isinstance(a, Rent):
                 regimes[int(a.numbers.get("regime_code", -1))] = regimes.get(
                     int(a.numbers.get("regime_code", -1)), 0) + 1
+                if a.reason.startswith("cap-bound, fastest predicted"):
+                    cap_rents.append(dict(a.numbers))
+                outlier_rents += a.offer.offer_id in mk.outliers
                 h = hosts[a.offer.offer_id]
                 taken.add(h.offer_id)
                 key = f"m{st.next_machine_index:02d}"
@@ -2067,7 +2114,8 @@ def _run_market(mk: _Market, mode: FleetMode, machines: int = 6,
         unused=sum(b.key not in handed for b in came_up), backups=backups,
         superseded=sum(x.outcome == "superseded" for task in st.tasks.values()
                        for x in task.attempts),
-        held_releases=held, rents_by_regime=regimes,
+        held_releases=held, rents_by_regime=regimes, cap_rents=cap_rents,
+        ceiling_skips=skips, outlier_rents=outlier_rents,
     )
 
 
@@ -2164,3 +2212,73 @@ def test_simulated_market_with_task_time_noise() -> None:
         after[seed] = r.finish_s
     assert statistics.median(after.values()) <= statistics.median(
         BEFORE_NOISY_FINISH_S.values()), after
+
+
+#: c421f8b (Task 13 merged, before Task 14) on the 40 clean markets (seeds 0-39): when the last
+#: task verified.
+C421_FINISH_S = {
+    0: 4140, 1: 8550, 2: 4920, 3: 17970, 4: 11310, 5: 8520, 6: 6510, 7: 15780, 8: 6600,
+    9: 10620, 10: 5160, 11: 9300, 12: 7050, 13: 9570, 14: 11160, 15: 10680, 16: 5460, 17: 10080,
+    18: 3660, 19: 7770, 20: 5640, 21: 7920, 22: 4860, 23: 4920, 24: 4200, 25: 9720, 26: 7170,
+    27: 10680, 28: 6270, 29: 9330, 30: 9240, 31: 11490, 32: 11430, 33: 8310, 34: 9360,
+    35: 14640, 36: 6720, 37: 6210, 38: 5940, 39: 18120}
+#: c421f8b on the same 40 markets with price outliers (``_market(seed, outliers=True)``): the
+#: world's bill. Seed 14 ran out of budget there with 2 of 59 tasks unfinished: its $0.73
+#: budget's warm start (R34, which the value ceiling does not cover) took the cheapest model's
+#: offers in price order and reached an outlier at 12x the model's usual price.
+C421_OUTLIER_BILL = {
+    0: 0.799, 1: 3.24, 2: 0.92, 3: 3.364, 4: 1.435, 5: 7.551, 6: 1.055, 7: 5.536, 8: 0.832,
+    9: 6.763, 10: 0.666, 11: 3.656, 12: 0.92, 13: 3.334, 14: 0.716, 15: 7.364, 16: 0.939,
+    17: 2.416, 18: 0.811, 19: 5.991, 20: 1.211, 21: 3.712, 22: 0.948, 23: 5.981, 24: 0.83,
+    25: 14.124, 26: 1.315, 27: 3.009, 28: 0.779, 29: 6.149, 30: 1.084, 31: 4.465, 32: 1.398,
+    33: 3.159, 34: 1.304, 35: 6.846, 36: 1.139, 37: 3.337, 38: 1.027, 39: 3.742}
+
+
+def test_simulated_market_with_price_outliers() -> None:
+    """Task 14's evidence on the 40 markets with price outliers (some offers of about half the
+    models listed at 3-25x the model's usual price, as run 2's $1.478 GTX 1660 S was): no
+    cap-bound rent ranked by speed is over the value ceiling it was checked against, the
+    ceiling did act, the median bill is lower than c421f8b's on the same markets, and no run
+    exceeds its budget (the world's bill and the committed money). Every market finishes but
+    seed 14, which did not at c421f8b either (``C421_OUTLIER_BILL``: its warm start)."""
+    bills: dict[int, float] = {}
+    skips = checked = 0
+    unfinished = set()
+    for seed in range(40):
+        mk = _market(seed, outliers=True)
+        assert mk.outliers, seed
+        r = _run_market(mk, FleetMode.optimize)
+        assert r.bill <= mk.budget + 1e-9 and r.max_committed <= mk.budget + 1e-9, (seed, r)
+        if r.finish_s is None:
+            unfinished.add(seed)
+        for n in r.cap_rents:
+            assert n["predicted_usd_per_cycle"] <= (
+                n["cap_value_mult"] * n["cap_value_ref_upc"] * (1 + 1e-9)), (seed, n)
+            checked += 1
+        skips += r.ceiling_skips
+        bills[seed] = r.bill
+    assert unfinished <= {14}, unfinished
+    assert checked > 0 and skips > 0, (checked, skips)
+
+    def med(d: dict[int, float], half: int | None = None) -> float:
+        return statistics.median(v for k, v in d.items() if half is None or k % 2 == half)
+
+    # over all 40, and in the cap-bound (odd) half, where the ceiling acts (measured: 1.925 ->
+    # 1.923 and 4.103 -> 3.727, the clean markets' own 3.727)
+    assert med(bills) < med(C421_OUTLIER_BILL), bills
+    assert med(bills, 1) < 0.95 * med(C421_OUTLIER_BILL, 1), bills
+
+
+def test_simulated_market_value_ceiling_keeps_clean_finish() -> None:
+    """On the 40 clean markets, Task 14 (the value ceiling, backups by earliest finish, the
+    boot estimate counting machines still booting) makes the median finish no more than 2%
+    later than c421f8b's, and no run exceeds its budget."""
+    after: dict[int, float] = {}
+    for seed in range(40):
+        mk = _market(seed)
+        r = _run_market(mk, FleetMode.optimize)
+        assert r.bill <= mk.budget + 1e-9 and r.max_committed <= mk.budget + 1e-9, (seed, r)
+        assert r.finish_s is not None, (seed, r)
+        after[seed] = r.finish_s
+    assert statistics.median(after.values()) <= 1.02 * statistics.median(
+        C421_FINISH_S.values()), after
