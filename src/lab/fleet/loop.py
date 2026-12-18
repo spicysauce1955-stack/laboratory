@@ -25,6 +25,14 @@ and the only writer of the run's progress. Every tick (``spec.tick_s``) it:
    ``now`` and its destroys, nor between what workers were told and the saved state; only a
    tick with no live machine, which has nothing to delay, searches first (in step 3).
 
+**R2 calls go several at once.** Every call a tick makes to the bucket is independent of the
+others: the status and result reads of step 1, the assignment writes of step 4 and the two
+mirror writes of the persist run up to :data:`R2_IO_WORKERS` at once (:meth:`FleetLoop._gather`),
+as do the result poll's reads below. One after another they were most of a tick (measured live
+at ~0.3-0.5 s a read and ~1.5 s a write: ~21 s of a 30 s tick at 8 machines). Everything they
+return is folded in on the loop's own thread, in the order it always was; a hand-off tick's few
+status reads and writes stay one after another, since each stops at the first failure.
+
 **Hand-off ticks (ruling R38).** Between scheduled ticks the loop reads, every
 :data:`RESULT_POLL_S`, the result JSON of each attempt in flight -- R2 only. When one has
 landed it runs a *hand-off tick* at once (:meth:`FleetLoop._handoff_tick`), so the machine that
@@ -89,12 +97,13 @@ import threading
 import time
 import traceback
 import uuid
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from types import FrameType
-from typing import Any, Literal
+from typing import Any, Literal, TypeVar
 
 from lab._util import atomic_write_text, process_start_time
 from lab.backends.fleet import (
@@ -200,6 +209,14 @@ R2_ATTEMPTS = 3
 POLL_R2_CONNECT_TIMEOUT_S = 3
 POLL_R2_READ_TIMEOUT_S = 5
 POLL_R2_ATTEMPTS = 1
+#: R2 calls a tick makes at once: the scheduled tick's status and result reads and its
+#: assignment writes, the result poll's reads, and a persist's two mirror writes. One after
+#: another, they were most of a tick: measured live (Task 9, 8 machines) at ~0.3-0.5 s a read
+#: and ~1.5 s an assignment PUT from the laptop, a scheduled tick took ~21 s of its 30 s (~30 s
+#: with an offer search), which left hand-off ticks a few seconds of each interval, and would
+#: have taken ~55 s at 20 machines. The R2 clients' connection pool is sized for these plus
+#: the result checks (:data:`MAX_CHECKS`).
+R2_IO_WORKERS = 8
 #: A wall clock this far from the loop's own time is reported (each time it moves this much).
 CLOCK_DIVERGENCE_S = 60.0
 #: Consecutive failing ticks before the loop stops the run rather than keep paying for it.
@@ -227,6 +244,9 @@ _CUDA_TAG = re.compile(r"cuda[-_:]?(\d+)\.(\d+)", re.IGNORECASE)
 
 #: Names of the signals received (set by :func:`main`'s handlers, read every tick).
 _SIGNALS: list[str] = []
+
+_T = TypeVar("_T")
+_R = TypeVar("_R")
 
 # ------------------------------------------------------------------------------- small helpers
 
@@ -454,6 +474,7 @@ class FleetLoop:
         no_offer_timeout_s: float = NO_OFFER_TIMEOUT_S,
         result_poll_s: float | None = RESULT_POLL_S,
         poll_store: FleetStore | None = None,
+        io_workers: int = 1,
     ) -> None:
         self.run_id = run_id
         self.jobs = JobStore(Path(home))
@@ -519,6 +540,9 @@ class FleetLoop:
         # for the checks it starts (R38)
         self._check_cap_s: float | None = None
         self._status_read_failures = 0  # how many status reads raised (a hand-off stops at one)
+        # R2 calls made at once (1: one after another); see _gather
+        self.io_workers = max(1, io_workers)
+        self._io_lock = threading.Lock()
         self.spec: FleetSpec
         self.dspec: FleetSpec
         self.state: FleetState
@@ -869,10 +893,9 @@ class FleetLoop:
                              f"({str(row.get('dph_total'))[:40]!r}): its money is counted at "
                              "the highest billed price seen, or at its offer x 1.10 while none "
                              "has been (R39); logged once per machine")
-        statuses: dict[str, MachineStatus | None] = {}
-        for key, m in sorted(self.state.machines.items()):
-            if m.ended_at is None:
-                statuses[key] = self._read_status(key)
+        live = [key for key, m in sorted(self.state.machines.items()) if m.ended_at is None]
+        statuses: dict[str, MachineStatus | None] = dict(
+            zip(live, self._gather(self._read_status, live), strict=True))
         results, verified = self._read_results(now, stopping=stopping)
         return Observation(
             statuses=statuses, results=results, verified=verified,
@@ -910,15 +933,56 @@ class FleetLoop:
         )
         return False
 
+    def _gather(
+        self,
+        fn: Callable[[_T], _R],
+        items: Sequence[_T],
+        *,
+        go_on: Callable[[], bool] | None = None,
+    ) -> list[_R | None]:
+        """``fn`` over ``items``, up to :attr:`io_workers` calls at once (one after another
+        when it is 1), the answers in ``items``' order. The R2 calls of a tick are independent,
+        and one after another they were most of the tick (:data:`R2_IO_WORKERS`). ``go_on`` is
+        asked before each call starts: once it says no, the calls not started yet are skipped
+        and answer ``None``. A call that raises is re-raised (the first in ``items``' order)
+        once every call started has returned, as the serial loop raised it; callers that must
+        not raise pass an ``fn`` that catches. ``fn`` runs in worker threads: it only reads and
+        writes R2, and whatever it records goes through :attr:`_io_lock` or back to the caller."""
+        if self.io_workers <= 1 or len(items) <= 1:
+            out: list[_R | None] = []
+            for item in items:
+                out.append(fn(item) if go_on is None or go_on() else None)
+            return out
+
+        def call(item: _T) -> _R | None:
+            return fn(item) if go_on is None or go_on() else None
+
+        with ThreadPoolExecutor(max_workers=min(self.io_workers, len(items)),
+                                thread_name_prefix="fleet-r2") as ex:
+            futures = [ex.submit(call, item) for item in items]
+        return [f.result() for f in futures]
+
     def _read_status(self, key: str, *, fs: FleetStore | None = None) -> MachineStatus | None:
         """Machine ``key``'s status through ``fs`` (default the loop's store); a read that
-        raises is "no news" and counted in ``_status_read_failures``."""
+        raises is "no news" and counted in ``_status_read_failures``. Safe to call from
+        :meth:`_gather`'s threads."""
         try:
             return (fs or self.fs).read_status(key)
         except Exception as e:  # noqa: BLE001 — unreadable is "no news"
-            self._status_read_failures += 1
+            with self._io_lock:
+                self._status_read_failures += 1
             _log(f"status of {key} unreadable: {_err(e)}")
             return None
+
+    def _try_read_result(
+        self, rkey: tuple[str, int], *, fs: FleetStore | None = None
+    ) -> tuple[ResultRecord | None, Exception | None]:
+        """Attempt ``rkey``'s result record through ``fs`` (default the loop's store), or the
+        exception its read raised. Never raises: safe in :meth:`_gather`'s threads."""
+        try:
+            return (fs or self.fs).read_result(*rkey), None
+        except Exception as e:  # noqa: BLE001 — the caller decides what a failed read means
+            return None, e
 
     def _read_results(
         self,
@@ -942,28 +1006,29 @@ class FleetLoop:
         verified: dict[tuple[str, int], bool] = {}
         eligible: list[tuple[tuple[str, int], ResultRecord, str]] = []
         last, self._last_results = self._last_results, {}
-        for task in sorted(self.state.tasks.values(), key=lambda t: t.task_id):
-            for a in task.attempts:
-                if a.outcome != "running":
-                    continue
-                rkey = (task.task_id, a.n)
-                if fresh is not None:
-                    r = fresh[rkey] if rkey in fresh else last.get(rkey)
-                else:
-                    try:
-                        r = self.fs.read_result(*rkey)
-                    except Exception as e:  # noqa: BLE001 — no news: keep what was read before,
-                        # so a check in flight (and its undecided clock) survives the blip
-                        _log(f"result of {task.task_id} attempt {a.n} unreadable: {_err(e)}")
-                        r = last.get(rkey)
-                if r is not None:
-                    self._last_results[rkey] = r
-                results[rkey] = r
-                if r is None or (r.task_id, r.attempt, r.machine_key) != (*rkey, a.machine_key):
-                    continue
-                if r.exit_code != 0 or r.self_check == "failed":
-                    continue  # failed or wrong whatever the files say: nothing to verify
-                eligible.append((rkey, r, a.machine_key))
+        running = [(task.task_id, a.n, a.machine_key)
+                   for task in sorted(self.state.tasks.values(), key=lambda t: t.task_id)
+                   for a in task.attempts if a.outcome == "running"]
+        reads = ([None] * len(running) if fresh is not None else
+                 self._gather(self._try_read_result, [(tid, n) for tid, n, _ in running]))
+        for (tid, n, machine), read in zip(running, reads, strict=True):
+            rkey = (tid, n)
+            if fresh is not None:
+                r = fresh[rkey] if rkey in fresh else last.get(rkey)
+            else:
+                r, err = read if read is not None else (None, None)
+                if err is not None:  # no news: keep what was read before, so a check in
+                    # flight (and its undecided clock) survives the blip
+                    _log(f"result of {tid} attempt {n} unreadable: {_err(err)}")
+                    r = last.get(rkey)
+            if r is not None:
+                self._last_results[rkey] = r
+            results[rkey] = r
+            if r is None or (r.task_id, r.attempt, r.machine_key) != (*rkey, machine):
+                continue
+            if r.exit_code != 0 or r.self_check == "failed":
+                continue  # failed or wrong whatever the files say: nothing to verify
+            eligible.append((rkey, r, machine))
         wanted = {rkey for rkey, _, _ in eligible}
         for rkey in [k for k in self._checks if k not in wanted]:
             self._abandoned.append(self._checks.pop(rkey))  # no verdict is needed any more
@@ -1019,29 +1084,37 @@ class FleetLoop:
         """R2 reads only: the result JSON of every attempt in flight (running, no result read
         yet), until the scheduled tick is ``due`` (loop clock). What was read, whether any is
         the result of the run it names (same task, attempt and machine), and whether a read
-        failed. The first read that fails ends the poll -- R2 is slow or failing, and the
-        scheduled tick reads every result again -- as does the tick falling due: an attempt
-        not read is no news. The reads go
+        failed. The reads run :attr:`io_workers` at once (:meth:`_gather`). No read starts
+        after one has failed -- R2 is slow or failing, and the scheduled tick reads every
+        result again -- or once the tick is due: an attempt not read is no news. The reads go
         through :attr:`poll_fs`, whose client gives up fast (:data:`POLL_R2_READ_TIMEOUT_S`),
-        so a hung read delays the scheduled tick by about that at most."""
+        so hung reads delay the scheduled tick by about that at most (the ones in flight
+        together)."""
         fresh: dict[tuple[str, int], ResultRecord | None] = {}
         landed = False
-        for task in sorted(self.state.tasks.values(), key=lambda t: t.task_id):
-            for a in task.attempts:
-                if a.outcome != "running" or a.ended_at is not None:
-                    continue
-                if self.clock() >= due:
-                    return fresh, landed, False
-                rkey = (task.task_id, a.n)
-                try:
-                    r = self.poll_fs.read_result(*rkey)
-                except Exception:  # noqa: BLE001 — no news; the scheduled tick reads it again
-                    return fresh, landed, True
-                fresh[rkey] = r
-                if r is not None and (r.task_id, r.attempt, r.machine_key) == (*rkey,
-                                                                               a.machine_key):
-                    landed = True
-        return fresh, landed, False
+        inflight = [((task.task_id, a.n), a.machine_key)
+                    for task in sorted(self.state.tasks.values(), key=lambda t: t.task_id)
+                    for a in task.attempts if a.outcome == "running" and a.ended_at is None]
+        failed = threading.Event()
+
+        def go_on() -> bool:
+            return not failed.is_set() and self.clock() < due
+
+        def read(rkey: tuple[str, int]) -> tuple[ResultRecord | None, Exception | None]:
+            out = self._try_read_result(rkey, fs=self.poll_fs)
+            if out[1] is not None:
+                failed.set()  # no news; the scheduled tick reads it again
+            return out
+
+        reads = self._gather(read, [rkey for rkey, _ in inflight], go_on=go_on)
+        for (rkey, machine), got in zip(inflight, reads, strict=True):
+            if got is None or got[1] is not None:
+                continue  # not read (the tick fell due, or a read failed): no news
+            r = got[0]
+            fresh[rkey] = r
+            if r is not None and (r.task_id, r.attempt, r.machine_key) == (*rkey, machine):
+                landed = True
+        return fresh, landed, failed.is_set()
 
     def _delivered(self, results: Mapping[tuple[str, int], ResultRecord | None]) -> set[str]:
         """The machines whose attempt in flight (in the state before ``results`` is folded in)
@@ -1637,7 +1710,11 @@ class FleetLoop:
         """Every live machine's assignment, every tick (those an Assign wrote this tick
         excepted): ``release`` once it is ending, else its running task, else ``idle``.
         ``only`` (a hand-off tick): just these machines'; ``stop_at_failure`` (a hand-off
-        tick): no more writes after one fails -- the scheduled tick rewrites them all."""
+        tick): one after another, and no more writes after one fails -- the scheduled tick
+        rewrites them all. Otherwise the writes go :attr:`io_workers` at once (each was ~1.5 s
+        live, one after another the largest part of a tick); a failed one is logged and the
+        next tick writes it again."""
+        todo: list[tuple[str, Assignment]] = []
         for key, m in sorted(self.state.machines.items()):
             if m.ended_at is not None or key in self._written:
                 continue
@@ -1645,13 +1722,29 @@ class FleetLoop:
                 continue
             release = m.phase is MachinePhase.releasing or self.state.stopped_reason is not None
             run = None if release else self._in_flight(key)
-            try:
-                self.fs.write_assignment(key, self._assignment(m, now, run=run, release=release))
-                self._written.add(key)
-            except Exception as e:  # noqa: BLE001 — the worker's dead-man covers a lasting gap
-                _log(f"writing {key}'s assignment failed: {_err(e)}")
-                if stop_at_failure:
+            todo.append((key, self._assignment(m, now, run=run, release=release)))
+        if stop_at_failure:
+            for key, a in todo:
+                try:
+                    self.fs.write_assignment(key, a)
+                    self._written.add(key)
+                except Exception as e:  # noqa: BLE001 — the scheduled tick writes it again
+                    _log(f"writing {key}'s assignment failed: {_err(e)}")
                     return
+            return
+
+        def write(item: tuple[str, Assignment]) -> Exception | None:
+            try:
+                self.fs.write_assignment(*item)
+            except Exception as e:  # noqa: BLE001 — the worker's dead-man covers a lasting gap
+                return e
+            return None
+
+        for (key, _a), err in zip(todo, self._gather(write, todo), strict=True):
+            if err is None:
+                self._written.add(key)
+            else:
+                _log(f"writing {key}'s assignment failed: {_err(err)}")
 
     # -- persistence ---------------------------------------------------------------------------
     def _save_state_local(self) -> None:
@@ -1682,13 +1775,9 @@ class FleetLoop:
     def _persist(self, now: datetime, *, mirror: bool = True) -> None:
         """State and decisions to disk and R2, and the manifest's ``fleet`` figures. A failed
         R2 write is reported and retried next tick (the whole local file is sent each time).
-        ``mirror=False`` (a hand-off tick): the R2 copies wait for the next scheduled tick."""
+        ``mirror=False`` (a hand-off tick): the R2 copies wait for the next scheduled tick.
+        The two R2 copies are written at once (:meth:`_gather`)."""
         self._save_state_local()
-        if mirror:
-            try:
-                self.fs.write_state(self.state)
-            except Exception as e:  # noqa: BLE001
-                _log(f"writing the state to R2 failed: {_err(e)}")
         path = self.job_dir / DECISIONS_FILE
         if self._decisions:
             with path.open("a") as f:
@@ -1696,12 +1785,27 @@ class FleetLoop:
                     f.write(d.to_line() + "\n")
             self._decisions = []
             self._decisions_dirty = True
-        if self._decisions_dirty and mirror:
-            try:
-                self.fs.r2.put_text(self.fs.decisions_key(), path.read_text())
-                self._decisions_dirty = False
-            except Exception as e:  # noqa: BLE001
-                _log(f"writing the decisions to R2 failed: {_err(e)}")
+        if mirror:
+            state = self.state
+            writes: list[tuple[str, Callable[[], None]]] = [
+                ("state", lambda: self.fs.write_state(state))]
+            if self._decisions_dirty:
+                text = path.read_text()
+                writes.append(("decisions",
+                               lambda: self.fs.r2.put_text(self.fs.decisions_key(), text)))
+
+            def write(item: tuple[str, Callable[[], None]]) -> Exception | None:
+                try:
+                    item[1]()
+                except Exception as e:  # noqa: BLE001 — reported; the next tick sends it again
+                    return e
+                return None
+
+            for (what, _w), err in zip(writes, self._gather(write, writes), strict=True):
+                if err is not None:
+                    _log(f"writing the {what} to R2 failed: {_err(err)}")
+                elif what == "decisions":
+                    self._decisions_dirty = False
         try:
             self.jobs.update_manifest(
                 self.run_id, only_if_active=True,
@@ -1907,6 +2011,7 @@ def run_loop(
     no_offer_timeout_s: float = NO_OFFER_TIMEOUT_S,
     result_poll_s: float | None = RESULT_POLL_S,
     poll_store: FleetStore | None = None,
+    io_workers: int = 1,
 ) -> None:
     """Run fleet run ``run_id`` to its end (see the module docstring).
 
@@ -1920,13 +2025,16 @@ def run_loop(
     run that can rent nothing (R26). ``result_poll_s`` (default :data:`RESULT_POLL_S`; ``None``
     turns hand-off ticks off) is how often results are polled between ticks (R38);
     ``poll_store`` (default ``store``) is the store those polls read through -- in production
-    one whose client has short limits (:func:`_poll_r2_store`)."""
+    one whose client has short limits (:func:`_poll_r2_store`). ``io_workers`` is how many R2
+    calls a tick makes at once: :func:`main` passes :data:`R2_IO_WORKERS`; the default, 1, is
+    one call after another, which is what a simulation that advances one shared clock inside
+    each call models (its calls would race on that clock and add up)."""
     FleetLoop(
         run_id, home=home, repo=repo, vast=vast, store=store, clock=clock, sleep=sleep,
         wall=wall, memo=memo, max_ticks=max_ticks, teardown_sleep=teardown_sleep,
         verify_wait_s=verify_wait_s, undecided_max_s=undecided_max_s,
         no_offer_timeout_s=no_offer_timeout_s, result_poll_s=result_poll_s,
-        poll_store=poll_store,
+        poll_store=poll_store, io_workers=io_workers,
     ).run()
 
 
@@ -1962,6 +2070,8 @@ def _bounded_r2_store(connect_s: int, read_s: int, attempts: int) -> R2Store | N
         connect_timeout=connect_s,
         read_timeout=read_s,
         retries={"total_max_attempts": attempts, "mode": "standard"},
+        # a tick's concurrent calls and the result checks share the client's pool
+        max_pool_connections=R2_IO_WORKERS + MAX_CHECKS + 2,
     ))
 
 
@@ -2027,7 +2137,7 @@ def main(argv: list[str] | None = None) -> int:
             run_id, home=home, repo=repo, vast=vast, store=FleetStore(r2, run_id),
             poll_store=FleetStore(poll_r2, run_id) if poll_r2 is not None else None,
             clock=elapsed_clock, sleep=_sleep_unless_signalled, wall=time.time,
-            teardown_sleep=time.sleep,
+            teardown_sleep=time.sleep, io_workers=R2_IO_WORKERS,
         )
     except (Exception, KeyboardInterrupt) as e:  # never let Python print it raw: no redaction
         # the run stays active, so the backend's own cleanup ends it ("fleet loop died")

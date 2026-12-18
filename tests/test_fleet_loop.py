@@ -22,6 +22,8 @@ import os
 import shlex
 import sys
 import tarfile
+import threading
+import time
 from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
@@ -2425,6 +2427,8 @@ def test_poll_r2_client_has_short_timeouts(monkeypatch: pytest.MonkeyPatch) -> N
     assert loop_mod._loop_r2_store() == "poll store"  # (the same fake) -- and the loop's
     cfg = seen["config"]
     assert (cfg.connect_timeout, cfg.read_timeout) == (10, 30)  # client keeps its limits
+    # room in the pool for a tick's concurrent calls and the result checks at once
+    assert cfg.max_pool_connections >= loop_mod.R2_IO_WORKERS + loop_mod.MAX_CHECKS
 
 
 def test_main_gives_the_poll_its_own_r2_client(tmp_path: Path,
@@ -2443,6 +2447,9 @@ def test_main_gives_the_poll_its_own_r2_client(tmp_path: Path,
     monkeypatch.chdir(tmp_path)
     assert loop_mod.main([RUN]) == 0
     assert seen["store"].r2 is main_r2 and seen["poll_store"].r2 is poll_r2
+    # the live loop makes a tick's R2 calls several at once (Task 9: one after another they
+    # took ~21 s of a 30 s tick at 8 machines)
+    assert seen["io_workers"] == loop_mod.R2_IO_WORKERS > 1
 
 
 @pytest.mark.parametrize(("what", "lag_s", "lockstep"), [
@@ -2531,3 +2538,179 @@ def test_hung_store_cannot_hold_the_scheduled_tick_through_a_handoff(
     else:
         assert handoffs  # hand-off ticks ran into the hung store
     assert not [d for d in _decisions(store) if d["kind"] == "destroy" and "silent" in d["reason"]]
+
+
+# ------------------------------------------------- a tick's R2 calls at once (Task 9 live finding)
+
+
+def _latent_r2(world: World, delay_s: float, *, fail: Any = None) -> dict[str, Any]:
+    """Every loop-side R2 object read and write takes ``delay_s`` of *real* time (the simulated
+    clock does not move, so the simulation is unchanged). Records, per kind (``"get
+    status.json"``, ``"put assignment.json"``, ...; prefixed ``tick``/``poll`` for result-JSON
+    reads by where they came from), the most calls in flight at once, how many started, and
+    which other kinds were in flight when one started. ``fail(kind)`` true: that call raises
+    after its delay (an R2 error, not a missing key)."""
+    rec: dict[str, Any] = {"peak": Counter(), "started": Counter(), "beside": {},
+                           "in_tick": False}
+    live: Counter[str] = Counter()
+    lock = threading.Lock()
+    real_get, real_put = world.s3.get_object, world.s3.put_object
+
+    def timed(op: str, key: str, call: Any) -> Any:
+        name = key.rsplit("/", 1)[-1]
+        k = f"{op} {name}"
+        if name == "result.json" and op == "get":
+            k = f"{'tick' if rec['in_tick'] else 'poll'} {k}"
+        with lock:
+            rec["beside"].setdefault(k, set()).update(x for x, n in live.items() if n)
+            live[k] += 1
+            rec["started"][k] += 1
+            rec["peak"][k] = max(rec["peak"][k], live[k])
+        try:
+            time.sleep(delay_s)
+            if fail is not None and fail(k):
+                raise RuntimeError("503 SlowDown")
+            return call()
+        finally:
+            with lock:
+                live[k] -= 1
+
+    def get_object(Bucket: str, Key: str) -> Any:
+        return timed("get", Key, lambda: real_get(Bucket=Bucket, Key=Key))
+
+    def put_object(Bucket: str, Key: str, Body: Any) -> None:
+        timed("put", Key, lambda: real_put(Bucket=Bucket, Key=Key, Body=Body))
+
+    world.s3.get_object = get_object  # type: ignore[method-assign]
+    world.s3.put_object = put_object  # type: ignore[method-assign]
+    return rec
+
+
+def _mark_ticks(monkeypatch: pytest.MonkeyPatch, rec: dict[str, Any]) -> None:
+    real = loop_mod.FleetLoop._tick
+
+    def tick(self: loop_mod.FleetLoop, stop: Any) -> None:
+        rec["in_tick"] = True
+        try:
+            real(self, stop)
+        finally:
+            rec["in_tick"] = False
+
+    monkeypatch.setattr(loop_mod.FleetLoop, "_tick", tick)
+
+
+def _busy_fleet(tmp_path: Path, n: int = 8) -> tuple[World, JobStore]:
+    """``n`` machines, every one busy with a task for the whole test."""
+    world = World(offers=[_offer(i) for i in range(1, n + 4)], task_s=100_000.0)
+    store, _ = _setup(tmp_path, world, n_tasks=2 * n, machines=n, budget=50.0)
+    return world, store
+
+
+@pytest.mark.parametrize("workers", [1, loop_mod.R2_IO_WORKERS])
+def test_tick_r2_calls_run_at_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, workers: int
+) -> None:
+    """Live (Task 9, 8 machines) every R2 call of a tick went one after another: ~0.3-0.5 s a
+    read and ~1.5 s an assignment PUT made a scheduled tick ~21 s of its 30 s, so a result
+    waited for a hand-off window that was a few seconds wide (idle gaps of 14-33 s), and 20
+    machines would have taken ~55 s a tick. With ``io_workers`` the status reads, result
+    reads, assignment writes, the persist's two mirror writes and the poll's reads each go
+    several at once; with 1, one after another, as before."""
+    world, store = _busy_fleet(tmp_path)
+    rec = _latent_r2(world, 0.02)
+    _mark_ticks(monkeypatch, rec)
+    _run(world, store, tmp_path, max_ticks=5, io_workers=workers)
+    assert store.read_manifest(RUN).status is JobState.running
+    peak = rec["peak"]
+    kinds = ("get status.json", "tick get result.json", "put assignment.json",
+             "poll get result.json")
+    assert all(rec["started"][k] >= 8 for k in kinds), rec["started"]
+    if workers == 1:
+        assert all(peak[k] == 1 for k in kinds), peak
+        assert "put decisions.jsonl" not in rec["beside"]["put state.json"]
+        return
+    assert all(peak[k] > 1 for k in kinds), peak
+    assert all(peak[k] <= workers for k in kinds), peak
+    both = (rec["beside"]["put state.json"] | rec["beside"].get("put decisions.jsonl", set()))
+    assert {"put state.json", "put decisions.jsonl"} & both  # the mirrors went together
+
+
+def test_concurrent_run_decides_exactly_as_a_serial_one(tmp_path: Path) -> None:
+    """The calls go at once, but what they return is folded in on the loop's thread in the
+    order it always was: a whole run (rents, every assignment, extends, releases, the end)
+    decides and records exactly the same with ``io_workers`` as one call after another."""
+    out = {}
+    for workers in (1, loop_mod.R2_IO_WORKERS):
+        home = tmp_path / f"w{workers}"
+        home.mkdir()
+        world = World(offers=[_offer(i) for i in range(1, 12)], task_s=150.0)
+        store, _ = _setup(home, world, n_tasks=30, machines=6, budget=20.0)
+        _run(world, store, home, io_workers=workers)
+        m = store.read_manifest(RUN)
+        assert m.status is JobState.succeeded, m.end_reason
+        out[workers] = (_decisions(store), _state(store).model_dump(mode="json"),
+                        m.fleet.model_dump(mode="json", exclude={"loop_pid"}) if m.fleet else None)
+    assert out[1] == out[loop_mod.R2_IO_WORKERS]
+
+
+def test_concurrent_poll_starts_no_read_after_one_failed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The poll's reads go ``io_workers`` at once, but none starts after one has failed (R2 is
+    slow or failing: the scheduled tick reads every result again), and a failed poll starts
+    no hand-off tick -- as one after another, where the first failure ended the poll."""
+    world, store = _busy_fleet(tmp_path)
+    rec = _latent_r2(world, 0.02, fail=lambda k: k == "poll get result.json")
+    _mark_ticks(monkeypatch, rec)
+    polls: list[tuple[int, bool]] = []
+    real_poll = loop_mod.FleetLoop._poll_results
+
+    def poll(self: loop_mod.FleetLoop, due: float) -> Any:
+        before = rec["started"]["poll get result.json"]
+        fresh, landed, failed = real_poll(self, due)
+        polls.append((rec["started"]["poll get result.json"] - before, failed))
+        return fresh, landed, failed
+
+    handoffs: list[float] = []
+    monkeypatch.setattr(loop_mod.FleetLoop, "_poll_results", poll)
+    monkeypatch.setattr(loop_mod.FleetLoop, "_handoff_tick",
+                        lambda self, *a, **kw: handoffs.append(world.t))
+    _run(world, store, tmp_path, max_ticks=5, io_workers=2)
+    busy = [(n, f) for n, f in polls if n]
+    assert busy and all(f for _, f in busy)  # every poll that read anything saw it fail ...
+    assert all(n == 2 for n, _ in busy), busy  # ... and started only the first two reads of 8+
+    assert not handoffs
+
+
+def test_concurrent_assignment_write_that_fails_is_written_next_tick(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A scheduled tick's assignment writes go at once; one that fails is logged and leaves the
+    others written, and the next tick writes it again (the worker's dead-man covers a gap)."""
+    world, store = _busy_fleet(tmp_path, n=4)
+    fs = FleetStore(world.r2, RUN)
+    _run(world, store, tmp_path, max_ticks=4, io_workers=loop_mod.R2_IO_WORKERS)
+    seqs = {k: Assignment.model_validate_json(world.s3.blobs[fs.assign_key(k)]).seq
+            for k in ("m01", "m02", "m03", "m04")}
+    fail = {"on": True}
+    real_put = world.s3.put_object
+
+    def put_object(Bucket: str, Key: str, Body: Any) -> None:
+        if fail["on"] and Key == fs.assign_key("m03"):
+            fail["on"] = False
+            raise RuntimeError("503 SlowDown")
+        real_put(Bucket=Bucket, Key=Key, Body=Body)
+
+    world.s3.put_object = put_object  # type: ignore[method-assign]
+    world.sleep(30.0)  # the next tick (a write's seq is its tick's time)
+    _run(world, store, tmp_path, max_ticks=1, io_workers=loop_mod.R2_IO_WORKERS,
+         result_poll_s=None)
+    after = {k: Assignment.model_validate_json(world.s3.blobs[fs.assign_key(k)]).seq
+             for k in seqs}
+    assert after["m03"] == seqs["m03"]  # its write failed this tick ...
+    assert all(after[k] > seqs[k] for k in ("m01", "m02", "m04"))  # ... the others went out
+    assert "writing m03's assignment failed: " in capsys.readouterr().err
+    world.sleep(30.0)
+    _run(world, store, tmp_path, max_ticks=1, io_workers=loop_mod.R2_IO_WORKERS,
+         result_poll_s=None)
+    assert Assignment.model_validate_json(world.s3.blobs[fs.assign_key("m03")]).seq > seqs["m03"]

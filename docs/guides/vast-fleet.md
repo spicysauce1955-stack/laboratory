@@ -162,9 +162,19 @@ write still goes through the loop's client (10 s to connect, 30 s to read, 3 att
 a write needs a definite outcome. It can then hold the scheduled tick for up to about
 3 x (10 + 30) s = 120 s, once: after a failed write, a hand-off tick writes nothing more.
 
-On a slow store, hand-off ticks drop out. In simulation, with 20 machines and 0.5 s per R2 read,
-the scheduled tick's own reads fill most of the interval. The bounded poll never reaches a
-hand-off, and the loop is back to scheduled ticks only.
+**A tick's R2 calls go several at once** (8, `R2_IO_WORKERS`): the status and result reads,
+the assignment writes, the state and decision-log mirrors, and the poll's result reads. What they
+return is folded in on the loop's own thread in the same order as before, so a run decides
+exactly as it would with one call after another. This matters because the first live optimise
+run (Task 9) measured R2 from the laptop at about 0.3-0.5 s a read and 1.5 s an assignment PUT:
+one after another, a scheduled tick took about 21 s of its 30 s with 8 machines (about 30 s
+when it also searched offers), so the poll had only a few seconds of each interval and a result
+waited 14-33 s for its next task. With 20 machines a tick would have taken about 55 s. A
+hand-off tick's own status reads and writes stay one after another, because each stops at the
+first failure; the poll starts no read after one has failed or once the scheduled tick is due.
+
+On a slow store, hand-off ticks drop out: when the scheduled tick's own calls fill most of the
+interval, the bounded poll never reaches a hand-off, and the loop is back to scheduled ticks only.
 
 A hand-off tick reads only a few machines' statuses, so it does not count as an observation for
 the loop's absence accounting. Time the loop is away (more than two ticks between observations)
