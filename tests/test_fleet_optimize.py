@@ -13,6 +13,7 @@ import math
 import random
 import statistics
 import sys
+import zlib
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -31,6 +32,7 @@ from lab.fleet.decide import (
     apply_observation,
     decide,
     initial_state,
+    slice_deadline,
 )
 from lab.fleet.model import (
     Attempt,
@@ -953,8 +955,8 @@ def test_tail_never_waits_for_an_attempt_past_its_predicted_end() -> None:
     machine takes it, as before Task 13) -- else the run waits on it with every idle machine
     released and no rent able to beat a machine that looks free now, for as long as the
     straggler takes (no task timeout by default). With nothing pending, it is the first
-    attempt an idle machine backs up, its unknown end beaten by any finite one (the numbers
-    name how late it is, and no ``running_end_s``)."""
+    attempt an idle machine backs up -- one whose own task time is below the straggler's
+    predicted one (the numbers name how late it is, and no ``running_end_s``)."""
     sp = _ospec(n_tasks=4, cycles=1e9)
     # m01 (4e6/s: 250 s a task) started t2 400 s ago: 150 s past its predicted end
     st, now = _fleet(sp, [_M("m01", "RTX 4090", 0.5, 4e6, busy="t2"),
@@ -964,13 +966,13 @@ def test_tail_never_waits_for_an_attempt_past_its_predicted_end() -> None:
     assert [(a.machine_key, a.task_id, a.backup) for a in _of(acts, Assign)] == [
         ("m02", "t3", False)]
     assert not _of(acts, Release)
-    # nothing pending: m01 overdue on t2, m03 on t3 with 600 s to go (and 750 s on m02 would
-    # not beat it by the margin): the idle m02 backs up the overdue t2
+    # nothing pending: m01 (1000 s a task) overdue on t3, m03 on t4 with 600 s to go: the idle
+    # m02 (250 s a task) would beat either, and backs up the overdue t3 first
     sp2 = _ospec(n_tasks=5, cycles=1e9)
-    st2, now2 = _fleet(sp2, [_M("m01", "RTX 4090", 0.5, 4e6, busy="t3"),
-                             _M("m02", "RTX 3070", 0.3, 1.33e6),
+    st2, now2 = _fleet(sp2, [_M("m01", "RTX 3060", 0.2, 1e6, busy="t3"),
+                             _M("m02", "RTX 4090", 0.5, 4e6),
                              _M("m03", "RTX 3060", 0.2, 1e6, busy="t4")], 4000)
-    st2 = _ago(st2, "t3", 1, now2 - timedelta(seconds=400))
+    st2 = _ago(st2, "t3", 1, now2 - timedelta(seconds=1150))
     st2 = _ago(st2, "t4", 1, now2 - timedelta(seconds=400))
     (b,) = _of(decide(sp2, st2, [], now2), Assign)
     assert (b.machine_key, b.task_id, b.backup) == ("m02", "t3", True)
@@ -978,9 +980,161 @@ def test_tail_never_waits_for_an_attempt_past_its_predicted_end() -> None:
     assert "150s past its predicted end" in b.reason, b.reason
     assert "running_end_s" not in b.numbers
     assert b.numbers["overdue_s"] == pytest.approx(150.0)
-    assert b.numbers["backup_end_s"] == pytest.approx(1e9 / 1.33e6)
+    assert b.numbers["backup_end_s"] == pytest.approx(250.0)
     finish, projected = _eval_reads(dict(b.numbers))
     assert finish == [] and projected == []
+
+
+def test_overdue_attempt_is_backed_up_only_by_a_machine_faster_than_its_task_time() -> None:
+    """An attempt 1 s past its predicted end has an unknown end, but not an unknown speed: its
+    machine's predicted task time is still known. An idle machine slower than that would end
+    the task later than the straggler was ever expected to -- the backup is no bet on the
+    straggler being slow, only money spent: it is not taken, and the idle machine is
+    released."""
+    sp = _ospec(n_tasks=5, cycles=1e9)
+    # m01 (4e6/s: 250 s a task) started t3 251 s ago; the idle m02 takes 752 s a task
+    st, now = _fleet(sp, [_M("m01", "RTX 4090", 0.5, 4e6, busy="t3"),
+                          _M("m02", "RTX 3070", 0.3, 1.33e6),
+                          _M("m03", "RTX 3060", 0.2, 1e6, busy="t4")], 4000)
+    st = _ago(st, "t3", 1, now - timedelta(seconds=251))
+    st = _ago(st, "t4", 1, now - timedelta(seconds=400))  # 600 s to go: m02 does not beat it
+    acts = decide(sp, st, [], now)
+    assert not _of(acts, Assign)
+    assert [(r.machine_key, r.reason) for r in _of(acts, Release)] == [
+        ("m02", "m02 is idle and no task is pending")]
+    # a machine faster than m01's rate does take it
+    st2, now2 = _fleet(sp, [_M("m01", "RTX 4090", 0.5, 4e6, busy="t3"),
+                            _M("m02", "RTX 5090", 0.6, 5e6),
+                            _M("m03", "RTX 3060", 0.2, 1e6, busy="t4")], 4000)
+    st2 = _ago(st2, "t3", 1, now2 - timedelta(seconds=251))
+    st2 = _ago(st2, "t4", 1, now2 - timedelta(seconds=400))
+    (b,) = _of(decide(sp, st2, [], now2), Assign)
+    assert (b.machine_key, b.task_id, b.backup) == ("m02", "t3", True)
+    assert b.numbers["overdue_s"] == pytest.approx(1.0)
+
+
+def test_no_hold_for_a_machine_whose_paid_life_ends_before_it_would_end_the_task() -> None:
+    """Review probe ``deadline``: the last pending task t3 would end at +499 s on the busy 4090
+    and at +1000 s on the idle m02 -- a hold by time alone. But m01's slice runs out in 400 s
+    and the budget is spent, so nothing extends it: it is destroyed before it could take t3,
+    and m02 (paid for an hour more) would have been released for nothing. A machine whose paid
+    life (its deadline less the destroy lead) ends before it would end the task is no place to
+    hold one, unless this tick's extend covers it."""
+    sp = _ospec(n_tasks=4, cycles=1e9)
+    st, now = _fleet(sp, [_M("m01", "RTX 4090", 0.5, 4e6, busy="t2"),
+                          _M("m02", "RTX 3060", 0.2, 1e6)], 6200)
+    ms = dict(st.machines)
+    ms["m02"] = ms["m02"].model_copy(update={"slice_usd": 0.2 * 3})  # paid an hour longer
+    st = st.model_copy(update={"machines": ms})
+    assert slice_deadline(st.machines["m01"], sp.billing_tail_s) == now + timedelta(seconds=400)
+    spent = sp.model_copy(update={"budget_usd": st.committed_usd(
+        now, billing_tail_s=sp.billing_tail_s)})
+    acts = decide(spent, st, [], now)
+    assert not _of(acts, Extend) and not _of(acts, Release)
+    assert [(a.machine_key, a.task_id, a.backup) for a in _of(acts, Assign)] == [
+        ("m02", "t3", False)]
+    # money to extend m01 this tick: its extend covers it, and t3 is held for it as before
+    acts = decide(sp, st, [], now)
+    assert [e.machine_key for e in _of(acts, Extend)] == ["m01"]
+    assert not _of(acts, Assign)
+    (r,) = _of(acts, Release)
+    assert r.machine_key == "m02" and "t3 for m01 (+499s)" in r.reason, r.reason
+
+
+def test_backup_never_takes_the_money_a_running_attempt_needs() -> None:
+    """Review probe ``crowd4``: the last two tasks run on slow machines (t3 4000 s on m02, t4
+    3333 s on m03, 1 s in) and the budget leaves $0.30 or $0.50 over what is committed. The idle
+    4090 m01 would end t3 1500 s sooner, but a backup costs $0.43 with its billing tail -- and
+    when one was granted on time alone, m01 (first by key) took the extend money m02 and m03
+    needed, and both tasks were lost. The optimiser before Task 13 released m01 and verified
+    all five; so does this one: the backup is refused for money (the release says so) and the
+    run verifies everything within the budget. With money to spare, the backup runs."""
+    for spare, backed in ((0.3, False), (0.5, False), (2.0, True)):
+        sp = _ospec(n_tasks=5, cycles=4e9)
+        st, now = _fleet(sp, [_M("m01", "RTX 4090", 0.5, 1.6e6),
+                              _M("m02", "RTX 3060", 0.2, 1e6, busy="t3"),
+                              _M("m03", "RTX 3070", 0.3, 1.2e6, busy="t4")], 5400)
+        sp = sp.model_copy(update={"budget_usd": st.committed_usd(
+            now, billing_tail_s=sp.billing_tail_s) + spare})
+        first = decide(sp, st, [], now)
+        if not backed:
+            (r,) = _of(first, Release)
+            assert r.machine_key == "m01" and "a backup of t3 (+$0.4306) would take the " \
+                "projected total to $" in r.reason, r.reason
+        end = _step_world(sp, st, now, {"m01": 1.6e6, "m02": 1e6, "m03": 1.2e6}, {
+            "m02": ("t3", 1, now - timedelta(seconds=1) + timedelta(seconds=4e9 / 1e6)),
+            "m03": ("t4", 1, now - timedelta(seconds=1) + timedelta(seconds=4e9 / 1.2e6))})
+        assert all(t.state is TaskState.verified for t in end.tasks.values()), (spare, end.tasks)
+        assert end.stopped_reason is not None and end.stopped_reason.startswith(
+            "all 5 tasks terminal"), end.stopped_reason
+        assert any(a.backup for a in end.tasks["t3"].attempts) is backed, spare
+
+
+def test_machine_running_a_backup_is_extended_after_every_other() -> None:
+    """Extends share one running total, by machine key. A backup is an extra the run can do
+    without: the machine running one is extended last, so its extend can never take the money
+    an attempt the run depends on needs. Here the backup runs on m01, the money left covers
+    m02's slice and $0.02 more: m02 gets its whole slice, m01 the rest."""
+    sp = _ospec(n_tasks=3, cycles=1e9)
+    st, now = _fleet(sp, [_M("m01", "RTX 4090", 0.5, 4e6),
+                          _M("m02", "RTX 3060", 0.2, 1e6, busy="t2")], 3000)
+    tail = sp.billing_tail_s
+    ms = {k: m.model_copy(update={"slice_usd": m.dph * (3000 + 700 + tail) / 3600})
+          for k, m in st.machines.items()}  # both slices run out 700 s from now
+    st = st.model_copy(update={"machines": ms})
+    (b,) = _of(decide(sp, st, [], now), Assign)
+    assert (b.machine_key, b.task_id, b.backup) == ("m01", "t2", True)
+    st = apply_action(sp, st, b, now)
+    t = now + timedelta(seconds=120)  # 580 s left on each: both are due an extend
+    st = _seen(st, sp, t, {"m01": _status("m01", "running", t, "t2", 2, seq=2),
+                           "m02": _status("m02", "running", t, "t2", 1, seq=2)})
+    slice_m02 = 0.2 * sp.slice_s / 3600
+    sp2 = sp.model_copy(update={"budget_usd": st.committed_usd(
+        t, billing_tail_s=tail) + slice_m02 + 0.02})
+    ext = _of(decide(sp2, st, [], t), Extend)
+    assert [(e.machine_key, round(e.add_usd, 6)) for e in ext] == [
+        ("m02", round(slice_m02, 6)), ("m01", 0.02)], ext
+
+
+def _step_world(sp: FleetSpec, st: FleetState, now: datetime, cps: dict[str, float],
+                jobs: dict[str, tuple[str, int, datetime]], ticks: int = 400) -> FleetState:
+    """A small deterministic world run from a hand-built state until the run stops: every 30 s
+    each machine reports running (its job not yet ended) or idle, every result is verified, a
+    machine past its deadline is gone, and an assigned task takes its cycles at the machine's
+    ``cps``. ``jobs``: machine -> (task, attempt, when it ends)."""
+    cycles = {t.task_id: t.cycles for t in sp.tasks}
+    gone: set[str] = set()
+    results: dict[tuple[str, int], ResultRecord] = {}
+    job = dict(jobs)
+    for i in range(ticks):
+        t = now + timedelta(seconds=30 * i)
+        for k, (tid, n, end) in list(job.items()):
+            if k in gone:
+                del job[k]
+            elif end <= t:
+                results[(tid, n)] = _res(tid, n, k, end, cycles=cycles[tid])
+                del job[k]
+        gone |= {k for k, m in st.machines.items() if m.ended_at is None and m.deadline_at <= t}
+        st = apply_observation(st, Observation(
+            statuses={k: _status(k, "running" if k in job else "idle", t,
+                                 *(job[k][:2] if k in job else (None, None)), seq=10 + i)
+                      for k in st.machines if k not in gone},
+            results=dict(results), verified={r: True for r in results},
+            instances_alive={m.instance_id for k, m in st.machines.items()
+                             if k not in gone and m.instance_id is not None},
+            billed_dph={k: m.offer_dph for k, m in st.machines.items()}), sp, t)
+        for a in decide(sp, st, [], t):
+            if isinstance(a, (Release, Destroy)):
+                gone.add(a.machine_key)
+            if isinstance(a, Assign):
+                job[a.machine_key] = (a.task_id, a.attempt,
+                                      t + timedelta(seconds=cycles[a.task_id] / cps[a.machine_key]))
+            st = (apply_action(sp, st, a, t, destroy_outcome="confirmed")
+                  if isinstance(a, Destroy) else apply_action(sp, st, a, t))
+        assert st.spent_usd(t, billing_tail_s=sp.billing_tail_s) <= sp.budget_usd + 1e-9
+        if st.stopped_reason:
+            return st
+    raise AssertionError("the run did not stop")
 
 
 def _backup_world(slow_cps: float = 1e6) -> tuple[FleetSpec, FleetState, datetime]:
@@ -1374,8 +1528,15 @@ class _Run:
     rents_by_regime: dict[int, int] = field(default_factory=dict)  # regime_code -> rents
 
 
+def _task_noise(lo: float, hi: float, tid: str, n: int, key: str) -> float:
+    """A task's time on a machine off its rate by a factor in [lo, hi]: deterministic per
+    (task, attempt, machine), with no rng draw, so the market's own stream is untouched."""
+    return lo + (hi - lo) * zlib.crc32(f"{tid}/{n}/{key}".encode()) / 2**32
+
+
 def _run_market(mk: _Market, mode: FleetMode, machines: int = 6,
-                record: list[str] | None = None) -> _Run:
+                record: list[str] | None = None,
+                noise: tuple[float, float] | None = None) -> _Run:
     tick = 30
     sp = FleetSpec(
         run_id=RUN, project="laboratory", command="python x.py",
@@ -1459,7 +1620,10 @@ def _run_market(mk: _Market, mode: FleetMode, machines: int = 6,
             elif isinstance(a, Assign):
                 b = boxes[a.machine_key]
                 assert b.job is None or b.job[:2] in dropped, (a, b.job)
-                b.job = (a.task_id, a.attempt, t + 20 + mk.cycles / b.host.cps)
+                took = mk.cycles / b.host.cps
+                if noise is not None:  # this task on this host takes a little more or less
+                    took *= _task_noise(*noise, a.task_id, a.attempt, b.key)
+                b.job = (a.task_id, a.attempt, t + 20 + took)
                 first_assign.setdefault(a.task_id, t)
                 handed.add(b.key)
                 backups += bool(getattr(a, "backup", False))
@@ -1543,6 +1707,12 @@ BEFORE_FINISH_S = {0: 3930, 1: 8820, 2: 4920, 3: 18690, 4: 11640, 5: 11820, 6: 6
 BEFORE_TAIL_S = {0: 330, 1: 1290, 2: 360, 3: 3270, 4: 1140, 5: 4020, 6: 540, 7: 2970, 8: 420,
                  9: 960, 10: 360, 11: 870, 12: 750, 13: 1590, 14: 660, 15: 2940, 16: 420,
                  17: 1620, 18: 270, 19: 3090}
+#: The same, on the noisy variant: each task's time off its host's rate by a factor in
+#: ``NOISE`` (``_task_noise``, per task, attempt and machine).
+NOISE = (0.7, 1.3)
+BEFORE_NOISY_FINISH_S = {0: 4260, 1: 8370, 2: 4980, 3: 20340, 4: 11550, 5: 13320, 6: 6330,
+                         7: 18240, 8: 6840, 9: 16410, 10: 5220, 11: 10080, 12: 6990, 13: 9030,
+                         14: 10920, 15: 10590, 16: 4920, 17: 11640, 18: 3840, 19: 13440}
 
 
 def test_simulated_market_tail_is_shorter() -> None:
@@ -1573,3 +1743,20 @@ def test_simulated_market_tail_is_shorter() -> None:
     assert med(after_f, 1) <= med(BEFORE_FINISH_S, 1), after_f
     assert med(after_f, 0) <= 1.05 * med(BEFORE_FINISH_S, 0), after_f
     assert med(after_t) < med(BEFORE_TAIL_S), after_t
+
+
+def test_simulated_market_with_task_time_noise() -> None:
+    """The same 20 markets with each task's time off its host's rate by up to 30% either way
+    (``NOISE``): rates measured from whole tasks mispredict single ones, so holds and backups
+    bet on predictions that miss. Never over budget, no machine rented and never handed a task,
+    and the median finish no later than the optimiser's before Task 13 on the same noise."""
+    after = {}
+    for seed in range(20):
+        mk = _market(seed)
+        r = _run_market(mk, FleetMode.optimize, noise=NOISE)
+        assert r.bill <= mk.budget + 1e-9 and r.max_committed <= mk.budget + 1e-9, (seed, r)
+        assert r.finish_s is not None, (seed, r)
+        assert r.unused == 0, (seed, r)
+        after[seed] = r.finish_s
+    assert statistics.median(after.values()) <= statistics.median(
+        BEFORE_NOISY_FINISH_S.values()), after

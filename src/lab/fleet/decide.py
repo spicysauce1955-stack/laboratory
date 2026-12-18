@@ -14,9 +14,10 @@ direct rental observed so far billed exactly its offer). Once the listing shows 
 price, the deadline is derived from the slice at that price (ruling R4): a box billing above
 the price it was sized at ends sooner instead of overspending, and one billing its offer gets
 the 10% back as run time. Slices are only ever cut from the uncommitted budget (one running
-total per tick, extends before rents), so no Rent or Extend takes ``committed_usd(now)`` past
-the budget. Only evidence that money was already spent past a slice can: an observed overrun,
-or a machine taken for gone that is listed again -- and then the run stops.
+total per tick, extends before rents, and a machine running a backup extended after every
+other), so no Rent or Extend takes ``committed_usd(now)`` past the budget. Only evidence that
+money was already spent past a slice can: an observed overrun, or a machine taken for gone that
+is listed again -- and then the run stops.
 
 **The one path past the cap (R39).** A machine billing more than 1.10x its offer whose price
 the loop has not seen overspends by ``(billed - 1.10 x offer) x (its life + tail)``, with
@@ -133,7 +134,9 @@ tick, with work pending and offers readable:
   simulation: each goes to the machine predicted to *end* it first -- an idle one from now, a
   busy rated one from its attempt's predicted end -- and never to one it failed or was lost on
   while another can take it. A busy machine whose attempt is past its predicted end is slower
-  than its rate says, by an unknown amount, so no task waits for it. A task whose best machine
+  than its rate says, by an unknown amount, so no task waits for it; nor for a busy machine
+  whose paid life (deadline less the destroy lead, this tick's extend included) ends before it
+  would end the task -- unextended, it is destroyed first. A task whose best machine
   is busy is **held** (left pending for it) only when that machine ends it sooner than the best
   idle one by the hold margin,
   ``max(TAIL_HOLD_MARGIN_FRAC x the idle machine's task time, 2 x tick_s)``; otherwise the idle
@@ -144,13 +147,18 @@ tick, with work pending and offers readable:
   count as pending for the rent rules above, but a rent with a predicted rate is kept only if a
   machine of that rate, ready after the median boot, would take some held task by the same
   rule (each rent one, latest-ending first): else it would boot only to be released at once.
+  The rents kept are a prefix: after the first one not needed, the rest go too.
 * **Tail / backups** (Task 13): with nothing pending, an idle rated machine (fastest first) may
   take a *backup* attempt of the attempt in flight it is predicted to end sooner by the hold
   margin, latest predicted end first -- an attempt past its predicted end first of all, since
-  its end is unknown and any finite one beats it: one backup per task, ever, never on a
-  machine the task failed or was lost on, never a third attempt in flight, and only within
-  ``max_attempts`` (``Assign.backup``; its numbers carry both predicted ends, or how late the
-  one past due is). The first ``ok`` attempt of a task wins; every other attempt still
+  its end is unknown (only a machine whose own task time is below that attempt's predicted one
+  backs it up): one backup per task, ever, never on a machine the task failed or was lost on,
+  never a third attempt in flight, and only within ``max_attempts`` (``Assign.backup``; its
+  numbers carry both predicted ends, or how late the one past due is). A backup is
+  money-gated (R10): granted only while the projected total plus its cost -- its machine for
+  its task time and its billing tail -- stays within ``budget x (1 - reserve_frac)``, the
+  limit every rent is held to; and its machine is extended after every other one. The first
+  ``ok`` attempt of a task wins; every other attempt still
   running is **superseded** (``ended_at`` = now): no strike, no failure, no rate sample, no
   verified cycles, and its machine is idle at once (a status still naming that attempt no
   longer makes it busy). Its result, if it still comes, is never read. A wrong or failed first
@@ -1523,10 +1531,12 @@ def _hand_out(
     state: FleetState,
     now: datetime,
     pred: Predictor,
+    plan: _Plan,
     *,
     idle: Sequence[MachineRecord],
     working: Sequence[MachineRecord],
     pending: Sequence[str],
+    life_s: Mapping[str, float],
 ) -> tuple[list[Assign], list[Release], list[str], list[_Held]]:
     """Optimise mode's hand-out (Task 13): who takes which pending task, which idle machines are
     released, and which backups run. Returns the assigns, the releases, the tasks left pending
@@ -1537,14 +1547,18 @@ def _hand_out(
     the machine predicted to end it first -- an idle one from now, a ``working`` one (busy,
     ready, rated) from its attempt's predicted end -- never to one it failed or was lost on if
     another can take it (a busy machine past its predicted end is never one: its end is
-    unknown). A task whose best machine is not idle now is *held* (left pending for
-    it) only when that machine ends it sooner than the best idle one by the hold margin;
-    otherwise the idle one takes it. An idle machine left without a task is released, naming
-    what the held tasks wait for -- never the last ready machine with a rate, and never leaving
-    a held task without a machine to take it. With nothing pending, such a machine may instead
-    take a backup of the attempt in flight it would beat by the margin (latest-ending first,
-    one past its predicted end before all; fastest idle machine first; one backup per task,
-    ever, within ``max_attempts``)."""
+    unknown, and nor is one whose paid life -- ``life_s``: to its deadline less the destroy
+    lead, this tick's extend included -- ends before it would end the task). A task whose best
+    machine is not idle now is *held* (left pending for it) only when that machine ends it
+    sooner than the best idle one by the hold margin; otherwise the idle one takes it. An idle
+    machine left without a task is released, naming what the held tasks wait for -- never the
+    last ready machine with a rate, and never leaving a held task without a machine to take it.
+    With nothing pending, such a machine may instead take a backup of the attempt in flight it
+    would beat by the margin (latest-ending first, one past its predicted end before all --
+    beaten when its own task time is below that attempt's predicted one; fastest idle machine
+    first; one backup per task, ever, within ``max_attempts``), when the plan's projected total
+    with the backup's cost -- its task time at its price, plus its billing tail -- stays within
+    ``budget x (1 - reserve_frac)``, the limit every rent is held to."""
     cycles = {t.task_id: t.cycles for t in spec.tasks}
     tried: dict[str, set[str]] = {}
     for t in state.tasks.values():
@@ -1582,15 +1596,19 @@ def _hand_out(
     # much nobody knows): ``inf``, with how late it is. A machine running one is no place to
     # hold a task -- the run would wait on a straggler, every idle machine released and no rent
     # able to beat a machine that looks free now -- and it is the first one backed up.
-    flights: list[tuple[float, float, str, int, str]] = []  # (end, overdue, task, n, machine)
+    # (end, overdue, task, n, machine, its predicted task time)
+    flights: list[tuple[float, float, str, int, str, float]] = []
     for m in working:
         r = pred.rate_for(m)
         if r is None:
             continue
         rems = [(_secs(a.started_at, now) + cycles.get(tid, 0.0) / r.cps, tid, a.n)
                 for tid, a in _attempts_on(state, m.key) if _in_flight(a)]
-        flights += [(rem, 0.0, tid, n, m.key) if rem > 0 else (math.inf, -rem, tid, n, m.key)
-                    for rem, tid, n in rems]
+        flights += [
+            (rem, 0.0, tid, n, m.key, cycles.get(tid, 0.0) / r.cps) if rem > 0
+            else (math.inf, -rem, tid, n, m.key, cycles.get(tid, 0.0) / r.cps)
+            for rem, tid, n in rems
+        ]
         if rems and all(rem > 0 for rem, _, _ in rems):
             slots[m.key] = _Slot(m, r.cps, max(rem for rem, _, _ in rems), False)
 
@@ -1606,8 +1624,12 @@ def _hand_out(
         def fin(s: _Slot, c: float = c) -> float:
             return s.free_s + c / s.cps
 
-        best = min(cands, key=lambda s: (fin(s), s.m.key))
         free = [s for s in cands if s.idle and s.taken is None]
+        # a busy machine (or one taken this tick) whose paid life ends first is not waited for
+        lives = [s for s in cands if s in free or fin(s) <= life_s.get(s.m.key, math.inf)]
+        if not lives:
+            continue  # it waits for a machine that lives to end it (and counts for rents)
+        best = min(lives, key=lambda s: (fin(s), s.m.key))
         take = min(free, key=lambda s: (fin(s), s.m.key)) if free else None
         note = ""
         if take is not None and best is not take:
@@ -1662,9 +1684,12 @@ def _hand_out(
         # fastest idle machine first
         flights.sort(key=lambda x: (-x[0], -x[1], x[2], x[3]))
         backed: set[str] = set()
+        limit = spec.budget_usd * (1.0 - spec.reserve_frac)
+        added = 0.0  # the cost of the backups granted so far this tick
         for s in left:
-            chosen: tuple[float, float, str, int, str, float, float] | None = None
-            for end, overdue, tid, n0, k in flights:
+            chosen: tuple[float, float, str, int, str, float, float, float, float] | None = None
+            short = ""  # why a backup it would win was not granted: the money
+            for end, overdue, tid, n0, k, theirs_s in flights:
                 rec = state.tasks.get(tid)
                 if tid in backed or rec is None or tid in tried.get(s.m.key, set()):
                     continue
@@ -1674,31 +1699,51 @@ def _hand_out(
                     continue
                 own = cycles.get(tid, 0.0) / s.cps
                 margin = _hold_margin_s(spec, own)
-                if own <= end - margin:
-                    chosen = (end, overdue, tid, n0, k, own, margin)
-                    break
+                # one past its predicted end is beaten only by a machine faster than its own
+                # rate says it is: its end is unknown, its task time is not
+                if not (own <= end - margin if math.isfinite(end) else own < theirs_s):
+                    continue
+                # R10: what the backup costs -- its machine for its task time, and the billing
+                # tail it keeps -- must fit the limit rents are held to, on top of the plan
+                cost = s.m.dph * (own + spec.billing_tail_s) / 3600.0
+                total = plan.projection(spec, extra=added + cost).total_usd
+                if total is None or total > limit:
+                    short = short or (
+                        f"; a backup of {tid} (+${cost:.4f}) would take the projected total to "
+                        + (f"${total:.4f}" if total is not None else "an unknown sum")
+                        + f", over ${limit:.4f} (budget less {spec.reserve_frac:.0%} reserve)"
+                    )
+                    continue
+                chosen = (end, overdue, tid, n0, k, own, margin, cost, total)
+                break
             if chosen is None:
-                releases.append(Release(s.m.key,
-                                        reason=f"{s.m.key} is idle and no task is pending"))
+                releases.append(Release(
+                    s.m.key, reason=f"{s.m.key} is idle and no task is pending{short}",
+                ))
                 continue
-            end, overdue, tid, n0, k, own, margin = chosen
+            end, overdue, tid, n0, k, own, margin, cost, total = chosen
             backed.add(tid)
+            added += cost
             n = _next_attempt(state, tid)
             theirs = (f"{k} at +{end:.0f}s -- sooner by more than the {margin:.0f}s hold "
                       "margin" if math.isfinite(end) else
                       f"while {k}'s attempt is {overdue:.0f}s past its predicted end (how much "
-                      "longer it takes is unknown)")
+                      "longer it takes is unknown; its predicted task time is longer)")
             assigns.append(Assign(
                 s.m.key, tid, n,
                 reason=(
                     f"backup of {tid} attempt {n0} on {k}: {s.m.key} is idle with no task "
                     f"pending and is predicted to end {tid} at +{own:.0f}s, {theirs}. Attempt "
                     f"{n} of at most {spec.max_attempts}; the first verified one is kept, the "
-                    "other superseded"
+                    f"other superseded. It costs ${cost:.4f} with its billing tail: projected "
+                    f"total ${total:.4f} <= ${limit:.4f} (budget less "
+                    f"{spec.reserve_frac:.0%} reserve)"
                 ),
                 backup=True,
                 numbers=_finite(backup=1.0, backup_end_s=own, running_end_s=end,
-                                hold_margin_s=margin, overdue_s=overdue or None),
+                                hold_margin_s=margin, overdue_s=overdue or None,
+                                backup_usd=cost, projection_with_backup_usd=total,
+                                limit_usd=limit),
             ))
     else:
         for s in left:  # (as built, a task left pending without a hold has no rated machine)
@@ -1718,9 +1763,10 @@ def _rents_for_held(
     be released at once, and the task still held would rent again: a rent-release cycle, seen
     in the simulated market (2-3 machines never handed a task in 4 of 40 markets). A rent
     with no predicted rate (exploration, the spread, an empty fleet) and one for a task no
-    machine with a rate can take keep their own rules, as before. Rents are kept in their order
-    and the first one not needed ends the list, so what each kept one records
-    (``committed_usd``) stays true."""
+    machine with a rate can take keep their own rules, as before -- but only up to the first
+    rent that is not needed: the rents kept are a prefix of ``rents``, and every rent after that
+    one is dropped too, one with no predicted rate included, so what each kept one records
+    (``committed_usd``: the money committed with it and the ones before it) stays true."""
     if not held:
         return list(rents)
     cycles = {t.task_id: t.cycles for t in spec.tasks}
@@ -1739,7 +1785,7 @@ def _rents_for_held(
             < h.end_s
         ), None)
         if h is None:
-            break
+            break  # a prefix: the rents after it go too, unpredicted ones included
         need.remove(h)
         kept.append(r)
     return kept
@@ -1754,7 +1800,8 @@ def decide(
     in_task_rates: Mapping[str, float] | None = None,
 ) -> list[Action]:
     """This tick's actions, in a fixed order: StopAll, destroys, releases, extends, assigns, rents
-    (machines by key, offers by price then id). ``offers=None`` means Vast is unreadable: nothing
+    (machines by key -- extends with a machine running a backup after the rest -- offers by
+    price then id). ``offers=None`` means Vast is unreadable: nothing
     is rented, but nothing that ends a machine is held back.
 
     ``in_task_rates`` (optimise mode only): machine key -> the in-task rate its latest status
@@ -1805,7 +1852,14 @@ def decide(
     extends: list[Extend] = []
     idle: list[MachineRecord] = []
     working: list[MachineRecord] = []  # busy, ready and heard from: optimise mode's hand-out
-    for m in placed:
+    life_s: dict[str, float] = {}  # their paid life from now, this tick's extend included
+    # A machine running a backup (optimise mode) is extended after every other one, in the same
+    # running total: a backup never takes the extend money of an attempt the run depends on.
+    backing = {
+        m.key for m in placed
+        if any(_in_flight(a) and a.backup for _, a in _attempts_on(state, m.key))
+    }
+    for m in sorted(placed, key=lambda m: m.key in backing):  # stable: by key otherwise
         k = m.key
         age = _secs(now, m.rented_at)
         quiet = _secs(now, m.heard_at) if m.heard_at is not None else 0.0
@@ -1953,6 +2007,7 @@ def decide(
             idle.append(m)
         elif busy[k] and not stalled and not m.unlisted_reads and m.ready_at is not None:
             working.append(m)
+        life_s[k] = remaining - lead
 
     optimize = spec.mode is FleetMode.optimize
     pred: Predictor | None = None
@@ -1993,8 +2048,8 @@ def decide(
         # taken back, as for a value release.
         members = {x.key for x in plan.members}
         assigns, freed, queue, held = _hand_out(
-            spec, state, now, pred, idle=idle, pending=queue,
-            working=[m for m in working if m.key in members],
+            spec, state, now, pred, plan, idle=idle, pending=queue,
+            working=[m for m in working if m.key in members], life_s=life_s,
         )
         gone = {r.machine_key for r in freed}
         committed -= sum(e.add_usd for e in extends if e.machine_key in gone)

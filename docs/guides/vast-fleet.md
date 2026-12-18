@@ -400,7 +400,11 @@ failed search therefore rents nothing, and the one after it can.
    lost on while another can take it. So near the end a slow idle machine does not start a
    task that a fast machine, busy for a few more seconds, would end long before it. A busy
    machine whose attempt has run past its predicted end is slower than its rate says, by an
-   unknown amount, so no task is ever held for it: the run never waits on a straggler.
+   unknown amount, so no task is ever held for it: the run never waits on a straggler. Nor is
+   a task held for a busy machine whose **paid life** (its deadline less the destroy lead,
+   counting this tick's extend if it gets one) ends before it would end the task: when the
+   budget cannot extend it, it is destroyed first, and the idle machine released for it would
+   have been released for nothing.
    - A task whose best machine is busy is **held** for it only when that machine ends it sooner
      than the best idle one by the **hold margin**, `max(0.25 x the idle machine's task time,
      2 x tick)` (60 s by default). Otherwise the idle machine takes it, and its assign reason
@@ -413,15 +417,29 @@ failed search therefore rents nothing, and the one after it can.
      rate is kept only if a machine of that rate, ready after the median boot, would itself
      take a held task by the same margin (one task per rent, latest-ending first). Otherwise it
      would boot, find its task held for a faster machine, and be released at once. Rents with
-     no predicted rate (the spread, exploration) keep their own rules.
+     no predicted rate (the spread, exploration) keep their own rules, but only up to the first
+     rent that is not kept: the kept rents are a prefix of the list, so every rent after that
+     one is dropped too, one with no predicted rate included. (Each rent records the money
+     committed with it and the ones before it; a prefix keeps that true.)
 8. **Tail: backups.** With nothing pending, an idle machine with a rate (fastest first) may take
    a **backup** attempt of a task still running on another machine. It takes the attempt
    predicted to end last that it would end sooner by the hold margin; an attempt already past
-   its predicted end comes first of all, since its end is unknown. Each task gets at most one
-   backup in its life, never on a machine it failed or was lost on, never a third attempt in
-   flight, and only within `max_attempts`. Its assign reason starts `backup of <task> attempt
-   <n> on <machine>`, and its numbers carry both predicted ends (or, for one past due, how
-   late it is).
+   its predicted end comes first of all, since its end is unknown -- but its machine's
+   predicted task time is known, and only a machine whose own task time is below it backs it
+   up. Each task gets at most one backup in its life, never on a machine it failed or was lost
+   on, never a third attempt in flight, and only within `max_attempts`. Its assign reason
+   starts `backup of <task> attempt <n> on <machine>`, and its numbers carry both predicted
+   ends (or, for one past due, how late it is).
+   - **A backup is money-gated.** It costs its machine for its own task time plus the billing
+     tail, and is granted only while the projected total with that cost (and any other backup
+     granted the same tick) stays within `budget x (1 - reserve_frac)`, the limit every rent is
+     held to. A machine refused a backup for money is released, and its reason names the
+     backup and the projected total it would have reached.
+   - **Backups are extended last.** Extends share one running total of uncommitted money. A
+     machine running a backup is extended after every other machine, so a backup can never take
+     the extend money of an attempt the run depends on.
+   - The measured rate (verified cycles over the time since ready) leaves out time spent on an
+     attempt that was later superseded: that time measures nothing about the machine's speed.
    - The first attempt to verify wins. Every other attempt of that task still running is
      **superseded**: it ends now, with no strike, no failure, no rate sample and no verified
      cycles. Its machine is idle at once and takes the next decision like any idle machine
@@ -503,6 +521,7 @@ words: their predicted ends are `..._end_s`.
 | `held_tasks`, `held_end_s`, `own_end_s`, `hold_margin_s` | held release | How many pending tasks are held for faster machines, when (seconds from now) the first of them would end on the machine it waits for, when the released machine would end it, and the hold margin. |
 | `attempt` | assign, skip | The attempt number. |
 | `backup`, `backup_end_s`, `running_end_s`, `hold_margin_s`, `overdue_s` | backup assign | `1` on a backup; when (seconds from now) the backup is predicted to end the task, when the attempt it backs up is, and the margin between them it had to beat. For an attempt past its predicted end, `running_end_s` is left out (unknown) and `overdue_s` says how far past it is. |
+| `backup_usd`, `projection_with_backup_usd`, `limit_usd` | backup assign | What the backup costs (its machine for its task time, plus the billing tail), the projected total with it (and any backup granted before it that tick), and the limit that total had to stay within, `budget x (1 - reserve_frac)`. |
 | `superseded` | skip | `1` on the line that logs an attempt superseded by another attempt of its task that verified first. Logged once per attempt. |
 | `dead_launch` | destroy | `1` when the destroy strikes a machine that never became ready (a dead launch), else `0`. `fleet_eval` counts dead launches by this key, never by the reason's words. |
 
