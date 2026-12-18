@@ -406,7 +406,14 @@ def _safe_name(s: str) -> str:
 
 class MetricTail:
     """Incremental reader of one series in ``metrics.jsonl``: the latest value, and the rate
-    between the first and latest points (by their ``wall_time``, else when this saw them)."""
+    between the first and latest points (by their ``wall_time``, else when this saw them).
+
+    A point with no ``wall_time`` is dated by the read that saw it, and a read sees what was
+    written since the last one -- up to a heartbeat's worth of lines at once. Of those, only the
+    latest is the value *at* that read, so the first point is the latest line of the first read,
+    not its earliest: the earliest, dated at the read, counts every line read with it as work
+    done in no time. That read up to 1.6x high on a task's first statuses (Task 9, live: an
+    entrypoint logging every 5 s, read every 15 s), and an optimise run ranks offers by it."""
 
     def __init__(self, path: Path, name: str | None) -> None:
         self.path, self.name = path, name
@@ -438,6 +445,7 @@ class MetricTail:
         self.offset += len(chunk)
         lines = (self.partial + chunk).split(b"\n")
         self.partial = lines.pop()  # a half-written last line waits for its newline
+        seen = time.time()  # when this read saw what it read: the date of an undated point
         for line in lines:
             try:
                 obj = json.loads(line.decode("utf-8", "replace"))
@@ -448,11 +456,15 @@ class MetricTail:
             v, wt = obj.get("value"), obj.get("wall_time")
             if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
                 continue
-            t = float(wt) if isinstance(wt, (int, float)) and not isinstance(wt, bool) \
-                else time.time()
-            if self.first is None:
-                self.first = (t, float(v))
+            if isinstance(wt, (int, float)) and not isinstance(wt, bool):
+                t = float(wt)
+                if self.first is None:
+                    self.first = (t, float(v))
+            else:
+                t = seen
             self.last = (t, float(v))
+        if self.first is None and self.last is not None:
+            self.first = self.last  # undated: the value at this read is its latest line
 
 
 def last_line(path: Path, limit: int = 200) -> str | None:

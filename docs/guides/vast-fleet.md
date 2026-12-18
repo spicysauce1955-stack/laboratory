@@ -265,7 +265,11 @@ cap).
   its first and latest points inside the running task, so it is *provisional*: it leaves out
   start-up and reads high. It is therefore planned at **0.8x** its reading, in ranking and in
   the projection alike, until the first verified task replaces it. An entrypoint that never
-  logs the metric is measured only by finished tasks.
+  logs the metric is measured only by finished tasks. A point is timed by its `wall_time`
+  (`lab.experiment.log_metric` writes one). A line without one is dated by the worker's read,
+  every 15 s, and only the latest line of a read is the value at that moment. So the first
+  point is the latest line of the first read: dating the earliest line at the read made a
+  task's first readings up to 1.6x high in Task 9.
 - **A GPU model's rate** is the median over this run's machines of that model, ended machines
   included. Measured machines count; provisional ones count only while none is measured.
 - **An offer's prediction** is its own hourly price divided by its model's rate. A model no

@@ -1029,3 +1029,55 @@ def test_onstart_last_resort_ends_the_rental_past_the_deadline(tmp_path, case):
     if case == "first-delete-not-success":
         assert any("--method=DELETE" in c for c in wget_calls)
     assert "ending the rental" in (tmp_path / "w.log").read_text()
+
+
+# ------------------------------------------- the in-task rate (Task 9 live finding)
+
+
+def _metric_line(f: Any, value: float, step: int, wall_time: float | None = None) -> None:
+    row: dict[str, Any] = {"name": "modmults", "value": value, "step": step}
+    if wall_time is not None:
+        row["wall_time"] = wall_time
+    f.write(json.dumps(row) + "\n")
+    f.flush()
+
+
+def test_metric_tail_rate_from_undated_lines_read_in_batches(tmp_path, monkeypatch):
+    """An entrypoint that logs no ``wall_time`` (modmult writes a line every 5 s) is read every
+    heartbeat (15 s), several lines at a time. The rate must be the true one: the first point is
+    the value *at* the first read (its latest line), not its earliest line dated at the read --
+    which counted the lines read with it as work done in no time and read 1.67x high here
+    (live, Task 9: a Q RTX 6000's provisional rate 1.56x its kernel's, which ranked it over a
+    faster RTX 4070 at a quarter of the price)."""
+    clock = {"t": 1000.0}
+    monkeypatch.setattr(worker_mod.time, "time", lambda: clock["t"])
+    path = tmp_path / "metrics.jsonl"
+    tail = worker_mod.MetricTail(path, "modmults")
+    rate = 1e8  # modmults/s, steady
+    with path.open("a") as f:
+        step = 0
+        for read_at in (1015.0, 1030.0, 1045.0):
+            # the lines written since the last read, every 5 s, then the heartbeat reads them
+            while 1000.0 + 5.0 * (step + 1) <= read_at:
+                step += 1
+                _metric_line(f, rate * 5.0 * step, step)
+            clock["t"] = read_at
+            value, got = tail.poll()
+            assert value == rate * (read_at - 1000.0)
+            if read_at == 1015.0:
+                assert got is None  # one read: no interval yet
+            else:
+                assert got == pytest.approx(rate), (read_at, got / rate)
+
+
+def test_metric_tail_dated_lines_keep_their_own_times(tmp_path, monkeypatch):
+    """Lines carrying ``wall_time`` (``lab.experiment.log_metric`` writes it) are rated by their
+    own times, however late they are read: the first point is the first line."""
+    monkeypatch.setattr(worker_mod.time, "time", lambda: 5000.0)  # never used for dated lines
+    path = tmp_path / "metrics.jsonl"
+    tail = worker_mod.MetricTail(path, "modmults")
+    with path.open("a") as f:
+        for i in range(1, 4):
+            _metric_line(f, 2e8 * 5.0 * i, i, wall_time=1000.0 + 5.0 * i)
+    value, got = tail.poll()
+    assert value == 3e9 and got == pytest.approx(2e8)
