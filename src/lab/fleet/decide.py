@@ -729,13 +729,15 @@ def _eligible_offers(
 ) -> list[Offer]:
     """Offers this run may rent, cheapest first (ties by offer id): the wanted model(s), single
     GPU, never an offer or a host this run has already rented (a host that ended here -- dead,
-    wrong or released -- is not taken again within the run)."""
+    wrong or released -- is not taken again within the run), and never an offer Vast refused to
+    create in this run (``FleetState.refused_offer_ids``, Task 14: a refusal records no
+    machine, and the next search lists the offer again)."""
     models: set[str] | None
     if spec.mode is FleetMode.fixed:
         models = {gpu_key(spec.accelerators[0])} if spec.accelerators else set()
     else:
         models = {gpu_key(a) for a in spec.accelerators} if spec.accelerators else None
-    used_offers = {m.offer_id for m in state.machines.values()}
+    used_offers = {m.offer_id for m in state.machines.values()} | set(state.refused_offer_ids)
     used_hosts = {m.vast_machine_id for m in state.machines.values()}
     out = [
         o
@@ -2339,8 +2341,9 @@ def apply_action(
     one, ``rent_unknown=True`` means the create call's outcome is unknown (timed out, raised, an
     unreadable reply): an instance may exist and bill, so the machine is recorded with no id,
     its slice committed and its deadline at the offer price, until :func:`adopt_instance` or two
-    listings resolve it. Without either, Vast definitively created nothing and nothing is
-    recorded. ``Destroy``: ``destroy_outcome`` is the API's verdict (missing reads as
+    listings resolve it. Without either, Vast definitively created nothing: no machine is
+    recorded, and the offer joins ``refused_offer_ids`` -- never chosen again in this run.
+    ``Destroy``: ``destroy_outcome`` is the API's verdict (missing reads as
     ``unknown``); the machine is *not* ended by it, only by later listings without it.
     """
     tail = spec.billing_tail_s
@@ -2352,7 +2355,8 @@ def apply_action(
         index = state.next_machine_index
         st = state.model_copy(update={"next_machine_index": index + 1})
         if instance_id is None and not rent_unknown:
-            return st
+            refused = sorted({*st.refused_offer_ids, action.offer.offer_id})
+            return st.model_copy(update={"refused_offer_ids": refused})
         key = f"m{index:02d}"
         if key in st.machines:
             raise ValueError(f"machine key {key} already in use")

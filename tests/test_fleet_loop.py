@@ -912,6 +912,29 @@ def test_loop_ambiguous_rent_is_committed_then_adopted(tmp_path: Path) -> None:
     assert "outcome unknown" in text and "adopted" in text
 
 
+def test_loop_never_rents_an_offer_vast_refused_again(tmp_path: Path) -> None:
+    """Task 13-live, run 2: an offer Vast refused (410 Gone) was chosen again 13 minutes later
+    and refused again -- a refusal recorded no machine, and dropping the offer from the cached
+    search lasted only until the next search listed it again. Here offer 1 is refused on every
+    try and stays listed; two machines are wanted and only offer 2 can be one, so every tick
+    has a free slot and every search (2 min apart) lists offer 1 again. It is tried once."""
+    world = World(offers=[_offer(1, 0.20), _offer(2, 0.25)])
+    world.refuse_offers = {1}  # Vast's answer to every create of it: nothing created
+    store, _ = _setup(tmp_path, world, n_tasks=6, machines=2)
+    _run(world, store, tmp_path)
+
+    assert len(world.calls_named("search_offers")) >= 3  # listed again, more than once
+    tries = [kw for kw in world.calls_named("create_instance") if kw["id"] == 1]
+    assert len(tries) == 1, len(tries)
+    assert _state(store).refused_offer_ids == [1]
+    refused = [d for d in _decisions(store)
+               if d["kind"] == "rent" and "refused by Vast" in d["reason"]]
+    assert len(refused) == 1
+    m = store.read_manifest(RUN)
+    assert m.status is JobState.succeeded and m.teardown_status == "succeeded"
+    assert world.ours() == []
+
+
 def test_loop_uses_only_run_instances_for_observation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

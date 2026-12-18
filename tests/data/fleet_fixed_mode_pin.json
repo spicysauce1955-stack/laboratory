@@ -1,5 +1,5 @@
 {
- "_note": "sha256 of every tick's canon_actions, per seed; generated from decide at b134762 (before Task 13)",
+ "_note": "sha256 of every tick's canon_actions, per seed; generated from decide at b134762 (before Task 13). 'refusal': the one fixed-mode tick Task 14 changed (a state recording a refused offer; at c421f8b it rented that offer again, 9a0647836a16ba75d2858d8653242d1c91a47ea2a9fd7bcc5228472ee330f6db), generated from decide after Task 14",
  "market_fixed": {
   "0": "03cbedbb4324e220d1f39a00825465166f09e6882adc5e1fcc48247e7feae6cc",
   "1": "ac6108f9b2aebf0ea2ff4a3d10d6c53ad6a083f463cba531a3c9b5e2bb313601",
@@ -323,5 +323,8 @@
   "97": "f89f087c4f049c0e875159570049038ad50785b670c37f43b5c231e8d02d86e5",
   "98": "ed66f6410e73c3efbe7b57db1334ea74835939be784421235b80b93c9a782b90",
   "99": "6702cdd04b4677992787c2adc6c939a8ac0c32e8dbd2f196897df7ec9143a58f"
+ },
+ "refusal": {
+  "fixed": "832b6e21dff1202dbd6778d06858b2a64fab288c53b79c97313996996d9f9c27"
  }
 }

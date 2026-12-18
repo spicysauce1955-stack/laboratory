@@ -6,6 +6,7 @@ and the world is a seeded simulation.
 
 from __future__ import annotations
 
+import json
 import math
 import random
 from collections import Counter
@@ -217,6 +218,47 @@ def test_initial_slice_is_capped_by_uncommitted_budget_and_has_a_floor() -> None
     assert floor < 0.20
     sp_tiny = _spec(n_tasks=2, machines=1, budget_usd=floor * 0.99)
     assert _of(decide(sp_tiny, initial_state(sp_tiny), [_offer(1, dph)], T0), Rent) == []
+
+
+@pytest.mark.parametrize("mode", [FleetMode.fixed, FleetMode.optimize])
+def test_refused_offer_never_chosen_again(mode: FleetMode) -> None:
+    """Task 13-live, run 2: an offer Vast refused (410 Gone) at 06:04 was chosen again at 06:17
+    and refused again. A refused create recorded no machine, and the offer was dropped only
+    from the loop's cached search, which the next search replaced. Now a refusal is recorded
+    in the state (``refused_offer_ids``) and the offer is never eligible again in the run, in
+    either mode; an "outcome unknown" create is unchanged (a machine, adopted by label)."""
+    kw: dict[str, object] = (
+        {} if mode is FleetMode.fixed
+        else dict(mode=mode, accelerators=None, machines=None, max_machines=2))
+    sp = _spec(n_tasks=4, **kw)
+    st0 = initial_state(sp)
+    offers = [_offer(1, 0.20), _offer(2, 0.25), _offer(3, 0.30)]
+    first = _of(decide(sp, st0, offers, T0), Rent)[0]
+    assert first.offer.offer_id == 1
+    st = apply_action(sp, st0, first, T0)  # Vast refused it: nothing created
+    assert st.refused_offer_ids == [1]
+    assert st.machines == {} and st.next_machine_index == 2
+    # the next search lists offer 1 again: it is not rented, the next cheapest is
+    t1 = T0 + timedelta(seconds=150)
+    again = _of(decide(sp, st, offers, t1), Rent)
+    assert again and again[0].offer.offer_id == 2
+    assert 1 not in [r.offer.offer_id for r in again]
+    assert _of(decide(sp, st, [_offer(1, 0.20)], t1), Rent) == []
+    # the state round-trips the refusals
+    assert FleetState.model_validate_json(st.model_dump_json()).refused_offer_ids == [1]
+    # an unknown outcome is not a refusal: the machine is kept, the offer used (as before)
+    st_u = apply_action(sp, st0, first, T0, rent_unknown=True)
+    assert st_u.refused_offer_ids == [] and st_u.machines["m01"].instance_id is None
+
+
+def test_old_state_without_refused_offers_loads() -> None:
+    """A state saved before Task 14 has no ``refused_offer_ids``: it loads with none."""
+    old = {"spec_digest": "x", "next_machine_index": 3, "machines": {}, "tasks": {},
+           "stopped_reason": None, "observed_at": None}
+    st = FleetState.model_validate(old)
+    assert st.refused_offer_ids == []
+    st2 = FleetState.model_validate_json(json.dumps(old))
+    assert st2.refused_offer_ids == [] and st2.next_machine_index == 3
 
 
 # --------------------------------------------------------------------------------------------
@@ -1934,3 +1976,30 @@ def test_fixed_mode_decisions_unchanged() -> None:
         _simulate(seed, failures=seed >= 200, record=rec)
         got[str(seed)] = digest(rec)
     assert got == pin
+
+
+def _refusal_world() -> tuple[FleetSpec, FleetState, list[Offer], datetime]:
+    """Fixed mode, two machines wanted: Vast refused the cheapest offer, the second runs (idle,
+    ready), and the next search, 150 s later, lists the refused offer again."""
+    sp = _spec(n_tasks=4, machines=2)
+    offers = [_offer(1, 0.20), _offer(2, 0.25), _offer(3, 0.30)]
+    st = initial_state(sp)
+    r1, r2 = _of(decide(sp, st, offers, T0), Rent)
+    st = apply_action(sp, st, r1, T0)  # refused: nothing created
+    st = apply_action(sp, st, r2, T0, instance_id=5002)
+    t1 = T0 + timedelta(seconds=150)
+    st = apply_observation(st, _obs(alive={5002}, statuses={"m02": _status("m02", "idle", t1)},
+                                    billed={"m02": 0.25}), sp, t1)
+    return sp, st, offers, t1
+
+
+def test_fixed_mode_decision_after_a_refusal_pinned() -> None:
+    """Task 14, item 4 is the one change fixed mode sees, and only in a state that records a
+    refusal: here, the tick after Vast refused offer 1 rents offer 3 where c421f8b rented
+    offer 1 again; the assignment of t0 to m02 is the same. Pinned (``refusal`` in
+    ``tests/data/fleet_fixed_mode_pin.json``) as decided now."""
+    sp, st, offers, t1 = _refusal_world()
+    acts = decide(sp, st, offers, t1)
+    assert [r.offer.offer_id for r in _of(acts, Rent)] == [3]
+    assert [(a.machine_key, a.task_id) for a in _of(acts, Assign)] == [("m02", "t0")]
+    assert digest([canon_actions(acts)]) == load_pin()["refusal"]["fixed"]
