@@ -140,10 +140,16 @@ download and verify time to the gap. If the check is still running when the sche
 due, the machine waits for that tick, as it did before hand-off ticks.
 
 A hand-off tick **never calls Vast**. It treats the tick as one whose listing could not be read,
-so the decision core rents nothing, ends no machine because it is missing from a listing, and
-still enforces deadlines. It carries out only what needs no Vast call: assignments, extends and
-releases. An extend is written to that machine's assignment at once. A rent, a destroy or a
-stop is left to the next scheduled tick, which decides again from the listing.
+so the decision core ends no machine because it is missing from a listing, and still enforces
+deadlines. It decides with the offers the last scheduled tick holds (it never searches), because
+the moment a machine goes idle is the only moment optimise mode may release it for an upgrade
+(rule 6 below): a hand-off tick that handed the slowest machine its next task without weighing
+the swap would spend that moment for good, and with most results caught by hand-off ticks the
+swap would almost never be made (found live in Task 9). It carries out only what needs no Vast
+call: assignments, extends and releases. An extend is written to that machine's assignment at
+once. A rent, a destroy or a stop is left to the next scheduled tick, which decides again from
+the listing; so after an upgrade release, the faster offer is rented by a scheduled tick once
+the released machine is gone.
 
 Hand-off ticks give way to the scheduled tick. At most one runs per 5 s. The poll stops
 reading once a scheduled tick is due, and stops at its first failed read. No hand-off tick
@@ -366,7 +372,7 @@ failed search therefore rents nothing, and the one after it can.
    - the projection with the swap fits `budget x (1 - reserve_frac)`;
    - the work left takes longer than twice the median boot plus one task on the offer;
    - the slowest machine is idle (a busy one is never interrupted: it waits for its next idle
-     tick);
+     moment, which a hand-off tick weighs as well as a scheduled one);
    - nothing in the fleet is booting, so only one swap is ever in flight.
 
    The offer is rented once the released machine is gone and its slot frees, so

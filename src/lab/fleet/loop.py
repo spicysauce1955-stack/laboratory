@@ -39,9 +39,10 @@ landed it runs a *hand-off tick* at once (:meth:`FleetLoop._handoff_tick`), so t
 delivered it gets its next task within seconds instead of on the next tick (the first live run
 measured 9-33 s, mean 21 s, between a result and the next assignment). A hand-off tick makes no
 Vast call: it folds in what it read as a tick whose listing could not be read, so the decision
-core rents nothing, ends no machine on absence and still enforces deadlines; it carries out
-only assignments, extends and releases, and leaves every Rent, Destroy and StopAll to the next
-scheduled tick, which decides afresh from the listing. At most one runs per
+core ends no machine on absence and still enforces deadlines, and it decides with the offers
+the last scheduled tick holds (so an idle slowest machine can still be released for an
+upgrade); it carries out only assignments, extends and releases, and leaves every Rent, Destroy
+and StopAll to the next scheduled tick, which decides afresh from the listing. At most one runs per
 :data:`RESULT_POLL_S`; the poll stops reading and none starts once a scheduled tick is due or
 after a failed poll read, and one that is running reads statuses and waits for checks only
 until then. The poll and a hand-off tick's status reads go through a client with short limits
@@ -1160,9 +1161,14 @@ class FleetLoop:
         collects it).
         Its observation is a tick's whose listing could not be read (``instances_alive=None``,
         no billed price): the decision core then ends no machine on absence and still enforces
-        deadlines, and with ``offers=None`` rents nothing. Of the actions, only those that need
-        no Vast call are carried out -- assignments, extends and releases, each written to its
-        machine at once; a Rent, a Destroy or a StopAll is left to the next scheduled tick,
+        deadlines. It decides with the offers the last scheduled tick holds (no search, no Vast
+        call), so in optimise mode the machine that just went idle can still be released for an
+        upgrade (R30): it is the slowest machine's idle moment, and a hand-off that handed it its
+        next task without weighing one would spend that moment for good -- nearly every result
+        is caught here, so the swap would almost never be made (Task 9, live). Of the actions,
+        only those that need no Vast call are carried out -- assignments, extends and releases,
+        each written to its machine at once; a Rent, a Destroy or a StopAll is left to the next
+        scheduled tick,
         which decides afresh from the listing (on its fixed schedule, late at most by the rest
         of a hand-off tick under way when it fell due). One ``now`` for the whole tick, as on a
         scheduled one; its decisions carry ``tick: handoff``. The state and decisions are saved
@@ -1215,7 +1221,8 @@ class FleetLoop:
             self._note_rates(statuses)
             self._keep_verified()
             if self._local_stop is None and not store_failing:
-                actions = decide(self.dspec, self.state, None, now,
+                offers = list(self._offers) if self._offers is not None else None
+                actions = decide(self.dspec, self.state, offers, now,
                                  in_task_rates=self._in_task_rates())
                 if not any(isinstance(a, StopAll) for a in actions):
                     told: set[str] = set()

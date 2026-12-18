@@ -1868,10 +1868,11 @@ def test_handoff_tick_makes_no_vast_calls(tmp_path: Path, monkeypatch: pytest.Mo
 
 
 def test_handoff_tick_never_rents(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A hand-off tick decides with ``offers=None`` (no listing was read: no Rent, no ending on
-    absence) and carries out only what needs no Vast call -- assignments, extends, releases. A
-    Rent, a Destroy or a StopAll is left to the scheduled tick, even when the decision core
-    returns one: here one of each is injected into every hand-off tick's decisions."""
+    """A hand-off tick decides with the offers the last scheduled tick holds (no search of its
+    own; no listing was read, so nothing ends on absence) and carries out only what needs no
+    Vast call -- assignments, extends, releases. A Rent, a Destroy or a StopAll is left to the
+    scheduled tick, even when the decision core returns one: here one of each is injected into
+    every hand-off tick's decisions."""
     world = _handoff_world()
     store, _ = _setup(tmp_path, world, n_tasks=10, machines=2)
     handing_off = [False]
@@ -1884,7 +1885,7 @@ def test_handoff_tick_never_rents(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
         if offers:
             cached[:] = offers
         if handing_off[0]:
-            offers_seen.append(offers)
+            offers_seen.append((list(offers) if offers is not None else None, list(cached)))
             live = sorted(k for k, m in st.machines.items()
                           if m.ended_at is None and m.instance_id is not None)
             actions += [Destroy(live[0], reason="injected destroy"),
@@ -1893,12 +1894,16 @@ def test_handoff_tick_never_rents(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
 
     real_tick = loop_mod.FleetLoop._handoff_tick
 
+    vast_calls_in_handoffs: list[int] = []
+
     def spy_tick(self: loop_mod.FleetLoop, *a: Any, **kw: Any) -> Any:
         handing_off[0] = True
+        before = len(world.calls)
         try:
             return real_tick(self, *a, **kw)
         finally:
             handing_off[0] = False
+            vast_calls_in_handoffs.append(len(world.calls) - before)
 
     monkeypatch.setattr(loop_mod, "decide", spy_decide)
     monkeypatch.setattr(loop_mod.FleetLoop, "_handoff_tick", spy_tick)
@@ -1906,7 +1911,9 @@ def test_handoff_tick_never_rents(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
 
     m = store.read_manifest(RUN)
     assert m.status is JobState.succeeded, m.end_reason
-    assert offers_seen and all(o is None for o in offers_seen)
+    # the cache, as the scheduled tick before it left it (fixed mode searches once per refresh)
+    assert offers_seen and all(o == c for o, c in offers_seen)
+    assert vast_calls_in_handoffs == [0] * len(vast_calls_in_handoffs)  # no search, no call
     handoff = [d for d in _decisions(store) if d.get("tick") == "handoff"]
     assert {d["kind"] for d in handoff} <= {"assign", "extend", "release", "skip"}, handoff
     assert any(d["kind"] == "assign" for d in handoff)
@@ -2714,3 +2721,65 @@ def test_concurrent_assignment_write_that_fails_is_written_next_tick(
     _run(world, store, tmp_path, max_ticks=1, io_workers=loop_mod.R2_IO_WORKERS,
          result_poll_s=None)
     assert Assignment.model_validate_json(world.s3.blobs[fs.assign_key("m03")]).seq > seqs["m03"]
+
+
+# ------------------------------------- hand-off ticks weigh the upgrade (Task 9 live finding)
+
+
+def test_handoff_tick_weighs_the_upgrade_of_the_machine_it_frees(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R30's upgrade releases the slowest machine for a faster offer only while it is idle. A
+    hand-off tick catches nearly every result, so it is where the slowest machine goes idle:
+    live (Task 9) one decided with no offers and handed the slow GTX 1080 Ti its next 23-minute
+    task 15 s after its result, and the swap was never weighed. A hand-off tick now decides with
+    the offers the last scheduled tick holds (never searching), releases the slow machine there,
+    and the scheduled tick rents the faster offer once the slot frees."""
+    world = _handoff_world(offers=[
+        *[_offer(i, round(0.05 + i * 1e-5, 6), "RTX 3060") for i in range(1, 9)],
+        *[_offer(100 + i, round(0.30 + i * 1e-5, 6), "RTX 4090") for i in range(1, 9)],
+    ])
+    world.task_s_by_gpu = {"RTX 3060": 400.0, "RTX 4090": 40.0}
+    world.rates = True
+    world.honor_search = True
+    store, spec = _setup(tmp_path, world, n_tasks=60, budget=5.0, mode=FleetMode.optimize,
+                         accelerators=None, machines=None, max_machines=2)
+    offers_seen: list[bool] = []
+    real_decide = loop_mod.decide
+
+    def spy(sp: FleetSpec, st: FleetState, offers: Any, now: datetime, **kw: Any) -> Any:
+        acts = real_decide(sp, st, offers, now, **kw)
+        if loop_mod_handoff[0]:
+            offers_seen.append(offers is not None)
+        return acts
+
+    loop_mod_handoff = [False]
+    real_handoff = loop_mod.FleetLoop._handoff_tick
+
+    def handoff(self: loop_mod.FleetLoop, *a: Any, **kw: Any) -> None:
+        loop_mod_handoff[0] = True
+        try:
+            real_handoff(self, *a, **kw)
+        finally:
+            loop_mod_handoff[0] = False
+
+    monkeypatch.setattr(loop_mod, "decide", spy)
+    monkeypatch.setattr(loop_mod.FleetLoop, "_handoff_tick", handoff)
+    _run(world, store, tmp_path, max_ticks=120)
+    ds = _decisions(store)
+    ups = [d for d in ds if d["kind"] == "release" and "upgrade (cap-bound)" in d["reason"]]
+    assert ups, [d["reason"][:90] for d in ds if d["kind"] in ("rent", "release")]
+    up, st = ups[0], _state(store)
+    slow = st.machines[up["target"]]
+    assert slow.gpu_name == "RTX 3060"
+    # released at its first idle moment once the 4090 was measured: after its first task, not
+    # after however many hand-off ticks handed it more before a scheduled tick saw it idle
+    assert slow.cycles_verified == spec.tasks[0].cycles, slow.cycles_verified
+    assert up.get("tick") == "handoff"  # that moment was a hand-off tick's
+    assert offers_seen and all(offers_seen)  # the cached offers, never a search of its own
+    searches = len(world.calls_named("search_offers"))
+    assert searches <= 120 * spec.tick_s / loop_mod.OFFER_REFRESH_S + 8  # scheduled ticks only
+    # the swap's rent comes from a scheduled tick, after the released machine is gone
+    later = [d for d in ds if d["kind"] == "rent" and d["at"] > up["at"]]
+    assert later and "tick" not in later[0] and "RTX 4090" in later[0]["reason"]
+    assert all(d.get("tick") != "handoff" for d in ds if d["kind"] in ("rent", "destroy"))
