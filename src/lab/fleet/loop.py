@@ -601,6 +601,25 @@ class FleetLoop:
         _log(reason)
         self._record(now, "skip", None, reason, numbers)
 
+    def _note_superseded(self, before: FleetState, now: datetime) -> None:
+        """Log, once, each attempt the last observation superseded: another attempt of its task
+        verified first (optimise mode's backups). Its machine is idle from here, and whatever
+        result it still uploads is never read."""
+        for tid, task in sorted(self.state.tasks.items()):
+            was = {a.n: a.outcome for a in before.tasks[tid].attempts} if (
+                tid in before.tasks) else {}
+            ok = next((a for a in task.attempts if a.outcome == "ok"), None)
+            for a in task.attempts:
+                if a.outcome != "superseded" or was.get(a.n) == "superseded":
+                    continue
+                by = f"attempt {ok.n} on {ok.machine_key}" if ok is not None else "another attempt"
+                why = (f"{tid} attempt {a.n} on {a.machine_key} is superseded: {by} verified "
+                       f"first. {a.machine_key} is idle now; any result it still uploads is "
+                       "ignored")
+                _log(why)
+                self._record(now, "skip", a.machine_key, why,
+                             {"attempt": float(a.n), "superseded": 1.0})
+
     # -- startup -------------------------------------------------------------------------------
     def _load_spec(self) -> FleetSpec:
         path = self.job_dir / SPEC_FILE
@@ -823,7 +842,9 @@ class FleetLoop:
         stopping = stop is not None or self.state.stopped_reason is not None
         obs = self._observe(rows, now, stopping=stopping)
         delivered = self._delivered(obs.results)
+        before = self.state
         self.state = apply_observation(self.state, obs, self.dspec, now)
+        self._note_superseded(before, now)
         self._note_rates(obs.statuses)
         self._keep_verified()
         if stop is None and self.state.stopped_reason is None:
@@ -1232,7 +1253,9 @@ class FleetLoop:
             read_at = {k: self.state.machines[k].status_read_at for k in statuses}
             obs = Observation(statuses=statuses, results=results, verified=verified,
                               instances_alive=None)
+            before = self.state
             self.state = apply_observation(self.state, obs, self.dspec, now)
+            self._note_superseded(before, now)
             machines = dict(self.state.machines)
             for k, at in read_at.items():
                 machines[k] = machines[k].model_copy(update={"status_read_at": at})
@@ -1535,10 +1558,14 @@ class FleetLoop:
             self.state = apply_action(
                 self.dspec, self.state, action, now, destroy_outcome=outcome
             )
+            # ``dead_launch``: the structured fact the evaluation counts dead launches by -- a
+            # strike on a box never ready (a wrong answer or a silent worker came from a box
+            # that was) -- never the reason's text, which may quote anything (Task 13)
             self._record(
                 now, "destroy", action.machine_key,
                 f"{action.reason} -> destroy {outcome}",
-                {"instance_id": float(m.instance_id or 0), "strike": float(action.strike)},
+                {"instance_id": float(m.instance_id or 0), "strike": float(action.strike),
+                 "dead_launch": float(action.strike and m.ready_at is None)},
             )
         elif isinstance(action, Release):
             if action.strike:
@@ -1581,7 +1608,8 @@ class FleetLoop:
             return
         self._written.add(m.key)
         self.state = apply_action(self.dspec, self.state, action, now)
-        self._record(now, "assign", m.key, action.reason, {"attempt": float(action.attempt)})
+        self._record(now, "assign", m.key, action.reason,
+                     {**action.numbers, "attempt": float(action.attempt)})
 
     def _rent(self, action: Rent, now: datetime) -> None:
         stop = self._stop_requested()

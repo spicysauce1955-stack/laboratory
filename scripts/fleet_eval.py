@@ -113,6 +113,11 @@ DEAD_LOOP_VIA_PREFIX = "fleet destroy round"
 DEAD_LOOP_VIA_NONE = "none"
 #: ``teardown_detail.via`` prefix of a run that ended before any loop ran (nothing was rented).
 NOTHING_RENTED_VIA_PREFIX = "none: the fleet loop never started"
+#: ``teardown_detail.via`` of a run whose own loop refused to go on after it may have rented
+#: (``lab.fleet.loop.LOOP_UNNAMED_VIA``): it cannot name its rentals, so it measured nothing and
+#: nothing it saved bounds its spend -- a dead loop. ``test_a_loop_that_cannot_name_its_rentals_
+#: voids_its_pair`` pins it against the loop.
+LOOP_UNNAMED_VIA = "fleet loop: the run's rentals cannot be named (run `lab reconcile`)"
 
 LAB = ["uv", "run", "lab"]
 ARMS = ("optimised", "baseline")
@@ -124,7 +129,6 @@ MAX_TASK_FILE_BYTES = 2_000_000
 
 # Decision-log conventions this report reads (Task 8 owns the strings; see eval-protocol.md).
 EXPLORE_RE = re.compile(r"explor|opening|spread|unmeasured", re.IGNORECASE)
-DEAD_RE = re.compile(r"dead|no heartbeat|boot", re.IGNORECASE)
 FINISH_KEY_RE = re.compile(
     r"(?:^|_)(?:eta|finish|remaining_work_time|remaining_time)(?:_|$)", re.IGNORECASE
 )
@@ -845,14 +849,28 @@ def summarize_run(
     # -- dead launches: rented, ended, never became ready
     dead = [k for k, m in machines.items() if m.get("ready_at") is None
             and (m.get("ended_at") is not None or m.get("phase") == "ended")]
+
+    def dead_launch_destroy(d: dict[str, Any]) -> bool:
+        """A Destroy line for a dead launch, by its structured flags -- never its reason, which
+        may quote anything (run 1's m05 destroy quoted an upgrade's "dead launches p=0.28"):
+        ``dead_launch`` (lab.fleet.loop, Task 13), else for an older line its ``strike`` on a
+        machine the state shows never became ready (a struck wrong answer or silent worker
+        came from a box that was)."""
+        nums = _dict(d.get("numbers"))
+        flag = _num(nums.get("dead_launch"))
+        if flag is not None:
+            return flag > 0
+        target = _machine_for_target(d.get("target"), machines)
+        mrec = machines.get(target) if target is not None else None
+        return bool((_num(nums.get("strike")) or 0) > 0 and mrec is not None
+                    and mrec.get("ready_at") is None)
+
     dead_launches = {
         "count": len(dead),
         "usd": sum(spend_by_machine.get(k) or 0.0 for k in dead),
         "machines": dead,
-        "destroy_decisions_naming_dead": sum(
-            1 for d in rf.decisions
-            if d.get("kind") == "destroy" and DEAD_RE.search(str(d.get("reason") or ""))
-        ),
+        "destroy_decisions_dead_launch": sum(
+            1 for d in rf.decisions if d.get("kind") == "destroy" and dead_launch_destroy(d)),
     }
 
     # -- GPU models
@@ -1027,6 +1045,40 @@ def summarize_run(
                                      "minus_actual_usd": val - spent if spent is not None
                                      else None}
 
+    # -- the end of the run (Task 13): backups, superseded attempts, held tasks and the tail --
+    # from the moment the last task was first handed out to the run's end (and to its last
+    # verified task)
+    firsts: dict[str, datetime] = {}
+    backups_state, backup_field, superseded = 0, False, 0
+    for tid, t in tstate.items():
+        atts = [a for a in t.get("attempts") or [] if isinstance(a, dict)]
+        starts = [st for a in atts if (st := _ts(a.get("started_at"))) is not None]
+        if starts:
+            firsts[tid] = min(starts)
+        backups_state += sum(1 for a in atts if a.get("backup") is True)
+        backup_field = backup_field or any("backup" in a for a in atts)
+        superseded += sum(1 for a in atts if a.get("outcome") == "superseded")
+    backup_lines = sum(1 for d in rf.decisions if d.get("kind") == "assign"
+                       and (_num(_dict(d.get("numbers")).get("backup")) or 0) > 0)
+    held = [x for d in rf.decisions if d.get("kind") == "release"
+            and (x := _num(_dict(d.get("numbers")).get("held_tasks"))) is not None]
+    last_task = max(firsts, key=lambda k: (firsts[k], k)) if firsts else None
+    last_first = firsts[last_task] if last_task is not None else None
+    tail = {
+        # the state says which attempts were backups; a state from before Task 13 cannot, so
+        # then the assign lines' ``backup`` number counts them
+        "backups": backups_state if backup_field else backup_lines,
+        "superseded": superseded if have_state else None,
+        "held_releases": len(held),
+        "held_tasks_max": int(max(held)) if held else 0,
+        "last_task": last_task,
+        "last_first_assigned_s": (last_first - t_start).total_seconds()
+        if last_first and t_start else None,
+        "tail_s": (t_end - last_first).total_seconds() if last_first and t_end else None,
+        "tail_to_last_verified_s": (t_last - last_first).total_seconds()
+        if last_first and t_last else None,
+    }
+
     optimiser = {
         "rents": kinds_all["rent"],
         "releases": kinds_all["release"],
@@ -1078,6 +1130,7 @@ def summarize_run(
         "task_rate_median_gmodmults_per_s": (statistics.median(all_rates) / 1e9
                                              if all_rates else None),
         "dead_launches": dead_launches,
+        "tail": tail,
         "gpu_models": models,
         "answers": answers,
         "rate_series": series,
@@ -1117,7 +1170,8 @@ def loop_failure(rf: RunFiles) -> dict[str, str] | None:
 
     * ``died``: ``end_reason`` (or ``fleet.stopped_reason``) is :data:`LOOP_DIED`, or the
       teardown was the backend's dead-loop cleanup (``teardown_detail.via`` is its destroy round,
-      or ``"none"``). Everything the loop last saved may undercount, by any amount.
+      or ``"none"``), or the loop ended unable to name what it may have rented
+      (:data:`LOOP_UNNAMED_VIA`). Everything the loop last saved may undercount, by any amount.
     * ``never_started``: the run ended before any loop ran (nothing was rented).
 
     Either way the run measured nothing, so its pair is void (R25). ``None`` otherwise."""
@@ -1130,6 +1184,9 @@ def loop_failure(rf: RunFiles) -> dict[str, str] | None:
     if via.startswith(DEAD_LOOP_VIA_PREFIX) or via == DEAD_LOOP_VIA_NONE:
         return {"kind": "died", "why": (f"was torn down by the backend's dead-loop cleanup "
                                         f"(end_reason {reasons[0]!r}, via {via!r})")}
+    if via == LOOP_UNNAMED_VIA:
+        return {"kind": "died", "why": (f"ended with rentals its loop cannot name (end_reason "
+                                        f"{reasons[0]!r}, via {via!r})")}
     if (any(r.startswith(LOOP_NEVER_STARTED) for r in reasons)
             or via.startswith(NOTHING_RENTED_VIA_PREFIX)):
         return {"kind": "never_started",
@@ -1905,6 +1962,26 @@ def render_markdown(rep: dict[str, Any]) -> str:
           " $ = spend on machines rented before their GPU model had a verified result. Finish "
           "predictions are (decision time: predicted end (error vs the actual last verified "
           "task)).", ""]
+
+    L += ["## The tail", ""]
+    rows = []
+    for p, arm, s in runs:
+        t = s.get("tail") or {}
+        rows.append([p["name"], arm, str(t.get("last_task") or "–"),
+                     _f(t["last_first_assigned_s"] / 60 if t.get("last_first_assigned_s")
+                        is not None else None, 1),
+                     _f(t["tail_s"] / 60 if t.get("tail_s") is not None else None, 1),
+                     _f(t["tail_to_last_verified_s"] / 60
+                        if t.get("tail_to_last_verified_s") is not None else None, 1),
+                     str(t.get("backups", "–")), str(t.get("superseded", "–")),
+                     f"{t.get('held_releases', 0)} (max {t.get('held_tasks_max', 0)})"])
+    L += _table(["pair", "arm", "last task", "first handed out (min)", "tail to run end (min)",
+                 "to last verified (min)", "backups", "superseded", "held releases"], rows)
+    L += ["", "The tail runs from the moment the last task was first handed out to the run's end"
+          " (and to its last verified task). Backups are second attempts of a task still in "
+          "flight on a slower machine; superseded attempts are the ones another attempt of "
+          "their task beat; a held release ends an idle machine because every pending task "
+          "waits for a machine predicted to end it sooner (optimise mode, Task 13).", ""]
 
     L += ["## Throughput over time", ""]
     for p, arm, s in runs:

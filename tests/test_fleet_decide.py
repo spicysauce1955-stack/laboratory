@@ -44,6 +44,8 @@ from lab.fleet.model import (
 )
 from lab.fleet.vast import Offer
 
+from fleet_pin import canon_actions, digest, load_pin
+
 T0 = datetime(2026, 12, 17, 12, 0, tzinfo=timezone.utc)
 RUN = "20261217-120000-a1b2c3"
 
@@ -1495,6 +1497,13 @@ class _Box:
         return self.worker_dies_at is None or now < self.worker_dies_at
 
 
+def _speed(b: _Box) -> float:
+    """Optimise mode's per-box speed (no rng draw, so the fixed-mode stream is untouched):
+    0.4x-2.8x, so a run's fast and slow boxes really differ -- what the tail's hold, backups
+    and supersedes (Task 13) act on."""
+    return 0.4 + b.instance_id % 7 * 0.4
+
+
 def _in_task_rate(b: _Box) -> float:
     """Optimise mode's in-task rate for a box (no rng draw, so the fixed-mode stream is
     untouched): mostly a rate, sometimes what a misread worker status could carry."""
@@ -1504,7 +1513,7 @@ def _in_task_rate(b: _Box) -> float:
 
 def _simulate(
     seed: int, *, failures: bool, mode: FleetMode = FleetMode.fixed,
-    seen: Counter[str] | None = None,
+    seen: Counter[str] | None = None, record: list[str] | None = None, endgame: bool = False,
 ) -> tuple[int, bool]:
     """One seeded random run of the loop against a simulated Vast.
 
@@ -1530,7 +1539,13 @@ def _simulate(
     reserve, spread size, exploration allowance and model restriction; five GPU models; in-task
     rates, some of them garbage) and also asserts that every optimise Rent and value Release
     carries its figures, and that value releases and upgrades only ever go to idle machines.
-    ``seen`` counts which optimise paths ran.
+    Task 13's tail is checked as it runs: a task has at most two attempts in flight and at most
+    one backup ever, an attempt once superseded stays so, and a machine whose attempt was
+    superseded drops it at its next assignment (the worker's ``preempted``).
+    ``endgame`` (optimise mode): a budget that lets the run reach its end -- a few tasks, a few
+    machines of different speeds -- where the hold, backups and supersedes act.
+    ``seen`` counts which optimise paths ran; ``record`` collects every tick's actions
+    (:func:`fleet_pin.canon_actions`) for the fixed-mode pin.
     """
     rng = random.Random(seed)
     tick = 30
@@ -1553,6 +1568,9 @@ def _simulate(
             # more tasks than machines often enough for the cap to bind with work left (swaps)
             n_tasks=rng.choice([rng.randint(1, 10), rng.randint(10, 30)]),
         )
+        if endgame:
+            kw.update(budget_usd=round(rng.uniform(2.0, 6.0), 3), n_tasks=rng.randint(3, 12),
+                      max_machines=rng.randint(2, 5), slice_s=1200)
     sp = _spec(**kw)  # type: ignore[arg-type]
     tail = sp.billing_tail_s
     market = [
@@ -1565,7 +1583,24 @@ def _simulate(
     boxes: dict[str, _Box] = {}
     assigned: set[tuple[str, int]] = set()
     results: dict[tuple[str, int], tuple[ResultRecord, bool]] = {}
+    superseded: set[tuple[str, int]] = set()  # attempts the state has superseded (Task 13)
     st = initial_state(sp)
+
+    def check_tail(where: str) -> None:
+        """Task 13's invariants: two attempts in flight at most, one backup ever, and a
+        superseded attempt is never revived."""
+        for tid, t in st.tasks.items():
+            flying = [x for x in t.attempts if x.outcome == "running" and x.ended_at is None]
+            assert len(flying) <= 2, (seed, where, tid, t.attempts)
+            assert sum(bool(getattr(x, "backup", False)) for x in t.attempts) <= 1, (
+                seed, where, tid)
+            for x in t.attempts:
+                if (tid, x.n) in superseded:
+                    assert x.outcome == "superseded", (seed, where, tid, x)
+                elif x.outcome == "superseded":
+                    superseded.add((tid, x.n))
+                    if seen is not None:
+                        seen["superseded"] += 1
 
     def overrun_seen() -> bool:
         """The loop has evidence it spent past a slice: a box seen alive past its deadline, one
@@ -1708,6 +1743,7 @@ def _simulate(
         st = apply_observation(
             st, Observation(statuses, res_obs, ver_obs, alive, billed, keys), sp, now)
         check(now, "observe")
+        check_tail("observe")
 
         # -- decide and act ------------------------------------------------------------------
         offers = None if rng.random() < 0.15 else [o for o in market if o.offer_id not in taken]
@@ -1718,6 +1754,8 @@ def _simulate(
         }
         actions = decide(sp, st, offers, now, in_task_rates=rates)
         assert decide(sp, st, offers, now, in_task_rates=rates) == actions  # deterministic
+        if record is not None:
+            record.append(canon_actions(actions))
         busy_keys = {x.machine_key for t in st.tasks.values() for x in t.attempts
                      if x.outcome == "running" and x.ended_at is None}  # as decide saw them
         if before > sp.budget_usd + 1e-9:  # only an observed overrun can do this: stop
@@ -1739,6 +1777,13 @@ def _simulate(
             if optimize and isinstance(a, Release):
                 assert "regime_code" in a.numbers, (seed, a)  # every one says its regime (R30)
                 assert all(math.isfinite(v) for v in a.numbers.values()), (seed, a)
+            if optimize and isinstance(a, Release) and "held_tasks" in a.numbers:
+                assert a.machine_key not in busy_keys, (seed, a)
+                if seen is not None:
+                    seen["held"] += 1
+            if optimize and isinstance(a, Assign) and getattr(a, "backup", False):
+                if seen is not None:
+                    seen["backup"] += 1
             if optimize and isinstance(a, Release) and "worst value" in a.reason:
                 assert {"projected_total_usd", "projection_before_usd", "usd_per_cycle",
                         "budget_usd"} <= set(a.numbers), (seed, a)
@@ -1777,15 +1822,18 @@ def _simulate(
                     boxes[key] = new_box(key, iid, a.offer, now, adopted=True)
             elif isinstance(a, Assign):
                 b = boxes[a.machine_key]
-                # never reassign a busy machine; every retry has a new attempt number
-                assert b.job is None or b.gone_at is not None or not b.worker_alive(now), (
-                    seed, a)
+                # never reassign a busy machine -- one whose attempt was superseded is not busy;
+                # every retry has a new attempt number
+                assert (b.job is None or b.gone_at is not None or not b.worker_alive(now)
+                        or b.job[:2] in superseded), (seed, a, b.job)
                 assert (a.task_id, a.attempt) not in assigned, (seed, a)
                 assigned.add((a.task_id, a.attempt))
                 if b.gone_at is None and b.worker_alive(now):
                     outcome = rng.choices(["ok", "failed", "wrong"], [0.8, 0.15, 0.05])[0]
-                    b.job = (a.task_id, a.attempt,
-                             now + timedelta(seconds=rng.uniform(20, 900)), outcome)
+                    took = rng.uniform(20, 900)
+                    if optimize:  # the same draw, at the box's own speed (+-20%)
+                        took = 20 + 400 * (0.8 + 0.4 * (took - 20) / 880) / _speed(b)
+                    b.job = (a.task_id, a.attempt, now + timedelta(seconds=took), outcome)
                 st = apply_action(sp, st, a, now)
             elif isinstance(a, Destroy):
                 b = boxes[a.machine_key]
@@ -1811,14 +1859,18 @@ def _simulate(
             if isinstance(a, (Rent, Extend)):  # decide itself never crosses the cap
                 c = st.committed_usd(now, billing_tail_s=tail)
                 assert c <= sp.budget_usd + 1e-9, (seed, type(a).__name__, c, sp.budget_usd)
+            check_tail(type(a).__name__)
             if isinstance(a, Rent):  # nor max_machines (an upgrade waits for the slot to free)
                 live_now = sum(1 for m in st.machines.values() if m.ended_at is None)
                 assert live_now <= sp.max_machines, (seed, live_now, sp.max_machines)
             check(now, type(a).__name__)
-        # the loop rewrites every machine's assignment, deadline included, each tick
+        # the loop rewrites every machine's assignment, deadline included, each tick; one whose
+        # attempt was superseded now reads "idle" and drops the run (the worker's ``preempted``)
         for b in boxes.values():
             b.told_deadline = st.machines[b.key].deadline_at
             b.told_at = now
+            if b.job is not None and b.job[:2] in superseded:
+                b.job = None
         prev = now
         if st.stopped_reason and all(m.ended_at is not None for m in st.machines.values()):
             break
@@ -1838,14 +1890,32 @@ def test_committed_invariant_optimize_mode() -> None:
     the budget, a run over it stops, the world's bill fits when the design's assumptions hold --
     with unknown rents, adoption, loop gaps, billed > offer and failures as in fixed mode. It
     must also have exercised every optimise path -- both regimes and upgrade swaps (never
-    mid-task, never past max_machines) included -- or it proves nothing about them."""
+    mid-task, never past max_machines) included, and the tail's holds, backups and supersedes
+    (Task 13) -- or it proves nothing about them."""
     seen: Counter[str] = Counter()
     runs = [_simulate(seed, failures=False, mode=FleetMode.optimize, seen=seen)
             for seed in range(200)]
     runs += [_simulate(seed, failures=True, mode=FleetMode.optimize, seen=seen)
              for seed in range(200, 300)]
+    # worlds that reach their end (Task 13's hold, backups and supersedes), failures and all
+    runs += [_simulate(seed, failures=seed >= 400, mode=FleetMode.optimize, seen=seen,
+                       endgame=True)
+             for seed in range(300, 450)]
     assert sum(k for k, _ in runs) > 3000
     assert sum(stopped for _, stopped in runs) >= 0.9 * len(runs)
     for kind in ("baseline", "spread", "explore", "exploit", "fallback", "value_release",
-                 "upgrade", "budget-bound", "cap-bound"):
+                 "upgrade", "budget-bound", "cap-bound", "backup", "superseded", "held"):
         assert seen[kind] >= 5, seen
+
+
+def test_fixed_mode_decisions_unchanged() -> None:
+    """Fixed mode is the evaluation's baseline: over the 300 seeded worlds of the property
+    harness (failures and all), every tick's actions are exactly those of the decision core
+    before Task 13 -- pinned in ``tests/data/fleet_fixed_mode_pin.json`` (``fleet_pin``)."""
+    pin = load_pin()["simulate"]
+    got = {}
+    for seed in range(300):
+        rec: list[str] = []
+        _simulate(seed, failures=seed >= 200, record=rec)
+        got[str(seed)] = digest(rec)
+    assert got == pin

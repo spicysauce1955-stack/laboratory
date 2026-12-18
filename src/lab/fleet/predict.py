@@ -78,23 +78,34 @@ def _rate(v: object) -> float | None:
 
 def machine_rate_cps(m: MachineRecord, state: FleetState, now: datetime) -> float | None:
     """Verified cycles over the productive seconds since ``m`` was ready: from ``ready_at`` to
-    the end of its latest verified attempt (results after ``now`` are not counted). ``None``
-    before it was ready or has a verified task."""
+    the end of its latest verified attempt (results after ``now`` are not counted), less the
+    time it spent on attempts another machine verified first (``superseded``: their cycles are
+    no one's, and the time is no measure of its speed -- the slower of a task's two attempts
+    would otherwise read slower still for having lost). The cost: when the attempt lost
+    because its machine had slowed down, that slowdown is left out of the rate with it, so a
+    straggler can read as fast as it was before. ``None`` before it was ready or has a
+    verified task."""
     if m.ready_at is None:
         return None
     cycles = 0.0
     last: datetime | None = None
+    lost: list[tuple[datetime, datetime]] = []
     for t in state.tasks.values():
         for a in t.attempts:
-            if a.machine_key != m.key or a.outcome != "ok" or a.ended_at is None:
+            if a.machine_key != m.key or a.ended_at is None:
                 continue
-            if a.ended_at > now or not a.cycles:
+            if a.outcome == "superseded":
+                lost.append((a.started_at, a.ended_at))
+                continue
+            if a.outcome != "ok" or a.ended_at > now or not a.cycles:
                 continue
             cycles += a.cycles
             last = a.ended_at if last is None else max(last, a.ended_at)
     if last is None or cycles <= 0:
         return None
     seconds = (last - m.ready_at).total_seconds()
+    for start, end in lost:  # only the part inside the span measured
+        seconds -= max(0.0, (min(end, last) - max(start, m.ready_at)).total_seconds())
     return cycles / seconds if seconds > 0 else None
 
 

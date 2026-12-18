@@ -151,6 +151,14 @@ once. A rent, a destroy or a stop is left to the next scheduled tick, which deci
 the listing; so after an upgrade release, the faster offer is rented by a scheduled tick once
 the released machine is gone.
 
+The end of an optimise run (rules 7 and 8 below) happens mostly on hand-off ticks, since each
+is a machine going idle. A hand-off tick may hold a task for a faster machine and release the
+idle one, or hand the idle machine a backup: both are assignments and releases. When the result
+it reads is a backup's (or the original's) first verified attempt, the other attempt of that
+task is superseded in the same tick, and its machine is idle for that tick's decision: it is
+released or handed a task there, and that assignment is written at once. If every task is then
+verified, the stop waits for the next scheduled tick, as every stop does.
+
 Hand-off ticks give way to the scheduled tick. At most one runs per 5 s. The poll stops
 reading once a scheduled tick is due, and stops at its first failed read. No hand-off tick
 starts once the scheduled tick is due, or after a poll read failed. One already running reads
@@ -255,9 +263,10 @@ IO), from rates and projections in `lab.fleet.predict`.
 
 Every money rule of a fixed fleet still holds: slices come only from the uncommitted budget, a
 machine's deadline follows its billed price, never-ready boxes live only to their boot window,
-and the hard cap stops everything. Optimise mode changes only *what* is rented, which idle
-machine gets a task first, and adds two kinds of release (worst value, and the upgrade at the
-cap).
+and the hard cap stops everything. Optimise mode changes only *what* is rented, which machine
+takes which task, adds three kinds of release (worst value, the upgrade at the cap, and an idle
+machine whose every pending task is held for a faster one), and adds backup attempts at the end
+of the run.
 
 ### How it measures
 
@@ -377,19 +386,92 @@ failed search therefore rents nothing, and the one after it can.
      afresh. If the projection still exceeds the budget and it is still the worst it is released
      then; otherwise (the projection now fits, or another machine is now worse) it is handed the
      next task like any other. A nearly finished task is therefore never thrown away.
-6. **Upgrade at the cap.** At `--max-machines` with headroom, the slowest measured machine is
-   released for an offer predicted at least **1.5x** faster when all of these hold:
+6. **Upgrade at the cap.** At `--max-machines` with headroom, the slowest **idle** measured
+   machine is released for an offer predicted at least **1.5x** faster when all of these hold:
    - the projection with the swap fits `budget x (1 - reserve_frac)`;
    - the work left takes longer than twice the median boot plus one task on the offer;
-   - the slowest machine is idle (a busy one is never interrupted: it waits for its next idle
-     moment, which a hand-off tick weighs as well as a scheduled one);
+   - more tasks are pending than the other idle machines will take, so one is left for the
+     offer;
    - nothing in the fleet is booting, so only one swap is ever in flight.
 
-   The offer is rented once the released machine is gone and its slot frees, so
-   `--max-machines` is never exceeded.
-7. **Hand-out, fastest first.** Idle machines take pending tasks fastest first. Near the end, the
-   slow ones are the ones left without a task, and a machine with no task is released at once.
-8. **Never stalled.** With no working machine and tasks pending, one machine is rented whatever
+   A busy machine is never interrupted and never weighed: it is weighed at its next idle
+   moment, which a hand-off tick catches as well as a scheduled one. (Before Task 13 the
+   slowest machine of the whole fleet was weighed, so a busy slow machine blocked the swap of
+   an idle one that was only a little faster.) The offer is rented once the released machine
+   is gone and its slot frees, so `--max-machines` is never exceeded.
+7. **Hand-out by predicted end.** An idle machine with no rate at all takes a pending task
+   first: it must be measured. The other pending tasks are handed out in spec order by a short
+   simulation. Each goes to the machine predicted to **end** it first, counting a busy machine
+   from the predicted end of the attempt it runs, and never to a machine the task failed or was
+   lost on while another can take it. So near the end a slow idle machine does not start a
+   task that a fast machine, busy for a few more seconds, would end long before it. A busy
+   machine whose attempt has run past its predicted end is slower than its rate says, by an
+   unknown amount, so no task is ever held for it: the run never waits on a straggler. Nor is
+   a task held for a busy machine whose **paid life** (its deadline less the destroy lead,
+   counting this tick's extend if it gets one) ends before it would end the task -- unless the
+   extend that would cover it, priced at its dph, fits the projection's **headroom**:
+   `budget x (1 - reserve_frac)` less the projected total, the figure rents and backups are
+   gated on, less what this tick's other holds and backups already counted on it. Raw unspent
+   budget never counts, since the plan needs it. Such a machine must also have more than two
+   ticks of paid life left past its destroy lead: money a release frees reaches its extend two
+   ticks later at the soonest (the release, then its destroy confirmed). Without all that, a
+   machine the budget cannot extend is destroyed first, and the idle machine released for it
+   would have been released for nothing. Rents share that headroom with the holds: the rent
+   rules are not told what a hold counted. A task queued behind the fleet's other tasks counts
+   as held too, so reserving those extends from rents starved mid-run rents (measured: a later
+   median finish, and one market 40% slower).
+   - A task whose best machine is busy is **held** for it only when that machine ends it sooner
+     than the best idle one by the **hold margin**, `max(0.25 x the idle machine's task time,
+     2 x tick)` (60 s by default). Otherwise the idle machine takes it, and its assign reason
+     says by how much the other would have been sooner.
+   - An idle machine left with every pending task held is **released**. Its reason names the
+     held tasks, the machine each waits for and when it would end them, against its own end
+     and the margin. The last ready machine with a rate is never released this way, and
+     neither is one whose release would leave a held task with no machine.
+   - Held tasks still count as pending for the rent rules (rule 2). But a rent with a predicted
+     rate is kept only if a machine of that rate, ready after the median boot, would itself
+     take a held task by the same margin (one task per rent, latest-ending first). Otherwise it
+     would boot, find its task held for a faster machine, and be released at once. Rents with
+     no predicted rate (the spread, exploration) keep their own rules, but only up to the first
+     rent that is not kept: the kept rents are a prefix of the list, so every rent after that
+     one is dropped too, one with no predicted rate included. (Each rent records the money
+     committed with it and the ones before it; a prefix keeps that true.)
+8. **Tail: backups.** With nothing pending, an idle machine with a rate (fastest first) may take
+   a **backup** attempt of a task still running on another machine. It takes the attempt
+   predicted to end last that it would end sooner by the hold margin; an attempt already past
+   its predicted end comes first of all, since its end is unknown -- but its machine's
+   predicted task time is known, and only a machine whose own task time is below it backs it
+   up. Each task gets at most one backup in its life, never on a machine it failed or was lost
+   on, never a third attempt in flight, and only within `max_attempts`. Its assign reason
+   starts `backup of <task> attempt <n> on <machine>`, and its numbers carry both predicted
+   ends (or, for one past due, how late it is).
+   - **A backup is money-gated.** It costs its machine for its own task time plus the billing
+     tail, and is granted only while the projected total with that cost (and any other backup
+     granted the same tick) stays within `budget x (1 - reserve_frac)`, the limit every rent is
+     held to. A machine refused a backup for money is released, and its reason names the
+     backup and the projected total it would have reached.
+   - **Backups are extended last.** Extends share one running total of uncommitted money. A
+     machine running a backup is extended after every other machine, so a backup can never take
+     the extend money of an attempt the run depends on. That holds only while another attempt
+     of its task is in flight: once that one has ended without verifying, the backup is the
+     attempt the run depends on, and is extended in key order like any other.
+   - The measured rate (verified cycles over the time since ready) leaves out time spent on an
+     attempt that was later superseded: that time measures nothing about the machine's speed.
+     The cost: if the attempt lost because its machine had slowed down, the slowdown is left
+     out too, so a straggler can keep reading as fast as it was before.
+   - The first attempt to verify wins. Every other attempt of that task still running is
+     **superseded**: it ends now, with no strike, no failure, no rate sample and no verified
+     cycles. Its machine is idle at once and takes the next decision like any idle machine
+     (often a release, at the end of a run). The loop logs it once as a `skip` decision naming
+     the attempt that won.
+   - A superseded attempt's result, if its worker still uploads one, is never read: the loop
+     reads only attempts still running. The worker drops the attempt as soon as it reads an
+     assignment that no longer names it.
+   - A wrong or failed first result leaves the backup running, as any other attempt.
+   - Neither a superseded attempt nor a backup that did not verify counts towards
+     `max_attempts`, so a backup can never push a task to failed. A task whose backup failed
+     can therefore run to attempt `max_attempts + 1`; its assign reason says so.
+9. **Never stalled.** With no working machine and tasks pending, one machine is rented whatever
    the projection says: the best predicted value, else the cheapest offer (a normal rent, like
    the cheapest model in the spread). Like a fixed fleet, the run works until the budget itself
    stops it, rather than waiting at $0.
@@ -429,7 +511,11 @@ no flags for them.
 ### What the decision log shows
 
 Every optimise `rent` and `release` in `fleet_decisions.jsonl` carries a reason in words and
-the figures it used in `numbers`. Unknown figures are left out, never written as 0.
+the figures it used in `numbers`, and so do a backup `assign`, a supersede `skip` and every
+`destroy`. Unknown figures are left out, never written as 0. `fleet_eval` reads a key
+containing `eta`, `finish`, `remaining_time` or `remaining_work_time` as a predicted finish and
+one containing `projected_total` as the projection, so the tail's keys (Task 13) avoid those
+words: their predicted ends are `..._end_s`.
 
 | Key | On | Meaning |
 |-----|----|---------|
@@ -451,6 +537,13 @@ the figures it used in `numbers`. Unknown figures are left out, never written as
 | `released_cps`, `candidate_cps`, `speedup`, `candidate_offer_id`, `candidate_dph`, `candidate_task_s`, `work_time_before_s` | upgrade | The swap: the released machine's measured rate, the offer it makes room for, and the work time it was weighed against. |
 | `explore_usd`, `explore_cap_usd` | rent | Exploration spend so far (with this rent) and the allowance. |
 | `usd_per_cycle`, `cps`, `whole_usd_per_cycle` | release | The released machine's forward and realised `$/cycle` and its rate. |
+| `held_tasks`, `held_end_s`, `own_end_s`, `hold_margin_s` | held release | How many pending tasks are held for faster machines, when (seconds from now) the first of them would end on the machine it waits for, when the released machine would end it, and the hold margin. |
+| `held_extend_usd`, `headroom_usd` | held release | Only when a hold counted on a target's extend: what those extends take (each target's shortfall in paid life, at its price), and the projection's headroom they were counted against. |
+| `attempt` | assign, skip | The attempt number. |
+| `backup`, `backup_end_s`, `running_end_s`, `hold_margin_s`, `overdue_s` | backup assign | `1` on a backup; when (seconds from now) the backup is predicted to end the task, when the attempt it backs up is, and the margin between them it had to beat. For an attempt past its predicted end, `running_end_s` is left out (unknown) and `overdue_s` says how far past it is. |
+| `backup_usd`, `projection_with_backup_usd`, `limit_usd` | backup assign | What the backup costs (its machine for its task time, plus the billing tail), the projected total with it (and any backup granted before it that tick), and the limit that total had to stay within, `budget x (1 - reserve_frac)`. |
+| `superseded` | skip | `1` on the line that logs an attempt superseded by another attempt of its task that verified first. Logged once per attempt. |
+| `dead_launch` | destroy | `1` when the destroy strikes a machine that never became ready (a dead launch), else `0`. `fleet_eval` counts dead launches by this key, never by the reason's words. |
 
 A decision made on a hand-off tick (see [Between ticks: hand-off](#between-ticks-hand-off))
 carries `"tick": "handoff"`. Lines from scheduled ticks have no `tick` key. A hand-off tick only

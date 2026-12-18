@@ -168,8 +168,8 @@ class SimWorker:
 
     def _publish(self, phase: str, now: float, run: tuple[str, int] | None = None) -> None:
         a = self.assign
-        rate = (a.task.cycles / self.task_s if self.world.rates and run and a is not None
-                and a.task is not None else None)
+        rate = (a.task.cycles / self.task_s * self.world.rate_scale_by_key.get(self.key, 1.0)
+                if self.world.rates and run and a is not None and a.task is not None else None)
         st = MachineStatus(
             machine_key=self.key, seq_seen=self.assign.seq if self.assign else -1, phase=phase,
             task_id=run[0] if run else None, attempt=run[1] if run else None,
@@ -293,6 +293,7 @@ class World(FakeVast):
         self.task_s_by_gpu: dict[str, float] = {}  # a task's time on a model (else task_s)
         self.task_s_by_key: dict[str, float] = {}  # ... on one machine (before the model's)
         self.rates = False  # workers report an in-task rate while running (--cycles-metric)
+        self.rate_scale_by_key: dict[str, float] = {}  # a machine's in-task rate off by this
         self.s3 = FakeS3()
         self.r2 = R2Store("https://r2.fake.test", "bkt", client=self.s3)
         self.workers: dict[int, SimWorker] = {}
@@ -3023,3 +3024,139 @@ def test_log_writes_each_line_whole_from_many_threads(monkeypatch: pytest.Monkey
     assert len(writes) == 8 * 50
     assert all(w.endswith("\n") and w.count("\n") == 1 and "lab-fleet-loop: thread " in w
                for w in writes)
+
+
+# ----------------------------------------------------------------------------- Task 13: the tail
+
+
+def _tail_world(slow_s: float = 400.0, fast_s: float = 30.0) -> World:
+    """Two models: a cheap, slow 3060 and a 4090 ``slow_s / fast_s`` times faster. With three
+    tasks and two machines, the last one runs on the 3060 long after the 4090 is free -- the
+    shape of the tail (smoke-optimize.md "The end")."""
+    offers = [_offer(i, 0.05 + i * 1e-4, "RTX 3060") for i in range(1, 4)]
+    offers += [_offer(i, 0.30 + i * 1e-4, "RTX 4090") for i in range(4, 7)]
+    world = World(offers)
+    world.honor_search = True
+    world.task_s_by_gpu = {"RTX 3060": slow_s, "RTX 4090": fast_s}
+    world.rates = True
+    return world
+
+
+def _tail_run(tmp_path: Path, world: World, *, n_tasks: int = 3,
+              max_machines: int = 2) -> tuple[JobStore, FleetState]:
+    store, _ = _setup(tmp_path, world, n_tasks=n_tasks, budget=4.5, mode=FleetMode.optimize,
+                      accelerators=None, machines=None, max_machines=max_machines)
+    _run(world, store, tmp_path)
+    m = store.read_manifest(RUN)
+    assert m.status is JobState.succeeded, m.end_reason
+    assert m.teardown_status == "succeeded", m.teardown_detail
+    _assert_foreign_untouched(world)
+    return store, _state(store)
+
+
+def _superseded(st: FleetState) -> list[tuple[str, int, str]]:
+    return sorted((tid, a.n, a.machine_key) for tid, t in st.tasks.items() for a in t.attempts
+                  if a.outcome == "superseded")
+
+
+def test_loop_superseded_machine_is_idle_and_gets_new_assignment(tmp_path: Path) -> None:
+    """Five tasks: the last two run on slow 3060s while the 4090 is idle with nothing pending.
+    It backs up the one ending last, then the other, and each backup verifies first. Each 3060
+    attempt is superseded -- logged once (a ``skip`` decision), no strike, no failure -- and its
+    machine is idle at once: the hand-off tick that saw the backup verify releases the first
+    3060 (nothing is pending), whose worker drops the run it was told to drop and never
+    delivers it. Each task's output is its backup's. The evaluation harness counts the backups
+    and the superseded attempts."""
+    world = _tail_world()
+    store, st = _tail_run(tmp_path, world, n_tasks=5, max_machines=4)
+    sup = _superseded(st)
+    assert len(sup) == 2, st.tasks
+    ds = _decisions(store)
+    for tid, n, slow in sup:
+        task = st.tasks[tid]
+        assert task.state is TaskState.verified
+        (ok,) = [a for a in task.attempts if a.outcome == "ok"]
+        assert ok.backup and ok.machine_key != slow and ok.n == n + 1
+        out = store.job_dir(RUN) / TASKS_DIR / tid
+        assert (out / "machine.txt").read_text() == ok.machine_key
+        assert (out / "out.txt").read_text() == f"{tid} attempt {ok.n}\n"
+        skips = [d for d in ds if d["kind"] == "skip" and d["target"] == slow]
+        assert len(skips) == 1 and f"{tid} attempt {n} on {slow} is superseded" in (
+            skips[0]["reason"]), skips
+        assert skips[0]["numbers"] == {"attempt": float(n), "superseded": 1.0}
+        assert not [d for d in ds if d["kind"] in ("destroy", "release")
+                    and d["target"] == slow and d["numbers"].get("strike")]
+        assert st.machines[slow].consecutive_task_failures == 0
+        w = next(w for w in world.workers.values() if w.key == slow)
+        assert (tid, n) not in w.done  # dropped before it delivered
+    backups = [d for d in ds if d["kind"] == "assign" and d["numbers"].get("backup") == 1.0]
+    assert [b["reason"].split(":")[0] for b in backups] == [
+        f"backup of {tid} attempt {n} on {slow}" for tid, n, slow in sup]
+    # the first superseded machine: released by the hand-off tick that superseded it
+    tid, n, slow = sup[0]
+    (skip,) = [d for d in ds if d["kind"] == "skip" and d["target"] == slow]
+    rel = [d for d in ds if d["kind"] == "release" and d["target"] == slow]
+    assert rel and rel[0]["at"] == skip["at"] and rel[0].get("tick") == "handoff"
+    assert "is idle and no task is pending" in rel[0]["reason"]
+    w = next(w for w in world.workers.values() if w.key == slow)
+    assert w.assign is not None and w.assign.action == "release" and w.end_reason == "released"
+    s = fe.summarize_run(fe.load_run(store.job_dir(RUN)))
+    assert s["tail"]["backups"] == 2 and s["tail"]["superseded"] == 2, s["tail"]
+
+
+def test_loop_late_result_of_superseded_attempt_is_ignored(tmp_path: Path) -> None:
+    """The 3060's in-task rate under-reports its speed (a third of it), so the loop predicts its
+    task ends far later than it does and backs it up on the 4090; the backup verifies first and
+    supersedes it. Its worker reads its assignment only every 15 min while busy, so it never
+    sees that, finishes the superseded attempt and uploads the result a few seconds later,
+    while the run is still live. The loop never reads that result: the task keeps the backup's
+    output, the attempt stays superseded, nothing is struck or failed, and the supersede is
+    logged once."""
+    world = _tail_world(slow_s=170.0)
+    world.rate_scale_by_key = {"m01": 1 / 3}
+    world.busy_poll_s, world.idle_poll_s = 900.0, 2.0
+    fs = FleetStore(world.r2, RUN)
+    late_key = fs.result_json_key("t0", 1)
+    landed: list[float] = []
+    reads_after: list[str] = []
+    orig_put, orig_get, orig_head = world.s3.put_url, world.s3.get_object, world.s3.head_object
+
+    def put_url(url: str, data: bytes) -> None:
+        orig_put(url, data)
+        if late_key in url and not landed:
+            landed.append(world.t)
+
+    def get_object(Bucket: str, Key: str) -> Any:
+        if landed and Key == late_key:
+            reads_after.append(Key)
+        return orig_get(Bucket=Bucket, Key=Key)
+
+    def head_object(Bucket: str, Key: str) -> Any:
+        if landed and Key == late_key:
+            reads_after.append(Key)
+        return orig_head(Bucket=Bucket, Key=Key)
+
+    world.s3.put_url = put_url  # type: ignore[method-assign]
+    world.s3.get_object = get_object  # type: ignore[method-assign]
+    world.s3.head_object = head_object  # type: ignore[method-assign]
+    store, st = _tail_run(tmp_path, world, n_tasks=4, max_machines=3)
+    assert _superseded(st) == [("t0", 1, "m01")], st.tasks
+    w = next(w for w in world.workers.values() if w.key == "m01")
+    assert ("t0", 1) in w.done  # it did deliver, late
+    assert late_key in world.s3.blobs
+    ds = _decisions(store)
+    (skip,) = [d for d in ds if d["kind"] == "skip" and "superseded" in d["reason"]]
+    stop = next(d for d in ds if d["kind"] == "stop_all")
+    # it landed after the supersede and before the run's stop: the loop was live and saw it
+    sup_t = datetime.fromisoformat(skip["at"]).timestamp() - T0
+    stop_t = datetime.fromisoformat(stop["at"]).timestamp() - T0
+    assert landed and sup_t < landed[0] < stop_t, (landed, sup_t, stop_t)
+    assert reads_after == []  # never read, never downloaded
+    task = st.tasks["t0"]
+    assert [a.outcome for a in task.attempts if a.n == 1] == ["superseded"]
+    (ok,) = [a for a in task.attempts if a.outcome == "ok"]
+    assert ok.backup
+    assert (store.job_dir(RUN) / TASKS_DIR / "t0" / "machine.txt").read_text() == ok.machine_key
+    assert not [d for d in ds if d["numbers"].get("strike")]
+    assert st.machines["m01"].consecutive_task_failures == 0
+    assert all(t.state is TaskState.verified for t in st.tasks.values())

@@ -85,6 +85,23 @@ def test_machine_rate_is_verified_cycles_over_productive_seconds_since_ready() -
     assert machine_rate_cps(m, st, _at(800)) == pytest.approx(1e9 / 500)
 
 
+def test_machine_rate_leaves_out_time_on_a_superseded_attempt() -> None:
+    """A machine that lost a task to a backup spent that time on cycles nobody keeps: the time
+    is no measure of its speed, and counting it would make the loser read slower still."""
+    st = _state([_machine("m01", ready_s=100)],
+                [("t0", "m01", 110, 600, 1e9), ("t2", "m01", 1610, 2100, 1e9)])
+    lost = TaskRecord(task_id="t1", state=TaskState.verified, attempts=[
+        Attempt(n=1, machine_key="m01", started_at=_at(600), ended_at=_at(1600),
+                outcome="superseded"),
+        Attempt(n=2, machine_key="m02", started_at=_at(700), ended_at=_at(1600), outcome="ok",
+                cycles=1e9, backup=True)])
+    st = st.model_copy(update={"tasks": {**st.tasks, "t1": lost}})
+    # 2e9 verified over +100..+2100 less the 1000 s on t1
+    assert machine_rate_cps(st.machines["m01"], st, _at(2500)) == pytest.approx(2e9 / 1000)
+    # only the part inside the span measured: before t2 verified, the span ends at +600
+    assert machine_rate_cps(st.machines["m01"], st, _at(1800)) == pytest.approx(1e9 / 500)
+
+
 def test_machine_usd_per_cycle_counts_the_whole_rental() -> None:
     st = _state([_machine("m01", dph=0.36, billed=0.72, ready_s=300)],
                 [("t0", "m01", 310, 1000, 1e9)])

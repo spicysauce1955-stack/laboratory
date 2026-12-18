@@ -1,0 +1,63 @@
+"""Fixed mode's decisions, pinned (Task 13).
+
+A fixed fleet is the evaluation's baseline, so optimise-mode work must leave every fixed-mode
+decision exactly as it was. ``canon_actions`` writes one tick's actions as canonical JSON (floats
+by ``repr``, so exact); the fleet tests hash those over seeded worlds and compare them with
+``data/fleet_fixed_mode_pin.json``, which was generated from the decision core *before* Task 13
+changed it (commit b134762). A field added to an action later is written only when it is not at
+its default, so the hashes stay comparable -- and a fixed-mode action that ever sets one fails.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import hashlib
+import json
+from collections.abc import Iterable
+from pathlib import Path
+from typing import Any
+
+PIN_PATH = Path(__file__).resolve().parent / "data" / "fleet_fixed_mode_pin.json"
+
+#: Action fields added after the pin was taken, with the default that keeps an action's form.
+NEW_FIELDS: dict[str, dict[str, Any]] = {"Assign": {"backup": False, "numbers": {}}}
+
+
+def _value(v: Any) -> Any:
+    if dataclasses.is_dataclass(v) and not isinstance(v, type):
+        return {f.name: _value(getattr(v, f.name)) for f in dataclasses.fields(v)}
+    if isinstance(v, dict):
+        return {str(k): _value(v[k]) for k in sorted(v)}
+    if isinstance(v, (list, tuple)):
+        return [_value(x) for x in v]
+    if hasattr(v, "model_dump"):
+        return v.model_dump(mode="json")
+    return v
+
+
+def canon_actions(actions: Iterable[Any]) -> str:
+    """One tick's actions as canonical JSON, in their order."""
+    out = []
+    for a in actions:
+        name = type(a).__name__
+        new = NEW_FIELDS.get(name, {})
+        d: dict[str, Any] = {"type": name}
+        for f in dataclasses.fields(a):
+            v = getattr(a, f.name)
+            if f.name in new and v == new[f.name]:
+                continue
+            d[f.name] = _value(v)
+        out.append(d)
+    return json.dumps(out, sort_keys=True, separators=(",", ":"))
+
+
+def digest(lines: Iterable[str]) -> str:
+    h = hashlib.sha256()
+    for line in lines:
+        h.update(line.encode())
+        h.update(b"\n")
+    return h.hexdigest()
+
+
+def load_pin() -> dict[str, dict[str, str]]:
+    return json.loads(PIN_PATH.read_text())  # type: ignore[no-any-return]
