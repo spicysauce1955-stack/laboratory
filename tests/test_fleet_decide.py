@@ -249,6 +249,11 @@ def test_refused_offer_never_chosen_again(mode: FleetMode) -> None:
     # an unknown outcome is not a refusal: the machine is kept, the offer used (as before)
     st_u = apply_action(sp, st0, first, T0, rent_unknown=True)
     assert st_u.refused_offer_ids == [] and st_u.machines["m01"].instance_id is None
+    # nothing created, but not the offer's refusal (a 429, or no status): not memoised, the
+    # offer stays eligible -- and the money is as for any refusal: nothing recorded
+    st_r = apply_action(sp, st0, first, T0, offer_refused=False)
+    assert st_r.refused_offer_ids == [] and st_r.machines == {} and st_r.next_machine_index == 2
+    assert _of(decide(sp, st_r, offers, t1), Rent)[0].offer.offer_id == 1
 
 
 def test_old_state_without_refused_offers_loads() -> None:

@@ -766,7 +766,7 @@ def _eligible_offers(
     GPU, never an offer or a host this run has already rented (a host that ended here -- dead,
     wrong or released -- is not taken again within the run), and never an offer Vast refused to
     create in this run (``FleetState.refused_offer_ids``, Task 14: a refusal records no
-    machine, and the next search lists the offer again)."""
+    machine, and the next search lists the offer again; a rate limit is not one)."""
     models: set[str] | None
     if spec.mode is FleetMode.fixed:
         models = {gpu_key(spec.accelerators[0])} if spec.accelerators else set()
@@ -2367,6 +2367,7 @@ def apply_action(
     *,
     instance_id: int | None = None,
     rent_unknown: bool = False,
+    offer_refused: bool = True,
     destroy_outcome: Literal["confirmed", "failed", "unknown"] | None = None,
 ) -> FleetState:
     """Record that the loop carried out ``action`` at ``now``.
@@ -2377,7 +2378,10 @@ def apply_action(
     unreadable reply): an instance may exist and bill, so the machine is recorded with no id,
     its slice committed and its deadline at the offer price, until :func:`adopt_instance` or two
     listings resolve it. Without either, Vast definitively created nothing: no machine is
-    recorded, and the offer joins ``refused_offer_ids`` -- never chosen again in this run.
+    recorded, and -- when ``offer_refused`` (Vast refused the offer itself: the loop passes
+    :attr:`lab.fleet.vast.RentResult.offer_refused`, an HTTP 4xx other than 429) -- the offer
+    joins ``refused_offer_ids``, never chosen again in this run. A rate limit, or a refusal
+    with no status, leaves it eligible (fail open: one more try at worst).
     ``Destroy``: ``destroy_outcome`` is the API's verdict (missing reads as
     ``unknown``); the machine is *not* ended by it, only by later listings without it.
     """
@@ -2390,6 +2394,8 @@ def apply_action(
         index = state.next_machine_index
         st = state.model_copy(update={"next_machine_index": index + 1})
         if instance_id is None and not rent_unknown:
+            if not offer_refused:
+                return st
             refused = sorted({*st.refused_offer_ids, action.offer.offer_id})
             return st.model_copy(update={"refused_offer_ids": refused})
         key = f"m{index:02d}"

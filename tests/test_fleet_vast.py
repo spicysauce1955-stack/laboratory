@@ -445,6 +445,34 @@ def test_rent_tells_a_refusal_from_an_unknown_outcome(reply: Any, refused: bool)
     assert r.refused is refused
 
 
+@pytest.mark.parametrize("reply,status,offer_refused", [
+    (FakeVastError("410 Client Error: Gone", 410), 410, True),  # Task 13-live, run 2
+    (FakeVastError("400 Client Error: Bad Request", 400), 400, True),
+    (FakeVastError("429 Too Many Requests", 429), 429, False),  # a rate limit, not the offer
+    ({"success": False, "error": "invalid_args", "msg": "no_such_ask"}, None, False),
+    (FakeVastError("502 Bad Gateway", 502), 502, False),
+    (FakeVastError("Read timed out."), None, False),
+])
+def test_rent_result_says_whether_vast_refused_the_offer_itself(
+        reply: Any, status: int | None, offer_refused: bool) -> None:
+    """Task 14 pre-review: a refusal the run memoises (never rents that offer again) is only an
+    HTTP 4xx other than 429. A rate limit created nothing too, but says nothing about the
+    offer; a refusal that carries no status is not memoised either (fail open: the worst case
+    is one more try)."""
+    fake = FakeVast()
+    if isinstance(reply, BaseException):
+        fake.raise_on["create_instance"] = reply
+    else:
+        fake.return_on["create_instance"] = reply
+    offer = Offer.from_vast(_o(7))
+    assert offer is not None
+    r = _fleet(fake).rent(offer, label="l", image="i", disk_gb=30, onstart="", env={})
+    assert r.status == status
+    assert r.offer_refused is offer_refused
+    assert r.rate_limited is (status == 429)
+    assert not r.offer_refused or r.refused  # memoised only what created nothing
+
+
 def test_vast_gpu_name_spelling() -> None:
     from lab.fleet.vast import vast_gpu_name
 

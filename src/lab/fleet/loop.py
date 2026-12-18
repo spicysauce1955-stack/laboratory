@@ -1663,13 +1663,24 @@ class FleetLoop:
             self._record(now, "rent", key, f"{action.reason} -> instance {result.instance_id}",
                          numbers)
         elif result.refused:
-            self.state = apply_action(self.dspec, before, action, now)
+            # Nothing created: the slice is released. Only Vast's refusal of the offer itself
+            # (a 4xx other than 429) keeps it out for the rest of the run; a rate limit, or a
+            # refusal with no status, leaves it to come back at the next search (fail open).
+            self.state = apply_action(self.dspec, before, action, now,
+                                      offer_refused=result.offer_refused)
             self._drop_offer(offer)
             self._unserved_cause = (
                 f"every offer tried was refused (last: offer {offer.offer_id}: {result.error})"
             )
+            after = (
+                "never chosen again in this run" if result.offer_refused
+                else "a rate limit (429): the offer stays eligible" if result.rate_limited
+                else "no HTTP status to judge the offer by: it stays eligible"
+            )
             self._record(now, "rent", key, f"{action.reason} -> refused by Vast, nothing "
-                         f"created ({result.error})", numbers)
+                         f"created ({result.error}); {after}",
+                         {**numbers, "http_status": float(result.status)}
+                         if result.status is not None else numbers)
         else:
             self._drop_offer(offer)
             self._record(

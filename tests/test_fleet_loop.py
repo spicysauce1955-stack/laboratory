@@ -302,6 +302,8 @@ class World(FakeVast):
         self.bloat: set[str] = set()
         self.ambiguous_offers: set[int] = set()
         self.refuse_offers: set[int] = set()
+        # offer id -> the HTTP statuses its next creates fail with, in order (then it rents)
+        self.refuse_http: dict[int, list[int]] = {}
         self.on_create: list[Any] = []
         self.row_dph: Any = "billed"  # what a listed row carries as dph_total; else this value
         # the workers' step (simulated seconds between two looks at the world), and their
@@ -345,6 +347,9 @@ class World(FakeVast):
         if r is not None:
             return r  # type: ignore[no-any-return]
         offer = next((o for o in self.offers if o["id"] == kw["id"]), None)
+        if self.refuse_http.get(kw["id"]):
+            code = self.refuse_http[kw["id"]].pop(0)
+            raise FakeVastError(f"{code} Client Error", code)
         if offer is None or kw["id"] in self.refuse_offers:
             return {"success": False, "error": "invalid_args", "msg": "no_such_ask"}
         self.offers = [o for o in self.offers if o["id"] != kw["id"]]
@@ -912,24 +917,58 @@ def test_loop_ambiguous_rent_is_committed_then_adopted(tmp_path: Path) -> None:
     assert "outcome unknown" in text and "adopted" in text
 
 
-def test_loop_never_rents_an_offer_vast_refused_again(tmp_path: Path) -> None:
+@pytest.mark.parametrize("how", ["http_410", "no_such_ask"])
+def test_loop_never_rents_an_offer_vast_refused_again(tmp_path: Path, how: str) -> None:
     """Task 13-live, run 2: an offer Vast refused (410 Gone) was chosen again 13 minutes later
     and refused again -- a refusal recorded no machine, and dropping the offer from the cached
     search lasted only until the next search listed it again. Here offer 1 is refused on every
     try and stays listed; two machines are wanted and only offer 2 can be one, so every tick
-    has a free slot and every search (2 min apart) lists offer 1 again. It is tried once."""
+    has a free slot and every search (2 min apart) lists offer 1 again. Refused with a 4xx
+    (410), it is tried once. Refused by an error reply with no HTTP status (``no_such_ask``)
+    it is not memoised (Task 14 pre-review: fail open) and is tried again at later searches,
+    as before Task 14."""
     world = World(offers=[_offer(1, 0.20), _offer(2, 0.25)])
-    world.refuse_offers = {1}  # Vast's answer to every create of it: nothing created
+    if how == "http_410":
+        world.refuse_http = {1: [410] * 100}  # Vast's answer to every create of it
+    else:
+        world.refuse_offers = {1}
     store, _ = _setup(tmp_path, world, n_tasks=6, machines=2)
     _run(world, store, tmp_path)
 
     assert len(world.calls_named("search_offers")) >= 3  # listed again, more than once
     tries = [kw for kw in world.calls_named("create_instance") if kw["id"] == 1]
-    assert len(tries) == 1, len(tries)
-    assert _state(store).refused_offer_ids == [1]
     refused = [d for d in _decisions(store)
                if d["kind"] == "rent" and "refused by Vast" in d["reason"]]
-    assert len(refused) == 1
+    if how == "http_410":
+        assert len(tries) == 1, len(tries)
+        assert _state(store).refused_offer_ids == [1]
+        assert len(refused) == 1 and "never chosen again" in refused[0]["reason"]
+    else:
+        assert len(tries) >= 2, len(tries)
+        assert _state(store).refused_offer_ids == []
+        assert len(refused) == len(tries) and "stays eligible" in refused[0]["reason"]
+    m = store.read_manifest(RUN)
+    assert m.status is JobState.succeeded and m.teardown_status == "succeeded"
+    assert world.ours() == []
+
+
+def test_loop_rents_an_offer_again_after_a_rate_limit(tmp_path: Path) -> None:
+    """Task 14 pre-review: a 429 on a create is a rate limit, not Vast refusing the offer.
+    Nothing was created (its slice is released, as for any refusal), but the offer is not
+    memoised: the next search lists it again and it is rented."""
+    world = World(offers=[_offer(1, 0.20), _offer(2, 0.25)])
+    world.refuse_http = {1: [429]}  # the first create of offer 1 only
+    store, _ = _setup(tmp_path, world, n_tasks=6, machines=2)
+    _run(world, store, tmp_path)
+
+    tries = [kw for kw in world.calls_named("create_instance") if kw["id"] == 1]
+    assert len(tries) == 2, len(tries)
+    st = _state(store)
+    assert st.refused_offer_ids == []
+    assert [m.offer_id for m in st.machines.values()].count(1) == 1  # rented the second time
+    (limited,) = [d for d in _decisions(store)
+                  if d["kind"] == "rent" and "refused by Vast" in d["reason"]]
+    assert "rate limit" in limited["reason"] and "stays eligible" in limited["reason"]
     m = store.read_manifest(RUN)
     assert m.status is JobState.succeeded and m.teardown_status == "succeeded"
     assert world.ours() == []
