@@ -96,12 +96,31 @@ tick, with work pending and offers readable:
   not take). Filling those slots best $ per cycle first: if the money runs out first, the tick
   is **budget-bound** and ranks by $ per cycle (an offer within ``VALUE_TIE_FRAC`` of the best
   that is faster goes first); if the slots run out first with headroom left, it is
-  **cap-bound** and ranks by predicted speed.
+  **cap-bound** and ranks by predicted speed -- among the offers within the **value ceiling**
+  only (Task 14): a predicted $ per cycle at most ``CAP_VALUE_MULT`` (3) x the planned
+  fleet's, i.e. the billed $/h of the plan's members with a rate over their cycles/s (R39
+  included; with no such member, the best candidate's). A slot may stay empty for it. When
+  the ceiling keeps out an offer the ranking would have rented, the tick logs one ``Skip``
+  (``cap_value_skipped``, the cheapest one's ``cap_value_skipped_upc``,
+  ``cap_value_ref_upc``, ``cap_value_mult``), and every cap-bound rent carries the reference
+  and multiple it was checked against. R36 applies as before, to the candidates within the
+  ceiling. The ceiling is not applied budget-bound (already ranked by $ per cycle), nor to
+  the opening spread, the warm start, exploration or the empty-fleet rent. Task 13-live's run
+  2 rented a $1.478/h GTX 1660 S, 23x the $ per cycle of the same model at $0.064, because
+  ranking by speed had no upper limit.
+* **Refused offers** (Task 14, both modes): an offer Vast definitively refused to create is
+  recorded in ``FleetState.refused_offer_ids`` and never chosen again in the run (a refusal
+  records no machine, and the next search lists the offer again). An unknown outcome is not
+  a refusal.
 * **Dead launches priced** (R32, amended): an addition costs its median boot plus
   ``p / (1 - p)`` boot windows (allowance + destroy lead: what a dead launch bills) at its
   price, ``p`` its model's dead-launch rate this run smoothed toward the measured 0.42; at equal
   rank the model whose launches live goes first. A provisional (in-task) rate is planned at
   0.8 x its reading until it is verified (R35, :data:`lab.fleet.predict.PROVISIONAL_DISCOUNT`).
+  The median boot -- here, in the work-left tests above and below, and in a held task's rent
+  test -- is :func:`lab.fleet.predict.median_boot_s` at the tick's ``now``: finished boots,
+  raised by machines still booting for longer than their median (Task 14: they have booted
+  for at least that long).
 * **Diversify until there is evidence** (R36): while fewer than two models have a verified rate
   and a machine of the opening (the machines rented at the run's first rental time) is still
   inside its boot window -- not ready, not ended, younger than the window -- no model takes
@@ -128,7 +147,10 @@ tick, with work pending and offers readable:
   for work no idle machine would take). Only when nothing in the fleet is booting (one swap in
   flight); the offer is rented once the released machine is gone, so ``max_machines`` is never
   exceeded. A busy slower machine is weighed at its own idle moment -- before Task 13 the
-  slowest machine of the fleet was weighed, so a busy slow one blocked every swap.
+  slowest machine of the fleet was weighed, so a busy slow one blocked every swap. The swap is
+  never to an offer over the value ceiling (Task 14, as for cap-bound rents, the reference
+  taken from the plan before the swap): the next fastest that qualifies is weighed instead,
+  and those passed over are logged in one ``Skip`` (a hand-off tick logs it too).
 * **Hand-out by predicted end** (Task 13): an idle machine with no rate at all takes a task
   first (it must be measured). The other pending tasks are handed out in spec order by a
   simulation: each goes to the machine predicted to *end* it first -- an idle one from now, a
@@ -151,16 +173,29 @@ tick, with work pending and offers readable:
   machine of that rate, ready after the median boot, would take some held task by the same
   rule (each rent one, latest-ending first): else it would boot only to be released at once.
   The rents kept are a prefix: after the first one not needed, the rest go too.
-* **Tail / backups** (Task 13): with nothing pending, an idle rated machine (fastest first) may
-  take a *backup* attempt of the attempt in flight it is predicted to end sooner by the hold
-  margin, latest predicted end first -- an attempt past its predicted end first of all, since
-  its end is unknown (only a machine whose own task time is below that attempt's predicted one
-  backs it up): one backup per task, ever, never on a machine the task failed or was lost on,
-  never a third attempt in flight, and only within ``max_attempts`` (``Assign.backup``; its
-  numbers carry both predicted ends, or how late the one past due is). A backup is
+* **Tail / backups** (Task 13, placed by earliest finish since Task 14): with nothing
+  pending, the attempts in flight are weighed for a *backup* attempt latest predicted end
+  first -- an attempt past its predicted end first of all, since its end is unknown. Each
+  goes to the machine predicted to end it first, as the hand-out's simulation places a task:
+  an idle rated machine from now, a busy one (or one handed something this tick) from its
+  predicted end, never the machine running the attempt; a machine qualifies when it ends the
+  task sooner than that attempt by the hold margin of its own task time (for one past due:
+  when its own task time is below that attempt's predicted one), and a busy one only when
+  its paid life covers it (as for a hold) and the backup's cost would fit. It starts now
+  only on an idle machine, and only when no busy one would end it sooner than that idle one
+  by the hold margin, ``max(TAIL_HOLD_MARGIN_FRAC x the idle machine's task time, 2 x
+  tick_s)``: then no backup starts this tick and nothing is reserved -- the next tick
+  decides again, and the busy one takes it once idle (the idle one's Release says which
+  backup it gave way to: ``backup_wait_end_s``, ``own_end_s``, ``hold_margin_s``). A busy
+  one sooner by less is named in the backup's reason. One backup per task, ever, never on a
+  machine the task failed or was lost on, never a third attempt in flight, and only within
+  ``max_attempts`` (``Assign.backup``; its numbers carry both predicted ends, or how late the
+  one past due is). A backup is
   money-gated (R10): granted only while the projected total plus its cost -- its machine for
   its task time and its billing tail -- stays within ``budget x (1 - reserve_frac)``, the
-  limit every rent is held to; and its machine is extended after every other one. The first
+  limit every rent is held to (refused, the next idle machine is weighed); and its machine
+  is extended after every other one. An idle machine that starts no backup is released.
+  The first
   ``ok`` attempt of a task wins; every other attempt still
   running is **superseded** (``ended_at`` = now): no strike, no failure, no rate sample, no
   verified cycles, and its machine is idle at once (a status still naming that attempt no
