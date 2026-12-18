@@ -14,12 +14,13 @@ import random
 import statistics
 import sys
 import zlib
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
 
+import lab.fleet.decide as decide_mod
 from lab.fleet.decide import (
     Assign,
     Destroy,
@@ -388,14 +389,33 @@ def test_no_rent_near_end() -> None:
     # under 2 x 150 s
     sp = _ospec(n_tasks=5, cycles=7e8)
     st, now = _fleet(sp, fleet, 1500)
-    assert median_boot_s(st) == 150.0 != DEFAULT_BOOT_S
+    assert median_boot_s(st, now) == 150.0 != DEFAULT_BOOT_S
     assert _of(decide(sp, st, offers, now), Rent) == []
     # 1e9 each: 3e9 cycles = 375 s -- over 2 x 150 s, so it rents (under 2 x 300 s, the default
     # boot would have stopped it)
     sp1 = _ospec(n_tasks=5, cycles=1e9)
     st1, now1 = _fleet(sp1, fleet, 1500)
-    assert 2 * median_boot_s(st1) < 3e9 / 8e6 < 2 * DEFAULT_BOOT_S
+    assert 2 * median_boot_s(st1, now1) < 3e9 / 8e6 < 2 * DEFAULT_BOOT_S
     assert _of(decide(sp1, st1, offers, now1), Rent)
+
+
+def test_rents_count_machines_still_booting_in_the_boot_estimate() -> None:
+    """Task 14, item 3, in the decisions: two machines booted in 150 s, three more have been
+    booting for 600-800 s. A rent's priced boot (R32), its near-end test and R30's work-left
+    test use the median of [150, 150, 600, 700, 800] = 600 s, not the 150 s finished boots
+    alone read."""
+    sp = _ospec(n_tasks=40, cycles=1e10, max_machines=20)
+    st, now = _fleet(sp, [_M("m01", "RTX 4090", 0.5, 4e6, done=0, ready_s=150.0, busy="t0"),
+                          _M("m02", "RTX 4090", 0.5, 4e6, done=0, ready_s=150.0, busy="t1")],
+                     1500)
+    st = _with_rate(_with_rate(st, "m01", 4e6, now), "m02", 4e6, now)
+    boots = {f"m{3 + i:02d}": _booting(f"m{3 + i:02d}", "RTX 4090", 0.5, 3 + i, sp,
+                                       rented_s=1500 - age)
+             for i, age in enumerate((600, 700, 800))}
+    st = st.model_copy(update={"machines": {**st.machines, **boots}, "next_machine_index": 6})
+    assert median_boot_s(st, now) == pytest.approx(600)
+    rents = _of(decide(sp, st, [_offer(21, 0.5, "RTX 4090")], now), Rent)
+    assert rents and rents[0].numbers["median_boot_s"] == pytest.approx(600)
 
 
 def test_releases_worst_value_when_projection_over_budget() -> None:
@@ -654,11 +674,14 @@ def test_upgrade_swaps_slowest_at_cap_with_headroom() -> None:
     assert not _of(decide(sp3, st3b, offers, now3), Release)
 
 
-def test_dead_launch_rate_penalises_model() -> None:
+def test_dead_launch_rate_penalises_model(monkeypatch: pytest.MonkeyPatch) -> None:
     """R32: an addition costs its median boot plus p / (1 - p) boot windows at its price, p the
     model's dead-launch rate this run smoothed toward 0.42 (weight 2). X is 2% better value than Y, but its launches
     keep dying: where X's priced boot crosses the limit and Y's does not, Y is rented. Without
-    those dead launches X would be."""
+    those dead launches X would be. (The per-model price guard is off: the dead launches are
+    recorded at ~$0 so their money does not move the comparison, which would make X's offer
+    an outlier of its own model.)"""
+    monkeypatch.setattr(decide_mod, "MODEL_PRICE_MULT", math.inf)
     sp = _ospec(n_tasks=12, cycles=1e10, max_machines=2)
     x, y = ("RTX 3090", 0.49), ("RTX 4090", 0.50)
     st, now = _fleet(sp, [_M("m01", y[0], y[1], 1e6, done=0, busy="t0"),
@@ -1501,6 +1524,411 @@ def test_old_state_without_superseded_loads() -> None:
         ("ok", False), ("superseded", True)]
 
 
+# --------------------------------------------------------------------------------------------
+# Task 14: never overpay for speed (the cap-bound value ceiling), backups by earliest finish
+
+
+L3060 = ("RTX 3060 Laptop GPU", 0.12, 1.89e8)  # model, $/h, cycles/s (Task 13-live, run 2)
+S1660 = ("GTX 1660 SUPER", 0.064, 1.057e8)
+
+
+def _skips(actions: list) -> list:  # type: ignore[type-arg]
+    """The tick's ``Skip`` decisions (Task 14): a choice the decision core did not make."""
+    return [a for a in actions if type(a).__name__ == "Skip"]
+
+
+def _upc(dph: float, cps: float) -> float:
+    return dph / 3600 / cps
+
+
+def _run2_fleet(sp: FleetSpec, s1660_dph: float = S1660[1]) -> tuple[FleetState, datetime]:
+    """Run 2 of Task 13-live at 06:09:46, in small: a 3060 laptop and a 1660 S measured, both
+    busy, the fleet's average about $1.7e-4 per 1e9 cycles."""
+    st, now = _fleet(sp, [_M("m01", *L3060, done=0, busy="t0"),
+                          _M("m02", S1660[0], s1660_dph, S1660[2], done=0, busy="t1")], 1500)
+    return _with_rate(_with_rate(st, "m01", L3060[2], now), "m02", S1660[2], now), now
+
+
+RUN2_REF = (L3060[1] + S1660[1]) / 3600 / (L3060[2] + S1660[2])
+
+
+def test_cap_bound_skips_offer_over_value_ceiling(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Run 2's shape: cap-bound with three free slots, the faster model with no offer left, and
+    three offers of the measured 1660 S at $0.064, $0.175 and $1.478/h -- one model, one
+    predicted speed. Ranked by speed alone they were taken cheapest first with no upper limit,
+    the last at 23x the first's $ per cycle. With the value ceiling (3 x the planned fleet's
+    $ per cycle) the $1.478 offer is not rented, and the tick's decisions say so once. (The per-model price guard, which keeps
+    that offer out before any ranking -- pre-review fix --, is switched off here to test the
+    ceiling on its own; test_model_price_guard_excludes_run2_outlier has the two together.)"""
+    monkeypatch.setattr(decide_mod, "MODEL_PRICE_MULT", math.inf)
+    sp = _ospec(n_tasks=40, cycles=1e11, max_machines=5)
+    st, now = _run2_fleet(sp)
+    assert RUN2_REF * 1e9 == pytest.approx(1.734e-4, rel=1e-3)
+    offers = [_offer(60, 0.064, S1660[0]), _offer(61, 0.175, S1660[0]),
+              _offer(62, 1.478, S1660[0])]
+    acts = decide(sp, st, offers, now)
+    rents = _of(acts, Rent)
+    assert [r.offer.offer_id for r in rents] == [60, 61]
+    for r in rents:
+        assert r.reason.startswith("cap-bound, fastest predicted") and r.numbers["regime_code"] == 1
+        assert r.numbers["cap_value_ref_upc"] == pytest.approx(RUN2_REF)
+        assert r.numbers["cap_value_mult"] == 3.0
+        assert r.numbers["predicted_usd_per_cycle"] <= 3.0 * RUN2_REF
+    (sk,) = _skips(acts)
+    n = sk.numbers
+    assert n["cap_value_skipped"] == 1
+    assert n["cap_value_skipped_upc"] == pytest.approx(_upc(1.478, S1660[2]))
+    assert n["cap_value_ref_upc"] == pytest.approx(RUN2_REF)
+    assert n["cap_value_mult"] == 3.0 and n["regime_code"] == 1
+    assert "offer 62" in sk.reason and "value ceiling" in sk.reason, sk.reason
+    assert _eval_reads(dict(n)) == ([], [])
+    assert acts[-1] is sk  # one line per tick, after the rents
+    # without the ceiling (c421f8b), the $1.478 offer is the third rent
+    monkeypatch.setattr(decide_mod, "CAP_VALUE_MULT", math.inf)
+    free = decide(sp, st, offers, now)
+    assert [r.offer.offer_id for r in _of(free, Rent)] == [60, 61, 62]
+    assert not _skips(free)
+
+
+def test_cap_bound_rents_cheap_slow_offer_under_ceiling(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The ceiling bounds $ per cycle, not speed: with the faster model's only offer at 10x its
+    usual price (over the ceiling), the free slot goes to the slower model's cheap offer, well
+    within it. An empty slot is the answer only when nothing under the ceiling is left. (The
+    per-model price guard is off: it would drop the 10x offer first.)"""
+    monkeypatch.setattr(decide_mod, "MODEL_PRICE_MULT", math.inf)
+    sp = _ospec(n_tasks=40, cycles=1e11, max_machines=3)
+    st, now = _run2_fleet(sp)
+    dear = _offer(70, 1.2, L3060[0])  # 10x the 3060 laptop's $0.12
+    cheap = _offer(71, 0.07, S1660[0])
+    acts = decide(sp, st, [dear, cheap], now)
+    (r,) = _of(acts, Rent)
+    assert r.offer.offer_id == 71 and r.numbers["regime_code"] == 1
+    (sk,) = _skips(acts)
+    assert sk.numbers["cap_value_skipped"] == 1
+    assert sk.numbers["cap_value_skipped_upc"] == pytest.approx(_upc(1.2, L3060[2]))
+    # nothing under the ceiling: the slot stays empty this tick, and the log says why
+    acts2 = decide(sp, st, [dear], now)
+    assert not _of(acts2, Rent)
+    assert [s.numbers["cap_value_skipped"] for s in _skips(acts2)] == [1]
+    # without the ceiling the dear, fast offer is taken
+    monkeypatch.setattr(decide_mod, "CAP_VALUE_MULT", math.inf)
+    assert [x.offer.offer_id for x in _of(decide(sp, st, [dear, cheap], now), Rent)] == [70]
+
+
+def test_value_ceiling_reference_without_fleet_rate_is_best_candidate() -> None:
+    """No planned machine has a rate (the only live one is an unmeasured model still booting),
+    but two models were measured on machines that have ended: the reference is the best $ per
+    cycle among the tick's candidates. The 4090 at 5x the 3060's $ per cycle is over 3x it; at
+    2.5x it is not, and is rented first (cap-bound: the faster)."""
+    sp = _ospec(n_tasks=40, cycles=1e10, max_machines=2)
+    st, now = _fleet(sp, [_M("m01", "RTX 3060", 0.05, 1e6, done=0),
+                          _M("m02", "RTX 4090", 1.0, 4e6, done=0)], 1500)
+    st = _with_rate(_with_rate(st, "m01", 1e6, now), "m02", 4e6, now)
+    ended = {k: m.model_copy(update={"ended_at": _at(1400), "phase": MachinePhase.ended})
+             for k, m in st.machines.items()}
+    boot = _booting("m03", "RTX 5090", 0.6, 3, sp, rented_s=1400)
+    st = st.model_copy(update={"machines": {**ended, "m03": boot}, "next_machine_index": 4})
+    best = _upc(0.05, 1e6)
+    a, b5, b25 = (_offer(80, 0.05, "RTX 3060"), _offer(81, 0.05 * 5 * 4, "RTX 4090"),
+                  _offer(82, 0.05 * 2.5 * 4, "RTX 4090"))
+    acts = decide(sp, st, [a, b5], now)
+    (r,) = _of(acts, Rent)
+    assert r.offer.offer_id == 80 and r.numbers["regime_code"] == 1
+    assert r.numbers["cap_value_ref_upc"] == pytest.approx(best)
+    (sk,) = _skips(acts)
+    assert sk.numbers["cap_value_ref_upc"] == pytest.approx(best)
+    assert sk.numbers["cap_value_skipped_upc"] == pytest.approx(5 * best)
+    assert "no planned machine has a rate" in sk.reason, sk.reason
+    (r2,) = _of(decide(sp, st, [a, b25], now), Rent)
+    assert r2.offer.offer_id == 82
+
+
+def test_upgrade_refuses_offer_over_value_ceiling(monkeypatch: pytest.MonkeyPatch) -> None:
+    """R30's upgrade at the cap: the fastest candidate (a measured 5090 at $4/h, 3.6x the
+    fleet's $ per cycle) is over the ceiling, so the swap is to the 4090 at $0.50 instead; with
+    the 5090 alone no swap is made, and the log says what the ceiling skipped. (The per-model
+    price guard is off: the 5090 measured here was rented at $0.60.)"""
+    monkeypatch.setattr(decide_mod, "MODEL_PRICE_MULT", math.inf)
+    sp = _ospec(n_tasks=20, cycles=1e9, max_machines=2)
+    st, now = _fleet(sp, [_M("m01", "RTX 3060", 0.2, 1e6),
+                          _M("m02", "RTX 4090", 0.5, 4e6, busy="t19"),
+                          _M("m03", "RTX 5090", 0.6, 8e6)], 1500)
+    m03 = st.machines["m03"].model_copy(update={"ended_at": _at(1450),
+                                                "phase": MachinePhase.ended})
+    st = st.model_copy(update={"machines": {**st.machines, "m03": m03}})
+    ref = (0.2 + 0.5) / 3600 / (1e6 + 4e6)
+    dear, ok = _offer(50, 4.0, "RTX 5090"), _offer(51, 0.5, "RTX 4090")
+    assert _upc(4.0, 8e6) > 3 * ref > _upc(0.5, 4e6)
+    acts = decide(sp, st, [dear, ok], now)
+    (rel,) = _of(acts, Release)
+    assert rel.machine_key == "m01" and rel.reason.startswith("upgrade")
+    assert rel.numbers["candidate_offer_id"] == 51
+    (sk,) = _skips(acts)
+    assert sk.numbers["cap_value_skipped"] == 1
+    assert sk.numbers["cap_value_skipped_upc"] == pytest.approx(_upc(4.0, 8e6))
+    assert sk.numbers["cap_value_ref_upc"] == pytest.approx(ref)
+    assert "offer 50" in sk.reason and "upgrade" in sk.reason, sk.reason
+    # the 5090 alone: no swap
+    acts2 = decide(sp, st, [dear], now)
+    assert not _of(acts2, Release) and len(_skips(acts2)) == 1
+    # without the ceiling (c421f8b) the swap is to the 5090
+    monkeypatch.setattr(decide_mod, "CAP_VALUE_MULT", math.inf)
+    (rel3,) = _of(decide(sp, st, [dear, ok], now), Release)
+    assert rel3.numbers["candidate_offer_id"] == 50
+
+
+def test_budget_bound_ranking_unchanged_by_ceiling(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Budget-bound, the tick ranks by $ per cycle already: the ceiling is not applied. An
+    offer at 4.5x the fleet's $ per cycle is still rented when the money reaches it, and the
+    tick's actions are exactly those with no ceiling at all. (The per-model price guard is
+    off: the offers are one model at up to 15x its cheapest.)"""
+    monkeypatch.setattr(decide_mod, "MODEL_PRICE_MULT", math.inf)
+    rich = _ospec(n_tasks=12, cycles=1e10, max_machines=20)
+    st, now = _ab_fleet(rich)
+    ref = _upc(A_SLOW[1], A_SLOW[2])  # the one live machine, m01
+    offers = [_offer(90, 0.2, A_SLOW[0]), _offer(91, 0.25, A_SLOW[0]),
+              _offer(92, 0.9, A_SLOW[0]), _offer(93, 3.0, A_SLOW[0])]
+    assert _upc(0.9, A_SLOW[2]) > 3 * ref
+    monkeypatch.setattr(decide_mod, "CAP_VALUE_MULT", math.inf)
+    totals = [r.numbers["projected_total_usd"] for r in _of(decide(rich, st, offers, now), Rent)]
+    assert len(totals) == 4
+    budget = (totals[2] + totals[3]) / 2 / (1 - rich.reserve_frac)
+    sp = _ospec(n_tasks=12, cycles=1e10, max_machines=20, budget_usd=budget)
+    free = decide(sp, st, offers, now)
+    monkeypatch.setattr(decide_mod, "CAP_VALUE_MULT", 3.0)
+    acts = decide(sp, st, offers, now)
+    assert acts == free
+    rents = _of(acts, Rent)
+    assert [r.offer.offer_id for r in rents] == [90, 91, 92]
+    assert all(r.numbers["regime_code"] == 0 and "cap_value_ref_upc" not in r.numbers
+               for r in rents)
+    assert not _skips(acts)
+
+
+def _model_skips(actions: list) -> list:  # type: ignore[type-arg]
+    return [a for a in _skips(actions) if "model_price_skipped" in a.numbers]
+
+
+RUN2_OFFERS = [_offer(60, 0.064, S1660[0]), _offer(61, 0.175, S1660[0]),
+               _offer(62, 1.478, S1660[0])]
+
+
+def test_model_price_guard_excludes_run2_outlier(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Task 14 pre-review: in optimise mode an offer priced over MODEL_PRICE_MULT (3) x its
+    model's reference price -- the lowest dph_total among the model's offers in the tick's
+    listing the run may still rent and the run's live machines of the model -- is never
+    eligible, whatever path weighs it. Run 2's three GTX 1660 S offers: the $1.478 one (23x)
+    is out, from the warm start and when cap-bound alike (there, with the run's $0.062 1660 S
+    live and the $0.064 and $0.175 offers listed); the $0.175 one (2.7x) stays in. One skip
+    line says so. The value ceiling is untouched: the two compose (without this guard the
+    ceiling caught the $1.478 one when cap-bound, and nothing caught it in the warm start)."""
+    # the warm start: nothing rented yet, one model listed
+    sp = _ospec(n_tasks=40, cycles=1e11, max_machines=10)
+    st0 = initial_state(sp)
+    acts = decide(sp, st0, RUN2_OFFERS, T0)
+    assert [r.offer.offer_id for r in _of(acts, Rent)] == [60, 61]
+    (sk,) = _skips(acts)
+    n = sk.numbers
+    assert n["model_price_skipped"] == 1 and n["model_price_mult"] == 3.0
+    assert n["model_price_skipped_ratio"] == pytest.approx(1.478 / 0.064)
+    assert "offer 62" in sk.reason and "GTX 1660 SUPER" in sk.reason, sk.reason
+    assert _eval_reads(dict(n)) == ([], [])
+    # cap-bound, run 2's fleet with its 1660 S live at $0.062: the same two, and only this
+    # guard's line (the $0.175 offer is within the value ceiling too)
+    sp2 = _ospec(n_tasks=40, cycles=1e11, max_machines=5)
+    st, now = _run2_fleet(sp2, s1660_dph=0.062)
+    acts2 = decide(sp2, st, RUN2_OFFERS, now)
+    assert [r.offer.offer_id for r in _of(acts2, Rent)] == [60, 61]
+    assert all(r.numbers["regime_code"] == 1 for r in _of(acts2, Rent))
+    (sk2,) = _skips(acts2)
+    assert sk2.numbers["model_price_skipped"] == 1
+    assert sk2.numbers["model_price_skipped_ratio"] == pytest.approx(1.478 / 0.062)
+    # without the guard: the warm start takes the $1.478 offer (as at c421f8b), and cap-bound
+    # only the value ceiling keeps it out
+    monkeypatch.setattr(decide_mod, "MODEL_PRICE_MULT", math.inf)
+    assert [r.offer.offer_id for r in _of(decide(sp, st0, RUN2_OFFERS, T0), Rent)] == [
+        60, 61, 62]
+    free = decide(sp2, st, RUN2_OFFERS, now)
+    assert [r.offer.offer_id for r in _of(free, Rent)] == [60, 61]
+    assert [s.numbers.get("cap_value_skipped") for s in _skips(free)] == [1]
+
+
+def test_model_price_reference_counts_the_runs_live_machines_only(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """The reference counts this run's *live* machines of the model at their recorded offer
+    price: once the cheap 1660 S offers are rented, the $1.478 one left alone in the listing is
+    still 23x the $0.064 the run rented one at, and still out while that machine lives -- in
+    every regime, the value ceiling off. Once it has ended, it anchors nothing (pre-review round
+    2: the guard must never be what shuts a run out): the $1.478 offer passes the guard, and
+    cap-bound the value ceiling is what keeps it out."""
+    monkeypatch.setattr(decide_mod, "CAP_VALUE_MULT", math.inf)
+    for max_machines in (5, 40):  # cap-bound, then every slot free
+        sp = _ospec(n_tasks=40, cycles=1e11, max_machines=max_machines)
+        st, now = _run2_fleet(sp)
+        acts = decide(sp, st, [RUN2_OFFERS[2]], now)
+        assert not _of(acts, Rent), acts
+        (sk,) = _model_skips(acts)
+        assert sk.numbers["model_price_skipped"] == 1
+        assert sk.numbers["model_price_skipped_ratio"] == pytest.approx(1.478 / 0.064)
+    # m02 ended: its price no longer anchors the reference
+    sp = _ospec(n_tasks=40, cycles=1e11, max_machines=5)
+    st, now = _run2_fleet(sp)
+    m02 = st.machines["m02"].model_copy(update={"ended_at": _at(1400),
+                                                "phase": MachinePhase.ended})
+    st = st.model_copy(update={"machines": {**st.machines, "m02": m02}})
+    acts = decide(sp, st, [RUN2_OFFERS[2]], now)
+    assert [r.offer.offer_id for r in _of(acts, Rent)] == [62]
+    assert not _model_skips(acts)
+    # ... and with the value ceiling on, cap-bound, that is what keeps it out
+    monkeypatch.setattr(decide_mod, "CAP_VALUE_MULT", 3.0)
+    acts = decide(sp, st, [RUN2_OFFERS[2]], now)
+    assert not _of(acts, Rent) and not _model_skips(acts)
+    assert [s.numbers.get("cap_value_skipped") for s in _skips(acts)] == [1]
+
+
+def test_single_model_run_rents_after_its_market_moves_up() -> None:
+    """Pre-review round 2: a run allowed one model whose market moves to 5x the price it first
+    paid is not shut out by the guard once its cheap machine has ended -- the reference is the
+    listing (and live machines), so the cheapest offer it may rent always passes. While the
+    $0.30 machine lives, the $1.50 offers are 5x it and out."""
+    sp = _ospec(n_tasks=8, cycles=1e10, max_machines=3, accelerators=["RTX_4090"])
+    st, now = _fleet(sp, [_M("m01", "RTX 4090", 0.30, 1e8, done=1)], 1500)
+    up = [_offer(80, 1.50), _offer(81, 1.55)]
+    live = decide(sp, st, up, now)
+    assert not _of(live, Rent)
+    (sk,) = _model_skips(live)
+    assert sk.numbers["model_price_skipped"] == 2
+    assert sk.numbers["model_price_skipped_ratio"] == pytest.approx(1.55 / 0.30)
+    m01 = st.machines["m01"].model_copy(update={"ended_at": _at(1400),
+                                                "phase": MachinePhase.ended})
+    ended = st.model_copy(update={"machines": {"m01": m01}})
+    acts = decide(sp, ended, up, now)
+    assert 80 in [r.offer.offer_id for r in _of(acts, Rent)], acts
+    assert not _model_skips(acts)
+
+
+def test_model_price_reference_leaves_out_offers_the_run_cannot_rent() -> None:
+    """Pre-review round 2: an offer the run may not rent anchors nothing -- Vast's refused
+    offers (the memo), and offers on a host this run already rented, which Vast lists again at
+    its old price once the rental ends (an ended machine's price, by the back door). Either
+    left in, the $0.90 offer would be 4.5x a price the run cannot get, and nothing rentable."""
+    sp = _ospec(n_tasks=8, cycles=1e10, max_machines=3, accelerators=["RTX_4090"])
+    st0 = initial_state(sp)
+    cheap, dear = _offer(1, 0.20, machine_id=501), _offer(2, 0.90, machine_id=502)
+    # listed and rentable, the cheap one anchors: the dear one is out
+    acts = decide(sp, st0, [cheap, dear], T0)
+    assert [r.offer.offer_id for r in _of(acts, Rent)] == [1]
+    assert [s.numbers.get("model_price_skipped") for s in _skips(acts)] == [1]
+    # refused (410) and still listed: it anchors nothing
+    refused = st0.model_copy(update={"refused_offer_ids": [1]})
+    acts = decide(sp, refused, [cheap, dear], T0)
+    assert [r.offer.offer_id for r in _of(acts, Rent)] == [2]
+    assert not _model_skips(acts)
+    # its host was this run's (the rental ended) and lists it again: it anchors nothing
+    st, now = _fleet(sp, [_M("m01", "RTX 4090", 0.20, 1e8, done=1)], 1500)
+    m01 = st.machines["m01"].model_copy(update={"ended_at": _at(1400), "vast_machine_id": 501,
+                                                "phase": MachinePhase.ended})
+    st = st.model_copy(update={"machines": {"m01": m01}})
+    relisted = _offer(3, 0.20, machine_id=501)
+    acts = decide(sp, st, [relisted, dear], now)
+    assert 2 in [r.offer.offer_id for r in _of(acts, Rent)], acts
+    assert not _model_skips(acts)
+
+
+def _wait_world(fast_cps: float, fast_started_ago: float,
+                ) -> tuple[FleetSpec, FleetState, datetime]:
+    """Nothing pending. t4 runs on the slow m03 (1000 s a task, 1 s in); m02, a 3070 (752 s a
+    task), is idle; m01, a 4090, is busy on t3, ``fast_started_ago`` into it, and was ready just
+    before its first task (a machine's rate counts from ready to its latest verified end)."""
+    sp = _ospec(n_tasks=5, cycles=1e9)
+    ready = 3000 - fast_started_ago - 1e9 / fast_cps
+    st, now = _fleet(sp, [_M("m01", "RTX 4090", 0.5, fast_cps, busy="t3", ready_s=ready),
+                          _M("m02", "RTX 3070", 0.3, 1.33e6),
+                          _M("m03", "RTX 3060", 0.2, 1e6, busy="t4")], 3000)
+    st = _ago(st, "t3", 1, now - timedelta(seconds=fast_started_ago))
+    return sp, st, now
+
+
+def test_backup_waits_for_much_faster_busy_machine() -> None:
+    """Task 13-live, finding 2: s31's one backup went to the first idle machine that qualified
+    (a 1660 S), 40 s before a faster 3060 laptop went idle. Placed by the hand-out's own rule,
+    the backup of t4 waits for the 4090 m01 -- free in 100 s, it ends t4 at +350 s against the
+    idle 3070's +752 s, sooner by more than the 188 s hold margin. No backup starts now, and the
+    idle m02 is released (its reason names the wait). When m01 is idle, it takes the backup."""
+    sp, st, now = _wait_world(4e6, 150)
+    acts = decide(sp, st, [], now)
+    assert not _of(acts, Assign), acts
+    (rel,) = _of(acts, Release)
+    assert rel.machine_key == "m02" and not rel.strike
+    assert "backup of t4 waits for m01" in rel.reason, rel.reason
+    assert rel.numbers["backup_wait_end_s"] == pytest.approx(350.0)
+    assert rel.numbers["own_end_s"] == pytest.approx(1e9 / 1.33e6)
+    assert rel.numbers["hold_margin_s"] == pytest.approx(0.25 * 1e9 / 1.33e6)
+    assert "held_tasks" not in rel.numbers
+    assert _eval_reads(dict(rel.numbers)) == ([], [])
+    # m01 delivers t3 and is idle: it backs t4 up
+    later = now + timedelta(seconds=100)
+    st2 = apply_action(sp, st, rel, now)
+    st2 = _seen(st2, sp, later, {"m01": _status("m01", "idle", later, seq=2),
+                                 "m03": _status("m03", "running", later, "t4", 1, seq=2)},
+                {("t3", 1): _res("t3", 1, "m01", later)}, {("t3", 1): True})
+    (b,) = _of(decide(sp, st2, [], later), Assign)
+    assert (b.machine_key, b.task_id, b.backup) == ("m01", "t4", True)
+
+
+def test_backup_starts_on_idle_machine_when_margin_not_met() -> None:
+    """The busy 4090 (500 s a task here) frees in 150 s and would end t4 at +650 s, against the
+    idle 3070's +752 s: sooner, but by less than the 188 s margin. The backup starts now on
+    the idle machine, and its reason says by how much the busy one would have been sooner."""
+    sp, st, now = _wait_world(2e6, 350)
+    (b,) = _of(decide(sp, st, [], now), Assign)
+    assert (b.machine_key, b.task_id, b.backup) == ("m02", "t4", True)
+    assert "m01 would end it at +650s against its +752s, sooner by less than the 188s hold " \
+        "margin" in b.reason, b.reason
+    # the idle machine sooner than any busy one: it starts at once, with no such note
+    sp2, st2, now2 = _wait_world(2e6, 100)  # m01 ends t4 at +900 s
+    (b2,) = _of(decide(sp2, st2, [], now2), Assign)
+    assert (b2.machine_key, b2.backup) == ("m02", True) and "would end it" not in b2.reason
+
+
+def test_backup_on_hand_off_tick_follows_same_rule() -> None:
+    """A hand-off tick (R38) decides backups by the same rule: m02 delivers its last task and
+    goes idle on a hand-off tick -- an observation with no listing, no offers -- while the
+    4090 m01 frees in ~100 s. No backup starts on m02, which is released; on the next
+    hand-off, m01 delivers t3 and takes the backup of t4."""
+    sp = _ospec(n_tasks=6, cycles=1e9)
+    st, now = _fleet(sp, [_M("m01", "RTX 4090", 0.5, 4e6, busy="t3", ready_s=2601),
+                          _M("m02", "RTX 3070", 0.3, 1.33e6, busy="t5", ready_s=1497),
+                          _M("m03", "RTX 3060", 0.2, 1e6, busy="t4")], 3000)
+    st = _ago(st, "t3", 1, now - timedelta(seconds=149))
+    st = _ago(st, "t4", 1, now)
+    st = _ago(st, "t5", 1, now - timedelta(seconds=751))
+
+    def handoff(state: FleetState, at: datetime, key: str, tid: str) -> FleetState:
+        """As ``FleetLoop._handoff_tick`` folds it: the delivering machine's status and its
+        result, no listing (``instances_alive=None``), and the scheduled tick's clocks kept."""
+        last = state.observed_at
+        out = apply_observation(state, Observation(
+            statuses={key: _status(key, "idle", at, seq=7)},
+            results={(tid, 1): _res(tid, 1, key, at)}, verified={(tid, 1): True},
+            instances_alive=None), sp, at)
+        return out.model_copy(update={"observed_at": last})
+
+    h1 = now + timedelta(seconds=1)
+    st1 = handoff(st, h1, "m02", "t5")
+    assert st1.tasks["t5"].state is TaskState.verified
+    acts = decide(sp, st1, None, h1)
+    assert not _of(acts, Assign), acts
+    assert [(r.machine_key, "backup of t4 waits for m01" in r.reason)
+            for r in _of(acts, Release)] == [("m02", True)]
+    for r in _of(acts, Release):
+        st1 = apply_action(sp, st1, r, h1)
+    h2 = now + timedelta(seconds=101)
+    st2 = handoff(st1, h2, "m01", "t3")
+    (b,) = _of(decide(sp, st2, None, h2), Assign)
+    assert (b.machine_key, b.task_id, b.backup) == ("m01", "t4", True)
+
+
 def test_fixed_mode_market_decisions_unchanged() -> None:
     """Fixed mode is the evaluation's baseline: on the 20 simulated markets its decisions are
     exactly those of the decision core before Task 13 (``fleet_pin``)."""
@@ -1554,6 +1982,7 @@ class _Market:
     cycles: float
     budget: float
     cheapest_model: str
+    outliers: frozenset[int] = frozenset()  # offer ids listed far above their model's price
 
     def offers(self, t_s: float, taken: set[int]) -> list[Offer]:
         """What a search at ``t_s`` returns (refreshed every 120 s): prices drift +-5%."""
@@ -1567,7 +1996,43 @@ class _Market:
         return out
 
 
-def _market(seed: int) -> _Market:
+#: Price outliers (Task 14): some offers of a model listed at this many times its usual price --
+#: run 2 of Task 13-live rented a GTX 1660 S at 23x that model's cheapest offer.
+OUTLIER_FACTOR = (3.0, 25.0)
+
+
+def _market(seed: int, *, outliers: bool = False) -> _Market:
+    """Seed ``seed``'s market. ``outliers`` adds, from a stream of its own (so every other
+    draw, the budget included, is the clean market's), 1-3 offers at ``OUTLIER_FACTOR`` x
+    their model's usual price to about half the models -- otherwise ordinary hosts of that
+    model, listed from the start."""
+    mk = _clean_market(seed)
+    if not outliers:
+        return mk
+    orng = random.Random(30_000 + seed)
+    hosts = list(mk.hosts)
+    extra: set[int] = set()
+    for model in sorted({h.gpu for h in mk.hosts}):
+        if orng.random() >= 0.5:
+            continue
+        same = [h for h in mk.hosts if h.gpu == model]
+        usual = statistics.median(h.base_dph for h in same)
+        rate = statistics.median(h.cps for h in same)
+        for _ in range(orng.randint(1, 3)):
+            oid = len(hosts) + 1
+            hosts.append(_Host(
+                offer_id=oid, machine_id=50_000 + oid, gpu=model,
+                base_dph=usual * orng.uniform(*OUTLIER_FACTOR),
+                cps=rate * orng.uniform(_SPREAD_LO, _SPREAD_HI),
+                dead=orng.random() < 0.1, boot_s=orng.uniform(60, 600),
+                billed_ratio=orng.uniform(1.0, 1.04), on_s=0.0, off_s=math.inf,
+                phase=orng.uniform(0, 2 * math.pi),
+            ))
+            extra.add(oid)
+    return replace(mk, hosts=hosts, outliers=frozenset(extra))
+
+
+def _clean_market(seed: int) -> _Market:
     rng = random.Random(seed)
     hosts: list[_Host] = []
     for name, price, cps in CATALOG:
@@ -1644,6 +2109,13 @@ class _Run:
     superseded: int = 0  # attempts ended because another attempt of their task verified first
     held_releases: int = 0  # idle machines released because their tasks wait for faster ones
     rents_by_regime: dict[int, int] = field(default_factory=dict)  # regime_code -> rents
+    # Task 14: the numbers of every cap-bound rent ranked by speed, the ticks whose value
+    # ceiling skipped an offer, the ticks whose per-model price guard did (pre-review fix),
+    # and the rents of a market's price outliers.
+    cap_rents: list[dict[str, float]] = field(default_factory=list)
+    ceiling_skips: int = 0
+    model_price_skips: int = 0
+    outlier_rents: int = 0
 
 
 def _task_noise(lo: float, hi: float, tid: str, n: int, key: str) -> float:
@@ -1674,8 +2146,9 @@ def _run_market(mk: _Market, mode: FleetMode, machines: int = 6,
     finish: float | None = None
     first_assign: dict[str, float] = {}
     handed: set[str] = set()
-    backups = held = 0
+    backups = held = skips = model_skips = outlier_rents = 0
     regimes: dict[int, int] = {}
+    cap_rents: list[dict[str, float]] = []
     for k in range(4000):
         t = k * tick
         now = _at(t)
@@ -1724,10 +2197,15 @@ def _run_market(mk: _Market, mode: FleetMode, machines: int = 6,
         # anything else (lab.fleet.worker's ``preempted``)
         dropped = {(tid, x.n) for tid, task in st.tasks.items() for x in task.attempts
                    if x.outcome == "superseded"}
+        skips += any("cap_value_skipped" in getattr(a, "numbers", {}) for a in acts)
+        model_skips += any("model_price_skipped" in getattr(a, "numbers", {}) for a in acts)
         for a in acts:
             if isinstance(a, Rent):
                 regimes[int(a.numbers.get("regime_code", -1))] = regimes.get(
                     int(a.numbers.get("regime_code", -1)), 0) + 1
+                if a.reason.startswith("cap-bound, fastest predicted"):
+                    cap_rents.append(dict(a.numbers))
+                outlier_rents += a.offer.offer_id in mk.outliers
                 h = hosts[a.offer.offer_id]
                 taken.add(h.offer_id)
                 key = f"m{st.next_machine_index:02d}"
@@ -1781,7 +2259,8 @@ def _run_market(mk: _Market, mode: FleetMode, machines: int = 6,
         unused=sum(b.key not in handed for b in came_up), backups=backups,
         superseded=sum(x.outcome == "superseded" for task in st.tasks.values()
                        for x in task.attempts),
-        held_releases=held, rents_by_regime=regimes,
+        held_releases=held, rents_by_regime=regimes, cap_rents=cap_rents,
+        ceiling_skips=skips, model_price_skips=model_skips, outlier_rents=outlier_rents,
     )
 
 
@@ -1878,3 +2357,75 @@ def test_simulated_market_with_task_time_noise() -> None:
         after[seed] = r.finish_s
     assert statistics.median(after.values()) <= statistics.median(
         BEFORE_NOISY_FINISH_S.values()), after
+
+
+#: c421f8b (Task 13 merged, before Task 14) on the 40 clean markets (seeds 0-39): when the last
+#: task verified.
+C421_FINISH_S = {
+    0: 4140, 1: 8550, 2: 4920, 3: 17970, 4: 11310, 5: 8520, 6: 6510, 7: 15780, 8: 6600,
+    9: 10620, 10: 5160, 11: 9300, 12: 7050, 13: 9570, 14: 11160, 15: 10680, 16: 5460, 17: 10080,
+    18: 3660, 19: 7770, 20: 5640, 21: 7920, 22: 4860, 23: 4920, 24: 4200, 25: 9720, 26: 7170,
+    27: 10680, 28: 6270, 29: 9330, 30: 9240, 31: 11490, 32: 11430, 33: 8310, 34: 9360,
+    35: 14640, 36: 6720, 37: 6210, 38: 5940, 39: 18120}
+#: c421f8b on the same 40 markets with price outliers (``_market(seed, outliers=True)``): the
+#: world's bill. Seed 14 ran out of budget there with 2 of 59 tasks unfinished: its $0.73
+#: budget's warm start (R34, which the value ceiling does not cover) took the cheapest model's
+#: offers in price order and reached an outlier at 12x the model's usual price.
+C421_OUTLIER_BILL = {
+    0: 0.799, 1: 3.24, 2: 0.92, 3: 3.364, 4: 1.435, 5: 7.551, 6: 1.055, 7: 5.536, 8: 0.832,
+    9: 6.763, 10: 0.666, 11: 3.656, 12: 0.92, 13: 3.334, 14: 0.716, 15: 7.364, 16: 0.939,
+    17: 2.416, 18: 0.811, 19: 5.991, 20: 1.211, 21: 3.712, 22: 0.948, 23: 5.981, 24: 0.83,
+    25: 14.124, 26: 1.315, 27: 3.009, 28: 0.779, 29: 6.149, 30: 1.084, 31: 4.465, 32: 1.398,
+    33: 3.159, 34: 1.304, 35: 6.846, 36: 1.139, 37: 3.337, 38: 1.027, 39: 3.742}
+
+
+def test_simulated_market_with_price_outliers() -> None:
+    """Task 14's evidence on the 40 markets with price outliers (some offers of about half the
+    models listed at 3-25x the model's usual price, as run 2's $1.478 GTX 1660 S was). With the
+    per-model price guard (pre-review fix) no outlier is ever rented -- the warm start's
+    included, which rented seed 14's 12x RTX 3060 at c421f8b and after the value ceiling alike,
+    so that market never finished -- and every market finishes exactly when its clean market
+    (the same market without the outliers) did at c421f8b (``C421_FINISH_S``): the outliers
+    are invisible. No cap-bound rent ranked by speed is over the value ceiling it was checked
+    against (here the guard has already removed every offer the ceiling would skip), the
+    median bill is lower than c421f8b's on the same markets, and no run exceeds its budget
+    (the world's bill and the committed money)."""
+    bills: dict[int, float] = {}
+    guarded = checked = 0
+    for seed in range(40):
+        mk = _market(seed, outliers=True)
+        assert mk.outliers, seed
+        r = _run_market(mk, FleetMode.optimize)
+        assert r.bill <= mk.budget + 1e-9 and r.max_committed <= mk.budget + 1e-9, (seed, r)
+        assert r.outlier_rents == 0, (seed, r)
+        assert r.finish_s == C421_FINISH_S[seed], (seed, r)
+        for n in r.cap_rents:
+            assert n["predicted_usd_per_cycle"] <= (
+                n["cap_value_mult"] * n["cap_value_ref_upc"] * (1 + 1e-9)), (seed, n)
+            checked += 1
+        guarded += r.model_price_skips > 0
+        bills[seed] = r.bill
+    assert checked > 0 and guarded > 0, (checked, guarded)
+
+    def med(d: dict[int, float], half: int | None = None) -> float:
+        return statistics.median(v for k, v in d.items() if half is None or k % 2 == half)
+
+    # over all 40, and in the cap-bound (odd) half (measured: 1.925 -> 1.907 and 4.103 ->
+    # 3.727, the clean markets' own; 802feee, the value ceiling alone: 1.923 and 3.727)
+    assert med(bills) < med(C421_OUTLIER_BILL), bills
+    assert med(bills, 1) < 0.95 * med(C421_OUTLIER_BILL, 1), bills
+
+
+def test_simulated_market_value_ceiling_keeps_clean_finish() -> None:
+    """On the 40 clean markets, Task 14 (the value ceiling, backups by earliest finish, the
+    boot estimate counting machines still booting) makes the median finish no more than 2%
+    later than c421f8b's, and no run exceeds its budget."""
+    after: dict[int, float] = {}
+    for seed in range(40):
+        mk = _market(seed)
+        r = _run_market(mk, FleetMode.optimize)
+        assert r.bill <= mk.budget + 1e-9 and r.max_committed <= mk.budget + 1e-9, (seed, r)
+        assert r.finish_s is not None, (seed, r)
+        after[seed] = r.finish_s
+    assert statistics.median(after.values()) <= 1.02 * statistics.median(
+        C421_FINISH_S.values()), after

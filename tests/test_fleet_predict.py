@@ -191,10 +191,54 @@ def test_gpu_key_spellings() -> None:
 
 
 def test_median_boot() -> None:
-    st = _state([_machine("m01", ready_s=100), _machine("m02", ready_s=400),
-                 _machine("m03", ready_s=None)], [])
-    assert median_boot_s(st) == pytest.approx(250)
-    assert median_boot_s(_state([], [])) == DEFAULT_BOOT_S
+    young = _machine("m03", ready_s=None).model_copy(update={"rented_at": _at(300)})
+    st = _state([_machine("m01", ready_s=100), _machine("m02", ready_s=400), young], [])
+    # m03 has booted for 200 s, under the 250 s finished boots read: no evidence either way
+    assert median_boot_s(st, _at(500)) == pytest.approx(250)
+    assert median_boot_s(_state([], []), _at(500)) == DEFAULT_BOOT_S
+
+
+def _booting(key: str, age_s: float, now_s: float, **update: object) -> MachineRecord:
+    """A placed machine rented ``age_s`` before ``now_s`` that has not been ready yet."""
+    m = _machine(key, ready_s=None).model_copy(update={
+        "rented_at": _at(now_s - age_s), "phase": MachinePhase.booting})
+    return m.model_copy(update=update)
+
+
+def test_median_boot_counts_long_running_boots_as_lower_bounds() -> None:
+    """Task 13-live, run 2 at 06:18:16: the median boot read 90 s (finished boots only) while
+    five machines had been booting for 8-14 min; two of them then took 1,140 s and 630 s. A
+    machine still booting has booted for *at least* its age: one older than the finished-only
+    median joins the sample at its age (right-censored), and the median of the combined
+    sample is the estimate -- never below the finished-only one."""
+    now_s = 3000.0
+    ready = _machine("m01", ready_s=90)
+    ages = [480, 570, 660, 750, 840]
+    booting = [_booting(f"m{2 + i:02d}", a, now_s) for i, a in enumerate(ages)]
+    st = _state([ready, *booting], [])
+    est = median_boot_s(st, _at(now_s))
+    combined = sorted([90.0, *ages])
+    assert est == pytest.approx((combined[2] + combined[3]) / 2)  # 615 s
+    assert est >= 90.0
+    # what does not count: a boot that ended (a dead launch, or the run ended it), an
+    # unknown create (no instance id), and a machine on its way out (destroyed, not booting)
+    out = [_booting("m10", 900, now_s, ended_at=_at(now_s - 10), phase=MachinePhase.ended),
+           _booting("m11", 900, now_s, instance_id=None, phase=MachinePhase.requested),
+           _booting("m12", 900, now_s, phase=MachinePhase.releasing)]
+    assert median_boot_s(_state([ready, *booting, *out], []), _at(now_s)) == pytest.approx(est)
+    # before any machine was ready: the default, raised by boots already longer than it
+    st0 = _state([_booting("m02", 480, now_s), _booting("m03", 200, now_s)], [])
+    assert median_boot_s(st0, _at(now_s)) == pytest.approx(480)
+
+
+def test_median_boot_ignores_short_in_progress_boots() -> None:
+    """A machine booting for less than the finished-only median says nothing new (it may yet
+    be quick): it is left out, so the estimate never drops below what finished boots read."""
+    now_s = 3000.0
+    st = _state([_machine("m01", ready_s=90), _machine("m02", ready_s=150),
+                 _booting("m03", 60, now_s), _booting("m04", 100, now_s)], [])
+    assert median_boot_s(st, _at(now_s)) == pytest.approx(120)
+    assert median_boot_s(_state([_booting("m03", 60, now_s)], []), _at(now_s)) == DEFAULT_BOOT_S
 
 
 def test_projection_is_spent_plus_each_machines_share_at_its_value() -> None:

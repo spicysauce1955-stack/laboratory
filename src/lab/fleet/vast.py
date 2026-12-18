@@ -133,11 +133,27 @@ class Offer:
 class RentResult:
     """``instance_id`` when Vast created one. Without it, ``refused`` says Vast definitively
     created nothing (an error reply, or an HTTP 4xx answer to the one request sent); otherwise
-    the outcome is unknown and a rental may exist and bill."""
+    the outcome is unknown and a rental may exist and bill. ``status``: the HTTP status of a
+    failed request, when the SDK carried one."""
 
     instance_id: int | None
     error: str | None
     refused: bool = False
+    status: int | None = None
+
+    @property
+    def rate_limited(self) -> bool:
+        """Vast throttled the request (HTTP 429): nothing created, nothing said of the offer."""
+        return self.status == 429
+
+    @property
+    def offer_refused(self) -> bool:
+        """Vast refused *this offer* (Task 14): an HTTP 4xx other than 429 -- the run never
+        rents it again. A rate limit created nothing too but says nothing about the offer, and
+        a refusal with no status (an error reply) is not taken as one either: fail open, the
+        worst case is one more try at the next search."""
+        return (self.refused and self.status is not None and 400 <= self.status < 500
+                and not self.rate_limited)
 
 
 def fleet_label(run_id: str, index: int, *, project: str | None = None) -> str:
@@ -370,7 +386,8 @@ class VastFleet:
             # sends each request once, so it answers *our* request). A timeout, a dropped
             # connection or a 5xx may have created a rental whose reply was lost.
             status = _http_status(e)
-            return RentResult(None, _safe_text(e), refused=status is not None and status < 500)
+            return RentResult(None, _safe_text(e), refused=status is not None and status < 500,
+                              status=status)
         if not isinstance(resp, dict):
             return RentResult(None, "create_instance returned an unreadable response")
         if resp.get("success") is not True:

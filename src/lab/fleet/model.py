@@ -270,6 +270,11 @@ class FleetState(BaseModel):
     # When the loop last folded in an observation: a longer gap than a normal tick is the loop's
     # absence, and lab.fleet.decide never counts it as a machine's silence or boot time.
     observed_at: AwareDatetime | None = None
+    # Offers Vast definitively refused to create (an error reply or a 4xx answer: nothing was
+    # created), in id order: lab.fleet.decide never chooses one again in this run (Task 14 --
+    # a refusal records no machine, and the next search lists the offer again). Older state
+    # files have no such field and load with none.
+    refused_offer_ids: list[int] = Field(default_factory=list)
 
     def spent_usd(self, now: AwareDatetime, *, billing_tail_s: float) -> float:
         return sum(m.spent_usd(now, billing_tail_s=billing_tail_s) for m in self.machines.values())

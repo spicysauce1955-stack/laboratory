@@ -59,6 +59,18 @@ minutes** with work pending and no machine alive or committed it ends `failed` /
 offers for 30m (…)`, with the cause in the parentheses: nothing matched, every offer was
 refused, or the offer search or listing kept failing.
 
+**An offer Vast refused is not tried again** (either mode). A create Vast refused with an HTTP
+4xx other than 429 (nothing was created, and Vast said so of the offer: run 2's `410 Gone`)
+records the offer in the state's `refused_offer_ids`, and no later tick chooses it. Before
+Task 14 a refusal recorded no machine and the offer was dropped only from the cached search, so
+the next search (2 minutes later) listed it again, and it was chosen and refused again. A
+**429** is a rate limit, not an answer about the offer: nothing was created and its slice is
+released, but the offer comes back at the next search as before. An error reply with no HTTP
+status (such as `no_such_ask`) is treated the same way: fail open, one more try at worst. The
+`rent` decision says which (`never chosen again in this run`, or `stays eligible`) and carries
+`http_status` when there was one. A create whose outcome is unknown is not a refusal: its
+slice stays committed and the rental is adopted by label, as before.
+
 ## What a task is
 
 Each task runs on a machine as
@@ -337,7 +349,10 @@ failed search therefore rents nothing, and the one after it can.
    the spread's one counted, cheapest offer first. Its first slice is the best offer's price
    x 1.10 (R39) over the first slice's length (slice or boot window, plus the billing tail:
    1860 s by default). An optimise run therefore never opens slower than the fixed fleet it is
-   compared with. These are normal rents (`warm start: ...`), not exploration.
+   compared with. These are normal rents (`warm start: ...`), not exploration. The warm start
+   skips per-model price outliers (the price guard below), as every optimise path does: on a
+   small budget it used to take the cheapest model's offers in price order into one at 12x
+   the model's usual price.
 2. **Rent by the binding constraint.** Offers of measured models are rented only while all of
    these hold:
    - the projected total **with** the offer (its boot included, rule 3) is at most
@@ -356,6 +371,44 @@ failed search therefore rents nothing, and the one after it can.
      add machines for), the tick is **cap-bound**: it ranks by predicted speed. One more cheap
      machine cannot be added, so a faster one finishes sooner. Each offer must still fit.
 
+   **The value ceiling (cap-bound only).** Ranking by speed alone has no upper limit on price:
+   in Task 13-live's run 2 three offers of one model (a GTX 1660 S) were rented at $0.064,
+   $0.175 and $1.478/h, the last at 23x the first's `$/cycle`. So in a cap-bound tick an offer
+   is ranked only if its predicted `$/cycle` is at most **3x** (`CAP_VALUE_MULT`) the planned
+   fleet's: the billed $/h of the machines in the plan that have a rate, summed, over their
+   cycles/s, summed (an unseen price at the offer x 1.10, R39, as the plan counts it). While no
+   machine in the plan has a rate, the reference is the best predicted `$/cycle` among the
+   tick's offers. A slot may stay empty rather than take an offer over the ceiling. When the
+   ceiling keeps out an offer the ranking would have rented, the tick logs one `skip` naming
+   it (`cap_value_*` numbers below), and every cap-bound rent carries the reference and the
+   multiple it was checked against. The diversify rule below applies as before, to the offers
+   within the ceiling. The ceiling does not apply budget-bound (that ranking is by `$/cycle`
+   already), nor to the opening spread, the warm start, exploration or the never-stalled rent.
+   On the simulated markets 3x never binds without price outliers (2x, 3x and 4x all leave
+   the 40 clean markets exactly as with no ceiling); with outliers, it brings the cap-bound
+   markets' median bill back to the clean markets' own.
+
+   **The per-model price guard (every optimise path).** An offer priced over **3x**
+   (`MODEL_PRICE_MULT`) its model's reference price is not eligible at all. The reference is
+   the lowest `dph_total` among that model's offers in the tick's listing that this run may
+   rent (not refused by Vast, not already rented by it, not on a host it rented) and this
+   run's **live** machines of the model, at the offer price they were rented at. So while the
+   cheap machines run, an outlier left alone in the listing is still out. An ended machine
+   anchors nothing, and neither does an offer the run cannot rent (a refused offer Vast keeps
+   listing, or an ended rental's host listed again at its old price): the cheapest offer of a
+   model the run may rent always passes its own guard, so the guard alone never leaves a run
+   with nothing to rent, even one allowed a single model whose market has moved up. What that
+   gives up is an outlier rented after its model's cheap machines have ended; the value
+   ceiling still bounds that cap-bound, and the `$/cycle` order budget-bound. It applies where
+   the eligible offers are built, so the opening spread, the warm start, both regimes, the
+   upgrade, held tasks' rents, exploration and the never-stalled rent all inherit it; fixed
+   mode has no such guard. It composes with the value ceiling: the ceiling bounds an offer's `$/cycle` against
+   the fleet's, the guard its price against its own model's (in run 2 the guard alone keeps
+   the $1.478 offer out, at 23x, and the $0.175 one, at 2.7x, stays eligible). When it keeps
+   offers out of a path that weighed them, the tick logs one `skip` (`model_price_*` numbers
+   below). On the 40 simulated markets with outliers it rents none of them, and every market
+   runs exactly as its clean market does.
+
    **Diversify until there is evidence.** While fewer than two models have a verified rate and
    a machine of the opening is still inside its boot window, no model takes more than half of
    the free slots. The free slots are those free now plus those rented since the opening, so
@@ -363,7 +416,12 @@ failed search therefore rents nothing, and the one after it can.
    model's evidence. The rule lapses as soon as the opening's machines are ready or dead, so it
    lasts at most one boot window.
 3. **Dead launches are priced.** An addition costs its median boot plus `p / (1 - p)` boot
-   windows, at its price. A dead launch bills its whole boot window: the boot allowance plus
+   windows, at its price. The **median boot** (here and in rules 2, 6 and 7) is over the boots
+   that finished, raised by the machines still booting for longer than that median: such a
+   machine has booted for at least its age, so it joins the sample at its age (a machine
+   still booting for less says nothing yet and is left out, so the estimate never drops below
+   the finished boots' median). In Task 13-live's run 2 the finished boots read 90 s while
+   five machines had been booting for 8-14 minutes; two of them then took 1,140 s and 630 s. A dead launch bills its whole boot window: the boot allowance plus
    the destroy lead, 1260 s by default. Here `p` is the model's dead-launch rate in this run:
    `(dead + 2 x 0.42) / (launches + 2)`. `0.42` is the measured Vast rate (240 of 571 launches,
    2026-09). A launch counts as dead if it never sent a ready status within the boot
@@ -398,7 +456,10 @@ failed search therefore rents nothing, and the one after it can.
    moment, which a hand-off tick catches as well as a scheduled one. (Before Task 13 the
    slowest machine of the whole fleet was weighed, so a busy slow machine blocked the swap of
    an idle one that was only a little faster.) The offer is rented once the released machine
-   is gone and its slot frees, so `--max-machines` is never exceeded.
+   is gone and its slot frees, so `--max-machines` is never exceeded. The swap is never to an
+   offer over the value ceiling (rule 2, the reference taken before the swap): the next
+   fastest offer that qualifies is weighed instead, and the ones passed over are logged in
+   one `skip` (on a hand-off tick too).
 7. **Hand-out by predicted end.** An idle machine with no rate at all takes a pending task
    first: it must be measured. The other pending tasks are handed out in spec order by a short
    simulation. Each goes to the machine predicted to **end** it first, counting a busy machine
@@ -436,20 +497,34 @@ failed search therefore rents nothing, and the one after it can.
      rent that is not kept: the kept rents are a prefix of the list, so every rent after that
      one is dropped too, one with no predicted rate included. (Each rent records the money
      committed with it and the ones before it; a prefix keeps that true.)
-8. **Tail: backups.** With nothing pending, an idle machine with a rate (fastest first) may take
-   a **backup** attempt of a task still running on another machine. It takes the attempt
-   predicted to end last that it would end sooner by the hold margin; an attempt already past
-   its predicted end comes first of all, since its end is unknown -- but its machine's
-   predicted task time is known, and only a machine whose own task time is below it backs it
-   up. Each task gets at most one backup in its life, never on a machine it failed or was lost
-   on, never a third attempt in flight, and only within `max_attempts`. Its assign reason
-   starts `backup of <task> attempt <n> on <machine>`, and its numbers carry both predicted
-   ends (or, for one past due, how late it is).
+8. **Tail: backups.** With nothing pending, a task still running may get a **backup**
+   attempt on another machine. The attempts in flight are weighed latest predicted end first;
+   an attempt already past its predicted end comes first of all, since its end is unknown.
+   Each backup goes to the machine predicted to **end** it first, as rule 7 places a task:
+   an idle machine with a rate from now, a busy one from the predicted end of what it runs.
+   A machine qualifies if it would end the task sooner than the running attempt by the hold
+   margin of its own task time; for an attempt past due, whose end is unknown but whose
+   machine's predicted task time is known, only a machine whose own task time is below it
+   qualifies. A busy machine also needs the paid life to do it (as for a held task, rule 7)
+   and a backup cost that would fit (below).
+   - **It starts now only on an idle machine** -- and not when a busy machine would end it
+     sooner than the best idle one by the hold margin, `max(0.25 x the idle machine's task
+     time, 2 x tick)`. Then no backup starts this tick and nothing is reserved for it: the
+     next tick decides again, and the busy machine takes it once it is idle. The idle machine
+     is released, and its reason says which backup it gave way to and to which machine, with
+     both predicted ends and the margin. (Task 13-live, s31: a backup went to the first idle
+     machine that qualified, a 1660 S, 40 s before a faster machine went idle.) A busy machine
+     sooner by less than the margin is named in the backup's reason.
+   - Each task gets at most one backup in its life, never on a machine it failed or was lost
+     on, never a third attempt in flight, and only within `max_attempts`. Its assign reason
+     starts `backup of <task> attempt <n> on <machine>`, and its numbers carry both predicted
+     ends (or, for one past due, how late it is).
    - **A backup is money-gated.** It costs its machine for its own task time plus the billing
      tail, and is granted only while the projected total with that cost (and any other backup
      granted the same tick) stays within `budget x (1 - reserve_frac)`, the limit every rent is
-     held to. A machine refused a backup for money is released, and its reason names the
-     backup and the projected total it would have reached.
+     held to. If the best idle machine is refused for money, the next idle one is weighed. An
+     idle machine that starts no backup is released, and if it was refused one for money its
+     reason names the backup and the projected total it would have reached.
    - **Backups are extended last.** Extends share one running total of uncommitted money. A
      machine running a backup is extended after every other machine, so a backup can never take
      the extend money of an attempt the run depends on. That holds only while another attempt
@@ -511,8 +586,8 @@ no flags for them.
 ### What the decision log shows
 
 Every optimise `rent` and `release` in `fleet_decisions.jsonl` carries a reason in words and
-the figures it used in `numbers`, and so do a backup `assign`, a supersede `skip` and every
-`destroy`. Unknown figures are left out, never written as 0. `fleet_eval` reads a key
+the figures it used in `numbers`, and so do a backup `assign`, a supersede `skip`, a value
+ceiling `skip` and every `destroy`. Unknown figures are left out, never written as 0. `fleet_eval` reads a key
 containing `eta`, `finish`, `remaining_time` or `remaining_work_time` as a predicted finish and
 one containing `projected_total` as the projection, so the tail's keys (Task 13) avoid those
 words: their predicted ends are `..._end_s`.
@@ -534,20 +609,27 @@ words: their predicted ends are `..._end_s`.
 | `spread_share_usd`, `spread_cap_usd` | spread rent | The per-model share, and the most the spread may use. |
 | `warm_start_n` | warm-start rent | `open_n`: how many machines of the cheapest model the opening rents in all. |
 | `diversify_half_slots` | rent | While the diversify rule holds: the most free slots one model may take. |
-| `released_cps`, `candidate_cps`, `speedup`, `candidate_offer_id`, `candidate_dph`, `candidate_task_s`, `work_time_before_s` | upgrade | The swap: the released machine's measured rate, the offer it makes room for, and the work time it was weighed against. |
+| `released_cps`, `candidate_cps`, `speedup`, `candidate_offer_id`, `candidate_dph`, `candidate_task_s`, `candidate_usd_per_cycle`, `work_time_before_s` | upgrade | The swap: the released machine's measured rate, the offer it makes room for (and its predicted `$/cycle`, Task 14), and the work time it was weighed against. |
 | `explore_usd`, `explore_cap_usd` | rent | Exploration spend so far (with this rent) and the allowance. |
 | `usd_per_cycle`, `cps`, `whole_usd_per_cycle` | release | The released machine's forward and realised `$/cycle` and its rate. |
 | `held_tasks`, `held_end_s`, `own_end_s`, `hold_margin_s` | held release | How many pending tasks are held for faster machines, when (seconds from now) the first of them would end on the machine it waits for, when the released machine would end it, and the hold margin. |
 | `held_extend_usd`, `headroom_usd` | held release | Only when a hold counted on a target's extend: what those extends take (each target's shortfall in paid life, at its price), and the projection's headroom they were counted against. |
 | `attempt` | assign, skip | The attempt number. |
 | `backup`, `backup_end_s`, `running_end_s`, `hold_margin_s`, `overdue_s` | backup assign | `1` on a backup; when (seconds from now) the backup is predicted to end the task, when the attempt it backs up is, and the margin between them it had to beat. For an attempt past its predicted end, `running_end_s` is left out (unknown) and `overdue_s` says how far past it is. |
+| `closer_end_s` | backup assign | Only when a busy machine would end the task sooner than the backup's machine, but by less than the hold margin: when (seconds from now) it would. |
+| `backup_wait_end_s`, `own_end_s`, `hold_margin_s`, `running_end_s`, `overdue_s` | release | An idle machine that gave way to a busy one for a backup: when the busy one would end the task, when this one would, the margin, and when the attempt in flight would end (or how far past due it is). |
+| `cap_value_ref_upc`, `cap_value_mult` | cap-bound rent, upgrade, skip | The value ceiling: the reference `$/cycle` (the planned fleet's, or the best candidate's) and the multiple; an offer is within the ceiling when its `predicted_usd_per_cycle` (an upgrade's `candidate_usd_per_cycle`) is at most their product. |
+| `model_price_skipped`, `model_price_mult`, `model_price_skipped_ratio` | skip | The per-model price guard (optimise): how many offers it kept out of a path that weighed them this tick, the multiple, and the highest price-to-reference ratio among them. At most one such line a tick; its reason names the offers, their prices and references. |
+| `http_status` | rent | A create that failed with an HTTP status: 429 leaves the offer eligible, any other 4xx keeps it out for the run. |
+| `cap_value_skipped`, `cap_value_skipped_upc` | skip | How many offers the value ceiling kept out this tick that the cap-bound ranking (or an upgrade) would have taken, and the cheapest one's predicted `$/cycle`. At most one such line a tick, after the rents; its reason names the offers. |
 | `backup_usd`, `projection_with_backup_usd`, `limit_usd` | backup assign | What the backup costs (its machine for its task time, plus the billing tail), the projected total with it (and any backup granted before it that tick), and the limit that total had to stay within, `budget x (1 - reserve_frac)`. |
 | `superseded` | skip | `1` on the line that logs an attempt superseded by another attempt of its task that verified first. Logged once per attempt. |
 | `dead_launch` | destroy | `1` when the destroy strikes a machine that never became ready (a dead launch), else `0`. `fleet_eval` counts dead launches by this key, never by the reason's words. |
 
 A decision made on a hand-off tick (see [Between ticks: hand-off](#between-ticks-hand-off))
 carries `"tick": "handoff"`. Lines from scheduled ticks have no `tick` key. A hand-off tick only
-ever logs `assign`, `extend`, `release` and `skip`.
+ever logs `assign`, `extend`, `release` and `skip` (a supersede, or an upgrade's `skip` from
+the value ceiling or the price guard; a rent's is left to the scheduled tick, which rents).
 
 Reasons that start with `opening spread` or name an `unmeasured` model are the exploration
 rents. `fleet_eval` counts them by those words, so a value rent never uses them, and neither do

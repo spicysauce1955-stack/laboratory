@@ -135,6 +135,7 @@ from lab.fleet.decide import (
     Observation,
     Release,
     Rent,
+    Skip,
     StopAll,
     adopt_instance,
     apply_action,
@@ -1207,8 +1208,9 @@ class FleetLoop:
         (:meth:`_handoff_offers`); else it decides with ``offers=None``, as the scheduled tick
         did. Of the actions,
         only those that need no Vast call are carried out -- assignments, extends and releases,
-        each written to its machine at once; a Rent, a Destroy or a StopAll is left to the next
-        scheduled tick,
+        each written to its machine at once, and an upgrade's ``Skip`` (the value ceiling or
+        the per-model price guard kept a swap's offers out, Task 14) logged; a Rent (and a
+        rent's ``Skip``), a Destroy or a StopAll is left to the next scheduled tick,
         which decides afresh from the listing (on its fixed schedule, late at most by the rest
         of a hand-off tick under way when it fell due). One ``now`` for the whole tick, as on a
         scheduled one; its decisions carry ``tick: handoff``. The state and decisions are saved
@@ -1274,6 +1276,10 @@ class FleetLoop:
                             if isinstance(action, Assign) and action.machine_key not in (
                                     self._written):
                                 break  # its write failed: no more writes on this tick
+                        elif isinstance(action, Skip) and action.stage == "upgrade":
+                            # what the price guards kept out of an upgrade: this tick could
+                            # have released for it (a rent's is the scheduled tick's to log)
+                            self._apply(action, now)
                     else:
                         self._write_assignments(now, only=told, stop_at_failure=True)
             self._handoff_keys = {k for k in keys if self._awaits_handoff(k)}
@@ -1581,6 +1587,9 @@ class FleetLoop:
             self._assign(action, now)
         elif isinstance(action, Rent):
             self._rent(action, now)
+        elif isinstance(action, Skip):
+            # a choice not made (optimise mode's price guards, Task 14): one line, no call
+            self._record(now, "skip", None, action.reason, action.numbers)
 
     def _strike(self, m: MachineRecord) -> None:
         """A strike on the physical host in ``DeadHostMemo`` (advisory; never raises). The
@@ -1654,13 +1663,24 @@ class FleetLoop:
             self._record(now, "rent", key, f"{action.reason} -> instance {result.instance_id}",
                          numbers)
         elif result.refused:
-            self.state = apply_action(self.dspec, before, action, now)
+            # Nothing created: the slice is released. Only Vast's refusal of the offer itself
+            # (a 4xx other than 429) keeps it out for the rest of the run; a rate limit, or a
+            # refusal with no status, leaves it to come back at the next search (fail open).
+            self.state = apply_action(self.dspec, before, action, now,
+                                      offer_refused=result.offer_refused)
             self._drop_offer(offer)
             self._unserved_cause = (
                 f"every offer tried was refused (last: offer {offer.offer_id}: {result.error})"
             )
+            after = (
+                "never chosen again in this run" if result.offer_refused
+                else "a rate limit (429): the offer stays eligible" if result.rate_limited
+                else "no HTTP status to judge the offer by: it stays eligible"
+            )
             self._record(now, "rent", key, f"{action.reason} -> refused by Vast, nothing "
-                         f"created ({result.error})", numbers)
+                         f"created ({result.error}); {after}",
+                         {**numbers, "http_status": float(result.status)}
+                         if result.status is not None else numbers)
         else:
             self._drop_offer(offer)
             self._record(

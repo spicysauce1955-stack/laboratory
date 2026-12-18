@@ -6,6 +6,7 @@ and the world is a seeded simulation.
 
 from __future__ import annotations
 
+import json
 import math
 import random
 from collections import Counter
@@ -17,13 +18,16 @@ import pytest
 from lab.fleet.decide import (
     BOOT_GAP_GRACE_TICKS,
     DESTROY_LEAD_TICKS,
+    MODEL_PRICE_MULT,
     Assign,
     Destroy,
     Extend,
     Observation,
     Release,
     Rent,
+    Skip,
     StopAll,
+    _eligible_split,
     apply_action,
     adopt_instance,
     apply_observation,
@@ -31,6 +35,7 @@ from lab.fleet.decide import (
     initial_state,
     slice_deadline,
 )
+from lab.fleet.predict import gpu_key
 from lab.fleet.model import (
     FleetMode,
     FleetSpec,
@@ -216,6 +221,63 @@ def test_initial_slice_is_capped_by_uncommitted_budget_and_has_a_floor() -> None
     assert floor < 0.20
     sp_tiny = _spec(n_tasks=2, machines=1, budget_usd=floor * 0.99)
     assert _of(decide(sp_tiny, initial_state(sp_tiny), [_offer(1, dph)], T0), Rent) == []
+
+
+@pytest.mark.parametrize("mode", [FleetMode.fixed, FleetMode.optimize])
+def test_refused_offer_never_chosen_again(mode: FleetMode) -> None:
+    """Task 13-live, run 2: an offer Vast refused (410 Gone) at 06:04 was chosen again at 06:17
+    and refused again. A refused create recorded no machine, and the offer was dropped only
+    from the loop's cached search, which the next search replaced. Now a refusal is recorded
+    in the state (``refused_offer_ids``) and the offer is never eligible again in the run, in
+    either mode; an "outcome unknown" create is unchanged (a machine, adopted by label)."""
+    kw: dict[str, object] = (
+        {} if mode is FleetMode.fixed
+        else dict(mode=mode, accelerators=None, machines=None, max_machines=2))
+    sp = _spec(n_tasks=4, **kw)
+    st0 = initial_state(sp)
+    offers = [_offer(1, 0.20), _offer(2, 0.25), _offer(3, 0.30)]
+    first = _of(decide(sp, st0, offers, T0), Rent)[0]
+    assert first.offer.offer_id == 1
+    st = apply_action(sp, st0, first, T0)  # Vast refused it: nothing created
+    assert st.refused_offer_ids == [1]
+    assert st.machines == {} and st.next_machine_index == 2
+    # the next search lists offer 1 again: it is not rented, the next cheapest is
+    t1 = T0 + timedelta(seconds=150)
+    again = _of(decide(sp, st, offers, t1), Rent)
+    assert again and again[0].offer.offer_id == 2
+    assert 1 not in [r.offer.offer_id for r in again]
+    assert _of(decide(sp, st, [_offer(1, 0.20)], t1), Rent) == []
+    # the state round-trips the refusals
+    assert FleetState.model_validate_json(st.model_dump_json()).refused_offer_ids == [1]
+    # an unknown outcome is not a refusal: the machine is kept, the offer used (as before)
+    st_u = apply_action(sp, st0, first, T0, rent_unknown=True)
+    assert st_u.refused_offer_ids == [] and st_u.machines["m01"].instance_id is None
+    # nothing created, but not the offer's refusal (a 429, or no status): not memoised, the
+    # offer stays eligible -- and the money is as for any refusal: nothing recorded
+    st_r = apply_action(sp, st0, first, T0, offer_refused=False)
+    assert st_r.refused_offer_ids == [] and st_r.machines == {} and st_r.next_machine_index == 2
+    assert _of(decide(sp, st_r, offers, t1), Rent)[0].offer.offer_id == 1
+
+
+def test_fixed_mode_has_no_model_price_guard() -> None:
+    """Task 14 pre-review: the per-model price guard is optimise mode's. A fixed fleet still
+    rents its model's offers in price order, one at 10x the cheapest included, and logs no
+    skip."""
+    sp = _spec(n_tasks=6, machines=3)
+    offers = [_offer(1, 0.20), _offer(2, 0.25), _offer(3, 2.0)]
+    acts = decide(sp, initial_state(sp), offers, T0)
+    assert [r.offer.offer_id for r in _of(acts, Rent)] == [1, 2, 3]
+    assert not _of(acts, Skip)
+
+
+def test_old_state_without_refused_offers_loads() -> None:
+    """A state saved before Task 14 has no ``refused_offer_ids``: it loads with none."""
+    old = {"spec_digest": "x", "next_machine_index": 3, "machines": {}, "tasks": {},
+           "stopped_reason": None, "observed_at": None}
+    st = FleetState.model_validate(old)
+    assert st.refused_offer_ids == []
+    st2 = FleetState.model_validate_json(json.dumps(old))
+    assert st2.refused_offer_ids == [] and st2.next_machine_index == 3
 
 
 # --------------------------------------------------------------------------------------------
@@ -1758,6 +1820,16 @@ def _simulate(
             record.append(canon_actions(actions))
         busy_keys = {x.machine_key for t in st.tasks.values() for x in t.attempts
                      if x.outcome == "running" and x.ended_at is None}  # as decide saw them
+        if optimize and offers is not None:
+            # the per-model price guard is never what leaves a model with nothing to rent
+            # (pre-review round 2): a model it keeps offers of out has a live machine of its
+            # own or a rentable offer it keeps (its cheapest one passes) -- so a run with no
+            # live machine always keeps something to rent when anything is rentable
+            kept, dropped = _eligible_split(sp, st, offers)
+            alive = {gpu_key(m.gpu_name) for m in st.machines.values() if m.ended_at is None}
+            assert {gpu_key(o.gpu_name) for o, _ in dropped} <= {
+                gpu_key(o.gpu_name) for o in kept} | alive, (seed, dropped)
+            assert kept or not dropped or alive, (seed, dropped)
         if before > sp.budget_usd + 1e-9:  # only an observed overrun can do this: stop
             assert st.stopped_reason or isinstance(actions[0], StopAll), (seed, before)
         for a in actions:
@@ -1770,10 +1842,46 @@ def _simulate(
                         else "baseline" if a.reason.startswith("baseline")
                         else "fallback" if "fleet is empty" in a.reason
                         else "explore" if a.explore else "exploit")
+                # Task 14 pre-review: no rent, on any path, is over the per-model price guard
+                # -- MODEL_PRICE_MULT x its model's lowest price among the listed offers the run
+                # may rent (not refused, rented, or on a host it rented) and its live machines
+                g = gpu_key(a.offer.gpu_name)
+                gone = {m.offer_id for m in st.machines.values()} | set(st.refused_offer_ids)
+                hosts = {m.vast_machine_id for m in st.machines.values()}
+                ref = min([o.dph_total for o in offers or [] if gpu_key(o.gpu_name) == g
+                           and o.offer_id not in gone and o.machine_id not in hosts]
+                          + [m.offer_dph for m in st.machines.values()
+                             if gpu_key(m.gpu_name) == g and m.ended_at is None])
+                assert a.offer.dph_total <= MODEL_PRICE_MULT * ref * (1 + 1e-9), (seed, a, ref)
+                if kind == "exploit" and a.numbers["regime_code"] == 1:
+                    # Task 14: a cap-bound rent is within the value ceiling it was checked at
+                    n = a.numbers
+                    assert n["predicted_usd_per_cycle"] <= (
+                        n["cap_value_mult"] * n["cap_value_ref_upc"] * (1 + 1e-9)), (seed, a)
                 if seen is not None:
                     seen[kind] += 1
                     if kind == "exploit":
                         seen["budget-bound" if a.numbers["regime_code"] == 0 else "cap-bound"] += 1
+            if isinstance(a, Skip):
+                # optimise mode only, after every other action: at most one line a tick for
+                # each guard -- the per-model price guard's, then the value ceiling's
+                skips = actions[actions.index(a):]
+                assert optimize and all(isinstance(x, Skip) for x in skips), (seed, a)
+                n = a.numbers
+                if "model_price_skipped" in n:
+                    assert a is actions[-1] or "cap_value_skipped" in actions[-1].numbers
+                    assert n["model_price_skipped"] >= 1, (seed, a)
+                    assert n["model_price_mult"] == MODEL_PRICE_MULT, (seed, a)
+                    assert n["model_price_skipped_ratio"] > MODEL_PRICE_MULT, (seed, a)
+                    if seen is not None:
+                        seen["model_price"] += 1
+                else:
+                    assert a is actions[-1], (seed, a)
+                    assert n["cap_value_skipped"] >= 1 and n["regime_code"] == 1, (seed, a)
+                    assert n["cap_value_skipped_upc"] > (
+                        n["cap_value_mult"] * n["cap_value_ref_upc"])
+                    if seen is not None:
+                        seen["value_ceiling"] += 1
             if optimize and isinstance(a, Release):
                 assert "regime_code" in a.numbers, (seed, a)  # every one says its regime (R30)
                 assert all(math.isfinite(v) for v in a.numbers.values()), (seed, a)
@@ -1803,7 +1911,7 @@ def _simulate(
                            if m.ended_at is None and m.phase is not MachinePhase.releasing)
                 if seen is not None:
                     seen["upgrade"] += 1
-            if not isinstance(a, (Rent, StopAll)):
+            if not isinstance(a, (Rent, StopAll, Skip)):
                 assert st.machines[a.machine_key].instance_id is not None, (seed, a)
             if isinstance(a, Rent):
                 assert offers is not None
@@ -1904,7 +2012,8 @@ def test_committed_invariant_optimize_mode() -> None:
     assert sum(k for k, _ in runs) > 3000
     assert sum(stopped for _, stopped in runs) >= 0.9 * len(runs)
     for kind in ("baseline", "spread", "explore", "exploit", "fallback", "value_release",
-                 "upgrade", "budget-bound", "cap-bound", "backup", "superseded", "held"):
+                 "upgrade", "budget-bound", "cap-bound", "backup", "superseded", "held",
+                 "value_ceiling", "model_price"):
         assert seen[kind] >= 5, seen
 
 
@@ -1919,3 +2028,30 @@ def test_fixed_mode_decisions_unchanged() -> None:
         _simulate(seed, failures=seed >= 200, record=rec)
         got[str(seed)] = digest(rec)
     assert got == pin
+
+
+def _refusal_world() -> tuple[FleetSpec, FleetState, list[Offer], datetime]:
+    """Fixed mode, two machines wanted: Vast refused the cheapest offer, the second runs (idle,
+    ready), and the next search, 150 s later, lists the refused offer again."""
+    sp = _spec(n_tasks=4, machines=2)
+    offers = [_offer(1, 0.20), _offer(2, 0.25), _offer(3, 0.30)]
+    st = initial_state(sp)
+    r1, r2 = _of(decide(sp, st, offers, T0), Rent)
+    st = apply_action(sp, st, r1, T0)  # refused: nothing created
+    st = apply_action(sp, st, r2, T0, instance_id=5002)
+    t1 = T0 + timedelta(seconds=150)
+    st = apply_observation(st, _obs(alive={5002}, statuses={"m02": _status("m02", "idle", t1)},
+                                    billed={"m02": 0.25}), sp, t1)
+    return sp, st, offers, t1
+
+
+def test_fixed_mode_decision_after_a_refusal_pinned() -> None:
+    """Task 14, item 4 is the one change fixed mode sees, and only in a state that records a
+    refusal: here, the tick after Vast refused offer 1 rents offer 3 where c421f8b rented
+    offer 1 again; the assignment of t0 to m02 is the same. Pinned (``refusal`` in
+    ``tests/data/fleet_fixed_mode_pin.json``) as decided now."""
+    sp, st, offers, t1 = _refusal_world()
+    acts = decide(sp, st, offers, t1)
+    assert [r.offer.offer_id for r in _of(acts, Rent)] == [3]
+    assert [(a.machine_key, a.task_id) for a in _of(acts, Assign)] == [("m02", "t0")]
+    assert digest([canon_actions(acts)]) == load_pin()["refusal"]["fixed"]

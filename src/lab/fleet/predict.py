@@ -45,7 +45,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Literal
 
-from lab.fleet.model import FleetState, MachineRecord
+from lab.fleet.model import FleetState, MachinePhase, MachineRecord
 from lab.fleet.vast import Offer
 
 Basis = Literal["measured", "provisional", "unmeasured"]
@@ -121,15 +121,35 @@ def machine_usd_per_cycle(
     return m.spent_usd(now, billing_tail_s=billing_tail_s) / m.cycles_verified
 
 
-def median_boot_s(state: FleetState) -> float:
-    """Median seconds from rental to the first ready status, over machines that were ready;
-    :data:`DEFAULT_BOOT_S` before any was."""
-    boots = [
+def median_boot_s(state: FleetState, now: datetime) -> float:
+    """The boot time to plan with: the median seconds from rental to the first ready status.
+
+    Over the machines that were ready (finished boots; :data:`DEFAULT_BOOT_S` before any was)
+    *and* the machines still booting whose boot has already lasted longer than that median. A
+    placed machine (one with an instance id) not ready, not ended and not on its way out has
+    booted for at least its age at ``now`` -- a right-censored boot, a lower bound -- and it
+    joins the sample at that age. One younger than the finished-only median says nothing new
+    (it may yet be quick) and is left out, so the estimate never drops below what finished
+    boots read. Task 14: at Task 13-live run 2's 06:18:16 rents the finished boots read 90 s
+    while five machines had been booting for 8-14 min; two of them then took 1,140 s and 630 s
+    and came up after the queue had emptied. ``now`` is the tick's one ``now``. A machine
+    destroyed before it was ready (a dead launch) is not a boot: it is priced as a dead launch
+    (:func:`dead_launch_rates`)."""
+    finished = [
         (m.ready_at - m.rented_at).total_seconds()
         for m in state.machines.values()
         if m.ready_at is not None
     ]
-    return float(statistics.median(boots)) if boots else DEFAULT_BOOT_S
+    base = float(statistics.median(finished)) if finished else DEFAULT_BOOT_S
+    booting = [
+        age for m in state.machines.values()
+        if m.instance_id is not None and m.ready_at is None and m.ended_at is None
+        and m.phase is not MachinePhase.releasing
+        and (age := (now - m.rented_at).total_seconds()) > base
+    ]
+    if not booting:
+        return base
+    return max(base, float(statistics.median([*finished, *booting])))
 
 
 @dataclass(frozen=True)
