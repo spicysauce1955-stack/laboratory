@@ -18,6 +18,7 @@ import pytest
 from lab.fleet.decide import (
     BOOT_GAP_GRACE_TICKS,
     DESTROY_LEAD_TICKS,
+    MODEL_PRICE_MULT,
     Assign,
     Destroy,
     Extend,
@@ -33,6 +34,7 @@ from lab.fleet.decide import (
     initial_state,
     slice_deadline,
 )
+from lab.fleet.predict import gpu_key
 from lab.fleet.model import (
     FleetMode,
     FleetSpec,
@@ -254,6 +256,17 @@ def test_refused_offer_never_chosen_again(mode: FleetMode) -> None:
     st_r = apply_action(sp, st0, first, T0, offer_refused=False)
     assert st_r.refused_offer_ids == [] and st_r.machines == {} and st_r.next_machine_index == 2
     assert _of(decide(sp, st_r, offers, t1), Rent)[0].offer.offer_id == 1
+
+
+def test_fixed_mode_has_no_model_price_guard() -> None:
+    """Task 14 pre-review: the per-model price guard is optimise mode's. A fixed fleet still
+    rents its model's offers in price order, one at 10x the cheapest included, and logs no
+    skip."""
+    sp = _spec(n_tasks=6, machines=3)
+    offers = [_offer(1, 0.20), _offer(2, 0.25), _offer(3, 2.0)]
+    acts = decide(sp, initial_state(sp), offers, T0)
+    assert [r.offer.offer_id for r in _of(acts, Rent)] == [1, 2, 3]
+    assert not _of(acts, Skip)
 
 
 def test_old_state_without_refused_offers_loads() -> None:
@@ -1597,6 +1610,7 @@ def _simulate(
     """
     rng = random.Random(seed)
     tick = 30
+    fenced = False
     tight = rng.random() < 0.4
     kw: dict[str, object] = dict(
         n_tasks=rng.randint(1, 10), machines=rng.randint(1, 4),
@@ -1806,6 +1820,16 @@ def _simulate(
             record.append(canon_actions(actions))
         busy_keys = {x.machine_key for t in st.tasks.values() for x in t.attempts
                      if x.outcome == "running" and x.ended_at is None}  # as decide saw them
+        if optimize and offers is not None:
+            # fenced off by the per-model price guard: work pending, no machine, and nothing
+            # rented while the guard kept offers out -- the loop's R26 ends such a run
+            fenced = (
+                not any(isinstance(a, Rent) for a in actions)
+                and any(isinstance(a, Skip) and "model_price_skipped" in a.numbers
+                        for a in actions)
+                and all(m.ended_at is not None for m in st.machines.values())
+                and any(t.state is TaskState.pending for t in st.tasks.values())
+            )
         if before > sp.budget_usd + 1e-9:  # only an observed overrun can do this: stop
             assert st.stopped_reason or isinstance(actions[0], StopAll), (seed, before)
         for a in actions:
@@ -1818,6 +1842,14 @@ def _simulate(
                         else "baseline" if a.reason.startswith("baseline")
                         else "fallback" if "fleet is empty" in a.reason
                         else "explore" if a.explore else "exploit")
+                # Task 14 pre-review: no rent, on any path, is over the per-model price guard
+                # -- MODEL_PRICE_MULT x its model's lowest price in this tick's listing or the
+                # run's own machines of it
+                g = gpu_key(a.offer.gpu_name)
+                ref = min([o.dph_total for o in offers or [] if gpu_key(o.gpu_name) == g]
+                          + [m.offer_dph for m in st.machines.values()
+                             if gpu_key(m.gpu_name) == g])
+                assert a.offer.dph_total <= MODEL_PRICE_MULT * ref * (1 + 1e-9), (seed, a, ref)
                 if kind == "exploit" and a.numbers["regime_code"] == 1:
                     # Task 14: a cap-bound rent is within the value ceiling it was checked at
                     n = a.numbers
@@ -1828,13 +1860,25 @@ def _simulate(
                     if kind == "exploit":
                         seen["budget-bound" if a.numbers["regime_code"] == 0 else "cap-bound"] += 1
             if isinstance(a, Skip):
-                # the value ceiling's one line a tick, optimise mode only, after the rents
-                assert optimize and a is actions[-1], (seed, a)
+                # optimise mode only, after every other action: at most one line a tick for
+                # each guard -- the per-model price guard's, then the value ceiling's
+                skips = actions[actions.index(a):]
+                assert optimize and all(isinstance(x, Skip) for x in skips), (seed, a)
                 n = a.numbers
-                assert n["cap_value_skipped"] >= 1 and n["regime_code"] == 1, (seed, a)
-                assert n["cap_value_skipped_upc"] > n["cap_value_mult"] * n["cap_value_ref_upc"]
-                if seen is not None:
-                    seen["value_ceiling"] += 1
+                if "model_price_skipped" in n:
+                    assert a is actions[-1] or "cap_value_skipped" in actions[-1].numbers
+                    assert n["model_price_skipped"] >= 1, (seed, a)
+                    assert n["model_price_mult"] == MODEL_PRICE_MULT, (seed, a)
+                    assert n["model_price_skipped_ratio"] > MODEL_PRICE_MULT, (seed, a)
+                    if seen is not None:
+                        seen["model_price"] += 1
+                else:
+                    assert a is actions[-1], (seed, a)
+                    assert n["cap_value_skipped"] >= 1 and n["regime_code"] == 1, (seed, a)
+                    assert n["cap_value_skipped_upc"] > (
+                        n["cap_value_mult"] * n["cap_value_ref_upc"])
+                    if seen is not None:
+                        seen["value_ceiling"] += 1
             if optimize and isinstance(a, Release):
                 assert "regime_code" in a.numbers, (seed, a)  # every one says its regime (R30)
                 assert all(math.isfinite(v) for v in a.numbers.values()), (seed, a)
@@ -1936,6 +1980,8 @@ def _simulate(
         if st.stopped_reason and all(m.ended_at is not None for m in st.machines.values()):
             break
     assert prev >= T0
+    if seen is not None and st.stopped_reason is None and fenced:
+        seen["fenced"] += 1
     return k, st.stopped_reason is not None
 
 
@@ -1963,10 +2009,14 @@ def test_committed_invariant_optimize_mode() -> None:
                        endgame=True)
              for seed in range(300, 450)]
     assert sum(k for k, _ in runs) > 3000
-    assert sum(stopped for _, stopped in runs) >= 0.9 * len(runs)
+    # a run ends, or is fenced off by the per-model price guard (Task 14 pre-review): this
+    # market is never replenished and spans 12x within a model, so a run restricted to one
+    # model can rent its cheap offers and find only offers over 3x the cheapest it paid left
+    # -- the loop's R26 ends that run, naming the guard
+    assert sum(stopped for _, stopped in runs) + seen["fenced"] >= 0.9 * len(runs), seen
     for kind in ("baseline", "spread", "explore", "exploit", "fallback", "value_release",
                  "upgrade", "budget-bound", "cap-bound", "backup", "superseded", "held",
-                 "value_ceiling"):
+                 "value_ceiling", "model_price"):
         assert seen[kind] >= 5, seen
 
 

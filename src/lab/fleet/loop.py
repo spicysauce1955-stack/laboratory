@@ -1208,9 +1208,9 @@ class FleetLoop:
         (:meth:`_handoff_offers`); else it decides with ``offers=None``, as the scheduled tick
         did. Of the actions,
         only those that need no Vast call are carried out -- assignments, extends and releases,
-        each written to its machine at once, and an upgrade's ``Skip`` (the value ceiling kept
-        a swap out, Task 14) logged; a Rent (and a rent's ``Skip``), a Destroy or a StopAll is
-        left to the next scheduled tick,
+        each written to its machine at once, and an upgrade's ``Skip`` (the value ceiling or
+        the per-model price guard kept a swap's offers out, Task 14) logged; a Rent (and a
+        rent's ``Skip``), a Destroy or a StopAll is left to the next scheduled tick,
         which decides afresh from the listing (on its fixed schedule, late at most by the rest
         of a hand-off tick under way when it fell due). One ``now`` for the whole tick, as on a
         scheduled one; its decisions carry ``tick: handoff``. The state and decisions are saved
@@ -1277,8 +1277,8 @@ class FleetLoop:
                                     self._written):
                                 break  # its write failed: no more writes on this tick
                         elif isinstance(action, Skip) and action.stage == "upgrade":
-                            # an upgrade the value ceiling kept out: this tick could have
-                            # released for it (a rent's is the scheduled tick's to log)
+                            # what the price guards kept out of an upgrade: this tick could
+                            # have released for it (a rent's is the scheduled tick's to log)
                             self._apply(action, now)
                     else:
                         self._write_assignments(now, only=told, stop_at_failure=True)
@@ -1588,8 +1588,16 @@ class FleetLoop:
         elif isinstance(action, Rent):
             self._rent(action, now)
         elif isinstance(action, Skip):
-            # a choice not made (optimise mode's value ceiling, Task 14): one line, no call
+            # a choice not made (optimise mode's price guards, Task 14): one line, no call
             self._record(now, "skip", None, action.reason, action.numbers)
+            if "model_price_skipped" in action.numbers:
+                # if nothing else can be rented, R26's stop names the guard
+                n = int(action.numbers["model_price_skipped"])
+                self._unserved_cause = (
+                    f"the model price guard kept {n} offer{'s' if n != 1 else ''} out, each "
+                    f"over {action.numbers['model_price_mult']:g} x its model's reference "
+                    "price"
+                )
 
     def _strike(self, m: MachineRecord) -> None:
         """A strike on the physical host in ``DeadHostMemo`` (advisory; never raises). The
@@ -1668,7 +1676,12 @@ class FleetLoop:
             # refusal with no status, leaves it to come back at the next search (fail open).
             self.state = apply_action(self.dspec, before, action, now,
                                       offer_refused=result.offer_refused)
-            self._drop_offer(offer)
+            if not result.offer_refused:
+                # not again until the next search lists it; a memoised one stays in the cache,
+                # as in Vast's listing: decide excludes it, and its price still counts toward
+                # its model's reference (the per-model price guard, Task 14 pre-review) the
+                # same between two searches as at one
+                self._drop_offer(offer)
             self._unserved_cause = (
                 f"every offer tried was refused (last: offer {offer.offer_id}: {result.error})"
             )

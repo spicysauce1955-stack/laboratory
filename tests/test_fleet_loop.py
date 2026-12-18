@@ -952,6 +952,29 @@ def test_loop_never_rents_an_offer_vast_refused_again(tmp_path: Path, how: str) 
     assert world.ours() == []
 
 
+def test_loop_names_the_model_price_guard_when_it_fences_the_run_off(tmp_path: Path) -> None:
+    """Task 14 pre-review: in optimise mode the per-model price guard keeps an offer over 3x its
+    model's reference out, whatever else is listed -- here the model's cheap offer refuses
+    (410, memoised) and stays listed, so the reference stays $0.20 and the $0.90 one is never
+    rented. Nothing else can be rented, so R26 ends the run after 30 minutes, and its reason
+    names the guard rather than "nothing could be rented"; each tick logged the guard's line."""
+    world = World(offers=[_offer(1, 0.20), _offer(2, 0.90)])
+    world.refuse_http = {1: [410] * 100}
+    store, _ = _setup(tmp_path, world, n_tasks=4, budget=5.0, mode=FleetMode.optimize,
+                      accelerators=["RTX_4090"], machines=None, max_machines=2)
+    _run(world, store, tmp_path, max_ticks=200)
+
+    assert [kw["id"] for kw in world.calls_named("create_instance")] == [1]
+    m = store.read_manifest(RUN)
+    assert m.status is JobState.failed
+    assert (m.end_reason or "").startswith("no matching offers for 30m ("), m.end_reason
+    assert "model price guard" in (m.end_reason or ""), m.end_reason
+    skips = [d for d in _decisions(store) if d["kind"] == "skip"]
+    assert skips and all(d["numbers"]["model_price_skipped"] == 1 for d in skips)
+    assert all("offer 2" in d["reason"] for d in skips)
+    assert world.ours() == []
+
+
 def test_loop_rents_an_offer_again_after_a_rate_limit(tmp_path: Path) -> None:
     """Task 14 pre-review: a 429 on a create is a rate limit, not Vast refusing the offer.
     Nothing was created (its slice is released, as for any refusal), but the offer is not

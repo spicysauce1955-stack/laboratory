@@ -88,7 +88,9 @@ tick, with work pending and offers readable:
 * **Warm start** (R34): besides the spread, the cheapest model is rented up to ``open_n =
   min(max_machines // 2, floor(0.25 x budget / its first slice))`` machines in all (the
   spread's floor counted), cheapest offer first: optimise never opens slower than the fixed
-  fleet it is compared with. These are normal rents, not exploration.
+  fleet it is compared with. These are normal rents, not exploration. Like every optimise
+  path it takes only offers within the per-model price guard (below): at c421f8b it reached a
+  12x outlier of the cheapest model on a small budget, which the value ceiling never covered.
 * **Rent by the binding constraint** (R30): offers of measured models, each only while the
   projected total *with* it (its boot included) stays within ``budget x (1 - reserve_frac)``,
   the remaining work at the planned fleet's rate takes longer than twice the median boot, and
@@ -108,10 +110,25 @@ tick, with work pending and offers readable:
   the opening spread, the warm start, exploration or the empty-fleet rent. Task 13-live's run
   2 rented a $1.478/h GTX 1660 S, 23x the $ per cycle of the same model at $0.064, because
   ranking by speed had no upper limit.
-* **Refused offers** (Task 14, both modes): an offer Vast definitively refused to create is
-  recorded in ``FleetState.refused_offer_ids`` and never chosen again in the run (a refusal
-  records no machine, and the next search lists the offer again). An unknown outcome is not
-  a refusal.
+  **Per-model price guard** (Task 14 pre-review, optimise only): an offer priced over
+  ``MODEL_PRICE_MULT`` (3) x its model's reference price is not eligible at all -- the
+  reference being the lowest ``dph_total`` among that model's (``gpu_key``) offers in the
+  tick's listing, before the used and refused exclusions, and this run's machines of the
+  model, ended ones included, at their recorded offer price. It is applied once, where the
+  eligible offers are built (:func:`_eligible_split`), so every optimise path inherits it:
+  the opening spread, the warm start, both regimes, the upgrade, held tasks' rents,
+  exploration and the empty-fleet rent. It composes with the value ceiling (a cheap model's
+  outlier can be within 3x the fleet's $ per cycle; the ceiling bounds value against the
+  fleet, the guard a price against its own model). When it keeps offers out of a path that
+  weighed them, the tick logs one ``Skip`` (``model_price_skipped``, ``model_price_mult``,
+  the worst one's ``model_price_skipped_ratio``), before the ceiling's. A run whose every
+  rentable offer it keeps out (a market that moved past 3x the cheapest price the run paid
+  for its only model) rents nothing and ends by R26, its reason naming the guard.
+* **Refused offers** (Task 14, both modes): an offer Vast refused to create with an HTTP 4xx
+  other than 429 is recorded in ``FleetState.refused_offer_ids`` and never chosen again in the
+  run (a refusal records no machine, and the next search lists the offer again). A rate limit
+  (429) or a refusal with no HTTP status also created nothing, but leaves the offer eligible
+  (fail open: one more try at worst). An unknown outcome is not a refusal.
 * **Dead launches priced** (R32, amended): an addition costs its median boot plus
   ``p / (1 - p)`` boot windows (allowance + destroy lead: what a dead launch bills) at its
   price, ``p`` its model's dead-launch rate this run smoothed toward the measured 0.42; at equal
@@ -306,6 +323,14 @@ TAIL_HOLD_MARGIN_FRAC = 0.25
 # Speed is bought with money, but not at any price: Task 13-live's run 2 rented a $1.478/h GTX
 # 1660 S, 23x the $ per cycle of the same model at $0.064, because nothing bounded it.
 CAP_VALUE_MULT = 3.0
+# The per-model price guard (Task 14 pre-review), optimise mode only: an offer priced over this
+# many times its model's reference -- the lowest dph_total among that model's (gpu_key)
+# offers in the tick's listing and this run's machines of the model (their recorded offer
+# price) -- is never eligible, on any path (warm start, spread, both regimes, upgrade,
+# exploration, the empty-fleet rent). The value ceiling bounds $ per cycle against the fleet;
+# this bounds a price against its own model, which the ceiling does not (a cheap model's
+# outlier can be within 3x the fleet's $ per cycle, and the warm start is outside it).
+MODEL_PRICE_MULT = 3.0
 
 
 # -- actions -------------------------------------------------------------------------------------
@@ -376,10 +401,13 @@ class StopAll:
 @dataclass(frozen=True)
 class Skip:
     """A choice optimise mode did not make, and why: changes nothing, and is logged as a
-    ``skip`` decision. At most one a tick, after the rents: the value ceiling's (Task 14) --
-    offers a cap-bound tick would have rented, or swapped in (``stage="upgrade"``), but whose
-    predicted $ per cycle is over ``CAP_VALUE_MULT`` x the fleet's. A hand-off tick, which
-    rents nothing, logs only an upgrade's. ``numbers``: for ``Decision.numbers``."""
+    ``skip`` decision. At most one per guard a tick, after the rents (Task 14): the per-model
+    price guard's -- offers over ``MODEL_PRICE_MULT`` x their model's reference price, out of
+    the tick's eligible offers -- then the value ceiling's -- offers a cap-bound tick would
+    have rented, or swapped in, but whose predicted $ per cycle is over ``CAP_VALUE_MULT`` x
+    the fleet's. ``stage``: the path that weighed them, ``"upgrade"`` for R30's swap. A
+    hand-off tick, which rents nothing, logs only an upgrade's. ``numbers``: for
+    ``Decision.numbers``."""
 
     reason: str
     stage: Literal["rent", "upgrade"] = "rent"
@@ -766,7 +794,28 @@ def _eligible_offers(
     GPU, never an offer or a host this run has already rented (a host that ended here -- dead,
     wrong or released -- is not taken again within the run), and never an offer Vast refused to
     create in this run (``FleetState.refused_offer_ids``, Task 14: a refusal records no
-    machine, and the next search lists the offer again; a rate limit is not one)."""
+    machine, and the next search lists the offer again; a rate limit is not one). In optimise
+    mode, never one over the per-model price guard (:func:`_eligible_split`)."""
+    return _eligible_split(spec, state, offers)[0]
+
+
+def _model_price_refs(state: FleetState, offers: Sequence[Offer]) -> dict[str, float]:
+    """Each model's (``gpu_key``) reference price for the per-model guard: the lowest
+    ``dph_total`` among its single-GPU offers in ``offers`` (used and refused ones included)
+    and this run's machines of it, ended ones included, at their recorded offer price."""
+    refs: dict[str, float] = {}
+    for g, dph in [*((gpu_key(o.gpu_name), o.dph_total) for o in offers if o.num_gpus == 1),
+                   *((gpu_key(m.gpu_name), m.offer_dph) for m in state.machines.values())]:
+        refs[g] = min(refs.get(g, math.inf), dph)
+    return refs
+
+
+def _eligible_split(
+    spec: FleetSpec, state: FleetState, offers: Sequence[Offer]
+) -> tuple[list[Offer], list[tuple[Offer, float]]]:
+    """:func:`_eligible_offers`, and the offers the per-model price guard (optimise mode only,
+    Task 14 pre-review) kept out of it, each with its model's reference price: priced over
+    ``MODEL_PRICE_MULT`` x the reference (:func:`_model_price_refs`)."""
     models: set[str] | None
     if spec.mode is FleetMode.fixed:
         models = {gpu_key(spec.accelerators[0])} if spec.accelerators else set()
@@ -782,7 +831,45 @@ def _eligible_offers(
         and o.offer_id not in used_offers
         and o.machine_id not in used_hosts
     ]
-    return sorted(out, key=lambda o: (o.dph_total, o.offer_id))
+    out.sort(key=lambda o: (o.dph_total, o.offer_id))
+    if spec.mode is not FleetMode.optimize:
+        return out, []
+    refs = _model_price_refs(state, offers)
+    kept: list[Offer] = []
+    dropped: list[tuple[Offer, float]] = []
+    for o in out:
+        ref = refs.get(gpu_key(o.gpu_name), o.dph_total)
+        if o.dph_total > MODEL_PRICE_MULT * ref * (1 + 1e-9):
+            dropped.append((o, ref))
+        else:
+            kept.append(o)
+    return kept, dropped
+
+
+def _model_price_skip(
+    stage: Literal["rent", "upgrade"], dropped: Sequence[tuple[Offer, float]],
+) -> Skip | None:
+    """The tick's one line for what the per-model price guard kept out (Task 14 pre-review)."""
+    if not dropped:
+        return None
+    ranked = sorted(dropped, key=lambda d: (d[0].dph_total / d[1], d[0].offer_id))
+    names = ", ".join(
+        f"offer {o.offer_id} ({o.gpu_name}, ${o.dph_total:.3f}/h = {o.dph_total / ref:.1f}x "
+        f"${ref:.3f}/h)" for o, ref in ranked[:5]
+    )
+    more = f" and {len(ranked) - 5} more" if len(ranked) > 5 else ""
+    return Skip(
+        reason=(
+            f"model price guard: not eligible {names}{more} -- each over {MODEL_PRICE_MULT:g} x "
+            "its model's reference price (the lowest in this listing or this run's own "
+            "rentals of it)"
+        ),
+        stage=stage,
+        numbers=_finite(
+            model_price_skipped=float(len(ranked)), model_price_mult=MODEL_PRICE_MULT,
+            model_price_skipped_ratio=ranked[0][0].dph_total / ranked[0][1],
+        ),
+    )
 
 
 def choose_rentals(
@@ -1073,14 +1160,15 @@ def _upgrade(
     idle: Set[str],
     pending: int,
     offers: Sequence[Offer],
-) -> tuple[Release | None, _Plan, Skip | None]:
+) -> tuple[Release | None, _Plan, list[Skip]]:
     """R30's upgrade: at the ``max_machines`` cap with headroom, release the slowest *idle*
     measured machine for a candidate predicted at least ``UPGRADE_SPEEDUP`` faster than it,
     when the projection with the swap (the candidate's priced boot in) stays within ``budget x
     (1 - reserve_frac)``, the work left is longer than twice the median boot plus one task on
     the candidate, and its predicted $ per cycle is within the value ceiling (Task 14:
     ``CAP_VALUE_MULT`` x the plan's, before the swap). A candidate that qualifies but is over
-    the ceiling is passed over for the next one, and named in the returned ``Skip``. A busy machine is never weighed (it is never interrupted, and a slower busy
+    the ceiling is passed over for the next one, and named in a returned ``Skip`` (as are
+    offers the per-model price guard kept out of the candidates). A busy machine is never weighed (it is never interrupted, and a slower busy
     one must not shield an idle one from the swap: Task 13), and nothing is swapped while
     anything in the fleet is booting -- one swap in flight at a time. The offer is rented when
     the released machine is gone and its slot frees (cap-bound: fastest first), so
@@ -1089,24 +1177,24 @@ def _upgrade(
     limit = spec.budget_usd * (1.0 - spec.reserve_frac)
     tail = spec.billing_tail_s
     if len(live) < spec.max_machines or any(m.ready_at is None for m in fleet):
-        return None, plan, None
+        return None, plan, []
     proj = plan.projection(spec)
     if proj.total_usd is None or proj.total_usd > limit or proj.finish_s is None:
-        return None, plan, None
+        return None, plan, []
     measured = [
         (r.cps, m.key, m) for m in fleet
         if m.key in idle and m.instance_id is not None and (r := pred.own(m)) is not None
         and r.basis == "measured"
     ]
     if not measured or plan.tasks_left <= 0:
-        return None, plan, None
+        return None, plan, []
     cps0, _, slow = min(measured)
     # a task must be left for the replacement once the other idle machines take theirs
     if pending - (len(idle) - 1) < 1:
-        return None, plan, None
+        return None, plan, []
     mem = next((x for x in plan.members if x.key == slow.key), None)
     if mem is None:
-        return None, plan, None
+        return None, plan, []
     out_plan = replace(
         plan,
         members=tuple(x for x in plan.members if x.key != slow.key),
@@ -1114,9 +1202,11 @@ def _upgrade(
                                slow.dph * (_lead_s(spec) + tail) / 3600.0),
     )
     task_cycles = plan.remaining / plan.tasks_left
+    eligible, priced_out = _eligible_split(spec, state, offers)
+    guard = _model_price_skip("upgrade", priced_out)
     cands = [
         _Cand(o, p, plan.p_dead(o.gpu_name), plan.boot_usd(o))
-        for o in _eligible_offers(spec, state, offers)
+        for o in eligible
         if (p := pred.predict(o)).cps is not None and p.cps >= UPGRADE_SPEEDUP * cps0
     ]
     ref, by_fleet = _value_ref(plan, cands)
@@ -1161,12 +1251,14 @@ def _upgrade(
                 cap_value_ref_upc=ref, cap_value_mult=CAP_VALUE_MULT,
             )},
         )
-        skip = (_ceiling_skip("upgrade", over, ref, by_fleet, f"the upgrade of {slow.key} to")
-                if over else None)
-        return release, out_plan, skip
-    skip = (_ceiling_skip("upgrade", over, ref, by_fleet, f"the upgrade of {slow.key} to")
-            if over else None)
-    return None, plan, skip
+        skips = [x for x in (guard, _ceiling_skip(
+            "upgrade", over, ref, by_fleet, f"the upgrade of {slow.key} to") if over else None)
+            if x is not None]
+        return release, out_plan, skips
+    skips = [x for x in (guard, _ceiling_skip(
+        "upgrade", over, ref, by_fleet, f"the upgrade of {slow.key} to") if over else None)
+        if x is not None]
+    return None, plan, skips
 
 
 def _headroom_regime(spec: FleetSpec, plan: _Plan) -> str:
@@ -1398,23 +1490,25 @@ def _optimize_rentals(
     uncommitted: float,
     pending: int,
     now: datetime,
-) -> tuple[list[Rent], str, Skip | None]:
+) -> tuple[list[Rent], str, list[Skip]]:
     """Optimise mode's rents this tick (see the module docstring) and the regime they were
     ranked in: the opening spread, else rents ranked by the binding constraint, then at most
     one exploration; with no working machine and nothing chosen, one rent whatever the
     projection says. Slices come from ``uncommitted`` (R10). Cap-bound, only candidates within
-    the value ceiling are ranked (Task 14); the ``Skip`` names those it kept out that the
-    ranking would have rented."""
+    the value ceiling are ranked (Task 14); a ``Skip`` names those it kept out that the
+    ranking would have rented, and another the offers the per-model price guard kept out of
+    the eligible ones (pre-review fix), on every path."""
     regime = _headroom_regime(spec, plan)
     skip: Skip | None = None
     if count <= 0:
-        return [], regime, skip
+        return [], regime, []
     budget = spec.budget_usd
     limit = budget * (1.0 - spec.reserve_frac)
     committed = budget - uncommitted
     tally = sum(m.explore_usd for m in state.machines.values())
     cap = spec.explore_frac * budget
-    eligible = _eligible_offers(spec, state, offers)
+    eligible, priced_out = _eligible_split(spec, state, offers)
+    guard = _model_price_skip("rent", priced_out)
     rents: list[Rent] = []
     hosts: set[int] = set()
 
@@ -1619,7 +1713,7 @@ def _optimize_rentals(
                 "projection says -- the run works until the budget stops it, never waits at $0"
             ), False, p, None, None, None)
             break
-    return rents, regime, skip
+    return rents, regime, [x for x in (guard, skip) if x is not None]
 
 
 @dataclass
@@ -2030,7 +2124,8 @@ def decide(
 ) -> list[Action]:
     """This tick's actions, in a fixed order: StopAll, destroys, releases, extends, assigns, rents
     (machines by key -- extends with a machine running a backup after the rest -- offers by
-    price then id), and optimise mode's one ``Skip`` (the value ceiling's, Task 14), if any. ``offers=None`` means Vast is unreadable: nothing
+    price then id), and optimise mode's ``Skip`` lines, if any: the per-model price guard's,
+    then the value ceiling's (Task 14). ``offers=None`` means Vast is unreadable: nothing
     is rented, but nothing that ends a machine is held back.
 
     ``in_task_rates`` (optimise mode only): machine key -> the in-task rate its latest status
@@ -2247,7 +2342,7 @@ def decide(
     optimize = spec.mode is FleetMode.optimize
     pred: Predictor | None = None
     plan: _Plan | None = None
-    skip: Skip | None = None  # the tick's one line for what the value ceiling kept out
+    skips: list[Skip] = []  # the tick's lines for what the price guards kept out
     if optimize:
         pred = Predictor.from_state(state, now, in_task_rates=in_task_rates or {})
         out = {d.machine_key for d in destroys} | {r.machine_key for r in releases}
@@ -2260,7 +2355,7 @@ def decide(
         if not value_out and offers is not None and not out and not any(
             m.phase is MachinePhase.releasing for m in live
         ):
-            swap, plan, skip = _upgrade(
+            swap, plan, skips = _upgrade(
                 spec, state, now, pred, plan, live=live,
                 fleet=[m for m in live if m.phase is not MachinePhase.releasing],
                 idle={m.key for m in idle}, pending=len(pending), offers=offers,
@@ -2323,12 +2418,12 @@ def decide(
             # (_hand_out): passing that to the rent plan starved mid-run rents (see _hand_out).
             # (never both this and an upgrade's: an upgrade is weighed only at the cap, where
             # there is no slot to rent into)
-            rents, regime, rent_skip = _optimize_rentals(
+            rents, regime, rent_skips = _optimize_rentals(
                 spec, state, offers, pred=pred, plan=plan, fleet=fleet,
                 count=min(len(queue) - len(booting), spec.max_machines - len(live)),
                 uncommitted=budget - committed, pending=len(queue), now=now,
             )
-            skip = skip or rent_skip
+            skips += rent_skips
         else:
             target = spec.machines if spec.machines is not None else 1
             count = min(
@@ -2352,8 +2447,15 @@ def decide(
 
     destroys.sort(key=lambda a: a.machine_key)
     releases.sort(key=lambda a: a.machine_key)
-    return [*actions, *destroys, *releases, *extends, *assigns, *rents,
-            *([skip] if skip is not None else [])]
+    # one line a tick per guard (an upgrade is weighed only at the cap, where no rent is, so
+    # the two paths never both build the eligible list today -- this keeps it so)
+    skips = [x for i, x in enumerate(skips)
+             if not any(_same_guard(x, y) for y in skips[:i])]
+    return [*actions, *destroys, *releases, *extends, *assigns, *rents, *skips]
+
+
+def _same_guard(a: Skip, b: Skip) -> bool:
+    return ("model_price_skipped" in a.numbers) == ("model_price_skipped" in b.numbers)
 
 
 # -- applying what was done ----------------------------------------------------------------------

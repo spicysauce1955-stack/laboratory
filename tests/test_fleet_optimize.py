@@ -674,11 +674,14 @@ def test_upgrade_swaps_slowest_at_cap_with_headroom() -> None:
     assert not _of(decide(sp3, st3b, offers, now3), Release)
 
 
-def test_dead_launch_rate_penalises_model() -> None:
+def test_dead_launch_rate_penalises_model(monkeypatch: pytest.MonkeyPatch) -> None:
     """R32: an addition costs its median boot plus p / (1 - p) boot windows at its price, p the
     model's dead-launch rate this run smoothed toward 0.42 (weight 2). X is 2% better value than Y, but its launches
     keep dying: where X's priced boot crosses the limit and Y's does not, Y is rented. Without
-    those dead launches X would be."""
+    those dead launches X would be. (The per-model price guard is off: the dead launches are
+    recorded at ~$0 so their money does not move the comparison, which would make X's offer
+    an outlier of its own model.)"""
+    monkeypatch.setattr(decide_mod, "MODEL_PRICE_MULT", math.inf)
     sp = _ospec(n_tasks=12, cycles=1e10, max_machines=2)
     x, y = ("RTX 3090", 0.49), ("RTX 4090", 0.50)
     st, now = _fleet(sp, [_M("m01", y[0], y[1], 1e6, done=0, busy="t0"),
@@ -1554,7 +1557,10 @@ def test_cap_bound_skips_offer_over_value_ceiling(monkeypatch: pytest.MonkeyPatc
     three offers of the measured 1660 S at $0.064, $0.175 and $1.478/h -- one model, one
     predicted speed. Ranked by speed alone they were taken cheapest first with no upper limit,
     the last at 23x the first's $ per cycle. With the value ceiling (3 x the planned fleet's
-    $ per cycle) the $1.478 offer is not rented, and the tick's decisions say so once."""
+    $ per cycle) the $1.478 offer is not rented, and the tick's decisions say so once. (The per-model price guard, which keeps
+    that offer out before any ranking -- pre-review fix --, is switched off here to test the
+    ceiling on its own; test_model_price_guard_excludes_run2_outlier has the two together.)"""
+    monkeypatch.setattr(decide_mod, "MODEL_PRICE_MULT", math.inf)
     sp = _ospec(n_tasks=40, cycles=1e11, max_machines=5)
     st, now = _run2_fleet(sp)
     assert RUN2_REF * 1e9 == pytest.approx(1.734e-4, rel=1e-3)
@@ -1587,7 +1593,9 @@ def test_cap_bound_skips_offer_over_value_ceiling(monkeypatch: pytest.MonkeyPatc
 def test_cap_bound_rents_cheap_slow_offer_under_ceiling(monkeypatch: pytest.MonkeyPatch) -> None:
     """The ceiling bounds $ per cycle, not speed: with the faster model's only offer at 10x its
     usual price (over the ceiling), the free slot goes to the slower model's cheap offer, well
-    within it. An empty slot is the answer only when nothing under the ceiling is left."""
+    within it. An empty slot is the answer only when nothing under the ceiling is left. (The
+    per-model price guard is off: it would drop the 10x offer first.)"""
+    monkeypatch.setattr(decide_mod, "MODEL_PRICE_MULT", math.inf)
     sp = _ospec(n_tasks=40, cycles=1e11, max_machines=3)
     st, now = _run2_fleet(sp)
     dear = _offer(70, 1.2, L3060[0])  # 10x the 3060 laptop's $0.12
@@ -1638,7 +1646,9 @@ def test_value_ceiling_reference_without_fleet_rate_is_best_candidate() -> None:
 def test_upgrade_refuses_offer_over_value_ceiling(monkeypatch: pytest.MonkeyPatch) -> None:
     """R30's upgrade at the cap: the fastest candidate (a measured 5090 at $4/h, 3.6x the
     fleet's $ per cycle) is over the ceiling, so the swap is to the 4090 at $0.50 instead; with
-    the 5090 alone no swap is made, and the log says what the ceiling skipped."""
+    the 5090 alone no swap is made, and the log says what the ceiling skipped. (The per-model
+    price guard is off: the 5090 measured here was rented at $0.60.)"""
+    monkeypatch.setattr(decide_mod, "MODEL_PRICE_MULT", math.inf)
     sp = _ospec(n_tasks=20, cycles=1e9, max_machines=2)
     st, now = _fleet(sp, [_M("m01", "RTX 3060", 0.2, 1e6),
                           _M("m02", "RTX 4090", 0.5, 4e6, busy="t19"),
@@ -1670,7 +1680,9 @@ def test_upgrade_refuses_offer_over_value_ceiling(monkeypatch: pytest.MonkeyPatc
 def test_budget_bound_ranking_unchanged_by_ceiling(monkeypatch: pytest.MonkeyPatch) -> None:
     """Budget-bound, the tick ranks by $ per cycle already: the ceiling is not applied. An
     offer at 4.5x the fleet's $ per cycle is still rented when the money reaches it, and the
-    tick's actions are exactly those with no ceiling at all."""
+    tick's actions are exactly those with no ceiling at all. (The per-model price guard is
+    off: the offers are one model at up to 15x its cheapest.)"""
+    monkeypatch.setattr(decide_mod, "MODEL_PRICE_MULT", math.inf)
     rich = _ospec(n_tasks=12, cycles=1e10, max_machines=20)
     st, now = _ab_fleet(rich)
     ref = _upc(A_SLOW[1], A_SLOW[2])  # the one live machine, m01
@@ -1691,6 +1703,77 @@ def test_budget_bound_ranking_unchanged_by_ceiling(monkeypatch: pytest.MonkeyPat
     assert all(r.numbers["regime_code"] == 0 and "cap_value_ref_upc" not in r.numbers
                for r in rents)
     assert not _skips(acts)
+
+
+def _model_skips(actions: list) -> list:  # type: ignore[type-arg]
+    return [a for a in _skips(actions) if "model_price_skipped" in a.numbers]
+
+
+RUN2_OFFERS = [_offer(60, 0.064, S1660[0]), _offer(61, 0.175, S1660[0]),
+               _offer(62, 1.478, S1660[0])]
+
+
+def test_model_price_guard_excludes_run2_outlier(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Task 14 pre-review: in optimise mode an offer priced over MODEL_PRICE_MULT (3) x its
+    model's reference price -- the lowest dph_total among the model's offers in the tick's
+    listing and the run's machines of the model -- is never eligible, whatever path weighs it.
+    Run 2's three GTX 1660 S offers: the $1.478 one (23x) is out, from the warm start and
+    when cap-bound alike; the $0.175 one (2.7x) stays in. One skip line says so. The value
+    ceiling is untouched: the two compose (without this guard the ceiling caught the $1.478
+    one when cap-bound, and nothing caught it in the warm start)."""
+    # the warm start: nothing rented yet, one model listed
+    sp = _ospec(n_tasks=40, cycles=1e11, max_machines=10)
+    st0 = initial_state(sp)
+    acts = decide(sp, st0, RUN2_OFFERS, T0)
+    assert [r.offer.offer_id for r in _of(acts, Rent)] == [60, 61]
+    (sk,) = _skips(acts)
+    n = sk.numbers
+    assert n["model_price_skipped"] == 1 and n["model_price_mult"] == 3.0
+    assert n["model_price_skipped_ratio"] == pytest.approx(1.478 / 0.064)
+    assert "offer 62" in sk.reason and "GTX 1660 SUPER" in sk.reason, sk.reason
+    assert _eval_reads(dict(n)) == ([], [])
+    # cap-bound, run 2's fleet: the same two, and only this guard's line (the $0.175 offer
+    # is within the value ceiling too)
+    sp2 = _ospec(n_tasks=40, cycles=1e11, max_machines=5)
+    st, now = _run2_fleet(sp2)
+    acts2 = decide(sp2, st, RUN2_OFFERS, now)
+    assert [r.offer.offer_id for r in _of(acts2, Rent)] == [60, 61]
+    assert all(r.numbers["regime_code"] == 1 for r in _of(acts2, Rent))
+    assert [s.numbers.get("model_price_skipped") for s in _skips(acts2)] == [1]
+    # without the guard: the warm start takes the $1.478 offer (as at c421f8b), and cap-bound
+    # only the value ceiling keeps it out
+    monkeypatch.setattr(decide_mod, "MODEL_PRICE_MULT", math.inf)
+    assert [r.offer.offer_id for r in _of(decide(sp, st0, RUN2_OFFERS, T0), Rent)] == [
+        60, 61, 62]
+    free = decide(sp2, st, RUN2_OFFERS, now)
+    assert [r.offer.offer_id for r in _of(free, Rent)] == [60, 61]
+    assert [s.numbers.get("cap_value_skipped") for s in _skips(free)] == [1]
+
+
+def test_model_price_reference_includes_the_runs_own_machines(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """The reference counts this run's machines of the model at their recorded offer price: once
+    the cheap 1660 S offers are rented, the $1.478 one left alone in the listing is still 23x
+    the $0.064 the run rented one at, and still out -- in every regime, the value ceiling off."""
+    monkeypatch.setattr(decide_mod, "CAP_VALUE_MULT", math.inf)
+    for max_machines in (5, 40):  # cap-bound, then every slot free
+        sp = _ospec(n_tasks=40, cycles=1e11, max_machines=max_machines)
+        st, now = _run2_fleet(sp)
+        acts = decide(sp, st, [RUN2_OFFERS[2]], now)
+        assert not _of(acts, Rent), acts
+        (sk,) = _model_skips(acts)
+        assert sk.numbers["model_price_skipped"] == 1
+        assert sk.numbers["model_price_skipped_ratio"] == pytest.approx(1.478 / 0.064)
+    # an ended machine counts too: the fleet's 1660 S gone, its price still the reference
+    sp = _ospec(n_tasks=40, cycles=1e11, max_machines=5)
+    st, now = _run2_fleet(sp)
+    m02 = st.machines["m02"].model_copy(update={"ended_at": _at(1400),
+                                                "phase": MachinePhase.ended})
+    st = st.model_copy(update={"machines": {**st.machines, "m02": m02}})
+    assert not _of(decide(sp, st, [RUN2_OFFERS[2]], now), Rent)
+    # within 3x of the run's own price: eligible
+    assert [r.offer.offer_id for r in _of(decide(sp, st, [_offer(64, 0.19, S1660[0])], now),
+                                          Rent)] == [64]
 
 
 def _wait_world(fast_cps: float, fast_started_ago: float,
@@ -1968,9 +2051,11 @@ class _Run:
     held_releases: int = 0  # idle machines released because their tasks wait for faster ones
     rents_by_regime: dict[int, int] = field(default_factory=dict)  # regime_code -> rents
     # Task 14: the numbers of every cap-bound rent ranked by speed, the ticks whose value
-    # ceiling skipped an offer, and the rents of a market's price outliers.
+    # ceiling skipped an offer, the ticks whose per-model price guard did (pre-review fix),
+    # and the rents of a market's price outliers.
     cap_rents: list[dict[str, float]] = field(default_factory=list)
     ceiling_skips: int = 0
+    model_price_skips: int = 0
     outlier_rents: int = 0
 
 
@@ -2002,7 +2087,7 @@ def _run_market(mk: _Market, mode: FleetMode, machines: int = 6,
     finish: float | None = None
     first_assign: dict[str, float] = {}
     handed: set[str] = set()
-    backups = held = skips = outlier_rents = 0
+    backups = held = skips = model_skips = outlier_rents = 0
     regimes: dict[int, int] = {}
     cap_rents: list[dict[str, float]] = []
     for k in range(4000):
@@ -2054,6 +2139,7 @@ def _run_market(mk: _Market, mode: FleetMode, machines: int = 6,
         dropped = {(tid, x.n) for tid, task in st.tasks.items() for x in task.attempts
                    if x.outcome == "superseded"}
         skips += any("cap_value_skipped" in getattr(a, "numbers", {}) for a in acts)
+        model_skips += any("model_price_skipped" in getattr(a, "numbers", {}) for a in acts)
         for a in acts:
             if isinstance(a, Rent):
                 regimes[int(a.numbers.get("regime_code", -1))] = regimes.get(
@@ -2115,7 +2201,7 @@ def _run_market(mk: _Market, mode: FleetMode, machines: int = 6,
         superseded=sum(x.outcome == "superseded" for task in st.tasks.values()
                        for x in task.attempts),
         held_releases=held, rents_by_regime=regimes, cap_rents=cap_rents,
-        ceiling_skips=skips, outlier_rents=outlier_rents,
+        ceiling_skips=skips, model_price_skips=model_skips, outlier_rents=outlier_rents,
     )
 
 
@@ -2236,35 +2322,37 @@ C421_OUTLIER_BILL = {
 
 def test_simulated_market_with_price_outliers() -> None:
     """Task 14's evidence on the 40 markets with price outliers (some offers of about half the
-    models listed at 3-25x the model's usual price, as run 2's $1.478 GTX 1660 S was): no
-    cap-bound rent ranked by speed is over the value ceiling it was checked against, the
-    ceiling did act, the median bill is lower than c421f8b's on the same markets, and no run
-    exceeds its budget (the world's bill and the committed money). Every market finishes but
-    seed 14, which did not at c421f8b either (``C421_OUTLIER_BILL``: its warm start)."""
+    models listed at 3-25x the model's usual price, as run 2's $1.478 GTX 1660 S was). With the
+    per-model price guard (pre-review fix) no outlier is ever rented -- the warm start's
+    included, which rented seed 14's 12x RTX 3060 at c421f8b and after the value ceiling alike,
+    so that market never finished -- and every market finishes exactly when its clean market
+    (the same market without the outliers) did at c421f8b (``C421_FINISH_S``): the outliers
+    are invisible. No cap-bound rent ranked by speed is over the value ceiling it was checked
+    against (here the guard has already removed every offer the ceiling would skip), the
+    median bill is lower than c421f8b's on the same markets, and no run exceeds its budget
+    (the world's bill and the committed money)."""
     bills: dict[int, float] = {}
-    skips = checked = 0
-    unfinished = set()
+    guarded = checked = 0
     for seed in range(40):
         mk = _market(seed, outliers=True)
         assert mk.outliers, seed
         r = _run_market(mk, FleetMode.optimize)
         assert r.bill <= mk.budget + 1e-9 and r.max_committed <= mk.budget + 1e-9, (seed, r)
-        if r.finish_s is None:
-            unfinished.add(seed)
+        assert r.outlier_rents == 0, (seed, r)
+        assert r.finish_s == C421_FINISH_S[seed], (seed, r)
         for n in r.cap_rents:
             assert n["predicted_usd_per_cycle"] <= (
                 n["cap_value_mult"] * n["cap_value_ref_upc"] * (1 + 1e-9)), (seed, n)
             checked += 1
-        skips += r.ceiling_skips
+        guarded += r.model_price_skips > 0
         bills[seed] = r.bill
-    assert unfinished <= {14}, unfinished
-    assert checked > 0 and skips > 0, (checked, skips)
+    assert checked > 0 and guarded > 0, (checked, guarded)
 
     def med(d: dict[int, float], half: int | None = None) -> float:
         return statistics.median(v for k, v in d.items() if half is None or k % 2 == half)
 
-    # over all 40, and in the cap-bound (odd) half, where the ceiling acts (measured: 1.925 ->
-    # 1.923 and 4.103 -> 3.727, the clean markets' own 3.727)
+    # over all 40, and in the cap-bound (odd) half (measured: 1.925 -> 1.907 and 4.103 ->
+    # 3.727, the clean markets' own; 802feee, the value ceiling alone: 1.923 and 3.727)
     assert med(bills) < med(C421_OUTLIER_BILL), bills
     assert med(bills, 1) < 0.95 * med(C421_OUTLIER_BILL, 1), bills
 
