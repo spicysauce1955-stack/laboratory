@@ -81,7 +81,9 @@ def machine_rate_cps(m: MachineRecord, state: FleetState, now: datetime) -> floa
     the end of its latest verified attempt (results after ``now`` are not counted), less the
     time it spent on attempts another machine verified first (``superseded``: their cycles are
     no one's, and the time is no measure of its speed -- the slower of a task's two attempts
-    would otherwise read slower still for having lost). ``None`` before it was ready or has a
+    would otherwise read slower still for having lost). The cost: when the attempt lost
+    because its machine had slowed down, that slowdown is left out of the rate with it, so a
+    straggler can read as fast as it was before. ``None`` before it was ready or has a
     verified task."""
     if m.ready_at is None:
         return None

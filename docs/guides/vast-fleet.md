@@ -406,9 +406,14 @@ failed search therefore rents nothing, and the one after it can.
    extend that would cover it, priced at its dph, fits the projection's **headroom**:
    `budget x (1 - reserve_frac)` less the projected total, the figure rents and backups are
    gated on, less what this tick's other holds and backups already counted on it. Raw unspent
-   budget never counts, since the plan needs it. Without that, a machine the budget cannot
-   extend is destroyed first, and the idle machine released for it would have been released
-   for nothing.
+   budget never counts, since the plan needs it. Such a machine must also have more than two
+   ticks of paid life left past its destroy lead: money a release frees reaches its extend two
+   ticks later at the soonest (the release, then its destroy confirmed). Without all that, a
+   machine the budget cannot extend is destroyed first, and the idle machine released for it
+   would have been released for nothing. Rents share that headroom with the holds: the rent
+   rules are not told what a hold counted. A task queued behind the fleet's other tasks counts
+   as held too, so reserving those extends from rents starved mid-run rents (measured: a later
+   median finish, and one market 40% slower).
    - A task whose best machine is busy is **held** for it only when that machine ends it sooner
      than the best idle one by the **hold margin**, `max(0.25 x the idle machine's task time,
      2 x tick)` (60 s by default). Otherwise the idle machine takes it, and its assign reason
@@ -441,9 +446,13 @@ failed search therefore rents nothing, and the one after it can.
      backup and the projected total it would have reached.
    - **Backups are extended last.** Extends share one running total of uncommitted money. A
      machine running a backup is extended after every other machine, so a backup can never take
-     the extend money of an attempt the run depends on.
+     the extend money of an attempt the run depends on. That holds only while another attempt
+     of its task is in flight: once that one has ended without verifying, the backup is the
+     attempt the run depends on, and is extended in key order like any other.
    - The measured rate (verified cycles over the time since ready) leaves out time spent on an
      attempt that was later superseded: that time measures nothing about the machine's speed.
+     The cost: if the attempt lost because its machine had slowed down, the slowdown is left
+     out too, so a straggler can keep reading as fast as it was before.
    - The first attempt to verify wins. Every other attempt of that task still running is
      **superseded**: it ends now, with no strike, no failure, no rate sample and no verified
      cycles. Its machine is idle at once and takes the next decision like any idle machine

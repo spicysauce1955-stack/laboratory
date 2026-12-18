@@ -1087,6 +1087,49 @@ def test_hold_needs_the_projection_headroom_for_its_targets_extend() -> None:
             assert [(a.machine_key, a.task_id) for a in _of(acts, Assign)] == [("m02", "t3")]
 
 
+def _near_death(remaining_s: float) -> tuple[FleetSpec, FleetState, datetime]:
+    """Review probe ``neardeath``: t2 runs on the 4090 m01 (40 s to go), t3 is pending, the
+    3060 m02 is idle and paid 2 h more than the plan needs; the budget is all committed, so
+    m01 can be extended only with money a release frees. m01's slice ends ``remaining_s``
+    from now."""
+    sp = _ospec(n_tasks=4, cycles=1e9)
+    st, now = _fleet(sp, [_M("m01", "RTX 4090", 0.5, 4e6, busy="t2"),
+                          _M("m02", "RTX 3060", 0.2, 1e6)], 6200)
+    tail = sp.billing_tail_s
+    ms = dict(st.machines)
+    ms["m01"] = ms["m01"].model_copy(update={
+        "slice_usd": 0.5 * (6200 + remaining_s + tail) / 3600})
+    ms["m02"] = ms["m02"].model_copy(update={"slice_usd": 0.2 * 4})
+    st = _ago(st.model_copy(update={"machines": ms}), "t2", 1, now - timedelta(seconds=210))
+    return sp.model_copy(update={"budget_usd": st.committed_usd(
+        now, billing_tail_s=tail)}), st, now
+
+
+def test_hold_counting_an_extend_needs_two_ticks_of_paid_life() -> None:
+    """A hold that counts on its target's extend waits for money a release frees: the release
+    this tick, its destroy confirmed the next, the extend the tick after. With m01's paid life
+    only 15 s past its destroy lead, m02 was released, m01 destroyed at +30 s -- and the fleet
+    was empty (with no offer the run stalled, with one it paid another boot). The target must
+    have more than two ticks of paid life past its destroy lead: at exactly two (120 s of
+    slice, a 60 s lead), m02 takes t3; at 121 s, t3 is held for m01 and the extend lands."""
+    sp, st, now = _near_death(120)
+    acts = decide(sp, st, [], now)
+    assert not _of(acts, Release) and not _of(acts, Extend)
+    assert [(a.machine_key, a.task_id) for a in _of(acts, Assign)] == [("m02", "t3")]
+    sp, st, now = _near_death(121)
+    acts = decide(sp, st, [], now)
+    assert not _of(acts, Assign)
+    (r,) = _of(acts, Release)
+    assert r.machine_key == "m02" and r.numbers["held_extend_usd"] > 0, r.reason
+    # stepped to the end, both ways: every task verifies and the run stops
+    for remaining, t3_on in ((75, "m02"), (121, "m01")):
+        sp, st, now = _near_death(remaining)
+        end = _step_world(sp, st, now, {"m01": 4e6, "m02": 1e6},
+                          {"m01": ("t2", 1, now + timedelta(seconds=40))})
+        assert all(t.state is TaskState.verified for t in end.tasks.values()), end.tasks
+        assert [a.machine_key for a in end.tasks["t3"].attempts] == [t3_on], remaining
+
+
 def test_backup_never_takes_the_money_a_running_attempt_needs() -> None:
     """Review probe ``crowd4``: the last two tasks run on slow machines (t3 4000 s on m02, t4
     3333 s on m03, 1 s in) and the budget leaves $0.30 or $0.50 over what is committed. The idle
@@ -1140,6 +1183,35 @@ def test_machine_running_a_backup_is_extended_after_every_other() -> None:
     ext = _of(decide(sp2, st, [], t), Extend)
     assert [(e.machine_key, round(e.add_usd, 6)) for e in ext] == [
         ("m02", round(slice_m02, 6)), ("m01", 0.02)], ext
+
+
+def test_backup_whose_first_attempt_ended_is_extended_in_key_order() -> None:
+    """A backup is extended last only while another attempt of its task is in flight. Here m01
+    backs up t3; then t3's first attempt, on m02, fails. m01's attempt is now the only one t3
+    has -- the run depends on it -- so it is extended in key order, before m03's."""
+    sp = _ospec(n_tasks=5, cycles=1e9)
+    st, now = _fleet(sp, [_M("m01", "RTX 4090", 0.5, 4e6),
+                          _M("m02", "RTX 3060", 0.2, 1e6, busy="t3"),
+                          _M("m03", "RTX 3060", 0.2, 1e6, busy="t4")], 6000)
+    tail = sp.billing_tail_s
+    ms = {k: m.model_copy(update={"slice_usd": m.dph * (6000 + 700 + tail) / 3600})
+          for k, m in st.machines.items()}  # every slice runs out 700 s from now
+    st = st.model_copy(update={"machines": ms})
+    (b,) = _of(decide(sp, st, [], now), Assign)
+    assert (b.machine_key, b.task_id, b.backup) == ("m01", "t3", True)
+    st = apply_action(sp, st, b, now)
+    t = now + timedelta(seconds=120)  # 580 s left on each: all are due an extend
+    st = _seen(st, sp, t, {"m01": _status("m01", "running", t, "t3", 2, seq=2),
+                           "m02": _status("m02", "idle", t, seq=2),
+                           "m03": _status("m03", "running", t, "t4", 1, seq=2)},
+               results={("t3", 1): _res("t3", 1, "m02", t, exit_code=1)})
+    assert [a.outcome for a in st.tasks["t3"].attempts] == ["failed", "running"]
+    slice_m01 = 0.5 * sp.slice_s / 3600
+    sp2 = sp.model_copy(update={"budget_usd": st.committed_usd(
+        t, billing_tail_s=tail) + slice_m01 + 0.02})
+    ext = _of(decide(sp2, st, [], t), Extend)
+    assert [(e.machine_key, round(e.add_usd, 6)) for e in ext] == [
+        ("m01", round(slice_m01, 6)), ("m03", 0.02)], ext
 
 
 def _step_world(sp: FleetSpec, st: FleetState, now: datetime, cps: dict[str, float],

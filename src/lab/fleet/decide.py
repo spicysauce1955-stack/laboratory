@@ -1556,7 +1556,12 @@ def _hand_out(
     that would cover it, at its price, fits the projection's *headroom*: ``budget x (1 -
     reserve_frac)`` less the projected total, the figure rents and backups are gated on, less
     what this tick's holds and backups already counted on it; raw unspent budget never counts,
-    since the plan needs it). A task whose best
+    since the plan needs it. Such a machine must have more than two ticks of paid life left
+    beyond its destroy lead, for the extend to land in time. Rents share that headroom: they
+    are not told what a hold counted on it, because a task queued behind the fleet's other
+    tasks is "held" too, and reserving its extends for it starved mid-run rents -- measured
+    over the 40 markets, the median finish went 8415 -> 8580 s, one market 11160 -> 15630
+    s). A task whose best
     machine is not idle now is *held* (left pending for it) only when that machine ends it
     sooner than the best idle one by the hold margin; otherwise the idle one takes it. An idle
     machine left without a task is released, naming what the held tasks wait for -- never the
@@ -1649,12 +1654,15 @@ def _hand_out(
             return s.free_s + c / s.cps
 
         free = [s for s in cands if s.idle and s.taken is None]
-        # a busy machine (or one taken this tick) whose paid life ends first is not waited for,
-        # unless the headroom pays for the extend that covers it
+        # A busy machine (or one taken this tick) whose paid life ends first is not waited for,
+        # unless the headroom pays for the extend that covers it -- and it lives long enough for
+        # that extend to land: money a release frees reaches it two ticks later at the soonest
+        # (the release, then its destroy confirmed), so its paid life must outlast two ticks.
         lives = [
             s for s in cands
             if s in free or short_s(s, fin(s)) <= 0.0 or (
-                headroom is not None and extend_usd(s, fin(s)) <= headroom - reserved)
+                headroom is not None and extend_usd(s, fin(s)) <= headroom - reserved
+                and life_s.get(s.m.key, math.inf) > 2.0 * spec.tick_s)
         ]
         if not lives:
             continue  # it waits for a machine that lives to end it (and counts for rents)
@@ -1894,9 +1902,15 @@ def decide(
     life_s: dict[str, float] = {}  # their paid life from now, this tick's extend included
     # A machine running a backup (optimise mode) is extended after every other one, in the same
     # running total: a backup never takes the extend money of an attempt the run depends on.
+    # (Only while another attempt of its task is in flight: once the first has ended without
+    # verifying, the backup is the attempt the run depends on.)
     backing = {
         m.key for m in placed
-        if any(_in_flight(a) and a.backup for _, a in _attempts_on(state, m.key))
+        if any(
+            _in_flight(a) and a.backup and any(
+                _in_flight(b) and b.machine_key != m.key for b in state.tasks[tid].attempts)
+            for tid, a in _attempts_on(state, m.key)
+        )
     }
     for m in sorted(placed, key=lambda m: m.key in backing):  # stable: by key otherwise
         k = m.key
@@ -2122,6 +2136,8 @@ def decide(
         fleet = [m for m in live if m.key not in ending and m.phase is not MachinePhase.releasing]
         booting = [m for m in fleet if m.ready_at is None]
         if optimize and pred is not None and plan is not None:
+            # Rents share the projection's headroom with what this tick's holds counted on it
+            # (_hand_out): passing that to the rent plan starved mid-run rents (see _hand_out).
             rents, regime = _optimize_rentals(
                 spec, state, offers, pred=pred, plan=plan, fleet=fleet,
                 count=min(len(queue) - len(booting), spec.max_machines - len(live)),
