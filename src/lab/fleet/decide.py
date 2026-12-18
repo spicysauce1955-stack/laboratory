@@ -113,17 +113,21 @@ tick, with work pending and offers readable:
   **Per-model price guard** (Task 14 pre-review, optimise only): an offer priced over
   ``MODEL_PRICE_MULT`` (3) x its model's reference price is not eligible at all -- the
   reference being the lowest ``dph_total`` among that model's (``gpu_key``) offers in the
-  tick's listing, before the used and refused exclusions, and this run's machines of the
-  model, ended ones included, at their recorded offer price. It is applied once, where the
-  eligible offers are built (:func:`_eligible_split`), so every optimise path inherits it:
+  tick's listing that this run may rent (not refused by Vast, not rented by it, not on a host
+  it rented) and this run's *live* machines of the model, at their recorded offer price
+  (pre-review round 2). An ended machine and an offer the run cannot rent anchor nothing, so
+  the cheapest offer of a model the run may rent always passes its own guard: the guard alone
+  never leaves a run with nothing to rent, one allowed a single model included. What that
+  gives up -- an outlier rented after its model's cheap machines have ended -- is still
+  bounded by the value ceiling cap-bound and by the $ per cycle order budget-bound. It is
+  applied once, where the eligible offers are built (:func:`_eligible_split`), so every
+  optimise path inherits it:
   the opening spread, the warm start, both regimes, the upgrade, held tasks' rents,
   exploration and the empty-fleet rent. It composes with the value ceiling (a cheap model's
   outlier can be within 3x the fleet's $ per cycle; the ceiling bounds value against the
   fleet, the guard a price against its own model). When it keeps offers out of a path that
   weighed them, the tick logs one ``Skip`` (``model_price_skipped``, ``model_price_mult``,
-  the worst one's ``model_price_skipped_ratio``), before the ceiling's. A run whose every
-  rentable offer it keeps out (a market that moved past 3x the cheapest price the run paid
-  for its only model) rents nothing and ends by R26, its reason naming the guard.
+  the worst one's ``model_price_skipped_ratio``), before the ceiling's.
 * **Refused offers** (Task 14, both modes): an offer Vast refused to create with an HTTP 4xx
   other than 429 is recorded in ``FleetState.refused_offer_ids`` and never chosen again in the
   run (a refusal records no machine, and the next search lists the offer again). A rate limit
@@ -325,11 +329,12 @@ TAIL_HOLD_MARGIN_FRAC = 0.25
 CAP_VALUE_MULT = 3.0
 # The per-model price guard (Task 14 pre-review), optimise mode only: an offer priced over this
 # many times its model's reference -- the lowest dph_total among that model's (gpu_key)
-# offers in the tick's listing and this run's machines of the model (their recorded offer
-# price) -- is never eligible, on any path (warm start, spread, both regimes, upgrade,
-# exploration, the empty-fleet rent). The value ceiling bounds $ per cycle against the fleet;
-# this bounds a price against its own model, which the ceiling does not (a cheap model's
-# outlier can be within 3x the fleet's $ per cycle, and the warm start is outside it).
+# offers in the tick's listing that this run may rent and its live machines of the model
+# (their recorded offer price): _model_price_refs -- is never eligible, on any path (warm
+# start, spread, both regimes, upgrade, exploration, the empty-fleet rent). The value ceiling
+# bounds $ per cycle against the fleet; this bounds a price against its own model, which the
+# ceiling does not (a cheap model's outlier can be within 3x the fleet's $ per cycle, and the
+# warm start is outside it).
 MODEL_PRICE_MULT = 3.0
 
 
@@ -799,13 +804,19 @@ def _eligible_offers(
     return _eligible_split(spec, state, offers)[0]
 
 
-def _model_price_refs(state: FleetState, offers: Sequence[Offer]) -> dict[str, float]:
-    """Each model's (``gpu_key``) reference price for the per-model guard: the lowest
-    ``dph_total`` among its single-GPU offers in ``offers`` (used and refused ones included)
-    and this run's machines of it, ended ones included, at their recorded offer price."""
+def _model_price_refs(state: FleetState, rentable: Sequence[Offer]) -> dict[str, float]:
+    """Each model's (``gpu_key``) reference price for the per-model guard (pre-review round 2):
+    the lowest ``dph_total`` among its listed offers this run may rent -- ``rentable``, i.e.
+    neither refused by Vast (the memo), nor rented by this run, nor on a host it rented -- and
+    this run's *live* machines of it, at their recorded offer price. An ended machine anchors
+    nothing, and neither does an offer the run cannot rent (a refused one still listed, or an
+    ended rental's host listed again at its old price): so the cheapest offer of a model the
+    run may rent always passes its own guard, and the guard alone never leaves a run with
+    nothing to rent -- one allowed a single model included."""
     refs: dict[str, float] = {}
-    for g, dph in [*((gpu_key(o.gpu_name), o.dph_total) for o in offers if o.num_gpus == 1),
-                   *((gpu_key(m.gpu_name), m.offer_dph) for m in state.machines.values())]:
+    live = (m for m in state.machines.values() if m.ended_at is None)
+    for g, dph in [*((gpu_key(o.gpu_name), o.dph_total) for o in rentable),
+                   *((gpu_key(m.gpu_name), m.offer_dph) for m in live)]:
         refs[g] = min(refs.get(g, math.inf), dph)
     return refs
 
@@ -834,7 +845,7 @@ def _eligible_split(
     out.sort(key=lambda o: (o.dph_total, o.offer_id))
     if spec.mode is not FleetMode.optimize:
         return out, []
-    refs = _model_price_refs(state, offers)
+    refs = _model_price_refs(state, out)
     kept: list[Offer] = []
     dropped: list[tuple[Offer, float]] = []
     for o in out:
@@ -852,7 +863,7 @@ def _model_price_skip(
     """The tick's one line for what the per-model price guard kept out (Task 14 pre-review)."""
     if not dropped:
         return None
-    ranked = sorted(dropped, key=lambda d: (d[0].dph_total / d[1], d[0].offer_id))
+    ranked = sorted(dropped, key=lambda d: (-d[0].dph_total / d[1], d[0].offer_id))
     names = ", ".join(
         f"offer {o.offer_id} ({o.gpu_name}, ${o.dph_total:.3f}/h = {o.dph_total / ref:.1f}x "
         f"${ref:.3f}/h)" for o, ref in ranked[:5]
@@ -861,8 +872,8 @@ def _model_price_skip(
     return Skip(
         reason=(
             f"model price guard: not eligible {names}{more} -- each over {MODEL_PRICE_MULT:g} x "
-            "its model's reference price (the lowest in this listing or this run's own "
-            "rentals of it)"
+            "its model's reference price (the lowest among the model's offers this run may "
+            "rent in this listing and its live rentals of it)"
         ),
         stage=stage,
         numbers=_finite(
