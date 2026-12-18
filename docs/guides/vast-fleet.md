@@ -710,7 +710,7 @@ heartbeat as already stale). Check with `timedatectl` (NTP synchronized: yes).
 The loop's clock is the wall time at start plus elapsed time (`CLOCK_BOOTTIME` on Linux, so a
 suspend counts). A wall-clock jump (NTP, a manual change) is logged to the decision log and
 stderr and moves no deadline. Every R2 call the loop makes is bounded (connect 10 s, read 30 s,
-2 retries), so no single call hangs. One call can still take about 100 s, and a tick makes
+2 retries), so no single call hangs. One call can still take about 120 s, and a tick makes
 several, so a slow or failing bucket can stretch a tick well past a machine's lease. A long R2
 outage is covered by the workers' dead-man on the loop's heartbeat (above), at the cost of the
 run. If the loop process itself crashes, the error is logged redacted to `fleet_loop.log`, and

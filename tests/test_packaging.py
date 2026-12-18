@@ -173,6 +173,40 @@ def test_wheel_ships_the_openshift_wrapper_and_imports_without_the_extra(tmp_pat
 
 
 @pytest.mark.packaging
+def test_wheel_ships_the_fleet_worker_and_the_loop_imports_with_only_the_fleet_extra(
+    tmp_path: Path,
+) -> None:
+    """A fleet run's machines download ``lab/fleet/worker.py`` as a file (the loop uploads it to
+    R2 and the onstart fetches it), so it must be in the wheel; and the laptop side -- the
+    backend that spawns the loop and the loop itself (``python -m lab.fleet.loop``) -- must
+    import from the installed wheel with the ``fleet`` extra and nothing else: no SkyPilot, no
+    other cloud's extra (final review minor 20)."""
+    import zipfile
+
+    dist = tmp_path / "dist"
+    _run(["uv", "build", "--wheel", "-o", str(dist)], cwd=REPO)
+    (wheel,) = list(dist.glob("*.whl"))
+    with zipfile.ZipFile(wheel) as zf:
+        assert "lab/fleet/worker.py" in zf.namelist()
+
+    venv = tmp_path / "venv"
+    _run(["uv", "venv", "--python", sys.executable, str(venv)], cwd=tmp_path)
+    py = str(venv / ("Scripts" if sys.platform == "win32" else "bin") / "python")
+    _run(["uv", "pip", "install", "--python", py, f"{wheel}[fleet]"], cwd=tmp_path)
+    code = (
+        "import importlib.util\n"
+        "assert importlib.util.find_spec('vastai') is not None, 'the fleet extra is missing'\n"
+        "assert importlib.util.find_spec('boto3') is not None, 'the fleet extra is missing'\n"
+        "assert importlib.util.find_spec('sky') is None, 'only the fleet extra may be installed'\n"
+        "import lab.backends.fleet, lab.fleet.loop\n"
+        "from lab.fleet import worker\n"
+        "print('ok')\n"
+    )
+    env = {k: v for k, v in os.environ.items() if k not in ("PYTHONPATH", "VIRTUAL_ENV")}
+    assert _run([py, "-I", "-c", code], cwd=tmp_path, env=env).strip() == "ok"
+
+
+@pytest.mark.packaging
 def test_the_worker_sdk_imports_alone_from_the_installed_wheel(tmp_path: Path) -> None:
     """`lab.workload` runs inside every worker pod, in the researcher's own environment: from
     the installed wheel it must import with nothing heavy behind it -- no `kubernetes`,
