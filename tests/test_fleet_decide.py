@@ -35,7 +35,7 @@ from lab.fleet.decide import (
     initial_state,
     slice_deadline,
 )
-from lab.fleet.predict import gpu_key
+from lab.fleet.predict import gpu_key, machine_rate_cps, median_boot_s
 from lab.fleet.model import (
     FleetMode,
     FleetSpec,
@@ -99,10 +99,12 @@ def _status(key: str, phase: str, at: datetime, task: str | None = None,
 
 
 def _result(task: str, n: int, key: str, at: datetime, exit_code: int = 0,
-            cycles: float | None = 100.0) -> ResultRecord:
+            cycles: float | None = 100.0, start: datetime | None = None) -> ResultRecord:
+    """A result ended at ``at``, started at ``start`` (default: 30 s before)."""
     return ResultRecord(
         task_id=task, attempt=n, machine_key=key, exit_code=exit_code, cycles=cycles,
-        started_at=at - timedelta(seconds=30), ended_at=at, files={}, self_check="none",
+        started_at=start or at - timedelta(seconds=30), ended_at=at, files={},
+        self_check="none",
     )
 
 
@@ -238,7 +240,7 @@ def test_refused_offer_never_chosen_again(mode: FleetMode) -> None:
     offers = [_offer(1, 0.20), _offer(2, 0.25), _offer(3, 0.30)]
     first = _of(decide(sp, st0, offers, T0), Rent)[0]
     assert first.offer.offer_id == 1
-    st = apply_action(sp, st0, first, T0)  # Vast refused it: nothing created
+    st = apply_action(sp, st0, first, T0, offer_refused=True)  # Vast refused it: nothing created
     assert st.refused_offer_ids == [1]
     assert st.machines == {} and st.next_machine_index == 2
     # the next search lists offer 1 again: it is not rented, the next cheapest is
@@ -257,6 +259,20 @@ def test_refused_offer_never_chosen_again(mode: FleetMode) -> None:
     st_r = apply_action(sp, st0, first, T0, offer_refused=False)
     assert st_r.refused_offer_ids == [] and st_r.machines == {} and st_r.next_machine_index == 2
     assert _of(decide(sp, st_r, offers, t1), Rent)[0].offer.offer_id == 1
+
+
+def test_a_rent_that_created_nothing_must_say_whether_the_offer_was_refused() -> None:
+    """Final review minor 5: ``offer_refused`` has no default. A Rent recorded as having created
+    nothing without it raises, so a future caller can neither strike an offer for the run by
+    accident (the old default, True: fail closed) nor leave it eligible by accident; every
+    other record is untouched by it."""
+    sp = _spec(n_tasks=2)
+    st0 = initial_state(sp)
+    first = _of(decide(sp, st0, [_offer(1, 0.20)], T0), Rent)[0]
+    with pytest.raises(ValueError, match="offer_refused"):
+        apply_action(sp, st0, first, T0)
+    assert apply_action(sp, st0, first, T0, instance_id=5000).machines["m01"].instance_id == 5000
+    assert apply_action(sp, st0, first, T0, rent_unknown=True).machines["m01"].instance_id is None
 
 
 def test_fixed_mode_has_no_model_price_guard() -> None:
@@ -857,6 +873,52 @@ def test_unknown_rental_is_bounded_by_its_deadline() -> None:
         st3 = apply_observation(st3, _obs(alive={999999}, keys={999999: "m01"}), sp,
                                 T0 + timedelta(seconds=sec))
     assert st3.machines["m01"].ended_at is None
+
+
+@pytest.mark.parametrize("skew_s", [-300, 0, 300])
+def test_attempt_is_timed_by_the_boxs_own_duration(skew_s: int) -> None:
+    """Final review minor 1: a result's timestamps are the box's clock, its attempt's start the
+    loop's. An attempt that ran 600 s on a box whose clock is ``skew_s`` off the loop's ends
+    600 s after its start, and the machine's rate is its cycles over that: its end against the
+    loop's start read a box 300 s behind as twice as fast, and one 300 s ahead ended when the
+    loop saw it."""
+    sp = _spec(n_tasks=2, machines=1)
+    st, (k,), start = _ready_fleet(sp, 1)  # ready at ``start``
+    st = apply_action(sp, st, Assign(k, "t0", 1, reason="test"), start)
+    seen = start + timedelta(seconds=630)
+    off = timedelta(seconds=skew_s)  # the box's clock minus the loop's
+    r = _result("t0", 1, k, start + timedelta(seconds=600) + off, start=start + off)
+    st = apply_observation(st, _obs(
+        alive={5000}, statuses={k: _status(k, "idle", seen + off)},
+        results={("t0", 1): r}, verified={("t0", 1): True}), sp, seen)
+    a = st.tasks["t0"].attempts[0]
+    assert a.outcome == "ok" and a.ended_at == start + timedelta(seconds=600)
+    assert machine_rate_cps(st.machines[k], st, seen) == pytest.approx(100 / 600)
+
+
+def test_a_boot_first_seen_ready_after_a_loop_gap_is_censored_not_finished() -> None:
+    """Final review minor 2: m01 is read booting on every tick to +120 s, the loop is away for
+    20 min, and m01 is first seen ready after it: it came up at an unknown moment in the gap,
+    so its boot is not a 1,320 s finished boot (which put the median boot at 690 s) but a
+    lower bound of 120 s, its age at the last read that showed it booting -- counted as a
+    machine still booting is. m02, seen ready on time at +60 s, is a finished boot."""
+    sp = _spec(n_tasks=2, machines=2)
+    st = initial_state(sp)
+    st, k1 = _rent(sp, st, _offer(1, 0.5), T0, instance_id=5000)
+    st, k2 = _rent(sp, st, _offer(2, 0.5), T0, instance_id=5001)
+    for s_ in (30, 60, 90, 120):
+        t = T0 + timedelta(seconds=s_)
+        st = apply_observation(st, _obs(alive={5000, 5001}, statuses={
+            k1: _status(k1, "booting", t, seq=s_),
+            k2: _status(k2, "booting" if s_ < 60 else "idle", t, seq=s_)}), sp, t)
+    assert st.machines[k2].ready_at == T0 + timedelta(seconds=60)
+    assert st.machines[k2].boot_at_least_s is None and st.machines[k1].ready_at is None
+    back = T0 + timedelta(seconds=120 + 1200)
+    st = apply_observation(st, _obs(alive={5000, 5001}, statuses={
+        k1: _status(k1, "idle", back, seq=200), k2: _status(k2, "idle", back, seq=200)}), sp, back)
+    assert st.machines[k1].ready_at == back
+    assert st.machines[k1].boot_at_least_s == pytest.approx(120)
+    assert median_boot_s(st, back) == pytest.approx(90)  # median(60, 120): 120 > 60 joins
 
 
 @pytest.mark.parametrize("skew_s", [-600, 200, 320, 600])
@@ -1548,12 +1610,13 @@ class _Box:
     gone_at: datetime | None = None
     release_at: datetime | None = None
     bad: bool = False  # fails every task
-    job: tuple[str, int, datetime, str] | None = None  # task, attempt, done_at, outcome
+    # task, attempt, done_at, outcome, started_at (loop time; the box stamps both on its clock)
+    job: tuple[str, int, datetime, str, datetime] | None = None
     last_status: MachineStatus | None = None
     omitted_last: bool = False  # the previous readable listing left it out
     adopted: bool = True  # False: made by a create call whose outcome the loop never learned
     undeletable_until: datetime | None = None  # deletes (ours or its own) do nothing until then
-    skew: float = 0.0  # its clock minus the loop's, seconds: only its heartbeats carry it
+    skew: float = 0.0  # its clock minus the loop's, seconds: its heartbeats and results carry it
 
     def worker_alive(self, now: datetime) -> bool:
         return self.worker_dies_at is None or now < self.worker_dies_at
@@ -1742,15 +1805,18 @@ def _simulate(
             if min(ends) <= now:
                 b.gone_at = min(ends)
             if b.job is not None:
-                task, n, done, outcome = b.job
+                task, n, done, outcome, start = b.job
                 end = b.gone_at or now
                 if b.worker_dies_at is not None:
                     end = min(end, b.worker_dies_at)
                 if done <= end:  # finished and uploaded before the box or worker ended
                     ok = outcome == "ok" and not b.bad
                     code = 0 if ok or outcome == "wrong" else 1
-                    results[(task, n)] = (_result(task, n, b.key, done, exit_code=code),
-                                          outcome != "wrong")
+                    # stamped on the box's own clock, off by its skew: the loop times the
+                    # attempt by the box's duration, so the skew moves nothing (final review)
+                    off = timedelta(seconds=b.skew)
+                    results[(task, n)] = (_result(task, n, b.key, done + off, exit_code=code,
+                                                  start=start + off), outcome != "wrong")
                     b.job = None
         if away:  # the world moves on; the loop reads, decides and writes nothing
             away -= 1
@@ -1820,6 +1886,7 @@ def _simulate(
             record.append(canon_actions(actions))
         busy_keys = {x.machine_key for t in st.tasks.values() for x in t.attempts
                      if x.outcome == "running" and x.ended_at is None}  # as decide saw them
+        pending_seen = [tid for tid, t in st.tasks.items() if t.state is TaskState.pending]
         if optimize and offers is not None:
             # the per-model price guard is never what leaves a model with nothing to rent
             # (pre-review round 2): a model it keeps offers of out has a live machine of its
@@ -1885,6 +1952,11 @@ def _simulate(
             if optimize and isinstance(a, Release):
                 assert "regime_code" in a.numbers, (seed, a)  # every one says its regime (R30)
                 assert all(math.isfinite(v) for v in a.numbers.values()), (seed, a)
+            if optimize and isinstance(a, Release) and a.reason.startswith(
+                    f"{a.machine_key} is idle and no task is pending"):
+                # final review I-A: never said, nor done, while a task is left pending
+                handed = {x.task_id for x in actions if isinstance(x, Assign)}
+                assert set(pending_seen) <= handed, (seed, a, pending_seen)
             if optimize and isinstance(a, Release) and "held_tasks" in a.numbers:
                 assert a.machine_key not in busy_keys, (seed, a)
                 if seen is not None:
@@ -1920,7 +1992,7 @@ def _simulate(
                 iid = 50_000 + st.next_machine_index
                 roll = rng.random()
                 if roll < 0.08:  # Vast said no: nothing was created
-                    st = apply_action(sp, st, a, now)
+                    st = apply_action(sp, st, a, now, offer_refused=True)
                 elif roll < 0.16:  # the call timed out: maybe it was created
                     st = apply_action(sp, st, a, now, rent_unknown=True)
                     if rng.random() < 0.5:
@@ -1941,7 +2013,8 @@ def _simulate(
                     took = rng.uniform(20, 900)
                     if optimize:  # the same draw, at the box's own speed (+-20%)
                         took = 20 + 400 * (0.8 + 0.4 * (took - 20) / 880) / _speed(b)
-                    b.job = (a.task_id, a.attempt, now + timedelta(seconds=took), outcome)
+                    b.job = (a.task_id, a.attempt, now + timedelta(seconds=took), outcome,
+                             now)
                 st = apply_action(sp, st, a, now)
             elif isinstance(a, Destroy):
                 b = boxes[a.machine_key]
@@ -2037,7 +2110,7 @@ def _refusal_world() -> tuple[FleetSpec, FleetState, list[Offer], datetime]:
     offers = [_offer(1, 0.20), _offer(2, 0.25), _offer(3, 0.30)]
     st = initial_state(sp)
     r1, r2 = _of(decide(sp, st, offers, T0), Rent)
-    st = apply_action(sp, st, r1, T0)  # refused: nothing created
+    st = apply_action(sp, st, r1, T0, offer_refused=True)  # refused: nothing created
     st = apply_action(sp, st, r2, T0, instance_id=5002)
     t1 = T0 + timedelta(seconds=150)
     st = apply_observation(st, _obs(alive={5002}, statuses={"m02": _status("m02", "idle", t1)},

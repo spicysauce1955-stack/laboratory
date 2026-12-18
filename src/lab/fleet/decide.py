@@ -88,10 +88,14 @@ tick, with work pending and offers readable:
 * **Warm start** (R34): besides the spread, the cheapest model is rented up to ``open_n =
   min(max_machines // 2, floor(0.25 x budget / its first slice))`` machines in all (the
   spread's floor counted), cheapest offer first: optimise never opens slower than the fixed
-  fleet it is compared with. These are normal rents, not exploration. Like every optimise
-  path it takes only offers within the per-model price guard (below): at c421f8b it reached a
-  12x outlier of the cheapest model on a small budget, which the value ceiling never covered.
-* **Rent by the binding constraint** (R30): offers of measured models, each only while the
+  fleet it is compared with. ``open_n`` is sized at the model's best offer's first slice, and
+  the dearer offers it may go on to take cost more, so the warm start can commit more than
+  25% of the budget (each rent still fits the uncommitted budget, R10). These are normal
+  rents, not exploration. Like every optimise path it takes only offers within the per-model
+  price guard (below): at c421f8b it reached a 12x outlier of the cheapest model on a small
+  budget, which the value ceiling never covered.
+* **Rent by the binding constraint** (R30): offers of models with a rate -- measured, or
+  provisional (an in-task rate, planned at 0.8x: below) -- each only while the
   projected total *with* it (its boot included) stays within ``budget x (1 - reserve_frac)``,
   the remaining work at the planned fleet's rate takes longer than twice the median boot, and
   fewer than ``max_machines`` are live (and no more than the pending tasks booting machines will
@@ -141,7 +145,9 @@ tick, with work pending and offers readable:
   The median boot -- here, in the work-left tests above and below, and in a held task's rent
   test -- is :func:`lab.fleet.predict.median_boot_s` at the tick's ``now``: finished boots,
   raised by machines still booting for longer than their median (Task 14: they have booted
-  for at least that long).
+  for at least that long), and by machines first seen ready after a loop gap, at their age
+  when last read booting (they came up at an unknown moment in the gap: a lower bound, never
+  a finished boot -- ``MachineRecord.boot_at_least_s``).
 * **Diversify until there is evidence** (R36): while fewer than two models have a verified rate
   and a machine of the opening (the machines rented at the run's first rental time) is still
   inside its boot window -- not ready, not ended, younger than the window -- no model takes
@@ -176,7 +182,10 @@ tick, with work pending and offers readable:
   first (it must be measured). The other pending tasks are handed out in spec order by a
   simulation: each goes to the machine predicted to *end* it first -- an idle one from now, a
   busy rated one from its attempt's predicted end -- and never to one it failed or was lost on
-  while another can take it. A busy machine whose attempt is past its predicted end is slower
+  while another that lives to end it can take it: a task no other machine lives to end is
+  weighed against every machine once the rest are placed (final review I-A), so an idle machine
+  with life is never released while a task is left pending. A busy machine whose attempt is
+  past its predicted end is slower
   than its rate says, by an unknown amount, so no task waits for it; nor for a busy machine
   whose paid life (deadline less the destroy lead, this tick's extend included) ends before it
   would end the task -- unextended, it is destroyed first -- unless the extend that covers it,
@@ -313,7 +322,8 @@ VALUE_TIE_FRAC = 0.10
 UPGRADE_SPEEDUP = 1.5
 # The opening spread leaves room for this many more unmeasured models in the allowance.
 SPREAD_ROOM_MODELS = 2
-# R34: the warm start may put this much of the budget into first slices of the cheapest model.
+# R34: the warm start sizes its machine count to put this much of the budget into first slices
+# of the cheapest model's best offer (its dearer offers can take it past this).
 WARM_START_FRAC = 0.25
 # The end of a run (Task 13): an idle machine leaves a task to a busy one only when that one is
 # predicted to end it sooner by at least this fraction of the idle machine's own time for it
@@ -639,7 +649,10 @@ def apply_observation(
             if (r.exit_code == 0 and r.self_check != "failed" and obs.verified.get(rkey) is True
                     and any(x.outcome == "ok" for x in task.attempts)):
                 continue
-            a.ended_at = min(max(r.ended_at, a.started_at), now)
+            # The box's own duration, from the loop's start: its clock may be off by minutes,
+            # and only its two timestamps compared with each other are free of that (final
+            # review: its end against the loop's start read a box 300 s behind as 300 s faster)
+            a.ended_at = min(a.started_at + max(r.ended_at - r.started_at, timedelta(0)), now)
             a.exit_code = r.exit_code
             a.cycles = r.cycles if r.cycles is not None else cycles_of.get(task.task_id)
             verdict = obs.verified.get(rkey)
@@ -703,6 +716,7 @@ def apply_observation(
         # worker's timestamps are only compared with themselves -- its clock may be off by more
         # than a lease, and a first read (a new machine, a restarted loop) is never silence.
         changed = False
+        read_before = m.status_read_at  # the last read before this one (never a ready one)
         if s is not None:
             m.status_read_at = now
             changed = m.heard_at is None or (s.heartbeat_at, s.seq_seen) != (
@@ -768,6 +782,13 @@ def apply_observation(
             elif s.phase in ("idle", "running", "uploading"):
                 if m.ready_at is None:
                     m.ready_at = now
+                    if gap > 0:
+                        # First seen ready after the loop was away: it came up at an unknown
+                        # moment in the gap. Its boot lasted at least to the last read that
+                        # showed it booting -- a censored lower bound, never a finished boot
+                        # (final review: the gap inflated the median boot).
+                        m.boot_at_least_s = (max(0.0, _secs(read_before, m.rented_at))
+                                             if read_before is not None else 0.0)
                 m.phase = (
                     MachinePhase.running if busy or (s.phase != "idle" and not dropped)
                     else MachinePhase.idle
@@ -1223,6 +1244,12 @@ def _upgrade(
     ref, by_fleet = _value_ref(plan, cands)
     ceiling = CAP_VALUE_MULT * ref
     over: list[_Cand] = []  # candidates the swap would be made to but for the ceiling
+
+    def skips() -> list[Skip]:
+        ceiling_skip = _ceiling_skip(
+            "upgrade", over, ref, by_fleet, f"the upgrade of {slow.key} to") if over else None
+        return [x for x in (guard, ceiling_skip) if x is not None]
+
     for c in _speed_order(cands):
         o = c.offer
         task_s = task_cycles / c.cps
@@ -1262,14 +1289,8 @@ def _upgrade(
                 cap_value_ref_upc=ref, cap_value_mult=CAP_VALUE_MULT,
             )},
         )
-        skips = [x for x in (guard, _ceiling_skip(
-            "upgrade", over, ref, by_fleet, f"the upgrade of {slow.key} to") if over else None)
-            if x is not None]
-        return release, out_plan, skips
-    skips = [x for x in (guard, _ceiling_skip(
-        "upgrade", over, ref, by_fleet, f"the upgrade of {slow.key} to") if over else None)
-        if x is not None]
-    return None, plan, skips
+        return release, out_plan, skips()
+    return None, plan, skips()
 
 
 def _headroom_regime(spec: FleetSpec, plan: _Plan) -> str:
@@ -1781,7 +1802,9 @@ def _hand_out(
     measured). Then the pending tasks are handed out in spec order by simulation: each goes to
     the machine predicted to end it first -- an idle one from now, a ``working`` one (busy,
     ready, rated) from its attempt's predicted end -- never to one it failed or was lost on if
-    another can take it (a busy machine past its predicted end is never one: its end is
+    another that lives to end it can take it (a task no such machine lives to end is weighed
+    again against every machine once the others are placed, so a machine takes a task it has
+    not failed first; a busy machine past its predicted end is never one: its end is
     unknown, and nor is one whose paid life -- ``life_s``: to its deadline less the destroy
     lead, this tick's extend included -- ends before it would end the task, unless the extend
     that would cover it, at its price, fits the projection's *headroom*: ``budget x (1 -
@@ -1876,52 +1899,65 @@ def _hand_out(
     def extend_usd(s: _Slot, end: float) -> float:
         return max(0.0, short_s(s, end)) * s.m.dph / 3600.0
 
-    # the simulation: each pending task to the machine predicted to end it first
+    # the simulation: each pending task to the machine predicted to end it first. Never to a
+    # machine the task failed or was lost on while another that lives to end it can take it:
+    # the preference is applied *after* the life filter. A task no untried machine lives to end
+    # is weighed again, against every machine, once the others are placed -- so a machine first
+    # takes a task it has not failed, as in fixed mode (final review I-A: applied before the
+    # life filter, such a task was neither handed out nor held, and the only machine able to
+    # run it was released as if nothing were pending).
     held: list[_Held] = []
-    for tid in list(queue):
-        c = cycles.get(tid, 0.0)
-        cands = ([s for s in slots.values() if tid not in tried.get(s.m.key, set())]
-                 or list(slots.values()))
-        if not cands:
-            continue  # no machine with a rate: it waits for one (and counts for rents)
+    passed: list[str] = []  # tasks no untried machine lives to end, weighed again below
+    for retry in (False, True):
+        for tid in list(passed) if retry else list(queue):
+            c = cycles.get(tid, 0.0)
+            pool = list(slots.values())
+            if not retry:
+                pool = [s for s in pool if tid not in tried.get(s.m.key, set())] or pool
+            if not pool:
+                continue  # no machine with a rate: it waits for one (and counts for rents)
 
-        def fin(s: _Slot, c: float = c) -> float:
-            return s.free_s + c / s.cps
+            def fin(s: _Slot, c: float = c) -> float:
+                return s.free_s + c / s.cps
 
-        free = [s for s in cands if s.idle and s.taken is None]
-        # A busy machine (or one taken this tick) whose paid life ends first is not waited for,
-        # unless the headroom pays for the extend that covers it -- and it lives long enough for
-        # that extend to land: money a release frees reaches it two ticks later at the soonest
-        # (the release, then its destroy confirmed), so its paid life must outlast two ticks.
-        lives = [
-            s for s in cands
-            if s in free or short_s(s, fin(s)) <= 0.0 or (
-                headroom is not None and extend_usd(s, fin(s)) <= headroom - reserved
-                and life_s.get(s.m.key, math.inf) > 2.0 * spec.tick_s)
-        ]
-        if not lives:
-            continue  # it waits for a machine that lives to end it (and counts for rents)
-        best = min(lives, key=lambda s: (fin(s), s.m.key))
-        take = min(free, key=lambda s: (fin(s), s.m.key)) if free else None
-        note = ""
-        if take is not None and best is not take:
-            margin = _hold_margin_s(spec, c / take.cps)
-            if fin(best) <= fin(take) - margin:
-                take = None
+            # An idle machine takes the task now. A busy machine (or one taken this tick) whose
+            # paid life ends first is not waited for, unless the headroom pays for the extend
+            # that covers it -- and it lives long enough for that extend to land: money a
+            # release frees reaches it two ticks later at the soonest (the release, then its
+            # destroy confirmed), so its paid life must outlast two ticks.
+            lives = [
+                s for s in pool
+                if (s.idle and s.taken is None) or short_s(s, fin(s)) <= 0.0 or (
+                    headroom is not None and extend_usd(s, fin(s)) <= headroom - reserved
+                    and life_s.get(s.m.key, math.inf) > 2.0 * spec.tick_s)
+            ]
+            if not lives:
+                if not retry:
+                    passed.append(tid)
+                continue  # it waits for a machine that lives to end it (and counts for rents)
+            free = [s for s in lives if s.idle and s.taken is None]
+            best = min(lives, key=lambda s: (fin(s), s.m.key))
+            take = min(free, key=lambda s: (fin(s), s.m.key)) if free else None
+            note = ""
+            if take is not None and best is not take:
+                margin = _hold_margin_s(spec, c / take.cps)
+                if fin(best) <= fin(take) - margin:
+                    take = None
+                else:
+                    note = (f"; {best.m.key} would end it at +{fin(best):.0f}s against its "
+                            f"+{fin(take):.0f}s, sooner by less than the {margin:.0f}s hold "
+                            "margin")
+            if take is not None:
+                end = fin(take)
+                take.taken, take.free_s = tid, end
+                plain(take.m, tid, note)
             else:
-                note = (f"; {best.m.key} would end it at +{fin(best):.0f}s against its "
-                        f"+{fin(take):.0f}s, sooner by less than the {margin:.0f}s hold margin")
-        if take is not None:
-            end = fin(take)
-            take.taken, take.free_s = tid, end
-            plain(take.m, tid, note)
-        else:
-            need = extend_usd(best, fin(best))
-            if need > 0.0:
-                reserved += need
-                ext_s[best.m.key] = ext_s.get(best.m.key, 0.0) + short_s(best, fin(best))
-            held.append(_Held(tid, best.m.key, fin(best), need))
-            best.free_s = fin(best)
+                need = extend_usd(best, fin(best))
+                if need > 0.0:
+                    reserved += need
+                    ext_s[best.m.key] = ext_s.get(best.m.key, 0.0) + short_s(best, fin(best))
+                held.append(_Held(tid, best.m.key, fin(best), need))
+                best.free_s = fin(best)
 
     left = sorted((s for s in slots.values() if s.idle and s.taken is None),
                   key=lambda s: (-s.cps, s.m.key))
@@ -1950,13 +1986,19 @@ def _hand_out(
             )
             more = f" and {len(held) - 5} more" if len(held) > 5 else ""
             counted = sum(x.extend_usd for x in held)
+            if h.tid in tried.get(s.m.key, set()):
+                # every held task failed or was lost on it, and the machine each waits for
+                # lives to end it: never back to it while another can take it
+                lead = "every pending task is held for another machine"
+                why = (f"{h.tid} failed or was lost on {s.m.key}, and {h.target} lives to end "
+                       f"it (at +{h.end_s:.0f}s; {s.m.key} would at +{own:.0f}s)")
+            else:
+                lead = ("every pending task is held for a machine predicted to end it sooner "
+                        "by more than the hold margin")
+                why = f"{s.m.key} would end {h.tid} at +{own:.0f}s (margin {margin:.0f}s)"
             releases.append(Release(
                 s.m.key,
-                reason=(
-                    f"{s.m.key} is idle, and every pending task is held for a machine predicted "
-                    f"to end it sooner by more than the hold margin: {names}{more}; {s.m.key} "
-                    f"would end {h.tid} at +{own:.0f}s (margin {margin:.0f}s): released"
-                ),
+                reason=f"{s.m.key} is idle, and {lead}: {names}{more}; {why}: released",
                 numbers=_finite(held_tasks=float(len(held)), held_end_s=h.end_s,
                                 own_end_s=own, hold_margin_s=margin,
                                 held_extend_usd=counted or None,
@@ -2080,7 +2122,11 @@ def _hand_out(
                 numbers=waits.get(s.m.key, {}),
             ))
     else:
-        for s in left:  # (as built, a task left pending without a hold has no rated machine)
+        # Unreachable while an idle rated machine is left: a task is passed over (neither
+        # handed out nor held) only when no machine lives to end it, and an idle one always
+        # does -- so ``left`` is empty here (final review I-A: before the life filter came
+        # first, an idle machine a task had failed on was released here with that task pending).
+        for s in left:
             releases.append(Release(s.m.key, reason=f"{s.m.key} is idle and no task is pending"))
 
     return assigns, releases, queue, held
@@ -2133,11 +2179,16 @@ def decide(
     *,
     in_task_rates: Mapping[str, float] | None = None,
 ) -> list[Action]:
-    """This tick's actions, in a fixed order: StopAll, destroys, releases, extends, assigns, rents
-    (machines by key -- extends with a machine running a backup after the rest -- offers by
-    price then id), and optimise mode's ``Skip`` lines, if any: the per-model price guard's,
-    then the value ceiling's (Task 14). ``offers=None`` means Vast is unreadable: nothing
-    is rented, but nothing that ends a machine is held back.
+    """This tick's actions, in a fixed order: StopAll, destroys, releases, extends, assigns, rents,
+    and optimise mode's ``Skip`` lines, if any: the per-model price guard's, then the value
+    ceiling's (Task 14). Destroys, releases and extends go by machine key (extends with a
+    machine running a backup after the rest). In fixed mode assigns go by machine key and rents
+    by offer price, then id. In optimise mode assigns come in hand-out order -- machines with
+    no rate first, then the pending tasks in spec order (a task no untried machine lives to
+    end after the rest), then backups -- and rents in the order their paths chose them: the
+    opening spread and warm start, the rents ranked by the binding constraint, exploration,
+    the empty-fleet rent. ``offers=None`` means Vast is unreadable: nothing is rented, but
+    nothing that ends a machine is held back.
 
     ``in_task_rates`` (optimise mode only): machine key -> the in-task rate its latest status
     carried (``MachineStatus.rate_cps``), the provisional rate before its first verified task;
@@ -2480,7 +2531,7 @@ def apply_action(
     *,
     instance_id: int | None = None,
     rent_unknown: bool = False,
-    offer_refused: bool = True,
+    offer_refused: bool | None = None,
     destroy_outcome: Literal["confirmed", "failed", "unknown"] | None = None,
 ) -> FleetState:
     """Record that the loop carried out ``action`` at ``now``.
@@ -2494,7 +2545,9 @@ def apply_action(
     recorded, and -- when ``offer_refused`` (Vast refused the offer itself: the loop passes
     :attr:`lab.fleet.vast.RentResult.offer_refused`, an HTTP 4xx other than 429) -- the offer
     joins ``refused_offer_ids``, never chosen again in this run. A rate limit, or a refusal
-    with no status, leaves it eligible (fail open: one more try at worst).
+    with no status, leaves it eligible (fail open: one more try at worst). ``offer_refused``
+    has no default: such a Rent without it raises ``ValueError``, so a caller that forgets it
+    can neither strike an offer by accident nor fail open by accident (final review).
     ``Destroy``: ``destroy_outcome`` is the API's verdict (missing reads as
     ``unknown``); the machine is *not* ended by it, only by later listings without it.
     """
@@ -2507,6 +2560,10 @@ def apply_action(
         index = state.next_machine_index
         st = state.model_copy(update={"next_machine_index": index + 1})
         if instance_id is None and not rent_unknown:
+            if offer_refused is None:
+                raise ValueError(
+                    "a Rent that created nothing needs offer_refused: did Vast refuse the offer "
+                    "itself (RentResult.offer_refused)?")
             if not offer_refused:
                 return st
             refused = sorted({*st.refused_offer_ids, action.offer.offer_id})

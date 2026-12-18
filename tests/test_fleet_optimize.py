@@ -312,7 +312,7 @@ def test_spread_rent_is_recorded_as_exploration_spend() -> None:
     st2 = apply_action(sp, initial_state(sp), r, T0, rent_unknown=True)
     assert st2.machines["m01"].explore_usd == pytest.approx(r.slice_usd)
     # refused by Vast: nothing was created, nothing was spent exploring
-    assert apply_action(sp, initial_state(sp), r, T0).machines == {}
+    assert apply_action(sp, initial_state(sp), r, T0, offer_refused=True).machines == {}
 
 
 def test_exploration_capped_by_explore_frac() -> None:
@@ -868,10 +868,14 @@ def _seen(st: FleetState, sp: FleetSpec, at: datetime,
 
 
 def _res(tid: str, n: int, key: str, at: datetime, *, exit_code: int = 0,
-         self_check: str = "none", cycles: float = 1e9) -> ResultRecord:
+         self_check: str = "none", cycles: float = 1e9,
+         start: datetime | None = None) -> ResultRecord:
+    """A result ended at ``at`` and started at ``start`` (default: 10 s before). The loop times
+    an attempt by the box's own duration from its own start (``ended_at - started_at``), so a
+    test that checks when an attempt ended passes the attempt's real start."""
     return ResultRecord(task_id=tid, attempt=n, machine_key=key, exit_code=exit_code,
-                        cycles=cycles, started_at=at - timedelta(seconds=10), ended_at=at,
-                        files={}, self_check=self_check)  # type: ignore[arg-type]
+                        cycles=cycles, started_at=start or at - timedelta(seconds=10),
+                        ended_at=at, files={}, self_check=self_check)  # type: ignore[arg-type]
 
 
 def test_tail_holds_last_task_for_much_faster_busy_machine() -> None:
@@ -1110,6 +1114,65 @@ def test_hold_needs_the_projection_headroom_for_its_targets_extend() -> None:
             assert [(a.machine_key, a.task_id) for a in _of(acts, Assign)] == [("m02", "t3")]
 
 
+def _tried_world(reserve_frac: float) -> tuple[FleetSpec, FleetState, datetime]:
+    """Final review I-A: t2 failed once on m01, which is idle with 7,340 s of paid life; the
+    only other rated machine, m02, is busy (t3, 100 s in) with 140 s of paid life past its
+    destroy lead. Budget $1.80, all of it committed."""
+    sp = _ospec(n_tasks=4, budget_usd=1.8, reserve_frac=reserve_frac)
+    st = initial_state(sp)
+    tasks = dict(st.tasks)
+    tasks["t0"] = TaskRecord(task_id="t0", state=TaskState.verified, attempts=[Attempt(
+        n=1, machine_key="m01", started_at=_at(300), ended_at=_at(1300), outcome="ok",
+        cycles=1e10)])
+    tasks["t1"] = TaskRecord(task_id="t1", state=TaskState.verified, attempts=[Attempt(
+        n=1, machine_key="m02", started_at=_at(300), ended_at=_at(1300), outcome="ok",
+        cycles=1e10)])
+    tasks["t2"] = TaskRecord(task_id="t2", state=TaskState.pending, attempts=[Attempt(
+        n=1, machine_key="m01", started_at=_at(1300), ended_at=_at(1400), outcome="failed",
+        exit_code=1)])
+    tasks["t3"] = TaskRecord(task_id="t3", state=TaskState.assigned, attempts=[Attempt(
+        n=1, machine_key="m02", started_at=_at(6300), outcome="running")])
+    ms = {
+        k: MachineRecord(
+            key=k, instance_id=5000 + i, offer_id=100 + i, vast_machine_id=9000 + i,
+            gpu_name="RTX 4090", offer_dph=0.3, rented_at=T0, ready_at=_at(300),
+            slice_usd=slice_usd, deadline_at=_at(6600),
+            phase=MachinePhase.running if busy else MachinePhase.idle)
+        for i, (k, busy, slice_usd) in enumerate([("m01", False, 1.2), ("m02", True, 0.6)])
+    }
+    st = st.model_copy(update={"machines": ms, "tasks": tasks, "next_machine_index": 3})
+    now = _at(6400)
+    st = apply_observation(st, Observation(
+        statuses={"m01": _status("m01", "idle", now), "m02": _status("m02", "running", now,
+                                                                     "t3", 1)},
+        results={}, verified={}, instances_alive={5000, 5001},
+        billed_dph={"m01": 0.3, "m02": 0.3}), sp, now)
+    return sp, st, now
+
+
+def test_hand_out_never_releases_the_only_machine_that_lives_to_take_a_task() -> None:
+    """Final review I-A. The hand-out left out the machines a task failed or was lost on
+    *before* asking which machines live long enough to take it. With m01 left out (t2 failed
+    there) and m02's paid life too short for t2 and its extend over the headroom (a 50%
+    reserve puts the projection over its limit), t2 was neither handed out nor held -- and the
+    last ``else`` released m01 "as idle and no task is pending", with t2 pending and m01 the
+    one machine with life to run it. The preference for an untried machine is applied after
+    the life filter now: m01 retries t2. With headroom for m02's extend (no reserve), the
+    preference holds as before: t2 is held for m02 and m01 is released, saying that t2 failed
+    on it."""
+    sp, st, now = _tried_world(reserve_frac=0.5)
+    acts = decide(sp, st, [], now)
+    assert not _of(acts, Release), acts
+    assert [(a.machine_key, a.task_id, a.attempt) for a in _of(acts, Assign)] == [
+        ("m01", "t2", 2)]
+    sp, st, now = _tried_world(reserve_frac=0.0)
+    acts = decide(sp, st, [], now)
+    assert not _of(acts, Assign), acts
+    (r,) = _of(acts, Release)
+    assert r.machine_key == "m01" and "t2 for m02" in r.reason, r.reason
+    assert "t2 failed or was lost on m01" in r.reason, r.reason
+
+
 def _near_death(remaining_s: float) -> tuple[FleetSpec, FleetState, datetime]:
     """Review probe ``neardeath``: t2 runs on the 4090 m01 (40 s to go), t3 is pending, the
     3060 m02 is idle and paid 2 h more than the plan needs; the budget is all committed, so
@@ -1253,7 +1316,8 @@ def _step_world(sp: FleetSpec, st: FleetState, now: datetime, cps: dict[str, flo
             if k in gone:
                 del job[k]
             elif end <= t:
-                results[(tid, n)] = _res(tid, n, k, end, cycles=cycles[tid])
+                start = next(x.started_at for x in st.tasks[tid].attempts if x.n == n)
+                results[(tid, n)] = _res(tid, n, k, end, cycles=cycles[tid], start=start)
                 del job[k]
         gone |= {k for k, m in st.machines.items() if m.ended_at is None and m.deadline_at <= t}
         st = apply_observation(st, Observation(
@@ -1372,6 +1436,7 @@ def test_first_ok_supersedes_other_attempt_no_strike_no_failure() -> None:
     whatever its worker still reports -- a later status naming the superseded attempt does
     not revive it, nor make the machine busy, silent or struck."""
     sp, st, now = _backup_world()
+    s1 = st.tasks["t2"].attempts[0].started_at  # the box's own start of attempt 1
     # m01 failed one task before (not elsewhere): one more failure or loss would release it
     st = st.model_copy(update={"tasks": {**st.tasks, "t9": TaskRecord(
         task_id="t9", state=TaskState.pending, attempts=[Attempt(
@@ -1387,7 +1452,7 @@ def test_first_ok_supersedes_other_attempt_no_strike_no_failure() -> None:
     t1 = now + timedelta(seconds=260)
     st = _seen(st, sp, t1, {"m01": _status("m01", "running", t1, "t2", 1, seq=3),
                             "m02": _status("m02", "idle", t1, seq=3)},
-               {("t2", 2): _res("t2", 2, "m02", t1)}, {("t2", 2): True})
+               {("t2", 2): _res("t2", 2, "m02", t1, start=now)}, {("t2", 2): True})
     t2 = st.tasks["t2"]
     assert t2.state is TaskState.verified
     assert [(x.n, x.outcome) for x in t2.attempts] == [(1, "superseded"), (2, "ok")]
@@ -1403,7 +1468,7 @@ def test_first_ok_supersedes_other_attempt_no_strike_no_failure() -> None:
     t3 = t1 + timedelta(seconds=30)
     st2 = _seen(st, sp, t3, {"m01": _status("m01", "running", t3, "t2", 1, seq=4),
                              "m02": _status("m02", "idle", t3, seq=4)},
-                {("t2", 1): _res("t2", 1, "m01", t3)}, {("t2", 1): True})
+                {("t2", 1): _res("t2", 1, "m01", t3, start=s1)}, {("t2", 1): True})
     assert [x.outcome for x in st2.tasks["t2"].attempts] == ["superseded", "ok"]
     assert st2.machines["m01"].phase is MachinePhase.idle
     assert st2.machines["m01"].heard_at == t3 and st2.machines["m01"].cycles_verified == before
@@ -1411,14 +1476,15 @@ def test_first_ok_supersedes_other_attempt_no_strike_no_failure() -> None:
     st3 = _seen(apply_action(sp, _backup_world()[1], a, now), sp, t1,
                 {"m01": _status("m01", "idle", t1, seq=3),
                  "m02": _status("m02", "running", t1, "t2", 2, seq=3)},
-                {("t2", 1): _res("t2", 1, "m01", t1)}, {("t2", 1): True})
+                {("t2", 1): _res("t2", 1, "m01", t1, start=s1)}, {("t2", 1): True})
     assert [(x.n, x.outcome) for x in st3.tasks["t2"].attempts] == [(1, "ok"), (2, "superseded")]
     assert st3.machines["m02"].phase is MachinePhase.idle
     # both verified in one observation: one is the task's, the other superseded
     st4 = _seen(apply_action(sp, _backup_world()[1], a, now), sp, t1,
                 {"m01": _status("m01", "idle", t1, seq=3),
                  "m02": _status("m02", "idle", t1, seq=3)},
-                {("t2", 1): _res("t2", 1, "m01", t1), ("t2", 2): _res("t2", 2, "m02", t1)},
+                {("t2", 1): _res("t2", 1, "m01", t1, start=s1),
+                 ("t2", 2): _res("t2", 2, "m02", t1, start=now)},
                 {("t2", 1): True, ("t2", 2): True})
     assert sorted(x.outcome or "" for x in st4.tasks["t2"].attempts) == ["ok", "superseded"]
     assert st4.verified_cycles() == pytest.approx(3e9)
@@ -1428,12 +1494,12 @@ def test_first_ok_supersedes_other_attempt_no_strike_no_failure() -> None:
     st5 = _seen(apply_action(sp, _backup_world()[1], a, now), sp, up,
                 {"m01": _status("m01", "idle", up, seq=3),
                  "m02": _status("m02", "running", up, "t2", 2, seq=3)},
-                {("t2", 1): _res("t2", 1, "m01", up)}, {})
+                {("t2", 1): _res("t2", 1, "m01", up, start=s1)}, {})
     assert [(x.outcome, x.ended_at) for x in st5.tasks["t2"].attempts] == [
         ("running", up), ("running", None)]
     st5 = _seen(st5, sp, t1, {"m01": _status("m01", "idle", t1, seq=4),
                               "m02": _status("m02", "idle", t1, seq=4)},
-                {("t2", 2): _res("t2", 2, "m02", t1)}, {("t2", 2): True})
+                {("t2", 2): _res("t2", 2, "m02", t1, start=now)}, {("t2", 2): True})
     assert [(x.outcome, x.ended_at) for x in st5.tasks["t2"].attempts] == [
         ("superseded", t1), ("ok", t1)]
 
@@ -1910,7 +1976,9 @@ def test_backup_on_hand_off_tick_follows_same_rule() -> None:
         last = state.observed_at
         out = apply_observation(state, Observation(
             statuses={key: _status(key, "idle", at, seq=7)},
-            results={(tid, 1): _res(tid, 1, key, at)}, verified={(tid, 1): True},
+            results={(tid, 1): _res(tid, 1, key, at,
+                                    start=state.tasks[tid].attempts[0].started_at)},
+            verified={(tid, 1): True},
             instances_alive=None), sp, at)
         return out.model_copy(update={"observed_at": last})
 
@@ -2092,7 +2160,9 @@ class _Box:
     told_deadline: float
     gone_at: float | None = None
     release_at: float | None = None
-    job: tuple[str, int, float] | None = None  # task, attempt, done at
+    # task, attempt, done at, started at (its assignment: the box's clock agrees with the
+    # loop's here, and the loop times an attempt by the box's own duration from its own start)
+    job: tuple[str, int, float, float] | None = None
     seq: int = 0
 
 
@@ -2160,11 +2230,11 @@ def _run_market(mk: _Market, mode: FleetMode, machines: int = 6,
                 if ends and min(ends) <= t:
                     b.gone_at = min(ends)
             if b.job is not None:
-                task, n, done = b.job
+                task, n, done, start = b.job
                 if done <= (b.gone_at if b.gone_at is not None else t):
                     results[(task, n)] = ResultRecord(
                         task_id=task, attempt=n, machine_key=b.key, exit_code=0,
-                        cycles=mk.cycles, started_at=_at(done - 1), ended_at=_at(done), files={},
+                        cycles=mk.cycles, started_at=_at(start), ended_at=_at(done), files={},
                         self_check="none")
                     b.job = None
                 elif b.gone_at is not None:
@@ -2219,7 +2289,7 @@ def _run_market(mk: _Market, mode: FleetMode, machines: int = 6,
                 took = mk.cycles / b.host.cps
                 if noise is not None:  # this task on this host takes a little more or less
                     took *= _task_noise(*noise, a.task_id, a.attempt, b.key)
-                b.job = (a.task_id, a.attempt, t + 20 + took)
+                b.job = (a.task_id, a.attempt, t + 20 + took, t)
                 first_assign.setdefault(a.task_id, t)
                 handed.add(b.key)
                 backups += bool(getattr(a, "backup", False))
