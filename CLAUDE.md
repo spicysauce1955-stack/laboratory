@@ -262,7 +262,9 @@ agent-usable **MCP** interface + a CLI, live observability, and cost-bounded aut
   loop's `teardown_detail.via` is `fleet loop teardown`; **never** reuse the backend's dead-loop
   markers (`fleet loop died`, `via` `fleet destroy round …`/`none`), which `scripts/fleet_eval.py`
   reads as "measured nothing". A loop that *refuses* to start (nothing rented) does lead with the
-  backend's `fleet loop never started` prefix (R27), and is read as VOID too. **Every log line
+  backend's `fleet loop never started` prefix (R27), and is read as VOID too, as is a loop
+  that ends unable to name what it may have rented (`LOOP_UNNAMED_VIA`, mirrored in
+  `fleet_eval`). **Every log line
   and error text is redacted** (`_log`/`_err`). vastai-sdk sends `api_key` in the query string,
   and requests quotes the URL without its scheme, so a URL-query scrub alone leaked the key into
   `fleet_loop.log`. Results are checked in threads that live across ticks: one download each,
