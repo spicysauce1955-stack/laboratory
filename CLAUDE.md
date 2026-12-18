@@ -251,10 +251,12 @@ agent-usable **MCP** interface + a CLI, live observability, and cost-bounded aut
   tick; a *hand-off tick* between two (R38: a result landed) writes only the assignments of the
   machines it assigned, extended or released, never calls Vast, never starts (or keeps reading)
   once a scheduled tick is due, and is no observation for loop-gap credit. A tick's R2 calls
-  (status/result reads, assignment writes, mirrors, poll reads) go **8 at once**
-  (`R2_IO_WORKERS`, passed by `main`; `io_workers=1` is the tests' serial default, since the
-  simulation advances one shared clock inside each call): one after another, at the ~0.4 s
-  read / ~1.5 s PUT measured live, a tick took ~21 s of 30 s at 8 machines. Its time is
+  (status/result reads, the scheduled tick's heartbeat rewrite of every assignment, mirrors,
+  poll reads) go **8 at once** (`R2_IO_WORKERS`, passed by `main`; `io_workers=1` is the tests'
+  serial default, since the simulation advances one shared clock inside each call): one after
+  another, at the ~0.4 s read / ~1.5 s PUT measured live, a tick took ~21 s of 30 s at 8
+  machines. An **Assign's** own write stays one at a time, because it is applied only after it
+  is written (an Assign the worker cannot see is never applied), and so do a hand-off tick's. Its time is
   wall-at-start + `CLOCK_BOOTTIME` elapsed, so a wall-clock jump moves no deadline. Ends:
   `succeeded` iff every task verified, else `failed` (`budget exhausted: k/n tasks verified (…)`)
   or `cancelled` (`fleet_stop`). `teardown_status` is written **in the same update**

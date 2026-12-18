@@ -169,7 +169,10 @@ a write needs a definite outcome. It can then hold the scheduled tick for up to 
 3 x (10 + 30) s = 120 s, once: after a failed write, a hand-off tick writes nothing more.
 
 **A tick's R2 calls go several at once** (8, `R2_IO_WORKERS`): the status and result reads,
-the assignment writes, the state and decision-log mirrors, and the poll's result reads. What they
+the scheduled tick's heartbeat rewrite of every machine's assignment, the state and
+decision-log mirrors, and the poll's result reads. An assignment that hands out a task is still
+written on its own, before it is applied: an Assign whose write failed is never applied, so
+the state never holds a task its worker was not told. What they
 return is folded in on the loop's own thread in the same order as before, so a run decides
 exactly as it would with one call after another. This matters because the first live optimise
 run (Task 9) measured R2 from the laptop at about 0.3-0.5 s a read and 1.5 s an assignment PUT:
@@ -269,7 +272,10 @@ cap).
   (`lab.experiment.log_metric` writes one). A line without one is dated by the worker's read,
   every 15 s, and only the latest line of a read is the value at that moment. So the first
   point is the latest line of the first read: dating the earliest line at the read made a
-  task's first readings up to 1.6x high in Task 9.
+  task's first readings up to 1.6x high in Task 9. When the log interval does not divide those
+  15 s, the latest line can be older than its read by up to one log interval, so an undated rate
+  can be off by up to about ±(log interval / time since the first read); lines with `wall_time`
+  avoid this.
 - **A GPU model's rate** is the median over this run's machines of that model, ended machines
   included. Measured machines count; provisional ones count only while none is measured.
 - **An offer's prediction** is its own hourly price divided by its model's rate. A model no

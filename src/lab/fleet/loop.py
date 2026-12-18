@@ -31,7 +31,8 @@ mirror writes of the persist run up to :data:`R2_IO_WORKERS` at once (:meth:`Fle
 as do the result poll's reads below. One after another they were most of a tick (measured live
 at ~0.3-0.5 s a read and ~1.5 s a write: ~21 s of a 30 s tick at 8 machines). Everything they
 return is folded in on the loop's own thread, in the order it always was; a hand-off tick's few
-status reads and writes stay one after another, since each stops at the first failure.
+status reads and writes stay one after another, since each stops at the first failure, and so
+does an Assign's own write in step 3, which is applied only once it is written.
 
 **Hand-off ticks (ruling R38).** Between scheduled ticks the loop reads, every
 :data:`RESULT_POLL_S`, the result JSON of each attempt in flight -- R2 only. When one has
@@ -41,8 +42,10 @@ measured 9-33 s, mean 21 s, between a result and the next assignment). A hand-of
 Vast call: it folds in what it read as a tick whose listing could not be read, so the decision
 core ends no machine on absence and still enforces deadlines, and it decides with the offers
 the last scheduled tick holds (so an idle slowest machine can still be released for an
-upgrade); it carries out only assignments, extends and releases, and leaves every Rent, Destroy
-and StopAll to the next scheduled tick, which decides afresh from the listing. At most one runs per
+upgrade) -- only while that tick's listing was readable and the cache at most
+``OFFER_REFRESH_S + tick_s`` old, else with none, as that tick did; it carries out only
+assignments, extends and releases, and leaves every Rent, Destroy and StopAll to the next
+scheduled tick, which decides afresh from the listing. At most one runs per
 :data:`RESULT_POLL_S`; the poll stops reading and none starts once a scheduled tick is due or
 after a failed poll read, and one that is running reads statuses and waits for checks only
 until then. The poll and a hand-off tick's status reads go through a client with short limits
@@ -211,7 +214,8 @@ POLL_R2_CONNECT_TIMEOUT_S = 3
 POLL_R2_READ_TIMEOUT_S = 5
 POLL_R2_ATTEMPTS = 1
 #: R2 calls a tick makes at once: the scheduled tick's status and result reads and its
-#: assignment writes, the result poll's reads, and a persist's two mirror writes. One after
+#: heartbeat rewrite of every assignment (an Assign's own write stays one at a time: it is
+#: applied only once written), the result poll's reads, and a persist's two mirror writes. One after
 #: another, they were most of a tick: measured live (Task 9, 8 machines) at ~0.3-0.5 s a read
 #: and ~1.5 s an assignment PUT from the laptop, a scheduled tick took ~21 s of its 30 s (~30 s
 #: with an offer search), which left hand-off ticks a few seconds of each interval, and would
@@ -319,12 +323,20 @@ def _safe_dir(task_id: str) -> str:
     return f"{cleaned if cleaned not in ('', '.', '..') else '_'}~{digest}"
 
 
+_LOG_LOCK = threading.Lock()
+
+
 def _log(msg: str) -> None:
     """One stderr line (the loop's log file, which ``lab logs`` can print), redacted: tracebacks
-    and exception texts carry whatever the failing call put in them. Never raises."""
+    and exception texts carry whatever the failing call put in them. Never raises. The line and
+    its newline go out in one write, under a lock: the tick's R2 pool threads log too, and
+    ``print`` writes the text and the newline separately, so two lines could interleave."""
     try:
         stamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-        print(f"{stamp} lab-fleet-loop: {scrub(redact(msg))}", file=sys.stderr, flush=True)
+        line = f"{stamp} lab-fleet-loop: {scrub(redact(msg))}\n"
+        with _LOG_LOCK:
+            sys.stderr.write(line)
+            sys.stderr.flush()
     except Exception:  # noqa: BLE001
         pass
 
@@ -502,6 +514,9 @@ class FleetLoop:
         self._offers: list[Offer] | None = None
         self._offers_at: float | None = None
         self._offers_empty_noted = False
+        # was the last scheduled tick's listing readable? A hand-off tick decides on the offer
+        # cache only then (:meth:`_handoff_offers`)
+        self._listing_readable = False
         # machines whose listed row had no usable dph_total, logged once each (R39: their money
         # stays at the offer x 1.10 while no row prices them)
         self._unpriced_logged: set[str] = set()
@@ -828,6 +843,7 @@ class FleetLoop:
         # refresh that failed) reads as Vast unreadable: nothing is rented until the next tick.
         offers = None
         readable = rows is not None and self.state.stopped_reason is None
+        self._listing_readable = readable
         searched = False
         if readable and not any(m.ended_at is None for m in self.state.machines.values()):
             offers, searched = self._current_offers(now), True
@@ -1165,7 +1181,10 @@ class FleetLoop:
         call), so in optimise mode the machine that just went idle can still be released for an
         upgrade (R30): it is the slowest machine's idle moment, and a hand-off that handed it its
         next task without weighing one would spend that moment for good -- nearly every result
-        is caught here, so the swap would almost never be made (Task 9, live). Of the actions,
+        is caught here, so the swap would almost never be made (Task 9, live). It does so only
+        when that tick's listing was readable and the cache is fresh
+        (:meth:`_handoff_offers`); else it decides with ``offers=None``, as the scheduled tick
+        did. Of the actions,
         only those that need no Vast call are carried out -- assignments, extends and releases,
         each written to its machine at once; a Rent, a Destroy or a StopAll is left to the next
         scheduled tick,
@@ -1221,8 +1240,7 @@ class FleetLoop:
             self._note_rates(statuses)
             self._keep_verified()
             if self._local_stop is None and not store_failing:
-                offers = list(self._offers) if self._offers is not None else None
-                actions = decide(self.dspec, self.state, offers, now,
+                actions = decide(self.dspec, self.state, self._handoff_offers(), now,
                                  in_task_rates=self._in_task_rates())
                 if not any(isinstance(a, StopAll) for a in actions):
                     told: set[str] = set()
@@ -1418,6 +1436,20 @@ class FleetLoop:
             shutil.rmtree(old, ignore_errors=True)
 
     # -- offers --------------------------------------------------------------------------------
+    def _handoff_offers(self) -> list[Offer] | None:
+        """The offers a hand-off tick decides with: the cache, only when the last scheduled
+        tick's listing was readable (that tick decided on the cache too) and the cache is at
+        most ``OFFER_REFRESH_S + tick_s`` old -- the oldest a healthy loop lets it get between
+        two scheduled ticks. Else ``None``, as that scheduled tick had. During a listing outage
+        the cache is no longer refreshed, and an upgrade released on it would free a slot no
+        tick can rent into (review, fix round 1: a working machine was released on a 105 s
+        old cache, and the cache was reused until it was 855 s old)."""
+        if not self._listing_readable or self._offers is None or self._offers_at is None:
+            return None
+        if self.clock() - self._offers_at > OFFER_REFRESH_S + self.dspec.tick_s:
+            return None
+        return list(self._offers)
+
     def _current_offers(self, now: datetime) -> list[Offer] | None:
         """The cached offers, refreshed at most every :data:`OFFER_REFRESH_S` while there is
         pending work; ``None`` when a refresh failed (nothing is rented then)."""
@@ -1783,7 +1815,10 @@ class FleetLoop:
         """State and decisions to disk and R2, and the manifest's ``fleet`` figures. A failed
         R2 write is reported and retried next tick (the whole local file is sent each time).
         ``mirror=False`` (a hand-off tick): the R2 copies wait for the next scheduled tick.
-        The two R2 copies are written at once (:meth:`_gather`)."""
+        The two R2 copies are written at once (:meth:`_gather`). The decisions file is read
+        back inside the guarded write: a local read that fails is reported and retried like a
+        failed upload, never a failed tick -- and never, inside :meth:`_finalize`, the end of
+        its teardown rounds (review, fix round 1)."""
         self._save_state_local()
         path = self.job_dir / DECISIONS_FILE
         if self._decisions:
@@ -1797,9 +1832,8 @@ class FleetLoop:
             writes: list[tuple[str, Callable[[], None]]] = [
                 ("state", lambda: self.fs.write_state(state))]
             if self._decisions_dirty:
-                text = path.read_text()
-                writes.append(("decisions",
-                               lambda: self.fs.r2.put_text(self.fs.decisions_key(), text)))
+                writes.append(("decisions", lambda: self.fs.r2.put_text(
+                    self.fs.decisions_key(), path.read_text())))
 
             def write(item: tuple[str, Callable[[], None]]) -> Exception | None:
                 try:

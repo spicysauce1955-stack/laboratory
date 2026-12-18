@@ -1869,7 +1869,9 @@ def test_handoff_tick_makes_no_vast_calls(tmp_path: Path, monkeypatch: pytest.Mo
 
 def test_handoff_tick_never_rents(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A hand-off tick decides with the offers the last scheduled tick holds (no search of its
-    own; no listing was read, so nothing ends on absence) and carries out only what needs no
+    own; no listing was read, so nothing ends on absence) -- while that cache is fresh: with no
+    work pending it is not refreshed, and once it is older than ``OFFER_REFRESH_S + tick_s``
+    the hand-off decides with none -- and carries out only what needs no
     Vast call -- assignments, extends, releases. A Rent, a Destroy or a StopAll is left to the
     scheduled tick, even when the decision core returns one: here one of each is injected into
     every hand-off tick's decisions."""
@@ -1885,7 +1887,9 @@ def test_handoff_tick_never_rents(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
         if offers:
             cached[:] = offers
         if handing_off[0]:
-            offers_seen.append((list(offers) if offers is not None else None, list(cached)))
+            pending = any(t.state is TaskState.pending for t in st.tasks.values())
+            offers_seen.append(
+                (list(offers) if offers is not None else None, list(cached), pending))
             live = sorted(k for k, m in st.machines.items()
                           if m.ended_at is None and m.instance_id is not None)
             actions += [Destroy(live[0], reason="injected destroy"),
@@ -1911,8 +1915,11 @@ def test_handoff_tick_never_rents(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
 
     m = store.read_manifest(RUN)
     assert m.status is JobState.succeeded, m.end_reason
-    # the cache, as the scheduled tick before it left it (fixed mode searches once per refresh)
-    assert offers_seen and all(o == c for o, c in offers_seen)
+    # the cache, as the scheduled tick before it left it (fixed mode searches once per refresh,
+    # while work is pending); after the last task is handed out it ages out
+    assert [p for _, _, p in offers_seen].count(True) >= 2
+    assert all(o == c for o, c, p in offers_seen if p), offers_seen
+    assert all(o is None or o == c for o, c, _ in offers_seen)
     assert vast_calls_in_handoffs == [0] * len(vast_calls_in_handoffs)  # no search, no call
     handoff = [d for d in _decisions(store) if d.get("tick") == "handoff"]
     assert {d["kind"] for d in handoff} <= {"assign", "extend", "release", "skip"}, handoff
@@ -2660,6 +2667,80 @@ def test_concurrent_run_decides_exactly_as_a_serial_one(tmp_path: Path) -> None:
     assert out[1] == out[loop_mod.R2_IO_WORKERS]
 
 
+def _upgrade_world() -> World:
+    """Optimise mode's two models: a cheap slow RTX 3060 and a 10x faster RTX 4090."""
+    world = _handoff_world(offers=[
+        *[_offer(i, round(0.05 + i * 1e-5, 6), "RTX 3060") for i in range(1, 9)],
+        *[_offer(100 + i, round(0.30 + i * 1e-5, 6), "RTX 4090") for i in range(1, 9)],
+    ])
+    world.task_s_by_gpu = {"RTX 3060": 400.0, "RTX 4090": 40.0}
+    world.rates = True
+    world.honor_search = True
+    return world
+
+
+def _faulty_r2(world: World, rate: int) -> list[str]:
+    """Deterministic R2 faults keyed by (op, key, simulated time): the same calls fail in a
+    serial and a concurrent run, whatever order the threads run them in."""
+    real_get, real_put = world.s3.get_object, world.s3.put_object
+    hits: list[str] = []
+    names = ("status.json", "result.json", "assignment.json", "state.json", "decisions.jsonl")
+
+    def bad(op: str, key: str) -> bool:
+        name = key.rsplit("/", 1)[-1]
+        if name in names and hashlib.sha256(f"{op}|{key}|{world.t:.3f}".encode()).digest()[0] \
+                % rate == 0:
+            hits.append(f"{op} {name}")
+            return True
+        return False
+
+    def get_object(Bucket: str, Key: str) -> Any:
+        if bad("get", Key):
+            raise RuntimeError("503 SlowDown")
+        return real_get(Bucket=Bucket, Key=Key)
+
+    def put_object(Bucket: str, Key: str, Body: Any) -> None:
+        if bad("put", Key):
+            raise RuntimeError("503 SlowDown")
+        real_put(Bucket=Bucket, Key=Key, Body=Body)
+
+    world.s3.get_object = get_object  # type: ignore[method-assign]
+    world.s3.put_object = put_object  # type: ignore[method-assign]
+    return hits
+
+
+@pytest.mark.parametrize("rate", [2, 3])
+@pytest.mark.parametrize("mode", ["fixed", "optimize"])
+def test_concurrent_run_under_r2_faults_decides_exactly_as_a_serial_one(
+    tmp_path: Path, mode: str, rate: int
+) -> None:
+    """The review's fault-injection probe (Task 9): with a third to a half of the status,
+    result, assignment, state and decisions reads and writes failing, a whole run -- fixed, and
+    optimise with hand-off upgrades -- still decides, records and ends exactly the same with
+    ``io_workers`` as one call after another. A failure is folded in where the serial run
+    folds it in, and stops what the serial run stops."""
+    out = {}
+    hits_by = {}
+    for workers in (1, loop_mod.R2_IO_WORKERS):
+        home = tmp_path / f"w{workers}"
+        if mode == "fixed":
+            world = World(offers=[_offer(i) for i in range(1, 12)], task_s=150.0)
+            store, _ = _setup(home, world, n_tasks=30, machines=6, budget=20.0)
+        else:
+            world = _upgrade_world()
+            store, _ = _setup(home, world, n_tasks=30, budget=5.0, mode=FleetMode.optimize,
+                              accelerators=None, machines=None, max_machines=3)
+        hits = _faulty_r2(world, rate)
+        _run(world, store, home, io_workers=workers, max_ticks=150)
+        m = store.read_manifest(RUN)
+        out[workers] = (_decisions(store), _state(store).model_dump(mode="json"),
+                        m.status, m.end_reason,
+                        m.fleet.model_dump(mode="json", exclude={"loop_pid"}) if m.fleet else None)
+        hits_by[workers] = len(hits)
+    assert hits_by[1] > 20 and hits_by[1] == hits_by[loop_mod.R2_IO_WORKERS]
+    assert out[1] == out[loop_mod.R2_IO_WORKERS]
+
+
 def test_concurrent_poll_starts_no_read_after_one_failed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2783,3 +2864,162 @@ def test_handoff_tick_weighs_the_upgrade_of_the_machine_it_frees(
     later = [d for d in ds if d["kind"] == "rent" and d["at"] > up["at"]]
     assert later and "tick" not in later[0] and "RTX 4090" in later[0]["reason"]
     assert all(d.get("tick") != "handoff" for d in ds if d["kind"] in ("rent", "destroy"))
+
+
+def _t_of(at: str) -> float:
+    return datetime.fromisoformat(at.replace("Z", "+00:00")).timestamp() - T0
+
+
+def test_handoff_tick_never_decides_on_offers_a_failed_listing_left_behind(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A scheduled tick whose listing fails decides with ``offers=None`` and skips the offer
+    refresh, so the cache goes stale. A hand-off tick after it must decide with ``None`` too:
+    an upgrade released on the stale cache frees a slot no tick can rent into while Vast is
+    unreadable (review, fix round 1: a working RTX 3060 was released on a 105 s old cache, and
+    the cache was reused until it was 855 s old). The listing fails from a little before the
+    moment the same run, healthy, released its slow machine for an upgrade."""
+    base = tmp_path / "base"
+    world = _upgrade_world()
+    store, spec = _setup(base, world, n_tasks=60, budget=5.0, mode=FleetMode.optimize,
+                         accelerators=None, machines=None, max_machines=2)
+    _run(world, store, base, max_ticks=120)
+    ups = [d for d in _decisions(store)
+           if d["kind"] == "release" and "upgrade (cap-bound)" in d["reason"]]
+    assert ups and ups[0].get("tick") == "handoff"  # healthy: the swap is made on a hand-off
+    outage_from = _t_of(ups[0]["at"]) - 45.0
+
+    out = tmp_path / "outage"
+    world = _upgrade_world()
+    store, spec = _setup(out, world, n_tasks=60, budget=5.0, mode=FleetMode.optimize,
+                         accelerators=None, machines=None, max_machines=2)
+    real_list = VastFleet.instances_for_run
+
+    def listing(self: VastFleet, *a: Any, **kw: Any) -> Any:
+        if world.t >= outage_from:
+            raise RuntimeError("vast 502 Bad Gateway")
+        return real_list(self, *a, **kw)
+
+    seen: list[tuple[float, str, bool]] = []  # (t, tick kind, offers given)
+    kind = ["sched"]
+    real_decide, real_handoff = loop_mod.decide, loop_mod.FleetLoop._handoff_tick
+
+    def spy(sp: FleetSpec, st: FleetState, offers: Any, now: datetime, **kw: Any) -> Any:
+        seen.append((world.t, kind[0], offers is not None))
+        return real_decide(sp, st, offers, now, **kw)
+
+    def handoff(self: loop_mod.FleetLoop, *a: Any, **kw: Any) -> None:
+        kind[0] = "handoff"
+        try:
+            real_handoff(self, *a, **kw)
+        finally:
+            kind[0] = "sched"
+
+    monkeypatch.setattr(VastFleet, "instances_for_run", listing)
+    monkeypatch.setattr(loop_mod, "decide", spy)
+    monkeypatch.setattr(loop_mod.FleetLoop, "_handoff_tick", handoff)
+    _run(world, store, out, max_ticks=int((outage_from + 900.0) / spec.tick_s))
+
+    # the first scheduled tick that could not list: from it on, no tick decides on offers
+    failed = next(t for t, k, _ in seen if k == "sched" and t >= outage_from)
+    after = [(t, k, given) for t, k, given in seen if t >= failed]
+    assert any(k == "handoff" for _, k, _ in after)  # hand-off ticks did run in the outage
+    assert not [x for x in after if x[2]], after[:10]
+    ups = [d for d in _decisions(store)
+           if d["kind"] == "release" and "upgrade (cap-bound)" in d["reason"]
+           and _t_of(d["at"]) >= failed]
+    assert not ups, ups
+    assert not any(m.end_reason and "upgrade" in m.end_reason
+                   for m in _state(store).machines.values())
+
+
+def test_handoff_offers_expire_after_a_refresh_interval_and_a_tick(tmp_path: Path) -> None:
+    """A readable listing is not enough: the cache a hand-off tick may decide on is at most
+    ``OFFER_REFRESH_S + tick_s`` old, the oldest a healthy loop lets it get between two
+    scheduled ticks."""
+    world = _upgrade_world()
+    store, spec = _setup(tmp_path, world, n_tasks=4, budget=5.0, mode=FleetMode.optimize,
+                         accelerators=None, machines=None, max_machines=2)
+    lp = loop_mod.FleetLoop(
+        RUN, home=store.home, repo=tmp_path / "repo",
+        vast=VastFleet(world, min_interval_s=0.0, sleep=lambda s: None),
+        store=FleetStore(world.r2, RUN), clock=world.clock, sleep=world.sleep,
+        wall=world.loop_wall, memo=None, max_ticks=None,
+    )
+    lp.spec = lp._load_spec()
+    lp.dspec = lp._decision_spec(lp.spec)
+    assert lp._handoff_offers() is None  # no scheduled tick yet
+    lp._offers, lp._offers_at = [], world.clock()
+    lp._listing_readable = True
+    assert lp._handoff_offers() == []
+    world.t += loop_mod.OFFER_REFRESH_S + spec.tick_s
+    assert lp._handoff_offers() == []  # at the limit: still the scheduled tick's own
+    world.t += 1.0
+    assert lp._handoff_offers() is None
+    lp._offers_at = world.clock()
+    lp._listing_readable = False
+    assert lp._handoff_offers() is None
+
+
+def test_failed_local_decisions_read_fails_no_tick_and_no_teardown(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The decisions file is read back for its R2 copy inside the guarded write: a local read
+    that fails is logged and retried next tick like a failed upload. Read outside it, it failed
+    every tick (three in a row end the run) and, inside the teardown, aborted the rounds that
+    confirm every rental is gone (review, fix round 1). Here every such read fails, the whole
+    run and its teardown included."""
+    world = World()
+    store, _ = _setup(tmp_path, world)
+    real_read = Path.read_text
+    failed: list[Path] = []
+
+    def read_text(self: Path, *a: Any, **kw: Any) -> str:
+        if self.name == DECISIONS_FILE and failing[0]:
+            failed.append(self)
+            raise OSError(5, "Input/output error")
+        return real_read(self, *a, **kw)
+
+    failing = [True]
+    monkeypatch.setattr(Path, "read_text", read_text)
+    _run(world, store, tmp_path)
+    failing[0] = False
+
+    m = store.read_manifest(RUN)
+    assert failed  # the read was made, and failed, on every mirror
+    assert m.status is JobState.succeeded, m.end_reason
+    assert m.teardown_status == "succeeded", m.teardown_detail
+    assert m.fleet is not None and m.fleet.tasks_verified == 4
+    assert not [i for i in world.instances if i["id"] not in (FOREIGN_ID, SIBLING_ID)]
+    _assert_foreign_untouched(world)
+    err = capsys.readouterr().err
+    assert "writing the decisions to R2 failed" in err and "Input/output error" in err
+    assert "tick failed" not in err
+    # the local file is whole: the next readable mirror sends all of it
+    assert {d["kind"] for d in _decisions(store)} >= {"rent", "assign", "stop_all"}
+
+
+def test_log_writes_each_line_whole_from_many_threads(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The tick's R2 pool threads log too: each line and its newline go out in one write, so
+    two threads' lines cannot interleave (``print`` writes them separately)."""
+    writes: list[str] = []
+
+    class Sink:
+        def write(self, s: str) -> int:
+            writes.append(s)
+            time.sleep(0)  # let another thread in, between two writes of one print
+            return len(s)
+
+        def flush(self) -> None:
+            pass
+
+    monkeypatch.setattr(sys, "stderr", Sink())
+    threads = [threading.Thread(target=lambda n=n: [loop_mod._log(f"thread {n} line {i}")
+                                                    for i in range(50)]) for n in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert len(writes) == 8 * 50
+    assert all(w.endswith("\n") and w.count("\n") == 1 and "lab-fleet-loop: thread " in w
+               for w in writes)

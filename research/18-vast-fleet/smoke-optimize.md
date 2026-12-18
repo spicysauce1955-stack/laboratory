@@ -358,7 +358,7 @@ boot + one task on the candidate". So fix 2 was not exercised live. Its regressi
 it, and run 1 shows the scheduled-tick swap it extends working.
 
 **An R2 outage, handled.** At 01:48:24 R2 returned `InternalError` on PutObject for six
-concurrent assignment writes and the state mirror. Each was logged. The hand-off tick at
+assignment rewrites (the scheduled tick's heartbeat, written at once) and the state mirror. Each was logged. The hand-off tick at
 01:48:33 skipped its write ("retried next tick"), and the next scheduled tick wrote them all.
 Nothing was lost. This is the path the new concurrent-write test covers.
 
@@ -394,8 +394,10 @@ conservative: the lab prices boot that Vast does not bill (above).
 ## Findings and fixes
 
 1. **Fixed (`23d12a7`): a tick's R2 calls go several at once.** These are the scheduled tick's
-   status and result reads, its assignment writes, the persist's two mirror writes and the
-   poll's reads. Up to `R2_IO_WORKERS` (8) run at once (`FleetLoop._gather`), and what they
+   status and result reads, its heartbeat rewrite of every assignment, the persist's two
+   mirror writes and the poll's reads. An Assign's own write stays one at a time: it is
+   applied only once written (fix round 1 corrected this wording, which had said "its
+   assignment writes"). Up to `R2_IO_WORKERS` (8) run at once (`FleetLoop._gather`), and what they
    return is folded in on the loop's thread in the old order, so a run decides exactly as a
    serial one; a test checks this end to end. The poll starts no read after one fails or once
    a scheduled tick is due, and a hand-off tick's own I/O stays serial. Regression tests, under
