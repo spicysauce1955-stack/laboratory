@@ -681,9 +681,10 @@ loop ended the run itself. If the loop process **dies**, the next `lab status`/`
 `fleet loop died` with `via` `fleet destroy round (…)`. These markers are distinct on purpose:
 the evaluation harness reads the backend's as "this run measured nothing". That round keeps the
 loop's rule for an empty listing: it confirms nothing while the dead loop's `fleet_state.json`
-holds a rental under 60 s old (a new instance may not be listed yet), and a create whose outcome
-was unknown, or a state file that cannot be read, needs a second empty listing in a later poll
-(at least 30 s later). Until then the run stays `running`.
+holds a rental under 60 s old (a new instance may not be listed yet). A create whose outcome was
+unknown needs a second empty listing in a later round (rounds are 30 s apart), and a state file
+that cannot be read needs a second empty listing at least 60 s after the first. Until then the
+run stays `running`.
 
 **Stopping.** `lab cancel <run_id>` writes `runs/<run_id>/fleet_stop`. The loop honours it on its
 next tick (30 s), and also before its first rent, so a cancel right after submit rents nothing.
