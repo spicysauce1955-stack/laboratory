@@ -390,20 +390,24 @@ failed search therefore rents nothing, and the one after it can.
 
    **The per-model price guard (every optimise path).** An offer priced over **3x**
    (`MODEL_PRICE_MULT`) its model's reference price is not eligible at all. The reference is
-   the lowest `dph_total` among that model's offers in the tick's listing (offers this run has
-   used or Vast refused included) and this run's own machines of the model, ended ones
-   included, at the offer price they were rented at. So once the cheap offers are rented, an
-   outlier left alone in the listing is still out. It applies where the eligible offers are
-   built, so the opening spread, the warm start, both regimes, the upgrade, held tasks'
-   rents, exploration and the never-stalled rent all inherit it; fixed mode has no such
-   guard. It composes with the value ceiling: the ceiling bounds an offer's `$/cycle` against
+   the lowest `dph_total` among that model's offers in the tick's listing that this run may
+   rent (not refused by Vast, not already rented by it, not on a host it rented) and this
+   run's **live** machines of the model, at the offer price they were rented at. So while the
+   cheap machines run, an outlier left alone in the listing is still out. An ended machine
+   anchors nothing, and neither does an offer the run cannot rent (a refused offer Vast keeps
+   listing, or an ended rental's host listed again at its old price): the cheapest offer of a
+   model the run may rent always passes its own guard, so the guard alone never leaves a run
+   with nothing to rent, even one allowed a single model whose market has moved up. What that
+   gives up is an outlier rented after its model's cheap machines have ended; the value
+   ceiling still bounds that cap-bound, and the `$/cycle` order budget-bound. It applies where
+   the eligible offers are built, so the opening spread, the warm start, both regimes, the
+   upgrade, held tasks' rents, exploration and the never-stalled rent all inherit it; fixed
+   mode has no such guard. It composes with the value ceiling: the ceiling bounds an offer's `$/cycle` against
    the fleet's, the guard its price against its own model's (in run 2 the guard alone keeps
    the $1.478 offer out, at 23x, and the $0.175 one, at 2.7x, stays eligible). When it keeps
    offers out of a path that weighed them, the tick logs one `skip` (`model_price_*` numbers
    below). On the 40 simulated markets with outliers it rents none of them, and every market
-   runs exactly as its clean market does. Its cost: a run allowed one model only, whose market
-   moved past 3x the cheapest price the run paid for it, rents nothing more; after 30 minutes
-   with nothing alive it ends by R26, its reason naming the guard.
+   runs exactly as its clean market does.
 
    **Diversify until there is evidence.** While fewer than two models have a verified rate and
    a machine of the opening is still inside its boot window, no model takes more than half of
