@@ -1,0 +1,2303 @@
+{
+ "what": "Supplementary paid run, OUTSIDE the evaluation protocol's pairs, chosen with hindsight: a fixed fleet of the RTX 4080 (the best $/Gmodmult model in pair 1's optimised run 20261218-093056-67a054), sized by the protocol's baseline rule (eval-protocol.md, Pair procedure step 6) with the model swapped.",
+ "run_id": "20261218-101530-149b98",
+ "sizing": {
+  "searched_at": "2026-12-18T10:15:22.547200+00:00",
+  "gpu_names": [
+   "RTX 4080"
+  ],
+  "disk_gb": 30,
+  "min_cuda": 12.8,
+  "offer_filters": "VastFleet.search defaults: num_gpus=1, reliability>=0.95, rentable, rented=false, disk>=30 GB, inet up/down<=0.02 $/GB, cuda>=12.8",
+  "search_log": [
+   "band 1 (cheapest): 7 rows, 1 models, $0.1817-$0.2897/h",
+   "stopped: a short page (7 < 300 rows) held everything above its floor",
+   "kept 7 offers of 1 models after the filters"
+  ],
+  "offers_seen": 7,
+  "models_seen": [
+   "RTX 4080"
+  ],
+  "t_opt_s": 1969.264523,
+  "t_opt_hours": 0.5470179230555555,
+  "dph_cheapest": 0.18166666666666667,
+  "machines_raw": 80,
+  "machines": 20,
+  "capped": true,
+  "prices_sorted": [
+   0.1817,
+   0.21,
+   0.2257,
+   0.235,
+   0.235,
+   0.2417,
+   0.2897
+  ],
+  "reliability": [
+   0.9654,
+   0.968,
+   0.9961,
+   0.9951,
+   0.9969,
+   0.9969,
+   0.9741
+  ],
+  "geolocations": [
+   "Japan, JP",
+   "Japan, JP",
+   "United Kingdom, GB",
+   "United Kingdom, GB",
+   "Germany, DE",
+   "Utah, US",
+   "British Columbia, CA"
+  ]
+ },
+ "submit": {
+  "command": [
+   "uv",
+   "run",
+   "lab",
+   "sweep",
+   "--embarrassingly-parallel",
+   "--budget",
+   "8",
+   "--accelerators",
+   "RTX_4080",
+   "--machines",
+   "20",
+   "--max-machines",
+   "20",
+   "--seeds",
+   "0-94",
+   "--grid",
+   "work=137438953472",
+   "--grid",
+   "batch=65536",
+   "--work-key",
+   "work",
+   "--cycles-metric",
+   "modmults",
+   "--uv-project",
+   "experiments/modmult",
+   "--command",
+   "python experiments/modmult/modmult.py",
+   "--verifier",
+   "experiments/modmult/verify.py:check",
+   "--timeout",
+   "120m",
+   "--yes"
+  ],
+  "started_at": "2026-12-18T10:15:29.98Z",
+  "returned_at": "2026-12-18T10:15:35.55Z",
+  "exit": 0,
+  "stdout": {
+   "sweep_id": "20261218-101530-149b98",
+   "count": 1,
+   "job_ids": [
+    "20261218-101530-149b98"
+   ]
+  }
+ },
+ "wait": {
+  "command": [
+   "uv",
+   "run",
+   "lab",
+   "wait",
+   "20261218-101530-149b98",
+   "--timeout",
+   "3h"
+  ],
+  "exit": 0,
+  "stdout": {
+   "all_terminal": true,
+   "failed_fast": false,
+   "pending": [],
+   "mirrored": [],
+   "teardown_leaks": [],
+   "teardown_unknown": [],
+   "teardown_unconfirmed": [],
+   "jobs": [
+    {
+     "job_id": "20261218-101530-149b98",
+     "state": "succeeded",
+     "exit_code": null,
+     "teardown_status": "succeeded"
+    }
+   ]
+  }
+ },
+ "account_listing_after": {
+  "listed_at": "2026-12-18T10:58:42.000154+00:00",
+  "count": 8,
+  "listing_ids_labels": [
+   {
+    "id": 66245048,
+    "label": "lab-break-hashes-20261216-161551-f8f88d-3dd12990-head"
+   },
+   {
+    "id": 66245156,
+    "label": "lab-break-hashes-20261216-161639-e091ec-3dd12990-head"
+   },
+   {
+    "id": 66245271,
+    "label": "lab-break-hashes-20261216-161728-10cebd-3dd12990-head"
+   },
+   {
+    "id": 66245402,
+    "label": "lab-break-hashes-20261216-161816-568d3b-3dd12990-head"
+   },
+   {
+    "id": 66593588,
+    "label": "lab-vast-fleet-20261218-100457-23c636-m02"
+   },
+   {
+    "id": 66593598,
+    "label": "lab-vast-fleet-20261218-100457-23c636-m03"
+   },
+   {
+    "id": 66593989,
+    "label": "lab-vast-fleet-20261218-100457-23c636-m04"
+   },
+   {
+    "id": 66596682,
+    "label": "lab-vast-fleet-20261218-100457-23c636-m05"
+   }
+  ],
+  "this_run_anchored": [],
+  "this_run_substring": [],
+  "instances_for_run": []
+ },
+ "vast_billing_reads": {
+  "note": "VastAI.show_invoices_v1(charges=True, format='tree', charge_type=['instance']), filtered to this run's instance ids; read-only, >= 2 s apart",
+  "reads": [
+   {
+    "fetched_at": "2026-12-18T10:58:55.402066+00:00",
+    "pages": 1,
+    "instance_ids": [
+     66595098,
+     66595114,
+     66595118,
+     66595123,
+     66595136,
+     66595523,
+     66595831,
+     66596121,
+     66596750,
+     66597332
+    ],
+    "found": 10,
+    "missing": [],
+    "total_usd": 1.467,
+    "by_type_usd": {
+     "bwd": 0.014,
+     "bwu": 0.0,
+     "disk": 0.069,
+     "gpu": 1.384
+    },
+    "charges": [
+     {
+      "source": "instance-66595098",
+      "amount": 0.123,
+      "items": [
+       {
+        "type": "gpu",
+        "description": "0.580 hours at $0.193/hour",
+        "amount": 0.112
+       },
+       {
+        "type": "disk",
+        "description": "0.619 hours at $0.017/hour",
+        "amount": 0.01
+       },
+       {
+        "type": "bwd",
+        "description": "0.3 GB Downloaded at $0.003/GB",
+        "amount": 0.001
+       },
+       {
+        "type": "bwu",
+        "description": "Bandwidth (upload)",
+        "amount": 0.0
+       }
+      ],
+      "machine": "m02"
+     },
+     {
+      "source": "instance-66595114",
+      "amount": 0.16,
+      "items": [
+       {
+        "type": "gpu",
+        "description": "0.676 hours at $0.227/hour",
+        "amount": 0.153
+       },
+       {
+        "type": "disk",
+        "description": "0.676 hours at $0.008/hour",
+        "amount": 0.006
+       },
+       {
+        "type": "bwd",
+        "description": "0.3 GB Downloaded at $0.003/GB",
+        "amount": 0.001
+       },
+       {
+        "type": "bwu",
+        "description": "Bandwidth (upload)",
+        "amount": 0.0
+       }
+      ],
+      "machine": "m04"
+     },
+     {
+      "source": "instance-66595118",
+      "amount": 0.157,
+      "items": [
+       {
+        "type": "gpu",
+        "description": "0.664 hours at $0.227/hour",
+        "amount": 0.15
+       },
+       {
+        "type": "disk",
+        "description": "0.676 hours at $0.008/hour",
+        "amount": 0.006
+       },
+       {
+        "type": "bwd",
+        "description": "0.3 GB Downloaded at $0.003/GB",
+        "amount": 0.001
+       },
+       {
+        "type": "bwu",
+        "description": "Bandwidth (upload)",
+        "amount": 0.0
+       }
+      ],
+      "machine": "m05"
+     },
+     {
+      "source": "instance-66595123",
+      "amount": 0.164,
+      "items": [
+       {
+        "type": "gpu",
+        "description": "0.675 hours at $0.233/hour",
+        "amount": 0.157
+       },
+       {
+        "type": "disk",
+        "description": "0.675 hours at $0.008/hour",
+        "amount": 0.006
+       },
+       {
+        "type": "bwd",
+        "description": "0.3 GB Downloaded at $0.003/GB",
+        "amount": 0.001
+       },
+       {
+        "type": "bwu",
+        "description": "Bandwidth (upload)",
+        "amount": 0.0
+       }
+      ],
+      "machine": "m06"
+     },
+     {
+      "source": "instance-66595136",
+      "amount": 0.204,
+      "items": [
+       {
+        "type": "gpu",
+        "description": "0.700 hours at $0.281/hour",
+        "amount": 0.197
+       },
+       {
+        "type": "disk",
+        "description": "0.700 hours at $0.008/hour",
+        "amount": 0.006
+       },
+       {
+        "type": "bwd",
+        "description": "0.3 GB Downloaded at $0.003/GB",
+        "amount": 0.001
+       },
+       {
+        "type": "bwu",
+        "description": "Bandwidth (upload)",
+        "amount": 0.0
+       }
+      ],
+      "machine": "m07"
+     },
+     {
+      "source": "instance-66595523",
+      "amount": 0.171,
+      "items": [
+       {
+        "type": "gpu",
+        "description": "0.622 hours at $0.240/hour",
+        "amount": 0.149
+       },
+       {
+        "type": "disk",
+        "description": "0.630 hours at $0.025/hour",
+        "amount": 0.016
+       },
+       {
+        "type": "bwd",
+        "description": "0.3 GB Downloaded at $0.020/GB",
+        "amount": 0.006
+       },
+       {
+        "type": "bwu",
+        "description": "Bandwidth (upload)",
+        "amount": 0.0
+       }
+      ],
+      "machine": "m08"
+     },
+     {
+      "source": "instance-66595831",
+      "amount": 0.14,
+      "items": [
+       {
+        "type": "gpu",
+        "description": "0.572 hours at $0.233/hour",
+        "amount": 0.134
+       },
+       {
+        "type": "disk",
+        "description": "0.584 hours at $0.008/hour",
+        "amount": 0.005
+       },
+       {
+        "type": "bwd",
+        "description": "0.3 GB Downloaded at $0.003/GB",
+        "amount": 0.001
+       },
+       {
+        "type": "bwu",
+        "description": "Bandwidth (upload)",
+        "amount": 0.0
+       }
+      ],
+      "machine": "m10"
+     },
+     {
+      "source": "instance-66596121",
+      "amount": 0.114,
+      "items": [
+       {
+        "type": "gpu",
+        "description": "0.509 hours at $0.211/hour",
+        "amount": 0.107
+       },
+       {
+        "type": "disk",
+        "description": "0.546 hours at $0.013/hour",
+        "amount": 0.007
+       },
+       {
+        "type": "bwd",
+        "description": "Bandwidth (download)",
+        "amount": 0.0
+       },
+       {
+        "type": "bwu",
+        "description": "Bandwidth (upload)",
+        "amount": 0.0
+       }
+      ],
+      "machine": "m12"
+     },
+     {
+      "source": "instance-66596750",
+      "amount": 0.155,
+      "items": [
+       {
+        "type": "gpu",
+        "description": "0.450 hours at $0.333/hour",
+        "amount": 0.15
+       },
+       {
+        "type": "disk",
+        "description": "0.462 hours at $0.008/hour",
+        "amount": 0.004
+       },
+       {
+        "type": "bwd",
+        "description": "0.3 GB Downloaded at $0.003/GB",
+        "amount": 0.001
+       },
+       {
+        "type": "bwu",
+        "description": "Bandwidth (upload)",
+        "amount": 0.0
+       }
+      ],
+      "machine": "m13"
+     },
+     {
+      "source": "instance-66597332",
+      "amount": 0.079,
+      "items": [
+       {
+        "type": "gpu",
+        "description": "0.376 hours at $0.200/hour",
+        "amount": 0.075
+       },
+       {
+        "type": "disk",
+        "description": "0.376 hours at $0.008/hour",
+        "amount": 0.003
+       },
+       {
+        "type": "bwd",
+        "description": "0.3 GB Downloaded at $0.003/GB",
+        "amount": 0.001
+       },
+       {
+        "type": "bwu",
+        "description": "Bandwidth (upload)",
+        "amount": 0.0
+       }
+      ],
+      "machine": "m14"
+     }
+    ]
+   },
+   {
+    "fetched_at": "2026-12-18T11:02:02.256699+00:00",
+    "pages": 1,
+    "instance_ids": [
+     66595098,
+     66595114,
+     66595118,
+     66595123,
+     66595136,
+     66595523,
+     66595831,
+     66596121,
+     66596750,
+     66597332
+    ],
+    "found": 10,
+    "missing": [],
+    "total_usd": 1.48,
+    "by_type_usd": {
+     "bwd": 0.014,
+     "bwu": 0.0,
+     "disk": 0.069,
+     "gpu": 1.397
+    },
+    "charges": [
+     {
+      "source": "instance-66595098",
+      "amount": 0.123,
+      "items": [
+       {
+        "type": "gpu",
+        "description": "0.580 hours at $0.193/hour",
+        "amount": 0.112
+       },
+       {
+        "type": "disk",
+        "description": "0.619 hours at $0.017/hour",
+        "amount": 0.01
+       },
+       {
+        "type": "bwd",
+        "description": "0.3 GB Downloaded at $0.003/GB",
+        "amount": 0.001
+       },
+       {
+        "type": "bwu",
+        "description": "Bandwidth (upload)",
+        "amount": 0.0
+       }
+      ],
+      "machine": "m02"
+     },
+     {
+      "source": "instance-66595114",
+      "amount": 0.16,
+      "items": [
+       {
+        "type": "gpu",
+        "description": "0.676 hours at $0.227/hour",
+        "amount": 0.153
+       },
+       {
+        "type": "disk",
+        "description": "0.676 hours at $0.008/hour",
+        "amount": 0.006
+       },
+       {
+        "type": "bwd",
+        "description": "0.3 GB Downloaded at $0.003/GB",
+        "amount": 0.001
+       },
+       {
+        "type": "bwu",
+        "description": "Bandwidth (upload)",
+        "amount": 0.0
+       }
+      ],
+      "machine": "m04"
+     },
+     {
+      "source": "instance-66595118",
+      "amount": 0.157,
+      "items": [
+       {
+        "type": "gpu",
+        "description": "0.664 hours at $0.227/hour",
+        "amount": 0.15
+       },
+       {
+        "type": "disk",
+        "description": "0.676 hours at $0.008/hour",
+        "amount": 0.006
+       },
+       {
+        "type": "bwd",
+        "description": "0.3 GB Downloaded at $0.003/GB",
+        "amount": 0.001
+       },
+       {
+        "type": "bwu",
+        "description": "Bandwidth (upload)",
+        "amount": 0.0
+       }
+      ],
+      "machine": "m05"
+     },
+     {
+      "source": "instance-66595123",
+      "amount": 0.164,
+      "items": [
+       {
+        "type": "gpu",
+        "description": "0.675 hours at $0.233/hour",
+        "amount": 0.157
+       },
+       {
+        "type": "disk",
+        "description": "0.675 hours at $0.008/hour",
+        "amount": 0.006
+       },
+       {
+        "type": "bwd",
+        "description": "0.3 GB Downloaded at $0.003/GB",
+        "amount": 0.001
+       },
+       {
+        "type": "bwu",
+        "description": "Bandwidth (upload)",
+        "amount": 0.0
+       }
+      ],
+      "machine": "m06"
+     },
+     {
+      "source": "instance-66595136",
+      "amount": 0.217,
+      "items": [
+       {
+        "type": "gpu",
+        "description": "0.746 hours at $0.281/hour",
+        "amount": 0.21
+       },
+       {
+        "type": "disk",
+        "description": "0.746 hours at $0.008/hour",
+        "amount": 0.006
+       },
+       {
+        "type": "bwd",
+        "description": "0.3 GB Downloaded at $0.003/GB",
+        "amount": 0.001
+       },
+       {
+        "type": "bwu",
+        "description": "Bandwidth (upload)",
+        "amount": 0.0
+       }
+      ],
+      "machine": "m07"
+     },
+     {
+      "source": "instance-66595523",
+      "amount": 0.171,
+      "items": [
+       {
+        "type": "gpu",
+        "description": "0.622 hours at $0.240/hour",
+        "amount": 0.149
+       },
+       {
+        "type": "disk",
+        "description": "0.630 hours at $0.025/hour",
+        "amount": 0.016
+       },
+       {
+        "type": "bwd",
+        "description": "0.3 GB Downloaded at $0.020/GB",
+        "amount": 0.006
+       },
+       {
+        "type": "bwu",
+        "description": "Bandwidth (upload)",
+        "amount": 0.0
+       }
+      ],
+      "machine": "m08"
+     },
+     {
+      "source": "instance-66595831",
+      "amount": 0.14,
+      "items": [
+       {
+        "type": "gpu",
+        "description": "0.572 hours at $0.233/hour",
+        "amount": 0.134
+       },
+       {
+        "type": "disk",
+        "description": "0.584 hours at $0.008/hour",
+        "amount": 0.005
+       },
+       {
+        "type": "bwd",
+        "description": "0.3 GB Downloaded at $0.003/GB",
+        "amount": 0.001
+       },
+       {
+        "type": "bwu",
+        "description": "Bandwidth (upload)",
+        "amount": 0.0
+       }
+      ],
+      "machine": "m10"
+     },
+     {
+      "source": "instance-66596121",
+      "amount": 0.114,
+      "items": [
+       {
+        "type": "gpu",
+        "description": "0.509 hours at $0.211/hour",
+        "amount": 0.107
+       },
+       {
+        "type": "disk",
+        "description": "0.546 hours at $0.013/hour",
+        "amount": 0.007
+       },
+       {
+        "type": "bwd",
+        "description": "Bandwidth (download)",
+        "amount": 0.0
+       },
+       {
+        "type": "bwu",
+        "description": "Bandwidth (upload)",
+        "amount": 0.0
+       }
+      ],
+      "machine": "m12"
+     },
+     {
+      "source": "instance-66596750",
+      "amount": 0.155,
+      "items": [
+       {
+        "type": "gpu",
+        "description": "0.450 hours at $0.333/hour",
+        "amount": 0.15
+       },
+       {
+        "type": "disk",
+        "description": "0.462 hours at $0.008/hour",
+        "amount": 0.004
+       },
+       {
+        "type": "bwd",
+        "description": "0.3 GB Downloaded at $0.003/GB",
+        "amount": 0.001
+       },
+       {
+        "type": "bwu",
+        "description": "Bandwidth (upload)",
+        "amount": 0.0
+       }
+      ],
+      "machine": "m13"
+     },
+     {
+      "source": "instance-66597332",
+      "amount": 0.079,
+      "items": [
+       {
+        "type": "gpu",
+        "description": "0.376 hours at $0.200/hour",
+        "amount": 0.075
+       },
+       {
+        "type": "disk",
+        "description": "0.376 hours at $0.008/hour",
+        "amount": 0.003
+       },
+       {
+        "type": "bwd",
+        "description": "0.3 GB Downloaded at $0.003/GB",
+        "amount": 0.001
+       },
+       {
+        "type": "bwu",
+        "description": "Bandwidth (upload)",
+        "amount": 0.0
+       }
+      ],
+      "machine": "m14"
+     }
+    ]
+   },
+   {
+    "fetched_at": "2026-12-18T11:05:03.348101+00:00",
+    "pages": 1,
+    "instance_ids": [
+     66595098,
+     66595114,
+     66595118,
+     66595123,
+     66595136,
+     66595523,
+     66595831,
+     66596121,
+     66596750,
+     66597332
+    ],
+    "found": 10,
+    "missing": [],
+    "total_usd": 1.486,
+    "by_type_usd": {
+     "bwd": 0.014,
+     "bwu": 0.0,
+     "disk": 0.069,
+     "gpu": 1.403
+    },
+    "charges": [
+     {
+      "source": "instance-66595098",
+      "amount": 0.123,
+      "items": [
+       {
+        "type": "gpu",
+        "description": "0.580 hours at $0.193/hour",
+        "amount": 0.112
+       },
+       {
+        "type": "disk",
+        "description": "0.619 hours at $0.017/hour",
+        "amount": 0.01
+       },
+       {
+        "type": "bwd",
+        "description": "0.3 GB Downloaded at $0.003/GB",
+        "amount": 0.001
+       },
+       {
+        "type": "bwu",
+        "description": "Bandwidth (upload)",
+        "amount": 0.0
+       }
+      ],
+      "machine": "m02"
+     },
+     {
+      "source": "instance-66595114",
+      "amount": 0.16,
+      "items": [
+       {
+        "type": "gpu",
+        "description": "0.676 hours at $0.227/hour",
+        "amount": 0.153
+       },
+       {
+        "type": "disk",
+        "description": "0.676 hours at $0.008/hour",
+        "amount": 0.006
+       },
+       {
+        "type": "bwd",
+        "description": "0.3 GB Downloaded at $0.003/GB",
+        "amount": 0.001
+       },
+       {
+        "type": "bwu",
+        "description": "Bandwidth (upload)",
+        "amount": 0.0
+       }
+      ],
+      "machine": "m04"
+     },
+     {
+      "source": "instance-66595118",
+      "amount": 0.157,
+      "items": [
+       {
+        "type": "gpu",
+        "description": "0.664 hours at $0.227/hour",
+        "amount": 0.15
+       },
+       {
+        "type": "disk",
+        "description": "0.676 hours at $0.008/hour",
+        "amount": 0.006
+       },
+       {
+        "type": "bwd",
+        "description": "0.3 GB Downloaded at $0.003/GB",
+        "amount": 0.001
+       },
+       {
+        "type": "bwu",
+        "description": "Bandwidth (upload)",
+        "amount": 0.0
+       }
+      ],
+      "machine": "m05"
+     },
+     {
+      "source": "instance-66595123",
+      "amount": 0.164,
+      "items": [
+       {
+        "type": "gpu",
+        "description": "0.675 hours at $0.233/hour",
+        "amount": 0.157
+       },
+       {
+        "type": "disk",
+        "description": "0.675 hours at $0.008/hour",
+        "amount": 0.006
+       },
+       {
+        "type": "bwd",
+        "description": "0.3 GB Downloaded at $0.003/GB",
+        "amount": 0.001
+       },
+       {
+        "type": "bwu",
+        "description": "Bandwidth (upload)",
+        "amount": 0.0
+       }
+      ],
+      "machine": "m06"
+     },
+     {
+      "source": "instance-66595136",
+      "amount": 0.223,
+      "items": [
+       {
+        "type": "gpu",
+        "description": "0.769 hours at $0.281/hour",
+        "amount": 0.216
+       },
+       {
+        "type": "disk",
+        "description": "0.769 hours at $0.008/hour",
+        "amount": 0.006
+       },
+       {
+        "type": "bwd",
+        "description": "0.3 GB Downloaded at $0.003/GB",
+        "amount": 0.001
+       },
+       {
+        "type": "bwu",
+        "description": "Bandwidth (upload)",
+        "amount": 0.0
+       }
+      ],
+      "machine": "m07"
+     },
+     {
+      "source": "instance-66595523",
+      "amount": 0.171,
+      "items": [
+       {
+        "type": "gpu",
+        "description": "0.622 hours at $0.240/hour",
+        "amount": 0.149
+       },
+       {
+        "type": "disk",
+        "description": "0.630 hours at $0.025/hour",
+        "amount": 0.016
+       },
+       {
+        "type": "bwd",
+        "description": "0.3 GB Downloaded at $0.020/GB",
+        "amount": 0.006
+       },
+       {
+        "type": "bwu",
+        "description": "Bandwidth (upload)",
+        "amount": 0.0
+       }
+      ],
+      "machine": "m08"
+     },
+     {
+      "source": "instance-66595831",
+      "amount": 0.14,
+      "items": [
+       {
+        "type": "gpu",
+        "description": "0.572 hours at $0.233/hour",
+        "amount": 0.134
+       },
+       {
+        "type": "disk",
+        "description": "0.584 hours at $0.008/hour",
+        "amount": 0.005
+       },
+       {
+        "type": "bwd",
+        "description": "0.3 GB Downloaded at $0.003/GB",
+        "amount": 0.001
+       },
+       {
+        "type": "bwu",
+        "description": "Bandwidth (upload)",
+        "amount": 0.0
+       }
+      ],
+      "machine": "m10"
+     },
+     {
+      "source": "instance-66596121",
+      "amount": 0.114,
+      "items": [
+       {
+        "type": "gpu",
+        "description": "0.509 hours at $0.211/hour",
+        "amount": 0.107
+       },
+       {
+        "type": "disk",
+        "description": "0.546 hours at $0.013/hour",
+        "amount": 0.007
+       },
+       {
+        "type": "bwd",
+        "description": "Bandwidth (download)",
+        "amount": 0.0
+       },
+       {
+        "type": "bwu",
+        "description": "Bandwidth (upload)",
+        "amount": 0.0
+       }
+      ],
+      "machine": "m12"
+     },
+     {
+      "source": "instance-66596750",
+      "amount": 0.155,
+      "items": [
+       {
+        "type": "gpu",
+        "description": "0.450 hours at $0.333/hour",
+        "amount": 0.15
+       },
+       {
+        "type": "disk",
+        "description": "0.462 hours at $0.008/hour",
+        "amount": 0.004
+       },
+       {
+        "type": "bwd",
+        "description": "0.3 GB Downloaded at $0.003/GB",
+        "amount": 0.001
+       },
+       {
+        "type": "bwu",
+        "description": "Bandwidth (upload)",
+        "amount": 0.0
+       }
+      ],
+      "machine": "m13"
+     },
+     {
+      "source": "instance-66597332",
+      "amount": 0.079,
+      "items": [
+       {
+        "type": "gpu",
+        "description": "0.376 hours at $0.200/hour",
+        "amount": 0.075
+       },
+       {
+        "type": "disk",
+        "description": "0.376 hours at $0.008/hour",
+        "amount": 0.003
+       },
+       {
+        "type": "bwd",
+        "description": "0.3 GB Downloaded at $0.003/GB",
+        "amount": 0.001
+       },
+       {
+        "type": "bwu",
+        "description": "Bandwidth (upload)",
+        "amount": 0.0
+       }
+      ],
+      "machine": "m14"
+     }
+    ]
+   },
+   {
+    "fetched_at": "2026-12-18T11:08:04.670590+00:00",
+    "pages": 1,
+    "instance_ids": [
+     66595098,
+     66595114,
+     66595118,
+     66595123,
+     66595136,
+     66595523,
+     66595831,
+     66596121,
+     66596750,
+     66597332
+    ],
+    "found": 10,
+    "missing": [],
+    "total_usd": 1.486,
+    "by_type_usd": {
+     "bwd": 0.014,
+     "bwu": 0.0,
+     "disk": 0.069,
+     "gpu": 1.403
+    },
+    "charges": [
+     {
+      "source": "instance-66595098",
+      "amount": 0.123,
+      "items": [
+       {
+        "type": "gpu",
+        "description": "0.580 hours at $0.193/hour",
+        "amount": 0.112
+       },
+       {
+        "type": "disk",
+        "description": "0.619 hours at $0.017/hour",
+        "amount": 0.01
+       },
+       {
+        "type": "bwd",
+        "description": "0.3 GB Downloaded at $0.003/GB",
+        "amount": 0.001
+       },
+       {
+        "type": "bwu",
+        "description": "Bandwidth (upload)",
+        "amount": 0.0
+       }
+      ],
+      "machine": "m02"
+     },
+     {
+      "source": "instance-66595114",
+      "amount": 0.16,
+      "items": [
+       {
+        "type": "gpu",
+        "description": "0.676 hours at $0.227/hour",
+        "amount": 0.153
+       },
+       {
+        "type": "disk",
+        "description": "0.676 hours at $0.008/hour",
+        "amount": 0.006
+       },
+       {
+        "type": "bwd",
+        "description": "0.3 GB Downloaded at $0.003/GB",
+        "amount": 0.001
+       },
+       {
+        "type": "bwu",
+        "description": "Bandwidth (upload)",
+        "amount": 0.0
+       }
+      ],
+      "machine": "m04"
+     },
+     {
+      "source": "instance-66595118",
+      "amount": 0.157,
+      "items": [
+       {
+        "type": "gpu",
+        "description": "0.664 hours at $0.227/hour",
+        "amount": 0.15
+       },
+       {
+        "type": "disk",
+        "description": "0.676 hours at $0.008/hour",
+        "amount": 0.006
+       },
+       {
+        "type": "bwd",
+        "description": "0.3 GB Downloaded at $0.003/GB",
+        "amount": 0.001
+       },
+       {
+        "type": "bwu",
+        "description": "Bandwidth (upload)",
+        "amount": 0.0
+       }
+      ],
+      "machine": "m05"
+     },
+     {
+      "source": "instance-66595123",
+      "amount": 0.164,
+      "items": [
+       {
+        "type": "gpu",
+        "description": "0.675 hours at $0.233/hour",
+        "amount": 0.157
+       },
+       {
+        "type": "disk",
+        "description": "0.675 hours at $0.008/hour",
+        "amount": 0.006
+       },
+       {
+        "type": "bwd",
+        "description": "0.3 GB Downloaded at $0.003/GB",
+        "amount": 0.001
+       },
+       {
+        "type": "bwu",
+        "description": "Bandwidth (upload)",
+        "amount": 0.0
+       }
+      ],
+      "machine": "m06"
+     },
+     {
+      "source": "instance-66595136",
+      "amount": 0.223,
+      "items": [
+       {
+        "type": "gpu",
+        "description": "0.769 hours at $0.281/hour",
+        "amount": 0.216
+       },
+       {
+        "type": "disk",
+        "description": "0.769 hours at $0.008/hour",
+        "amount": 0.006
+       },
+       {
+        "type": "bwd",
+        "description": "0.3 GB Downloaded at $0.003/GB",
+        "amount": 0.001
+       },
+       {
+        "type": "bwu",
+        "description": "Bandwidth (upload)",
+        "amount": 0.0
+       }
+      ],
+      "machine": "m07"
+     },
+     {
+      "source": "instance-66595523",
+      "amount": 0.171,
+      "items": [
+       {
+        "type": "gpu",
+        "description": "0.622 hours at $0.240/hour",
+        "amount": 0.149
+       },
+       {
+        "type": "disk",
+        "description": "0.630 hours at $0.025/hour",
+        "amount": 0.016
+       },
+       {
+        "type": "bwd",
+        "description": "0.3 GB Downloaded at $0.020/GB",
+        "amount": 0.006
+       },
+       {
+        "type": "bwu",
+        "description": "Bandwidth (upload)",
+        "amount": 0.0
+       }
+      ],
+      "machine": "m08"
+     },
+     {
+      "source": "instance-66595831",
+      "amount": 0.14,
+      "items": [
+       {
+        "type": "gpu",
+        "description": "0.572 hours at $0.233/hour",
+        "amount": 0.134
+       },
+       {
+        "type": "disk",
+        "description": "0.584 hours at $0.008/hour",
+        "amount": 0.005
+       },
+       {
+        "type": "bwd",
+        "description": "0.3 GB Downloaded at $0.003/GB",
+        "amount": 0.001
+       },
+       {
+        "type": "bwu",
+        "description": "Bandwidth (upload)",
+        "amount": 0.0
+       }
+      ],
+      "machine": "m10"
+     },
+     {
+      "source": "instance-66596121",
+      "amount": 0.114,
+      "items": [
+       {
+        "type": "gpu",
+        "description": "0.509 hours at $0.211/hour",
+        "amount": 0.107
+       },
+       {
+        "type": "disk",
+        "description": "0.546 hours at $0.013/hour",
+        "amount": 0.007
+       },
+       {
+        "type": "bwd",
+        "description": "Bandwidth (download)",
+        "amount": 0.0
+       },
+       {
+        "type": "bwu",
+        "description": "Bandwidth (upload)",
+        "amount": 0.0
+       }
+      ],
+      "machine": "m12"
+     },
+     {
+      "source": "instance-66596750",
+      "amount": 0.155,
+      "items": [
+       {
+        "type": "gpu",
+        "description": "0.450 hours at $0.333/hour",
+        "amount": 0.15
+       },
+       {
+        "type": "disk",
+        "description": "0.462 hours at $0.008/hour",
+        "amount": 0.004
+       },
+       {
+        "type": "bwd",
+        "description": "0.3 GB Downloaded at $0.003/GB",
+        "amount": 0.001
+       },
+       {
+        "type": "bwu",
+        "description": "Bandwidth (upload)",
+        "amount": 0.0
+       }
+      ],
+      "machine": "m13"
+     },
+     {
+      "source": "instance-66597332",
+      "amount": 0.079,
+      "items": [
+       {
+        "type": "gpu",
+        "description": "0.376 hours at $0.200/hour",
+        "amount": 0.075
+       },
+       {
+        "type": "disk",
+        "description": "0.376 hours at $0.008/hour",
+        "amount": 0.003
+       },
+       {
+        "type": "bwd",
+        "description": "0.3 GB Downloaded at $0.003/GB",
+        "amount": 0.001
+       },
+       {
+        "type": "bwu",
+        "description": "Bandwidth (upload)",
+        "amount": 0.0
+       }
+      ],
+      "machine": "m14"
+     }
+    ]
+   },
+   {
+    "fetched_at": "2026-12-18T11:11:05.798774+00:00",
+    "pages": 1,
+    "instance_ids": [
+     66595098,
+     66595114,
+     66595118,
+     66595123,
+     66595136,
+     66595523,
+     66595831,
+     66596121,
+     66596750,
+     66597332
+    ],
+    "found": 10,
+    "missing": [],
+    "total_usd": 1.486,
+    "by_type_usd": {
+     "bwd": 0.014,
+     "bwu": 0.0,
+     "disk": 0.069,
+     "gpu": 1.403
+    },
+    "charges": [
+     {
+      "source": "instance-66595098",
+      "amount": 0.123,
+      "items": [
+       {
+        "type": "gpu",
+        "description": "0.580 hours at $0.193/hour",
+        "amount": 0.112
+       },
+       {
+        "type": "disk",
+        "description": "0.619 hours at $0.017/hour",
+        "amount": 0.01
+       },
+       {
+        "type": "bwd",
+        "description": "0.3 GB Downloaded at $0.003/GB",
+        "amount": 0.001
+       },
+       {
+        "type": "bwu",
+        "description": "Bandwidth (upload)",
+        "amount": 0.0
+       }
+      ],
+      "machine": "m02"
+     },
+     {
+      "source": "instance-66595114",
+      "amount": 0.16,
+      "items": [
+       {
+        "type": "gpu",
+        "description": "0.676 hours at $0.227/hour",
+        "amount": 0.153
+       },
+       {
+        "type": "disk",
+        "description": "0.676 hours at $0.008/hour",
+        "amount": 0.006
+       },
+       {
+        "type": "bwd",
+        "description": "0.3 GB Downloaded at $0.003/GB",
+        "amount": 0.001
+       },
+       {
+        "type": "bwu",
+        "description": "Bandwidth (upload)",
+        "amount": 0.0
+       }
+      ],
+      "machine": "m04"
+     },
+     {
+      "source": "instance-66595118",
+      "amount": 0.157,
+      "items": [
+       {
+        "type": "gpu",
+        "description": "0.664 hours at $0.227/hour",
+        "amount": 0.15
+       },
+       {
+        "type": "disk",
+        "description": "0.676 hours at $0.008/hour",
+        "amount": 0.006
+       },
+       {
+        "type": "bwd",
+        "description": "0.3 GB Downloaded at $0.003/GB",
+        "amount": 0.001
+       },
+       {
+        "type": "bwu",
+        "description": "Bandwidth (upload)",
+        "amount": 0.0
+       }
+      ],
+      "machine": "m05"
+     },
+     {
+      "source": "instance-66595123",
+      "amount": 0.164,
+      "items": [
+       {
+        "type": "gpu",
+        "description": "0.675 hours at $0.233/hour",
+        "amount": 0.157
+       },
+       {
+        "type": "disk",
+        "description": "0.675 hours at $0.008/hour",
+        "amount": 0.006
+       },
+       {
+        "type": "bwd",
+        "description": "0.3 GB Downloaded at $0.003/GB",
+        "amount": 0.001
+       },
+       {
+        "type": "bwu",
+        "description": "Bandwidth (upload)",
+        "amount": 0.0
+       }
+      ],
+      "machine": "m06"
+     },
+     {
+      "source": "instance-66595136",
+      "amount": 0.223,
+      "items": [
+       {
+        "type": "gpu",
+        "description": "0.769 hours at $0.281/hour",
+        "amount": 0.216
+       },
+       {
+        "type": "disk",
+        "description": "0.769 hours at $0.008/hour",
+        "amount": 0.006
+       },
+       {
+        "type": "bwd",
+        "description": "0.3 GB Downloaded at $0.003/GB",
+        "amount": 0.001
+       },
+       {
+        "type": "bwu",
+        "description": "Bandwidth (upload)",
+        "amount": 0.0
+       }
+      ],
+      "machine": "m07"
+     },
+     {
+      "source": "instance-66595523",
+      "amount": 0.171,
+      "items": [
+       {
+        "type": "gpu",
+        "description": "0.622 hours at $0.240/hour",
+        "amount": 0.149
+       },
+       {
+        "type": "disk",
+        "description": "0.630 hours at $0.025/hour",
+        "amount": 0.016
+       },
+       {
+        "type": "bwd",
+        "description": "0.3 GB Downloaded at $0.020/GB",
+        "amount": 0.006
+       },
+       {
+        "type": "bwu",
+        "description": "Bandwidth (upload)",
+        "amount": 0.0
+       }
+      ],
+      "machine": "m08"
+     },
+     {
+      "source": "instance-66595831",
+      "amount": 0.14,
+      "items": [
+       {
+        "type": "gpu",
+        "description": "0.572 hours at $0.233/hour",
+        "amount": 0.134
+       },
+       {
+        "type": "disk",
+        "description": "0.584 hours at $0.008/hour",
+        "amount": 0.005
+       },
+       {
+        "type": "bwd",
+        "description": "0.3 GB Downloaded at $0.003/GB",
+        "amount": 0.001
+       },
+       {
+        "type": "bwu",
+        "description": "Bandwidth (upload)",
+        "amount": 0.0
+       }
+      ],
+      "machine": "m10"
+     },
+     {
+      "source": "instance-66596121",
+      "amount": 0.114,
+      "items": [
+       {
+        "type": "gpu",
+        "description": "0.509 hours at $0.211/hour",
+        "amount": 0.107
+       },
+       {
+        "type": "disk",
+        "description": "0.546 hours at $0.013/hour",
+        "amount": 0.007
+       },
+       {
+        "type": "bwd",
+        "description": "Bandwidth (download)",
+        "amount": 0.0
+       },
+       {
+        "type": "bwu",
+        "description": "Bandwidth (upload)",
+        "amount": 0.0
+       }
+      ],
+      "machine": "m12"
+     },
+     {
+      "source": "instance-66596750",
+      "amount": 0.155,
+      "items": [
+       {
+        "type": "gpu",
+        "description": "0.450 hours at $0.333/hour",
+        "amount": 0.15
+       },
+       {
+        "type": "disk",
+        "description": "0.462 hours at $0.008/hour",
+        "amount": 0.004
+       },
+       {
+        "type": "bwd",
+        "description": "0.3 GB Downloaded at $0.003/GB",
+        "amount": 0.001
+       },
+       {
+        "type": "bwu",
+        "description": "Bandwidth (upload)",
+        "amount": 0.0
+       }
+      ],
+      "machine": "m13"
+     },
+     {
+      "source": "instance-66597332",
+      "amount": 0.079,
+      "items": [
+       {
+        "type": "gpu",
+        "description": "0.376 hours at $0.200/hour",
+        "amount": 0.075
+       },
+       {
+        "type": "disk",
+        "description": "0.376 hours at $0.008/hour",
+        "amount": 0.003
+       },
+       {
+        "type": "bwd",
+        "description": "0.3 GB Downloaded at $0.003/GB",
+        "amount": 0.001
+       },
+       {
+        "type": "bwu",
+        "description": "Bandwidth (upload)",
+        "amount": 0.0
+       }
+      ],
+      "machine": "m14"
+     }
+    ]
+   }
+  ]
+ },
+ "vast_billing_pair1_optimised_one_read": {
+  "fetched_at": "2026-12-18T11:11:19.293591+00:00",
+  "pages": 1,
+  "instance_ids": [
+   66588847,
+   66588856,
+   66588862,
+   66588873,
+   66589074,
+   66589078,
+   66589085,
+   66589091,
+   66589097,
+   66589103,
+   66589148,
+   66589155,
+   66589166,
+   66589171,
+   66589174,
+   66589259,
+   66589270,
+   66589278,
+   66589284,
+   66589292,
+   66591834
+  ],
+  "found": 21,
+  "missing": [],
+  "total_usd": 1.886,
+  "by_type_usd": {
+   "bwd": 0.031,
+   "bwu": 0.0,
+   "disk": 0.114,
+   "gpu": 1.741
+  },
+  "charges": [
+   {
+    "source": "instance-66588847",
+    "amount": 0.066,
+    "items": [
+     {
+      "type": "gpu",
+      "description": "0.582 hours at $0.097/hour",
+      "amount": 0.057
+     },
+     {
+      "type": "disk",
+      "description": "0.582 hours at $0.008/hour",
+      "amount": 0.005
+     },
+     {
+      "type": "bwd",
+      "description": "0.3 GB Downloaded at $0.013/GB",
+      "amount": 0.004
+     },
+     {
+      "type": "bwu",
+      "description": "Bandwidth (upload)",
+      "amount": 0.0
+     }
+    ],
+    "machine": "m02"
+   },
+   {
+    "source": "instance-66588856",
+    "amount": 0.08,
+    "items": [
+     {
+      "type": "gpu",
+      "description": "0.471 hours at $0.160/hour",
+      "amount": 0.075
+     },
+     {
+      "type": "disk",
+      "description": "0.494 hours at $0.008/hour",
+      "amount": 0.004
+     },
+     {
+      "type": "bwd",
+      "description": "0.3 GB Downloaded at $0.003/GB",
+      "amount": 0.001
+     },
+     {
+      "type": "bwu",
+      "description": "Bandwidth (upload)",
+      "amount": 0.0
+     }
+    ],
+    "machine": "m03"
+   },
+   {
+    "source": "instance-66588862",
+    "amount": 0.111,
+    "items": [
+     {
+      "type": "gpu",
+      "description": "0.482 hours at $0.200/hour",
+      "amount": 0.096
+     },
+     {
+      "type": "disk",
+      "description": "0.494 hours at $0.025/hour",
+      "amount": 0.012
+     },
+     {
+      "type": "bwd",
+      "description": "0.3 GB Downloaded at $0.010/GB",
+      "amount": 0.003
+     },
+     {
+      "type": "bwu",
+      "description": "Bandwidth (upload)",
+      "amount": 0.0
+     }
+    ],
+    "machine": "m04"
+   },
+   {
+    "source": "instance-66588873",
+    "amount": 0.029,
+    "items": [
+     {
+      "type": "gpu",
+      "description": "0.570 hours at $0.040/hour",
+      "amount": 0.023
+     },
+     {
+      "type": "disk",
+      "description": "0.582 hours at $0.008/hour",
+      "amount": 0.005
+     },
+     {
+      "type": "bwd",
+      "description": "0.3 GB Downloaded at $0.003/GB",
+      "amount": 0.001
+     },
+     {
+      "type": "bwu",
+      "description": "Bandwidth (upload)",
+      "amount": 0.0
+     }
+    ],
+    "machine": "m05"
+   },
+   {
+    "source": "instance-66589074",
+    "amount": 0.124,
+    "items": [
+     {
+      "type": "gpu",
+      "description": "0.543 hours at $0.217/hour",
+      "amount": 0.118
+     },
+     {
+      "type": "disk",
+      "description": "0.555 hours at $0.008/hour",
+      "amount": 0.005
+     },
+     {
+      "type": "bwd",
+      "description": "0.3 GB Downloaded at $0.003/GB",
+      "amount": 0.001
+     },
+     {
+      "type": "bwu",
+      "description": "Bandwidth (upload)",
+      "amount": 0.0
+     }
+    ],
+    "machine": "m06"
+   },
+   {
+    "source": "instance-66589078",
+    "amount": 0.103,
+    "items": [
+     {
+      "type": "gpu",
+      "description": "0.433 hours at $0.227/hour",
+      "amount": 0.098
+     },
+     {
+      "type": "disk",
+      "description": "0.466 hours at $0.008/hour",
+      "amount": 0.004
+     },
+     {
+      "type": "bwd",
+      "description": "0.3 GB Downloaded at $0.003/GB",
+      "amount": 0.001
+     },
+     {
+      "type": "bwu",
+      "description": "Bandwidth (upload)",
+      "amount": 0.0
+     }
+    ],
+    "machine": "m07"
+   },
+   {
+    "source": "instance-66589085",
+    "amount": 0.109,
+    "items": [
+     {
+      "type": "gpu",
+      "description": "0.444 hours at $0.233/hour",
+      "amount": 0.104
+     },
+     {
+      "type": "disk",
+      "description": "0.465 hours at $0.008/hour",
+      "amount": 0.004
+     },
+     {
+      "type": "bwd",
+      "description": "0.3 GB Downloaded at $0.003/GB",
+      "amount": 0.001
+     },
+     {
+      "type": "bwu",
+      "description": "Bandwidth (upload)",
+      "amount": 0.0
+     }
+    ],
+    "machine": "m08"
+   },
+   {
+    "source": "instance-66589091",
+    "amount": 0.114,
+    "items": [
+     {
+      "type": "gpu",
+      "description": "0.444 hours at $0.247/hour",
+      "amount": 0.109
+     },
+     {
+      "type": "disk",
+      "description": "0.464 hours at $0.008/hour",
+      "amount": 0.004
+     },
+     {
+      "type": "bwd",
+      "description": "0.3 GB Downloaded at $0.003/GB",
+      "amount": 0.001
+     },
+     {
+      "type": "bwu",
+      "description": "Bandwidth (upload)",
+      "amount": 0.0
+     }
+    ],
+    "machine": "m09"
+   },
+   {
+    "source": "instance-66589097",
+    "amount": 0.153,
+    "items": [
+     {
+      "type": "gpu",
+      "description": "0.521 hours at $0.281/hour",
+      "amount": 0.147
+     },
+     {
+      "type": "disk",
+      "description": "0.552 hours at $0.008/hour",
+      "amount": 0.005
+     },
+     {
+      "type": "bwd",
+      "description": "0.3 GB Downloaded at $0.003/GB",
+      "amount": 0.001
+     },
+     {
+      "type": "bwu",
+      "description": "Bandwidth (upload)",
+      "amount": 0.0
+     }
+    ],
+    "machine": "m10"
+   },
+   {
+    "source": "instance-66589103",
+    "amount": 0.149,
+    "items": [
+     {
+      "type": "gpu",
+      "description": "0.455 hours at $0.320/hour",
+      "amount": 0.145
+     },
+     {
+      "type": "disk",
+      "description": "0.463 hours at $0.007/hour",
+      "amount": 0.003
+     },
+     {
+      "type": "bwd",
+      "description": "0.3 GB Downloaded at $0.003/GB",
+      "amount": 0.001
+     },
+     {
+      "type": "bwu",
+      "description": "Bandwidth (upload)",
+      "amount": 0.0
+     }
+    ],
+    "machine": "m11"
+   },
+   {
+    "source": "instance-66589148",
+    "amount": 0.112,
+    "items": [
+     {
+      "type": "gpu",
+      "description": "0.396 hours at $0.240/hour",
+      "amount": 0.095
+     },
+     {
+      "type": "disk",
+      "description": "0.455 hours at $0.025/hour",
+      "amount": 0.011
+     },
+     {
+      "type": "bwd",
+      "description": "0.3 GB Downloaded at $0.020/GB",
+      "amount": 0.006
+     },
+     {
+      "type": "bwu",
+      "description": "Bandwidth (upload)",
+      "amount": 0.0
+     }
+    ],
+    "machine": "m12"
+   },
+   {
+    "source": "instance-66589155",
+    "amount": 0.153,
+    "items": [
+     {
+      "type": "gpu",
+      "description": "0.444 hours at $0.333/hour",
+      "amount": 0.148
+     },
+     {
+      "type": "disk",
+      "description": "0.455 hours at $0.008/hour",
+      "amount": 0.004
+     },
+     {
+      "type": "bwd",
+      "description": "0.3 GB Downloaded at $0.003/GB",
+      "amount": 0.001
+     },
+     {
+      "type": "bwu",
+      "description": "Bandwidth (upload)",
+      "amount": 0.0
+     }
+    ],
+    "machine": "m13"
+   },
+   {
+    "source": "instance-66589166",
+    "amount": 0.084,
+    "items": [
+     {
+      "type": "gpu",
+      "description": "0.422 hours at $0.187/hour",
+      "amount": 0.079
+     },
+     {
+      "type": "disk",
+      "description": "0.455 hours at $0.008/hour",
+      "amount": 0.004
+     },
+     {
+      "type": "bwd",
+      "description": "0.3 GB Downloaded at $0.003/GB",
+      "amount": 0.001
+     },
+     {
+      "type": "bwu",
+      "description": "Bandwidth (upload)",
+      "amount": 0.0
+     }
+    ],
+    "machine": "m14"
+   },
+   {
+    "source": "instance-66589171",
+    "amount": 0.099,
+    "items": [
+     {
+      "type": "gpu",
+      "description": "0.386 hours at $0.240/hour",
+      "amount": 0.093
+     },
+     {
+      "type": "disk",
+      "description": "0.455 hours at $0.014/hour",
+      "amount": 0.006
+     },
+     {
+      "type": "bwd",
+      "description": "Bandwidth (download)",
+      "amount": 0.0
+     },
+     {
+      "type": "bwu",
+      "description": "Bandwidth (upload)",
+      "amount": 0.0
+     }
+    ],
+    "machine": "m15"
+   },
+   {
+    "source": "instance-66589174",
+    "amount": 0.007,
+    "items": [
+     {
+      "type": "gpu",
+      "description": "0.066 hours at $0.040/hour",
+      "amount": 0.003
+     },
+     {
+      "type": "disk",
+      "description": "0.362 hours at $0.008/hour",
+      "amount": 0.003
+     },
+     {
+      "type": "bwd",
+      "description": "0.3 GB Downloaded at $0.003/GB",
+      "amount": 0.001
+     },
+     {
+      "type": "bwu",
+      "description": "Bandwidth (upload)",
+      "amount": 0.0
+     }
+    ],
+    "machine": "m16"
+   },
+   {
+    "source": "instance-66589259",
+    "amount": 0.073,
+    "items": [
+     {
+      "type": "gpu",
+      "description": "0.463 hours at $0.147/hour",
+      "amount": 0.068
+     },
+     {
+      "type": "disk",
+      "description": "0.530 hours at $0.008/hour",
+      "amount": 0.004
+     },
+     {
+      "type": "bwd",
+      "description": "0.3 GB Downloaded at $0.003/GB",
+      "amount": 0.001
+     },
+     {
+      "type": "bwu",
+      "description": "Bandwidth (upload)",
+      "amount": 0.0
+     }
+    ],
+    "machine": "m17"
+   },
+   {
+    "source": "instance-66589270",
+    "amount": 0.074,
+    "items": [
+     {
+      "type": "gpu",
+      "description": "0.433 hours at $0.160/hour",
+      "amount": 0.069
+     },
+     {
+      "type": "disk",
+      "description": "0.441 hours at $0.008/hour",
+      "amount": 0.004
+     },
+     {
+      "type": "bwd",
+      "description": "0.3 GB Downloaded at $0.003/GB",
+      "amount": 0.001
+     },
+     {
+      "type": "bwu",
+      "description": "Bandwidth (upload)",
+      "amount": 0.0
+     }
+    ],
+    "machine": "m18"
+   },
+   {
+    "source": "instance-66589278",
+    "amount": 0.062,
+    "items": [
+     {
+      "type": "gpu",
+      "description": "0.357 hours at $0.160/hour",
+      "amount": 0.057
+     },
+     {
+      "type": "disk",
+      "description": "0.440 hours at $0.008/hour",
+      "amount": 0.004
+     },
+     {
+      "type": "bwd",
+      "description": "0.3 GB Downloaded at $0.003/GB",
+      "amount": 0.001
+     },
+     {
+      "type": "bwu",
+      "description": "Bandwidth (upload)",
+      "amount": 0.0
+     }
+    ],
+    "machine": "m19"
+   },
+   {
+    "source": "instance-66589284",
+    "amount": 0.09,
+    "items": [
+     {
+      "type": "gpu",
+      "description": "0.521 hours at $0.132/hour",
+      "amount": 0.069
+     },
+     {
+      "type": "disk",
+      "description": "0.527 hours at $0.038/hour",
+      "amount": 0.02
+     },
+     {
+      "type": "bwd",
+      "description": "0.3 GB Downloaded at $0.003/GB",
+      "amount": 0.001
+     },
+     {
+      "type": "bwu",
+      "description": "Bandwidth (upload)",
+      "amount": 0.0
+     }
+    ],
+    "machine": "m20"
+   },
+   {
+    "source": "instance-66589292",
+    "amount": 0.076,
+    "items": [
+     {
+      "type": "gpu",
+      "description": "0.433 hours at $0.165/hour",
+      "amount": 0.072
+     },
+     {
+      "type": "disk",
+      "description": "0.438 hours at $0.006/hour",
+      "amount": 0.002
+     },
+     {
+      "type": "bwd",
+      "description": "0.3 GB Downloaded at $0.007/GB",
+      "amount": 0.002
+     },
+     {
+      "type": "bwu",
+      "description": "Bandwidth (upload)",
+      "amount": 0.0
+     }
+    ],
+    "machine": "m21"
+   },
+   {
+    "source": "instance-66591834",
+    "amount": 0.018,
+    "items": [
+     {
+      "type": "gpu",
+      "description": "0.093 hours at $0.173/hour",
+      "amount": 0.016
+     },
+     {
+      "type": "disk",
+      "description": "0.125 hours at $0.008/hour",
+      "amount": 0.001
+     },
+     {
+      "type": "bwd",
+      "description": "0.3 GB Downloaded at $0.003/GB",
+      "amount": 0.001
+     },
+     {
+      "type": "bwu",
+      "description": "Bandwidth (upload)",
+      "amount": 0.0
+     }
+    ],
+    "machine": "m22"
+   }
+  ]
+ },
+ "pair1_baseline_progress_readonly": {
+  "read_at": "2026-12-18T10:59:43Z",
+  "source": "fleet_eval.py summarize runs/20261218-100457-23c636 (files only; no lab call on that run)",
+  "run_id": "20261218-100457-23c636",
+  "status": "running",
+  "started_at": "2026-12-18T10:05:05.059507+00:00",
+  "tasks_verified": 4,
+  "tasks_total": 95,
+  "spent_usd": 0.15511105567175926,
+  "committed_usd": 0.25487777777777776,
+  "t_last_verified_s": 3179.252587,
+  "avg_gmodmults_per_s": 0.17291982906169764,
+  "task_rate_median_gmodmults_per_s": 0.07584527762078441,
+  "dead_launches": {
+   "count": 0,
+   "destroy_decisions_dead_launch": 0,
+   "machines": [],
+   "usd": 0
+  },
+  "loop_failure": null,
+  "gpu_models": {
+   "Titan Xp": {
+    "dead_launches": 0,
+    "gmodmult_verified": 549.755813888,
+    "kernels": {
+     "gpu-cgbn": 4
+    },
+    "machines": 4,
+    "machines_unpriced": 0,
+    "median_kernel_gmodmults_per_s": 0.07609260529516727,
+    "median_task_gmodmults_per_s": 0.07584527762078441,
+    "tasks_verified": 4,
+    "usd": 0.15511105567175926,
+    "usd_per_gmodmult": 0.0002821453666397415
+   }
+  }
+ }
+}
