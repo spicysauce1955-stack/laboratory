@@ -402,9 +402,13 @@ failed search therefore rents nothing, and the one after it can.
    machine whose attempt has run past its predicted end is slower than its rate says, by an
    unknown amount, so no task is ever held for it: the run never waits on a straggler. Nor is
    a task held for a busy machine whose **paid life** (its deadline less the destroy lead,
-   counting this tick's extend if it gets one) ends before it would end the task: when the
-   budget cannot extend it, it is destroyed first, and the idle machine released for it would
-   have been released for nothing.
+   counting this tick's extend if it gets one) ends before it would end the task -- unless the
+   extend that would cover it, priced at its dph, fits the projection's **headroom**:
+   `budget x (1 - reserve_frac)` less the projected total, the figure rents and backups are
+   gated on, less what this tick's other holds and backups already counted on it. Raw unspent
+   budget never counts, since the plan needs it. Without that, a machine the budget cannot
+   extend is destroyed first, and the idle machine released for it would have been released
+   for nothing.
    - A task whose best machine is busy is **held** for it only when that machine ends it sooner
      than the best idle one by the **hold margin**, `max(0.25 x the idle machine's task time,
      2 x tick)` (60 s by default). Otherwise the idle machine takes it, and its assign reason
@@ -519,6 +523,7 @@ words: their predicted ends are `..._end_s`.
 | `explore_usd`, `explore_cap_usd` | rent | Exploration spend so far (with this rent) and the allowance. |
 | `usd_per_cycle`, `cps`, `whole_usd_per_cycle` | release | The released machine's forward and realised `$/cycle` and its rate. |
 | `held_tasks`, `held_end_s`, `own_end_s`, `hold_margin_s` | held release | How many pending tasks are held for faster machines, when (seconds from now) the first of them would end on the machine it waits for, when the released machine would end it, and the hold margin. |
+| `held_extend_usd`, `headroom_usd` | held release | Only when a hold counted on a target's extend: what those extends take (each target's shortfall in paid life, at its price), and the projection's headroom they were counted against. |
 | `attempt` | assign, skip | The attempt number. |
 | `backup`, `backup_end_s`, `running_end_s`, `hold_margin_s`, `overdue_s` | backup assign | `1` on a backup; when (seconds from now) the backup is predicted to end the task, when the attempt it backs up is, and the margin between them it had to beat. For an attempt past its predicted end, `running_end_s` is left out (unknown) and `overdue_s` says how far past it is. |
 | `backup_usd`, `projection_with_backup_usd`, `limit_usd` | backup assign | What the backup costs (its machine for its task time, plus the billing tail), the projected total with it (and any backup granted before it that tick), and the limit that total had to stay within, `budget x (1 - reserve_frac)`. |

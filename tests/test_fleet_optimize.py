@@ -1013,13 +1013,16 @@ def test_overdue_attempt_is_backed_up_only_by_a_machine_faster_than_its_task_tim
     assert b.numbers["overdue_s"] == pytest.approx(1.0)
 
 
-def test_no_hold_for_a_machine_whose_paid_life_ends_before_it_would_end_the_task() -> None:
+def test_hold_for_a_machine_whose_paid_life_ends_first_counts_its_extend() -> None:
     """Review probe ``deadline``: the last pending task t3 would end at +499 s on the busy 4090
-    and at +1000 s on the idle m02 -- a hold by time alone. But m01's slice runs out in 400 s
-    and the budget is spent, so nothing extends it: it is destroyed before it could take t3,
-    and m02 (paid for an hour more) would have been released for nothing. A machine whose paid
-    life (its deadline less the destroy lead) ends before it would end the task is no place to
-    hold one, unless this tick's extend covers it."""
+    m01 and at +1000 s on the idle m02 -- a hold by time alone. But m01's paid life (its
+    deadline less the destroy lead) ends at +340 s: it must be extended to take t3. A hold may
+    count on that extend when this tick's Extend covers it, or when the extend it needs, at its
+    price, fits the projection's headroom (``budget x (1 - reserve_frac)`` less the projected
+    total: money the plan does not need). Here the budget is all committed, but m02's slice
+    paid an hour more than the plan needs, so the headroom pays m01's $0.0221 -- and releasing
+    m02 frees it (stepped to the end, m01 is extended a tick after m02 is gone and ends t3 at
+    +520 s). The numbers name what was counted and the headroom it came from."""
     sp = _ospec(n_tasks=4, cycles=1e9)
     st, now = _fleet(sp, [_M("m01", "RTX 4090", 0.5, 4e6, busy="t2"),
                           _M("m02", "RTX 3060", 0.2, 1e6)], 6200)
@@ -1030,15 +1033,58 @@ def test_no_hold_for_a_machine_whose_paid_life_ends_before_it_would_end_the_task
     spent = sp.model_copy(update={"budget_usd": st.committed_usd(
         now, billing_tail_s=sp.billing_tail_s)})
     acts = decide(spent, st, [], now)
-    assert not _of(acts, Extend) and not _of(acts, Release)
-    assert [(a.machine_key, a.task_id, a.backup) for a in _of(acts, Assign)] == [
-        ("m02", "t3", False)]
-    # money to extend m01 this tick: its extend covers it, and t3 is held for it as before
+    assert not _of(acts, Extend) and not _of(acts, Assign)
+    (r,) = _of(acts, Release)
+    need = (499 - 340) * 0.5 / 3600
+    assert r.machine_key == "m02" and (
+        "t3 for m01 (+499s; its extend, $0.0221, counted on the projection's headroom)"
+        in r.reason), r.reason
+    assert r.numbers["held_extend_usd"] == pytest.approx(need)
+    assert r.numbers["headroom_usd"] >= need
+    # money to extend m01 this tick: its extend covers it, and nothing is counted
     acts = decide(sp, st, [], now)
     assert [e.machine_key for e in _of(acts, Extend)] == ["m01"]
     assert not _of(acts, Assign)
     (r,) = _of(acts, Release)
     assert r.machine_key == "m02" and "t3 for m01 (+499s)" in r.reason, r.reason
+    assert "held_extend_usd" not in r.numbers and "headroom_usd" not in r.numbers
+
+
+def test_hold_needs_the_projection_headroom_for_its_targets_extend() -> None:
+    """m01 (a 4090, 1000 s a task) ends t3 at +1999 s, the idle m02 at +4000 s: a hold by
+    time. m01's paid life ends at +640 s and it is not due an extend this tick (700 s of slice
+    left), so the hold needs (1999 - 640) s of m01 at $0.50/h from the projection's headroom.
+    Just short of it, no hold: m02 takes t3. Just enough, t3 is held for m01 and m02 is
+    released. Raw unspent budget never counts: only the headroom under the limit rents and
+    backups are held to."""
+    sp = _ospec(n_tasks=4, cycles=4e9)
+    st, now = _fleet(sp, [_M("m01", "RTX 4090", 0.5, 4e6, busy="t2"),
+                          _M("m02", "RTX 3060", 0.2, 1e6)], 5000)
+    tail = sp.billing_tail_s
+    ms = dict(st.machines)
+    ms["m01"] = ms["m01"].model_copy(update={"slice_usd": 0.5 * (5000 + 700 + tail) / 3600})
+    st = st.model_copy(update={"machines": ms})
+    assert slice_deadline(st.machines["m01"], tail) == now + timedelta(seconds=700)
+    need = (1999 - 640) * 0.5 / 3600
+    # the projected total does not depend on the budget: read it off a generous one
+    (r,) = _of(decide(sp.model_copy(update={"budget_usd": 5.0}), st, [], now), Release)
+    assert r.numbers["held_extend_usd"] == pytest.approx(need)
+    total = 5.0 * (1 - sp.reserve_frac) - r.numbers["headroom_usd"]
+    committed = st.committed_usd(now, billing_tail_s=tail)
+    for frac, held in ((0.999, False), (1.001, True)):
+        budget = (total + need * frac) / (1 - sp.reserve_frac)
+        assert budget > committed + need  # the unspent budget would pay it either way
+        acts = decide(sp.model_copy(update={"budget_usd": budget}), st, [], now)
+        assert not _of(acts, Extend)
+        if held:
+            assert not _of(acts, Assign)
+            (r,) = _of(acts, Release)
+            assert r.machine_key == "m02" and r.numbers["held_extend_usd"] == pytest.approx(
+                need), r.reason
+            assert r.numbers["headroom_usd"] == pytest.approx(need * frac)
+        else:
+            assert not _of(acts, Release)
+            assert [(a.machine_key, a.task_id) for a in _of(acts, Assign)] == [("m02", "t3")]
 
 
 def test_backup_never_takes_the_money_a_running_attempt_needs() -> None:

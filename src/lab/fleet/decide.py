@@ -136,7 +136,10 @@ tick, with work pending and offers readable:
   while another can take it. A busy machine whose attempt is past its predicted end is slower
   than its rate says, by an unknown amount, so no task waits for it; nor for a busy machine
   whose paid life (deadline less the destroy lead, this tick's extend included) ends before it
-  would end the task -- unextended, it is destroyed first. A task whose best machine
+  would end the task -- unextended, it is destroyed first -- unless the extend that covers it,
+  at its price, fits the projection's headroom (``budget x (1 - reserve_frac)`` less the
+  projected total, what rents and backups are gated on; never raw unspent budget, which the
+  plan needs). A task whose best machine
   is busy is **held** (left pending for it) only when that machine ends it sooner than the best
   idle one by the hold margin,
   ``max(TAIL_HOLD_MARGIN_FRAC x the idle machine's task time, 2 x tick_s)``; otherwise the idle
@@ -1514,6 +1517,7 @@ class _Held:
     tid: str
     target: str
     end_s: float
+    extend_usd: float = 0.0  # what extending ``target`` to end it takes from the headroom
 
 
 def _hold_margin_s(spec: FleetSpec, task_s: float) -> float:
@@ -1548,7 +1552,11 @@ def _hand_out(
     ready, rated) from its attempt's predicted end -- never to one it failed or was lost on if
     another can take it (a busy machine past its predicted end is never one: its end is
     unknown, and nor is one whose paid life -- ``life_s``: to its deadline less the destroy
-    lead, this tick's extend included -- ends before it would end the task). A task whose best
+    lead, this tick's extend included -- ends before it would end the task, unless the extend
+    that would cover it, at its price, fits the projection's *headroom*: ``budget x (1 -
+    reserve_frac)`` less the projected total, the figure rents and backups are gated on, less
+    what this tick's holds and backups already counted on it; raw unspent budget never counts,
+    since the plan needs it). A task whose best
     machine is not idle now is *held* (left pending for it) only when that machine ends it
     sooner than the best idle one by the hold margin; otherwise the idle one takes it. An idle
     machine left without a task is released, naming what the held tasks wait for -- never the
@@ -1612,6 +1620,22 @@ def _hand_out(
         if rems and all(rem > 0 for rem, _, _ in rems):
             slots[m.key] = _Slot(m, r.cps, max(rem for rem, _, _ in rems), False)
 
+    # The money a hold or a backup may count on: the projection's headroom under the limit rents
+    # are held to (unknown projection: none). Each one granted this tick reserves its share.
+    limit = spec.budget_usd * (1.0 - spec.reserve_frac)
+    base = plan.projection(spec).total_usd
+    headroom = limit - base if base is not None else None
+    reserved = 0.0
+    ext_s: dict[str, float] = {}  # extension already counted on for a machine this tick
+
+    def short_s(s: _Slot, end: float) -> float:
+        """How far ``s``'s paid life (with what this tick already counted on) falls short of
+        ``end``; <= 0 when it covers it."""
+        return end - life_s.get(s.m.key, math.inf) - ext_s.get(s.m.key, 0.0)
+
+    def extend_usd(s: _Slot, end: float) -> float:
+        return max(0.0, short_s(s, end)) * s.m.dph / 3600.0
+
     # the simulation: each pending task to the machine predicted to end it first
     held: list[_Held] = []
     for tid in list(queue):
@@ -1625,8 +1649,13 @@ def _hand_out(
             return s.free_s + c / s.cps
 
         free = [s for s in cands if s.idle and s.taken is None]
-        # a busy machine (or one taken this tick) whose paid life ends first is not waited for
-        lives = [s for s in cands if s in free or fin(s) <= life_s.get(s.m.key, math.inf)]
+        # a busy machine (or one taken this tick) whose paid life ends first is not waited for,
+        # unless the headroom pays for the extend that covers it
+        lives = [
+            s for s in cands
+            if s in free or short_s(s, fin(s)) <= 0.0 or (
+                headroom is not None and extend_usd(s, fin(s)) <= headroom - reserved)
+        ]
         if not lives:
             continue  # it waits for a machine that lives to end it (and counts for rents)
         best = min(lives, key=lambda s: (fin(s), s.m.key))
@@ -1644,7 +1673,11 @@ def _hand_out(
             take.taken, take.free_s = tid, end
             plain(take.m, tid, note)
         else:
-            held.append(_Held(tid, best.m.key, fin(best)))
+            need = extend_usd(best, fin(best))
+            if need > 0.0:
+                reserved += need
+                ext_s[best.m.key] = ext_s.get(best.m.key, 0.0) + short_s(best, fin(best))
+            held.append(_Held(tid, best.m.key, fin(best), need))
             best.free_s = fin(best)
 
     left = sorted((s for s in slots.values() if s.idle and s.taken is None),
@@ -1666,8 +1699,14 @@ def _hand_out(
             h = next((x for x in held if x.tid not in tried.get(s.m.key, set())), held[0])
             own = cycles.get(h.tid, 0.0) / s.cps
             margin = _hold_margin_s(spec, own)
-            names = ", ".join(f"{x.tid} for {x.target} (+{x.end_s:.0f}s)" for x in held[:5])
+            names = ", ".join(
+                f"{x.tid} for {x.target} (+{x.end_s:.0f}s"
+                + (f"; its extend, ${x.extend_usd:.4f}, counted on the projection's headroom"
+                   if x.extend_usd else "") + ")"
+                for x in held[:5]
+            )
             more = f" and {len(held) - 5} more" if len(held) > 5 else ""
+            counted = sum(x.extend_usd for x in held)
             releases.append(Release(
                 s.m.key,
                 reason=(
@@ -1676,7 +1715,9 @@ def _hand_out(
                     f"would end {h.tid} at +{own:.0f}s (margin {margin:.0f}s): released"
                 ),
                 numbers=_finite(held_tasks=float(len(held)), held_end_s=h.end_s,
-                                own_end_s=own, hold_margin_s=margin),
+                                own_end_s=own, hold_margin_s=margin,
+                                held_extend_usd=counted or None,
+                                headroom_usd=headroom if counted else None),
             ))
     elif not queue:
         # nothing pending: an idle machine may back up the attempt in flight it beats by the
@@ -1684,8 +1725,6 @@ def _hand_out(
         # fastest idle machine first
         flights.sort(key=lambda x: (-x[0], -x[1], x[2], x[3]))
         backed: set[str] = set()
-        limit = spec.budget_usd * (1.0 - spec.reserve_frac)
-        added = 0.0  # the cost of the backups granted so far this tick
         for s in left:
             chosen: tuple[float, float, str, int, str, float, float, float, float] | None = None
             short = ""  # why a backup it would win was not granted: the money
@@ -1706,7 +1745,7 @@ def _hand_out(
                 # R10: what the backup costs -- its machine for its task time, and the billing
                 # tail it keeps -- must fit the limit rents are held to, on top of the plan
                 cost = s.m.dph * (own + spec.billing_tail_s) / 3600.0
-                total = plan.projection(spec, extra=added + cost).total_usd
+                total = plan.projection(spec, extra=reserved + cost).total_usd
                 if total is None or total > limit:
                     short = short or (
                         f"; a backup of {tid} (+${cost:.4f}) would take the projected total to "
@@ -1723,7 +1762,7 @@ def _hand_out(
                 continue
             end, overdue, tid, n0, k, own, margin, cost, total = chosen
             backed.add(tid)
-            added += cost
+            reserved += cost
             n = _next_attempt(state, tid)
             theirs = (f"{k} at +{end:.0f}s -- sooner by more than the {margin:.0f}s hold "
                       "margin" if math.isfinite(end) else
