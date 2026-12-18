@@ -240,7 +240,47 @@ After Task 9, before pair 1:
    values in other units.
 3. Write the output's `tasks` string here, with the inputs used, and commit it.
 
-**Final workload:** _(set after Task 9)_
+**Final workload:** `seeds=0-94;work=137438953472;batch=65536;timeout=120m` (95 tasks,
+x = 2^21, 1.31 x 10^13 modmults). Set 2026-12-18 from the Task 9 run `20261217-235956-38ed59`
+(the brief's workload, `--optimize --budget 6 --max-machines 8`; see
+[smoke-optimize.md](smoke-optimize.md)).
+
+| input | value | from `summarize` |
+|---|---|---|
+| `c_eff` | $0.000177504 per Gmodmult | `usd_per_gmodmult` ($0.9758 recorded over 5,498 Gmodmult) |
+| `r_mid` | 0.445 Gmodmult/s | `gpu_models["RTX 5070"].median_task_gmodmults_per_s`; no RTX 3090 was rented, and the 5070 is the closest mid card measured (the race's 3090: 0.42-0.48) |
+| `r_avg` | 0.2827 Gmodmult/s | `task_rate_mean_gmodmults_per_s` |
+| `t_boot` | 3.50 min | `optimiser.median_boot_s` 210 s |
+
+1. `size` at `f = 0.60` gives 197 tasks, $4.81, and **`T_est` = 109.9 min**, over 60 min.
+2. Lowered, as the rule says, until `T_est <= 55 min`:
+   - `f = 0.30`: 98 tasks, 56.4 min;
+   - **`f = 0.29`: 95 tasks, $2.32 expected (29 % of B), `T_est` 54.8 min**.
+
+   The command:
+
+   ```
+   fleet_eval.py size --usd-per-gmodmult 0.00017750352046157135
+     --rate-mid-gmodmults-per-s 0.44500262627630555
+     --rate-avg-gmodmults-per-s 0.2826500579217327 --boot-min 3.5019 --frac 0.29
+   ```
+
+   A task takes 5.15 min at `r_mid`.
+3. **Time, not money, binds.** Run 1's mean rate per task is low because 11 of its 40 tasks
+   ran on GTX 1080 Tis (about 0.1 Gmodmult/s). So at about 60 % of B the optimised run would
+   need about 110 min, and the expected spend lands at 29 % of B, not about 60 %. B stays $8,
+   a cap and not a target, and is never raised.
+4. **Cross-check against the second Task 9 run** (`20261218-011408-ad7ccc`, with the fixes,
+   2^36 tasks, `--budget 5`):
+   - its inputs: `c_eff` $0.000303 per Gmodmult (half-size tasks carry the same boot and
+     tail; a $0.479/h card picked on an inflated provisional rate, since fixed; one dead
+     launch), `r_mid` 0.415 (RTX 4070) and `r_avg` 0.294;
+   - its sizing: `T_est` <= 55 min at 96 tasks (`f = 0.50`, $4.00 expected).
+
+   The two runs agree on the task count to within 1 %. They disagree on the expected spend,
+   $2.32 against $4.00, and both are inside B. A baseline fleet of the cheapest cards
+   (Pascal, about 0.08-0.10 Gmodmult/s) needs about 27 min a task, which the 120 min timeout
+   covers.
 
 ## Money
 
