@@ -59,12 +59,17 @@ minutes** with work pending and no machine alive or committed it ends `failed` /
 offers for 30m (…)`, with the cause in the parentheses: nothing matched, every offer was
 refused, or the offer search or listing kept failing.
 
-**An offer Vast refused is not tried again** (either mode). A create Vast definitively refused
-(an error reply, or a 4xx answer: nothing was created) records the offer in the state's
-`refused_offer_ids`, and no later tick chooses it. Before Task 14 a refusal recorded no machine
-and the offer was dropped only from the cached search, so the next search (2 minutes later)
-listed it again, and it was chosen and refused again. A create whose outcome is unknown is not
-a refusal: its slice stays committed and the rental is adopted by label, as before.
+**An offer Vast refused is not tried again** (either mode). A create Vast refused with an HTTP
+4xx other than 429 (nothing was created, and Vast said so of the offer: run 2's `410 Gone`)
+records the offer in the state's `refused_offer_ids`, and no later tick chooses it. Before
+Task 14 a refusal recorded no machine and the offer was dropped only from the cached search, so
+the next search (2 minutes later) listed it again, and it was chosen and refused again. A
+**429** is a rate limit, not an answer about the offer: nothing was created and its slice is
+released, but the offer comes back at the next search as before. An error reply with no HTTP
+status (such as `no_such_ask`) is treated the same way: fail open, one more try at worst. The
+`rent` decision says which (`never chosen again in this run`, or `stays eligible`) and carries
+`http_status` when there was one. A create whose outcome is unknown is not a refusal: its
+slice stays committed and the rental is adopted by label, as before.
 
 ## What a task is
 
@@ -344,7 +349,10 @@ failed search therefore rents nothing, and the one after it can.
    the spread's one counted, cheapest offer first. Its first slice is the best offer's price
    x 1.10 (R39) over the first slice's length (slice or boot window, plus the billing tail:
    1860 s by default). An optimise run therefore never opens slower than the fixed fleet it is
-   compared with. These are normal rents (`warm start: ...`), not exploration.
+   compared with. These are normal rents (`warm start: ...`), not exploration. The warm start
+   skips per-model price outliers (the price guard below), as every optimise path does: on a
+   small budget it used to take the cheapest model's offers in price order into one at 12x
+   the model's usual price.
 2. **Rent by the binding constraint.** Offers of measured models are rented only while all of
    these hold:
    - the projected total **with** the offer (its boot included, rule 3) is at most
@@ -379,6 +387,23 @@ failed search therefore rents nothing, and the one after it can.
    On the simulated markets 3x never binds without price outliers (2x, 3x and 4x all leave
    the 40 clean markets exactly as with no ceiling); with outliers, it brings the cap-bound
    markets' median bill back to the clean markets' own.
+
+   **The per-model price guard (every optimise path).** An offer priced over **3x**
+   (`MODEL_PRICE_MULT`) its model's reference price is not eligible at all. The reference is
+   the lowest `dph_total` among that model's offers in the tick's listing (offers this run has
+   used or Vast refused included) and this run's own machines of the model, ended ones
+   included, at the offer price they were rented at. So once the cheap offers are rented, an
+   outlier left alone in the listing is still out. It applies where the eligible offers are
+   built, so the opening spread, the warm start, both regimes, the upgrade, held tasks'
+   rents, exploration and the never-stalled rent all inherit it; fixed mode has no such
+   guard. It composes with the value ceiling: the ceiling bounds an offer's `$/cycle` against
+   the fleet's, the guard its price against its own model's (in run 2 the guard alone keeps
+   the $1.478 offer out, at 23x, and the $0.175 one, at 2.7x, stays eligible). When it keeps
+   offers out of a path that weighed them, the tick logs one `skip` (`model_price_*` numbers
+   below). On the 40 simulated markets with outliers it rents none of them, and every market
+   runs exactly as its clean market does. Its cost: a run allowed one model only, whose market
+   moved past 3x the cheapest price the run paid for it, rents nothing more; after 30 minutes
+   with nothing alive it ends by R26, its reason naming the guard.
 
    **Diversify until there is evidence.** While fewer than two models have a verified rate and
    a machine of the opening is still inside its boot window, no model takes more than half of
@@ -590,6 +615,8 @@ words: their predicted ends are `..._end_s`.
 | `closer_end_s` | backup assign | Only when a busy machine would end the task sooner than the backup's machine, but by less than the hold margin: when (seconds from now) it would. |
 | `backup_wait_end_s`, `own_end_s`, `hold_margin_s`, `running_end_s`, `overdue_s` | release | An idle machine that gave way to a busy one for a backup: when the busy one would end the task, when this one would, the margin, and when the attempt in flight would end (or how far past due it is). |
 | `cap_value_ref_upc`, `cap_value_mult` | cap-bound rent, upgrade, skip | The value ceiling: the reference `$/cycle` (the planned fleet's, or the best candidate's) and the multiple; an offer is within the ceiling when its `predicted_usd_per_cycle` (an upgrade's `candidate_usd_per_cycle`) is at most their product. |
+| `model_price_skipped`, `model_price_mult`, `model_price_skipped_ratio` | skip | The per-model price guard (optimise): how many offers it kept out of a path that weighed them this tick, the multiple, and the highest price-to-reference ratio among them. At most one such line a tick; its reason names the offers, their prices and references. |
+| `http_status` | rent | A create that failed with an HTTP status: 429 leaves the offer eligible, any other 4xx keeps it out for the run. |
 | `cap_value_skipped`, `cap_value_skipped_upc` | skip | How many offers the value ceiling kept out this tick that the cap-bound ranking (or an upgrade) would have taken, and the cheapest one's predicted `$/cycle`. At most one such line a tick, after the rents; its reason names the offers. |
 | `backup_usd`, `projection_with_backup_usd`, `limit_usd` | backup assign | What the backup costs (its machine for its task time, plus the billing tail), the projected total with it (and any backup granted before it that tick), and the limit that total had to stay within, `budget x (1 - reserve_frac)`. |
 | `superseded` | skip | `1` on the line that logs an attempt superseded by another attempt of its task that verified first. Logged once per attempt. |
@@ -597,8 +624,8 @@ words: their predicted ends are `..._end_s`.
 
 A decision made on a hand-off tick (see [Between ticks: hand-off](#between-ticks-hand-off))
 carries `"tick": "handoff"`. Lines from scheduled ticks have no `tick` key. A hand-off tick only
-ever logs `assign`, `extend`, `release` and `skip` (a supersede, or the value ceiling's `skip`
-for an upgrade; a rent's is left to the scheduled tick, which rents).
+ever logs `assign`, `extend`, `release` and `skip` (a supersede, or an upgrade's `skip` from
+the value ceiling or the price guard; a rent's is left to the scheduled tick, which rents).
 
 Reasons that start with `opening spread` or name an `unmeasured` model are the exploration
 rents. `fleet_eval` counts them by those words, so a value rent never uses them, and neither do
