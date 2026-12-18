@@ -1222,3 +1222,117 @@ def test_exploration_attribution_accepts_offer_ids_and_counts_unmatched(tmp_path
 def test_full_run_reports_median_boot(tmp_path: Path) -> None:
     s = fe.summarize_run(fe.load_run(full_optimised_run(tmp_path)))
     assert s["optimiser"]["median_boot_s"] == pytest.approx(330.0)  # 5 and 6 min; m03 never
+
+
+# ------------------------------------------------------------------------- Task 13: the tail
+
+
+def test_dead_launches_are_read_from_the_destroy_line_not_its_text(tmp_path: Path) -> None:
+    """Run 1's m05 was destroyed by id after its upgrade release, and the destroy's reason
+    quoted the upgrade's "dead launches p=0.28": the text match counted a dead launch that
+    never happened. The count reads the Destroy line's structured ``dead_launch`` flag; a log
+    written before that flag existed falls back to its ``strike`` flag on a machine the state
+    shows never became ready -- never to the reason's text."""
+    machines = {
+        "m01": machine("GTX 1080 Ti", 0.07, 0, 4, 30),  # upgraded away; destroyed by id
+        "m02": machine("RTX 4090", 0.60, 0, 5, 25),  # a wrong result: struck, but it was ready
+        "m03": machine("RTX 3090", 0.18, 0, None, 12, end_reason="dead launch"),
+        "m04": machine("RTX 3090", 0.18, 0, None, 14, end_reason="dead launch"),
+    }
+    tasks = {"c0-s0": {"state": "verified", "attempts": [attempt("m01", 4, 20)]}}
+    decisions = [
+        decision(12, "destroy", "m03", "dead launch: m03 sent no ready status -> destroy "
+                 "confirmed", instance_id=3.0, strike=1.0, dead_launch=1.0),
+        decision(14, "destroy", "m04", "m04's slice runs out; a dead launch -> destroy "
+                 "confirmed", instance_id=4.0, strike=1.0),  # a line from before the flag
+        decision(25, "destroy", "m02", "m02 returned a wrong result -> destroy confirmed",
+                 instance_id=2.0, strike=1.0),
+        decision(30, "destroy", "m01", "m01 is ending (upgrade (cap-bound): ..., p_dead 0.28 "
+                 "from 3 dead launches of 9) but is not confirmed gone: destroy by id -> "
+                 "destroy confirmed", instance_id=1.0, strike=0.0, dead_launch=0.0),
+    ]
+    d = write_run(tmp_path, OPT, machines=machines, tasks=tasks, decisions=decisions)
+    dl = fe.summarize_run(fe.load_run(d))["dead_launches"]
+    assert dl["count"] == 2 and sorted(dl["machines"]) == ["m03", "m04"]
+    assert dl["destroy_decisions_dead_launch"] == 2
+    assert "destroy_decisions_naming_dead" not in dl
+
+
+def test_a_loop_that_cannot_name_its_rentals_voids_its_pair(tmp_path: Path) -> None:
+    """``LOOP_UNNAMED_VIA``: the loop may have rented and cannot list what -- it measured
+    nothing, and nothing it saved bounds its spend. A dead loop, like the backend's markers."""
+    loop = pytest.importorskip("lab.fleet.loop")
+    assert loop.LOOP_UNNAMED_VIA == fe.LOOP_UNNAMED_VIA
+    d = full_optimised_run(tmp_path, spent=0.4, status="failed",
+                           end_reason="the run's rentals cannot be listed",
+                           manifest_extra={"teardown_status": "unknown", "teardown_detail": {
+                               "status": "unknown", "via": fe.LOOP_UNNAMED_VIA}})
+    rf = fe.load_run(d)
+    f = fe.loop_failure(rf)
+    assert f is not None and f["kind"] == "died" and "cannot be named" in f["why"]
+    assert fe.conservative_spend(rf, 8.0)[0] == pytest.approx(8.0)
+    assert any("void" in p for p in fe.summarize_run(rf)["problems"])
+
+
+def _tail_run(tmp_path: Path, *, state_backup: bool = True) -> Path:
+    """Four tasks; the last first handed out at minute 12 (c0-s3, to the slow m01). At minute
+    14 the idle m02 takes a backup of it, which verifies at minute 16; m01's attempt is
+    superseded. m03 was released at minute 10 because two tasks waited for faster machines,
+    m04 at minute 13 for one. The run ends at minute 18."""
+    machines = {
+        "m01": machine("GTX 1080 Ti", 0.07, 0, 4, 18),
+        "m02": machine("RTX 4090", 0.60, 0, 5, 18),
+        "m03": machine("RTX 3060", 0.06, 0, 5, 10),
+        "m04": machine("RTX 3060", 0.06, 0, 5, 13),
+    }
+    backup = attempt("m02", 14, 16, n=2)
+    if state_backup:
+        backup["backup"] = True
+    sup = attempt("m01", 12, 16, outcome="superseded")
+    tasks = {
+        "c0-s0": {"state": "verified", "attempts": [attempt("m01", 4, 11)]},
+        "c0-s1": {"state": "verified", "attempts": [attempt("m02", 5, 9)]},
+        "c0-s2": {"state": "verified", "attempts": [attempt("m02", 9, 13)]},
+        "c0-s3": {"state": "verified", "attempts": [sup, backup]},
+    }
+    decisions = [
+        decision(10, "release", "m03", "m03 is idle: c0-s2, c0-s3 wait for m02 (sooner by "
+                 "more than the hold margin)", held_tasks=2.0, own_end_s=900.0,
+                 held_end_s=300.0, hold_margin_s=225.0, regime_code=0.0, strike=0.0),
+        decision(13, "release", "m04", "m04 is idle: c0-s3 waits for m02", held_tasks=1.0,
+                 own_end_s=900.0, held_end_s=400.0, hold_margin_s=225.0, regime_code=0.0,
+                 strike=0.0),
+        decision(14, "assign", "m02", "backup of c0-s3 attempt 1 on m01: m02 ends it at +120 s, "
+                 "m01 at +600 s", backup=1.0, backup_end_s=120.0, running_end_s=600.0,
+                 attempt=2.0),
+        decision(16, "skip", "m01", "c0-s3 attempt 1 on m01 is superseded: attempt 2 on m02 "
+                 "verified first"),
+        decision(17, "stop_all", None, "all tasks verified"),
+    ]
+    return write_run(tmp_path, OPT, machines=machines, tasks=tasks, decisions=decisions,
+                     ended=18.0)
+
+
+def test_summary_counts_the_tail(tmp_path: Path) -> None:
+    s = fe.summarize_run(fe.load_run(_tail_run(tmp_path)))
+    t = s["tail"]
+    assert t["backups"] == 1 and t["superseded"] == 1
+    assert t["held_releases"] == 2 and t["held_tasks_max"] == 2
+    assert t["last_task"] == "c0-s3"
+    assert t["last_first_assigned_s"] == pytest.approx(12 * 60)
+    assert t["tail_s"] == pytest.approx((18 - 12) * 60)  # to the run's end
+    assert t["tail_to_last_verified_s"] == pytest.approx((16 - 12) * 60)
+    # the accepted attempt is the ok one, not the superseded one listed before it
+    assert s["t_last_verified_s"] == pytest.approx(16 * 60)
+    assert s["tasks_verified"] == 4 and not [p for p in s["problems"] if "ok attempt" in p]
+    # a state written without the backup flag: the assign line's ``backup`` number counts it
+    s2 = fe.summarize_run(fe.load_run(_tail_run(tmp_path / "b", state_backup=False)))
+    assert s2["tail"]["backups"] == 1
+
+
+def test_report_shows_the_tail(tmp_path: Path) -> None:
+    eval_dir, runs = tmp_path / "eval", tmp_path / "runs-elsewhere"
+    write_pair(eval_dir, "pair-1", runs, OPT, BASE, 0.40)
+    md = fe.render_markdown(fe.build_report(eval_dir, runs_dir=tmp_path / "no-runs"))
+    assert "## The tail" in md
+    assert "backups" in md and "superseded" in md and "held releases" in md
