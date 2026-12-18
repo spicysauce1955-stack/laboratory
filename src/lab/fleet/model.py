@@ -183,10 +183,15 @@ class Attempt(BaseModel):
     machine_key: str
     started_at: AwareDatetime
     ended_at: AwareDatetime | None = None
-    outcome: Literal["running", "ok", "failed", "lost", "wrong"] | None = None
+    # "superseded": another attempt of its task verified first (optimise mode's backups); it
+    # ended then, and is no failure, no loss, no strike, no rate sample and no verified cycles.
+    outcome: Literal["running", "ok", "failed", "lost", "wrong", "superseded"] | None = None
     cycles: float | None = None
     exit_code: int | None = None
     heard_at: AwareDatetime | None = None  # loop time a changed status last named this attempt
+    # A backup attempt: handed out while another attempt of its task was in flight (Task 13).
+    # Older state files have no such field and load with it False.
+    backup: bool = False
 
 
 class TaskRecord(BaseModel):

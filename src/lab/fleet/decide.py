@@ -68,9 +68,10 @@ key until the loop's label sweep adopts the instance (:func:`adopt_instance`), t
 nothing it could be, or its deadline passes -- then it ends with its whole slice spent, and a
 later find still goes through :func:`adopt_instance`.
 
-**Optimise mode** (``FleetMode.optimize``) changes only what is rented, which idle machine
-takes a task first, and adds two kinds of Release; every rule above holds as in fixed mode, and
-its Rents take their slices from the same running uncommitted total. Rates and projections come
+**Optimise mode** (``FleetMode.optimize``) changes only what is rented, which machine takes
+which task, adds three kinds of Release and adds backup attempts (Task 13); every rule above
+holds as in fixed mode, and its Rents take their slices from the same running uncommitted
+total. Rates and projections come
 from :mod:`lab.fleet.predict`; every Rent and Release carries the figures it used in ``numbers``
 (for ``Decision.numbers``), including ``regime_code`` (0 budget-bound, 1 cap-bound). Each
 tick, with work pending and offers readable:
@@ -119,13 +120,45 @@ tick, with work pending and offers readable:
   and nothing marks it -- at the first tick it is idle it is judged afresh, released if the
   projection still exceeds the budget and it is still the worst, otherwise handed the next task
   like any other.
-* **Upgrade** (R30, cap-bound): at the ``max_machines`` cap with headroom, the slowest measured
-  machine is released for an offer predicted ``UPGRADE_SPEEDUP`` x faster when the projection
-  with the swap fits and the work left is longer than twice the median boot plus one task on
-  the offer. Only when it is idle and nothing in the fleet is booting (one swap in flight); the
-  offer is rented once the released machine is gone, so ``max_machines`` is never exceeded.
-* **Hand-out**: the fastest idle machines take pending tasks first, so the slow ones are the
-  ones left without a task (and released) near the end.
+* **Upgrade** (R30, cap-bound): at the ``max_machines`` cap with headroom, the slowest *idle*
+  measured machine is released for an offer predicted ``UPGRADE_SPEEDUP`` x faster when the
+  projection with the swap fits, the work left is longer than twice the median boot plus one
+  task on the offer, and the pending tasks outnumber the other idle machines (so the swap is
+  for work no idle machine would take). Only when nothing in the fleet is booting (one swap in
+  flight); the offer is rented once the released machine is gone, so ``max_machines`` is never
+  exceeded. A busy slower machine is weighed at its own idle moment -- before Task 13 the
+  slowest machine of the fleet was weighed, so a busy slow one blocked every swap.
+* **Hand-out by predicted end** (Task 13): an idle machine with no rate at all takes a task
+  first (it must be measured). The other pending tasks are handed out in spec order by a
+  simulation: each goes to the machine predicted to *end* it first -- an idle one from now, a
+  busy rated one from its attempt's predicted end -- and never to one it failed or was lost on
+  while another can take it. A busy machine whose attempt is past its predicted end is slower
+  than its rate says, by an unknown amount, so no task waits for it. A task whose best machine
+  is busy is **held** (left pending for it) only when that machine ends it sooner than the best
+  idle one by the hold margin,
+  ``max(TAIL_HOLD_MARGIN_FRAC x the idle machine's task time, 2 x tick_s)``; otherwise the idle
+  one takes it, and its Assign says by how much the other would have been sooner. An idle
+  machine left with every pending task held elsewhere is released (its Release names the held
+  tasks, the machine each waits for and both predicted ends) -- never the last ready machine
+  with a rate, and never one whose release would leave a held task with no machine. Held tasks
+  count as pending for the rent rules above, but a rent with a predicted rate is kept only if a
+  machine of that rate, ready after the median boot, would take some held task by the same
+  rule (each rent one, latest-ending first): else it would boot only to be released at once.
+* **Tail / backups** (Task 13): with nothing pending, an idle rated machine (fastest first) may
+  take a *backup* attempt of the attempt in flight it is predicted to end sooner by the hold
+  margin, latest predicted end first -- an attempt past its predicted end first of all, since
+  its end is unknown and any finite one beats it: one backup per task, ever, never on a
+  machine the task failed or was lost on, never a third attempt in flight, and only within
+  ``max_attempts`` (``Assign.backup``; its numbers carry both predicted ends, or how late the
+  one past due is). The first ``ok`` attempt of a task wins; every other attempt still
+  running is **superseded** (``ended_at`` = now): no strike, no failure, no rate sample, no
+  verified cycles, and its machine is idle at once (a status still naming that attempt no
+  longer makes it busy). Its result, if it still comes, is never read. A wrong or failed first
+  result leaves the backup running. Neither a superseded attempt nor a backup that did not
+  verify counts towards ``max_attempts``, so a backup never pushes a task to failed (a task
+  whose backup failed may then run to attempt ``max_attempts + 1``). A hand-off tick may
+  assign backups like any Assign; supersedes come from the observation, so they happen on any
+  tick that folds in a verified result.
 * **Never stalled**: with no working machine and tasks pending, one machine is rented whatever
   the projection says (best predicted value, else the cheapest offer: a normal rent, as R33) --
   like a fixed fleet, the run works until the budget itself stops it rather than waiting at $0
@@ -215,6 +248,11 @@ UPGRADE_SPEEDUP = 1.5
 SPREAD_ROOM_MODELS = 2
 # R34: the warm start may put this much of the budget into first slices of the cheapest model.
 WARM_START_FRAC = 0.25
+# The end of a run (Task 13): an idle machine leaves a task to a busy one only when that one is
+# predicted to end it sooner by at least this fraction of the idle machine's own time for it
+# (never by less than two ticks), so noisy rates do not make the hand-out flap; a backup
+# attempt must beat the attempt it backs up by the same margin of its own time.
+TAIL_HOLD_MARGIN_FRAC = 0.25
 
 
 # -- actions -------------------------------------------------------------------------------------
@@ -258,12 +296,16 @@ class Destroy:
 @dataclass(frozen=True)
 class Assign:
     """Hand ``task_id`` to an idle machine as attempt ``attempt`` (always a new number: the worker
-    ignores a repeat of the same (task, attempt))."""
+    ignores a repeat of the same (task, attempt)). ``backup``: optimise mode's second attempt of
+    a task still in flight on another machine (the first ``ok`` one is kept, the other is
+    superseded). ``numbers``: the figures a backup was decided on, for ``Decision.numbers``."""
 
     machine_key: str
     task_id: str
     attempt: int
     reason: str
+    backup: bool = False
+    numbers: Mapping[str, float] = field(default_factory=dict, hash=False)
 
 
 @dataclass(frozen=True)
@@ -371,12 +413,16 @@ def _in_flight(a: Attempt) -> bool:
 
 
 def _settle(task: TaskRecord, max_attempts: int) -> None:
+    """A task with an ``ok`` attempt is verified, one with an attempt running is assigned; else
+    it has failed once ``max_attempts`` attempts have ended. A superseded attempt is no failure
+    and a backup that did not verify was an extra one: neither counts towards the limit, so a
+    backup never pushes a task into ``failed``."""
     outcomes = [a.outcome for a in task.attempts]
     if "ok" in outcomes:
         task.state = TaskState.verified
     elif "running" in outcomes:
         task.state = TaskState.assigned
-    elif len(task.attempts) >= max_attempts:
+    elif sum(a.outcome != "superseded" and not a.backup for a in task.attempts) >= max_attempts:
         task.state = TaskState.failed
     else:
         task.state = TaskState.pending
@@ -481,7 +527,8 @@ def apply_observation(
                 if _in_flight(a):
                     a.heard_at = min(a.heard_at or a.started_at, prev) + shift
 
-    # 1. results of attempts still running
+    # 1. results of attempts still running (a superseded attempt's result is never read: it is
+    # not running). A task has one ok attempt: a second verified one is superseded below.
     for task in st.tasks.values():
         for a in task.attempts:
             if a.outcome != "running":
@@ -489,6 +536,9 @@ def apply_observation(
             rkey = (task.task_id, a.n)
             r = obs.results.get(rkey)
             if r is None or (r.task_id, r.attempt, r.machine_key) != (*rkey, a.machine_key):
+                continue
+            if (r.exit_code == 0 and r.self_check != "failed" and obs.verified.get(rkey) is True
+                    and any(x.outcome == "ok" for x in task.attempts)):
                 continue
             a.ended_at = min(max(r.ended_at, a.started_at), now)
             a.exit_code = r.exit_code
@@ -510,6 +560,26 @@ def apply_observation(
         for a in task.attempts:
             if a.outcome == "running" and a.machine_key in condemned:
                 _lose(a, now)
+
+    # 2b. a task verified by one attempt (optimise mode's backups): every other attempt still
+    # running is superseded -- ended now (an uploaded result still unchecked included), no
+    # failure, loss, strike, rate sample or verified cycles -- and a machine left with nothing
+    # in flight is idle whatever its worker last said: its next assignment, naming anything
+    # else, makes the worker drop it
+    freed: set[str] = set()
+    for task in st.tasks.values():
+        if not any(a.outcome == "ok" for a in task.attempts):
+            continue
+        for a in task.attempts:
+            if a.outcome == "running":
+                a.outcome = "superseded"
+                a.ended_at = now
+                freed.add(a.machine_key)
+    for key in sorted(freed):
+        fm = st.machines.get(key)
+        if (fm is not None and fm.ended_at is None and fm.phase is MachinePhase.running
+                and not any(_in_flight(a) for _, a in _attempts_on(st, key))):
+            fm.phase = MachinePhase.idle
 
     # 3. machines: billed price, listing (ended, revived, overrun), status, lease
     alive = obs.instances_alive
@@ -587,6 +657,12 @@ def apply_observation(
                     _lose(a, now)
         busy = any(_in_flight(a) for _, a in _attempts_on(st, key))
         if m.phase is not MachinePhase.releasing and s is not None:
+            # A worker still running (or uploading) an attempt that was superseded is idle as
+            # far as the decisions go: that run is over, and its next assignment ends it.
+            dropped = s.phase in ("running", "uploading") and any(
+                (tid, a.n) == (s.task_id, s.attempt) and a.outcome == "superseded"
+                for tid, a in _attempts_on(st, key)
+            )
             if s.phase == "ending":
                 m.phase = MachinePhase.releasing
                 m.end_reason = m.end_reason or "worker is ending its own rental"
@@ -594,7 +670,8 @@ def apply_observation(
                 if m.ready_at is None:
                     m.ready_at = now
                 m.phase = (
-                    MachinePhase.running if busy or s.phase != "idle" else MachinePhase.idle
+                    MachinePhase.running if busy or (s.phase != "idle" and not dropped)
+                    else MachinePhase.idle
                 )
             elif not busy:  # booting / syncing (also a worker restarted by onstart)
                 m.phase = MachinePhase.booting
@@ -929,15 +1006,16 @@ def _upgrade(
     pending: int,
     offers: Sequence[Offer],
 ) -> tuple[Release | None, _Plan]:
-    """R30's upgrade: at the ``max_machines`` cap with headroom, release the slowest machine
-    (measured) for a candidate predicted at least ``UPGRADE_SPEEDUP`` faster, when the
-    projection with the swap (the candidate's priced boot in) stays within ``budget x (1 -
-    reserve_frac)`` and the work left is longer than twice the median boot plus one task on
-    the candidate. Only an idle one is released (it is never interrupted: a busy slowest
-    waits for its next idle tick), and only while nothing in the fleet is booting -- one swap
-    in flight at a time. The offer is rented when the released machine is gone and its slot
-    frees (cap-bound: fastest first), so ``max_machines`` is never exceeded. Returns the
-    release and the plan without the released machine."""
+    """R30's upgrade: at the ``max_machines`` cap with headroom, release the slowest *idle*
+    measured machine for a candidate predicted at least ``UPGRADE_SPEEDUP`` faster than it,
+    when the projection with the swap (the candidate's priced boot in) stays within ``budget x
+    (1 - reserve_frac)`` and the work left is longer than twice the median boot plus one task on
+    the candidate. A busy machine is never weighed (it is never interrupted, and a slower busy
+    one must not shield an idle one from the swap: Task 13), and nothing is swapped while
+    anything in the fleet is booting -- one swap in flight at a time. The offer is rented when
+    the released machine is gone and its slot frees (cap-bound: fastest first), so
+    ``max_machines`` is never exceeded. Returns the release and the plan without the released
+    machine."""
     limit = spec.budget_usd * (1.0 - spec.reserve_frac)
     tail = spec.billing_tail_s
     if len(live) < spec.max_machines or any(m.ready_at is None for m in fleet):
@@ -947,14 +1025,14 @@ def _upgrade(
         return None, plan
     measured = [
         (r.cps, m.key, m) for m in fleet
-        if m.instance_id is not None and (r := pred.own(m)) is not None
+        if m.key in idle and m.instance_id is not None and (r := pred.own(m)) is not None
         and r.basis == "measured"
     ]
     if not measured or plan.tasks_left <= 0:
         return None, plan
     cps0, _, slow = min(measured)
-    # never mid-task; and a task must be left for the replacement once the other idle take theirs
-    if slow.key not in idle or pending - (len(idle) - 1) < 1:
+    # a task must be left for the replacement once the other idle machines take theirs
+    if pending - (len(idle) - 1) < 1:
         return None, plan
     mem = next((x for x in plan.members if x.key == slow.key), None)
     if mem is None:
@@ -984,7 +1062,7 @@ def _upgrade(
             slow.key,
             reason=(
                 f"upgrade (cap-bound): {slow.key} ({slow.gpu_name}, {cps0:.4g} cycles/s measured) "
-                f"is the slowest of {len(live)} machines at the max_machines cap; offer "
+                f"is the slowest idle one of {len(live)} machines at the max_machines cap; offer "
                 f"{o.offer_id} ({o.gpu_name}, ${o.dph_total:.3f}/h) is predicted at "
                 f"{c.cps:.4g} cycles/s ({c.cps / cps0:.2f}x >= {UPGRADE_SPEEDUP}x; dead launches "
                 f"p={c.p_dead:.2f}). With the swap the projected total is "
@@ -1407,6 +1485,266 @@ def _optimize_rentals(
     return rents, regime
 
 
+@dataclass
+class _Slot:
+    """A machine in optimise mode's hand-out simulation: its rate, when it is next free (seconds
+    from now), whether it is idle now, and the task it is handed this tick."""
+
+    m: MachineRecord
+    cps: float
+    free_s: float
+    idle: bool
+    taken: str | None = None
+
+
+@dataclass(frozen=True)
+class _Held:
+    """A pending task the hand-out's simulation leaves for a machine that is not free now (busy,
+    or handed a task this tick), predicted to end it ``end_s`` from now: one an idle machine
+    lost by the hold margin, or one queued behind the fleet's other tasks."""
+
+    tid: str
+    target: str
+    end_s: float
+
+
+def _hold_margin_s(spec: FleetSpec, task_s: float) -> float:
+    """By how much sooner another machine must end a task an idle one would take ``task_s`` on."""
+    return max(TAIL_HOLD_MARGIN_FRAC * task_s, 2.0 * spec.tick_s)
+
+
+def _next_attempt(state: FleetState, tid: str) -> int:
+    rec = state.tasks.get(tid)
+    return max((a.n for a in rec.attempts), default=0) + 1 if rec is not None else 1
+
+
+def _hand_out(
+    spec: FleetSpec,
+    state: FleetState,
+    now: datetime,
+    pred: Predictor,
+    *,
+    idle: Sequence[MachineRecord],
+    working: Sequence[MachineRecord],
+    pending: Sequence[str],
+) -> tuple[list[Assign], list[Release], list[str], list[_Held]]:
+    """Optimise mode's hand-out (Task 13): who takes which pending task, which idle machines are
+    released, and which backups run. Returns the assigns, the releases, the tasks left pending
+    (held ones included: they count for rents) and the ones held for a busy machine.
+
+    An idle machine with no rate at all takes a task first, as in fixed mode (it must be
+    measured). Then the pending tasks are handed out in spec order by simulation: each goes to
+    the machine predicted to end it first -- an idle one from now, a ``working`` one (busy,
+    ready, rated) from its attempt's predicted end -- never to one it failed or was lost on if
+    another can take it (a busy machine past its predicted end is never one: its end is
+    unknown). A task whose best machine is not idle now is *held* (left pending for
+    it) only when that machine ends it sooner than the best idle one by the hold margin;
+    otherwise the idle one takes it. An idle machine left without a task is released, naming
+    what the held tasks wait for -- never the last ready machine with a rate, and never leaving
+    a held task without a machine to take it. With nothing pending, such a machine may instead
+    take a backup of the attempt in flight it would beat by the margin (latest-ending first,
+    one past its predicted end before all; fastest idle machine first; one backup per task,
+    ever, within ``max_attempts``)."""
+    cycles = {t.task_id: t.cycles for t in spec.tasks}
+    tried: dict[str, set[str]] = {}
+    for t in state.tasks.values():
+        for a in t.attempts:
+            if a.outcome in ("failed", "lost"):
+                tried.setdefault(a.machine_key, set()).add(t.task_id)
+    queue = list(pending)
+    assigns: list[Assign] = []
+    releases: list[Release] = []
+
+    def plain(m: MachineRecord, tid: str, note: str = "") -> None:
+        n = _next_attempt(state, tid)
+        rec = state.tasks.get(tid)
+        # a backup that did not verify is not counted towards the limit (_settle)
+        extra = sum(a.backup for a in rec.attempts) if rec is not None else 0
+        limit = f"{spec.max_attempts + extra} (its backup not counted)" if extra else (
+            f"{spec.max_attempts}")
+        assigns.append(Assign(
+            m.key, tid, n, reason=f"{m.key} is idle: {tid} attempt {n} of at most {limit}" + note,
+        ))
+        queue.remove(tid)
+
+    # an idle machine with no rate at all takes a task as before: it must be measured
+    slots: dict[str, _Slot] = {}
+    for m in idle:
+        r = pred.rate_for(m)
+        if r is not None:
+            slots[m.key] = _Slot(m, r.cps, 0.0, True)
+        elif queue:
+            plain(m, next((t for t in queue if t not in tried.get(m.key, set())), queue[0]))
+        else:
+            releases.append(Release(m.key, reason=f"{m.key} is idle and no task is pending"))
+    # Each attempt in flight on a busy rated machine, with its predicted end from now. One past
+    # its predicted end has an unknown end (its machine is slower than its rate says, by how
+    # much nobody knows): ``inf``, with how late it is. A machine running one is no place to
+    # hold a task -- the run would wait on a straggler, every idle machine released and no rent
+    # able to beat a machine that looks free now -- and it is the first one backed up.
+    flights: list[tuple[float, float, str, int, str]] = []  # (end, overdue, task, n, machine)
+    for m in working:
+        r = pred.rate_for(m)
+        if r is None:
+            continue
+        rems = [(_secs(a.started_at, now) + cycles.get(tid, 0.0) / r.cps, tid, a.n)
+                for tid, a in _attempts_on(state, m.key) if _in_flight(a)]
+        flights += [(rem, 0.0, tid, n, m.key) if rem > 0 else (math.inf, -rem, tid, n, m.key)
+                    for rem, tid, n in rems]
+        if rems and all(rem > 0 for rem, _, _ in rems):
+            slots[m.key] = _Slot(m, r.cps, max(rem for rem, _, _ in rems), False)
+
+    # the simulation: each pending task to the machine predicted to end it first
+    held: list[_Held] = []
+    for tid in list(queue):
+        c = cycles.get(tid, 0.0)
+        cands = ([s for s in slots.values() if tid not in tried.get(s.m.key, set())]
+                 or list(slots.values()))
+        if not cands:
+            continue  # no machine with a rate: it waits for one (and counts for rents)
+
+        def fin(s: _Slot, c: float = c) -> float:
+            return s.free_s + c / s.cps
+
+        best = min(cands, key=lambda s: (fin(s), s.m.key))
+        free = [s for s in cands if s.idle and s.taken is None]
+        take = min(free, key=lambda s: (fin(s), s.m.key)) if free else None
+        note = ""
+        if take is not None and best is not take:
+            margin = _hold_margin_s(spec, c / take.cps)
+            if fin(best) <= fin(take) - margin:
+                take = None
+            else:
+                note = (f"; {best.m.key} would end it at +{fin(best):.0f}s against its "
+                        f"+{fin(take):.0f}s, sooner by less than the {margin:.0f}s hold margin")
+        if take is not None:
+            end = fin(take)
+            take.taken, take.free_s = tid, end
+            plain(take.m, tid, note)
+        else:
+            held.append(_Held(tid, best.m.key, fin(best)))
+            best.free_s = fin(best)
+
+    left = sorted((s for s in slots.values() if s.idle and s.taken is None),
+                  key=lambda s: (-s.cps, s.m.key))
+    if held:
+        staying = {k for k, s in slots.items() if not s.idle or s.taken is not None}
+        for s in left:
+            orphan = [h for h in held if h.target not in staying]
+            if not staying or orphan:
+                # never the last ready machine with a rate, and never a held task left with no
+                # machine to take it: it takes that task instead (cannot happen as built, since a
+                # task is held only for a machine that stays -- kept explicit)
+                h = (orphan or held)[0]
+                held.remove(h)
+                s.taken = h.tid
+                staying.add(s.m.key)
+                plain(s.m, h.tid)
+                continue
+            h = next((x for x in held if x.tid not in tried.get(s.m.key, set())), held[0])
+            own = cycles.get(h.tid, 0.0) / s.cps
+            margin = _hold_margin_s(spec, own)
+            names = ", ".join(f"{x.tid} for {x.target} (+{x.end_s:.0f}s)" for x in held[:5])
+            more = f" and {len(held) - 5} more" if len(held) > 5 else ""
+            releases.append(Release(
+                s.m.key,
+                reason=(
+                    f"{s.m.key} is idle, and every pending task is held for a machine predicted "
+                    f"to end it sooner by more than the hold margin: {names}{more}; {s.m.key} "
+                    f"would end {h.tid} at +{own:.0f}s (margin {margin:.0f}s): released"
+                ),
+                numbers=_finite(held_tasks=float(len(held)), held_end_s=h.end_s,
+                                own_end_s=own, hold_margin_s=margin),
+            ))
+    elif not queue:
+        # nothing pending: an idle machine may back up the attempt in flight it beats by the
+        # margin, latest predicted end first (past due first of all, the latest first),
+        # fastest idle machine first
+        flights.sort(key=lambda x: (-x[0], -x[1], x[2], x[3]))
+        backed: set[str] = set()
+        for s in left:
+            chosen: tuple[float, float, str, int, str, float, float] | None = None
+            for end, overdue, tid, n0, k in flights:
+                rec = state.tasks.get(tid)
+                if tid in backed or rec is None or tid in tried.get(s.m.key, set()):
+                    continue
+                if (sum(_in_flight(a) for a in rec.attempts) >= 2
+                        or any(a.backup for a in rec.attempts)
+                        or _next_attempt(state, tid) > spec.max_attempts):
+                    continue
+                own = cycles.get(tid, 0.0) / s.cps
+                margin = _hold_margin_s(spec, own)
+                if own <= end - margin:
+                    chosen = (end, overdue, tid, n0, k, own, margin)
+                    break
+            if chosen is None:
+                releases.append(Release(s.m.key,
+                                        reason=f"{s.m.key} is idle and no task is pending"))
+                continue
+            end, overdue, tid, n0, k, own, margin = chosen
+            backed.add(tid)
+            n = _next_attempt(state, tid)
+            theirs = (f"{k} at +{end:.0f}s -- sooner by more than the {margin:.0f}s hold "
+                      "margin" if math.isfinite(end) else
+                      f"while {k}'s attempt is {overdue:.0f}s past its predicted end (how much "
+                      "longer it takes is unknown)")
+            assigns.append(Assign(
+                s.m.key, tid, n,
+                reason=(
+                    f"backup of {tid} attempt {n0} on {k}: {s.m.key} is idle with no task "
+                    f"pending and is predicted to end {tid} at +{own:.0f}s, {theirs}. Attempt "
+                    f"{n} of at most {spec.max_attempts}; the first verified one is kept, the "
+                    "other superseded"
+                ),
+                backup=True,
+                numbers=_finite(backup=1.0, backup_end_s=own, running_end_s=end,
+                                hold_margin_s=margin, overdue_s=overdue or None),
+            ))
+    else:
+        for s in left:  # (as built, a task left pending without a hold has no rated machine)
+            releases.append(Release(s.m.key, reason=f"{s.m.key} is idle and no task is pending"))
+
+    return assigns, releases, queue, held
+
+
+def _rents_for_held(
+    spec: FleetSpec, rents: Sequence[Rent], queue: Sequence[str], held: Sequence[_Held],
+    boot_s: float,
+) -> list[Rent]:
+    """The rents a tick with held tasks needs (Task 13). A held task counts as pending for the
+    rent rules, but a rent with a predicted rate is needed only if a machine of that rate,
+    ready after the median boot, would take some held task from the machine it waits for by
+    the hold rule (each rent claims one, latest-ending first) -- else it would come up idle and
+    be released at once, and the task still held would rent again: a rent-release cycle, seen
+    in the simulated market (2-3 machines never handed a task in 4 of 40 markets). A rent
+    with no predicted rate (exploration, the spread, an empty fleet) and one for a task no
+    machine with a rate can take keep their own rules, as before. Rents are kept in their order
+    and the first one not needed ends the list, so what each kept one records
+    (``committed_usd``) stays true."""
+    if not held:
+        return list(rents)
+    cycles = {t.task_id: t.cycles for t in spec.tasks}
+    free = len(queue) - len(held)
+    need = sorted(held, key=lambda h: (-h.end_s, h.tid))
+    kept: list[Rent] = []
+    for r in rents:
+        cps = r.numbers.get("predicted_cps")
+        if free > 0 or not cps:  # a task no rated machine can take, or no rate to judge by
+            free = max(0, free - 1)
+            kept.append(r)
+            continue
+        h = next((
+            h for h in need
+            if boot_s + (own := cycles.get(h.tid, 0.0) / cps) + _hold_margin_s(spec, own)
+            < h.end_s
+        ), None)
+        if h is None:
+            break
+        need.remove(h)
+        kept.append(r)
+    return kept
+
+
 def decide(
     spec: FleetSpec,
     state: FleetState,
@@ -1466,6 +1804,7 @@ def decide(
     releases: list[Release] = []
     extends: list[Extend] = []
     idle: list[MachineRecord] = []
+    working: list[MachineRecord] = []  # busy, ready and heard from: optimise mode's hand-out
     for m in placed:
         k = m.key
         age = _secs(now, m.rented_at)
@@ -1612,6 +1951,8 @@ def decide(
         # Not one a listing just left out either: its host may be gone (two misses end it).
         if m.phase is MachinePhase.idle and not busy[k] and not stalled and not m.unlisted_reads:
             idle.append(m)
+        elif busy[k] and not stalled and not m.unlisted_reads and m.ready_at is not None:
+            working.append(m)
 
     optimize = spec.mode is FleetMode.optimize
     pred: Predictor | None = None
@@ -1644,26 +1985,41 @@ def decide(
         idle = sorted((m for m in idle if m.key not in dropped),
                       key=lambda m: (-speed[m.key], m.key))
 
-    # Hand out: each idle machine (optimise mode: fastest first) takes the first pending task
-    # (spec order) that has not already failed on it, else the first pending task. Never a busy
-    # machine: a newer assignment naming another task kills the running one.
     queue = list(pending)
     assigns: list[Assign] = []
-    for m in idle:
-        if not queue:
-            releases.append(Release(m.key, reason=f"{m.key} is idle and no task is pending"))
-            continue
-        tried_here = {
-            tid for tid, a in _attempts_on(state, m.key) if a.outcome in ("failed", "lost")
-        }
-        tid = next((t for t in queue if t not in tried_here), queue[0])
-        queue.remove(tid)
-        rec = state.tasks.get(tid)
-        n = max((a.n for a in rec.attempts), default=0) + 1 if rec is not None else 1
-        assigns.append(Assign(
-            m.key, tid, n,
-            reason=f"{m.key} is idle: {tid} attempt {n} of at most {spec.max_attempts}",
-        ))
+    if optimize and pred is not None and plan is not None:
+        # By predicted end, holding the tail's tasks for faster machines and backing up the
+        # last ones (_hand_out). A machine it releases needs no more slice: its extend is
+        # taken back, as for a value release.
+        members = {x.key for x in plan.members}
+        assigns, freed, queue, held = _hand_out(
+            spec, state, now, pred, idle=idle, pending=queue,
+            working=[m for m in working if m.key in members],
+        )
+        gone = {r.machine_key for r in freed}
+        committed -= sum(e.add_usd for e in extends if e.machine_key in gone)
+        extends = [e for e in extends if e.machine_key not in gone]
+        releases += freed
+    else:
+        # Hand out: each idle machine takes the first pending task (spec order) that has not
+        # already failed on it, else the first pending task. Never a busy machine: a newer
+        # assignment naming another task kills the running one.
+        for m in idle:
+            if not queue:
+                releases.append(Release(m.key, reason=f"{m.key} is idle and no task is pending"))
+                continue
+            tried_here = {
+                tid for tid, a in _attempts_on(state, m.key) if a.outcome in ("failed", "lost")
+            }
+            tid = next((t for t in queue if t not in tried_here), queue[0])
+            queue.remove(tid)
+            rec = state.tasks.get(tid)
+            n = max((a.n for a in rec.attempts), default=0) + 1 if rec is not None else 1
+            assigns.append(Assign(
+                m.key, tid, n,
+                reason=f"{m.key} is idle: {tid} attempt {n} of at most {spec.max_attempts}",
+            ))
+        held = []
 
     rents: list[Rent] = []
     regime: str | None = None
@@ -1692,6 +2048,7 @@ def decide(
         # Every optimise Rent and Release says which regime it was decided in (R30); the
         # value and upgrade releases carry their own.
         code = REGIME_CODE[regime or _headroom_regime(spec, plan)]
+        rents = _rents_for_held(spec, rents, queue, held, plan.boot_s)
         rents = [r if "regime_code" in r.numbers
                  else replace(r, numbers={**r.numbers, "regime_code": code}) for r in rents]
         releases = [r if "regime_code" in r.numbers
@@ -1755,7 +2112,8 @@ def apply_action(
         if any(a.n == action.attempt for a in task.attempts):
             raise ValueError(f"{action.task_id} attempt {action.attempt} already exists")
         attempt = Attempt(
-            n=action.attempt, machine_key=m.key, started_at=now, outcome="running"
+            n=action.attempt, machine_key=m.key, started_at=now, outcome="running",
+            backup=action.backup,
         )
         task = task.model_copy(
             update={"state": TaskState.assigned, "attempts": [*task.attempts, attempt]}
