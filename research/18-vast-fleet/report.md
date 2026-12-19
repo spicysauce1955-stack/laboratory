@@ -590,7 +590,8 @@ Why recorded is higher:
 ## 5. Bugs found and fixed during the build
 
 One line per bug, with its fix commit. The review rounds are in the build's ledger
-(`.superpowers/sdd/2026-12-17-vast-adaptive-parallel/progress.md`, git-ignored).
+(`.superpowers/sdd/2026-12-17-vast-adaptive-parallel/progress.md`, git-ignored). Every decision
+taken without asking is copied verbatim to [`rulings.md`](rulings.md).
 
 **Found by paid runs or the spike:**
 - **The Vast `poweroff` backstop did nothing.** The SkyPilot path's on-box lifetime bound ran
