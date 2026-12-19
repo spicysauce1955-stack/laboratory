@@ -35,6 +35,7 @@ from fakes.fake_vast import FakeVast, FakeVastError
 from helpers import make_manifest
 
 import lab.fleet.loop as loop_mod
+import lab.fleet.priors as fleet_priors
 from lab.backends.fleet import (
     DECISIONS_FILE,
     LOOP_DIED,
@@ -60,6 +61,7 @@ from lab.fleet.model import (
     TaskState,
     unseen_dph,
 )
+from lab.fleet.priors import Prior
 from lab.fleet.vast import VastFleet, fleet_label
 from lab.models import BackendInfo, JobState, ResourceRequest
 from lab.placement import DeadHostMemo, machine_key
@@ -3295,3 +3297,194 @@ def test_loop_late_result_of_superseded_attempt_is_ignored(tmp_path: Path) -> No
     assert not [d for d in ds if d["numbers"].get("strike")]
     assert st.machines["m01"].consecutive_task_failures == 0
     assert all(t.state is TaskState.verified for t in st.tasks.values())
+
+
+# ------------------------------------------------------------- Task 15: cross-run rate priors
+
+
+def _priors_on(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """The rate memo on, at this test's own file (conftest keeps it off)."""
+    path = tmp_path / "fleet-rates.jsonl"
+    monkeypatch.setenv(fleet_priors.PRIORS_SWITCH_ENV, "1")
+    monkeypatch.setenv(fleet_priors.PRIORS_FILE_ENV, str(path))
+    return path
+
+
+def _spy_decide_priors(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Any, bool]]:
+    """Every decide call: the ``priors`` it was given, and whether a hand-off tick made it."""
+    seen: list[tuple[Any, bool]] = []
+    handing_off = [False]
+    real_decide = loop_mod.decide
+    real_handoff = loop_mod.FleetLoop._handoff_tick
+
+    def spy_decide(sp: FleetSpec, st: FleetState, offers: Any, now: datetime, **kw: Any) -> Any:
+        seen.append((kw.get("priors", "absent"), handing_off[0]))
+        return real_decide(sp, st, offers, now, **kw)
+
+    def spy_handoff(self: loop_mod.FleetLoop, *a: Any, **kw: Any) -> Any:
+        handing_off[0] = True
+        try:
+            return real_handoff(self, *a, **kw)
+        finally:
+            handing_off[0] = False
+
+    monkeypatch.setattr(loop_mod, "decide", spy_decide)
+    monkeypatch.setattr(loop_mod.FleetLoop, "_handoff_tick", spy_handoff)
+    return seen
+
+
+def test_loop_loads_priors_once_and_passes_them_to_both_tick_kinds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Optimise mode: the priors are read once, after the spec loads and before the first tick,
+    and every decide -- scheduled and hand-off ticks alike -- gets that same map. One log line
+    names them (Gmodmult/s for a modmult metric)."""
+    world = _opt_world()
+    store, spec = _setup(tmp_path, world, n_tasks=16, budget=4.5, mode=FleetMode.optimize,
+                         accelerators=None, machines=None, max_machines=8,
+                         cycles_metric="modmults")
+    loaded = {"rtx_3090": Prior(cps=0.712e9, runs=2, newest=datetime(2026, 12, 16,
+                                                                     tzinfo=timezone.utc)),
+              "rtx_4090": Prior(cps=1.5e9, runs=1, newest=datetime(2026, 12, 15,
+                                                                   tzinfo=timezone.utc))}
+    loads: list[tuple[FleetSpec, datetime]] = []
+
+    def load(sp: FleetSpec, now: datetime, path: Path | None = None) -> dict[str, Prior]:
+        loads.append((sp, now))
+        return loaded
+
+    monkeypatch.setattr(loop_mod, "load_priors", load)
+    seen = _spy_decide_priors(monkeypatch)
+    _run(world, store, tmp_path)
+
+    m = store.read_manifest(RUN)
+    assert m.status is JobState.succeeded, m.end_reason
+    assert len(loads) == 1
+    assert loads[0][0].run_id == RUN and loads[0][0].digest() == spec.digest()
+    assert loads[0][1].timestamp() == pytest.approx(T0, abs=1.0)  # at the start
+    assert seen and seen[0][0] == loaded
+    assert all(p is seen[0][0] for p, _ in seen), {id(p) for p, _ in seen}  # read once
+    assert any(h for _, h in seen) and any(not h for _, h in seen)  # both tick kinds
+    err = capsys.readouterr().err
+    (line,) = [ln for ln in err.splitlines() if "fleet priors" in ln and "Gmodmult/s" in ln]
+    assert "rtx_4090 1.5 Gmodmult/s (1 run)" in line
+    assert "rtx_3090 0.712 Gmodmult/s (2 runs)" in line
+    assert line.index("rtx_4090") < line.index("rtx_3090")  # fastest first
+
+
+def test_loop_fixed_mode_reads_no_priors(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    world = _handoff_world()
+    store, _ = _setup(tmp_path, world, n_tasks=6, machines=2)
+
+    def load(*a: Any, **kw: Any) -> Any:
+        raise AssertionError("fixed mode must not read priors")
+
+    monkeypatch.setattr(loop_mod, "load_priors", load)
+    seen = _spy_decide_priors(monkeypatch)
+    _run(world, store, tmp_path)
+    assert store.read_manifest(RUN).status is JobState.succeeded
+    assert seen and all(not p for p, _ in seen)
+    assert any(h for _, h in seen)
+
+
+@pytest.mark.parametrize("metric, priors, want", [
+    ("modmults", {}, "no priors for this workload"),
+    (None, {"rtx_3090": Prior(cps=12.5, runs=3,
+                              newest=datetime(2026, 12, 16, tzinfo=timezone.utc))},
+     "rtx_3090 12.5 cycles/s (3 runs)"),
+])
+def test_loop_logs_its_priors_at_start(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    metric: str | None, priors: dict[str, Prior], want: str,
+) -> None:
+    world = _opt_world()
+    store, _ = _setup(tmp_path, world, n_tasks=4, budget=4.5, mode=FleetMode.optimize,
+                      accelerators=None, machines=None, max_machines=4, cycles_metric=metric)
+    monkeypatch.setattr(loop_mod, "load_priors", lambda sp, now, path=None: priors)
+    _run(world, store, tmp_path, max_ticks=1)
+    lines = [ln for ln in capsys.readouterr().err.splitlines() if "fleet priors" in ln]
+    assert len(lines) == 1 and want in lines[0], lines
+
+
+def test_loop_records_the_run_s_rates_at_its_end_in_both_modes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """At the run's end -- the state final and persisted, the manifest written -- the loop
+    records the run's measured rates, once, fixed and optimise mode alike; the next optimise
+    run of the workload reads them back."""
+    memo = _priors_on(tmp_path, monkeypatch)
+    calls: list[tuple[FleetSpec, FleetState, Any]] = []
+    real = loop_mod.record_run
+
+    def spy(sp: FleetSpec, st: FleetState, now: datetime, path: Path | None = None,
+            **kw: Any) -> bool:
+        on_disk = FleetState.model_validate_json((store.job_dir(RUN) / STATE_FILE).read_text())
+        calls.append((sp, st, (on_disk == st, store.read_manifest(RUN).status)))
+        return real(sp, st, now, path, **kw)
+
+    monkeypatch.setattr(loop_mod, "record_run", spy)
+    home = tmp_path / "fixed"
+    home.mkdir()
+    world = World()
+    store, spec = _setup(home, world)
+    _run(world, store, home)
+    assert store.read_manifest(RUN).status is JobState.succeeded
+    ((sp, st, (persisted, status)),) = calls
+    assert sp.run_id == RUN and st.stopped_reason is not None
+    assert persisted and status is JobState.succeeded  # after the state and the manifest
+    (line,) = [json.loads(ln) for ln in memo.read_text().splitlines()]
+    assert (line["run_id"], line["mode"], list(line["models"])) == (RUN, "fixed", ["rtx_4090"])
+    assert line["models"]["rtx_4090"]["machines"] == 2
+    err = capsys.readouterr().err
+    assert any("fleet priors" in ln and "recorded" in ln for ln in err.splitlines()), err
+
+    # optimise mode: recorded too (the same run id as above, so into a memo of its own: a run
+    # is never recorded twice), and read back by the next run of the same workload
+    memo = tmp_path / "fleet-rates-optimize.jsonl"
+    monkeypatch.setenv(fleet_priors.PRIORS_FILE_ENV, str(memo))
+    home = tmp_path / "optimize"
+    home.mkdir()
+    world = _opt_world()
+    store, opt = _setup(home, world, n_tasks=16, budget=4.5, mode=FleetMode.optimize,
+                        accelerators=None, machines=None, max_machines=8)
+    _run(world, store, home)
+    assert store.read_manifest(RUN).status is JobState.succeeded
+    assert len(calls) == 2
+    (line,) = [json.loads(ln) for ln in memo.read_text().splitlines()]
+    assert line["mode"] == "optimize" and line["run_id"] == RUN
+    assert line["key"] == fleet_priors.workload_key(opt) == fleet_priors.workload_key(spec)
+    back = fleet_priors.load_priors(opt, datetime.fromisoformat(line["ended_at"]))
+    assert set(back) == set(line["models"]) and len(back) >= 2
+    assert all(p.runs >= 1 and p.cps > 0 for p in back.values())
+
+
+@pytest.mark.parametrize("how", ["raises", "false"])
+def test_a_failed_record_never_changes_how_the_run_ended(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    how: str,
+) -> None:
+    """The memo is advisory: a record_run that raises or writes nothing leaves the run's status,
+    end_reason, teardown status and end time exactly as a run that recorded."""
+    def end_of(home: Path) -> tuple[Any, ...]:
+        home.mkdir()
+        world = World()
+        store, _ = _setup(home, world)
+        _run(world, store, home)
+        m = store.read_manifest(RUN)
+        return (m.status, m.end_reason, m.teardown_status, m.teardown_detail, m.ended_at,
+                m.fleet.spent_usd if m.fleet else None)
+
+    _priors_on(tmp_path, monkeypatch)
+    recorded = end_of(tmp_path / "recorded")
+    assert recorded[0] is JobState.succeeded
+
+    def broken(*a: Any, **kw: Any) -> bool:
+        if how == "raises":
+            raise OSError("disk full")
+        return False
+
+    monkeypatch.setattr(loop_mod, "record_run", broken)
+    capsys.readouterr()
+    assert end_of(tmp_path / how) == recorded
+    err = capsys.readouterr().err
+    assert any("fleet priors" in ln and "not recorded" in ln for ln in err.splitlines()), err

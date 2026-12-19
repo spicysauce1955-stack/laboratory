@@ -304,7 +304,9 @@ of the run.
 - **An offer's prediction** is its own hourly price divided by its model's rate. A model no
   machine of the run has measured predicts **nothing** (`unmeasured`). Vast's DLPerf and the
   modmult kernel race (`research/18-vast-fleet/kernel-race.md`) measure other work, so they are
-  not used as priors. The run measures by exploring instead.
+  not used as priors. The run measures by exploring instead. Earlier runs of the *same*
+  workload do steer which models it explores first, and nothing else (see
+  [Priors from earlier runs](#priors-from-earlier-runs)).
 - `$ per cycle` of a machine *as realised* (`machine_usd_per_cycle`) is its whole rental (boot,
   idle and, once ended, the billing tail) over its verified cycles. Plans use the *forward*
   figure (price over rate) instead, because the sunk boot is already in `spent`.
@@ -339,6 +341,10 @@ failed search therefore rents nothing, and the one after it can.
    - The most expensive model whose first slice fits the per-model share,
      `explore_frac x budget / (explore_models + 2)`.
    - The rest are the models nearest to prices evenly spaced between those two.
+   - **With priors** for this workload, up to `explore_models - 2` of those slots go first to
+     the models earlier runs measured as the best value (see
+     [Priors from earlier runs](#priors-from-earlier-runs)); the price rule fills the rest
+     from the models no prior names.
 
    The members other than the cheapest are exploration. They use at most
    `(explore_models - 1) / (explore_models + 2)` of the exploration allowance, which leaves
@@ -430,8 +436,8 @@ failed search therefore rents nothing, and the one after it can.
    allowance. A model whose launches keep dying gets an ever larger boot cost, and stops being
    chosen once that cost no longer fits. At equal rank, the model whose launches live goes
    first.
-4. **Exploration.** One model at a time is explored, cheapest per hour first, and only a model
-   no machine in the fleet runs. A new one starts only when no machine rented to measure a model
+4. **Exploration.** One model at a time is explored, cheapest per hour first (models with a
+   prior first, by prior value: see below), and only a model no machine in the fleet runs. A new one starts only when no machine rented to measure a model
    is still without a rate; the cheapest model's rent is not one of those. It is rented only
    while the first slices of all exploration rentals, the spread's included, stay within
    `explore_frac x budget`, and only if the projection still fits with its whole slice counted
@@ -573,6 +579,53 @@ decisions (`lab.fleet.decide.projected_total`). It is unset while no machine has
 every task is settled and every machine has ended it equals what was spent. A fixed fleet leaves
 it unset.
 
+### Priors from earlier runs
+
+The opening spread picks models by price position and exploration takes the cheapest
+unmeasured model first, so with no measurement a run can spend its life on a mediocre card
+while a better one is listed. That happened in pair 3 of the evaluation
+(`research/18-vast-fleet/eval/pair-3/notes.md`): no RTX 4080-class card entered the spread,
+and the fleet ran on RTX PRO 4000s at 0.46 Gmodmult/s. RTX 4080S offers were listed from
+$0.170/h 2.5 min after the run, and pairs 1-2 had measured the RTX 4080 and 4080S at 0.70 and
+0.71 Gmodmult/s on the same workload. An earlier run of the same workload is a real measurement
+of that work, so the lab remembers it.
+
+- **What is remembered.** When a run ends through its loop (either mode, any end status), the
+  loop appends one line to a user-global memo. A run whose loop died, so the backend finalised
+  it, is not recorded; the backfill below can add it. Per GPU model, the line holds the median
+  *measured* cycles/s of the run's machines (verified tasks only; in-task rates read high and
+  are never kept) and how many machines that is. Lines are keyed by a **workload key**, a hash
+  of the spec's `project`, `command`, `uv_project`, `cycles_metric` and `image`; tasks, seeds,
+  budget and mode are not in it. A run is recorded once. No prices, hosts or secrets are stored.
+- **Where.** `~/.lab/fleet/rates.jsonl`, or the file `LAB_FLEET_PRIORS_FILE` names.
+  `LAB_FLEET_PRIORS=0` turns it off both ways: nothing is read or written.
+- **What is read.** At its start an optimise run reads the lines for its workload key from the
+  last 30 days, keeps the newest 5 runs, and takes each model's median over the runs that
+  measured it. The loop logs one line: the models with their rates (`Gmodmult/s` when the
+  cycles metric is modmults) and run counts, or `no priors for this workload`.
+- **What it influences.** Only *which models are tried first*. In the opening, after the
+  cheapest model's baseline rent, up to `explore_models - 2` slots go to models with a prior,
+  best prior `$/cycle` first (the model's best offer's price over its prior rate), each still
+  under the spread's share and limit (one that does not fit is skipped). At least one slot is
+  left to the price spread, which picks by price position among the models **no prior names**,
+  so one of them is tried whenever one fits the share; a model with a prior that did not get a
+  prior slot is not tried in its place. Only when every model that fits has a prior does the
+  spread fall back to the models not yet picked. In-run exploration takes models with a prior
+  first, by the same value, then the rest cheapest per hour. Their reasons say `(prior)` and
+  give the prior's rate and run count.
+- **What it does not influence.** Everything else. A model chosen by a prior is still
+  unmeasured in this run: it is rented as exploration, inside the allowance, and ranked by its
+  own measured rate from then on. Money, projections, the regime rankings, the value ceiling,
+  the price guard, releases, upgrades, holds, backups, the hand-out and fixed mode never read a
+  prior, so a stale one costs at most one exploration slot. With no prior for the workload,
+  every decision is what it was before.
+- **Advisory.** Like the lab's other memos, a missing, unreadable or corrupt file reads as "no
+  priors" and a failed write is logged and ignored. It never changes how a run ends.
+- **Seeding it.** `python -m lab.fleet.priors backfill RUN_DIR [RUN_DIR ...]` records finished
+  runs from their `fleet_spec.json` and `fleet_state.json` (a run already recorded is skipped).
+  It prints one JSON object (per directory: recorded or skipped, and why) and exits 0 even when
+  some are skipped. It is not a `lab` command.
+
 ### Knobs
 
 | Knob | Default | Where | Meaning |
@@ -613,6 +666,7 @@ words: their predicted ends are `..._end_s`.
 | `diversify_half_slots` | rent | While the diversify rule holds: the most free slots one model may take. |
 | `released_cps`, `candidate_cps`, `speedup`, `candidate_offer_id`, `candidate_dph`, `candidate_task_s`, `candidate_usd_per_cycle`, `work_time_before_s` | upgrade | The swap: the released machine's measured rate, the offer it makes room for (and its predicted `$/cycle`, Task 14), and the work time it was weighed against. |
 | `explore_usd`, `explore_cap_usd` | rent | Exploration spend so far (with this rent) and the allowance. |
+| `prior_cps`, `prior_runs` | exploration rent | Only on a model chosen by a prior: its rate on this workload in earlier runs (cycles/s, the median over `prior_runs` runs). The run's own figures (`basis_code` 0, no `predicted_*`) are unchanged: the model is still unmeasured in this run. |
 | `usd_per_cycle`, `cps`, `whole_usd_per_cycle` | release | The released machine's forward and realised `$/cycle` and its rate. |
 | `held_tasks`, `held_end_s`, `own_end_s`, `hold_margin_s` | held release | How many pending tasks are held for faster machines, when (seconds from now) the first of them would end on the machine it waits for, when the released machine would end it, and the hold margin. |
 | `held_extend_usd`, `headroom_usd` | held release | Only when a hold counted on a target's extend: what those extends take (each target's shortfall in paid life, at its price), and the projection's headroom they were counted against. |

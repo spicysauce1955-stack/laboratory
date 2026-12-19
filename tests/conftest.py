@@ -39,6 +39,12 @@ def _isolate_event_ledger(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("LAB_JOBS_INDEX_DIR", str(tmp_path / "lab-jobs"))
     # And for SkyPilot workdir snapshots, a copy of the submitting tree per job.
     monkeypatch.setenv("LAB_WORKDIRS_DIR", str(tmp_path / "lab-workdirs"))
+    # The fleet's cross-run rate memo (`lab.fleet.priors`) is off by default, the way the
+    # developer's `.env` is (`LAB_DOTENV=0`): a fleet loop test must neither read this machine's
+    # `~/.lab/fleet/rates.jsonl` -- it would steer the opening -- nor write its simulated runs
+    # into it. A test of the memo turns it on with its own `tmp_path` file.
+    monkeypatch.setenv("LAB_FLEET_PRIORS", "0")
+    monkeypatch.setenv("LAB_FLEET_PRIORS_FILE", str(tmp_path / "lab-fleet-rates.jsonl"))
     _record_module._current.set(None)
     yield
     _record_module._current.set(None)
@@ -139,6 +145,8 @@ def pytest_configure(config: pytest.Config) -> None:
     ):
         os.environ[name] = str(root / sub)
     os.environ["LAB_DOTENV"] = "0"
+    os.environ["LAB_FLEET_PRIORS"] = "0"  # the fleet's rate memo: off unless a test opts in
+    os.environ["LAB_FLEET_PRIORS_FILE"] = str(root / "fleet" / "rates.jsonl")
     # A run that opted in to live tests keeps what it scrubs, for `live_cloud` tests only (F5:
     # the scrub used to run before the live module read LAB_OCP_CONTEXT, so it always skipped).
     live_settings.save(_CLOUD_ENV)

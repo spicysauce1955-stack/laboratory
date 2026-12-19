@@ -18,6 +18,9 @@ from pathlib import Path
 from typing import Any
 
 PIN_PATH = Path(__file__).resolve().parent / "data" / "fleet_fixed_mode_pin.json"
+#: Optimise mode's decisions before Task 15 (cross-run priors), which must not change them when
+#: there is no prior to use.
+OPTIMIZE_PIN_PATH = Path(__file__).resolve().parent / "data" / "fleet_optimize_mode_pin.json"
 
 #: Action fields added after the pin was taken, with the default that keeps an action's form.
 NEW_FIELDS: dict[str, dict[str, Any]] = {"Assign": {"backup": False, "numbers": {}}}
@@ -61,3 +64,7 @@ def digest(lines: Iterable[str]) -> str:
 
 def load_pin() -> dict[str, dict[str, str]]:
     return json.loads(PIN_PATH.read_text())  # type: ignore[no-any-return]
+
+
+def load_optimize_pin() -> dict[str, dict[str, str]]:
+    return json.loads(OPTIMIZE_PIN_PATH.read_text())  # type: ignore[no-any-return]

@@ -49,10 +49,11 @@ from lab.fleet.model import (
     TaskState,
     unseen_dph,
 )
-from lab.fleet.predict import DEFAULT_BOOT_S, median_boot_s
+from lab.fleet.predict import DEFAULT_BOOT_S, gpu_key, median_boot_s
+from lab.fleet.priors import Prior
 from lab.fleet.vast import Offer
 
-from fleet_pin import canon_actions, digest, load_pin
+from fleet_pin import canon_actions, digest, load_optimize_pin, load_pin
 
 REPO = Path(__file__).resolve().parents[1]
 _eval_spec = importlib.util.spec_from_file_location("fleet_eval", REPO / "scripts/fleet_eval.py")
@@ -2186,6 +2187,8 @@ class _Run:
     ceiling_skips: int = 0
     model_price_skips: int = 0
     outlier_rents: int = 0
+    # Task 15: rents a prior chose (reason "(prior)"), by model
+    prior_rents: dict[str, int] = field(default_factory=dict)
 
 
 def _task_noise(lo: float, hi: float, tid: str, n: int, key: str) -> float:
@@ -2196,7 +2199,8 @@ def _task_noise(lo: float, hi: float, tid: str, n: int, key: str) -> float:
 
 def _run_market(mk: _Market, mode: FleetMode, machines: int = 6,
                 record: list[str] | None = None,
-                noise: tuple[float, float] | None = None) -> _Run:
+                noise: tuple[float, float] | None = None,
+                priors: dict[str, Prior] | None = None) -> _Run:
     tick = 30
     sp = FleetSpec(
         run_id=RUN, project="laboratory", command="python x.py",
@@ -2217,6 +2221,7 @@ def _run_market(mk: _Market, mode: FleetMode, machines: int = 6,
     first_assign: dict[str, float] = {}
     handed: set[str] = set()
     backups = held = skips = model_skips = outlier_rents = 0
+    prior_rents: dict[str, int] = {}
     regimes: dict[int, int] = {}
     cap_rents: list[dict[str, float]] = []
     for k in range(4000):
@@ -2260,7 +2265,7 @@ def _run_market(mk: _Market, mode: FleetMode, machines: int = 6,
             instances_alive=alive,
             billed_dph={b.key: b.billed for b in boxes.values() if b.gone_at is None},
         ), sp, now)
-        acts = decide(sp, st, mk.offers(t, taken), now, in_task_rates=rates)
+        acts = decide(sp, st, mk.offers(t, taken), now, in_task_rates=rates, priors=priors)
         if record is not None:
             record.append(canon_actions(acts))
         # attempts superseded in the state: the worker drops one when its next assignment names
@@ -2276,6 +2281,8 @@ def _run_market(mk: _Market, mode: FleetMode, machines: int = 6,
                 if a.reason.startswith("cap-bound, fastest predicted"):
                     cap_rents.append(dict(a.numbers))
                 outlier_rents += a.offer.offer_id in mk.outliers
+                if "(prior)" in a.reason:
+                    prior_rents[a.offer.gpu_name] = prior_rents.get(a.offer.gpu_name, 0) + 1
                 h = hosts[a.offer.offer_id]
                 taken.add(h.offer_id)
                 key = f"m{st.next_machine_index:02d}"
@@ -2331,6 +2338,7 @@ def _run_market(mk: _Market, mode: FleetMode, machines: int = 6,
                        for x in task.attempts),
         held_releases=held, rents_by_regime=regimes, cap_rents=cap_rents,
         ceiling_skips=skips, model_price_skips=model_skips, outlier_rents=outlier_rents,
+        prior_rents=prior_rents,
     )
 
 
@@ -2499,3 +2507,318 @@ def test_simulated_market_value_ceiling_keeps_clean_finish() -> None:
         after[seed] = r.finish_s
     assert statistics.median(after.values()) <= 1.02 * statistics.median(
         C421_FINISH_S.values()), after
+
+
+# --------------------------------------------------------------------------------------------
+# Task 15: this workload's earlier runs choose which models to try first -- and nothing else
+
+
+def _prior(cps: float, runs: int = 3) -> Prior:
+    return Prior(cps=cps, runs=runs, newest=T0 - timedelta(days=1))
+
+
+#: A prior for a model none of these tests' listings carries: it has nothing to choose.
+UNLISTED = {"b200": _prior(5e10)}
+
+
+def _identity_scenarios() -> dict[str, tuple[FleetSpec, FleetState, list[Offer], datetime]]:
+    """One optimise tick each: the opening (spread, and warm start), exploration mid-run, a
+    cap-bound and a budget-bound tick (each with an unmeasured model on offer too). Their
+    actions before Task 15 are pinned in ``data/fleet_optimize_mode_pin.json``."""
+    out: dict[str, tuple[FleetSpec, FleetState, list[Offer], datetime]] = {}
+    sp = _ospec(n_tasks=20, budget_usd=66.0)
+    out["opening_spread"] = (sp, initial_state(sp), SPREAD_OFFERS, T0)
+    sp = _ospec(n_tasks=40)
+    out["opening_warm"] = (sp, initial_state(sp), WARM_OFFERS, T0)
+    sp = _ospec(n_tasks=30, explore_frac=0.10, budget_usd=10.0)
+    st, now = _fleet(sp, [_M("m01", "RTX 3060", 0.05, 1e7, explore_usd=0.03)], 1500)
+    out["explore_mid_run"] = (sp, st, [_offer(10, 0.05, "RTX 3060"),
+                                       _offer(11, 0.20, "RTX 3090"),
+                                       _offer(12, 0.40, "RTX 4090")], now)
+    sp = _ospec(n_tasks=12, cycles=1e10, max_machines=2)
+    st, now = _ab_fleet(sp)
+    out["cap_bound"] = (sp, st, [*AB_OFFERS, _offer(42, 0.15, "RTX 3070")], now)
+    rich = _ospec(n_tasks=12, cycles=1e10, max_machines=20)
+    st, now = _ab_fleet(rich)
+    offers = [_offer(40 + i, A_SLOW[1], A_SLOW[0]) for i in range(6)] + [
+        _offer(50 + i, B_FAST[1], B_FAST[0]) for i in range(6)]
+    totals = [r.numbers["projected_total_usd"]
+              for r in _of(decide(rich, st, offers[:3], now), Rent)]
+    budget = (totals[1] + totals[2]) / 2 / (1 - rich.reserve_frac)
+    sp = _ospec(n_tasks=12, cycles=1e10, max_machines=20, budget_usd=budget)
+    out["budget_bound"] = (sp, st, [*offers, _offer(60, 0.15, "RTX 3070")], now)
+    return out
+
+
+def test_no_prior_to_use_leaves_every_optimise_decision_as_it_was() -> None:
+    """The identity pin: with priors None, empty, or naming no model on offer, each scenario's
+    actions are exactly those of the decision core before Task 15 (c8d79b6)."""
+    pin = load_optimize_pin()["scenarios"]
+    scenarios = _identity_scenarios()
+    assert set(scenarios) == set(pin)
+    for name, (sp, st, offers, now) in scenarios.items():
+        for priors in (None, {}, UNLISTED):
+            got = digest([canon_actions(decide(sp, st, offers, now, priors=priors))])
+            assert got == pin[name], (name, priors)
+        assert digest([canon_actions(decide(sp, st, offers, now))]) == pin[name], name
+
+
+def test_no_prior_to_use_leaves_the_simulated_markets_as_they_were() -> None:
+    """Every action of every tick of the 20 simulated optimise markets, with priors empty or
+    naming no model of the market's catalog, is what it was before Task 15."""
+    pin = load_optimize_pin()["market_optimize"]
+    for priors in ({}, UNLISTED):
+        got = {}
+        for seed in range(20):
+            rec: list[str] = []
+            _run_market(_market(seed), FleetMode.optimize, record=rec, priors=priors)
+            got[str(seed)] = digest(rec)
+        assert got == pin, priors
+
+
+def test_fixed_mode_ignores_priors() -> None:
+    """Fixed mode never reads a prior: the 20 simulated fixed fleets, given priors for every
+    model of the catalog (the cheapest made to look worst), decide exactly as before Task 13."""
+    priors = {"rtx_3060": _prior(1.0), **{
+        m.lower().replace(" ", "_"): _prior(1e12) for m, _, _ in CATALOG[1:]}}
+    pin = load_pin()["market_fixed"]
+    got = {}
+    for seed in range(20):
+        rec: list[str] = []
+        _run_market(_market(seed), FleetMode.fixed, record=rec, priors=priors)
+        got[str(seed)] = digest(rec)
+    assert got == pin
+
+
+def _spread(rents: list[Rent]) -> list[Rent]:
+    """The opening's exploration rents (the floor and the warm start are normal rents)."""
+    return [r for r in rents if r.explore]
+
+
+def test_opening_picks_the_best_prior_value_model_the_spread_would_skip() -> None:
+    """Pair 3's failure, in small: by price position the spread over $0.05-$1.80 takes the
+    4090, the A6000 and the H100 and never tries the 3090. Earlier runs measured the 3090 as
+    the best value: with that prior it is picked (as exploration, unmeasured in this run), the
+    floor is still the cheapest model, and there are explore_models picks in all -- the price
+    spread fills the rest, anchored at the floor as before."""
+    sp = _ospec(n_tasks=20, budget_usd=66.0)
+    before = _of(decide(sp, initial_state(sp), SPREAD_OFFERS, T0), Rent)
+    assert [r.offer.offer_id for r in before] == [2, 6, 9, 7, 1]  # no 3090 (offers 4, 5)
+    priors = {"rtx_3090": _prior(2e9, runs=3)}
+    rents = _of(decide(sp, initial_state(sp), SPREAD_OFFERS, T0, priors=priors), Rent)
+    assert [r.offer.offer_id for r in rents] == [2, 5, 9, 7, 1]
+    base, prior, *rest = rents
+    assert base.offer.gpu_name == "RTX 3060" and "baseline" in base.reason and not base.explore
+    assert prior.offer.offer_id == 5 and prior.explore  # the 3090's best offer
+    assert prior.reason.startswith("opening spread (prior):") and fe.EXPLORE_RE.search(prior.reason)
+    assert "3 run" in prior.reason and "2e+09 cycles/s" in prior.reason
+    upc = 0.12 / 3600 / 2e9
+    assert f"${upc * 1e9:.4g} per 1e9 cycles" in prior.reason
+    share = sp.explore_frac * sp.budget_usd / (sp.explore_models + 2)
+    assert prior.numbers["prior_cps"] == 2e9 and prior.numbers["prior_runs"] == 3
+    assert prior.numbers["spread_share_usd"] == pytest.approx(share)
+    assert prior.numbers["spread_cap_usd"] == pytest.approx(share * sp.explore_models)
+    assert prior.numbers["basis_code"] == 0  # unmeasured in this run: no prediction invented
+    assert "predicted_usd_per_cycle" not in prior.numbers and "predicted_cps" not in prior.numbers
+    assert prior.slice_usd <= share + 1e-12
+    assert len(_spread(rents)) == sp.explore_models - 1  # explore_models picks with the floor
+    assert [r.reason.startswith("opening spread:") for r in rest] == [True, True, False]
+    assert "warm start" in rest[-1].reason
+    # the allowance the spread leaves is as before: prior picks spend from the same share
+    cap = sp.explore_frac * sp.budget_usd
+    assert sum(r.slice_usd for r in _spread(rents)) <= cap * 3 / 6 + 1e-12
+
+
+def test_opening_never_forces_a_prior_model_whose_first_slice_does_not_fit_the_share() -> None:
+    """At $30 the share is $0.50 and the H100's first slice does not fit it: the best prior
+    value is not picked (the spread is as without priors). A fitting prior model is."""
+    sp = _ospec(n_tasks=20, budget_usd=30.0)
+    before = [r.offer.offer_id for r in _of(decide(sp, initial_state(sp), SPREAD_OFFERS, T0),
+                                            Rent)]
+    h100 = {"h100_sxm": _prior(1e13)}
+    rents = _of(decide(sp, initial_state(sp), SPREAD_OFFERS, T0, priors=h100), Rent)
+    assert [r.offer.offer_id for r in rents] == before == [2, 5, 6, 9, 1]
+    both = {**h100, "rtx_3070": _prior(1e9, runs=1)}
+    rents = _of(decide(sp, initial_state(sp), SPREAD_OFFERS, T0, priors=both), Rent)
+    assert 7 not in [r.offer.offer_id for r in rents]
+    assert [r.offer.offer_id for r in rents if "(prior)" in r.reason] == [3]
+    # a budget too small to share at all: no prior pick, the floor and warm start as before
+    tiny = _ospec(n_tasks=20, budget_usd=0.25)
+    assert ([r.offer.offer_id for r in _of(decide(tiny, initial_state(tiny), SPREAD_OFFERS, T0,
+                                                  priors={"rtx_3070": _prior(1e12)}), Rent)]
+            == [2, 1])
+
+
+def test_opening_takes_at_most_explore_models_minus_two_prior_picks() -> None:
+    """With four models on prior, K = 4: the floor, the two best prior values (3090 then 3070),
+    and one price-spread pick among the models no prior names -- here the A6000, the only one
+    that fits; the H100 is dearer but named by a prior, so it is not the discovery pick. K = 6:
+    four prior picks and one spread pick, again the A6000."""
+    sp = _ospec(n_tasks=20, budget_usd=66.0)
+    priors = {"rtx_3070": _prior(1e9), "rtx_3090": _prior(2e9), "rtx_4090": _prior(4e9),
+              "h100_sxm": _prior(1e10)}
+    rents = _of(decide(sp, initial_state(sp), SPREAD_OFFERS, T0, priors=priors), Rent)
+    assert [r.offer.offer_id for r in rents] == [2, 5, 3, 9, 1]
+    picked = [r for r in rents if "(prior)" in r.reason]
+    assert len(picked) == sp.explore_models - 2 == 2
+    assert [r.offer.gpu_name for r in picked] == ["RTX 3090", "RTX 3070"]  # best value first
+    spread = [r for r in rents if r.reason.startswith("opening spread:")]
+    assert [r.offer.gpu_name for r in spread] == ["RTX A6000"]
+    sp6 = _ospec(n_tasks=20, budget_usd=200.0, explore_models=6)
+    rents6 = _of(decide(sp6, initial_state(sp6), SPREAD_OFFERS, T0, priors=priors), Rent)
+    assert len([r for r in rents6 if "(prior)" in r.reason]) == 4
+    assert [r.offer.gpu_name for r in rents6
+            if r.reason.startswith("opening spread:")] == ["RTX A6000"]
+    # fewer slots than models: still the floor and one discovery pick before any prior pick
+    sp3 = _ospec(n_tasks=20, budget_usd=66.0, max_machines=3)
+    rents3 = _of(decide(sp3, initial_state(sp3), SPREAD_OFFERS, T0, priors=priors), Rent)
+    assert [r.offer.offer_id for r in rents3] == [2, 5, 9]
+
+
+def test_opening_spread_falls_back_when_every_fitting_model_has_a_prior() -> None:
+    """When every model that fits the share is named by a prior, there is no model to discover:
+    the price-spread pick falls back to the fitting models not already picked -- the dearest of
+    them, the H100 here -- rather than leaving its slot empty."""
+    sp = _ospec(n_tasks=20, budget_usd=66.0)
+    priors = {"rtx_3070": _prior(1e9), "rtx_3090": _prior(2e9), "rtx_4090": _prior(4e9),
+              "rtx_a6000": _prior(5e9), "h100_sxm": _prior(1e10)}
+    rents = _of(decide(sp, initial_state(sp), SPREAD_OFFERS, T0, priors=priors), Rent)
+    assert [r.offer.offer_id for r in rents] == [2, 5, 3, 7, 1]
+    assert [r.offer.gpu_name for r in rents if "(prior)" in r.reason] == ["RTX 3090", "RTX 3070"]
+    spread = [r for r in rents if r.reason.startswith("opening spread:")]
+    assert [r.offer.gpu_name for r in spread] == ["H100 SXM"]
+    # the floor's model may have a prior too: it is the floor all the same, never a prior pick
+    with_floor = {**priors, "rtx_3060": _prior(1e8)}
+    rents = _of(decide(sp, initial_state(sp), SPREAD_OFFERS, T0, priors=with_floor), Rent)
+    assert [r.offer.offer_id for r in rents] == [2, 5, 3, 7, 1]
+    assert rents[0].reason.startswith("baseline:")
+
+
+def test_opening_prior_ties_go_to_the_cheaper_offer_then_the_model() -> None:
+    sp = _ospec(n_tasks=20, explore_models=3)  # one prior slot
+    floor = _offer(1, 0.05, "RTX 3060")
+    a, b = _offer(2, 0.10, "RTX 3080"), _offer(3, 0.20, "RTX 4080")
+    same = {"rtx_3080": _prior(1e9), "rtx_4080": _prior(2e9)}  # equal $ per cycle
+    assert 0.10 / 3600 / 1e9 == 0.20 / 3600 / 2e9
+    rents = _of(decide(sp, initial_state(sp), [floor, a, b], T0, priors=same), Rent)
+    assert [r.offer.offer_id for r in rents if "(prior)" in r.reason] == [2]  # the cheaper
+    c, d = _offer(4, 0.10, "RTX 3080 Ti"), _offer(5, 0.10, "RTX 3070 Ti")
+    even = {"rtx_3080_ti": _prior(1e9), "rtx_3070_ti": _prior(1e9)}
+    rents = _of(decide(sp, initial_state(sp), [floor, c, d], T0, priors=even), Rent)
+    assert [r.offer.offer_id for r in rents if "(prior)" in r.reason] == [5]  # by gpu_key
+
+
+def test_exploration_tries_the_best_prior_value_first() -> None:
+    """Mid-run, two unmeasured models on offer: the 3090 at $0.20/h and the 4090 at $0.40/h.
+    Without priors the cheaper per hour is explored, as before; with earlier runs measuring the
+    4090 at 4x the 3090, the 4090 -- the better prior value -- is. Still one at a time, still
+    exploration within the allowance."""
+    sp = _ospec(n_tasks=30, explore_frac=0.10, budget_usd=10.0)
+    st, now = _fleet(sp, [_M("m01", "RTX 3060", 0.05, 1e7, explore_usd=0.03)], 1500)
+    offers = [_offer(10, 0.05, "RTX 3060"), _offer(11, 0.20, "RTX 3090"),
+              _offer(12, 0.40, "RTX 4090")]
+    (plain,) = [r for r in _of(decide(sp, st, offers, now), Rent) if r.explore]
+    assert plain.offer.offer_id == 11 and "cheapest unmeasured per hour" in plain.reason
+    assert "prior_cps" not in plain.numbers
+    priors = {"rtx_3090": _prior(1e9, runs=2), "rtx_4090": _prior(4e9, runs=4)}
+    acts = decide(sp, st, offers, now, priors=priors)
+    (e,) = [r for r in _of(acts, Rent) if r.explore]
+    assert e.offer.offer_id == 12
+    assert "exploration" in e.reason and "prior" in e.reason and fe.EXPLORE_RE.search(e.reason)
+    assert "4 run" in e.reason and "4e+09 cycles/s" in e.reason
+    assert e.numbers["prior_cps"] == 4e9 and e.numbers["prior_runs"] == 4
+    assert "predicted_usd_per_cycle" not in e.numbers  # unmeasured in this run
+    assert e.numbers["explore_usd"] <= sp.explore_frac * sp.budget_usd
+    # everything else this tick is as without priors
+    assert ([canon_actions([a]) for a in acts if not (isinstance(a, Rent) and a.explore)]
+            == [canon_actions([a]) for a in decide(sp, st, offers, now)
+                if not (isinstance(a, Rent) and a.explore)])
+    # a model with a prior that does not fit the allowance is passed over for the next one
+    poor = _ospec(n_tasks=30, explore_frac=0.10, budget_usd=2.0)
+    st_p, now_p = _fleet(poor, [_M("m01", "RTX 3060", 0.05, 1e7, explore_usd=0.03)], 1500)
+    (p,) = [r for r in _of(decide(poor, st_p, offers, now_p, priors=priors), Rent) if r.explore]
+    assert p.offer.offer_id == 11 and p.numbers["prior_cps"] == 1e9
+
+
+def test_priors_never_reach_rents_releases_or_upgrades_of_a_measured_fleet() -> None:
+    """With every model on offer measured in this run, priors -- even ones that contradict the
+    run's own measurements (the slow model 1e6x faster, the fast one 1e6x slower) -- change
+    nothing: R30's rents in either regime, the worst-value release and the upgrade."""
+    lies = {"rtx_3060": _prior(1e12), "rtx_4090": _prior(1.0), "h100_sxm": _prior(1e15)}
+    worlds = []
+    sp = _ospec(n_tasks=12, cycles=1e10, max_machines=2)  # cap-bound rent
+    st, now = _ab_fleet(sp)
+    worlds.append((sp, st, AB_OFFERS, now, Rent))
+    sp = _identity_scenarios()["budget_bound"][0]  # budget-bound rents
+    st, now = _ab_fleet(sp)
+    worlds.append((sp, st, [_offer(40 + i, A_SLOW[1], A_SLOW[0]) for i in range(6)]
+                   + [_offer(50 + i, B_FAST[1], B_FAST[0]) for i in range(6)], now, Rent))
+    sp = _ospec(n_tasks=14, cycles=1e10, budget_usd=7.5)  # the worst-value release
+    st, now = _fleet(sp, [_M("m01", "RTX 3060", 0.2, 1e6, done=0),
+                          _M("m02", "RTX 4090", 0.5, 4e6, done=1),
+                          _M("m03", "H100 SXM", 1.0, 1e6, done=0)], 3000)
+    st = _with_rate(_with_rate(st, "m01", 1e6, now), "m03", 1e6, now)
+    worlds.append((sp, st, [_offer(70, 0.2, "RTX 3060"), _offer(71, 1.0, "H100 SXM")], now,
+                   Release))
+    sp = _ospec(n_tasks=20, cycles=1e9, max_machines=2)  # the upgrade
+    st, now = _fleet(sp, [_M("m01", "RTX 3060", 0.2, 1e6),
+                          _M("m02", "RTX 4090", 0.5, 4e6, busy="t19")], 1500)
+    worlds.append((sp, st, [_offer(50, 0.5, "RTX 4090")], now, Release))
+    for sp, st, offers, now, kind in worlds:
+        plain = decide(sp, st, offers, now)
+        assert _of(plain, kind), kind  # the world does what it is here for
+        assert canon_actions(decide(sp, st, offers, now, priors=lies)) == canon_actions(plain)
+
+
+def _misleading_priors(mk: _Market, *, name_every_model: bool) -> tuple[dict[str, Prior], str]:
+    """Priors that lie about ``mk``'s true rates (the median of each model's hosts): the slowest
+    model other than the floor's, and the dearest per hour, named 10x as fast as the true
+    fastest; the true fastest named at a tenth of the true slowest. ``name_every_model`` gives
+    every other model its true rate, so no model is unnamed (the spread's fallback). Returns
+    the priors and the slow model named fastest."""
+    rates: dict[str, list[float]] = {}
+    prices: dict[str, list[float]] = {}
+    for h in mk.hosts:
+        rates.setdefault(h.gpu, []).append(h.cps)
+        prices.setdefault(h.gpu, []).append(h.base_dph)
+    med = {g: statistics.median(v) for g, v in rates.items()}
+    others = [g for g in med if g != mk.cheapest_model]
+    slow = min(others, key=lambda g: (med[g], g))
+    dear = max(others, key=lambda g: (min(prices[g]), g))
+    fast = max(med, key=lambda g: (med[g], g))
+    when = T0 - timedelta(days=1)
+    priors = {gpu_key(slow): Prior(cps=10 * med[fast], runs=5, newest=when),
+              gpu_key(dear): Prior(cps=10 * med[fast], runs=5, newest=when)}
+    priors.setdefault(gpu_key(fast), Prior(cps=0.1 * min(med.values()), runs=5, newest=when))
+    if name_every_model:
+        for g, cps in med.items():
+            priors.setdefault(gpu_key(g), Prior(cps=cps, runs=2, newest=when))
+    return priors, slow
+
+
+def test_simulated_markets_with_misleading_priors_stay_within_budget() -> None:
+    """Fix round 1 (finding 5): the 20 simulated markets in optimise mode, with priors naming
+    listed models -- and lying: a slow model and the dearest one named 10x as fast as the true
+    fastest, the true fastest named slow. The even seeds leave models unnamed (the spread's
+    discovery pick); the odd ones name every model (its fallback). The hard cap and the
+    committed-budget invariant hold on this path too -- the world's own bill and the most ever
+    committed, billing tails included, never above the budget -- and every run still ends with
+    every task verified. A lie can cost time, never the budget: a prior picks only which
+    unmeasured model is rented first, as exploration, under the same share and limits."""
+    rows = []
+    slow_rented = 0
+    for seed in range(20):
+        mk = _market(seed)
+        priors, slow = _misleading_priors(mk, name_every_model=seed % 2 == 1)
+        r = _run_market(mk, FleetMode.optimize, priors=priors)
+        assert r.bill <= mk.budget + 1e-9, (seed, r.bill, mk.budget)
+        assert r.max_committed <= mk.budget + 1e-9, (seed, r.max_committed, mk.budget)
+        assert r.finish_s is not None, (seed, r)
+        assert r.unused == 0, (seed, r)
+        assert sum(r.prior_rents.values()) >= 1, (seed, r)  # the priors were used
+        slow_rented += slow in r.prior_rents
+        rows.append((seed, slow, r.prior_rents, round(r.bill, 3), mk.budget, r.finish_s))
+    # the slow model named fastest is the one a prior steers to, nearly everywhere (20 of 20
+    # when written): the lie reached the decisions whose money is pinned above
+    assert slow_rented >= 15, rows
+

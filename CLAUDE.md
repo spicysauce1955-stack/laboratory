@@ -272,7 +272,13 @@ agent-usable **MCP** interface + a CLI, live observability, and cost-bounded aut
   `fleet_loop.log`. Results are checked in threads that live across ticks: one download each,
   streamed and capped at what the record lists. A verifier that raises **or returns anything but
   a bool** (`None` from a missing `return`) is a local fault: no strike, and the run stops. A
-  run that can rent nothing ends after 30 min (R26). Guide: `docs/guides/vast-fleet.md`.
+  run that can rent nothing ends after 30 min (R26). **Priors (`lab.fleet.priors`)**: every run
+  appends its measured per-model rates to `~/.lab/fleet/rates.jsonl` (`LAB_FLEET_PRIORS_FILE`,
+  `LAB_FLEET_PRIORS=0` off; keyed by a hash of project/command/uv_project/cycles_metric/image),
+  and an optimise run reads the last 30 days' newest 5 runs to choose **only which unmeasured
+  models the opening spread and exploration try first** -- never money, projections, rankings
+  or fixed mode; no priors = decisions byte-identical (pinned), advisory like the other memos.
+  Guide: `docs/guides/vast-fleet.md`.
 
 - **Agent-UX hardening (field report 2026-08-05):** entrypoints report consumed config via
   `$LAB_RUN_DIR/effective_config.json` (helper: `lab.experiment.get_overrides`); a succeeded job

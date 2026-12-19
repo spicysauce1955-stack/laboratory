@@ -27,6 +27,10 @@ with a **BREAKING** entry and an upgrade note.
   model's $/cycle, rents by whichever of time or money binds, hands tasks out by predicted end,
   backs up the tail, and releases what no longer pays -- within the same budget. Every decision
   and the figures it used are in `fleet_decisions.jsonl`.
+- **Fleet rate priors**: each fleet run records its measured per-model rates in
+  `~/.lab/fleet/rates.jsonl` (`LAB_FLEET_PRIORS_FILE`; `LAB_FLEET_PRIORS=0` off), and an
+  `--optimize` run of the same workload uses them only to choose which models its opening and
+  exploration try first (seed it with `python -m lab.fleet.priors backfill RUN_DIR ...`).
 - `lab reconcile` protects a running fleet run's machines while its loop is alive, finalizes a
   dead loop's run through the same anchored destroy round, and lists a run whose loop pid was
   never recorded under `fleet_unrecorded` (never destroyed).
