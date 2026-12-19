@@ -1,0 +1,1020 @@
+{
+  "what": "Read-only preview (Task 15 validation step 3): one VastFleet.search with the loop's optimise filters (gpu_names=None, disk_gb, min_cuda from the image, price_bands=8, max_s=20.0; no dead-host memo), then lab.fleet.decide.decide on initial_state(spec) at the same instant, with load_priors(spec, now) and, for contrast, with priors=None. Nothing was rented. The spec is pair 3's optimised fleet_spec.json with run_id replaced (same workload key, tasks, budget, caps).",
+  "spec_from": "research/18-vast-fleet/eval/pair-3/optimised/fleet_spec.json",
+  "workload_key": "b1a32fb0d8cb110454a83dcb2a51182156d1f81d1c6c1f5296730d7c25e0d8e9",
+  "priors_file": "/home/user/.superset/projects/laboratory/.worktrees/vast-fleet/research/18-vast-fleet/eval-extra/priors-1/rates.jsonl",
+  "searched_at": "2026-12-19T18:00:27.478219+00:00",
+  "decided_at": "2026-12-19T18:00:36.086289+00:00",
+  "search_log": [
+    "band 1 (cheapest): 300 rows, 50 models, $0.0483-$0.2228/h",
+    "band 2 (>= $0.2227/h): 300 rows, 51 models, $0.2304-$0.8628/h",
+    "band 3 (>= $0.8627/h): 152 rows, 27 models, $0.8694-$10.3120/h",
+    "stopped: a short page (152 < 300 rows) held everything above its floor",
+    "kept 752 offers of 88 models after the filters"
+  ],
+  "offers_kept": 752,
+  "priors": {
+    "rtx_4080s": {
+      "gmodmult_s": 0.6609,
+      "runs": 1,
+      "newest": "2026-12-18T23:48:28.549076+00:00"
+    },
+    "rtx_4080": {
+      "gmodmult_s": 0.6476,
+      "runs": 2,
+      "newest": "2026-12-18T10:58:19.304682+00:00"
+    },
+    "rtx_pro_4000": {
+      "gmodmult_s": 0.4429,
+      "runs": 1,
+      "newest": "2026-12-19T10:32:41.953372+00:00"
+    },
+    "rtx_3090": {
+      "gmodmult_s": 0.4219,
+      "runs": 1,
+      "newest": "2026-12-19T10:32:41.953372+00:00"
+    },
+    "rtx_a5000": {
+      "gmodmult_s": 0.3366,
+      "runs": 1,
+      "newest": "2026-12-18T23:48:28.549076+00:00"
+    },
+    "rtx_3070_ti": {
+      "gmodmult_s": 0.31,
+      "runs": 1,
+      "newest": "2026-12-18T10:04:41.846693+00:00"
+    },
+    "rtx_5070_ti": {
+      "gmodmult_s": 0.3019,
+      "runs": 1,
+      "newest": "2026-12-18T10:04:41.846693+00:00"
+    },
+    "q_rtx_5000": {
+      "gmodmult_s": 0.2699,
+      "runs": 2,
+      "newest": "2026-12-19T10:32:41.953372+00:00"
+    },
+    "titan_xp": {
+      "gmodmult_s": 0.076,
+      "runs": 4,
+      "newest": "2026-12-19T15:43:59.515989+00:00"
+    }
+  },
+  "models_on_offer": [
+    {
+      "gpu_key": "gtx_1080",
+      "gpu_name": "GTX 1080",
+      "offers": 7,
+      "cheapest_dph": 0.0483,
+      "median_dph": 0.0483
+    },
+    {
+      "gpu_key": "gtx_1070_ti",
+      "gpu_name": "GTX 1070 Ti",
+      "offers": 2,
+      "cheapest_dph": 0.0483,
+      "median_dph": 0.0483
+    },
+    {
+      "gpu_key": "titan_xp",
+      "gpu_name": "Titan Xp",
+      "offers": 4,
+      "cheapest_dph": 0.0483,
+      "median_dph": 0.0483,
+      "prior_gmodmult_s": 0.076,
+      "prior_runs": 4,
+      "prior_usd_per_gmodmult_at_cheapest": 0.000176719
+    },
+    {
+      "gpu_key": "gtx_1650",
+      "gpu_name": "GTX 1650",
+      "offers": 1,
+      "cheapest_dph": 0.0519,
+      "median_dph": 0.0519
+    },
+    {
+      "gpu_key": "gtx_1070",
+      "gpu_name": "GTX 1070",
+      "offers": 5,
+      "cheapest_dph": 0.055,
+      "median_dph": 0.055
+    },
+    {
+      "gpu_key": "rtx_a2000",
+      "gpu_name": "RTX A2000",
+      "offers": 2,
+      "cheapest_dph": 0.0562,
+      "median_dph": 0.3417
+    },
+    {
+      "gpu_key": "rtx_3060",
+      "gpu_name": "RTX 3060",
+      "offers": 29,
+      "cheapest_dph": 0.0603,
+      "median_dph": 0.0806
+    },
+    {
+      "gpu_key": "gtx_1660_s",
+      "gpu_name": "GTX 1660 S",
+      "offers": 4,
+      "cheapest_dph": 0.0617,
+      "median_dph": 0.0643
+    },
+    {
+      "gpu_key": "gtx_1080_ti",
+      "gpu_name": "GTX 1080 Ti",
+      "offers": 7,
+      "cheapest_dph": 0.0683,
+      "median_dph": 0.0683
+    },
+    {
+      "gpu_key": "rtx_2060",
+      "gpu_name": "RTX 2060",
+      "offers": 8,
+      "cheapest_dph": 0.0683,
+      "median_dph": 0.0683
+    },
+    {
+      "gpu_key": "rtx_2070s",
+      "gpu_name": "RTX 2070S",
+      "offers": 6,
+      "cheapest_dph": 0.0683,
+      "median_dph": 0.0683
+    },
+    {
+      "gpu_key": "rtx_2070",
+      "gpu_name": "RTX 2070",
+      "offers": 3,
+      "cheapest_dph": 0.0683,
+      "median_dph": 0.075
+    },
+    {
+      "gpu_key": "rtx_2060s",
+      "gpu_name": "RTX 2060S",
+      "offers": 3,
+      "cheapest_dph": 0.0723,
+      "median_dph": 0.0778
+    },
+    {
+      "gpu_key": "gtx_titan_x",
+      "gpu_name": "GTX TITAN X",
+      "offers": 1,
+      "cheapest_dph": 0.075,
+      "median_dph": 0.075
+    },
+    {
+      "gpu_key": "rtx_3070",
+      "gpu_name": "RTX 3070",
+      "offers": 10,
+      "cheapest_dph": 0.075,
+      "median_dph": 0.1
+    },
+    {
+      "gpu_key": "rtx_3060_ti",
+      "gpu_name": "RTX 3060 Ti",
+      "offers": 10,
+      "cheapest_dph": 0.075,
+      "median_dph": 0.1417
+    },
+    {
+      "gpu_key": "rtx_4060_ti",
+      "gpu_name": "RTX 4060 Ti",
+      "offers": 21,
+      "cheapest_dph": 0.0806,
+      "median_dph": 0.1367
+    },
+    {
+      "gpu_key": "gtx_1660_ti",
+      "gpu_name": "GTX 1660 Ti",
+      "offers": 3,
+      "cheapest_dph": 0.0833,
+      "median_dph": 0.0883
+    },
+    {
+      "gpu_key": "rtx_3060_laptop",
+      "gpu_name": "RTX 3060 laptop",
+      "offers": 4,
+      "cheapest_dph": 0.0844,
+      "median_dph": 0.0911
+    },
+    {
+      "gpu_key": "rtx_5060_ti",
+      "gpu_name": "RTX 5060 Ti",
+      "offers": 40,
+      "cheapest_dph": 0.0875,
+      "median_dph": 0.1417
+    },
+    {
+      "gpu_key": "gtx_1660",
+      "gpu_name": "GTX 1660",
+      "offers": 2,
+      "cheapest_dph": 0.0883,
+      "median_dph": 0.7083
+    },
+    {
+      "gpu_key": "rtx_4060",
+      "gpu_name": "RTX 4060",
+      "offers": 2,
+      "cheapest_dph": 0.09,
+      "median_dph": 0.1236
+    },
+    {
+      "gpu_key": "rtx_a4000",
+      "gpu_name": "RTX A4000",
+      "offers": 14,
+      "cheapest_dph": 0.0922,
+      "median_dph": 0.115
+    },
+    {
+      "gpu_key": "gtx_1060",
+      "gpu_name": "GTX 1060",
+      "offers": 1,
+      "cheapest_dph": 0.095,
+      "median_dph": 0.095
+    },
+    {
+      "gpu_key": "rtx_2080_ti",
+      "gpu_name": "RTX 2080 Ti",
+      "offers": 4,
+      "cheapest_dph": 0.0967,
+      "median_dph": 0.1137
+    },
+    {
+      "gpu_key": "tesla_v100",
+      "gpu_name": "Tesla V100",
+      "offers": 8,
+      "cheapest_dph": 0.0989,
+      "median_dph": 0.1817
+    },
+    {
+      "gpu_key": "rtx_5060",
+      "gpu_name": "RTX 5060",
+      "offers": 6,
+      "cheapest_dph": 0.0989,
+      "median_dph": 0.1283
+    },
+    {
+      "gpu_key": "titan_v",
+      "gpu_name": "Titan V",
+      "offers": 1,
+      "cheapest_dph": 0.1017,
+      "median_dph": 0.1017
+    },
+    {
+      "gpu_key": "rtx_4070",
+      "gpu_name": "RTX 4070",
+      "offers": 5,
+      "cheapest_dph": 0.1044,
+      "median_dph": 0.1611
+    },
+    {
+      "gpu_key": "q_rtx_5000",
+      "gpu_name": "Q RTX 5000",
+      "offers": 1,
+      "cheapest_dph": 0.1044,
+      "median_dph": 0.1044,
+      "prior_gmodmult_s": 0.2699,
+      "prior_runs": 2,
+      "prior_usd_per_gmodmult_at_cheapest": 0.000107497
+    },
+    {
+      "gpu_key": "rtx_4070s",
+      "gpu_name": "RTX 4070S",
+      "offers": 6,
+      "cheapest_dph": 0.11,
+      "median_dph": 0.1167
+    },
+    {
+      "gpu_key": "tesla_p40",
+      "gpu_name": "Tesla P40",
+      "offers": 1,
+      "cheapest_dph": 0.1137,
+      "median_dph": 0.1137
+    },
+    {
+      "gpu_key": "rtx_3050",
+      "gpu_name": "RTX 3050",
+      "offers": 1,
+      "cheapest_dph": 0.115,
+      "median_dph": 0.115
+    },
+    {
+      "gpu_key": "rtx_4000ada",
+      "gpu_name": "RTX 4000Ada",
+      "offers": 8,
+      "cheapest_dph": 0.1205,
+      "median_dph": 0.2111
+    },
+    {
+      "gpu_key": "rtx_3080",
+      "gpu_name": "RTX 3080",
+      "offers": 19,
+      "cheapest_dph": 0.1211,
+      "median_dph": 0.1511
+    },
+    {
+      "gpu_key": "rtx_5070",
+      "gpu_name": "RTX 5070",
+      "offers": 18,
+      "cheapest_dph": 0.1283,
+      "median_dph": 0.1683
+    },
+    {
+      "gpu_key": "rtx_3080_ti",
+      "gpu_name": "RTX 3080 Ti",
+      "offers": 13,
+      "cheapest_dph": 0.1344,
+      "median_dph": 0.155
+    },
+    {
+      "gpu_key": "rtx_4070s_ti",
+      "gpu_name": "RTX 4070S Ti",
+      "offers": 10,
+      "cheapest_dph": 0.1356,
+      "median_dph": 0.195
+    },
+    {
+      "gpu_key": "rtx_4070_ti",
+      "gpu_name": "RTX 4070 Ti",
+      "offers": 5,
+      "cheapest_dph": 0.1367,
+      "median_dph": 0.15
+    },
+    {
+      "gpu_key": "a16",
+      "gpu_name": "A16",
+      "offers": 1,
+      "cheapest_dph": 0.1378,
+      "median_dph": 0.1378
+    },
+    {
+      "gpu_key": "q_rtx_4000",
+      "gpu_name": "Q RTX 4000",
+      "offers": 1,
+      "cheapest_dph": 0.1417,
+      "median_dph": 0.1417
+    },
+    {
+      "gpu_key": "titan_rtx",
+      "gpu_name": "Titan RTX",
+      "offers": 2,
+      "cheapest_dph": 0.155,
+      "median_dph": 0.2764
+    },
+    {
+      "gpu_key": "rtx_5070_ti",
+      "gpu_name": "RTX 5070 Ti",
+      "offers": 35,
+      "cheapest_dph": 0.155,
+      "median_dph": 0.2111,
+      "prior_gmodmult_s": 0.3019,
+      "prior_runs": 1,
+      "prior_usd_per_gmodmult_at_cheapest": 0.000142612
+    },
+    {
+      "gpu_key": "rtx_4080s",
+      "gpu_name": "RTX 4080S",
+      "offers": 14,
+      "cheapest_dph": 0.17,
+      "median_dph": 0.2483,
+      "prior_gmodmult_s": 0.6609,
+      "prior_runs": 1,
+      "prior_usd_per_gmodmult_at_cheapest": 7.145e-05
+    },
+    {
+      "gpu_key": "rtx_3090",
+      "gpu_name": "RTX 3090",
+      "offers": 44,
+      "cheapest_dph": 0.179,
+      "median_dph": 0.2897,
+      "prior_gmodmult_s": 0.4219,
+      "prior_runs": 1,
+      "prior_usd_per_gmodmult_at_cheapest": 0.000117821
+    },
+    {
+      "gpu_key": "rtx_5080",
+      "gpu_name": "RTX 5080",
+      "offers": 22,
+      "cheapest_dph": 0.2056,
+      "median_dph": 0.275
+    },
+    {
+      "gpu_key": "rtx_4080",
+      "gpu_name": "RTX 4080",
+      "offers": 9,
+      "cheapest_dph": 0.21,
+      "median_dph": 0.265,
+      "prior_gmodmult_s": 0.6476,
+      "prior_runs": 2,
+      "prior_usd_per_gmodmult_at_cheapest": 9.0073e-05
+    },
+    {
+      "gpu_key": "l4",
+      "gpu_name": "L4",
+      "offers": 5,
+      "cheapest_dph": 0.22,
+      "median_dph": 0.3422
+    },
+    {
+      "gpu_key": "rtx_pro_4000",
+      "gpu_name": "RTX PRO 4000",
+      "offers": 13,
+      "cheapest_dph": 0.2203,
+      "median_dph": 0.2806,
+      "prior_gmodmult_s": 0.4429,
+      "prior_runs": 1,
+      "prior_usd_per_gmodmult_at_cheapest": 0.000138168
+    },
+    {
+      "gpu_key": "rtx_a5000",
+      "gpu_name": "RTX A5000",
+      "offers": 3,
+      "cheapest_dph": 0.2217,
+      "median_dph": 0.2378,
+      "prior_gmodmult_s": 0.3366,
+      "prior_runs": 1,
+      "prior_usd_per_gmodmult_at_cheapest": 0.000182955
+    },
+    {
+      "gpu_key": "a10",
+      "gpu_name": "A10",
+      "offers": 1,
+      "cheapest_dph": 0.235,
+      "median_dph": 0.235
+    },
+    {
+      "gpu_key": "q_rtx_8000",
+      "gpu_name": "Q RTX 8000",
+      "offers": 1,
+      "cheapest_dph": 0.2539,
+      "median_dph": 0.2539
+    },
+    {
+      "gpu_key": "rtx_3070_ti",
+      "gpu_name": "RTX 3070 Ti",
+      "offers": 2,
+      "cheapest_dph": 0.2539,
+      "median_dph": 1.0706,
+      "prior_gmodmult_s": 0.31,
+      "prior_runs": 1,
+      "prior_usd_per_gmodmult_at_cheapest": 0.000227527
+    },
+    {
+      "gpu_key": "rtx_pro_4000_sff",
+      "gpu_name": "RTX PRO 4000 SFF",
+      "offers": 2,
+      "cheapest_dph": 0.255,
+      "median_dph": 0.7083
+    },
+    {
+      "gpu_key": "rtx_3090_ti",
+      "gpu_name": "RTX 3090 Ti",
+      "offers": 8,
+      "cheapest_dph": 0.2617,
+      "median_dph": 0.3003
+    },
+    {
+      "gpu_key": "rtx_a4500",
+      "gpu_name": "RTX A4500",
+      "offers": 2,
+      "cheapest_dph": 0.2644,
+      "median_dph": 0.2792
+    },
+    {
+      "gpu_key": "q_rtx_6000",
+      "gpu_name": "Q RTX 6000",
+      "offers": 1,
+      "cheapest_dph": 0.2678,
+      "median_dph": 0.2678
+    },
+    {
+      "gpu_key": "rtx_4080_laptop",
+      "gpu_name": "RTX 4080 laptop",
+      "offers": 1,
+      "cheapest_dph": 0.2883,
+      "median_dph": 0.2883
+    },
+    {
+      "gpu_key": "cmp_170hx",
+      "gpu_name": "CMP 170HX",
+      "offers": 12,
+      "cheapest_dph": 0.3017,
+      "median_dph": 0.4083
+    },
+    {
+      "gpu_key": "a100_pcie",
+      "gpu_name": "A100 PCIE",
+      "offers": 15,
+      "cheapest_dph": 0.3322,
+      "median_dph": 0.8083
+    },
+    {
+      "gpu_key": "rtx_4500ada",
+      "gpu_name": "RTX 4500Ada",
+      "offers": 3,
+      "cheapest_dph": 0.3523,
+      "median_dph": 0.355
+    },
+    {
+      "gpu_key": "gb10",
+      "gpu_name": "GB10",
+      "offers": 12,
+      "cheapest_dph": 0.3532,
+      "median_dph": 0.475
+    },
+    {
+      "gpu_key": "rtx_4090",
+      "gpu_name": "RTX 4090",
+      "offers": 50,
+      "cheapest_dph": 0.3578,
+      "median_dph": 0.4911
+    },
+    {
+      "gpu_key": "rtx_5000ada",
+      "gpu_name": "RTX 5000Ada",
+      "offers": 2,
+      "cheapest_dph": 0.3606,
+      "median_dph": 0.4322
+    },
+    {
+      "gpu_key": "a40",
+      "gpu_name": "A40",
+      "offers": 4,
+      "cheapest_dph": 0.3711,
+      "median_dph": 0.5417
+    },
+    {
+      "gpu_key": "tesla_v100s",
+      "gpu_name": "Tesla V100S",
+      "offers": 1,
+      "cheapest_dph": 0.3817,
+      "median_dph": 0.3817
+    },
+    {
+      "gpu_key": "a100_sxm4",
+      "gpu_name": "A100 SXM4",
+      "offers": 15,
+      "cheapest_dph": 0.4361,
+      "median_dph": 0.6897
+    },
+    {
+      "gpu_key": "l40",
+      "gpu_name": "L40",
+      "offers": 1,
+      "cheapest_dph": 0.4806,
+      "median_dph": 0.4806
+    },
+    {
+      "gpu_key": "rtx_5880ada",
+      "gpu_name": "RTX 5880Ada",
+      "offers": 1,
+      "cheapest_dph": 0.4878,
+      "median_dph": 0.4878
+    },
+    {
+      "gpu_key": "rtx_5090",
+      "gpu_name": "RTX 5090",
+      "offers": 62,
+      "cheapest_dph": 0.4989,
+      "median_dph": 0.9287
+    },
+    {
+      "gpu_key": "rtx_a6000",
+      "gpu_name": "RTX A6000",
+      "offers": 7,
+      "cheapest_dph": 0.5078,
+      "median_dph": 0.5344
+    },
+    {
+      "gpu_key": "rtx_5090d",
+      "gpu_name": "RTX 5090D",
+      "offers": 2,
+      "cheapest_dph": 0.515,
+      "median_dph": 0.675
+    },
+    {
+      "gpu_key": "rtx_pro_5000",
+      "gpu_name": "RTX PRO 5000",
+      "offers": 14,
+      "cheapest_dph": 0.6033,
+      "median_dph": 0.7389
+    },
+    {
+      "gpu_key": "l40s",
+      "gpu_name": "L40S",
+      "offers": 10,
+      "cheapest_dph": 0.6056,
+      "median_dph": 0.715
+    },
+    {
+      "gpu_key": "rtx_6000ada",
+      "gpu_name": "RTX 6000Ada",
+      "offers": 4,
+      "cheapest_dph": 0.6083,
+      "median_dph": 0.675
+    },
+    {
+      "gpu_key": "rtx_6000d",
+      "gpu_name": "RTX 6000D",
+      "offers": 2,
+      "cheapest_dph": 0.955,
+      "median_dph": 1.2139
+    },
+    {
+      "gpu_key": "rtx_pro_6000_max-q",
+      "gpu_name": "RTX PRO 6000 Max-Q",
+      "offers": 15,
+      "cheapest_dph": 1.1822,
+      "median_dph": 1.3283
+    },
+    {
+      "gpu_key": "a800_pcie",
+      "gpu_name": "A800 PCIE",
+      "offers": 1,
+      "cheapest_dph": 1.35,
+      "median_dph": 1.35
+    },
+    {
+      "gpu_key": "rtx_pro_6000_s",
+      "gpu_name": "RTX PRO 6000 S",
+      "offers": 16,
+      "cheapest_dph": 1.3598,
+      "median_dph": 1.6083
+    },
+    {
+      "gpu_key": "rtx_pro_6000_ws",
+      "gpu_name": "RTX PRO 6000 WS",
+      "offers": 7,
+      "cheapest_dph": 1.4737,
+      "median_dph": 1.6016
+    },
+    {
+      "gpu_key": "h100_sxm",
+      "gpu_name": "H100 SXM",
+      "offers": 6,
+      "cheapest_dph": 1.7417,
+      "median_dph": 3.42
+    },
+    {
+      "gpu_key": "h100_pcie",
+      "gpu_name": "H100 PCIE",
+      "offers": 3,
+      "cheapest_dph": 2.6083,
+      "median_dph": 2.675
+    },
+    {
+      "gpu_key": "h100_nvl",
+      "gpu_name": "H100 NVL",
+      "offers": 3,
+      "cheapest_dph": 2.661,
+      "median_dph": 3.0778
+    },
+    {
+      "gpu_key": "h200_nvl",
+      "gpu_name": "H200 NVL",
+      "offers": 11,
+      "cheapest_dph": 3.0883,
+      "median_dph": 3.7417
+    },
+    {
+      "gpu_key": "h200",
+      "gpu_name": "H200",
+      "offers": 4,
+      "cheapest_dph": 3.5143,
+      "median_dph": 4.8766
+    },
+    {
+      "gpu_key": "b200",
+      "gpu_name": "B200",
+      "offers": 3,
+      "cheapest_dph": 7.5078,
+      "median_dph": 7.5078
+    },
+    {
+      "gpu_key": "gb300",
+      "gpu_name": "GB300",
+      "offers": 2,
+      "cheapest_dph": 9.3854,
+      "median_dph": 9.7604
+    },
+    {
+      "gpu_key": "b300",
+      "gpu_name": "B300",
+      "offers": 2,
+      "cheapest_dph": 9.8865,
+      "median_dph": 10.312
+    }
+  ],
+  "opening_with_priors": [
+    {
+      "kind": "Rent",
+      "gpu_name": "GTX 1070 Ti",
+      "gpu_key": "gtx_1070_ti",
+      "offer_id": 64076088,
+      "machine_id": 45109,
+      "dph_total": 0.04833333333333333,
+      "geolocation": "South Korea, KR",
+      "slice_usd": 0.027469444444444446,
+      "explore": false,
+      "reason": "baseline: offer 64076088 (host 45109), the best-priced GTX 1070 Ti at $0.048/h, the cheapest model per hour -- what a fixed fleet would rent, so a normal rent outside the allowance for trying new models; slice $0.0275, committed $0.0275 of $8.00",
+      "numbers": {
+        "dph": 0.04833333333333333,
+        "slice_usd": 0.027469444444444446,
+        "budget_usd": 8.0,
+        "limit_usd": 7.2,
+        "committed_usd": 0.027469444444444446,
+        "basis_code": 0.0,
+        "prediction_n": 0.0,
+        "remaining_cycles": 13056700579840.0,
+        "median_boot_s": 300.0,
+        "p_dead": 0.42,
+        "explore_usd": 0.0,
+        "explore_cap_usd": 0.8,
+        "regime_code": 0.0
+      }
+    },
+    {
+      "kind": "Rent",
+      "gpu_name": "RTX 4080S",
+      "gpu_key": "rtx_4080s",
+      "offer_id": 62497811,
+      "machine_id": 129132,
+      "dph_total": 0.17,
+      "geolocation": "China, CN",
+      "slice_usd": 0.09661666666666668,
+      "explore": true,
+      "reason": "opening spread (prior): offer 62497811 (host 129132), the best-priced RTX 4080S at $0.170/h, prior pick 1 of at most 2: this workload's earlier runs measured 6.609e+08 cycles/s on it (median of 1 run(s)), $7.145e-05 per 1e9 cycles at this price, the best prior value of the models whose first slice fits the $0.1333 share (10% of the budget over 4+2); unmeasured in this run, so this measures it; slice $0.0966, committed $0.1241 of $8.00",
+      "numbers": {
+        "dph": 0.17,
+        "slice_usd": 0.09661666666666668,
+        "budget_usd": 8.0,
+        "limit_usd": 7.2,
+        "committed_usd": 0.12408611111111113,
+        "basis_code": 0.0,
+        "prediction_n": 0.0,
+        "remaining_cycles": 13056700579840.0,
+        "median_boot_s": 300.0,
+        "p_dead": 0.42,
+        "explore_usd": 0.09661666666666668,
+        "explore_cap_usd": 0.8,
+        "spread_share_usd": 0.13333333333333333,
+        "spread_cap_usd": 0.5333333333333333,
+        "prior_cps": 660913925.8312697,
+        "prior_runs": 1.0,
+        "regime_code": 0.0
+      }
+    },
+    {
+      "kind": "Rent",
+      "gpu_name": "RTX 4080",
+      "gpu_key": "rtx_4080",
+      "offer_id": 66388970,
+      "machine_id": 159071,
+      "dph_total": 0.21,
+      "geolocation": "Japan, JP",
+      "slice_usd": 0.11935000000000001,
+      "explore": true,
+      "reason": "opening spread (prior): offer 66388970 (host 159071), the best-priced RTX 4080 at $0.210/h, prior pick 2 of at most 2: this workload's earlier runs measured 6.476e+08 cycles/s on it (median of 2 run(s)), $9.007e-05 per 1e9 cycles at this price, the best prior value of the models whose first slice fits the $0.1333 share (10% of the budget over 4+2); unmeasured in this run, so this measures it; slice $0.1194, committed $0.2434 of $8.00",
+      "numbers": {
+        "dph": 0.21,
+        "slice_usd": 0.11935000000000001,
+        "budget_usd": 8.0,
+        "limit_usd": 7.2,
+        "committed_usd": 0.24343611111111113,
+        "basis_code": 0.0,
+        "prediction_n": 0.0,
+        "remaining_cycles": 13056700579840.0,
+        "median_boot_s": 300.0,
+        "p_dead": 0.42,
+        "explore_usd": 0.2159666666666667,
+        "explore_cap_usd": 0.8,
+        "spread_share_usd": 0.13333333333333333,
+        "spread_cap_usd": 0.5333333333333333,
+        "prior_cps": 647622363.0320526,
+        "prior_runs": 2.0,
+        "regime_code": 0.0
+      }
+    },
+    {
+      "kind": "Rent",
+      "gpu_name": "L4",
+      "gpu_key": "l4",
+      "offer_id": 59651494,
+      "machine_id": 144040,
+      "dph_total": 0.22000000000000003,
+      "geolocation": "California, US",
+      "slice_usd": 0.12503333333333336,
+      "explore": true,
+      "reason": "opening spread: offer 59651494 (host 144040), the best-priced L4 at $0.220/h, model 2 of 2 spread over $0.048-$0.220/h (models whose first slice fits the $0.1333 share, 10% of the budget over 4+2); unmeasured, so this measures it; slice $0.1250, committed $0.3685 of $8.00",
+      "numbers": {
+        "dph": 0.22000000000000003,
+        "slice_usd": 0.12503333333333336,
+        "budget_usd": 8.0,
+        "limit_usd": 7.2,
+        "committed_usd": 0.3684694444444445,
+        "basis_code": 0.0,
+        "prediction_n": 0.0,
+        "remaining_cycles": 13056700579840.0,
+        "median_boot_s": 300.0,
+        "p_dead": 0.42,
+        "explore_usd": 0.3410000000000001,
+        "explore_cap_usd": 0.8,
+        "spread_share_usd": 0.13333333333333333,
+        "spread_cap_usd": 0.5333333333333333,
+        "regime_code": 0.0
+      }
+    },
+    {
+      "kind": "Rent",
+      "gpu_name": "GTX 1070 Ti",
+      "gpu_key": "gtx_1070_ti",
+      "offer_id": 65555408,
+      "machine_id": 57961,
+      "dph_total": 0.04833333333333333,
+      "geolocation": "South Korea, KR",
+      "slice_usd": 0.027469444444444446,
+      "explore": false,
+      "reason": "warm start: offer 65555408 (host 57961, GTX 1070 Ti) at $0.048/h, the cheapest model per hour, machine 2 of 10 = min(20 slots // 2, 25% of the budget over its $0.0275 first slice) -- what a fixed fleet would rent, so a normal rent; slice $0.0275, committed $0.3959 of $8.00",
+      "numbers": {
+        "dph": 0.04833333333333333,
+        "slice_usd": 0.027469444444444446,
+        "budget_usd": 8.0,
+        "limit_usd": 7.2,
+        "committed_usd": 0.39593888888888895,
+        "basis_code": 0.0,
+        "prediction_n": 0.0,
+        "remaining_cycles": 13056700579840.0,
+        "median_boot_s": 300.0,
+        "p_dead": 0.42,
+        "explore_usd": 0.3410000000000001,
+        "explore_cap_usd": 0.8,
+        "warm_start_n": 10.0,
+        "regime_code": 0.0
+      }
+    },
+    {
+      "kind": "Skip",
+      "stage": "rent",
+      "reason": "model price guard: not eligible offer 63156204 (RTX 3060 Ti, $1.742/h = 23.2x $0.075/h), offer 52466771 (RTX 5070, $2.683/h = 20.9x $0.128/h), offer 64275655 (GB10, $6.686/h = 18.9x $0.353/h), offer 65901802 (RTX 5060 Ti, $1.008/h = 11.5x $0.088/h), offer 65977479 (RTX 4060 Ti, $0.863/h = 10.7x $0.081/h) and 35 more -- each over 3 x its model's reference price (the lowest among the model's offers this run may rent in this listing and its live rentals of it)",
+      "numbers": {
+        "model_price_skipped": 40.0,
+        "model_price_mult": 3.0,
+        "model_price_skipped_ratio": 23.222222222222225
+      }
+    }
+  ],
+  "opening_without_priors": [
+    {
+      "kind": "Rent",
+      "gpu_name": "GTX 1070 Ti",
+      "gpu_key": "gtx_1070_ti",
+      "offer_id": 64076088,
+      "machine_id": 45109,
+      "dph_total": 0.04833333333333333,
+      "geolocation": "South Korea, KR",
+      "slice_usd": 0.027469444444444446,
+      "explore": false,
+      "reason": "baseline: offer 64076088 (host 45109), the best-priced GTX 1070 Ti at $0.048/h, the cheapest model per hour -- what a fixed fleet would rent, so a normal rent outside the allowance for trying new models; slice $0.0275, committed $0.0275 of $8.00",
+      "numbers": {
+        "dph": 0.04833333333333333,
+        "slice_usd": 0.027469444444444446,
+        "budget_usd": 8.0,
+        "limit_usd": 7.2,
+        "committed_usd": 0.027469444444444446,
+        "basis_code": 0.0,
+        "prediction_n": 0.0,
+        "remaining_cycles": 13056700579840.0,
+        "median_boot_s": 300.0,
+        "p_dead": 0.42,
+        "explore_usd": 0.0,
+        "explore_cap_usd": 0.8,
+        "regime_code": 0.0
+      }
+    },
+    {
+      "kind": "Rent",
+      "gpu_name": "Q RTX 5000",
+      "gpu_key": "q_rtx_5000",
+      "offer_id": 50606626,
+      "machine_id": 137522,
+      "dph_total": 0.10444444444444445,
+      "geolocation": "New York, US",
+      "slice_usd": 0.059359259259259264,
+      "explore": true,
+      "reason": "opening spread: offer 50606626 (host 137522), the best-priced Q RTX 5000 at $0.104/h, model 2 of 4 spread over $0.048-$0.222/h (models whose first slice fits the $0.1333 share, 10% of the budget over 4+2); unmeasured, so this measures it; slice $0.0594, committed $0.0868 of $8.00",
+      "numbers": {
+        "dph": 0.10444444444444445,
+        "slice_usd": 0.059359259259259264,
+        "budget_usd": 8.0,
+        "limit_usd": 7.2,
+        "committed_usd": 0.08682870370370371,
+        "basis_code": 0.0,
+        "prediction_n": 0.0,
+        "remaining_cycles": 13056700579840.0,
+        "median_boot_s": 300.0,
+        "p_dead": 0.42,
+        "explore_usd": 0.059359259259259264,
+        "explore_cap_usd": 0.8,
+        "spread_share_usd": 0.13333333333333333,
+        "spread_cap_usd": 0.5333333333333333,
+        "regime_code": 0.0
+      }
+    },
+    {
+      "kind": "Rent",
+      "gpu_name": "RTX 4080S",
+      "gpu_key": "rtx_4080s",
+      "offer_id": 62497811,
+      "machine_id": 129132,
+      "dph_total": 0.17,
+      "geolocation": "China, CN",
+      "slice_usd": 0.09661666666666668,
+      "explore": true,
+      "reason": "opening spread: offer 62497811 (host 129132), the best-priced RTX 4080S at $0.170/h, model 3 of 4 spread over $0.048-$0.222/h (models whose first slice fits the $0.1333 share, 10% of the budget over 4+2); unmeasured, so this measures it; slice $0.0966, committed $0.1834 of $8.00",
+      "numbers": {
+        "dph": 0.17,
+        "slice_usd": 0.09661666666666668,
+        "budget_usd": 8.0,
+        "limit_usd": 7.2,
+        "committed_usd": 0.1834453703703704,
+        "basis_code": 0.0,
+        "prediction_n": 0.0,
+        "remaining_cycles": 13056700579840.0,
+        "median_boot_s": 300.0,
+        "p_dead": 0.42,
+        "explore_usd": 0.15597592592592596,
+        "explore_cap_usd": 0.8,
+        "spread_share_usd": 0.13333333333333333,
+        "spread_cap_usd": 0.5333333333333333,
+        "regime_code": 0.0
+      }
+    },
+    {
+      "kind": "Rent",
+      "gpu_name": "RTX A5000",
+      "gpu_key": "rtx_a5000",
+      "offer_id": 65949328,
+      "machine_id": 153565,
+      "dph_total": 0.22166666666666668,
+      "geolocation": "California, US",
+      "slice_usd": 0.12598055555555557,
+      "explore": true,
+      "reason": "opening spread: offer 65949328 (host 153565), the best-priced RTX A5000 at $0.222/h, model 4 of 4 spread over $0.048-$0.222/h (models whose first slice fits the $0.1333 share, 10% of the budget over 4+2); unmeasured, so this measures it; slice $0.1260, committed $0.3094 of $8.00",
+      "numbers": {
+        "dph": 0.22166666666666668,
+        "slice_usd": 0.12598055555555557,
+        "budget_usd": 8.0,
+        "limit_usd": 7.2,
+        "committed_usd": 0.309425925925926,
+        "basis_code": 0.0,
+        "prediction_n": 0.0,
+        "remaining_cycles": 13056700579840.0,
+        "median_boot_s": 300.0,
+        "p_dead": 0.42,
+        "explore_usd": 0.28195648148148156,
+        "explore_cap_usd": 0.8,
+        "spread_share_usd": 0.13333333333333333,
+        "spread_cap_usd": 0.5333333333333333,
+        "regime_code": 0.0
+      }
+    },
+    {
+      "kind": "Rent",
+      "gpu_name": "GTX 1070 Ti",
+      "gpu_key": "gtx_1070_ti",
+      "offer_id": 65555408,
+      "machine_id": 57961,
+      "dph_total": 0.04833333333333333,
+      "geolocation": "South Korea, KR",
+      "slice_usd": 0.027469444444444446,
+      "explore": false,
+      "reason": "warm start: offer 65555408 (host 57961, GTX 1070 Ti) at $0.048/h, the cheapest model per hour, machine 2 of 10 = min(20 slots // 2, 25% of the budget over its $0.0275 first slice) -- what a fixed fleet would rent, so a normal rent; slice $0.0275, committed $0.3369 of $8.00",
+      "numbers": {
+        "dph": 0.04833333333333333,
+        "slice_usd": 0.027469444444444446,
+        "budget_usd": 8.0,
+        "limit_usd": 7.2,
+        "committed_usd": 0.33689537037037043,
+        "basis_code": 0.0,
+        "prediction_n": 0.0,
+        "remaining_cycles": 13056700579840.0,
+        "median_boot_s": 300.0,
+        "p_dead": 0.42,
+        "explore_usd": 0.28195648148148156,
+        "explore_cap_usd": 0.8,
+        "warm_start_n": 10.0,
+        "regime_code": 0.0
+      }
+    },
+    {
+      "kind": "Skip",
+      "stage": "rent",
+      "reason": "model price guard: not eligible offer 63156204 (RTX 3060 Ti, $1.742/h = 23.2x $0.075/h), offer 52466771 (RTX 5070, $2.683/h = 20.9x $0.128/h), offer 64275655 (GB10, $6.686/h = 18.9x $0.353/h), offer 65901802 (RTX 5060 Ti, $1.008/h = 11.5x $0.088/h), offer 65977479 (RTX 4060 Ti, $0.863/h = 10.7x $0.081/h) and 35 more -- each over 3 x its model's reference price (the lowest among the model's offers this run may rent in this listing and its live rentals of it)",
+      "numbers": {
+        "model_price_skipped": 40.0,
+        "model_price_mult": 3.0,
+        "model_price_skipped_ratio": 23.222222222222225
+      }
+    }
+  ]
+}

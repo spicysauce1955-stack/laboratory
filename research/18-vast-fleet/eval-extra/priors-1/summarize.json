@@ -1,0 +1,223 @@
+{
+  "answers": {
+    "all_checked": true,
+    "self_check_failed": 0,
+    "self_check_missing": 0,
+    "self_check_passed": 95,
+    "tasks_verified": 95,
+    "verifier": "experiments/modmult/verify.py:check",
+    "wrong_results": 0
+  },
+  "avg_gmodmults_per_s": 7.909199083746886,
+  "budget_usd": 8.0,
+  "committed_usd": 2.393494461202531,
+  "complete": true,
+  "cycles_verified": 13056700579840.0,
+  "dead_launches": {
+    "count": 0,
+    "destroy_decisions_dead_launch": 0,
+    "machines": [],
+    "usd": 0
+  },
+  "end_reason": "all 95 tasks verified",
+  "gpu_models": {
+    "GTX 1070 Ti": {
+      "dead_launches": 0,
+      "gmodmult_verified": 0.0,
+      "kernels": {},
+      "machines": 2,
+      "machines_unpriced": 0,
+      "median_kernel_gmodmults_per_s": null,
+      "median_task_gmodmults_per_s": null,
+      "tasks_verified": 0,
+      "usd": 0.062326153434259256,
+      "usd_per_gmodmult": null
+    },
+    "L4": {
+      "dead_launches": 0,
+      "gmodmult_verified": 137.438953472,
+      "kernels": {
+        "gpu-cgbn": 1
+      },
+      "machines": 1,
+      "machines_unpriced": 0,
+      "median_kernel_gmodmults_per_s": 0.1561898038863947,
+      "median_task_gmodmults_per_s": 0.15493811999222779,
+      "tasks_verified": 1,
+      "usd": 0.09778932001666668,
+      "usd_per_gmodmult": 0.0007115109475610856
+    },
+    "RTX 4080": {
+      "dead_launches": 0,
+      "gmodmult_verified": 6871.947673600005,
+      "kernels": {
+        "gpu-cgbn": 50
+      },
+      "machines": 8,
+      "machines_unpriced": 0,
+      "median_kernel_gmodmults_per_s": 0.7137427499004102,
+      "median_task_gmodmults_per_s": 0.7071602366414916,
+      "tasks_verified": 50,
+      "usd": 1.1561577980274074,
+      "usd_per_gmodmult": 0.00016824310267510103
+    },
+    "RTX 4080S": {
+      "dead_launches": 0,
+      "gmodmult_verified": 6047.313952768003,
+      "kernels": {
+        "gpu-cgbn": 44
+      },
+      "machines": 10,
+      "machines_unpriced": 0,
+      "median_kernel_gmodmults_per_s": 0.7144827282793657,
+      "median_task_gmodmults_per_s": 0.7027496981178916,
+      "tasks_verified": 44,
+      "usd": 1.0772211897241977,
+      "usd_per_gmodmult": 0.00017813217539848866
+    }
+  },
+  "loop_failure": null,
+  "missing": [],
+  "mode": "optimize",
+  "optimiser": {
+    "blind_rent_machines": 20,
+    "blind_rent_usd": 2.3271102968716666,
+    "destroys": 21,
+    "exploration_frac_of_budget": 0.042027419552430556,
+    "exploration_rents_unmatched": 0,
+    "exploration_source": "rent decisions whose reason names exploration",
+    "exploration_usd": 0.33621935641944445,
+    "extends": 20,
+    "finish_prediction": {
+      "actual_end_min": 27.513743683333335,
+      "first": {
+        "at_min": 2.50140185,
+        "error_s": 9467.599575,
+        "predicted_end_min": 185.30706993333334
+      },
+      "keys": [
+        "remaining_work_time_s"
+      ],
+      "last": {
+        "at_min": 16.669877166666666,
+        "error_s": 7.406476,
+        "predicted_end_min": 27.63718495
+      },
+      "middle": {
+        "at_min": 16.00040225,
+        "error_s": -23.320727,
+        "predicted_end_min": 27.125064899999998
+      },
+      "n": 20
+    },
+    "machines_total": 21,
+    "median_boot_s": 96.24151,
+    "median_machine_life_min": 22.804933899999998,
+    "projected_total": {
+      "final_manifest": 2.393494461202531,
+      "first": {
+        "at_min": 2.50140185,
+        "minus_actual_usd": -0.045300130040373254,
+        "value": 2.3481943311621576
+      },
+      "last": {
+        "at_min": 16.669877166666666,
+        "minus_actual_usd": 0.05558305688773624,
+        "value": 2.449077518090267
+      },
+      "middle": {
+        "at_min": 16.00040225,
+        "minus_actual_usd": 0.022090423432984174,
+        "value": 2.415584884635515
+      },
+      "n": 20
+    },
+    "releases": 18,
+    "rents": 24
+  },
+  "over_budget": false,
+  "problems": [],
+  "rate_series": [
+    {
+      "destroys": 0,
+      "gmodmults_per_s": 1.5761409597129128,
+      "machines_live": 12,
+      "releases": 0,
+      "rents": 12,
+      "t_min": 0.0,
+      "usd_per_h": 2.4885555555555556
+    },
+    {
+      "destroys": 0,
+      "gmodmults_per_s": 5.896856114322081,
+      "machines_live": 20,
+      "releases": 0,
+      "rents": 11,
+      "t_min": 5.0,
+      "usd_per_h": 4.343888888888889
+    },
+    {
+      "destroys": 0,
+      "gmodmults_per_s": 10.64811812015132,
+      "machines_live": 20,
+      "releases": 0,
+      "rents": 0,
+      "t_min": 10.0,
+      "usd_per_h": 4.343888888888889
+    },
+    {
+      "destroys": 1,
+      "gmodmults_per_s": 11.590294059354656,
+      "machines_live": 21,
+      "releases": 1,
+      "rents": 1,
+      "t_min": 15.0,
+      "usd_per_h": 4.532333333333334
+    },
+    {
+      "destroys": 2,
+      "gmodmults_per_s": 11.218522761986268,
+      "machines_live": 20,
+      "releases": 2,
+      "rents": 0,
+      "t_min": 20.0,
+      "usd_per_h": 4.312333333333333
+    },
+    {
+      "destroys": 18,
+      "gmodmults_per_s": 2.5924032506060986,
+      "machines_live": 20,
+      "releases": 15,
+      "rents": 0,
+      "t_min": 25.0,
+      "usd_per_h": 4.312333333333333
+    }
+  ],
+  "run_id": "20261219-180052-d995f2",
+  "spent_manifest_usd": 2.393494461202531,
+  "spent_source": "max(manifest.fleet.spent_usd, fleet_state)",
+  "spent_state_usd": 2.393494461202531,
+  "spent_usd": 2.393494461202531,
+  "started_at": "2026-12-19T18:01:02.159361+00:00",
+  "status": "succeeded",
+  "stopped_reason": "all 95 tasks terminal: 95 verified, 0 failed",
+  "t_last_verified_s": 1650.824621,
+  "tail": {
+    "backups": 2,
+    "held_releases": 0,
+    "held_tasks_max": 0,
+    "last_first_assigned_s": 1441.699128,
+    "last_task": "fbfad0d2-s94",
+    "superseded": 2,
+    "tail_s": 280.162837,
+    "tail_to_last_verified_s": 209.125493
+  },
+  "task_rate_mean_gmodmults_per_s": 0.6962597717814384,
+  "task_rate_median_gmodmults_per_s": 0.706773300133204,
+  "tasks_failed": 0,
+  "tasks_total": 95,
+  "tasks_verified": 95,
+  "teardown_status": "succeeded",
+  "usd_per_gmodmult": 0.0001833154131525517,
+  "wall_s": 1721.861965
+}

@@ -1,0 +1,4527 @@
+{
+  "what": "Supplementary paid run for Task 15 (cross-run rate priors), OUTSIDE the evaluation protocol's pairs, n = 1: the pairs' optimised arm with LAB_FLEET_PRIORS_FILE pointing at this directory's rates.jsonl, seeded from the evaluation's seven runs.",
+  "run_id": "20261219-180052-d995f2",
+  "submit": {
+    "env": {
+      "LAB_FLEET_PRIORS_FILE": "research/18-vast-fleet/eval-extra/priors-1/rates.jsonl (absolute path in the run)"
+    },
+    "command": [
+      "uv",
+      "run",
+      "lab",
+      "sweep",
+      "--embarrassingly-parallel",
+      "--optimize",
+      "--budget",
+      "8",
+      "--max-machines",
+      "20",
+      "--seeds",
+      "0-94",
+      "--grid",
+      "work=137438953472",
+      "--grid",
+      "batch=65536",
+      "--work-key",
+      "work",
+      "--cycles-metric",
+      "modmults",
+      "--uv-project",
+      "experiments/modmult",
+      "--command",
+      "python experiments/modmult/modmult.py",
+      "--verifier",
+      "experiments/modmult/verify.py:check",
+      "--timeout",
+      "120m",
+      "--yes"
+    ],
+    "started_at": "2026-12-19T18:00:52.38Z",
+    "returned_at": "2026-12-19T18:01:01.83Z",
+    "exit": 0,
+    "stdout": {
+      "sweep_id": "20261219-180052-d995f2",
+      "count": 1,
+      "job_ids": [
+        "20261219-180052-d995f2"
+      ]
+    }
+  },
+  "wait": {
+    "command": [
+      "uv",
+      "run",
+      "lab",
+      "wait",
+      "20261219-180052-d995f2",
+      "--timeout",
+      "3h"
+    ],
+    "started_at": "2026-12-19T18:01:06Z",
+    "ended_at": "2026-12-19T18:29:46Z",
+    "exit": 0,
+    "stdout": {
+      "all_terminal": true,
+      "failed_fast": false,
+      "pending": [],
+      "mirrored": [],
+      "teardown_leaks": [],
+      "teardown_unknown": [],
+      "teardown_unconfirmed": [],
+      "jobs": [
+        {
+          "job_id": "20261219-180052-d995f2",
+          "state": "succeeded",
+          "exit_code": null,
+          "teardown_status": "succeeded"
+        }
+      ]
+    }
+  },
+  "loop_log_priors_line": "2026-12-19T18:01:02Z lab-fleet-loop: fleet priors (this workload's earlier runs, used only to choose which models to try first): rtx_4080s 0.661 Gmodmult/s (1 run), rtx_4080 0.648 Gmodmult/s (2 runs), rtx_pro_4000 0.443 Gmodmult/s (1 run), rtx_3090 0.422 Gmodmult/s (1 run), rtx_a5000 0.337 Gmodmult/s (1 run), rtx_3070_ti 0.31 Gmodmult/s (1 run), rtx_5070_ti 0.302 Gmodmult/s (1 run), q_rtx_5000 0.27 Gmodmult/s (2 runs), titan_xp 0.076 Gmodmult/s (4 runs)",
+  "loop_log_recorded_line": "2026-12-19T18:29:45Z lab-fleet-loop: fleet priors: recorded 3 model(s) (l4 x1, rtx_4080 x8, rtx_4080s x10) in <this dir>/rates.jsonl",
+  "account_listing_before": {
+    "listed_at": "2026-12-19T18:00:47.230829+00:00",
+    "count": 0,
+    "listing_ids_labels": []
+  },
+  "account_listing_after": {
+    "listed_at": "2026-12-19T18:29:54.593328+00:00",
+    "count": 0,
+    "listing_ids_labels": [],
+    "run_id": "20261219-180052-d995f2",
+    "this_run_anchored": [],
+    "this_run_substring": [],
+    "instances_for_run": []
+  },
+  "account_listing_final": {
+    "listed_at": "2026-12-19T18:47:34.907452+00:00",
+    "count": 0,
+    "listing_ids_labels": [],
+    "run_id": "20261219-180052-d995f2",
+    "this_run_anchored": [],
+    "this_run_substring": [],
+    "instances_for_run": []
+  },
+  "vast_billing_reads": {
+    "note": "VastAI.show_invoices_v1(charges=True, format='tree', charge_type=['instance'], start_date=2026-12-19, limit=100), filtered to this run's 21 instance ids; each row's metadata.label checked against the run id; read-only, >= 2 s apart",
+    "reads": [
+      {
+        "fetched_at": "2026-12-19T18:30:02.045439+00:00",
+        "pages": 1,
+        "rows_listed": 70,
+        "row_keys": [
+          "amount",
+          "description",
+          "end",
+          "items",
+          "metadata",
+          "source",
+          "start",
+          "type"
+        ],
+        "instance_ids": [
+          66819098,
+          66819103,
+          66819111,
+          66819117,
+          66819122,
+          66819350,
+          66819357,
+          66819363,
+          66819369,
+          66819379,
+          66819384,
+          66819390,
+          66819829,
+          66819833,
+          66819837,
+          66819846,
+          66819853,
+          66819863,
+          66819902,
+          66819906,
+          66820981
+        ],
+        "found": 21,
+        "missing": [],
+        "total_usd": 1.622,
+        "by_type_usd": {
+          "bwd": 0.026,
+          "bwu": 0.0,
+          "disk": 0.075,
+          "gpu": 1.521
+        },
+        "label_mismatch": [],
+        "charges": [
+          {
+            "instance_id": 66819098,
+            "amount": 0.023,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.460 hours at $0.040/hour",
+                "amount": 0.018
+              },
+              {
+                "type": "disk",
+                "description": "0.471 hours at $0.008/hour",
+                "amount": 0.004
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.003/GB",
+                "amount": 0.001
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1
+          },
+          {
+            "instance_id": 66819103,
+            "amount": 0.08,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.460 hours at $0.153/hour",
+                "amount": 0.071
+              },
+              {
+                "type": "disk",
+                "description": "0.470 hours at $0.017/hour",
+                "amount": 0.008
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.003/GB",
+                "amount": 0.001
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1
+          },
+          {
+            "instance_id": 66819111,
+            "amount": 0.098,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.460 hours at $0.193/hour",
+                "amount": 0.089
+              },
+              {
+                "type": "disk",
+                "description": "0.469 hours at $0.017/hour",
+                "amount": 0.008
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.003/GB",
+                "amount": 0.001
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1
+          },
+          {
+            "instance_id": 66819117,
+            "amount": 0.074,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.331 hours at $0.213/hour",
+                "amount": 0.071
+              },
+              {
+                "type": "disk",
+                "description": "0.331 hours at $0.007/hour",
+                "amount": 0.002
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.003/GB",
+                "amount": 0.001
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1
+          },
+          {
+            "instance_id": 66819122,
+            "amount": 0.02,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.367 hours at $0.040/hour",
+                "amount": 0.015
+              },
+              {
+                "type": "disk",
+                "description": "0.468 hours at $0.008/hour",
+                "amount": 0.004
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.003/GB",
+                "amount": 0.001
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1
+          },
+          {
+            "instance_id": 66819350,
+            "amount": 0.09,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.381 hours at $0.227/hour",
+                "amount": 0.086
+              },
+              {
+                "type": "disk",
+                "description": "0.386 hours at $0.008/hour",
+                "amount": 0.003
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.003/GB",
+                "amount": 0.001
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1
+          },
+          {
+            "instance_id": 66819357,
+            "amount": 0.102,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.426 hours at $0.227/hour",
+                "amount": 0.097
+              },
+              {
+                "type": "disk",
+                "description": "0.431 hours at $0.008/hour",
+                "amount": 0.004
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.003/GB",
+                "amount": 0.001
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1
+          },
+          {
+            "instance_id": 66819363,
+            "amount": 0.102,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.426 hours at $0.227/hour",
+                "amount": 0.097
+              },
+              {
+                "type": "disk",
+                "description": "0.430 hours at $0.008/hour",
+                "amount": 0.004
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.003/GB",
+                "amount": 0.001
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1
+          },
+          {
+            "instance_id": 66819369,
+            "amount": 0.111,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.426 hours at $0.253/hour",
+                "amount": 0.108
+              },
+              {
+                "type": "disk",
+                "description": "0.426 hours at $0.004/hour",
+                "amount": 0.002
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.003/GB",
+                "amount": 0.001
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1
+          },
+          {
+            "instance_id": 66819379,
+            "amount": 0.096,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.333 hours at $0.240/hour",
+                "amount": 0.08
+              },
+              {
+                "type": "disk",
+                "description": "0.381 hours at $0.025/hour",
+                "amount": 0.01
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.020/GB",
+                "amount": 0.006
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1
+          },
+          {
+            "instance_id": 66819384,
+            "amount": 0.103,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.370 hours at $0.267/hour",
+                "amount": 0.099
+              },
+              {
+                "type": "disk",
+                "description": "0.381 hours at $0.008/hour",
+                "amount": 0.003
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.003/GB",
+                "amount": 0.001
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1
+          },
+          {
+            "instance_id": 66819390,
+            "amount": 0.122,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.416 hours at $0.281/hour",
+                "amount": 0.117
+              },
+              {
+                "type": "disk",
+                "description": "0.426 hours at $0.008/hour",
+                "amount": 0.004
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.003/GB",
+                "amount": 0.001
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1
+          },
+          {
+            "instance_id": 66819829,
+            "amount": 0.071,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.334 hours at $0.199/hour",
+                "amount": 0.066
+              },
+              {
+                "type": "disk",
+                "description": "0.345 hours at $0.008/hour",
+                "amount": 0.003
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.007/GB",
+                "amount": 0.002
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1
+          },
+          {
+            "instance_id": 66819833,
+            "amount": 0.07,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.334 hours at $0.200/hour",
+                "amount": 0.067
+              },
+              {
+                "type": "disk",
+                "description": "0.345 hours at $0.008/hour",
+                "amount": 0.003
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.000/GB",
+                "amount": 0.0
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1
+          },
+          {
+            "instance_id": 66819837,
+            "amount": 0.081,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.334 hours at $0.233/hour",
+                "amount": 0.078
+              },
+              {
+                "type": "disk",
+                "description": "0.345 hours at $0.006/hour",
+                "amount": 0.002
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.003/GB",
+                "amount": 0.001
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1
+          },
+          {
+            "instance_id": 66819846,
+            "amount": 0.073,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.289 hours at $0.240/hour",
+                "amount": 0.069
+              },
+              {
+                "type": "disk",
+                "description": "0.299 hours at $0.008/hour",
+                "amount": 0.002
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.007/GB",
+                "amount": 0.002
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1
+          },
+          {
+            "instance_id": 66819853,
+            "amount": 0.082,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.323 hours at $0.240/hour",
+                "amount": 0.077
+              },
+              {
+                "type": "disk",
+                "description": "0.344 hours at $0.008/hour",
+                "amount": 0.003
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.007/GB",
+                "amount": 0.002
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1
+          },
+          {
+            "instance_id": 66819863,
+            "amount": 0.068,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.277 hours at $0.240/hour",
+                "amount": 0.066
+              },
+              {
+                "type": "disk",
+                "description": "0.297 hours at $0.008/hour",
+                "amount": 0.002
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.000/GB",
+                "amount": 0.0
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1
+          },
+          {
+            "instance_id": 66819902,
+            "amount": 0.057,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.277 hours at $0.200/hour",
+                "amount": 0.055
+              },
+              {
+                "type": "disk",
+                "description": "0.289 hours at $0.008/hour",
+                "amount": 0.002
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.000/GB",
+                "amount": 0.0
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1
+          },
+          {
+            "instance_id": 66819906,
+            "amount": 0.061,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.242 hours at $0.240/hour",
+                "amount": 0.058
+              },
+              {
+                "type": "disk",
+                "description": "0.289 hours at $0.008/hour",
+                "amount": 0.002
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.003/GB",
+                "amount": 0.001
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1
+          },
+          {
+            "instance_id": 66820981,
+            "amount": 0.038,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.196 hours at $0.187/hour",
+                "amount": 0.037
+              },
+              {
+                "type": "disk",
+                "description": "0.196 hours at $0.002/hour",
+                "amount": 0.0
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.003/GB",
+                "amount": 0.001
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1
+          }
+        ]
+      },
+      {
+        "fetched_at": "2026-12-19T18:31:36.313463+00:00",
+        "pages": 1,
+        "rows_listed": 70,
+        "row_keys": [
+          "amount",
+          "description",
+          "end",
+          "items",
+          "metadata",
+          "source",
+          "start",
+          "type"
+        ],
+        "instance_ids": [
+          66819098,
+          66819103,
+          66819111,
+          66819117,
+          66819122,
+          66819350,
+          66819357,
+          66819363,
+          66819369,
+          66819379,
+          66819384,
+          66819390,
+          66819829,
+          66819833,
+          66819837,
+          66819846,
+          66819853,
+          66819863,
+          66819902,
+          66819906,
+          66820981
+        ],
+        "found": 21,
+        "missing": [],
+        "total_usd": 1.7,
+        "by_type_usd": {
+          "bwd": 0.026,
+          "bwu": 0.0,
+          "disk": 0.075,
+          "gpu": 1.599
+        },
+        "label_mismatch": [],
+        "charges": [
+          {
+            "instance_id": 66819098,
+            "amount": 0.025,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.492 hours at $0.040/hour",
+                "amount": 0.02
+              },
+              {
+                "type": "disk",
+                "description": "0.503 hours at $0.008/hour",
+                "amount": 0.004
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.003/GB",
+                "amount": 0.001
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1,
+            "row_description": "Instance 66819098 Charges - 1 day",
+            "row_start": 1797638400,
+            "row_end": 1797638400,
+            "metadata_keys": [
+              "label"
+            ]
+          },
+          {
+            "instance_id": 66819103,
+            "amount": 0.084,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.492 hours at $0.153/hour",
+                "amount": 0.075
+              },
+              {
+                "type": "disk",
+                "description": "0.502 hours at $0.017/hour",
+                "amount": 0.008
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.003/GB",
+                "amount": 0.001
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1,
+            "row_description": "Instance 66819103 Charges - 1 day",
+            "row_start": 1797638400,
+            "row_end": 1797638400,
+            "metadata_keys": [
+              "label"
+            ]
+          },
+          {
+            "instance_id": 66819111,
+            "amount": 0.104,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.492 hours at $0.193/hour",
+                "amount": 0.095
+              },
+              {
+                "type": "disk",
+                "description": "0.501 hours at $0.017/hour",
+                "amount": 0.008
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.003/GB",
+                "amount": 0.001
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1,
+            "row_description": "Instance 66819111 Charges - 1 day",
+            "row_start": 1797638400,
+            "row_end": 1797638400,
+            "metadata_keys": [
+              "label"
+            ]
+          },
+          {
+            "instance_id": 66819117,
+            "amount": 0.074,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.331 hours at $0.213/hour",
+                "amount": 0.071
+              },
+              {
+                "type": "disk",
+                "description": "0.331 hours at $0.007/hour",
+                "amount": 0.002
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.003/GB",
+                "amount": 0.001
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1,
+            "row_description": "Instance 66819117 Charges - 1 day",
+            "row_start": 1797638400,
+            "row_end": 1797638400,
+            "metadata_keys": [
+              "label"
+            ]
+          },
+          {
+            "instance_id": 66819122,
+            "amount": 0.021,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.399 hours at $0.040/hour",
+                "amount": 0.016
+              },
+              {
+                "type": "disk",
+                "description": "0.500 hours at $0.008/hour",
+                "amount": 0.004
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.003/GB",
+                "amount": 0.001
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1,
+            "row_description": "Instance 66819122 Charges - 1 day",
+            "row_start": 1797638400,
+            "row_end": 1797638400,
+            "metadata_keys": [
+              "label"
+            ]
+          },
+          {
+            "instance_id": 66819350,
+            "amount": 0.09,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.381 hours at $0.227/hour",
+                "amount": 0.086
+              },
+              {
+                "type": "disk",
+                "description": "0.386 hours at $0.008/hour",
+                "amount": 0.003
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.003/GB",
+                "amount": 0.001
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1,
+            "row_description": "Instance 66819350 Charges - 1 day",
+            "row_start": 1797638400,
+            "row_end": 1797638400,
+            "metadata_keys": [
+              "label"
+            ]
+          },
+          {
+            "instance_id": 66819357,
+            "amount": 0.109,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.458 hours at $0.227/hour",
+                "amount": 0.104
+              },
+              {
+                "type": "disk",
+                "description": "0.463 hours at $0.008/hour",
+                "amount": 0.004
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.003/GB",
+                "amount": 0.001
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1,
+            "row_description": "Instance 66819357 Charges - 1 day",
+            "row_start": 1797638400,
+            "row_end": 1797638400,
+            "metadata_keys": [
+              "label"
+            ]
+          },
+          {
+            "instance_id": 66819363,
+            "amount": 0.109,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.458 hours at $0.227/hour",
+                "amount": 0.104
+              },
+              {
+                "type": "disk",
+                "description": "0.462 hours at $0.008/hour",
+                "amount": 0.004
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.003/GB",
+                "amount": 0.001
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1,
+            "row_description": "Instance 66819363 Charges - 1 day",
+            "row_start": 1797638400,
+            "row_end": 1797638400,
+            "metadata_keys": [
+              "label"
+            ]
+          },
+          {
+            "instance_id": 66819369,
+            "amount": 0.119,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.458 hours at $0.253/hour",
+                "amount": 0.116
+              },
+              {
+                "type": "disk",
+                "description": "0.458 hours at $0.004/hour",
+                "amount": 0.002
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.003/GB",
+                "amount": 0.001
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1,
+            "row_description": "Instance 66819369 Charges - 1 day",
+            "row_start": 1797638400,
+            "row_end": 1797638400,
+            "metadata_keys": [
+              "label"
+            ]
+          },
+          {
+            "instance_id": 66819379,
+            "amount": 0.096,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.333 hours at $0.240/hour",
+                "amount": 0.08
+              },
+              {
+                "type": "disk",
+                "description": "0.381 hours at $0.025/hour",
+                "amount": 0.01
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.020/GB",
+                "amount": 0.006
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1,
+            "row_description": "Instance 66819379 Charges - 1 day",
+            "row_start": 1797638400,
+            "row_end": 1797638400,
+            "metadata_keys": [
+              "label"
+            ]
+          },
+          {
+            "instance_id": 66819384,
+            "amount": 0.103,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.370 hours at $0.267/hour",
+                "amount": 0.099
+              },
+              {
+                "type": "disk",
+                "description": "0.381 hours at $0.008/hour",
+                "amount": 0.003
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.003/GB",
+                "amount": 0.001
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1,
+            "row_description": "Instance 66819384 Charges - 1 day",
+            "row_start": 1797638400,
+            "row_end": 1797638400,
+            "metadata_keys": [
+              "label"
+            ]
+          },
+          {
+            "instance_id": 66819390,
+            "amount": 0.131,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.448 hours at $0.281/hour",
+                "amount": 0.126
+              },
+              {
+                "type": "disk",
+                "description": "0.458 hours at $0.008/hour",
+                "amount": 0.004
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.003/GB",
+                "amount": 0.001
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1,
+            "row_description": "Instance 66819390 Charges - 1 day",
+            "row_start": 1797638400,
+            "row_end": 1797638400,
+            "metadata_keys": [
+              "label"
+            ]
+          },
+          {
+            "instance_id": 66819829,
+            "amount": 0.078,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.366 hours at $0.199/hour",
+                "amount": 0.073
+              },
+              {
+                "type": "disk",
+                "description": "0.377 hours at $0.008/hour",
+                "amount": 0.003
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.007/GB",
+                "amount": 0.002
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1,
+            "row_description": "Instance 66819829 Charges - 1 day",
+            "row_start": 1797638400,
+            "row_end": 1797638400,
+            "metadata_keys": [
+              "label"
+            ]
+          },
+          {
+            "instance_id": 66819833,
+            "amount": 0.076,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.366 hours at $0.200/hour",
+                "amount": 0.073
+              },
+              {
+                "type": "disk",
+                "description": "0.377 hours at $0.008/hour",
+                "amount": 0.003
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.000/GB",
+                "amount": 0.0
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1,
+            "row_description": "Instance 66819833 Charges - 1 day",
+            "row_start": 1797638400,
+            "row_end": 1797638400,
+            "metadata_keys": [
+              "label"
+            ]
+          },
+          {
+            "instance_id": 66819837,
+            "amount": 0.088,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.366 hours at $0.233/hour",
+                "amount": 0.085
+              },
+              {
+                "type": "disk",
+                "description": "0.377 hours at $0.006/hour",
+                "amount": 0.002
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.003/GB",
+                "amount": 0.001
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1,
+            "row_description": "Instance 66819837 Charges - 1 day",
+            "row_start": 1797638400,
+            "row_end": 1797638400,
+            "metadata_keys": [
+              "label"
+            ]
+          },
+          {
+            "instance_id": 66819846,
+            "amount": 0.073,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.289 hours at $0.240/hour",
+                "amount": 0.069
+              },
+              {
+                "type": "disk",
+                "description": "0.299 hours at $0.008/hour",
+                "amount": 0.002
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.007/GB",
+                "amount": 0.002
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1,
+            "row_description": "Instance 66819846 Charges - 1 day",
+            "row_start": 1797638400,
+            "row_end": 1797638400,
+            "metadata_keys": [
+              "label"
+            ]
+          },
+          {
+            "instance_id": 66819853,
+            "amount": 0.09,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.355 hours at $0.240/hour",
+                "amount": 0.085
+              },
+              {
+                "type": "disk",
+                "description": "0.376 hours at $0.008/hour",
+                "amount": 0.003
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.007/GB",
+                "amount": 0.002
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1,
+            "row_description": "Instance 66819853 Charges - 1 day",
+            "row_start": 1797638400,
+            "row_end": 1797638400,
+            "metadata_keys": [
+              "label"
+            ]
+          },
+          {
+            "instance_id": 66819863,
+            "amount": 0.068,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.277 hours at $0.240/hour",
+                "amount": 0.066
+              },
+              {
+                "type": "disk",
+                "description": "0.297 hours at $0.008/hour",
+                "amount": 0.002
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.000/GB",
+                "amount": 0.0
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1,
+            "row_description": "Instance 66819863 Charges - 1 day",
+            "row_start": 1797638400,
+            "row_end": 1797638400,
+            "metadata_keys": [
+              "label"
+            ]
+          },
+          {
+            "instance_id": 66819902,
+            "amount": 0.057,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.277 hours at $0.200/hour",
+                "amount": 0.055
+              },
+              {
+                "type": "disk",
+                "description": "0.289 hours at $0.008/hour",
+                "amount": 0.002
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.000/GB",
+                "amount": 0.0
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1,
+            "row_description": "Instance 66819902 Charges - 1 day",
+            "row_start": 1797638400,
+            "row_end": 1797638400,
+            "metadata_keys": [
+              "label"
+            ]
+          },
+          {
+            "instance_id": 66819906,
+            "amount": 0.061,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.242 hours at $0.240/hour",
+                "amount": 0.058
+              },
+              {
+                "type": "disk",
+                "description": "0.289 hours at $0.008/hour",
+                "amount": 0.002
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.003/GB",
+                "amount": 0.001
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1,
+            "row_description": "Instance 66819906 Charges - 1 day",
+            "row_start": 1797638400,
+            "row_end": 1797638400,
+            "metadata_keys": [
+              "label"
+            ]
+          },
+          {
+            "instance_id": 66820981,
+            "amount": 0.044,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.228 hours at $0.187/hour",
+                "amount": 0.043
+              },
+              {
+                "type": "disk",
+                "description": "0.228 hours at $0.002/hour",
+                "amount": 0.0
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.003/GB",
+                "amount": 0.001
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1,
+            "row_description": "Instance 66820981 Charges - 1 day",
+            "row_start": 1797638400,
+            "row_end": 1797638400,
+            "metadata_keys": [
+              "label"
+            ]
+          }
+        ]
+      },
+      {
+        "fetched_at": "2026-12-19T18:32:05.369903+00:00",
+        "pages": 1,
+        "rows_listed": 70,
+        "row_keys": [
+          "amount",
+          "description",
+          "end",
+          "items",
+          "metadata",
+          "source",
+          "start",
+          "type"
+        ],
+        "instance_ids": [
+          66819098,
+          66819103,
+          66819111,
+          66819117,
+          66819122,
+          66819350,
+          66819357,
+          66819363,
+          66819369,
+          66819379,
+          66819384,
+          66819390,
+          66819829,
+          66819833,
+          66819837,
+          66819846,
+          66819853,
+          66819863,
+          66819902,
+          66819906,
+          66820981
+        ],
+        "found": 21,
+        "missing": [],
+        "total_usd": 1.7,
+        "by_type_usd": {
+          "bwd": 0.026,
+          "bwu": 0.0,
+          "disk": 0.075,
+          "gpu": 1.599
+        },
+        "label_mismatch": [],
+        "charges": [
+          {
+            "instance_id": 66819098,
+            "amount": 0.025,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.492 hours at $0.040/hour",
+                "amount": 0.02
+              },
+              {
+                "type": "disk",
+                "description": "0.503 hours at $0.008/hour",
+                "amount": 0.004
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.003/GB",
+                "amount": 0.001
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1,
+            "row_description": "Instance 66819098 Charges - 1 day",
+            "label": "lab-vast-fleet-20261219-180052-d995f2-m01",
+            "row_start": 1797638400,
+            "row_end": 1797638400,
+            "metadata_keys": [
+              "label"
+            ]
+          },
+          {
+            "instance_id": 66819103,
+            "amount": 0.084,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.492 hours at $0.153/hour",
+                "amount": 0.075
+              },
+              {
+                "type": "disk",
+                "description": "0.502 hours at $0.017/hour",
+                "amount": 0.008
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.003/GB",
+                "amount": 0.001
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1,
+            "row_description": "Instance 66819103 Charges - 1 day",
+            "label": "lab-vast-fleet-20261219-180052-d995f2-m02",
+            "row_start": 1797638400,
+            "row_end": 1797638400,
+            "metadata_keys": [
+              "label"
+            ]
+          },
+          {
+            "instance_id": 66819111,
+            "amount": 0.104,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.492 hours at $0.193/hour",
+                "amount": 0.095
+              },
+              {
+                "type": "disk",
+                "description": "0.501 hours at $0.017/hour",
+                "amount": 0.008
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.003/GB",
+                "amount": 0.001
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1,
+            "row_description": "Instance 66819111 Charges - 1 day",
+            "label": "lab-vast-fleet-20261219-180052-d995f2-m03",
+            "row_start": 1797638400,
+            "row_end": 1797638400,
+            "metadata_keys": [
+              "label"
+            ]
+          },
+          {
+            "instance_id": 66819117,
+            "amount": 0.074,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.331 hours at $0.213/hour",
+                "amount": 0.071
+              },
+              {
+                "type": "disk",
+                "description": "0.331 hours at $0.007/hour",
+                "amount": 0.002
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.003/GB",
+                "amount": 0.001
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1,
+            "row_description": "Instance 66819117 Charges - 1 day",
+            "label": "lab-vast-fleet-20261219-180052-d995f2-m04",
+            "row_start": 1797638400,
+            "row_end": 1797638400,
+            "metadata_keys": [
+              "label"
+            ]
+          },
+          {
+            "instance_id": 66819122,
+            "amount": 0.021,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.399 hours at $0.040/hour",
+                "amount": 0.016
+              },
+              {
+                "type": "disk",
+                "description": "0.500 hours at $0.008/hour",
+                "amount": 0.004
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.003/GB",
+                "amount": 0.001
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1,
+            "row_description": "Instance 66819122 Charges - 1 day",
+            "label": "lab-vast-fleet-20261219-180052-d995f2-m05",
+            "row_start": 1797638400,
+            "row_end": 1797638400,
+            "metadata_keys": [
+              "label"
+            ]
+          },
+          {
+            "instance_id": 66819350,
+            "amount": 0.09,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.381 hours at $0.227/hour",
+                "amount": 0.086
+              },
+              {
+                "type": "disk",
+                "description": "0.386 hours at $0.008/hour",
+                "amount": 0.003
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.003/GB",
+                "amount": 0.001
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1,
+            "row_description": "Instance 66819350 Charges - 1 day",
+            "label": "lab-vast-fleet-20261219-180052-d995f2-m06",
+            "row_start": 1797638400,
+            "row_end": 1797638400,
+            "metadata_keys": [
+              "label"
+            ]
+          },
+          {
+            "instance_id": 66819357,
+            "amount": 0.109,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.458 hours at $0.227/hour",
+                "amount": 0.104
+              },
+              {
+                "type": "disk",
+                "description": "0.463 hours at $0.008/hour",
+                "amount": 0.004
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.003/GB",
+                "amount": 0.001
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1,
+            "row_description": "Instance 66819357 Charges - 1 day",
+            "label": "lab-vast-fleet-20261219-180052-d995f2-m07",
+            "row_start": 1797638400,
+            "row_end": 1797638400,
+            "metadata_keys": [
+              "label"
+            ]
+          },
+          {
+            "instance_id": 66819363,
+            "amount": 0.109,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.458 hours at $0.227/hour",
+                "amount": 0.104
+              },
+              {
+                "type": "disk",
+                "description": "0.462 hours at $0.008/hour",
+                "amount": 0.004
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.003/GB",
+                "amount": 0.001
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1,
+            "row_description": "Instance 66819363 Charges - 1 day",
+            "label": "lab-vast-fleet-20261219-180052-d995f2-m08",
+            "row_start": 1797638400,
+            "row_end": 1797638400,
+            "metadata_keys": [
+              "label"
+            ]
+          },
+          {
+            "instance_id": 66819369,
+            "amount": 0.119,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.458 hours at $0.253/hour",
+                "amount": 0.116
+              },
+              {
+                "type": "disk",
+                "description": "0.458 hours at $0.004/hour",
+                "amount": 0.002
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.003/GB",
+                "amount": 0.001
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1,
+            "row_description": "Instance 66819369 Charges - 1 day",
+            "label": "lab-vast-fleet-20261219-180052-d995f2-m09",
+            "row_start": 1797638400,
+            "row_end": 1797638400,
+            "metadata_keys": [
+              "label"
+            ]
+          },
+          {
+            "instance_id": 66819379,
+            "amount": 0.096,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.333 hours at $0.240/hour",
+                "amount": 0.08
+              },
+              {
+                "type": "disk",
+                "description": "0.381 hours at $0.025/hour",
+                "amount": 0.01
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.020/GB",
+                "amount": 0.006
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1,
+            "row_description": "Instance 66819379 Charges - 1 day",
+            "label": "lab-vast-fleet-20261219-180052-d995f2-m10",
+            "row_start": 1797638400,
+            "row_end": 1797638400,
+            "metadata_keys": [
+              "label"
+            ]
+          },
+          {
+            "instance_id": 66819384,
+            "amount": 0.103,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.370 hours at $0.267/hour",
+                "amount": 0.099
+              },
+              {
+                "type": "disk",
+                "description": "0.381 hours at $0.008/hour",
+                "amount": 0.003
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.003/GB",
+                "amount": 0.001
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1,
+            "row_description": "Instance 66819384 Charges - 1 day",
+            "label": "lab-vast-fleet-20261219-180052-d995f2-m11",
+            "row_start": 1797638400,
+            "row_end": 1797638400,
+            "metadata_keys": [
+              "label"
+            ]
+          },
+          {
+            "instance_id": 66819390,
+            "amount": 0.131,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.448 hours at $0.281/hour",
+                "amount": 0.126
+              },
+              {
+                "type": "disk",
+                "description": "0.458 hours at $0.008/hour",
+                "amount": 0.004
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.003/GB",
+                "amount": 0.001
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1,
+            "row_description": "Instance 66819390 Charges - 1 day",
+            "label": "lab-vast-fleet-20261219-180052-d995f2-m12",
+            "row_start": 1797638400,
+            "row_end": 1797638400,
+            "metadata_keys": [
+              "label"
+            ]
+          },
+          {
+            "instance_id": 66819829,
+            "amount": 0.078,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.366 hours at $0.199/hour",
+                "amount": 0.073
+              },
+              {
+                "type": "disk",
+                "description": "0.377 hours at $0.008/hour",
+                "amount": 0.003
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.007/GB",
+                "amount": 0.002
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1,
+            "row_description": "Instance 66819829 Charges - 1 day",
+            "label": "lab-vast-fleet-20261219-180052-d995f2-m14",
+            "row_start": 1797638400,
+            "row_end": 1797638400,
+            "metadata_keys": [
+              "label"
+            ]
+          },
+          {
+            "instance_id": 66819833,
+            "amount": 0.076,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.366 hours at $0.200/hour",
+                "amount": 0.073
+              },
+              {
+                "type": "disk",
+                "description": "0.377 hours at $0.008/hour",
+                "amount": 0.003
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.000/GB",
+                "amount": 0.0
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1,
+            "row_description": "Instance 66819833 Charges - 1 day",
+            "label": "lab-vast-fleet-20261219-180052-d995f2-m15",
+            "row_start": 1797638400,
+            "row_end": 1797638400,
+            "metadata_keys": [
+              "label"
+            ]
+          },
+          {
+            "instance_id": 66819837,
+            "amount": 0.088,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.366 hours at $0.233/hour",
+                "amount": 0.085
+              },
+              {
+                "type": "disk",
+                "description": "0.377 hours at $0.006/hour",
+                "amount": 0.002
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.003/GB",
+                "amount": 0.001
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1,
+            "row_description": "Instance 66819837 Charges - 1 day",
+            "label": "lab-vast-fleet-20261219-180052-d995f2-m16",
+            "row_start": 1797638400,
+            "row_end": 1797638400,
+            "metadata_keys": [
+              "label"
+            ]
+          },
+          {
+            "instance_id": 66819846,
+            "amount": 0.073,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.289 hours at $0.240/hour",
+                "amount": 0.069
+              },
+              {
+                "type": "disk",
+                "description": "0.299 hours at $0.008/hour",
+                "amount": 0.002
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.007/GB",
+                "amount": 0.002
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1,
+            "row_description": "Instance 66819846 Charges - 1 day",
+            "label": "lab-vast-fleet-20261219-180052-d995f2-m18",
+            "row_start": 1797638400,
+            "row_end": 1797638400,
+            "metadata_keys": [
+              "label"
+            ]
+          },
+          {
+            "instance_id": 66819853,
+            "amount": 0.09,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.355 hours at $0.240/hour",
+                "amount": 0.085
+              },
+              {
+                "type": "disk",
+                "description": "0.376 hours at $0.008/hour",
+                "amount": 0.003
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.007/GB",
+                "amount": 0.002
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1,
+            "row_description": "Instance 66819853 Charges - 1 day",
+            "label": "lab-vast-fleet-20261219-180052-d995f2-m19",
+            "row_start": 1797638400,
+            "row_end": 1797638400,
+            "metadata_keys": [
+              "label"
+            ]
+          },
+          {
+            "instance_id": 66819863,
+            "amount": 0.068,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.277 hours at $0.240/hour",
+                "amount": 0.066
+              },
+              {
+                "type": "disk",
+                "description": "0.297 hours at $0.008/hour",
+                "amount": 0.002
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.000/GB",
+                "amount": 0.0
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1,
+            "row_description": "Instance 66819863 Charges - 1 day",
+            "label": "lab-vast-fleet-20261219-180052-d995f2-m21",
+            "row_start": 1797638400,
+            "row_end": 1797638400,
+            "metadata_keys": [
+              "label"
+            ]
+          },
+          {
+            "instance_id": 66819902,
+            "amount": 0.057,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.277 hours at $0.200/hour",
+                "amount": 0.055
+              },
+              {
+                "type": "disk",
+                "description": "0.289 hours at $0.008/hour",
+                "amount": 0.002
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.000/GB",
+                "amount": 0.0
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1,
+            "row_description": "Instance 66819902 Charges - 1 day",
+            "label": "lab-vast-fleet-20261219-180052-d995f2-m22",
+            "row_start": 1797638400,
+            "row_end": 1797638400,
+            "metadata_keys": [
+              "label"
+            ]
+          },
+          {
+            "instance_id": 66819906,
+            "amount": 0.061,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.242 hours at $0.240/hour",
+                "amount": 0.058
+              },
+              {
+                "type": "disk",
+                "description": "0.289 hours at $0.008/hour",
+                "amount": 0.002
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.003/GB",
+                "amount": 0.001
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1,
+            "row_description": "Instance 66819906 Charges - 1 day",
+            "label": "lab-vast-fleet-20261219-180052-d995f2-m23",
+            "row_start": 1797638400,
+            "row_end": 1797638400,
+            "metadata_keys": [
+              "label"
+            ]
+          },
+          {
+            "instance_id": 66820981,
+            "amount": 0.044,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.228 hours at $0.187/hour",
+                "amount": 0.043
+              },
+              {
+                "type": "disk",
+                "description": "0.228 hours at $0.002/hour",
+                "amount": 0.0
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.003/GB",
+                "amount": 0.001
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1,
+            "row_description": "Instance 66820981 Charges - 1 day",
+            "label": "lab-vast-fleet-20261219-180052-d995f2-m24",
+            "row_start": 1797638400,
+            "row_end": 1797638400,
+            "metadata_keys": [
+              "label"
+            ]
+          }
+        ]
+      },
+      {
+        "fetched_at": "2026-12-19T18:47:21.830217+00:00",
+        "pages": 1,
+        "rows_listed": 70,
+        "row_keys": [
+          "amount",
+          "description",
+          "end",
+          "items",
+          "metadata",
+          "source",
+          "start",
+          "type"
+        ],
+        "instance_ids": [
+          66819098,
+          66819103,
+          66819111,
+          66819117,
+          66819122,
+          66819350,
+          66819357,
+          66819363,
+          66819369,
+          66819379,
+          66819384,
+          66819390,
+          66819829,
+          66819833,
+          66819837,
+          66819846,
+          66819853,
+          66819863,
+          66819902,
+          66819906,
+          66820981
+        ],
+        "found": 21,
+        "missing": [],
+        "total_usd": 1.729,
+        "by_type_usd": {
+          "bwd": 0.026,
+          "bwu": 0.0,
+          "disk": 0.077,
+          "gpu": 1.626
+        },
+        "label_mismatch": [],
+        "charges": [
+          {
+            "instance_id": 66819098,
+            "amount": 0.025,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.503 hours at $0.040/hour",
+                "amount": 0.02
+              },
+              {
+                "type": "disk",
+                "description": "0.514 hours at $0.008/hour",
+                "amount": 0.004
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.003/GB",
+                "amount": 0.001
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1,
+            "row_description": "Instance 66819098 Charges - 1 day",
+            "label": "lab-vast-fleet-20261219-180052-d995f2-m01",
+            "row_start": 1797638400,
+            "row_end": 1797638400,
+            "metadata_keys": [
+              "label"
+            ]
+          },
+          {
+            "instance_id": 66819103,
+            "amount": 0.087,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.503 hours at $0.153/hour",
+                "amount": 0.077
+              },
+              {
+                "type": "disk",
+                "description": "0.513 hours at $0.017/hour",
+                "amount": 0.009
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.003/GB",
+                "amount": 0.001
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1,
+            "row_description": "Instance 66819103 Charges - 1 day",
+            "label": "lab-vast-fleet-20261219-180052-d995f2-m02",
+            "row_start": 1797638400,
+            "row_end": 1797638400,
+            "metadata_keys": [
+              "label"
+            ]
+          },
+          {
+            "instance_id": 66819111,
+            "amount": 0.107,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.503 hours at $0.193/hour",
+                "amount": 0.097
+              },
+              {
+                "type": "disk",
+                "description": "0.513 hours at $0.017/hour",
+                "amount": 0.009
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.003/GB",
+                "amount": 0.001
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1,
+            "row_description": "Instance 66819111 Charges - 1 day",
+            "label": "lab-vast-fleet-20261219-180052-d995f2-m03",
+            "row_start": 1797638400,
+            "row_end": 1797638400,
+            "metadata_keys": [
+              "label"
+            ]
+          },
+          {
+            "instance_id": 66819117,
+            "amount": 0.074,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.331 hours at $0.213/hour",
+                "amount": 0.071
+              },
+              {
+                "type": "disk",
+                "description": "0.331 hours at $0.007/hour",
+                "amount": 0.002
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.003/GB",
+                "amount": 0.001
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1,
+            "row_description": "Instance 66819117 Charges - 1 day",
+            "label": "lab-vast-fleet-20261219-180052-d995f2-m04",
+            "row_start": 1797638400,
+            "row_end": 1797638400,
+            "metadata_keys": [
+              "label"
+            ]
+          },
+          {
+            "instance_id": 66819122,
+            "amount": 0.021,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.410 hours at $0.040/hour",
+                "amount": 0.016
+              },
+              {
+                "type": "disk",
+                "description": "0.511 hours at $0.008/hour",
+                "amount": 0.004
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.003/GB",
+                "amount": 0.001
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1,
+            "row_description": "Instance 66819122 Charges - 1 day",
+            "label": "lab-vast-fleet-20261219-180052-d995f2-m05",
+            "row_start": 1797638400,
+            "row_end": 1797638400,
+            "metadata_keys": [
+              "label"
+            ]
+          },
+          {
+            "instance_id": 66819350,
+            "amount": 0.09,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.381 hours at $0.227/hour",
+                "amount": 0.086
+              },
+              {
+                "type": "disk",
+                "description": "0.386 hours at $0.008/hour",
+                "amount": 0.003
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.003/GB",
+                "amount": 0.001
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1,
+            "row_description": "Instance 66819350 Charges - 1 day",
+            "label": "lab-vast-fleet-20261219-180052-d995f2-m06",
+            "row_start": 1797638400,
+            "row_end": 1797638400,
+            "metadata_keys": [
+              "label"
+            ]
+          },
+          {
+            "instance_id": 66819357,
+            "amount": 0.111,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.470 hours at $0.227/hour",
+                "amount": 0.106
+              },
+              {
+                "type": "disk",
+                "description": "0.474 hours at $0.008/hour",
+                "amount": 0.004
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.003/GB",
+                "amount": 0.001
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1,
+            "row_description": "Instance 66819357 Charges - 1 day",
+            "label": "lab-vast-fleet-20261219-180052-d995f2-m07",
+            "row_start": 1797638400,
+            "row_end": 1797638400,
+            "metadata_keys": [
+              "label"
+            ]
+          },
+          {
+            "instance_id": 66819363,
+            "amount": 0.111,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.470 hours at $0.227/hour",
+                "amount": 0.106
+              },
+              {
+                "type": "disk",
+                "description": "0.474 hours at $0.008/hour",
+                "amount": 0.004
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.003/GB",
+                "amount": 0.001
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1,
+            "row_description": "Instance 66819363 Charges - 1 day",
+            "label": "lab-vast-fleet-20261219-180052-d995f2-m08",
+            "row_start": 1797638400,
+            "row_end": 1797638400,
+            "metadata_keys": [
+              "label"
+            ]
+          },
+          {
+            "instance_id": 66819369,
+            "amount": 0.122,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.470 hours at $0.253/hour",
+                "amount": 0.119
+              },
+              {
+                "type": "disk",
+                "description": "0.470 hours at $0.004/hour",
+                "amount": 0.002
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.003/GB",
+                "amount": 0.001
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1,
+            "row_description": "Instance 66819369 Charges - 1 day",
+            "label": "lab-vast-fleet-20261219-180052-d995f2-m09",
+            "row_start": 1797638400,
+            "row_end": 1797638400,
+            "metadata_keys": [
+              "label"
+            ]
+          },
+          {
+            "instance_id": 66819379,
+            "amount": 0.096,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.333 hours at $0.240/hour",
+                "amount": 0.08
+              },
+              {
+                "type": "disk",
+                "description": "0.381 hours at $0.025/hour",
+                "amount": 0.01
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.020/GB",
+                "amount": 0.006
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1,
+            "row_description": "Instance 66819379 Charges - 1 day",
+            "label": "lab-vast-fleet-20261219-180052-d995f2-m10",
+            "row_start": 1797638400,
+            "row_end": 1797638400,
+            "metadata_keys": [
+              "label"
+            ]
+          },
+          {
+            "instance_id": 66819384,
+            "amount": 0.103,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.370 hours at $0.267/hour",
+                "amount": 0.099
+              },
+              {
+                "type": "disk",
+                "description": "0.381 hours at $0.008/hour",
+                "amount": 0.003
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.003/GB",
+                "amount": 0.001
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1,
+            "row_description": "Instance 66819384 Charges - 1 day",
+            "label": "lab-vast-fleet-20261219-180052-d995f2-m11",
+            "row_start": 1797638400,
+            "row_end": 1797638400,
+            "metadata_keys": [
+              "label"
+            ]
+          },
+          {
+            "instance_id": 66819390,
+            "amount": 0.134,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.459 hours at $0.281/hour",
+                "amount": 0.129
+              },
+              {
+                "type": "disk",
+                "description": "0.470 hours at $0.008/hour",
+                "amount": 0.004
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.003/GB",
+                "amount": 0.001
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1,
+            "row_description": "Instance 66819390 Charges - 1 day",
+            "label": "lab-vast-fleet-20261219-180052-d995f2-m12",
+            "row_start": 1797638400,
+            "row_end": 1797638400,
+            "metadata_keys": [
+              "label"
+            ]
+          },
+          {
+            "instance_id": 66819829,
+            "amount": 0.08,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.378 hours at $0.199/hour",
+                "amount": 0.075
+              },
+              {
+                "type": "disk",
+                "description": "0.389 hours at $0.008/hour",
+                "amount": 0.003
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.007/GB",
+                "amount": 0.002
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1,
+            "row_description": "Instance 66819829 Charges - 1 day",
+            "label": "lab-vast-fleet-20261219-180052-d995f2-m14",
+            "row_start": 1797638400,
+            "row_end": 1797638400,
+            "metadata_keys": [
+              "label"
+            ]
+          },
+          {
+            "instance_id": 66819833,
+            "amount": 0.079,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.378 hours at $0.200/hour",
+                "amount": 0.076
+              },
+              {
+                "type": "disk",
+                "description": "0.389 hours at $0.008/hour",
+                "amount": 0.003
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.000/GB",
+                "amount": 0.0
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1,
+            "row_description": "Instance 66819833 Charges - 1 day",
+            "label": "lab-vast-fleet-20261219-180052-d995f2-m15",
+            "row_start": 1797638400,
+            "row_end": 1797638400,
+            "metadata_keys": [
+              "label"
+            ]
+          },
+          {
+            "instance_id": 66819837,
+            "amount": 0.091,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.378 hours at $0.233/hour",
+                "amount": 0.088
+              },
+              {
+                "type": "disk",
+                "description": "0.389 hours at $0.006/hour",
+                "amount": 0.002
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.003/GB",
+                "amount": 0.001
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1,
+            "row_description": "Instance 66819837 Charges - 1 day",
+            "label": "lab-vast-fleet-20261219-180052-d995f2-m16",
+            "row_start": 1797638400,
+            "row_end": 1797638400,
+            "metadata_keys": [
+              "label"
+            ]
+          },
+          {
+            "instance_id": 66819846,
+            "amount": 0.073,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.289 hours at $0.240/hour",
+                "amount": 0.069
+              },
+              {
+                "type": "disk",
+                "description": "0.299 hours at $0.008/hour",
+                "amount": 0.002
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.007/GB",
+                "amount": 0.002
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1,
+            "row_description": "Instance 66819846 Charges - 1 day",
+            "label": "lab-vast-fleet-20261219-180052-d995f2-m18",
+            "row_start": 1797638400,
+            "row_end": 1797638400,
+            "metadata_keys": [
+              "label"
+            ]
+          },
+          {
+            "instance_id": 66819853,
+            "amount": 0.093,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.366 hours at $0.240/hour",
+                "amount": 0.088
+              },
+              {
+                "type": "disk",
+                "description": "0.387 hours at $0.008/hour",
+                "amount": 0.003
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.007/GB",
+                "amount": 0.002
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1,
+            "row_description": "Instance 66819853 Charges - 1 day",
+            "label": "lab-vast-fleet-20261219-180052-d995f2-m19",
+            "row_start": 1797638400,
+            "row_end": 1797638400,
+            "metadata_keys": [
+              "label"
+            ]
+          },
+          {
+            "instance_id": 66819863,
+            "amount": 0.068,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.277 hours at $0.240/hour",
+                "amount": 0.066
+              },
+              {
+                "type": "disk",
+                "description": "0.297 hours at $0.008/hour",
+                "amount": 0.002
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.000/GB",
+                "amount": 0.0
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1,
+            "row_description": "Instance 66819863 Charges - 1 day",
+            "label": "lab-vast-fleet-20261219-180052-d995f2-m21",
+            "row_start": 1797638400,
+            "row_end": 1797638400,
+            "metadata_keys": [
+              "label"
+            ]
+          },
+          {
+            "instance_id": 66819902,
+            "amount": 0.057,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.277 hours at $0.200/hour",
+                "amount": 0.055
+              },
+              {
+                "type": "disk",
+                "description": "0.289 hours at $0.008/hour",
+                "amount": 0.002
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.000/GB",
+                "amount": 0.0
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1,
+            "row_description": "Instance 66819902 Charges - 1 day",
+            "label": "lab-vast-fleet-20261219-180052-d995f2-m22",
+            "row_start": 1797638400,
+            "row_end": 1797638400,
+            "metadata_keys": [
+              "label"
+            ]
+          },
+          {
+            "instance_id": 66819906,
+            "amount": 0.061,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.242 hours at $0.240/hour",
+                "amount": 0.058
+              },
+              {
+                "type": "disk",
+                "description": "0.289 hours at $0.008/hour",
+                "amount": 0.002
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.003/GB",
+                "amount": 0.001
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1,
+            "row_description": "Instance 66819906 Charges - 1 day",
+            "label": "lab-vast-fleet-20261219-180052-d995f2-m23",
+            "row_start": 1797638400,
+            "row_end": 1797638400,
+            "metadata_keys": [
+              "label"
+            ]
+          },
+          {
+            "instance_id": 66820981,
+            "amount": 0.046,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.239 hours at $0.187/hour",
+                "amount": 0.045
+              },
+              {
+                "type": "disk",
+                "description": "0.239 hours at $0.002/hour",
+                "amount": 0.0
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.003/GB",
+                "amount": 0.001
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1,
+            "row_description": "Instance 66820981 Charges - 1 day",
+            "label": "lab-vast-fleet-20261219-180052-d995f2-m24",
+            "row_start": 1797638400,
+            "row_end": 1797638400,
+            "metadata_keys": [
+              "label"
+            ]
+          }
+        ]
+      },
+      {
+        "fetched_at": "2026-12-19T19:02:05.881895+00:00",
+        "pages": 1,
+        "rows_listed": 70,
+        "row_keys": [
+          "amount",
+          "description",
+          "end",
+          "items",
+          "metadata",
+          "source",
+          "start",
+          "type"
+        ],
+        "instance_ids": [
+          66819098,
+          66819103,
+          66819111,
+          66819117,
+          66819122,
+          66819350,
+          66819357,
+          66819363,
+          66819369,
+          66819379,
+          66819384,
+          66819390,
+          66819829,
+          66819833,
+          66819837,
+          66819846,
+          66819853,
+          66819863,
+          66819902,
+          66819906,
+          66820981
+        ],
+        "found": 21,
+        "missing": [],
+        "total_usd": 1.729,
+        "by_type_usd": {
+          "bwd": 0.026,
+          "bwu": 0.0,
+          "disk": 0.077,
+          "gpu": 1.626
+        },
+        "label_mismatch": [],
+        "charges": [
+          {
+            "instance_id": 66819098,
+            "amount": 0.025,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.503 hours at $0.040/hour",
+                "amount": 0.02
+              },
+              {
+                "type": "disk",
+                "description": "0.514 hours at $0.008/hour",
+                "amount": 0.004
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.003/GB",
+                "amount": 0.001
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1,
+            "row_description": "Instance 66819098 Charges - 1 day",
+            "label": "lab-vast-fleet-20261219-180052-d995f2-m01",
+            "row_start": 1797638400,
+            "row_end": 1797638400,
+            "metadata_keys": [
+              "label"
+            ]
+          },
+          {
+            "instance_id": 66819103,
+            "amount": 0.087,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.503 hours at $0.153/hour",
+                "amount": 0.077
+              },
+              {
+                "type": "disk",
+                "description": "0.513 hours at $0.017/hour",
+                "amount": 0.009
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.003/GB",
+                "amount": 0.001
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1,
+            "row_description": "Instance 66819103 Charges - 1 day",
+            "label": "lab-vast-fleet-20261219-180052-d995f2-m02",
+            "row_start": 1797638400,
+            "row_end": 1797638400,
+            "metadata_keys": [
+              "label"
+            ]
+          },
+          {
+            "instance_id": 66819111,
+            "amount": 0.107,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.503 hours at $0.193/hour",
+                "amount": 0.097
+              },
+              {
+                "type": "disk",
+                "description": "0.513 hours at $0.017/hour",
+                "amount": 0.009
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.003/GB",
+                "amount": 0.001
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1,
+            "row_description": "Instance 66819111 Charges - 1 day",
+            "label": "lab-vast-fleet-20261219-180052-d995f2-m03",
+            "row_start": 1797638400,
+            "row_end": 1797638400,
+            "metadata_keys": [
+              "label"
+            ]
+          },
+          {
+            "instance_id": 66819117,
+            "amount": 0.074,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.331 hours at $0.213/hour",
+                "amount": 0.071
+              },
+              {
+                "type": "disk",
+                "description": "0.331 hours at $0.007/hour",
+                "amount": 0.002
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.003/GB",
+                "amount": 0.001
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1,
+            "row_description": "Instance 66819117 Charges - 1 day",
+            "label": "lab-vast-fleet-20261219-180052-d995f2-m04",
+            "row_start": 1797638400,
+            "row_end": 1797638400,
+            "metadata_keys": [
+              "label"
+            ]
+          },
+          {
+            "instance_id": 66819122,
+            "amount": 0.021,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.410 hours at $0.040/hour",
+                "amount": 0.016
+              },
+              {
+                "type": "disk",
+                "description": "0.511 hours at $0.008/hour",
+                "amount": 0.004
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.003/GB",
+                "amount": 0.001
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1,
+            "row_description": "Instance 66819122 Charges - 1 day",
+            "label": "lab-vast-fleet-20261219-180052-d995f2-m05",
+            "row_start": 1797638400,
+            "row_end": 1797638400,
+            "metadata_keys": [
+              "label"
+            ]
+          },
+          {
+            "instance_id": 66819350,
+            "amount": 0.09,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.381 hours at $0.227/hour",
+                "amount": 0.086
+              },
+              {
+                "type": "disk",
+                "description": "0.386 hours at $0.008/hour",
+                "amount": 0.003
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.003/GB",
+                "amount": 0.001
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1,
+            "row_description": "Instance 66819350 Charges - 1 day",
+            "label": "lab-vast-fleet-20261219-180052-d995f2-m06",
+            "row_start": 1797638400,
+            "row_end": 1797638400,
+            "metadata_keys": [
+              "label"
+            ]
+          },
+          {
+            "instance_id": 66819357,
+            "amount": 0.111,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.470 hours at $0.227/hour",
+                "amount": 0.106
+              },
+              {
+                "type": "disk",
+                "description": "0.474 hours at $0.008/hour",
+                "amount": 0.004
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.003/GB",
+                "amount": 0.001
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1,
+            "row_description": "Instance 66819357 Charges - 1 day",
+            "label": "lab-vast-fleet-20261219-180052-d995f2-m07",
+            "row_start": 1797638400,
+            "row_end": 1797638400,
+            "metadata_keys": [
+              "label"
+            ]
+          },
+          {
+            "instance_id": 66819363,
+            "amount": 0.111,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.470 hours at $0.227/hour",
+                "amount": 0.106
+              },
+              {
+                "type": "disk",
+                "description": "0.474 hours at $0.008/hour",
+                "amount": 0.004
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.003/GB",
+                "amount": 0.001
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1,
+            "row_description": "Instance 66819363 Charges - 1 day",
+            "label": "lab-vast-fleet-20261219-180052-d995f2-m08",
+            "row_start": 1797638400,
+            "row_end": 1797638400,
+            "metadata_keys": [
+              "label"
+            ]
+          },
+          {
+            "instance_id": 66819369,
+            "amount": 0.122,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.470 hours at $0.253/hour",
+                "amount": 0.119
+              },
+              {
+                "type": "disk",
+                "description": "0.470 hours at $0.004/hour",
+                "amount": 0.002
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.003/GB",
+                "amount": 0.001
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1,
+            "row_description": "Instance 66819369 Charges - 1 day",
+            "label": "lab-vast-fleet-20261219-180052-d995f2-m09",
+            "row_start": 1797638400,
+            "row_end": 1797638400,
+            "metadata_keys": [
+              "label"
+            ]
+          },
+          {
+            "instance_id": 66819379,
+            "amount": 0.096,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.333 hours at $0.240/hour",
+                "amount": 0.08
+              },
+              {
+                "type": "disk",
+                "description": "0.381 hours at $0.025/hour",
+                "amount": 0.01
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.020/GB",
+                "amount": 0.006
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1,
+            "row_description": "Instance 66819379 Charges - 1 day",
+            "label": "lab-vast-fleet-20261219-180052-d995f2-m10",
+            "row_start": 1797638400,
+            "row_end": 1797638400,
+            "metadata_keys": [
+              "label"
+            ]
+          },
+          {
+            "instance_id": 66819384,
+            "amount": 0.103,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.370 hours at $0.267/hour",
+                "amount": 0.099
+              },
+              {
+                "type": "disk",
+                "description": "0.381 hours at $0.008/hour",
+                "amount": 0.003
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.003/GB",
+                "amount": 0.001
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1,
+            "row_description": "Instance 66819384 Charges - 1 day",
+            "label": "lab-vast-fleet-20261219-180052-d995f2-m11",
+            "row_start": 1797638400,
+            "row_end": 1797638400,
+            "metadata_keys": [
+              "label"
+            ]
+          },
+          {
+            "instance_id": 66819390,
+            "amount": 0.134,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.459 hours at $0.281/hour",
+                "amount": 0.129
+              },
+              {
+                "type": "disk",
+                "description": "0.470 hours at $0.008/hour",
+                "amount": 0.004
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.003/GB",
+                "amount": 0.001
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1,
+            "row_description": "Instance 66819390 Charges - 1 day",
+            "label": "lab-vast-fleet-20261219-180052-d995f2-m12",
+            "row_start": 1797638400,
+            "row_end": 1797638400,
+            "metadata_keys": [
+              "label"
+            ]
+          },
+          {
+            "instance_id": 66819829,
+            "amount": 0.08,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.378 hours at $0.199/hour",
+                "amount": 0.075
+              },
+              {
+                "type": "disk",
+                "description": "0.389 hours at $0.008/hour",
+                "amount": 0.003
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.007/GB",
+                "amount": 0.002
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1,
+            "row_description": "Instance 66819829 Charges - 1 day",
+            "label": "lab-vast-fleet-20261219-180052-d995f2-m14",
+            "row_start": 1797638400,
+            "row_end": 1797638400,
+            "metadata_keys": [
+              "label"
+            ]
+          },
+          {
+            "instance_id": 66819833,
+            "amount": 0.079,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.378 hours at $0.200/hour",
+                "amount": 0.076
+              },
+              {
+                "type": "disk",
+                "description": "0.389 hours at $0.008/hour",
+                "amount": 0.003
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.000/GB",
+                "amount": 0.0
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1,
+            "row_description": "Instance 66819833 Charges - 1 day",
+            "label": "lab-vast-fleet-20261219-180052-d995f2-m15",
+            "row_start": 1797638400,
+            "row_end": 1797638400,
+            "metadata_keys": [
+              "label"
+            ]
+          },
+          {
+            "instance_id": 66819837,
+            "amount": 0.091,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.378 hours at $0.233/hour",
+                "amount": 0.088
+              },
+              {
+                "type": "disk",
+                "description": "0.389 hours at $0.006/hour",
+                "amount": 0.002
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.003/GB",
+                "amount": 0.001
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1,
+            "row_description": "Instance 66819837 Charges - 1 day",
+            "label": "lab-vast-fleet-20261219-180052-d995f2-m16",
+            "row_start": 1797638400,
+            "row_end": 1797638400,
+            "metadata_keys": [
+              "label"
+            ]
+          },
+          {
+            "instance_id": 66819846,
+            "amount": 0.073,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.289 hours at $0.240/hour",
+                "amount": 0.069
+              },
+              {
+                "type": "disk",
+                "description": "0.299 hours at $0.008/hour",
+                "amount": 0.002
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.007/GB",
+                "amount": 0.002
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1,
+            "row_description": "Instance 66819846 Charges - 1 day",
+            "label": "lab-vast-fleet-20261219-180052-d995f2-m18",
+            "row_start": 1797638400,
+            "row_end": 1797638400,
+            "metadata_keys": [
+              "label"
+            ]
+          },
+          {
+            "instance_id": 66819853,
+            "amount": 0.093,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.366 hours at $0.240/hour",
+                "amount": 0.088
+              },
+              {
+                "type": "disk",
+                "description": "0.387 hours at $0.008/hour",
+                "amount": 0.003
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.007/GB",
+                "amount": 0.002
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1,
+            "row_description": "Instance 66819853 Charges - 1 day",
+            "label": "lab-vast-fleet-20261219-180052-d995f2-m19",
+            "row_start": 1797638400,
+            "row_end": 1797638400,
+            "metadata_keys": [
+              "label"
+            ]
+          },
+          {
+            "instance_id": 66819863,
+            "amount": 0.068,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.277 hours at $0.240/hour",
+                "amount": 0.066
+              },
+              {
+                "type": "disk",
+                "description": "0.297 hours at $0.008/hour",
+                "amount": 0.002
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.000/GB",
+                "amount": 0.0
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1,
+            "row_description": "Instance 66819863 Charges - 1 day",
+            "label": "lab-vast-fleet-20261219-180052-d995f2-m21",
+            "row_start": 1797638400,
+            "row_end": 1797638400,
+            "metadata_keys": [
+              "label"
+            ]
+          },
+          {
+            "instance_id": 66819902,
+            "amount": 0.057,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.277 hours at $0.200/hour",
+                "amount": 0.055
+              },
+              {
+                "type": "disk",
+                "description": "0.289 hours at $0.008/hour",
+                "amount": 0.002
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.000/GB",
+                "amount": 0.0
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1,
+            "row_description": "Instance 66819902 Charges - 1 day",
+            "label": "lab-vast-fleet-20261219-180052-d995f2-m22",
+            "row_start": 1797638400,
+            "row_end": 1797638400,
+            "metadata_keys": [
+              "label"
+            ]
+          },
+          {
+            "instance_id": 66819906,
+            "amount": 0.061,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.242 hours at $0.240/hour",
+                "amount": 0.058
+              },
+              {
+                "type": "disk",
+                "description": "0.289 hours at $0.008/hour",
+                "amount": 0.002
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.003/GB",
+                "amount": 0.001
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1,
+            "row_description": "Instance 66819906 Charges - 1 day",
+            "label": "lab-vast-fleet-20261219-180052-d995f2-m23",
+            "row_start": 1797638400,
+            "row_end": 1797638400,
+            "metadata_keys": [
+              "label"
+            ]
+          },
+          {
+            "instance_id": 66820981,
+            "amount": 0.046,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.239 hours at $0.187/hour",
+                "amount": 0.045
+              },
+              {
+                "type": "disk",
+                "description": "0.239 hours at $0.002/hour",
+                "amount": 0.0
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.003/GB",
+                "amount": 0.001
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1,
+            "row_description": "Instance 66820981 Charges - 1 day",
+            "label": "lab-vast-fleet-20261219-180052-d995f2-m24",
+            "row_start": 1797638400,
+            "row_end": 1797638400,
+            "metadata_keys": [
+              "label"
+            ]
+          }
+        ]
+      },
+      {
+        "fetched_at": "2026-12-19T19:17:27.579721+00:00",
+        "pages": 1,
+        "rows_listed": 70,
+        "row_keys": [
+          "amount",
+          "description",
+          "end",
+          "items",
+          "metadata",
+          "source",
+          "start",
+          "type"
+        ],
+        "instance_ids": [
+          66819098,
+          66819103,
+          66819111,
+          66819117,
+          66819122,
+          66819350,
+          66819357,
+          66819363,
+          66819369,
+          66819379,
+          66819384,
+          66819390,
+          66819829,
+          66819833,
+          66819837,
+          66819846,
+          66819853,
+          66819863,
+          66819902,
+          66819906,
+          66820981
+        ],
+        "found": 21,
+        "missing": [],
+        "total_usd": 1.729,
+        "by_type_usd": {
+          "bwd": 0.026,
+          "bwu": 0.0,
+          "disk": 0.077,
+          "gpu": 1.626
+        },
+        "label_mismatch": [],
+        "charges": [
+          {
+            "instance_id": 66819098,
+            "amount": 0.025,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.503 hours at $0.040/hour",
+                "amount": 0.02
+              },
+              {
+                "type": "disk",
+                "description": "0.514 hours at $0.008/hour",
+                "amount": 0.004
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.003/GB",
+                "amount": 0.001
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1,
+            "row_description": "Instance 66819098 Charges - 1 day",
+            "label": "lab-vast-fleet-20261219-180052-d995f2-m01",
+            "row_start": 1797638400,
+            "row_end": 1797638400,
+            "metadata_keys": [
+              "label"
+            ]
+          },
+          {
+            "instance_id": 66819103,
+            "amount": 0.087,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.503 hours at $0.153/hour",
+                "amount": 0.077
+              },
+              {
+                "type": "disk",
+                "description": "0.513 hours at $0.017/hour",
+                "amount": 0.009
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.003/GB",
+                "amount": 0.001
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1,
+            "row_description": "Instance 66819103 Charges - 1 day",
+            "label": "lab-vast-fleet-20261219-180052-d995f2-m02",
+            "row_start": 1797638400,
+            "row_end": 1797638400,
+            "metadata_keys": [
+              "label"
+            ]
+          },
+          {
+            "instance_id": 66819111,
+            "amount": 0.107,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.503 hours at $0.193/hour",
+                "amount": 0.097
+              },
+              {
+                "type": "disk",
+                "description": "0.513 hours at $0.017/hour",
+                "amount": 0.009
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.003/GB",
+                "amount": 0.001
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1,
+            "row_description": "Instance 66819111 Charges - 1 day",
+            "label": "lab-vast-fleet-20261219-180052-d995f2-m03",
+            "row_start": 1797638400,
+            "row_end": 1797638400,
+            "metadata_keys": [
+              "label"
+            ]
+          },
+          {
+            "instance_id": 66819117,
+            "amount": 0.074,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.331 hours at $0.213/hour",
+                "amount": 0.071
+              },
+              {
+                "type": "disk",
+                "description": "0.331 hours at $0.007/hour",
+                "amount": 0.002
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.003/GB",
+                "amount": 0.001
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1,
+            "row_description": "Instance 66819117 Charges - 1 day",
+            "label": "lab-vast-fleet-20261219-180052-d995f2-m04",
+            "row_start": 1797638400,
+            "row_end": 1797638400,
+            "metadata_keys": [
+              "label"
+            ]
+          },
+          {
+            "instance_id": 66819122,
+            "amount": 0.021,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.410 hours at $0.040/hour",
+                "amount": 0.016
+              },
+              {
+                "type": "disk",
+                "description": "0.511 hours at $0.008/hour",
+                "amount": 0.004
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.003/GB",
+                "amount": 0.001
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1,
+            "row_description": "Instance 66819122 Charges - 1 day",
+            "label": "lab-vast-fleet-20261219-180052-d995f2-m05",
+            "row_start": 1797638400,
+            "row_end": 1797638400,
+            "metadata_keys": [
+              "label"
+            ]
+          },
+          {
+            "instance_id": 66819350,
+            "amount": 0.09,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.381 hours at $0.227/hour",
+                "amount": 0.086
+              },
+              {
+                "type": "disk",
+                "description": "0.386 hours at $0.008/hour",
+                "amount": 0.003
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.003/GB",
+                "amount": 0.001
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1,
+            "row_description": "Instance 66819350 Charges - 1 day",
+            "label": "lab-vast-fleet-20261219-180052-d995f2-m06",
+            "row_start": 1797638400,
+            "row_end": 1797638400,
+            "metadata_keys": [
+              "label"
+            ]
+          },
+          {
+            "instance_id": 66819357,
+            "amount": 0.111,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.470 hours at $0.227/hour",
+                "amount": 0.106
+              },
+              {
+                "type": "disk",
+                "description": "0.474 hours at $0.008/hour",
+                "amount": 0.004
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.003/GB",
+                "amount": 0.001
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1,
+            "row_description": "Instance 66819357 Charges - 1 day",
+            "label": "lab-vast-fleet-20261219-180052-d995f2-m07",
+            "row_start": 1797638400,
+            "row_end": 1797638400,
+            "metadata_keys": [
+              "label"
+            ]
+          },
+          {
+            "instance_id": 66819363,
+            "amount": 0.111,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.470 hours at $0.227/hour",
+                "amount": 0.106
+              },
+              {
+                "type": "disk",
+                "description": "0.474 hours at $0.008/hour",
+                "amount": 0.004
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.003/GB",
+                "amount": 0.001
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1,
+            "row_description": "Instance 66819363 Charges - 1 day",
+            "label": "lab-vast-fleet-20261219-180052-d995f2-m08",
+            "row_start": 1797638400,
+            "row_end": 1797638400,
+            "metadata_keys": [
+              "label"
+            ]
+          },
+          {
+            "instance_id": 66819369,
+            "amount": 0.122,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.470 hours at $0.253/hour",
+                "amount": 0.119
+              },
+              {
+                "type": "disk",
+                "description": "0.470 hours at $0.004/hour",
+                "amount": 0.002
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.003/GB",
+                "amount": 0.001
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1,
+            "row_description": "Instance 66819369 Charges - 1 day",
+            "label": "lab-vast-fleet-20261219-180052-d995f2-m09",
+            "row_start": 1797638400,
+            "row_end": 1797638400,
+            "metadata_keys": [
+              "label"
+            ]
+          },
+          {
+            "instance_id": 66819379,
+            "amount": 0.096,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.333 hours at $0.240/hour",
+                "amount": 0.08
+              },
+              {
+                "type": "disk",
+                "description": "0.381 hours at $0.025/hour",
+                "amount": 0.01
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.020/GB",
+                "amount": 0.006
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1,
+            "row_description": "Instance 66819379 Charges - 1 day",
+            "label": "lab-vast-fleet-20261219-180052-d995f2-m10",
+            "row_start": 1797638400,
+            "row_end": 1797638400,
+            "metadata_keys": [
+              "label"
+            ]
+          },
+          {
+            "instance_id": 66819384,
+            "amount": 0.103,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.370 hours at $0.267/hour",
+                "amount": 0.099
+              },
+              {
+                "type": "disk",
+                "description": "0.381 hours at $0.008/hour",
+                "amount": 0.003
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.003/GB",
+                "amount": 0.001
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1,
+            "row_description": "Instance 66819384 Charges - 1 day",
+            "label": "lab-vast-fleet-20261219-180052-d995f2-m11",
+            "row_start": 1797638400,
+            "row_end": 1797638400,
+            "metadata_keys": [
+              "label"
+            ]
+          },
+          {
+            "instance_id": 66819390,
+            "amount": 0.134,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.459 hours at $0.281/hour",
+                "amount": 0.129
+              },
+              {
+                "type": "disk",
+                "description": "0.470 hours at $0.008/hour",
+                "amount": 0.004
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.003/GB",
+                "amount": 0.001
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1,
+            "row_description": "Instance 66819390 Charges - 1 day",
+            "label": "lab-vast-fleet-20261219-180052-d995f2-m12",
+            "row_start": 1797638400,
+            "row_end": 1797638400,
+            "metadata_keys": [
+              "label"
+            ]
+          },
+          {
+            "instance_id": 66819829,
+            "amount": 0.08,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.378 hours at $0.199/hour",
+                "amount": 0.075
+              },
+              {
+                "type": "disk",
+                "description": "0.389 hours at $0.008/hour",
+                "amount": 0.003
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.007/GB",
+                "amount": 0.002
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1,
+            "row_description": "Instance 66819829 Charges - 1 day",
+            "label": "lab-vast-fleet-20261219-180052-d995f2-m14",
+            "row_start": 1797638400,
+            "row_end": 1797638400,
+            "metadata_keys": [
+              "label"
+            ]
+          },
+          {
+            "instance_id": 66819833,
+            "amount": 0.079,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.378 hours at $0.200/hour",
+                "amount": 0.076
+              },
+              {
+                "type": "disk",
+                "description": "0.389 hours at $0.008/hour",
+                "amount": 0.003
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.000/GB",
+                "amount": 0.0
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1,
+            "row_description": "Instance 66819833 Charges - 1 day",
+            "label": "lab-vast-fleet-20261219-180052-d995f2-m15",
+            "row_start": 1797638400,
+            "row_end": 1797638400,
+            "metadata_keys": [
+              "label"
+            ]
+          },
+          {
+            "instance_id": 66819837,
+            "amount": 0.091,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.378 hours at $0.233/hour",
+                "amount": 0.088
+              },
+              {
+                "type": "disk",
+                "description": "0.389 hours at $0.006/hour",
+                "amount": 0.002
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.003/GB",
+                "amount": 0.001
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1,
+            "row_description": "Instance 66819837 Charges - 1 day",
+            "label": "lab-vast-fleet-20261219-180052-d995f2-m16",
+            "row_start": 1797638400,
+            "row_end": 1797638400,
+            "metadata_keys": [
+              "label"
+            ]
+          },
+          {
+            "instance_id": 66819846,
+            "amount": 0.073,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.289 hours at $0.240/hour",
+                "amount": 0.069
+              },
+              {
+                "type": "disk",
+                "description": "0.299 hours at $0.008/hour",
+                "amount": 0.002
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.007/GB",
+                "amount": 0.002
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1,
+            "row_description": "Instance 66819846 Charges - 1 day",
+            "label": "lab-vast-fleet-20261219-180052-d995f2-m18",
+            "row_start": 1797638400,
+            "row_end": 1797638400,
+            "metadata_keys": [
+              "label"
+            ]
+          },
+          {
+            "instance_id": 66819853,
+            "amount": 0.093,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.366 hours at $0.240/hour",
+                "amount": 0.088
+              },
+              {
+                "type": "disk",
+                "description": "0.387 hours at $0.008/hour",
+                "amount": 0.003
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.007/GB",
+                "amount": 0.002
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1,
+            "row_description": "Instance 66819853 Charges - 1 day",
+            "label": "lab-vast-fleet-20261219-180052-d995f2-m19",
+            "row_start": 1797638400,
+            "row_end": 1797638400,
+            "metadata_keys": [
+              "label"
+            ]
+          },
+          {
+            "instance_id": 66819863,
+            "amount": 0.068,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.277 hours at $0.240/hour",
+                "amount": 0.066
+              },
+              {
+                "type": "disk",
+                "description": "0.297 hours at $0.008/hour",
+                "amount": 0.002
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.000/GB",
+                "amount": 0.0
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1,
+            "row_description": "Instance 66819863 Charges - 1 day",
+            "label": "lab-vast-fleet-20261219-180052-d995f2-m21",
+            "row_start": 1797638400,
+            "row_end": 1797638400,
+            "metadata_keys": [
+              "label"
+            ]
+          },
+          {
+            "instance_id": 66819902,
+            "amount": 0.057,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.277 hours at $0.200/hour",
+                "amount": 0.055
+              },
+              {
+                "type": "disk",
+                "description": "0.289 hours at $0.008/hour",
+                "amount": 0.002
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.000/GB",
+                "amount": 0.0
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1,
+            "row_description": "Instance 66819902 Charges - 1 day",
+            "label": "lab-vast-fleet-20261219-180052-d995f2-m22",
+            "row_start": 1797638400,
+            "row_end": 1797638400,
+            "metadata_keys": [
+              "label"
+            ]
+          },
+          {
+            "instance_id": 66819906,
+            "amount": 0.061,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.242 hours at $0.240/hour",
+                "amount": 0.058
+              },
+              {
+                "type": "disk",
+                "description": "0.289 hours at $0.008/hour",
+                "amount": 0.002
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.003/GB",
+                "amount": 0.001
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1,
+            "row_description": "Instance 66819906 Charges - 1 day",
+            "label": "lab-vast-fleet-20261219-180052-d995f2-m23",
+            "row_start": 1797638400,
+            "row_end": 1797638400,
+            "metadata_keys": [
+              "label"
+            ]
+          },
+          {
+            "instance_id": 66820981,
+            "amount": 0.046,
+            "items": [
+              {
+                "type": "gpu",
+                "description": "0.239 hours at $0.187/hour",
+                "amount": 0.045
+              },
+              {
+                "type": "disk",
+                "description": "0.239 hours at $0.002/hour",
+                "amount": 0.0
+              },
+              {
+                "type": "bwd",
+                "description": "0.3 GB Downloaded at $0.003/GB",
+                "amount": 0.001
+              },
+              {
+                "type": "bwu",
+                "description": "Bandwidth (upload)",
+                "amount": 0.0
+              }
+            ],
+            "rows": 1,
+            "row_description": "Instance 66820981 Charges - 1 day",
+            "label": "lab-vast-fleet-20261219-180052-d995f2-m24",
+            "row_start": 1797638400,
+            "row_end": 1797638400,
+            "metadata_keys": [
+              "label"
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}
