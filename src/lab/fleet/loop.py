@@ -13,7 +13,9 @@ and the only writer of the run's progress. Every tick (``spec.tick_s``) it:
 3. folds that in (:func:`~lab.fleet.decide.apply_observation`), asks
    :func:`~lab.fleet.decide.decide` with the cached offers and carries the actions out. In
    optimise mode ``decide`` is given each machine's in-task rate: the latest ``rate_cps`` a
-   status carried for the attempt it is running now;
+   status carried for the attempt it is running now; and this workload's priors
+   (:mod:`lab.fleet.priors`: per-model rates its earlier runs measured), read once before the
+   first tick and logged in one line, which choose only which models are tried first;
 4. writes every live machine's assignment (fresh ``loop_heartbeat_at``, current ``deadline_at``:
    the worker's dead-man and deadline hang on it), then persists ``fleet_state.json`` and
    ``fleet_decisions.jsonl`` (locally and in R2) and ``manifest.fleet`` (in optimise mode with
@@ -83,6 +85,9 @@ The decision core is pure and has the money rules; this module keeps the IO hone
   readable empty listing (``failed`` on a definitive refusal, else ``unknown``) and lands in the
   same manifest write as the terminal status: ``succeeded`` iff every task verified, else
   ``failed`` (``cancelled`` for a stop request) with ``end_reason`` naming verified/total.
+  After that write, in either mode, the run's measured per-model rates are recorded for the
+  next run of its workload (:func:`lab.fleet.priors.record_run`; advisory, it changes nothing
+  about how the run ended).
 
 Imports neither ``vastai-sdk`` nor ``boto3`` at module scope.
 """
