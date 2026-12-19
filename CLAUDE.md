@@ -355,9 +355,10 @@ agent-usable **MCP** interface + a CLI, live observability, and cost-bounded aut
   the **skill** changed, pointing at its `Corrections — things that are no longer true` section.
   `--row-key seed,alpha` shipped 2026-08-06 and the consumer recorded it as impossible on
   08-14 with the refreshed skill already on disk; and it still guards a wall-clock cap that has
-  been enforced on the instance (GNU `timeout` + `poweroff` backstop, independent of the local
-  supervisor) since v0.1.0. Retiring folklore is a release task, and notes are where the next
-  batch comes from.
+  been enforced on the instance (GNU `timeout` + an on-box backstop at wall+margin, independent
+  of the local supervisor) since v0.1.0 -- a backstop that on Vast is a `DELETE` of the instance
+  through Vast's per-instance API, not a `poweroff`, which was measured to do nothing there.
+  Retiring folklore is a release task, and notes are where the next batch comes from.
 - **Event ledger (`lab.events`):** every CLI/MCP call writes an open/close pair to
   `~/.lab/events/YYYY-MM-DD.jsonl` (user-global, project-tagged; `LAB_EVENTS_DIR` overrides,
   `LAB_EVENTS=0` disables). Internals call `events.note(...)`, buffered in memory and flushed

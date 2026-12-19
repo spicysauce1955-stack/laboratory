@@ -27,6 +27,7 @@ from __future__ import annotations
 import json
 import math
 import re
+import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -188,6 +189,18 @@ def _safe_text(text: object) -> str:
     return _URL_QUERY.sub(r"\1?<query-redacted>", redact(str(text)))[:500]
 
 
+class CallSpacing:
+    """When the last Vast call ended, and the lock that orders calls by it: the politeness
+    clock. Each :class:`VastFleet` has its own unless it is given one; clients built one after
+    another in one process share one (``lab.backends.fleet`` builds a client per cleanup
+    round, and ``lab wait a b c`` over three dead loops sent each run's listing right after the
+    last run's re-list -- final review)."""
+
+    def __init__(self) -> None:
+        self.last: float | None = None
+        self.lock = threading.Lock()
+
+
 class VastFleet:
     def __init__(
         self,
@@ -196,12 +209,13 @@ class VastFleet:
         min_interval_s: float = 2.0,
         clock: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], None] = time.sleep,
+        spacing: CallSpacing | None = None,
     ) -> None:
         self._client = client
         self._min_interval_s = min_interval_s
         self._clock = clock
         self._sleep = sleep
-        self._last: float | None = None
+        self._spacing = spacing if spacing is not None else CallSpacing()
         #: What the last :meth:`search` did, one line per query and why it stopped (the loop
         #: logs it).
         self.last_search: list[str] = []
@@ -216,18 +230,21 @@ class VastFleet:
     def _next_call_at(self) -> float:
         """When the next SDK call could start (now, or after the politeness spacing)."""
         now = self._clock()
-        return now if self._last is None else max(now, self._last + self._min_interval_s)
+        last = self._spacing.last
+        return now if last is None else max(now, last + self._min_interval_s)
 
     def _call(self, method: str, *args: Any, **kwargs: Any) -> Any:
         client = self._get_client()
-        if self._last is not None:
-            wait = self._last + self._min_interval_s - self._clock()
-            if wait > 0:
-                self._sleep(wait)
-        try:
-            return getattr(client, method)(*args, **kwargs)
-        finally:
-            self._last = self._clock()
+        with self._spacing.lock:  # one call at a time on a shared clock, each spaced
+            last = self._spacing.last
+            if last is not None:
+                wait = last + self._min_interval_s - self._clock()
+                if wait > 0:
+                    self._sleep(wait)
+            try:
+                return getattr(client, method)(*args, **kwargs)
+            finally:
+                self._spacing.last = self._clock()
 
     # -- search -------------------------------------------------------------------------------
     def search(

@@ -134,22 +134,31 @@ def median_boot_s(state: FleetState, now: datetime) -> float:
     while five machines had been booting for 8-14 min; two of them then took 1,140 s and 630 s
     and came up after the queue had emptied. ``now`` is the tick's one ``now``. A machine
     destroyed before it was ready (a dead launch) is not a boot: it is priced as a dead launch
-    (:func:`dead_launch_rates`)."""
+    (:func:`dead_launch_rates`).
+
+    A machine first seen ready after a loop gap (``MachineRecord.boot_at_least_s``) came up at
+    an unknown moment while the loop was away: it is not a finished boot -- its ``ready_at``
+    is late by up to the gap, which read as a boot that long (final review) -- but a censored
+    one at its lower bound, treated as a machine still booting is."""
     finished = [
         (m.ready_at - m.rented_at).total_seconds()
         for m in state.machines.values()
-        if m.ready_at is not None
+        if m.ready_at is not None and m.boot_at_least_s is None
     ]
     base = float(statistics.median(finished)) if finished else DEFAULT_BOOT_S
-    booting = [
+    censored = [
         age for m in state.machines.values()
         if m.instance_id is not None and m.ready_at is None and m.ended_at is None
         and m.phase is not MachinePhase.releasing
         and (age := (now - m.rented_at).total_seconds()) > base
+    ] + [
+        m.boot_at_least_s for m in state.machines.values()
+        if m.ready_at is not None and m.boot_at_least_s is not None
+        and m.boot_at_least_s > base
     ]
-    if not booting:
+    if not censored:
         return base
-    return max(base, float(statistics.median([*finished, *booting])))
+    return max(base, float(statistics.median([*finished, *censored])))
 
 
 @dataclass(frozen=True)

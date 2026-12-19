@@ -13,7 +13,10 @@ Three commands:
 3. Run the **optimised** arm (``--optimize``), ``lab wait`` for it, snapshot its files, and
    record its spend conservatively (the largest readable figure; the whole B when unknown, and
    at least B when its loop died). If its loop died or never ran, the pair is void: stop here,
-   before the baseline (R25).
+   before the baseline (R25). If its loop stopped on a local fault (``fleet loop error``, the
+   verifier raised or returned a non-bool, a result that could not be verified for 30 min), stop
+   here too, exit 5: the run measured the harness, and a baseline would most likely stop the
+   same way.
 4. Repeat 1-2 (the money check now counts the optimised run's spend).
 5. Only then, right before the submit, size the **baseline** by the fixed rule: the
    cheapest-per-hour single-GPU model among the filtered offers right now,
@@ -73,6 +76,7 @@ from pathlib import Path
 from typing import Any
 
 from lab.fleet.model import FleetSpec, MachineRecord
+from lab.fleet.vast import MAX_INET_COST_PER_GB
 
 REPO = Path(__file__).resolve().parents[1]
 DEFAULT_EVAL_DIR = REPO / "research" / "18-vast-fleet" / "eval"
@@ -1194,6 +1198,26 @@ def loop_failure(rf: RunFiles) -> dict[str, str] | None:
     return None
 
 
+#: What the loop's ``end_reason`` leads with when it stopped for a fault on *this* side: its own
+#: repeated tick error, or the verifier (raised, or answered with something not a bool); plus a
+#: result whose check never finished (:data:`_UNVERIFIABLE`). The strings are
+#: ``lab.fleet.loop``'s; final review minor 17.
+LOCAL_FAULT_PREFIXES = ("fleet loop error", "verifier raised", "verifier returned")
+_UNVERIFIABLE = re.compile(r"^result of \S+ attempt \d+ could not be verified for ")
+
+
+def local_fault(rf: RunFiles) -> str | None:
+    """The ``end_reason`` of a run its loop stopped for a fault on this side, else ``None``.
+    Such a run measured the harness, not the optimiser, and a baseline bought after it would
+    most likely stop the same way: :func:`run_pair` stops before buying one."""
+    man = _dict(rf.manifest)
+    for r in (str(man.get("end_reason") or ""),
+              str(_dict(man.get("fleet")).get("stopped_reason") or "")):
+        if r.startswith(LOCAL_FAULT_PREFIXES) or _UNVERIFIABLE.match(r):
+            return r
+    return None
+
+
 def conservative_spend(rf: RunFiles, budget: float) -> tuple[float, str]:
     """What a finished run is counted as having spent, for the money gate and ``pair.json``:
     the largest of the manifest's ``spent_usd`` and ``committed_usd`` and the state-derived
@@ -1620,6 +1644,17 @@ def run_pair(
             "be re-run in a new --out (eval-protocol.md, \"Pairs are never dropped\"); no "
             f"baseline is started for it. Its spend is counted as ${opt_spent:.2f}. The next "
             "pair's survivor gate checks its rentals (`fleet_eval.py survivors` checks now)"))
+    fault = local_fault(arm_files("optimised", opt_id))
+    if fault is not None:
+        # Final review minor 17: the loop stopped for a fault on this side, so the run measured
+        # the harness; a baseline bought now would most likely stop the same way.
+        rec["local_fault"] = {"arm": "optimised", "run_id": opt_id, "end_reason": fault,
+                              "at": iso(now())}
+        return stop(EXIT_RUN, (
+            f"stopped: the optimised run {opt_id} ended on a local fault ({fault!r}), so no "
+            "baseline is bought for it. Fix the fault (`fleet_loop.log` in its run directory "
+            "has the trace) and run the pair again in a new --out. Its spend is counted as "
+            f"${opt_spent:.2f}"))
 
     def take_rule() -> Prepared:
         """The baseline rule, taken now: right before the submit, after both gates."""
@@ -1648,7 +1683,8 @@ def run_pair(
             **plan.as_dict(), **t, "take": n, "why": why, "searched_at": iso(now()),
             "disk_gb": disk, "min_cuda": opts.min_cuda,
             "offer_filters": "VastFleet.search: num_gpus=1, reliability>=0.95, rentable, "
-                             f"disk>={disk} GB, inet_down<=0.02 $/GB, cuda>={opts.min_cuda}",
+                             f"disk>={disk} GB, inet_up<={MAX_INET_COST_PER_GB} $/GB, "
+                             f"inet_down<={MAX_INET_COST_PER_GB} $/GB, cuda>={opts.min_cuda}",
         }
         history.append(take)
         rec["baseline_rule"] = take
@@ -1797,10 +1833,12 @@ def build_report(eval_dir: Path, *, runs_dir: Path = DEFAULT_RUNS_DIR,
         voids = [f"{arm}: {s['loop_failure']['why']}" for arm in ARMS
                  if (s := entry[arm]) is not None and s.get("loop_failure")]
         if voids:  # R25: a run that measured nothing voids its pair; never counted as a win
-            entry["comparison"].update(winner="void", outcome=(
+            # ... nor in the spread (final review I-C): it has no ratios to give.
+            entry["comparison"].update(dict.fromkeys(RATIO_KEYS), winner="void", outcome=(
                 "VOID, re-run in a new pair (" + "; ".join(voids) + ")"))
         pairs.append(entry)
-    spread = {k: _spread([p["comparison"][k] for p in pairs]) for k in RATIO_KEYS}
+    valid = [p for p in pairs if p["comparison"]["winner"] != "void"]
+    spread = {k: _spread([p["comparison"][k] for p in valid]) for k in RATIO_KEYS}
     winners = dict(Counter(p["comparison"]["winner"] or "undecided" for p in pairs))
     by_model: dict[str, dict[str, dict[str, Any]]] = {}
     for p in pairs:

@@ -602,6 +602,10 @@ def test_pair_runs_optimised_then_sized_baseline(tmp_path: Path) -> None:
     assert rule["wall_s"] == pytest.approx(31 * 60)
     assert rule["machines_raw"] == 275 and rule["capped"]
     assert [t["take"] for t in rec["baseline_rule_history"]] == [1]
+    # Final review minor 18: the recorded filters are the ones VastFleet.search sends -- the
+    # upload cap included, which the record left out.
+    assert "inet_up<=0.02 $/GB" in rule["offer_filters"]
+    assert "inet_down<=0.02 $/GB" in rule["offer_filters"]
     # both arms' spend is recorded, conservatively, plus the pair's total
     assert rec["optimised"]["spent_usd"] == pytest.approx(0.40)
     assert rec["baseline"]["spent_usd"] == pytest.approx(0.232)
@@ -958,6 +962,47 @@ def test_pair_stops_before_the_baseline_when_the_optimised_loop_never_started(
     assert len(lab.sweeps()) == 1
 
 
+@pytest.mark.parametrize("reason", [
+    "fleet loop error: RuntimeError: R2 refused: 3/4 tasks verified",
+    "verifier raised: ValueError: bad csv: 3/4 tasks verified",
+    "verifier returned NoneType, not a bool: 0/4 tasks verified",
+    "result of t2 attempt 1 could not be verified for 30m (its check is still running): "
+    "3/4 tasks verified",
+])
+def test_pair_stops_before_the_baseline_when_the_optimised_run_ended_on_a_local_fault(
+    tmp_path: Path, reason: str
+) -> None:
+    """Final review minor 17: a run the loop stopped for a fault on this side (its own error,
+    the verifier, a check that never finished) measured the harness, not the optimiser -- and a
+    baseline bought after it would most likely stop the same way. Stop before buying it (exit
+    5), say why, and do the same on a re-run of the same command."""
+    fake = market()
+    lab = FakeLab(tmp_path / "runs", opt_kw=dict(status="failed", end_reason=reason))
+    rc, rec = fe.run_pair(pair_opts(tmp_path), runner=lab, vast=fleet(fake),
+                          sleep=lambda s: None)
+    assert rc == fe.EXIT_RUN, rec["status"]
+    assert len(lab.sweeps()) == 1  # no baseline bought
+    assert not any(c[0] == "search_offers" for c in fake.calls)  # no rule taken either
+    assert reason.split(":")[0].split(" (")[0] in rec["status"]
+    assert "local fault" in rec["status"] and "no baseline" in rec["status"]
+    assert rec["local_fault"]["run_id"] == OPT
+    lab2 = FakeLab(tmp_path / "runs")
+    rc, _ = fe.run_pair(pair_opts(tmp_path), runner=lab2, vast=fleet(fake),
+                        sleep=lambda s: None)
+    assert rc == fe.EXIT_RUN and lab2.sweeps() == []
+
+
+def test_an_ordinary_failed_optimised_run_still_gets_its_baseline(tmp_path: Path) -> None:
+    """A run that ran out of budget, or whose tasks failed, measured the optimiser: the pair
+    goes on (minor 17 is about faults on this side only)."""
+    lab = FakeLab(tmp_path / "runs", opt_kw=dict(
+        status="failed", end_reason="budget exhausted: 3/4 tasks verified (spent $8.0000 …)"))
+    rc, rec = fe.run_pair(pair_opts(tmp_path), runner=lab, vast=fleet(market()),
+                          sleep=lambda s: None)
+    assert len(lab.sweeps()) == 2, rec["status"]
+    assert "local_fault" not in rec
+
+
 def test_a_dead_baseline_loop_voids_the_pair_after_the_survivor_check(tmp_path: Path) -> None:
     lab = FakeLab(tmp_path / "runs", base_kw=dict(manifest_extra=DESTROY_ROUND))
     rc, rec = fe.run_pair(pair_opts(tmp_path), runner=lab, vast=fleet(market()),
@@ -1100,6 +1145,36 @@ def test_report_aggregates_pairs_and_spread(tmp_path: Path) -> None:
     md = fe.render_markdown(rep)
     for heading in ("Per run", "Pairs", "Spread", "GPU models", "Optimiser", "over time"):
         assert heading in md
+
+
+def test_a_void_pair_counts_in_no_spread(tmp_path: Path) -> None:
+    """Final review I-C: a VOID pair measured nothing, yet its ratios went into the spread --
+    the median a reader takes away. Its ratio keys are None, and the spread is the valid
+    pairs' alone."""
+    eval_dir, runs = tmp_path / "eval", tmp_path / "runs-elsewhere"
+    write_pair(eval_dir, "pair-2", runs, OPT2, BASE2, 0.80)
+    alone = fe.build_report(eval_dir, runs_dir=tmp_path / "no-runs")["spread"]
+
+    out = eval_dir / "pair-1"  # a dead optimised loop beside it: VOID
+    full_optimised_run(runs, OPT, spent=0.40, status="failed", end_reason="fleet loop died")
+    partial_baseline_run(runs, BASE)
+    fe.snapshot_run(runs / OPT, out / "optimised")
+    fe.snapshot_run(runs / BASE, out / "baseline")
+    (out / "pair.json").write_text(json.dumps({
+        "budget_usd": 8.0, "workload": WORKLOAD, "optimised": {"run_id": OPT},
+        "baseline": {"run_id": BASE}}))
+    rep = fe.build_report(eval_dir, runs_dir=tmp_path / "no-runs")
+
+    void = rep["pairs"][0]["comparison"]
+    assert void["winner"] == "void"
+    assert all(void[k] is None for k in fe.RATIO_KEYS)
+    for k in fe.RATIO_KEYS:
+        got, want = rep["spread"][k], alone[k]
+        assert {f: got[f] for f in ("n", "min", "median", "max")} == {
+            f: want[f] for f in ("n", "min", "median", "max")}, k
+    assert rep["spread"]["usd_per_gmodmult_ratio"]["n"] == 1
+    md = fe.render_markdown(rep)
+    assert "VOID" in md and "None" not in md
 
 
 def test_report_names_a_missing_arm(tmp_path: Path) -> None:

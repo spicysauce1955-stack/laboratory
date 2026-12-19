@@ -32,7 +32,7 @@ import pytest
 
 from lab.fleet import worker as worker_mod
 from lab.fleet.model import Assignment, FleetTask, MachineStatus, ResultRecord
-from lab.fleet.onstart import build_onstart, worker_args
+from lab.fleet.onstart import MAX_ONSTART_CHARS, build_onstart, worker_args
 
 WORKER = Path(worker_mod.__file__)
 RUN_ID = "20261217-120000-a1b2c3"
@@ -833,7 +833,9 @@ def test_onstart_under_size_limit_and_has_no_secret_shapes():
     args = worker_args(machine_key="m01", assign_url=urls[1], status_url=urls[2],
                        deadline_epoch=1797000000.0, deadman_s=600, run_id=RUN_ID)
     script = build_onstart(urls[0], args)
-    assert len(script) <= 3500, len(script)
+    assert len(script.encode()) <= MAX_ONSTART_CHARS, len(script)
+    # final review: the budget stays well inside Vast's 16 KB onstart limit
+    assert 3500 < MAX_ONSTART_CHARS <= 0.75 * 16 * 1024
     assert script.startswith("#!/bin/sh\n")
     for needle in ("curl", "wget", "python3", "nohup", "/var/log/lab-worker.log"):
         assert needle in script
@@ -858,8 +860,8 @@ def test_onstart_under_size_limit_and_has_no_secret_shapes():
     assert subprocess.run(["sh", "-n"], input=script.encode()).returncode == 0
     with pytest.raises(ValueError):
         build_onstart("ftp://nope", args)
-    with pytest.raises(ValueError, match="3,500|3500"):
-        build_onstart(urls[0], args + ["--pad", "x" * 3000])
+    with pytest.raises(ValueError, match="over the 12,000 budget"):
+        build_onstart(urls[0], args + ["--pad", "x" * MAX_ONSTART_CHARS])
 
 
 def test_worker_args_round_trip_through_the_workers_parser():

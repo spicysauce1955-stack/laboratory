@@ -38,6 +38,7 @@ from lab.backends.skypilot import ProvisionTimeout, SkyPilotBackend
 from lab.core import Lab, LabError
 from lab.manifest import apply_diff
 from lab.models import JobSpec, JobState, ResourceRequest
+from lab.store import JobStore
 
 
 # --------------------------------------------------------------------------------------------
@@ -525,6 +526,30 @@ def test_cleanup_reads_the_recorded_path(tmp_path, monkeypatch):
     assert not snap.exists()
 
 
+def test_a_relative_workdirs_dir_is_resolved_where_the_submit_runs(tmp_path, monkeypatch):
+    """Final review minor 15: a relative ``LAB_WORKDIRS_DIR`` was recorded as given, and cleanup
+    acts only on an absolute recorded path (it is an ``rmtree`` of a path read from a file), so
+    every such copy was left on disk; a later shell in another directory would also read it
+    against its own cwd. The root is resolved against the submit's cwd before it is recorded."""
+    repo = make_repo(tmp_path, {"main.py": "print(1)\n"})
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.chdir(elsewhere)
+    monkeypatch.setenv("LAB_WORKDIRS_DIR", "rel-workdirs")
+    _capture_spawn(monkeypatch)
+    lab = _sky_lab(repo)
+
+    job_id = _submit(lab)
+    snap = _snapshot(lab, job_id)
+    assert snap.is_absolute() and snap.is_dir()
+    assert snap.is_relative_to(elsewhere / "rel-workdirs")
+
+    monkeypatch.chdir(tmp_path)  # a later `lab status` from another directory
+    lab.store.update_manifest(job_id, status=JobState.failed)
+    lab.backend.status(job_id)
+    assert not snap.exists()
+
+
 def test_ctrl_c_during_the_freeze_fails_the_job_and_removes_the_copy(tmp_path, monkeypatch):
     """Interrupted mid-copy: no supervisor exists, so nothing else would ever end the job."""
     import lab.backends.sky_workdir as sky_workdir
@@ -570,6 +595,40 @@ def test_a_supervisor_that_cannot_start_fails_the_job_and_removes_the_copy(tmp_p
     assert m.status is JobState.failed
     assert "fork failed" in (m.end_reason or "")
     assert not _snapshot(lab, job_id).exists()
+    # Final review minor 14: nothing was launched, so nothing can be billing. Without a teardown
+    # verdict `lab wait` read this job as "teardown not confirmed" and exited 6 (verify on Vast)
+    # for a job that never rented anything.
+    assert m.teardown_status == "succeeded"
+    assert "nothing launched" in str((m.teardown_detail or {}).get("via"))
+
+
+def test_a_job_that_fails_before_launch_gets_its_teardown_verdict_in_the_same_update(
+    tmp_path, monkeypatch
+):
+    """Final review minor 14: the terminal status and ``teardown_status`` land in one manifest
+    update, so no reader ever sees a failed job whose teardown is still unsettled."""
+    repo = make_repo(tmp_path, {"main.py": "print(1)\n"})
+
+    def _no_fork(argv: list[str], **kw: Any) -> Any:
+        raise OSError("fork failed")
+
+    monkeypatch.setattr(
+        sky_backend, "subprocess", types.SimpleNamespace(Popen=_no_fork, STDOUT=subprocess.STDOUT)
+    )
+    lab = _sky_lab(repo)
+    updates: list[dict[str, Any]] = []
+    real = JobStore.update_manifest
+
+    def _spy(self: JobStore, job_id: str, **kw: Any) -> Any:
+        updates.append(kw)
+        return real(self, job_id, **kw)
+
+    monkeypatch.setattr(JobStore, "update_manifest", _spy)
+    with pytest.raises(LabError):
+        _submit(lab)
+
+    [terminal] = [u for u in updates if u.get("status") is JobState.failed]
+    assert terminal.get("teardown_status") == "succeeded"
 
 
 def test_a_copy_caught_mid_write_is_taken_again(tmp_path, monkeypatch):

@@ -49,6 +49,7 @@ from lab.fleet.decide import DESTROY_LEAD_TICKS, LOOP_GAP_ALLOWANCE_TICKS, Destr
 from lab.fleet.loop import run_loop, task_command
 from lab.fleet.model import (
     Assignment,
+    FileDigest,
     FleetMode,
     FleetRuntime,
     FleetSpec,
@@ -655,6 +656,32 @@ def test_loop_destroys_go_out_before_the_offer_search(
     assert "offer search: band 1 (cheapest): " in capsys.readouterr().err
 
 
+def test_a_failed_offer_search_waits_out_the_refresh_interval(tmp_path: Path) -> None:
+    """Final review minor 7: a search that failed dropped the cache and its time, so the next
+    tick searched again -- every 30 s while Vast was down, against the one-search-per-
+    ``OFFER_REFRESH_S`` bound. Its time is kept now: no search for ``OFFER_REFRESH_S`` after
+    it, and offers read as unreadable (``None``: nothing rented) meanwhile. Once Vast answers,
+    the run rents."""
+    world = World()
+    store, _ = _setup(tmp_path, world)
+    times: list[float] = []
+    real = world.search_offers
+
+    def search_offers(**kw: Any) -> list[Any]:
+        times.append(world.t)
+        if world.t < 400.0:
+            raise ConnectionError("console.vast.ai: connection refused")
+        return real(**kw)
+
+    world.search_offers = search_offers  # type: ignore[method-assign]
+    _run(world, store, tmp_path, max_ticks=30)
+    assert len(times) >= 4 and times[0] < 400.0 <= times[-1], times
+    gaps = [b - a for a, b in zip(times, times[1:])]
+    assert all(g >= loop_mod.OFFER_REFRESH_S for g in gaps), times
+    rents = [d for d in _decisions(store) if d["kind"] == "rent"]
+    assert rents and min(_t_of(d["at"]) for d in rents) >= 400.0, rents
+
+
 def test_loop_saves_the_state_before_any_search_on_a_live_tick(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1162,6 +1189,27 @@ def test_loop_checksum_mismatch_is_a_wrong_result(tmp_path: Path) -> None:
     )
 
 
+def test_extraction_takes_only_members_the_size_its_record_lists(tmp_path: Path) -> None:
+    """Final review minor 8: the archive's download is capped at what the record lists, but a
+    gzip stream decompresses to far more -- a member listed at 10 bytes could unpack to
+    gigabytes on the laptop. Only members whose size is the record's ``bytes`` for them are
+    extracted, which bounds what lands on disk by the record; the one that differs is left
+    out, so the hash check then fails it as a wrong result."""
+    tar_path = tmp_path / "result.tar.gz"
+    with tarfile.open(tar_path, "w:gz") as t:
+        for name, data in (("out/a.txt", b"a" * 100), ("out/b.txt", b"b" * 5000),
+                           ("unlisted.txt", b"c")):
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            t.addfile(info, io.BytesIO(data))
+    files = {"out/a.txt": FileDigest(bytes=100, sha256="x"),
+             "out/b.txt": FileDigest(bytes=10, sha256="y")}  # listed far smaller than it is
+    dest = tmp_path / "files"
+    loop_mod._extract_listed(tar_path, dest, files)
+    assert (dest / "out/a.txt").read_bytes() == b"a" * 100
+    assert not (dest / "out/b.txt").exists() and not (dest / "unlisted.txt").exists()
+
+
 def test_loop_never_double_wraps_uv_run(tmp_path: Path) -> None:
     assert task_command("uv run python x.py") == "python x.py"
     assert task_command("python x.py") == "python x.py"
@@ -1502,7 +1550,7 @@ def test_loop_refusal_reads_as_never_started(
     store, _ = _setup(tmp_path, world)
 
     def boom(*a: Any, **k: Any) -> Any:
-        raise ValueError("onstart is 3,612 chars, over the 3,500 budget")
+        raise ValueError("onstart is 12,612 bytes, over the 12,000 budget")
 
     if why == "pid":
         def no_disk(*a: Any, **k: Any) -> Any:
@@ -1524,7 +1572,7 @@ def test_loop_refusal_reads_as_never_started(
     assert (m.end_reason or "").startswith(loop_mod.NEVER_STARTED_PREFIX + ": "), m.end_reason
     assert m.teardown_status == "succeeded"
     if why == "onstart":
-        assert "onstart" in (m.end_reason or "") and "3,500" in (m.end_reason or "")
+        assert "onstart" in (m.end_reason or "") and "12,000" in (m.end_reason or "")
 
 
 class _DestroyReplyLost(World):

@@ -50,18 +50,27 @@ CID = "31415926"
 URL = f"https://console.vast.ai/api/v0/instances/{CID}/"
 BASH = shutil.which("bash") or "/bin/bash"
 
-# A recording fake for each binary the command may reach. `curl` prints the next scripted HTTP
-# status (what `-w %{http_code}` would print) and keeps its argv and its stdin apart, so a test
-# can tell "the key was in the header config" from "the key was on the command line".
+# A recording fake for each binary the command may reach. `curl` prints the next scripted reply
+# the way `-w " %{http_code}"` makes the real one print it -- the body, a space, the status -- and
+# keeps its argv and its stdin apart, so a test can tell "the key was in the header config" from
+# "the key was on the command line". A scripted line is `<status>` (Vast's own body for a 200 or
+# 404, none otherwise) or `<status>|<body>`.
 _CURL = r"""#!/bin/bash
 n=$(( $(cat "$FAKE_DIR/curl.n" 2>/dev/null || echo 0) + 1 ))
 echo "$n" > "$FAKE_DIR/curl.n"
 printf '%s\n' "$@" > "$FAKE_DIR/curl.$n.argv"
 cat > "$FAKE_DIR/curl.$n.stdin"
 echo curl >> "$FAKE_DIR/calls.log"
-code=$(sed -n "${n}p" "$FAKE_DIR/curl.codes")
-[ -n "$code" ] || code=$(tail -n 1 "$FAKE_DIR/curl.codes")
-printf '%s' "$code"
+line=$(sed -n "${n}p" "$FAKE_DIR/curl.codes")
+[ -n "$line" ] || line=$(tail -n 1 "$FAKE_DIR/curl.codes")
+code=${line%%|*}
+case "$line" in
+  *"|"*) body=${line#*|} ;;
+  200*) body='{"success": true}' ;;
+  404*) body='{"success": false, "error": "no_such_instance", "msg": "Instance not found."}' ;;
+  *) body= ;;
+esac
+printf '%s %s' "$body" "$code"
 """
 _RECORDER = r"""#!/bin/bash
 echo "$(basename "$0") $*" >> "$FAKE_DIR/calls.log"
@@ -271,6 +280,35 @@ class TestOnVastItDeletesItsOwnInstance:
         _run(env)
 
         assert _calls(tmp_path).count("curl") == 2
+
+    @pytest.mark.parametrize("reply", [
+        '200|{"success": false, "error": "rate_limited"}',
+        "200|<html>a proxy page</html>",
+        "200|",
+        '404|{"detail": "Not Found"}',
+    ])
+    def test_a_status_alone_is_not_an_answer(self, tmp_path: Path, reply: str) -> None:
+        """Final review minor 16: as the fleet worker does, 200 counts only with ``success:
+        true`` and 404 only with ``no_such_instance``. A 200 from a proxy or a refusal, or a 404
+        from the wrong path, deleted nothing: it is retried like a 5xx."""
+        env = _fakes(tmp_path, codes=(reply,))
+        env |= {"CONTAINER_ID": CID, "CONTAINER_API_KEY": KEY}
+
+        _run(env)
+
+        calls = _calls(tmp_path)
+        assert calls.count("curl") == 3, calls
+        assert calls[-1] == "sudo poweroff -f", calls
+
+    @pytest.mark.parametrize("reply", ['200|{"success":true}', '200|{"msg": "x", "success": true}',
+                                       '404|{"error":"no_such_instance"}'])
+    def test_vasts_answer_is_read_whatever_its_spacing(self, tmp_path: Path, reply: str) -> None:
+        env = _fakes(tmp_path, codes=(reply,))
+        env |= {"CONTAINER_ID": CID, "CONTAINER_API_KEY": KEY}
+
+        _run(env)
+
+        assert _calls(tmp_path).count("curl") == 1
 
 
 # ---------------------------------------------------------------------------------------------

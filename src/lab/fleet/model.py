@@ -135,6 +135,12 @@ class MachineRecord(BaseModel):
     # only down to a few ticks short of the boot allowance).
     loop_gap_s: float = 0.0
     status_read_at: AwareDatetime | None = None  # last tick its status object was readable
+    # First seen ready on the tick after a loop gap: it came up at an unknown moment while the
+    # loop was away, so ``ready_at`` is late by up to the gap. Its boot lasted at least this
+    # long (its age at the last status read that showed it booting; 0 with none): a censored
+    # lower bound for lab.fleet.predict.median_boot_s, never a finished boot. Older state
+    # files have no such field and load with none.
+    boot_at_least_s: float | None = None
     last_listed_at: AwareDatetime | None = None  # last readable listing that showed the instance
     unlisted_reads: int = 0  # consecutive readable listings without it (it ends at 2)
     overran_at: AwareDatetime | None = None  # first seen alive past its deadline: watchdog failed
@@ -270,10 +276,12 @@ class FleetState(BaseModel):
     # When the loop last folded in an observation: a longer gap than a normal tick is the loop's
     # absence, and lab.fleet.decide never counts it as a machine's silence or boot time.
     observed_at: AwareDatetime | None = None
-    # Offers Vast definitively refused to create (an error reply or a 4xx answer: nothing was
-    # created), in id order: lab.fleet.decide never chooses one again in this run (Task 14 --
-    # a refusal records no machine, and the next search lists the offer again). Older state
-    # files have no such field and load with none.
+    # Offers Vast refused to create with an HTTP 4xx other than 429 -- the offer itself refused,
+    # nothing created (lab.fleet.vast.RentResult.offer_refused) -- in id order: lab.fleet.decide
+    # never chooses one again in this run (Task 14 -- a refusal records no machine, and the next
+    # search lists the offer again). A rate limit (429) or a refusal with no HTTP status created
+    # nothing too but is not recorded here: the offer stays eligible. Older state files have no
+    # such field and load with none.
     refused_offer_ids: list[int] = Field(default_factory=list)
 
     def spent_usd(self, now: AwareDatetime, *, billing_tail_s: float) -> float:

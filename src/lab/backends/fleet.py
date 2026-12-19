@@ -15,7 +15,11 @@ starts it, watches that it is alive, and cleans up after it when it is not:
   ``lab wait`` treats as clean) only when a listing *read after the destroys* shows none of the
   run's rentals; ``failed`` when a destroy was definitively refused; ``unknown`` otherwise —
   including whenever the listing cannot be read, or the run's spec (which names the project its
-  labels were minted under) cannot. An empty match against an unprovable pattern proves nothing.
+  labels were minted under) cannot. An empty match against an unprovable pattern proves nothing,
+  and neither does one an instance may be missing from: by the loop's own rule, a rental in the
+  dead loop's ``fleet_state.json`` less than ``NEW_RENTAL_GRACE_S`` old, a create whose outcome
+  is unknown, or a state file that cannot be read leaves an empty listing pending until a later
+  round reads it empty again (final review I-B).
 * **Cleaning up after a dead loop is bounded, exclusive and never raises.** It runs inside read
   paths (``status``, ``wait``, the MCP ``status`` tool, ``reconcile --apply``), so it holds a
   non-blocking per-run lock (a concurrent poller returns the current state at once), makes one
@@ -50,6 +54,7 @@ import threading
 import time
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
+from datetime import datetime, timezone
 from importlib.util import find_spec
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -69,7 +74,7 @@ from lab.redact import redact
 from lab.store import JobStore
 
 if TYPE_CHECKING:
-    from lab.fleet.vast import VastFleet
+    from lab.fleet.vast import CallSpacing, VastFleet
     from lab.storage import R2Store
 
 #: The image a fleet machine boots when ``--image`` is not given (spike: needs an offer filter of
@@ -182,8 +187,24 @@ def _vast_fleet(
 
     return VastFleet(
         BoundedClient(_vast_client(), _VAST_CALL_BOUND_S, deadline=deadline, clock=clock),
-        min_interval_s=_VAST_MIN_INTERVAL_S,
+        min_interval_s=_VAST_MIN_INTERVAL_S, spacing=_read_path_spacing(),
     )
+
+
+_SPACING: list[CallSpacing] = []
+_SPACING_LOCK = threading.Lock()
+
+
+def _read_path_spacing() -> CallSpacing:
+    """The process's one politeness clock for read-path Vast calls: every cleanup round builds
+    its own client, and they space their calls on this one (final review: ``lab wait a b c``
+    over dead loops listed back to back)."""
+    from lab.fleet.vast import CallSpacing
+
+    with _SPACING_LOCK:
+        if not _SPACING:
+            _SPACING.append(CallSpacing())
+        return _SPACING[0]
 
 
 # Loop processes this process spawned: holding the handle lets a long-lived spawner (the MCP
@@ -493,7 +514,8 @@ class FleetBackend:
         may exist always has the spec that names its rentals (and is protected while it has no
         recorded pid). A failure before the spawn finalises the run as ``failed`` — nothing can
         have been rented, since the loop is the only thing that rents — and re-raises as
-        :class:`~lab.core.LabError`. The stop-marker check, the spawn and the pid record happen
+        :class:`~lab.core.LabError`; an interrupt (Ctrl-C) there ends it the same way and is
+        re-raised as it is. The stop-marker check, the spawn and the pid record happen
         under the run's lock: a ``lab cancel`` that lands before the check means no loop is ever
         started (the run ends ``cancelled``, nothing rented); one that lands after it finds the
         loop recorded and leaves the stop to it.
@@ -512,7 +534,14 @@ class FleetBackend:
         job_dir.mkdir(parents=True, exist_ok=True)
         try:
             self._ship(manifest, spec, job_dir)
-        except Exception as e:
+        except BaseException as e:
+            # A Ctrl-C (or any exit) here is no different: no loop exists, so nothing can be
+            # rented -- end the run, or it stays ``queued`` forever (final review), and let the
+            # interrupt go on.
+            if not isinstance(e, Exception):
+                self._fail_unstarted(run_id, "fleet submit interrupted before the loop started "
+                                             f"({type(e).__name__}): nothing was rented")
+                raise
             self._fail_unstarted(run_id, f"fleet submit failed before the loop started: {e}")
             if isinstance(e, LabError):
                 raise
@@ -748,12 +777,24 @@ class FleetBackend:
         )
         verdict, detail = self._round(job_id, spec.project)
         detail["round"] = attempts
+        # The wall time an earlier round first read the run's listing empty (None: none did,
+        # or a later one listed a rental again: the count starts over, as in the loop).
+        empty_at = progress.get("empty_at")
+        if verdict == TEARDOWN_CONFIRMED:
+            wait = self._empty_listing_pending(job_id, empty_at)
+            if wait is not None:
+                verdict = "unknown"
+                detail.update(status="unknown", pending=wait)
+                empty_at = self._wall() if empty_at is None else empty_at
+        elif detail.get("remaining"):
+            empty_at = None
         if verdict == "unknown" and attempts < self._finalize_attempts:
             # `last_at` = the round's *end*: the spacing runs from here, so the last confirming
             # re-list comes at least (attempts - 1) x spacing after this round's destroys.
-            pending = {"attempts": attempts, "last_at": self._wall(), "detail": detail}
+            pending = {"attempts": attempts, "last_at": self._wall(), "detail": detail,
+                       "empty_at": empty_at}
             self.store.write_runtime(job_id, **{FINALIZE_STATE: pending})
-            why = (detail.get("errors") or ["still listed"])[-1]
+            why = detail.get("pending") or (detail.get("errors") or ["still listed"])[-1]
             print(
                 f"[lab] fleet run {job_id}: its loop is gone and its machines are not confirmed "
                 f"destroyed yet (round {attempts}/{self._finalize_attempts}: {why}); the next "
@@ -763,6 +804,45 @@ class FleetBackend:
             events.note("fleet.finalize_pending", job_id=job_id, round=attempts)
             return m.status
         return self._finish(job_id, status, reason, verdict, detail)
+
+    def _empty_listing_pending(self, job_id: str, empty_at: float | None) -> str | None:
+        """Why a readable listing without any of the run's rentals does not confirm its
+        teardown yet; ``None`` when it does. The loop's own rule (``FleetLoop._finalize``,
+        final review I-B): a just-created instance missing from the listing is no evidence it
+        is gone until :data:`~lab.fleet.decide.NEW_RENTAL_GRACE_S` after its create, and a
+        create whose outcome is unknown (an open machine with no instance id) needs a second
+        empty listing -- here a later round, at least the spacing later. ``empty_at``: when an
+        earlier round read it empty.
+
+        No state file means the loop rented nothing: it writes the state before every create.
+        One that cannot be read may hold a rental of any age, so it fails toward checking
+        again: a second empty listing at least the grace after the first."""
+        from lab.fleet.decide import NEW_RENTAL_GRACE_S
+
+        path = self._path(job_id, STATE_FILE)
+        if not path.exists():
+            return None
+        state = self.read_state(job_id)
+        wall = self._wall()
+        if state is None:
+            if empty_at is not None and wall - float(empty_at) >= NEW_RENTAL_GRACE_S:
+                return None
+            return (f"{STATE_FILE} is unreadable, so a rental too new to be listed cannot be "
+                    "ruled out: an empty listing is confirmed only when it is read again "
+                    f"{NEW_RENTAL_GRACE_S}s later")
+        at = datetime.fromtimestamp(wall, timezone.utc)
+        newest = max(state.machines.values(), key=lambda x: x.rented_at, default=None)
+        if newest is not None:
+            age = (at - newest.rented_at).total_seconds()
+            if age < NEW_RENTAL_GRACE_S:
+                return (f"{newest.key} was rented {max(age, 0.0):.0f}s ago: an instance that "
+                        f"new may not be listed yet ({NEW_RENTAL_GRACE_S}s grace)")
+        unknown = sorted(k for k, x in state.machines.items()
+                         if x.ended_at is None and x.instance_id is None)
+        if unknown and empty_at is None:
+            return (f"{', '.join(unknown)}: create outcome unknown (no instance id), so one "
+                    "empty listing is not enough: the next round reads it again")
+        return None
 
     def _round(self, job_id: str, project: str) -> tuple[str, dict[str, Any]]:
         """One destroy round under one deadline. Building the Vast client is inside the guard:
