@@ -27,7 +27,10 @@ position, none of them the RTX 4080 class that carried pairs 1-2, so it ran on s
 n = 3 and a market that moved between pairs, the data supports this: `--optimize` reliably
 finishes a fixed list of work several times sooner for about the same money, but it does not
 reliably make the work cheaper. All 570 evaluation tasks were verified, no run went past its
-budget, and no rental was left behind.
+budget, and no rental was left behind. After the evaluation, a follow-up (Task 15) taught the
+optimiser to remember each card's measured speed across runs and use it to choose which cards to
+try first. Its one validation run, outside the protocol, was the fastest optimised run measured:
+27.5 minutes, at pairs 1-2's cost per unit (its own section, before section 4).
 
 ## Terms used
 
@@ -415,8 +418,9 @@ $0.019 of the final spend.
    - The opening picks models by price position, and exploration tries only the cheapest
      unmeasured model, so what the optimiser can learn is bounded by the four models it happens
      to sample.
-   - A follow-up is being built now: Task 15, cross-run measured-rate priors to choose which
-     models to try first. Its validation run will be appended to this report as its own section.
+   - A follow-up, Task 15, now remembers measured rates across runs to choose which models to
+     try first. Its one validation run is in "After the evaluation: cross-run priors (Task 15)"
+     below.
 2. **Dearer fast cards are never tried at this budget.** The spread's ceiling (~$0.22/h at
    B = $8) keeps out the RTX 4090 and 5090. In a cap-bound run speed per slot is what counts, and
    a 4090 at $0.350/h would have been about 1.4x a 4080 at similar value (section 2's estimate,
@@ -470,6 +474,52 @@ the pair statistics. Detail: [`eval-extra/informed-fixed-1/notes.md`](eval-extra
 - **What it suggests.** A well-chosen single model on fewer machines was 21-27 % cheaper per
   unit. The optimiser took 22 % less time by mixing models to reach 20 machines, and paid for
   exploration. Like pair 3, this points at model choice as the next gain.
+
+## After the evaluation: cross-run priors (Task 15) (supplementary, outside the protocol)
+
+**Answer: with priors seeded from the evaluation's own runs, the opening tried both fast models,
+and the run was the quickest optimised run measured: 27.5 minutes, at pairs 1-2's cost per
+unit.** It is one run, outside the protocol, in a different hour's market. That market would
+have put an RTX 4080S in the opening even without priors, so the run shows that the priors pick
+the right models; it does not measure how much time they save. Detail:
+[`eval-extra/priors-1/notes.md`](eval-extra/priors-1/notes.md).
+
+- **What Task 15 does.** Each run's measured per-model rates are remembered per workload. An
+  optimise run uses them for one thing: which unmeasured models its opening and its in-run
+  exploration try first. Money, rankings and every other rule ignore them.
+- **The seed.** All seven evaluation runs were backfilled: nine models, from the RTX 4080S
+  (0.661 Gmodmult/s) and RTX 4080 (0.648) down to the Titan Xp (0.076).
+- **The opening** (2026-12-19, 18:01 UTC). The floor and warm start took the cheapest model, a
+  GTX 1070 Ti at $0.048/h. The two prior slots went to the RTX 4080S ($0.170) and the RTX 4080
+  ($0.210), best prior $ per modmult first. The one price slot went to an L4 ($0.220), a model
+  no earlier run had measured. A read-only preview 35 s earlier picked the same five offers.
+
+| | priors run | pair 1 opt | pair 2 opt | pair 3 opt |
+|---|---|---|---|---|
+| 4080 class in the opening | 2, by prior | 1, by price | 1, by price | none |
+| 20-machine cap reached | +8.1 min | +3 min | +11 min | +12.1 min |
+| model(s) that carried the run | RTX 4080 50 + 4080S 44 of 95 | RTX 4080, 65 | RTX 4080S, 88 | RTX PRO 4000, 81 |
+| T | **27.5 min** | 32.8 min | 31.5 min | 46.0 min |
+| µ$ per Gmodmult, recorded / billed | 183 / 132 | 201 / 144 | 177 / 132 | 261 / 189 |
+
+- **The run.** 95 of 95 tasks verified, $2.39 recorded ($1.729 at Vast), teardown
+  confirmed, no dead launch. The plateau was about 11 Gmodmult/s, against 7-11 in pairs 1-2 and
+  6 in pair 3. Its recorded cost per unit is level with the three fixed baselines (181-184).
+- **What the priors changed.** On the same offers with no priors, the spread would have taken a
+  Q RTX 5000, the RTX 4080S and an RTX A5000. The priors swapped the two slow ones (0.27 and
+  0.34 in earlier runs) for the RTX 4080 and the L4. The 4080 booted in 90 s; its first rate
+  drove the fleet's first fill at +2.5 min, seven 4080s. The 4080S took 6.5 min to boot.
+- **What it did not test.** In-run exploration never ran: it waits while a spread model is
+  unmeasured, and from +8.1 min the fleet was at the cap. The L4 was slow (0.155 Gmodmult/s);
+  the upgrade rule replaced it after one task, and the memo now holds its rate.
+- **One cost the run made visible.** From +2.5 to +7.5 min the fleet sat at 12 of 20 machines
+  with 4080-class offers listed. R36 keeps any one model to half the free slots while a machine
+  of the opening is still booting; the last one up was the warm-start GTX 1070 Ti, after 7 min.
+  That is the design, but it cost about 5 minutes of 8 machines.
+- **Limits.** n = 1; no baseline was run beside it; the market differed (the floor was a real
+  GTX 1070 Ti, not the ghost, and a 4080S sat in the price spread's range). The test the
+  priors were built for is a market like pair 3's, where the price spread misses the fast
+  class. That has not been run.
 
 ## 4. Cost accounting against Vast's bill
 
@@ -627,14 +677,30 @@ One line per bug, with its fix commit. The review rounds are in the build's ledg
   - the self-destruct reads Vast's answer;
   - a job that fails before its supervisor starts no longer reads as "teardown succeeded".
 
+**Task 15's review rounds** (built after the evaluation, merges `44f3888` and `145c465`):
+- **The opening could stop discovering models** (`6a43a0e`). With priors filling its named
+  slots, the price-spread pick could land on models the priors already named, so a new model was
+  never tried. The spread now prefers models no prior names, and falls back to all fitting
+  models when every one is named. In 20 simulated markets with misleading priors, spend and peak
+  stayed within budget; a lying prior can cost time (one market: 29,700 s against 15,780 s),
+  never money.
+- **The recency cap counted runs, not models** (`d2c283f`). "The newest 5 runs" meant
+  single-model fixed runs crowded out the others: seeding from the seven evaluation runs would
+  have dropped the only plain RTX 4080 measurements. It is now the newest 5 runs that measured
+  each model, within 30 days.
+- **Left as minors:** the prior $ per modmult formula is written three times; the memo's file
+  lock has no timeout (it runs after the run's result is final, so only the exit could hang);
+  the exploration tie-break is untested; and exploration tries every prior-named model, even one
+  with a poor prior, before an unnamed one.
+
 **Found, not fixed (pre-existing, outside the fleet path):** SkyPilot writes the account's full
 Vast API key to `~/.vast_api_key` on every box it rents, where the host's owner can read it. The
 fleet path never puts the account key on a box. The SkyPilot path needs a decision.
 
 ## 6. Total money
 
-**Answer: $22.84 recorded and about $18.35 billed, out of the $100 mandate (23 % and 18 %).**
-Of the billed figure, $17.17 was read from Vast's own charges. The other $1.18 is the lab's
+**Answer: $25.23 recorded and about $20.08 billed, out of the $100 mandate (25 % and 20 %).**
+Of the billed figure, $18.90 was read from Vast's own charges. The other $1.18 is the lab's
 estimates for two early steps that were never read from Vast.
 
 | step | cap | recorded (conservative) | billed | source |
@@ -650,7 +716,8 @@ estimates for two early steps that were never read from Vast.
 | supplementary informed-fixed run | $8 | $1.9065 | $1.486 | [its notes](eval-extra/informed-fixed-1/notes.md) |
 | pair 2 | $16 | $4.7174 | $4.056 | [pair 2 notes](eval/pair-2/notes.md) |
 | pair 3 | $16 | $5.7984 | $4.772 | [pair 3 notes](eval/pair-3/notes.md) |
-| **total** | | **$22.84** | **≈ $18.35** ($17.17 read from Vast) | |
+| Task 15 validation (priors run 1) | $8 | $2.3935 | $1.729 | [its notes](eval-extra/priors-1/notes.md) |
+| **total** | | **$25.23** | **≈ $20.08** ($18.90 read from Vast) | |
 
 - **The evaluation itself** (three pairs) cost $15.51 recorded and $13.05 billed, against the
   plan's $48. With the supplementary run, it cost $17.41 and $14.53.
@@ -663,15 +730,14 @@ estimates for two early steps that were never read from Vast.
     launches, not a Vast invoice.
   - **A cent of rounding.** The ledger says $22.85 because it rounded the running total up
     between pairs ($12.3279 to $12.33), and its billed running totals carry an earlier rounding
-    too. The items sum to $22.84 recorded and $18.35 billed.
-- **Not included:** Task 15's validation run (at most $8), still to come.
+    too. The items sum to $25.23 recorded and $20.08 billed.
 - No figure is inferred from the account balance; all are from our own rentals.
 
 ## 7. Conclusions, limits and what to do next
 
 **Conclusions.**
 1. **The feature works end to end on real Vast.** This held across 5 smoke runs, 6 evaluation
-   runs and 1 supplementary run:
+   runs and 2 supplementary runs:
    - every task was verified, with 0 wrong results;
    - no run exceeded its budget;
    - every machine was destroyed and the destroy confirmed;
@@ -684,7 +750,9 @@ estimates for two early steps that were never read from Vast.
    each other. The sign flipped between pairs, and between the lab's ledger and Vast's bill. At
    B = $8 the optimiser was cap-bound, so it was optimising time, not $ per unit.
 4. **The next gain is in model choice.** Pair 3 and the supplementary run point the same way: the
-   optimiser is only as good as the models its opening happens to sample.
+   optimiser is only as good as the models its opening happens to sample. Task 15's priors are
+   the first step: in their one run they put both fast models in the opening, but the market they
+   were built for (pair 3's, where price alone misses the fast class) has not been tested.
 
 **Limits.**
 - **n = 3.** The spread is wide: time ratio 6.7-22.5x, $ ratio 0.70-1.04. No significance is
@@ -708,13 +776,14 @@ estimates for two early steps that were never read from Vast.
   machine. That keeps the cap hard: the worst real tail was 366 s. But it puts the ledger
   1.3-1.4x above the bill for short-lived fleets (up to 2.1x in a smoke). So the lab under-uses
   budgets, and $ comparisons are skewed against fleets of many machines.
-- **The supplementary run** is n = 1 and chosen with hindsight.
+- **The supplementary runs** are n = 1 each: the informed fixed run was chosen with hindsight,
+  and the Task 15 run had no baseline beside it.
 
 **What to do next.**
-1. **Task 15 (being built now): cross-run measured-rate priors.** Rates measured in earlier runs
-   choose which models the opening and in-run exploration try first. Money projections keep
-   using in-run measurements only, and fixed mode is untouched. Its validation run will be
-   appended to this report as its own section.
+1. **Test Task 15's priors where they matter.** They are built and ran once (their own section
+   above). Still untested: a market like pair 3's, where the price spread misses the fast class;
+   in-run exploration with priors, which never ran because the fleet was at the cap; and a
+   baseline run beside them.
 2. **A cross-run memo of refused and ghost offers.** The per-run memo cannot help the baseline
    rule or a new run: the same ghost was refused 9 times across 8 runs.
 3. **Consider marking a refused offer's host, with an expiry.** In pair 2, two offers on one host
@@ -725,7 +794,7 @@ estimates for two early steps that were never read from Vast.
 5. **Rethink the warm start when the cap binds.** In each of pairs 1-2 it rented two Titan Xps
    that verified nothing, about $0.05 a run at Vast.
 6. **Let the opening reach dearer fast cards when the cap binds** (the 4090 point in section 3).
-   Task 15's priors may cover part of this.
+   Task 15's priors can name such a card only after some run has measured it.
 7. **A longer harness wait for thin-market baselines.** The harness's 8 h `lab wait` gave up
    (exit 5) in pairs 1 and 2, and each needed a re-run of the same command.
 8. **Open-ended work, the next design step.** The spec's v1 left out "as many tasks as the budget
