@@ -600,9 +600,11 @@ of that work, so the lab remembers it.
 - **Where.** `~/.lab/fleet/rates.jsonl`, or the file `LAB_FLEET_PRIORS_FILE` names.
   `LAB_FLEET_PRIORS=0` turns it off both ways: nothing is read or written.
 - **What is read.** At its start an optimise run reads the lines for its workload key from the
-  last 30 days, keeps the newest 5 runs, and takes each model's median over the runs that
-  measured it. The loop logs one line: the models with their rates (`Gmodmult/s` when the
-  cycles metric is modmults) and run counts, or `no priors for this workload`.
+  last 30 days and, for each model, takes the median over the newest 5 runs **that measured
+  that model**. The cap is per model, so a few fixed fleets, each measuring one model, never
+  push another model's measurements out. The loop logs one line: the models with their rates
+  (`Gmodmult/s` when the cycles metric is modmults) and run counts, or `no priors for this
+  workload`.
 - **What it influences.** Only *which models are tried first*. In the opening, after the
   cheapest model's baseline rent, up to `explore_models - 2` slots go to models with a prior,
   best prior `$/cycle` first (the model's best offer's price over its prior rate), each still

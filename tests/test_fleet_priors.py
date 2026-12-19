@@ -221,8 +221,8 @@ def test_age_filter(memo: Path) -> None:
 
 
 def test_only_the_newest_runs_count(memo: Path) -> None:
-    """Seven runs, oldest first, measured 1..7 (x 1e8): the newest five (3..7) count, so the
-    median is 5e8, the newest is the 7th run's end, and runs is 5."""
+    """Seven runs of one model, oldest first, measured 1..7 (x 1e8): that model's newest five
+    (3..7) count, so the median is 5e8, the newest is the 7th run's end, and runs is 5."""
     for i in range(7):
         _record(memo, f"20261217-1{i}0000-aaaaa{i}", T0 + timedelta(hours=i),
                 {"RTX 4080": (i + 1) * 1e8})
@@ -230,6 +230,51 @@ def test_only_the_newest_runs_count(memo: Path) -> None:
     assert p.runs == PRIOR_MAX_RUNS == 5
     assert p.cps == pytest.approx(5e8)
     assert p.newest == T0 + timedelta(hours=6)
+
+
+def test_the_recency_cap_is_per_model(memo: Path) -> None:
+    """Fix round 2: the newest PRIOR_MAX_RUNS runs are counted *per model*, among the runs that
+    measured it. Five newer fixed-fleet runs, each measuring one model, do not evict an older
+    optimise run's other models; the model they measured is read over its own newest five."""
+    _record(memo, "20261217-100000-aaaaa0", T0,
+            {"RTX 4080": 7e8, "RTX 3090": 4e8, "Titan Xp": 9e8})
+    for i in range(5):
+        _record(memo, f"20261217-1{i + 1}0000-bbbbb{i}", T0 + timedelta(hours=i + 1),
+                {"Titan Xp": (i + 1) * 1e8})
+    got = load_priors(_spec(), T0 + timedelta(days=1))
+    assert set(got) == {"rtx_4080", "rtx_3090", "titan_xp"}
+    for g, cps, runs, newest in (("rtx_4080", 7e8, 1, T0), ("rtx_3090", 4e8, 1, T0),
+                                 # the Titan Xp's own newest five: the fixed runs (1..5 x 1e8),
+                                 # not the old run's 9e8
+                                 ("titan_xp", 3e8, 5, T0 + timedelta(hours=5))):
+        assert (got[g].cps, got[g].runs, got[g].newest) == (
+            pytest.approx(cps, rel=1e-6), runs, newest), g
+    # the age filter still applies per line: 31 days on, nothing is left
+    assert load_priors(_spec(), T0 + timedelta(days=31)) == {}
+
+
+def test_the_evaluation_s_seven_runs_keep_the_rtx_4080(memo: Path) -> None:
+    """The shape that found it (rates illustrative): this evaluation's seven runs in end order
+    -- pair 1 optimised, the supplementary RTX 4080 run, pair 1 baseline (Titan Xp), pair 2
+    optimised, pair 2 baseline, pair 3 optimised, pair 3 baseline (Titan Xp each). A window of
+    the newest five runs dropped the only two runs that measured the plain RTX 4080."""
+    runs = [
+        ("20261217-100000-aaaaa1", {"RTX 4080": 0.70e9, "RTX 4080S": 0.71e9, "Titan Xp": 0.12e9}),
+        ("20261217-110000-aaaaa2", {"RTX 4080": 0.69e9}),
+        ("20261217-120000-aaaaa3", {"Titan Xp": 0.11e9}),
+        ("20261217-130000-aaaaa4", {"RTX 4080S": 0.72e9, "Titan Xp": 0.12e9}),
+        ("20261217-140000-aaaaa5", {"Titan Xp": 0.12e9}),
+        ("20261217-150000-aaaaa6", {"RTX PRO 4000": 0.46e9, "Titan Xp": 0.11e9}),
+        ("20261217-160000-aaaaa7", {"Titan Xp": 0.12e9}),
+    ]
+    for i, (run_id, rates) in enumerate(runs):
+        _record(memo, run_id, T0 + timedelta(hours=i), rates)
+    got = load_priors(_spec(), T0 + timedelta(days=1))
+    assert got["rtx_4080"].runs == 2 and got["rtx_4080"].newest == T0 + timedelta(hours=1)
+    assert got["rtx_4080"].cps == pytest.approx(0.695e9)
+    assert got["rtx_4080s"].runs == 2 and got["rtx_pro_4000"].runs == 1
+    assert got["titan_xp"].runs == PRIOR_MAX_RUNS  # measured in six runs: its newest five
+    assert got["titan_xp"].newest == T0 + timedelta(hours=6)
 
 
 def test_median_across_runs_over_the_runs_that_measured_the_model(memo: Path) -> None:

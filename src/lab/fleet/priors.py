@@ -61,7 +61,8 @@ PRIORS_SWITCH_ENV = "LAB_FLEET_PRIORS"
 DEFAULT_PATH = "~/.lab/fleet/rates.jsonl"
 #: Runs that ended longer ago than this are not read: the market's hosts and drivers move.
 PRIOR_MAX_AGE_DAYS = 30
-#: Of the runs young enough, only the newest this many are read.
+#: Per model, of the runs young enough that measured it, only the newest this many count (fix
+#: round 2: per run, a few fixed fleets -- one model each -- evicted every other model).
 PRIOR_MAX_RUNS = 5
 #: The line format's version; a line of any other is skipped.
 VERSION = 1
@@ -196,11 +197,13 @@ def _recorded(text: str, key: str, run_id: str) -> bool:
 
 
 def load_priors(spec: FleetSpec, now: datetime, path: Path | None = None) -> dict[str, Prior]:
-    """Per model (``gpu_key``), its prior on ``spec``'s workload: the lines for its workload key
-    whose ``ended_at`` is within :data:`PRIOR_MAX_AGE_DAYS` of ``now``, of the newest
-    :data:`PRIOR_MAX_RUNS` runs (a run whose line measured nothing usable is not one), and per
-    model the median of those runs' rates over the runs that measured it. A malformed line, or
-    one of another version, is skipped. ``{}`` on any error or when the memo is off: this never
+    """Per model (``gpu_key``), its prior on ``spec``'s workload: of the lines for its workload
+    key whose ``ended_at`` is within :data:`PRIOR_MAX_AGE_DAYS` of ``now``, the newest
+    :data:`PRIOR_MAX_RUNS` runs *that measured that model* (ties: the run id), and the median of
+    their rates for it; ``Prior.runs`` is how many that is and ``Prior.newest`` the newest of
+    their ends. The cap is per model, not per run: a run that measured one model (a fixed
+    fleet) never pushes another model's runs out of its window. A malformed line, or one of
+    another version, is skipped. ``{}`` on any error or when the memo is off: this never
     raises."""
     try:
         if not enabled():
@@ -219,17 +222,16 @@ def load_priors(spec: FleetSpec, now: datetime, path: Path | None = None) -> dic
                     continue
                 if run_id not in runs or ended > runs[run_id][0]:
                     runs[run_id] = (ended, models)
-        newest = sorted(runs.items(), key=lambda kv: (kv[1][0], kv[0]),
-                        reverse=True)[:PRIOR_MAX_RUNS]
-        seen: dict[str, list[tuple[float, datetime]]] = {}
-        for _run, (ended, models) in newest:
+        seen: dict[str, list[tuple[datetime, str, float]]] = {}
+        for run_id, (ended, models) in runs.items():
             for g, cps in models.items():
-                seen.setdefault(g, []).append((cps, ended))
-        return {
-            g: Prior(cps=float(statistics.median(c for c, _ in xs)), runs=len(xs),
-                     newest=max(e for _, e in xs))
-            for g, xs in sorted(seen.items())
-        }
+                seen.setdefault(g, []).append((ended, run_id, cps))
+        out: dict[str, Prior] = {}
+        for g, xs in sorted(seen.items()):
+            mine = sorted(xs, reverse=True)[:PRIOR_MAX_RUNS]  # this model's newest runs
+            out[g] = Prior(cps=float(statistics.median(c for _, _, c in mine)), runs=len(mine),
+                           newest=mine[0][0])
+        return out
     except Exception:  # noqa: BLE001 — advisory: absent/corrupt/unreadable mean "nothing known"
         return {}
 
