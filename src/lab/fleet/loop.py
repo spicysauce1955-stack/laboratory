@@ -161,6 +161,7 @@ from lab.fleet.model import (
     TaskState,
 )
 from lab.fleet.onstart import build_onstart, worker_args
+from lab.fleet.priors import Prior, load_priors, record_run
 from lab.fleet.vast import Offer, VastFleet, fleet_label, vast_gpu_name
 from lab.models import JobManifest, JobState
 from lab.placement import DeadHostMemo, machine_key
@@ -570,6 +571,9 @@ class FleetLoop:
         # R2 calls made at once (1: one after another); see _gather
         self.io_workers = max(1, io_workers)
         self._io_lock = threading.Lock()
+        # Task 15, optimise mode: this workload's per-model rates in earlier runs, read once
+        # at start (lab.fleet.priors); they choose only which models are tried first
+        self.priors: dict[str, Prior] = {}
         self.spec: FleetSpec
         self.dspec: FleetSpec
         self.state: FleetState
@@ -749,7 +753,31 @@ class FleetLoop:
             f"run {self.run_id}: {len(self.spec.tasks)} task(s), budget "
             f"${self.spec.budget_usd:.2f}, {self.spec.mode.value} mode, pid {self.pid}"
         )
+        if self.spec.mode is FleetMode.optimize:
+            self._load_priors(now)
         self._ticks()
+
+    def _load_priors(self, now: datetime) -> None:
+        """Task 15: read this workload's priors once, and log them in one line. Advisory: a
+        memo that cannot be read is no priors, never a reason not to run."""
+        try:
+            self.priors = dict(load_priors(self.spec, now))
+        except Exception as e:  # noqa: BLE001 — load_priors never raises; a stand-in might
+            self.priors = {}
+            _log(f"fleet priors: could not be read ({_err(e)}): no priors for this workload")
+            return
+        if not self.priors:
+            _log("fleet priors: no priors for this workload (no earlier run of it measured a "
+                 "model, or the memo is off)")
+            return
+        modmult = "modmult" in (self.spec.cycles_metric or "").lower()
+        parts = [
+            f"{g} " + (f"{p.cps / 1e9:.3g} Gmodmult/s" if modmult else f"{p.cps:.4g} cycles/s")
+            + f" ({p.runs} run{'' if p.runs == 1 else 's'})"
+            for g, p in sorted(self.priors.items(), key=lambda kv: (-kv[1].cps, kv[0]))
+        ]
+        _log("fleet priors (this workload's earlier runs, used only to choose which models to "
+             "try first): " + ", ".join(parts))
 
     def _sample_onstart(self, now: datetime) -> str:
         """The longest onstart this run can need: a 4-digit machine key and a deadline at the
@@ -882,7 +910,7 @@ class FleetLoop:
         elif readable:
             offers = list(self._offers) if self._offers is not None else None
         for action in decide(self.dspec, self.state, offers, now,
-                             in_task_rates=self._in_task_rates()):
+                             in_task_rates=self._in_task_rates(), priors=self.priors):
             self._apply(action, now)
         if self.state.stopped_reason is None:  # R38: retried on the next poll
             self._handoff_keys = {k for k in delivered if self._awaits_handoff(k)}
@@ -1276,7 +1304,7 @@ class FleetLoop:
             self._keep_verified()
             if self._local_stop is None and not store_failing:
                 actions = decide(self.dspec, self.state, self._handoff_offers(), now,
-                                 in_task_rates=self._in_task_rates())
+                                 in_task_rates=self._in_task_rates(), priors=self.priors)
                 if not any(isinstance(a, StopAll) for a in actions):
                     told: set[str] = set()
                     for action in actions:
@@ -2020,6 +2048,22 @@ class FleetLoop:
         self._keep_verified()
         self._record_end(stop, verdict, detail)
         self._clean_staging()
+        self._remember_rates()
+
+    def _remember_rates(self) -> None:
+        """Task 15, both modes: record this run's measured per-model rates for the next run of
+        its workload (lab.fleet.priors), once its state and manifest are final and written.
+        Advisory: whatever it does, the run's status, end reason, teardown and times are
+        already recorded and are not touched."""
+        why: list[str] = []
+        try:
+            ok = record_run(self.spec, self.state, self.now(), why=why)
+        except Exception as e:  # noqa: BLE001 — record_run never raises; a stand-in might
+            _log(f"fleet priors: this run's rates were not recorded ({_err(e)})")
+            return
+        reason = why[-1] if why else "no reason given"
+        _log(f"fleet priors: {reason}" if ok
+             else f"fleet priors: this run's rates were not recorded: {reason}")
 
     def _clean_staging(self) -> None:
         """Remove the run's staging, except verified outputs whose move into ``tasks/`` kept
