@@ -1,6 +1,6 @@
 # Pair 3: `--optimize` against the fixed cheapest-card fleet, B = $8
 
-Task 11, Part A, pair 3 (the last), run 2026-12-19/20. The protocol is
+Task 11, Part A, pair 3 (the last), run 2026-12-19 (09:45-15:44 UTC). The protocol is
 [`eval-protocol.md`](../../eval-protocol.md); the workload is its final one, verbatim:
 `seeds=0-94;work=137438953472;batch=65536;timeout=120m` (95 tasks of 2^37 modmults,
 1.306 x 10^13 in all).
