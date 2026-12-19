@@ -85,6 +85,17 @@ tick, with work pending and offers readable:
   models nearest to prices evenly spaced between; they are exploration, use at most
   ``(explore_models - 1) / (explore_models + 2)`` of the allowance (room for two more models),
   and commit no more than ``budget x (1 - reserve_frac)``.
+  **With priors** (Task 15, ``priors``: this workload's rates in earlier runs,
+  :mod:`lab.fleet.priors`), after the floor come up to :func:`prior_opening_slots`
+  (``explore_models - 2``; fewer when there are fewer slots than models) models that have a
+  prior, best prior $ per cycle first -- their best offer's ``dph_total / 3600 / prior.cps``;
+  ties to the cheaper offer, then the model -- each under the same share and limit (one that
+  does not fit is passed over, never forced). The spread's price rule fills the slots left,
+  anchored at the floor, so at least one pick still discovers a model no prior names. A prior
+  pick is exploration like any spread pick (``opening spread (prior)``, with ``prior_cps`` and
+  ``prior_runs``): unmeasured in this run, it is measured and from then on ranked by its own
+  rate. Pair 3 of the evaluation never tried an RTX 4080-class card, which pairs 1-2 had
+  measured as the best value, because the spread picks by price position.
 * **Warm start** (R34): besides the spread, the cheapest model is rented up to ``open_n =
   min(max_machines // 2, floor(0.25 x budget / its first slice))`` machines in all (the
   spread's floor counted), cheapest offer first: optimise never opens slower than the fixed
@@ -158,7 +169,15 @@ tick, with work pending and offers readable:
   a rate; the baseline's is not one), of a model no fleet machine runs, cheapest per hour
   first, only while the first slices of every exploration rental (the spread's included,
   ``MachineRecord.explore_usd``) stay within ``explore_frac x budget``, and only when the
-  projection with its whole slice still fits.
+  projection with its whole slice still fits. With priors (Task 15), models that have one go
+  first, best prior $ per cycle at the offer's price first, then the rest cheapest per hour;
+  the candidates and every limit are the same.
+* **What priors never touch** (Task 15): they choose only *which unmeasured models are tried
+  first*, above. They never reach the predictor, the projection, R30's rankings, the value
+  ceiling, the price guard's reference, releases, upgrades, holds, backups or the hand-out; a
+  model is ranked by its own in-run rate once measured, so a stale prior costs at most one
+  exploration slot. With ``priors`` None or empty, or naming no model on offer, every action is
+  what it was without them; fixed mode ignores them.
 * **Release worst value**: when the projected total exceeds the budget, machines are dropped
   from the plan worst forward $ per cycle first, for as long as each drop lowers the projection
   and until it fits; never the last ready machine with a rate (a booting one works only once it
@@ -278,6 +297,7 @@ from lab.fleet.predict import (
     p_dead,
     project,
 )
+from lab.fleet.priors import Prior
 from lab.fleet.vast import Offer
 
 # A rental shorter than this (after the billing tail) buys mostly boot: ~40 s warm, ~300 s cold.
@@ -1510,6 +1530,45 @@ def _spread_picks(
     return [fit[j] for j in sorted(chosen)]
 
 
+def prior_opening_slots(spec: FleetSpec) -> int:
+    """``PRIOR_OPENING_SLOTS`` (Task 15): of the opening spread's ``explore_models`` models, at
+    most this many are chosen by a prior -- all but the floor and one price-spread pick, which
+    discovers a model the priors do not name."""
+    return max(0, spec.explore_models - 2)
+
+
+def _usable_priors(priors: Mapping[str, Prior] | None) -> dict[str, Prior]:
+    """``priors`` by ``gpu_key``, those with a positive finite rate only (Task 15)."""
+    return {
+        gpu_key(g): p for g, p in sorted((priors or {}).items())
+        if isinstance(p.cps, (int, float)) and math.isfinite(p.cps) and p.cps > 0
+    }
+
+
+def _prior_order(
+    fit: Sequence[tuple[str, Offer, float]], priors: Mapping[str, Prior]
+) -> list[tuple[str, Offer, Prior, float]]:
+    """The models of ``fit`` (models with their best offer) that have a prior, with its $ per
+    cycle at that offer's price (``dph_total / 3600 / prior.cps``), best first. Ties: the
+    cheaper ``dph_total``, then the model."""
+    out = [(g, o, p, o.dph_total / 3600.0 / p.cps)
+           for g, o, _s in fit if (p := priors.get(g)) is not None]
+    return sorted(out, key=lambda x: (x[3], x[1].dph_total, x[0]))
+
+
+def _explore_order(eligible: Sequence[Offer], priors: Mapping[str, Prior]) -> list[Offer]:
+    """In-run exploration's order (Task 15): offers of models with a prior first, by their prior
+    $ per cycle at the offer's price (ties: the cheaper, then the model), then the rest as
+    ``eligible`` has them, cheapest per hour first."""
+    def key(o: Offer) -> tuple[int, float, float, str]:
+        p = priors.get(gpu_key(o.gpu_name))
+        if p is None:
+            return (1, 0.0, 0.0, "")
+        return (0, o.dph_total / 3600.0 / p.cps, o.dph_total, gpu_key(o.gpu_name))
+
+    return sorted(eligible, key=key)  # stable: offers of one key keep eligible's order
+
+
 def _optimize_rentals(
     spec: FleetSpec,
     state: FleetState,
@@ -1522,6 +1581,7 @@ def _optimize_rentals(
     uncommitted: float,
     pending: int,
     now: datetime,
+    priors: Mapping[str, Prior],
 ) -> tuple[list[Rent], str, list[Skip]]:
     """Optimise mode's rents this tick (see the module docstring) and the regime they were
     ranked in: the opening spread, else rents ranked by the binding constraint, then at most
@@ -1529,7 +1589,8 @@ def _optimize_rentals(
     projection says. Slices come from ``uncommitted`` (R10). Cap-bound, only candidates within
     the value ceiling are ranked (Task 14); a ``Skip`` names those it kept out that the
     ranking would have rented, and another the offers the per-model price guard kept out of
-    the eligible ones (pre-review fix), on every path."""
+    the eligible ones (pre-review fix), on every path. ``priors`` (Task 15, by ``gpu_key``)
+    choose only which unmeasured models the opening spread and exploration try first."""
     regime = _headroom_regime(spec, plan)
     skip: Skip | None = None
     if count <= 0:
@@ -1587,20 +1648,53 @@ def _optimize_rentals(
             (g, o, s) for g, o in models[1:]
             if (s := fits(o)) is not None and s <= share + 1e-12
         ]
-        picks = _spread_picks(fit, min(spec.explore_models, count))
-        lo = picks[0][1].dph_total if picks else 0.0
-        hi = picks[-1][1].dph_total if picks else 0.0
-        for i, (g, o, _s) in enumerate(picks, start=1):
+        k = min(spec.explore_models, count)
+        if fit and k >= 1:
+            o = fit[0][1]  # the floor: the first of the spread's picks, always
             s = fits(o)
-            if o.machine_id in hosts or s is None:
-                continue
-            if i == 1 and g == models[0][0]:
+            if s is not None:
                 take(o, s, (
                     f"baseline: offer {o.offer_id} (host {o.machine_id}), the best-priced "
                     f"{o.gpu_name} at ${o.dph_total:.3f}/h, the cheapest model per hour -- what "
                     "a fixed fleet would rent, so a normal rent outside the allowance for trying "
                     "new models"
                 ), False, pred.predict(o), None, None, None)
+        # Task 15: next, the models this workload's earlier runs measured as the best value --
+        # every slot but the floor's and one, so the price spread still discovers a model no
+        # prior names. Exploration like the spread's picks, under the same share and limit;
+        # one that does not fit is passed over, never forced.
+        slots = min(prior_opening_slots(spec), max(0, k - 2))
+        by_prior: set[str] = set()
+        for g, o, pr, upc in _prior_order(fit[1:], priors):
+            if len(by_prior) >= slots:
+                break
+            s = fits(o)
+            if o.machine_id in hosts or s is None:
+                continue
+            if s > share + 1e-12 or committed + s > limit + 1e-12:
+                continue
+            by_prior.add(g)
+            take(o, s, (
+                f"opening spread (prior): offer {o.offer_id} (host {o.machine_id}), the "
+                f"best-priced {o.gpu_name} at ${o.dph_total:.3f}/h, prior pick {len(by_prior)} "
+                f"of at most {slots}: this workload's earlier runs measured {pr.cps:.4g} "
+                f"cycles/s on it (median of {pr.runs} run(s)), ${upc * 1e9:.4g} per 1e9 cycles "
+                f"at this price, the best prior value of the models whose first slice fits the "
+                f"${share:.4f} share ({spec.explore_frac:.0%} of the budget over "
+                f"{spec.explore_models}+{SPREAD_ROOM_MODELS}); unmeasured in this run, so this "
+                "measures it"
+            ), True, pred.predict(o), None, None, None,
+                spread_share_usd=share, spread_cap_usd=share * spec.explore_models,
+                prior_cps=pr.cps, prior_runs=float(pr.runs))
+        # The rest by price position (R31), anchored at the floor as before.
+        picks = _spread_picks([f for f in fit if f[0] not in by_prior], k - len(by_prior))
+        lo = picks[0][1].dph_total if picks else 0.0
+        hi = picks[-1][1].dph_total if picks else 0.0
+        for i, (g, o, _s) in enumerate(picks, start=1):
+            if i == 1:
+                continue  # the floor, rented above
+            s = fits(o)
+            if o.machine_id in hosts or s is None:
                 continue
             if s > share + 1e-12 or committed + s > limit + 1e-12:
                 continue
@@ -1702,7 +1796,9 @@ def _optimize_rentals(
         exploring = any(m.explore_usd > 0 and pred.model(m.gpu_name) is None for m in fleet)
         in_fleet = {gpu_key(m.gpu_name) for m in fleet}
         if not exploring and len(rents) < count and not _near_end(plan, proj):
-            for o in eligible:
+            # Task 15: models with a prior first, best prior value first; then the rest,
+            # cheapest per hour first, as before
+            for o in _explore_order(eligible, priors):
                 if pred.model(o.gpu_name) is not None or o.machine_id in hosts:
                     continue
                 if gpu_key(o.gpu_name) in in_fleet:
@@ -1715,12 +1811,25 @@ def _optimize_rentals(
                       else committed + s <= limit + 1e-12)
                 if not ok:
                     continue
-                take(o, s, (
-                    f"exploration of unmeasured model {o.gpu_name}: offer {o.offer_id} (host "
-                    f"{o.machine_id}) at ${o.dph_total:.3f}/h, the cheapest unmeasured per hour; "
-                    f"exploration slices ${tally + s:.4f} of the ${cap:.4f} allowance "
-                    f"({spec.explore_frac:.0%} of the budget)"
-                ), True, pred.predict(o), proj, trial, None)
+                allowance = (f"exploration slices ${tally + s:.4f} of the ${cap:.4f} allowance "
+                             f"({spec.explore_frac:.0%} of the budget)")
+                known = priors.get(gpu_key(o.gpu_name))
+                if known is None:
+                    take(o, s, (
+                        f"exploration of unmeasured model {o.gpu_name}: offer {o.offer_id} "
+                        f"(host {o.machine_id}) at ${o.dph_total:.3f}/h, the cheapest unmeasured "
+                        f"per hour; {allowance}"
+                    ), True, pred.predict(o), proj, trial, None)
+                else:
+                    take(o, s, (
+                        f"exploration of unmeasured model {o.gpu_name} (prior): offer "
+                        f"{o.offer_id} (host {o.machine_id}) at ${o.dph_total:.3f}/h, the best "
+                        f"prior value of the unmeasured models that fit: this workload's earlier "
+                        f"runs measured {known.cps:.4g} cycles/s on it (median of {known.runs} "
+                        f"run(s)), ${o.dph_total / 3600.0 / known.cps * 1e9:.4g} per 1e9 cycles at "
+                        f"this price; {allowance}"
+                    ), True, pred.predict(o), proj, trial, None,
+                        prior_cps=known.cps, prior_runs=float(known.runs))
                 break  # one at a time
 
     if not rents and not fleet and pending:
@@ -2178,6 +2287,7 @@ def decide(
     now: datetime,
     *,
     in_task_rates: Mapping[str, float] | None = None,
+    priors: Mapping[str, Prior] | None = None,
 ) -> list[Action]:
     """This tick's actions, in a fixed order: StopAll, destroys, releases, extends, assigns, rents,
     and optimise mode's ``Skip`` lines, if any: the per-model price guard's, then the value
@@ -2186,13 +2296,19 @@ def decide(
     by offer price, then id. In optimise mode assigns come in hand-out order -- machines with
     no rate first, then the pending tasks in spec order (a task no untried machine lives to
     end after the rest), then backups -- and rents in the order their paths chose them: the
-    opening spread and warm start, the rents ranked by the binding constraint, exploration,
-    the empty-fleet rent. ``offers=None`` means Vast is unreadable: nothing is rented, but
-    nothing that ends a machine is held back.
+    opening spread (its floor, any prior picks, its price picks) and warm start, the rents
+    ranked by the binding constraint, exploration, the empty-fleet rent. ``offers=None`` means
+    Vast is unreadable: nothing is rented, but nothing that ends a machine is held back.
 
     ``in_task_rates`` (optimise mode only): machine key -> the in-task rate its latest status
     carried (``MachineStatus.rate_cps``), the provisional rate before its first verified task;
-    anything that is not a positive finite number is ignored."""
+    anything that is not a positive finite number is ignored.
+
+    ``priors`` (optimise mode only, Task 15): model (``gpu_key``) -> its rate on this workload in
+    earlier runs (:func:`lab.fleet.priors.load_priors`). They choose only which unmeasured
+    models the opening spread and in-run exploration try first; nothing else reads them.
+    ``None`` or empty -- or naming no model on offer -- decides exactly as without them, and
+    fixed mode ignores them."""
     tail = spec.billing_tail_s
     budget = spec.budget_usd
     lead = _lead_s(spec)  # destroy this far ahead of a deadline, so the box is gone by it
@@ -2484,6 +2600,7 @@ def decide(
                 spec, state, offers, pred=pred, plan=plan, fleet=fleet,
                 count=min(len(queue) - len(booting), spec.max_machines - len(live)),
                 uncommitted=budget - committed, pending=len(queue), now=now,
+                priors=_usable_priors(priors),
             )
             skips += rent_skips
         else:

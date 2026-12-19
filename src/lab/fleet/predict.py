@@ -18,6 +18,9 @@ the provisional ones only while none is measured. An offer's predicted $ per cyc
 hourly price over that rate. A model no machine of this run has measured predicts nothing
 (``unmeasured``): Vast's DLPerf and the modmult kernel race measure other work, so they are not
 used as priors -- the run explores instead (``lab.fleet.decide``'s opening spread and allowance).
+This workload's own earlier runs (:mod:`lab.fleet.priors`) are a measurement of the same work,
+but they too stay out of every prediction here: ``lab.fleet.decide`` uses them only to choose
+which unmeasured models to try first.
 
 **The projection** (:func:`project`) of finishing the remaining ``W`` cycles with machines at
 prices ``p_i`` ($/s) and rates ``r_i``: each does its share ``W r_i / R`` (``R = sum r_i``) at
