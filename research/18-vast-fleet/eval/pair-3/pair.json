@@ -1,0 +1,331 @@
+{
+  "baseline": {
+    "command": [
+      "uv",
+      "run",
+      "lab",
+      "sweep",
+      "--embarrassingly-parallel",
+      "--budget",
+      "8",
+      "--accelerators",
+      "Titan_Xp",
+      "--machines",
+      "20",
+      "--max-machines",
+      "20",
+      "--seeds",
+      "0-94",
+      "--grid",
+      "work=137438953472",
+      "--grid",
+      "batch=65536",
+      "--work-key",
+      "work",
+      "--cycles-metric",
+      "modmults",
+      "--uv-project",
+      "experiments/modmult",
+      "--command",
+      "python experiments/modmult/modmult.py",
+      "--verifier",
+      "experiments/modmult/verify.py:check",
+      "--timeout",
+      "120m",
+      "--yes"
+    ],
+    "rule_take": 1,
+    "run_id": "20261219-103300-804bc6",
+    "snapshot": {
+      "copied": 384,
+      "from": "/home/user/.superset/projects/laboratory/.worktrees/vast-fleet/runs/20261219-103300-804bc6",
+      "missing": [],
+      "skipped_files": 190
+    },
+    "spent_source": "max of fleet_state, manifest.fleet.committed_usd, manifest.fleet.spent_usd = manifest.fleet.spent_usd",
+    "spent_usd": 2.3905675135203706,
+    "submitted_at": "2026-12-19T10:33:09.473032+00:00",
+    "sweep_exit": 0,
+    "wait_exit": 0,
+    "wait_summary": {
+      "all_terminal": true,
+      "jobs": [
+        {
+          "end_reason": null,
+          "job_id": "20261219-103300-804bc6",
+          "status": null,
+          "teardown_status": "succeeded"
+        }
+      ],
+      "teardown_leaks": [],
+      "teardown_unknown": []
+    },
+    "waited_at": "2026-12-19T15:44:10.676591+00:00"
+  },
+  "baseline_rule": {
+    "budget_usd": 8.0,
+    "cap": 20,
+    "capped": true,
+    "cheapest_by_model": [
+      {
+        "dph_min": 0.0456,
+        "gpu_name": "Titan Xp",
+        "offers": 4
+      },
+      {
+        "dph_min": 0.0483,
+        "gpu_name": "GTX 1070 Ti",
+        "offers": 2
+      },
+      {
+        "dph_min": 0.0483,
+        "gpu_name": "GTX 1080",
+        "offers": 7
+      },
+      {
+        "dph_min": 0.055,
+        "gpu_name": "GTX 1070",
+        "offers": 6
+      },
+      {
+        "dph_min": 0.0551,
+        "gpu_name": "GTX 1650",
+        "offers": 1
+      },
+      {
+        "dph_min": 0.0617,
+        "gpu_name": "GTX 1660 S",
+        "offers": 5
+      },
+      {
+        "dph_min": 0.0644,
+        "gpu_name": "RTX 3060",
+        "offers": 24
+      },
+      {
+        "dph_min": 0.0672,
+        "gpu_name": "RTX 2060S",
+        "offers": 5
+      },
+      {
+        "dph_min": 0.0683,
+        "gpu_name": "GTX 1080 Ti",
+        "offers": 8
+      },
+      {
+        "dph_min": 0.0683,
+        "gpu_name": "RTX 2060",
+        "offers": 7
+      },
+      {
+        "dph_min": 0.0683,
+        "gpu_name": "RTX 2070",
+        "offers": 2
+      },
+      {
+        "dph_min": 0.0683,
+        "gpu_name": "RTX 2070S",
+        "offers": 7
+      }
+    ],
+    "disk_gb": 30,
+    "dph_cheapest": 0.04555555555555556,
+    "gpu_name": "Titan Xp",
+    "machines": 20,
+    "machines_raw": 228,
+    "min_cuda": 12.8,
+    "offer_filters": "VastFleet.search: num_gpus=1, reliability>=0.95, rentable, disk>=30 GB, inet_down<=0.02 $/GB, cuda>=12.8",
+    "offers_considered": 300,
+    "offers_of_model": 4,
+    "opt_complete": true,
+    "opt_tasks_total": 95,
+    "opt_tasks_verified": 95,
+    "searched_at": "2026-12-19T10:33:00.420246+00:00",
+    "t_last_verified_s": 2762.937707,
+    "t_opt_hours": 0.7674826963888889,
+    "t_opt_s": 2762.937707,
+    "t_opt_source": "time to the last verified task",
+    "take": 1,
+    "wall_s": 2817.579736,
+    "wall_source": "manifest started_at -> ended_at",
+    "why": "first take"
+  },
+  "baseline_rule_history": [
+    {
+      "budget_usd": 8.0,
+      "cap": 20,
+      "capped": true,
+      "cheapest_by_model": [
+        {
+          "dph_min": 0.0456,
+          "gpu_name": "Titan Xp",
+          "offers": 4
+        },
+        {
+          "dph_min": 0.0483,
+          "gpu_name": "GTX 1070 Ti",
+          "offers": 2
+        },
+        {
+          "dph_min": 0.0483,
+          "gpu_name": "GTX 1080",
+          "offers": 7
+        },
+        {
+          "dph_min": 0.055,
+          "gpu_name": "GTX 1070",
+          "offers": 6
+        },
+        {
+          "dph_min": 0.0551,
+          "gpu_name": "GTX 1650",
+          "offers": 1
+        },
+        {
+          "dph_min": 0.0617,
+          "gpu_name": "GTX 1660 S",
+          "offers": 5
+        },
+        {
+          "dph_min": 0.0644,
+          "gpu_name": "RTX 3060",
+          "offers": 24
+        },
+        {
+          "dph_min": 0.0672,
+          "gpu_name": "RTX 2060S",
+          "offers": 5
+        },
+        {
+          "dph_min": 0.0683,
+          "gpu_name": "GTX 1080 Ti",
+          "offers": 8
+        },
+        {
+          "dph_min": 0.0683,
+          "gpu_name": "RTX 2060",
+          "offers": 7
+        },
+        {
+          "dph_min": 0.0683,
+          "gpu_name": "RTX 2070",
+          "offers": 2
+        },
+        {
+          "dph_min": 0.0683,
+          "gpu_name": "RTX 2070S",
+          "offers": 7
+        }
+      ],
+      "disk_gb": 30,
+      "dph_cheapest": 0.04555555555555556,
+      "gpu_name": "Titan Xp",
+      "machines": 20,
+      "machines_raw": 228,
+      "min_cuda": 12.8,
+      "offer_filters": "VastFleet.search: num_gpus=1, reliability>=0.95, rentable, disk>=30 GB, inet_down<=0.02 $/GB, cuda>=12.8",
+      "offers_considered": 300,
+      "offers_of_model": 4,
+      "opt_complete": true,
+      "opt_tasks_total": 95,
+      "opt_tasks_verified": 95,
+      "searched_at": "2026-12-19T10:33:00.420246+00:00",
+      "t_last_verified_s": 2762.937707,
+      "t_opt_hours": 0.7674826963888889,
+      "t_opt_s": 2762.937707,
+      "t_opt_source": "time to the last verified task",
+      "take": 1,
+      "wall_s": 2817.579736,
+      "wall_source": "manifest started_at -> ended_at",
+      "why": "first take"
+    }
+  ],
+  "budget_usd": 8.0,
+  "events": [
+    {
+      "at": "2026-12-19T15:44:25.126049+00:00",
+      "status": "complete"
+    }
+  ],
+  "max_machines": 20,
+  "money_cap_usd": 100.0,
+  "optimised": {
+    "command": [
+      "uv",
+      "run",
+      "lab",
+      "sweep",
+      "--embarrassingly-parallel",
+      "--optimize",
+      "--budget",
+      "8",
+      "--max-machines",
+      "20",
+      "--seeds",
+      "0-94",
+      "--grid",
+      "work=137438953472",
+      "--grid",
+      "batch=65536",
+      "--work-key",
+      "work",
+      "--cycles-metric",
+      "modmults",
+      "--uv-project",
+      "experiments/modmult",
+      "--command",
+      "python experiments/modmult/modmult.py",
+      "--verifier",
+      "experiments/modmult/verify.py:check",
+      "--timeout",
+      "120m",
+      "--yes"
+    ],
+    "run_id": "20261219-094536-6648cb",
+    "snapshot": {
+      "copied": 384,
+      "from": "/home/user/.superset/projects/laboratory/.worktrees/vast-fleet/runs/20261219-094536-6648cb",
+      "missing": [],
+      "skipped_files": 190
+    },
+    "spent_source": "max of fleet_state, manifest.fleet.committed_usd, manifest.fleet.spent_usd = manifest.fleet.spent_usd",
+    "spent_usd": 3.407811855508059,
+    "submitted_at": "2026-12-19T09:45:44.767777+00:00",
+    "sweep_exit": 0,
+    "wait_exit": 0,
+    "wait_summary": {
+      "all_terminal": true,
+      "jobs": [
+        {
+          "end_reason": null,
+          "job_id": "20261219-094536-6648cb",
+          "status": null,
+          "teardown_status": "succeeded"
+        }
+      ],
+      "teardown_leaks": [],
+      "teardown_unknown": []
+    },
+    "waited_at": "2026-12-19T10:32:45.139118+00:00"
+  },
+  "pair": "pair-3",
+  "spent_so_far_usd": 17.05,
+  "status": "complete",
+  "survivor_check": {
+    "at": "2026-12-19T15:44:25.125556+00:00",
+    "checks": 6,
+    "errors": {},
+    "ok": true,
+    "runs": [
+      "20261218-093056-67a054",
+      "20261218-100457-23c636",
+      "20261218-231551-0cebbf",
+      "20261218-234850-a65748",
+      "20261219-094536-6648cb",
+      "20261219-103300-804bc6"
+    ],
+    "survivors": {}
+  },
+  "total_spent_usd": 5.79837936902843,
+  "workload": "seeds=0-94;work=137438953472;batch=65536;timeout=120m"
+}
