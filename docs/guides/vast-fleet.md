@@ -343,7 +343,8 @@ failed search therefore rents nothing, and the one after it can.
    - The rest are the models nearest to prices evenly spaced between those two.
    - **With priors** for this workload, up to `explore_models - 2` of those slots go first to
      the models earlier runs measured as the best value (see
-     [Priors from earlier runs](#priors-from-earlier-runs)); the price rule fills the rest.
+     [Priors from earlier runs](#priors-from-earlier-runs)); the price rule fills the rest
+     from the models no prior names.
 
    The members other than the cheapest are exploration. They use at most
    `(explore_models - 1) / (explore_models + 2)` of the exploration allowance, which leaves
@@ -589,12 +590,13 @@ $0.170/h 2.5 min after the run, and pairs 1-2 had measured the RTX 4080 and 4080
 0.71 Gmodmult/s on the same workload. An earlier run of the same workload is a real measurement
 of that work, so the lab remembers it.
 
-- **What is remembered.** When a run ends (either mode, any end status), the loop appends one
-  line to a user-global memo: per GPU model, the median *measured* cycles/s of the run's
-  machines (verified tasks only; in-task rates read high and are never kept) and how many
-  machines that is. Lines are keyed by a **workload key**, a hash of the spec's `project`,
-  `command`, `uv_project`, `cycles_metric` and `image`; tasks, seeds, budget and mode are not
-  in it. A run is recorded once. No prices, hosts or secrets are stored.
+- **What is remembered.** When a run ends through its loop (either mode, any end status), the
+  loop appends one line to a user-global memo. A run whose loop died, so the backend finalised
+  it, is not recorded; the backfill below can add it. Per GPU model, the line holds the median
+  *measured* cycles/s of the run's machines (verified tasks only; in-task rates read high and
+  are never kept) and how many machines that is. Lines are keyed by a **workload key**, a hash
+  of the spec's `project`, `command`, `uv_project`, `cycles_metric` and `image`; tasks, seeds,
+  budget and mode are not in it. A run is recorded once. No prices, hosts or secrets are stored.
 - **Where.** `~/.lab/fleet/rates.jsonl`, or the file `LAB_FLEET_PRIORS_FILE` names.
   `LAB_FLEET_PRIORS=0` turns it off both ways: nothing is read or written.
 - **What is read.** At its start an optimise run reads the lines for its workload key from the
@@ -605,9 +607,12 @@ of that work, so the lab remembers it.
   cheapest model's baseline rent, up to `explore_models - 2` slots go to models with a prior,
   best prior `$/cycle` first (the model's best offer's price over its prior rate), each still
   under the spread's share and limit (one that does not fit is skipped). At least one slot is
-  left to the price spread, so a model no prior names is still discovered. In-run exploration
-  takes models with a prior first, by the same value, then the rest cheapest per hour. Their
-  reasons say `(prior)` and give the prior's rate and run count.
+  left to the price spread, which picks by price position among the models **no prior names**,
+  so one of them is tried whenever one fits the share; a model with a prior that did not get a
+  prior slot is not tried in its place. Only when every model that fits has a prior does the
+  spread fall back to the models not yet picked. In-run exploration takes models with a prior
+  first, by the same value, then the rest cheapest per hour. Their reasons say `(prior)` and
+  give the prior's rate and run count.
 - **What it does not influence.** Everything else. A model chosen by a prior is still
   unmeasured in this run: it is rented as exploration, inside the allowance, and ranked by its
   own measured rate from then on. Money, projections, the regime rankings, the value ceiling,

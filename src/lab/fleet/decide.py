@@ -91,7 +91,9 @@ tick, with work pending and offers readable:
   prior, best prior $ per cycle first -- their best offer's ``dph_total / 3600 / prior.cps``;
   ties to the cheaper offer, then the model -- each under the same share and limit (one that
   does not fit is passed over, never forced). The spread's price rule fills the slots left,
-  anchored at the floor, so at least one pick still discovers a model no prior names. A prior
+  anchored at the floor, over the models no prior names, so at least one slot goes to a model
+  no prior names whenever one fits the share; only when every model that fits has a prior does
+  it fall back to the models not yet picked. A prior
   pick is exploration like any spread pick (``opening spread (prior)``, with ``prior_cps`` and
   ``prior_runs``): unmeasured in this run, it is measured and from then on ranked by its own
   rate. Pair 3 of the evaluation never tried an RTX 4080-class card, which pairs 1-2 had
@@ -1533,7 +1535,7 @@ def _spread_picks(
 def prior_opening_slots(spec: FleetSpec) -> int:
     """``PRIOR_OPENING_SLOTS`` (Task 15): of the opening spread's ``explore_models`` models, at
     most this many are chosen by a prior -- all but the floor and one price-spread pick, which
-    discovers a model the priors do not name."""
+    goes to a model no prior names whenever one fits the share."""
     return max(0, spec.explore_models - 2)
 
 
@@ -1660,9 +1662,9 @@ def _optimize_rentals(
                     "new models"
                 ), False, pred.predict(o), None, None, None)
         # Task 15: next, the models this workload's earlier runs measured as the best value --
-        # every slot but the floor's and one, so the price spread still discovers a model no
-        # prior names. Exploration like the spread's picks, under the same share and limit;
-        # one that does not fit is passed over, never forced.
+        # every slot but the floor's and one, left to the price spread below. Exploration like
+        # the spread's picks, under the same share and limit; one that does not fit is passed
+        # over, never forced.
         slots = min(prior_opening_slots(spec), max(0, k - 2))
         by_prior: set[str] = set()
         for g, o, pr, upc in _prior_order(fit[1:], priors):
@@ -1686,8 +1688,13 @@ def _optimize_rentals(
             ), True, pred.predict(o), None, None, None,
                 spread_share_usd=share, spread_cap_usd=share * spec.explore_models,
                 prior_cps=pr.cps, prior_runs=float(pr.runs))
-        # The rest by price position (R31), anchored at the floor as before.
-        picks = _spread_picks([f for f in fit if f[0] not in by_prior], k - len(by_prior))
+        # The rest by price position (R31), anchored at the floor, over the models no prior
+        # names, so the spread discovers one (fix round 1: a prior-named model -- stale, or
+        # passed over for a slot -- is not a discovery); only when every model that fits has a
+        # prior, over the models not picked yet. With no usable prior this is ``fit`` itself.
+        rest = [f for f in fit[1:] if f[0] not in by_prior]
+        unnamed = [f for f in rest if f[0] not in priors]
+        picks = _spread_picks(fit[:1] + (unnamed or rest), k - len(by_prior))
         lo = picks[0][1].dph_total if picks else 0.0
         hi = picks[-1][1].dph_total if picks else 0.0
         for i, (g, o, _s) in enumerate(picks, start=1):
