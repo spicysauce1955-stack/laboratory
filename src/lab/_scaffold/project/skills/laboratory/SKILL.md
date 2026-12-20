@@ -890,8 +890,8 @@ uv run lab wait <run_id>            # then: lab fetch <run_id>  -> runs/<run_id>
   **Salad is not live-verified yet** (restart policy and billing tail are provisional) and is
   used only while the **fleet watcher** (`deploy/fleet-watcher/deploy.sh`, always-on DO droplet)
   has a fresh heartbeat covering this bucket. The watcher ends the machines of a run whose loop
-  has been silent >15 min, so a sleeping laptop no longer strands them. Advise a small prepaid
-  Salad balance as the money cap. Upgrade the laptop and the watcher together.
+  has been silent >15 min, so a sleeping laptop no longer strands them. A small prepaid
+  Salad balance is a hint, not a proven hard cap (Salad's $0 stop is unverified). Upgrade the laptop and the watcher together.
 
 ## 8. Reproducibility & manifests
 

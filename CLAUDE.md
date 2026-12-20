@@ -291,7 +291,7 @@ agent-usable **MCP** interface + a CLI, live observability, and cost-bounded aut
   **SaladCloud is NOT live-verified** (spike deferred, no credit): its restart policy (`never`)
   and billing tail (900 s + 960 s) are provisional. Salad has no on-box self-delete and no lease,
   so a run uses it only while a fresh (<300 s) watcher heartbeat covers this bucket and the run's
-  org/project; advise a small prepaid Salad balance as the money cap. **The watcher**
+  org/project; a small prepaid Salad balance is advised as a money hint, not a proven hard cap (its $0 stop is unverified). **The watcher**
   (`deploy/fleet-watcher/deploy.sh`, ~$6/month DO droplet) runs `lab fleet watch --once
   --providers vast,runpod,salad` every 60 s, heartbeat `fleet/_watcher/heartbeat.json`; it ends
   the billing machines of a run whose loop has been silent >15 min, never one created in the last

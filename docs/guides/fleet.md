@@ -60,7 +60,7 @@ the loop refuses to run if the environment later names a different org or projec
 | Provider | Key |
 |----------|-----|
 | Vast | As before: `~/.config/vastai/vast_api_key` (or `VAST_API_KEY`). |
-| RunPod | `RUNPOD_API_KEY`, or `RUNPOD_API_KEY_FILE` (a path). The key needs pods read/write, catalog read, and billing read (for the balance check); `lab doctor` reports exactly which scope is missing. |
+| RunPod | `RUNPOD_API_KEY`, or `RUNPOD_API_KEY_FILE` (a path). The key needs pods read/write, catalog read and billing read; `lab doctor` probes the scopes and reports exactly which is missing (billing read is only a scope probe: there is no RunPod balance check). |
 | Salad | `SALAD_API_KEY` or `SALAD_API_KEY_FILE`, plus `SALAD_ORG` and `SALAD_PROJECT`. |
 
 A key file that is readable by group or others is a `lab doctor` warning (`chmod 600`). Key
@@ -72,7 +72,7 @@ Pods are created through RunPod's v2 API with a **lease**: each pod carries a `s
 renews every tick, so a laptop that goes silent lets the lease run out and the pod stops by
 itself. When its worker ends, a pod also **deletes itself through the API**. A create that gets
 **403 from two distinct pools** stops RunPod for that run (the key most likely lacks pods write);
-the other providers carry on. RunPod's balance is checked through the billing scope.
+the other providers carry on. There is **no pre-launch RunPod balance check**: an empty balance shows up only as a create refusal (402), which stops RunPod for the run.
 
 ### SaladCloud (provisional: not live-verified)
 
@@ -87,9 +87,7 @@ is **gated on the watcher**: a run uses Salad only while a fresh (under 300 s) w
 heartbeat covers this bucket **and** the run's org/project. Without one the loop does not use
 Salad at all. The watcher is its only backstop when the laptop sleeps.
 
-**Cap the money at Salad with a small prepaid balance.** Fund the org with about what the
-budget allows and leave auto-recharge off: at $0 Salad shuts the usage down, which needs no
-call from us.
+**A small prepaid balance may help cap the money at Salad, but treat it as a hint, not a proven hard cap.** Fund the org with about what the budget allows and leave auto-recharge off. Salad's documentation says usage is shut down "as soon as possible" at $0 balance; that is inferred from the docs, not verified live (Salad is provisional, see above), and "as soon as possible" is not instant. The run's own `--budget` and the watcher remain the real bounds.
 
 ## The fleet watcher
 
