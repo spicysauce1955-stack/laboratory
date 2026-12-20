@@ -93,6 +93,9 @@ from lab.fleet.providers.base import (
 from lab.fleet.vast import VastFleet, fleet_label, instance_from_vast, run_label_re
 from lab.models import JobState
 from lab.store import JobStore
+from fakes.fake_salad import ORG as SALAD_ORG
+from fakes.fake_salad import PROJECT as SALAD_PROJECT
+from fakes.fake_salad import keep_watcher_alive
 
 T0 = datetime(2026, 12, 20, 12, 0, tzinfo=timezone.utc)
 RUN = "20261220-120000-a1b2c3"
@@ -973,12 +976,15 @@ def test_boot_sizes() -> None:
 
 def _three(tmp_path: Path, world: World) -> tuple[JobStore, FakeProvider, FakeProvider]:
     """A fixed run over Vast, RunPod and Salad, one RTX 4090 rented on each first (RunPod's
-    and Salad's copies at $0.25 undercut Vast's $0.30)."""
+    and Salad's copies at $0.25 undercut Vast's $0.30). Its Salad scope is pinned (R19) and a
+    fleet watcher covers it, as Salad's offers need (Task 8)."""
     rp = FakeProvider(world, "runpod")
     sd = FakeProvider(world, "salad")
     sd.traits = SALAD
     store, _ = _setup(tmp_path, world, n_tasks=6, machines=3,
-                      providers=["vast", "runpod", "salad"])
+                      providers=["vast", "runpod", "salad"], salad_org=SALAD_ORG,
+                      salad_project=SALAD_PROJECT)
+    keep_watcher_alive(world)
     return store, rp, sd
 
 

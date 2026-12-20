@@ -22,7 +22,12 @@ Rules, as for Vast and RunPod (:mod:`lab.fleet.vast`, :mod:`lab.fleet.providers.
   reads it straight off the listing, and -- names never being reused -- it can never come to
   mean another group. The group's uuid would need a name lookup before every destroy.
 * **Ownership is an anchored match on the whole group name** (``run_label_re``/
-  ``is_fleet_label``) over this one org and project (``SALAD_ORG``/``SALAD_PROJECT``).
+  ``is_fleet_label``) over this one org and project -- for a run's clients, the pair pinned
+  in its spec (R19, :func:`scope_refusal`); else ``SALAD_ORG``/``SALAD_PROJECT``.
+* **A destroy always sends the stop, then the delete, and the delete's answer decides** (the
+  stop's 404 is undocumented). A delete answered 404 is ``confirmed`` only once this client
+  has listed the project whole: before that it may mean a wrong org or project, not a group
+  that is gone (R19).
 * **The account key never leaves this module.** It is read from ``SALAD_API_KEY`` or the file
   ``SALAD_API_KEY_FILE`` names (:func:`~lab.fleet.providers.base.read_key`), sent only in the
   ``Salad-Api-Key`` header, and masked out of every text this module makes. A group is made
@@ -79,6 +84,10 @@ SALAD_API = "https://api.salad.com/api/public"
 PRIORITIES = ("batch", "low", "medium", "high")
 #: An availability estimate is reused for this long per class (Salad: "don't poll continuously").
 AVAILABILITY_TTL_S = 300
+#: The most offers one class makes in one search, whatever Salad's estimate says (as RunPod's
+#: ``HIGH`` cap): the estimate is not a promise, and a run must not commit to many machines of
+#: one class on it.
+MAX_OFFERS_PER_CLASS = 4
 #: What a container does when it exits. Provisional -- not yet live-verified (G1 deferred): the
 #: docs never say what ``never`` does on exit (an older page says an exited container is
 #: restarted or reallocated), so G1 checks it ends the replica and its billing.
@@ -277,6 +286,32 @@ def _setting(name: str) -> str:
     return val
 
 
+def scope_refusal(
+    org: str | None, project: str | None, *, env: Mapping[str, str] | None = None
+) -> str | None:
+    """Why a run's Salad machines must not be rented, listed or destroyed from this process on
+    its pinned ``org``/``project`` (the run spec's ``salad_org``/``salad_project``), or
+    ``None``. Ruling R19: a run names its Salad scope once, at submit, and every client built
+    for it uses exactly that -- a wrong project that exists lists whole and empty, and every
+    destroy there would read confirmed while the run's groups bill in the right one. So: the
+    pair must be pinned, be Salad names, and agree with ``SALAD_ORG``/``SALAD_PROJECT`` here
+    (``env``, default ``os.environ``) where those are set -- a setting that differs means this
+    process's key and settings are for another scope, and nothing it reads may stand for the
+    run's."""
+    if not org or not project:
+        return ("the run names Salad but pins no Salad organization and project (salad_org and "
+                "salad_project in its spec)")
+    if not _NAME.fullmatch(org) or not _NAME.fullmatch(project):
+        return "the run's pinned Salad organization and project are not Salad names"
+    env = os.environ if env is None else env
+    for var, pinned in (("SALAD_ORG", org), ("SALAD_PROJECT", project)):
+        here = env.get(var, "").strip()
+        if here and here != pinned:
+            return (f"{var} is {here[:80]!r} here, but the run is pinned to {pinned!r}: its Salad "
+                    "groups are read and destroyed only in its own organization and project")
+    return None
+
+
 class SaladProvider:
     """The Salad provider (:class:`~lab.fleet.providers.base.Provider`).
 
@@ -336,6 +371,9 @@ class SaladProvider:
         self._quota_left: int | None = None
         #: Classes Salad refused for this run: uuid -> why.
         self._refused: dict[str, str] = {}
+        #: Has this client listed the project whole (so it exists, for this key)? Until then a
+        #: delete answered 404 proves nothing (R19).
+        self._scope_seen = False
 
     def __repr__(self) -> str:
         return f"SaladProvider(priority={self.priority!r})"
@@ -476,7 +514,8 @@ class SaladProvider:
         :data:`AVAILABILITY_TTL_S`. A candidate is a single-model NVIDIA CUDA class -- of
         ``gpu_names`` (the run's cards, in Vast's spelling), when given -- with a price at the
         run's priority, whose bounds admit our group, and that Salad has not refused this run.
-        It is ``min(available at the priority, quota left)`` copies of one offer, each with its
+        It is ``min(available at the priority, quota left, 4)`` copies of one offer (at most
+        :data:`MAX_OFFERS_PER_CLASS`, whatever the estimate), each with its
         own id ``salad:<class uuid>:<priority>@<stamp>#<k>`` (the stamp: the search's wall time
         in whole seconds, one more than the last search's when two fall in one second).
 
@@ -561,8 +600,9 @@ class SaladProvider:
                 log.append(f"{name}: availability at {self.priority} is unknown (not in the "
                            "reply): no offer")
                 continue
-            capacity = max(min(count, self._quota_left) if self._quota_left is not None
-                           else count, 0)
+            capacity = max(min(count, MAX_OFFERS_PER_CLASS, self._quota_left)
+                           if self._quota_left is not None
+                           else min(count, MAX_OFFERS_PER_CLASS), 0)
             log.append(f"{name}: {count} available at {self.priority} "
                        f"({'read' if read else 'cached'}), ${price:g}/h -> {capacity} offers")
             gpu_name = canonical("salad", name)
@@ -692,28 +732,29 @@ class SaladProvider:
         return RentResult(None, stop, refused=True, status=status, stop_provider=stop)
 
     def destroy(self, instance_id: Id) -> Literal["confirmed", "failed", "unknown"]:
-        """Stop the group, then delete it. A stop answered 404 means the group is gone:
-        ``confirmed``, nothing more sent. Any other stop answer, or none, goes on to the
-        delete, whose answer decides: 2xx (202, asynchronous) or 404 ``confirmed``; a 429, a
-        5xx or no answer ``unknown`` (the next round tries again); any other 4xx ``failed``
-        (Salad refused it). An id that is not a Salad group's is never sent: ``unknown``.
-        Salad may bill for a while after (the billing tail)."""
+        """Stop the group, then delete it -- always both: the stop's answer decides nothing
+        (what its 404 means is not documented), the delete's documented answer decides. 2xx
+        (202, asynchronous) ``confirmed``; 404 ``confirmed`` only once this client has listed
+        the project whole (R19: until then a 404 may be a wrong org or project, not a group that
+        is gone), else ``unknown``; a 429, a 5xx or no answer ``unknown`` (the next round tries
+        again); any other 4xx ``failed`` (Salad refused it). An id that is not a Salad group's
+        is never sent: ``unknown``. Salad may bill for a while after (the billing tail)."""
         name = group_name(instance_id)
         if name is None:
             return "unknown"
         path = self._project_path(f"/{name}")
         try:
-            stop, _ = self._request("POST", path + "/stop")
+            self._request("POST", path + "/stop")
         except SaladCallError:
-            stop = None  # the delete decides
-        if stop == 404:
-            return "confirmed"
+            pass  # the delete decides
         try:
             status, _ = self._request("DELETE", path)
         except SaladCallError:
             return "unknown"
-        if 200 <= status < 300 or status == 404:
+        if 200 <= status < 300:
             return "confirmed"
+        if status == 404:
+            return "confirmed" if self._scope_seen else "unknown"
         if status == 429 or status >= 500:
             return "unknown"
         return "failed" if 400 <= status < 500 else "unknown"
@@ -736,6 +777,7 @@ class SaladProvider:
         items = data.get("items") if isinstance(data, dict) else None
         if not isinstance(items, list):
             raise SaladListingError("the container group listing carries no list of groups")
+        self._scope_seen = True  # the project exists, for this key: a delete's 404 means gone
         if not all(isinstance(r, dict) for r in items):
             raise SaladListingError("a listed container group is not a readable row")
         return items

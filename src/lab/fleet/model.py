@@ -21,6 +21,9 @@ DESTROY_LEAD_TICKS = 2
 # a hard cap. Once a billed price is seen it is used as is.
 UNSEEN_DPH_FACTOR = 1.10
 
+# A Salad organization or project name (they go into every Salad API path).
+_SALAD_NAME = r"^[a-z][a-z0-9-]{0,61}[a-z0-9]$"
+
 
 def unseen_dph(offer_dph: float) -> float:
     """The hourly price money is counted at before a machine's billed price is seen (R39)."""
@@ -85,6 +88,12 @@ class FleetSpec(_Wire):
     # rents Salad machines at. Both are left out of digest() while at their defaults.
     providers: list[str] = Field(default_factory=lambda: ["vast"])
     salad_priority: Literal["batch", "low", "medium", "high"] = "batch"
+    # Ruling R19: the Salad organization and project this run's groups live in, pinned at
+    # submit. Every Salad client the loop or a cleanup round builds for the run uses exactly
+    # these: a wrong project that exists lists whole and empty, and every destroy there would
+    # read confirmed while the run's groups bill elsewhere. Left out of digest() while unset.
+    salad_org: str | None = Field(default=None, pattern=_SALAD_NAME)
+    salad_project: str | None = Field(default=None, pattern=_SALAD_NAME)
 
     @model_validator(mode="after")
     def _slice_outlasts_two_destroy_leads(self) -> FleetSpec:
@@ -117,7 +126,9 @@ class FleetSpec(_Wire):
 
 #: ``FleetSpec`` fields added after runs were recorded, each at the value every spec written
 #: before it has (``FleetSpec.digest`` leaves it out while it is at that value).
-DIGEST_DEFAULTS: dict[str, object] = {"providers": ["vast"], "salad_priority": "batch"}
+DIGEST_DEFAULTS: dict[str, object] = {
+    "providers": ["vast"], "salad_priority": "batch", "salad_org": None, "salad_project": None,
+}
 
 
 class MachinePhase(StrEnum):

@@ -33,12 +33,20 @@ _FETCHES = frozenset({"salad"})
 # Salad's command after ``u=<url>``: fetch the script (curl, then wget, then python3's urllib,
 # retrying with backoff capped at 60 s -- a blip must not end the box) to a file of its own run
 # (``$$``: a re-run never overwrites a script another run is still reading), then run it.
+# Salad's security filter rejects a command where curl, wget or perl comes right after ``;``,
+# ``|`` or ``||`` ("Specifying a Command"), so each fetcher starts a line of its own inside a
+# function, and a fetch that worked returns through ``&&`` (Task 8 part B; the predicate is
+# :func:`lab.fleet.providers.salad.filter_hazard`).
 _SALAD_FETCH = (
-    ';f=${TMPDIR:-/tmp}/lab-fleet-boot.$$.sh;t=5;'
-    'until curl -fsS -m 120 -o "$f" "$u"||wget -q -T 60 -t 1 -O "$f" "$u"||'
+    ';f=${TMPDIR:-/tmp}/lab-fleet-boot.$$.sh;t=5\n'
+    'g(){\n'
+    'curl -fsS -m 120 -o "$f" "$u"&&return\n'
+    'wget -q -T 60 -t 1 -O "$f" "$u"&&return\n'
     "python3 -c 'import sys,urllib.request as r;"
     'open(sys.argv[2],"wb").write(r.urlopen(sys.argv[1],timeout=60).read())'
-    "' \"$u\" \"$f\";do "
+    "' \"$u\" \"$f\"\n"
+    '}\n'
+    'until g;do '
     'echo "lab-fleet: boot fetch failed, retry in $t s";sleep $t;t=$((t*2));[ $t -le 60 ]||t=60;'
     'done;exec bash "$f"'
 )

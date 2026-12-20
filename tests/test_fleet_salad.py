@@ -1,4 +1,4 @@
-"""The SaladCloud provider (multi-provider Task 8, part A), against :class:`FakeSalad`: shapes from
+"""The SaladCloud provider (multi-provider Task 8), against :class:`FakeSalad`: shapes from
 the public OpenAPI and docs (``research/19-multi-provider-fleet/salad.md``); nothing here has
 been read off a live account -- the Salad spike (G1) is deferred, so ``RESTART_POLICY`` and the
 billing tail are provisional.
@@ -10,35 +10,59 @@ Salad's own answers decide refusal, unknown or stopping the provider; a destroy 
 deletes; the listing is whole or raises. ``watcher_covers`` is the gate the loop applies before
 it ranks Salad offers. No call here reaches the network: the session is always the fake, and
 ``tests/conftest.py`` refuses a real one.
+
+Part B puts Salad behind a covering watcher and pins it to the run (R19): the loop ranks Salad
+offers only while a fresh fleet-watcher heartbeat covers the run's bucket and its pinned Salad
+org and project (one R2 read per scheduled tick), refuses to start a run whose Salad scope is
+unpinned or disagrees with ``SALAD_ORG``/``SALAD_PROJECT``, and the backend's destroy round builds
+Salad bounded by its deadline on the same pinned scope. Those run in ``test_fleet_loop``'s
+simulated world, with :class:`FakeSalad` behind a real :class:`SaladProvider`.
 """
 
 from __future__ import annotations
 
+import hashlib
+import json
 import shlex
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
 import pytest
+from pydantic import ValidationError
+from test_fleet_loop import PROJECT as LOOP_PROJECT
+from test_fleet_loop import RUN as LOOP_RUN
+from test_fleet_loop import T0 as LOOP_T0
+from test_fleet_loop import World, _decisions, _offer, _setup, _state
 
+import lab.backends.fleet as fleet_backend
+import lab.fleet.loop as loop_mod
 import lab.fleet.providers.salad as salad_mod
-from lab.backends.fleet import BoundedClient
+from lab.backends.fleet import SPEC_FILE, BoundedClient, FleetBackend
 from lab.fleet import boot
+from lab.fleet.coord import FleetStore
+from lab.fleet.loop import NEVER_STARTED_PREFIX, run_loop
+from lab.fleet.model import DIGEST_DEFAULTS, FleetMode, FleetSpec, FleetTask
 from lab.fleet.providers import build_providers
 from lab.fleet.providers.base import BootPayload, ListingError, Offer, RentResult
 from lab.fleet.providers.salad import (
     AVAILABILITY_TTL_S,
     GROUP_CPU,
     GROUP_MEMORY_MB,
+    MAX_OFFERS_PER_CLASS,
     RESTART_POLICY,
     SALAD_API,
     SALAD_TRAITS,
     WATCHER_FRESH_S,
     SaladProvider,
     filter_hazard,
+    scope_refusal,
     watcher_covers,
 )
-from lab.fleet.vast import fleet_label
+from lab.fleet.vast import VastFleet, fleet_label
+from lab.models import JobState
+from lab.placement import DeadHostMemo
+from lab.store import JobStore
 from fakes.fake_salad import (
     ORG,
     PROJECT,
@@ -54,6 +78,9 @@ from fakes.fake_salad import (
     FakeResponse,
     FakeSalad,
     gpu_class,
+    heartbeat,
+    install_watcher,
+    keep_watcher_alive,
 )
 
 KEY = "salad-TESTKEY-0123456789abcdefghijklmnopqrstuvwxyz"
@@ -110,31 +137,13 @@ def _rent(sp: SaladProvider, offer: Offer, i: int = 1, *, boot_: BootPayload = B
     return sp.rent(offer, label=_label(i), image="img:1", disk_gb=disk_gb, boot=boot_)
 
 
-def _safe_command(url: str) -> list[str]:
-    """A fetch-and-run command of ``boot.salad_command``'s shape that Salad's documented
-    security filter lets through: each fetcher starts its own line, never right after ``;``,
-    ``|`` or ``||``."""
-    return ["bash", "-c",
-            "u=" + shlex.quote(url) + ';f=/tmp/lab-fleet-boot.$$.sh\n'
-            'curl -fsS -m 120 -o "$f" "$u" && exec bash "$f"']
-
-
-@pytest.fixture
-def filter_safe(monkeypatch: pytest.MonkeyPatch) -> None:
-    """``boot.salad_command`` as Task 4 built it puts ``wget`` right after ``||``, which Salad's
-    security filter rejects (``specifying-a-command``), so the adapter refuses to send it (see
-    :func:`test_command_fits_limits`). Tests of what a create *does* use a filter-safe command
-    of the same shape until ``boot`` is changed."""
-    monkeypatch.setattr(salad_mod, "salad_command", _safe_command)
-
-
 # ------------------------------------------------------------------------------------- search
 
 
 def test_search_classes_prices_and_availability() -> None:
     """AMD, ``Stable Diffusion Compatible`` and multi-model classes are never offers (and are
     never asked about); a laptop class keeps its own canonical name; each kept class is
-    ``min(available at the run's priority, replica quota left)`` single offers
+    ``min(available at the run's priority, replica quota left, 4)`` single offers
     ``salad:<class uuid>:<priority>@<stamp>#<k>`` at the class's price for that priority,
     cheapest first; availability is read once per class per 300 s (one class per call, sized
     as the group will be), the class list and the quota on every search."""
@@ -142,7 +151,6 @@ def test_search_classes_prices_and_availability() -> None:
     fake = FakeSalad(available={U4090: {"batch": 3, "high": 9}, U4090_LAPTOP: {"batch": 1},
                                 U4080S: {"batch": 7}, U3090: {"batch": 0},
                                 U5090: {"batch": 2}}, quota=10)
-    fake.quota_used_elsewhere = 5  # 5 replicas left
     clock = Clock()
     sp = _sp(fake, clock)
     offers = _search(sp)
@@ -151,15 +159,16 @@ def test_search_classes_prices_and_availability() -> None:
     for o in offers:
         by.setdefault(str(o.provider_ref), []).append(o)
     assert set(by) == {U4090, U4090_LAPTOP, U4080S, U5090}  # 3090: none available
-    assert {u: len(v) for u, v in by.items()} == {U4090: 3, U4090_LAPTOP: 1, U4080S: 5,
-                                                   U5090: 2}  # 4080S: the quota left
+    assert MAX_OFFERS_PER_CLASS == 4
+    assert {u: len(v) for u, v in by.items()} == {U4090: 3, U4090_LAPTOP: 1, U4080S: 4,
+                                                   U5090: 2}  # 4080S: 7 available, 4 at most
     assert sorted(str(o.offer_id) for o in by[U4090]) == [
         f"salad:{U4090}:batch@{stamp}#{k}" for k in (1, 2, 3)]
     o = by[U4090][0]
     assert (o.provider, o.gpu_name, o.dph_total, o.tier, o.capacity, o.machine_id,
             o.num_gpus) == ("salad", "RTX 4090", 0.16, "batch", 3, None, 1)
     assert by[U4090_LAPTOP][0].gpu_name == "RTX 4090 Laptop"
-    assert by[U4080S][0].gpu_name == "RTX 4080S" and by[U4080S][0].capacity == 5
+    assert by[U4080S][0].gpu_name == "RTX 4080S" and by[U4080S][0].capacity == 4
     assert [x.dph_total for x in offers] == sorted(x.dph_total for x in offers)
     avail = fake.calls_to("availability")
     asked = [c["json"]["gpu_classes"] for c in avail]
@@ -183,7 +192,9 @@ def test_search_classes_prices_and_availability() -> None:
     high = _sp(fake, priority="high")
     hi = _search(high, ["RTX 4090"])
     assert {(x.provider_ref, x.tier, x.dph_total) for x in hi} == {(U4090, "high", 0.44)}
-    assert len(hi) == 5  # min(9 available, 5 left)
+    assert len(hi) == 4  # 9 available, 10 replicas left: 4 per class at most
+    fake.quota_used_elsewhere = 8  # 2 replicas left: the quota caps below the class's 4
+    assert len(_search(_sp(fake, priority="high"), ["RTX 4090"])) == 2
 
 
 def test_search_honours_the_runs_cards() -> None:
@@ -227,7 +238,7 @@ def test_search_failures_and_unknowns() -> None:
 
     fake.script["quotas"] = [500]
     sp2 = _sp(fake)
-    assert len(_search(sp2, ["RTX 4090"])) == 5  # availability's 5, no quota cap
+    assert len(_search(sp2, ["RTX 4090"])) == 4  # availability's 5, 4 per class; no quota cap
     assert any("quota" in line for line in sp2.last_search)
 
     fake.unknown_priorities = {"batch"}
@@ -273,7 +284,7 @@ def test_calls_are_spaced_by_the_politeness_interval() -> None:
 # --------------------------------------------------------------------------------------- rent
 
 
-def test_rent_creates_one_group_per_machine(filter_safe: None) -> None:
+def test_rent_creates_one_group_per_machine() -> None:
     """One container group per machine: named by the run's label, one GPU class, one replica,
     the run's priority, ``restart_policy`` :data:`RESTART_POLICY` (provisional), autostart, 2
     vCPU / 4096 MB, the disk in bytes, the fetch-and-run command, and no environment at all (no
@@ -293,7 +304,7 @@ def test_rent_creates_one_group_per_machine(filter_safe: None) -> None:
         "name": _label(1),
         "container": {
             "image": "img:1",
-            "command": _safe_command(URL),
+            "command": boot.salad_command(URL),
             "resources": {"cpu": 2, "memory": 4096, "gpu_classes": [U4090],
                           "storage_amount": 60 * 1024**3},
             "priority": "batch",
@@ -309,7 +320,7 @@ def test_rent_creates_one_group_per_machine(filter_safe: None) -> None:
     assert all(g["replicas"] == 1 for g in fake.groups.values())
 
 
-def test_rent_answers(filter_safe: None) -> None:
+def test_rent_answers() -> None:
     """Salad's answer to the one request sent decides: a 429 is a rate limit; over quota is a
     refusal (nothing created) that also stops the offers until the quota is read again;
     ``name_conflict`` is *unknown* (a group of that name exists or existed: the label sweep
@@ -394,13 +405,14 @@ def test_rent_refuses_without_sending_what_is_not_salads() -> None:
     assert fake.calls_to("create") == []
 
 
-def test_command_fits_limits() -> None:
+def test_command_fits_limits(monkeypatch: pytest.MonkeyPatch) -> None:
     """Salad caps each command element at 1,000 characters and the command at 100 elements: the
     boot command (``boot.salad_command``) fits with a 600-character pre-signed URL, and an
     over-long URL is refused before anything is sent. Salad's documented security filter
     rejects a command where ``curl``/``wget``/``perl`` comes right after ``;``, ``|`` or
-    ``||``: :func:`filter_hazard` names it, and the adapter never sends such a command -- it
-    refuses the rent and stops Salad for the run with the reason."""
+    ``||``: :func:`filter_hazard` names it. Boot's own command passes that same predicate (and
+    the fake's filter), so a rent with it is sent; a command that did not would never be -- the
+    rent is refused and Salad stopped for the run with the reason."""
     url600 = "https://acct.r2.cloudflarestorage.com/b/k?X-Amz-Signature=" + "a" * 542
     assert len(url600) == 600
     cmd = boot.salad_command(url600)
@@ -420,29 +432,36 @@ def test_command_fits_limits() -> None:
     assert r.refused and r.instance_id is None and long_url not in (r.error or "")
     assert fake.calls_to("create") == []
 
-    # Whatever boot builds, a command the filter rejects is never sent.
+    real = boot.salad_command(URL)
+    assert filter_hazard(real) is None and filter_hazard(cmd) is None
     r = _rent(sp, _of(offers), 2)
-    if filter_hazard(boot.salad_command(URL)) is None:
-        assert r.instance_id == f"salad:{_label(2)}"
-    else:
-        assert r.refused and r.stop_provider and "filter" in r.stop_provider
-        assert fake.calls_to("create") == []
-        assert URL not in r.stop_provider and SIG not in r.stop_provider
+    assert r == RentResult(f"salad:{_label(2)}", None)
+    (call,) = fake.calls_to("create")
+    assert call["json"]["container"]["command"] == real
+
+    # A command the filter rejects is never sent: refused, and Salad stopped for the run.
+    monkeypatch.setattr(salad_mod, "salad_command", lambda url: [
+        "bash", "-c", "u=" + shlex.quote(url) + ';true||wget -q -O- "$u"'])
+    r = _rent(sp, _of(offers, U4090, 3), 3)
+    assert r.refused and r.stop_provider and "filter" in r.stop_provider
+    assert len(fake.calls_to("create")) == 1
+    assert URL not in r.stop_provider and SIG not in r.stop_provider
 
 
 # ------------------------------------------------------------------------------------ destroy
 
 
 def test_destroy_stops_then_deletes() -> None:
-    """A destroy stops the group, then deletes it: both 202 is ``confirmed``. A group that is
-    already gone (404 on the stop) is ``confirmed`` with nothing more sent; a stop that fails
-    still goes on to the delete, whose answer decides -- 2xx or 404 ``confirmed``, 429/5xx or
-    no answer ``unknown`` (the next round tries again), any other 4xx ``failed``. An id that is
-    not a Salad group's is never sent: ``unknown``."""
+    """A destroy always sends the stop, then the delete, and the delete's documented answer
+    decides -- a stop's 404 is undocumented, so it decides nothing (review Minor 2): 2xx
+    ``confirmed``; 404 ``confirmed`` only once this provider has listed the project whole (R19:
+    before that a 404 may mean a wrong org or project, not a deleted group), else ``unknown``;
+    429, 5xx or no answer ``unknown`` (the next round tries again); any other 4xx ``failed``.
+    An id that is not a Salad group's is never sent: ``unknown``."""
     fake = FakeSalad()
     sp = _sp(fake)
     fake.add_group(_label(1))
-    assert sp.destroy(f"salad:{_label(1)}") == "confirmed"
+    assert sp.destroy(f"salad:{_label(1)}") == "confirmed"  # 202 and 202: no listing needed
     routes = [fake._route(c["method"], c["path"]) for c in fake.calls]
     assert routes == ["stop", "delete"]
     base = f"/api/public/organizations/{ORG}/projects/{PROJECT}/containers/{_label(1)}"
@@ -450,14 +469,17 @@ def test_destroy_stops_then_deletes() -> None:
     assert fake.listed() == []
 
     n = len(fake.calls)
-    assert sp.destroy(f"salad:{_label(1)}") == "confirmed"  # 404 on the stop: gone
-    assert len(fake.calls) == n + 1
+    assert sp.destroy(f"salad:{_label(1)}") == "unknown"  # 404, 404 -- and nothing listed yet
+    assert [fake._route(c["method"], c["path"]) for c in fake.calls[n:]] == ["stop", "delete"]
+    assert sp.instances_for_run(RUN, PROJ) == []  # the project lists whole: it exists
+    assert sp.destroy(f"salad:{_label(1)}") == "confirmed"  # now a 404 is a group gone
 
     for i, (stop, delete, want) in enumerate((
             (500, 403, "failed"), (TimeoutError("t"), 409, "failed"),
             (None, 500, "unknown"), (None, 429, "unknown"),
             (None, TimeoutError("read timed out"), "unknown"),
-            (TimeoutError("t"), None, "confirmed"), (429, None, "confirmed"))):
+            (TimeoutError("t"), None, "confirmed"), (429, None, "confirmed"),
+            (404, None, "confirmed"), (404, 500, "unknown"))):
         name = _label(10 + i)
         fake.add_group(name)
         fake.script["stop"] = [stop] if stop is not None else []
@@ -470,6 +492,17 @@ def test_destroy_stops_then_deletes() -> None:
                 "salad:a/b", "salad:../x", "salad:a?b", "salad:" + "a" * 64):
         assert sp.destroy(bad) == "unknown"  # type: ignore[arg-type]
     assert len(fake.calls) == n
+
+    # A project that does not exist (a wrong pin): its listing raises, so a 404 never proves
+    # anything there -- every destroy stays ``unknown``.
+    lost = SaladProvider(fake, priority="batch", key=KEY, org=ORG, project="gone-proj",
+                         sleep=lambda s: None)
+    fake.add_group(_label(30))
+    assert lost.destroy(f"salad:{_label(30)}") == "unknown"
+    with pytest.raises(ListingError):
+        lost.instances_for_run(RUN, PROJ)
+    assert lost.destroy(f"salad:{_label(30)}") == "unknown"
+    assert _label(30) in fake.listed()
 
 
 def test_renew_is_a_no_op() -> None:
@@ -561,7 +594,7 @@ def test_listed_state_and_billing() -> None:
     assert by[_label(3)].raw["instances"][0]["state"] == "downloading"
 
 
-def test_never_allocated_group_is_billing_and_hostless(filter_safe: None) -> None:
+def test_never_allocated_group_is_billing_and_hostless() -> None:
     """Review Focus 3, at the adapter: a group whose instance never leaves ``allocating`` (no
     capacity for its class) is listed as this run's, state ``allocating``, ``bills`` (it may
     allocate any moment), at its class price -- and with no host, so the loop can only end it at
@@ -628,7 +661,7 @@ def test_watcher_covers() -> None:
 # ----------------------------------------------------------------------------- keys and seams
 
 
-def test_key_never_in_logs(filter_safe: None) -> None:
+def test_key_never_in_logs() -> None:
     """Force errors whose texts carry the key or the pre-signed URL: no ``last_search`` line,
     raised text, result text or listed ``raw`` holds either -- the key goes only into the
     ``Salad-Api-Key`` header, the URL only into the create's command."""
@@ -738,3 +771,377 @@ def test_build_providers_makes_a_bounded_salad(monkeypatch: pytest.MonkeyPatch) 
         1860.0, 0.3, 2700.0, 0.25, "none", None)
     sp.instances_for_run(RUN, PROJ)
     assert fake.calls_to("list")
+
+
+# ------------------------------------------------------------- the run's Salad scope (R19)
+
+
+def test_spec_pins_the_salad_scope_and_digests_as_before_without_it() -> None:
+    """R19: ``FleetSpec`` carries the run's Salad org and project. At their default (``None``)
+    they are left out of ``digest()``, so every spec written before them -- every Vast-only pin
+    -- digests as it always did; pinned, they are part of it. They must be Salad names."""
+    base = FleetSpec(run_id=RUN, project=PROJ, command="python x.py",
+                     tasks=[FleetTask(task_id="t0", overrides=[], seed=0, cycles=1.0)],
+                     budget_usd=1.0, mode=FleetMode.fixed, image="img")
+    assert (base.salad_org, base.salad_project) == (None, None)
+    assert DIGEST_DEFAULTS["salad_org"] is None and DIGEST_DEFAULTS["salad_project"] is None
+    canon = base.model_dump(mode="json")
+    for name in DIGEST_DEFAULTS:
+        del canon[name]
+    assert base.digest() == hashlib.sha256(
+        json.dumps(canon, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    pinned = base.model_copy(update={"providers": ["salad"], "salad_org": ORG,
+                                     "salad_project": PROJECT})
+    assert pinned.digest() != base.model_copy(update={"providers": ["salad"]}).digest()
+    for bad in ("Bad_Org", "../x", "-x", ""):
+        with pytest.raises(ValidationError):
+            FleetSpec.model_validate({**base.model_dump(), "salad_org": bad})
+
+
+def test_scope_is_pinned_to_the_run(monkeypatch: pytest.MonkeyPatch) -> None:
+    """R19: this process's ``SALAD_ORG``/``SALAD_PROJECT`` may agree with the run's pinned pair
+    or be unset, never differ -- a wrong project that exists lists whole and empty, and every
+    destroy there would read confirmed. No pinned pair, or one that is not Salad names, is a
+    refusal too. ``build_providers`` takes the run's pair and checks it before it builds
+    anything."""
+    for v in ("SALAD_ORG", "SALAD_PROJECT"):
+        monkeypatch.delenv(v, raising=False)
+    assert scope_refusal(ORG, PROJECT) is None
+    for org, project in ((None, None), (ORG, None), (None, PROJECT), ("", PROJECT)):
+        why = scope_refusal(org, project)
+        assert why is not None and "salad_org" in why and "salad_project" in why, (org, project)
+    assert "Salad name" in (scope_refusal("Bad_Org", PROJECT) or "")
+    monkeypatch.setenv("SALAD_ORG", ORG)
+    monkeypatch.setenv("SALAD_PROJECT", "  ")  # blank is unset
+    assert scope_refusal(ORG, PROJECT) is None
+    monkeypatch.setenv("SALAD_PROJECT", "other-proj")
+    why = scope_refusal(ORG, PROJECT)
+    assert why is not None and "SALAD_PROJECT" in why and "other-proj" in why and PROJECT in why
+    monkeypatch.setenv("SALAD_PROJECT", PROJECT)
+    monkeypatch.setenv("SALAD_ORG", "other-org")
+    why = scope_refusal(ORG, PROJECT)
+    assert why is not None and "SALAD_ORG" in why and "other-org" in why and ORG in why
+
+    fake = FakeSalad()
+    built: list[FakeSalad] = []
+
+    def session() -> FakeSalad:
+        built.append(fake)
+        return fake
+
+    monkeypatch.setattr(salad_mod, "_new_session", session)
+    monkeypatch.setenv("SALAD_API_KEY", KEY)
+    with pytest.raises(RuntimeError, match="SALAD_ORG"):
+        build_providers(["salad"], salad_priority="batch", salad_org=ORG, salad_project=PROJECT)
+    assert built == []
+    monkeypatch.delenv("SALAD_ORG")
+    monkeypatch.delenv("SALAD_PROJECT")
+    sp = build_providers(["salad"], salad_priority="low", salad_org=ORG,
+                         salad_project=PROJECT)["salad"]
+    assert isinstance(sp, SaladProvider)
+    assert (sp.org, sp.project, sp.priority) == (ORG, PROJECT, "low")
+    sp.instances_for_run(RUN, PROJ)
+    assert fake.calls[-1]["path"] == (
+        f"/api/public/organizations/{ORG}/projects/{PROJECT}/containers")
+
+
+def test_read_path_salad_is_bounded_by_the_rounds_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A dead loop's destroy round gets Salad bounded as it gets Vast and RunPod -- every call
+    under the round's deadline, requests' own timeout short; past it nothing is sent, a listing
+    raises (unreadable, never empty) and a destroy reads ``unknown``."""
+    monkeypatch.setattr(fleet_backend, "_SPACING", {})
+    fake = FakeSalad()
+    monkeypatch.setattr(salad_mod, "_new_session", lambda: fake)
+    monkeypatch.setenv("SALAD_API_KEY", KEY)
+    fake.add_group(_label(1))
+    now = [100.0]
+    sp = fleet_backend._salad_fleet(org=ORG, project=PROJECT, priority="batch", deadline=160.0,
+                                    clock=lambda: now[0], sleep=lambda s: None)
+    assert isinstance(sp._session, BoundedClient) and sp._session._deadline == 160.0
+    assert sp._session._bound_s == fleet_backend._SALAD_CALL_BOUND_S
+    assert (sp.org, sp.project) == (ORG, PROJECT)
+    assert [i.instance_id for i in sp.instances_for_run(RUN, PROJ)] == [f"salad:{_label(1)}"]
+    assert fake.calls[-1]["timeout"] == fleet_backend._SALAD_CALL_TIMEOUT_S
+    now[0] = 161.0
+    n = len(fake.calls)
+    with pytest.raises(ListingError, match="deadline"):
+        sp.instances_for_run(RUN, PROJ)
+    assert sp.destroy(f"salad:{_label(1)}") == "unknown"
+    assert len(fake.calls) == n and fake.listed() == [_label(1)]
+
+
+def test_dead_loop_round_reads_salad_on_its_pinned_scope(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The backend's destroy round for a dead loop builds Salad bounded by the round's deadline
+    on the run's pinned org and project: it destroys the run's groups there -- only the run's --
+    and confirms. Off that scope (no pinned pair, or a ``SALAD_ORG``/``SALAD_PROJECT`` here that
+    differs) Salad reads ``unknown`` with the reason -- never confirmed -- and nothing is sent."""
+    monkeypatch.setattr(fleet_backend, "_SPACING", {})
+    for v in ("SALAD_ORG", "SALAD_PROJECT"):
+        monkeypatch.delenv(v, raising=False)
+    fake = FakeSalad()
+    monkeypatch.setattr(salad_mod, "_new_session", lambda: fake)
+    monkeypatch.setenv("SALAD_API_KEY", KEY)
+    built: list[dict[str, Any]] = []
+    real = fleet_backend._salad_fleet
+
+    def spy(**kw: Any) -> SaladProvider:
+        built.append(kw)
+        return real(**kw, sleep=lambda s: None)  # politeness waits real time: not here
+
+    monkeypatch.setattr(fleet_backend, "_salad_fleet", spy)
+    for name in (_label(1), _label(2), _label(1, OTHER)):
+        fake.add_group(name)
+    spec = FleetSpec(run_id=RUN, project=PROJ, command="python x.py",
+                     tasks=[FleetTask(task_id="t0", overrides=[], seed=0, cycles=1.0)],
+                     budget_usd=1.0, mode=FleetMode.fixed, image="img", providers=["salad"],
+                     salad_priority="medium", salad_org=ORG, salad_project=PROJECT)
+    clock = [1000.0]
+    backend = FleetBackend(home=tmp_path / "runs", repo=tmp_path, sleep=lambda s: None,
+                           clock=lambda: clock[0])
+    verdict, detail = backend._round(RUN, spec)
+    assert verdict == "succeeded", detail
+    assert fake.listed() == [_label(1, OTHER)]
+    assert sorted(detail["outcomes"]) == [f"salad:{_label(1)}", f"salad:{_label(2)}"]
+    (kw,) = built
+    assert (kw["org"], kw["project"], kw["priority"]) == (ORG, PROJECT, "medium")
+    assert kw["deadline"] == 1000.0 + fleet_backend._FINALIZE_BUDGET_S and kw["clock"]() == 1000.0
+    assert all(c["timeout"] == fleet_backend._SALAD_CALL_TIMEOUT_S for c in fake.calls)
+
+    fake.add_group(_label(3))
+    for update, env, why in (({"salad_org": None, "salad_project": None}, {}, "salad_org"),
+                             ({}, {"SALAD_PROJECT": "other-proj"}, "SALAD_PROJECT"),
+                             ({}, {"SALAD_ORG": "other-org"}, "SALAD_ORG")):
+        for k, v in env.items():
+            monkeypatch.setenv(k, v)
+        n = len(fake.calls)
+        verdict, detail = backend._round(RUN, spec.model_copy(update=update))
+        assert verdict == "unknown" and detail["remaining"] is None, (why, detail)
+        errors = " ".join(detail["errors"])
+        assert "Salad" in errors and why in errors, (why, errors)
+        assert len(fake.calls) == n and _label(3) in fake.listed()
+        for k in env:
+            monkeypatch.delenv(k)
+
+
+# --------------------------------------------------- the loop: the watcher gate (spec 7.4)
+
+
+def _loop_salad(world: World, *, never: frozenset[str] = frozenset(),
+                project: str = PROJECT) -> tuple[FakeSalad, SaladProvider]:
+    """A real :class:`SaladProvider` over a :class:`FakeSalad` in ``world`` (its creates start
+    simulated workers from the boot script in R2)."""
+    fake = FakeSalad(world=world, clock=world.clock)
+    fake.never_allocate |= set(never)
+    sp = SaladProvider(fake, priority="batch", key=KEY, org=ORG, project=project,
+                       clock=world.clock, sleep=lambda s: None,
+                       wall=lambda: datetime.fromtimestamp(world.true_wall(), timezone.utc))
+    return fake, sp
+
+
+def _salad_run(root: Path, world: World, **kw: Any) -> JobStore:
+    """A fixed run over Vast and Salad (Salad's batch RTX 4090 at $0.16 undercuts Vast's), its
+    Salad scope pinned to the fake's org and project; ``kw`` overrides."""
+    root.mkdir(parents=True, exist_ok=True)
+    fields: dict[str, Any] = {"n_tasks": 4, "machines": 2, "providers": ["vast", "salad"],
+                              "salad_org": ORG, "salad_project": PROJECT}
+    fields.update(kw)
+    store, _ = _setup(root, world, **fields)
+    return store
+
+
+def _run_salad(world: World, store: JobStore, root: Path, sp: SaladProvider, *,
+               max_ticks: int, **kw: Any) -> None:
+    spec = FleetSpec.model_validate_json(
+        (store.job_dir(LOOP_RUN) / SPEC_FILE).read_text())
+    providers: dict[str, Any] = {"salad": sp}
+    if "vast" in spec.providers:
+        providers["vast"] = VastFleet(world, min_interval_s=0.0, sleep=lambda s: None)
+    run_loop(LOOP_RUN, home=store.home, repo=root / "repo", providers=providers,
+             store=FleetStore(world.r2, LOOP_RUN), clock=world.clock, sleep=world.sleep,
+             wall=world.loop_wall, max_ticks=max_ticks, **kw)
+
+
+def _gate_skips(store: JobStore) -> list[str]:
+    return [d["reason"] for d in _decisions(store)
+            if d["kind"] == "skip" and "Salad offers" in d["reason"]]
+
+
+def test_gate_drops_salad_without_a_covering_watcher(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Spec 7.4: Salad offers are ranked only while a fleet watcher covers the run -- its
+    heartbeat fresher than 300 s, in this bucket, watching Salad in the run's pinned org and
+    project. Missing, unreadable (not JSON, or the read fails), stale, another bucket, another project, another org or Salad
+    not watched: Salad's offers are left out -- of a search's offers, of the cache a tick with
+    live machines decides on, and of a hand-off tick's -- with a ``skip`` decision saying why,
+    once per cause, not every tick (a stale heartbeat's age grows), while Vast rents as ever
+    (here its one offer, so any later rent could only be Salad's). A covering, fresh heartbeat
+    lets them through, and a watcher that comes back lets them in again. The heartbeat is read
+    once per scheduled tick, never on a hand-off tick."""
+    handoffs: list[float] = []
+    real = loop_mod.FleetLoop._handoff_tick
+
+    def counted(self: loop_mod.FleetLoop, *a: Any, **kw: Any) -> None:
+        handoffs.append(self.clock())
+        real(self, *a, **kw)
+
+    monkeypatch.setattr(loop_mod.FleetLoop, "_handoff_tick", counted)
+
+    def doc(**kw: Any) -> Any:
+        return lambda now: json.dumps(heartbeat(now, **kw)).encode()
+
+    def r2_down(now: datetime) -> bytes:
+        raise RuntimeError("503 Slow Down")
+
+    stale = datetime.fromtimestamp(LOOP_T0, timezone.utc) - timedelta(seconds=400)
+    cases: list[tuple[str, Any]] = [
+        ("no fleet watcher heartbeat", lambda now: None),
+        ("could not be read", r2_down),
+        ("unreadable", lambda now: b"{not json"),
+        ("400 s old", lambda now: json.dumps(heartbeat(stale)).encode()),  # and older
+        ("bucket", doc(bucket="other-bkt")),
+        ("other-proj", doc(project="other-proj")),
+        ("other-org", doc(org="other-org")),
+        ("does not watch Salad", doc(providers=("vast", "runpod"))),
+    ]
+    for i, (why, make) in enumerate(cases):
+        root = tmp_path / f"c{i}"
+        world = World(offers=[_offer(1)])
+        store = _salad_run(root, world, n_tasks=6)
+        fake, sp = _loop_salad(world)
+        reads = install_watcher(world, make)
+        _run_salad(world, store, root, sp, max_ticks=10)
+        assert fake.calls_to("create") == [], why
+        assert [m.provider for m in _state(store).machines.values()] == ["vast"], why
+        skips = _gate_skips(store)
+        assert len(skips) == 1 and why in skips[0], (why, skips)
+        assert len(reads) == 10, (why, reads)  # one per scheduled tick
+        assert handoffs, why  # ...while hand-off ticks ran between them, reading none
+        del handoffs[:]
+
+    # A hand-off tick never rents, but in optimise mode it releases a machine for an upgrade
+    # offer: it decides on the last scheduled tick's verdict, so never for a Salad offer the
+    # next tick may not rent. The cache keeps Salad's offers meanwhile.
+    root = tmp_path / "handoff"
+    world = World(offers=[_offer(1)])
+    store = _salad_run(root, world, n_tasks=6)
+    fake, sp = _loop_salad(world)
+    install_watcher(world, lambda now: None)
+    loop = loop_mod.FleetLoop(
+        LOOP_RUN, home=store.home, repo=root / "repo", store=FleetStore(world.r2, LOOP_RUN),
+        providers={"salad": sp, "vast": VastFleet(world, min_interval_s=0.0,
+                                                  sleep=lambda s: None)},
+        clock=world.clock, sleep=world.sleep, wall=world.loop_wall, memo=None, max_ticks=2)
+    loop.run()
+    assert loop._offers and any(o.provider == "salad" for o in loop._offers)
+    handoff = loop._handoff_offers()
+    assert handoff is not None and not any(o.provider == "salad" for o in handoff)
+
+    # covered: Salad rents (its offer is the cheapest); no gate skip; reads only on scheduled
+    # ticks while hand-off ticks run between them
+    del handoffs[:]
+    root = tmp_path / "covered"
+    world = World()
+    store = _salad_run(root, world, n_tasks=8)
+    fake, sp = _loop_salad(world)
+    reads = keep_watcher_alive(world)
+    _run_salad(world, store, root, sp, max_ticks=12)
+    assert fake.calls_to("create")
+    assert "salad" in {m.provider for m in _state(store).machines.values()}
+    assert _gate_skips(store) == []
+    assert handoffs and len(reads) == 12
+
+    # a watcher that comes back: left out while missing, then ranked again (and said so)
+    root = tmp_path / "back"
+    world = World()
+    store = _salad_run(root, world, providers=["salad"])
+    fake, sp = _loop_salad(world)
+    install_watcher(world, lambda now: None if world.t < 60 else
+                    json.dumps(heartbeat(now)).encode())
+    _run_salad(world, store, root, sp, max_ticks=4)
+    skips = _gate_skips(store)
+    assert len(skips) == 2, skips
+    assert "no fleet watcher heartbeat" in skips[0] and "ranked again" in skips[1]
+    assert fake.calls_to("create")
+    first = min(m.rented_at for m in _state(store).machines.values())
+    assert first.timestamp() - LOOP_T0 >= 60  # rented only once the watcher was back
+
+
+def test_never_allocating_group_is_destroyed_at_boot_allowance_and_not_struck(
+    tmp_path: Path,
+) -> None:
+    """Review Focus 3 in the simulated world: a Salad group whose instance never leaves
+    ``allocating`` sends no ready status; the loop destroys it -- stop, then delete -- as a dead
+    launch once Salad's 2,700 s boot allowance has passed (not before: Salad's, not the spec's
+    1,200 s), and strikes no host: Salad names none, so nothing goes into the dead-host memo."""
+    world = World()
+    store = _salad_run(tmp_path, world, providers=["salad"], machines=1, n_tasks=2)
+    fake, sp = _loop_salad(world, never=frozenset({U4090}))
+    keep_watcher_alive(world)
+    memo = DeadHostMemo.for_home(store.home)
+    struck: list[str] = []
+    memo.record = struck.append  # type: ignore[method-assign]
+    _run_salad(world, store, tmp_path, sp, max_ticks=100, memo=memo)
+
+    st = _state(store)
+    first = st.machines["m01"]
+    assert first.provider == "salad" and first.host_id is None and first.ready_at is None
+    (destroy,) = [d for d in _decisions(store) if d["kind"] == "destroy" and d["target"] == "m01"]
+    assert "dead launch" in destroy["reason"]
+    at = datetime.fromisoformat(destroy["at"])
+    assert 2700 <= (at - first.rented_at).total_seconds() <= 2700 + 4 * 30
+    assert first.ended_at is not None
+    assert struck == []
+    label = fleet_label(LOOP_RUN, 1, project=LOOP_PROJECT)
+    assert label not in fake.listed() and label in fake.used_names
+    sent = [fake._route(c["method"], c["path"]) for c in fake.calls
+            if c["path"].endswith((f"/containers/{label}", f"/containers/{label}/stop"))]
+    assert sent == ["stop", "delete"]
+
+
+def test_loop_refuses_salad_off_its_pinned_scope(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R19: a run that names Salad must pin its org and project and run on exactly them. No
+    pinned pair, a ``SALAD_ORG``/``SALAD_PROJECT`` here that differs, or a Salad client built
+    for another project: the loop refuses before anything is listed or rented (R27: ``failed``,
+    ``fleet loop never started: ...``, teardown confirmed -- nothing was rented). The same pins
+    with agreeing settings start."""
+    cases: list[tuple[dict[str, Any], dict[str, str], str | None, str]] = [
+        ({"salad_org": None, "salad_project": None}, {}, None, "salad_org"),
+        ({}, {"SALAD_ORG": "other-org"}, None, "SALAD_ORG"),
+        ({}, {"SALAD_PROJECT": "other-proj"}, None, "SALAD_PROJECT"),
+        ({}, {}, "other-proj", "other-proj"),
+    ]
+    for i, (spec_kw, env, client_project, why) in enumerate(cases):
+        for k in ("SALAD_ORG", "SALAD_PROJECT"):
+            monkeypatch.delenv(k, raising=False)
+        for k, v in env.items():
+            monkeypatch.setenv(k, v)
+        root = tmp_path / f"c{i}"
+        world = World()
+        store = _salad_run(root, world, **spec_kw)
+        fake, sp = _loop_salad(world, project=client_project or PROJECT)
+        keep_watcher_alive(world)
+        _run_salad(world, store, root, sp, max_ticks=2)
+        m = store.read_manifest(LOOP_RUN)
+        assert m.status is JobState.failed, why
+        assert (m.end_reason or "").startswith(NEVER_STARTED_PREFIX), m.end_reason
+        assert why in (m.end_reason or ""), (why, m.end_reason)
+        assert m.teardown_status == "succeeded"
+        assert fake.calls == [] and world.calls_named("create_instance") == []
+
+    monkeypatch.setenv("SALAD_ORG", ORG)
+    monkeypatch.setenv("SALAD_PROJECT", PROJECT)
+    root = tmp_path / "ok"
+    world = World()
+    store = _salad_run(root, world)
+    fake, sp = _loop_salad(world)
+    keep_watcher_alive(world)
+    _run_salad(world, store, root, sp, max_ticks=2)
+    assert store.read_manifest(LOOP_RUN).status is JobState.running
+    assert fake.calls_to("create")

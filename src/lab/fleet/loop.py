@@ -158,7 +158,7 @@ from lab.backends.fleet import (
     teardown_verdict,
 )
 from lab.fleet.boot import fetches, payload_for
-from lab.fleet.coord import FleetStore
+from lab.fleet.coord import HOST_JSON_MAX_BYTES, WATCHER_HEARTBEAT_KEY, FleetStore
 from lab.fleet.decide import (
     GPU_MISMATCH_ENDS,
     LOOP_GAP_ALLOWANCE_TICKS,
@@ -201,6 +201,7 @@ from lab.fleet.onstart import worker_args
 from lab.fleet.priors import Prior, load_priors, record_run
 from lab.fleet.providers import ProviderSet, build_providers, provider_title
 from lab.fleet.providers.base import BootPayload, Id, Instance, Offer, ProviderTraits, id_sort_key
+from lab.fleet.providers.salad import scope_refusal, watcher_covers
 from lab.fleet.vast import VastFleet, fleet_label, vast_gpu_name
 from lab.models import JobManifest, JobState
 from lab.placement import DeadHostMemo, machine_key
@@ -600,6 +601,12 @@ class FleetLoop:
         # was the last scheduled tick's listing readable? A hand-off tick decides on the offer
         # cache only then (:meth:`_handoff_offers`)
         self._listing_readable = False
+        # Spec 7.4, the Salad gate: why Salad's offers are left out, as the last scheduled tick
+        # read the fleet watcher's heartbeat (None: a watcher covers the run); and the shape of
+        # the last cause recorded as a decision (digits masked: a stale heartbeat's age moves
+        # every tick, and is recorded once)
+        self._salad_unwatched: str | None = "the fleet watcher heartbeat has not been read yet"
+        self._salad_noted: str | None = None
         # machines whose listed row had no usable dph_total, logged once each (R39: their money
         # stays at the offer x 1.10 while no row prices them)
         self._unpriced_logged: set[str] = set()
@@ -809,6 +816,10 @@ class FleetLoop:
             if missing:
                 raise _StartRefused(f"no client for provider(s) {', '.join(missing)} named by "
                                     "the run's spec")
+            if "salad" in self.spec.providers:
+                why = self._salad_scope_refusal()
+                if why is not None:
+                    raise _StartRefused(why)
             self._traits = self._provider_traits()
             self.state = self._load_state()
         except _StartRefused as e:
@@ -977,6 +988,24 @@ class FleetLoop:
     def _vast_only(self) -> bool:
         return all(n == "vast" for n in self.spec.providers)
 
+    def _salad_scope_refusal(self) -> str | None:
+        """R19: why this run's Salad machines must not be rented, listed or destroyed from here
+        -- no pinned ``salad_org``/``salad_project``, a ``SALAD_ORG``/``SALAD_PROJECT`` here
+        that differs from them (:func:`~lab.fleet.providers.salad.scope_refusal`), or a Salad
+        client built for another org or project -- else ``None``. A wrong project that exists
+        lists whole and empty: every destroy there would read confirmed while the run's groups
+        bill elsewhere, so the loop refuses to start (R27) rather than run on it."""
+        why = scope_refusal(self.spec.salad_org, self.spec.salad_project)
+        if why is not None:
+            return why
+        client = self.providers["salad"]
+        have = (getattr(client, "org", None), getattr(client, "project", None))
+        pinned = (self.spec.salad_org, self.spec.salad_project)
+        if have != (None, None) and have != pinned:
+            return (f"its Salad client is for {str(have[0])[:80]}/{str(have[1])[:80]}, not the "
+                    f"run's pinned {pinned[0]}/{pinned[1]}")
+        return None
+
     def _on(self, name: str) -> str:
         """`` on <provider>`` in a text of a multi-provider run; nothing in a Vast-only run's,
         whose decisions read as they always did."""
@@ -1030,10 +1059,16 @@ class FleetLoop:
         readable = listed is not None and self.state.stopped_reason is None
         self._listing_readable = readable
         searched = False
+        # Spec 7.4: whether a fleet watcher covers the run, read once per scheduled tick just
+        # before any offer is taken -- from a search or from the cache -- and kept for this
+        # tick's offers and the hand-off ticks until the next one.
+        if readable and "salad" in self.spec.providers and (
+                "salad" not in self.state.stopped_providers):
+            self._check_salad_watch(now)
         if readable and not any(m.ended_at is None for m in self.state.machines.values()):
             offers, searched = self._current_offers(now), True
         elif readable:
-            offers = list(self._offers) if self._offers is not None else None
+            offers = self._watched(self._offers) if self._offers is not None else None
         for action in decide(self.dspec, self.state, offers, now,
                              in_task_rates=self._in_task_rates(), priors=self.priors,
                              traits=self._traits):
@@ -1716,7 +1751,56 @@ class FleetLoop:
             return None
         if self.clock() - self._offers_at > OFFER_REFRESH_S + self.dspec.tick_s:
             return None
-        return list(self._offers)
+        return self._watched(self._offers)  # the last scheduled tick's Salad gate: no read
+
+    # -- the Salad gate (spec 7.4) -------------------------------------------------------------
+    def _salad_watch_reason(self, now: datetime) -> str | None:
+        """Why no fleet watcher covers this run's Salad machines now -- read from its heartbeat
+        (one R2 GET) and judged by :func:`~lab.fleet.providers.salad.watcher_covers` against the
+        run's bucket and pinned Salad org and project -- or ``None``. A heartbeat that cannot be
+        read is a reason, never cover."""
+        try:
+            raw = self.fs.r2.get_bytes(WATCHER_HEARTBEAT_KEY, max_bytes=HOST_JSON_MAX_BYTES)
+        except Exception as e:  # noqa: BLE001 — unreadable: not covered
+            return f"the fleet watcher heartbeat could not be read ({_err(e)})"
+        hb: Any = None
+        if raw is not None:
+            try:
+                hb = json.loads(raw)
+            except ValueError:
+                return "the fleet watcher heartbeat is unreadable (not JSON)"
+            if not isinstance(hb, dict):
+                return "the fleet watcher heartbeat is unreadable (not a JSON object)"
+        return watcher_covers(hb, now=now, bucket=self.fs.r2.bucket,
+                              salad_org=self.spec.salad_org or "",
+                              salad_project=self.spec.salad_project or "")
+
+    def _check_salad_watch(self, now: datetime) -> None:
+        """Spec 7.4: Salad's offers are ranked only while a fleet watcher covers the run --
+        nothing on a Salad box can end its own billing, so one is rented only while something
+        other than this loop would end it. Read once per scheduled tick (never on a hand-off
+        tick, which keeps this verdict); a cause is recorded as a ``skip`` decision when it
+        first appears (or changes), and the watcher's return once. Machines already rented
+        are unaffected: their controller is alive."""
+        why = self._salad_watch_reason(now)
+        self._salad_unwatched = why
+        if why is None:
+            if self._salad_noted is not None:
+                self._note(now, "Salad offers are ranked again: a fresh fleet watcher heartbeat "
+                                "covers this run")
+            self._salad_noted = None
+            return
+        shape = re.sub(r"\d+", "N", why)
+        if shape != self._salad_noted:
+            self._salad_noted = shape
+            self._note(now, f"Salad offers left out until a fleet watcher covers this run: {why}")
+
+    def _watched(self, offers: Sequence[Offer]) -> list[Offer]:
+        """``offers`` less Salad's while no fleet watcher covers the run (the last check's
+        verdict)."""
+        if self._salad_unwatched is None:
+            return list(offers)
+        return [o for o in offers if o.provider != "salad"]
 
     def _current_offers(self, now: datetime) -> list[Offer] | None:
         """The cached offers, refreshed at most every :data:`OFFER_REFRESH_S` while there is
@@ -1730,7 +1814,11 @@ class FleetLoop:
         ``stopped_providers``) in turn. One whose search fails is logged and leaves out only
         its own offers (Review Focus 1: RunPod down must not stop a run Vast can serve); the
         refresh has failed only when every one of them did. With none left rentable there is
-        nothing to search: no offers, which is not "unreadable"."""
+        nothing to search: no offers, which is not "unreadable".
+
+        Salad's offers are left out of what is returned unless a fleet watcher covers the run,
+        as the scheduled tick last read it (:meth:`_check_salad_watch`). The cache keeps them: a
+        watcher that comes back lets them in at once."""
         pending = any(t.state is TaskState.pending for t in self.state.tasks.values())
         failed = self._search_failed_at
         if pending and failed is not None and self.clock() - failed < OFFER_REFRESH_S:
@@ -1785,7 +1873,12 @@ class FleetLoop:
                 )
             elif self._offers:
                 self._offers_empty_noted = False
-        return list(self._offers) if self._offers is not None else []
+        if self._offers is None:
+            return []
+        offers = self._watched(self._offers)
+        if self._offers and not offers and self._salad_unwatched is not None:
+            self._unserved_cause = f"Salad's offers are left out ({self._salad_unwatched})"
+        return offers
 
     def _unserved_stop(self) -> _Stop | None:
         """R26: the stop for a run that has had work pending and no machine alive or committed
@@ -2546,10 +2639,9 @@ def _poll_r2_store() -> R2Store | None:
     return _bounded_r2_store(POLL_R2_CONNECT_TIMEOUT_S, POLL_R2_READ_TIMEOUT_S, POLL_R2_ATTEMPTS)
 
 
-def _spec_providers(home: Path, run_id: str, r2: R2Store) -> tuple[list[str], str]:
-    """The providers the run's spec names, and the priority it rents Salad at -- read as the
-    loop reads its spec: the local copy, else the bucket's. A spec that cannot be read here
-    names Vast alone: the loop then refuses to start on it, as it always did."""
+def _client_spec(home: Path, run_id: str, r2: R2Store) -> FleetSpec | None:
+    """The run's spec as the process reads it to build its clients -- the local copy, else
+    the bucket's -- or ``None`` when neither can be read (the loop's own read then says why)."""
     fs = FleetStore(r2, run_id)
     reads: tuple[Callable[[], str | None], ...] = (
         lambda: (JobStore(home).job_dir(run_id) / SPEC_FILE).read_text(),
@@ -2559,11 +2651,18 @@ def _spec_providers(home: Path, run_id: str, r2: R2Store) -> tuple[list[str], st
         try:
             text = read()
             if text is not None:
-                spec = FleetSpec.model_validate_json(text)
-                return list(spec.providers), spec.salad_priority
+                return FleetSpec.model_validate_json(text)
         except Exception:  # noqa: BLE001 — the loop's own read of the spec says why
             continue
-    return ["vast"], "batch"
+    return None
+
+
+def _spec_providers(home: Path, run_id: str, r2: R2Store) -> tuple[list[str], str]:
+    """The providers the run's spec names, and the priority it rents Salad at -- read as the
+    loop reads its spec: the local copy, else the bucket's. A spec that cannot be read here
+    names Vast alone: the loop then refuses to start on it, as it always did."""
+    spec = _client_spec(home, run_id, r2)
+    return (list(spec.providers), spec.salad_priority) if spec is not None else (["vast"], "batch")
 
 
 def _on_signal(signum: int, frame: FrameType | None) -> None:
@@ -2600,8 +2699,15 @@ def main(argv: list[str] | None = None) -> int:
         if r2 is None:
             raise RuntimeError("R2 is not configured (LAB_R2_ENDPOINT and credentials)")
         poll_r2 = _poll_r2_store()
-        names, salad_priority = _spec_providers(home, run_id, r2)
-        providers = build_providers(names, salad_priority=salad_priority)
+        # A spec that cannot be read here names Vast alone: the loop then refuses to start on
+        # it. R19: Salad on the run's pinned org and project (a conflict with SALAD_ORG/
+        # SALAD_PROJECT raises here: the run never starts); none pinned, the loop refuses it.
+        spec = _client_spec(home, run_id, r2)
+        providers = build_providers(
+            list(spec.providers) if spec is not None else ["vast"],
+            salad_priority=spec.salad_priority if spec is not None else "batch",
+            salad_org=spec.salad_org if spec is not None else None,
+            salad_project=spec.salad_project if spec is not None else None)
     except Exception as e:  # noqa: BLE001 — nothing rented yet: end the run, say why
         _log(f"fleet loop could not start: {_err(e)}")
         loop = FleetLoop(

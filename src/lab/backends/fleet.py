@@ -81,6 +81,7 @@ if TYPE_CHECKING:
     from lab.fleet.providers import ProviderSet
     from lab.fleet.providers.base import Provider
     from lab.fleet.providers.runpod import RunPodProvider
+    from lab.fleet.providers.salad import SaladProvider
     from lab.fleet.vast import CallSpacing, VastFleet
     from lab.storage import R2Store
 
@@ -138,6 +139,9 @@ _VAST_MIN_INTERVAL_S = 2.0  # politeness between calls (VastFleet's default)
 # RunPod's read-path calls (plain HTTP, one attempt each): requests' own timeout, and our bound.
 _RUNPOD_CALL_TIMEOUT_S = 10.0
 _RUNPOD_CALL_BOUND_S = 15.0
+# Salad's, the same way.
+_SALAD_CALL_TIMEOUT_S = 10.0
+_SALAD_CALL_BOUND_S = 15.0
 _FINALIZE_BUDGET_S = 60.0  # one round's deadline, enforced inside every call (and page)
 _FINALIZE_ATTEMPTS = 3  # rounds before an unconfirmed teardown is recorded as unknown
 # Least time from one round's end to the next one's start, however often the run is polled. Vast
@@ -215,6 +219,37 @@ def _runpod_fleet(
         BoundedClient(runpod._new_session(), _RUNPOD_CALL_BOUND_S, deadline=deadline,
                       clock=clock, what="RunPod"),
         timeout_s=_RUNPOD_CALL_TIMEOUT_S, spacing=_read_path_spacing("runpod"),
+    )
+
+
+def _salad_fleet(
+    *,
+    org: str | None,
+    project: str | None,
+    priority: str = "batch",
+    deadline: float | None = None,
+    clock: Callable[[], float] = time.monotonic,
+    sleep: Callable[[float], None] = time.sleep,
+) -> SaladProvider:
+    """Salad for a read-path destroy round, bounded as :func:`_runpod_fleet` is: every call
+    bounded (:data:`_SALAD_CALL_BOUND_S`, requests' own timeout :data:`_SALAD_CALL_TIMEOUT_S`)
+    and none started or left running past ``deadline`` (on ``clock``), so a listing cut off
+    reads as unreadable and a destroy as ``unknown``. ``org``/``project``: a run's pinned pair
+    (R19) -- checked against ``SALAD_ORG``/``SALAD_PROJECT``, a conflict raises -- or both
+    ``None`` for ``SALAD_ORG``/``SALAD_PROJECT`` themselves (the fleet watcher's scope). Calls
+    are spaced on the process's one Salad politeness clock, in real time (``sleep``: tests).
+    Raises when there is no key or no scope; its caller guards it."""
+    from lab.fleet.providers import salad
+
+    if org is not None or project is not None:
+        why = salad.scope_refusal(org, project)
+        if why is not None:
+            raise RuntimeError(why)
+    return salad.SaladProvider(
+        BoundedClient(salad._new_session(), _SALAD_CALL_BOUND_S, deadline=deadline,
+                      clock=clock, what="Salad"),
+        priority=priority, org=org, project=project, sleep=sleep,
+        timeout_s=_SALAD_CALL_TIMEOUT_S, spacing=_read_path_spacing("salad"),
     )
 
 
@@ -913,12 +948,15 @@ class FleetBackend:
 
     def _round(self, job_id: str, spec: FleetSpec) -> tuple[str, dict[str, Any]]:
         """One destroy round under one deadline, over every provider the run's spec names
-        (Vast's and RunPod's clients through :func:`_vast_fleet`/:func:`_runpod_fleet`, bounded
-        by the round's deadline; any other through
-        :func:`~lab.fleet.providers.build_providers`). Building each client is inside the
-        guard: no key or no ``vastai-sdk`` makes the round ``unknown``, carrying the error,
-        never a raise -- and the other providers' rentals are still destroyed."""
+        (Vast's, RunPod's and Salad's clients through :func:`_vast_fleet`/:func:`_runpod_fleet`/
+        :func:`_salad_fleet`, bounded by the round's deadline -- Salad's on the run's pinned org
+        and project, R19; any other through :func:`~lab.fleet.providers.build_providers`).
+        Building each client is inside the guard: no key, no ``vastai-sdk``, or a Salad scope
+        that is not pinned or that this process's ``SALAD_ORG``/``SALAD_PROJECT`` contradict
+        makes the round ``unknown``, carrying the error, never a raise -- and the other
+        providers' rentals are still destroyed."""
         from lab.fleet.providers import build_providers, provider_title
+        from lab.fleet.providers.salad import scope_refusal
 
         deadline = self._clock() + _FINALIZE_BUDGET_S
         clients: dict[str, Provider] = {}
@@ -929,6 +967,13 @@ class FleetBackend:
                     clients[name] = _vast_fleet(deadline=deadline, clock=self._clock)
                 elif name == "runpod":
                     clients[name] = _runpod_fleet(deadline=deadline, clock=self._clock)
+                elif name == "salad":
+                    why = scope_refusal(spec.salad_org, spec.salad_project)
+                    if why is not None:  # never the environment's scope for a run's groups
+                        raise RuntimeError(why)
+                    clients[name] = _salad_fleet(
+                        org=spec.salad_org, project=spec.salad_project,
+                        priority=spec.salad_priority, deadline=deadline, clock=self._clock)
                 else:
                     clients[name] = build_providers(
                         [name], salad_priority=spec.salad_priority)[name]

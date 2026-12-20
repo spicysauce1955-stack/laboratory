@@ -45,6 +45,7 @@ import json
 import re
 import shlex
 from collections.abc import Callable
+from datetime import datetime, timezone
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -506,3 +507,47 @@ class FakeSalad:
 
 def json_copy(x: Any) -> Any:
     return json.loads(json.dumps(x))
+
+
+# ----------------------------------------------------------------- the fleet watcher, for the gate
+
+
+def heartbeat(at: datetime, *, bucket: str = "bkt", org: str | None = ORG,
+              project: str | None = PROJECT,
+              providers: tuple[str, ...] = ("vast", "runpod", "salad")) -> dict[str, Any]:
+    """A fleet watcher's heartbeat as ``lab.fleet.watch`` writes it (``coverage_for`` plus
+    ``at`` and ``lab_version``), dated ``at``."""
+    return {"watcher_id": "lab-fleet-watcher-test", "bucket": bucket,
+            "providers": list(providers), "salad_org": org, "salad_project": project,
+            "at": at.isoformat().replace("+00:00", "Z"), "lab_version": "0.15.1"}
+
+
+def install_watcher(world: Any, make: Callable[[datetime], bytes | None]) -> list[float]:
+    """A fleet watcher in the simulated ``world``: every read of its heartbeat
+    (``fleet/_watcher/heartbeat.json``) finds what ``make`` returns for the world's wall time
+    then -- ``None``: no heartbeat at all. Returns the world times (``world.t``) of those reads,
+    to count them."""
+    from lab.fleet.coord import WATCHER_HEARTBEAT_KEY
+
+    reads: list[float] = []
+    get = world.s3.get_object
+
+    def get_object(Bucket: str, Key: str) -> dict[str, Any]:  # noqa: N803 — boto's names
+        if Key == WATCHER_HEARTBEAT_KEY:
+            reads.append(world.t)
+            body = make(datetime.fromtimestamp(world.true_wall(), timezone.utc))
+            if body is None:
+                world.s3.blobs.pop(Key, None)
+            else:
+                world.s3.blobs[Key] = body
+        return get(Bucket=Bucket, Key=Key)  # type: ignore[no-any-return]
+
+    world.s3.get_object = get_object
+    return reads
+
+
+def keep_watcher_alive(world: Any, **kw: Any) -> list[float]:
+    """A fleet watcher that is always alive and covers this run's bucket and Salad scope
+    (:func:`heartbeat`'s defaults, overridable by ``kw``): each read finds a heartbeat written
+    just then."""
+    return install_watcher(world, lambda now: json.dumps(heartbeat(now, **kw)).encode())
