@@ -23,6 +23,7 @@ RUNPOD_IDS = (
 )
 
 _VRAM = re.compile(r"\s*\(\s*\d+\s*GB\s*\)\s*$", re.IGNORECASE)
+_SMI_GPU = re.compile(r"\s+GPU$", re.IGNORECASE)
 _VENDOR = re.compile(r"^NVIDIA\s+(GeForce\s+)?", re.IGNORECASE)
 _NOT_CUDA = re.compile(r"\b(AMD|Radeon|RX|Instinct)\b|Compatible", re.IGNORECASE)
 
@@ -42,6 +43,17 @@ def canonical(provider: str, raw: str) -> str:
     name = _VENDOR.sub("", name).strip()
     name = re.sub(r"\s+", " ", name)
     return _vast_super(name)
+
+
+def from_nvidia_smi(raw: str) -> str:
+    """The name ``nvidia-smi`` gives a card (``NVIDIA GeForce RTX 4080 SUPER``, ``NVIDIA GeForce
+    RTX 4090 Laptop GPU``) as the fleet spells the model (``RTX 4080S``, ``RTX 4090 Laptop``).
+
+    A worker reads NVIDIA's spelling on every provider. It is the spelling RunPod's ids use, so
+    it maps as :func:`canonical` maps RunPod's and Salad's names -- never as Vast's, whose
+    canonical is Vast's own spelling, which ``nvidia-smi`` does not write -- less the ``GPU``
+    ``nvidia-smi`` puts after a laptop part."""
+    return canonical("runpod", _SMI_GPU.sub("", raw.strip()))
 
 
 def runpod_id(canonical_name: str) -> str | None:

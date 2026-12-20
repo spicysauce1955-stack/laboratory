@@ -101,7 +101,9 @@ def _offer(i: int, dph: float = 0.30, gpu: str = "RTX 4090", **kw: Any) -> dict[
 
 
 def _onstart_args(onstart: str) -> tuple[str, dict[str, str]]:
-    line = next(ln for ln in onstart.splitlines() if ln.startswith("nohup sh "))
+    """The worker URL and arguments baked into a boot script: Vast's detached ``nohup sh``
+    line, or RunPod's and Salad's foreground ``exec sh`` (the same tokens in the same places)."""
+    line = next(ln for ln in onstart.splitlines() if ln.startswith(("nohup sh ", "exec sh ")))
     tok = shlex.split(line)
     args: dict[str, str] = {}
     i = 6
@@ -179,6 +181,7 @@ class SimWorker:
             machine_key=self.key, seq_seen=self.assign.seq if self.assign else -1, phase=phase,
             task_id=run[0] if run else None, attempt=run[1] if run else None,
             heartbeat_at=datetime.fromtimestamp(now, timezone.utc), rate_cps=rate,
+            gpu_name=self.world.smi.get(self.gpu),
         )
         self.world.s3.put_url(self.status_url, st.model_dump_json().encode())
 
@@ -319,6 +322,9 @@ class World(FakeVast):
         self.status_lag_s = 0.0  # after a delivery, "uploading" this long before "idle"
         self.gaps: list[tuple[str, float, float]] = []  # (machine, result PUT, next task start)
         self.deliveries: list[float] = []  # when (world.t) each result JSON was PUT
+        # rented model -> the GPU name its workers' statuses carry (nvidia-smi's spelling);
+        # a model not in it: no gpu_name, as from a worker that predates it
+        self.smi: dict[str, str] = {}
 
     # clocks
     def true_wall(self) -> float:
@@ -1592,7 +1598,7 @@ def test_loop_refusal_reads_as_never_started(
     elif why == "spec":
         (store.job_dir(RUN) / SPEC_FILE).unlink()  # and none in R2
     else:
-        monkeypatch.setattr(loop_mod, "build_onstart", boom)
+        monkeypatch.setattr(loop_mod, "payload_for", boom)
     _run(world, store, tmp_path, max_ticks=3)
 
     assert world.calls_named("create_instance") == []

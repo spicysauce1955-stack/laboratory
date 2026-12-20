@@ -38,6 +38,10 @@ class FleetStore:
     def worker_key(self) -> str:
         return f"{self.prefix}/worker.py"
 
+    def boot_key(self, m: str) -> str:
+        """Where a machine that fetches its boot script (Salad, ``lab.fleet.boot``) finds it."""
+        return f"{self.prefix}/machines/{m}/boot.sh"
+
     def assign_key(self, m: str) -> str:
         return f"{self.prefix}/machines/{m}/assignment.json"
 
@@ -58,6 +62,9 @@ class FleetStore:
         return self.r2.presigned_url(key, "put_object", expires_s)
 
     # -- reads / writes --------------------------------------------------------
+    def write_boot(self, m: str, script: str) -> None:
+        self.r2.put_text(self.boot_key(m), script)
+
     def write_assignment(self, m: str, a: Assignment) -> None:
         self.r2.put_text(self.assign_key(m), a.model_dump_json())
 

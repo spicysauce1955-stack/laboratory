@@ -144,8 +144,10 @@ from lab.backends.fleet import (
     fleet_loop_alive,
     teardown_verdict,
 )
+from lab.fleet.boot import fetches, payload_for
 from lab.fleet.coord import FleetStore
 from lab.fleet.decide import (
+    GPU_MISMATCH_ENDS,
     LOOP_GAP_ALLOWANCE_TICKS,
     NEW_RENTAL_GRACE_S,
     UNLISTED_READS_TO_END,
@@ -162,6 +164,7 @@ from lab.fleet.decide import (
     apply_action,
     apply_observation,
     decide,
+    gpu_mismatch,
     initial_state,
     projected_total,
 )
@@ -181,7 +184,7 @@ from lab.fleet.model import (
     TaskState,
     id_number,
 )
-from lab.fleet.onstart import build_onstart, worker_args
+from lab.fleet.onstart import worker_args
 from lab.fleet.priors import Prior, load_priors, record_run
 from lab.fleet.providers import ProviderSet, build_providers, provider_title
 from lab.fleet.providers.base import BootPayload, Id, Instance, Offer, ProviderTraits, id_sort_key
@@ -687,6 +690,26 @@ class FleetLoop:
                 self._record(now, "skip", a.machine_key, why,
                              {"attempt": float(a.n), "superseded": 1.0})
 
+    def _note_gpus(self, before: FleetState, now: datetime) -> None:
+        """Log, once per machine, a GPU its worker reports (its first status naming one) that is
+        not the model it was rented as (:func:`~lab.fleet.decide.gpu_mismatch`). On Salad,
+        where the platform picks the card, the decision core destroys the machine; on Vast and
+        RunPod it is logged only: a spelling difference must never end a healthy machine."""
+        for key, m in sorted(self.state.machines.items()):
+            was = before.machines.get(key)
+            if was is not None and was.gpu_reported is not None:
+                continue
+            if not gpu_mismatch(m):
+                continue
+            ends = m.provider in GPU_MISMATCH_ENDS
+            why = (f"GPU mismatch: {key} was rented as {m.gpu_name} on "
+                   f"{provider_title(m.provider)} but its worker reports {m.gpu_reported}"
+                   + (": it is destroyed (the platform picks the card)" if ends else
+                      ": logged only (the offer named the card: a spelling difference must "
+                      "never end a healthy machine)"))
+            _log(why)
+            self._record(now, "skip", key, why)
+
     # -- startup -------------------------------------------------------------------------------
     def _load_spec(self) -> FleetSpec:
         path = self.job_dir / SPEC_FILE
@@ -801,7 +824,7 @@ class FleetLoop:
             except Exception as e:  # noqa: BLE001
                 self._refuse(f"verifier {self.spec.verifier} could not be loaded: {_err(e)}", now)
                 return
-        try:  # every rent builds one: a run whose onstart cannot be built must not start
+        try:  # every rent builds one: a run whose boot cannot be built must not start
             self._sample_onstart(now)
         except Exception as e:  # noqa: BLE001
             self._refuse(f"its machines' onstart script cannot be built: {_err(e)}", now)
@@ -836,11 +859,14 @@ class FleetLoop:
         _log("fleet priors (this workload's earlier runs, used only to choose which models to "
              "try first): " + ", ".join(parts))
 
-    def _sample_onstart(self, now: datetime) -> str:
-        """The longest onstart this run can need: a 4-digit machine key and a deadline at the
-        end of a machine's capped life (its URLs are as long as any)."""
+    def _sample_onstart(self, now: datetime) -> list[BootPayload]:
+        """The longest boot this run can need on each provider its spec names: a 4-digit
+        machine key and a deadline at the end of a machine's capped life (its URLs are as long
+        as any), each built under its own provider's limit (``boot.MAX_BOOT_BYTES``: Vast's
+        onstart, RunPod's script, Salad's command). Raises when any cannot be built. Nothing is
+        uploaded."""
         deadline = datetime.fromtimestamp(now.timestamp() + self._life_cap_s, tz=timezone.utc)
-        return self._onstart("m9999", deadline)
+        return [self._boot(name, "m9999", deadline) for name in self.spec.providers]
 
     def _ticks(self) -> None:
         ticks = 0
@@ -963,6 +989,7 @@ class FleetLoop:
         before = self.state
         self.state = apply_observation(self.state, obs, self.dspec, now)
         self._note_superseded(before, now)
+        self._note_gpus(before, now)
         self._note_rates(obs.statuses)
         self._keep_verified()
         if stop is None and self.state.stopped_reason is None:
@@ -1387,6 +1414,7 @@ class FleetLoop:
             before = self.state
             self.state = apply_observation(self.state, obs, self.dspec, now)
             self._note_superseded(before, now)
+            self._note_gpus(before, now)
             machines = dict(self.state.machines)
             for k, at in read_at.items():
                 machines[k] = machines[k].model_copy(update={"status_read_at": at})
@@ -1796,13 +1824,22 @@ class FleetLoop:
         pending = apply_action(self.dspec, self.state, action, now, rent_unknown=True,
                                traits=self._traits)
         try:
-            onstart = self._onstart(key, self._worker_deadline(pending.machines[key]))
+            boot = self._boot(offer.provider, key, self._worker_deadline(pending.machines[key]))
         except Exception as e:  # noqa: BLE001 — nothing was sent: nothing can exist
             self._drop_offer(offer)
             self._unserved_cause = f"the onstart could not be built ({_err(e)})"
             self._record(now, "skip", key, f"not renting offer {offer.offer_id}: the onstart "
                          f"could not be built ({_err(e)})")
             return
+        if boot.fetch_url is not None:
+            try:  # the machine fetches it at boot: it must be there before the create
+                self.fs.write_boot(key, boot.script)
+            except Exception as e:  # noqa: BLE001 — nothing was sent: nothing can exist
+                self._drop_offer(offer)
+                self._unserved_cause = f"a boot script could not be uploaded ({_err(e)})"
+                self._record(now, "skip", key, f"not renting offer {offer.offer_id}: its boot "
+                             f"script could not be uploaded to R2 ({_err(e)})")
+                return
         before = self.state
         # Written ahead: from the moment the call is sent a rental may exist and bill.
         self.state = pending
@@ -1812,7 +1849,7 @@ class FleetLoop:
             label=fleet_label(self.run_id, index, project=self.spec.project),
             image=self.spec.image,
             disk_gb=self.spec.disk_gb,
-            boot=BootPayload(script=onstart, fetch_url=None),
+            boot=boot,
         )
         numbers = {
             **action.numbers,  # optimise mode's figures (fixed mode has none)
@@ -1917,7 +1954,11 @@ class FleetLoop:
         )
         return min(m.deadline_at, cap)
 
-    def _onstart(self, key: str, deadline: datetime) -> str:
+    def _boot(self, provider: str, key: str, deadline: datetime) -> BootPayload:
+        """What machine ``key`` boots with on ``provider`` (:func:`lab.fleet.boot.payload_for`).
+        On a provider that fetches its script (Salad), ``fetch_url`` is a pre-signed GET of
+        ``fs.boot_key(key)``, where :meth:`_rent` uploads the script before the create. Every
+        URL outlives the machine's capped life."""
         ttl = self._url_ttl_s
         args = worker_args(
             machine_key=key,
@@ -1927,7 +1968,9 @@ class FleetLoop:
             deadman_s=float(self.spec.deadman_s),
             run_id=self.run_id,
         )
-        return build_onstart(self.fs.presign_get(self.fs.worker_key(), ttl), args)
+        fetch = self.fs.presign_get(self.fs.boot_key(key), ttl) if fetches(provider) else None
+        return payload_for(provider, worker_url=self.fs.presign_get(self.fs.worker_key(), ttl),
+                           worker_args=args, fetch_url=fetch)
 
     def _task(self, task_id: str) -> FleetTask:
         return next(t for t in self.spec.tasks if t.task_id == task_id)

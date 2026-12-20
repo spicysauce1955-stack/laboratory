@@ -30,6 +30,7 @@ from typing import Any
 
 import pytest
 
+from lab.fleet import boot as boot_mod
 from lab.fleet import worker as worker_mod
 from lab.fleet.model import Assignment, FleetTask, MachineStatus, ResultRecord
 from lab.fleet.onstart import MAX_ONSTART_CHARS, build_onstart, worker_args
@@ -143,7 +144,8 @@ for a in sys.argv[1:]:
 with open(os.path.join(rd, "pid"), "w") as f:
     f.write(str(os.getpid()))
 with open(os.path.join(rd, "env.json"), "w") as f:
-    json.dump({k: v for k, v in os.environ.items() if k.startswith(("LAB_", "CONTAINER_"))}, f)
+    json.dump({k: v for k, v in os.environ.items()
+               if k.startswith(("LAB_", "CONTAINER_", "RUNPOD_"))}, f)
 print("entry starting", mode, flush=True)
 if mode == "ok":
     os.makedirs(os.path.join(rd, "sub"), exist_ok=True)
@@ -247,8 +249,12 @@ def _start(
     uv.write_text(FAKE_UV.format(python=sys.executable))
     uv.chmod(0o755)
     srv.blobs["/bundle.tar.gz"] = _bundle_bytes()
+    # Nothing of the developer's own RunPod account or of the worker's test hooks gets in
+    # unless a test puts it there.
+    inherited = {k: v for k, v in os.environ.items()
+                 if not k.startswith(("RUNPOD_", "LAB_FLEET_"))}
     env = {
-        **os.environ,
+        **inherited,
         "PATH": f"{bindir}{os.pathsep}{os.environ['PATH']}",
         "FAKE_UV_LOG": str(tmp / "uv.log"),
         "CONTAINER_ID": "4242",
@@ -260,8 +266,12 @@ def _start(
     else:
         env.pop("LAB_FLEET_END_CMD", None)
     env.update(extra_env or {})
-    # Without the test hook a worker with a key would DELETE against the real Vast API.
+    # Without the test hook a worker with a key would DELETE against the real Vast API, and a
+    # RunPod one against the real RunPod API unless its base URL is the local server.
     assert end_cmd or not env.get("CONTAINER_API_KEY"), "never let a test reach Vast"
+    assert end_cmd or not env.get("RUNPOD_API_KEY") or (
+        env.get("LAB_FLEET_RUNPOD_API", "").startswith("http://127.0.0.1:")
+    ), "never let a test reach RunPod"
     args = worker_args(
         machine_key="m01", assign_url=srv.url("/assign/m01.json"),
         status_url=srv.url("/status/m01.json"), deadline_epoch=time.time() + deadline_s,
@@ -762,6 +772,102 @@ def test_end_rental_without_credentials_does_not_call_out():
     assert not ok and err and "CONTAINER_ID" in err
 
 
+# -- RunPod and Salad (multi-provider fleet, Task 4) ----------------------------------------------
+
+POD_KEY = "rpa_POD-SCOPED-KEY-not-for-tasks"
+
+
+def _runpod_env(srv: Server) -> dict[str, str]:
+    """A RunPod pod's environment: its id and its pod-scoped key (RunPod injects both), no Vast
+    credentials, and the API pointed at the local server."""
+    return {"CONTAINER_ID": "", "CONTAINER_API_KEY": "", "RUNPOD_POD_ID": "pod-7x3k",
+            "RUNPOD_API_KEY": POD_KEY, "LAB_FLEET_RUNPOD_API": f"{srv.base}/v2"}
+
+
+def test_runpod_end_deletes_own_pod(tmp_path, server, boxes):
+    """A RunPod worker ends its own pod: one ``DELETE /v2/pods/<RUNPOD_POD_ID>`` with the
+    pod-scoped ``RUNPOD_API_KEY`` as its Bearer (204 = deleted), then it exits 0."""
+    server.delete_responses = [(204, {})]
+    server.put_json("/assign/m01.json", _assignment(server, 1, "release"))
+    box = _start(tmp_path, server, end_cmd=False, extra_env=_runpod_env(server),
+                 extra_args=["--provider", "runpod"])
+    boxes.append(box)
+    assert box.proc.wait(20) == 0, box.log
+    [d] = server.deletes
+    assert d["path"] == "/v2/pods/pod-7x3k"
+    assert d["auth"] == f"Bearer {POD_KEY}"
+    assert server.statuses()[-1].phase == "ending"
+    assert POD_KEY not in box.log
+
+
+def test_end_rental_runpod_404_is_gone_and_errors_never_carry_the_key(server):
+    server.delete_responses = [(404, {"error": "pod not found"})]
+    assert worker_mod.end_rental("pod-1", POD_KEY, base_url=server.base, delays=(),
+                                 provider="runpod") == (True, None)
+    assert [d["path"] for d in server.deletes] == ["/pods/pod-1"]
+    server.delete_responses = [(401, {"error": f"bad key {POD_KEY}"})] * 2
+    ok, err = worker_mod.end_rental("pod-1", POD_KEY, base_url=server.base, delays=(0.01,),
+                                    provider="runpod")
+    assert not ok and err and "401" in err and POD_KEY not in err
+    ok, err = worker_mod.end_rental(None, None, delays=(), provider="runpod")
+    assert not ok and err and "RUNPOD_POD_ID" in err
+
+
+def test_runpod_key_scrubbed_from_task_env(tmp_path, server, boxes):
+    """The pod-scoped key, and the worker's test hooks, never reach a task's environment."""
+    server.put_json("/assign/m01.json", _assignment(server, 1))
+    hooks = {"LAB_FLEET_GPU_NAME_CMD": "echo NVIDIA L4",
+             "LAB_FLEET_WORKER_LOCK": str(tmp_path / "lock")}
+    box = _start(tmp_path, server, extra_env={**_runpod_env(server), **hooks},
+                 extra_args=["--provider", "runpod"])
+    boxes.append(box)
+    _wait(lambda: "/res/t001/1.json" in server.blobs, 20, box)
+    with tarfile.open(fileobj=io.BytesIO(server.blobs["/res/t001/1.tar.gz"])) as t:
+        member = t.extractfile("env.json")
+        assert member is not None
+        env = json.loads(member.read())
+    assert env["LAB_RUN_ID"] == RUN_ID
+    assert env.get("RUNPOD_POD_ID") == "pod-7x3k"  # an id, not a credential
+    for name in ("RUNPOD_API_KEY", "LAB_FLEET_RUNPOD_API", "LAB_FLEET_GPU_NAME_CMD",
+                 "LAB_FLEET_WORKER_LOCK", "LAB_FLEET_END_CMD"):
+        assert name not in env
+    assert POD_KEY not in json.dumps(env)
+    assert set(worker_mod.SCRUBBED_ENV) >= {"RUNPOD_API_KEY", "LAB_FLEET_RUNPOD_API",
+                                            "LAB_FLEET_GPU_NAME_CMD", "LAB_FLEET_WORKER_LOCK"}
+
+
+@pytest.mark.parametrize("cmd, want", [
+    ("printf 'NVIDIA GeForce RTX 4090\\nNVIDIA GeForce RTX 4090\\n'", "NVIDIA GeForce RTX 4090"),
+    ("exit 9", None),
+    ("/nonexistent/nvidia-smi", None),
+], ids=["two-gpus-first-line", "fails", "missing"])
+def test_status_reports_gpu_name(tmp_path, server, boxes, cmd, want):
+    """The status names the GPU the worker runs on, as ``nvidia-smi`` reads it (the first line:
+    the first GPU) -- here through the test hook ``LAB_FLEET_GPU_NAME_CMD``. A read that fails
+    leaves it unnamed, never a crash."""
+    server.put_json("/assign/m01.json", _assignment(server, 1, "idle"))
+    box = _start(tmp_path, server, extra_env={"LAB_FLEET_GPU_NAME_CMD": cmd})
+    boxes.append(box)
+    _wait(lambda: any(s.phase == "idle" for s in server.statuses()), 20, box)
+    named = [s.gpu_name for s in server.statuses() if s.gpu_name is not None]
+    assert set(named) == ({want} if want else set())
+    assert server.statuses()[-1].gpu_name == want
+    assert box.proc.poll() is None, box.log
+
+
+def test_salad_end_exits_nonzero_without_a_call(tmp_path, server, boxes):
+    """Nothing on a Salad box can end its billing: an ending worker publishes ``ending`` with
+    its reason and exits non-zero (``NO_SELF_STOP_EXIT``, which its boot supervisor reads as
+    "ended, do not restart"), calling nothing -- not even the test's end hook."""
+    server.put_json("/assign/m01.json", _assignment(server, 1, "release"))
+    box = _start(tmp_path, server, extra_args=["--provider", "salad"])
+    boxes.append(box)
+    assert box.proc.wait(20) == worker_mod.NO_SELF_STOP_EXIT != 0, box.log
+    assert not server.deletes and not box.marker.exists()
+    last = server.statuses()[-1]
+    assert last.phase == "ending" and "released by the loop" in (last.error or "")
+
+
 def test_worker_installs_uv_when_missing(tmp_path, monkeypatch):
     # A fake `curl` serves an "installer" that drops a uv into ~/.local/bin; no real network.
     home, fakebin = tmp_path / "home", tmp_path / "fakebin"
@@ -1031,6 +1137,148 @@ def test_onstart_last_resort_ends_the_rental_past_the_deadline(tmp_path, case):
     if case == "first-delete-not-success":
         assert any("--method=DELETE" in c for c in wget_calls)
     assert "ending the rental" in (tmp_path / "w.log").read_text()
+
+
+# ------------------------------------------- RunPod's and Salad's boot (multi-provider Task 4)
+
+FAKE_WORKER = """import os, sys, time
+with open(os.environ["STARTS"], "a") as f:
+    f.write(f"{os.getpid()}\\n")
+while not os.path.exists(os.environ["STOP"]):
+    time.sleep(0.05)
+"""
+
+
+def _boot_bin(tmp: Path, *, curl: str = "#!/bin/sh\nexit 7\n",
+              python3: str | None = None) -> Path:
+    """A PATH of fakes and plain tools only: curl and wget fail (a fetch goes through python3's
+    urllib to the local server), so nothing a boot script runs can reach a real API."""
+    fakebin = tmp / "bin"
+    fakebin.mkdir()
+    for tool in ("sh", "bash", "date", "sleep", "cat", "grep", "flock", "mkdir", "rm"):
+        real = shutil.which(tool)
+        assert real, tool
+        (fakebin / tool).symlink_to(real)
+    (fakebin / "curl").write_text(curl)
+    (fakebin / "wget").write_text("#!/bin/sh\nexit 8\n")
+    (fakebin / "python3").write_text(python3 or f"#!/bin/sh\nexec {sys.executable} \"$@\"\n")
+    for f in fakebin.iterdir():
+        if not f.is_symlink():
+            f.chmod(0o755)
+    return fakebin
+
+
+def _count(p: Path) -> int:
+    return p.read_text().count("\n") if p.exists() else 0
+
+
+@pytest.mark.skipif(not (shutil.which("flock") and shutil.which("bash")),
+                    reason="needs flock and bash")
+@pytest.mark.parametrize("provider", ["runpod", "salad"])
+def test_boot_rerun_starts_no_second_worker(tmp_path, server, provider):
+    """Spec 7.5: a re-run bootstrap double-runs nothing. RunPod's and Salad's boot script is
+    the container's main process: it takes ``flock`` on the worker lock and runs its supervisor
+    in the foreground. Run again while that worker lives, it waits on it instead of starting
+    another, then exits 1 -- it has started nothing."""
+    server.blobs["/worker.py"] = FAKE_WORKER.encode()
+    fakebin = _boot_bin(tmp_path)
+    starts, stop, lock = tmp_path / "starts", tmp_path / "stop", tmp_path / "worker.lock"
+    args = worker_args(machine_key="m01", assign_url=server.url("/a"),
+                       status_url=server.url("/s"), deadline_epoch=time.time() + 3600,
+                       deadman_s=600, run_id=RUN_ID)
+    boot = boot_mod.payload_for(
+        provider, worker_url=server.url("/worker.py"), worker_args=args,
+        fetch_url=server.url("/boot.sh") if provider == "salad" else None,
+        worker_path=str(tmp_path / "w.py"), log_path=str(tmp_path / "w.log"))
+    env = {"PATH": str(fakebin), "HOME": str(tmp_path), "STARTS": str(starts),
+           "STOP": str(stop), "LAB_FLEET_WORKER_LOCK": str(lock)}
+    procs: list[subprocess.Popen[bytes]] = []
+    try:
+        first = subprocess.Popen([str(fakebin / "bash"), "-c", boot.script], env=env,
+                                 stdin=subprocess.DEVNULL)
+        procs.append(first)
+        _wait(lambda: _count(starts) == 1, 20)
+        second = subprocess.Popen([str(fakebin / "bash"), "-c", boot.script], env=env,
+                                  stdin=subprocess.DEVNULL)
+        procs.append(second)
+        _wait(lambda: "waiting" in (tmp_path / "w.log").read_text(), 10)
+        time.sleep(0.5)
+        assert second.poll() is None, "the second run waits on the first worker"
+        assert first.poll() is None, "the first runs in the foreground, for the worker's life"
+        assert _count(starts) == 1
+        stop.touch()  # the first worker ends
+        first_rc = first.wait(20)
+        assert second.wait(20) == 1
+    finally:
+        stop.touch()
+        for p in procs:
+            if p.poll() is None:
+                p.kill()
+                p.wait(5)
+    assert _count(starts) == 1, "the second run never started a worker"
+    # RunPod's worker exits 0 once its pod is ended; on Salad the box always ends non-zero
+    assert first_rc == (0 if provider == "runpod" else 1)
+
+
+FAKE_RUNPOD_CURL = """#!/bin/sh
+printf '%s\\n' --CALL-- "$@" >> "$REC"
+for a in "$@"; do
+  if [ "$a" = DELETE ]; then cat >> "$REC.stdin"; printf 204; exit 0; fi
+done
+exit 22
+"""
+
+
+@pytest.mark.parametrize("provider", ["runpod", "salad"])
+def test_boot_last_resort_per_provider(tmp_path, provider):
+    """Past the deadline with no worker running (the fetch never succeeds): RunPod's supervisor
+    DELETEs its own pod with the pod-scoped key -- read from stdin, never on argv -- and stops
+    at 204; Salad's has nothing to call and exits non-zero."""
+    rec = tmp_path / "curl.rec"
+    fakebin = _boot_bin(tmp_path, curl=FAKE_RUNPOD_CURL, python3="#!/bin/sh\nexit 1\n")
+    boot = boot_mod.payload_for(
+        provider, worker_url="https://worker.fake.test/w.py?sig=1",
+        worker_args=["--deadline-epoch", repr(time.time() - 10)],
+        fetch_url="https://r2.fake.test/boot.sh?sig=1" if provider == "salad" else None,
+        worker_path=str(tmp_path / "w.py"), log_path=str(tmp_path / "w.log"))
+    env = {"PATH": str(fakebin), "HOME": str(tmp_path), "REC": str(rec),
+           "RUNPOD_POD_ID": "pod-7x3k", "RUNPOD_API_KEY": POD_KEY,
+           "LAB_FLEET_RUNPOD_API": "https://runpod.fake.test/v2",
+           "LAB_FLEET_WORKER_LOCK": str(tmp_path / "lock")}
+    rc = subprocess.run([str(fakebin / "bash"), "-c", boot.script], env=env,
+                        stdin=subprocess.DEVNULL, timeout=60).returncode
+    deletes = [c for c in _calls(rec) if "DELETE" in c]
+    if provider == "runpod":
+        assert rc == 0
+        [argv] = deletes
+        assert argv[argv.index("DELETE") - 1] == "-X"
+        assert "https://runpod.fake.test/v2/pods/pod-7x3k" in argv
+        assert argv[argv.index("-H") + 1] == "@-"
+        assert not any(POD_KEY in a for a in argv)
+        assert (tmp_path / "curl.rec.stdin").read_text() == f"Authorization: Bearer {POD_KEY}\n"
+        assert "ending the pod" in (tmp_path / "w.log").read_text()
+    else:
+        assert rc == 1 and not deletes
+        assert "Salad cannot end its own billing" in (tmp_path / "w.log").read_text()
+
+
+def test_salad_command_fetches_and_runs_the_boot_script(tmp_path, server):
+    """Salad's command fetches the full boot script through its pre-signed GET (here by the
+    python3 fallback: curl and wget fail) and runs it; every element fits Salad's 1,000."""
+    out = tmp_path / "ran"
+    server.blobs["/boot.sh"] = f'echo "booted $0" > {out}\n'.encode()
+    fakebin = _boot_bin(tmp_path)
+    cmd = boot_mod.salad_command(server.url("/boot.sh"))
+    assert cmd[:2] == ["bash", "-c"] and len(cmd) == 3
+    assert all(len(e.encode()) <= boot_mod.MAX_BOOT_BYTES["salad"] for e in cmd)
+    subprocess.run([str(fakebin / "bash"), *cmd[1:]],
+                   env={"PATH": str(fakebin), "HOME": str(tmp_path), "TMPDIR": str(tmp_path)},
+                   stdin=subprocess.DEVNULL, check=True, timeout=30)
+    assert out.read_text().startswith(f"booted {tmp_path}/lab-fleet-boot.")
+    with pytest.raises(ValueError):
+        boot_mod.salad_command("ftp://nope")
+    with pytest.raises(ValueError, match="1,000"):
+        boot_mod.salad_command("https://r2.fake.test/b?" + "x" * 1000)
 
 
 # ------------------------------------------- the in-task rate (Task 9 live finding)

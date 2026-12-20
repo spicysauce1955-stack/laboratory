@@ -83,6 +83,12 @@ machine's own where it has them. Vast's are the spec's and ``DEAD_PRIOR``, as th
 were: with ``traits=None`` (a Vast-only run) every decision is what it was. A provider with no
 traits cannot be priced and is refused (``ValueError``), never priced as Vast.
 
+**The GPU a machine runs on.** A worker names its GPU in its status (``nvidia-smi``'s
+spelling); the first status that names one is kept (``MachineRecord.gpu_reported``) and compared
+with the model rented (:func:`gpu_mismatch`). A mismatch destroys the machine only where the
+platform picks the card (``GPU_MISMATCH_ENDS``: Salad), before it is given work; on Vast and
+RunPod the offer names the card, so a mismatch is left to the loop to log.
+
 **Optimise mode** (``FleetMode.optimize``) changes only what is rented, which machine takes
 which task, adds three kinds of Release and adds backup attempts (Task 13); every rule above
 holds as in fixed mode, and its Rents take their slices from the same running uncommitted
@@ -284,6 +290,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from typing import Literal
 
+from lab.fleet.gpus import from_nvidia_smi
 from lab.fleet.model import DESTROY_LEAD_TICKS as DESTROY_LEAD_TICKS
 from lab.fleet.model import UNSEEN_DPH_FACTOR as UNSEEN_DPH_FACTOR
 from lab.fleet.model import (
@@ -317,6 +324,7 @@ from lab.fleet.predict import (
     project,
 )
 from lab.fleet.priors import Prior
+from lab.fleet.providers import provider_title
 from lab.fleet.providers.base import Id, Offer, ProviderTraits, id_sort_key
 
 # A rental shorter than this (after the billing tail) buys mostly boot: ~40 s warm, ~300 s cold.
@@ -338,6 +346,12 @@ NEW_RENTAL_GRACE_S = 60
 HOST_FAILURE_LIMIT = 2
 # Readable listings in a row without an instance before it is taken for gone (one can be partial).
 UNLISTED_READS_TO_END = 2
+# Providers whose machines a GPU mismatch ends (gpu_mismatch): where the platform, not the offer,
+# picks the card (Salad). On Vast and RunPod the offer names the card, so a mismatch there is a
+# spelling difference far likelier than a wrong card, and must never end a healthy machine (the
+# loop logs it). The longest reported name the state keeps: the worker's text is the box's.
+GPU_MISMATCH_ENDS = frozenset({"salad"})
+GPU_REPORTED_MAX = 100
 # Time between two observations beyond this many ticks is the loop's absence (asleep, restarted,
 # one slow tick): it is never counted as a machine's silence or an attempt's lease (boot time:
 # see BOOT_GAP_GRACE_TICKS). Not a reset -- a loop slow on every tick still counts this much.
@@ -419,7 +433,7 @@ class Release:
 @dataclass(frozen=True)
 class Destroy:
     """Destroy the rental by instance id now (dead launch, wrong answers, slice running out,
-    an unconfirmed release or destroy, or a stopped run)."""
+    an unconfirmed release or destroy, a GPU mismatch on Salad, or a stopped run)."""
 
     machine_key: str
     reason: str
@@ -691,6 +705,14 @@ def _end(st: FleetState, m: MachineRecord, now: datetime, reason: str) -> None:
             _lose(a, now)
 
 
+def gpu_mismatch(m: MachineRecord) -> bool:
+    """``m``'s worker reported running on another GPU than the model it was rented as: the name
+    from its first status that named one, in ``nvidia-smi``'s spelling, mapped to the fleet's
+    (:func:`lab.fleet.gpus.from_nvidia_smi`), is not ``m.gpu_name``. ``False`` until a status
+    names one."""
+    return m.gpu_reported is not None and from_nvidia_smi(m.gpu_reported) != m.gpu_name
+
+
 def _revive(m: MachineRecord, reason: str) -> None:
     """An ended machine shown alive again: live (its commitment back) and on its way out. Any
     earlier destroy verdict is void -- it did not end it."""
@@ -829,6 +851,8 @@ def apply_observation(
             if changed:
                 m.heard_at = now
             m.last_heartbeat_at, m.last_seq_seen = s.heartbeat_at, s.seq_seen
+            if m.gpu_reported is None and s.gpu_name and s.gpu_name.strip():
+                m.gpu_reported = s.gpu_name.strip()[:GPU_REPORTED_MAX]  # the first one counts
 
         settled = _secs(now, m.rented_at) >= NEW_RENTAL_GRACE_S
         if listed is True:
@@ -2518,6 +2542,16 @@ def decide(
                 reason=(
                     f"{k} is ending ({m.end_reason or 'release requested'}) but is not confirmed "
                     "gone (still listed, or the listing is unreadable): destroy by id"
+                ),
+            ))
+            continue
+        if m.provider in GPU_MISMATCH_ENDS and gpu_mismatch(m):
+            destroys.append(Destroy(
+                k,
+                reason=(
+                    f"GPU mismatch: {k} was rented as {m.gpu_name} but its worker reports "
+                    f"{m.gpu_reported}, and on {provider_title(m.provider)} the platform picks "
+                    "the card: destroy it before it is given work"
                 ),
             ))
             continue

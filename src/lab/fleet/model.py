@@ -141,6 +141,10 @@ class MachineRecord(BaseModel):
     # written before other providers existed call it vast_machine_id.
     host_id: Id | None = Field(validation_alias=AliasChoices("host_id", "vast_machine_id"))
     gpu_name: str
+    # The GPU its worker reports running on (nvidia-smi's spelling), from its first status that
+    # names one; None until then, and for workers that name none. lab.fleet.decide compares it
+    # with gpu_name (gpu_mismatch).
+    gpu_reported: str | None = None
     offer_dph: float
     billed_dph: float | None = None
     rented_at: AwareDatetime

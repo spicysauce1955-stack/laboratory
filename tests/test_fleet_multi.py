@@ -13,7 +13,9 @@ simulated world of ``test_fleet_loop`` -- a fake Vast account, a fake bucket, si
 
 from __future__ import annotations
 
+import hashlib
 import json
+import subprocess
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -40,6 +42,7 @@ import lab.backends.fleet as fleet_backend
 import lab.fleet.loop as loop_mod
 import lab.fleet.providers as providers_mod
 from lab.backends.fleet import FleetBackend, destroy_round
+from lab.fleet import boot
 from lab.fleet.coord import FleetStore
 from lab.fleet.decide import (
     Rent,
@@ -66,6 +69,7 @@ from lab.fleet.model import (
     id_number,
     unseen_dph,
 )
+from lab.fleet.onstart import MAX_ONSTART_CHARS, build_onstart, worker_args
 from lab.fleet.predict import (
     DEAD_PRIOR,
     Member,
@@ -374,6 +378,7 @@ class FakeProvider:
         self.rents: list[tuple[float, Offer]] = []
         self.destroys: list[Id] = []
         self.renews: list[tuple[float, Id, datetime]] = []
+        self.boots: list[tuple[str, BootPayload]] = []  # (label, boot) of every rent
 
     def _t(self) -> float:
         return self.world.t if self.world is not None else 0.0
@@ -398,6 +403,7 @@ class FakeProvider:
     def rent(self, offer: Offer, *, label: str, image: str, disk_gb: int,
              boot: BootPayload) -> RentResult:
         self.rents.append((self._t(), offer))
+        self.boots.append((label, boot))
         if self.rent_reply is not None:
             return self.rent_reply
         self.next_n += 1
@@ -693,3 +699,213 @@ def test_providers_are_built_by_name_and_vast_is_one() -> None:
     with pytest.raises(TypeError):
         run_loop(LOOP_RUN, home=Path("."), repo=Path("."), store=None,  # type: ignore[arg-type]
                  clock=lambda: 0.0, sleep=lambda s: None)
+
+
+# ================================================================================================
+# Per-provider bootstrap and the GPU check (Task 4).
+
+
+def _url(key: str, length: int = 400) -> str:
+    """A pre-signed R2 GET of ``fleet/<run>/<key>``, exactly ``length`` characters long."""
+    head = (f"https://0123456789abcdef0123456789abcdef.r2.cloudflarestorage.com/lab-artifacts/"
+            f"fleet/{RUN}/{key}?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Signature=")
+    pad = length - len(head)
+    return head + "9f" * (pad // 2) + "9" * (pad % 2)
+
+
+#: sha256 of ``build_onstart`` for :func:`test_boot_sizes`' inputs, taken from the onstart as it
+#: was before RunPod and Salad existed (a76c49c): Vast's machines boot from exactly that script.
+VAST_ONSTART_SHA256 = "9f05b9d28986830dc5cbfa666baf5f4ac9e87dc19d991151f15160aea4e77678"
+
+
+def test_boot_sizes() -> None:
+    """Vast's payload is today's onstart byte for byte (the simulated world parses it by token
+    position, and live Vast runs were measured on it). RunPod's script fits its create body
+    (90,000 bytes). Salad's command elements fit Salad's 1,000 each with a 600-character
+    pre-signed URL; its full script lives in R2. A payload over its provider's limit, a Salad
+    one with nothing to fetch, or a fetch URL for a provider that never fetches is refused."""
+    assert boot.MAX_BOOT_BYTES == {"vast": 12000, "runpod": 90000, "salad": 1000}
+    assert boot.MAX_BOOT_BYTES["vast"] == MAX_ONSTART_CHARS
+    args = worker_args(machine_key="m01", assign_url=_url("machines/m01/assignment.json"),
+                       status_url=_url("machines/m01/status.json"),
+                       deadline_epoch=1797000000.0, deadman_s=600.0, run_id=RUN)
+    worker = _url("worker.py")
+
+    vast = boot.payload_for("vast", worker_url=worker, worker_args=args, fetch_url=None)
+    assert vast == BootPayload(script=build_onstart(worker, args), fetch_url=None)
+    assert hashlib.sha256(vast.script.encode()).hexdigest() == VAST_ONSTART_SHA256
+    assert "--provider" not in vast.script  # the worker's default: Vast
+
+    runpod = boot.payload_for("runpod", worker_url=worker, worker_args=args, fetch_url=None)
+    assert runpod.fetch_url is None
+    assert len(runpod.script.encode()) <= boot.MAX_BOOT_BYTES["runpod"]
+    assert "--provider runpod" in runpod.script
+
+    fetch = _url("machines/m01/boot.sh", 600)
+    assert len(fetch) == 600
+    salad = boot.payload_for("salad", worker_url=worker, worker_args=args, fetch_url=fetch)
+    assert salad.fetch_url == fetch and "--provider salad" in salad.script
+    cmd = boot.salad_command(fetch)
+    assert cmd[:2] == ["bash", "-c"] and fetch.split("?")[0] in cmd[2]
+    assert max(len(e.encode()) for e in cmd) <= boot.MAX_BOOT_BYTES["salad"]
+
+    for p, shell in ((vast, "sh"), (runpod, "sh"), (runpod, "bash"), (salad, "bash")):
+        assert subprocess.run([shell, "-n"], input=p.script.encode()).returncode == 0
+    assert subprocess.run(["bash", "-n"], input=cmd[2].encode()).returncode == 0
+
+    with pytest.raises(ValueError, match="90,000"):
+        boot.payload_for("runpod", worker_url=worker,
+                         worker_args=[*args, "--pad", "x" * 90_000], fetch_url=None)
+    with pytest.raises(ValueError, match="1,000"):
+        boot.payload_for("salad", worker_url=worker, worker_args=args,
+                         fetch_url=_url("machines/m01/boot.sh", 1000))
+    with pytest.raises(ValueError, match="fetch"):
+        boot.payload_for("salad", worker_url=worker, worker_args=args, fetch_url=None)
+    for name in ("vast", "runpod"):
+        with pytest.raises(ValueError, match="fetch"):
+            boot.payload_for(name, worker_url=worker, worker_args=args, fetch_url=fetch)
+    with pytest.raises(ValueError, match="aws"):
+        boot.payload_for("aws", worker_url=worker, worker_args=args, fetch_url=None)
+    assert [boot.fetches(n) for n in PROVIDER_NAMES] == [False, False, True]
+
+
+def _three(tmp_path: Path, world: World) -> tuple[JobStore, FakeProvider, FakeProvider]:
+    """A fixed run over Vast, RunPod and Salad, one RTX 4090 rented on each first (RunPod's
+    and Salad's copies at $0.25 undercut Vast's $0.30)."""
+    rp = FakeProvider(world, "runpod")
+    sd = FakeProvider(world, "salad")
+    sd.traits = SALAD
+    store, _ = _setup(tmp_path, world, n_tasks=6, machines=3,
+                      providers=["vast", "runpod", "salad"])
+    return store, rp, sd
+
+
+def _run_three(world: World, store: JobStore, tmp_path: Path, rp: FakeProvider,
+               sd: FakeProvider) -> None:
+    run_loop(
+        LOOP_RUN, home=store.home, repo=tmp_path / "repo",
+        providers={"vast": VastFleet(world, min_interval_s=0.0, sleep=lambda s: None),
+                   "runpod": rp, "salad": sd},
+        store=FleetStore(world.r2, LOOP_RUN), clock=world.clock, sleep=world.sleep,
+        wall=world.loop_wall, max_ticks=300,
+    )
+
+
+def test_salad_gpu_mismatch_ends_machine_only_on_salad(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Spec 7.5: every worker reports the GPU it runs on. A first status naming another card
+    than the one rented ends a Salad machine -- the platform picks the card -- through the
+    decision core's destroy (reason ``GPU mismatch``), before it is given any work. On Vast and
+    RunPod the mismatch is logged, once per machine, and the machine works on."""
+    world = World()
+    world.smi = {"RTX 4090": "NVIDIA GeForce RTX 3090"}
+    store, rp, sd = _three(tmp_path, world)
+    _run_three(world, store, tmp_path, rp, sd)
+
+    m = store.read_manifest(LOOP_RUN)
+    assert m.status is JobState.succeeded, m.end_reason
+    st = _state(store)
+    by_provider: dict[str, list[MachineRecord]] = {}
+    for x in st.machines.values():
+        by_provider.setdefault(x.provider, []).append(x)
+    assert set(by_provider) == {"vast", "runpod", "salad"}
+    reported = [x for x in by_provider["salad"] if x.gpu_reported is not None]
+    assert reported
+    for x in reported:
+        assert x.gpu_reported == "NVIDIA GeForce RTX 3090"
+        assert "GPU mismatch" in (x.end_reason or "") and x.cycles_verified == 0
+    for name in ("vast", "runpod"):
+        assert any(x.cycles_verified > 0 for x in by_provider[name])
+        for x in by_provider[name]:
+            assert "GPU mismatch" not in (x.end_reason or "")
+    salad_keys = {x.key for x in by_provider["salad"]}
+    ds = _decisions(store)
+    mismatch_destroys = [d for d in ds if d["kind"] == "destroy" and "GPU mismatch" in d["reason"]]
+    assert {d["target"] for d in mismatch_destroys} == {x.key for x in reported}
+    assert not [d for d in ds if d["kind"] == "assign" and d["target"] in salad_keys]
+    err = capsys.readouterr().err
+    for name, title in (("vast", "Vast"), ("runpod", "RunPod")):
+        for x in by_provider[name]:
+            if x.gpu_reported is None:
+                continue
+            line = f"GPU mismatch: {x.key} was rented as RTX 4090 on {title}"
+            assert err.count(line) == 1, (line, err)
+            noted = [d for d in ds if d["kind"] == "skip" and d["target"] == x.key
+                     and "GPU mismatch" in d["reason"]]
+            assert len(noted) == 1 and "logged only" in noted[0]["reason"]
+
+
+def test_matching_gpu_name_ends_nothing_and_salad_boots_from_r2(tmp_path: Path) -> None:
+    """NVIDIA's spelling of the rented card is no mismatch on any provider -- Vast's included,
+    whose canonical name is its own spelling, not nvidia-smi's. Salad's machines boot from a
+    pre-signed GET of the full script, uploaded to ``fleet/<run>/machines/<m>/boot.sh`` before
+    the create; Vast's and RunPod's carry it inline and upload nothing."""
+    world = World()
+    world.smi = {"RTX 4090": "NVIDIA GeForce RTX 4090"}
+    store, rp, sd = _three(tmp_path, world)
+    _run_three(world, store, tmp_path, rp, sd)
+
+    assert store.read_manifest(LOOP_RUN).status is JobState.succeeded
+    st = _state(store)
+    assert all(x.gpu_reported in (None, "NVIDIA GeForce RTX 4090") for x in st.machines.values())
+    assert any(x.provider == "salad" and x.cycles_verified > 0 for x in st.machines.values())
+    assert not [d for d in _decisions(store) if "GPU mismatch" in d["reason"]]
+
+    fs = FleetStore(world.r2, LOOP_RUN)
+    assert sd.boots and rp.boots
+    for label, b in sd.boots:
+        key = label.rsplit("-", 1)[1]
+        assert b.fetch_url is not None and b.fetch_url.startswith("https://")
+        assert world.s3.fetch_url(b.fetch_url) == b.script.encode()
+        assert fs.boot_key(key) == f"fleet/{LOOP_RUN}/machines/{key}/boot.sh"
+        assert "--provider salad" in b.script
+    for label, b in rp.boots:
+        assert b.fetch_url is None and "--provider runpod" in b.script
+        assert fs.boot_key(label.rsplit("-", 1)[1]) not in world.s3.blobs
+    for kw in world.calls_named("create_instance"):  # Vast's onstart is as it always was
+        assert "--provider" not in kw["onstart_cmd"]
+        assert "nohup sh " in kw["onstart_cmd"]
+
+
+def test_loop_refuses_a_run_whose_boot_is_over_a_providers_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The size check before anything is rented covers every provider the spec names, each
+    against its own limit: Salad's command over its budget refuses the run -- nothing is
+    searched or rented on any provider -- while Vast's onstart alone would have fitted."""
+    monkeypatch.setitem(boot.MAX_BOOT_BYTES, "salad", 200)
+    world = World()
+    store, rp, sd = _three(tmp_path, world)
+    _run_three(world, store, tmp_path, rp, sd)
+
+    m = store.read_manifest(LOOP_RUN)
+    assert m.status is JobState.failed
+    assert "cannot be built" in (m.end_reason or "") and "200" in (m.end_reason or "")
+    assert world.calls_named("create_instance") == [] and not rp.rents and not sd.rents
+    assert not [k for k in world.s3.blobs if k.endswith("/boot.sh")]
+
+
+def test_salad_boot_upload_failing_rents_nothing_there(tmp_path: Path) -> None:
+    """Salad's machines fetch their script from R2, so it is uploaded before the create. An
+    upload that fails sends no create (nothing can exist), names why in a ``skip`` decision --
+    redacted -- and the run goes on elsewhere."""
+    world = World()
+    put = world.s3.put_object
+
+    def put_object(Bucket: str, Key: str, Body: bytes) -> None:  # noqa: N803
+        if Key.endswith("/boot.sh"):
+            raise RuntimeError("503 for url: https://r2.fake.test/b?X-Amz-Signature=SECRETSIG")
+        put(Bucket=Bucket, Key=Key, Body=Body)
+
+    world.s3.put_object = put_object  # type: ignore[method-assign]
+    store, rp, sd = _three(tmp_path, world)
+    _run_three(world, store, tmp_path, rp, sd)
+
+    assert store.read_manifest(LOOP_RUN).status is JobState.succeeded
+    assert sd.searches and not sd.rents
+    assert {x.provider for x in _state(store).machines.values()} == {"vast", "runpod"}
+    skips = [d for d in _decisions(store) if d["kind"] == "skip"
+             and "boot script could not be uploaded" in d["reason"]]
+    assert skips and all("salad:" in d["reason"] for d in skips)
+    assert not [d for d in _decisions(store) if "SECRETSIG" in json.dumps(d)]

@@ -22,14 +22,24 @@ it boots with.
   cannot be read at all counts as not advancing). Either alone suffices, so neither a skewed clock
   nor an unreachable bucket keeps a box alive.
 
-**Ending the rental (ruling R8, spike §1)** is ``DELETE /api/v0/instances/$CONTAINER_ID/`` with
-``Authorization: Bearer $CONTAINER_API_KEY``, retried with backoff; 200 ``success: true`` or 404
-``no_such_instance`` is done. There is no ``poweroff`` fallback: it does nothing in a Vast
-container. When it keeps failing, the status says ``ending`` with the error, so the laptop
-destroys by id — and the worker keeps retrying and heartbeating. ``LAB_FLEET_END_CMD`` (a shell
-command) replaces the DELETE for tests. The key, Vast's other injected tokens and the test hook
-are removed from this process's environment at start, so no child — uv, the installer, a task —
-ever inherits them.
+**Ending the rental** is per provider (``--provider``, default ``vast``):
+
+* Vast (ruling R8, spike §1): ``DELETE /api/v0/instances/$CONTAINER_ID/`` with
+  ``Authorization: Bearer $CONTAINER_API_KEY``; 200 ``success: true`` or 404 ``no_such_instance``
+  is done. There is no ``poweroff`` fallback: it does nothing in a Vast container.
+* RunPod (L1, 2026-12-20): ``DELETE /v2/pods/$RUNPOD_POD_ID`` with the pod-scoped
+  ``$RUNPOD_API_KEY`` RunPod injects (it can read and delete only its own pod); 204 (deleted) or
+  404 (already gone) is done. Then it exits, which also removes the pod (``terminateOnExit``).
+* Salad: nothing on the box can stop its billing. The worker publishes ``ending`` and exits
+  :data:`NO_SELF_STOP_EXIT`, which its boot supervisor reads as "ended, do not restart"; the
+  loop's teardown and the watcher destroy the container group.
+
+A DELETE is retried with backoff. When it keeps failing, the status says ``ending`` with the
+error, so the laptop destroys by id — and the worker keeps retrying and heartbeating.
+``LAB_FLEET_END_CMD`` (a shell command) replaces the DELETE for tests, and
+``LAB_FLEET_RUNPOD_API`` RunPod's base URL. The keys, Vast's other injected tokens and the test
+hooks are removed from this process's environment at start, so no child — uv, the installer, a
+task — ever inherits them.
 
 **Outputs.** A task runs as ``uv run --frozen --no-default-groups --project <uv_project> <command>
 <overrides…>`` from the bundle root, in its own process group, with ``LAB_RUN_ID``,
@@ -59,8 +69,10 @@ between a result and the next task is at most one idle poll.
 
 Status (``MachineStatus``) is PUT on every phase change and every ``heartbeat_s`` (15 s), with the
 latest value of the cycles metric from ``metrics.jsonl`` and the rate between its first and latest
-points. ``seq_seen`` is -1 until an assignment has been read. Pre-signed query strings never reach
-the log or a status: :func:`redact` strips them from every message.
+points, and the GPU the box runs on as ``nvidia-smi`` names it (read once, after the watchdog is
+armed; ``None`` when it cannot be read; ``LAB_FLEET_GPU_NAME_CMD`` replaces it for tests).
+``seq_seen`` is -1 until an assignment has been read. Pre-signed query strings never reach the
+log or a status: :func:`redact` strips them from every message.
 """
 
 from __future__ import annotations
@@ -87,6 +99,15 @@ from pathlib import Path
 from typing import IO, Any, Callable
 
 VAST_API = "https://console.vast.ai/api/v0"
+RUNPOD_API = "https://api.runpod.io/v2"
+PROVIDERS = ("vast", "runpod", "salad")
+#: A Salad worker's exit once it has ended: nothing on the box can stop the billing, so it stops
+#: working. Its boot supervisor reads this code as "ended, do not restart" (any other non-zero
+#: exit is a crash it restarts), and exits non-zero itself.
+NO_SELF_STOP_EXIT = 3
+#: The GPU's name, as ``nvidia-smi`` reads it: the first line is the first GPU.
+GPU_NAME_CMD = ("nvidia-smi", "--query-gpu=name", "--format=csv,noheader")
+GPU_NAME_TIMEOUT_S = 30.0
 UV_INSTALLER = "https://astral.sh/uv/install.sh"
 #: Backoff between end-rental attempts (one more attempt than delays).
 END_DELAYS: tuple[float, ...] = (2.0, 4.0, 8.0, 16.0, 30.0)
@@ -97,8 +118,11 @@ IO_DELAYS: tuple[float, ...] = (1.0, 2.0, 4.0, 8.0, 16.0)
 #: Result delivery retries without limit (the watchdog bounds it), doubling up to this cap.
 UPLOAD_FIRST_DELAY_S = 1.0
 UPLOAD_MAX_DELAY_S = 60.0
-#: Removed from this process's environment at start, so no child process ever inherits them.
-SCRUBBED_ENV = ("CONTAINER_API_KEY", "JUPYTER_TOKEN", "OPEN_BUTTON_TOKEN", "LAB_FLEET_END_CMD")
+#: Removed from this process's environment at start, so no child process ever inherits them:
+#: the providers' keys and tokens, and the test hooks.
+SCRUBBED_ENV = ("CONTAINER_API_KEY", "JUPYTER_TOKEN", "OPEN_BUTTON_TOKEN", "RUNPOD_API_KEY",
+                "LAB_FLEET_END_CMD", "LAB_FLEET_RUNPOD_API", "LAB_FLEET_GPU_NAME_CMD",
+                "LAB_FLEET_WORKER_LOCK")
 TIMEOUT_EXIT = 124
 HTTP_TIMEOUT_S = 30.0
 STATUS_TIMEOUT_S = 10.0
@@ -131,10 +155,10 @@ def _finite_deadline(value: float) -> float:
     return value if math.isfinite(value) else 0.0
 
 
-def exit_process() -> None:
+def exit_process(code: int = 0) -> None:
     """End the process at once, skipping interpreter cleanup (which can block or fail on a dead
     stdout). Indirect so tests can observe it."""
-    os._exit(0)
+    os._exit(code)
 
 
 _QUERY = re.compile(r"(https?://[^\s?'\"]+)\?[^\s'\"]*")
@@ -239,17 +263,27 @@ def end_rental(
     api_key: str | None,
     *,
     end_cmd: str | None = None,
-    base_url: str = VAST_API,
+    base_url: str | None = None,
     delays: tuple[float, ...] = END_DELAYS,
+    provider: str = "vast",
 ) -> tuple[bool, str | None]:
     """End this machine's own rental: ``(True, None)`` once it is gone, else ``(False, error)``.
 
-    Without ``end_cmd``: ``DELETE {base_url}/instances/<id>/`` with the per-instance key (it can
-    touch only its own instance, spike §1), body ``{}``. HTTP 200 ``success: true`` and 404
-    ``no_such_instance`` are done; anything else is retried after each of ``delays``. The error
-    text never carries the key."""
+    Without ``end_cmd``, on Vast: ``DELETE {base_url}/instances/<id>/`` (default
+    :data:`VAST_API`) with the per-instance key (it can touch only its own instance, spike §1),
+    body ``{}``; HTTP 200 ``success: true`` and 404 ``no_such_instance`` are done. On RunPod,
+    ``container_id``/``api_key`` are ``RUNPOD_POD_ID`` and the pod-scoped ``RUNPOD_API_KEY``:
+    ``DELETE {base_url}/pods/<id>`` (default :data:`RUNPOD_API`); 204 and 404 are done. Anything
+    else is retried after each of ``delays``. Salad has no such call: never done. The error text
+    never carries the key."""
+    if provider not in ("vast", "runpod"):
+        return False, f"cannot end rental: {provider} has no call that ends it from the box"
+    runpod = provider == "runpod"
     if end_cmd is None and not (container_id and api_key):
-        return False, "cannot end rental: CONTAINER_ID/CONTAINER_API_KEY not in the environment"
+        names = "RUNPOD_POD_ID/RUNPOD_API_KEY" if runpod else "CONTAINER_ID/CONTAINER_API_KEY"
+        return False, f"cannot end rental: {names} not in the environment"
+    base = base_url or (RUNPOD_API if runpod else VAST_API)
+    delete_once = _delete_pod_once if runpod else _delete_once
     err = "not attempted"
     for i in range(len(delays) + 1):
         if end_cmd is not None:
@@ -262,7 +296,7 @@ def end_rental(
             except (OSError, subprocess.SubprocessError) as e:
                 err = f"end command failed: {type(e).__name__}"
         else:
-            err = _delete_once(str(container_id), str(api_key), base_url)
+            err = delete_once(str(container_id), str(api_key), base)
             if not err:
                 return True, None
         log(f"end rental attempt {i + 1} failed: {err}")
@@ -290,6 +324,44 @@ def _delete_once(container_id: str, api_key: str, base_url: str) -> str:
         return ""
     detail = obj.get("error") or obj.get("msg") or ""
     return f"DELETE HTTP {status} {str(detail)[:80]}".strip().replace(api_key, "<key>")
+
+
+def _delete_pod_once(pod_id: str, api_key: str, base_url: str) -> str:
+    """One DELETE of this RunPod pod; ``""`` when it is gone (204 deleted, 404 already gone),
+    else what went wrong."""
+    url = f"{base_url.rstrip('/')}/pods/{pod_id}"
+    try:
+        status, body = http_call("DELETE", url, headers={"Authorization": f"Bearer {api_key}"})
+    except OSError as e:
+        return f"DELETE failed: {type(e).__name__}"
+    if status in (204, 404):
+        return ""
+    try:
+        obj = json.loads(body.decode("utf-8", "replace") or "null")
+    except ValueError:
+        obj = None
+    detail = (obj.get("error") or obj.get("detail") or "") if isinstance(obj, dict) else ""
+    return f"DELETE HTTP {status} {str(detail)[:80]}".strip().replace(api_key, "<key>")
+
+
+def read_gpu_name(cmd: str | None = None) -> str | None:
+    """The GPU this box runs on as ``nvidia-smi`` names it (its first line: the first GPU), or
+    ``None`` when it cannot be read. Never raises. ``cmd``: a shell command run instead (the
+    test hook ``LAB_FLEET_GPU_NAME_CMD``)."""
+    try:
+        if cmd is not None:
+            out = subprocess.run(cmd, shell=True, capture_output=True, stdin=subprocess.DEVNULL,
+                                 timeout=GPU_NAME_TIMEOUT_S)
+        else:
+            out = subprocess.run(list(GPU_NAME_CMD), capture_output=True,
+                                 stdin=subprocess.DEVNULL, timeout=GPU_NAME_TIMEOUT_S)
+        if out.returncode != 0:
+            return None
+        lines = out.stdout.decode("utf-8", "replace").splitlines()
+    except Exception:  # noqa: BLE001 — a GPU that cannot be named is unnamed, never a crash
+        return None
+    name = lines[0].strip() if lines else ""
+    return redact(name, 100) or None
 
 
 # -- uv ----------------------------------------------------------------------------------------------
@@ -570,10 +642,17 @@ class Worker:
         self.heartbeat_s = float(ns.heartbeat_s)
         self.work = Path(ns.work_dir).expanduser()
         self.bundle = self.work / "bundle"
-        # The credentials leave the environment here, before any child process exists.
-        self.container_id = os.environ.get("CONTAINER_ID") or None
-        self.api_key = os.environ.get("CONTAINER_API_KEY") or None
+        self.provider: str = ns.provider
+        # The credentials leave the environment here, before any child process exists: this
+        # rental's id and the key that can end it (RunPod's pod-scoped one, or Vast's
+        # per-instance one; Salad has none).
+        runpod = self.provider == "runpod"
+        self.rental_id = os.environ.get("RUNPOD_POD_ID" if runpod else "CONTAINER_ID") or None
+        key_name = "RUNPOD_API_KEY" if runpod else "CONTAINER_API_KEY"
+        self.rental_key = os.environ.get(key_name) or None
+        self.api_base = (os.environ.get("LAB_FLEET_RUNPOD_API") or None) if runpod else None
         self.end_cmd = os.environ.get("LAB_FLEET_END_CMD") or None
+        self.gpu_cmd = os.environ.get("LAB_FLEET_GPU_NAME_CMD") or None
         for name in SCRUBBED_ENV:
             os.environ.pop(name, None)
 
@@ -595,6 +674,7 @@ class Worker:
         self.rate: float | None = None
         self.last_log: str | None = None
         self.error: str | None = None
+        self.gpu_name: str | None = None
         self.proc: subprocess.Popen[bytes] | None = None
         self.tail: MetricTail | None = None
         self.task_log: Path | None = None
@@ -719,6 +799,7 @@ class Worker:
                 "last_log_line": self.last_log,
                 "heartbeat_at": now_iso(),
                 "error": self.error,
+                "gpu_name": self.gpu_name,
             }
 
     def publish(self) -> None:
@@ -771,10 +852,16 @@ class Worker:
         _quiet_log(f"ending the rental: {reason}")
         if proc is not None:
             _guarded("killing the task", lambda: kill_group(proc))
+        if self.provider == "salad":
+            _guarded("publishing status", self.publish)
+            _quiet_log("Salad: nothing on this box can end its billing: exiting "
+                       f"{NO_SELF_STOP_EXIT} for the loop or the watcher to destroy it")
+            exit_process(NO_SELF_STOP_EXIT)
         while True:
             _guarded("publishing status", self.publish)
             try:
-                ok, err = end_rental(self.container_id, self.api_key, end_cmd=self.end_cmd)
+                ok, err = end_rental(self.rental_id, self.rental_key, end_cmd=self.end_cmd,
+                                     base_url=self.api_base, provider=self.provider)
             except BaseException as e:  # noqa: BLE001 — the latched ender must not die
                 ok, err = False, f"{type(e).__name__}: {e}"
             if ok:
@@ -799,6 +886,10 @@ class Worker:
 
     def _main(self) -> None:
         self._kill_orphan()
+        gpu = read_gpu_name(self.gpu_cmd)  # a stuck nvidia-smi is bounded by its timeout
+        with self.lock:
+            self.gpu_name = gpu
+        log(f"GPU: {gpu or 'unnamed (nvidia-smi gave no name)'}")
         self.publish()
         self.got_assign.wait()
         a = self.current()
@@ -1097,6 +1188,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--idle-poll-s", type=_interval_s, default=2.0,
                    help="assignment poll interval with no task (idle, or a result delivered)")
     p.add_argument("--heartbeat-s", type=_interval_s, default=15.0)
+    p.add_argument("--provider", choices=PROVIDERS, default="vast",
+                   help="where this box is rented: how it ends its own rental")
     return p.parse_args(argv)
 
 
