@@ -65,6 +65,7 @@ from lab.fleet.providers.base import (
     Offer,
     ProviderTraits,
     RentResult,
+    created_time,
     id_sort_key,
     read_key,
 )
@@ -180,9 +181,10 @@ def instance_from_runpod(row: Mapping[str, Any]) -> Instance:
     """One listed pod (projected onto :data:`POD_FIELDS`) as an :class:`Instance`:
     ``runpod:<pod id>``, its name as the label, its billed price (the pod's ``cost``, the
     hourly compute rate; ``None`` when it is not a positive number), no host (RunPod names
-    none), its ``status``, and ``bills=False`` only for an ``EXITED`` (stopped) pod -- created
-    with no mounts, a stopped pod keeps nothing that bills. A pod with no readable id or name
-    raises :class:`ValueError`: it cannot be named."""
+    none), its ``status``, ``bills=False`` only for an ``EXITED`` (stopped) pod -- created
+    with no mounts, a stopped pod keeps nothing that bills -- and its ``createdAt`` (ISO 8601;
+    ``None`` when unreadable). A pod with no readable id or name raises :class:`ValueError`: it
+    cannot be named."""
     raw = row.get("id")
     if not isinstance(raw, str) or not _POD_ID.fullmatch(raw):
         raise ValueError("a listed pod has no readable id")
@@ -196,6 +198,7 @@ def instance_from_runpod(row: Mapping[str, Any]) -> Instance:
         provider="runpod", instance_id=f"runpod:{raw}", label=name,
         billed_dph=cost if cost is not None and cost > 0 else None, host_id=None, state=state,
         bills=state.upper() != "EXITED", raw=dict(row),
+        created_at=created_time(row.get("createdAt"), "iso"),
     )
 
 

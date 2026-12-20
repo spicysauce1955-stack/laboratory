@@ -196,7 +196,8 @@ def test_heartbeat_check_requires_this_droplets_watcher_id() -> None:
         sys.path.remove(str(DIR))
 
     def hb(**kw: object) -> str:
-        base = {"at": "2026-01-01T00:10:00+00:00", "lab_version": "1.2.3", "watcher_id": "w-new"}
+        base = {"at": "2026-01-01T00:10:00+00:00", "lab_version": "1.2.3", "watcher_id": "w-new",
+                "providers": ["vast", "runpod"]}
         return json.dumps({**base, **kw})
 
     since = 1767225600.0  # 2026-01-01T00:00:00Z
@@ -207,3 +208,10 @@ def test_heartbeat_check_requires_this_droplets_watcher_id() -> None:
     assert r2_helper.check_heartbeat(hb(lab_version="1.2.2"), since, "1.2.3", "w-new") == 1
     assert r2_helper.check_heartbeat(hb(at="2025-12-31T23:00:00Z"), since, "1.2.3", "w-new") == 1
     assert r2_helper.check_heartbeat(None, since, "1.2.3", "w-new") == 1
+    # a watcher that holds no provider's key looks healthy but watches nothing: not accepted
+    for providers in ([], None, "vast", [""], [1]):
+        assert r2_helper.check_heartbeat(hb(providers=providers), since, "1.2.3", "w-new") == 1
+    no_key = json.loads(hb())
+    del no_key["providers"]
+    assert r2_helper.check_heartbeat(json.dumps(no_key), since, "1.2.3", "w-new") == 1
+    assert r2_helper.check_heartbeat(hb(providers=["salad"]), since, "1.2.3", "w-new") == 0

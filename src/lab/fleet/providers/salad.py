@@ -67,6 +67,7 @@ from lab.fleet.providers.base import (
     Offer,
     ProviderTraits,
     RentResult,
+    created_time,
     id_sort_key,
     read_key,
 )
@@ -783,6 +784,7 @@ class SaladProvider:
             provider="salad", instance_id=f"salad:{name}", label=name, billed_dph=dph,
             host_id=None,  # the platform picks the node, and re-picks it: no host to strike
             state=state, bills=bool(insts) or status not in _ENDED, raw=raw,
+            created_at=created_time(g.get("create_time"), "iso"),  # the group's, ISO 8601
         )
 
     def _matching(self, keep: Callable[[str], bool]) -> list[Instance]:

@@ -43,7 +43,9 @@ def heartbeat_ok(since_epoch: float, version: str, watcher_id: str) -> int:
 
 def check_heartbeat(text: str | None, since_epoch: float, version: str, watcher_id: str) -> int:
     """0 iff the heartbeat is fresh, from this version AND from this very droplet (an old
-    watcher of the same version keeps rewriting the key, so freshness + version prove nothing)."""
+    watcher of the same version keeps rewriting the key, so freshness + version prove nothing)
+    AND it watches at least one provider (a watcher whose keys all failed to land still writes
+    a fresh heartbeat with the right id and version, but ``providers: []``: it watches nothing)."""
     if not text:
         return 1
     try:
@@ -51,10 +53,14 @@ def check_heartbeat(text: str | None, since_epoch: float, version: str, watcher_
         at = datetime.fromisoformat(str(hb["at"]).replace("Z", "+00:00"))
     except (ValueError, KeyError, TypeError):
         return 1
+    providers = hb.get("providers")
     ok = (
         at.timestamp() > since_epoch
         and hb.get("lab_version") == version
         and hb.get("watcher_id") == watcher_id
+        and isinstance(providers, list)
+        and bool(providers)
+        and all(isinstance(p, str) and p for p in providers)
     )
     return 0 if ok else 1
 

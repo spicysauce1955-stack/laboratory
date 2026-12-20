@@ -2128,12 +2128,14 @@ def fleet_watch(
         raise typer.BadParameter(
             "lab fleet watch runs one pass and exits: pass --once (the systemd timer repeats "
             "it every 60 s)", param_hint="--once")
+    from lab.fleet.watch import WatchRefused
+
     names = [p.strip() for p in providers.split(",") if p.strip()]
     try:
         out = Lab.fleet_watch_once(names)
     except ValueError as e:
         raise typer.BadParameter(str(e), param_hint="--providers") from e
-    except RuntimeError as e:  # WatchRefused: no R2
+    except WatchRefused as e:  # no R2: the pass cannot run at all
         typer.echo(f"lab fleet watch: {e}", err=True)
         _fail(1, e)
     _emit(out)

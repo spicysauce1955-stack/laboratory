@@ -62,9 +62,11 @@ def _label(run: str, i: int = 1, project: str = PROJECT) -> str:
     return fleet_label(run, i, project=project)
 
 
-def _inst(provider: str, iid: Id, label: str, *, bills: bool = True) -> Instance:
+def _inst(provider: str, iid: Id, label: str, *, bills: bool = True,
+          created_at: datetime | None = None) -> Instance:
     return Instance(provider=provider, instance_id=iid, label=label, billed_dph=0.3,
-                    host_id=None, state="running" if bills else "EXITED", bills=bills, raw={})
+                    host_id=None, state="running" if bills else "EXITED", bills=bills, raw={},
+                    created_at=created_at)
 
 
 def _ago(s: float, at: datetime = NOW) -> datetime:
@@ -276,6 +278,97 @@ def test_missing_heartbeat_reads_the_assignments_heartbeat() -> None:
     p = Listed("runpod", [_inst("runpod", "runpod:x", _label(RUN_A, 1), bills=False)])
     _watch(b, {"runpod": p})
     assert b.reads == [] and p.destroys == []
+
+
+def test_never_destroys_a_machine_younger_than_the_silence_window() -> None:
+    """Ruling R20: a truly silent loop cannot have rented in the last 15 min, so a billing
+    instance the provider says was created less than ``silent_after_s`` ago is never destroyed
+    -- reported as ``too_young`` (neither destroyed nor unattributed) -- even when the run reads
+    as silent: its heartbeat PUT failed, or the laptop slept between the heartbeat and the
+    create. The same instance 901 s after its creation is destroyed. With no creation time the
+    watcher acts as before; a creation time in the future reads as young."""
+    silent = {RUN_A: RunView(RUN_A, spec_exists=True, heartbeat_at=_ago(3600),
+                             spec_written_at=_ago(7200))}
+
+    def plan(*insts: Instance, at: datetime = NOW) -> Any:
+        return plan_watch(at, silent, list(insts))
+
+    created = _ago(60)
+    young = _inst("vast", 101, _label(RUN_A, 1), created_at=created)
+    p = plan(young)
+    assert p.destroy == [] and p.too_young == [young] and p.unattributed == []
+    assert plan(young, at=created + timedelta(seconds=899)).too_young == [young]
+    p = plan(young, at=created + timedelta(seconds=901))
+    assert p.destroy == [young] and p.too_young == []
+    unknown = _inst("vast", 102, _label(RUN_A, 2))  # created_at None: as before
+    assert plan(unknown).destroy == [unknown]
+    ahead = _inst("vast", 103, _label(RUN_A, 3), created_at=NOW + timedelta(seconds=30))
+    assert plan(ahead).too_young == [ahead]
+
+    # the run's older machines are still ended; a stopped pod goes with them but never alone
+    old = _inst("runpod", "runpod:old", _label(RUN_A, 4), created_at=_ago(5000))
+    stopped = _inst("runpod", "runpod:st", _label(RUN_A, 5), bills=False, created_at=_ago(30))
+    p = plan(young, old, stopped)
+    assert p.destroy == [old, stopped] and p.too_young == [young]
+    p = plan(young, stopped)
+    assert p.destroy == [] and p.too_young == [young]
+    # a live loop's young machine is nothing to report
+    live = {RUN_A: RunView(RUN_A, spec_exists=True, heartbeat_at=_ago(30),
+                           spec_written_at=_ago(7200))}
+    assert plan_watch(NOW, live, [young]).too_young == []
+
+    # the pass: left alone and said so; the next minutes act once it is old enough
+    b = Bucket()
+    b.spec(RUN_A, _ago(7200))
+    b.loop_heartbeat(RUN_A, _ago(3600))
+    for at, acts in ((NOW, False), (created + timedelta(seconds=899), False),
+                     (created + timedelta(seconds=901), True)):
+        lst = Listed("vast", [young])
+        out = _watch(b, {"vast": lst}, at=at)
+        assert lst.destroys == ([101] if acts else []), at
+        assert [(r["run_id"], r["instance_id"], r["created_at"]) for r in out["too_young"]] == (
+            [] if acts else [(RUN_A, 101, created.isoformat())])
+        assert out["unattributed"] == [] and b.heartbeat()["at"] == at.isoformat()
+
+
+def test_adapters_read_each_instances_creation_time() -> None:
+    """Each adapter's :class:`Instance` carries the provider's own creation time (UTC): Vast's
+    ``start_date`` (epoch seconds), RunPod's ``createdAt`` and Salad's ``create_time`` (ISO
+    8601). Anything unreadable is ``None`` -- "not known", never a made-up time."""
+    from fakes.fake_salad import ORG as SALAD_ORG
+    from fakes.fake_salad import PROJECT as SALAD_PROJECT
+    from fakes.fake_salad import FakeSalad
+
+    from lab.fleet.providers.runpod import instance_from_runpod
+    from lab.fleet.providers.salad import SaladProvider
+    from lab.fleet.vast import instance_from_vast
+
+    row = {"id": 5, "label": _label(RUN_A, 1), "start_date": 1766232000.25}
+    assert instance_from_vast(row).created_at == datetime.fromtimestamp(1766232000.25,
+                                                                        timezone.utc)
+    for bad in ("soon", "1766232000", True, None, -1, float("nan"), [1]):
+        assert instance_from_vast({**row, "start_date": bad}).created_at is None, bad
+
+    fake = FakeRunPod()
+    fake.add_pod("p1", _label(RUN_A, 1))
+    [pod] = RunPodProvider(fake, key="rp-test-key", sleep=lambda s: None).fleet_instances()
+    assert pod.created_at == datetime(2026, 12, 20, 11, 23, 21, tzinfo=timezone.utc)
+    pod_row = {"id": "p1abc", "name": _label(RUN_A, 1), "status": "RUNNING"}
+    assert instance_from_runpod({**pod_row, "createdAt": "2026-12-20T12:00:00.5+01:00"}
+                                ).created_at == datetime(2026, 12, 20, 11, 0, 0, 500000,
+                                                         tzinfo=timezone.utc)
+    for bad in ("2026-12-20 11:23:21.123 +0000 UTC", "", 7, None):
+        assert instance_from_runpod({**pod_row, "createdAt": bad}).created_at is None, bad
+
+    sfake = FakeSalad()
+    sfake.add_group(_label(RUN_A, 1))
+    sp = SaladProvider(sfake, priority="batch", key="salad-TESTKEY-0123456789abcdef",
+                       org=SALAD_ORG, project=SALAD_PROJECT, clock=lambda: 0.0,
+                       sleep=lambda s: None, wall=lambda: NOW)
+    [group] = sp.fleet_instances()
+    assert group.created_at == datetime(2026, 12, 20, 13, 0, tzinfo=timezone.utc)
+    sfake.groups[_label(RUN_A, 1)]["create_time"] = "yesterday"
+    assert sp.fleet_instances()[0].created_at is None
 
 
 def test_never_touches_unproven_labels() -> None:
@@ -639,6 +732,24 @@ def test_cli_fleet_watch_needs_once(monkeypatch: pytest.MonkeyPatch) -> None:
     assert res.exit_code == 2 and res.stdout == "" and "aws" in res.stderr
     res = runner.invoke(app, ["fleet", "watch", "--once", "--providers", "vast"])
     assert res.exit_code == 1 and json.loads(res.stdout) == {"heartbeat_written": False}
+
+
+def test_cli_fleet_watch_refusal_is_only_a_refusal(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A pass that cannot run (``WatchRefused``: no R2) exits 1 with its reason on stderr and
+    nothing on stdout; any other error is not dressed up as a refusal -- it propagates."""
+    def refuse(providers: list[str]) -> dict[str, Any]:
+        raise watch.WatchRefused("R2 is not configured")
+
+    def bug(providers: list[str]) -> dict[str, Any]:
+        raise RuntimeError("a bug in the pass")
+
+    runner = CliRunner()
+    monkeypatch.setattr(Lab, "fleet_watch_once", refuse)
+    res = runner.invoke(app, ["fleet", "watch", "--once", "--providers", "vast"])
+    assert res.exit_code == 1 and res.stdout == "" and "R2 is not configured" in res.stderr
+    monkeypatch.setattr(Lab, "fleet_watch_once", bug)
+    res = runner.invoke(app, ["fleet", "watch", "--once", "--providers", "vast"])
+    assert isinstance(res.exception, RuntimeError) and "a bug in the pass" in str(res.exception)
 
 
 # --------------------------------------------------------------------------- the loop's side

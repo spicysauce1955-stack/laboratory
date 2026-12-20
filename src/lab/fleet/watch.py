@@ -26,10 +26,15 @@ always-on droplet (``deploy/fleet-watcher``) -- is the backstop. One pass (:func
    newest heartbeat older than :data:`SILENT_AFTER_S` (15 min -- more than the workers' 600 s
    dead-man plus slack, so on Vast and RunPod they should already have ended themselves), or no
    heartbeat at all and a ``spec.json`` older than that. Then every listed instance of the run is
-   destroyed, stopped (non-billing) RunPod pods included; the run itself is never ended. A
-   fleet-shaped label with no ``spec.json`` here is reported (``unattributed``) and never touched
-   -- another bucket's run, another project's, or a name that only looks like one -- and a
-   SkyPilot cluster name (``lab-break-hashes-…``) is no fleet machine label at all.
+   destroyed, stopped (non-billing) RunPod pods included; the run itself is never ended -- except
+   a billing instance the provider says was created less than :data:`SILENT_AFTER_S` ago
+   (ruling R20), reported as ``too_young`` and left alone: a truly silent loop cannot have
+   rented in that window, so such a rental is a live loop whose heartbeat is stale for another
+   reason (its PUT failed, or the laptop slept between the heartbeat and the create). A run
+   whose only billing instances are too young is not acted on at all. A fleet-shaped label with
+   no ``spec.json`` here is reported (``unattributed``) and never touched -- another bucket's
+   run, another project's, or a name that only looks like one -- and a SkyPilot cluster name
+   (``lab-break-hashes-…``) is no fleet machine label at all.
 4. **Destroys** each through its own provider and appends each outcome -- ``confirmed``,
    ``failed`` or ``unknown`` (a destroy that raises or answers anything else) -- to the run's
    ``watcher_log.jsonl``. The loop folds the ``confirmed`` lines in on its next scheduled tick
@@ -146,10 +151,12 @@ class RunView:
 class WatchPlan:
     """``destroy``: what to destroy, every instance that bills first. ``unattributed``:
     fleet-shaped instances of runs with no ``spec.json`` in this bucket -- reported, never
-    touched. ``silent_runs``: the runs acted on."""
+    touched. ``too_young``: billing instances of silent runs created less than the silence
+    window ago (ruling R20) -- reported, never touched. ``silent_runs``: the runs acted on."""
 
     destroy: list[Instance] = field(default_factory=list)
     unattributed: list[Instance] = field(default_factory=list)
+    too_young: list[Instance] = field(default_factory=list)
     silent_runs: list[str] = field(default_factory=list)
 
 
@@ -178,6 +185,15 @@ def _by_run(instances: Sequence[Instance]) -> dict[str, list[Instance]]:
     return out
 
 
+def is_too_young(inst: Instance, now: datetime, *,
+                 silent_after_s: float = SILENT_AFTER_S) -> bool:
+    """Was billing instance ``inst`` created, by its provider's own clock, less than
+    ``silent_after_s`` before ``now`` (or after it: a clock ahead of ours reads as young)?
+    ``False`` with no creation time: the watcher then acts as it did before ruling R20."""
+    return (inst.bills and inst.created_at is not None
+            and (now - inst.created_at).total_seconds() < silent_after_s)
+
+
 def plan_watch(
     now: datetime,
     runs: Mapping[str, RunView],
@@ -188,11 +204,14 @@ def plan_watch(
     """What a pass does with what it listed and read (pure). Only instances whose label is a
     fleet machine label count; a run absent from ``runs`` was not read this minute (nothing of
     it bills, or its reads failed) and is left alone. A run with no ``spec.json`` is reported,
-    all its instances ``unattributed``. A run with one that bills, whose loop
-    :func:`is_silent`, has every listed instance destroyed -- a stopped one that bills nothing
-    too, after every one that bills (one alone never makes a run actionable)."""
+    all its instances ``unattributed``. Of a run whose loop :func:`is_silent`, each billing
+    instance created within ``silent_after_s`` (:func:`is_too_young`, ruling R20) is reported
+    as ``too_young`` and left alone; when another of its instances bills, every other listed one
+    is destroyed -- a stopped one that bills nothing too, after every one that bills (a stopped
+    one alone, like a too-young one alone, never makes a run actionable)."""
     destroy: list[Instance] = []
     unattributed: list[Instance] = []
+    too_young: list[Instance] = []
     silent: list[str] = []
     for run_id, group in sorted(_by_run(instances).items()):
         group = sorted(group, key=_by_id)
@@ -201,11 +220,18 @@ def plan_watch(
             continue
         if not view.spec_exists:
             unattributed += group
-        elif any(i.bills for i in group) and is_silent(view, now, silent_after_s=silent_after_s):
-            destroy += group
+            continue
+        if not is_silent(view, now, silent_after_s=silent_after_s):
+            continue
+        young = [i for i in group if is_too_young(i, now, silent_after_s=silent_after_s)]
+        rest = [i for i in group if not is_too_young(i, now, silent_after_s=silent_after_s)]
+        too_young += young
+        if any(i.bills for i in rest):
+            destroy += rest
             silent.append(run_id)
     destroy.sort(key=lambda i: not i.bills)  # stable: by run, provider and id otherwise
-    return WatchPlan(destroy=destroy, unattributed=unattributed, silent_runs=silent)
+    return WatchPlan(destroy=destroy, unattributed=unattributed, too_young=too_young,
+                     silent_runs=silent)
 
 
 # ------------------------------------------------------------------------------- the I/O shell
@@ -332,7 +358,8 @@ def _destroy(provider: Provider, instance_id: Id) -> str:
 def _row(inst: Instance, run_id: str | None = None) -> dict[str, Any]:
     row: dict[str, Any] = {} if run_id is None else {"run_id": run_id}
     row.update(provider=inst.provider, instance_id=inst.instance_id, label=inst.label,
-               bills=inst.bills)
+               bills=inst.bills,
+               created_at=_iso(inst.created_at) if inst.created_at is not None else None)
     return row
 
 
@@ -400,6 +427,10 @@ def watch_once(
 
     decided = now()
     plan = plan_watch(decided, runs, instances, silent_after_s=silent_after_s)
+    for inst in plan.too_young:
+        _say(f"run {_run_of(inst)}: {provider_title(inst.provider)} instance {inst.instance_id} "
+             f"was created {_iso(inst.created_at) if inst.created_at else '?'}, within the "
+             "silence window: a silent loop cannot have rented it, so it is left alone (R20)")
     destroyed: list[dict[str, Any]] = []
     deferred: list[dict[str, Any]] = []
     lines: dict[str, list[dict[str, Any]]] = {}
@@ -447,6 +478,7 @@ def watch_once(
         "destroyed": destroyed,
         "deferred": deferred,
         "unattributed": [_row(i) for i in plan.unattributed],
+        "too_young": [_row(i, _run_of(i)) for i in plan.too_young],
         "log_errors": log_errors,
         "deadline_passed": not go_on(),
         "heartbeat_written": heartbeat_error is None,

@@ -10,10 +10,11 @@ This module knows nothing of any provider's wire shape; each adapter parses its 
 
 from __future__ import annotations
 
+import math
 import os
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, Protocol
 
@@ -100,6 +101,10 @@ class Instance:
     bills: bool
     #: The provider's own row; ``fleet_eval``'s survivor report copies its fields from here.
     raw: Mapping[str, object] = field(compare=False)
+    #: When the provider says it was created (UTC; :func:`created_time`), ``None`` when it does
+    #: not say or cannot be read. The fleet watcher never destroys a billing instance younger
+    #: than its silence window: a truly silent loop cannot have rented it (ruling R20).
+    created_at: datetime | None = None
 
 
 @dataclass(frozen=True)
@@ -112,6 +117,29 @@ class ProviderTraits:
     #: Seconds a lease lasts when the provider ends a machine whose controller went quiet;
     #: ``None`` means no lease (RunPod's is 900).
     lease_s: float | None
+
+
+def created_time(value: object, form: Literal["epoch", "iso"]) -> datetime | None:
+    """A provider's creation time as UTC, read strictly in the one ``form`` that provider
+    documents: ``"epoch"`` seconds (Vast's ``start_date``) or an ``"iso"`` 8601 string
+    (RunPod's ``createdAt``, Salad's ``create_time``: ``Z``, an offset, or naive = UTC).
+    ``None`` for anything else -- an unreadable time is "not known", never a made-up one."""
+    if form == "epoch":
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            return None
+        if not math.isfinite(value) or value <= 0:
+            return None
+        try:
+            return datetime.fromtimestamp(value, timezone.utc)
+        except (OverflowError, OSError, ValueError):
+            return None
+    if not isinstance(value, str):
+        return None
+    try:
+        t = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return t.replace(tzinfo=timezone.utc) if t.tzinfo is None else t.astimezone(timezone.utc)
 
 
 class ListingError(RuntimeError):

@@ -45,6 +45,7 @@ from lab.fleet.providers.base import (
     ListingError,
     ProviderTraits,
     RentResult,
+    created_time,
 )
 from lab.fleet.providers.base import Offer as Offer  # re-exported: it lived here first
 from lab.placement import DeadHostMemo, machine_key
@@ -142,8 +143,9 @@ def offer_from_vast(d: Any) -> Offer | None:
 def instance_from_vast(row: Mapping[str, Any]) -> Instance:
     """One listed rental (a row projected onto :data:`INSTANCE_FIELDS`) as an
     :class:`Instance`: its int id, its label, its billed price (:meth:`VastFleet.billed_dph`)
-    and its host (``machine_id``, ``None`` when unreadable). A row without a readable id or
-    label raises :class:`ValueError`: such a rental cannot be named."""
+    its host (``machine_id``, ``None`` when unreadable) and its creation time (``start_date``,
+    epoch seconds; ``None`` when unreadable). A row without a readable id or label raises
+    :class:`ValueError`: such a rental cannot be named."""
     raw = row.get("id")
     if isinstance(raw, bool):
         raise ValueError("a listed rental has no readable id")
@@ -164,7 +166,7 @@ def instance_from_vast(row: Mapping[str, Any]) -> Instance:
     return Instance(
         provider="vast", instance_id=iid, label=label, billed_dph=VastFleet.billed_dph(row),
         host_id=host, state=state if isinstance(state, str) else "", bills=True,
-        raw=dict(row),
+        raw=dict(row), created_at=created_time(row.get("start_date"), "epoch"),
     )
 
 
