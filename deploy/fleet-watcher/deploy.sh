@@ -106,8 +106,15 @@ COVERED=""
 echo "preflight: providers with a key: ${COVERED:-none (the watcher would cover nothing)}"
 [[ -n "$COVERED" ]] || { echo "refusing: no provider key found" >&2; exit 1; }
 if [[ -n "$SALAD_API_KEY" ]] && { [[ -z "$SALAD_ORG" ]] || [[ -z "$SALAD_PROJECT" ]]; }; then
-  echo "warning: SALAD_API_KEY is set but SALAD_ORG/SALAD_PROJECT are not; salad will not work" >&2
+  # The watcher could not watch Salad, so its heartbeat could never cover every provider whose
+  # key is written below, and step 4 would wait out its timeout with a new droplet billing.
+  echo "refusing: SALAD_API_KEY is set but SALAD_ORG/SALAD_PROJECT are not, so the watcher could not watch Salad; set both, or unset SALAD_API_KEY (and SALAD_API_KEY_FILE) to deploy without Salad" >&2
+  exit 1
 fi
+# What the new watcher's heartbeat must cover, exactly, before the old one is retired: every
+# provider whose key goes into its environment (its heartbeat names only what it listed whole).
+EXPECTED="${COVERED% }"
+EXPECTED="${EXPECTED// /,}"
 
 say "1. wheel"
 if [[ -n "$DRY_RUN" ]]; then
@@ -174,7 +181,7 @@ for v in os.environ["MASK_BLOBS"].split("\n") + vals + [base64.b64encode(v.encod
         text = text.replace(v, "***")
 sys.stdout.write(text)
 ' < "$RENDERED"
-  echo "[dry-run] then wait <= ${VERIFY_TIMEOUT_S}s for fleet/_watcher/heartbeat.json from this droplet (watcher_id) at the wheel's lab_version, and delete older $DROPLET_TAG droplets"
+  echo "[dry-run] then wait <= ${VERIFY_TIMEOUT_S}s for fleet/_watcher/heartbeat.json from this droplet (watcher_id) at the wheel's lab_version covering exactly providers $EXPECTED, and delete older $DROPLET_TAG droplets"
   exit 0
 fi
 
@@ -189,17 +196,17 @@ fi
   exit 1; }
 echo "new droplet id: $NEW_ID ($DROPLET_NAME)"
 
-say "4. wait for its heartbeat (version $WHEEL_VERSION, watcher_id $DROPLET_NAME)"
+say "4. wait for its heartbeat (version $WHEEL_VERSION, watcher_id $DROPLET_NAME, providers $EXPECTED)"
 deadline=$(( START_EPOCH + VERIFY_TIMEOUT_S ))
 verified=""
 while (( $(date +%s) < deadline )); do
-  if uv run --quiet python "$SCRIPT_DIR/r2_helper.py" heartbeat-ok "$START_EPOCH" "$WHEEL_VERSION" "$DROPLET_NAME"; then
+  if uv run --quiet python "$SCRIPT_DIR/r2_helper.py" heartbeat-ok "$START_EPOCH" "$WHEEL_VERSION" "$DROPLET_NAME" "$EXPECTED"; then
     verified=1; break
   fi
   sleep 10
 done
 if [[ -z "$verified" ]]; then
-  echo "no heartbeat with lab_version $WHEEL_VERSION within ${VERIFY_TIMEOUT_S}s. Older watchers were NOT deleted. The new droplet $NEW_ID ($DROPLET_NAME) is left for inspection and is billing: delete it with 'doctl compute droplet delete $NEW_ID --force' once you have looked." >&2
+  echo "no heartbeat from $DROPLET_NAME with lab_version $WHEEL_VERSION covering exactly providers $EXPECTED (listed whole) within ${VERIFY_TIMEOUT_S}s. Older watchers were NOT deleted. The new droplet $NEW_ID ($DROPLET_NAME) is left for inspection and is billing: delete it with 'doctl compute droplet delete $NEW_ID --force' once you have looked." >&2
   exit 1
 fi
 echo "heartbeat confirmed"

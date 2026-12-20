@@ -13,6 +13,7 @@ import stat
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
 import yaml
 
@@ -201,17 +202,130 @@ def test_heartbeat_check_requires_this_droplets_watcher_id() -> None:
         return json.dumps({**base, **kw})
 
     since = 1767225600.0  # 2026-01-01T00:00:00Z
-    assert r2_helper.check_heartbeat(hb(), since, "1.2.3", "w-new") == 0
+    both = ["vast", "runpod"]
+    assert r2_helper.check_heartbeat(hb(), since, "1.2.3", "w-new", both) == 0
+    assert r2_helper.check_heartbeat(hb(), since, "1.2.3", "w-new", ["runpod", "vast"]) == 0
     # an old watcher of the same version with a fresh `at`: not accepted
-    assert r2_helper.check_heartbeat(hb(watcher_id="w-old"), since, "1.2.3", "w-new") == 1
-    assert r2_helper.check_heartbeat(hb(watcher_id=None), since, "1.2.3", "w-new") == 1
-    assert r2_helper.check_heartbeat(hb(lab_version="1.2.2"), since, "1.2.3", "w-new") == 1
-    assert r2_helper.check_heartbeat(hb(at="2025-12-31T23:00:00Z"), since, "1.2.3", "w-new") == 1
-    assert r2_helper.check_heartbeat(None, since, "1.2.3", "w-new") == 1
+    assert r2_helper.check_heartbeat(hb(watcher_id="w-old"), since, "1.2.3", "w-new", both) == 1
+    assert r2_helper.check_heartbeat(hb(watcher_id=None), since, "1.2.3", "w-new", both) == 1
+    assert r2_helper.check_heartbeat(hb(lab_version="1.2.2"), since, "1.2.3", "w-new", both) == 1
+    assert r2_helper.check_heartbeat(hb(at="2025-12-31T23:00:00Z"), since, "1.2.3", "w-new",
+                                     both) == 1
+    assert r2_helper.check_heartbeat(None, since, "1.2.3", "w-new", both) == 1
     # a watcher that holds no provider's key looks healthy but watches nothing: not accepted
     for providers in ([], None, "vast", [""], [1]):
-        assert r2_helper.check_heartbeat(hb(providers=providers), since, "1.2.3", "w-new") == 1
+        assert r2_helper.check_heartbeat(hb(providers=providers), since, "1.2.3", "w-new",
+                                         both) == 1
     no_key = json.loads(hb())
     del no_key["providers"]
-    assert r2_helper.check_heartbeat(json.dumps(no_key), since, "1.2.3", "w-new") == 1
-    assert r2_helper.check_heartbeat(hb(providers=["salad"]), since, "1.2.3", "w-new") == 0
+    assert r2_helper.check_heartbeat(json.dumps(no_key), since, "1.2.3", "w-new", both) == 1
+    assert r2_helper.check_heartbeat(hb(providers=["salad"]), since, "1.2.3", "w-new",
+                                     ["salad"]) == 0
+    # final review, minor 5: a watcher covering less (or other) than every provider whose key
+    # the deploy wrote is not accepted -- one whose RunPod key failed to land, or whose Salad
+    # listing is refused, lists only the rest
+    for providers in (["vast"], ["runpod"], ["vast", "salad"], ["vast", "runpod", "salad"]):
+        assert r2_helper.check_heartbeat(hb(providers=providers), since, "1.2.3", "w-new",
+                                         both) == 1, providers
+    assert r2_helper.check_heartbeat(hb(), since, "1.2.3", "w-new", []) == 1
+    # the command line: the expected providers are its fifth argument (a comma list)
+    assert r2_helper.main(["r2_helper.py", "heartbeat-ok", "0", "1.2.3", "w-new"]) == 2
+
+
+def _fake_tools(tmp_path: Path, hb_exit: int) -> tuple[Path, Path]:
+    """doctl/uv/sleep stubs for a *real* (not dry) deploy that never leaves this machine: the
+    build makes an empty wheel, upload-presign prints a fake URL, ``heartbeat-ok`` records its
+    arguments and answers ``hb_exit``, doctl creates droplet 123456 and lists one old watcher,
+    and every call is logged."""
+    bindir = tmp_path / "bin"
+    bindir.mkdir(parents=True)
+    log = tmp_path / "calls.log"
+    (bindir / "uv").write_text(f"""#!/bin/sh
+echo "uv $*" >> "{log}"
+case "$1" in
+  build)
+    while [ $# -gt 0 ]; do [ "$1" = "--out-dir" ] && out="$2"; shift; done
+    : > "$out/laboratory-1.2.3-py3-none-any.whl"; exit 0;;
+  run)
+    case "$*" in
+      *upload-presign*) printf 'https://fake.invalid/w.whl?sig=x'; exit 0;;
+      *heartbeat-ok*) exit {hb_exit};;
+    esac;;
+esac
+exit 99
+""")
+    (bindir / "doctl").write_text(f"""#!/bin/sh
+echo "doctl $*" >> "{log}"
+case "$*" in
+  "compute droplet create"*) echo 123456; exit 0;;
+  "compute droplet list"*) echo "111 lab-fleet-watcher-20250101T000000Z"; exit 0;;
+  "compute droplet delete"*) exit 0;;
+esac
+exit 99
+""")
+    (bindir / "sleep").write_text("#!/bin/sh\nexit 0\n")
+    for name in ("uv", "doctl", "sleep"):
+        (bindir / name).chmod(0o755)
+    return bindir, log
+
+
+def _run_real(tmp_path: Path, hb_exit: int, **env_kw: str) -> tuple[Any, list[str]]:
+    bindir, log = _fake_tools(tmp_path, hb_exit)
+    home = tmp_path / "home"
+    (home / ".cloudflare").mkdir(parents=True)
+    (home / ".cloudflare" / "r2.credentials").write_text(
+        "[default]\n"
+        f"aws_access_key_id = {SECRETS['AWS_ACCESS_KEY_ID']}\n"
+        f"aws_secret_access_key = {SECRETS['AWS_SECRET_ACCESS_KEY']}\n"
+    )
+    env = {"PATH": f"{bindir}{os.pathsep}{os.environ['PATH']}", "HOME": str(home),
+           "LAB_DOTENV": "0", "LAB_DEPLOY_VERIFY_TIMEOUT_S": "2", **SECRETS, **PLAIN, **env_kw}
+    for name in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"):
+        env.pop(name)  # read from the credentials file, as deploy.sh does
+    proc = subprocess.run(["bash", str(DEPLOY)], env=env, capture_output=True, text=True,
+                          timeout=60)
+    calls = log.read_text().splitlines() if log.exists() else []
+    return proc, calls
+
+
+def test_deploy_requires_the_heartbeat_to_cover_every_provider_it_wrote_keys_for(
+    tmp_path: Path,
+) -> None:
+    """Final review, minor 5: the deploy hands ``heartbeat-ok`` the providers whose keys it
+    wrote into the new watcher's environment, and the helper accepts only a heartbeat covering
+    exactly those -- so the old droplet is retired only for one that covers as much. With a key
+    left out, the expectation shrinks with it; a heartbeat that never covers it all retires
+    nothing. Every tool is a stub: nothing leaves this machine."""
+    proc, calls = _run_real(tmp_path / "all", 0)
+    assert proc.returncode == 0, proc.stderr
+    checks = [c for c in calls if "heartbeat-ok" in c]
+    assert checks and checks[0].split()[-1] == "vast,runpod,salad"
+    assert "doctl compute droplet delete 111 --force" in calls
+    out = proc.stdout + proc.stderr
+    assert all(raw not in out for raw in SECRETS.values())
+
+    proc, calls = _run_real(tmp_path / "no-runpod", 0, RUNPOD_API_KEY="")
+    assert proc.returncode == 0, proc.stderr
+    assert [c for c in calls if "heartbeat-ok" in c][0].split()[-1] == "vast,salad"
+
+    proc, calls = _run_real(tmp_path / "never", 1)
+    assert proc.returncode == 1
+    assert "covering exactly providers vast,runpod,salad" in proc.stderr
+    assert not any("droplet delete" in c for c in calls)
+
+
+def test_dry_run_names_the_providers_it_will_require_and_refuses_salad_without_scope(
+    tmp_path: Path,
+) -> None:
+    for sub_dir in ("ok", "no-scope"):
+        (tmp_path / sub_dir).mkdir()
+    proc, log = _run_dry(tmp_path / "ok")
+    assert proc.returncode == 0, proc.stderr
+    assert "covering exactly providers vast,runpod,salad" in proc.stdout
+
+    # a Salad key without its org and project: the watcher could never cover Salad, so the
+    # deploy is refused before anything is built or created
+    proc, log = _run_dry(tmp_path / "no-scope", {"SALAD_ORG": ""})
+    assert proc.returncode == 1
+    assert "SALAD_ORG/SALAD_PROJECT" in proc.stderr
+    assert not log.exists()
