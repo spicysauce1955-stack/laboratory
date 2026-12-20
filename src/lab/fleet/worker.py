@@ -29,13 +29,18 @@ it boots with.
   is done. There is no ``poweroff`` fallback: it does nothing in a Vast container.
 * RunPod (L1, 2026-12-20): ``DELETE /v2/pods/$RUNPOD_POD_ID`` with the pod-scoped
   ``$RUNPOD_API_KEY`` RunPod injects (it can read and delete only its own pod); 204 (deleted) or
-  404 (already gone) is done. Then it exits, which also removes the pod (``terminateOnExit``).
+  404 (already gone) is done, and it exits 0. Exiting is a layer of its own (spec 7.5): the pod
+  runs with ``restarts: NEVER`` and ``terminateOnExit``, so RunPod removes a pod whose main
+  process exits. So one failed round of DELETEs -- or no key or pod id to send one with -- is
+  not looped on: the worker publishes ``ending`` with the error and exits
+  :data:`END_FAILED_EXIT`, which its supervisor reads as "exit now, non-zero".
 * Salad: nothing on the box can stop its billing. The worker publishes ``ending`` and exits
   :data:`NO_SELF_STOP_EXIT`, which its boot supervisor reads as "ended, do not restart"; the
   loop's teardown and the watcher destroy the container group.
 
-A DELETE is retried with backoff. When it keeps failing, the status says ``ending`` with the
-error, so the laptop destroys by id — and the worker keeps retrying and heartbeating.
+A DELETE is retried with backoff (:data:`END_DELAYS`: one round). When a round fails, the status
+says ``ending`` with the error, so the laptop destroys by id — and on Vast, where nothing else on
+the box can end the rental, the worker keeps retrying rounds and heartbeating.
 ``LAB_FLEET_END_CMD`` (a shell command) replaces the DELETE for tests, and
 ``LAB_FLEET_RUNPOD_API`` RunPod's base URL. The keys, Vast's other injected tokens and the test
 hooks are removed from this process's environment at start, so no child — uv, the installer, a
@@ -105,6 +110,11 @@ PROVIDERS = ("vast", "runpod", "salad")
 #: working. Its boot supervisor reads this code as "ended, do not restart" (any other non-zero
 #: exit is a crash it restarts), and exits non-zero itself.
 NO_SELF_STOP_EXIT = 3
+#: A RunPod worker's exit once a round of DELETEs of its own pod has failed (or it has no key or
+#: pod id to send one with). Its supervisor exits non-zero on it at once -- never a restart --
+#: so the pod's main process ends and RunPod removes the pod (``terminateOnExit``). Never 0: a
+#: restart policy must not read a pod nothing could delete as a clean end.
+END_FAILED_EXIT = 4
 #: The GPU's name, as ``nvidia-smi`` reads it: the first line is the first GPU.
 GPU_NAME_CMD = ("nvidia-smi", "--query-gpu=name", "--format=csv,noheader")
 GPU_NAME_TIMEOUT_S = 30.0
@@ -840,8 +850,10 @@ class Worker:
         The first caller latches ``ending`` and **never returns**: from then on it is the only
         thing that can end the rental (every later caller returns at once, and the main thread
         parks), so no exception may escape it. Each step is guarded on its own — a failing log
-        line, task kill or status PUT cannot keep the DELETE from being attempted — and a failed
-        round is retried every ``END_RETRY_S`` for as long as the process lives."""
+        line, task kill or status PUT cannot keep the DELETE from being attempted. On Vast a failed
+        round is retried every ``END_RETRY_S`` for as long as the process lives; on RunPod, after
+        one failed round the worker exits :data:`END_FAILED_EXIT` (the exit is what removes the
+        pod); on Salad it exits :data:`NO_SELF_STOP_EXIT` without a call."""
         with self.lock:
             if self.ending:
                 return
@@ -861,7 +873,8 @@ class Worker:
             _guarded("publishing status", self.publish)
             try:
                 ok, err = end_rental(self.rental_id, self.rental_key, end_cmd=self.end_cmd,
-                                     base_url=self.api_base, provider=self.provider)
+                                     base_url=self.api_base, delays=END_DELAYS,
+                                     provider=self.provider)
             except BaseException as e:  # noqa: BLE001 — the latched ender must not die
                 ok, err = False, f"{type(e).__name__}: {e}"
             if ok:
@@ -873,6 +886,10 @@ class Worker:
             except BaseException:  # noqa: BLE001
                 pass
             _guarded("publishing status", self.publish)
+            if self.provider == "runpod":  # the exit is the next layer: RunPod removes the pod
+                _quiet_log(f"the pod could not be deleted: exiting {END_FAILED_EXIT} for RunPod "
+                           "to remove it")
+                exit_process(END_FAILED_EXIT)
             try:
                 time.sleep(END_RETRY_S)
             except BaseException:  # noqa: BLE001

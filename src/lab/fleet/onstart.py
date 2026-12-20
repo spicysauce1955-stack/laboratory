@@ -33,7 +33,13 @@ supervisor, with their own last resort (``bye``):
   then exits 1: it has started nothing. An image without ``flock`` runs unlocked;
 * RunPod's ``bye`` DELETEs its own pod with the pod-scoped key RunPod injects
   (``DELETE $LAB_FLEET_RUNPOD_API/pods/$RUNPOD_POD_ID``, default ``https://api.runpod.io/v2``;
-  done on 204 or 404), the key read by curl from stdin, never on argv;
+  done on 204 or 404), the key read by curl from stdin, never on argv. It is bounded: six
+  attempts of at most 30 s each on a 2-30 s backoff (the worker's ``END_DELAYS``), then it
+  exits 1 -- and at once,
+  sending nothing, without the key or the pod id. Exiting is the next layer (spec 7.5): RunPod
+  removes a pod whose main process exits (``terminateOnExit``). For the same reason a worker
+  whose own DELETE round failed (it exits ``worker.END_FAILED_EXIT``) is not restarted: the
+  supervisor exits 1;
 * Salad has no such call: its ``bye`` exits 1 (the loop's teardown and the watcher destroy the
   group), and so does its supervisor once the worker has ended
   (``worker.NO_SELF_STOP_EXIT``), instead of restarting it.
@@ -45,7 +51,7 @@ import math
 import os
 import shlex
 
-from lab.fleet.worker import NO_SELF_STOP_EXIT
+from lab.fleet.worker import END_FAILED_EXIT, NO_SELF_STOP_EXIT
 
 #: The budget for the script. Vast's own limit is 16 KB: "``--onstart-cmd`` is limited to
 #: 16KB" (https://docs.vast.ai/cli/commands, ``vastai create instance``; vastai-sdk 1.0.13 itself
@@ -126,15 +132,24 @@ _BYE = {
 """,
     "runpod": """bye() {
   echo "lab-fleet: deadline passed, no healthy worker: ending the pod"
+  if [ -z "$RUNPOD_POD_ID" ] || [ -z "$RUNPOD_API_KEY" ]; then
+    echo "lab-fleet: RUNPOD_POD_ID/RUNPOD_API_KEY not in the environment: exiting 1"
+    exit 1
+  fi
   A="${LAB_FLEET_RUNPOD_API:-https://api.runpod.io/v2}/pods/$RUNPOD_POD_ID"
   H="Authorization: Bearer $RUNPOD_API_KEY"
-  while :; do
-    c=$(printf '%s\\n' "$H" | curl -sS -m 120 -o /dev/null -w '%{http_code}' -X DELETE -H @- "$A")
+  # Bounded: 6 attempts, 30 s each per tool (a DELETE is idempotent: a later 404 is done), so
+  # even a hanging API is given up on in ~7 min, well inside the pod's lease.
+  for s in 2 4 8 16 30 -; do
+    c=$(printf '%s\\n' "$H" | curl -sS -m 30 -o /dev/null -w '%{http_code}' -X DELETE -H @- "$A")
     case "$c" in 204|404) exit 0;; esac
     # wget takes headers only on argv (curl reads the key from stdin)
-    wget -q -T 60 -t 1 -O /dev/null --method=DELETE --header="$H" "$A" && exit 0
-    echo "lab-fleet: end pod failed ($c)"; sleep 30
+    wget -q -T 30 -t 1 -O /dev/null --method=DELETE --header="$H" "$A" && exit 0
+    echo "lab-fleet: end pod failed ($c)"
+    [ "$s" = - ] || sleep "$s"
   done
+  echo "lab-fleet: could not delete the pod: exiting 1 (RunPod removes the pod once we exit)"
+  exit 1
 }
 """,
     "salad": """bye() {
@@ -163,7 +178,20 @@ _RUN_SALAD = f"""until python3 "$W" "$@"; do
 done
 bye
 """
-_RUN = {"vast": _RUN_RESTART, "runpod": _RUN_RESTART, "salad": _RUN_SALAD}
+# RunPod's: a worker whose round of DELETEs failed (it exits END_FAILED_EXIT) is not restarted:
+# the box exits non-zero at once, and RunPod removes a pod whose main process exits.
+_RUN_RUNPOD = f"""until python3 "$W" "$@"; do
+  c=$?
+  echo "lab-fleet: worker exited $c"
+  if [ "$c" -eq {END_FAILED_EXIT} ]; then
+    echo "lab-fleet: the worker could not delete its pod: exiting 1 for RunPod to remove it"
+    exit 1
+  fi
+  over && bye
+  sleep 15
+done
+"""
+_RUN = {"vast": _RUN_RESTART, "runpod": _RUN_RUNPOD, "salad": _RUN_SALAD}
 
 _VAST_LAUNCH = """nohup sh "$S" {worker} {url} {deadline} {args} >>"$L" 2>&1 </dev/null &
 echo "lab-fleet: supervisor started" >>"$L"

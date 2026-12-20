@@ -868,6 +868,61 @@ def test_salad_end_exits_nonzero_without_a_call(tmp_path, server, boxes):
     assert last.phase == "ending" and "released by the loop" in (last.error or "")
 
 
+def test_runpod_without_its_key_exits_at_once(tmp_path, server, boxes):
+    """No pod-scoped ``RUNPOD_API_KEY`` injected: nothing on the box can DELETE the pod, so the
+    worker sends no DELETE and does not loop on it: it publishes ``ending`` with why and exits
+    ``END_FAILED_EXIT`` (its supervisor then exits, and RunPod removes the pod)."""
+    server.put_json("/assign/m01.json", _assignment(server, 1, "release"))
+    box = _start(tmp_path, server, end_cmd=False,
+                 extra_env={**_runpod_env(server), "RUNPOD_API_KEY": ""},
+                 extra_args=["--provider", "runpod"])
+    boxes.append(box)
+    assert box.proc.wait(20) == worker_mod.END_FAILED_EXIT, box.log
+    assert not server.deletes
+    last = server.statuses()[-1]
+    assert last.phase == "ending" and "RUNPOD_API_KEY" in (last.error or "")
+
+
+def test_runpod_failed_delete_round_exits_for_runpod_to_remove_the_pod(
+        tmp_path, server, monkeypatch):
+    """Spec 7.5's second layer: a RunPod worker whose DELETE round fails (500 on every attempt
+    of the retry schedule, ``END_DELAYS``) does not loop on it as Vast's does. It publishes
+    ``ending`` with the error and exits ``END_FAILED_EXIT`` -- not 0 (a restart policy must
+    never read it as success), not a crash code its supervisor would restart."""
+    for k, v in _runpod_env(server).items():
+        monkeypatch.setenv(k, v)
+    w = _inproc_worker(tmp_path, monkeypatch, "--provider", "runpod")
+    monkeypatch.setattr(worker_mod, "END_DELAYS", (0.01,) * len(worker_mod.END_DELAYS))
+    monkeypatch.setattr(worker_mod, "END_RETRY_S", 3600.0)  # a second round would stall here
+    published: list[tuple[str, str | None]] = []
+    monkeypatch.setattr(w, "publish", lambda: published.append((w.phase, w.error)))
+    codes: list[int] = []
+
+    def fake_exit(code: int = 0) -> None:
+        codes.append(code)
+        raise _Stop  # stands in for os._exit: nothing after it may run
+
+    monkeypatch.setattr(worker_mod, "exit_process", fake_exit)
+    ended: list[BaseException] = []
+
+    def run() -> None:
+        try:
+            w.end("deadline reached")
+        except BaseException as e:  # noqa: BLE001
+            ended.append(e)
+
+    t = threading.Thread(target=run, daemon=True)  # a worker that loops must fail, not hang
+    t.start()
+    t.join(20)
+    assert ended and isinstance(ended[0], _Stop), "the worker exits after one failed round"
+    assert codes == [worker_mod.END_FAILED_EXIT]
+    assert worker_mod.END_FAILED_EXIT not in (0, 1, worker_mod.NO_SELF_STOP_EXIT)
+    assert len(server.deletes) == len(worker_mod.END_DELAYS) + 1
+    assert {d["path"] for d in server.deletes} == {"/v2/pods/pod-7x3k"}
+    phase, error = published[-1]
+    assert phase == "ending" and "HTTP 500" in (error or "") and POD_KEY not in (error or "")
+
+
 def test_worker_installs_uv_when_missing(tmp_path, monkeypatch):
     # A fake `curl` serves an "installer" that drops a uv into ~/.local/bin; no real network.
     home, fakebin = tmp_path / "home", tmp_path / "fakebin"
@@ -1149,16 +1204,28 @@ while not os.path.exists(os.environ["STOP"]):
 """
 
 
+# Records each wait instead of waiting ($SLEEPS). A boot script that loops where it must not
+# is killed at its 50th wait (its parent: the supervisor) rather than spinning to the timeout.
+FAKE_SLEEP = """#!/bin/sh
+echo "$1" >> "$SLEEPS"
+[ "$(grep -c . "$SLEEPS")" -lt 50 ] || kill -9 "$PPID"
+"""
+
+
 def _boot_bin(tmp: Path, *, curl: str = "#!/bin/sh\nexit 7\n",
-              python3: str | None = None) -> Path:
+              python3: str | None = None, sleep: str | None = None) -> Path:
     """A PATH of fakes and plain tools only: curl and wget fail (a fetch goes through python3's
-    urllib to the local server), so nothing a boot script runs can reach a real API."""
+    urllib to the local server), so nothing a boot script runs can reach a real API. ``sleep``:
+    a fake ``sleep`` (:data:`FAKE_SLEEP`) instead of the real one."""
     fakebin = tmp / "bin"
     fakebin.mkdir()
-    for tool in ("sh", "bash", "date", "sleep", "cat", "grep", "flock", "mkdir", "rm"):
+    for tool in ("sh", "bash", "date", "cat", "grep", "flock", "mkdir", "rm",
+                 *(() if sleep else ("sleep",))):
         real = shutil.which(tool)
         assert real, tool
         (fakebin / tool).symlink_to(real)
+    if sleep:
+        (fakebin / "sleep").write_text(sleep)
     (fakebin / "curl").write_text(curl)
     (fakebin / "wget").write_text("#!/bin/sh\nexit 8\n")
     (fakebin / "python3").write_text(python3 or f"#!/bin/sh\nexec {sys.executable} \"$@\"\n")
@@ -1223,7 +1290,7 @@ def test_boot_rerun_starts_no_second_worker(tmp_path, server, provider):
 FAKE_RUNPOD_CURL = """#!/bin/sh
 printf '%s\\n' --CALL-- "$@" >> "$REC"
 for a in "$@"; do
-  if [ "$a" = DELETE ]; then cat >> "$REC.stdin"; printf 204; exit 0; fi
+  if [ "$a" = DELETE ]; then cat >> "$REC.stdin"; printf '%s' "${DELETE_CODE:-204}"; exit 0; fi
 done
 exit 22
 """
@@ -1260,6 +1327,84 @@ def test_boot_last_resort_per_provider(tmp_path, provider):
     else:
         assert rc == 1 and not deletes
         assert "Salad cannot end its own billing" in (tmp_path / "w.log").read_text()
+
+
+@pytest.mark.parametrize("case", ["delete-fails", "no-key", "no-pod-id"])
+def test_runpod_last_resort_gives_up_and_exits_nonzero(tmp_path, case):
+    """RunPod's ``bye`` is bounded (spec 7.5: exit is a layer of its own -- RunPod removes a pod
+    whose main process exits): DELETE answering 500 every time, it tries six times on a 2-30 s
+    backoff and exits 1. Without the pod-scoped key or the pod id nothing can DELETE the pod --
+    and ``DELETE .../pods/`` must never read a 404 as "ended" -- so it exits 1 at once."""
+    rec, sleeps = tmp_path / "curl.rec", tmp_path / "sleeps"
+    fakebin = _boot_bin(tmp_path, curl=FAKE_RUNPOD_CURL, python3="#!/bin/sh\nexit 1\n",
+                        sleep=FAKE_SLEEP)
+    boot = boot_mod.payload_for(
+        "runpod", worker_url="https://worker.fake.test/w.py?sig=1",
+        worker_args=["--deadline-epoch", repr(time.time() - 10)], fetch_url=None,
+        worker_path=str(tmp_path / "w.py"), log_path=str(tmp_path / "w.log"))
+    env = {"PATH": str(fakebin), "HOME": str(tmp_path), "REC": str(rec), "SLEEPS": str(sleeps),
+           "DELETE_CODE": "404" if case == "no-pod-id" else "500",
+           "RUNPOD_POD_ID": "" if case == "no-pod-id" else "pod-7x3k",
+           "RUNPOD_API_KEY": "" if case == "no-key" else POD_KEY,
+           "LAB_FLEET_RUNPOD_API": "https://runpod.fake.test/v2",
+           "LAB_FLEET_WORKER_LOCK": str(tmp_path / "lock")}
+    rc = subprocess.run([str(fakebin / "bash"), "-c", boot.script], env=env,
+                        stdin=subprocess.DEVNULL, timeout=60).returncode
+    deletes = [c for c in _calls(rec) if "DELETE" in c]
+    log = (tmp_path / "w.log").read_text()
+    assert rc == 1, log
+    if case == "delete-fails":
+        assert len(deletes) == 6
+        assert all("https://runpod.fake.test/v2/pods/pod-7x3k" in c for c in deletes)
+        assert sleeps.read_text().split() == ["2", "4", "8", "16", "30"]
+        assert "could not delete the pod" in log
+    else:
+        assert not deletes and not sleeps.exists()
+        assert "not in the environment" in log
+
+
+FAKE_EXITING_WORKER = """import os, sys
+with open(os.environ["STARTS"], "a") as f:
+    f.write(f"{os.getpid()}\\n")
+n = open(os.environ["STARTS"]).read().count("\\n")
+codes = os.environ["CODES"].split(",")
+sys.exit(int(codes[min(n, len(codes)) - 1]))
+"""
+
+
+@pytest.mark.parametrize("first_exit, want_rc, want_starts", [
+    ("END_FAILED_EXIT", 1, 1),
+    ("1", 0, 2),
+], ids=["delete-failed-exits", "crash-restarts"])
+def test_runpod_supervisor_exits_when_the_worker_could_not_delete_its_pod(
+        tmp_path, server, first_exit, want_rc, want_starts):
+    """A RunPod worker whose DELETE round failed exits ``END_FAILED_EXIT``; its supervisor then
+    exits non-zero at once -- no restart, no DELETE of its own -- so the pod's main process ends
+    and RunPod removes the pod. Any other non-zero exit is still a crash it restarts, and the
+    worker's 0 (its pod deleted) still ends the box cleanly."""
+    code = worker_mod.END_FAILED_EXIT if first_exit == "END_FAILED_EXIT" else int(first_exit)
+    server.blobs["/worker.py"] = FAKE_EXITING_WORKER.encode()
+    rec, sleeps, starts = tmp_path / "curl.rec", tmp_path / "sleeps", tmp_path / "starts"
+    fakebin = _boot_bin(tmp_path, curl=FAKE_RUNPOD_CURL, sleep=FAKE_SLEEP)
+    args = worker_args(machine_key="m01", assign_url=server.url("/a"),
+                       status_url=server.url("/s"), deadline_epoch=time.time() + 3600,
+                       deadman_s=600, run_id=RUN_ID)
+    boot = boot_mod.payload_for(
+        "runpod", worker_url=server.url("/worker.py"), worker_args=args, fetch_url=None,
+        worker_path=str(tmp_path / "w.py"), log_path=str(tmp_path / "w.log"))
+    env = {"PATH": str(fakebin), "HOME": str(tmp_path), "REC": str(rec), "SLEEPS": str(sleeps),
+           "STARTS": str(starts), "CODES": f"{code},0",
+           "RUNPOD_POD_ID": "pod-7x3k", "RUNPOD_API_KEY": POD_KEY,
+           "LAB_FLEET_RUNPOD_API": "https://runpod.fake.test/v2",
+           "LAB_FLEET_WORKER_LOCK": str(tmp_path / "lock")}
+    rc = subprocess.run([str(fakebin / "bash"), "-c", boot.script], env=env,
+                        stdin=subprocess.DEVNULL, timeout=60).returncode
+    log = (tmp_path / "w.log").read_text()
+    assert rc == want_rc, log
+    assert _count(starts) == want_starts, log
+    assert not [c for c in _calls(rec) if "DELETE" in c]
+    if want_starts == 1:
+        assert "could not delete its pod" in log
 
 
 def test_salad_command_fetches_and_runs_the_boot_script(tmp_path, server):
