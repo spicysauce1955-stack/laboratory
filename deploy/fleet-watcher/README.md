@@ -9,7 +9,8 @@ machines of any fleet run whose controller has been silent for more than 15 min.
 What it does: builds the wheel, uploads it to `fleet/_watcher/wheels/<name>` in R2, pre-signs a 1 h
 GET, creates the droplet (cloud-init installs `laboratory[fleet]` into `/opt/lab-fleet-watcher`),
 waits up to 10 min for `fleet/_watcher/heartbeat.json` newer than the deploy start with the wheel's
-`lab_version`, then deletes the older `lab-fleet-watcher` droplets. If no heartbeat appears nothing
+`lab_version` and a `watcher_id` equal to the new droplet's name (the env file carries
+`LAB_FLEET_WATCHER_ID`; without it an old watcher of the same version would pass the check), then deletes the older `lab-fleet-watcher` droplets. If no heartbeat appears nothing
 is deleted and the new droplet is left (and billing) for you to inspect.
 
 Keys, read where `lab` reads them (env, else the repo `.env`): R2 from `~/.cloudflare/r2.credentials`

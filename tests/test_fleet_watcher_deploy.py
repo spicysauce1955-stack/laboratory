@@ -122,6 +122,8 @@ def test_secrets_only_base64_in_user_data(tmp_path: Path) -> None:
         assert f"{name}={raw}\n" in env_file
     for name, raw in PLAIN.items():
         assert f"{name}={raw}\n" in env_file
+    assert f"LAB_FLEET_WATCHER_ID={doc['hostname']}\n" in env_file
+    assert doc["hostname"].startswith("lab-fleet-watcher-")
     # the blob itself is what appears in the user-data
     assert _b64(env_file) in text
 
@@ -182,3 +184,26 @@ def test_service_command_pinned() -> None:
 def test_helper_compiles_and_deploy_script_parses() -> None:
     subprocess.run(["bash", "-n", str(DEPLOY)], check=True)
     subprocess.run([sys.executable, "-m", "py_compile", str(DIR / "r2_helper.py")], check=True)
+
+
+def test_heartbeat_check_requires_this_droplets_watcher_id() -> None:
+    import json
+
+    sys.path.insert(0, str(DIR))
+    try:
+        import r2_helper
+    finally:
+        sys.path.remove(str(DIR))
+
+    def hb(**kw: object) -> str:
+        base = {"at": "2026-01-01T00:10:00+00:00", "lab_version": "1.2.3", "watcher_id": "w-new"}
+        return json.dumps({**base, **kw})
+
+    since = 1767225600.0  # 2026-01-01T00:00:00Z
+    assert r2_helper.check_heartbeat(hb(), since, "1.2.3", "w-new") == 0
+    # an old watcher of the same version with a fresh `at`: not accepted
+    assert r2_helper.check_heartbeat(hb(watcher_id="w-old"), since, "1.2.3", "w-new") == 1
+    assert r2_helper.check_heartbeat(hb(watcher_id=None), since, "1.2.3", "w-new") == 1
+    assert r2_helper.check_heartbeat(hb(lab_version="1.2.2"), since, "1.2.3", "w-new") == 1
+    assert r2_helper.check_heartbeat(hb(at="2025-12-31T23:00:00Z"), since, "1.2.3", "w-new") == 1
+    assert r2_helper.check_heartbeat(None, since, "1.2.3", "w-new") == 1

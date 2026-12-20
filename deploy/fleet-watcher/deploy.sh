@@ -132,6 +132,7 @@ ENV_TEXT=""
 add_env() { [[ -n "$2" ]] && ENV_TEXT+="$1=$2"$'\n'; return 0; }
 add_env LAB_R2_ENDPOINT "$LAB_R2_ENDPOINT"
 add_env LAB_R2_BUCKET "$LAB_R2_BUCKET"
+add_env LAB_FLEET_WATCHER_ID "$DROPLET_NAME"
 add_env AWS_ACCESS_KEY_ID "$AWS_ACCESS_KEY_ID"
 add_env AWS_SECRET_ACCESS_KEY "$AWS_SECRET_ACCESS_KEY"
 add_env VAST_API_KEY "$VAST_API_KEY"
@@ -173,7 +174,7 @@ for v in os.environ["MASK_BLOBS"].split("\n") + vals + [base64.b64encode(v.encod
         text = text.replace(v, "***")
 sys.stdout.write(text)
 ' < "$RENDERED"
-  echo "[dry-run] then wait <= ${VERIFY_TIMEOUT_S}s for fleet/_watcher/heartbeat.json with lab_version == the wheel's, and delete older $DROPLET_TAG droplets"
+  echo "[dry-run] then wait <= ${VERIFY_TIMEOUT_S}s for fleet/_watcher/heartbeat.json from this droplet (watcher_id) at the wheel's lab_version, and delete older $DROPLET_TAG droplets"
   exit 0
 fi
 
@@ -188,11 +189,11 @@ fi
   exit 1; }
 echo "new droplet id: $NEW_ID ($DROPLET_NAME)"
 
-say "4. wait for its heartbeat (version $WHEEL_VERSION)"
+say "4. wait for its heartbeat (version $WHEEL_VERSION, watcher_id $DROPLET_NAME)"
 deadline=$(( START_EPOCH + VERIFY_TIMEOUT_S ))
 verified=""
 while (( $(date +%s) < deadline )); do
-  if uv run --quiet python "$SCRIPT_DIR/r2_helper.py" heartbeat-ok "$START_EPOCH" "$WHEEL_VERSION"; then
+  if uv run --quiet python "$SCRIPT_DIR/r2_helper.py" heartbeat-ok "$START_EPOCH" "$WHEEL_VERSION" "$DROPLET_NAME"; then
     verified=1; break
   fi
   sleep 10
