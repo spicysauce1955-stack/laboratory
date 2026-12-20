@@ -229,7 +229,8 @@ provider's own name, never guessed into another card.
 - **Search:**
   - `GET /v2/catalog/gpus?include=AVAILABILITY&product=POD`, once for `cloud=SECURE` and once for
     `COMMUNITY`, filtered by the spec's minimum CUDA version.
-  - One offer per (GPU type, cloud) with stock above NONE. `capacity` comes from the
+  - One offer per (GPU type, cloud) with stock above NONE. **A price of 0 means that type is not
+    sold in that cloud** (seen live), so it is never ranked. `capacity` comes from the
     NONE/LOW/MEDIUM/HIGH bucket; the mapping is the builder's call.
 - **Rent:** `POST /v2/pods` with:
   - `name` = the run's machine label;

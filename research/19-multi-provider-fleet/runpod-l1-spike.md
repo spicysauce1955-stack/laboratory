@@ -26,3 +26,27 @@ account was empty afterwards. The balance went from $25.00 to $24.985.
   On top of that come `terminateOnExit` and the `stopAt` lease.
 - The out-of-stock wording is now known, so other 400s can be treated as request bugs.
 - The controller's key must gain `catalog:read`, or the fleet cannot list RunPod offers.
+
+## Catalog read with the user's second key (2026-12-20, ~11:50 UTC, read-only, free)
+
+The new key works for `catalog:read` and `account:read`. `GET /v2/account/limits` returns
+`spendRate {limit: 80, current: 0}` and `serverlessWorkers {limit: 10}`. It has **no
+concurrent-GPU field**, so the 8-GPU tier cap can only be learned from a 409.
+
+Prices are list $/h per GPU. µ$ per Gmodmult uses the Vast-measured speeds:
+
+| GPU | Community $/h | Stock | Secure $/h | Stock | µ$/Gmodmult (Community) |
+|---|---|---|---|---|---|
+| RTX 4090 | 0.34 | LOW | 0.89 | HIGH | 95 |
+| RTX 5090 | 0.69 | NONE | 1.39 | LOW | 160 |
+| RTX 4080 / 4080 SUPER | 0.27 / 0.28 | NONE | 0.50 | NONE | 107 / 111 |
+| RTX 3090 | 0.22 | NONE | 0.50 | NONE | 142 |
+| RTX 5080 | 0.39 | LOW | 0.59 | NONE | (unmeasured) |
+| RTX 4070 Ti | 0.19 | NONE | 0.50 | NONE | (unmeasured) |
+| L4 | 0.44 | NONE | 0.69 | MEDIUM | 789 |
+| RTX A4000 | 0.17 | LOW | 0.25 | LOW | (unmeasured) |
+
+**Gotcha:** a tier a GPU type is not sold in shows a **price of 0** (e.g. RTX 3070 Secure,
+RTX 3080 Secure, A100-SXM4-40GB Secure). The adapter must read 0 as "not offered", never as
+free. Community stock was thin at this hour. Most consumer cards read NONE, and the Community 4090
+read LOW. At $0.34 that 4090 matches Vast's best (about 95 µ$/Gmodmult, against Vast's 132 average).
