@@ -20,8 +20,9 @@ not.
 
 **What is remembered** (one line per finished run, :data:`PRIORS_FILE_ENV`'s file): the
 workload key (:func:`workload_key`), the run id, when it ended, its mode, and per model
-(:func:`~lab.fleet.predict.gpu_key`) the median *measured* rate of its machines, how many
-machines that is and one Vast spelling of the name. Measured means a verified task
+(:func:`~lab.fleet.predict.model_of`: the card alone on Vast, as every line so far has it, and
+provider-prefixed elsewhere) the median *measured* rate of its machines, how many machines that
+is and one canonical (Vast) spelling of the card. Measured means a verified task
 (:func:`~lab.fleet.predict.machine_rate_cps`): an in-task (provisional) rate reads high and is
 never remembered. No prices, no hosts, no secrets.
 
@@ -51,7 +52,7 @@ from pathlib import Path
 from typing import Any
 
 from lab.fleet.model import FleetSpec, FleetState
-from lab.fleet.predict import gpu_key, machine_rate_cps
+from lab.fleet.predict import gpu_key, machine_rate_cps, model_of
 
 #: The memo's file (blank means unset: :data:`DEFAULT_PATH`).
 PRIORS_FILE_ENV = "LAB_FLEET_PRIORS_FILE"
@@ -107,10 +108,10 @@ def workload_key(spec: FleetSpec) -> str:
 
 
 def run_rates(state: FleetState, now: datetime) -> dict[str, tuple[float, int, str]]:
-    """Per model (``gpu_key``): the median measured rate of this run's machines that verified
-    cycles (:func:`~lab.fleet.predict.machine_rate_cps` at ``now``), how many machines that is,
-    and one ``gpu_name`` as Vast spells it. Measured rates only, never a provisional in-task
-    one."""
+    """Per model (:func:`~lab.fleet.predict.model_of`): the median measured rate of this run's
+    machines that verified cycles (:func:`~lab.fleet.predict.machine_rate_cps` at ``now``), how
+    many machines that is, and one ``gpu_name`` (canonical: as Vast spells it). Measured rates
+    only, never a provisional in-task one."""
     rates: dict[str, list[float]] = {}
     names: dict[str, str] = {}
     for key in sorted(state.machines):
@@ -120,7 +121,7 @@ def run_rates(state: FleetState, now: datetime) -> dict[str, tuple[float, int, s
         cps = _positive(machine_rate_cps(m, state, now))
         if cps is None:
             continue
-        g = gpu_key(m.gpu_name)
+        g = model_of(m)
         rates.setdefault(g, []).append(cps)
         names.setdefault(g, m.gpu_name)
     return {g: (float(statistics.median(xs)), len(xs), names[g]) for g, xs in sorted(rates.items())}
@@ -197,8 +198,9 @@ def _recorded(text: str, key: str, run_id: str) -> bool:
 
 
 def load_priors(spec: FleetSpec, now: datetime, path: Path | None = None) -> dict[str, Prior]:
-    """Per model (``gpu_key``), its prior on ``spec``'s workload: of the lines for its workload
-    key whose ``ended_at`` is within :data:`PRIOR_MAX_AGE_DAYS` of ``now``, the newest
+    """Per model (:func:`~lab.fleet.predict.model_of`; a line's keys are keyed again with
+    ``gpu_key``, which keeps them), its prior on ``spec``'s workload: of the lines for its
+    workload key whose ``ended_at`` is within :data:`PRIOR_MAX_AGE_DAYS` of ``now``, the newest
     :data:`PRIOR_MAX_RUNS` runs *that measured that model* (ties: the run id), and the median of
     their rates for it; ``Prior.runs`` is how many that is and ``Prior.newest`` the newest of
     their ends. The cap is per model, not per run: a run that measured one model (a fixed

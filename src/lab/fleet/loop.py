@@ -113,7 +113,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from types import FrameType
-from typing import Any, Literal, TypeVar, cast
+from typing import Any, Literal, TypeVar
 
 from lab._util import atomic_write_text, process_start_time
 from lab.backends.fleet import (
@@ -164,10 +164,11 @@ from lab.fleet.model import (
     MachineStatus,
     ResultRecord,
     TaskState,
+    id_number,
 )
 from lab.fleet.onstart import build_onstart, worker_args
 from lab.fleet.priors import Prior, load_priors, record_run
-from lab.fleet.providers.base import Offer
+from lab.fleet.providers.base import Id, Offer
 from lab.fleet.vast import VastFleet, fleet_label, vast_gpu_name
 from lab.models import JobManifest, JobState
 from lab.placement import DeadHostMemo, machine_key
@@ -314,6 +315,14 @@ def _dur(seconds: float) -> str:
         return f"{s}s"
     h, m = divmod(s // 60, 60)
     return f"{h}h{m}m" if h and m else (f"{h}h" if h else f"{m}m")
+
+
+def _vast_id(iid: Id) -> int:
+    """A machine's instance id where Vast is called with it: this loop rents on Vast alone, so
+    the id is Vast's int. Anything else is a bug, never an id to send to Vast."""
+    if isinstance(iid, int):
+        return iid
+    raise TypeError(f"not a Vast instance id: {iid!r}")
 
 
 def _min_cuda(image: str) -> float | None:
@@ -958,7 +967,7 @@ class FleetLoop:
         self, rows: list[dict[str, Any]] | None, now: datetime, *, stopping: bool = False
     ) -> Observation:
         alive: set[int] | None = None
-        keys: dict[int, str] | None = None
+        keys: dict[Id, str] | None = None
         billed: dict[str, float] = {}
         if rows is not None:
             alive, keys = set(), {}
@@ -1612,7 +1621,8 @@ class FleetLoop:
             if action.strike:
                 self._strike(m)
             outcome: Literal["confirmed", "failed", "unknown"] = (
-                self.vast.destroy(m.instance_id) if m.instance_id is not None else "unknown"
+                self.vast.destroy(_vast_id(m.instance_id)) if m.instance_id is not None
+                else "unknown"
             )
             self.state = apply_action(
                 self.dspec, self.state, action, now, destroy_outcome=outcome
@@ -1648,13 +1658,15 @@ class FleetLoop:
         """A strike on the physical host in ``DeadHostMemo`` (advisory; never raises). The
         machine id is read from this tick's listing while the instance still exists, else
         from the offer it was rented from."""
-        row = self._rows.get(m.instance_id) if m.instance_id is not None else None
+        row = self._rows.get(_vast_id(m.instance_id)) if m.instance_id is not None else None
         mid: Any = row.get("machine_id") if row is not None else None
+        host: Id | None
         try:
-            host = int(mid) if mid is not None else m.vast_machine_id
+            host = int(mid) if mid is not None else m.host_id
         except (TypeError, ValueError):
-            host = m.vast_machine_id
-        self.memo.record(machine_key("vast", host))
+            host = m.host_id
+        if host is not None:
+            self.memo.record(machine_key("vast", host))
 
     def _assign(self, action: Assign, now: datetime) -> None:
         m = self.state.machines[action.machine_key]
@@ -1703,16 +1715,18 @@ class FleetLoop:
             onstart=onstart,
             env={},  # visible to the whole account: never anything secret
         )
+        oid = id_number(offer.offer_id)  # numbers carry int (Vast) ids only
         numbers = {
             **action.numbers,  # optimise mode's figures (fixed mode has none)
-            "offer_id": float(offer.offer_id), "dph": offer.dph_total,
+            **({"offer_id": oid} if oid is not None else {}), "dph": offer.dph_total,
             "slice_usd": action.slice_usd,
         }
         if result.instance_id is not None:
             self.state = apply_action(
-                self.dspec, before, action, now, instance_id=cast(int, result.instance_id)
+                self.dspec, before, action, now, instance_id=result.instance_id
             )
-            numbers["instance_id"] = float(result.instance_id)
+            if (iid := id_number(result.instance_id)) is not None:
+                numbers["instance_id"] = iid
             self._record(now, "rent", key, f"{action.reason} -> instance {result.instance_id}",
                          numbers)
         elif result.refused:
@@ -2017,7 +2031,7 @@ class FleetLoop:
                     break
                 rounds += 1
                 targets = ids if ids is not None else sorted(
-                    m.instance_id for m in self.state.machines.values()
+                    _vast_id(m.instance_id) for m in self.state.machines.values()
                     if m.ended_at is None and m.instance_id is not None
                 )
                 for iid in targets:

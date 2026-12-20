@@ -76,6 +76,7 @@ from pathlib import Path
 from typing import Any
 
 from lab.fleet.model import FleetSpec, MachineRecord
+from lab.fleet.providers import PROVIDER_NAMES
 from lab.fleet.vast import MAX_INET_COST_PER_GB
 
 REPO = Path(__file__).resolve().parents[1]
@@ -685,16 +686,30 @@ def run_wall_s(rf: RunFiles) -> tuple[float | None, str]:
     return None, "unreadable: no manifest started/ended_at and no fully ended machine list"
 
 
+# A decision target naming a provider-prefixed (str) id: an offer or instance of a provider
+# other than Vast, whose ids are never Vast's ints.
+_STR_ID_TARGET = re.compile(
+    rf"(?:instance )?(?:{'|'.join(p for p in PROVIDER_NAMES if p != 'vast')}):")
+
+
 def _machine_for_target(target: Any, machines: dict[str, dict[str, Any]]) -> str | None:
     """The machine a decision's ``target`` names: a machine key (``m03``), or else an offer or
-    instance id — a rent may be logged before its key exists (the loop owns that choice)."""
+    instance id — a rent may be logged before its key exists (the loop owns that choice). A
+    provider-prefixed (str) id is matched whole, never by the digits inside it; Vast's int ids
+    by the number in the target (``instance 123``)."""
     if target is None:
         return None
     t = str(target)
     if t in machines:
         return t
     if re.fullmatch(r"m\d+", t):
-        return None  # a key with no machine: a rent Vast never created
+        return None  # a key with no machine: a rent the provider never created
+    for k, m in machines.items():
+        if any(isinstance(i, str) and i in (t, t.removeprefix("instance "))
+               for i in (m.get("offer_id"), m.get("instance_id"))):
+            return k
+    if _STR_ID_TARGET.match(t):
+        return None  # a str id no machine holds: its digits name no Vast id
     found = re.search(r"\d+", t)
     if found is None:
         return None

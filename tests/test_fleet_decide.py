@@ -47,6 +47,7 @@ from lab.fleet.model import (
     TaskState,
     unseen_dph,
 )
+from lab.fleet.providers.base import ProviderTraits
 from lab.fleet.vast import Offer
 
 from fleet_pin import canon_actions, digest, load_pin
@@ -1914,9 +1915,11 @@ def _simulate(
                 # may rent (not refused, rented, or on a host it rented) and its live machines
                 g = gpu_key(a.offer.gpu_name)
                 gone = {m.offer_id for m in st.machines.values()} | set(st.refused_offer_ids)
-                hosts = {m.vast_machine_id for m in st.machines.values()}
+                hosts = {(m.provider, m.host_id) for m in st.machines.values()
+                         if m.host_id is not None}  # an offer with no host is never held back
                 ref = min([o.dph_total for o in offers or [] if gpu_key(o.gpu_name) == g
-                           and o.offer_id not in gone and o.machine_id not in hosts]
+                           and o.offer_id not in gone
+                           and (o.provider, o.machine_id) not in hosts]
                           + [m.offer_dph for m in st.machines.values()
                              if gpu_key(m.gpu_name) == g and m.ended_at is None])
                 assert a.offer.dph_total <= MODEL_PRICE_MULT * ref * (1 + 1e-9), (seed, a, ref)
@@ -2128,3 +2131,75 @@ def test_fixed_mode_decision_after_a_refusal_pinned() -> None:
     assert [r.offer.offer_id for r in _of(acts, Rent)] == [3]
     assert [(a.machine_key, a.task_id) for a in _of(acts, Assign)] == [("m02", "t0")]
     assert digest([canon_actions(acts)]) == load_pin()["refusal"]["fixed"]
+
+
+# -- several providers (Task 2): a machine's own boot allowance and tail; str instance ids
+
+_SALAD = ProviderTraits(billing_tail_s=1860.0, dead_prior=0.10, boot_allowance_s=2400.0,
+                        min_interval_s=0.25, self_stop="none", lease_s=None)
+
+
+def _salad_offer(k: int, dph: float = 0.20) -> Offer:
+    return Offer(
+        offer_id=f"salad:cls-4090:batch@1734696000#{k}", machine_id=None, gpu_name="RTX 4090",
+        num_gpus=1, dph_total=dph, reliability=0.99, cpu_cores=16.0, compute_cap=890,
+        cuda_max_good=12.8, disk_gb=100.0, inet_down_cost_per_gb=0.001, geolocation="US",
+        dlperf=50.0, provider="salad",
+    )
+
+
+def test_machine_boot_allowance_and_tail_override() -> None:
+    """A machine rented on a provider with a longer boot allowance (its own
+    ``boot_allowance_s``, from the traits at the rent) is no dead launch at the spec's
+    allowance -- only at its own -- and its slice runs to its own boot window; a Vast machine
+    rented the same tick is judged at the spec's, as before. Its deadline is its slice less its
+    own tail, here and in :func:`slice_deadline`."""
+    sp = _spec(n_tasks=2, machines=2, budget_usd=20.0)
+    traits = {"salad": _SALAD}
+    st = initial_state(sp)
+    rents = _of(decide(sp, st, [_offer(1, 0.30), _salad_offer(1)], T0, traits=traits), Rent)
+    assert [r.offer.provider for r in rents] == ["salad", "vast"]  # cheapest first
+    st = apply_action(sp, st, rents[0], T0, instance_id="salad:g-m01", traits=traits)
+    st = apply_action(sp, st, rents[1], T0, instance_id=5002, traits=traits)
+    salad, vast = st.machines["m01"], st.machines["m02"]
+    window = _SALAD.boot_allowance_s + DESTROY_LEAD_TICKS * sp.tick_s
+    assert (salad.deadline_at - T0).total_seconds() == pytest.approx(window, abs=1e-5)
+    assert slice_deadline(salad, sp.billing_tail_s) == salad.deadline_at
+    assert (vast.deadline_at - T0).total_seconds() == pytest.approx(
+        sp.slice_s + DESTROY_LEAD_TICKS * sp.tick_s, abs=1e-5)
+    alive = {"salad:g-m01", 5002}
+    t1 = T0 + timedelta(seconds=sp.boot_allowance_s + 30)  # past the spec's allowance
+    st = apply_observation(st, _obs(alive=alive), sp, t1)
+    acts = decide(sp, st, [], t1, traits=traits)
+    dead = [d for d in _of(acts, Destroy) if d.strike]
+    assert [d.machine_key for d in dead] == ["m02"] and "1200s boot allowance" in dead[0].reason
+    t2 = T0 + timedelta(seconds=_SALAD.boot_allowance_s)
+    st = apply_observation(st, _obs(alive=alive), sp, t2)
+    dead = [d for d in _of(decide(sp, st, [], t2, traits=traits), Destroy) if d.strike]
+    assert "m01" in [d.machine_key for d in dead]
+    assert "2400.0s boot allowance" in next(d for d in dead if d.machine_key == "m01").reason
+
+
+def test_str_instance_ids_are_observed_and_adopted() -> None:
+    """A provider-prefixed instance id is tracked like a Vast int: an unknown create is adopted
+    by label, a listing mixing both kinds places each, and two readable listings without it end
+    it."""
+    sp = _spec(n_tasks=2, machines=2)
+    traits = {"salad": _SALAD}
+    st = apply_action(sp, initial_state(sp), Rent(offer=_salad_offer(1), slice_usd=1.0,
+                                                  reason="t"),
+                      T0, rent_unknown=True, traits=traits)
+    st = apply_action(sp, st, Rent(offer=_offer(2, 0.30), slice_usd=1.0, reason="t"), T0,
+                      instance_id=5002)
+    iid = "salad:lab-laboratory-20261217-120000-a1b2c3-m01"
+    t1 = T0 + timedelta(seconds=90)
+    st = apply_observation(st, _obs(alive={iid, 5002}, keys={iid: "m01", 5002: "m02"}), sp, t1)
+    assert st.machines["m01"].instance_id is None and st.machines["m01"].unlisted_reads == 0
+    st = adopt_instance(sp, st, "m01", iid, t1)
+    assert st.machines["m01"].instance_id == iid
+    assert st.machines["m01"].phase is MachinePhase.booting
+    with pytest.raises(ValueError):
+        adopt_instance(sp, st, "m02", iid, t1)  # already another machine's
+    for s in (120, 150):
+        st = apply_observation(st, _obs(alive={5002}), sp, T0 + timedelta(seconds=s))
+    assert st.machines["m01"].ended_at is not None and st.machines["m02"].ended_at is None

@@ -7,7 +7,9 @@ import hashlib
 from enum import StrEnum
 from typing import Literal
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
+from pydantic import AliasChoices, AwareDatetime, BaseModel, ConfigDict, Field, model_validator
+
+from lab.fleet.providers.base import Id
 
 # lab.fleet.decide destroys a box this many ticks ahead of its deadline, so it is gone by it.
 # Here because FleetSpec checks its slice against it (decide re-exports it).
@@ -23,6 +25,13 @@ UNSEEN_DPH_FACTOR = 1.10
 def unseen_dph(offer_dph: float) -> float:
     """The hourly price money is counted at before a machine's billed price is seen (R39)."""
     return offer_dph * UNSEEN_DPH_FACTOR
+
+
+def id_number(x: Id | None) -> float | None:
+    """An id as ``Decision.numbers`` carries it: an int id (Vast's) as a float; ``None`` for a
+    str id (RunPod's, Salad's) or none. Numbers are floats, so a str id goes in the reason text
+    only."""
+    return float(x) if isinstance(x, int) and not isinstance(x, bool) else None
 
 
 class _Wire(BaseModel):
@@ -72,6 +81,10 @@ class FleetSpec(_Wire):
     billing_tail_s: int = 600
     max_run_s: int = 601200
     tick_s: int = 30
+    # The providers this run rents on (lab.fleet.providers.PROVIDER_NAMES) and the priority it
+    # rents Salad machines at. Both are left out of digest() while at their defaults.
+    providers: list[str] = Field(default_factory=lambda: ["vast"])
+    salad_priority: Literal["batch", "low", "medium", "high"] = "batch"
 
     @model_validator(mode="after")
     def _slice_outlasts_two_destroy_leads(self) -> FleetSpec:
@@ -88,11 +101,23 @@ class FleetSpec(_Wire):
         return self
 
     def digest(self) -> str:
-        """sha256 of the canonical JSON (sorted keys, no whitespace)."""
+        """sha256 of the canonical JSON (sorted keys, no whitespace). A field of
+        :data:`DIGEST_DEFAULTS` is left out while it is at that value, so a spec written before
+        it existed digests as it always did: its run restarts against its saved state, and the
+        priors backfill still takes it."""
         import json
 
-        canon = json.dumps(self.model_dump(mode="json"), sort_keys=True, separators=(",", ":"))
+        fields = self.model_dump(mode="json")
+        for name, default in DIGEST_DEFAULTS.items():
+            if fields.get(name) == default:
+                del fields[name]
+        canon = json.dumps(fields, sort_keys=True, separators=(",", ":"))
         return hashlib.sha256(canon.encode()).hexdigest()
+
+
+#: ``FleetSpec`` fields added after runs were recorded, each at the value every spec written
+#: before it has (``FleetSpec.digest`` leaves it out while it is at that value).
+DIGEST_DEFAULTS: dict[str, object] = {"providers": ["vast"], "salad_priority": "batch"}
 
 
 class MachinePhase(StrEnum):
@@ -106,9 +131,15 @@ class MachinePhase(StrEnum):
 
 class MachineRecord(BaseModel):
     key: str
-    instance_id: int | None = None
-    offer_id: int
-    vast_machine_id: int
+    # The provider it was rented on (lab.fleet.providers); older state files have none: Vast.
+    provider: str = "vast"
+    # Ids keep their native type: Vast's are ints, the other providers' prefixed strings.
+    instance_id: Id | None = None
+    offer_id: Id
+    # The physical host it runs on (Vast's machine_id), never rented twice in a run on the same
+    # provider; None where the provider rents by GPU type and names no host. State files
+    # written before other providers existed call it vast_machine_id.
+    host_id: Id | None = Field(validation_alias=AliasChoices("host_id", "vast_machine_id"))
     gpu_name: str
     offer_dph: float
     billed_dph: float | None = None
@@ -118,6 +149,10 @@ class MachineRecord(BaseModel):
     end_reason: str | None = None
     slice_usd: float
     deadline_at: AwareDatetime
+    # Its provider's billing tail after deletion and boot allowance, recorded at the rent when
+    # they are not the spec's (a provider other than Vast: its traits); None means the spec's.
+    billing_tail_s: float | None = None
+    boot_allowance_s: float | None = None
     phase: MachinePhase
     consecutive_task_failures: int = 0
     cycles_verified: float = 0.0
@@ -145,6 +180,16 @@ class MachineRecord(BaseModel):
     unlisted_reads: int = 0  # consecutive readable listings without it (it ends at 2)
     overran_at: AwareDatetime | None = None  # first seen alive past its deadline: watchdog failed
 
+    def tail_s(self, spec_tail_s: float) -> float:
+        """The billing tail this machine is charged after it ends: its own when recorded
+        (``billing_tail_s``), else the spec's ``spec_tail_s``."""
+        return spec_tail_s if self.billing_tail_s is None else self.billing_tail_s
+
+    def allowance_s(self, spec_allowance_s: float) -> float:
+        """How long it may take to send its first ready status: its own boot allowance when
+        recorded (``boot_allowance_s``), else the spec's ``spec_allowance_s``."""
+        return spec_allowance_s if self.boot_allowance_s is None else self.boot_allowance_s
+
     @property
     def dph(self) -> float:
         """The hourly price money is counted at: the highest billed price seen once known, else
@@ -154,9 +199,11 @@ class MachineRecord(BaseModel):
         return billed if billed is not None and billed > 0 else unseen_dph(self.offer_dph)
 
     def spent_usd(self, now: AwareDatetime, *, billing_tail_s: float) -> float:
-        """``dph`` x time rented. An ended machine includes Vast's billing tail after deletion
-        (ruling R10); a live one counts from rent to ``now``. The tail is a required keyword so
-        no caller can leave it out by accident."""
+        """``dph`` x time rented. An ended machine includes its provider's billing tail after
+        deletion (ruling R10); a live one counts from rent to ``now``. The tail is a required
+        keyword so no caller can leave it out by accident: it is the spec's, and a machine that
+        carries its own (``billing_tail_s``) is charged that instead."""
+        billing_tail_s = self.tail_s(billing_tail_s)
         if self.ended_at is not None:
             seconds = (self.ended_at - self.rented_at).total_seconds() + billing_tail_s
         else:
@@ -168,7 +215,9 @@ class MachineRecord(BaseModel):
         live one its slice, which pays for its run to ``deadline_at`` plus the tail. A live one
         seen alive past its deadline (``overran_at``) has shown its own watchdog failed, so it
         commits at least what it would cost if it were deleted now: that grows until a listing
-        shows it gone, unreadable listings included."""
+        shows it gone, unreadable listings included. The tail is the spec's, or the machine's
+        own, as in :meth:`spent_usd`."""
+        billing_tail_s = self.tail_s(billing_tail_s)
         if self.ended_at is not None:
             return self.spent_usd(now, billing_tail_s=billing_tail_s)
         if self.overran_at is not None:
@@ -233,6 +282,8 @@ class MachineStatus(_Wire):
     last_log_line: str | None = None
     heartbeat_at: AwareDatetime
     error: str | None = None
+    # The GPU the worker runs on, as it reads it (optional: older workers send none).
+    gpu_name: str | None = None
 
 
 class FileDigest(_Wire):
@@ -276,13 +327,14 @@ class FleetState(BaseModel):
     # When the loop last folded in an observation: a longer gap than a normal tick is the loop's
     # absence, and lab.fleet.decide never counts it as a machine's silence or boot time.
     observed_at: AwareDatetime | None = None
-    # Offers Vast refused to create with an HTTP 4xx other than 429 -- the offer itself refused,
-    # nothing created (lab.fleet.vast.RentResult.offer_refused) -- in id order: lab.fleet.decide
-    # never chooses one again in this run (Task 14 -- a refusal records no machine, and the next
-    # search lists the offer again). A rate limit (429) or a refusal with no HTTP status created
-    # nothing too but is not recorded here: the offer stays eligible. Older state files have no
-    # such field and load with none.
-    refused_offer_ids: list[int] = Field(default_factory=list)
+    # Offers a provider refused to create -- the offer itself refused, nothing created
+    # (RentResult.offer_refused; on Vast an HTTP 4xx other than 429) -- in id order
+    # (lab.fleet.providers.base.id_sort_key: Vast's ints first): lab.fleet.decide never chooses
+    # one again in this run (Task 14 -- a refusal records no machine, and the next search lists
+    # the offer again). A rate limit (429) or a refusal with no HTTP status created nothing too
+    # but is not recorded here: the offer stays eligible. Older state files have no such field
+    # and load with none.
+    refused_offer_ids: list[Id] = Field(default_factory=list)
 
     def spent_usd(self, now: AwareDatetime, *, billing_tail_s: float) -> float:
         return sum(m.spent_usd(now, billing_tail_s=billing_tail_s) for m in self.machines.values())

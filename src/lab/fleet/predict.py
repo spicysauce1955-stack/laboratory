@@ -13,6 +13,10 @@ its first and latest points within the running task) is *provisional*: it leaves
 so it reads high, and is planned with at :data:`PROVISIONAL_DISCOUNT` x its value (ruling R35)
 -- in ranking and in the projection alike -- until the first verified task replaces it.
 
+**A model** is a (provider, card) pair (:func:`model_of`): the card alone on Vast, as every
+state and memo so far keys it, and provider-prefixed elsewhere, so a card's rate on one provider
+is never taken for a measurement on another.
+
 **A model's rate** is the median over its machines (ended ones included) of the measured rates;
 the provisional ones only while none is measured. An offer's predicted $ per cycle is *its own*
 hourly price over that rate. A model no machine of this run has measured predicts nothing
@@ -31,9 +35,11 @@ machine with no rate (an unmeasured model) does no work in the plan and is taken
 everything it holds. Every rated machine pays the billing tail when it ends.
 
 **Dead launches** (:func:`dead_launch_rates`, ruling R32): a model's dead-launch rate in this
-run is its launches that never sent a ready status within the boot allowance over its launches
-that resolved either way, smoothed toward :data:`DEAD_PRIOR` (the measured Vast rate: 240 of 571
-launches, 2026-09) with weight :data:`DEAD_PRIOR_WEIGHT`. ``lab.fleet.decide`` prices an
+run is its launches that never sent a ready status within the boot allowance (each machine's
+own, when its provider's is not the spec's) over its launches that resolved either way,
+smoothed toward a prior with weight :data:`DEAD_PRIOR_WEIGHT`: :data:`DEAD_PRIOR` (the measured
+Vast rate: 240 of 571 launches, 2026-09) on Vast, the provider's own (its traits) elsewhere.
+``lab.fleet.decide`` prices an
 addition at its median boot plus ``p / (1 - p)`` dead launches, each billing its whole boot
 window: the expected boot spend per machine that comes up.
 """
@@ -49,7 +55,8 @@ from datetime import datetime
 from typing import Literal
 
 from lab.fleet.model import FleetState, MachinePhase, MachineRecord
-from lab.fleet.providers.base import Offer
+from lab.fleet.providers import PROVIDER_NAMES
+from lab.fleet.providers.base import Offer, model_key
 
 Basis = Literal["measured", "provisional", "unmeasured"]
 #: ``Decision.numbers`` carries floats only: the basis travels as this code.
@@ -66,9 +73,25 @@ DEAD_PRIOR_WEIGHT = 2.0
 PROVISIONAL_DISCOUNT = 0.8
 
 
+#: The providers whose models are keyed with their name in front (Vast's are the card alone).
+_PREFIXED = frozenset(p for p in PROVIDER_NAMES if p != "vast")
+
+
 def gpu_key(name: str) -> str:
-    """``RTX_4090``, ``RTX 4090`` and ``RTX_4090:1`` name the same model."""
+    """``RTX_4090``, ``RTX 4090`` and ``RTX_4090:1`` name the same model. A model key of
+    another provider (``salad:RTX 4090``, :func:`model_of`) keeps its prefix, so keying a key
+    again changes nothing."""
+    head, sep, rest = name.partition(":")
+    if sep and head.strip().lower() in _PREFIXED:
+        return f"{head.strip().lower()}:{gpu_key(rest)}"
     return re.sub(r"[\s_]+", "_", name.split(":", 1)[0].strip().lower())
+
+
+def model_of(x: Offer | MachineRecord) -> str:
+    """The model an offer or machine is tracked under -- in rates, dead launches, price
+    references and priors: :func:`gpu_key` of its provider's
+    :func:`~lab.fleet.providers.base.model_key` (``rtx_4090`` on Vast, ``salad:rtx_4090``)."""
+    return gpu_key(model_key(x.provider, x.gpu_name))
 
 
 def _rate(v: object) -> float | None:
@@ -174,16 +197,22 @@ class DeadRate:
 
     @property
     def p(self) -> float:
-        return (self.dead + DEAD_PRIOR_WEIGHT * DEAD_PRIOR) / (self.launches + DEAD_PRIOR_WEIGHT)
+        """The rate smoothed toward :data:`DEAD_PRIOR`, Vast's."""
+        return self.smoothed(DEAD_PRIOR)
+
+    def smoothed(self, prior: float) -> float:
+        """The rate smoothed toward ``prior`` with weight :data:`DEAD_PRIOR_WEIGHT`."""
+        return (self.dead + DEAD_PRIOR_WEIGHT * prior) / (self.launches + DEAD_PRIOR_WEIGHT)
 
 
 def dead_launch_rates(
     state: FleetState, now: datetime, *, boot_allowance_s: float
 ) -> dict[str, DeadRate]:
-    """Per model (``gpu_key``): launches that resolved and how many were dead. A placed machine
-    (one with an instance id) that was ever ready is a live launch; one never ready that lived
-    to its boot allowance (ended or not) is a dead one -- what ``decide`` strikes. One still
-    booting, or ended before its allowance (the run or the budget ended it), is neither."""
+    """Per model (:func:`model_of`): launches that resolved and how many were dead. A placed
+    machine (one with an instance id) that was ever ready is a live launch; one never ready that
+    lived to its boot allowance (ended or not) is a dead one -- what ``decide`` strikes. One
+    still booting, or ended before its allowance (the run or the budget ended it), is neither.
+    ``boot_allowance_s`` is the spec's; a machine that carries its own is judged by that."""
     counts: dict[str, list[int]] = {}
     for key in sorted(state.machines):
         m = state.machines[key]
@@ -191,20 +220,21 @@ def dead_launch_rates(
             continue
         if m.ready_at is not None:
             dead = 0
-        elif ((m.ended_at or now) - m.rented_at).total_seconds() >= boot_allowance_s:
+        elif ((m.ended_at or now) - m.rented_at).total_seconds() >= m.allowance_s(
+                boot_allowance_s):
             dead = 1
         else:
             continue
-        c = counts.setdefault(gpu_key(m.gpu_name), [0, 0])
+        c = counts.setdefault(model_of(m), [0, 0])
         c[0] += dead
         c[1] += 1
     return {k: DeadRate(d, n) for k, (d, n) in counts.items()}
 
 
-def p_dead(rates: Mapping[str, DeadRate], gpu_name: str) -> float:
-    """``gpu_name``'s smoothed dead-launch rate; :data:`DEAD_PRIOR` for a model with none."""
-    r = rates.get(gpu_key(gpu_name))
-    return r.p if r is not None else DeadRate(0, 0).p
+def p_dead(rates: Mapping[str, DeadRate], model: str, *, prior: float = DEAD_PRIOR) -> float:
+    """``model``'s (:func:`model_of`) dead-launch rate smoothed toward ``prior`` -- Vast's
+    :data:`DEAD_PRIOR`, or another provider's own; ``prior`` itself for a model with none."""
+    return rates.get(gpu_key(model), DeadRate(0, 0)).smoothed(prior)
 
 
 @dataclass(frozen=True)
@@ -251,7 +281,7 @@ class Predictor:
                 machines[key] = Rate(provisional * PROVISIONAL_DISCOUNT, "provisional")
         by_model: dict[str, dict[str, list[float]]] = {}
         for key, r in machines.items():
-            model = gpu_key(state.machines[key].gpu_name)
+            model = model_of(state.machines[key])
             by_model.setdefault(model, {}).setdefault(r.basis, []).append(r.cps)
         models: dict[str, Rate] = {}
         for model, rates in by_model.items():
@@ -264,9 +294,10 @@ class Predictor:
         """How many models have a verified rate (``measured``) in this run."""
         return sum(r.basis == "measured" for r in self._models.values())
 
-    def model(self, gpu_name: str) -> Rate | None:
-        """The model's rate, or ``None`` when no machine of it has measured anything."""
-        return self._models.get(gpu_key(gpu_name))
+    def model(self, model: str) -> Rate | None:
+        """The model's (:func:`model_of`; a bare card name is Vast's) rate, or ``None`` when no
+        machine of it has measured anything."""
+        return self._models.get(gpu_key(model))
 
     def own(self, m: MachineRecord) -> Rate | None:
         """``m``'s own rate (measured, else provisional), ``None`` without one of its own."""
@@ -274,11 +305,11 @@ class Predictor:
 
     def rate_for(self, m: MachineRecord) -> Rate | None:
         """``m``'s own rate (measured, else provisional), else its model's, else ``None``."""
-        return self._machines.get(m.key) or self.model(m.gpu_name)
+        return self._machines.get(m.key) or self.model(model_of(m))
 
     def predict(self, offer: Offer) -> Prediction:
         """The offer's model rate at the offer's own price."""
-        r = self.model(offer.gpu_name)
+        r = self.model(model_of(offer))
         if r is None:
             return Prediction(usd_per_cycle=None, cps=None, basis="unmeasured", n=0)
         return Prediction(
@@ -289,12 +320,14 @@ class Predictor:
 @dataclass(frozen=True)
 class Member:
     """One machine (or offer being added) in a projection: its price in $/s and its rate;
-    ``cps=None`` is a machine with no rate, which holds ``hold_usd`` it may still spend."""
+    ``cps=None`` is a machine with no rate, which holds ``hold_usd`` it may still spend.
+    ``tail_s``: its own billing tail, when its provider's is not the run's (``None``)."""
 
     key: str
     usd_per_s: float
     cps: float | None
     hold_usd: float = 0.0
+    tail_s: float | None = None
 
 
 @dataclass(frozen=True)
@@ -322,12 +355,21 @@ def project(
     extra_usd: float = 0.0,
 ) -> Projection:
     """``spent + W P / R + tails + holds + extra`` (see the module docstring); ``extra_usd``
-    carries what the caller adds (machines ending, boot of additions)."""
+    carries what the caller adds (machines ending, boot of additions). Each rated member pays
+    its own tail, else ``billing_tail_s``: the price of the members with one tail is summed in
+    their order and then charged it, so a fleet with one tail is charged exactly ``P x
+    tail``."""
     ms = list(members)
     rated = [m for m in ms if m.cps is not None and m.cps > 0]
     fleet_cps = sum(m.cps or 0.0 for m in rated)
     price = sum(m.usd_per_s for m in rated)
-    tail = price * billing_tail_s
+    # each tail's members summed with sum() (compensated, as ``price`` is): one tail gives
+    # exactly ``price x tail``
+    by_tail: dict[float, list[float]] = {}
+    for m in rated:
+        by_tail.setdefault(billing_tail_s if m.tail_s is None else m.tail_s, []).append(
+            m.usd_per_s)
+    tail = sum((sum(ps) * t for t, ps in by_tail.items()), 0.0)
     hold = sum(m.hold_usd for m in ms if m.cps is None or m.cps <= 0)
     work: float | None
     finish: float | None

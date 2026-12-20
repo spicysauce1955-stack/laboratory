@@ -446,6 +446,24 @@ def test_corrupt_decision_lines_are_skipped_and_named(tmp_path: Path) -> None:
     assert any("fleet_decisions.jsonl" in p for p in rf.problems)
 
 
+def test_decision_targets_name_machines_by_str_ids_whole() -> None:
+    """A decision's target may name an offer or instance instead of a machine key: Vast's int
+    ids by their number, the other providers' prefixed str ids whole -- never by the digits in
+    them, which could be any Vast id."""
+    machines = {
+        "m01": {"offer_id": 1734696000, "instance_id": 5001},
+        "m02": {"offer_id": "salad:cls:batch@1734696000#1", "instance_id": "salad:lab-x-m02"},
+    }
+    assert fe._machine_for_target("instance 5001", machines) == "m01"
+    assert fe._machine_for_target(1734696000, machines) == "m01"
+    assert fe._machine_for_target("salad:lab-x-m02", machines) == "m02"
+    assert fe._machine_for_target("instance salad:lab-x-m02", machines) == "m02"
+    assert fe._machine_for_target("salad:cls:batch@1734696000#1", machines) == "m02"
+    assert fe._machine_for_target("salad:cls:batch@1734696000#2", machines) is None
+    assert fe._machine_for_target("instance runpod:pod-5001", machines) is None
+    assert fe._machine_for_target("m03", machines) is None
+
+
 def test_snapshot_copies_small_files_only(tmp_path: Path) -> None:
     src = full_optimised_run(tmp_path / "runs")
     dest = tmp_path / "snap"
