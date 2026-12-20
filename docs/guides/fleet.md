@@ -86,6 +86,15 @@ itself. When its worker ends, a pod also **deletes itself through the API**. A c
 **403 from two distinct pools** stops RunPod for that run (the key most likely lacks pods write);
 the other providers carry on. There is **no pre-launch RunPod balance check**: an empty balance shows up only as a create refusal (402), which stops RunPod for the run.
 
+**Use a small image with RunPod** (measured 2026-12-20, `research/19-multi-provider-fleet/`). The
+default image is 8.2 GB: Vast hosts keep it cached, but RunPod pulls it cold, and two of three
+Community pods sent nothing within the 15 min boot allowance. With `--image
+nvidia/cuda:12.8.1-base-ubuntu24.04` (0.1 GB) RunPod pods were working in 1-1.5 min, and Vast
+boxes in 1-6.5 min instead of about 1.5. That image has no curl or wget: the worker then fetches
+`uv`'s release tarball through Python itself. On such an image the onstart supervisor's backstop
+DELETE (curl or wget only) cannot run, so a box whose worker crashed is ended by the worker's own
+DELETE or by the fleet watcher.
+
 ### SaladCloud (provisional: not live-verified)
 
 **Salad has not been verified against the real service.** The live spike was deferred because
