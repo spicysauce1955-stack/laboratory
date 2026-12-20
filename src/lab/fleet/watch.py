@@ -531,13 +531,15 @@ def _default_factories(
 ) -> dict[str, Callable[[], Provider]]:
     """The read path's bounded clients (:mod:`lab.backends.fleet`): one attempt per request,
     every call bounded, none started -- or left running -- past ``deadline`` on ``clock``, and
-    Vast's calls 2 s apart. Salad has none yet: ``build_providers`` refuses it ("not available
-    yet"), which leaves it out like a missing key; its adapter must add a bounded one here."""
+    Vast's calls 2 s apart. Salad's is on ``SALAD_ORG``/``SALAD_PROJECT`` (the watcher's own
+    scope, which its heartbeat names; no run's pinned pair)."""
     from lab.backends import fleet as fleet_backend
 
     return {
         "vast": lambda: fleet_backend._vast_fleet(deadline=deadline, clock=clock),
         "runpod": lambda: fleet_backend._runpod_fleet(deadline=deadline, clock=clock),
+        "salad": lambda: fleet_backend._salad_fleet(
+            org=None, project=None, deadline=deadline, clock=clock),
     }
 
 

@@ -234,10 +234,6 @@ _FLEET_RECONCILE_PROVIDERS: dict[str, tuple[str, ...]] = {
     "runpod": ("RUNPOD_API_KEY",),
     "salad": ("SALAD_API_KEY", "SALAD_ORG", "SALAD_PROJECT"),
 }
-#: Salad's read-path client for reconcile, bounded as RunPod's is (``lab.backends.fleet``):
-#: ``requests``' own timeout, and the call as a whole.
-_SALAD_RECONCILE_CALL_TIMEOUT_S = 10.0
-_SALAD_RECONCILE_CALL_BOUND_S = 15.0
 
 
 def _fleet_reconcile_client(name: str) -> tuple[Any, str, bool]:
@@ -269,14 +265,9 @@ def _fleet_reconcile_client(name: str) -> tuple[Any, str, bool]:
 
         if name == "runpod":
             return fleet_backend._runpod_fleet(), "", True
-        from lab.fleet.providers import salad
-
-        return salad.SaladProvider(
-            fleet_backend.BoundedClient(salad._new_session(), _SALAD_RECONCILE_CALL_BOUND_S,
-                                        what="Salad"),
-            priority="batch", timeout_s=_SALAD_RECONCILE_CALL_TIMEOUT_S,
-            spacing=fleet_backend._read_path_spacing("salad"),
-        ), "", True
+        # SALAD_ORG/SALAD_PROJECT themselves (no run's pinned pair): the account this
+        # machine's settings name, read whole and proved run by run by the caller.
+        return fleet_backend._salad_fleet(org=None, project=None), "", True
     except ImportError as e:
         return None, f"the `fleet` extra is not installed ({e.name or e})", True
     except Exception as e:  # noqa: BLE001 — a client that cannot be built: this pass is out

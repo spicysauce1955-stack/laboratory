@@ -510,6 +510,38 @@ def test_reconcile_fleet_passes_skipped_without_keys(
     assert report["destroy_outcomes"] == [] and report["pass_errors"] == {}
 
 
+def test_reconcile_salad_client_is_the_bounded_builder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Reconcile's Salad pass builds its client through the read path's bounded builder
+    (``lab.backends.fleet._salad_fleet``) on ``SALAD_ORG``/``SALAD_PROJECT``, as its RunPod
+    pass uses ``_runpod_fleet`` -- not a client of its own."""
+    import lab.backends.fleet as fleet_backend
+
+    _salad_env(monkeypatch)
+    seen: list[dict[str, Any]] = []
+    sentinel = object()
+    real = fleet_backend._salad_fleet
+
+    def build(**kw: Any) -> Any:
+        seen.append(kw)
+        return sentinel
+
+    monkeypatch.setattr(fleet_backend, "_salad_fleet", build)
+    client, why, configured = core_mod._fleet_reconcile_client("salad")
+    assert client is sentinel and why == "" and configured
+    assert seen == [{"org": None, "project": None}]
+
+    # the real builder, on a fake session: the same bounds the destroy round's client has
+    monkeypatch.setattr(fleet_backend, "_salad_fleet", real)
+    _salad(monkeypatch)
+    client, why, _ = core_mod._fleet_reconcile_client("salad")
+    assert why == "" and isinstance(client, salad_mod.SaladProvider)
+    assert (client.org, client.project) == (SALAD_ORG, SALAD_PROJECT)
+    assert client._timeout == fleet_backend._SALAD_CALL_TIMEOUT_S
+    assert client._spacing is fleet_backend._read_path_spacing("salad")
+
+
 def test_reconcile_runpod_listing_error_is_unreadable(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

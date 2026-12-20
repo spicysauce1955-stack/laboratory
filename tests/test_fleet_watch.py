@@ -591,8 +591,9 @@ def test_watcher_builds_only_providers_it_holds_keys_for(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """Ruling R7: of the providers asked for, only those whose keys are present -- and that can
-    be built (Salad is not available yet) -- are watched; the rest are named on stderr, without
-    a secret, and left out of the heartbeat's coverage. Never fatal."""
+    be built (here Salad's cannot: conftest refuses a real session) -- are watched; the rest
+    are named on stderr, without a secret, and left out of the heartbeat's coverage. Never
+    fatal."""
     _no_vast_key(monkeypatch, tmp_path)
     monkeypatch.setenv("RUNPOD_API_KEY", "rp-secret-0123456789abcdef")
     monkeypatch.setenv("SALAD_API_KEY", "salad-secret-0123456789abcdef")
@@ -664,6 +665,33 @@ def test_watcher_clients_are_bounded_by_the_pass_deadline(
     assert sorted(built) == ["runpod", "vast"]
     assert seen == {"vast": {"deadline": 41.0, "clock": clock},
                     "runpod": {"deadline": 41.0, "clock": clock}}
+
+
+def test_watcher_salad_client_is_bounded_by_the_pass_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Salad too is built through the read path's bounded builder (``_salad_fleet``), given
+    the pass's deadline and clock, on ``SALAD_ORG``/``SALAD_PROJECT`` (the watcher's scope:
+    no pinned pair) -- never ``build_providers``' loop client, which has no deadline."""
+    import lab.backends.fleet as fleet_backend
+
+    monkeypatch.setenv("SALAD_API_KEY", "z" * 32)
+    monkeypatch.setenv("SALAD_ORG", "lab-org")
+    monkeypatch.setenv("SALAD_PROJECT", "lab-proj")
+    seen: list[dict[str, Any]] = []
+
+    def build(**kw: Any) -> Any:
+        seen.append(kw)
+        return Listed("salad", [])
+
+    monkeypatch.setattr(fleet_backend, "_salad_fleet", build)
+
+    def clock() -> float:
+        return 1.0
+
+    built = watch.build_watch_providers(["salad"], deadline=41.0, clock=clock)
+    assert list(built) == ["salad"]
+    assert seen == [{"org": None, "project": None, "deadline": 41.0, "clock": clock}]
 
 
 def test_lab_fleet_watch_once_runs_a_pass(monkeypatch: pytest.MonkeyPatch,
