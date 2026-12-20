@@ -496,7 +496,12 @@ class Observation:
     ``instance_keys`` maps a listed instance to the machine key its label names (any other
     string for another run's label or none). With it, an instance this state cannot place stands
     only for the unknown rental its label names; one missing from the map, or no map (``None``,
-    labels not read), could be any of them."""
+    labels not read), could be any of them.
+    ``unread_providers`` names the providers whose listing could not be read whole this tick
+    while the others' could (R24 per provider): ``instances_alive`` holds only the others'
+    instances, and every machine on one of these is "no news" from the listing -- never ended,
+    revived or overrun by it, and no unlisted read counted -- exactly as on a listing that is
+    unreadable as a whole (``instances_alive=None``)."""
 
     statuses: Mapping[str, MachineStatus | None]
     results: Mapping[tuple[str, int], ResultRecord | None]
@@ -504,6 +509,7 @@ class Observation:
     instances_alive: Set[Id] | None
     billed_dph: Mapping[str, float] = field(default_factory=dict)
     instance_keys: Mapping[Id, str] | None = None
+    unread_providers: frozenset[str] = frozenset()
 
 
 # -- small pure helpers --------------------------------------------------------------------------
@@ -820,14 +826,17 @@ def apply_observation(
                 and not any(_in_flight(a) for _, a in _attempts_on(st, key))):
             fm.phase = MachinePhase.idle
 
-    # 3. machines: billed price, listing (ended, revived, overrun), status, lease
+    # 3. machines: billed price, listing (ended, revived, overrun), status, lease. A machine on
+    # a provider whose listing was not read this tick (``unread_providers``) is no news from it.
     alive = obs.instances_alive
+    unread = obs.unread_providers
     known = {m.instance_id for m in st.machines.values() if m.instance_id is not None}
     unplaced = set(alive) - known if alive is not None else set()
     keys_of = obs.instance_keys
     for key in sorted(st.machines):
         m = st.machines[key]
-        listed = None if alive is None or m.instance_id is None else m.instance_id in alive
+        listed = (None if alive is None or m.provider in unread or m.instance_id is None
+                  else m.instance_id in alive)
         if m.ended_at is not None:
             if listed is not True:
                 continue
@@ -875,7 +884,7 @@ def apply_observation(
             )
             if s is not None or could_be:
                 m.unlisted_reads = 0
-            elif alive is not None and settled:
+            elif alive is not None and m.provider not in unread and settled:
                 m.unlisted_reads += 1
                 if m.unlisted_reads >= UNLISTED_READS_TO_END:
                     _end(st, m, now, "create outcome unknown and no unplaced instance in "

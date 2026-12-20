@@ -38,6 +38,7 @@ from test_fleet_loop import (
 )
 from test_fleet_loop import RUN as LOOP_RUN
 from test_fleet_loop import T0 as LOOP_T0
+from test_fleet_loop import _offer as _loop_offer
 
 import lab.backends.fleet as fleet_backend
 import lab.fleet.loop as loop_mod
@@ -226,6 +227,42 @@ def _verified(st: FleetState, key: str, tid: str, cycles: float) -> FleetState:
                                               attempts=[a])},
         "machines": {**st.machines, key: m},
     })
+
+
+def test_unread_provider_machines_are_no_news():
+    """``Observation.unread_providers`` (R24 per provider): a machine on a provider whose
+    listing was not read is never ended, and no unlisted read is counted, however many
+    listings of the others miss it -- nor is a create of unknown outcome there taken for
+    "never created". The same machines on a listed provider that misses them are ended."""
+    from lab.fleet.decide import Observation, apply_observation
+    spec = _spec(machines=3)
+    st = initial_state(spec)
+    rp = _machine("m01", "runpod")
+    unknown = _machine("m02", "runpod").model_copy(update={"instance_id": None,
+                                                         "phase": MachinePhase.requested})
+    v = _machine("m03", "vast")
+    st = st.model_copy(update={"machines": {"m01": rp, "m02": unknown, "m03": v},
+                               "next_machine_index": 4})
+    blind = st
+    for k in range(1, 4):
+        now = T0 + timedelta(seconds=300 + 30 * k)
+        obs = Observation(statuses={}, results={}, verified={},
+                          instances_alive={v.instance_id}, instance_keys={v.instance_id: "m03"},
+                          unread_providers=frozenset({"runpod"}))
+        blind = apply_observation(blind, obs, spec, now)
+    for key in ("m01", "m02"):
+        assert blind.machines[key].ended_at is None, blind.machines[key].end_reason
+        assert blind.machines[key].unlisted_reads == 0
+    assert blind.machines["m03"].last_listed_at == T0 + timedelta(seconds=390)
+
+    seen = st
+    for k in range(1, 4):
+        now = T0 + timedelta(seconds=300 + 30 * k)
+        obs = Observation(statuses={}, results={}, verified={},
+                          instances_alive={v.instance_id}, instance_keys={v.instance_id: "m03"})
+        seen = apply_observation(seen, obs, spec, now)
+    assert "no longer listed" in (seen.machines["m01"].end_reason or "")
+    assert "never created" in (seen.machines["m02"].end_reason or "")
 
 
 def test_rates_are_per_provider():
@@ -538,6 +575,111 @@ def test_one_provider_search_failing_keeps_the_others(
     assert {x.provider for x in _state(store).machines.values()} == {"vast"}
     err = capsys.readouterr().err
     assert "runpod" in err and "SECRETSECRET123" not in err
+
+
+def test_one_provider_down_search_and_listing_keeps_the_others(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Review Focus 1, the final review's probe: RunPod is down -- its search *and* its listing
+    fail from tick one. R24 is judged per provider: RunPod is left out (its offers are not
+    taken, nothing is rented there) while Vast's listing still counts, so the run rents on Vast
+    from tick one and succeeds. RunPod was never rented on, so it holds nothing of the run and
+    its unreadable listing does not keep the teardown from being confirmed; the detail says
+    so. Nothing is logged unredacted."""
+    world = World()
+    rp = FakeProvider(world)
+    rp.search_error = RuntimeError(
+        "503 for url: https://rest.runpod.io/v1/pods?api_key=SECRETSECRET123")
+    rp.list_error = RuntimeError("runpod 502 Bad Gateway")
+    store, _ = _two_providers(tmp_path, world)
+    _run_multi(world, store, tmp_path, rp)
+
+    m = store.read_manifest(LOOP_RUN)
+    assert m.status is JobState.succeeded, m.end_reason
+    assert "no matching offers" not in (m.end_reason or "")
+    assert not rp.rents and not rp.destroys
+    rents = [d for d in _decisions(store) if d["kind"] == "rent"]
+    assert rents and min(_t_of(d["at"]) for d in rents) == 0.0  # Vast rented on tick one
+    st = _state(store)
+    assert {x.provider for x in st.machines.values()} == {"vast"}
+    assert all(t.state is TaskState.verified for t in st.tasks.values())
+    assert m.teardown_status == "succeeded", m.teardown_detail
+    detail = m.teardown_detail or {}
+    assert detail["remaining"] == [] and "errors" not in detail
+    assert list(detail["unlisted_never_rented"]) == ["runpod"]
+    assert "never rented on" in detail["unlisted_never_rented"]["runpod"]
+    assert world.ours() == []
+    _assert_foreign_untouched(world)
+    left_out = [d for d in _decisions(store)
+                if d["kind"] == "skip" and "offers left out on RunPod" in d["reason"]]
+    assert len(left_out) == 1  # recorded once for the whole outage
+    err = capsys.readouterr().err
+    assert "SECRETSECRET123" not in err
+
+
+def test_one_provider_listing_outage_mid_run_is_no_news(tmp_path: Path) -> None:
+    """R24 per provider, mid-run: RunPod's listing fails for a stretch while a RunPod machine
+    is live. That machine is no news meanwhile -- never ended, struck or re-priced on absence,
+    and it keeps working through its status -- while Vast's listing still counts and Vast keeps
+    renting; nothing is rented on RunPod. When RunPod lists again the machine is observed
+    normally (listed, last seen after the outage) and the run ends ``succeeded`` with its
+    teardown confirmed on both providers."""
+    world = World(offers=[])  # Vast sells nothing until the outage: RunPod is rented first
+    rp = FakeProvider(world)
+    store, _ = _two_providers(tmp_path, world, n_tasks=8)
+    real_sleep = world.sleep
+    outage = (100.0, 500.0)
+    listed_in_outage: list[float] = []
+
+    def sleep(s: float) -> None:
+        real_sleep(s)
+        if outage[0] <= world.t < outage[1]:
+            if rp.list_error is None:
+                rp.list_error = RuntimeError("runpod 502 Bad Gateway")
+                world.offers = [_loop_offer(i) for i in range(1, 5)]  # Vast has stock now
+        elif world.t >= outage[1]:
+            rp.list_error = None
+
+    real_list = rp.instances_for_run
+
+    def instances_for_run(run_id: str, project: str) -> list[Instance]:
+        got = real_list(run_id, project)
+        if outage[0] <= world.t < outage[1]:
+            listed_in_outage.append(world.t)  # never reached: the listing raises first
+        return got
+
+    rp.instances_for_run = instances_for_run  # type: ignore[method-assign]
+    world.sleep = sleep  # type: ignore[method-assign]
+    _run_multi(world, store, tmp_path, rp, max_ticks=400)
+
+    m = store.read_manifest(LOOP_RUN)
+    assert m.status is JobState.succeeded, m.end_reason
+    assert m.teardown_status == "succeeded", m.teardown_detail
+    assert not listed_in_outage
+    st = _state(store)
+    runpod = [x for x in st.machines.values() if x.provider == "runpod"]
+    t0 = datetime.fromtimestamp(LOOP_T0, timezone.utc)
+    assert len(runpod) == 1 and runpod[0].rented_at == t0
+    rp_m = runpod[0]
+    # no news during the outage: still the same machine, never ended on absence, and seen
+    # again once RunPod lists again
+    assert "no longer listed" not in (rp_m.end_reason or "")
+    assert rp_m.last_listed_at is not None
+    assert (rp_m.last_listed_at - t0).total_seconds() >= outage[1]
+    assert rp_m.cycles_verified > 0  # it worked through the outage (its status, not listing)
+    ds = _decisions(store)
+    ended = [d for d in ds if d.get("target") == rp_m.key and d["kind"] == "destroy"]
+    assert all(_t_of(d["at"]) >= outage[1] for d in ended)
+    # Vast kept renting during the outage (an int instance id); RunPod rented nothing then
+    vast_rents = [d for d in ds if d["kind"] == "rent" and d["numbers"].get("instance_id")
+                  and outage[0] <= _t_of(d["at"]) < outage[1]]
+    assert vast_rents
+    assert all(not (outage[0] <= t < outage[1]) for t, _ in rp.rents)
+    assert {x.provider for x in st.machines.values()} == {"vast", "runpod"}
+    notes = [d["reason"] for d in ds if d["kind"] == "skip"]
+    assert sum("offers left out on RunPod" in r for r in notes) == 1
+    assert sum("every provider of the run lists again" in r for r in notes) == 1
+    assert world.ours() == [] and rp.fleet_instances() == []
 
 
 def test_stop_provider_stops_only_that_provider(tmp_path: Path) -> None:

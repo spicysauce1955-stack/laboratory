@@ -55,6 +55,15 @@ variable), a `*_API_KEY_FILE` that is empty or missing, and `salad` without `SAL
 `SALAD_PROJECT`. When Salad is used the run **pins** `SALAD_ORG`/`SALAD_PROJECT` at submit, and
 the loop refuses to run if the environment later names a different org or project.
 
+**One provider down.** Each provider is read on its own (R24 per provider). One whose offer
+search or listing fails is left out while it fails: nothing is rented there, since a create
+whose outcome is unknown could not be found again on a provider that cannot be listed, and its
+machines are *no news*: never taken for gone, never ended because a listing missed them. The
+other providers keep renting meanwhile. Only when every provider's listing fails is the run's
+listing unreadable as a whole. At the end, a provider that still cannot be listed keeps
+`teardown_status` at `unknown` if the run ever rented there; one the run never rented on holds
+nothing of it and does not (the teardown detail names it under `unlisted_never_rented`).
+
 ### Keys
 
 | Provider | Key |

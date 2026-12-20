@@ -288,6 +288,9 @@ agent-usable **MCP** interface + a CLI, live observability, and cost-bounded aut
   loop refuses to run if the environment later names others. RunPod: pods carry a lease
   (`stopAt`, renewed every tick) and delete themselves through the API when the worker ends; two
   distinct pools answering 403 on create stop RunPod for the run (the key may lack pods write).
+  R24 is judged **per provider**: one whose search or listing fails is left out while it does
+  (its machines no news, never gone; nothing rented there) and the others keep renting; at the
+  end it keeps the verdict `unknown` only if the run ever rented there.
   **SaladCloud is NOT live-verified** (spike deferred, no credit): its restart policy (`never`)
   and billing tail (900 s + 960 s) are provisional. Salad has no on-box self-delete and no lease,
   so a run uses it only while a fresh (<300 s) watcher heartbeat covers this bucket and the run's

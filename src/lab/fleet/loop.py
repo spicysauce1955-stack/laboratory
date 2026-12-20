@@ -113,8 +113,12 @@ others' provider-prefixed strings -- so they never collide; every call about a m
 its own provider (``MachineRecord.provider``, ``Offer.provider``, ``Instance.provider``). A
 provider that answers a rent with ``stop_provider`` (out of balance, an account cap) is rented
 on no more in this run (``FleetState.stopped_providers``, so a restart keeps it); its machines
-are still listed, worked and destroyed. A Vast-only run passes no traits to the decision core
-and decides exactly as it always did.
+are still listed, worked and destroyed. R24 is judged per provider: one whose listing cannot be
+read whole is left out of that tick -- its machines are no news (never gone), its offers are not
+taken -- while the others' listings count and the run keeps renting there; the listing is
+unreadable as a whole only when no provider could be listed. At the end, a provider that cannot
+be listed keeps the teardown verdict from ``succeeded`` only if the run ever rented there. A
+Vast-only run passes no traits to the decision core and decides exactly as it always did.
 
 Imports neither ``vastai-sdk`` nor ``boto3`` at module scope.
 """
@@ -607,6 +611,10 @@ class FleetLoop:
         # every tick, and is recorded once)
         self._salad_unwatched: str | None = "the fleet watcher heartbeat has not been read yet"
         self._salad_noted: str | None = None
+        # R24 per provider: the providers whose rentals the last scheduled tick could not list
+        # while others' it could, with why (their offers are not taken meanwhile: an unknown
+        # create there could not be adopted)
+        self._unlisted: dict[str, str] = {}
         # machines whose listed row had no usable dph_total, logged once each (R39: their money
         # stays at the offer x 1.10 while no row prices them)
         self._unpriced_logged: set[str] = set()
@@ -1017,6 +1025,12 @@ class FleetLoop:
         p = self.providers.get(provider)
         return p.destroy(iid) if p is not None else "unknown"
 
+    def _rented_on(self, provider: str) -> bool:
+        """May ``provider`` hold a machine of this run? Yes once any create was sent there: the
+        state holds every machine from before its create call (ended ones included), and a
+        create refused outright records none."""
+        return any(m.provider == provider for m in self.state.machines.values())
+
     def _ever_rented(self) -> bool:
         """Has this run ever sent a create? The state is written to disk before every create
         call, and a rent advances ``next_machine_index`` whatever came of it."""
@@ -1030,9 +1044,11 @@ class FleetLoop:
         self._fold_watcher_log(now)
         self._written = set()
         self._handoff_keys = set()  # this tick reads every status
-        listed = self._list()
+        listed, unread = self._list()
+        if listed is not None:  # unreadable as a whole: no offer is taken this tick anyway
+            self._note_unlisted(unread, now)
         stopping = stop is not None or self.state.stopped_reason is not None
-        obs = self._observe(listed, now, stopping=stopping)
+        obs = self._observe(listed, now, stopping=stopping, unread=frozenset(unread))
         delivered = self._delivered(obs.results)
         before = self.state
         self.state = apply_observation(self.state, obs, self.dspec, now)
@@ -1144,33 +1160,47 @@ class FleetLoop:
         self._record(now, "destroy", m.key, scrub(reason), _id_numbers("instance_id", iid))
         _log(reason)
 
-    def _list(self) -> list[Instance] | None:
+    def _list(self) -> tuple[list[Instance] | None, dict[str, str]]:
         """This run's rentals on every provider its spec names -- a stopped one's too: its
-        machines are still watched -- or ``None`` when they cannot be read whole. R24 holds per
-        run, not per provider: one provider whose listing fails (or lists an instance with no
-        usable id or label, or one it does not own) makes the whole listing unreadable, since a
-        provider left out would read as "its machines are gone"."""
+        machines are still watched -- and the providers whose rentals could not be read whole,
+        with why. R24 holds per provider: one whose listing fails (or lists an instance with no
+        usable id or label, or one it does not own) is left out *whole* and named, never read
+        as "its machines are gone" -- its machines are no news this tick
+        (``Observation.unread_providers``) and its offers are not taken (:meth:`_watched`) --
+        while the others' listings still count. The instances are ``None`` when no provider
+        could be listed: the listing is unreadable as a whole, as on a Vast-only run whose
+        listing fails."""
         by_id: dict[Id, Instance] = {}
+        unread: dict[str, str] = {}
+        causes: list[str] = []
         for name in self.spec.providers:
             try:
                 found = self.providers[name].instances_for_run(self.run_id, self.spec.project)
             except Exception as e:  # noqa: BLE001 — unreadable is "no news", never "gone"
                 _log(f"listing this run's rentals{self._on(name)} failed: {_err(e)}")
-                self._unserved_cause = (
-                    f"this run's rentals{self._on(name)} could not be listed ({_err(e)})")
-                self._rows = {}
-                return None
+                unread[name] = _err(e)
+                causes.append(f"this run's rentals{self._on(name)} could not be listed "
+                              f"({_err(e)})")
+                continue
+            mine: dict[Id, Instance] = {}
             for inst in found:
                 iid = inst.instance_id
                 if (isinstance(iid, bool) or not isinstance(iid, (int, str))
                         or not isinstance(inst.label, str) or inst.provider != name):
                     _log(f"a listed rental of this run{self._on(name)} has no readable id: "
                          "listing unreadable")
-                    self._rows = {}
-                    return None
-                by_id[iid] = inst
+                    unread[name] = "a listed rental has no readable id"
+                    break
+                mine[iid] = inst
+            else:
+                by_id.update(mine)
+        if unread and len(unread) == len(self.spec.providers):
+            if causes:
+                self._unserved_cause = "; ".join(causes)
+            self._rows = {}
+            return None, unread
         self._rows = by_id
-        return list(by_id.values())
+        return list(by_id.values()), unread
 
     @staticmethod
     def _key_of(label: str) -> str:
@@ -1179,7 +1209,8 @@ class FleetLoop:
         return label.rsplit("-", 1)[1]
 
     def _observe(
-        self, listed: list[Instance] | None, now: datetime, *, stopping: bool = False
+        self, listed: list[Instance] | None, now: datetime, *, stopping: bool = False,
+        unread: frozenset[str] = frozenset(),
     ) -> Observation:
         alive: set[Id] | None = None
         keys: dict[Id, str] | None = None
@@ -1207,6 +1238,7 @@ class FleetLoop:
         return Observation(
             statuses=statuses, results=results, verified=verified,
             instances_alive=alive, billed_dph=billed, instance_keys=keys,
+            unread_providers=unread if listed is not None else frozenset(),
         )
 
     def _place(self, inst: Instance, key: str, now: datetime) -> bool:
@@ -1796,11 +1828,35 @@ class FleetLoop:
             self._note(now, f"Salad offers left out until a fleet watcher covers this run: {why}")
 
     def _watched(self, offers: Sequence[Offer]) -> list[Offer]:
-        """``offers`` less Salad's while no fleet watcher covers the run (the last check's
-        verdict)."""
+        """``offers`` less those of a provider whose rentals the last scheduled tick could not
+        list (R24 per provider: a create there whose outcome is unknown could never be adopted
+        or confirmed gone), and less Salad's while no fleet watcher covers the run (the last
+        check's verdict)."""
+        out = [o for o in offers if o.provider not in self._unlisted]
         if self._salad_unwatched is None:
-            return list(offers)
-        return [o for o in offers if o.provider != "salad"]
+            return out
+        return [o for o in out if o.provider != "salad"]
+
+    def _note_unlisted(self, unread: Mapping[str, str], now: datetime) -> None:
+        """Keep the providers this scheduled tick could not list while it could list others
+        (``unread``) for :meth:`_watched`, and record a ``skip`` decision when that set
+        changes: which are left out and why, or that every provider lists again. Never called
+        on a listing unreadable as a whole (no offer is taken then), so a Vast-only run never
+        records one."""
+        before = set(self._unlisted)
+        self._unlisted = dict(unread)
+        if set(unread) == before:
+            return
+        if unread:
+            self._note(now, "offers left out on " + ", ".join(
+                f"{provider_title(n)} (this run's rentals there could not be listed: "
+                f"{why[:200]})" for n, why in sorted(unread.items()))
+                + ": no rent there until it lists again; its machines are no news meanwhile, "
+                  "never gone")
+        else:
+            self._note(now, "every provider of the run lists again: "
+                            + ", ".join(provider_title(n) for n in sorted(before))
+                            + " offers are taken again")
 
     def _current_offers(self, now: datetime) -> list[Offer] | None:
         """The cached offers, refreshed at most every :data:`OFFER_REFRESH_S` while there is
@@ -1876,7 +1932,11 @@ class FleetLoop:
         if self._offers is None:
             return []
         offers = self._watched(self._offers)
-        if self._offers and not offers and self._salad_unwatched is not None:
+        if self._offers and not offers and self._unlisted:
+            self._unserved_cause = "the offers on " + ", ".join(
+                f"{provider_title(n)} are left out (this run's rentals there could not be "
+                f"listed: {why[:200]})" for n, why in sorted(self._unlisted.items()))
+        elif self._offers and not offers and self._salad_unwatched is not None:
             self._unserved_cause = f"Salad's offers are left out ({self._salad_unwatched})"
         return offers
 
@@ -2349,6 +2409,9 @@ class FleetLoop:
         outcomes: dict[Id, str] = {}
         remaining: list[Id] | None = None
         errors: list[str] = []
+        # providers left out of the last listing read that were never rented on in this run:
+        # they hold nothing of it, so they do not keep the verdict from being confirmed
+        idle_unread: dict[str, str] = {}
         rounds = 0
         empty_reads = 0
         if not self._ever_rented():
@@ -2361,22 +2424,32 @@ class FleetLoop:
             while True:
                 now = self.now()
                 self._written = set()
-                listed = self._list()
+                listed, unread = self._list()
+                # R24 per provider: one that cannot be listed while it may hold a machine of
+                # the run keeps the verdict from being confirmed; one never rented on holds
+                # nothing of it
+                blind = sorted(n for n in unread if self._rented_on(n))
+                idle_unread = ({n: why for n, why in unread.items() if n not in blind}
+                               if listed is not None else {})
                 if listed is not None:
                     listed.sort(key=lambda i: id_sort_key(i.instance_id))
-                ids = [i.instance_id for i in listed] if listed is not None else None
-                if listed is not None:
                     self.state = apply_observation(
                         self.state,
                         Observation(
                             statuses={}, results={}, verified={},
-                            instances_alive=set(ids or []),
+                            instances_alive={i.instance_id for i in listed},
                             instance_keys={i.instance_id: self._key_of(i.label) for i in listed},
+                            unread_providers=frozenset(unread),
                         ),
                         self.dspec, now,
                     )
+                    if blind:
+                        errors.append("the listing on " + ", ".join(
+                            provider_title(n) for n in blind) + " was unreadable")
                 else:
                     errors.append("the listing was unreadable")
+                ids = ([i.instance_id for i in listed]
+                       if listed is not None and not blind else None)
                 newest = max((m.rented_at for m in self.state.machines.values()), default=None)
                 settled = newest is None or (now - newest).total_seconds() >= NEW_RENTAL_GRACE_S
                 if ids is not None and not ids and settled:
@@ -2398,10 +2471,15 @@ class FleetLoop:
                     break
                 rounds += 1
                 # what is listed, each on its own provider; with no readable listing, every
-                # machine the state holds open
+                # machine the state holds open -- and on a provider that could not be listed,
+                # every machine the state holds open there
                 targets: list[tuple[str, Id]] = []
                 if listed is not None:
                     targets = [(i.provider, i.instance_id) for i in listed]
+                    extra = [(m.provider, m.instance_id) for m in self.state.machines.values()
+                             if m.ended_at is None and m.instance_id is not None
+                             and m.provider in unread]
+                    targets += sorted(extra, key=lambda t: id_sort_key(t[1]))
                 else:
                     for m in self.state.machines.values():
                         if m.ended_at is None and m.instance_id is not None:
@@ -2439,6 +2517,10 @@ class FleetLoop:
         }
         if errors:
             detail["errors"] = errors[-3:]
+        if idle_unread:
+            detail["unlisted_never_rented"] = {
+                n: f"could not be listed ({why[:200]}), but was never rented on in this run: "
+                   "it holds nothing of it" for n, why in sorted(idle_unread.items())}
         self._keep_verified()
         self._record_end(stop, verdict, detail)
         self._clean_staging()
