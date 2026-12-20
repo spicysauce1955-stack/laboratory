@@ -56,6 +56,8 @@ from lab.fleet.model import (
     FleetSpec,
     FleetState,
     FleetTask,
+    MachinePhase,
+    MachineRecord,
     MachineStatus,
     ResultRecord,
     TaskState,
@@ -737,6 +739,34 @@ def test_loop_logs_once_per_machine_whose_listed_row_has_no_price(
     store, _ = _setup(tmp_path / "priced", world)
     _run(world, store, tmp_path / "priced", max_ticks=12)
     assert "has no usable dph_total" not in capsys.readouterr().err
+
+
+def test_destroy_record_numbers_carry_int_instance_ids_only() -> None:
+    """A Destroy's record numbers (floats only) carry a Vast int instance id as itself and a
+    machine with none as 0.0, as the Vast log always has, and leave a provider-prefixed str id
+    out instead of raising on it: the record is written after the destroy and its state
+    update, so a raise there would escape the cost-critical destroy path. (The loop cannot
+    reach a str id here yet -- ``_vast_id`` refuses one first -- so the builder is tested.)"""
+    at = datetime.fromtimestamp(T0, timezone.utc)
+
+    def rec(iid: int | str | None, provider: str = "vast") -> MachineRecord:
+        return MachineRecord(
+            key="m01", provider=provider, instance_id=iid, offer_id=1,
+            host_id=7 if provider == "vast" else None, gpu_name="RTX 4090", offer_dph=0.3,
+            rented_at=at, slice_usd=1.0, deadline_at=at, phase=MachinePhase.booting)
+
+    strike = Destroy("m01", reason="dead launch", strike=True)
+    vast = loop_mod._destroy_numbers(rec(5001), strike)
+    assert vast == {"instance_id": 5001.0, "strike": 1.0, "dead_launch": 1.0}
+    assert list(vast) == ["instance_id", "strike", "dead_launch"]  # the log's key order
+    assert loop_mod._destroy_numbers(rec(None), Destroy("m01", reason="r")) == {
+        "instance_id": 0.0, "strike": 0.0, "dead_launch": 0.0}
+    runpod = loop_mod._destroy_numbers(rec("runpod:abc", "runpod"), strike)
+    assert runpod == {"strike": 1.0, "dead_launch": 1.0}
+    # every id the loop records goes through the same rule
+    assert loop_mod._id_numbers("offer_id", 42) == {"offer_id": 42.0}
+    assert loop_mod._id_numbers("offer_id", "salad:g:batch@1#1") == {}
+    assert loop_mod._id_numbers("instance_id", None) == {"instance_id": 0.0}
 
 
 def test_loop_unknown_destroy_sets_teardown_unknown(tmp_path: Path) -> None:

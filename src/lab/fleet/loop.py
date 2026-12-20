@@ -325,6 +325,24 @@ def _vast_id(iid: Id) -> int:
     raise TypeError(f"not a Vast instance id: {iid!r}")
 
 
+def _id_numbers(name: str, iid: Id | None) -> dict[str, float]:
+    """An id as a decision record's ``numbers`` carry it (floats only): an int id (Vast's) as
+    itself, no id as ``0.0`` (as the Vast log always had it); a provider-prefixed str id is left
+    out -- the record's target and reason name it, and ``float`` would raise on it."""
+    if iid is None:
+        return {name: 0.0}
+    n = id_number(iid)
+    return {} if n is None else {name: n}
+
+
+def _destroy_numbers(m: MachineRecord, action: Destroy) -> dict[str, float]:
+    """A Destroy record's ``numbers``. ``dead_launch``: the structured fact the evaluation counts
+    dead launches by -- a strike on a box never ready (a wrong answer or a silent worker came
+    from a box that was) -- never the reason's text, which may quote anything (Task 13)."""
+    return {**_id_numbers("instance_id", m.instance_id), "strike": float(action.strike),
+            "dead_launch": float(action.strike and m.ready_at is None)}
+
+
 def _min_cuda(image: str) -> float | None:
     """The CUDA version an image tag names (``…:cuda-12.8.1-auto`` → 12.8): offers must support
     it (``cuda_max_good``), or the image cannot start."""
@@ -1011,7 +1029,7 @@ class FleetLoop:
                     now, "rent", key,
                     f"adopted instance {iid}: the label sweep found the rental that {key}'s "
                     "create (outcome unknown) made",
-                    {"instance_id": float(iid)},
+                    _id_numbers("instance_id", iid),
                 )
                 return True
         if any(o.instance_id == iid for o in self.state.machines.values()):
@@ -1021,7 +1039,7 @@ class FleetLoop:
             now, "destroy", f"instance {iid}",
             f"instance {iid} carries this run's label ({key}) but no machine of the run holds "
             f"it: destroyed on sight (outcome {outcome})",
-            {"instance_id": float(iid)},
+            _id_numbers("instance_id", iid),
         )
         return False
 
@@ -1627,14 +1645,9 @@ class FleetLoop:
             self.state = apply_action(
                 self.dspec, self.state, action, now, destroy_outcome=outcome
             )
-            # ``dead_launch``: the structured fact the evaluation counts dead launches by -- a
-            # strike on a box never ready (a wrong answer or a silent worker came from a box
-            # that was) -- never the reason's text, which may quote anything (Task 13)
             self._record(
                 now, "destroy", action.machine_key,
-                f"{action.reason} -> destroy {outcome}",
-                {"instance_id": float(m.instance_id or 0), "strike": float(action.strike),
-                 "dead_launch": float(action.strike and m.ready_at is None)},
+                f"{action.reason} -> destroy {outcome}", _destroy_numbers(m, action),
             )
         elif isinstance(action, Release):
             if action.strike:
@@ -1715,18 +1728,16 @@ class FleetLoop:
             onstart=onstart,
             env={},  # visible to the whole account: never anything secret
         )
-        oid = id_number(offer.offer_id)  # numbers carry int (Vast) ids only
         numbers = {
             **action.numbers,  # optimise mode's figures (fixed mode has none)
-            **({"offer_id": oid} if oid is not None else {}), "dph": offer.dph_total,
+            **_id_numbers("offer_id", offer.offer_id), "dph": offer.dph_total,
             "slice_usd": action.slice_usd,
         }
         if result.instance_id is not None:
             self.state = apply_action(
                 self.dspec, before, action, now, instance_id=result.instance_id
             )
-            if (iid := id_number(result.instance_id)) is not None:
-                numbers["instance_id"] = iid
+            numbers.update(_id_numbers("instance_id", result.instance_id))
             self._record(now, "rent", key, f"{action.reason} -> instance {result.instance_id}",
                          numbers)
         elif result.refused:
@@ -2050,7 +2061,7 @@ class FleetLoop:
                         now, "destroy", holder.key if holder else f"instance {iid}",
                         f"teardown round {rounds}/{TEARDOWN_ROUNDS}: instance {iid} still "
                         f"listed -> destroy {outcome}",
-                        {"instance_id": float(iid)},
+                        _id_numbers("instance_id", iid),
                     )
                 self._write_assignments(now)
                 self._persist(now)
