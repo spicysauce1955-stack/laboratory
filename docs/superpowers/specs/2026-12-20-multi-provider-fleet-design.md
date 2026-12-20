@@ -219,7 +219,11 @@ provider's own name, never guessed into another card.
 
 ### 7.3 RunPod adapter
 
-- **API:** REST v2 at `https://api.runpod.io/v2`, Bearer `RUNPOD_API_KEY` from env or `.env`. No
+- **API:** REST v2 at `https://api.runpod.io/v2`. The Bearer key comes from `RUNPOD_API_KEY`, or from
+  the file named by `RUNPOD_API_KEY_FILE` (env or `.env`). The user keeps theirs in a file, the way
+  the Vast key lives in `~/.config/vastai/vast_api_key`; the file is expected to be mode 600, and
+  `lab doctor` warns if it is readable by others (my call). The same `_FILE` form is accepted for
+  `SALAD_API_KEY`. No
   SDK: plain HTTP with `requests`, declared in the `fleet` extra (it is already installed through
   vastai-sdk).
 - **Search:**
