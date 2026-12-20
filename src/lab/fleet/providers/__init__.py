@@ -25,14 +25,31 @@ def provider_title(name: str) -> str:
 
 
 def _vast(*, salad_priority: str) -> Provider:
-    from lab.fleet.vast import VastFleet
+    """The loop's Vast client (:func:`lab.fleet.loop.loop_vast_fleet`): one attempt per request
+    and every call bounded. Never a bare ``VastFleet()``: the SDK's default client retries each
+    request 3 times with a 120 s timeout, and a retried create that succeeded is answered
+    "offer gone" -- which reads as a refusal while the first attempt's rental bills. Built
+    here, eagerly: no key or no ``vastai-sdk`` raises now, not at the first call."""
+    from lab.fleet import loop
 
-    return VastFleet()  # its SDK client is built on its first call
+    return loop.loop_vast_fleet()
 
 
-#: The provider each name builds by default, given ``salad_priority``. Only Vast so far: the
-#: RunPod and Salad adapters register here when they land.
-_FACTORIES: dict[str, Callable[..., Provider]] = {"vast": _vast}
+def _runpod(*, salad_priority: str) -> Provider:
+    """RunPod for the loop: a ``requests`` session with every call bounded
+    (:data:`~lab.fleet.providers.runpod.CALL_BOUND_S`), the key from ``RUNPOD_API_KEY`` or
+    ``RUNPOD_API_KEY_FILE`` (missing: raises now)."""
+    from lab.backends.fleet import BoundedClient
+    from lab.fleet.providers import runpod
+
+    return runpod.RunPodProvider(
+        BoundedClient(runpod._new_session(), runpod.CALL_BOUND_S, what="RunPod"))
+
+
+#: The provider each name builds by default, given ``salad_priority`` (the loop's clients; the
+#: backend's read-path destroy rounds build their own, under the round's deadline). Salad
+#: registers here when it lands.
+_FACTORIES: dict[str, Callable[..., Provider]] = {"vast": _vast, "runpod": _runpod}
 
 
 def build_providers(
@@ -42,10 +59,9 @@ def build_providers(
     overrides: Mapping[str, Callable[[], Provider]] | None = None,
 ) -> ProviderSet:
     """One provider per name in ``names`` (in that order; a repeat is built once).
-    ``overrides``: a name's own builder, used instead of its default -- the loop's and the
-    backend's bounded Vast clients. A name that is known but has no adapter yet, or one that is
-    not a provider at all, is a :class:`ValueError`: a run must never start on fewer providers
-    than its spec names."""
+    ``overrides``: a name's own builder, used instead of its default (tests' fakes). A name
+    that is known but has no adapter yet, or one that is not a provider at all, is a
+    :class:`ValueError`: a run must never start on fewer providers than its spec names."""
     out: ProviderSet = {}
     for name in names:
         if name in out:

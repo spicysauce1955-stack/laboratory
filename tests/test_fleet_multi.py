@@ -19,6 +19,7 @@ import subprocess
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Literal
 
 import pytest
@@ -40,8 +41,7 @@ from test_fleet_loop import T0 as LOOP_T0
 
 import lab.backends.fleet as fleet_backend
 import lab.fleet.loop as loop_mod
-import lab.fleet.providers as providers_mod
-from lab.backends.fleet import FleetBackend, destroy_round
+from lab.backends.fleet import SPEC_FILE, STOP_FILE, FleetBackend, destroy_round
 from lab.fleet import boot
 from lab.fleet.coord import FleetStore
 from lab.fleet.decide import (
@@ -645,8 +645,12 @@ def test_cancel_with_dead_loop_destroys_on_every_provider(
         built.append(kw)
         return rp
 
-    monkeypatch.setitem(providers_mod._FACTORIES, "runpod", runpod)
-    backend = FleetBackend(home=home, repo=home.parent, sleep=lambda s: None)
+    # RunPod's client for a dead loop's round is bounded like Vast's (its own seam, given the
+    # round's deadline and clock), never the loop's default factory
+    monkeypatch.setattr(fleet_backend, "_runpod_fleet", runpod)
+    clock = [1000.0]
+    backend = FleetBackend(home=home, repo=home.parent, sleep=lambda s: None,
+                           clock=lambda: clock[0])
     assert backend.cancel(LOOP_RUN) is JobState.cancelled
 
     m = store.read_manifest(LOOP_RUN)
@@ -657,7 +661,9 @@ def test_cancel_with_dead_loop_destroys_on_every_provider(
     detail = m.teardown_detail or {}
     assert set(detail["outcomes"]) == {"9001", "9002", "runpod:a", "runpod:b"}
     assert detail["remaining"] == []
-    assert built == [{"salad_priority": "batch"}]
+    assert len(built) == 1 and set(built[0]) == {"deadline", "clock"}
+    assert built[0]["deadline"] == 1000.0 + fleet_backend._FINALIZE_BUDGET_S
+    assert built[0]["clock"]() == 1000.0
 
     # one provider unreadable: the round is `unknown`, and the other's rentals still go
     fake = _account()
@@ -671,16 +677,16 @@ def test_cancel_with_dead_loop_destroys_on_every_provider(
     assert "runpod" in " ".join(detail["errors"])
 
 
-def test_providers_are_built_by_name_and_vast_is_one() -> None:
-    """``build_providers`` knows Vast (RunPod and Salad are not available yet), and Vast is a
+def test_providers_are_built_by_name_and_vast_is_one(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``build_providers`` knows Vast and RunPod (Salad is not available yet), and Vast is a
     provider like any other: its name, its traits (the run's own defaults), and its listed
     rentals as :class:`Instance`. A state with no stopped provider loads as it always did."""
+    monkeypatch.setattr("lab.backends.skypilot._get_vast_client", lambda: _SDK())
     got = build_providers(["vast"], salad_priority="batch")
     assert list(got) == ["vast"] and isinstance(got["vast"], VastFleet)
-    for name in ("runpod", "salad"):
-        assert name in PROVIDER_NAMES
-        with pytest.raises(ValueError, match="not available yet"):
-            build_providers(["vast", name], salad_priority="batch")
+    assert "runpod" in PROVIDER_NAMES and "salad" in PROVIDER_NAMES
+    with pytest.raises(ValueError, match="not available yet"):
+        build_providers(["vast", "salad"], salad_priority="batch")
     with pytest.raises(ValueError, match="aws"):
         build_providers(["aws"], salad_priority="batch")
     v = VastFleet()
@@ -699,6 +705,203 @@ def test_providers_are_built_by_name_and_vast_is_one() -> None:
     with pytest.raises(TypeError):
         run_loop(LOOP_RUN, home=Path("."), repo=Path("."), store=None,  # type: ignore[arg-type]
                  clock=lambda: 0.0, sleep=lambda s: None)
+
+
+class _SDK:
+    """vastai-sdk's client as the loop tunes it: an HTTP client with ``retry``/``timeout``."""
+
+    def __init__(self) -> None:
+        self.client = SimpleNamespace(retry=3, timeout=120.0)
+
+
+def test_default_vast_factory_is_one_attempt_and_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Task 3 review: ``build_providers``' Vast is the loop's own client -- one attempt per
+    request (an SDK retry of a create that succeeded is answered "offer gone" by the rental its
+    first attempt made) and every call bounded -- so no caller can get the SDK's retrying
+    default by asking for "vast"."""
+    sdk = _SDK()
+    monkeypatch.setattr("lab.backends.skypilot._get_vast_client", lambda: sdk)
+    got = build_providers(["vast"], salad_priority="batch")["vast"]
+    assert isinstance(got, VastFleet)
+    assert (sdk.client.retry, sdk.client.timeout) == (1, loop_mod.VAST_CALL_TIMEOUT_S)
+    assert isinstance(got._client, fleet_backend.BoundedClient)
+    assert got._client._bound_s == loop_mod.VAST_CALL_BOUND_S
+
+
+def test_one_provider_listing_failing_in_ticks_and_teardown_is_unknown(tmp_path: Path) -> None:
+    """R24 per run, end to end: RunPod's listing fails from mid-run through the teardown. No
+    machine of either provider is ended on absence meanwhile (nothing reads as "no longer
+    listed"), no destroy goes out before the stop, the teardown destroys every machine the
+    state holds on its own provider -- and the verdict is ``unknown``: what cannot be listed
+    cannot be confirmed gone."""
+    world = World(task_s=100_000.0)  # nobody finishes: every machine is live at the outage
+    rp = FakeProvider(world)
+    store, _ = _two_providers(tmp_path, world)
+    marker = store.job_dir(LOOP_RUN) / STOP_FILE
+    real_sleep = world.sleep
+
+    def sleep(s: float) -> None:
+        real_sleep(s)
+        if world.t >= 150.0 and rp.list_error is None:
+            rp.list_error = RuntimeError("runpod 502 Bad Gateway")
+        if world.t >= 600.0 and not marker.exists():
+            marker.write_text("{}")
+
+    world.sleep = sleep  # type: ignore[method-assign]
+    _run_multi(world, store, tmp_path, rp, max_ticks=80)
+
+    m = store.read_manifest(LOOP_RUN)
+    assert m.status is JobState.cancelled, m.end_reason
+    assert m.teardown_status == "unknown", m.teardown_detail
+    detail = m.teardown_detail or {}
+    assert detail["remaining"] is None and "unreadable" in " ".join(detail["errors"])
+    st = _state(store)
+    assert {x.provider for x in st.machines.values()} == {"vast", "runpod"}
+    for x in st.machines.values():
+        assert "no longer listed" not in (x.end_reason or "")
+        assert "never created" not in (x.end_reason or "")
+    ds = _decisions(store)
+    stop_at = min(_t_of(d["at"]) for d in ds if d["kind"] == "stop_all")
+    assert all(_t_of(d["at"]) >= stop_at for d in ds if d["kind"] == "destroy")
+    runpod_ids = {x.instance_id for x in st.machines.values() if x.provider == "runpod"}
+    assert runpod_ids and runpod_ids <= set(rp.destroys)
+    assert all(isinstance(kw["id"], int) for kw in world.calls_named("destroy_instance"))
+
+
+def test_failed_renew_is_not_fatal(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """A lease renewal that raises, or answers False, is logged (redacted) and tried again on
+    the next scheduled tick; the run goes on to succeed."""
+    world = World()
+    rp = FakeProvider(world, lease_s=900.0)
+    tries: list[float] = []
+
+    def renew(instance_id: Id, until: datetime) -> bool:
+        tries.append(world.t)
+        if len(tries) % 2:
+            raise RuntimeError("RunPod PATCH answered 500 (api_key=SECRETSECRET123)")
+        return False
+
+    rp.renew = renew  # type: ignore[method-assign]
+    store, _ = _two_providers(tmp_path, world)
+    _run_multi(world, store, tmp_path, rp)
+
+    assert store.read_manifest(LOOP_RUN).status is JobState.succeeded
+    assert len(tries) >= 2
+    err = capsys.readouterr().err
+    assert "lease on RunPod failed" in err and "was not confirmed" in err
+    assert "SECRETSECRET123" not in err
+
+
+def test_same_tick_stop_skips_that_providers_next_rent(tmp_path: Path) -> None:
+    """Two rents on RunPod decided on one tick's offers: the first is answered with
+    ``stop_provider``, so the second is never sent -- a ``skip`` names the offer and why."""
+    world = World()
+    rp = FakeProvider(world, stock=(("RTX 4090", 0.25, 2),))
+    rp.rent_reply = RentResult(None, "402 Payment Required", refused=True, status=402,
+                               stop_provider="RunPod 402: Insufficient balance")
+    store, _ = _two_providers(tmp_path, world)
+    _run_multi(world, store, tmp_path, rp, max_ticks=1)
+
+    assert len(rp.rents) == 1
+    skips = [d for d in _decisions(store) if d["kind"] == "skip"
+             and d["reason"].startswith("not renting offer runpod:")]
+    assert len(skips) == 1
+    assert "RunPod is stopped for this run (RunPod 402: Insufficient balance)" in (
+        skips[0]["reason"])
+    assert str(rp.rents[0][1].offer_id) not in skips[0]["reason"]  # the other copy
+    assert _state(store).stopped_providers == {"runpod": "RunPod 402: Insufficient balance"}
+
+
+def test_spec_providers_reads_local_then_bucket_else_vast(tmp_path: Path) -> None:
+    """The loop process learns which providers to build from the run's spec: the local copy,
+    else the bucket's; a spec it cannot read anywhere names Vast alone (the loop then refuses
+    to start on it, as it always did)."""
+    world = World()
+    store, spec = _two_providers(tmp_path, world)
+    r2 = world.r2
+    assert loop_mod._spec_providers(store.home, LOOP_RUN, r2) == (["vast", "runpod"], "batch")
+    local = store.job_dir(LOOP_RUN) / SPEC_FILE
+    local.write_text("{not json")
+    fs = FleetStore(r2, LOOP_RUN)
+    world.s3.blobs[fs.spec_key()] = spec.model_copy(update={
+        "providers": ["runpod"], "salad_priority": "high"}).model_dump_json().encode()
+    assert loop_mod._spec_providers(store.home, LOOP_RUN, r2) == (["runpod"], "high")
+    local.unlink()
+    assert loop_mod._spec_providers(store.home, LOOP_RUN, r2) == (["runpod"], "high")
+    del world.s3.blobs[fs.spec_key()]
+    assert loop_mod._spec_providers(store.home, LOOP_RUN, r2) == (["vast"], "batch")
+
+
+def test_leases_are_renewed_after_the_state_is_saved(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Task 3 review: on a scheduled tick the leases move only after the state is persisted,
+    like the offer search -- no provider call sits between what the workers were told and the
+    saved state."""
+    world = World()
+    rp = FakeProvider(world, lease_s=900.0)
+    store, _ = _two_providers(tmp_path, world)
+    events: list[str] = []
+    real_tick, real_persist = loop_mod.FleetLoop._tick, loop_mod.FleetLoop._persist
+    real_renew = rp.renew
+
+    def tick(self: loop_mod.FleetLoop, stop: Any) -> None:
+        events.append("tick")
+        real_tick(self, stop)
+
+    def persist(self: loop_mod.FleetLoop, now: datetime, *, mirror: bool = True) -> None:
+        events.append("persist")
+        real_persist(self, now, mirror=mirror)
+
+    def renew(instance_id: Id, until: datetime) -> bool:
+        events.append("renew")
+        return real_renew(instance_id, until)
+
+    monkeypatch.setattr(loop_mod.FleetLoop, "_tick", tick)
+    monkeypatch.setattr(loop_mod.FleetLoop, "_persist", persist)
+    rp.renew = renew  # type: ignore[method-assign]
+    _run_multi(world, store, tmp_path, rp)
+
+    assert store.read_manifest(LOOP_RUN).status is JobState.succeeded
+    assert "renew" in events
+    ticks = [i for i, e in enumerate(events) if e == "tick"] + [len(events)]
+    for start, end in zip(ticks, ticks[1:]):
+        seg = events[start:end]
+        if "renew" in seg:
+            assert "persist" in seg and seg.index("persist") < seg.index("renew"), seg
+
+
+class _Counting(FakeProvider):
+    """A provider whose listing takes ``list_s`` of ``now`` and counts its calls."""
+
+    def __init__(self, now: list[float], list_s: float) -> None:
+        super().__init__(None)
+        self.now, self.list_s, self.lists = now, list_s, 0
+
+    def instances_for_run(self, run_id: str, project: str) -> list[Instance]:
+        self.lists += 1
+        self.now[0] += self.list_s
+        return super().instances_for_run(run_id, project)
+
+
+def test_destroy_round_starts_no_listing_past_its_deadline() -> None:
+    """Task 3 review: a round checks its deadline before every provider's first listing too --
+    one provider whose listing used the round up leaves the next provider unread (``unknown``),
+    and a round begun past its deadline reads nothing at all."""
+    now = [0.0]
+    a, b = _Counting(now, 70.0), _Counting(now, 1.0)
+    a.pods = {"runpod:a": fleet_label(LOOP_RUN, 1, project=PROJECT)}
+    verdict, detail = destroy_round({"runpod": a, "salad": b}, LOOP_RUN, PROJECT,
+                                    clock=lambda: now[0], deadline=60.0)
+    assert verdict == "unknown" and detail["listed"] is None
+    assert (a.lists, b.lists) == (1, 0) and a.destroys == []
+    assert any("deadline" in e for e in detail["errors"])
+
+    now[0] = 100.0
+    a.lists = 0
+    verdict, detail = destroy_round({"runpod": a}, LOOP_RUN, PROJECT, clock=lambda: now[0],
+                                    deadline=60.0)
+    assert verdict == "unknown" and a.lists == 0
 
 
 # ================================================================================================

@@ -41,6 +41,19 @@ _PATTERNS = (
     # Mask the WHOLE header value (scheme + token), not just the first token: a real
     # `Authorization: Bearer <jwt>` has a space, so `\S+` would leave the token exposed.
     re.compile(r"(Authorization:[ \t]*).+", re.IGNORECASE),
+    # The fleet's provider keys as headers in every other form a log or an error text shows
+    # them: `Authorization=Bearer <key>`, a header dict's repr, a `(name, value)` pair from
+    # `headers.items()` -- the scheme and the token both, so no tail of a key survives
+    # (RunPod: `Authorization: Bearer <key>`; Salad: `Salad-Api-Key: <key>`).
+    re.compile(
+        r"""(Authorization(?:[ \t]*=[ \t]*["']?|["'][ \t]*[=,:][ \t]*["']))"""
+        r"""(?:Bearer[ \t]+)?[^\s"'&,;]+""",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"""(Salad-Api-Key(?:[ \t]*[=:][ \t]*["']?|["'][ \t]*[=,:][ \t]*["']))[^\s"'&,;]+""",
+        re.IGNORECASE,
+    ),
     # GCP JSON credential fields (OAuth responses, ADC files, service-account keys). The value
     # class excludes `"` so the match stops at the closing quote and re-masks idempotently.
     re.compile(

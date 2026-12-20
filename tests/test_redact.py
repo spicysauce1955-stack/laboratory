@@ -374,3 +374,41 @@ def test_a_flag_named_like_a_credential_masks_the_token_after_it() -> None:
     credential-named flag masks the next token even in a sentence (the ledger already did)."""
     assert redact("the --password flag is documented") == "the --password …REDACTED… is documented"
     assert redact("run --epochs 3 --lr 0.1") == "run --epochs 3 --lr 0.1"
+
+
+# The fleet's provider keys travel as HTTP headers: RunPod's as `Authorization: Bearer <key>`,
+# Salad's as `Salad-Api-Key: <key>` (multi-provider fleet). Every form a header can take in a
+# log or an error text -- the header line, a header dict's repr, a `(name, value)` pair from
+# `headers.items()`, `name=value` -- masks the whole value, the scheme's token included.
+PROVIDER_KEY = "rpa_ABCDEF0123456789ABCDEF0123456789ABCDEF"
+HEADER_FORMS = [
+    f"Authorization: Bearer {PROVIDER_KEY}",
+    f"authorization: bearer {PROVIDER_KEY}",
+    f"Authorization:Bearer {PROVIDER_KEY}",
+    f"{{'Authorization': 'Bearer {PROVIDER_KEY}', 'Accept': 'application/json'}}",
+    f'{{"Authorization": "Bearer {PROVIDER_KEY}"}}',
+    f"[('Authorization', 'Bearer {PROVIDER_KEY}'), ('Accept', '*/*')]",
+    f"Authorization=Bearer {PROVIDER_KEY} sent",
+    f"Salad-Api-Key: {PROVIDER_KEY}",
+    f"salad-api-key: {PROVIDER_KEY} next",
+    f"{{'Salad-Api-Key': '{PROVIDER_KEY}', 'Accept': 'application/json'}}",
+    f'{{"Salad-Api-Key":"{PROVIDER_KEY}"}}',
+    f"[('Salad-Api-Key', '{PROVIDER_KEY}'), ('Accept', '*/*')]",
+    f"Salad-Api-Key={PROVIDER_KEY}&x=1",
+]
+
+
+@pytest.mark.parametrize("line", HEADER_FORMS)
+def test_redact_masks_the_provider_key_headers(line: str) -> None:
+    out = redact(line)
+    assert PROVIDER_KEY not in out, out
+    assert "ABCDEF0123456789" not in out, out  # no tail of the key survives either
+    assert "REDACTED" in out
+    assert redact(out) == out
+
+
+def test_redact_keeps_the_rest_of_a_header_dict() -> None:
+    out = redact(f"{{'Salad-Api-Key': '{PROVIDER_KEY}', 'Accept': 'application/json'}}")
+    assert out == "{'Salad-Api-Key': '…REDACTED…', 'Accept': 'application/json'}"
+    out = redact(f"[('Authorization', 'Bearer {PROVIDER_KEY}'), ('Accept', '*/*')]")
+    assert out == "[('Authorization', '…REDACTED…'), ('Accept', '*/*')]"

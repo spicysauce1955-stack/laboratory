@@ -63,6 +63,10 @@ _CLOUD_ENV = (
     # (`KUBECONFIG` is not unset but pointed at nothing: see `_point_kubeconfig_nowhere`.)
     "LAB_OCP_CONTEXT",
     "LAB_OCP_NAMESPACE",
+    # The fleet's RunPod key (multi-provider fleet): with it a provider built without a fake
+    # session would authenticate against the developer's account.
+    "RUNPOD_API_KEY",
+    "RUNPOD_API_KEY_FILE",
 )
 
 
@@ -169,6 +173,10 @@ def pytest_configure(config: pytest.Config) -> None:
 
     _sp._get_do_client = _no_real_client  # type: ignore[assignment]
     _sp._get_vast_client = _no_real_client  # type: ignore[assignment]
+    from lab.fleet.providers import runpod as _runpod
+
+    _UNGUARDED.setdefault("lab.fleet.providers.runpod._new_session", _runpod._new_session)
+    _runpod._new_session = _no_real_client  # type: ignore[assignment]
     from lab.openshift import client as _ocp_client
     from lab.openshift import kube as _kube
 
@@ -267,14 +275,25 @@ def _no_real_cloud_clients(monkeypatch, request: pytest.FixtureRequest):
             "a test tried to build a real Kubernetes client — use tests/fakes/fake_kube.FakeKube"
         )
 
+    def _refuse_runpod(*a, **k):
+        # R10 (multi-provider fleet): the fleet's RunPod adapter talks plain HTTP through a
+        # `requests` session; a provider a test builds without a fake session must not reach
+        # the developer's RunPod account. Tests use tests/fakes/fake_runpod.FakeRunPod.
+        raise AssertionError(
+            "a test tried to build a real RunPod HTTP session — pass a FakeRunPod as the "
+            "session, or monkeypatch lab.fleet.providers.runpod._new_session in this test"
+        )
+
     if request.node.get_closest_marker("live_cloud"):
         # The one narrow opt-out: a `live_cloud` test (skipped unless LAB_TEST_LIVE=1) drives a
-        # real cluster, so it gets the real OpenShift clients back -- and only those. The DO and
-        # Vast refusals above stay on, and an unmarked test never gets here.
+        # real cluster or account, so it gets the real OpenShift clients and the real RunPod
+        # session back -- and only those. The DO and Vast refusals above stay on, and an
+        # unmarked test never gets here.
         for _key, _real in _UNGUARDED.items():
             if "." in _key:
                 monkeypatch.setattr(_key, _real)
         return
+    monkeypatch.setattr("lab.fleet.providers.runpod._new_session", _refuse_runpod)
     monkeypatch.setattr("lab.openshift.kube.real_kube_ops", _refuse_kube)
     monkeypatch.setattr("lab.openshift.kube.api_client", _refuse_kube)
     monkeypatch.setattr("lab.openshift.kube.admin_ops", _refuse_kube)

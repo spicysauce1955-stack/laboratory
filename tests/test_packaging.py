@@ -180,7 +180,8 @@ def test_wheel_ships_the_fleet_worker_and_the_loop_imports_with_only_the_fleet_e
     R2 and the onstart fetches it), so it must be in the wheel; and the laptop side -- the
     backend that spawns the loop and the loop itself (``python -m lab.fleet.loop``) -- must
     import from the installed wheel with the ``fleet`` extra and nothing else: no SkyPilot, no
-    other cloud's extra (final review minor 20)."""
+    other cloud's extra (final review minor 20). RunPod's adapter needs ``requests``, from the
+    extra -- imported only when a session is built, never at import time."""
     import zipfile
 
     dist = tmp_path / "dist"
@@ -194,11 +195,14 @@ def test_wheel_ships_the_fleet_worker_and_the_loop_imports_with_only_the_fleet_e
     py = str(venv / ("Scripts" if sys.platform == "win32" else "bin") / "python")
     _run(["uv", "pip", "install", "--python", py, f"{wheel}[fleet]"], cwd=tmp_path)
     code = (
-        "import importlib.util\n"
+        "import importlib.util, sys\n"
         "assert importlib.util.find_spec('vastai') is not None, 'the fleet extra is missing'\n"
         "assert importlib.util.find_spec('boto3') is not None, 'the fleet extra is missing'\n"
+        "assert importlib.util.find_spec('requests') is not None, 'the fleet extra is missing'\n"
         "assert importlib.util.find_spec('sky') is None, 'only the fleet extra may be installed'\n"
-        "import lab.backends.fleet, lab.fleet.loop\n"
+        "import lab.backends.fleet, lab.fleet.loop, lab.fleet.providers.runpod as rp\n"
+        "assert 'requests' not in sys.modules, 'requests imported at import time'\n"
+        "assert type(rp._new_session()).__name__ == 'Session'\n"
         "from lab.fleet import worker\n"
         "print('ok')\n"
     )

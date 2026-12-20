@@ -1022,9 +1022,11 @@ class FleetLoop:
         if self.state.stopped_reason is None:  # R38: retried on the next poll
             self._handoff_keys = {k for k in delivered if self._awaits_handoff(k)}
         self._write_assignments(now)
+        self._persist(now)
+        # Provider calls after the state is saved (Task 3 review): what the workers were just
+        # told and the saved state are never apart by a slow provider.
         if self.state.stopped_reason is None:
             self._renew_leases(now)
-        self._persist(now)
         if readable and not searched and self.state.stopped_reason is None:
             self._current_offers(now)
 
@@ -1917,7 +1919,7 @@ class FleetLoop:
         out, the backstop for a loop that has gone. Scheduled ticks only -- a hand-off tick
         calls no provider -- and not for a machine being released or a run stopping: those
         keep the lease they have. A renewal that fails is logged, never fatal: the next tick
-        tries again, inside the lease left."""
+        tries again, inside the lease left. Called after the tick's state is persisted."""
         for key, m in sorted(self.state.machines.items()):
             if m.ended_at is not None or m.instance_id is None:
                 continue
@@ -2427,6 +2429,13 @@ def _loop_vast_client() -> Any:
     return client
 
 
+def loop_vast_fleet() -> VastFleet:
+    """The loop's Vast provider -- and ``build_providers``' default for ``"vast"``: the client of
+    :func:`_loop_vast_client` (one attempt per request), every call bounded by
+    :data:`VAST_CALL_BOUND_S`."""
+    return VastFleet(BoundedClient(_loop_vast_client(), VAST_CALL_BOUND_S))
+
+
 def _bounded_r2_store(connect_s: int, read_s: int, attempts: int) -> R2Store | None:
     """The run's R2 store, every call bounded by these limits. ``None`` when R2 is not
     configured."""
@@ -2513,9 +2522,7 @@ def main(argv: list[str] | None = None) -> int:
             raise RuntimeError("R2 is not configured (LAB_R2_ENDPOINT and credentials)")
         poll_r2 = _poll_r2_store()
         names, salad_priority = _spec_providers(home, run_id, r2)
-        providers = build_providers(names, salad_priority=salad_priority, overrides={
-            "vast": lambda: VastFleet(BoundedClient(_loop_vast_client(), VAST_CALL_BOUND_S)),
-        })
+        providers = build_providers(names, salad_priority=salad_priority)
     except Exception as e:  # noqa: BLE001 — nothing rented yet: end the run, say why
         _log(f"fleet loop could not start: {_err(e)}")
         loop = FleetLoop(

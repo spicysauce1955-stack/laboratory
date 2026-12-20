@@ -2057,6 +2057,7 @@ do = [
 ]
 fleet = [
     { name = "boto3" },
+    { name = "requests" },
     { name = "vastai-sdk" },
 ]
 gcp = [
@@ -2099,6 +2100,7 @@ requires-dist = [
     { name = "pydantic", specifier = ">=2" },
     { name = "pydo", marker = "extra == 'do'" },
     { name = "python-dotenv", specifier = ">=1" },
+    { name = "requests", marker = "extra == 'fleet'", specifier = ">=2.32" },
     { name = "rich", specifier = ">=13" },
     { name = "skypilot", extras = ["do"], marker = "extra == 'do'", specifier = ">=0.12" },
     { name = "skypilot", extras = ["gcp"], marker = "extra == 'gcp'", specifier = ">=0.12" },
