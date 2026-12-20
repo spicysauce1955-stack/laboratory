@@ -8,8 +8,9 @@ Three commands:
 ``pair``  **PAID** (2 x ``--budget`` at most). One pair of runs on the same tasks and budget:
 
 1. Refuse if ``--spent-so-far`` (the ledger's total) + B would exceed ``--money-cap``.
-2. Refuse if any rental of an evaluation run survives (``VastFleet.instances_for_run``, read-only,
-   re-checked over a settle window because Vast keeps listing a destroyed instance for a while).
+2. Refuse if any rental of an evaluation run survives (each provider's ``instances_for_run``,
+   read-only, re-checked over a settle window because Vast keeps listing a destroyed instance
+   for a while).
 3. Run the **optimised** arm (``--optimize``), ``lab wait`` for it, snapshot its files, and
    record its spend conservatively (the largest readable figure; the whole B when unknown, and
    at least B when its loop died). If its loop died or never ran, the pair is void: stop here,
@@ -69,7 +70,7 @@ import statistics
 import subprocess
 import sys
 from collections import Counter
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -487,17 +488,29 @@ class SurvivorReport:
         return asdict(self)
 
 
+def _survivor_row(inst: Any) -> dict[str, Any]:
+    """A listed rental as the report shows it: its provider, id and label, then the fields of
+    the provider's own row (``Instance.raw``) the report keeps."""
+    raw = inst.raw if isinstance(inst.raw, Mapping) else {}
+    return {"provider": inst.provider, "id": inst.instance_id, "label": inst.label,
+            **{k: raw[k] for k in _ROW_FIELDS if k in raw and k not in ("id", "label")}}
+
+
 def check_survivors(
-    vast: Any,
+    providers: Any,
     runs: Sequence[tuple[str, str]],
     *,
     sleep: Callable[[float], None],
     settle_delays: Sequence[float] = SETTLE_DELAYS_S,
 ) -> SurvivorReport:
-    """Is any rental of these runs still listed? Read-only — it never destroys anything. A run
-    whose listing cannot be read counts against ``ok`` (fail closed: an unreadable listing proves
-    nothing). Anything found is re-checked after each of ``settle_delays``, because Vast keeps
-    listing a destroyed instance for a while; only what is still there at the end survives."""
+    """Is any rental of these runs still listed, on any provider? ``providers``: a provider set
+    by name (``lab.fleet.providers.ProviderSet``) or one provider. Read-only — it never destroys
+    anything. A run whose listing cannot be read on some provider counts against ``ok`` (fail
+    closed: an unreadable listing proves nothing). Anything found is re-checked after each of
+    ``settle_delays``, because Vast keeps listing a destroyed instance for a while; only what
+    is still there at the end survives."""
+    clients = (dict(providers) if isinstance(providers, Mapping)
+               else {getattr(providers, "name", "vast"): providers})
     todo = list(dict.fromkeys(runs))
     report = SurvivorReport(ok=True, runs=[r for r, _ in todo])
     delays = list(settle_delays)
@@ -506,15 +519,17 @@ def check_survivors(
         errors: dict[str, str] = {}
         for run_id, project in todo:
             report.checks += 1
-            try:
-                rows = vast.instances_for_run(run_id, project)
-            except Exception as e:  # noqa: BLE001 — any listing failure is "cannot tell"
-                errors[run_id] = safe_text(f"{type(e).__name__}: {e}")
-                continue
-            if rows:
-                survivors[run_id] = [
-                    {k: r[k] for k in _ROW_FIELDS if k in r} for r in rows if isinstance(r, dict)
-                ]
+            found: list[dict[str, Any]] = []
+            for name, provider in clients.items():
+                try:
+                    found += [_survivor_row(i) for i in provider.instances_for_run(run_id, project)]
+                except Exception as e:  # noqa: BLE001 — any listing failure is "cannot tell"
+                    where = f"{name}: " if len(clients) > 1 else ""
+                    errors[run_id] = safe_text(f"{where}{type(e).__name__}: {e}")
+                    break
+            else:
+                if found:
+                    survivors[run_id] = found
         report.survivors, report.errors = survivors, errors
         if (not survivors and not errors) or not delays:
             break

@@ -335,6 +335,10 @@ class FleetState(BaseModel):
     # but is not recorded here: the offer stays eligible. Older state files have no such field
     # and load with none.
     refused_offer_ids: list[Id] = Field(default_factory=list)
+    # Providers this run rents nothing more on, with the reason the provider gave
+    # (RentResult.stop_provider: e.g. out of balance, an account cap). Their machines are still
+    # listed, worked and destroyed. Older state files have no such field and load with none.
+    stopped_providers: dict[str, str] = Field(default_factory=dict)
 
     def spent_usd(self, now: AwareDatetime, *, billing_tail_s: float) -> float:
         return sum(m.spent_usd(now, billing_tail_s=billing_tail_s) for m in self.machines.values())

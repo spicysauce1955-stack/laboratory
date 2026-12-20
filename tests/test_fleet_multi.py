@@ -6,16 +6,41 @@ where the provider names one. Rates, dead launches and priors are per (provider,
 RTX 4090 measures nothing about a Salad one. A non-Vast rental is priced with its provider's
 traits (billing tail, boot allowance, dead-launch prior); a Vast one exactly as before.
 
-Nothing here touches a provider, R2 or a clock.
+The core's tests touch no provider, R2 or clock. The loop's and the backend's (Task 3) run in the
+simulated world of ``test_fleet_loop`` -- a fake Vast account, a fake bucket, simulated workers
+-- with a second provider, :class:`FakeProvider`, that sells by type on the same clock.
 """
 
 from __future__ import annotations
 
 import json
+from collections import Counter
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any, Literal
 
 import pytest
+from test_fleet_backend import _account, _destroyed, _fleet_run
+from test_fleet_backend import _spec as _backend_spec
+from test_fleet_loop import (
+    OTHER_RUN,
+    PROJECT,
+    SimWorker,
+    World,
+    _assert_foreign_untouched,
+    _decisions,
+    _setup,
+    _state,
+    _t_of,
+)
+from test_fleet_loop import RUN as LOOP_RUN
+from test_fleet_loop import T0 as LOOP_T0
 
+import lab.backends.fleet as fleet_backend
+import lab.fleet.loop as loop_mod
+import lab.fleet.providers as providers_mod
+from lab.backends.fleet import FleetBackend, destroy_round
+from lab.fleet.coord import FleetStore
 from lab.fleet.decide import (
     Rent,
     _Cand,
@@ -26,7 +51,9 @@ from lab.fleet.decide import (
     decide,
     initial_state,
 )
+from lab.fleet.loop import run_loop
 from lab.fleet.model import (
+    Assignment,
     Attempt,
     FleetMode,
     FleetSpec,
@@ -50,7 +77,18 @@ from lab.fleet.predict import (
     project,
 )
 from lab.fleet.priors import run_rates
-from lab.fleet.providers.base import Id, Offer, ProviderTraits
+from lab.fleet.providers import PROVIDER_NAMES, build_providers
+from lab.fleet.providers.base import (
+    BootPayload,
+    Id,
+    Instance,
+    Offer,
+    ProviderTraits,
+    RentResult,
+)
+from lab.fleet.vast import VastFleet, fleet_label, instance_from_vast, run_label_re
+from lab.models import JobState
+from lab.store import JobStore
 
 T0 = datetime(2026, 12, 20, 12, 0, tzinfo=timezone.utc)
 RUN = "20261220-120000-a1b2c3"
@@ -288,3 +326,370 @@ def test_decision_numbers_carry_int_ids_only():
     assert id_number(64439048) == 64439048.0
     assert id_number("runpod:abc123") is None and id_number(None) is None
     assert id_number(True) is None
+
+
+# ================================================================================================
+# The loop and the backend over a set of providers (Task 3), end to end in the simulated world of
+# ``test_fleet_loop``: Vast is its ``FakeVast`` account, the second provider a ``FakeProvider``
+# that sells by type, on the same clock and bucket.
+
+
+class OneTaskWorker(SimWorker):
+    """A worker whose machine dies once it has delivered its first result: it leaves the
+    provider's listing and publishes nothing more."""
+
+    def _deliver(self, a: Assignment, started: float, now: float) -> None:
+        super()._deliver(a, started, now)
+        self.end("died after one task")
+
+    def _publish(self, phase: str, now: float, run: tuple[str, int] | None = None) -> None:
+        if self.alive:
+            super()._publish(phase, now, run)
+
+
+class FakeProvider:
+    """A provider that sells by type (no host), in memory on the :class:`World`'s clock. Each
+    search lists every card of ``stock`` ``capacity`` times under fresh ids
+    (``<name>:SECURE:<gpu>@<stamp>#<k>``, the stamp the search's wall second); a rent starts a
+    :class:`SimWorker` from the boot script; a machine leaves the listing when it is destroyed
+    or its worker ends itself. ``world=None``: no workers (a listing and destroys only)."""
+
+    def __init__(self, world: World | None, name: str = "runpod", *,
+                 stock: tuple[tuple[str, float, int], ...] = (("RTX 4090", 0.25, 1),),
+                 lease_s: float | None = None) -> None:
+        self.world = world
+        self.name = name
+        self.traits = ProviderTraits(billing_tail_s=60.0, dead_prior=0.15,
+                                     boot_allowance_s=900.0, min_interval_s=0.0,
+                                     self_stop="own_delete", lease_s=lease_s)
+        self.last_search: list[str] = []
+        self.stock = list(stock)
+        self.pods: dict[Id, str] = {}  # instance id -> label, until destroyed
+        self.next_n = 0
+        self.one_task = False
+        self.search_error: Exception | None = None
+        self.list_error: Exception | None = None
+        self.rent_reply: RentResult | None = None
+        self.searches: list[float] = []
+        self.rents: list[tuple[float, Offer]] = []
+        self.destroys: list[Id] = []
+        self.renews: list[tuple[float, Id, datetime]] = []
+
+    def _t(self) -> float:
+        return self.world.t if self.world is not None else 0.0
+
+    def search(self, *, gpu_names: list[str] | None, disk_gb: int, min_cuda: float | None,
+               dead: object, price_bands: int, max_s: float | None) -> list[Offer]:
+        self.searches.append(self._t())
+        if self.search_error is not None:
+            raise self.search_error
+        stamp = int(self.world.true_wall()) if self.world is not None else 0
+        out = [
+            Offer(offer_id=f"{self.name}:SECURE:{gpu}@{stamp}#{k}", machine_id=None,
+                  gpu_name=gpu, num_gpus=1, dph_total=dph, reliability=1.0, cpu_cores=None,
+                  compute_cap=None, cuda_max_good=None, disk_gb=None,
+                  inet_down_cost_per_gb=None, geolocation=None, dlperf=None,
+                  provider=self.name, tier="SECURE", provider_ref=gpu)
+            for gpu, dph, cap in self.stock for k in range(1, cap + 1)
+        ]
+        self.last_search = [f"{len(out)} offers"]
+        return out
+
+    def rent(self, offer: Offer, *, label: str, image: str, disk_gb: int,
+             boot: BootPayload) -> RentResult:
+        self.rents.append((self._t(), offer))
+        if self.rent_reply is not None:
+            return self.rent_reply
+        self.next_n += 1
+        iid = f"{self.name}:{self.next_n}"
+        self.pods[iid] = label
+        if self.world is not None:
+            cls = OneTaskWorker if self.one_task else SimWorker
+            w = cls(self.world, iid, boot.script)  # type: ignore[arg-type]
+            w.gpu = offer.gpu_name
+            self.world.workers[iid] = w  # type: ignore[index]
+        return RentResult(iid, None)
+
+    def _listed(self) -> list[Id]:
+        workers: dict[Any, SimWorker] = self.world.workers if self.world is not None else {}
+        return [i for i in self.pods if i not in workers or workers[i].alive]
+
+    def destroy(self, instance_id: Id) -> Literal["confirmed", "failed", "unknown"]:
+        self.destroys.append(instance_id)
+        self.pods.pop(instance_id, None)
+        if self.world is not None and instance_id in self.world.workers:
+            self.world.workers[instance_id].alive = False  # type: ignore[index]
+        return "confirmed"
+
+    def _instance(self, iid: Id) -> Instance:
+        return Instance(provider=self.name, instance_id=iid, label=self.pods[iid],
+                        billed_dph=0.25, host_id=None, state="RUNNING", bills=True,
+                        raw={"id": iid, "label": self.pods[iid]})
+
+    def instances_for_run(self, run_id: str, project: str) -> list[Instance]:
+        if self.list_error is not None:
+            raise self.list_error
+        pat = run_label_re(run_id, project)
+        return [self._instance(i) for i in self._listed() if pat.fullmatch(self.pods[i])]
+
+    def fleet_instances(self) -> list[Instance]:
+        return [self._instance(i) for i in self._listed()]
+
+    def renew(self, instance_id: Id, until: datetime) -> bool:
+        self.renews.append((self._t(), instance_id, until))
+        return True
+
+
+def _run_multi(world: World, store: JobStore, tmp_path: Path, rp: FakeProvider, *,
+               max_ticks: int | None = 200, **kw: Any) -> None:
+    run_loop(
+        LOOP_RUN, home=store.home, repo=tmp_path / "repo",
+        providers={"vast": VastFleet(world, min_interval_s=0.0, sleep=lambda s: None),
+                   rp.name: rp},
+        store=FleetStore(world.r2, LOOP_RUN), clock=world.clock, sleep=world.sleep,
+        wall=world.loop_wall, max_ticks=max_ticks, **kw,
+    )
+
+
+def _two_providers(tmp_path: Path, world: World, **kw: Any) -> tuple[JobStore, FleetSpec]:
+    fields: dict[str, Any] = {"n_tasks": 6, "machines": 2, "providers": ["vast", "runpod"]}
+    fields.update(kw)
+    return _setup(tmp_path, world, **fields)
+
+
+def test_two_provider_run_succeeds(tmp_path: Path) -> None:
+    """A fixed run over Vast and a by-type provider rents on both (the cheaper RunPod card
+    first, its one copy, then Vast) and ends ``succeeded`` with every machine of the run
+    destroyed on its own provider -- and nothing of anyone else's touched."""
+    world = World()
+    rp = FakeProvider(world)
+    store, spec = _two_providers(tmp_path, world)
+    _run_multi(world, store, tmp_path, rp)
+
+    m = store.read_manifest(LOOP_RUN)
+    assert m.status is JobState.succeeded, m.end_reason
+    assert m.teardown_status == "succeeded", m.teardown_detail
+    st = _state(store)
+    assert {x.provider for x in st.machines.values()} == {"vast", "runpod"}
+    assert rp.rents and world.calls_named("create_instance")
+    assert world.ours() == [] and rp.fleet_instances() == []  # every machine gone
+    _assert_foreign_untouched(world)
+    for x in st.machines.values():  # each destroyed (or ended) on its own provider only
+        assert x.ended_at is not None
+        if x.provider == "runpod":
+            assert isinstance(x.instance_id, str) and x.billing_tail_s == 60.0
+    assert all(isinstance(i, str) for i in rp.destroys)
+    assert all(isinstance(kw["id"], int) for kw in world.calls_named("destroy_instance"))
+    assert m.fleet is not None and 0 < m.fleet.spent_usd <= spec.budget_usd
+
+
+def test_one_provider_search_failing_keeps_the_others(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Review Focus 1: one provider's search failing every tick leaves out only its offers. The
+    run still rents on Vast from the first tick and succeeds; it never reads as "can rent
+    nothing", and the failure is logged redacted."""
+    world = World()
+    rp = FakeProvider(world)
+    rp.search_error = RuntimeError(
+        "503 for url: https://rest.runpod.io/v1/pods?api_key=SECRETSECRET123")
+    store, _ = _two_providers(tmp_path, world)
+    _run_multi(world, store, tmp_path, rp)
+
+    m = store.read_manifest(LOOP_RUN)
+    assert m.status is JobState.succeeded, m.end_reason
+    assert "no matching offers" not in (m.end_reason or "")
+    assert len(rp.searches) >= 1 and not rp.rents
+    rents = [d for d in _decisions(store) if d["kind"] == "rent"]
+    assert rents and min(_t_of(d["at"]) for d in rents) == 0.0  # Vast rented on tick one
+    assert {x.provider for x in _state(store).machines.values()} == {"vast"}
+    err = capsys.readouterr().err
+    assert "runpod" in err and "SECRETSECRET123" not in err
+
+
+def test_stop_provider_stops_only_that_provider(tmp_path: Path) -> None:
+    """A provider that answers a rent with ``stop_provider`` leaves this run's rentable set:
+    a ``skip`` decision names it and why, it is never searched or rented again, its stop is
+    in the saved state (a restart keeps it), and Vast carries the run to its end."""
+    world = World()
+    rp = FakeProvider(world)
+    rp.rent_reply = RentResult(None, "409 Conflict: GPU cap reached", refused=True, status=409,
+                               stop_provider="409 cap")
+    store, _ = _two_providers(tmp_path, world)
+    _run_multi(world, store, tmp_path, rp)
+
+    m = store.read_manifest(LOOP_RUN)
+    assert m.status is JobState.succeeded, m.end_reason
+    assert len(rp.rents) == 1
+    stopped_at = rp.rents[0][0]
+    assert all(t <= stopped_at for t in rp.searches)  # never searched again
+    ds = _decisions(store)
+    skips = [d for d in ds if d["kind"] == "skip" and "runpod" in d["reason"]
+             and "409 cap" in d["reason"]]
+    assert len(skips) == 1
+    refused = [d for d in ds if d["kind"] == "rent" and "refused by RunPod" in d["reason"]]
+    assert len(refused) == 1
+    st = _state(store)
+    assert st.stopped_providers == {"runpod": "409 cap"}
+    assert {x.provider for x in st.machines.values()} == {"vast"}
+    assert len(world.calls_named("create_instance")) >= 2
+
+
+def test_lease_renewed_each_scheduled_tick(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                           ) -> None:
+    """A provider with a lease (``traits.lease_s``) has it renewed to ``now + lease_s`` on
+    every scheduled tick, once per live machine -- and never on a hand-off tick. Vast has no
+    lease and is never renewed."""
+    world = World()
+    rp = FakeProvider(world, lease_s=900.0)
+    store, _ = _two_providers(tmp_path, world)
+    ticks: list[float] = []
+    handoffs: list[float] = []
+    real_tick, real_handoff = loop_mod.FleetLoop._tick, loop_mod.FleetLoop._handoff_tick
+
+    def tick(self: loop_mod.FleetLoop, stop: Any) -> None:
+        ticks.append(world.t)
+        real_tick(self, stop)
+
+    def handoff(self: loop_mod.FleetLoop, *a: Any, **kw: Any) -> None:
+        handoffs.append(world.t)
+        real_handoff(self, *a, **kw)
+
+    monkeypatch.setattr(loop_mod.FleetLoop, "_tick", tick)
+    monkeypatch.setattr(loop_mod.FleetLoop, "_handoff_tick", handoff)
+    _run_multi(world, store, tmp_path, rp)
+
+    assert store.read_manifest(LOOP_RUN).status is JobState.succeeded
+    assert rp.renews and handoffs  # hand-off ticks did run
+    assert {t for t, _, _ in rp.renews} <= set(ticks)
+    assert not {t for t, _, _ in rp.renews} & (set(handoffs) - set(ticks))
+    per_tick = Counter((t, iid) for t, iid, _ in rp.renews)
+    assert max(per_tick.values()) == 1  # once per machine per tick
+    for t, _iid, until in rp.renews:
+        assert until == datetime.fromtimestamp(LOOP_T0 + t + 900.0, timezone.utc)
+    for iid in {i for _, i, _ in rp.renews}:  # every scheduled tick of its working life
+        seen = sorted(t for t, i, _ in rp.renews if i == iid)
+        span = [t for t in ticks if seen[0] <= t <= seen[-1]]
+        assert seen == span, (iid, seen, span)
+
+
+def test_instance_ids_never_collide(tmp_path: Path) -> None:
+    """Vast's int id ``5`` and RunPod's ``"runpod:5"`` are two machines: each is observed,
+    worked and destroyed on its own provider, and neither is taken for the other (no
+    destroy-on-sight, no adoption across providers)."""
+    world = World()
+    world.next_id = 4  # Vast's first rental is instance 5
+    rp = FakeProvider(world)
+    rp.next_n = 4  # RunPod's is "runpod:5"
+    store, _ = _two_providers(tmp_path, world)
+    _run_multi(world, store, tmp_path, rp)
+
+    assert store.read_manifest(LOOP_RUN).status is JobState.succeeded
+    st = _state(store)
+    ids = {x.instance_id: x.provider for x in st.machines.values()}
+    assert ids[5] == "vast" and ids["runpod:5"] == "runpod"
+    assert all(x.cycles_verified > 0 for x in st.machines.values()
+               if x.instance_id in (5, "runpod:5"))
+    assert 5 in {kw["id"] for kw in world.calls_named("destroy_instance")} or not any(
+        i["id"] == 5 for i in world.instances)
+    assert "runpod:5" not in {kw["id"] for kw in world.calls_named("destroy_instance")}
+    assert 5 not in rp.destroys
+    assert not [d for d in _decisions(store) if "destroyed on sight" in d["reason"]]
+
+
+def test_type_level_offers_rent_more_than_capacity_over_a_run(tmp_path: Path) -> None:
+    """Review Focus 6: a provider listing one card with ``capacity=1``, whose machines die after
+    one task each, is rented again and again over a 6-task run: each search mints fresh offer
+    ids, so renting ``#1`` never blocks the card for the rest of the run."""
+    world = World(offers=[])  # nothing on Vast
+    rp = FakeProvider(world)
+    rp.one_task = True
+    store, _ = _two_providers(tmp_path, world, machines=1)
+    _run_multi(world, store, tmp_path, rp, max_ticks=400)
+
+    m = store.read_manifest(LOOP_RUN)
+    assert m.status is JobState.succeeded, m.end_reason
+    assert len(rp.rents) > 1
+    offer_ids = [o.offer_id for _, o in rp.rents]
+    assert len(set(offer_ids)) == len(offer_ids)  # never the same offer twice
+    assert all(str(o).endswith("#1") for o in offer_ids)  # always the one card's one copy
+
+
+def test_cancel_with_dead_loop_destroys_on_every_provider(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``lab cancel`` on a run whose loop is dead destroys the run's machines on every provider
+    of its spec -- and only the run's -- and records one combined verdict. One provider's
+    listing failing makes that verdict ``unknown`` (R24, per run), while what the others list
+    is still destroyed."""
+    home = tmp_path / "runs"
+    store = _fleet_run(home, alive=False, write_spec=False)
+    spec = _backend_spec().model_copy(update={"providers": ["vast", "runpod"]})
+    (store.job_dir(LOOP_RUN) / "fleet_spec.json").write_text(spec.model_dump_json())
+    vast = _account()  # ours 9001, 9002; another project's 7001; a sibling run's 7002
+    monkeypatch.setattr(fleet_backend, "_vast_fleet",
+                        lambda **kw: VastFleet(vast, min_interval_s=0.0, sleep=lambda s: None))
+    rp = FakeProvider(None)
+    rp.pods = {"runpod:a": fleet_label(LOOP_RUN, 3, project=PROJECT),
+               "runpod:b": fleet_label(LOOP_RUN, 4, project=PROJECT),
+               "runpod:x": fleet_label(OTHER_RUN, 1, project=PROJECT)}
+    built: list[dict[str, Any]] = []
+
+    def runpod(**kw: Any) -> FakeProvider:
+        built.append(kw)
+        return rp
+
+    monkeypatch.setitem(providers_mod._FACTORIES, "runpod", runpod)
+    backend = FleetBackend(home=home, repo=home.parent, sleep=lambda s: None)
+    assert backend.cancel(LOOP_RUN) is JobState.cancelled
+
+    m = store.read_manifest(LOOP_RUN)
+    assert m.teardown_status == "succeeded", m.teardown_detail
+    assert sorted(_destroyed(vast)) == [9001, 9002]
+    assert sorted(rp.destroys) == ["runpod:a", "runpod:b"]
+    assert sorted(rp.pods) == ["runpod:x"] and [i["id"] for i in vast.instances] == [7001, 7002]
+    detail = m.teardown_detail or {}
+    assert set(detail["outcomes"]) == {"9001", "9002", "runpod:a", "runpod:b"}
+    assert detail["remaining"] == []
+    assert built == [{"salad_priority": "batch"}]
+
+    # one provider unreadable: the round is `unknown`, and the other's rentals still go
+    fake = _account()
+    broken = FakeProvider(None)
+    broken.list_error = RuntimeError("runpod 502 Bad Gateway")
+    verdict, detail = destroy_round(
+        {"vast": VastFleet(fake, min_interval_s=0.0, sleep=lambda s: None), "runpod": broken},
+        LOOP_RUN, PROJECT)
+    assert verdict == "unknown" and detail["remaining"] is None
+    assert sorted(_destroyed(fake)) == [9001, 9002]
+    assert "runpod" in " ".join(detail["errors"])
+
+
+def test_providers_are_built_by_name_and_vast_is_one() -> None:
+    """``build_providers`` knows Vast (RunPod and Salad are not available yet), and Vast is a
+    provider like any other: its name, its traits (the run's own defaults), and its listed
+    rentals as :class:`Instance`. A state with no stopped provider loads as it always did."""
+    got = build_providers(["vast"], salad_priority="batch")
+    assert list(got) == ["vast"] and isinstance(got["vast"], VastFleet)
+    for name in ("runpod", "salad"):
+        assert name in PROVIDER_NAMES
+        with pytest.raises(ValueError, match="not available yet"):
+            build_providers(["vast", name], salad_priority="batch")
+    with pytest.raises(ValueError, match="aws"):
+        build_providers(["aws"], salad_priority="batch")
+    v = VastFleet()
+    sp = _spec()
+    assert v.name == "vast" and v.traits == ProviderTraits(
+        billing_tail_s=float(sp.billing_tail_s), dead_prior=DEAD_PRIOR,
+        boot_allowance_s=float(sp.boot_allowance_s), min_interval_s=2.0,
+        self_stop="own_delete", lease_s=None)
+    inst = instance_from_vast({"id": 9001, "label": "lab-x-m01", "machine_id": 77,
+                               "dph_total": 0.31, "actual_status": "running"})
+    assert (inst.provider, inst.instance_id, inst.label, inst.billed_dph, inst.host_id,
+            inst.state, inst.bills) == ("vast", 9001, "lab-x-m01", 0.31, 77, "running", True)
+    assert instance_from_vast({"id": "9002", "label": "l", "dph_total": "n/a"}).billed_dph is None
+    assert FleetState(spec_digest="d").stopped_providers == {}
+    assert FleetState.model_validate_json('{"spec_digest": "d"}').stopped_providers == {}
+    with pytest.raises(TypeError):
+        run_loop(LOOP_RUN, home=Path("."), repo=Path("."), store=None,  # type: ignore[arg-type]
+                 clock=lambda: 0.0, sleep=lambda s: None)

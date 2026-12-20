@@ -1,4 +1,5 @@
-"""Direct Vast.ai offer source for the fleet: search, rent, destroy and list *our* rentals.
+"""The fleet's Vast provider (:class:`~lab.fleet.providers.base.Provider`), direct to Vast.ai:
+search, rent, destroy and list *our* rentals.
 
 The SDK client is built lazily (``lab.backends.skypilot._get_vast_client``) so importing this
 module never needs ``vastai-sdk``. Three rules shape it:
@@ -15,8 +16,9 @@ Two more, for the loop's money rules:
 
 * **A listing is whole or it is an error** (:class:`VastListingError`). A page cap reached, a
   page token seen twice (the API ignores a page parameter it does not know and serves page one
-  again) or a page that is not a list of rows raises: a partial listing would read as "these
-  rentals are gone", which is how live machines get forgotten.
+  again), a page that is not a list of rows, or a rental of ours with no readable id raises: a
+  partial listing would read as "these rentals are gone", which is how live machines get
+  forgotten.
 * **A rent is a refusal only when Vast said so** (:attr:`RentResult.refused`). An exception
   without a 4xx answer, a timeout, an unreadable reply or "created but no id" may have created a
   rental that bills; the loop keeps such a slice committed until its label sweep finds it.
@@ -29,11 +31,21 @@ import math
 import re
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
+from datetime import datetime
 from typing import Any, Literal
 
-from lab.backends.skypilot import cluster_name_for
-from lab.fleet.providers.base import ListingError, RentResult
+from lab.backends.skypilot import cluster_name_for, parse_cluster_name
+from lab.fleet.model import FleetSpec
+from lab.fleet.predict import DEAD_PRIOR
+from lab.fleet.providers.base import (
+    BootPayload,
+    Id,
+    Instance,
+    ListingError,
+    ProviderTraits,
+    RentResult,
+)
 from lab.fleet.providers.base import Offer as Offer  # re-exported: it lived here first
 from lab.placement import DeadHostMemo, machine_key
 from lab.redact import redact
@@ -46,6 +58,20 @@ _PAGE_LIMIT = 25
 #: billed by Vast on top of ``dph_total`` and is **not** in a fleet's ``spent_usd``, so offers
 #: that could make it matter are not rented.
 MAX_INET_COST_PER_GB = 0.02
+
+
+#: Vast's traits: the run's own defaults (``FleetSpec.billing_tail_s``/``boot_allowance_s``),
+#: the measured dead-launch prior and the politeness spacing. The decision core prices a Vast
+#: rental with the run's spec and :data:`~lab.fleet.predict.DEAD_PRIOR`, never with these: they
+#: are what the other providers' traits are measured against.
+VAST_TRAITS = ProviderTraits(
+    billing_tail_s=float(FleetSpec.model_fields["billing_tail_s"].default),
+    dead_prior=DEAD_PRIOR,
+    boot_allowance_s=float(FleetSpec.model_fields["boot_allowance_s"].default),
+    min_interval_s=2.0,
+    self_stop="own_delete",  # the worker deletes its rental through Vast's per-instance API
+    lease_s=None,
+)
 
 
 class VastListingError(ListingError):
@@ -113,6 +139,43 @@ def offer_from_vast(d: Any) -> Offer | None:
     )
 
 
+def instance_from_vast(row: Mapping[str, Any]) -> Instance:
+    """One listed rental (a row projected onto :data:`INSTANCE_FIELDS`) as an
+    :class:`Instance`: its int id, its label, its billed price (:meth:`VastFleet.billed_dph`)
+    and its host (``machine_id``, ``None`` when unreadable). A row without a readable id or
+    label raises :class:`ValueError`: such a rental cannot be named."""
+    raw = row.get("id")
+    if isinstance(raw, bool):
+        raise ValueError("a listed rental has no readable id")
+    try:
+        iid = int(raw)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        raise ValueError("a listed rental has no readable id") from None
+    label = row.get("label")
+    if not isinstance(label, str):
+        raise ValueError(f"listed rental {iid} has no readable label")
+    host: int | None
+    try:
+        mid = row.get("machine_id")
+        host = int(mid) if mid is not None and not isinstance(mid, bool) else None
+    except (TypeError, ValueError):
+        host = None
+    state = row.get("actual_status")
+    return Instance(
+        provider="vast", instance_id=iid, label=label, billed_dph=VastFleet.billed_dph(row),
+        host_id=host, state=state if isinstance(state, str) else "", bills=True,
+        raw=dict(row),
+    )
+
+
+def is_fleet_label(label: str) -> bool:
+    """Has ``label`` the shape every fleet rental's label has -- ``<cluster name>-mNN`` of
+    some run of some project (:func:`fleet_label`)? Shape only: it proves no ownership."""
+    head, sep, index = label.rpartition("-m")
+    return (bool(sep) and re.fullmatch(r"[0-9]{2,}", index) is not None
+            and head == head.strip().lower() and parse_cluster_name(head) is not None)
+
+
 def fleet_label(run_id: str, index: int, *, project: str | None = None) -> str:
     """``<cluster name>-mNN`` — the label every rental of a run carries."""
     return f"{cluster_name_for(run_id, project=project)}-m{index:02d}"
@@ -166,6 +229,12 @@ class CallSpacing:
 
 
 class VastFleet:
+    """The Vast provider (:class:`~lab.fleet.providers.base.Provider`): today's direct Vast
+    client behind the provider-neutral interface, unchanged in what it sends."""
+
+    name = "vast"
+    traits = VAST_TRAITS
+
     def __init__(
         self,
         client: Any | None = None,
@@ -341,15 +410,10 @@ class VastFleet:
 
     # -- rent / destroy -----------------------------------------------------------------------
     def rent(
-        self,
-        offer: Offer,
-        *,
-        label: str,
-        image: str,
-        disk_gb: int,
-        onstart: str,
-        env: dict[str, str],
+        self, offer: Offer, *, label: str, image: str, disk_gb: int, boot: BootPayload
     ) -> RentResult:
+        """Create a rental of ``offer`` running ``boot.script`` as its onstart. Its ``env`` is
+        always empty: it is visible to the whole account, so nothing secret may go there."""
         try:
             resp = self._call(
                 "create_instance",
@@ -357,8 +421,8 @@ class VastFleet:
                 image=image,
                 disk=disk_gb,
                 label=label,
-                onstart_cmd=onstart,
-                env=env,
+                onstart_cmd=boot.script,
+                env={},
                 runtype="ssh",
                 cancel_unavail=True,
             )
@@ -380,9 +444,12 @@ class VastFleet:
         except (KeyError, TypeError, ValueError):
             return RentResult(None, "create_instance succeeded but returned no instance id")
 
-    def destroy(self, instance_id: int) -> Literal["confirmed", "failed", "unknown"]:
+    def destroy(self, instance_id: Id) -> Literal["confirmed", "failed", "unknown"]:
         """Destroy-call verdict. ``confirmed`` means the call said so (or the instance was already
-        gone); the caller still re-checks the listing before trusting it."""
+        gone); the caller still re-checks the listing before trusting it. An id that is not
+        Vast's (not an int) is never sent: ``unknown``."""
+        if not isinstance(instance_id, int) or isinstance(instance_id, bool):
+            return "unknown"
         try:
             resp = self._call("destroy_instance", id=instance_id)
         except Exception as e:  # noqa: BLE001
@@ -452,18 +519,37 @@ class VastFleet:
             raise VastListingError("a listed instance is not a readable row")
         return rows
 
-    def instances_for_run(self, run_id: str, project: str) -> list[dict[str, Any]]:
-        """This run's rentals (the anchored label match), projected onto
-        :data:`INSTANCE_FIELDS`. Raises when the account cannot be listed whole."""
-        pat = run_label_re(run_id, project)
-        out: list[dict[str, Any]] = []
+    def _matching(self, keep: Callable[[str], bool]) -> list[Instance]:
+        """Every rental whose label ``keep`` accepts, projected onto :data:`INSTANCE_FIELDS`
+        (``raw``). Raises :class:`VastListingError` when the account cannot be listed whole --
+        or a kept rental cannot be named (no readable id)."""
+        out: list[Instance] = []
         for r in self._all_instances():
             label = r.get("label")
-            if isinstance(label, str) and pat.fullmatch(label):
-                out.append({k: r[k] for k in INSTANCE_FIELDS if k in r})
+            if isinstance(label, str) and keep(label):
+                try:
+                    out.append(instance_from_vast({k: r[k] for k in INSTANCE_FIELDS if k in r}))
+                except ValueError as e:
+                    raise VastListingError(str(e)) from None
         return out
 
+    def instances_for_run(self, run_id: str, project: str) -> list[Instance]:
+        """This run's rentals (the anchored label match). Raises when the account cannot be
+        listed whole."""
+        pat = run_label_re(run_id, project)
+        return self._matching(lambda label: pat.fullmatch(label) is not None)
+
+    def fleet_instances(self) -> list[Instance]:
+        """Every rental whose label has a fleet label's shape, of any run of any project (for
+        the watcher and ``reconcile``, which prove ownership themselves). Raises when the
+        account cannot be listed whole."""
+        return self._matching(is_fleet_label)
+
+    def renew(self, instance_id: Id, until: datetime) -> bool:
+        """Vast has no lease (``traits.lease_s`` is ``None``): nothing to renew."""
+        return True
+
     @staticmethod
-    def billed_dph(instance: dict[str, Any]) -> float | None:
+    def billed_dph(instance: Mapping[str, Any]) -> float | None:
         v = _num(instance.get("dph_total"))
         return v if v is not None and v >= 0 else None
