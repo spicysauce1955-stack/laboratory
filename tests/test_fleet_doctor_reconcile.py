@@ -338,6 +338,15 @@ def test_watcher_missing_or_not_covering(monkeypatch: pytest.MonkeyPatch) -> Non
     finding = D.check_fleet_watcher(ResourceRequest(), {"providers": ("runpod", "salad")})
     assert finding.status == "warn" and "RunPod" in finding.detail
 
+    # Final review, Important 2: holding the keys is not covering. A watcher whose last pass
+    # could not list a provider (``configured`` but not ``providers``) is said so, and covers
+    # neither Salad (fail) nor RunPod (warn).
+    _bucket(monkeypatch, _heartbeat(20, providers=["vast"],
+                                    configured=["vast", "runpod", "salad"]))
+    finding = D.check_fleet_watcher(ResourceRequest(), {"providers": ("runpod", "salad")})
+    assert finding.status == "fail"
+    assert "could not list Salad" in finding.detail and "could not list RunPod" in finding.detail
+
 
 def test_watcher_unreadable_is_skip(monkeypatch: pytest.MonkeyPatch) -> None:
     _salad_env(monkeypatch)
