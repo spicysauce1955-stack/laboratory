@@ -678,15 +678,14 @@ def test_cancel_with_dead_loop_destroys_on_every_provider(
 
 
 def test_providers_are_built_by_name_and_vast_is_one(monkeypatch: pytest.MonkeyPatch) -> None:
-    """``build_providers`` knows Vast and RunPod (Salad is not available yet), and Vast is a
-    provider like any other: its name, its traits (the run's own defaults), and its listed
-    rentals as :class:`Instance`. A state with no stopped provider loads as it always did."""
+    """``build_providers`` knows Vast, RunPod and Salad (Salad's own build:
+    ``test_fleet_salad``), and Vast is a provider like any other: its name, its traits (the
+    run's own defaults), and its listed rentals as :class:`Instance`. A state with no stopped
+    provider loads as it always did."""
     monkeypatch.setattr("lab.backends.skypilot._get_vast_client", lambda: _SDK())
     got = build_providers(["vast"], salad_priority="batch")
     assert list(got) == ["vast"] and isinstance(got["vast"], VastFleet)
     assert "runpod" in PROVIDER_NAMES and "salad" in PROVIDER_NAMES
-    with pytest.raises(ValueError, match="not available yet"):
-        build_providers(["vast", "salad"], salad_priority="batch")
     with pytest.raises(ValueError, match="aws"):
         build_providers(["aws"], salad_priority="batch")
     v = VastFleet()

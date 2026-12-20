@@ -46,10 +46,23 @@ def _runpod(*, salad_priority: str) -> Provider:
         BoundedClient(runpod._new_session(), runpod.CALL_BOUND_S, what="RunPod"))
 
 
+def _salad(*, salad_priority: str) -> Provider:
+    """Salad for the loop: a ``requests`` session with every call bounded
+    (:data:`~lab.fleet.providers.salad.CALL_BOUND_S`), at the run's ``salad_priority``, the key
+    from ``SALAD_API_KEY`` or ``SALAD_API_KEY_FILE`` and the org and project from
+    ``SALAD_ORG``/``SALAD_PROJECT`` (any missing: raises now)."""
+    from lab.backends.fleet import BoundedClient
+    from lab.fleet.providers import salad
+
+    return salad.SaladProvider(
+        BoundedClient(salad._new_session(), salad.CALL_BOUND_S, what="Salad"),
+        priority=salad_priority)
+
+
 #: The provider each name builds by default, given ``salad_priority`` (the loop's clients; the
-#: backend's read-path destroy rounds build their own, under the round's deadline). Salad
-#: registers here when it lands.
-_FACTORIES: dict[str, Callable[..., Provider]] = {"vast": _vast, "runpod": _runpod}
+#: backend's read-path destroy rounds build their own, under the round's deadline).
+_FACTORIES: dict[str, Callable[..., Provider]] = {
+    "vast": _vast, "runpod": _runpod, "salad": _salad}
 
 
 def build_providers(
