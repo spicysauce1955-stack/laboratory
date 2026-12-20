@@ -244,7 +244,9 @@ def watcher_covers(
     covers it: its heartbeat (``fleet/_watcher/heartbeat.json``) is younger than
     :data:`WATCHER_FRESH_S` (and not dated further than that ahead of ``now`` -- a clock that
     far off cannot vouch for anything), names this run's ``bucket``, lists ``"salad"`` among the
-    providers it actually watches, and watches this ``salad_org``/``salad_project``. Nothing on
+    providers it actually watches -- its ``providers``: those its last pass listed whole, not
+    merely those it holds keys for (``configured``) -- and watches this
+    ``salad_org``/``salad_project``. Nothing on
     a Salad box can end its own billing, so a Salad machine is rented only while something
     other than this loop would end it. A naive time (``at`` or ``now``) is read as UTC."""
     if not isinstance(hb, Mapping):
@@ -265,6 +267,10 @@ def watcher_covers(
                 f"run's {bucket!r}")
     providers = hb.get("providers")
     if not isinstance(providers, list) or "salad" not in providers:
+        configured = hb.get("configured")
+        if isinstance(configured, list) and "salad" in configured:
+            return ("the fleet watcher could not list Salad on its last pass, so it could not "
+                    "end a Salad machine now")
         return "the fleet watcher does not watch Salad"
     org, project = hb.get("salad_org"), hb.get("salad_project")
     if org != salad_org or project != salad_project:

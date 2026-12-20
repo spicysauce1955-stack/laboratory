@@ -41,8 +41,12 @@ always-on droplet (``deploy/fleet-watcher``) -- is the backstop. One pass (:func
    and carries on; anything else is left to its own teardown and checks.
 5. **Writes its heartbeat**, ``fleet/_watcher/heartbeat.json``: when the pass ended, the lab
    version, the watcher's id (:func:`watcher_id`) and what it covers -- the bucket, the
-   providers it holds keys for (:func:`build_watch_providers`, ruling R7) and the Salad org and
-   project. The Salad gate and ``lab doctor`` read it; the deploy waits for it.
+   providers it could act on *this pass* (``providers``: those it holds keys for,
+   :func:`build_watch_providers`, ruling R7, **and listed whole this pass** -- a provider it
+   could not list, it could not end anything on; ``configured`` names every one it holds keys
+   for, for diagnostics) and the Salad org and project. The Salad gate and ``lab doctor`` read
+   it; the deploy waits for it. A transient listing failure so costs a run at most a minute of
+   Salad offers, never a Salad machine rented under a watcher that cannot end it.
 
 **A pass is bounded** (the unit's ``TimeoutStartSec=50``): once :data:`WATCH_DEADLINE_S` has
 passed since it began it starts no listing, read or destroy, and only writes what it did and its
@@ -458,7 +462,13 @@ def watch_once(
             log_errors[run_id] = _err(e)
             _say(f"run {run_id}: its watcher log could not be written ({_err(e)})")
 
-    heartbeat = {**coverage, "at": _iso(now()), "lab_version": __version__}
+    # What the heartbeat vouches for: only providers this pass listed whole. A provider whose
+    # listing failed (or was never reached) is one the watcher could end nothing on, and the
+    # Salad gate trusts this list (final review, Important 2).
+    configured = [str(n) for n in coverage.get("providers") or []]
+    covered = [n for n in configured if n in listed]
+    heartbeat = {**coverage, "providers": covered, "configured": configured,
+                 "at": _iso(now()), "lab_version": __version__}
     heartbeat_error: str | None = None
     try:
         r2.put_text(WATCHER_HEARTBEAT_KEY, json.dumps(heartbeat))
@@ -471,6 +481,7 @@ def watch_once(
         "lab_version": __version__,
         "bucket": coverage.get("bucket"),
         "providers": list(providers),
+        "covered": covered,
         "listed": listed,
         "unreadable_providers": unreadable_providers,
         "runs": {r: _view_json(v, decided, silent_after_s) for r, v in runs.items()},
@@ -583,8 +594,10 @@ def build_watch_providers(
 
 
 def coverage_for(bucket: str, providers: Mapping[str, Provider]) -> dict[str, Any]:
-    """What the heartbeat says this watcher covers: its id, the bucket, the providers it watches
-    and -- when it watches Salad -- the Salad org and project (the Salad gate checks them)."""
+    """What this watcher is configured to cover: its id, the bucket, the providers it holds keys
+    for and -- when it watches Salad -- the Salad org and project (the Salad gate checks them).
+    :func:`watch_once` narrows ``providers`` in the heartbeat to those its pass listed whole,
+    and keeps this list as ``configured``."""
     salad = "salad" in providers
     return {
         "watcher_id": watcher_id(),

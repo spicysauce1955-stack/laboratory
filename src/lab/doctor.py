@@ -1074,6 +1074,9 @@ def _runpod_coverage(hb: dict[str, Any] | None, *, now: datetime, bucket: str) -
                 f"{bucket!r}")
     providers = hb.get("providers")
     if not isinstance(providers, list) or "runpod" not in providers:
+        configured = hb.get("configured")
+        if isinstance(configured, list) and "runpod" in configured:
+            return "the fleet watcher could not list RunPod on its last pass"
         return "the fleet watcher does not watch RunPod"
     return None
 

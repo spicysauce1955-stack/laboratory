@@ -164,8 +164,9 @@ class Listed:
 
 
 def _watch(bucket: Bucket, providers: dict[str, Any], *, at: datetime = NOW,
-           **kw: Any) -> dict[str, Any]:
-    return watch_once(bucket.r2, providers, now=lambda: at, coverage=dict(COVERAGE), **kw)
+           coverage: dict[str, Any] | None = None, **kw: Any) -> dict[str, Any]:
+    return watch_once(bucket.r2, providers, now=lambda: at,
+                      coverage=dict(coverage if coverage is not None else COVERAGE), **kw)
 
 
 # ---------------------------------------------------------------------------------- the plan
@@ -456,10 +457,15 @@ def test_unreadable_r2_or_provider_does_nothing_this_minute() -> None:
     vast = Listed("vast", [_inst("vast", 101, _label(RUN_A, 1))],
                   list_error=ListingError("page 2 did not answer"))
     rp = Listed("runpod", [_inst("runpod", "runpod:b1", _label(RUN_B, 1))])
-    out = _watch(b, {"vast": vast, "runpod": rp})
+    out = _watch(b, {"vast": vast, "runpod": rp},
+                 coverage={**COVERAGE, "providers": ["vast", "runpod"]})
     assert vast.destroys == [] and rp.destroys == ["runpod:b1"]
     assert "page 2 did not answer" in out["unreadable_providers"]["vast"]
-    assert b.heartbeat()["providers"] == COVERAGE["providers"]
+    # the heartbeat vouches only for what this pass listed whole: Vast, which it could not
+    # list, is configured but not covered
+    hb = b.heartbeat()
+    assert hb["providers"] == ["runpod"] and hb["configured"] == ["vast", "runpod"]
+    assert out["covered"] == ["runpod"]
 
     # a listing that names another provider's instance, or one with no usable id, is not whole
     for bad in (_inst("runpod", 101, _label(RUN_A, 1)), _inst("vast", True, _label(RUN_A, 1))):
@@ -504,6 +510,40 @@ def test_unreadable_r2_or_provider_does_nothing_this_minute() -> None:
     out = _watch(b, {"vast": p})
     assert p.destroys == [] and RUN_A in out["unreadable_runs"]
     assert b.heartbeat()["at"]
+
+
+def test_a_salad_listing_failure_leaves_salad_uncovered() -> None:
+    """Final review, Important 2: the watcher's heartbeat names only the providers its pass
+    listed whole. A Salad listing that fails drops ``"salad"`` from ``providers`` (it stays in
+    ``configured``), so the loop's Salad gate (``watcher_covers``) reads the run as not
+    covered and names why -- no Salad machine is rented under a watcher that could not end it.
+    The next pass that lists Salad whole covers it again."""
+    from fakes.fake_salad import ORG as SALAD_ORG
+    from fakes.fake_salad import PROJECT as SALAD_PROJECT
+
+    from lab.fleet.providers.salad import watcher_covers
+
+    cov = {**COVERAGE, "providers": ["vast", "runpod", "salad"], "salad_org": SALAD_ORG,
+           "salad_project": SALAD_PROJECT}
+    b = Bucket()
+    salad = Listed("salad", [], list_error=ListingError("Salad answered 503"))
+    out = _watch(b, {"vast": Listed("vast", []), "runpod": Listed("runpod", []),
+                     "salad": salad}, coverage=cov)
+    assert "Salad answered 503" in out["unreadable_providers"]["salad"]
+    hb = b.heartbeat()
+    assert hb["providers"] == ["vast", "runpod"]
+    assert hb["configured"] == ["vast", "runpod", "salad"]
+    why = watcher_covers(hb, now=NOW, bucket="bkt", salad_org=SALAD_ORG,
+                         salad_project=SALAD_PROJECT)
+    assert why is not None and "could not list Salad" in why
+
+    salad.list_error = None
+    _watch(b, {"vast": Listed("vast", []), "runpod": Listed("runpod", []), "salad": salad},
+           coverage=cov)
+    hb = b.heartbeat()
+    assert hb["providers"] == ["vast", "runpod", "salad"]
+    assert watcher_covers(hb, now=NOW, bucket="bkt", salad_org=SALAD_ORG,
+                          salad_project=SALAD_PROJECT) is None
 
 
 def test_destroy_outcomes_are_three_state_and_logged() -> None:
@@ -563,14 +603,18 @@ def test_watcher_heartbeat_fields(monkeypatch: pytest.MonkeyPatch) -> None:
     else the host name) -- and what it covers: the bucket, the providers it holds keys for and the
     Salad org and project."""
     b = Bucket()
-    out = _watch(b, {})
+    out = _watch(b, {"vast": Listed("vast", [])})
     hb = b.heartbeat()
     at = datetime.fromisoformat(hb["at"].replace("Z", "+00:00"))
     assert at == NOW and at.utcoffset() == timedelta(0)
     assert hb["lab_version"] == lab.__version__
     for k, v in COVERAGE.items():
         assert hb[k] == v
+    assert hb["configured"] == COVERAGE["providers"]
     assert out["heartbeat_written"] is True
+    # a provider in the coverage that this pass did not list (no client for it) is not covered
+    _watch(b, {})
+    assert b.heartbeat()["providers"] == [] and b.heartbeat()["configured"] == ["vast"]
 
     monkeypatch.setenv("LAB_FLEET_WATCHER_ID", "lab-fleet-watcher-20261220-120000")
     assert watch.watcher_id() == "lab-fleet-watcher-20261220-120000"

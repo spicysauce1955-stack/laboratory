@@ -116,6 +116,12 @@ minutes, and only machines whose label proves they belong to a fleet run with a 
 **this bucket**. What it did goes to `fleet/<run>/watcher_log.jsonl`, which the restarted loop
 folds into its own state. `lab doctor` (`fleet_watcher`) reports the heartbeat.
 
+The heartbeat's `providers` names only the providers the watcher's **last pass listed whole**
+(`configured` names every one it holds keys for): a provider it could not list is one it could
+end nothing on, so it does not vouch for it. A Salad listing that fails for a minute therefore
+leaves Salad's offers out of every run for that minute, and no Salad machine is rented under a
+watcher that could not end it.
+
 **Laptop-on caveat.** Keep the laptop awake anyway: a sleeping laptop stops the *work*; the
 workers (Vast, RunPod) end themselves and the watcher ends anything left after 15 minutes.
 
