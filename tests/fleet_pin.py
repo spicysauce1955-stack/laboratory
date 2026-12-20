@@ -24,11 +24,16 @@ OPTIMIZE_PIN_PATH = Path(__file__).resolve().parent / "data" / "fleet_optimize_m
 
 #: Action fields added after the pin was taken, with the default that keeps an action's form.
 NEW_FIELDS: dict[str, dict[str, Any]] = {"Assign": {"backup": False, "numbers": {}}}
+#: ``Offer`` fields added with the multi-provider work, at the defaults a Vast offer has.
+OFFER_DEFAULTS: dict[str, Any] = {"provider": "vast", "capacity": 1, "tier": None,
+                                  "provider_ref": None}
 
 
 def _value(v: Any) -> Any:
     if dataclasses.is_dataclass(v) and not isinstance(v, type):
-        return {f.name: _value(getattr(v, f.name)) for f in dataclasses.fields(v)}
+        skip = OFFER_DEFAULTS if type(v).__name__ == "Offer" else {}
+        return {f.name: _value(getattr(v, f.name)) for f in dataclasses.fields(v)
+                if not (f.name in skip and getattr(v, f.name) == skip[f.name])}
     if isinstance(v, dict):
         return {str(k): _value(v[k]) for k in sorted(v)}
     if isinstance(v, (list, tuple)):

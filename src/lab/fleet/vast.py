@@ -30,10 +30,11 @@ import re
 import threading
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
 from typing import Any, Literal
 
 from lab.backends.skypilot import cluster_name_for
+from lab.fleet.providers.base import ListingError, RentResult
+from lab.fleet.providers.base import Offer as Offer  # re-exported: it lived here first
 from lab.placement import DeadHostMemo, machine_key
 from lab.redact import redact
 
@@ -47,7 +48,7 @@ _PAGE_LIMIT = 25
 MAX_INET_COST_PER_GB = 0.02
 
 
-class VastListingError(RuntimeError):
+class VastListingError(ListingError):
     """The account's rentals could not be read whole. Never a partial list."""
 
 # Fields of an instance row we keep. Never ``onstart``/``extra_env``/``jupyter_token``.
@@ -77,84 +78,39 @@ def _num(v: Any) -> float | None:
     return f if f == f and f not in (float("inf"), float("-inf")) else None
 
 
-@dataclass(frozen=True)
-class Offer:
-    offer_id: int
-    machine_id: int
-    gpu_name: str
-    num_gpus: int
-    dph_total: float
-    reliability: float
-    cpu_cores: float | None
-    compute_cap: int | None
-    cuda_max_good: float | None
-    disk_gb: float | None
-    inet_down_cost_per_gb: float | None
-    geolocation: str | None
-    dlperf: float | None
-    inet_up_cost_per_gb: float | None = None
-
-    @classmethod
-    def from_vast(cls, d: Any) -> Offer | None:
-        """Parse one ``search_offers`` row; anything malformed is ``None``, never an exception."""
-        if not isinstance(d, dict):
-            return None
-        try:
-            offer_id = int(d["id"])
-            machine_id = int(d["machine_id"])
-            gpu_name = d["gpu_name"]
-            num_gpus = int(d.get("num_gpus", 1))
-        except (KeyError, TypeError, ValueError):
-            return None
-        dph = _num(d.get("dph_total"))
-        rel = _num(d.get("reliability", d.get("reliability2")))
-        if not isinstance(gpu_name, str) or not gpu_name or dph is None or dph <= 0 or rel is None:
-            return None
-        cc = _num(d.get("compute_cap"))
-        geo = d.get("geolocation")
-        return cls(
-            offer_id=offer_id,
-            machine_id=machine_id,
-            gpu_name=gpu_name,
-            num_gpus=num_gpus,
-            dph_total=dph,
-            reliability=rel,
-            cpu_cores=_num(d.get("cpu_cores_effective", d.get("cpu_cores"))),
-            compute_cap=int(cc) if cc is not None else None,
-            cuda_max_good=_num(d.get("cuda_max_good")),
-            disk_gb=_num(d.get("disk_space")),
-            inet_down_cost_per_gb=_num(d.get("inet_down_cost")),
-            geolocation=geo if isinstance(geo, str) else None,
-            dlperf=_num(d.get("dlperf")),
-            inet_up_cost_per_gb=_num(d.get("inet_up_cost")),
-        )
-
-
-@dataclass(frozen=True)
-class RentResult:
-    """``instance_id`` when Vast created one. Without it, ``refused`` says Vast definitively
-    created nothing (an error reply, or an HTTP 4xx answer to the one request sent); otherwise
-    the outcome is unknown and a rental may exist and bill. ``status``: the HTTP status of a
-    failed request, when the SDK carried one."""
-
-    instance_id: int | None
-    error: str | None
-    refused: bool = False
-    status: int | None = None
-
-    @property
-    def rate_limited(self) -> bool:
-        """Vast throttled the request (HTTP 429): nothing created, nothing said of the offer."""
-        return self.status == 429
-
-    @property
-    def offer_refused(self) -> bool:
-        """Vast refused *this offer* (Task 14): an HTTP 4xx other than 429 -- the run never
-        rents it again. A rate limit created nothing too but says nothing about the offer, and
-        a refusal with no status (an error reply) is not taken as one either: fail open, the
-        worst case is one more try at the next search."""
-        return (self.refused and self.status is not None and 400 <= self.status < 500
-                and not self.rate_limited)
+def offer_from_vast(d: Any) -> Offer | None:
+    """Parse one ``search_offers`` row; anything malformed is ``None``, never an exception."""
+    if not isinstance(d, dict):
+        return None
+    try:
+        offer_id = int(d["id"])
+        machine_id = int(d["machine_id"])
+        gpu_name = d["gpu_name"]
+        num_gpus = int(d.get("num_gpus", 1))
+    except (KeyError, TypeError, ValueError):
+        return None
+    dph = _num(d.get("dph_total"))
+    rel = _num(d.get("reliability", d.get("reliability2")))
+    if not isinstance(gpu_name, str) or not gpu_name or dph is None or dph <= 0 or rel is None:
+        return None
+    cc = _num(d.get("compute_cap"))
+    geo = d.get("geolocation")
+    return Offer(
+        offer_id=offer_id,
+        machine_id=machine_id,
+        gpu_name=gpu_name,
+        num_gpus=num_gpus,
+        dph_total=dph,
+        reliability=rel,
+        cpu_cores=_num(d.get("cpu_cores_effective", d.get("cpu_cores"))),
+        compute_cap=int(cc) if cc is not None else None,
+        cuda_max_good=_num(d.get("cuda_max_good")),
+        disk_gb=_num(d.get("disk_space")),
+        inet_down_cost_per_gb=_num(d.get("inet_down_cost")),
+        geolocation=geo if isinstance(geo, str) else None,
+        dlperf=_num(d.get("dlperf")),
+        inet_up_cost_per_gb=_num(d.get("inet_up_cost")),
+    )
 
 
 def fleet_label(run_id: str, index: int, *, project: str | None = None) -> str:
@@ -178,6 +134,14 @@ def vast_gpu_name(name: str) -> str:
     base = name.split(":", 1)[0].strip()
     base = re.sub(r"[\s_]+", " ", base)
     return re.sub(r"^([RG]TX)(\d)", r"\1 \2", base, flags=re.IGNORECASE)
+
+
+def _offer_refusal(status: int | None) -> bool:
+    """Vast refused *this offer*: an HTTP 4xx other than 429 -- the run never rents it again. A
+    rate limit created nothing too but says nothing about the offer, and a refusal with no
+    status (an error reply) is not taken as one either: fail open, the worst case is one more
+    try at the next search."""
+    return status is not None and 400 <= status < 500 and status != 429
 
 
 def _http_status(e: BaseException) -> int | None:
@@ -322,13 +286,13 @@ class VastFleet:
             models: set[str] = set()
             new = 0
             for row in page:
-                o = Offer.from_vast(row)
+                o = offer_from_vast(row)
                 if o is None:
                     continue
                 prices.append(o.dph_total)
                 models.add(o.gpu_name)
                 if o.offer_id not in rows:
-                    rows[o.offer_id] = row
+                    rows[int(o.offer_id)] = row
                     new += 1
             where = f">= ${floor_txt}/h" if floor_txt else "cheapest"
             line = f"band {k} ({where}): {len(page)} rows, {len(models)} models"
@@ -353,7 +317,7 @@ class VastFleet:
         wanted = {_norm_gpu(n) for n in gpu_names} if gpu_names else None
         out: list[Offer] = []
         for row in rows.values():
-            o = Offer.from_vast(row)
+            o = offer_from_vast(row)
             if o is None or o.num_gpus != 1 or o.reliability < min_reliability:
                 continue
             if wanted is not None and _norm_gpu(o.gpu_name) not in wanted:
@@ -367,7 +331,7 @@ class VastFleet:
                 continue
             if min_cuda is not None and (o.cuda_max_good is None or o.cuda_max_good < min_cuda):
                 continue
-            if machine_key("vast", o.machine_id) in struck:
+            if o.machine_id is not None and machine_key("vast", o.machine_id) in struck:
                 continue
             out.append(o)
         out.sort(key=lambda o: o.dph_total)
@@ -404,7 +368,7 @@ class VastFleet:
             # connection or a 5xx may have created a rental whose reply was lost.
             status = _http_status(e)
             return RentResult(None, _safe_text(e), refused=status is not None and status < 500,
-                              status=status)
+                              status=status, refuse_offer=_offer_refusal(status))
         if not isinstance(resp, dict):
             return RentResult(None, "create_instance returned an unreadable response")
         if resp.get("success") is not True:

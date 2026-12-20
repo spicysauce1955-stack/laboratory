@@ -18,7 +18,7 @@ import pytest
 
 from fakes.fake_vast import FakeVast
 from lab.backends.skypilot import cluster_name_for
-from lab.fleet.vast import Offer, VastFleet
+from lab.fleet.vast import Offer, VastFleet, offer_from_vast
 
 REPO = Path(__file__).resolve().parents[1]
 _spec = importlib.util.spec_from_file_location("fleet_eval", REPO / "scripts/fleet_eval.py")
@@ -44,7 +44,7 @@ def at(minutes: float) -> str:
 
 
 def offer(i: int, gpu: str, dph: float, num_gpus: int = 1) -> Offer:
-    o = Offer.from_vast({
+    o = offer_from_vast({
         "id": i, "machine_id": 5000 + i, "gpu_name": gpu, "num_gpus": num_gpus,
         "dph_total": dph, "reliability": 0.99, "cuda_max_good": 12.9, "disk_space": 100.0,
         "inet_down_cost": 0.005,

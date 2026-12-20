@@ -268,7 +268,7 @@ import math
 from collections.abc import Mapping, Sequence, Set
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
-from typing import Literal
+from typing import Literal, cast
 
 from lab.fleet.model import DESTROY_LEAD_TICKS as DESTROY_LEAD_TICKS
 from lab.fleet.model import UNSEEN_DPH_FACTOR as UNSEEN_DPH_FACTOR
@@ -300,7 +300,7 @@ from lab.fleet.predict import (
     project,
 )
 from lab.fleet.priors import Prior
-from lab.fleet.vast import Offer
+from lab.fleet.providers.base import Offer
 
 # A rental shorter than this (after the billing tail) buys mostly boot: ~40 s warm, ~300 s cold.
 # It also keeps a 1.6x billed-over-offer surprise from putting a fresh box's deadline before the
@@ -962,7 +962,7 @@ def choose_rentals(
             ),
         ))
         uncommitted -= slice_usd
-        hosts.add(o.machine_id)
+        hosts.add(cast(int, o.machine_id))  # Vast ids until the core is widened
     return rents
 
 
@@ -1352,7 +1352,7 @@ def _value_order(cands: Sequence[_Cand]) -> list[_Cand]:
     def key(c: _Cand) -> tuple[int, float, float, float, float, int]:
         near = c.upc <= best * (1.0 + VALUE_TIE_FRAC)
         return (0 if near else 1, -c.cps if near else c.upc, c.upc, c.p_dead,
-                c.offer.dph_total, c.offer.offer_id)
+                c.offer.dph_total, cast(int, c.offer.offer_id))
 
     return sorted(cands, key=key)
 
@@ -1458,7 +1458,7 @@ def _fill(
         out.added.append(add)
         out.extra += c.boot_usd
         out.committed += s
-        used.add(o.machine_id)
+        used.add(cast(int, o.machine_id))
         taken[g] = taken.get(g, 0) + 1
         proj = trial
     return out, proj
@@ -1613,7 +1613,7 @@ def _optimize_rentals(
         nonlocal committed, tally
         committed += slice_usd
         tally += slice_usd if explore else 0.0
-        hosts.add(o.machine_id)
+        hosts.add(cast(int, o.machine_id))
         rents.append(Rent(
             offer=o, slice_usd=slice_usd, explore=explore,
             reason=f"{reason}; slice ${slice_usd:.4f}, committed ${committed:.4f} of "
@@ -2697,7 +2697,8 @@ def apply_action(
             raise ValueError(f"machine key {key} already in use")
         o = action.offer
         m = MachineRecord(
-            key=key, instance_id=instance_id, offer_id=o.offer_id, vast_machine_id=o.machine_id,
+            key=key, instance_id=instance_id, offer_id=cast(int, o.offer_id),
+            vast_machine_id=cast(int, o.machine_id),
             gpu_name=o.gpu_name, offer_dph=o.dph_total, rented_at=now,
             slice_usd=action.slice_usd, explore_usd=action.slice_usd if action.explore else 0.0,
             deadline_at=_deadline(now, action.slice_usd, unseen_dph(o.dph_total), tail),

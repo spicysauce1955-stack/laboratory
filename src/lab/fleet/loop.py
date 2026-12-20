@@ -113,7 +113,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from types import FrameType
-from typing import Any, Literal, TypeVar
+from typing import Any, Literal, TypeVar, cast
 
 from lab._util import atomic_write_text, process_start_time
 from lab.backends.fleet import (
@@ -167,7 +167,8 @@ from lab.fleet.model import (
 )
 from lab.fleet.onstart import build_onstart, worker_args
 from lab.fleet.priors import Prior, load_priors, record_run
-from lab.fleet.vast import Offer, VastFleet, fleet_label, vast_gpu_name
+from lab.fleet.providers.base import Offer
+from lab.fleet.vast import VastFleet, fleet_label, vast_gpu_name
 from lab.models import JobManifest, JobState
 from lab.placement import DeadHostMemo, machine_key
 from lab.redact import redact
@@ -1709,7 +1710,7 @@ class FleetLoop:
         }
         if result.instance_id is not None:
             self.state = apply_action(
-                self.dspec, before, action, now, instance_id=result.instance_id
+                self.dspec, before, action, now, instance_id=cast(int, result.instance_id)
             )
             numbers["instance_id"] = float(result.instance_id)
             self._record(now, "rent", key, f"{action.reason} -> instance {result.instance_id}",

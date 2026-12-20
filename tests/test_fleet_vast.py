@@ -6,7 +6,7 @@ from typing import Any
 import pytest
 
 from lab.backends.skypilot import cluster_name_for
-from lab.fleet.vast import Offer, VastFleet, fleet_label, run_label_re
+from lab.fleet.vast import VastFleet, fleet_label, offer_from_vast, run_label_re
 from lab.placement import DeadHostMemo, machine_key
 from fakes.fake_vast import FakeVast, FakeVastError, FakeVastLegacy
 
@@ -193,7 +193,7 @@ def test_search_skips_struck_machine_ids(tmp_path: Any) -> None:
                                  _o(1, dph_total=None), _o(1, machine_id=None),
                                  _o(1, gpu_name=None), _o(1, reliability=None)])
 def test_offer_from_malformed_dict_is_none(bad: Any) -> None:
-    assert Offer.from_vast(bad) is None
+    assert offer_from_vast(bad) is None
 
 
 def test_search_ignores_malformed_rows() -> None:
@@ -203,7 +203,7 @@ def test_search_ignores_malformed_rows() -> None:
 
 def test_rent_success_passes_ruled_kwargs_and_hides_key() -> None:
     fake = FakeVast()
-    offer = Offer.from_vast(_o(7))
+    offer = offer_from_vast(_o(7))
     assert offer is not None
     r = _fleet(fake).rent(offer, label="l", image="img", disk_gb=30, onstart="x", env={"A": "b"})
     assert r.error is None and r.instance_id == 9001
@@ -218,7 +218,7 @@ def test_rent_error_dict_is_error_not_id() -> None:
     fake = FakeVast()
     fake.return_on["create_instance"] = {
         "success": False, "error": "invalid_args", "msg": "no_such_ask", "instance_api_key": "s3cr3t"}
-    offer = Offer.from_vast(_o(7))
+    offer = offer_from_vast(_o(7))
     assert offer is not None
     r = _fleet(fake).rent(offer, label="l", image="i", disk_gb=30, onstart="", env={})
     assert r.instance_id is None and r.error and "s3cr3t" not in r.error
@@ -228,7 +228,7 @@ def test_rent_exception_redacts_url_query() -> None:
     fake = FakeVast()
     fake.raise_on["create_instance"] = FakeVastError(
         "400 for url: https://console.vast.ai/api/v0/asks/1/?api_key=SECRETKEY123")
-    offer = Offer.from_vast(_o(7))
+    offer = offer_from_vast(_o(7))
     assert offer is not None
     r = _fleet(fake).rent(offer, label="l", image="i", disk_gb=30, onstart="", env={})
     assert r.instance_id is None and r.error and "SECRETKEY123" not in r.error
@@ -438,7 +438,7 @@ def test_rent_tells_a_refusal_from_an_unknown_outcome(reply: Any, refused: bool)
         fake.raise_on["create_instance"] = reply
     else:
         fake.return_on["create_instance"] = reply
-    offer = Offer.from_vast(_o(7))
+    offer = offer_from_vast(_o(7))
     assert offer is not None
     r = _fleet(fake).rent(offer, label="l", image="i", disk_gb=30, onstart="", env={})
     assert r.instance_id is None and r.error
@@ -464,7 +464,7 @@ def test_rent_result_says_whether_vast_refused_the_offer_itself(
         fake.raise_on["create_instance"] = reply
     else:
         fake.return_on["create_instance"] = reply
-    offer = Offer.from_vast(_o(7))
+    offer = offer_from_vast(_o(7))
     assert offer is not None
     r = _fleet(fake).rent(offer, label="l", image="i", disk_gb=30, onstart="", env={})
     assert r.status == status

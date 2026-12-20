@@ -49,7 +49,7 @@ from datetime import datetime
 from typing import Literal
 
 from lab.fleet.model import FleetState, MachinePhase, MachineRecord
-from lab.fleet.vast import Offer
+from lab.fleet.providers.base import Offer
 
 Basis = Literal["measured", "provisional", "unmeasured"]
 #: ``Decision.numbers`` carries floats only: the basis travels as this code.
