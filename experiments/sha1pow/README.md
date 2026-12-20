@@ -72,10 +72,23 @@ Expected tries to a hit = 256^`zero_bytes`; expected hits per task = `work` / 25
 | 7 | 7.2 x 10^16 | |
 | 8 | 1.8 x 10^19 | (more than a task's 2^50 cap) |
 
-Throughput is **not measured yet** (no GPU has run this). As an order of magnitude only: each hash
-here is 66 + 80 = 146 SHA-1 rounds, against ~80 for a one-block SHA-1, so expect roughly half of
-a card's one-block SHA-1 rate. `gpu_probe.py` measures it. With `zero_bytes=4` a task longer than
-~2^42 hashes (~18 min at 4 GH/s) overflows the 1024-hit list; use `zero_bytes=5` for long tasks.
+Throughput, measured 2026-12-20 (end-to-end `hashes_per_s` of verified `work=2^41` tasks in the
+fleet run of `research/19-multi-provider-fleet/sha1pow-g3.md`; the 4090 also by `gpu_probe.py`,
+`research/19-multi-provider-fleet/sha1pow/probe-rtx4090-vast.json`: 21.7 GH/s sustained):
+
+| Card | GH/s |
+|---|---|
+| RTX 4090 | 21.7-23.7 |
+| RTX 3080 Ti | 9.6 |
+| RTX 3070 Ti | 6.3 |
+| Titan Xp / Titan X (Pascal) | 4.5-5.2 |
+| GTX 1070 Ti | 4.0 |
+| GTX 1080 | 3.9 |
+| RTX 2000 Ada | 3.6 |
+
+Each hash here is 66 + 80 = 146 SHA-1 rounds, against ~80 for a one-block SHA-1. With
+`zero_bytes=4` a task longer than ~2^42 hashes (~18 min at 4 GH/s) overflows the 1024-hit list;
+use `zero_bytes=5` for long tasks.
 
 ## backend=gpu
 
