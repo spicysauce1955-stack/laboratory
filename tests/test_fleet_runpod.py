@@ -367,10 +367,8 @@ def test_402_and_409_stop_provider() -> None:
     assert len(fake.calls_to("create")) == 2
 
 
-def test_429_is_rate_limited_and_403_cools_the_candidate() -> None:
-    """A rate limit created nothing and says nothing of the offer or the provider. A 403 is
-    the pool this account cannot use: skip that (type, cloud) for a while, as RunPod's own
-    advice says, and keep RunPod."""
+def test_429_is_rate_limited() -> None:
+    """A rate limit created nothing and says nothing of the offer or the provider."""
     fake = FakeRunPod()
     rp = _rp(fake)
     offers = _search(rp)
@@ -378,10 +376,64 @@ def test_429_is_rate_limited_and_403_cools_the_candidate() -> None:
     r = _rent(rp, _offer(offers, "SECURE"))
     assert r.rate_limited and r.refused and not r.refuse_offer and r.stop_provider is None
     assert any(o.tier == "SECURE" and o.provider_ref == R4090 for o in _search(rp))
+
+
+def test_403_cools_one_pool_and_a_second_pool_stops_runpod() -> None:
+    """Task 5 review: a 403 on create is read per pool first -- RunPod's create table says
+    "your account cannot access the requested pool, skip this candidate" -- so that (type,
+    cloud) cools down and RunPod is kept, and the same pool answering 403 again changes
+    nothing more. But RunPod answers a key-scope denial with 403 too (L1: a key without the
+    scope got 403 on every write), and a key that can read but not create would otherwise cool
+    every pool in turn and never stop: the 403 that makes it two distinct pools stops RunPod,
+    with RunPod's words (redacted) and the likely cause."""
+    fake = FakeRunPod()
+    clock = Clock()
+    rp = _rp(fake, clock)
+    fake.details[403] = f"Access to the requested resource was denied. ({KEY})"
+    offers = _search(rp)
+
+    def secure_4090(found: list[Offer]) -> bool:
+        return any(o.tier == "SECURE" and o.provider_ref == R4090 for o in found)
+
     fake.script["create"] = [403]
     r = _rent(rp, _offer(offers, "SECURE"))
     assert (r.refused, r.status, r.stop_provider, r.refuse_offer) == (True, 403, None, False)
-    assert not any(o.tier == "SECURE" and o.provider_ref == R4090 for o in _search(rp))
+    assert r.error and "403" in r.error and "cannot use" in r.error and KEY not in r.error
+    assert not secure_4090(_search(rp))
+    held = _rent(rp, _offer(offers, "SECURE"))  # cooling: refused here, nothing sent, says why
+    assert held.refused and held.stop_provider is None and held.error
+    assert "403" in held.error and "out of stock" not in held.error
+    assert len(fake.calls_to("create")) == 1
+
+    clock.t += 1801.0  # the cool-down is over: the same pool answers 403 again
+    again = _search(rp)
+    assert secure_4090(again)
+    fake.script["create"] = [403]
+    r = _rent(rp, _offer(again, "SECURE"))
+    assert (r.refused, r.status, r.stop_provider) == (True, 403, None)  # one pool, still
+
+    fake.script["create"] = [403]  # a second, distinct pool: the key, most likely
+    r = _rent(rp, _offer(again, "COMMUNITY"))
+    assert (r.instance_id, r.refused, r.status, r.refuse_offer) == (None, True, 403, False)
+    assert r.stop_provider == (
+        "RunPod 403 on create for 2 pools: Access to the requested resource was denied. "
+        "(…REDACTED…) — the API key may lack pods:write")
+    assert KEY not in (r.error or "") and KEY not in r.stop_provider
+
+
+def test_out_of_stock_refusals_say_so() -> None:
+    """The refusal and the cool-down name their cause: out of stock is not a 403."""
+    fake = FakeRunPod()
+    rp = _rp(fake)
+    fake.out_of_stock.add((R4090, "SECURE"))
+    offers = _search(rp)
+    r = _rent(rp, _offer(offers, "SECURE"))
+    assert r.error and "out of stock" in r.error and r.stop_provider is None
+    held = _rent(rp, _offer(offers, "SECURE"))
+    assert held.error and "out of stock" in held.error and "403" not in held.error
+    fake.out_of_stock.add((R4090, "COMMUNITY"))
+    r = _rent(rp, _offer(offers, "COMMUNITY"))  # out of stock on a second pool: no stop
+    assert r.refused and r.stop_provider is None
 
 
 def test_5xx_and_timeout_are_unknown() -> None:

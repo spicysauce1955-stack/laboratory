@@ -34,9 +34,12 @@ Rules, as for Vast (:mod:`lab.fleet.vast`):
 
 Refusals (``RentResult``): out of stock puts that (GPU type, cloud) on a cool-down -- left out
 of the next :data:`COOLDOWN_SEARCHES` searches, doubled on each repeat, never longer than
-:data:`COOLDOWN_MAX_S` -- and so does a 403 (a pool this account cannot use; RunPod's advice is to
-skip that candidate); any other 4xx but a 429 is a request bug, a missing balance (402) or the
-account's GPU cap (409), and stops RunPod for the run (``stop_provider``); a 429 is a rate limit.
+:data:`COOLDOWN_MAX_S` -- and so does a 403 from one pool (RunPod's create table: a pool this
+account cannot use, skip that candidate). But RunPod answers a key-scope denial with 403 too (L1),
+and a key that can read but not create would cool every pool in turn and never stop: the 403
+that makes it :data:`FORBIDDEN_POOLS_TO_STOP` distinct pools stops RunPod for the run. Any other
+4xx but a 429 is a request bug, a missing balance (402) or the account's GPU cap (409), and stops
+RunPod for the run (``stop_provider``); a 429 is a rate limit.
 
 :data:`RUNPOD_TRAITS` are the builder's calls (billing tail, dead-launch prior, boot allowance,
 the lease length within the design's 10-20 min); the L4 evaluation re-measures them.
@@ -103,6 +106,9 @@ CREATE_RETRY_DELAY_S = 3.0
 COOLDOWN_SEARCHES = 2
 #: ...and never for longer than this, whatever the count left.
 COOLDOWN_MAX_S = 1800.0
+#: Distinct (GPU type, cloud) pools whose create answered 403 before RunPod is stopped for the
+#: run: one is a pool this account cannot use; two are most likely the key (no ``pods:write``).
+FORBIDDEN_POOLS_TO_STOP = 2
 _MAX_PAGES = 100
 _PAGE_LIMIT = 1000  # the API's maximum
 _POD_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
@@ -198,6 +204,7 @@ class _Cooldown:
     strikes: int  # out-of-stock (or 403) answers since this (type, cloud) last rented
     searches_left: int
     until: float  # on the client's clock: the cap
+    why: str  # what RunPod said: "out of stock", or the 403
 
 
 class RunPodProvider:
@@ -239,6 +246,8 @@ class RunPodProvider:
         #: it).
         self.last_search: list[str] = []
         self._cooldowns: dict[tuple[str, str], _Cooldown] = {}
+        #: Every (GPU type, cloud) whose create answered 403, in this provider's life.
+        self._forbidden: set[tuple[str, str]] = set()
         self._last_stamp = 0
         #: The minimum CUDA version the last search was asked for: every create asks for it too,
         #: so a pod lands only on a host whose driver can start the image.
@@ -312,13 +321,14 @@ class RunPodProvider:
         c = self._cooldowns.get(key)
         return c is not None and c.searches_left > 0 and self._clock() < c.until
 
-    def _cool(self, key: tuple[str, str]) -> _Cooldown:
+    def _cool(self, key: tuple[str, str], why: str) -> _Cooldown:
         """Put (GPU type, cloud) on its cool-down: :data:`COOLDOWN_SEARCHES` searches, doubled
-        for each answer like it since that pair last rented, capped at :data:`COOLDOWN_MAX_S`."""
+        for each answer like it since that pair last rented, capped at :data:`COOLDOWN_MAX_S`.
+        ``why``: RunPod's answer, for the refusals the cool-down makes."""
         prev = self._cooldowns.get(key)
         strikes = prev.strikes + 1 if prev is not None else 1
         c = _Cooldown(strikes=strikes, searches_left=COOLDOWN_SEARCHES * 2 ** (strikes - 1),
-                      until=self._clock() + COOLDOWN_MAX_S)
+                      until=self._clock() + COOLDOWN_MAX_S, why=why)
         self._cooldowns[key] = c
         return c
 
@@ -441,8 +451,9 @@ class RunPodProvider:
             return RentResult(None, f"offer {offer.offer_id} is not a RunPod offer: not sent",
                               refused=True)
         if self._cooling((gid, cloud)):
+            why = self._cooldowns[(gid, cloud)].why
             return RentResult(None, f"{gid} on {cloud} is cooling down after RunPod refused it "
-                              "(out of stock): not sent", refused=True)
+                              f"({why}): not sent", refused=True)
         gpu: dict[str, Any] = {"id": gid, "count": 1}
         if self._min_cuda is not None:
             gpu["minCudaVersion"] = self._min_cuda
@@ -480,11 +491,22 @@ class RunPodProvider:
         if status == 429:
             return RentResult(None, error, refused=True, status=status)
         if status == 400 and isinstance(data, dict) and data.get("detail") == OUT_OF_STOCK_DETAIL:
-            self._cool((gid, cloud))
-            return RentResult(None, error, refused=True, status=status)
-        if status == 403:  # a pool this account cannot use: skip the candidate for a while
-            self._cool((gid, cloud))
-            return RentResult(None, error, refused=True, status=status)
+            c = self._cool((gid, cloud), "out of stock")
+            return RentResult(None, f"RunPod 400, out of stock: {gid} on {cloud} cools down for "
+                              f"{c.searches_left} searches ({detail})", refused=True,
+                              status=status)
+        if status == 403:
+            # One pool: this account cannot use it (RunPod: skip the candidate). A second pool:
+            # most likely the key itself (no pods:write) -- stop rather than cool every pool.
+            self._forbidden.add((gid, cloud))
+            c = self._cool((gid, cloud), f"403: {detail}")
+            if len(self._forbidden) >= FORBIDDEN_POOLS_TO_STOP:
+                stop = (f"RunPod 403 on create for {len(self._forbidden)} pools: {detail} — "
+                        "the API key may lack pods:write")
+                return RentResult(None, stop, refused=True, status=status, stop_provider=stop)
+            return RentResult(None, f"RunPod 403, a pool this account cannot use: {gid} on "
+                              f"{cloud} cools down for {c.searches_left} searches ({detail})",
+                              refused=True, status=status)
         if 400 <= status < 500:  # a request bug, no balance (402), the GPU cap (409), ...
             return RentResult(None, error, refused=True, status=status, stop_provider=error)
         return RentResult(None, f"RunPod create answered {status}: {detail}", status=status)
