@@ -1,0 +1,62 @@
+"""R2 steps of deploy.sh, kept out of shell so no secret is ever on a command line.
+
+  r2_helper.py upload-presign WHEEL   upload to fleet/_watcher/wheels/<name>; print a 1 h GET URL
+  r2_helper.py heartbeat-ok SINCE_EPOCH VERSION   exit 0 iff the heartbeat is newer and matches
+
+Settings come from the environment (LAB_R2_ENDPOINT, LAB_R2_BUCKET, AWS_*), set by deploy.sh.
+The URL is the only thing upload-presign prints, and deploy.sh never echoes it.
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+HEARTBEAT_KEY = "fleet/_watcher/heartbeat.json"
+WHEEL_PREFIX = "fleet/_watcher/wheels/"
+
+
+def _store() -> Any:
+    from lab.storage import R2Store
+
+    store = R2Store.from_env()
+    if store is None:
+        raise SystemExit("LAB_R2_ENDPOINT not set")
+    return store
+
+
+def upload_presign(wheel: str) -> int:
+    path = Path(wheel)
+    store = _store()
+    key = WHEEL_PREFIX + path.name
+    store.upload_file(path, key)
+    sys.stdout.write(store.presigned_url(key, "get_object", 3600))
+    return 0
+
+
+def heartbeat_ok(since_epoch: float, version: str) -> int:
+    text = _store().get_text(HEARTBEAT_KEY)
+    if not text:
+        return 1
+    try:
+        hb = json.loads(text)
+        at = datetime.fromisoformat(str(hb["at"]).replace("Z", "+00:00"))
+    except (ValueError, KeyError, TypeError):
+        return 1
+    return 0 if at.timestamp() > since_epoch and hb.get("lab_version") == version else 1
+
+
+def main(argv: list[str]) -> int:
+    if len(argv) == 3 and argv[1] == "upload-presign":
+        return upload_presign(argv[2])
+    if len(argv) == 4 and argv[1] == "heartbeat-ok":
+        return heartbeat_ok(float(argv[2]), argv[3])
+    print(__doc__, file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv))
