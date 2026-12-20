@@ -1161,6 +1161,12 @@ def _stdin_is_a_tty() -> bool:
         return False
 
 
+def _preflight_warning(r: Any) -> str:
+    """A non-blocking preflight finding as one short line for a shell's result: its check's
+    name and detail, redacted (check details carry no secret by design; this is the belt)."""
+    return redact(f"{r.name}: {r.detail}")[:300]
+
+
 def confirm_paid_run(summary: str, *, yes: bool) -> None:
     """Show what a paid run may spend (stderr — stdout carries JSON only) and get a yes.
 
@@ -1255,6 +1261,9 @@ class Lab:
         # Manifests the most recent `list_jobs` could not read: [{job_id, error}] (see there).
         self.unreadable_jobs: list[dict[str, str]] = []
         self._warned_unreadable: set[str] = set()
+        # The most recent `sweep`'s non-blocking preflight findings (a fleet run's: spec 7.6, a
+        # stale fleet watcher), as printed to stderr; see `sweep_extras`.
+        self.sweep_warnings: list[str] = []
 
     @property
     def workloads(self) -> Workloads:
@@ -1632,6 +1641,7 @@ class Lab:
         (:meth:`_sweep_fleet`); it returns ``(run_id, [run_id])``. The other fleet options are
         refused without it, and with them all at their defaults this path is untouched.
         """
+        self.sweep_warnings = []
         if not embarrassingly_parallel:
             refuse_fleet_only_flags(
                 optimize=optimize, budget_usd=budget_usd, machines=machines,
@@ -1811,14 +1821,23 @@ class Lab:
         mode = FleetMode.optimize if optimize else FleetMode.fixed
         image = image or DEFAULT_IMAGE
 
-        from lab.doctor import format_report, preflight
+        from lab.doctor import CheckResult, format_report, preflight
 
-        blocking = preflight("fleet", res, home=self.home, repo=self.repo, providers=names)
+        warned: list[CheckResult] = []
+        blocking = preflight("fleet", res, home=self.home, repo=self.repo, providers=names,
+                             warnings=warned)
         if blocking:
             raise LabError(
                 "preflight refused this fleet run — it could not rent or coordinate machines:\n"
                 + format_report(blocking)
             )
+        # Spec 7.6: what does not block is still shown -- before the budget is confirmed -- and
+        # carried into the shells' result (`sweep_extras`). A RunPod run under a stale fleet
+        # watcher is the case in point: nothing backs its pods' own deletes up.
+        self.sweep_warnings = [_preflight_warning(r) for r in warned]
+        for r, line in zip(warned, self.sweep_warnings, strict=True):
+            fix = f" (fix: {redact(r.fix)[:200]})" if r.fix else ""
+            print(f"[lab] preflight warning: {line}{fix}", file=sys.stderr, flush=True)
 
         total_cycles = sum(t.cycles for t in tasks)
         fleet_shape = (
@@ -1949,6 +1968,12 @@ class Lab:
                 next_step="the launched points carry this sweep_id (`lab export`, `lab list`)",
             ) from e
         return sweep_id, job_ids
+
+    def sweep_extras(self) -> dict[str, Any]:
+        """What a shell adds to the most recent :meth:`sweep`'s result: ``warnings`` -- the
+        preflight's non-blocking findings, short and redacted, as printed to stderr -- only when
+        there were any, so a sweep with none returns exactly the shape it always did."""
+        return {"warnings": list(self.sweep_warnings)} if self.sweep_warnings else {}
 
     def sweep_plan(self, sweep_id: str) -> SweepPlan:
         """Read the persisted shard plan for a sharded sweep (P1-2)."""

@@ -439,8 +439,8 @@ def build_server(lab: Lab) -> FastMCP:
         except LabError as e:  # incl. ConfirmationRefused: an MCP call has no terminal to ask at
             raise ToolError(str(e)) from e
         if the_lab.store.has_sweep_plan(sweep_id):
-            return the_lab.sweep_plan(sweep_id).view()
-        return {"sweep_id": sweep_id, "job_ids": job_ids}
+            return {**the_lab.sweep_plan(sweep_id).view(), **the_lab.sweep_extras()}
+        return {"sweep_id": sweep_id, "job_ids": job_ids, **the_lab.sweep_extras()}
 
     @mcp.tool
     def status(job_id: str) -> dict[str, Any]:

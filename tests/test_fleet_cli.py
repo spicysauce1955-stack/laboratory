@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import sys
 from pathlib import Path
 from typing import Any
@@ -638,6 +639,106 @@ def test_mcp_sweep_has_provider_params(
 
     with pytest.raises(ToolError, match="unknown provider"):
         asyncio.run(go("vast,aws"))
+
+
+# ------------------------------------------------------- spec 7.6: a stale watcher at submit
+
+
+def _stale_watcher(monkeypatch: pytest.MonkeyPatch, age_s: float = 900.0) -> None:
+    """The real fleet preflight for a RunPod run, every probe answered by a fake: RunPod's key
+    has every scope, and the bucket's fleet watcher heartbeat is ``age_s`` old."""
+    from datetime import datetime, timedelta, timezone
+
+    from fakes.fake_runpod import FakeResponse, FakeRunPod
+
+    from lab.fleet.coord import WATCHER_HEARTBEAT_KEY
+    from lab.fleet.providers import runpod as runpod_mod
+
+    monkeypatch.setenv("RUNPOD_API_KEY", RUNPOD_KEY)
+    fake = FakeRunPod()
+    fake.script.setdefault("other", []).append(FakeResponse(200, {"balance": 25.0}))
+    monkeypatch.setattr(runpod_mod, "_new_session", lambda: fake)
+    r2 = R2Store("https://r2.fake.test", "bkt", client=FakeS3())
+    r2.put_text(WATCHER_HEARTBEAT_KEY, json.dumps({
+        "at": (datetime.now(timezone.utc) - timedelta(seconds=age_s)).isoformat(),
+        "lab_version": "0.15.1", "bucket": "bkt", "providers": ["vast", "runpod"],
+        "configured": ["vast", "runpod"], "salad_org": None, "salad_project": None,
+        "watcher_id": "lab-fleet-watcher-1"}))
+    monkeypatch.setattr(doctor, "_watcher_r2", lambda: r2)
+
+
+def test_runpod_sweep_warns_of_a_stale_watcher_and_still_submits(
+    fleet_env: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Spec 7.6, final review Important 3: ``lab sweep --embarrassingly-parallel`` warns when
+    the fleet watcher is stale. For a RunPod run that is a warning, not a block: the sweep
+    prints it to stderr (before the budget is confirmed), still submits, and carries it in its
+    result as ``warnings`` -- in the CLI's JSON and the MCP tool's -- with no secret in it."""
+    for var in _PROVIDER_ENV:
+        monkeypatch.delenv(var, raising=False)
+    _stale_watcher(monkeypatch)
+    argv = ["sweep", "-c", "python x.py", "--seeds", "0-1", "--embarrassingly-parallel",
+            "--budget", "5", "--accelerators", "RTX_4090", "--machines", "1",
+            "--providers", "runpod", "--yes"]
+    result = CliRunner().invoke(app, argv)
+    assert result.exit_code == 0, result.output
+    payload = json.loads(result.stdout[result.stdout.index("{"):])
+    assert payload["job_ids"] == [payload["sweep_id"]] and len(fleet_env["spawned"]) == 1
+    warnings = payload["warnings"]
+    assert len(warnings) == 1 and warnings[0].startswith("fleet_watcher: RunPod:")
+    assert "the fleet watcher's heartbeat is 9" in warnings[0] and " s old" in warnings[0]
+    err = result.stderr
+    assert "[lab] preflight warning: fleet_watcher: RunPod:" in err
+    assert err.index("preflight warning") < err.index("Hard budget")  # shown before the ask
+    assert RUNPOD_KEY not in result.output
+    spec = _spec_of(fleet_env["repo"], payload["sweep_id"])
+    assert spec.providers == ["runpod"]
+
+    repo = fleet_env["repo"]
+    home = repo / "runs"
+    server = build_server(Lab(backend=LocalBackend(home=home, repo=repo), repo=repo, home=home))
+
+    async def go() -> Any:
+        async with Client(server) as c:
+            return await c.call_tool("sweep", {
+                "command": "python x.py", "seeds": "0-1", "embarrassingly_parallel": True,
+                "budget": 5.0, "accelerators": "RTX_4090", "machines": 1, "yes": True,
+                "providers": "runpod",
+            })
+
+    out = asyncio.run(go()).data
+    assert out["job_ids"] == [out["sweep_id"]] and len(fleet_env["spawned"]) == 2
+    def shape(lines: list[str]) -> list[str]:  # the heartbeat ages a second between the two
+        return [re.sub(r"\d+ s old", "N s old", ln) for ln in lines]
+
+    assert shape(out["warnings"]) == shape(warnings)
+
+
+def test_a_vast_only_sweep_result_has_no_warnings_key(
+    fleet_env: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A Vast-only fleet sweep asks nothing of the watcher and has no warning: its result has
+    exactly the shape it always had, in the CLI and the MCP tool -- even with a stale watcher
+    in the bucket."""
+    _stale_watcher(monkeypatch)
+    result = CliRunner().invoke(app, [*_CLI, "--yes"])
+    assert result.exit_code == 0, result.output
+    payload = json.loads(result.stdout[result.stdout.index("{"):])
+    assert set(payload) == {"sweep_id", "count", "job_ids"}
+    assert "preflight warning" not in result.stderr
+
+    repo = fleet_env["repo"]
+    home = repo / "runs"
+    server = build_server(Lab(backend=LocalBackend(home=home, repo=repo), repo=repo, home=home))
+
+    async def go() -> Any:
+        async with Client(server) as c:
+            return await c.call_tool("sweep", {
+                "command": "python x.py", "seeds": "0-1", "embarrassingly_parallel": True,
+                "budget": 5.0, "accelerators": "RTX_4090", "machines": 1, "yes": True,
+            })
+
+    assert set(asyncio.run(go()).data) == {"sweep_id", "job_ids"}
 
 
 # ------------------------------------------------------------------- doctor --providers (R22)

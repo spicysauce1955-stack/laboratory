@@ -1309,14 +1309,20 @@ def preflight(
     cloud: str | None, resources: ResourceRequest, *, home: Path | None = None,
     repo: Path | None = None, ocp_context: str | None = None,
     providers: Sequence[str] = ("vast",),
+    warnings: list[CheckResult] | None = None,
 ) -> list[CheckResult]:
     """The automatic pre-launch pass. Returns the findings that should block; [] means proceed.
     ``providers``: for ``"fleet"``, the providers the run names -- they select the checks (the
-    default, Vast alone, is what a fleet run has always been asked)."""
+    default, Vast alone, is what a fleet run has always been asked). ``warnings``: when given,
+    the pass's non-blocking ``warn`` findings are appended to it, for a caller that shows them
+    (the fleet sweep: a stale fleet watcher is a RunPod run's warning, spec 7.6)."""
     if (cloud or "vast") == "local":
         return []
-    return blocking_failures(run_checks(cloud, resources, home=home, quick=True, repo=repo,
-                                        ocp_context=ocp_context, providers=providers))
+    results = run_checks(cloud, resources, home=home, quick=True, repo=repo,
+                         ocp_context=ocp_context, providers=providers)
+    if warnings is not None:
+        warnings.extend(r for r in results if r.status == "warn")
+    return blocking_failures(results)
 
 
 def doctor_view(cloud: str | None, results: list[CheckResult]) -> dict[str, Any]:

@@ -21,7 +21,10 @@ uv run lab sweep -c "python experiments/capacity.py" --seeds 0-999 \
 
 The sweep prints the budget to stderr and asks. With no terminal it exits **4** unless you pass
 `--yes`; the MCP `sweep` tool needs `yes=True`. Output: `{sweep_id, count: 1, job_ids: [run_id]}`,
-and `sweep_id` equals the run id. Watch the run like any job: `lab status`, `lab wait` (and
+and `sweep_id` equals the run id. A preflight finding that does not block (a stale or missing
+fleet watcher on a RunPod run, a key file readable by others) is printed to stderr before the
+budget question and added to the output as `warnings` (a list of short lines); with none, the
+output has no `warnings` key. Watch the run like any job: `lab status`, `lab wait` (and
 `lab wait --sweep <id>`), `lab list`, `lab logs`, `lab cancel`, `lab fetch`. `lab status` carries
 the run's `fleet` block (`tasks_verified`/`tasks_total`, `spent_usd`, `committed_usd`,
 `machines_live`), and while the run is live its `estimated_running_usd` is `fleet.spent_usd`.

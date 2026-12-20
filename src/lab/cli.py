@@ -681,7 +681,8 @@ def sweep(
     With --embarrassingly-parallel the whole grid x seeds is instead ONE fleet run on directly
     rented machines (Vast unless --providers names others), bounded by --budget: it prints the
     budget to stderr and asks (exit 4 with no terminal and no --yes), then prints
-    {sweep_id, count: 1, job_ids: [run_id]}."""
+    {sweep_id, count: 1, job_ids: [run_id]} -- plus `warnings` when the preflight found
+    something that does not block (e.g. a stale fleet watcher on a RunPod run)."""
     resources = ResourceRequest(
         cpus=cpus, memory=memory, gpus=gpus, disk_size=disk_size, accelerators=accelerators,
         cloud=cloud, region=region, zone=zone, max_hourly_usd=price_cap,
@@ -743,9 +744,10 @@ def sweep(
         _fail(1, e)
     if lab.store.has_sweep_plan(sweep_id):
         plan = lab.sweep_plan(sweep_id)
-        _emit(plan.view())
+        _emit({**plan.view(), **lab.sweep_extras()})
     else:
-        _emit({"sweep_id": sweep_id, "count": len(job_ids), "job_ids": job_ids})
+        _emit({"sweep_id": sweep_id, "count": len(job_ids), "job_ids": job_ids,
+               **lab.sweep_extras()})
 
 
 @app.command()
