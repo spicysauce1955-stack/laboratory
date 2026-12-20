@@ -326,9 +326,11 @@ provider's own name, never guessed into another card.
   - Salad: exit non-zero and rely on the watcher.
 - **Workers must be restart-safe** (Salad may restart a container). They already claim tasks
   idempotently through R2. The bootstrap must also not double-run anything when it is re-run.
-- **Workers report what they run on,** including their GPU name from `nvidia-smi`. The loop
-  checks it against what was rented; a mismatch is logged and the machine is ended, as a wrong
-  model is today.
+- **Workers report what they run on:** a new optional `gpu_name` on the worker's status, read with
+  `nvidia-smi`. The loop compares it with what was rented. There is no such check today, so this is
+  new (correction to an earlier draft). A mismatch is logged everywhere, but it **ends the machine
+  only on Salad**, where the platform picks the card. On Vast and RunPod, a spelling difference
+  must never end a healthy machine.
 
 ### 7.6 The fleet watcher
 
