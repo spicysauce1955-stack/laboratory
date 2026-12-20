@@ -58,7 +58,7 @@ variable), a `*_API_KEY_FILE` that is empty or missing, and `salad` without `SAL
 `SALAD_PROJECT`. When Salad is used the run **pins** `SALAD_ORG`/`SALAD_PROJECT` at submit, and
 the loop refuses to run if the environment later names a different org or project.
 
-**One provider down.** Each provider is read on its own (R24 per provider). One whose offer
+**One provider down.** Each provider is read on its own. One whose offer
 search or listing fails is left out while it fails: nothing is rented there, since a create
 whose outcome is unknown could not be found again on a provider that cannot be listed, and its
 machines are *no news*: never taken for gone, never ended because a listing missed them. The
@@ -99,7 +99,26 @@ is **gated on the watcher**: a run uses Salad only while a fresh (under 300 s) w
 heartbeat covers this bucket **and** the run's org/project. Without one the loop does not use
 Salad at all. The watcher is its only backstop when the laptop sleeps.
 
-**A small prepaid balance may help cap the money at Salad, but treat it as a hint, not a proven hard cap.** Fund the org with about what the budget allows and leave auto-recharge off. Salad's documentation says usage is shut down "as soon as possible" at $0 balance; that is inferred from the docs, not verified live (Salad is provisional, see above), and "as soon as possible" is not instant. The run's own `--budget` and the watcher remain the real bounds.
+The gate acts at two points (controller ruling R24 of the multi-provider build):
+
+- **At submit**, a run that names `salad` with no covering watcher is **refused whole**: the
+  `fleet_watcher` preflight check fails and nothing is rented on any provider, not even on the
+  run's other providers. Deploy the watcher, or leave `salad` out of `--providers`. (A
+  heartbeat that cannot be read at all, e.g. R2 timing out, does not block, as no preflight
+  check that cannot answer does; the loop's own gate then keeps Salad out.)
+- **Mid-run**, a watcher that goes stale (or stops covering the run) only drops **Salad's
+  offers**: nothing more is rented on Salad until a fresh heartbeat covers the run again, while
+  the other providers keep renting and Salad machines already rented keep working (their loop
+  is alive).
+
+**A small prepaid balance may help cap the money at Salad, but treat it as a hint, not a proven
+hard cap.** Fund the org with about what the budget allows and leave auto-recharge off. Salad's
+documentation says usage is shut down "as soon as possible" at $0 balance; that is inferred from
+the docs, not verified live (Salad is provisional, see above), and "as soon as possible" is not
+instant. The money bound is the run's own `--budget`, and it is enforced by the **loop**, while
+the loop runs: at the cap every machine is destroyed (see [Flags](#flags)). The watcher is **not
+a money cap**: it ends a run's machines only once that run's loop has been silent for 15
+minutes. It bounds how long a dead loop's machines keep billing, not what a live run spends.
 
 ## The fleet watcher
 

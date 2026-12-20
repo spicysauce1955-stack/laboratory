@@ -879,7 +879,9 @@ uv run lab wait <run_id>            # then: lab fetch <run_id>  -> runs/<run_id>
   assign, extend, release and destroy with its reason). `lab cancel` stops it at the next tick
   (≤ 30 s) and ends it `cancelled`.
 - **Keep this machine awake.** The loop lives here. If it stops heartbeating (sleep, lost network,
-  crash), each box deletes itself within ~10 min (dead-man): money is safe, but the work stops.
+  crash), Vast and RunPod boxes end themselves within ~10 min (dead-man; RunPod also by its
+  lease); Salad boxes cannot -- only the fleet watcher ends them (after 15 min of silence). The
+  work stops either way.
   A loop that died ends `failed` / `fleet loop died` at the next `lab status`/`lab wait`.
 
 - **Providers:** `--providers vast,runpod,salad` (comma list, default `vast`; only with
@@ -889,7 +891,9 @@ uv run lab wait <run_id>            # then: lab fetch <run_id>  -> runs/<run_id>
   `SALAD_PROJECT` (`RUNPOD_API_KEY[_FILE]`, `SALAD_API_KEY[_FILE]`).
   **Salad is not live-verified yet** (restart policy and billing tail are provisional) and is
   used only while the **fleet watcher** (`deploy/fleet-watcher/deploy.sh`, always-on DO droplet)
-  has a fresh heartbeat covering this bucket. The watcher ends the machines of a run whose loop
+  has a fresh heartbeat covering this bucket. With no covering watcher at submit, a run naming
+  salad is refused whole (the `fleet_watcher` preflight check fails); if the watcher goes stale
+  mid-run, only Salad's offers are left out until it is back. The watcher ends the machines of a run whose loop
   has been silent >15 min, so a sleeping laptop no longer strands them. A small prepaid
   Salad balance is a hint, not a proven hard cap (Salad's $0 stop is unverified). Upgrade the laptop and the watcher together.
 
