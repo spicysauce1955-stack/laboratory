@@ -1492,6 +1492,8 @@ _ORPHAN_FIELDS = (
     # orphans skipped the prompt and still killed machines.
     "unsupervised",
     "openshift_orphans",  # lab segment Jobs still holding GPUs for a terminal job
+    "runpod_orphans",  # RunPod fleet pods this store owns with no live run
+    "salad_orphans",  # Salad fleet container groups this store owns with no live run
 )
 # Deliberately NOT here: `gcp_unmatched` — `lab-*` GCE names that do not match our cluster-node
 # shape. It is advisory (something in this project is named like us but is not ours to destroy),

@@ -26,8 +26,9 @@ import logging
 import os
 import subprocess
 import time
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal
 
@@ -64,8 +65,10 @@ QUICK_CHECKS = (
     # later, in a window (E1); its passing verdict is cached per uv.lock (_LOCK_DEPENDENT).
     "ocp_login", "ocp_controller", "ocp_schedule", "ocp_quota", "ocp_storage", "ocp_gpu",
     "ocp_mounts", "ocp_secrets", "ocp_egress",
-    # Vast fleet runs: local presence checks only (no API call, no secret read).
-    "fleet_extra", "vast_key", "r2",
+    # Fleet runs: the Vast checks are local presence checks only (no API call, no secret read).
+    # RunPod's and Salad's keys and the fleet watcher's heartbeat are each a few read-only
+    # calls bounded at PROBE_TIMEOUT_S, and run only when the run names their provider.
+    "fleet_extra", "vast_key", "r2", "runpod_key", "salad_key", "fleet_watcher",
 )
 
 # Checks that are never served from cache. Two reasons, both load-bearing:
@@ -77,10 +80,29 @@ QUICK_CHECKS = (
 #     and ``ocp_login`` publishes the namespace that keys every later OpenShift verdict.
 #   * ``ocp_secrets`` is one GET per Secret, and a Secret deleted after an ``ok`` must not ride
 #     a cached verdict to a pod that holds its GPUs and never starts.
+#   * a fleet provider's key (a scope removed, a key rotated) and the fleet watcher's heartbeat
+#     (it goes stale in 5 min) are about right now, like ``vast_key``.
 _NEVER_CACHE = frozenset(
     {"adc", "project", "catalog", "local", "ocp_login", "ocp_schedule", "ocp_quota",
-     "ocp_secrets", "fleet_extra", "vast_key", "r2"}
+     "ocp_secrets", "fleet_extra", "vast_key", "r2", "runpod_key", "salad_key",
+     "fleet_watcher"}
 )
+
+#: The ``"fleet"`` checks that belong to providers: each runs only when the run names one of
+#: its providers (``preflight("fleet", ..., providers=...)``). A check not named here
+#: (``fleet_extra``, ``r2``) runs for every fleet run. The watcher is the Salad gate's
+#: requirement and RunPod's backstop; a Vast-only run does not ask about it.
+_FLEET_CHECK_PROVIDERS: dict[str, frozenset[str]] = {
+    "vast_key": frozenset({"vast"}),
+    "balance": frozenset({"vast"}),
+    "runpod_key": frozenset({"runpod"}),
+    "salad_key": frozenset({"salad"}),
+    "fleet_watcher": frozenset({"runpod", "salad"}),
+}
+
+#: Each read-only call a fleet check makes is given up after this many seconds (``requests``'
+#: own timeout, and the call as a whole): a doctor that hangs on a provider is worse than none.
+PROBE_TIMEOUT_S = 10.0
 
 # Checks whose verdict depends on the *shape* being launched, not just the account. Their cache
 # key carries a fingerprint of that shape; without it a `--cpus 4` run's disk verdict was served
@@ -827,6 +849,305 @@ def check_fleet_r2(res: ResourceRequest, ctx: dict[str, Any]) -> CheckResult:
     )
 
 
+def _exposed_key_file(env_var: str) -> str | None:
+    """Why the file ``$<env_var>_FILE`` names is exposed -- readable by its group or by others
+    -- or ``None``. Only when the key comes from that file (``$<env_var>`` itself unset). Never
+    a reason to block: the key still works, and the fix is a ``chmod`` (spec 7.3)."""
+    if os.environ.get(env_var, "").strip():
+        return None
+    raw = os.environ.get(f"{env_var}_FILE", "").strip()
+    if not raw:
+        return None
+    try:
+        mode = Path(raw).expanduser().stat().st_mode & 0o777
+    except OSError:
+        return None  # unreadable files are read_key's finding, not this one's
+    who = [w for bit, w in ((0o040, "its group"), (0o004, "others")) if mode & bit]
+    if not who:
+        return None
+    return f"{env_var}_FILE {raw} is readable by {' and '.join(who)} (mode {mode:03o})"
+
+
+#: The RunPod key scopes ``runpod_key`` proves, each by one read-only GET (path under ``/v2``,
+#: query). A 403 is that scope missing. ``pods:write`` has no read-only probe: the first rent
+#: shows it (and stops RunPod for the run, ``runpod.FORBIDDEN_POOLS_TO_STOP``).
+_RUNPOD_SCOPE_PROBES: tuple[tuple[str, str, dict[str, Any] | None], ...] = (
+    ("pods:read", "/pods", {"limit": 1}),
+    ("catalog:read", "/catalog/gpus", {"product": "POD", "include": "AVAILABILITY"}),
+    ("billing:read", "/billing/balance", None),
+)
+_RUNPOD_SCOPES_NEEDED = "pods:read, pods:write, catalog:read and billing:read"
+
+
+def check_runpod_key(res: ResourceRequest, ctx: dict[str, Any]) -> CheckResult:
+    """A RunPod key is set (``RUNPOD_API_KEY``, or the file ``RUNPOD_API_KEY_FILE`` names) and
+    holds the scopes a fleet needs, each proved by a read-only GET (:data:`_RUNPOD_SCOPE_PROBES`,
+    every call bounded at :data:`PROBE_TIMEOUT_S`). A 401, or a 403 on a probe (the scope it
+    lacks named), is a definitive negative; a probe that cannot answer (no answer, a 429, a
+    5xx) is ``skip``; a key file readable by others is ``warn``. The key goes only into the
+    request's header -- never into a finding (the adapter masks it out of every text)."""
+    from lab.fleet.providers.base import KeyFileError, read_key
+    from lab.redact import redact
+
+    name = "runpod_key"
+    new_key = (f"create a key in RunPod's console (Settings > API Keys) with {_RUNPOD_SCOPES_NEEDED}"
+               "; put it in a mode-600 file and set RUNPOD_API_KEY_FILE to it in .env (or set "
+               "RUNPOD_API_KEY)")
+    try:
+        key = read_key("RUNPOD_API_KEY")
+    except KeyFileError as e:
+        return _fail(name, redact(str(e)), "point RUNPOD_API_KEY_FILE at the file that holds "
+                     "the key (or set RUNPOD_API_KEY)")
+    if not key:
+        return _fail(name, "no RunPod API key: RUNPOD_API_KEY and RUNPOD_API_KEY_FILE are unset",
+                     new_key)
+    exposed = _exposed_key_file("RUNPOD_API_KEY")
+
+    from lab.backends.fleet import BoundedClient
+    from lab.fleet.providers import runpod
+
+    client = runpod.RunPodProvider(
+        BoundedClient(runpod._new_session(), PROBE_TIMEOUT_S, what="RunPod"),
+        key=key, timeout_s=PROBE_TIMEOUT_S)
+    have: list[str] = []
+    lacks: list[str] = []
+    unanswered: list[str] = []
+    for scope, path, params in _RUNPOD_SCOPE_PROBES:
+        try:
+            status, data = client._request("GET", path, params=params)
+        except runpod.RunPodCallError as e:  # its text is already safe
+            unanswered.append(f"{scope}: {e}")
+            continue
+        if status == 200:
+            have.append(scope)
+        elif status == 401:
+            return _fail(name, f"RunPod rejected the key (401 on GET /v2{path}: "
+                         f"{client._detail(status, data)})", new_key)
+        elif status == 403:
+            lacks.append(f"{scope} (403 on GET /v2{path})")
+        else:  # a 429, a 5xx, anything else: this probe says nothing about the key
+            unanswered.append(f"{scope}: GET /v2{path} answered {status}")
+    if lacks:
+        missing = [s.split(" ", 1)[0] for s in lacks]
+        return _fail(name, "the RunPod key lacks " + ", ".join(lacks),
+                     f"add {', '.join(missing)} to the key in RunPod's console (Settings > API "
+                     f"Keys): a fleet needs {_RUNPOD_SCOPES_NEEDED}")
+    parts = []
+    if have:
+        parts.append(f"the key has {', '.join(have)}")
+    if unanswered:
+        parts.append("could not tell " + "; ".join(unanswered))
+    if exposed:
+        return _warn(name, "; ".join([exposed, *parts]),
+                     f"chmod 600 {os.environ.get('RUNPOD_API_KEY_FILE', '').strip()}")
+    if unanswered:
+        return _skip(name, "; ".join(parts))
+    return _ok(name, "; ".join(parts) + " (pods:write has no read-only probe: the first rent "
+               "shows it)")
+
+
+def check_salad_key(res: ResourceRequest, ctx: dict[str, Any]) -> CheckResult:
+    """Salad is set up -- a key (``SALAD_API_KEY``, or the file ``SALAD_API_KEY_FILE`` names),
+    ``SALAD_ORG`` and ``SALAD_PROJECT`` -- and works: ``GET /organizations/{org}/quotas`` (the
+    replica quota is readable) and ``GET .../projects/{project}/containers``, every call
+    bounded at :data:`PROBE_TIMEOUT_S`. A setting that is missing or not a Salad name, a 401,
+    a 403 or a 404 (no such org or project) is a definitive negative; a probe that cannot answer
+    (or a quota reply with no quota in it) is ``skip``; a key file readable by others, or no
+    replica quota left, is ``warn``."""
+    from lab.fleet.providers import salad
+    from lab.fleet.providers.base import KeyFileError, read_key
+    from lab.redact import redact
+
+    name = "salad_key"
+    setup = ("set SALAD_API_KEY (or SALAD_API_KEY_FILE to a mode-600 file holding it), SALAD_ORG "
+             "and SALAD_PROJECT in .env: the organization and project names the Salad portal "
+             "shows")
+    try:
+        key = read_key("SALAD_API_KEY")
+    except KeyFileError as e:
+        return _fail(name, redact(str(e)), "point SALAD_API_KEY_FILE at the file that holds the "
+                     "key (or set SALAD_API_KEY)")
+    org = os.environ.get("SALAD_ORG", "").strip()
+    project = os.environ.get("SALAD_PROJECT", "").strip()
+    unset = [] if key else ["SALAD_API_KEY (or SALAD_API_KEY_FILE)"]
+    unset += [v for v, val in (("SALAD_ORG", org), ("SALAD_PROJECT", project)) if not val]
+    if unset:
+        return _fail(name, f"Salad is not set up: {', '.join(unset)} unset", setup)
+    bad = [v for v, val in (("SALAD_ORG", org), ("SALAD_PROJECT", project))
+           if not salad._NAME.fullmatch(val)]
+    if bad:
+        return _fail(name, f"{' and '.join(bad)} must be a Salad name (lowercase letters, digits "
+                     "and hyphens, starting with a letter)", setup)
+    exposed = _exposed_key_file("SALAD_API_KEY")
+
+    from lab.backends.fleet import BoundedClient
+
+    client = salad.SaladProvider(
+        BoundedClient(salad._new_session(), PROBE_TIMEOUT_S, what="Salad"), priority="batch",
+        key=key, org=org, project=project, timeout_s=PROBE_TIMEOUT_S)
+    probes = (
+        ("quota", f"/organizations/{org}/quotas", f"organization SALAD_ORG={org}"),
+        ("containers", client._project_path(), f"project SALAD_PROJECT={project} (in {org})"),
+    )
+    negatives: list[str] = []
+    unanswered: list[str] = []
+    quota: tuple[int, int] | None = None  # (left, of)
+    for what, path, where in probes:
+        try:
+            status, data = client._request("GET", path)
+        except salad.SaladCallError as e:  # its text is already safe
+            unanswered.append(f"{what}: {e}")
+            continue
+        words = client._detail(status, data) if status != 200 else ""
+        if status == 200:
+            if what == "quota":
+                q = data.get("container_groups_quotas") if isinstance(data, dict) else None
+                of = salad._int(q.get("container_replicas_quota")) if isinstance(q, dict) else None
+                used = salad._int(q.get("container_replicas_used")) if isinstance(q, dict) else None
+                if of is None or used is None:
+                    unanswered.append("quota: the reply carries no replica quota")
+                else:
+                    quota = (max(of - used, 0), of)
+        elif status == 401:
+            return _fail(name, f"Salad rejected the key (401 on GET {path}: {words})", setup)
+        elif status == 403:
+            negatives.append(f"the key cannot read the {where} (403 on GET {path}: {words})")
+        elif status == 404:
+            negatives.append(f"the {where} was not found (404 on GET {path}: {words})")
+        else:  # a 429, a 5xx, anything else: this probe says nothing about the setup
+            unanswered.append(f"{what}: GET {path} answered {status}")
+    if negatives:
+        return _fail(name, "; ".join(negatives), setup)
+    parts = [f"org {org}, project {project}"]
+    if quota is not None:
+        parts.append(f"replica quota: {quota[0]} of {quota[1]} left")
+    if unanswered:
+        parts.append("could not tell " + "; ".join(unanswered))
+    if exposed:
+        return _warn(name, "; ".join([exposed, *parts]),
+                     f"chmod 600 {os.environ.get('SALAD_API_KEY_FILE', '').strip()}")
+    if quota is not None and quota[0] == 0:
+        return _warn(name, "; ".join(parts) + ": Salad can rent nothing until a group ends",
+                     "stop groups this org no longer needs, or ask Salad for more quota")
+    if unanswered:
+        return _skip(name, "; ".join(parts))
+    return _ok(name, "; ".join(parts))
+
+
+def _watcher_r2() -> Any:
+    """The R2 store the fleet watcher's heartbeat is read from -- the bucket this lab's fleet
+    runs use (``LAB_R2_ENDPOINT``/``LAB_R2_BUCKET``) -- with one attempt per call, short
+    timeouts and every call bounded at :data:`PROBE_TIMEOUT_S`; ``None`` when R2 is not
+    configured. The seam tests replace (``tests/conftest.py`` refuses a real R2 client)."""
+    from lab import storage
+
+    if not storage.r2_enabled():
+        return None
+    from botocore.config import Config  # type: ignore[import-untyped]
+
+    from lab.backends.fleet import BoundedClient
+
+    store = storage.R2Store.from_env(config=Config(
+        connect_timeout=3, read_timeout=5, retries={"total_max_attempts": 1, "mode": "standard"}))
+    return None if store is None else BoundedClient(store, PROBE_TIMEOUT_S, what="R2")
+
+
+def _runpod_coverage(hb: dict[str, Any] | None, *, now: datetime, bucket: str) -> str | None:
+    """Why the watcher does not back RunPod's pods up for this bucket, or ``None``: the RunPod
+    counterpart of :func:`lab.fleet.providers.salad.watcher_covers` (fresh, this bucket,
+    watching RunPod)."""
+    from lab.fleet.providers.base import created_time
+    from lab.fleet.providers.salad import WATCHER_FRESH_S
+
+    if hb is None:
+        return f"no fleet watcher heartbeat in bucket {bucket!r}"
+    at = created_time(hb.get("at"), "iso")
+    if at is None:
+        return "the fleet watcher heartbeat's time is unreadable"
+    age = (now - at).total_seconds()
+    if age >= WATCHER_FRESH_S:
+        return f"the fleet watcher's heartbeat is {age:.0f} s old"
+    if -age >= WATCHER_FRESH_S:
+        return f"the fleet watcher's heartbeat is dated {-age:.0f} s ahead of now"
+    if hb.get("bucket") != bucket:
+        return (f"the fleet watcher watches bucket {str(hb.get('bucket'))[:80]!r}, not "
+                f"{bucket!r}")
+    providers = hb.get("providers")
+    if not isinstance(providers, list) or "runpod" not in providers:
+        return "the fleet watcher does not watch RunPod"
+    return None
+
+
+def check_fleet_watcher(res: ResourceRequest, ctx: dict[str, Any]) -> CheckResult:
+    """The fleet watcher's heartbeat (``fleet/_watcher/heartbeat.json`` in this lab's bucket):
+    its age, and whether it covers this run's providers. For Salad it is the gate
+    (:func:`lab.fleet.providers.salad.watcher_covers`: no Salad offer is ranked unless it
+    covers this bucket and Salad org and project), so not covered is ``fail``; for RunPod it is
+    a backstop behind each pod's own delete and lease, so not covered is ``warn``. A heartbeat
+    that cannot be read (no R2, a timeout) is ``skip``."""
+    from lab.fleet.coord import WATCHER_HEARTBEAT_KEY
+    from lab.fleet.providers.base import created_time
+    from lab.fleet.providers.salad import watcher_covers
+    from lab.redact import redact
+
+    name = "fleet_watcher"
+    wanted = set(ctx.get("providers") or ())
+    if not wanted & {"runpod", "salad"}:
+        return _skip(name, "the run uses neither RunPod nor Salad")
+    try:
+        r2 = _watcher_r2()
+        if r2 is None:
+            return _skip(name, "R2 is not configured, so the watcher's heartbeat cannot be read "
+                         "(the r2 check says what to set)")
+        bucket = str(r2.bucket)
+        text = r2.get_text(WATCHER_HEARTBEAT_KEY)
+    except Exception as e:  # noqa: BLE001 — cannot answer -> do not block
+        return _skip(name, f"could not read the watcher's heartbeat: {redact(str(e))[:160]}")
+    now = datetime.now(timezone.utc)
+    hb: dict[str, Any] | None = None
+    junk = None
+    if text is not None:
+        try:
+            parsed = json.loads(text)
+        except ValueError:
+            parsed = None
+        if isinstance(parsed, dict):
+            hb = parsed
+        else:
+            junk = "the fleet watcher's heartbeat is not a JSON object"
+    fails: list[str] = []
+    warns: list[str] = []
+    skips: list[str] = []
+    if "salad" in wanted:
+        org = os.environ.get("SALAD_ORG", "").strip()
+        project = os.environ.get("SALAD_PROJECT", "").strip()
+        if not org or not project:
+            skips.append("Salad's coverage cannot be judged without SALAD_ORG and SALAD_PROJECT "
+                         "(the salad_key check says so)")
+        elif (why := junk or watcher_covers(hb, now=now, bucket=bucket, salad_org=org,
+                                            salad_project=project)) is not None:
+            fails.append(f"Salad: {why} -- every Salad offer would be left out")
+    if "runpod" in wanted and (why := junk or _runpod_coverage(hb, now=now,
+                                                               bucket=bucket)) is not None:
+        warns.append(f"RunPod: {why} -- a pod's own delete and its lease still end it, but "
+                     "nothing backs them up")
+    deploy = ("deploy (or redeploy) the fleet watcher for this bucket with the providers' keys: "
+              "deploy/fleet-watcher/deploy.sh")
+    if fails:
+        return _fail(name, "; ".join(fails + warns), deploy + "; or leave salad out of "
+                     "--providers")
+    if warns:
+        return _warn(name, "; ".join(warns), deploy)
+    if skips or hb is None:  # (a missing heartbeat is a finding above, for either provider)
+        return _skip(name, "; ".join(skips) or "no fleet watcher heartbeat to judge")
+    at = created_time(hb.get("at"), "iso")
+    age = f"{(now - at).total_seconds():.0f} s old" if at is not None else "of unknown age"
+    providers = hb.get("providers")
+    watched = ", ".join(str(p) for p in providers) if isinstance(providers, list) else "?"
+    return _ok(name, f"heartbeat {age} from {str(hb.get('watcher_id'))[:80]} (lab "
+               f"{str(hb.get('lab_version'))[:40]}): watches bucket {bucket}, providers {watched}")
+
+
 # Ordered: later checks read what earlier ones put in ``ctx`` (credentials, the price estimate
 # that tells the quota checks which regions are worth asking about).
 _REGISTRY: dict[str, tuple[tuple[str, Any], ...]] = {
@@ -844,12 +1165,17 @@ _REGISTRY: dict[str, tuple[tuple[str, Any], ...]] = {
     ),
     "vast": (("balance", check_vast_balance), ("catalog", check_catalog)),
     "do": (("token", check_do_token), ("catalog", check_catalog)),
-    # `lab sweep --embarrassingly-parallel`: direct Vast rentals coordinated through R2. The
-    # balance check calls the Vast API, so it runs under `lab doctor --cloud fleet` only.
+    # `lab sweep --embarrassingly-parallel`: direct rentals coordinated through R2. Each
+    # provider's checks run only when the run names that provider (_FLEET_CHECK_PROVIDERS); the
+    # default, Vast alone, runs what it always ran. The balance check calls the Vast API, so it
+    # runs under `lab doctor --cloud fleet` only.
     "fleet": (
         ("fleet_extra", check_fleet_extra),
         ("vast_key", check_vast_key),
+        ("runpod_key", check_runpod_key),
+        ("salad_key", check_salad_key),
         ("r2", check_fleet_r2),
+        ("fleet_watcher", check_fleet_watcher),
         ("balance", check_vast_balance),
     ),
     "local": (("local", lambda _res, _ctx: check_local()),),
@@ -895,6 +1221,7 @@ def run_checks(
     use_cache: bool = True,
     repo: Path | None = None,
     ocp_context: str | None = None,
+    providers: Sequence[str] | None = None,
 ) -> list[CheckResult]:
     """Run a cloud's preflight checks in order.
 
@@ -905,6 +1232,8 @@ def run_checks(
     is the project a job would ship (its ``uv.lock`` is what ``ocp_egress`` checks); ``None``
     leaves those parts out. ``ocp_context`` pins the OpenShift checks' kubeconfig context (the
     one the submit will use: final2 M9); ``None`` resolves it as ``lab doctor`` always has.
+    ``providers``: the fleet providers a ``"fleet"`` run names (``None`` or empty: Vast alone);
+    a provider's own checks (:data:`_FLEET_CHECK_PROVIDERS`) run only when it is named.
     """
     key = cloud or "vast"
     checks = _checks_for(key)
@@ -916,7 +1245,8 @@ def run_checks(
     # ``quick`` tells a check it is the submit's preflight: ``ocp_egress`` fails there only on
     # a definitive negative. A check names itself in ``NO_CACHE_CTX`` when this verdict, though
     # ``ok``/``warn``, must not be remembered (an indeterminate probe: the next run re-asks).
-    ctx: dict[str, Any] = {"quick": quick}
+    wanted = tuple(dict.fromkeys(providers)) if providers else ("vast",)
+    ctx: dict[str, Any] = {"quick": quick, "providers": wanted}
     if repo is not None:
         ctx["repo"] = Path(repo)
     if ocp_context is not None:
@@ -924,6 +1254,9 @@ def run_checks(
     out: list[CheckResult] = []
     for name, fn in checks:
         if quick and name not in QUICK_CHECKS:
+            continue
+        owners = _FLEET_CHECK_PROVIDERS.get(name)
+        if key == "fleet" and owners is not None and not owners.intersection(wanted):
             continue
         cacheable = cache if name not in _NEVER_CACHE else None
         shape = _shape_key(res) if name in _SHAPE_DEPENDENT else "-"
@@ -956,12 +1289,15 @@ def blocking_failures(results: list[CheckResult]) -> list[CheckResult]:
 def preflight(
     cloud: str | None, resources: ResourceRequest, *, home: Path | None = None,
     repo: Path | None = None, ocp_context: str | None = None,
+    providers: Sequence[str] = ("vast",),
 ) -> list[CheckResult]:
-    """The automatic pre-launch pass. Returns the findings that should block; [] means proceed."""
+    """The automatic pre-launch pass. Returns the findings that should block; [] means proceed.
+    ``providers``: for ``"fleet"``, the providers the run names -- they select the checks (the
+    default, Vast alone, is what a fleet run has always been asked)."""
     if (cloud or "vast") == "local":
         return []
     return blocking_failures(run_checks(cloud, resources, home=home, quick=True, repo=repo,
-                                        ocp_context=ocp_context))
+                                        ocp_context=ocp_context, providers=providers))
 
 
 def doctor_view(cloud: str | None, results: list[CheckResult]) -> dict[str, Any]:

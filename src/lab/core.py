@@ -226,6 +226,80 @@ def _lab_identity(identifier: str) -> tuple[str | None, list[str]]:
     return slug, candidates
 
 
+#: The fleet providers :meth:`Lab.reconcile` lists by label beside the Vast pass (a Vast
+#: fleet's rentals are in the Vast-direct pass itself), each with the settings its client
+#: needs: the key (or ``<KEY>_FILE``) first, then Salad's org and project.
+_FLEET_RECONCILE_PROVIDERS: dict[str, tuple[str, ...]] = {
+    "runpod": ("RUNPOD_API_KEY",),
+    "salad": ("SALAD_API_KEY", "SALAD_ORG", "SALAD_PROJECT"),
+}
+#: Salad's read-path client for reconcile, bounded as RunPod's is (``lab.backends.fleet``):
+#: ``requests``' own timeout, and the call as a whole.
+_SALAD_RECONCILE_CALL_TIMEOUT_S = 10.0
+_SALAD_RECONCILE_CALL_BOUND_S = 15.0
+
+
+def _fleet_reconcile_client(name: str) -> tuple[Any, str, bool]:
+    """``(client, "", True)`` for :meth:`Lab.reconcile`'s RunPod or Salad pass, or
+    ``(None, why, configured)`` when that pass is skipped: no key (or, for Salad, no org or
+    project), a ``_FILE`` that cannot be read, or a client that cannot be built (no ``fleet``
+    extra). Presence is read first, so an account this machine holds no key for is never
+    called. ``configured``: something of it is set, so the skip is worth a line on stderr.
+    Every call the client makes is bounded, as in a destroy round's read path."""
+    import os
+
+    from lab.fleet.providers import provider_title
+    from lab.fleet.providers.base import KeyFileError, read_key
+
+    key_var, *settings = _FLEET_RECONCILE_PROVIDERS[name]
+    configured = any(os.environ.get(v, "").strip()
+                     for v in (key_var, f"{key_var}_FILE", *settings))
+    title = provider_title(name)
+    try:
+        key = read_key(key_var)
+    except KeyFileError as e:
+        return None, redact(str(e)), configured
+    unset = [] if key else [f"{key_var} (or {key_var}_FILE)"]
+    unset += [v for v in settings if not os.environ.get(v, "").strip()]
+    if unset:
+        return None, f"no {title} account set up here: {', '.join(unset)} unset", configured
+    try:
+        from lab.backends import fleet as fleet_backend
+
+        if name == "runpod":
+            return fleet_backend._runpod_fleet(), "", True
+        from lab.fleet.providers import salad
+
+        return salad.SaladProvider(
+            fleet_backend.BoundedClient(salad._new_session(), _SALAD_RECONCILE_CALL_BOUND_S,
+                                        what="Salad"),
+            priority="batch", timeout_s=_SALAD_RECONCILE_CALL_TIMEOUT_S,
+            spacing=fleet_backend._read_path_spacing("salad"),
+        ), "", True
+    except ImportError as e:
+        return None, f"the `fleet` extra is not installed ({e.name or e})", True
+    except Exception as e:  # noqa: BLE001 — a client that cannot be built: this pass is out
+        return None, f"the {title} client cannot be built: {redact(str(e))[:200]}", True
+
+
+def _fleet_reconcile_listing(name: str) -> tuple[str, Any, list[Any]]:
+    """``(pass, client, instances)`` for :meth:`Lab.reconcile`'s RunPod or Salad pass:
+    ``pass`` is ``"ran"``, ``"skipped (why)"`` or ``"unreadable (why)"``; ``instances`` every
+    fleet-labelled instance on the account (``Provider.fleet_instances``: any run of any
+    project; ownership is proved by the caller), ``[]`` unless the pass ran. A listing that
+    is not whole (``ListingError``, R24) -- or that fails any other way -- is ``unreadable``,
+    never an empty account."""
+    client, why, configured = _fleet_reconcile_client(name)
+    if client is None:
+        if configured:
+            print(f"[lab] reconcile {name}_pass skipped: {why}", file=sys.stderr)
+        return f"skipped ({why})", None, []
+    try:
+        return "ran", client, list(client.fleet_instances())
+    except Exception as e:  # noqa: BLE001 — the adapters' texts are safe; redacted again anyway
+        return f"unreadable ({redact(str(e))[:300]})", None, []
+
+
 def orphan_key(field: str, item: Any) -> str:
     """Stable identity for one destroyable resource, as ``<pass>:<identifier>``.
 
@@ -2896,6 +2970,15 @@ class Lab:
         recorded loop pid past the start grace may have a loop running unrecorded: its rentals
         stay protected and are never destroyed here, but the run and their ids are listed under
         ``fleet_unrecorded`` (and named on stderr with the remedy, ``lab cancel <job_id>``).
+
+        RunPod and Salad fleet machines get passes of their own (``runpod_pass``/``salad_pass``,
+        ``runpod_orphans``/``salad_orphans``, ``runpod_destroyed``/``salad_destroyed``) over
+        every fleet-labelled instance on each account, under the same protection and ownership
+        proof as a Vast fleet's rentals. A pass is ``skipped`` (with why) where no key -- or for
+        Salad no org or project -- is set up, never an error; a listing that is not whole makes
+        it ``unreadable``: reported, nothing destroyed from it, and under ``apply`` listed in
+        ``pass_errors`` and as an ``unknown`` outcome (exit 5). A destroy that is not
+        ``confirmed`` goes into ``destroy_outcomes``.
         """
         from lab.backends.skypilot import (  # local import: skypilot is an optional extra
             _instance_label,
@@ -2950,6 +3033,10 @@ class Lab:
         except Exception as e:  # noqa: BLE001
             vast_pass = _blind("orphans", f"could not list Vast.ai rentals: {e}", e)
             instances = []
+
+        # RunPod's and Salad's fleet-labelled instances, snapshotted with the others (before
+        # the protected set is read). Skipped -- never an error -- where no key is set up.
+        fleet_listed = {p: _fleet_reconcile_listing(p) for p in _FLEET_RECONCILE_PROVIDERS}
 
         # DO/GCP ground truth for the ghost pass (and the sky orphan pass): Vast has the
         # provider-direct rental listing above; for DO/GCP SkyPilot's own tracked state is the
@@ -3266,6 +3353,66 @@ class Lab:
                 except Exception as e:  # noqa: BLE001
                     _unconfirmed("orphans", orph, e)
 
+        # The RunPod and Salad fleet passes, under the Vast fleet pass's own rules: a label that
+        # carries a protected cluster name (a live run's: its loop alive, or possibly running
+        # unrecorded) is never an orphan, and every other one must be proved this store's
+        # (`_ours_only`: its run in this runs/, or the index naming this runs_dir) before it may
+        # be destroyed -- another store's is `other_projects`, an unprovable one `unattributed`.
+        # A listing that was not whole is `unreadable`: nothing from it is reported or destroyed,
+        # and under `--apply` it is a cleanup this run cannot vouch for (exit 5), like any blind
+        # pass. Not gated on SkyPilot skew: these talk straight to their providers.
+        from lab.fleet.providers import provider_title
+
+        fleet_passes: dict[str, str] = {}
+        fleet_orphans: dict[str, list[dict[str, Any]]] = {}
+        fleet_destroyed: dict[str, list[Any]] = {}
+        for prov, (pass_value, client, listed) in fleet_listed.items():
+            field, title = f"{prov}_orphans", provider_title(prov)
+            fleet_passes[prov] = pass_value
+            fleet_destroyed[prov] = []
+            if pass_value.startswith("unreadable"):
+                message = f"could not list {title} instances whole: {pass_value}"
+                print(f"[lab] reconcile {field}: {message} — this pass examined and destroyed "
+                      "nothing", file=sys.stderr)
+                if apply:
+                    pass_errors[field] = message
+            candidates: list[dict[str, Any]] = []
+            for inst in listed:
+                label = str(inst.label)
+                matched = next((c for c in protected if c.lower() in label.lower()), None)
+                if matched is not None:
+                    if (unrecorded := fleet_unrecorded_runs.get(protected[matched])) is not None:
+                        unrecorded["rentals"].append(inst.instance_id)
+                    continue
+                candidates.append({"id": inst.instance_id, "label": label,
+                                   "status": inst.state, "bills": inst.bills})
+            fleet_orphans[field] = _ours_only(field, candidates, lambda o: str(o["label"]))
+            if not apply or client is None:
+                continue
+            for orph in fleet_orphans[field]:
+                if not _approved(field, orph):
+                    continue
+                try:
+                    outcome = client.destroy(orph["id"])
+                    error = f"{title} destroy answered {outcome!r}"
+                except Exception as e:  # noqa: BLE001 — no answer to read: not a confirmation
+                    outcome, error = "unknown", redact(str(e))[:300]
+                if outcome == "confirmed":
+                    fleet_destroyed[prov].append(orph["id"])
+                    continue
+                if outcome != "failed":
+                    outcome = "unknown"  # anything unrecognised is unknown, never success
+                detail = (
+                    f"{title} refused the destroy: the instance is still there and may be billing"
+                    if outcome == "failed" else
+                    f"{title} did not confirm the destroy: the instance may be gone or may still "
+                    "be billing — verify against the provider"
+                )
+                destroy_outcomes.append({"pass": field, "resource": orph["id"],
+                                         "outcome": outcome, "detail": detail, "error": error})
+                print(f"[lab] reconcile {field} {orph['id']}: {outcome} — {detail}",
+                      file=sys.stderr)
+
         matched_jobs = {protected[c] for c in matched_clusters if c in protected}
 
         # `None` means unverifiable (skew) rather than "confirmed gone" — a job on a cloud we
@@ -3526,6 +3673,16 @@ class Lab:
             "gcp_destroyed": gcp_destroyed,
             "gcp_disk_orphans": gcp_disk_orphans,
             "gcp_disks_destroyed": gcp_disks_destroyed,
+            # Additive: the RunPod and Salad fleet passes. `*_pass` is "ran", "skipped (why)"
+            # (no key set up here) or "unreadable (why)" (the listing was not whole); orphans
+            # are `{id, label, status, bills}` (`bills: false` is a stopped RunPod pod: nothing
+            # bills, but it is still ours to clean up); destroyed are the confirmed ids.
+            "runpod_pass": fleet_passes["runpod"],
+            "salad_pass": fleet_passes["salad"],
+            "runpod_orphans": fleet_orphans["runpod_orphans"],
+            "salad_orphans": fleet_orphans["salad_orphans"],
+            "runpod_destroyed": fleet_destroyed["runpod"],
+            "salad_destroyed": fleet_destroyed["salad"],
             # `lab-*` resources this project could not prove it owns. Never destroyed, and
             # deliberately NOT orphan fields: `--apply` cannot act on them, so exit 3's "re-run
             # with --apply" would be wrong advice (the reasoning `gcp_unmatched` already used).
