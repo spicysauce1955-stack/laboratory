@@ -490,6 +490,30 @@ def test_two_provider_run_succeeds(tmp_path: Path) -> None:
     assert all(isinstance(i, str) for i in rp.destroys)
     assert all(isinstance(kw["id"], int) for kw in world.calls_named("destroy_instance"))
     assert m.fleet is not None and 0 < m.fleet.spent_usd <= spec.budget_usd
+    # `lab status`'s per-provider figures: every machine and dollar on its own provider
+    by = m.fleet.providers
+    assert list(by) == ["vast", "runpod"]
+    assert sum(p.machines_total for p in by.values()) == m.fleet.machines_total == len(
+        st.machines)
+    assert by["runpod"].machines_total == sum(x.provider == "runpod" for x in st.machines.values())
+    assert all(p.machines_live == 0 for p in by.values())
+    assert sum(p.spent_usd for p in by.values()) == pytest.approx(m.fleet.spent_usd)
+    assert by["vast"].spent_usd > 0 and by["runpod"].spent_usd > 0
+
+
+def test_a_vast_only_runs_manifest_carries_no_provider_figures(tmp_path: Path) -> None:
+    """A run naming Vast alone mirrors no per-provider figures: its manifest's ``fleet`` is
+    shaped exactly as before ``providers`` existed."""
+    world = World()
+    store, _ = _setup(tmp_path, world, n_tasks=2, machines=1)
+    run_loop(LOOP_RUN, home=store.home, repo=tmp_path / "repo",
+             providers={"vast": VastFleet(world, min_interval_s=0.0, sleep=lambda s: None)},
+             store=FleetStore(world.r2, LOOP_RUN), clock=world.clock, sleep=world.sleep,
+             wall=world.loop_wall, max_ticks=200)
+    m = store.read_manifest(LOOP_RUN)
+    assert m.status is JobState.succeeded, m.end_reason
+    assert m.fleet is not None and m.fleet.providers == {}
+    assert '"providers"' not in store.manifest_path(LOOP_RUN).read_text()
 
 
 def test_one_provider_search_failing_keeps_the_others(

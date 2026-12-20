@@ -5,10 +5,21 @@ from __future__ import annotations
 
 import hashlib
 from enum import StrEnum
-from typing import Literal
+from typing import Any, Literal
 
-from pydantic import AliasChoices, AwareDatetime, BaseModel, ConfigDict, Field, model_validator
+from pydantic import (
+    AliasChoices,
+    AwareDatetime,
+    BaseModel,
+    ConfigDict,
+    Field,
+    SerializerFunctionWrapHandler,
+    field_validator,
+    model_serializer,
+    model_validator,
+)
 
+from lab.fleet.providers import PROVIDER_NAMES
 from lab.fleet.providers.base import Id
 
 # lab.fleet.decide destroys a box this many ticks ahead of its deadline, so it is gone by it.
@@ -23,6 +34,9 @@ UNSEEN_DPH_FACTOR = 1.10
 
 # A Salad organization or project name (they go into every Salad API path).
 _SALAD_NAME = r"^[a-z][a-z0-9-]{0,61}[a-z0-9]$"
+
+#: The priority a run rents Salad machines at (``--salad-priority``; batch is the cheapest).
+SaladPriority = Literal["batch", "low", "medium", "high"]
 
 
 def unseen_dph(offer_dph: float) -> float:
@@ -87,13 +101,30 @@ class FleetSpec(_Wire):
     # The providers this run rents on (lab.fleet.providers.PROVIDER_NAMES) and the priority it
     # rents Salad machines at. Both are left out of digest() while at their defaults.
     providers: list[str] = Field(default_factory=lambda: ["vast"])
-    salad_priority: Literal["batch", "low", "medium", "high"] = "batch"
+    salad_priority: SaladPriority = "batch"
     # Ruling R19: the Salad organization and project this run's groups live in, pinned at
     # submit. Every Salad client the loop or a cleanup round builds for the run uses exactly
     # these: a wrong project that exists lists whole and empty, and every destroy there would
     # read confirmed while the run's groups bill elsewhere. Left out of digest() while unset.
     salad_org: str | None = Field(default=None, pattern=_SALAD_NAME)
     salad_project: str | None = Field(default=None, pattern=_SALAD_NAME)
+
+    @field_validator("providers")
+    @classmethod
+    def _providers_named_once_each(cls, v: list[str]) -> list[str]:
+        """At least one provider, each a known one, none twice: a spec naming none would make
+        a destroy round over its providers read "succeeded" over nothing at all."""
+        if not v:
+            raise ValueError("providers must name at least one provider "
+                             f"({', '.join(PROVIDER_NAMES)})")
+        unknown = [n for n in v if n not in PROVIDER_NAMES]
+        if unknown:
+            raise ValueError(f"providers: unknown provider(s) {', '.join(map(repr, unknown))} "
+                             f"(known: {', '.join(PROVIDER_NAMES)})")
+        twice = sorted({n for n in v if v.count(n) > 1})
+        if twice:
+            raise ValueError(f"providers names {', '.join(map(repr, twice))} more than once")
+        return v
 
     @model_validator(mode="after")
     def _slice_outlasts_two_destroy_leads(self) -> FleetSpec:
@@ -358,6 +389,23 @@ class FleetState(BaseModel):
     def spent_usd(self, now: AwareDatetime, *, billing_tail_s: float) -> float:
         return sum(m.spent_usd(now, billing_tail_s=billing_tail_s) for m in self.machines.values())
 
+    def by_provider(
+        self, names: list[str], now: AwareDatetime, *, billing_tail_s: float
+    ) -> dict[str, ProviderRuntime]:
+        """``FleetRuntime.providers``: for each of ``names`` (the spec's providers, in its
+        order), its live and total machines and its spend -- each machine's as
+        :meth:`spent_usd` counts it, so the figures sum to the run's. A provider with no
+        machine reads zeros."""
+        out: dict[str, ProviderRuntime] = {}
+        for name in names:
+            ms = [m for m in self.machines.values() if m.provider == name]
+            out[name] = ProviderRuntime(
+                machines_live=sum(m.ended_at is None for m in ms),
+                machines_total=len(ms),
+                spent_usd=sum(m.spent_usd(now, billing_tail_s=billing_tail_s) for m in ms),
+            )
+        return out
+
     def committed_usd(self, now: AwareDatetime, *, billing_tail_s: float) -> float:
         """Spent of ended machines (billing tail included) + the slice of live ones (an ended
         slice is never counted). ``lab.fleet.decide`` never rents or extends past the budget
@@ -378,8 +426,19 @@ class FleetState(BaseModel):
         return total
 
 
+class ProviderRuntime(BaseModel):
+    """One provider's share of a fleet run's figures (``FleetRuntime.providers``)."""
+
+    machines_live: int = 0
+    machines_total: int = 0
+    spent_usd: float = 0.0
+
+
 class FleetRuntime(BaseModel):
-    """Manifest summary of a fleet run (JobManifest.fleet)."""
+    """Manifest summary of a fleet run (JobManifest.fleet). ``providers``: machines and spend
+    per provider, for a run that names any provider but Vast alone (``lab status``'s ``fleet``
+    block shows it); empty -- and then left out of the serialised form, so a Vast-only run's
+    manifest is shaped exactly as before -- otherwise."""
 
     tasks_total: int = 0
     tasks_verified: int = 0
@@ -393,3 +452,11 @@ class FleetRuntime(BaseModel):
     loop_pid: int | None = None
     loop_heartbeat_at: AwareDatetime | None = None
     stopped_reason: str | None = None
+    providers: dict[str, ProviderRuntime] = Field(default_factory=dict)
+
+    @model_serializer(mode="wrap")
+    def _omit_empty_providers(self, handler: SerializerFunctionWrapHandler) -> Any:
+        out = handler(self)
+        if isinstance(out, dict) and not self.providers:
+            out.pop("providers", None)
+        return out

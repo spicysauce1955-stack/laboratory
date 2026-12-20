@@ -1212,6 +1212,22 @@ def validate_doctor_cloud(cloud: str | None) -> str | None:
 
     return validate_cloud(cloud)
 
+
+def validate_doctor_providers(cloud: str | None, providers: str | Sequence[str]) -> list[str]:
+    """``doctor --providers``: for ``--cloud fleet``, the providers a fleet run would name --
+    their checks are the ones run (:data:`_FLEET_CHECK_PROVIDERS`) -- parsed and checked as
+    ``lab sweep --embarrassingly-parallel --providers`` checks them. Any other cloud has no
+    providers to choose: anything but the default is refused. Raises ``LabError``."""
+    from lab.core import LabError, fleet_providers, split_providers  # lab.core imports us
+
+    if cloud == "fleet":
+        return fleet_providers(providers)
+    if split_providers(providers) != ["vast"]:
+        raise LabError("--providers applies only to --cloud fleet (the providers a `lab sweep "
+                       "--embarrassingly-parallel` run rents on)")
+    return ["vast"]
+
+
 def run_checks(
     cloud: str | None,
     resources: ResourceRequest | None = None,

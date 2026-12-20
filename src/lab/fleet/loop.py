@@ -2283,6 +2283,12 @@ class FleetLoop:
                 projected_total(self.dspec, self.state, now, in_task_rates=self._in_task_rates())
                 if self.spec.mode is FleetMode.optimize else None
             ),
+            # Per provider only for a run that names any but Vast alone: a Vast-only run's
+            # manifest keeps the shape it always had (FleetRuntime leaves an empty one out).
+            "providers": (
+                {} if self.spec.providers == ["vast"]
+                else self.state.by_provider(self.spec.providers, now, billing_tail_s=tail)
+            ),
         })
 
     def _persist(self, now: datetime, *, mirror: bool = True) -> None:

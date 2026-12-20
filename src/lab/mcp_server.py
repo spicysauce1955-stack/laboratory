@@ -384,8 +384,10 @@ def build_server(lab: Lab) -> FastMCP:
         uv_project: str = ".",
         verifier: str | None = None,
         yes: bool = False,
+        providers: str | list[str] = "vast",
+        salad_priority: str = "batch",
     ) -> dict[str, Any]:
-        """Submit a parameter-grid sweep (one job per point under a sweep_id); {sweep_id, job_ids} (FR-A5). embarrassingly_parallel=True instead runs every (grid cell, seed) as an independent task of ONE fleet run on Vast machines the lab rents directly and returns {sweep_id: run_id, job_ids: [run_id]}; it requires budget (USD, a hard cap: at the cap every machine stops and unfinished tasks are reported) and yes=True (the MCP server has no terminal to confirm the budget at; without yes it refuses and rents nothing). Fixed mode (default) needs accelerators naming one GPU model (e.g. 'RTX_4090') and machines; optimize=True rents/releases live to finish soonest within budget, up to max_machines. work_key names the grid key whose value is a task's work in cycles (default 1 per task); cycles_metric the metric the entrypoint logs as cycles done; image the machines' container image (default vastai/base-image:cuda-12.8.1-auto); uv_project the uv project tasks run in; verifier 'path/file.py:func' checks each result on this machine; timeout is per task, disk_size per machine; cloud must be unset or 'vast'. Watch it with status/wait like any job. with_pkg layers extra runtime packages via uv run --with. provision_timeout (skypilot, e.g. '10m'; per-cloud default: vast 8m, do 12m, gcp 20m; 15m when region/zone is pinned) aborts a host that never reaches UP. use_spot uses spot instances (skypilot); spot_fallback=False makes it spot-only. price_cap caps compute $/hr per job but is not a hard ceiling on Vast (see submit); price_cap_strict=True destroys a machine that bills above it. sweep_max_cost is an up-front admission cap: the sweep is refused if its total would exceed the daily budget (during-run enforcement is on register_sweep). disk_size sizes the boot/attached volume in GB (skypilot; DO volume size). cloud picks the skypilot cloud: vast (default) | do | gcp. backend="cpu" provisions a cheap CPU box (DigitalOcean by default, cloud="gcp" to override; default 4 vCPU + 50GB volume, up to 48; --accelerators rejected). With seeds + shard_size each cell's seeds are split into shards of at most shard_size, run as independent jobs (own timeout + teardown) and aggregated per cell; returns {sweep_id, cells:[{coords, shard_job_ids, aggregate_ref, seeds_expected, seeds_present, status}]}. results_file/seed_column name the per-run result table and its seed column; row_key (e.g. 'seed,alpha') names the columns identifying a row when an inner-loop axis writes multiple rows per seed. backend="openshift" runs every point on the OpenShift cluster inside its GPU windows, with mount/secret_env/expires as on submit."""
+        """Submit a parameter-grid sweep (one job per point under a sweep_id); {sweep_id, job_ids} (FR-A5). embarrassingly_parallel=True instead runs every (grid cell, seed) as an independent task of ONE fleet run on machines the lab rents directly and returns {sweep_id: run_id, job_ids: [run_id]}; it requires budget (USD, a hard cap: at the cap every machine stops and unfinished tasks are reported) and yes=True (the MCP server has no terminal to confirm the budget at; without yes it refuses and rents nothing). Fixed mode (default) needs accelerators naming one GPU model (e.g. 'RTX_4090') and machines; optimize=True rents/releases live to finish soonest within budget, up to max_machines. work_key names the grid key whose value is a task's work in cycles (default 1 per task); cycles_metric the metric the entrypoint logs as cycles done; image the machines' container image (default vastai/base-image:cuda-12.8.1-auto); uv_project the uv project tasks run in; verifier 'path/file.py:func' checks each result on this machine; timeout is per task, disk_size per machine; cloud must be unset or 'vast'. providers (a comma list or a list of vast, runpod, salad; default 'vast') names where it rents -- runpod needs RUNPOD_API_KEY (or RUNPOD_API_KEY_FILE), salad SALAD_API_KEY (or SALAD_API_KEY_FILE), SALAD_ORG and SALAD_PROJECT, else it is refused naming the setting; salad_priority (batch|low|medium|high, default batch, the cheapest) applies only with salad in providers. Watch it with status/wait like any job (status's fleet block breaks machines and spend down per provider when it names any but vast). with_pkg layers extra runtime packages via uv run --with. provision_timeout (skypilot, e.g. '10m'; per-cloud default: vast 8m, do 12m, gcp 20m; 15m when region/zone is pinned) aborts a host that never reaches UP. use_spot uses spot instances (skypilot); spot_fallback=False makes it spot-only. price_cap caps compute $/hr per job but is not a hard ceiling on Vast (see submit); price_cap_strict=True destroys a machine that bills above it. sweep_max_cost is an up-front admission cap: the sweep is refused if its total would exceed the daily budget (during-run enforcement is on register_sweep). disk_size sizes the boot/attached volume in GB (skypilot; DO volume size). cloud picks the skypilot cloud: vast (default) | do | gcp. backend="cpu" provisions a cheap CPU box (DigitalOcean by default, cloud="gcp" to override; default 4 vCPU + 50GB volume, up to 48; --accelerators rejected). With seeds + shard_size each cell's seeds are split into shards of at most shard_size, run as independent jobs (own timeout + teardown) and aggregated per cell; returns {sweep_id, cells:[{coords, shard_job_ids, aggregate_ref, seeds_expected, seeds_present, status}]}. results_file/seed_column name the per-run result table and its seed column; row_key (e.g. 'seed,alpha') names the columns identifying a row when an inner-loop axis writes multiple rows per seed. backend="openshift" runs every point on the OpenShift cluster inside its GPU windows, with mount/secret_env/expires as on submit."""
         from lab.scheduler.queue import default_queue
 
         resources = ResourceRequest(
@@ -431,6 +433,8 @@ def build_server(lab: Lab) -> FastMCP:
                 uv_project=uv_project,
                 verifier=verifier,
                 yes=yes,
+                providers=providers,
+                salad_priority=salad_priority,
             )
         except LabError as e:  # incl. ConfirmationRefused: an MCP call has no terminal to ask at
             raise ToolError(str(e)) from e
@@ -509,13 +513,15 @@ def build_server(lab: Lab) -> FastMCP:
         zone: str | None = None,
         use_spot: bool = False,
         use_cache: bool = True,
+        providers: str | list[str] = "vast",
     ) -> dict[str, Any]:
-        """Check whether a launch on this cloud would work, BEFORE it costs a provision — run this when a submit fails to provision, or before the first job on a new cloud/shape. Returns {cloud, ok, checks:[{name,status,detail,fix}], blocking:[...]} where status is ok|warn|fail|skip. cloud="local" (the default backend) returns a trivial ok report: nothing there can fail. Verifies credentials (including SkyPilot's API-server daemon, which does not inherit .env), project, billing, enabled APIs, IAM permissions, and quota for the requested shape, then reports the catalog's instance type and price band. GCP GPU quota is checked at both levels Google enforces: a project can hold regional NVIDIA_*_GPUS quota and still be blocked by a global GPUS_ALL_REGIONS of 0. status="skip" means the check could not answer and is never a blocker; only "fail" is a definitive negative. use_cache=False re-runs every check instead of reusing cached results (e.g. right after fixing credentials or quota)."""
+        """Check whether a launch on this cloud would work, BEFORE it costs a provision — run this when a submit fails to provision, or before the first job on a new cloud/shape. Returns {cloud, ok, checks:[{name,status,detail,fix}], blocking:[...]} where status is ok|warn|fail|skip. cloud="local" (the default backend) returns a trivial ok report: nothing there can fail. Verifies credentials (including SkyPilot's API-server daemon, which does not inherit .env), project, billing, enabled APIs, IAM permissions, and quota for the requested shape, then reports the catalog's instance type and price band. GCP GPU quota is checked at both levels Google enforces: a project can hold regional NVIDIA_*_GPUS quota and still be blocked by a global GPUS_ALL_REGIONS of 0. status="skip" means the check could not answer and is never a blocker; only "fail" is a definitive negative. use_cache=False re-runs every check instead of reusing cached results (e.g. right after fixing credentials or quota). cloud="fleet" checks a sweep with embarrassingly_parallel=True; providers (a comma list or a list of vast, runpod, salad; default 'vast', fleet only) selects whose keys -- and, for runpod/salad, the fleet watcher -- are checked."""
+        from lab import doctor as doctor_mod
         from lab.core import default_disk_gb
-        from lab.doctor import doctor_view, run_checks, validate_doctor_cloud
 
         try:
-            validate_doctor_cloud(cloud)
+            doctor_mod.validate_doctor_cloud(cloud)
+            names = doctor_mod.validate_doctor_providers(cloud, providers)
         except LabError as e:
             raise ToolError(str(e)) from e
         resources = ResourceRequest(
@@ -523,8 +529,8 @@ def build_server(lab: Lab) -> FastMCP:
             cloud=cloud, region=region, zone=zone, use_spot=use_spot,
         )
         resources = resources.model_copy(update={"disk_size": default_disk_gb(resources)})
-        return doctor_view(cloud, run_checks(cloud, resources, home=home, use_cache=use_cache,
-                                             repo=lab.repo))
+        return doctor_mod.doctor_view(cloud, doctor_mod.run_checks(
+            cloud, resources, home=home, use_cache=use_cache, repo=lab.repo, providers=names))
 
     @mcp.tool
     def metrics(

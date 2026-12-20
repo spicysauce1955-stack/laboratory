@@ -21,7 +21,7 @@ import shlex
 import tempfile
 import time
 import uuid
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
@@ -228,7 +228,8 @@ def _lab_identity(identifier: str) -> tuple[str | None, list[str]]:
 
 #: The fleet providers :meth:`Lab.reconcile` lists by label beside the Vast pass (a Vast
 #: fleet's rentals are in the Vast-direct pass itself), each with the settings its client
-#: needs: the key (or ``<KEY>_FILE``) first, then Salad's org and project.
+#: needs: the key (or ``<KEY>_FILE``) first, then Salad's org and project. A fleet sweep
+#: naming one requires the same (:func:`fleet_provider_settings`).
 _FLEET_RECONCILE_PROVIDERS: dict[str, tuple[str, ...]] = {
     "runpod": ("RUNPOD_API_KEY",),
     "salad": ("SALAD_API_KEY", "SALAD_ORG", "SALAD_PROJECT"),
@@ -671,6 +672,8 @@ _FLEET_REFUSED: tuple[tuple[str, str], ...] = (
 # The fleet-only sweep options' defaults (Lab.sweep), so "was it given?" has one definition.
 _FLEET_MAX_MACHINES_DEFAULT = 20
 _FLEET_UV_PROJECT_DEFAULT = "."
+_FLEET_PROVIDERS_DEFAULT = "vast"
+_FLEET_SALAD_PRIORITY_DEFAULT = "batch"
 
 # Cloud/placement fields that mean nothing on an internal OpenShift cluster, with the flag each
 # one is spelled as — a refused flag must be named, or the caller cannot tell what to drop.
@@ -886,6 +889,8 @@ def refuse_fleet_only_flags(
     image: str | None,
     uv_project: str,
     verifier: str | None,
+    providers: str | Sequence[str] = _FLEET_PROVIDERS_DEFAULT,
+    salad_priority: str = _FLEET_SALAD_PRIORITY_DEFAULT,
 ) -> None:
     """Refuse a fleet-only sweep option given without ``--embarrassingly-parallel``. Pure; a no-op
     at the defaults, so a plain ``lab sweep`` behaves exactly as before. ``--budget`` in
@@ -903,6 +908,8 @@ def refuse_fleet_only_flags(
             ("--image", image is not None),
             ("--uv-project", uv_project != _FLEET_UV_PROJECT_DEFAULT),
             ("--verifier", verifier is not None),
+            ("--providers", split_providers(providers) != [_FLEET_PROVIDERS_DEFAULT]),
+            ("--salad-priority", salad_priority != _FLEET_SALAD_PRIORITY_DEFAULT),
         )
         if is_set
     ]
@@ -933,6 +940,84 @@ def fleet_accelerators(spec: str | None) -> list[str] | None:
     return names
 
 
+def split_providers(spec: str | Sequence[str]) -> list[str]:
+    """``--providers`` as names: a comma list (the CLI's spelling) or a list (MCP's), each
+    stripped, blanks dropped. Unvalidated (:func:`fleet_providers` checks them). Pure."""
+    parts = spec.split(",") if isinstance(spec, str) else list(spec)
+    return [p.strip() for p in parts if isinstance(p, str) and p.strip()]
+
+
+def fleet_providers(spec: str | Sequence[str]) -> list[str]:
+    """``--providers`` for a fleet run: the providers it rents on, in the order given -- at
+    least one, each one of :data:`~lab.fleet.providers.PROVIDER_NAMES`, none twice (the rule
+    :class:`~lab.fleet.model.FleetSpec` holds every spec to; refused here first, naming the
+    flag). Pure."""
+    from lab.fleet.providers import PROVIDER_NAMES
+
+    known = ", ".join(PROVIDER_NAMES)
+    names = split_providers(spec)
+    if not names:
+        raise LabError(f"--providers names no provider: name one or more of {known}")
+    unknown = [n for n in names if n not in PROVIDER_NAMES]
+    if unknown:
+        raise LabError(f"--providers: unknown provider {', '.join(map(repr, unknown))} "
+                       f"(known: {known})")
+    twice = sorted({n for n in names if names.count(n) > 1})
+    if twice:
+        raise LabError(f"--providers names {', '.join(map(repr, twice))} more than once")
+    return names
+
+
+def fleet_provider_settings(providers: Sequence[str]) -> tuple[str | None, str | None]:
+    """Refuse a fleet run naming a provider this machine cannot rent on -- RunPod or Salad
+    with no key (``<KEY>`` or ``<KEY>_FILE``), a ``_FILE`` that names a missing, unreadable or
+    empty file, Salad without ``SALAD_ORG``/``SALAD_PROJECT`` (or with one that is not a Salad
+    name) -- each message naming the variable to set and never a value. Vast's key is the
+    preflight's ``vast_key`` check, as it always was (vastai-sdk reads its own file too).
+    Returns the Salad scope the run is pinned to (ruling R19: ``SALAD_ORG``/``SALAD_PROJECT``
+    as read now), ``(None, None)`` when it names no Salad. Reads the environment only."""
+    import os
+
+    from lab.fleet.providers import provider_title
+    from lab.fleet.providers.base import KeyFileError, read_key
+
+    for name in providers:
+        if name not in _FLEET_RECONCILE_PROVIDERS:
+            continue
+        key_var, *settings = _FLEET_RECONCILE_PROVIDERS[name]
+        title = provider_title(name)
+        try:
+            key = read_key(key_var)
+        except KeyFileError as e:
+            raise LabError(f"--providers {name}: {redact(str(e))} -- point {key_var}_FILE at "
+                           f"the file that holds the {title} key (or set {key_var})") from None
+        if not key:
+            if os.environ.get(f"{key_var}_FILE", "").strip():
+                raise LabError(f"--providers {name}: {key_var}_FILE names an empty file -- put "
+                               f"the {title} key in it (or set {key_var})")
+            raise LabError(f"--providers {name}: no {title} API key here -- set {key_var} (or "
+                           f"{key_var}_FILE) in .env; the _FILE form names a mode-600 file "
+                           "holding the key")
+        unset = [v for v in settings if not os.environ.get(v, "").strip()]
+        if unset:
+            raise LabError(f"--providers {name}: {' and '.join(unset)} "
+                           f"{'is' if len(unset) == 1 else 'are'} unset -- set "
+                           f"{'it' if len(unset) == 1 else 'them'} in .env to the {title} "
+                           "organization and project names the Salad portal shows")
+    if "salad" not in providers:
+        return None, None
+    from lab.fleet.providers.salad import _NAME
+
+    org = os.environ.get("SALAD_ORG", "").strip()
+    project = os.environ.get("SALAD_PROJECT", "").strip()
+    bad = [v for v, val in (("SALAD_ORG", org), ("SALAD_PROJECT", project))
+           if not _NAME.fullmatch(val)]
+    if bad:
+        raise LabError(f"--providers salad: {' and '.join(bad)} must be a Salad name (lowercase "
+                       "letters, digits and hyphens, starting with a letter)")
+    return org, project
+
+
 def validate_fleet_sweep(
     *,
     budget_usd: float | None,
@@ -945,9 +1030,12 @@ def validate_fleet_sweep(
     shard_size: int | None,
     sweep_max_cost: float | None,
     code_ref: str,
+    providers: Sequence[str] = ("vast",),
+    salad_priority: str = _FLEET_SALAD_PRIORITY_DEFAULT,
 ) -> float:
     """Refuse a ``--embarrassingly-parallel`` sweep that cannot run as asked; return the budget.
-    Pure: runs before anything is created, so a refusal leaves no run dir behind."""
+    Pure: runs before anything is created, so a refusal leaves no run dir behind.
+    ``providers``: already checked by :func:`fleet_providers`."""
     if budget_usd is None:
         raise LabError(
             "--embarrassingly-parallel requires --budget USD: the hard cap at which every machine "
@@ -957,20 +1045,29 @@ def validate_fleet_sweep(
         raise LabError(f"--budget must be a positive number of USD (got {budget_usd})")
     if backend_name not in ("local", "fleet"):
         raise LabError(
-            "--embarrassingly-parallel rents its own Vast machines; drop --backend "
+            "--embarrassingly-parallel rents its own machines; drop --backend "
             f"(got {backend_name!r})"
         )
     if (resources.cloud or "vast") != "vast":
         raise LabError(
-            "--embarrassingly-parallel rents Vast machines directly: --cloud must be unset or vast "
-            f"(got {resources.cloud!r})"
+            "--embarrassingly-parallel rents its machines directly (pick where with --providers):"
+            f" --cloud must be unset or vast (got {resources.cloud!r})"
         )
     for field, flag in _FLEET_REFUSED:
         if getattr(resources, field) not in (None, False):
             raise LabError(
-                f"{flag} does not apply to --embarrassingly-parallel (it rents single-GPU Vast "
+                f"{flag} does not apply to --embarrassingly-parallel (it rents single-GPU "
                 f"machines itself, under --budget); drop {flag}"
             )
+    from lab.fleet.providers.salad import PRIORITIES
+
+    if salad_priority not in PRIORITIES:
+        raise LabError(f"--salad-priority {salad_priority!r}: one of {', '.join(PRIORITIES)}")
+    if salad_priority != _FLEET_SALAD_PRIORITY_DEFAULT and "salad" not in providers:
+        raise LabError(
+            f"--salad-priority {salad_priority} applies only when salad is in --providers "
+            f"(got {','.join(providers)})"
+        )
     if resources.openshift is not None:
         raise LabError("--mount/--secret-env/--expires are --backend openshift options; drop them")
     if shard_size is not None:
@@ -1520,6 +1617,8 @@ class Lab:
         uv_project: str = _FLEET_UV_PROJECT_DEFAULT,
         verifier: str | None = None,
         yes: bool = False,
+        providers: str | Sequence[str] = _FLEET_PROVIDERS_DEFAULT,
+        salad_priority: str = _FLEET_SALAD_PRIORITY_DEFAULT,
     ) -> tuple[str, list[str]]:
         """Submit one job per grid point under a shared sweep_id (FR-A5).
 
@@ -1537,7 +1636,8 @@ class Lab:
         persisted for aggregation/retry. ``seeds`` absent ⇒ today's behavior, no plan written.
 
         ``embarrassingly_parallel`` runs every (grid cell, seed) instead as a task of one **fleet
-        run** on Vast machines rented directly, under the hard cap ``budget_usd``
+        run** on machines rented directly -- on ``providers`` (a comma list or a list; default
+        Vast alone), Salad's at ``salad_priority`` -- under the hard cap ``budget_usd``
         (:meth:`_sweep_fleet`); it returns ``(run_id, [run_id])``. The other fleet options are
         refused without it, and with them all at their defaults this path is untouched.
         """
@@ -1545,7 +1645,8 @@ class Lab:
             refuse_fleet_only_flags(
                 optimize=optimize, budget_usd=budget_usd, machines=machines,
                 max_machines=max_machines, work_key=work_key, cycles_metric=cycles_metric,
-                image=image, uv_project=uv_project, verifier=verifier,
+                image=image, uv_project=uv_project, verifier=verifier, providers=providers,
+                salad_priority=salad_priority,
             )
         if not grid and seeds is None:
             # One guard for every shell (thin-shell rule): a "sweep" with no axis would silently
@@ -1558,7 +1659,7 @@ class Lab:
                 sweep_max_cost=sweep_max_cost, optimize=optimize, budget_usd=budget_usd,
                 machines=machines, max_machines=max_machines, work_key=work_key,
                 cycles_metric=cycles_metric, image=image, uv_project=uv_project,
-                verifier=verifier, yes=yes,
+                verifier=verifier, yes=yes, providers=providers, salad_priority=salad_priority,
             )
         row_key_cols = _parse_row_key(row_key, seed_column) if row_key is not None else None
         cells = expand_grid(grid)
@@ -1672,26 +1773,36 @@ class Lab:
         uv_project: str,
         verifier: str | None,
         yes: bool,
+        providers: str | Sequence[str] = _FLEET_PROVIDERS_DEFAULT,
+        salad_priority: str = _FLEET_SALAD_PRIORITY_DEFAULT,
     ) -> tuple[str, list[str]]:
         """One fleet run for the whole grid x seeds: validate, preflight, confirm the budget,
         then create the run's manifest (provenance exactly as a job's) and hand it, with its
         :class:`~lab.fleet.model.FleetSpec`, to the fleet backend, which starts the loop.
 
         Every refusal comes before the run id is claimed, so a refused run leaves nothing
-        behind; the budget confirmation is the last of them (exit 4 without a tty or ``yes``)."""
+        behind; the budget confirmation is the last of them (exit 4 without a tty or ``yes``).
+        A provider this machine holds no key (or Salad scope) for is refused before the
+        preflight, which is then asked about the run's own providers (a RunPod key short of a
+        scope is refused there, before anything is rented)."""
         from lab._util import parse_duration
         from lab.backends.fleet import DEFAULT_IMAGE, FleetBackend
         from lab.backends.skypilot import current_project
-        from lab.fleet.model import FleetMode, FleetSpec
+        from lab.fleet.model import FleetMode, FleetSpec, SaladPriority
+        from lab.fleet.providers import provider_title
 
         res = resources or ResourceRequest()
         accelerators = fleet_accelerators(res.accelerators)
+        names = fleet_providers(providers)
         budget = validate_fleet_sweep(
             budget_usd=budget_usd, optimize=optimize, machines=machines,
             max_machines=max_machines, accelerators=accelerators, resources=res,
             backend_name=self.backend.name, shard_size=shard_size,
-            sweep_max_cost=sweep_max_cost, code_ref=code_ref,
+            sweep_max_cost=sweep_max_cost, code_ref=code_ref, providers=names,
+            salad_priority=salad_priority,
         )
+        salad_org, salad_project = fleet_provider_settings(names)
+        vast_only = names == [_FLEET_PROVIDERS_DEFAULT]
         validate_durations(res)
         if seeds is not None and "seed" in grid:
             raise LabError(
@@ -1711,7 +1822,7 @@ class Lab:
 
         from lab.doctor import format_report, preflight
 
-        blocking = preflight("fleet", res, home=self.home, repo=self.repo)
+        blocking = preflight("fleet", res, home=self.home, repo=self.repo, providers=names)
         if blocking:
             raise LabError(
                 "preflight refused this fleet run — it could not rent or coordinate machines:\n"
@@ -1725,9 +1836,13 @@ class Lab:
             if optimize
             else f"fixed: {machines} x {accelerators[0] if accelerators else '?'}"
         )
+        titles = [provider_title(n) for n in names]
+        where = titles[0] if len(titles) == 1 else f"{', '.join(titles[:-1])} and {titles[-1]}"
+        if "salad" in names:
+            where += f" ({salad_priority} priority)"
         confirm_paid_run(
             f"[lab] fleet run: {len(tasks)} task(s) ({total_cycles:g} cycles) of {command!r} on "
-            f"Vast machines rented directly — {fleet_shape}, image {image}. Hard budget "
+            f"{where} machines rented directly — {fleet_shape}, image {image}. Hard budget "
             f"${budget:.2f}: machines bill until the work is done or the budget is spent; at "
             "the cap everything stops and the unfinished tasks are reported.",
             yes=yes,
@@ -1736,20 +1851,28 @@ class Lab:
         backend = self._backend_for("fleet")
         if not isinstance(backend, FleetBackend):  # pragma: no cover — build_backend's mapping
             raise LabError(f"the fleet backend resolved to {type(backend).__name__}")
-        fleet_resources = res.model_copy(update={"cloud": "vast", "disk_size": disk_gb})
+        # `cloud` names the one provider of a Vast-only run, as it always has; a run on any
+        # other (or more than one) says "multi" -- its spec and `fleet.providers` say which.
+        fleet_resources = res.model_copy(
+            update={"cloud": "vast" if vast_only else "multi", "disk_size": disk_gb})
+        config: dict[str, Any] = {
+            "fleet": True,
+            "grid": grid,
+            "seeds": seed_set,
+            "work_key": work_key,
+            "budget_usd": budget,
+            "mode": mode.value,
+            "tasks": len(tasks),
+        }
+        if not vast_only:  # a Vast-only run's config is what it always was
+            config["providers"] = names
+            if "salad" in names:
+                config["salad_priority"] = salad_priority
         manifest = self._create_manifest(
             JobSpec(
                 code_ref="HEAD",
                 command=command,
-                config={
-                    "fleet": True,
-                    "grid": grid,
-                    "seeds": seed_set,
-                    "work_key": work_key,
-                    "budget_usd": budget,
-                    "mode": mode.value,
-                    "tasks": len(tasks),
-                },
+                config=config,
                 seed=seed if seed is not None else 0,
                 resources=fleet_resources,
                 submitted_by=submitted_by,  # type: ignore[arg-type]
@@ -1776,6 +1899,10 @@ class Lab:
             cycles_metric=cycles_metric,
             task_timeout_s=int(timeout_s) if timeout_s is not None else None,
             verifier=verifier,
+            providers=names,
+            salad_priority=cast("SaladPriority", salad_priority),  # checked above
+            salad_org=salad_org,
+            salad_project=salad_project,
         )
         backend.submit(manifest, spec)
         return run_id, [run_id]
