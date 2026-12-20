@@ -150,7 +150,8 @@ The `Provider` protocol (its shape is decided here; exact names are the builder'
   - the boot allowance;
   - the minimum call spacing and call timeouts;
   - the account cap on concurrent GPUs, read from the provider where it can be;
-  - `self_stop`, one of `"own_delete"` (Vast), `"lease_and_exit"` (RunPod) or `"none"` (Salad).
+  - `self_stop`, one of `"own_delete"` (Vast and RunPod: the box deletes its own rental) or
+    `"none"` (Salad).
 
 **Vast adapter.** Today's `VastFleet` moves behind the interface with **no behaviour change**,
 pinned by the byte-identical test in §4.
@@ -193,11 +194,12 @@ provider's own name, never guessed into another card.
   - **RunPod 400 on create.** Out of stock looks the same as a malformed request, so a 400 puts
     that (type, cloud) on a cool-down instead of refusing it for the run. The cool-down starts at
     2 ticks and doubles on each repeat, capped at 30 min (my call).
-  - **Once L1 has captured RunPod's out-of-stock wording,** it is pinned in the adapter. A 400 that
-    does not match it is then a request bug: RunPod is stopped for this run, with a loud reason in
-    the decisions log. Until the wording is known, every 400 is a cool-down. There is no "every
-    candidate 400'd" rule: a single-card run has only two RunPod candidates, and thin stock would
-    trip it.
+  - **L1 captured RunPod's out-of-stock wording** on 2026-12-20, and it is pinned in the adapter:
+    HTTP 400 with `detail` "There are no longer any instances available with the requested
+    specifications. Please refresh and try again." An unknown GPU id is a 422 ("Unknown GPU
+    type: …"). Any other 400, or any 422, is a request bug: RunPod is stopped for this run, with
+    a loud reason in the decisions log. There is no "every candidate 400'd" rule: a single-card
+    run has only two RunPod candidates, and thin stock would trip it.
   - **RunPod 402 (no balance) or 409 (concurrency cap):** stop renting on RunPod for this run and
     say why in the decisions log.
 - **Money keeps one source of truth, `FleetState`, across providers.**
@@ -242,12 +244,26 @@ provider's own name, never guessed into another card.
     the box.
   - A stop leaves an EXITED pod in the account. The loop's teardown, the watcher and `reconcile`
     terminate those.
-- **Self-stop on the box:**
-  - The worker runs as PID 1: the bootstrap `exec`s it. It ends by exiting, which terminates the
-    pod (`terminateOnExit`).
-  - The injected `RUNPOD_API_KEY` is **not used**: its scope is undocumented (see the research
-    notes).
-- **Destroy:** `DELETE /v2/pods/{id}`. Both 204 and 404 count as confirmed.
+- **Self-stop on the box has three layers, all live-verified in L1 (2026-12-20):**
+  1. **Delete itself.** The worker `DELETE`s its own pod with the `RUNPOD_API_KEY` RunPod injects,
+     the same as Vast's per-instance delete. L1 proved that key is **scoped to its own pod**:
+     - it can read and delete its own pod;
+     - it gets 404 for any other pod, read or write;
+     - it gets 403 on listing pods, creating pods, the catalog, the balance, and on clearing its
+       own `stopAt`.
+     So a host that reads it can only end our pod early. `traits.self_stop` is `"own_delete"`.
+  2. **Exit.** The worker runs as PID 1 (the bootstrap `exec`s it). With
+     `restarts {policy: NEVER, terminateOnExit: true}`, exiting removes the pod entirely: a later
+     `GET` answers 404.
+  3. **The lease.** It is the backstop if the worker hangs (above).
+- **Destroy:** `DELETE /v2/pods/{id}`. Both 204 and 404 count as confirmed. A pod that has ended
+  reads as 404; L1 never saw a `TERMINATED` status.
+- **Spend is readable.** `GET /v2/billing/pods?podId=…` (scope `billing:read`) gives real billed
+  amounts. The report uses it; the loop may use it to correct its own meter.
+- **Key scopes the controller's key needs:** `pods:read`, `pods:write`, `catalog:read` and
+  `billing:read`, with `account:read` optional (for `lab doctor`'s limits read). The key used in
+  L1 lacked `catalog:read` and `account:read`, so the user must add `catalog:read` before a fleet
+  can search RunPod. `lab doctor` names any missing scope.
 - **Listing:** `GET /v2/pods`, paginated with the cursor, filtered client-side by the label
   pattern; whole-or-raise.
 - **No host IDs.** There is no dead-host memo on RunPod. Datacenter and type failures are
@@ -300,7 +316,8 @@ provider's own name, never guessed into another card.
   - Salad: a short command that fetches the bootstrap from a pre-signed URL.
 - **The worker gets `--provider`.** Its "end my rental" step is per provider:
   - Vast: DELETE through Vast's per-instance API, unchanged.
-  - RunPod: exit, which terminates the pod.
+  - RunPod: DELETE its own pod with the injected pod-scoped key, then exit (which also removes
+    the pod, through `terminateOnExit`).
   - Salad: exit non-zero and rely on the watcher.
 - **Workers must be restart-safe** (Salad may restart a container). They already claim tasks
   idempotently through R2. The bootstrap must also not double-run anything when it is re-run.
