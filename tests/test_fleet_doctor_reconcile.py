@@ -38,7 +38,7 @@ import lab.cli as cli_mod
 import lab.core as core_mod
 from lab import doctor as D
 from lab.backends.local import LocalBackend
-from lab.core import Lab
+from lab.core import Lab, LabError
 from lab.fleet.coord import WATCHER_HEARTBEAT_KEY
 from lab.fleet.providers import runpod as runpod_mod
 from lab.fleet.providers import salad as salad_mod
@@ -513,15 +513,18 @@ def test_reconcile_fleet_passes_skipped_without_keys(
 def test_reconcile_runpod_listing_error_is_unreadable(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """A listing that is not whole makes the pass ``unreadable``: reported, nothing destroyed
-    from it -- and under ``--apply`` a cleanup this run cannot vouch for (exit 5)."""
+    """A listing that is not whole is a blind pass, like every other: a dry run raises (a report
+    that read clean while blind would be a lie); under ``--apply`` the pass reads
+    ``unreadable``, nothing is destroyed from it, and it is a cleanup this run cannot vouch for
+    (exit 5)."""
     lab = _lab(tmp_path, monkeypatch, alive=False, status=JobState.succeeded)
     fake = _runpod_account(monkeypatch)
     fake.script["list"] = [503]
-    dry = lab.reconcile(apply=False)
-    assert dry["runpod_pass"].startswith("unreadable (")
-    assert dry["runpod_orphans"] == [] and dry["destroy_outcomes"] == []
+    with pytest.raises(LabError, match="RunPod") as raised:
+        lab.reconcile(apply=False)
+    assert KEY not in str(raised.value)
     assert "runpod" in capsys.readouterr().err.lower()
+    assert _deleted(fake) == []
 
     fake.script["list"] = [503]
     applied = lab.reconcile(apply=True)
@@ -534,6 +537,46 @@ def test_reconcile_runpod_listing_error_is_unreadable(
 
 
 # ----------------------------------------------------------------------------------- the CLI
+
+
+def _cli_dry_run(lab: Lab, monkeypatch: pytest.MonkeyPatch) -> Any:
+    """``lab reconcile`` (a dry run) at the CLI, over ``lab``."""
+    monkeypatch.setattr(cli_mod, "_lab", lambda backend="local": lab)
+    return CliRunner().invoke(cli_mod.app, ["reconcile"])
+
+
+def test_cli_blind_runpod_dry_run_exits_2(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Nothing else found, only an unreadable RunPod listing: exit 2, never the 0 that scripts
+    read as "nothing to do" -- a RunPod outage must not hide billing pods."""
+    lab = _lab(tmp_path, monkeypatch, alive=None)
+    _runpod_account(monkeypatch).script["list"] = [503]
+    result = _cli_dry_run(lab, monkeypatch)
+    assert result.exit_code == 2, result.output
+    assert "RunPod" in result.output and KEY not in result.output
+
+
+def test_cli_blind_salad_dry_run_exits_2(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    lab = _lab(tmp_path, monkeypatch, alive=None)
+    _salad_env(monkeypatch)
+    fake = _salad(monkeypatch)
+    fake.add_group(OURS)
+    fake.script["list"] = [503]
+    result = _cli_dry_run(lab, monkeypatch)
+    assert result.exit_code == 2, result.output
+    assert "Salad" in result.output and SALAD_KEY not in result.output
+    assert fake.calls_to("delete") == [] and fake.calls_to("stop") == []
+
+
+def test_cli_skipped_fleet_passes_are_not_blind(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No key set up is a skipped pass, not a blind one: with nothing found the dry run exits 0."""
+    lab = _lab(tmp_path, monkeypatch, alive=None)
+    result = _cli_dry_run(lab, monkeypatch)
+    assert result.exit_code == 0, result.output
+    report = json.loads(result.stdout)
+    assert report["runpod_pass"].startswith("skipped (")
+    assert report["salad_pass"].startswith("skipped (")
 
 
 def test_cli_reconcile_treats_runpod_and_salad_orphans_as_orphans(

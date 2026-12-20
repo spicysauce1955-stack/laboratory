@@ -2975,10 +2975,11 @@ class Lab:
         ``runpod_orphans``/``salad_orphans``, ``runpod_destroyed``/``salad_destroyed``) over
         every fleet-labelled instance on each account, under the same protection and ownership
         proof as a Vast fleet's rentals. A pass is ``skipped`` (with why) where no key -- or for
-        Salad no org or project -- is set up, never an error; a listing that is not whole makes
-        it ``unreadable``: reported, nothing destroyed from it, and under ``apply`` listed in
-        ``pass_errors`` and as an ``unknown`` outcome (exit 5). A destroy that is not
-        ``confirmed`` goes into ``destroy_outcomes``.
+        Salad no org or project -- is set up, never an error. A listing that is not whole is a
+        blind pass like any other: a dry run raises :class:`LabError`; under ``apply`` the pass
+        reads ``unreadable``, nothing is destroyed from it, and it is listed in ``pass_errors``
+        and as an ``unknown`` outcome (exit 5). A destroy that is not ``confirmed`` goes into
+        ``destroy_outcomes``.
         """
         from lab.backends.skypilot import (  # local import: skypilot is an optional extra
             _instance_label,
@@ -3358,9 +3359,10 @@ class Lab:
         # unrecorded) is never an orphan, and every other one must be proved this store's
         # (`_ours_only`: its run in this runs/, or the index naming this runs_dir) before it may
         # be destroyed -- another store's is `other_projects`, an unprovable one `unattributed`.
-        # A listing that was not whole is `unreadable`: nothing from it is reported or destroyed,
-        # and under `--apply` it is a cleanup this run cannot vouch for (exit 5), like any blind
-        # pass. Not gated on SkyPilot skew: these talk straight to their providers.
+        # A listing that was not whole is a blind pass, like any other: a dry run raises (exit
+        # 2); under `--apply` the pass reads `unreadable`, nothing from it is destroyed, and it
+        # is a cleanup this run cannot vouch for (exit 5). Not gated on SkyPilot skew: these
+        # talk straight to their providers.
         from lab.fleet.providers import provider_title
 
         fleet_passes: dict[str, str] = {}
@@ -3374,8 +3376,10 @@ class Lab:
                 message = f"could not list {title} instances whole: {pass_value}"
                 print(f"[lab] reconcile {field}: {message} — this pass examined and destroyed "
                       "nothing", file=sys.stderr)
-                if apply:
-                    pass_errors[field] = message
+                # A blind pass, like every other: a dry run raises (exit 2 -- a report that read
+                # clean while blind would be a lie); under `apply` it is recorded in
+                # `pass_errors` and the sweep carries on, the pass value staying `unreadable`.
+                _blind(field, message, RuntimeError(pass_value), say=False)
             candidates: list[dict[str, Any]] = []
             for inst in listed:
                 label = str(inst.label)
@@ -3674,7 +3678,8 @@ class Lab:
             "gcp_disk_orphans": gcp_disk_orphans,
             "gcp_disks_destroyed": gcp_disks_destroyed,
             # Additive: the RunPod and Salad fleet passes. `*_pass` is "ran", "skipped (why)"
-            # (no key set up here) or "unreadable (why)" (the listing was not whole); orphans
+            # (no key set up here) or, under `apply` only, "unreadable (why)" (the listing was
+            # not whole; a dry run raises instead, like every blind pass); orphans
             # are `{id, label, status, bills}` (`bills: false` is a stopped RunPod pod: nothing
             # bills, but it is still ours to clean up); destroyed are the confirmed ids.
             "runpod_pass": fleet_passes["runpod"],
