@@ -836,14 +836,15 @@ MCP: `workload_create`, `_append`, `_status`, `_items`, `_manifest`, `_results`,
 - Commands that change a workload refuse a controller older than this lab (or of another major
   version): re-run `lab openshift setup`. Reads never check.
 
-## 7c. Vast fleets (`lab sweep --embarrassingly-parallel`)
+## 7c. Fleets: Vast, RunPod, SaladCloud (`lab sweep --embarrassingly-parallel`)
 
 For many independent tasks (grid x seeds, hundreds to thousands) on a few rented GPUs, under one
 hard budget. The whole sweep is **one run id**. A detached loop on this machine rents Vast boxes
 directly, hands each box one task at a time through R2, checks every result and destroys
-everything at the end. Needs the `fleet` extra, a Vast key and R2: `uv run lab doctor --cloud fleet`.
+everything at the end. Needs the `fleet` extra, a key per provider used and R2:
+`uv run lab doctor --cloud fleet` (add `--providers vast,runpod,salad` for the others).
 Full guide:
-[Vast fleets](https://github.com/spicysauce1955-stack/laboratory/blob/main/docs/guides/vast-fleet.md).
+[Fleets](https://github.com/spicysauce1955-stack/laboratory/blob/main/docs/guides/fleet.md).
 
 ```bash
 uv run lab sweep -c "python experiments/capacity.py" --grid alpha=0.5,1.0 --seeds 0-199 \
@@ -880,6 +881,17 @@ uv run lab wait <run_id>            # then: lab fetch <run_id>  -> runs/<run_id>
 - **Keep this machine awake.** The loop lives here. If it stops heartbeating (sleep, lost network,
   crash), each box deletes itself within ~10 min (dead-man): money is safe, but the work stops.
   A loop that died ends `failed` / `fleet loop died` at the next `lab status`/`lab wait`.
+
+- **Providers:** `--providers vast,runpod,salad` (comma list, default `vast`; only with
+  `--embarrassingly-parallel`) spreads the run over several clouds; `--salad-priority
+  batch|low|medium|high` (default `batch`) applies only with salad. Submit refuses a provider
+  whose key is missing, an empty/missing `*_API_KEY_FILE`, or salad without `SALAD_ORG` /
+  `SALAD_PROJECT` (`RUNPOD_API_KEY[_FILE]`, `SALAD_API_KEY[_FILE]`).
+  **Salad is not live-verified yet** (restart policy and billing tail are provisional) and is
+  used only while the **fleet watcher** (`deploy/fleet-watcher/deploy.sh`, always-on DO droplet)
+  has a fresh heartbeat covering this bucket. The watcher ends the machines of a run whose loop
+  has been silent >15 min, so a sleeping laptop no longer strands them. Advise a small prepaid
+  Salad balance as the money cap. Upgrade the laptop and the watcher together.
 
 ## 8. Reproducibility & manifests
 
