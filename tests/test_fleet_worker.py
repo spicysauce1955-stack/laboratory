@@ -942,6 +942,89 @@ def test_worker_installs_uv_when_missing(tmp_path, monkeypatch):
     assert str(home / ".local" / "bin") in os.environ["PATH"].split(os.pathsep)
 
 
+def _uv_tarball(path: Path, members: list[tuple[str, str, bytes]]) -> None:
+    """members: (name, kind, data) where kind is "file" or "symlink" (data = link target)."""
+    with tarfile.open(path, "w:gz") as tf:
+        for name, kind, data in members:
+            ti = tarfile.TarInfo(name)
+            if kind == "symlink":
+                ti.type = tarfile.SYMTYPE
+                ti.linkname = data.decode()
+                tf.addfile(ti)
+            else:
+                ti.size = len(data)
+                ti.mode = 0o644
+                tf.addfile(ti, io.BytesIO(data))
+
+
+def _no_installer(monkeypatch, tmp_path, machine, members):
+    """No uv anywhere, installer runs are no-ops, the installer URL fails, the release URL
+    serves a tarball built from ``members``. Returns the list of requested URLs."""
+    home = tmp_path / "home"
+    home.mkdir(exist_ok=True)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setattr(worker_mod.shutil, "which", lambda *_a, **_k: None)
+    monkeypatch.setattr(worker_mod.subprocess, "run", lambda *a, **k: None)
+    monkeypatch.setattr(worker_mod.platform, "machine", lambda: machine)
+    monkeypatch.setenv("PATH", "/usr/bin")
+    urls: list[str] = []
+
+    def fake_get(url, dest, delays=()):
+        urls.append(url)
+        if url == worker_mod.UV_INSTALLER:
+            return "HTTP 404"
+        _uv_tarball(Path(dest), members)
+        return None
+
+    monkeypatch.setattr(worker_mod, "get_to_file", fake_get)
+    return urls
+
+
+@pytest.mark.parametrize(
+    ("machine", "triple"),
+    [("x86_64", "x86_64-unknown-linux-gnu"), ("amd64", "x86_64-unknown-linux-gnu"),
+     ("aarch64", "aarch64-unknown-linux-gnu"), ("arm64", "aarch64-unknown-linux-gnu")],
+)
+def test_ensure_uv_falls_back_to_release_tarball(tmp_path, monkeypatch, machine, triple):
+    urls = _no_installer(monkeypatch, tmp_path, machine, [
+        (f"uv-{triple}/uv", "file", b"#!/bin/sh\necho uv\n"),
+        (f"uv-{triple}/uvx", "file", b"#!/bin/sh\necho uvx\n"),
+    ])
+    work = tmp_path / "work"
+    uv = worker_mod.ensure_uv(work)
+    assert uv == str(work / "uv-bin" / "uv")
+    assert os.access(uv, os.X_OK)
+    assert (work / "uv-bin" / "uv").read_text() == "#!/bin/sh\necho uv\n"
+    assert not (work / "uv-bin" / "uvx").exists()
+    assert os.environ["PATH"].split(os.pathsep)[0] == str(work / "uv-bin")
+    assert urls[-1].endswith(f"uv-{triple}.tar.gz")
+    assert urls[-1].startswith("https://github.com/astral-sh/uv/releases/latest/download/")
+
+
+@pytest.mark.parametrize(
+    "members",
+    [
+        [("uv-x86_64-unknown-linux-gnu/uv", "symlink", b"/bin/sh")],
+        [("../uv", "file", b"#!/bin/sh\n")],
+        [("/abs/uv", "file", b"#!/bin/sh\n")],
+        [("uv-x86_64-unknown-linux-gnu/uvx", "file", b"#!/bin/sh\n")],
+    ],
+)
+def test_ensure_uv_release_tarball_refuses_unsafe_members(tmp_path, monkeypatch, members):
+    _no_installer(monkeypatch, tmp_path, "x86_64", members)
+    work = tmp_path / "work"
+    assert worker_mod.ensure_uv(work) is None
+    assert not (work / "uv-bin" / "uv").exists()
+    assert not (tmp_path / "uv").exists() and not Path("/abs/uv").exists()
+    assert not (work / "uv").exists()
+
+
+def test_ensure_uv_unknown_arch_skips_release(tmp_path, monkeypatch):
+    urls = _no_installer(monkeypatch, tmp_path, "riscv64", [])
+    assert worker_mod.ensure_uv(tmp_path / "work") is None
+    assert all("releases" not in u for u in urls)
+
+
 def test_parse_time_accepts_the_wire_format_on_python310_rules():
     # Pydantic writes "Z" and up to 6 fraction digits; 3.10's fromisoformat takes neither.
     t = datetime(2026, 12, 17, 12, 0, 0, 120000, tzinfo=timezone.utc)

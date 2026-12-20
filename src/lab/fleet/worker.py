@@ -87,6 +87,7 @@ import hashlib
 import json
 import math
 import os
+import platform
 import re
 import shlex
 import shutil
@@ -119,6 +120,13 @@ END_FAILED_EXIT = 4
 GPU_NAME_CMD = ("nvidia-smi", "--query-gpu=name", "--format=csv,noheader")
 GPU_NAME_TIMEOUT_S = 30.0
 UV_INSTALLER = "https://astral.sh/uv/install.sh"
+#: astral's release tarballs (``uv-<triple>.tar.gz``): the fallback for a box with no curl/wget.
+UV_RELEASE_BASE = "https://github.com/astral-sh/uv/releases/latest/download"
+UV_RELEASE_TRIPLES = {
+    "x86_64": "x86_64-unknown-linux-gnu", "amd64": "x86_64-unknown-linux-gnu",
+    "aarch64": "aarch64-unknown-linux-gnu", "arm64": "aarch64-unknown-linux-gnu",
+}
+UV_MAX_BYTES = 200 * 1024 * 1024
 #: Backoff between end-rental attempts (one more attempt than delays).
 END_DELAYS: tuple[float, ...] = (2.0, 4.0, 8.0, 16.0, 30.0)
 #: Between rounds of end-rental attempts once a round has failed.
@@ -388,6 +396,52 @@ def find_uv() -> str | None:
     return None
 
 
+def uv_from_release(work: Path) -> str | None:
+    """Stdlib-only install of ``uv`` from astral's release tarball, for a box with neither curl
+    nor wget (the installer needs one). Extracts only a regular-file member named exactly ``uv``
+    to ``work/uv-bin/uv``; ``None`` (with a log line) when that is not possible."""
+    machine = platform.machine()
+    triple = UV_RELEASE_TRIPLES.get(machine.lower())
+    if triple is None:
+        log(f"uv release fallback skipped: unsupported architecture {machine!r}")
+        return None
+    work.mkdir(parents=True, exist_ok=True)
+    archive = work / "uv.tar.gz"
+    err = get_to_file(f"{UV_RELEASE_BASE}/uv-{triple}.tar.gz", archive, delays=(2.0, 4.0))
+    if err is not None:
+        log(f"uv release download failed: {err}")
+        return None
+    dest = work / "uv-bin" / "uv"
+    try:
+        with tarfile.open(archive, "r:gz") as tf:
+            for m in tf:
+                parts = m.name.split("/")
+                if (not m.isreg() or parts[-1] != "uv" or m.name.startswith("/")
+                        or ".." in parts):
+                    continue
+                if m.size > UV_MAX_BYTES:
+                    log("uv release member too large")
+                    return None
+                src = tf.extractfile(m)
+                if src is None:
+                    continue
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                with src, dest.open("wb") as out:
+                    shutil.copyfileobj(src, out)
+                dest.chmod(0o755)
+                break
+            else:
+                log("uv release archive has no regular-file member named uv")
+                return None
+    except (OSError, tarfile.TarError, EOFError) as e:
+        log(f"uv release extract failed: {type(e).__name__}")
+        return None
+    if dest.is_file() and not dest.is_symlink() and os.access(dest, os.X_OK):
+        return str(dest)
+    log("uv release binary is not an executable file")
+    return None
+
+
 def ensure_uv(work: Path) -> str | None:
     """The path of a ``uv`` binary, installing it with the official installer when missing
     (``curl … | sh``, else python's urllib fetches the installer). Its directory is put on
@@ -413,6 +467,8 @@ def ensure_uv(work: Path) -> str | None:
                 if get_to_file(UV_INSTALLER, script, delays=(2.0, 4.0)) is None:
                     sh(str(script))
                 uv = find_uv()
+            if uv is None:
+                uv = uv_from_release(work)
     if uv is not None:
         bindir = str(Path(uv).parent)
         path = os.environ.get("PATH", "")
