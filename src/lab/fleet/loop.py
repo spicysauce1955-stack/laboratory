@@ -66,6 +66,18 @@ that began to hang after its reads can take the loop client's full bound). A han
 not an observation for the loop-gap accounting: it leaves the state's ``observed_at`` as the
 scheduled tick set it, and does not run at all when the loop has been away.
 
+**The fleet watcher (design §7.6).** Every scheduled tick starts by writing the loop's
+heartbeat, ``fleet/<run>/loop_heartbeat.json`` -- so before the run's first rent, and before
+any rent of a tick -- which the fleet watcher (:mod:`lab.fleet.watch`, on its own droplet)
+reads to tell a live loop from one silent for more than 15 min, whose billing machines it then
+destroys. It then folds in the watcher's log, ``fleet/<run>/watcher_log.jsonl``: each
+``confirmed`` line naming a live machine of this run is recorded as a destroy -- "destroyed by
+the fleet watcher", outcome confirmed, so its first listing without it ends it -- once; a
+``failed`` or ``unknown`` line is left to the loop's own checks, which see the machine listed or
+not. Neither is ever a reason to stop: a heartbeat that cannot be written or a log that cannot
+be read is logged and the tick goes on (the watcher then reads the assignments' heartbeat). A
+run with no watcher log reads one object more a tick and decides exactly as before.
+
 The decision core is pure and has the money rules; this module keeps the IO honest for it:
 
 * **Time** is the loop's own: the wall clock read once at start, advanced by an elapsed clock
@@ -111,6 +123,7 @@ from __future__ import annotations
 
 import hashlib
 import importlib.util
+import json
 import os
 import re
 import shlex
@@ -254,6 +267,10 @@ POLL_R2_ATTEMPTS = 1
 R2_IO_WORKERS = 8
 #: A wall clock this far from the loop's own time is reported (each time it moves this much).
 CLOCK_DIVERGENCE_S = 60.0
+#: The most of the fleet watcher's log a tick reads (it is the watcher's, never trusted small).
+WATCHER_LOG_MAX_BYTES = 4 << 20
+#: What a decision says of a machine the fleet watcher destroyed (``lab.fleet.watch``).
+WATCHER_DESTROYED = "was destroyed by the fleet watcher"
 #: Consecutive failing ticks before the loop stops the run rather than keep paying for it.
 MAX_TICK_ERRORS = 3
 #: ``teardown_detail.via`` of the loop's own end. Deliberately unlike everything the backend's
@@ -980,6 +997,8 @@ class FleetLoop:
     def _tick(self, stop: _Stop | None) -> None:
         now = self.now()
         self._check_clock(now)
+        self._write_heartbeat(now)  # before any rent: the fleet watcher's ordering (§7.6)
+        self._fold_watcher_log(now)
         self._written = set()
         self._handoff_keys = set()  # this tick reads every status
         listed = self._list()
@@ -1029,6 +1048,66 @@ class FleetLoop:
             self._renew_leases(now)
         if readable and not searched and self.state.stopped_reason is None:
             self._current_offers(now)
+
+    def _write_heartbeat(self, now: datetime) -> None:
+        """The loop's heartbeat for the fleet watcher, at the start of every scheduled tick.
+        A write that fails is logged, never fatal: the watcher then reads the newest heartbeat
+        in the assignments, which the tick rewrites anyway."""
+        try:
+            self.fs.write_loop_heartbeat(now)
+        except Exception as e:  # noqa: BLE001 — never a failed tick
+            _log(f"the loop's heartbeat could not be written (the fleet watcher reads the "
+                 f"assignments' instead): {_err(e)}")
+
+    def _fold_watcher_log(self, now: datetime) -> None:
+        """Record what the fleet watcher destroyed of this run: each ``confirmed`` line of its
+        log whose provider, instance id and label's machine key name a machine of the run that
+        is not ended and not yet recorded as confirmed is applied as a :class:`Destroy` with
+        outcome ``confirmed`` (the first listing without it ends it) and one decision. Every
+        other line -- ``failed``, ``unknown``, unreadable, someone else's -- is skipped: the
+        loop's own listing and checks deal with that machine. A log that cannot be read is
+        read again next tick."""
+        try:
+            data = self.fs.r2.get_bytes(self.fs.watcher_log_key(),
+                                        max_bytes=WATCHER_LOG_MAX_BYTES)
+        except Exception as e:  # noqa: BLE001 — never a failed tick
+            _log(f"the fleet watcher's log could not be read (read again next tick): {_err(e)}")
+            return
+        if not data:
+            return
+        for raw in data.decode("utf-8", "replace").splitlines():
+            try:
+                self._fold_watcher_line(raw, now)
+            except Exception as e:  # noqa: BLE001 — the bucket's content never fails a tick
+                _log(f"a line of the fleet watcher's log was skipped: {_err(e)}")
+
+    def _fold_watcher_line(self, raw: str, now: datetime) -> None:
+        """One line of the watcher's log (:meth:`_fold_watcher_log`): applied only when its
+        outcome is ``confirmed`` and its provider, instance id and full label are those of a
+        machine of this run that is neither ended nor already confirmed destroyed."""
+        try:
+            line = json.loads(raw)
+        except ValueError:
+            return
+        if not isinstance(line, dict) or line.get("outcome") != "confirmed":
+            return
+        iid, label = line.get("instance_id"), line.get("label")
+        if isinstance(iid, bool) or not isinstance(iid, (int, str)):
+            return
+        m = next((m for m in self.state.machines.values()
+                  if m.instance_id == iid and m.provider == line.get("provider")), None)
+        if m is None or m.ended_at is not None or m.destroy_outcome == "confirmed":
+            return
+        if label != fleet_label(self.run_id, int(m.key[1:]), project=self.spec.project):
+            return
+        at = line.get("at")
+        reason = (f"{m.key} {WATCHER_DESTROYED} (instance {iid}{self._on(m.provider)}"
+                  + (f", at {at[:40]}" if isinstance(at, str) else "")
+                  + "): its loop was silent; ended at its first listing without it")
+        self.state = apply_action(self.dspec, self.state, Destroy(m.key, reason), now,
+                                  destroy_outcome="confirmed")
+        self._record(now, "destroy", m.key, scrub(reason), _id_numbers("instance_id", iid))
+        _log(reason)
 
     def _list(self) -> list[Instance] | None:
         """This run's rentals on every provider its spec names -- a stopped one's too: its

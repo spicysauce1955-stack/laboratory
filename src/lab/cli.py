@@ -2106,6 +2106,40 @@ def queue_budget(
 scheduler_app = typer.Typer(help="Scheduler host commands (spec §4).", no_args_is_help=True)
 app.add_typer(scheduler_app, name="scheduler")
 
+fleet_app = typer.Typer(help="Fleet watcher host commands (design §7.6).", no_args_is_help=True)
+app.add_typer(fleet_app, name="fleet")
+
+
+@fleet_app.command(name="watch")
+def fleet_watch(
+    providers: str = typer.Option(
+        ..., "--providers",
+        help="comma-separated providers to watch (vast,runpod,salad); one this host holds no "
+        "key for is named on stderr and left out of the pass and of the heartbeat",
+    ),
+    once: bool = typer.Option(
+        False, "--once", help="run one pass and exit (required: the systemd timer repeats it)"
+    ),
+) -> None:
+    """One fleet watcher pass -- what the watcher host's systemd timer runs every 60 s: end the
+    billing machines of fleet runs in this R2 bucket whose loop has been silent for more than
+    15 min, and write the watcher's heartbeat. Exit 1 when the heartbeat could not be written."""
+    if not once:
+        raise typer.BadParameter(
+            "lab fleet watch runs one pass and exits: pass --once (the systemd timer repeats "
+            "it every 60 s)", param_hint="--once")
+    names = [p.strip() for p in providers.split(",") if p.strip()]
+    try:
+        out = Lab.fleet_watch_once(names)
+    except ValueError as e:
+        raise typer.BadParameter(str(e), param_hint="--providers") from e
+    except RuntimeError as e:  # WatchRefused: no R2
+        typer.echo(f"lab fleet watch: {e}", err=True)
+        _fail(1, e)
+    _emit(out)
+    if not out.get("heartbeat_written"):
+        _fail(1, "the fleet watcher's heartbeat could not be written")
+
 
 @scheduler_app.command(name="tick")
 def scheduler_tick(

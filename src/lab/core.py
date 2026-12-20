@@ -2839,6 +2839,19 @@ class Lab:
             orphans.append(name)
         return orphans
 
+    @staticmethod
+    def fleet_watch_once(providers: list[str]) -> dict[str, Any]:
+        """One pass of the fleet watcher (``lab fleet watch --once``, :mod:`lab.fleet.watch`):
+        destroy the billing machines of fleet runs in this R2 bucket whose loop has been silent
+        for more than 15 min, on the ``providers`` this host holds keys for, and write the
+        watcher's heartbeat. A static method: the watcher's host has no job store, and must
+        not grow one (its unit runs from ``/``). Raises :class:`ValueError` for a name that is
+        no provider and :class:`~lab.fleet.watch.WatchRefused` (a ``RuntimeError``) when R2 is
+        not configured."""
+        from lab.fleet import watch
+
+        return watch.run_once(providers)
+
     def reconcile(self, *, apply: bool = False, only: set[str] | None = None) -> dict[str, Any]:
         """Cross-check Vast.ai rentals against the local job DB (FR-C2 leak detection).
 

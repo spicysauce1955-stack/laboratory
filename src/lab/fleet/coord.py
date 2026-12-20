@@ -1,19 +1,29 @@
 """R2 coordination store for a fleet run: everything lives under ``fleet/<run_id>/``.
 
-Machines get only pre-signed URLs (no long-lived credentials leave the laptop)."""
+Machines get only pre-signed URLs (no long-lived credentials leave the laptop).
+
+``fleet/_watcher/`` is the fleet watcher's own (:mod:`lab.fleet.watch`), **not a run**: no run id
+has that shape (they are job ids), and anything that lists ``fleet/`` prefixes must skip it."""
 
 from __future__ import annotations
 
+import json
+from collections.abc import Mapping, Sequence
+from datetime import datetime
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
-from lab import events
+from lab import __version__, events
 from lab.fleet.model import Assignment, Decision, FleetState, MachineStatus, ResultRecord
 from lab.storage import ObjectTooLarge, R2Store
 
 #: The most a host-written status or result record is read: a worker's are a few KiB, and a
 #: rented box is not trusted to keep them small (final review).
 HOST_JSON_MAX_BYTES = 1 << 20
+
+#: The fleet watcher's heartbeat: when it last finished a pass, its lab version, its id and what
+#: it covers (bucket, providers, Salad org and project). Not a run (see the module docstring).
+WATCHER_HEARTBEAT_KEY = "fleet/_watcher/heartbeat.json"
 
 
 class FleetStore:
@@ -34,6 +44,16 @@ class FleetStore:
 
     def bundle_key(self) -> str:
         return f"{self.prefix}/bundle.tar.gz"
+
+    def loop_heartbeat_key(self) -> str:
+        """The loop's heartbeat, which the fleet watcher reads to tell a live loop from a
+        silent one: written at the start of every scheduled tick, so before the first rent."""
+        return f"{self.prefix}/loop_heartbeat.json"
+
+    def watcher_log_key(self) -> str:
+        """What the fleet watcher destroyed of this run (JSONL, one line per destroy, appended
+        by the watcher alone); the loop folds it in every scheduled tick."""
+        return f"{self.prefix}/watcher_log.jsonl"
 
     def worker_key(self) -> str:
         return f"{self.prefix}/worker.py"
@@ -67,6 +87,24 @@ class FleetStore:
 
     def write_assignment(self, m: str, a: Assignment) -> None:
         self.r2.put_text(self.assign_key(m), a.model_dump_json())
+
+    def write_loop_heartbeat(self, at: datetime) -> None:
+        """The loop's heartbeat (:meth:`loop_heartbeat_key`): its own time ``at`` (ISO 8601),
+        the run and the lab version that wrote it. The watcher reads ``at`` alone."""
+        self.r2.put_text(self.loop_heartbeat_key(), json.dumps(
+            {"at": at.isoformat(), "run_id": self.run_id, "lab_version": __version__}))
+
+    def append_watcher_log(self, lines: Sequence[Mapping[str, Any]]) -> None:
+        """Append JSONL lines to :meth:`watcher_log_key`: read-modify-write (R2 has no append),
+        safe because the watcher is its sole writer. A read that fails raises, and nothing is
+        written: the log is never overwritten with only this pass's lines."""
+        if not lines:
+            return
+        old = self.r2.get_text(self.watcher_log_key()) or ""
+        if old and not old.endswith("\n"):
+            old += "\n"
+        self.r2.put_text(self.watcher_log_key(),
+                         old + "".join(json.dumps(dict(ln)) + "\n" for ln in lines))
 
     def _host_text(self, key: str, kind: str, **ids: str | int) -> str | None:
         """A host-written object's text, or ``None``: missing, or malformed -- larger than

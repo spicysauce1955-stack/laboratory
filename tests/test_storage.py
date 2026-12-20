@@ -158,3 +158,67 @@ def test_exists_is_true_when_head_succeeds():
             return {}
 
     assert R2Store("https://example.test", "bucket", client=Client()).exists("k") is True
+
+
+def _head_answering(answer: object) -> R2Store:
+    class Client:
+        def head_object(self, Bucket: str, Key: str) -> object:
+            return answer
+
+    return R2Store("https://example.test", "bucket", client=Client())
+
+
+def test_last_modified_reads_the_stores_time_as_utc():
+    """The fleet watcher ages a run's ``spec.json`` by it: an aware time comes back in UTC, a
+    naive one (some S3 clones) is taken as UTC, and a missing object is ``None``."""
+    from datetime import datetime, timedelta, timezone
+
+    at = datetime(2026, 12, 20, 13, 0, tzinfo=timezone(timedelta(hours=1)))
+    got = _head_answering({"LastModified": at}).last_modified("k")
+    assert got == at and got is not None and got.utcoffset() == timedelta(0)
+    naive = datetime(2026, 12, 20, 12, 0)
+    assert _head_answering({"LastModified": naive}).last_modified("k") == naive.replace(
+        tzinfo=timezone.utc)
+    for code in ("404", "NoSuchKey", "NotFound"):
+        assert _head_raising(_ClientError(code)).last_modified("k") is None
+
+
+@pytest.mark.parametrize("answer", [{}, {"LastModified": "2026-12-20T12:00:00Z"}, None])
+def test_last_modified_without_a_readable_time_raises(answer: object):
+    """An object that exists but whose time cannot be read is never "missing" and never "old":
+    either would let the watcher act on a guess."""
+    with pytest.raises(ValueError, match="LastModified"):
+        _head_answering(answer).last_modified("k")
+
+
+@pytest.mark.parametrize("exc", [ConnectionError("blip"), _ClientError("403")])
+def test_last_modified_reraises_anything_that_is_not_a_not_found(exc: Exception):
+    with pytest.raises(type(exc)):
+        _head_raising(exc).last_modified("k")
+
+
+def test_list_times_pages_to_the_end_and_never_returns_a_shorter_list():
+    """The fleet watcher picks a run's newest assignments by it: every page is read, a time comes
+    back in UTC (``None`` where the listing gives none), and a truncated page with no token to
+    the next one raises rather than end the list early."""
+    from datetime import datetime, timedelta, timezone
+
+    at = datetime(2026, 12, 20, 13, 0, tzinfo=timezone(timedelta(hours=1)))
+    pages = {
+        None: {"Contents": [{"Key": "p/a", "LastModified": at}], "IsTruncated": True,
+               "NextContinuationToken": "t2"},
+        "t2": {"Contents": [{"Key": "p/b"}], "IsTruncated": False},
+    }
+
+    class Client:
+        def list_objects_v2(self, Bucket: str, Prefix: str, ContinuationToken: str | None = None):
+            assert Prefix == "p/"
+            return pages[ContinuationToken]
+
+    store = R2Store("https://example.test", "bucket", client=Client())
+    got = store.list_times("p/")
+    assert got == [("p/a", at), ("p/b", None)]
+    assert got[0][1] is not None and got[0][1].utcoffset() == timedelta(0)
+    pages["t2"] = {"Contents": [], "IsTruncated": True}
+    with pytest.raises(ValueError, match="continuation token"):
+        store.list_times("p/")
