@@ -219,6 +219,49 @@ def test_missing_heartbeat_with_old_spec_is_silent() -> None:
         assert p.destroys == ([101] if acts else []), spec_age
 
 
+def test_a_laptop_clock_behind_never_reads_a_live_loop_as_silent() -> None:
+    """Final review, minor 4: the loop writes its heartbeat's ``at`` (and its assignments'
+    ``loop_heartbeat_at``) by the laptop's clock, the watcher ages it by its own. A laptop
+    clock 20 min behind wrote a fresh heartbeat that read 20 min old -- a live run read as
+    silent. The watcher now takes the later of that time and the object's ``LastModified`` (the
+    store's clock): the live run is left alone, while a truly silent one (both times old) is
+    still acted on. The heartbeat's ``LastModified`` is asked (a HEAD) only when the time it
+    carries is stale."""
+    behind = 1200.0  # the laptop's clock is 20 min slow
+    hb_key = FleetStore(Bucket().r2, RUN_A).loop_heartbeat_key()
+    for written_ago, acts in ((30.0, False), (1000.0, True)):
+        b = Bucket()
+        b.spec(RUN_A, _ago(7200))
+        b.write(hb_key, json.dumps({"at": _ago(written_ago + behind).isoformat(),
+                                    "run_id": RUN_A}), _ago(written_ago))
+        b.t = NOW
+        p = Listed("vast", [_inst("vast", 101, _label(RUN_A, 1))])
+        out = _watch(b, {"vast": p})
+        assert p.destroys == ([101] if acts else []), written_ago
+        assert out["runs"][RUN_A]["heartbeat_at"] == _ago(written_ago).isoformat()
+        assert out["runs"][RUN_A]["silent"] is acts
+
+    # the assignments' times: the same rule, from their listing (no extra read)
+    for written_ago, acts in ((30.0, False), (1000.0, True)):
+        b = Bucket()
+        b.spec(RUN_A, _ago(7200))
+        b.assignment(RUN_A, "m01", _ago(written_ago + behind))
+        b.s3.mtimes[FleetStore(b.r2, RUN_A).assign_key("m01")] = _ago(written_ago)
+        b.t = NOW
+        p = Listed("vast", [_inst("vast", 101, _label(RUN_A, 1))])
+        _watch(b, {"vast": p})
+        assert p.destroys == ([101] if acts else []), written_ago
+
+    # a fresh heartbeat costs no HEAD of it
+    b = Bucket()
+    b.spec(RUN_A, _ago(7200))
+    b.loop_heartbeat(RUN_A, _ago(30))
+    b.t = NOW
+    b.reads.clear()
+    _watch(b, {"vast": Listed("vast", [_inst("vast", 101, _label(RUN_A, 1))])})
+    assert b.reads.count(hb_key) == 1
+
+
 def test_missing_heartbeat_reads_the_assignments_heartbeat() -> None:
     """Ruling R6: a loop from before the heartbeat object writes none, so with none the
     watcher reads ``loop_heartbeat_at`` off the run's assignments (``machines/*``) -- a fresh one

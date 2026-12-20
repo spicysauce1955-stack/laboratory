@@ -16,7 +16,9 @@ always-on droplet (``deploy/fleet-watcher``) -- is the backstop. One pass (:func
    written, and its loop's newest heartbeat -- ``loop_heartbeat.json``, and when that is missing
    (a loop from before it, ruling R6) or stale, the ``loop_heartbeat_at`` of the run's newest
    assignments (``machines/*/assignment.json``, which the loop rewrites every tick: one listing,
-   then the :data:`ASSIGNMENTS_READ` newest by the store's time). Listing first is what keeps a
+   then the :data:`ASSIGNMENTS_READ` newest by the store's time) -- each time the later of the
+   one written in the object and the store's ``LastModified`` of it, so a laptop clock running
+   behind never makes a live loop read silent. Listing first is what keeps a
    rental made after a nap safe: the loop writes its heartbeat *before* it rents, so any rental a
    listing shows is never newer than the heartbeat read after it. A read that fails, reads as
    nonsense or would start past the deadline is *nothing known about that run this minute*.
@@ -303,8 +305,19 @@ def read_run(
     :data:`ASSIGNMENTS_READ` newest by the store's time and every one it gives no time for,
     newest first, until one is fresh. Raises when a read fails or reads as nonsense, and when
     ``go_on`` says no before a read starts (the pass's deadline): then nothing is known about
-    the run."""
+    the run.
+
+    Each of those times is the later of the one the loop wrote (by the laptop's clock) and the
+    object's ``LastModified`` (by the store's): only the loop writes either object, so a write
+    the store dates is evidence the loop was alive then, and a laptop clock running more than
+    the silence window behind (final review, minor 4) can no longer make a live run read
+    silent. It only ever adds evidence of life. The heartbeat's ``LastModified`` costs a HEAD,
+    asked only when the time it carries is not fresh; the assignments' come with their
+    listing."""
     fs = FleetStore(r2, run_id)
+
+    def later(a: datetime | None, b: datetime | None) -> datetime | None:
+        return a if b is None or (a is not None and a >= b) else b
 
     def read() -> None:
         if not go_on():
@@ -319,17 +332,20 @@ def read_run(
         return RunView(run_id, spec_exists=False, heartbeat_at=None, spec_written_at=None)
     read()
     newest = _time_in(r2, fs.loop_heartbeat_key(), "at")
+    if newest is not None and not fresh(newest):
+        read()  # the store's time of the same object: a laptop clock behind cannot hide it
+        newest = later(newest, r2.last_modified(fs.loop_heartbeat_key()))
     if not fresh(newest):
         read()
         listed = [(k, t) for k, t in r2.list_times(f"{fs.prefix}/machines/")
                   if k.endswith("/assignment.json")]
+        stamped = dict(listed)
         timed = sorted(((t, k) for k, t in listed if t is not None), reverse=True)
         keys = [k for k, t in listed if t is None] + [k for _, k in timed[:ASSIGNMENTS_READ]]
         for key in keys:
             read()
             at = _time_in(r2, key, "loop_heartbeat_at")
-            if at is not None and (newest is None or at > newest):
-                newest = at
+            newest = later(newest, later(at, stamped.get(key)))
             if fresh(newest):
                 break
     return RunView(run_id, spec_exists=True, heartbeat_at=newest, spec_written_at=written)
