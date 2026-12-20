@@ -92,8 +92,8 @@ Community pods sent nothing within the 15 min boot allowance. With `--image
 nvidia/cuda:12.8.1-base-ubuntu24.04` (0.1 GB) RunPod pods were working in 1-1.5 min, and Vast
 boxes in 1-6.5 min instead of about 1.5. That image has no curl or wget: the worker then fetches
 `uv`'s release tarball through Python itself. On such an image the onstart supervisor's backstop
-DELETE (curl or wget only) cannot run, so a box whose worker crashed is ended by the worker's own
-DELETE or by the fleet watcher.
+DELETE (curl or wget only) cannot run: a box whose worker cannot end it is then ended only by the
+fleet watcher (and, on RunPod, by the pod's lease).
 
 ### SaladCloud (provisional: not live-verified)
 

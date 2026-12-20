@@ -121,5 +121,5 @@ it in 6.4 min). The 0.10 GB `nvidia/cuda` base image boots in seconds, but it ha
 nor wget, and astral's uv installer needs one of them even when the worker fetches the installer
 itself. The worker now falls back to uv's release tarball through Python's own `urllib`
 (ruling R27), so the small image works on both providers. With that image, the onstart
-supervisor's backstop DELETE (curl or wget only) cannot run, so a box whose worker crashed is ended
-by the worker's own Python DELETE or by the watcher.
+supervisor's backstop DELETE (curl or wget only) cannot run, so a box whose worker cannot end it
+is ended only by the watcher (and, on RunPod, by the pod's lease).
