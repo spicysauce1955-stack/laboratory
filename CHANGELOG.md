@@ -53,10 +53,12 @@ with a **BREAKING** entry and an upgrade note.
   search every 120 s at most, so live run `20261221-180908-dacfb4` (32 x RTX 5080 at batch,
   46-82 available) spent 14.5 of its 18 minutes renting. A class now offers half its
   availability estimate, rounded up, up to 32 a search (`ESTIMATE_SHARE`,
-  `MAX_OFFERS_PER_CLASS`; estimate still read at most once per class per 300 s), and a group of
-  the run still `allocating` 180 s after its create -- how a create fails for capacity on Salad,
-  which answers 201 whatever the supply -- holds its class (no offer, no create) until 600 s
-  after the last listing that saw one stalled (`ALLOCATE_STALL_S`, `CLASS_HOLD_S`). Salad calls
+  `MAX_OFFERS_PER_CLASS`; estimate still read at most once per class per 300 s), and a group the
+  loop created, never seen placed, with every instance still `allocating` 180 s after its create
+  -- how a create fails for capacity on Salad, which answers 201 whatever the supply -- holds
+  its class (no offer, no create, no boot upload) while such a group is listed and for 600 s
+  after (`ALLOCATE_STALL_S`, `CLASS_HOLD_S`); a reallocated, preparing or ended group never
+  does. A provider may refuse a rent before the loop uploads its boot script (`precheck`). Salad calls
   are spaced 0.30 s (was 0.25 s, exactly Salad's 240/min), and groups are created with
   `container.image_caching: true`. Between ticks the loop's 5 s result poll now also reads the
   status of each machine still booting and hands one that reads ready its first task at once (a
@@ -65,7 +67,9 @@ with a **BREAKING** entry and an upgrade note.
   container start, worker start, GPU read, assignment, bundle, uv, `uv sync`), which the loop
   logs once per machine (`boot of m03 on Salad: seen ready ... s after its rent: ...`). A worker on
   a box with no curl or wget (the CUDA base images) fetches uv's release tarball at once instead
-  of first running the official installer, which needs one of them (uv: 8-11 s -> about 3 s).
+  of first running the official installer, which needs one of them (uv: 8-11 s -> about 3 s);
+  both ways install uv 0.11.8 (`UV_VERSION`), and the tarball must match astral's sha256 for it,
+  pinned in the worker. A machine status that does not parse is now logged once per machine.
   Live: 8 x RTX 5080 at Salad batch rented in the first tick (`20261221-190516-18c2fe`). The
   worker is uploaded from the laptop at submit, so loop and worker match; an older loop cannot
   read the new status field (do not downgrade the lab under a running fleet run).

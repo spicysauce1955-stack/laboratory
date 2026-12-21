@@ -2386,8 +2386,9 @@ class FleetLoop:
     def _handoff_tick(
         self, fresh: Mapping[tuple[str, int], ResultRecord | None], due: float
     ) -> None:
-        """A tick between scheduled ones, run when a result has landed (R38): the machine that
-        delivered it gets its next task now, not on the next scheduled tick.
+        """A tick between scheduled ones, run when a result has landed (R38) or a booting machine's
+        status now reads ready: the machine that delivered it gets its next task now -- and the
+        one that booted its first -- not on the next scheduled tick.
 
         It reads R2 only -- nothing more for the results (``fresh``, the poll's reads), then the
         status of each machine that delivered one or still waits for its idle status, through
