@@ -37,7 +37,8 @@ import powchain
 
 CHECK1 = {"work": 8 * 4096, "chains": 8, "difficulty": 16, "groups": 8, "group_size": "16",
           "prime_seed": 0, "key_seed": 0, "seed": 0, "launch_s": 0.5, "backend": "gpu"}
-SWITCH_AT_CALL = 3  # read_live call number (1 = the start) at which v changes
+SWITCH_AT_CALL = 5  # read_live call number (1 = the start) at which v changes; with launches of
+# 1, 4, 16, 64 internal steps that is after 85 of 128: well inside, hits on both sides
 SMALL_PER_SM = 4  # check 1: few internal chains per SM, so the task takes several launches
 
 
@@ -109,7 +110,8 @@ def check1(work: Path) -> dict[str, Any]:
     out["live_out_lines_gpu"] = gpu["_live_out_lines"]
     out["equal"] = {key: a[key] == b[key] for key in sorted(set(a) | set(b))
                     if not key.startswith("_")}
-    out["ok"] = (all(out["equal"].values()) and all(out["selftest"].values())
+    out["swaps_seen"] = sorted({m["swaps"] for m in a["matches"]})
+    out["ok"] = (all(out["equal"].values()) and out["swaps_seen"] == [1, 2] and all(out["selftest"].values())
                  and len(a["matches"]) > 0 and out["live_out_lines_gpu"] == len(a["matches"])
                  and a["started_live"] == b["started_live"])
     return out
@@ -135,6 +137,14 @@ def check2_3(work: Path) -> dict[str, Any]:
     batch = full.sm_count * per_sm
     out["config"] = {"block": block, "per_sm": per_sm, "batch": batch,
                      "tune": cfg.get("table"), "tune_source": cfg.get("source")}
+    # What the POC task shapes get: internal chains N = chains * split against the tuned batch.
+    shapes = {"D52 work=2^38 chains=4096": (1 << 38, 4096),
+              "D56 work=2^39 chains=4096": (1 << 39, 4096)}
+    out["occupancy"] = {}
+    for name, (w, ch) in shapes.items():
+        occ = gpu_powchain.occupancy(w // ch, ch, batch)
+        occ["recommended_chains"] = gpu_powchain.recommend_chains(w, batch)
+        out["occupancy"][name] = occ
     rates: dict[str, Any] = {}
     for variant in gpu_powchain.VARIANTS:
         try:
@@ -147,6 +157,19 @@ def check2_3(work: Path) -> dict[str, Any]:
         except Exception as e:  # one variant failing to compile must not hide the others
             rates[variant] = {"error": f"{type(e).__name__}: {e}"}
     out["rates"] = rates
+    # Pre-filter density: the full variant at density_shift 5 (above) against 7 (4x sparser bitmap).
+    try:
+        kt7 = keytable.build(run, 7)
+        tab7 = gpu_powchain.DeviceTable(cp, kt7)
+        rate7 = gpu_powchain.kernel_rate(full, tab7, block, batch, 1.0)
+        out["density"] = {
+            "shift5": {"f_bits": kt.f_bits, "tries_per_s": rates.get("full", {}).get("tries_per_s"),
+                       "false_positive_rate": fp},
+            "shift7": {"f_bits": kt7.f_bits, "tries_per_s": rate7,
+                       "false_positive_rate": kt7.false_positive_rate(1 << 22)},
+        }
+    except Exception as e:
+        out["density"] = {"error": f"{type(e).__name__}: {e}"}
     return out
 
 

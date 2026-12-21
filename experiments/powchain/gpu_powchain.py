@@ -47,6 +47,7 @@ PER_SM = (1024, 2048, 4096)  # internal chains (threads) per SM: N = sm_count * 
 HIT_CAP = 1 << 18  # hit rows per launch; the host reads and clears them after each launch
 MAX_BATCH = 1 << 25  # internal chains: 32-bit indices in the kernel
 TUNE_BUDGET_S = 2.0
+OCCUPANCY_WARN = 0.75  # warn when a task's internal chains < this x the tuned target
 POW_BLOCK = 64
 
 
@@ -358,9 +359,104 @@ def hits_from_buffers(
     return rows
 
 
+def occupancy(steps_user: int, chains: int, target: int) -> dict[str, Any]:
+    """The internal-chain count a task really gets against the tuned target (sm_count * per_sm).
+    ``choose_split`` only takes divisors of ``steps_user``, so a steps_user with few small
+    divisors can leave N = chains * split well short of what the autotune measured."""
+    split = choose_split(steps_user, chains, target)
+    n = chains * split
+    return {"chains": chains, "steps_user": steps_user, "split": split, "internal_chains": n,
+            "target": target, "ratio": n / target if target else 0.0,
+            "ok": n >= OCCUPANCY_WARN * target}
+
+
+def recommend_chains(work: int, target: int, prefer: int = 4096) -> int:
+    """The power-of-two ``chains`` dividing ``work`` closest to ``prefer`` (in log2) whose task
+    reaches the occupancy threshold; if none does, the one with the most internal chains."""
+    ok: list[int] = []
+    best, best_n = 1, 0
+    for e in range(0, 21):
+        chains = 1 << e
+        if work % chains or chains > MAX_BATCH:
+            continue
+        n = chains * choose_split(work // chains, chains, target)
+        if OCCUPANCY_WARN * target <= n <= MAX_BATCH:
+            ok.append(chains)
+        if n > best_n:
+            best, best_n = chains, n
+    if ok:
+        return min(ok, key=lambda c: abs(c.bit_length() - prefer.bit_length()) * 2 + (c < prefer))
+    return best
+
+
+def run_launches(
+    *, k: Any, cp: Any, pc: Any, tab: Any, kt: keytable.KeyTable, ys: Any, buf: dict[str, Any],
+    block: int, batch: int, split: int, total_k: int, base: int, steps_user: int,
+    difficulty: int, p: int, n_steps: int, launch_s: float, live_in: str | None, swaps: int,
+    v: int, switches: list[dict[str, Any]], out: Any, metrics: Any,
+) -> dict[str, Any]:
+    """The launch loop of a task (no CuPy of its own: ``k``/``cp`` are the kernels and the module,
+    so tests drive it with fakes). Per launch: re-read LAB_LIVE_IN and, on a higher ``swaps``,
+    record the switch at ``first_step = done * split`` and restart every chain with ``pow_all`` at
+    ``k0 = done``; launch ``n`` internal steps; read the hit rows (count > HIT_CAP is fatal, == is
+    fine), resolve each to every (i, j) (a row in no table row is fatal), append to ``out`` and
+    clear the counter. ``pc`` is the powchain module (read_live, switch_record, hit_record)."""
+    matches: list[dict[str, Any]] = []
+    done = launches = n_hits = 0
+    kernel_s = 0.0
+    last_report = time.monotonic()
+    while done < total_k:
+        if done:
+            news = pc.read_live(live_in, p)
+            if news is not None and news[0] > swaps:
+                swaps, v = news
+                switches.append(pc.switch_record(swaps, v, done * split))
+                k.set_multiplier(v, split)
+                k.pow_all(ys, batch, base, steps_user, split, done)
+                cp.cuda.Stream.null.synchronize()
+        n = min(n_steps, total_k - done)
+        t0 = time.monotonic()
+        k.launch(block, ys, batch, done, n, tab, buf)
+        cp.cuda.Stream.null.synchronize()
+        dt = time.monotonic() - t0
+        kernel_s += dt
+        launches += 1
+        done += n
+        count = int(cp.asnumpy(buf["count"])[0])
+        if count > HIT_CAP:
+            raise SystemExit(
+                f"hit buffer overflow: {count} hits in one launch of {n} steps (capacity "
+                f"{HIT_CAP}); lower launch_s or raise difficulty")
+        if count:
+            for _t, _chain, b, h in hits_from_buffers(cp, buf, count, split, base, steps_user):
+                owners = kt.resolve(h & ((1 << difficulty) - 1))
+                if not owners:
+                    raise SystemExit(
+                        f"kernel reported a hit (b={b}) that is in no table row: the GPU "
+                        "and the host table disagree")
+                for i, j in owners:
+                    m = pc.hit_record(swaps, b, i, j, h)
+                    matches.append(m)
+                    n_hits += 1
+                    if out:
+                        out.write(json.dumps(m) + "\n")
+            if out:
+                out.flush()
+            buf["count"].fill(0)
+        now = time.monotonic()
+        if now - last_report >= pc.REPORT_EVERY_S:
+            last_report = now
+            metrics.step += 1
+            metrics.log("tries", done * batch)
+        n_steps = max(1, min(int(n * launch_s / max(dt, 1e-6)), 4 * n))
+    return {"matches": matches, "launches": launches, "kernel_s": kernel_s, "hits": n_hits,
+            "done": done}
+
+
 def scan_gpu(
     c: dict[str, Any], r: derive.Run, live_in: str | None, live_out: str | None, metrics: Any,
     run_dir: Path, *, config: tuple[int, int] | None = None, variant: str = "full",
+    density_shift: int = 5,
 ) -> dict[str, Any]:
     """The task on the GPU. Returns what ``powchain.scan_cpu`` returns (digest_xor, matches,
     switches, started_live) and writes ``gpu.json``. ``config`` = (block, per_sm) skips the
@@ -373,7 +469,7 @@ def scan_gpu(
     base = 1 + seed * work
     k = kernels(variant)
     cp = k.cp
-    kt = keytable.build(r)
+    kt = keytable.build(r, density_shift)
     tab = DeviceTable(cp, kt)
     k.set_modulus(p)
     k.set_multiplier(r.v0, 1)  # placeholder constants so tuning (scratch values) can run
@@ -386,8 +482,16 @@ def scan_gpu(
         if block not in BLOCKS or per_sm < 1 or not k.fits(block):
             raise SystemExit(f"gpu: config block={block} per_sm={per_sm} is not available")
         tune_info = {"source": "given", "block": block, "per_sm": per_sm}
-    split = choose_split(steps_user, chains, min(k.sm_count * per_sm, MAX_BATCH))
+    target = min(k.sm_count * per_sm, MAX_BATCH)
+    occ = occupancy(steps_user, chains, target)
+    split = occ["split"]
     batch = chains * split
+    if not occ["ok"]:
+        rec = recommend_chains(work, target)
+        print(f"[powchain] warning: this task runs {batch} internal chains, {occ['ratio']:.0%} of "
+              f"the {target} the launch config was tuned for (steps per chain {steps_user} has no "
+              f"divisor near {max(1, target // chains)}); throughput will be below the tuned "
+              f"rate. chains={rec} would reach the target.", file=sys.stderr)
     if batch > MAX_BATCH:
         raise SystemExit(f"gpu: chains={chains} exceeds the {MAX_BATCH} internal-chain limit")
     total_k = steps_user // split  # internal steps every chain takes
@@ -399,59 +503,18 @@ def scan_gpu(
     ys = cp.zeros((NLIMBS, batch), dtype=cp.uint32)
     k.pow_all(ys, batch, base, steps_user, split, 0)
     buf = k.buffers()
-    matches: list[dict[str, Any]] = []
     out = open(live_out, "a") if live_out else None  # noqa: SIM115 - closed in finally
-    done = launches = n_hits = 0
-    kernel_s = 0.0
-    last_report = time.monotonic()
     try:
-        while done < total_k:
-            if done:
-                news = powchain.read_live(live_in, p)
-                if news is not None and news[0] > swaps:
-                    swaps, v = news
-                    switches.append(powchain.switch_record(swaps, v, done * split))
-                    k.set_multiplier(v, split)
-                    k.pow_all(ys, batch, base, steps_user, split, done)
-                    cp.cuda.Stream.null.synchronize()
-            n = min(n_steps, total_k - done)
-            t0 = time.monotonic()
-            k.launch(block, ys, batch, done, n, tab, buf)
-            cp.cuda.Stream.null.synchronize()
-            dt = time.monotonic() - t0
-            kernel_s += dt
-            launches += 1
-            done += n
-            count = int(cp.asnumpy(buf["count"])[0])
-            if count > HIT_CAP:
-                raise SystemExit(
-                    f"hit buffer overflow: {count} hits in one launch of {n} steps (capacity "
-                    f"{HIT_CAP}); lower launch_s or raise difficulty")
-            if count:
-                for t, chain, b, h in hits_from_buffers(cp, buf, count, split, base, steps_user):
-                    owners = kt.resolve(h & ((1 << d) - 1))
-                    if not owners:
-                        raise SystemExit(
-                            f"kernel reported a hit (b={b}) that is in no table row: the GPU "
-                            "and the host table disagree")
-                    for i, j in owners:
-                        m = powchain.hit_record(swaps, b, i, j, h)
-                        matches.append(m)
-                        n_hits += 1
-                        if out:
-                            out.write(json.dumps(m) + "\n")
-                if out:
-                    out.flush()
-                buf["count"].fill(0)
-            now = time.monotonic()
-            if now - last_report >= powchain.REPORT_EVERY_S:
-                last_report = now
-                metrics.step += 1
-                metrics.log("tries", done * batch)
-            n_steps = max(1, min(int(n * c["launch_s"] / max(dt, 1e-6)), 4 * n))
+        ran = run_launches(
+            k=k, cp=cp, pc=powchain, tab=tab, kt=kt, ys=ys, buf=buf, block=block, batch=batch,
+            split=split, total_k=total_k, base=base, steps_user=steps_user, difficulty=d, p=p,
+            n_steps=n_steps, launch_s=c["launch_s"], live_in=live_in, swaps=swaps, v=v,
+            switches=switches, out=out, metrics=metrics)
     finally:
         if out:
             out.close()
+    matches, launches, kernel_s, n_hits = (
+        ran["matches"], ran["launches"], ran["kernel_s"], ran["hits"])
     xor = "".join(f"{int(w):08x}" for w in cp.asnumpy(buf["xor"]))
 
     details = {
@@ -464,7 +527,7 @@ def scan_gpu(
                    "f_bits": kt.f_bits, "table_entries": int(len(kt.lows))},
         "tune": tune_info, "launches": launches, "kernel_s": round(kernel_s, 6),
         "kernel_tries_per_s": (total_k * batch / kernel_s) if kernel_s > 0 else None,
-        "hits_resolved": n_hits,
+        "hits_resolved": n_hits, "occupancy": occ,
     }
     (run_dir / "gpu.json").write_text(json.dumps(details, indent=1))
     return {"digest_xor": xor, "matches": matches, "switches": switches,

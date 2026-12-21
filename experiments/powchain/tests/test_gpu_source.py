@@ -94,3 +94,143 @@ def test_hits_from_buffers_maps_back_to_exponents():
     # split 4, steps_user 12, base 1: n=9 -> c=2,s=1; kk=2 -> t=9, b=1+24+9; n=1 -> c=0,s=1,t=1
     rows = g.hits_from_buffers(FakeCp, buf, 2, 4, 1, 12)
     assert rows == [(1, 0, 2, h), (9, 2, 34, h)]
+
+
+# ---- occupancy -------------------------------------------------------------------------------
+
+def test_occupancy_poc_shapes_and_recommendation():
+    target = 76 * 2048
+    for work in (1 << 38, 1 << 39):
+        occ = g.occupancy(work // 4096, 4096, target)
+        assert occ["split"] == 32 and occ["internal_chains"] == 4096 * 32 and occ["ok"]
+        assert g.recommend_chains(work, target) <= 4096
+    # a steps_user with no divisor near the target: 1000003 is prime -> split 1, N = chains
+    bad = g.occupancy(1000003, 4, target)
+    assert bad["split"] == 1 and bad["internal_chains"] == 4 and not bad["ok"]
+    assert bad["ratio"] < 0.75
+    assert g.recommend_chains(1000003 * 4, target) in (1, 2, 4)  # no power of two reaches it
+    # few chains requested: the nearest power of two that fills the card is recommended
+    assert g.occupancy((1 << 20) // 4096, 4096, target)["ok"]
+    assert g.recommend_chains(1 << 20, target) == 4096
+
+
+# ---- the launch loop, driven with fakes (no GPU) ---------------------------------------------
+
+import json  # noqa: E402
+from types import SimpleNamespace  # noqa: E402
+
+import keytable  # noqa: E402
+import numpy as np  # noqa: E402
+import powchain  # noqa: E402
+
+
+class FakeKernels:
+    """Stands in for gpu_powchain.Kernels: records calls, writes scripted hit rows."""
+
+    def __init__(self, script):
+        self.script = list(script)  # per launch: list of (chain, internal step offset, h)
+        self.calls = []
+
+    def set_multiplier(self, v, split):
+        self.calls.append(("mult", v, split))
+
+    def pow_all(self, ys, batch, base, steps_user, split, k0):
+        self.calls.append(("pow", batch, base, steps_user, split, k0))
+
+    def launch(self, block, ys, batch, t0, steps, tab, buf):
+        self.calls.append(("launch", t0, steps))
+        rows = self.script.pop(0) if self.script else []
+        for q, (chain, off, h) in enumerate(rows):
+            buf["chain"][q] = chain
+            buf["step"][q] = t0 + off
+            for w in range(5):
+                buf["h"][q * 5 + w] = (h >> (32 * (4 - w))) & 0xFFFFFFFF
+        buf["count"][0] = len(rows)
+
+
+def fake_world(monkeypatch, cap=8):
+    monkeypatch.setattr(g, "HIT_CAP", cap)
+    cp = SimpleNamespace(
+        asnumpy=np.asarray,
+        cuda=SimpleNamespace(Stream=SimpleNamespace(null=SimpleNamespace(synchronize=lambda: None))))
+    buf = {"count": np.zeros(1, dtype=np.uint64), "chain": np.zeros(cap, dtype=np.uint32),
+           "step": np.zeros(cap, dtype=np.uint64), "h": np.zeros(cap * 5, dtype=np.uint32),
+           "xor": np.zeros(5, dtype=np.uint32)}
+    r = derive.run(0, 5, 4, "6", 8)
+    return cp, buf, r, keytable.build(r)
+
+
+def drive(k, cp, buf, r, kt, live, out=None, total_k=10, n_steps=3, split=4, launch_s=1e-9):
+    switches = [powchain.switch_record(1, r.v0, 0)]
+    metrics = SimpleNamespace(step=0, log=lambda *a: None)
+    pc = SimpleNamespace(read_live=lambda path, p=None: live(), switch_record=powchain.switch_record,
+                         hit_record=powchain.hit_record, REPORT_EVERY_S=1e9)
+    ran = g.run_launches(
+        k=k, cp=cp, pc=pc, tab=None, kt=kt, ys=None, buf=buf, block=64, batch=8, split=split,
+        total_k=total_k, base=1, steps_user=total_k * split, difficulty=8, p=r.p,
+        n_steps=n_steps, launch_s=launch_s, live_in="x", swaps=1, v=r.v0, switches=switches, out=out,
+        metrics=metrics)
+    return ran, switches
+
+
+def test_overflow_is_fatal_but_a_full_buffer_is_accepted(monkeypatch):
+    cp, buf, r, kt = fake_world(monkeypatch, cap=4)
+    h = int(kt.lows[0])
+    full = FakeKernels([[(0, 0, h)] * 4])
+    ran, _ = drive(full, cp, buf, r, kt, lambda: None, total_k=3, n_steps=3)
+    assert len(ran["matches"]) >= 4 and int(buf["count"][0]) == 0  # accepted, counter cleared
+    over = FakeKernels([[(0, 0, h)] * 4])
+    buf["count"][0] = 0
+    orig = over.launch
+
+    def launch_overflow(*a):
+        orig(*a)
+        a[-1]["count"][0] = 5  # the kernel counted 5 > cap 4
+    over.launch = launch_overflow
+    with pytest.raises(SystemExit, match="hit buffer overflow"):
+        drive(over, cp, buf, r, kt, lambda: None, total_k=3, n_steps=3)
+
+
+def test_unresolved_hit_is_fatal(monkeypatch):
+    cp, buf, r, kt = fake_world(monkeypatch)
+    absent = next(x for x in range(256) if not kt.resolve(x))
+    with pytest.raises(SystemExit, match="no table row"):
+        drive(FakeKernels([[(0, 0, absent)]]), cp, buf, r, kt, lambda: None, total_k=3, n_steps=3)
+
+
+def test_hits_are_resolved_logged_and_the_counter_cleared(monkeypatch):
+    cp, buf, r, kt = fake_world(monkeypatch)
+    h = int(kt.lows[0]) | (0xABC << 8)  # junk above the low D bits is carried through
+    out = []
+    sink = SimpleNamespace(write=out.append, flush=lambda: None)
+    ran, _ = drive(FakeKernels([[(9, 2, h)], []]), cp, buf, r, kt, lambda: None, out=sink,
+                   total_k=6, n_steps=3)
+    owners = kt.resolve(int(kt.lows[0]))
+    assert len(ran["matches"]) == len(owners) == len(out)
+    m = ran["matches"][0]
+    # chain 9 = user chain 2, s = 1; internal step 2 -> user step 2*4+1 = 9; steps_user = 24
+    assert m["b"] == 1 + 2 * 24 + 9 and m["digest"] == f"{h:040x}" and m["swaps"] == 1
+    assert json.loads(out[0]) == m and int(buf["count"][0]) == 0
+
+
+def test_switch_bookkeeping(monkeypatch):
+    cp, buf, r, kt = fake_world(monkeypatch)
+    h = int(kt.lows[0])
+    reads = []
+
+    def live():
+        reads.append(1)
+        return (1, 7) if len(reads) == 1 else (2, 12345)  # not higher: ignored; then a switch
+
+    k = FakeKernels([[(0, 0, h)], [(0, 0, h)], [(0, 0, h)]])
+    # launch_s huge: n grows x4 per launch -> 1, 4, 5 internal steps (done 1, 5, 10)
+    ran, sw = drive(k, cp, buf, r, kt, live, total_k=10, n_steps=1, split=4, launch_s=1e9)
+    launches = [c for c in k.calls if c[0] == "launch"]
+    assert launches == [("launch", 0, 1), ("launch", 1, 4), ("launch", 5, 5)]
+    assert [(s["swaps"], s["first_step"]) for s in sw] == [(1, 0), (2, 5 * 4)]
+    pows = [c for c in k.calls if c[0] == "pow"]
+    assert pows == [("pow", 8, 1, 40, 4, 5)]  # every chain restarted at k0 = done = 5
+    assert ("mult", 12345, 4) in k.calls
+    assert k.calls.index(pows[0]) < k.calls.index(("launch", 5, 5))  # pow before that launch
+    assert [m["swaps"] for m in ran["matches"]] == [1 for _ in range(2 * len(kt.resolve(int(kt.lows[0]))))] + [2] * len(kt.resolve(int(kt.lows[0])))
+    assert ran["done"] == 10 and ran["launches"] == 3
