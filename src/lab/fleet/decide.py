@@ -670,6 +670,18 @@ def _settle(task: TaskRecord, max_attempts: int) -> None:
         task.state = TaskState.pending
 
 
+def _attempt_limit(max_attempts: int, rec: TaskRecord | None) -> str:
+    """The "of at most N" an assign reason names: ``max_attempts`` plus the attempts that do
+    not count (:func:`_settle`), each kind named. Unchanged text when there are none."""
+    backups = sum(a.backup for a in rec.attempts) if rec is not None else 0
+    preempted = sum(a.outcome == "preempted" for a in rec.attempts) if rec is not None else 0
+    if not preempted:
+        return (f"{max_attempts + backups} (its backup not counted)" if backups
+                else f"{max_attempts}")
+    what = f"{preempted} preempted" + (" and its backup" if backups else "")
+    return f"{max_attempts + backups + preempted} ({what}, not counted)"
+
+
 def _failed_on(st: FleetState) -> dict[str, set[str]]:
     out: dict[str, set[str]] = {}
     for t in st.tasks.values():
@@ -2136,11 +2148,8 @@ def _hand_out(
 
     def plain(m: MachineRecord, tid: str, note: str = "") -> None:
         n = _next_attempt(state, tid)
-        rec = state.tasks.get(tid)
-        # a backup that did not verify is not counted towards the limit (_settle)
-        extra = sum(a.backup for a in rec.attempts) if rec is not None else 0
-        limit = f"{spec.max_attempts + extra} (its backup not counted)" if extra else (
-            f"{spec.max_attempts}")
+        # a backup that did not verify, or a preempted attempt, is not counted (_settle)
+        limit = _attempt_limit(spec.max_attempts, state.tasks.get(tid))
         assigns.append(Assign(
             m.key, tid, n, reason=f"{m.key} is idle: {tid} attempt {n} of at most {limit}" + note,
         ))
@@ -2789,7 +2798,8 @@ def decide(
             n = max((a.n for a in rec.attempts), default=0) + 1 if rec is not None else 1
             assigns.append(Assign(
                 m.key, tid, n,
-                reason=f"{m.key} is idle: {tid} attempt {n} of at most {spec.max_attempts}",
+                reason=(f"{m.key} is idle: {tid} attempt {n} of at most "
+                        f"{_attempt_limit(spec.max_attempts, rec)}"),
             ))
         held = []
 

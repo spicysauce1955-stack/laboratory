@@ -93,8 +93,19 @@ stopped, or `cur_state` stopped; read past the first 60 s of its life) ends it i
 core: its attempts in flight become `preempted` (they do **not** count towards
 the spec's `max_attempts`, 3, and blame no host), the machine goes to `releasing` and the same tick destroys
 it by id with **no strike** (the host did nothing wrong; it is still never rented again in the
-run, like any host the run has used). The task goes back to the queue. A machine whose worker
-goes silent without the listing showing it stopped is handled as on-demand ones are (the lease).
+run, like any host the run has used). The task goes back to the queue; its next assign names
+the attempt that was not counted (`attempt 2 of at most 4 (1 preempted, not counted)`). The
+reason logged carries `intended_status`: `running` with `cur_state` stopped is Vast stopping
+the rental, `stopped` a stop someone sent. A running bid rental lists `cur_state` running, so
+this is not its normal state. A machine whose worker goes silent without the listing showing it
+stopped is handled as on-demand ones are.
+
+Seen live (2026-12-21, run `20261221-185833-fa0e9b`, 4 x RTX 4090 bids): one rental stopped
+with the API's `stop_instance` (standing in for an outbid) and one stopped with no action of
+ours 90 s after it was rented (most likely outbid; that build did not yet log
+`intended_status`) both listed `actual_status=running, cur_state=stopped` within 30 s, were
+destroyed in that tick, gone from the listing in the next, and the task went to the next idle
+machine. Billed `dph_total` was exactly bid + storage on every bid rental.
 
 **Money is unchanged.** The offer's price is bid + storage, counted x 1.10 until a listing shows
 the billed `dph_total` (R39), and every slice, extension, budget check and the 10-minute billing

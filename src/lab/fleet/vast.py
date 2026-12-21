@@ -185,11 +185,15 @@ def interruptible_offer(d: Any, ondemand_ref: float | None) -> Offer | None:
 
 def _halted(row: Mapping[str, Any]) -> str | None:
     """Why a listed rental reads as stopped by Vast (``actual_status`` exited/stopped, or
-    ``cur_state`` stopped), from its own fields; ``None`` when it does not."""
+    ``cur_state`` stopped), from its own fields; ``None`` when it does not. The reason carries
+    ``intended_status``: ``running`` there with ``cur_state`` stopped is Vast stopping it
+    (outbid), ``stopped`` is a stop someone sent. A running bid rental reads ``cur_state``
+    running (seen live 2026-12-21), so this is not its normal state."""
     actual, cur = row.get("actual_status"), row.get("cur_state")
     if actual in _HALTED_STATUS or cur == "stopped":
         msg = row.get("status_msg")
-        why = f"actual_status={actual}, cur_state={cur}"
+        why = (f"actual_status={actual}, cur_state={cur}, "
+               f"intended_status={row.get('intended_status')}")
         return why + (f", status_msg={_safe_text(msg)[:80]!r}" if isinstance(msg, str) else "")
     return None
 

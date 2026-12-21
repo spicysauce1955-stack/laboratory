@@ -169,6 +169,17 @@ def test_listing_reads_a_stopped_instance_as_halted(row: dict[str, Any], halted:
         assert inst.halted is not None and "actual_status" in inst.halted
 
 
+def test_halted_reason_says_whether_we_or_vast_stopped_it() -> None:
+    """``intended_status`` is what the renter asked for: ``running`` with ``cur_state`` stopped
+    is Vast stopping it (outbid), ``stopped`` is a stop someone sent. Both are logged."""
+    outbid = instance_from_vast({"id": 5, "label": "x", "actual_status": "running",
+                                 "cur_state": "stopped", "intended_status": "running"})
+    asked = instance_from_vast({"id": 6, "label": "x", "actual_status": "running",
+                                "cur_state": "stopped", "intended_status": "stopped"})
+    assert outbid.halted is not None and "intended_status=running" in outbid.halted
+    assert asked.halted is not None and "intended_status=stopped" in asked.halted
+
+
 # -- preemption in the decision core --------------------------------------------------------------
 
 
@@ -250,6 +261,8 @@ def test_preempted_task_reassigned_to_another_machine() -> None:
                                             "halted": {key: "cur_state=stopped"}}), sp, t3)
     assigns = [a for a in decide(sp, st, [], t3) if isinstance(a, Assign)]
     assert [(a.machine_key, a.task_id, a.attempt) for a in assigns] == [(other, "t0", 2)]
+    # attempt 2 of at most 4: the preempted one is not counted, and the reason says so
+    assert assigns[0].reason.endswith("attempt 2 of at most 4 (1 preempted, not counted)")
 
 
 # -- spec and shells ------------------------------------------------------------------------------
@@ -261,3 +274,34 @@ def test_spec_field_defaults_off_and_is_left_out_of_the_digest() -> None:
     assert DIGEST_DEFAULTS["vast_interruptible"] is False
     on = _spec(vast_interruptible=True)
     assert on.digest() != sp.digest()
+
+
+def test_build_providers_hands_the_flag_to_the_loops_vast_client(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from lab.fleet import loop
+    from lab.fleet.providers import build_providers
+
+    seen: list[bool] = []
+
+    def fake(*, interruptible: bool = False) -> VastFleet:
+        seen.append(interruptible)
+        return _fleet(FakeVast(), interruptible=interruptible)
+
+    monkeypatch.setattr(loop, "loop_vast_fleet", fake)
+    off = build_providers(["vast"], salad_priority="batch")
+    on = build_providers(["vast"], salad_priority="batch", vast_interruptible=True)
+    assert seen == [False, True]
+    assert getattr(off["vast"], "interruptible") is False
+    assert getattr(on["vast"], "interruptible") is True
+
+
+def test_rent_log_line_names_host_speeds_and_the_bid() -> None:
+    from lab.fleet.loop import _offer_quality
+
+    od = offer_from_vast(_row(1))
+    ir = interruptible_offer(_bid(2, 0.10), ondemand_ref=0.40)
+    assert od is not None and ir is not None
+    line = _offer_quality(od)
+    assert "inet_down=812" in line and "disk_bw=2300" in line and "bid" not in line
+    assert "interruptible bid=$0.1100/h" in _offer_quality(ir)
