@@ -1475,6 +1475,35 @@ def test_salad_fixed_fleet_reaches_its_size_in_one_search(tmp_path: Path) -> Non
     assert len(fake.calls_to("availability")) == 1
 
 
+def test_a_rent_on_a_held_class_uploads_no_boot_script(tmp_path: Path) -> None:
+    """Review M-2: a class can be held between a search and a rent of one of its offers (the
+    offer cache outlives a listing). The loop asks the provider first (``precheck``), so such a
+    rent is refused before anything goes anywhere: no boot script in R2, no create, the slice
+    released, the refusal recorded."""
+    world = World(offers=[], task_s=3000.0)
+    store = _salad_run(tmp_path, world, n_tasks=4, machines=2, budget=8.0,
+                       providers=["salad"])
+    fake, sp = _loop_salad(world)
+    fake.available = {U4090: {"batch": 8}}
+    keep_watcher_alive(world)
+    real_search = sp.search
+
+    def search_then_held(**kw: Any) -> list[Offer]:
+        offers = real_search(**kw)
+        sp._held[U4090] = (world.clock() + 1e6, 1)  # held between the search and the rent
+        return offers
+
+    sp.search = search_then_held  # type: ignore[method-assign]
+    _run_salad(world, store, tmp_path, sp, max_ticks=1)
+    assert not [k for k in world.s3.blobs if k.endswith("/boot.sh")]
+    assert fake.calls_to("create") == []
+    st = _state(store)
+    assert all(m.instance_id is None for m in st.machines.values())
+    refused = [d for d in _decisions(store) if d["kind"] == "rent"]
+    assert refused and all("held" in d["reason"] and "nothing created" in d["reason"]
+                           for d in refused)
+
+
 def test_never_allocating_group_is_destroyed_at_boot_allowance_and_not_struck(
     tmp_path: Path,
 ) -> None:

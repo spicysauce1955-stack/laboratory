@@ -250,7 +250,15 @@ from lab.fleet.model import (
 from lab.fleet.onstart import worker_args
 from lab.fleet.priors import Prior, load_priors, record_run
 from lab.fleet.providers import ProviderSet, build_providers, provider_title
-from lab.fleet.providers.base import BootPayload, Id, Instance, Offer, ProviderTraits, id_sort_key
+from lab.fleet.providers.base import (
+    BootPayload,
+    Id,
+    Instance,
+    Offer,
+    ProviderTraits,
+    RentResult,
+    id_sort_key,
+)
 from lab.fleet.providers.salad import scope_refusal, watcher_covers
 from lab.fleet.vast import VastFleet, fleet_label, vast_gpu_name
 from lab.models import JobManifest, JobState
@@ -2934,6 +2942,13 @@ class FleetLoop:
             self._record(now, "skip", None, f"not renting offer {offer.offer_id}: "
                          f"{provider_title(offer.provider)} is stopped for this run ({why})")
             return
+        # A refusal the provider can give before anything is sent (Salad: a held class, the
+        # quota used up) comes first: nothing is built or uploaded for it (review M-2).
+        precheck = getattr(provider, "precheck", None)
+        early: RentResult | None = precheck(offer) if callable(precheck) else None
+        if early is not None:
+            self._rent_outcome(action, offer, key, self.state, early, now)
+            return
         # What the state will hold if the outcome is unknown: its deadline is the box's own.
         pending = apply_action(self.dspec, self.state, action, now, rent_unknown=True,
                                traits=self._traits)
@@ -2965,6 +2980,12 @@ class FleetLoop:
             disk_gb=self.spec.disk_gb,
             boot=boot,
         )
+        self._rent_outcome(action, offer, key, before, result, now)
+
+    def _rent_outcome(self, action: Rent, offer: Offer, key: str, before: FleetState,
+                      result: RentResult, now: datetime) -> None:
+        """Fold rent ``result`` for ``action`` into the state (``before``: the state before
+        the rent was written ahead) and record it."""
         numbers = {
             **action.numbers,  # optimise mode's figures (fixed mode has none)
             **_id_numbers("offer_id", offer.offer_id), "dph": offer.dph_total,

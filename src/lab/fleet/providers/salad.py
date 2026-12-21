@@ -728,6 +728,28 @@ class SaladProvider:
             self._held[uuid] = (now + CLASS_HOLD_S, n)
 
     # -- rent / destroy / renew -----------------------------------------------------------------
+    def precheck(self, offer: Offer) -> RentResult | None:
+        """The refusal :meth:`rent` would answer for ``offer`` before sending anything and
+        before it needs a label or a boot -- not Salad's at this run's priority, a class Salad
+        refused earlier, a held class (:meth:`_note_stalls`), the replica quota used up -- or
+        None. The loop asks it before it uploads the boot script (review M-2)."""
+        uuid, prio = offer.provider_ref, offer.tier
+        if (offer.provider != self.name or not isinstance(uuid, str)
+                or not _UUID.fullmatch(uuid) or prio != self.priority):
+            return RentResult(None, f"offer {offer.offer_id} is not a Salad offer at priority "
+                              f"{self.priority}: not sent", refused=True)
+        if uuid in self._refused:
+            return RentResult(None, f"class {uuid} was refused by Salad earlier in this run "
+                              f"({self._refused[uuid]}): not sent", refused=True,
+                              refuse_offer=True)
+        held = self._hold(uuid)
+        if held is not None:
+            return RentResult(None, f"class {uuid} is {held}: not sent", refused=True)
+        if self._quota_left is not None and self._quota_left <= 0:
+            return RentResult(None, "no Salad replica quota left as of the last read: not sent",
+                              refused=True)
+        return None
+
     def rent(
         self, offer: Offer, *, label: str, image: str, disk_gb: int, boot: BootPayload
     ) -> RentResult:
@@ -741,18 +763,10 @@ class SaladProvider:
         that does not fit or that Salad's filter rejects (:func:`filter_hazard`), a replica
         quota known to be used up, or a class held for a stalled create (:meth:`_note_stalls`;
         no status, so the offer is not refused for good)."""
-        uuid, prio = offer.provider_ref, offer.tier
-        if (offer.provider != self.name or not isinstance(uuid, str)
-                or not _UUID.fullmatch(uuid) or prio != self.priority):
-            return RentResult(None, f"offer {offer.offer_id} is not a Salad offer at priority "
-                              f"{self.priority}: not sent", refused=True)
-        if uuid in self._refused:
-            return RentResult(None, f"class {uuid} was refused by Salad earlier in this run "
-                              f"({self._refused[uuid]}): not sent", refused=True,
-                              refuse_offer=True)
-        held = self._hold(uuid)
-        if held is not None:
-            return RentResult(None, f"class {uuid} is {held}: not sent", refused=True)
+        early = self.precheck(offer)
+        if early is not None:
+            return early
+        uuid = str(offer.provider_ref)
         if not _NAME.fullmatch(label):
             why = f"label {label[:80]!r} cannot name a Salad container group: not sent"
             return RentResult(None, why, refused=True, stop_provider=why)
@@ -773,9 +787,6 @@ class SaladProvider:
             why = (f"Salad's security filter rejects the boot command: {hazard}; not sent "
                    "(lab.fleet.boot.salad_command must change)")
             return RentResult(None, why, refused=True, stop_provider=why)
-        if self._quota_left is not None and self._quota_left <= 0:
-            return RentResult(None, "no Salad replica quota left as of the last read: not sent",
-                              refused=True)
         body = {
             "name": label,
             "container": {
