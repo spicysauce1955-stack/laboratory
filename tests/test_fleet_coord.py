@@ -128,3 +128,35 @@ def test_state_assignment_decisions_roundtrip():
     lines = fake.blobs[fs.decisions_key()].decode().splitlines()
     assert len(lines) == 3
     assert fs.read_result("t1", 1) is None
+
+
+def test_live_keys_and_outbox_read():
+    fs, fake = make()
+    assert fs.live_state_key() == "fleet/run1/live/state.json"
+    assert fs.live_outbox_key("t0001", 2) == "fleet/run1/live/out/t0001/2.json"
+    assert fs.live_referee_key() == "fleet/run1/live/referee.json"
+    assert fs.live_log_key() == "fleet/run1/live/log.jsonl"
+    assert fs.read_outbox("t0001", 2, None).status == "missing"
+    fs.r2.put_bytes(fs.live_outbox_key("t0001", 2), b"{}")
+    first = fs.read_outbox("t0001", 2, None)
+    assert (first.status, first.data) == ("changed", b"{}") and first.etag
+    assert fs.read_outbox("t0001", 2, first.etag).status == "unchanged"
+
+
+def test_write_live_state_sorted_json_and_server_time():
+    fake = FakeS3(now=lambda: 1_800_000_000.0)
+    fs = FleetStore(R2Store("https://x.test", "bkt", client=fake), "run1")
+    at = fs.write_live_state({"b": 1, "a": 2})
+    assert at == datetime(2027, 1, 15, 8, 0, tzinfo=timezone.utc)
+    assert fake.blobs[fs.live_state_key()] == b'{"a": 2, "b": 1}'
+
+
+def test_live_referee_and_log_append():
+    fs, fake = make()
+    fs.write_live_referee("ref")
+    assert fake.blobs[fs.live_referee_key()] == b"ref"
+    fs.append_live_log([])
+    assert fs.live_log_key() not in fake.blobs
+    fs.append_live_log(["a", "b"])
+    fs.append_live_log(["c"])
+    assert fake.blobs[fs.live_log_key()] == b"a\nb\nc\n"

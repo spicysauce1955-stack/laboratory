@@ -15,11 +15,14 @@ from typing import Any, Literal
 
 from lab import __version__, events
 from lab.fleet.model import Assignment, Decision, FleetState, MachineStatus, ResultRecord
-from lab.storage import ObjectTooLarge, R2Store
+from lab.storage import CondRead, ObjectTooLarge, R2Store
 
 #: The most a host-written status or result record is read: a worker's are a few KiB, and a
 #: rented box is not trusted to keep them small (final review).
 HOST_JSON_MAX_BYTES = 1 << 20
+
+#: The most a task's live outbox is read: it is written by a rented box, so never trusted small.
+LIVE_OUTBOX_MAX_BYTES = 6 << 20
 
 #: The fleet watcher's heartbeat: when it last finished a pass, its lab version, its id and what
 #: it covers (bucket, providers, Salad org and project). Not a run (see the module docstring).
@@ -73,6 +76,18 @@ class FleetStore:
 
     def result_json_key(self, task_id: str, attempt: int) -> str:
         return f"{self.prefix}/results/{task_id}/{attempt}/result.json"
+
+    def live_state_key(self) -> str:
+        return f"{self.prefix}/live/state.json"
+
+    def live_outbox_key(self, task_id: str, attempt: int) -> str:
+        return f"{self.prefix}/live/out/{task_id}/{attempt}.json"
+
+    def live_referee_key(self) -> str:
+        return f"{self.prefix}/live/referee.json"
+
+    def live_log_key(self) -> str:
+        return f"{self.prefix}/live/log.jsonl"
 
     # -- pre-signed URLs -------------------------------------------------------
     def presign_get(self, key: str, expires_s: int) -> str:
@@ -153,6 +168,28 @@ class FleetStore:
     def read_state(self) -> FleetState | None:
         text = self.r2.get_text(self.state_key())
         return None if text is None else FleetState.model_validate_json(text)
+
+    def write_live_state(self, doc: Mapping[str, Any]) -> datetime | None:
+        """Publish the live state; returns R2's clock from the PUT response (None if unread)."""
+        body = json.dumps(doc, sort_keys=True).encode()
+        return self.r2.put_bytes_dated(self.live_state_key(), body)
+
+    def read_outbox(self, task_id: str, attempt: int, etag: str | None) -> CondRead:
+        return self.r2.get_if_changed(
+            self.live_outbox_key(task_id, attempt), etag, max_bytes=LIVE_OUTBOX_MAX_BYTES
+        )
+
+    def write_live_referee(self, text: str) -> None:
+        self.r2.put_text(self.live_referee_key(), text)
+
+    def append_live_log(self, lines: Sequence[str]) -> None:
+        """Append JSONL lines (read-modify-write; the loop is the sole writer of this key)."""
+        if not lines:
+            return
+        old = self.r2.get_text(self.live_log_key()) or ""
+        if old and not old.endswith("\n"):
+            old += "\n"
+        self.r2.put_text(self.live_log_key(), old + "".join(f"{ln}\n" for ln in lines))
 
     def append_decisions(self, ds: list[Decision]) -> None:
         """Append JSONL lines. R2 has no append: read-modify-write, safe because the laptop loop

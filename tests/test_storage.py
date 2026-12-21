@@ -222,3 +222,52 @@ def test_list_times_pages_to_the_end_and_never_returns_a_shorter_list():
     pages["t2"] = {"Contents": [], "IsTruncated": True}
     with pytest.raises(ValueError, match="continuation token"):
         store.list_times("p/")
+
+
+# -- conditional reads and dated writes (live tasks) ----------------------------------------
+
+
+def _r2(now=None):
+    from fakes.fake_s3 import FakeS3
+
+    return R2Store("https://x.test", "bkt", client=FakeS3(now=now))
+
+
+def test_get_if_changed_missing_changed_unchanged():
+    r2 = _r2()
+    r = r2.get_if_changed("a", None, max_bytes=100)
+    assert r.status == "missing" and r.data is None
+    r2.put_bytes("a", b"one")
+    r1 = r2.get_if_changed("a", None, max_bytes=100)
+    assert (r1.status, r1.data) == ("changed", b"one") and r1.etag
+    assert r2.get_if_changed("a", r1.etag, max_bytes=100).status == "unchanged"
+    r2.put_bytes("a", b"two")
+    assert r2.get_if_changed("a", r1.etag, max_bytes=100).data == b"two"
+
+
+def test_get_if_changed_caps_size():
+    from lab.storage import ObjectTooLarge
+
+    r2 = _r2()
+    r2.put_bytes("big", b"x" * 101)
+    with pytest.raises(ObjectTooLarge):
+        r2.get_if_changed("big", None, max_bytes=100)
+
+
+def test_server_time_comes_from_the_date_header():
+    from datetime import datetime, timezone
+
+    r2 = _r2(now=lambda: 1_800_000_000.0)
+    want = datetime(2027, 1, 15, 8, 0, tzinfo=timezone.utc)
+    assert r2.put_bytes_dated("k", b"v") == want
+    assert r2.get_if_changed("k", None, max_bytes=10).server_time == want
+    etag = r2.get_if_changed("k", None, max_bytes=10).etag
+    assert r2.get_if_changed("k", etag, max_bytes=10).server_time == want
+
+
+def test_missing_or_garbled_date_is_none():
+    from lab.storage import _response_date
+
+    assert _response_date({}) is None
+    assert _response_date({"ResponseMetadata": {"HTTPHeaders": {"date": "not a date"}}}) is None
+    assert _response_date(None) is None
