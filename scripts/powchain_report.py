@@ -28,6 +28,15 @@ What the tables mean (every figure is computed here from the files, none is take
   worker writing it (R2's clock, from the ``seen`` lines); task switch = a task's switch record
   (its own clock, uncorrected: it carries the skew between that machine and R2) minus the
   moment the worker wrote that version for it. A negative or absurd switch time means skew.
+
+**Rotate mode** (run params ``v_mode=rotate``, spec ``2026-12-21-powchain-rotating-v-design.md``):
+no swap happens (each epoch has its own v, nothing a match does changes anyone's work), so the
+swap-time and round-trip sections are replaced by "Solutions (rotate mode)": every accepted
+verdict (several can come from one call) as one solution, the intervals between them (the first
+from version 0's publish), ``already_solved`` / ``duplicate`` / ``invalid`` counts, messages per
+solution, the measured fleet rate, and the time the search alone needs: the sum over the open-group
+counts u = G .. 1 of ``2^D / (rate * u * M)`` (u open groups of mean size M, every try checks every
+key), against the observed total.
 """
 
 from __future__ import annotations
@@ -287,6 +296,49 @@ def accepted_calls(rf: RunFiles) -> list[tuple[datetime, dict[str, Any], int]]:
     return out
 
 
+def run_mode(rf: RunFiles) -> str:
+    return "rotate" if _params(rf).get("v_mode", "chain").strip() == "rotate" else "chain"
+
+
+def accepted_all(rf: RunFiles) -> list[tuple[datetime, dict[str, Any], int]]:
+    """Every accepted verdict as (call time, the call line, its index), in log order (a rotate
+    call can accept several; ``accepted_calls`` keeps one per call, which the chain needs)."""
+    out = []
+    for r in calls(rf):
+        at = _ts(r.get("at"))
+        for i, v in enumerate(r.get("verdicts") or []):
+            if at and isinstance(v, dict) and v.get("verdict") == "accepted":
+                out.append((at, r, i))
+    return out
+
+
+def rotate_stats(rf: RunFiles, fleet_rate: float | None) -> dict[str, Any]:
+    """The figures of the rotate-mode section (see the module docstring)."""
+    params = _params(rf)
+    acc = accepted_all(rf)
+    pub0 = _ts(_dict(rf.live_state.get("published_at")).get("0"))
+    intervals: list[float] = []
+    if pub0 is not None:
+        times = [pub0] + [a[0] for a in acc]
+        intervals = [(times[i + 1] - times[i]).total_seconds() for i in range(len(acc))]
+    vc = verdict_counts(rf)
+    msgs = _num(_dict(_dict(rf.manifest.get("fleet")).get("live")).get("messages"))
+    if msgs is None:
+        msgs = _num(rf.live_state.get("messages"))
+    if msgs is None:
+        msgs = float(sum(vc.values()))
+    d, groups, mbar = params.get("difficulty"), params.get("groups"), _mean_group_size(
+        params.get("group_size", ""))
+    expected = None
+    if d and d.isdigit() and groups and groups.isdigit() and mbar and fleet_rate:
+        expected = sum(2.0 ** int(d) / (fleet_rate * u * mbar) for u in range(int(groups), 0, -1))
+    return {"solutions": len(acc), "intervals": intervals, "messages": int(msgs),
+            "messages_per_solution": msgs / len(acc) if acc else None,
+            "measured_rate": fleet_rate, "expected_total_s": expected,
+            "observed_total_s": sum(intervals) if intervals else None,
+            "by_verdict": {k: n for k, n in sorted(vc.items()) if k != "accepted"}}
+
+
 def swap_rows(rf: RunFiles, fleet_rate: float | None) -> tuple[list[list[str]], str]:
     params = _params(rf)
     acc = accepted_calls(rf)
@@ -387,22 +439,40 @@ def render(rf: RunFiles) -> str:
                "(spend over verified tries only: boot, tail and unfinished tasks included "
                "in the spend).\n")
 
-    out.append("## Swap times (seconds between accepted solutions)\n")
-    srows, note = swap_rows(rf, fleet_rate)
-    out.append(_table(["groups open before", "solutions", "observed median", "observed mean",
-                       "expected mean", "expected median"], srows))
-    if note:
-        out.append(f"_{note}_\n")
+    if run_mode(rf) == "rotate":
+        st = rotate_stats(rf, fleet_rate)
+        iv = st["intervals"]
+        out.append("## Solutions (rotate mode)\n")
+        out.append(_table(["figure", "value"], [
+            ["solutions (accepted verdicts)", str(st["solutions"])],
+            ["interval between solutions, median s", _f(_med(iv), 2)],
+            ["interval between solutions, mean s", _f(statistics.fmean(iv) if iv else None, 2)],
+            ["interval between solutions, max s", _f(max(iv) if iv else None, 2)],
+            ["messages delivered", str(st["messages"])],
+            ["messages per solution", _f(st["messages_per_solution"], 2)],
+            ["measured fleet rate, G tries/s",
+             _f(fleet_rate / 1e9 if fleet_rate else None, 3)],
+            ["expected total from search alone, s", _f(st["expected_total_s"], 1)],
+            ["observed total (version 0 to last solution), s", _f(st["observed_total_s"], 1)],
+            *[[k, str(n)] for k, n in st["by_verdict"].items()]]))
+    else:
+        out.append("## Swap times (seconds between accepted solutions)\n")
+        srows, note = swap_rows(rf, fleet_rate)
+        out.append(_table(["groups open before", "solutions", "observed median",
+                           "observed mean", "expected mean", "expected median"], srows))
+        if note:
+            out.append(f"_{note}_\n")
 
-    out.append("## Round trip per swap (seconds, R2's clock)\n")
-    rt = roundtrip(rf)
-    out.append(_table(
-        ["part", "n", "median", "max"],
-        [["up: worker read -> verdict", *_lat(rt["up"])],
-         ["referee: loop read -> verdict", *_lat(rt["referee"])],
-         ["down: publish -> worker wrote it (every machine, every version)", *_lat(rt["down"])],
-         ["task switch: worker wrote it -> task's switch record (task clock, skew included)",
-          *_lat(rt["switch"])]]))
+        out.append("## Round trip per swap (seconds, R2's clock)\n")
+        rt = roundtrip(rf)
+        out.append(_table(
+            ["part", "n", "median", "max"],
+            [["up: worker read -> verdict", *_lat(rt["up"])],
+             ["referee: loop read -> verdict", *_lat(rt["referee"])],
+             ["down: publish -> worker wrote it (every machine, every version)",
+              *_lat(rt["down"])],
+             ["task switch: worker wrote it -> task's switch record (task clock, skew included)",
+              *_lat(rt["switch"])]]))
     if live:
         out.append("Manifest's own medians (all messages, not only accepted): "
                    + "; ".join(f"{k} n={_dict(live.get(k)).get('n')} "

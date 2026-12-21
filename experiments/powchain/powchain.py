@@ -21,7 +21,7 @@ not written, every key is still checked. The clock is injectable (``clock=``; ``
 
 Parameters (``key=value`` argv): work, chains, difficulty, groups, group_size (M or lo-hi),
 prime_seed, key_seed, backend=auto|cpu|gpu (auto = gpu when usable, else cpu), launch_s (target
-seconds per GPU launch). Env: LAB_SEED, LAB_RUN_DIR, optional LAB_LIVE_IN, LAB_LIVE_OUT. Outputs in
+seconds per GPU launch), v_mode=chain|rotate, rotate_s (seconds per epoch). Env: LAB_SEED, LAB_RUN_DIR, optional LAB_LIVE_IN, LAB_LIVE_OUT. Outputs in
 $LAB_RUN_DIR: result.json, metrics.jsonl (cumulative ``tries``, final ``tries_per_s``),
 effective_config.json. Exit 1 on a bad config (before any work). No dependency on ``lab``.
 The CPU backend (pure Python: ``pow``, ``hashlib``) is the ground truth.
