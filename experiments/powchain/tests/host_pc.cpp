@@ -37,6 +37,10 @@ static inline u32 subc_cc(u32 a, u32 b) {
   u32 r = a - b - CF; CF = (u64)a < (u64)b + CF; return r;
 }
 static inline u32 subc(u32 a, u32 b) { return a - b - CF; }
+static inline u64 mad_wide(u32 a, u32 b, u64 cc) { return (u64)a * b + cc; }
+static inline u32 __funnelshift_r(u32 lo, u32 hi, u32 n) {
+  return n == 0 ? lo : (lo >> n) | (hi << (32 - n));
+}
 static inline u32 __funnelshift_l(u32 a, u32 b, u32 n) { return (a << n) | (b >> (32 - n)); }
 static inline int __clzll(long long x) { return __builtin_clzll((unsigned long long)x); }
 static inline u64 atomicAdd(u64* p, u64 v) { u64 o = *p; *p += v; return o; }
@@ -66,6 +70,37 @@ int main() {
       auto base = limbs_in(in), step = limbs_in(in);
       for (int j = 0; j < 64; ++j) { c_m[j] = m[j]; c_base[j] = base[j]; c_step[j] = step[j]; }
       c_mprime = mp;
+#ifdef PC_MUL_R28
+    } else if (cmd == "setup28") {  // m28 y28 b28 (74 hex limbs each) mp28
+      std::vector<u32> v[3];
+      for (auto& q : v) {
+        q.resize(74);
+        for (auto& x : q) { std::string t; in >> t; x = (u32)std::stoul(t, nullptr, 16); }
+      }
+      for (int j = 0; j < 74; ++j) { c_m28[j] = v[0][j]; c_y28[j] = v[1][j]; c_b28[j] = v[2][j]; }
+      c_mp28 = (u32)hex_in(in);
+    } else if (cmd == "step") {  // x <- the chain step applied to x (one multiplication)
+      auto y = limbs_in(in);
+      u32 x[64];
+      for (int j = 0; j < 64; ++j) x[j] = y[j];
+      pc_mul28(x, Y28Step());
+      print_number(x, 1, 0);
+#elif defined(PC_MUL_EO)
+    } else if (cmd == "step") {
+      auto y = limbs_in(in);
+      u32 x[64];
+      for (int j = 0; j < 64; ++j) x[j] = y[j];
+      pc_mont_eo(x, Y32Step());
+      print_number(x, 1, 0);
+#else
+    } else if (cmd == "step") {
+      auto y = limbs_in(in);
+      u32 x[64];
+      for (int j = 0; j < 64; ++j) x[j] = y[j];
+      pc_montmul(x, c_step);
+      pc_reduce(x);
+      print_number(x, 1, 0);
+#endif
     } else if (cmd == "sha") {
       auto y = limbs_in(in);
       u32 x[64], out[5];

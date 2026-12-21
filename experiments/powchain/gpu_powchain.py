@@ -43,8 +43,24 @@ VARIANTS = ("full", "mul_only", "hash_only", "no_lookup")
 VARIANT_DEFINES = {"full": None, "mul_only": "MUL_ONLY", "hash_only": "HASH_ONLY",
                    "no_lookup": "NO_LOOKUP"}
 KERNEL_NAMES = ("pc_chain", "pc_pow", "pc_sha1_test")
+# Multiplication implementations (task parameter ``mul_impl``). All give the same canonical
+# y*w mod p bit for bit; they differ only in the schedule and so in speed. RTX 5080 / RTX 4080,
+# full step vs mont32: eo +28% / +42%, eo16 +29% / +24%, r28 +3% / -8% (probe 2026-12-21).
+#   mont32  64 x 32-bit limbs, MonPro with R = 2^2048 (the original kernel).
+#   eo      the same 32-bit MonPro (R = 2^2048) with the accumulator split into two lanes of
+#           pair-aligned carry chains, so the compiler need not realign registers every row.
+#   eo16    eo with 16 rows per unrolled loop body instead of 8 (fewer back-edge register moves,
+#           twice the code).
+#   r28     74 x 28-bit limbs held as 64-bit lazy accumulators (no carry chains in the row loop),
+#           MonPro with R = 2^2072; operands are repacked from / to 32-bit limbs around each
+#           product, so the stored chain state and the hash input are unchanged.
+IMPLS = ("mont32", "r28", "eo", "eo16")
+BASELINE_IMPL = "mont32"  # the original kernel: the reference the others are measured against
+DEFAULT_IMPL = "eo"  # measured faster than mont32 on every card tried (probe.json check2.impls)
 NLIMBS = 64
 MAX_BITS = NLIMBS * 32  # R = 2^2048
+NL28 = 74  # r28 limbs
+RADIX28 = 28  # bits per r28 limb
 BLOCKS = (64, 128, 256, 512)  # threads per block (multiples of 32: the warp XOR reduction)
 PER_SM = (1024, 2048, 4096)  # internal chains (threads) per SM: N = sm_count * per_sm
 HIT_CAP = 1 << 18  # hit rows per launch; the host reads and clears them after each launch
@@ -67,13 +83,22 @@ def gpu_available() -> bool:
         return False
 
 
-def build_source(variant: str = "full") -> str:
-    """``powchain.cu`` with the variant's ``#define``s prepended."""
+def build_source(variant: str = "full", impl: str = DEFAULT_IMPL) -> str:
+    """``powchain.cu`` with the variant's and the multiplication impl's ``#define``s prepended."""
     if variant not in VARIANTS:
         raise ValueError(f"variant must be one of {VARIANTS}, got {variant!r}")
+    if impl not in IMPLS:
+        raise ValueError(f"mul_impl must be one of {IMPLS}, got {impl!r}")
     defs = []
     if VARIANT_DEFINES[variant]:
         defs.append(f"#define {VARIANT_DEFINES[variant]}")
+    if impl == "r28":
+        defs.append("#define PC_MUL_R28")
+    elif impl in ("eo", "eo16"):
+        defs.append("#define PC_MUL_EO")
+        if impl == "eo16":
+            defs.append("#define EO_U 16")
+    defs.append(f'#define POWCHAIN_IMPL "{impl}"')
     defs.append(f'#define POWCHAIN_VARIANT "{variant}"')
     return "\n".join(defs) + "\n" + SOURCE.read_text()
 
@@ -94,9 +119,28 @@ def from_limbs(arr: Any) -> list[int]:
     return [int.from_bytes(r.tobytes(), "little") for r in rows]
 
 
-def mont_hat(v: int, p: int) -> int:
-    """v * R mod p, R = 2^2048: MonPro(y, v_hat) = y * v mod p."""
-    return v * (1 << MAX_BITS) % p
+def r_bits(impl: str = DEFAULT_IMPL) -> int:
+    """log2 of the Montgomery radix R of ``impl``."""
+    return NL28 * RADIX28 if impl == "r28" else MAX_BITS
+
+
+def to_limbs28(values: list[int]) -> Any:
+    """``values`` (each < 2^2072) -> uint32 array of shape (74, len(values)), 28 bits per limb."""
+    import numpy as np
+
+    mask = (1 << RADIX28) - 1
+    return np.array([[(v >> (RADIX28 * i)) & mask for v in values] for i in range(NL28)],
+                    dtype=np.uint32).reshape(NL28, len(values))
+
+
+def from_limbs28(arr: Any) -> list[int]:
+    """Inverse of ``to_limbs28`` (host array)."""
+    return [sum(int(arr[i, c]) << (RADIX28 * i) for i in range(NL28)) for c in range(arr.shape[1])]
+
+
+def mont_hat(v: int, p: int, impl: str = DEFAULT_IMPL) -> int:
+    """v * R mod p (R = 2^r_bits(impl)): MonPro(y, v_hat) = y * v mod p."""
+    return v * (1 << r_bits(impl)) % p
 
 
 def choose_split(steps: int, chains: int, target: int) -> int:
@@ -123,11 +167,12 @@ class DeviceTable:
 class Kernels:
     """The compiled module of one variant for the current device."""
 
-    def __init__(self, variant: str = "full") -> None:
+    def __init__(self, variant: str = "full", impl: str = DEFAULT_IMPL) -> None:
         import cupy as cp
 
         self.cp = cp
         self.variant = variant
+        self.impl = impl
         dev = cp.cuda.Device()
         props = cp.cuda.runtime.getDeviceProperties(dev.id)
         name = props["name"]
@@ -136,9 +181,11 @@ class Kernels:
         self.sm_count = int(props["multiProcessorCount"])
         self.clock_khz = int(props.get("clockRate", 0))
         self.mem_clock_khz = int(props.get("memoryClockRate", 0))
-        src = build_source(variant)
+        src = build_source(variant, impl)
         self.source_hash = hashlib.sha256(src.encode()).hexdigest()[:16]
-        self.template_hash = hashlib.sha256(SOURCE.read_bytes() + variant.encode()).hexdigest()[:16]
+        # the original kernel keeps its old key, so an existing autotune cache stays valid
+        tag = variant.encode() + (b"" if impl == BASELINE_IMPL else b"+" + impl.encode())
+        self.template_hash = hashlib.sha256(SOURCE.read_bytes() + tag).hexdigest()[:16]
         t0 = time.monotonic()
         self.module = cp.RawModule(code=src, options=("-std=c++17",))
         self.chain = self.module.get_function("pc_chain")
@@ -162,7 +209,7 @@ class Kernels:
                   "(NVRTC older than the card?)", file=sys.stderr)
         for n, info in self.kernel_info.items():
             if info["local_bytes"]:
-                print(f"[powchain] note: {n} ({variant}) uses {info['local_bytes']} bytes of "
+                print(f"[powchain] note: {n} ({variant}/{impl}) uses {info['local_bytes']} bytes of "
                       "local memory (register spill)", file=sys.stderr)
         self.nvrtc = ".".join(str(v) for v in cp.cuda.nvrtc.getVersion())
         self.compiler = f"nvrtc {self.nvrtc}"
@@ -186,12 +233,21 @@ class Kernels:
         mprime = (-pow(p, -1, 1 << 32)) % (1 << 32)
         self._put("c_m", to_limbs([p]).reshape(-1))
         self._put("c_mprime", np.array([mprime], dtype=np.uint32))
+        if self.impl == "r28":
+            mp28 = (-pow(p, -1, 1 << RADIX28)) % (1 << RADIX28)
+            self._put("c_m28", to_limbs28([p]).reshape(-1))
+            self._put("c_mp28", np.array([mp28], dtype=np.uint32))
 
     def set_multiplier(self, v: int, split: int) -> None:
         """c_base = v*R mod p (pc_pow), c_step = v^split * R mod p (the per-step multiplier)."""
         p = self.p
-        self._put("c_base", to_limbs([mont_hat(v, p)]).reshape(-1))
-        self._put("c_step", to_limbs([mont_hat(pow(v, split, p), p)]).reshape(-1))
+        base_hat = mont_hat(v, p, self.impl)
+        step_hat = mont_hat(pow(v, split, p), p, self.impl)
+        self._put("c_base", to_limbs([base_hat]).reshape(-1))
+        self._put("c_step", to_limbs([step_hat]).reshape(-1))
+        if self.impl == "r28":
+            self._put("c_b28", to_limbs28([base_hat]).reshape(-1))
+            self._put("c_y28", to_limbs28([step_hat]).reshape(-1))
 
     def pow_all(self, ys: Any, batch: int, base: int, steps_user: int, split: int, k0: int) -> None:
         """ys[:, n] = v^b mod p, b = base + (n // split)*steps_user + n % split + k0*split."""
@@ -235,8 +291,8 @@ class Kernels:
 
 
 @functools.cache
-def kernels(variant: str = "full") -> Kernels:
-    return Kernels(variant)
+def kernels(variant: str = "full", impl: str = DEFAULT_IMPL) -> Kernels:
+    return Kernels(variant, impl)
 
 
 # ---- autotune ---------------------------------------------------------------------------------
@@ -476,7 +532,7 @@ def run_launches(
 def scan_gpu(
     c: dict[str, Any], r: derive.Run, live_in: str | None, live_out: str | None, metrics: Any,
     run_dir: Path, *, config: tuple[int, int] | None = None, variant: str = "full",
-    density_shift: int = 5, clock: Callable[[], float] | None = None,
+    density_shift: int = 5, clock: Callable[[], float] | None = None, impl: str | None = None,
 ) -> dict[str, Any]:
     """The task on the GPU. Returns what ``powchain.scan_cpu`` returns (digest_xor, matches,
     switches, started_live) and writes ``gpu.json``. ``config`` = (block, per_sm) skips the
@@ -487,7 +543,8 @@ def scan_gpu(
     work, chains, seed = c["work"], c["chains"], c["seed"]
     steps_user = work // chains
     base = 1 + seed * work
-    k = kernels(variant)
+    impl = impl or c.get("mul_impl", DEFAULT_IMPL)
+    k = kernels(variant, impl)
     cp = k.cp
     kt = keytable.build(r, density_shift)
     tab = DeviceTable(cp, kt)
@@ -550,7 +607,7 @@ def scan_gpu(
         "clock_khz": k.clock_khz, "mem_clock_khz": k.mem_clock_khz, "compiler": k.compiler,
         "driver": k.driver, "cupy": k.cupy_version, "source_hash": k.source_hash,
         "compile_s": round(k.compile_s, 3), "kernels": k.kernel_info, "variant": variant,
-        "config": {"block": block, "per_sm": per_sm, "chains": chains, "split": split,
+        "mul_impl": impl, "config": {"block": block, "per_sm": per_sm, "chains": chains, "split": split,
                    "internal_chains": batch, "launch_s": c["launch_s"],
                    "f_bits": kt.f_bits, "table_entries": int(len(kt.lows))},
         "tune": tune_info, "launches": launches, "kernel_s": round(kernel_s, 6),

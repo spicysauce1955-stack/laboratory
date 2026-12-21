@@ -13,14 +13,20 @@ pytestmark = pytest.mark.skipif(shutil.which("g++") is None, reason="needs a hos
 R = 1 << 2048
 
 
+@pytest.fixture(scope="module", params=g.IMPLS)
+def impl(request):
+    return request.param
+
+
 @pytest.fixture(scope="module")
-def harness(tmp_path_factory):
+def harness(tmp_path_factory, impl):
     d = tmp_path_factory.mktemp("host")
-    (d / "rendered.cu").write_text(g.build_source("full"))
+    (d / "rendered.cu").write_text(g.build_source("full", impl))
     exe = d / "host_pc"
     cpp = g.SOURCE.parent / "tests" / "host_pc.cpp"
     subprocess.run(["g++", "-O1", "-std=c++17", "-w", f'-DRENDERED="{d / "rendered.cu"}"',
-                    str(cpp), "-o", str(exe)], check=True, timeout=600)
+                    str(cpp), "-o", str(exe)],
+                   check=True, timeout=900)
     return exe
 
 
@@ -34,9 +40,18 @@ def limbs(x):
     return " ".join(f"{(x >> (32 * k)) & 0xFFFFFFFF:x}" for k in range(64))
 
 
-def setup_line(p, base_hat, step_hat):
-    return f"setup {limbs(p)} {(-pow(p, -1, 1 << 32)) % (1 << 32):x} {limbs(base_hat)} " \
+def limbs28(x):
+    return " ".join(f"{(x >> (28 * k)) & 0xFFFFFFF:x}" for k in range(74))
+
+
+def setup_line(p, base_hat, step_hat, impl="mont32"):
+    """``base_hat``/``step_hat`` are v*R and w*R mod p for the impl's own R (use hats())."""
+    text = f"setup {limbs(p)} {(-pow(p, -1, 1 << 32)) % (1 << 32):x} {limbs(base_hat)} " \
            f"{limbs(step_hat)}\n"
+    if impl == "r28":
+        text += (f"setup28 {limbs28(p)} {limbs28(step_hat)} {limbs28(base_hat)} "
+                 f"{(-pow(p, -1, 1 << 28)) % (1 << 28):x}\n")
+    return text
 
 
 @pytest.fixture(scope="module")
@@ -52,22 +67,22 @@ def test_sha1_matches_hashlib(harness, p):
         assert "".join(f"{int(w, 16):08x}" for w in row) == f"{derive.digest(y):040x}"
 
 
-def test_pow_matches_python(harness, p):
+def test_pow_matches_python(harness, p, impl):
     rnd = random.Random(2)
     v = rnd.randrange(2, p - 1)
     bs = [1, 2, 3, 4, 5, 255, 256, 1 << 20, (1 << 63) - 1, *[rnd.randrange(1, 1 << 62)
                                                          for _ in range(6)]]
-    text = setup_line(p, g.mont_hat(v, p), g.mont_hat(v, p))
+    text = setup_line(p, g.mont_hat(v, p, impl), g.mont_hat(v, p, impl), impl)
     text += "".join(f"pow {b:x} 1 0 0\n" for b in bs)  # base, steps_user, split-ignored
     out = call(harness, text)
     for b, row in zip(bs, out, strict=True):
         assert int(row[0], 16) == pow(v, b, p)
 
 
-def test_pow_exponent_layout(harness, p):
+def test_pow_exponent_layout(harness, p, impl):
     # n -> chain c = n // split, s = n % split: b = base + c*steps_user + s + k0*split
     v = 987654321987654321 % p
-    text = setup_line(p, g.mont_hat(v, p), g.mont_hat(v, p))
+    text = setup_line(p, g.mont_hat(v, p, impl), g.mont_hat(v, p, impl), impl)
     split, steps_user, base, k0 = 4, 1000, 7, 3
     text += "".join(f"powat {n:x} {base:x} {steps_user:x} {split:x} {k0:x}\n" for n in range(10))
     out = call(harness, text)
@@ -76,7 +91,7 @@ def test_pow_exponent_layout(harness, p):
         assert int(row[0], 16) == pow(v, b, p)
 
 
-def test_chain_matches_cpu_path(harness, p):
+def test_chain_matches_cpu_path(harness, p, impl):
     r = derive.run(0, 5, 4, "6", 6)  # D=6: 24 keys over 64 values: hits are frequent
     t = keytable.build(r)
     rnd = random.Random(3)
@@ -87,7 +102,7 @@ def test_chain_matches_cpu_path(harness, p):
     ys = [pow(v, 1 + n, p) for n in range(n_chains)]
     ys[0], ys[1] = p - 1, 0  # extremes: canonical-form edges
     lowmask = (1 << 6) - 1
-    text = setup_line(p, g.mont_hat(v, p), g.mont_hat(w, p))
+    text = setup_line(p, g.mont_hat(v, p, impl), g.mont_hat(w, p, impl), impl)
     bm = " ".join(f"{int(x):x}" for x in t.bitmap)
     lows = " ".join(f"{int(x):x}" for x in t.lows)
     ysl = " ".join(limbs(y) for y in ys)
@@ -116,3 +131,29 @@ def test_chain_matches_cpu_path(harness, p):
     assert xor == exp_xor
     assert sorted(hits) == sorted(exp_hits) and exp_hits
     assert final == exp_final
+
+
+def test_step_is_y_times_w_mod_p(harness, p, impl):
+    """One multiplication on edge and random inputs (anything below 2^2048, not only canonical
+    values: that is the input bound the kernel promises), for several multipliers incl. extremes."""
+    rnd = random.Random(7)
+    xs = [0, 1, 2, p - 1, p, p + 1, R - 1, R - 2, 1 << 2047, (1 << 2047) - 1,
+          *[rnd.randrange(R) for _ in range(40)], *[rnd.randrange(p) for _ in range(20)]]
+    for w in (1, 2, p - 1, p - 2, 1 << 2040, rnd.randrange(2, p - 1), rnd.randrange(2, p - 1)):
+        text = setup_line(p, g.mont_hat(3, p, impl), g.mont_hat(w, p, impl), impl)
+        text += "".join(f"step {limbs(x)}\n" for x in xs)
+        out = call(harness, text)
+        for x, row in zip(xs, out, strict=True):
+            assert int(row[0], 16) == x * w % p, (impl, hex(x), hex(w))
+
+
+def test_step_other_primes(harness, impl):
+    rnd = random.Random(11)
+    for seed in (1, 2):
+        pp = derive.derive_prime(seed)
+        w = rnd.randrange(2, pp - 1)
+        xs = [pp - 1, R - 1, *[rnd.randrange(R) for _ in range(15)]]
+        text = setup_line(pp, g.mont_hat(5, pp, impl), g.mont_hat(w, pp, impl), impl)
+        text += "".join(f"step {limbs(x)}\n" for x in xs)
+        for x, row in zip(xs, call(harness, text), strict=True):
+            assert int(row[0], 16) == x * w % pp

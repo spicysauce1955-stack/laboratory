@@ -14,6 +14,11 @@
 // HASH_ONLY (no multiplication: y[0] is bumped so the hash cannot be hoisted); NO_LOOKUP
 // (multiply + hash + XOR, no table).
 //
+// Multiplication implementations (compile-time): by default the 64 x 32-bit Montgomery product
+// below; with PC_MUL_EO a two-lane reorganisation of it (same limbs, same R); with PC_MUL_R28 the chain step and pc_pow use pc_mul28, a radix-2^28 product (74
+// limbs, 64-bit lazy accumulators, no carry chains in the row loop), which is the same value
+// bit for bit (both return the canonical y*w mod p).
+//
 // Montmul and the carry-chain primitives are modmult/montmul.cu with TPI fixed to 1 (every
 // TPI > 1 branch dropped, line for line). SHA-1 rounds are sha1pow/sha1pow.cu's sha1pow_rounds
 // (T0 = 0); block 5 is the same constant padding block. The device code outside the PTX
@@ -71,6 +76,11 @@ __device__ __forceinline__ u32 subc_cc(u32 a, u32 b) {
 }
 __device__ __forceinline__ u32 subc(u32 a, u32 b) {
   u32 r; asm volatile("subc.u32 %0, %1, %2;" : "=r"(r) : "r"(a), "r"(b));
+  return r;
+}
+// a*b + c with a 64-bit addend: one IMAD.WIDE.U32.
+__device__ __forceinline__ u64 mad_wide(u32 a, u32 b, u64 c) {
+  u64 r; asm("mad.wide.u32 %0, %1, %2, %3;" : "=l"(r) : "r"(a), "r"(b), "l"(c));
   return r;
 }
 #endif  // POWCHAIN_HOST
@@ -156,6 +166,207 @@ __device__ __forceinline__ void pc_reduce(u32 (&x)[NLIMBS]) {
 #pragma unroll
   for (int j = 0; j < NLIMBS; ++j) x[j] = borrow ? x[j] : d[j];
 }
+
+#ifdef PC_MUL_R28
+// ---- radix-2^28 Montgomery product (mul_impl=r28) ---------------------------------------------
+// x (64 limbs, x < 2^2048) is repacked to NL28 = 74 limbs of 28 bits; the 74 accumulators are u64,
+// so a product (< 2^56) can be added without any carry handling: a column takes at most 2 x 74
+// products plus a carry below 2^36, under 2^63.4. Row i adds a*y_i and m*u_i (u_i = t_0 * m' mod
+// 2^28, so t_0 = 0 mod 2^28), then shifts one limb down (a rename, no data movement) with t_0's
+// carry folded into the new t_0. After 74 rows T = (x*y + m*p) / R', R' = 2^2072, and with x <
+// 2^2048, y < p: T < p * (1 + 2^-24) < 2p. The limbs are normalised once at the end, repacked to
+// 65 words and p subtracted when T >= p, so the result is canonical (0 <= x < p) and the callers
+// need no pc_reduce. All the independent column updates of a row are IMAD.WIDE; unlike the
+// 32-bit schedule above there is nothing for the compiler to realign between rows.
+#define NL28 74
+#define MASK28 0x0fffffffu
+
+__constant__ u32 c_m28[NL28];     // modulus p, 28-bit limbs
+__constant__ u32 c_y28[NL28];     // w*R' mod p, 28-bit limbs (the per-step multiplier)
+__constant__ u32 c_b28[NL28];     // v*R' mod p, 28-bit limbs (the base of pc_pow)
+__constant__ u32 c_mp28;          // -p^{-1} mod 2^28
+
+struct Y28Step { __device__ __forceinline__ u32 operator()(int i) const { return c_y28[i]; } };
+struct Y28Base { __device__ __forceinline__ u32 operator()(int i) const { return c_b28[i]; } };
+struct Y28Ptr {
+  const u32* p;
+  __device__ __forceinline__ u32 operator()(int i) const { return p[i]; }
+};
+
+__device__ __forceinline__ void pc_pack28(const u32 (&x)[NLIMBS], u32 (&a)[NL28]) {
+#pragma unroll
+  for (int k = 0; k < NL28; ++k) {
+    const int bit = 28 * k, w = bit >> 5, sh = bit & 31;
+    const u32 v = (w + 1 < NLIMBS) ? __funnelshift_r(x[w], x[w + 1], sh) : (x[w] >> sh);
+    a[k] = v & MASK28;
+  }
+}
+
+// x <- x * y / R' mod p, canonical; y(i) is limb i (28 bits) of a number below p.
+template <class Y>
+__device__ __forceinline__ void pc_mul28(u32 (&x)[NLIMBS], const Y& yf) {
+  u32 a[NL28];
+  pc_pack28(x, a);
+  u64 t[NL28];
+#pragma unroll
+  for (int j = 0; j < NL28; ++j) t[j] = 0;
+  const u32 mp = c_mp28;
+#pragma unroll 1
+  for (int i = 0; i < NL28; ++i) {
+    const u32 y = yf(i);
+#pragma unroll
+    for (int j = 0; j < NL28; ++j) t[j] = mad_wide(a[j], y, t[j]);
+    const u32 u = ((u32)t[0] * mp) & MASK28;
+#pragma unroll
+    for (int j = 0; j < NL28; ++j) t[j] = mad_wide(c_m28[j], u, t[j]);
+    const u64 carry = t[0] >> 28;
+#pragma unroll
+    for (int j = 0; j < NL28 - 1; ++j) t[j] = t[j + 1];
+    t[NL28 - 1] = 0;
+    t[0] += carry;
+  }
+  u32 r[NL28];
+  u64 c = 0;
+#pragma unroll
+  for (int j = 0; j < NL28; ++j) {
+    const u64 v = t[j] + c;
+    r[j] = (u32)v & MASK28;
+    c = v >> 28;
+  }
+  // T < 2p < 2^2049: 65 words (word k = bits 32k..32k+31; 32k mod 28 <= 24 so two limbs cover it).
+  u32 z[NLIMBS + 1];
+#pragma unroll
+  for (int k = 0; k <= NLIMBS; ++k) {
+    const int bit = 32 * k, l = bit / 28, sh = bit % 28;
+    u32 v = r[l] >> sh;
+    if (l + 1 < NL28) v |= r[l + 1] << (28 - sh);
+    z[k] = v;
+  }
+  u32 d[NLIMBS + 1];
+  d[0] = sub_cc(z[0], c_m[0]);
+#pragma unroll
+  for (int j = 1; j < NLIMBS; ++j) d[j] = subc_cc(z[j], c_m[j]);
+  d[NLIMBS] = subc_cc(z[NLIMBS], 0u);
+  const u32 borrow = subc(0, 0) & 1u;  // borrow out of the whole number: T < p
+#pragma unroll
+  for (int j = 0; j < NLIMBS; ++j) x[j] = borrow ? z[j] : d[j];
+}
+#endif  // PC_MUL_R28
+
+#ifdef PC_MUL_EO
+// ---- two-lane 32-bit Montgomery product (mul_impl=eo) ------------------------------------------
+// The arithmetic of pc_montmul (R = 2^2048, x < R, y < p -> T < 2p), reorganised so that every
+// carry chain is made of whole IMAD.WIDE pairs. pc_montmul adds x's even limbs into the pairs
+// (s0 s1), (s2 s3), .. and its odd limbs into (s1 s2), (s3 s4), ..: the register s1 sits in two
+// different pairs, and the compiler pays ~300 register moves per row to realign them. Here the
+// accumulator is T = P + Q*2^32 in two lanes: lane P holds the pairs aligned at even positions
+// (it takes x's even limbs and m's even limbs), lane Q the pairs at odd positions (the odd
+// limbs); a row never moves data between lanes. Dividing by 2^32 swaps the roles (P' = Q, Q' = P
+// shifted by one pair, position 1 of P folded into position 0 of Q), so over arrays that grow an
+// offset of two limbs per two rows an unrolled body of EO_U rows renames everything for free and
+// only the loop's back edge moves the lanes (2 x 64 moves per EO_U rows; 8 by default, 16 for
+// mul_impl=eo16: SASS-wise fewer moves, more code).
+//   lane P limb i is at position i, lane Q limb i at position i + 1; cp (position 64) and cq
+//   (position 65) are the carries out of the chains; pend (0..2) is a carry at position 1.
+#ifndef EO_U
+#define EO_U 8
+#endif
+#define EO_N (NLIMBS + EO_U + 2)
+
+// Row with lane P = PA[PO..] and lane Q = QA[QO..]; afterwards lane P' = QA[QO..] and lane
+// Q' = PA[PO+2..] (its two top limbs, PA[PO+64..65], hold the carries out).
+__device__ __forceinline__ void pc_eo_row(
+    u32* PA, u32* QA, const u32 (&x)[NLIMBS], const u32 y, const u32 mp, u32& pend) {
+  PA[0] = mad_lo_cc(x[0], y, PA[0]);
+  PA[1] = madc_hi_cc(x[0], y, PA[1]);
+#pragma unroll
+  for (int j = 2; j < NLIMBS; j += 2) {
+    PA[j] = madc_lo_cc(x[j], y, PA[j]);
+    PA[j + 1] = madc_hi_cc(x[j], y, PA[j + 1]);
+  }
+  u32 cp = addc(0, 0);
+  QA[0] = mad_lo_cc(x[1], y, QA[0]);
+  QA[1] = madc_hi_cc(x[1], y, QA[1]);
+#pragma unroll
+  for (int j = 2; j < NLIMBS; j += 2) {
+    QA[j] = madc_lo_cc(x[j + 1], y, QA[j]);
+    QA[j + 1] = madc_hi_cc(x[j + 1], y, QA[j + 1]);
+  }
+  u32 cq = addc(0, 0);
+  const u32 u = PA[0] * mp;
+  PA[0] = mad_lo_cc(c_m[0], u, PA[0]);
+  PA[1] = madc_hi_cc(c_m[0], u, PA[1]);
+#pragma unroll
+  for (int j = 2; j < NLIMBS; j += 2) {
+    PA[j] = madc_lo_cc(c_m[j], u, PA[j]);
+    PA[j + 1] = madc_hi_cc(c_m[j], u, PA[j + 1]);
+  }
+  cp = addc(cp, 0);
+  QA[0] = mad_lo_cc(c_m[1], u, QA[0]);
+  QA[1] = madc_hi_cc(c_m[1], u, QA[1]);
+#pragma unroll
+  for (int j = 2; j < NLIMBS; j += 2) {
+    QA[j] = madc_lo_cc(c_m[j + 1], u, QA[j]);
+    QA[j + 1] = madc_hi_cc(c_m[j + 1], u, QA[j + 1]);
+  }
+  cq = addc(cq, 0);
+  // position 0 is now zero. Positions 1: P[1] + Q[0] + pend becomes the new position 0 (lane P').
+  const u64 s = (u64)QA[0] + (u64)PA[1] + (u64)pend;
+  QA[0] = (u32)s;
+  pend = (u32)(s >> 32);
+  PA[64] = cp;
+  PA[65] = cq;
+}
+
+struct Y32Step { __device__ __forceinline__ u32 operator()(int i) const { return c_step[i]; } };
+struct Y32Base { __device__ __forceinline__ u32 operator()(int i) const { return c_base[i]; } };
+struct Y32Ptr {
+  const u32* p;
+  __device__ __forceinline__ u32 operator()(int i) const { return p[i]; }
+};
+
+// x <- x*y/R mod p, canonical; y(i) is limb i (32 bits) of a number below p.
+template <class Y>
+__device__ __forceinline__ void pc_mont_eo(u32 (&x)[NLIMBS], const Y& yf) {
+  u32 A[EO_N], B[EO_N];
+#pragma unroll
+  for (int j = 0; j < EO_N; ++j) { A[j] = 0; B[j] = 0; }
+  u32 pend = 0;
+  const u32 mp = c_mprime;
+#pragma unroll 1
+  for (int i = 0; i < NLIMBS; i += EO_U) {
+#pragma unroll
+    for (int r = 0; r < EO_U; ++r) {
+      const u32 y = yf(i + r);
+      if ((r & 1) == 0) pc_eo_row(A + r, B + r, x, y, mp, pend);
+      else pc_eo_row(B + (r - 1), A + (r + 1), x, y, mp, pend);
+    }
+    // back edge: both lanes start at offset EO_U (an even number of rows swapped the roles twice
+    // per pair of rows): lane P = A[EO_U..], lane Q = B[EO_U..].
+#pragma unroll
+    for (int j = 0; j < NLIMBS; ++j) { A[j] = A[j + EO_U]; B[j] = B[j + EO_U]; }
+  }
+  // T = P + Q*2^32 + pend*2^32, 65 words (T < 2p < 2^2049).
+  u32 z[NLIMBS + 1];
+  z[0] = A[0];
+  u64 s = (u64)A[1] + (u64)B[0] + (u64)pend;
+  z[1] = (u32)s;
+#pragma unroll
+  for (int j = 2; j < NLIMBS; ++j) {
+    s = (u64)A[j] + (u64)B[j - 1] + (s >> 32);
+    z[j] = (u32)s;
+  }
+  z[NLIMBS] = B[NLIMBS - 1] + (u32)(s >> 32);
+  u32 d[NLIMBS + 1];
+  d[0] = sub_cc(z[0], c_m[0]);
+#pragma unroll
+  for (int j = 1; j < NLIMBS; ++j) d[j] = subc_cc(z[j], c_m[j]);
+  d[NLIMBS] = subc_cc(z[NLIMBS], 0u);
+  const u32 borrow = subc(0, 0) & 1u;  // T < p
+#pragma unroll
+  for (int j = 0; j < NLIMBS; ++j) x[j] = borrow ? z[j] : d[j];
+}
+#endif  // PC_MUL_EO
 
 // ---- SHA-1 of a 2048-bit number (sha1pow.cu) ---------------------------------------------------
 #define PC_ROTL(x, n) __funnelshift_l((x), (x), (n))
@@ -268,6 +479,10 @@ __device__ __forceinline__ void pc_chain_body(
 #endif
 #if defined(HASH_ONLY)
     x[0] += 1u;  // keeps the next hash from being hoisted out of the loop
+#elif defined(PC_MUL_R28)
+    pc_mul28(x, Y28Step());
+#elif defined(PC_MUL_EO)
+    pc_mont_eo(x, Y32Step());
 #else
     pc_montmul(x, c_step);
     pc_reduce(x);
@@ -277,6 +492,51 @@ __device__ __forceinline__ void pc_chain_body(
   for (int j = 0; j < NLIMBS; ++j) ys[(u64)j * batch + n] = x[j];
 }
 
+// pc_pow's three multiplications (all canonical in, canonical out): acc <- acc^2, acc <- acc*v,
+// acc <- acc / R (out of Montgomery form).
+#ifdef PC_MUL_R28
+__device__ __forceinline__ void pc_pow_square(u32 (&acc)[NLIMBS]) {
+  u32 y28[NL28];
+  pc_pack28(acc, y28);
+  pc_mul28(acc, Y28Ptr{y28});
+}
+__device__ __forceinline__ void pc_pow_mul_base(u32 (&acc)[NLIMBS]) { pc_mul28(acc, Y28Base()); }
+__device__ __forceinline__ void pc_pow_from_mont(u32 (&acc)[NLIMBS]) {
+  u32 one[NL28];
+  for (int j = 0; j < NL28; ++j) one[j] = (j == 0) ? 1u : 0u;
+  pc_mul28(acc, Y28Ptr{one});
+}
+#elif defined(PC_MUL_EO)
+__device__ __forceinline__ void pc_pow_square(u32 (&acc)[NLIMBS]) {
+  u32 yy[NLIMBS];
+  for (int j = 0; j < NLIMBS; ++j) yy[j] = acc[j];
+  pc_mont_eo(acc, Y32Ptr{yy});
+}
+__device__ __forceinline__ void pc_pow_mul_base(u32 (&acc)[NLIMBS]) { pc_mont_eo(acc, Y32Base()); }
+__device__ __forceinline__ void pc_pow_from_mont(u32 (&acc)[NLIMBS]) {
+  u32 one[NLIMBS];
+  for (int j = 0; j < NLIMBS; ++j) one[j] = (j == 0) ? 1u : 0u;
+  pc_mont_eo(acc, Y32Ptr{one});
+}
+#else
+__device__ __forceinline__ void pc_pow_square(u32 (&acc)[NLIMBS]) {
+  u32 yy[NLIMBS];
+  for (int j = 0; j < NLIMBS; ++j) yy[j] = acc[j];
+  pc_montmul(acc, yy);
+  pc_reduce(acc);
+}
+__device__ __forceinline__ void pc_pow_mul_base(u32 (&acc)[NLIMBS]) {
+  pc_montmul(acc, c_base);
+  pc_reduce(acc);
+}
+__device__ __forceinline__ void pc_pow_from_mont(u32 (&acc)[NLIMBS]) {
+  u32 yy[NLIMBS];
+  for (int j = 0; j < NLIMBS; ++j) yy[j] = (j == 0) ? 1u : 0u;
+  pc_montmul(acc, yy);
+  pc_reduce(acc);
+}
+#endif
+
 // y = v^b mod p for b = base + c*steps_user + s + k0*split, c = n / split, s = n % split:
 // left-to-right square-and-multiply in Montgomery form (acc = v^e * R), canonical at every step.
 __device__ __forceinline__ void pc_pow_body(
@@ -285,21 +545,14 @@ __device__ __forceinline__ void pc_pow_body(
   const u64 c = (u64)n / split;
   const u64 s = (u64)n % split;
   const u64 b = base + c * steps_user + s + k0 * (u64)split;  // >= 1
-  u32 acc[NLIMBS], yy[NLIMBS];
+  u32 acc[NLIMBS];
 #pragma unroll
   for (int j = 0; j < NLIMBS; ++j) acc[j] = c_base[j];
   for (int i = 62 - (int)__clzll((long long)b); i >= 0; --i) {  // bits below the top bit
-    for (int j = 0; j < NLIMBS; ++j) yy[j] = acc[j];
-    pc_montmul(acc, yy);
-    pc_reduce(acc);
-    if ((b >> i) & 1ull) {
-      pc_montmul(acc, c_base);
-      pc_reduce(acc);
-    }
+    pc_pow_square(acc);
+    if ((b >> i) & 1ull) pc_pow_mul_base(acc);
   }
-  for (int j = 0; j < NLIMBS; ++j) yy[j] = (j == 0) ? 1u : 0u;
-  pc_montmul(acc, yy);  // out of Montgomery form
-  pc_reduce(acc);
+  pc_pow_from_mont(acc);  // out of Montgomery form
   for (int j = 0; j < NLIMBS; ++j) ys[(u64)j * batch + n] = acc[j];
 }
 
