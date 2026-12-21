@@ -514,10 +514,15 @@ def uv_from_release(work: Path) -> str | None:
 
 def ensure_uv(work: Path) -> str | None:
     """The path of a ``uv`` binary, installing it with the official installer when missing
-    (``curl … | sh``, else python's urllib fetches the installer). Its directory is put on
+    (``curl … | sh``, else python's urllib fetches the installer), else from the release tarball
+    (:func:`uv_from_release`). The installer downloads uv with curl or wget, so on a box with
+    neither it is not tried at all: fetching and running it there only cost time (9.5-10.3 s
+    against 2.4-2.7 s for the tarball alone, measured in docker). Its directory is put on
     ``PATH`` so tasks find it too. ``None`` when it could not be installed."""
     uv = find_uv()
-    if uv is None:
+    if uv is None and not (shutil.which("curl") or shutil.which("wget")):
+        uv = uv_from_release(work)
+    elif uv is None:
         work.mkdir(parents=True, exist_ok=True)
         env = {**os.environ, "UV_NO_MODIFY_PATH": "1", "INSTALLER_NO_MODIFY_PATH": "1"}
         with (work / "uv-install.log").open("ab") as out:
@@ -530,7 +535,8 @@ def ensure_uv(work: Path) -> str | None:
                     log(f"uv installer failed: {type(e).__name__}")
 
             # The pipe's status is sh's, which is 0 on an empty script: judge by the binary.
-            sh("-c", f"curl -LsSf {UV_INSTALLER} | sh")
+            if shutil.which("curl"):
+                sh("-c", f"curl -LsSf {UV_INSTALLER} | sh")
             uv = find_uv()
             if uv is None:
                 script = work / "uv-install.sh"

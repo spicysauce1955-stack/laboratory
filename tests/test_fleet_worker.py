@@ -1139,6 +1139,29 @@ def test_ensure_uv_release_tarball_refuses_unsafe_members(tmp_path, monkeypatch,
     assert not (work / "uv").exists()
 
 
+@pytest.mark.parametrize("fetchers", [(), ("wget",), ("curl",)], ids=["none", "wget", "curl"])
+def test_ensure_uv_runs_the_installer_only_with_curl_or_wget(tmp_path, monkeypatch, fetchers):
+    """The official installer downloads uv with curl or wget, so on a box with neither (the
+    CUDA base images, once apt has given them python3) fetching and running it only costs time
+    -- measured 9.5-10.3 s against 2.4-2.7 s for the release tarball alone, in docker -- and
+    the worker goes straight to the tarball. With either one it is tried first, as before."""
+    urls = _no_installer(monkeypatch, tmp_path, "x86_64", [
+        ("uv-x86_64-unknown-linux-gnu/uv", "file", b"#!/bin/sh\necho uv\n")])
+    monkeypatch.setattr(worker_mod.shutil, "which",
+                        lambda name, *_a, **_k: f"/usr/bin/{name}" if name in fetchers else None)
+    ran: list[list[str]] = []
+    monkeypatch.setattr(worker_mod.subprocess, "run", lambda args, **_k: ran.append(list(args)))
+    work = tmp_path / "work"
+    assert worker_mod.ensure_uv(work) == str(work / "uv-bin" / "uv")
+    assert urls[-1].endswith("uv-x86_64-unknown-linux-gnu.tar.gz")
+    curl_piped = any("curl" in " ".join(a) for a in ran)
+    if not fetchers:
+        assert ran == [] and worker_mod.UV_INSTALLER not in urls
+    else:  # tried: piped from curl, then (no uv yet) fetched by urllib (here a 404)
+        assert curl_piped == ("curl" in fetchers)
+        assert worker_mod.UV_INSTALLER in urls
+
+
 def test_ensure_uv_unknown_arch_skips_release(tmp_path, monkeypatch):
     urls = _no_installer(monkeypatch, tmp_path, "riscv64", [])
     assert worker_mod.ensure_uv(tmp_path / "work") is None
