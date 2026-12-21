@@ -11,7 +11,8 @@ appended to ``LAB_LIVE_OUT`` as a ``hit`` line and the scan carries on.
 
 Parameters (``key=value`` argv): work, chains, difficulty, groups, group_size (M or lo-hi),
 prime_seed, key_seed, backend=auto|cpu|gpu (auto = gpu when usable, else cpu), launch_s (target
-seconds per GPU launch), mul_impl=mont32|r28 (GPU multiplication kernel; same results). Env: LAB_SEED, LAB_RUN_DIR, optional LAB_LIVE_IN, LAB_LIVE_OUT. Outputs in
+seconds per GPU launch), mul_impl=eo|eo16|mont32|r28 (GPU multiplication kernel, same results).
+Env: LAB_SEED, LAB_RUN_DIR, optional LAB_LIVE_IN, LAB_LIVE_OUT. Outputs in
 $LAB_RUN_DIR: result.json, metrics.jsonl (cumulative ``tries``, final ``tries_per_s``),
 effective_config.json. Exit 1 on a bad config (before any work). No dependency on ``lab``.
 The CPU backend (pure Python: ``pow``, ``hashlib``) is the ground truth.
@@ -32,7 +33,7 @@ import derive
 DEFAULTS: dict[str, str] = {
     "work": str(1 << 34), "chains": "4096", "difficulty": "52", "groups": "1024",
     "group_size": "4096", "prime_seed": "0", "key_seed": "0", "backend": "auto", "launch_s": "0.5",
-    "mul_impl": "mont32",
+    "mul_impl": "eo",
 }
 BACKENDS = ("auto", "cpu", "gpu")
 SAMPLE_K = 64

@@ -209,10 +209,10 @@ def check2(out: dict[str, Any], run: derive.Run, kt: keytable.KeyTable) -> None:
     out["impls"] = {}
     for impl in gpu_powchain.IMPLS:
         attempt(out["impls"], impl, lambda i=impl: impl_rates(i, run, tab))
-    base = out["impls"].get(gpu_powchain.DEFAULT_IMPL, {})
+    base = out["impls"].get(gpu_powchain.BASELINE_IMPL, {})
     for impl, res in out["impls"].items():
         if isinstance(res, dict) and "rates" in res and "rates" in base:
-            res["speedup_vs_default"] = {
+            res["speedup_vs_baseline"] = {
                 v: res["rates"][v]["tries_per_s"] / base["rates"][v]["tries_per_s"]
                 for v in res["rates"] if v in base["rates"]}
 

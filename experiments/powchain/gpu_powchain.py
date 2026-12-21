@@ -40,8 +40,9 @@ VARIANTS = ("full", "mul_only", "hash_only", "no_lookup")
 VARIANT_DEFINES = {"full": None, "mul_only": "MUL_ONLY", "hash_only": "HASH_ONLY",
                    "no_lookup": "NO_LOOKUP"}
 KERNEL_NAMES = ("pc_chain", "pc_pow", "pc_sha1_test")
-# Multiplication implementations (task parameter ``mul_impl``). Both give the same canonical
-# y*w mod p bit for bit; they differ only in the schedule and so in speed.
+# Multiplication implementations (task parameter ``mul_impl``). All give the same canonical
+# y*w mod p bit for bit; they differ only in the schedule and so in speed. RTX 5080 / RTX 4080,
+# full step vs mont32: eo +28% / +42%, eo16 +29% / +24%, r28 +3% / -8% (probe 2026-12-21).
 #   mont32  64 x 32-bit limbs, MonPro with R = 2^2048 (the original kernel).
 #   eo      the same 32-bit MonPro (R = 2^2048) with the accumulator split into two lanes of
 #           pair-aligned carry chains, so the compiler need not realign registers every row.
@@ -51,7 +52,8 @@ KERNEL_NAMES = ("pc_chain", "pc_pow", "pc_sha1_test")
 #           MonPro with R = 2^2072; operands are repacked from / to 32-bit limbs around each
 #           product, so the stored chain state and the hash input are unchanged.
 IMPLS = ("mont32", "r28", "eo", "eo16")
-DEFAULT_IMPL = "mont32"
+BASELINE_IMPL = "mont32"  # the original kernel: the reference the others are measured against
+DEFAULT_IMPL = "eo"  # measured faster than mont32 on every card tried (probe.json check2.impls)
 NLIMBS = 64
 MAX_BITS = NLIMBS * 32  # R = 2^2048
 NL28 = 74  # r28 limbs
@@ -178,8 +180,8 @@ class Kernels:
         self.mem_clock_khz = int(props.get("memoryClockRate", 0))
         src = build_source(variant, impl)
         self.source_hash = hashlib.sha256(src.encode()).hexdigest()[:16]
-        # the default impl keeps its old key, so an existing autotune cache stays valid
-        tag = variant.encode() + (b"" if impl == DEFAULT_IMPL else b"+" + impl.encode())
+        # the original kernel keeps its old key, so an existing autotune cache stays valid
+        tag = variant.encode() + (b"" if impl == BASELINE_IMPL else b"+" + impl.encode())
         self.template_hash = hashlib.sha256(SOURCE.read_bytes() + tag).hexdigest()[:16]
         t0 = time.monotonic()
         self.module = cp.RawModule(code=src, options=("-std=c++17",))

@@ -86,17 +86,18 @@ def test_headroom_worst_case():
 def test_mont_hat_uses_the_impls_r():
     p = derive.derive_prime(0)
     v = 123456789
-    assert g.mont_hat(v, p) == v * (1 << 2048) % p
+    assert g.mont_hat(v, p) == v * (1 << 2048) % p  # eo is the default and shares mont32's R
     assert g.mont_hat(v, p, "r28") == v * (1 << 2072) % p
 
 
 def test_build_source_selects_impl():
-    base = g.build_source("full")
+    base = g.build_source("full", "mont32")
     r28 = g.build_source("full", "r28")
     assert "#define PC_MUL_R28" not in base.replace("#ifdef PC_MUL_R28", "")
     assert "\n#define PC_MUL_R28\n" in "\n" + r28
     assert '#define POWCHAIN_IMPL "mont32"' in base and '#define POWCHAIN_IMPL "r28"' in r28
     eo, eo16 = g.build_source("full", "eo"), g.build_source("full", "eo16")
+    assert g.build_source("full") == eo  # eo is the default
     assert "\n#define PC_MUL_EO\n" in "\n" + eo and "#define EO_U" not in eo.split("// powchain.cu")[0]
     assert "\n#define PC_MUL_EO\n#define EO_U 16\n" in "\n" + eo16
     with pytest.raises(ValueError):
@@ -104,7 +105,7 @@ def test_build_source_selects_impl():
 
 
 def test_impls_and_default():
-    assert g.IMPLS == ("mont32", "r28", "eo", "eo16") and g.DEFAULT_IMPL == "mont32"
+    assert g.IMPLS == ("mont32", "r28", "eo", "eo16") and g.DEFAULT_IMPL == "eo" and g.BASELINE_IMPL == "mont32"
 
 
 def test_task_parameter_mul_impl():
