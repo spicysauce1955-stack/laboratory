@@ -40,7 +40,13 @@ even if another workload's `derive` is already imported in the lab's process):
   v, the rest of the batch is stale. `public = {"swaps", "v"}`; `done` when every group is solved.
 - `verify.py:check` (`--verifier`): recomputes the 64 samples and every match under the v the
   switch log puts in force at their step, the sample indices from `digest_xor`, and holds a task
-  that started without `LAB_LIVE_IN` to v_0 (R-P5).
+  that started without `LAB_LIVE_IN` to v_0 (R-P5). When the run's `fleet_spec.json` is within 4
+  directories above the result (the loop's `.staging/<task>-<attempt>-<uuid8>/files`, or
+  `tasks/<task>`), the result must also be its task's: same seed, and `work`, `chains`,
+  `difficulty`, `groups`, `group_size`, `prime_seed`, `key_seed` as that task's overrides (else
+  the defaults); without a spec it checks self-consistency only. Every number is bounded before
+  any work (`MAX_*`: 2^16 groups of <= 2^16 keys, 2^20 chains, 2^16 matches) and at most 4 runs'
+  p are cached.
 - `python check_chain.py runs/<run_id> [key=value ...]`: after the run, re-derives every solution
   from v_0 (each group once, N solutions iff done) and checks every v in every task's switch log
   is the chain's (`foreign_v`). Params come from the task results unless given. Exit 0/1.

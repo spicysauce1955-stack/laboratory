@@ -13,6 +13,25 @@ is the last switch-log entry whose ``first_step <= t``. The verifier cannot know
 of v's (ruling R-P5): it holds the log to v_0 only for a task that started without
 ``LAB_LIVE_IN`` (``started_live`` false); that every v is the chain's is ``check_chain.py``'s job
 after the run.
+
+**Which task the result answers.** A result could be self-consistent under parameters of its own
+choosing (difficulty 1, another seed), so when the lab's run spec is reachable the result must
+also be the task it was assigned. The loop calls :func:`check` on
+``runs/<run_id>/.staging/<task_id>-<attempt>-<uuid8>/files`` and keeps verified outputs in
+``runs/<run_id>/tasks/<task_id>``; the laptop-written ``runs/<run_id>/fleet_spec.json`` holds
+every task's ``seed`` and ``key=value`` overrides. :func:`check` looks for that file in the 4
+directories above ``result_dir`` (never in ``result_dir`` itself, whose files are the machine's),
+picks the task the directory names (else every task of the result's seed) and requires the
+result's seed and its ``work``, ``chains``, ``difficulty``, ``groups``, ``group_size``,
+``prime_seed`` and ``key_seed`` to be what that task ran with (its override, else the
+entrypoint's default); no such task is a failed check. A spec that is there but unreadable
+raises: the lab treats that as its own fault (no strike, the run stops). **Without a spec** (a
+unit test, a copied directory re-checked by hand) only self-consistency is checked, as before.
+
+**Bounds before work.** Every number in ``result.json`` is untrusted, so all are bounded before
+anything is derived or allocated (``MAX_*`` below, far above the proof of concept's 1024 groups
+of <= 5120 keys and 4096 chains), and the caches of p, v_0 and the sizes keep at most
+``CACHE_MAX`` runs.
 """
 
 from __future__ import annotations
@@ -23,6 +42,7 @@ import importlib.util
 import json
 import re
 import sys
+import threading
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -50,7 +70,24 @@ derive = _own_derive()
 
 SAMPLE_K = 64
 MAX_WORK = 1 << 50
-MAX_RESULT_BYTES = 16 << 20  # a POC result is a few KB (about 16 matches); refuse before parsing
+MAX_CHAINS = 1 << 20
+MAX_GROUPS = 1 << 16
+MAX_GROUP_SIZE = 1 << 16
+MAX_SEED = (1 << 63) - 1  # prime_seed, key_seed
+MAX_GROUP_SPEC_CHARS = 32
+MAX_MATCHES = 1 << 16  # a POC task reports about 16; each costs a pow here
+MAX_SWITCHES = 1 << 16
+MAX_RESULT_BYTES = 16 << 20  # a POC result is a few KB; refuse before parsing
+CACHE_MAX = 4  # runs whose p, v_0 and sizes are kept (deriving p takes 1-3 s)
+SPEC_FILE = "fleet_spec.json"
+SPEC_LEVELS = 4
+#: powchain.DEFAULTS for the keys a result records (pinned equal by a test): the value a task
+#: ran with when its overrides do not name the key
+DEFAULTS: dict[str, str] = {
+    "work": str(1 << 34), "chains": "4096", "difficulty": "52", "groups": "1024",
+    "group_size": "4096", "prime_seed": "0", "key_seed": "0",
+}
+_INT_KEYS = ("work", "chains", "difficulty", "groups", "prime_seed", "key_seed")
 RESULT_KEYS = frozenset({
     "seed", "work", "chains", "difficulty", "groups", "group_size", "prime_seed", "key_seed",
     "tries", "digest_xor", "samples", "matches", "switches", "started_live",
@@ -58,10 +95,11 @@ RESULT_KEYS = frozenset({
 SAMPLE_KEYS = frozenset({"index", "b", "swaps", "digest"})
 _HEX40 = re.compile(r"[0-9a-f]{40}")
 _HEXV = re.compile(r"[0-9a-f]{1,512}")
+_STAGING = re.compile(r"(.+)-[0-9]+-[0-9a-f]{8}")
 
+_LOCK = threading.Lock()  # the loop checks results in threads
 _PRIMES: dict[int, int] = {}
-_V0: dict[tuple[int, int], int] = {}
-_SIZES: dict[tuple[int, int, str], list[int]] = {}
+_CONSTANTS: dict[tuple[int, int, int, str], tuple[int, int, list[int]]] = {}
 
 
 def sample_indices(seed: int, digest_xor: str, work: int) -> list[int]:
@@ -94,47 +132,106 @@ def _hex40(v: object) -> int:
     return int(v, 16)
 
 
+def _remember(cache: dict[Any, Any], key: Any, value: Any) -> None:
+    cache[key] = value
+    while len(cache) > CACHE_MAX:
+        cache.pop(next(iter(cache)))
+
+
 def _run_constants(pseed: int, kseed: int, groups: int, spec: str) -> tuple[int, int, list[int]]:
-    """(p, v_0, group sizes), cached: p alone takes 1-3 s. Not ``derive.run``, which also
+    """(p, v_0, group sizes) of a run, from a bounded cache. Not ``derive.run``, which also
     indexes every key (2^22 SHA-1s at the POC size) that the verifier never needs."""
-    p = _PRIMES.get(pseed)
-    if p is None:
-        p = _PRIMES[pseed] = derive.derive_prime(pseed)
-    v0 = _V0.get((kseed, pseed))
-    if v0 is None:
-        v0 = _V0[(kseed, pseed)] = derive.derive_v0(kseed, p)
-    sizes = _SIZES.get((kseed, groups, spec))
-    if sizes is None:
-        sizes = _SIZES[(kseed, groups, spec)] = derive.group_sizes(kseed, groups, spec)
-    return p, v0, sizes
+    key = (pseed, kseed, groups, spec)
+    with _LOCK:
+        hit = _CONSTANTS.get(key)
+        if hit is not None:
+            return hit
+        p = _PRIMES.get(pseed)
+        if p is None:
+            p = derive.derive_prime(pseed)
+            _remember(_PRIMES, pseed, p)
+        out = (p, derive.derive_v0(kseed, p), derive.group_sizes(kseed, groups, spec))
+        _remember(_CONSTANTS, key, out)
+        return out
 
 
-def check_result(res: Any) -> bool:
-    """True when ``res`` (a parsed result.json) is a complete, honest-looking task result."""
+def _claims(res: dict[str, Any]) -> dict[str, Any] | None:
+    """The run parameters ``res`` claims, or None when any is malformed or out of bounds.
+    Nothing is derived or allocated by size here."""
+    c: dict[str, Any] = {k: _int(res[k]) for k in (*_INT_KEYS, "seed")}
+    spec, live = res["group_size"], res["started_live"]
+    if not isinstance(spec, str) or len(spec) > MAX_GROUP_SPEC_CHARS or not isinstance(live, bool):
+        return None
+    _lo, hi = derive.parse_group_size(spec)  # ValueError on a bad spec
+    work, chains = c["work"], c["chains"]
+    if not (1 <= chains <= min(work, MAX_CHAINS)) or work > MAX_WORK or work % chains:
+        return None
+    if not 1 <= c["difficulty"] <= derive.MAX_DIFFICULTY or not 1 <= c["groups"] <= MAX_GROUPS:
+        return None
+    if hi > MAX_GROUP_SIZE or not 0 <= c["prime_seed"] <= MAX_SEED:
+        return None
+    if not 0 <= c["key_seed"] <= MAX_SEED or c["seed"] < 0 or (c["seed"] + 1) * work >= 1 << 63:
+        return None
+    c["group_size"], c["started_live"] = spec, live
+    return c
+
+
+def _ran_with(task: dict[str, Any]) -> dict[str, str]:
+    """What a spec task's entrypoint ran with: the defaults, then its ``key=value`` overrides in
+    order (as ``powchain.parse_args``: the last one wins)."""
+    vals = dict(DEFAULTS)
+    for tok in task["overrides"]:
+        k, sep, v = tok.partition("=")
+        if sep and not tok.startswith("-"):
+            vals[k] = v
+    return vals
+
+
+def _is_assigned(c: dict[str, Any], task: dict[str, Any]) -> bool:
+    if task["seed"] != c["seed"]:
+        return False
+    vals = _ran_with(task)
+    try:
+        if any(int(vals[k].strip(), 10) != c[k] for k in _INT_KEYS):
+            return False
+    except ValueError:  # the entrypoint refuses such a value: no result can be that task's
+        return False
+    return bool(vals["group_size"].strip() == c["group_size"])
+
+
+def check_result(
+    res: Any, tasks: list[dict[str, Any]] | None = None, named: str | None = None
+) -> bool:
+    """True when ``res`` (a parsed result.json) is a complete, honest-looking task result; with
+    ``tasks`` (the run spec's), also the result of the task ``named`` (else of a task of its
+    seed) as that task was configured."""
     try:
         if not isinstance(res, dict) or not RESULT_KEYS <= res.keys():
             return False
-        seed, work, chains = _int(res["seed"]), _int(res["work"]), _int(res["chains"])
-        d, groups = _int(res["difficulty"]), _int(res["groups"])
-        pseed, kseed = _int(res["prime_seed"]), _int(res["key_seed"])
-        spec, started_live = res["group_size"], res["started_live"]
-        if not isinstance(spec, str) or not isinstance(started_live, bool):
+        c = _claims(res)
+        if c is None or _int(res["tries"]) != c["work"]:
             return False
-        if not (1 <= chains <= work <= MAX_WORK) or work % chains or _int(res["tries"]) != work:
+        if tasks is not None:
+            mine = [t for t in tasks if named is not None and t["task_id"] == named]
+            candidates = mine or [t for t in tasks if t["seed"] == c["seed"]]
+            if not any(_is_assigned(c, t) for t in candidates):
+                return False
+        switches, samples, matches = res["switches"], res["samples"], res["matches"]
+        if not isinstance(switches, list) or not 1 <= len(switches) <= MAX_SWITCHES:
             return False
-        if not 1 <= d <= derive.MAX_DIFFICULTY or groups < 1 or min(seed, pseed, kseed) < 0:
+        if not isinstance(matches, list) or len(matches) > MAX_MATCHES:
             return False
-        if (seed + 1) * work >= 1 << 63:
+        if not isinstance(samples, list) or len(samples) != min(SAMPLE_K, c["work"]):
             return False
         xor_hex = res["digest_xor"]
         xor = _hex40(xor_hex)
-        p, v0, sizes = _run_constants(pseed, kseed, groups, spec)
+
+        seed, work, chains, d, kseed = (c[k] for k in ("seed", "work", "chains", "difficulty",
+                                                        "key_seed"))
+        p, v0, sizes = _run_constants(c["prime_seed"], kseed, c["groups"], c["group_size"])
         steps, lo = work // chains, 1 + seed * work
 
         # the switch log: swaps rising, first steps from 0 and not falling, every v in [2, p-2]
-        switches = res["switches"]
-        if not isinstance(switches, list) or not switches:
-            return False
         firsts: list[int] = []
         log: list[tuple[int, int]] = []  # (swaps, v)
         for s in switches:
@@ -152,7 +249,7 @@ def check_result(res: Any) -> bool:
             log.append((e, v))
         if firsts[0] != 0:
             return False
-        if not started_live and log[0] != (0, v0):  # R-P5: a cold start begins at v_0
+        if not c["started_live"] and log[0] != (0, v0):  # R-P5: a cold start begins at v_0
             return False
 
         def in_force(t: int) -> tuple[int, int]:
@@ -166,16 +263,13 @@ def check_result(res: Any) -> bool:
             return digests[(e, b)]
 
         # the 64 samples, at the indices the commitment draws
-        samples, want = res["samples"], sample_indices(seed, xor_hex, work)
-        if not isinstance(samples, list) or len(samples) != len(want):
-            return False
         acc = 0
-        for s, x in zip(samples, want, strict=True):
+        for s, x in zip(samples, sample_indices(seed, xor_hex, work), strict=True):
             if not isinstance(s, dict) or not SAMPLE_KEYS <= s.keys() or _int(s["index"]) != x:
                 return False
-            c, t = divmod(x, steps)
+            cc, t = divmod(x, steps)
             b = _int(s["b"])
-            if b != derive.chain_start(seed, work, chains, c) + t:
+            if b != derive.chain_start(seed, work, chains, cc) + t:
                 return False
             e, v = in_force(t)
             h = _hex40(s["digest"])
@@ -186,15 +280,12 @@ def check_result(res: Any) -> bool:
             return False
 
         # every reported match: a real match under the v in force at its step, each claimed once
-        matches = res["matches"]
-        if not isinstance(matches, list):
-            return False
         claimed: set[tuple[int, int, int]] = set()
         for m in matches:
             if not isinstance(m, dict) or m.get("type") != "hit":
                 return False
             b, i, j = _int(m["b"]), _int(m["group"]), _int(m["key"])
-            if not lo <= b < lo + work or not 1 <= i <= groups or not 1 <= j <= sizes[i - 1]:
+            if not lo <= b < lo + work or not 1 <= i <= c["groups"] or not 1 <= j <= sizes[i - 1]:
                 return False
             if (b, i, j) in claimed:
                 return False
@@ -210,12 +301,57 @@ def check_result(res: Any) -> bool:
         return False
 
 
+def find_spec(result_dir: Path) -> Path | None:
+    """The run's ``fleet_spec.json`` in one of the ``SPEC_LEVELS`` directories above
+    ``result_dir`` (``result_dir`` itself holds the machine's files and is never searched)."""
+    for parent in list(Path(result_dir).resolve().parents)[:SPEC_LEVELS]:
+        f = parent / SPEC_FILE
+        if f.is_file():
+            return f
+    return None
+
+
+def spec_tasks(path: Path) -> list[dict[str, Any]]:
+    """The spec's tasks as ``{"task_id": str, "overrides": [str], "seed": int}``. Raises
+    RuntimeError when the file is unreadable or malformed: the laptop's own file, so a fault on
+    this side, never the machine's."""
+    try:
+        tasks = json.loads(Path(path).read_text())["tasks"]
+        out = []
+        for t in tasks:
+            tid, ov, seed = t["task_id"], t["overrides"], t["seed"]
+            if not isinstance(tid, str) or not isinstance(ov, list) or isinstance(seed, bool):
+                raise TypeError("a task is malformed")
+            if not isinstance(seed, int) or not all(isinstance(o, str) for o in ov):
+                raise TypeError("a task is malformed")
+            out.append({"task_id": tid, "overrides": ov, "seed": seed})
+        return out
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        raise RuntimeError(f"{path} is unreadable ({type(e).__name__}: {e})") from None
+
+
+def named_task(result_dir: Path) -> str | None:
+    """The task id ``result_dir`` names: ``.../<task_id>-<attempt>-<uuid8>/files`` (the loop's
+    staging) or ``.../tasks/<task_id>`` (a kept output)."""
+    d = Path(result_dir).resolve()
+    if d.name == "files":
+        m = _STAGING.fullmatch(d.parent.name)
+        return m.group(1) if m else None
+    if d.parent.name == "tasks":
+        return d.name
+    return None
+
+
 def check(result_dir: Path) -> bool:
-    """The lab's verifier entry point: True iff ``result_dir/result.json`` checks out."""
+    """The lab's verifier entry point: True iff ``result_dir/result.json`` checks out (and, when
+    the run spec is reachable, is the assigned task's). Raises only for an unreadable spec."""
+    spec = find_spec(result_dir)
+    tasks = spec_tasks(spec) if spec is not None else None
     try:
         path = Path(result_dir) / "result.json"
         if path.stat().st_size > MAX_RESULT_BYTES:
             return False
-        return check_result(json.loads(path.read_text()))
+        res = json.loads(path.read_text())
     except Exception:  # noqa: BLE001
         return False
+    return check_result(res, tasks, named_task(result_dir) if tasks is not None else None)

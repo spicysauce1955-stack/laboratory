@@ -162,6 +162,110 @@ def test_verify_accepts_a_result_with_a_mid_run_switch(tmp_path, monkeypatch):
                     ) is False
 
 
+def test_defaults_are_the_entrypoints():
+    assert verify.DEFAULTS == {k: powchain.DEFAULTS[k] for k in verify.DEFAULTS}
+
+
+def test_verify_holds_a_result_to_its_assigned_task(tmp_path, monkeypatch):
+    """With the lab's run spec above it, a result must be its task's: the seed and every key
+    the task set (or left at its default). Without one, self-consistency is all there is."""
+    run = tmp_path / "runs" / "20261221-120000-abc123"
+    run.mkdir(parents=True)
+    over = ["work=256", "chains=4", "difficulty=4", "groups=4", "group_size=6", "backend=cpu"]
+    no_d = [o for o in over if not o.startswith("difficulty=")]  # ran at the default D=52
+    (run / "fleet_spec.json").write_text(json.dumps({"run_id": run.name, "tasks": [
+        {"task_id": "1a2b3c4d-s0", "overrides": over, "seed": 0, "cycles": 1.0},
+        {"task_id": "1a2b3c4d-s1", "overrides": over, "seed": 1, "cycles": 1.0},
+        {"task_id": "9f9f9f9f-s0", "overrides": no_d, "seed": 0, "cycles": 1.0},
+    ]}))
+    honest = run_task(tmp_path, monkeypatch, tmp_path / "honest", TINY4, seed=0)
+    forged = run_task(tmp_path, monkeypatch, tmp_path / "forged",
+                      [*TINY4[:2], "difficulty=2", *TINY4[3:]], seed=0)  # honest work at D=2
+    k = iter(range(100))
+
+    def staged(src, tid):  # where the loop puts a result it checks
+        dst = run / ".staging" / f"{tid}-{next(k)}-0123abcd" / "files"
+        shutil.copytree(src, dst)
+        return dst
+
+    assert verify.check(staged(honest, "1a2b3c4d-s0")) is True
+    assert verify.check(forged) is True  # no spec above it: self-consistent, so it passes
+    assert verify.check(staged(forged, "1a2b3c4d-s0")) is False  # D=2 is not the task's D=4
+    assert verify.check(staged(honest, "1a2b3c4d-s1")) is False  # seed 0's work as seed 1
+    assert verify.check(staged(honest, "9f9f9f9f-s0")) is False  # that task ran at D=52
+    # a spec planted in the result's own files is never read
+    planted = staged(forged, "1a2b3c4d-s0")
+    (planted / "fleet_spec.json").write_text(json.dumps({"tasks": [
+        {"task_id": "1a2b3c4d-s0", "overrides": [*TINY4[:2], "difficulty=2", *TINY4[3:]],
+         "seed": 0}]}))
+    assert verify.check(planted) is False
+    # a kept output (tasks/<task_id>) is named the same way
+    kept = run / "tasks" / "1a2b3c4d-s0"
+    shutil.copytree(honest, kept)
+    assert verify.check(kept) is True
+    # a directory naming no known task: any task of the result's seed may claim it
+    assert verify.check(staged(honest, "unknown~0123456789ab")) is True
+    seed5 = run_task(tmp_path, monkeypatch, tmp_path / "s5", TINY4, seed=5)
+    assert verify.check(staged(seed5, "unknown~0123456789ab")) is False  # no task of seed 5
+    # the spec is the laptop's: unreadable means "cannot check here" (a local fault), not "no"
+    (run / "fleet_spec.json").write_text("{broken")
+    with pytest.raises(RuntimeError):
+        verify.check(staged(honest, "1a2b3c4d-s0"))
+
+
+def test_verify_bounds_every_number_before_any_work(tmp_path, monkeypatch):
+    d = run_task(tmp_path, monkeypatch, tmp_path / "ok")
+    calls = []
+
+    def boom(*args, **kwargs):
+        calls.append(args)
+        raise AssertionError("derived before the bounds were checked")
+
+    monkeypatch.setattr(verify, "_PRIMES", {})
+    monkeypatch.setattr(verify, "_CONSTANTS", {})
+    monkeypatch.setattr(verify.derive, "derive_prime", boom)
+    monkeypatch.setattr(verify.derive, "group_sizes", boom)
+    m0 = load(d)["matches"][0]
+    monkeypatch.setattr(verify, "MAX_MATCHES", len(load(d)["matches"]))  # the honest count
+    cases = {
+        "groups": lambda r: r.update(groups=10**11),
+        "group size": lambda r: r.update(group_size="1-100000"),
+        "group size text": lambda r: r.update(group_size="1" * 40),
+        "chains": lambda r: r.update(work=1 << 22, tries=1 << 22, chains=1 << 21),
+        "work": lambda r: r.update(work=1 << 51, tries=1 << 51),
+        "difficulty": lambda r: r.update(difficulty=65),
+        "prime_seed": lambda r: r.update(prime_seed=1 << 64),
+        "key_seed": lambda r: r.update(key_seed=-1),
+        "matches": lambda r: r["matches"].append(dict(m0)),
+        "switches": lambda r: r.update(switches=[]),
+    }
+    for n, (name, fn) in enumerate(cases.items()):
+        assert tampered(d, tmp_path / f"b{n}", fn) is False, name
+    assert calls == []
+
+
+def test_verify_caches_are_bounded(tmp_path, monkeypatch):
+    d = run_task(tmp_path, monkeypatch, tmp_path / "ok")
+    monkeypatch.setattr(verify, "_PRIMES", {})
+    monkeypatch.setattr(verify, "_CONSTANTS", {})
+    derived = []
+
+    def fake_prime(seed, bits=2048):  # the real one takes 1-3 s per seed
+        derived.append(seed)
+        return R4.p
+
+    monkeypatch.setattr(verify.derive, "derive_prime", fake_prime)
+    for ps in range(10):
+        tampered(d, tmp_path / f"p{ps}", lambda r, ps=ps: r.update(prime_seed=ps))
+        assert len(verify._PRIMES) <= verify.CACHE_MAX
+        assert len(verify._CONSTANTS) <= verify.CACHE_MAX
+    assert derived == list(range(10))
+    tampered(d, tmp_path / "again9", lambda r: r.update(prime_seed=9))  # recent: still cached
+    assert derived == list(range(10))
+    assert verify.check(d) is True  # prime_seed 0 was evicted long ago: derived once more
+    assert derived == [*range(10), 0]
+
+
 # ---- check_chain -------------------------------------------------------------------------------
 
 
@@ -274,3 +378,9 @@ def test_check_chain_params_from_argv_and_refusals(tmp_path, monkeypatch):
     assert check_chain.check_run(run, {**P8, "key_seed": "1"})["ok"] is False
     # no state at all
     assert check_chain.main([str(tmp_path / "nowhere")]) == 1
+
+
+def test_check_chain_usage(capsys):
+    assert check_chain.main([]) == 1
+    err = capsys.readouterr().err
+    assert "python check_chain.py runs/<run_id>" in err and "key_seed=K" in err

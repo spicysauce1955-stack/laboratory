@@ -29,6 +29,8 @@ import derive
 import referee as ref
 
 PARAM_KEYS = ref.PARAM_KEYS
+USAGE = ("usage: python check_chain.py runs/<run_id> "
+         "[difficulty=D groups=N group_size=M prime_seed=S key_seed=K]")
 
 
 def _int(v: object) -> int:
@@ -206,7 +208,7 @@ def _hex40(v: object) -> int:
 
 def main(argv: list[str]) -> int:
     if not argv or argv[0].startswith("-"):
-        print(__doc__.strip().splitlines()[2].strip(), file=sys.stderr)
+        print(USAGE, file=sys.stderr)
         return 1
     given: dict[str, str] = {}
     for tok in argv[1:]:
