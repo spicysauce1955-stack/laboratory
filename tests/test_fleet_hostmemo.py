@@ -264,3 +264,42 @@ def test_one_kind_never_evicts_another(tmp_path: Path) -> None:
         hostmemo.record_gone_offer(memo, "vast", 10_000 + i, now_s=1001.0 + i)
     assert ("vast", "1") in hostmemo.slow_hosts(memo, now_s=1500.0)
     assert len(hostmemo.gone_offers(memo, now_s=1500.0)) == MAX_MEMO_KEYS
+
+
+def test_a_failed_read_followed_by_a_good_one_spares_no_dead_launch(tmp_path: Path) -> None:
+    """Review round 3, M-1: one early transient status-read failure must not spare a real dead
+    launch its strike: a later read that did not raise clears it."""
+    from lab.fleet.decide import decide as dec
+
+    class _Store:
+        def __init__(self) -> None:
+            self.fail = True
+
+        def read_status(self, key: str):  # type: ignore[no-untyped-def]
+            if self.fail:
+                raise RuntimeError("R2 read timed out")
+            return None
+
+    sp = _spec(n_tasks=2, machines=1)
+    st = initial_state(sp)
+    st, key = _rent(sp, st, _offer(1, 0.5), T0, instance_id=5000)
+    t = T0 + timedelta(seconds=sp.boot_allowance_s + 60)
+    st = apply_observation(st, _obs(alive={5000}), sp, t)
+    assert any(isinstance(a, Destroy) and a.strike for a in dec(sp, st, [], t))
+    loop = FleetLoop.__new__(FleetLoop)
+    import threading
+    loop._io_lock = threading.Lock()
+    loop._status_read_failures = 0
+    loop._status_failed_keys, loop._status_ok_at, loop._unready_ok_at = set(), {}, {}
+    loop.now = lambda: t  # type: ignore[method-assign]
+    store = _Store()
+    loop.fs = store  # type: ignore[assignment]
+    loop._read_status(key)  # fails once
+    store.fail = False
+    loop._read_status(key)  # then reads (no object: the box is not up)
+    loop.memo = DeadHostMemo.for_home(tmp_path)
+    loop.host_memo = hostmemo.memo_at(tmp_path / "host.json")
+    loop._rows = {}
+    loop._strike(st.machines[key])
+    assert loop.memo.strikes("vast|machine:10001") == 1
+    assert hostmemo.slow_hosts(loop.host_memo) == {("vast", "10001")}

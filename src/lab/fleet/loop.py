@@ -864,8 +864,8 @@ class FleetLoop:
         # for the checks it starts (R38)
         self._check_cap_s: float | None = None
         self._status_read_failures = 0  # how many status reads raised (a hand-off stops at one)
-        # machine keys whose status read raised at least once: a dead launch among them is not
-        # proved (it may have come up unseen), so it strikes nothing (_strike)
+        # machine keys whose status read raised with no read working since: a dead launch among
+        # them is not proved (it may have come up unseen), so it strikes nothing (_strike)
         self._status_failed_keys: set[str] = set()
         # per machine key, the loop's time of its last status read that did not raise (an
         # absent object included: a worker not started yet), and of the last such read while
@@ -1007,8 +1007,10 @@ class FleetLoop:
         ``status_read_at`` -- or its censored lower bound after a loop gap
         (``boot_at_least_s``) is that long. A late
         ``ready_at`` alone -- a laptop asleep, a loop gap, a status-read outage -- proves nothing
-        and marks nothing (review round 2). A host already marked inside its TTL is not stamped
-        again, so a restarted loop does not extend it. A dead launch is marked where it is
+        and marks nothing (review round 2). Only a machine first seen ready in this tick is
+        judged (``before`` shows it not ready), so a restarted loop never re-judges one that was
+        ready before it started (review round 3). A host already marked inside its TTL is not
+        stamped again. A dead launch is marked where it is
         struck (:meth:`_strike`). Advisory: never raises."""
         if self.host_memo is None:
             return
@@ -1021,9 +1023,12 @@ class FleetLoop:
             if key in self._boots_noted:
                 continue
             self._boots_noted.add(key)
-            if m.host_id is None:
-                continue
             prev = before.machines.get(key)
+            if prev is None or prev.ready_at is not None or m.host_id is None:
+                # judged only as it is first seen ready, in this tick: a restarted loop, whose
+                # memory is new, never re-judges a machine that has long been ready (its
+                # ``status_read_at`` is then a ready read, any time after its boot)
+                continue
             reads = [r for r in (prev.status_read_at if prev is not None else None,
                                  self._unready_ok_at.get(key)) if r is not None]
             proved = max([m.boot_at_least_s or 0.0,
@@ -1711,6 +1716,9 @@ class FleetLoop:
             out = (fs or self.fs).read_status(key)
             with self._io_lock:
                 self._status_ok_at[key] = self.now()
+                # a read that works after one that raised proves the box's state again: an
+                # early transient failure spares no later dead launch its strike (_strike)
+                self._status_failed_keys.discard(key)
             return out
         except Exception as e:  # noqa: BLE001 — unreadable is "no news"
             with self._io_lock:
@@ -3002,9 +3010,10 @@ class FleetLoop:
         """A strike on the physical host in ``DeadHostMemo``, keyed by the machine's provider
         (advisory; never raises). The host is read from this tick's listing while the instance
         still exists, else from the offer it was rented from; a machine with no host (a
-        provider that sells by type) strikes nothing. Nor does a dead launch whose status could
-        not be read at some point in its life (a store outage): it may have come up unseen, so
-        neither its dead-host strike nor its slow-host mark is proved (review round 2)."""
+        provider that sells by type) strikes nothing. Nor does a dead launch whose last status
+        read raised (a store outage): it may have come up unseen, so neither its dead-host
+        strike nor its slow-host mark is proved (review round 2). A later read that works
+        clears that (:meth:`_read_status`)."""
         if m.ready_at is None and m.key in self._status_failed_keys:
             _log(f"not striking {m.key}'s host: never seen ready, but its status was unreadable "
                  "at times, so that is not proved")
