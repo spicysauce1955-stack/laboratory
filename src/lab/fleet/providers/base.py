@@ -59,6 +59,24 @@ class Offer:
     tier: str | None = None
     #: The provider's own GPU id or class uuid.
     provider_ref: str | None = None
+    #: The host's measured speeds as the provider lists them (Vast: ``inet_down``/``inet_up``
+    #: Mb/s, ``disk_bw`` MB/s); logged with each rent. ``None`` when not stated.
+    inet_down_mbps: float | None = None
+    inet_up_mbps: float | None = None
+    disk_bw_mbps: float | None = None
+    #: An interruptible (bid) rental: the bid sent at create, $/h (``dph_total`` is then the
+    #: bid plus storage, what the provider bills while it runs). ``None``: on-demand.
+    bid_dph: float | None = None
+    #: The on-demand price the bid was held under (``dph_total`` of the same machine's on-demand
+    #: offer, else of the model's cheapest), for the logs; ``None`` on an on-demand offer.
+    ondemand_dph: float | None = None
+    #: The provider says its host is verified (Vast's ``verified``); ``None`` when not stated.
+    #: Logged with each rent, so runs with ``--vast-unverified`` can be measured by host kind.
+    verified: bool | None = None
+    #: Why this offer is ranked after every other the run may rent (the fleet's host memo,
+    #: :mod:`lab.fleet.hostmemo`: its host booted slowly, or the offer was gone, in a recent
+    #: run); ``None``: ranked by price as always. Advisory: it orders, it never removes.
+    rank_last: str | None = None
 
 
 @dataclass(frozen=True)
@@ -105,6 +123,10 @@ class Instance:
     #: not say or cannot be read. The fleet watcher never destroys a billing instance younger
     #: than its silence window: a truly silent loop cannot have rented it (ruling R20).
     created_at: datetime | None = None
+    #: The provider shows the instance stopped -- not running and not starting (Vast: an
+    #: interruptible rental that lost its bid) -- and why, from its own fields; ``None``
+    #: otherwise. Only an interruptible machine is ended for it (``lab.fleet.decide``).
+    halted: str | None = None
 
 
 @dataclass(frozen=True)

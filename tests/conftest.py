@@ -45,6 +45,10 @@ def _isolate_event_ledger(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     # into it. A test of the memo turns it on with its own `tmp_path` file.
     monkeypatch.setenv("LAB_FLEET_PRIORS", "0")
     monkeypatch.setenv("LAB_FLEET_PRIORS_FILE", str(tmp_path / "lab-fleet-rates.jsonl"))
+    # Likewise the fleet's cross-run host memo (`lab.fleet.hostmemo`): off, and never the real
+    # `~/.lab/fleet/host_memo.json`. A test of it passes its own memo (`host_memo=`).
+    monkeypatch.setenv("LAB_FLEET_HOST_MEMO", "0")
+    monkeypatch.setenv("LAB_FLEET_HOST_MEMO_FILE", str(tmp_path / "lab-fleet-host-memo.json"))
     _record_module._current.set(None)
     yield
     _record_module._current.set(None)
@@ -156,6 +160,8 @@ def pytest_configure(config: pytest.Config) -> None:
     os.environ["LAB_DOTENV"] = "0"
     os.environ["LAB_FLEET_PRIORS"] = "0"  # the fleet's rate memo: off unless a test opts in
     os.environ["LAB_FLEET_PRIORS_FILE"] = str(root / "fleet" / "rates.jsonl")
+    os.environ["LAB_FLEET_HOST_MEMO"] = "0"  # the fleet's host memo: off unless a test opts in
+    os.environ["LAB_FLEET_HOST_MEMO_FILE"] = str(root / "fleet" / "host_memo.json")
     # A run that opted in to live tests keeps what it scrubs, for `live_cloud` tests only (F5:
     # the scrub used to run before the live module read LAB_OCP_CONTEXT, so it always skipped).
     live_settings.save(_CLOUD_ENV)

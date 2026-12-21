@@ -113,6 +113,12 @@ class FleetSpec(_Wire):
     # out of digest() while at their defaults, so a static run digests as it always did.
     referee: str | None = None
     live_poll_s: float = Field(default=2.0, ge=1.0, le=60.0)
+    # Rent Vast machines as interruptible (bid) rentals where the bid saves enough over
+    # on-demand (``--vast-interruptible``; lab.fleet.vast). Left out of digest() while False.
+    vast_interruptible: bool = False
+    # Search unverified Vast hosts too (``--vast-unverified``: ``verified=any``). Left out of
+    # digest() while False.
+    vast_unverified: bool = False
 
     @field_validator("providers")
     @classmethod
@@ -164,7 +170,8 @@ class FleetSpec(_Wire):
 #: before it has (``FleetSpec.digest`` leaves it out while it is at that value).
 DIGEST_DEFAULTS: dict[str, object] = {
     "providers": ["vast"], "salad_priority": "batch", "salad_org": None, "salad_project": None,
-    "referee": None, "live_poll_s": 2.0,
+    "referee": None, "live_poll_s": 2.0, "vast_interruptible": False,
+    "vast_unverified": False,
 }
 
 
@@ -231,6 +238,23 @@ class MachineRecord(BaseModel):
     last_listed_at: AwareDatetime | None = None  # last readable listing that showed the instance
     unlisted_reads: int = 0  # consecutive readable listings without it (it ends at 2)
     overran_at: AwareDatetime | None = None  # first seen alive past its deadline: watchdog failed
+    # An interruptible (bid) rental (Offer.bid_dph), and when a listing first showed it stopped
+    # by the provider (outbid): lab.fleet.decide then destroys it -- no strike, its task back
+    # in the queue. Older state files have neither and load as on-demand.
+    interruptible: bool = False
+    preempted_at: AwareDatetime | None = None
+
+    @model_serializer(mode="wrap")
+    def _omit_on_demand(self, handler: SerializerFunctionWrapHandler) -> Any:
+        """An on-demand machine's record is shaped as it always was: the two interruptible
+        fields are left out while unset (the state file and its R2 mirror are pinned)."""
+        out = handler(self)
+        if isinstance(out, dict):
+            if not self.interruptible:
+                out.pop("interruptible", None)
+            if self.preempted_at is None:
+                out.pop("preempted_at", None)
+        return out
 
     def tail_s(self, spec_tail_s: float) -> float:
         """The billing tail this machine is charged after it ends: its own when recorded
@@ -292,7 +316,10 @@ class Attempt(BaseModel):
     ended_at: AwareDatetime | None = None
     # "superseded": another attempt of its task verified first (optimise mode's backups); it
     # ended then, and is no failure, no loss, no strike, no rate sample and no verified cycles.
-    outcome: Literal["running", "ok", "failed", "lost", "wrong", "superseded"] | None = None
+    # "preempted": its interruptible machine was stopped by the provider (outbid); like
+    # "superseded" it does not count towards max_attempts and blames no host.
+    outcome: Literal[
+        "running", "ok", "failed", "lost", "wrong", "superseded", "preempted"] | None = None
     cycles: float | None = None
     exit_code: int | None = None
     heard_at: AwareDatetime | None = None  # loop time a changed status last named this attempt

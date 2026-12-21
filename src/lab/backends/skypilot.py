@@ -678,10 +678,20 @@ def _instance_label(inst: dict[str, Any]) -> str:
 
 
 def list_vast_instances(client: Any | None = None) -> list[dict[str, Any]]:
-    """Return every active rental on the Vast.ai account (raises if vastai-sdk unavailable)."""
+    """Return every active rental on the Vast.ai account (raises if vastai-sdk unavailable, or
+    if the account cannot be listed whole).
+
+    Through the paged v1 listing (:func:`lab.fleet.vast.all_instance_rows`), never the SDK's
+    ``show_instances``: that one computes ``time.time() - start_date`` per row and raises
+    ``TypeError`` on any stopped rental (an outbid interruptible one has a null
+    ``start_date``), which left reconcile's Vast pass blind and made every
+    :func:`confirm_no_rental` false while one existed on the account (review I-1)."""
+    from lab.fleet.vast import all_instance_rows
+
     if client is None:
         client = _get_vast_client()
-    return list(client.show_instances())
+    return all_instance_rows(lambda name, *a: getattr(client, name)(*a),
+                             v1=hasattr(client, "show_instances_v1"))
 
 
 def _get_do_client() -> Any:

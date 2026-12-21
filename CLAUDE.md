@@ -292,6 +292,22 @@ agent-usable **MCP** interface + a CLI, live observability, and cost-bounded aut
   R24 is judged **per provider**: one whose search or listing fails is left out while it does
   (its machines no news, never gone; nothing rented there) and the others keep renting; at the
   end it keeps the verdict `unknown` only if the run ever rented there.
+  **Vast opt-ins (`--vast-interruptible`, `--vast-unverified`; off by default, vast only):**
+  interruptible = bid rentals (`create_instance(price=min_bid x 1.10)`, `cancel_unavail=True`)
+  only where bid + storage <= 0.85 x the machine's on-demand price (else the model's cheapest);
+  the on-demand offer stays as the fallback. A listing with `cur_state == "stopped"` (Vast
+  stopped the contract: outbid) preempts it -- destroyed with no strike, attempts `preempted`,
+  not counted towards `max_attempts`; `actual_status` exited on a running contract is a crash
+  and takes the normal path. Money unchanged (bid + storage is the offer's `dph_total`).
+  Live 2026-12-21: billed exactly bid + storage, 18-34 % under the cheapest on-demand; 4 of 13
+  bid creates refused (410/400). Unverified = `verified=any` in every query (+62 % single-GPU
+  offers; rows carry `verification`, logged as `UNVERIFIED host`). **Host memo
+  (`lab.fleet.hostmemo`)**: user-global `~/.lab/fleet/host_memo.json` (a `DeadHostMemo` with a
+  TTL per key kind; the job store's dead-host memo is per `runs/`, not shared across
+  worktrees): a boot >= 500 s or none marks the host 24 h, a `410 Gone` the offer 30 min; the
+  decision core sorts marked offers last (ordered, never dropped; none marked = byte-identical).
+  The SDK's `show_instances`/`show_instance` raise on a stopped rental (`start_date` null):
+  list through the paged v1 listing (`lab.fleet.vast.all_instance_rows`), never those.
   **SaladCloud is live-verified** for small runs and at `batch` up to 32 machines (2026-12-21,
   `20261221-180908-dacfb4`, `-190516-18c2fe`), first in `20261221-162131-84dc16`
   (1 x RTX 4080 at low priority, `nvidia/cuda:12.8.1-base-ubuntu24.04`, a live powchain run to its

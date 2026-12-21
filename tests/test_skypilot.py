@@ -471,3 +471,51 @@ def test_provision_failure_reason_keeps_generic_when_balance_unknown(monkeypatch
     monkeypatch.setattr(sr, "vast_balance", lambda: None)
     generic = "launch error: Failed to provision all possible resources"
     assert provision_failure_reason(generic, "vast") == generic
+
+
+class _SdkLikeVast:
+    """vastai-sdk's two listings: ``show_instances`` computes ``time.time() - start_date`` per
+    row and so raises ``TypeError`` on a stopped rental (``start_date`` null); the paged v1
+    listing returns the rows as they are."""
+
+    def __init__(self, instances: list[dict]) -> None:
+        self.instances = instances
+        self.destroyed: list[int] = []
+
+    def show_instances(self) -> list[dict]:
+        for row in self.instances:
+            row["duration"] = time.time() - row["start_date"]  # the SDK's own line
+        return list(self.instances)
+
+    def show_instances_v1(self, params: dict) -> dict:
+        return {"instances": list(self.instances), "next_token": None}
+
+    def destroy_instance(self, id: int) -> dict:  # noqa: A002 - mirrors the SDK
+        self.destroyed.append(int(id))
+        return {"id": id, "destroyed": True}
+
+
+def _stopped_account() -> _SdkLikeVast:
+    return _SdkLikeVast([
+        {"id": 7, "label": "lab-proj-abc-head", "start_date": 1.0e9, "actual_status": "running"},
+        # an outbid bid rental: stopped, start_date null
+        {"id": 9, "label": "lab-proj-other-m01", "start_date": None, "actual_status": "exited",
+         "cur_state": "stopped"},
+    ])
+
+
+def test_listing_reads_an_account_holding_a_stopped_rental() -> None:
+    """I-1: with any stopped rental on the account, the SDK's ``show_instances`` raises, which
+    blinded reconcile's Vast pass and made every ``confirm_no_rental`` false. The paged v1
+    listing reads it."""
+    rows = skypilot_mod.list_vast_instances(client=_stopped_account())
+    assert sorted(r["id"] for r in rows) == [7, 9]
+
+
+def test_vast_fallback_destroys_through_a_stopped_rental(
+    _no_sleep, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    vast = _stopped_account()
+    monkeypatch.setattr(skypilot_mod, "_get_vast_client", lambda: vast)
+    out = robust_teardown(_FakeSky(fail_times=99), "lab-proj-abc")
+    assert out["status"] == "succeeded" and vast.destroyed == [7]

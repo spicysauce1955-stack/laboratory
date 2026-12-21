@@ -48,6 +48,7 @@ FLEET_PARAMS = {
     "yes": False,
     "providers": "vast",
     "salad_priority": "batch",
+    "vast_interruptible": False, "vast_unverified": False,
 }
 
 
@@ -913,3 +914,61 @@ def test_live_flags_refused(fleet_env: dict[str, Any], kw: dict[str, Any], match
         _live_sweep(fleet_env, **kw)
     assert _runs(fleet_env["repo"]) == []
     assert fleet_env["spawned"] == []
+
+
+def test_vast_interruptible_reaches_the_spec_and_is_refused_where_it_cannot_apply(
+    providers_env: dict[str, Any], monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """``--vast-interruptible``: off by default (the spec and config as before), on it reaches
+    the spec and the config and the confirmation says so; refused without vast in the
+    providers, and on a plain sweep. CLI and MCP alike."""
+    repo = providers_env["repo"]
+    lab = local_lab(repo)
+    run_id = _fleet_sweep(lab)
+    assert _spec_of(repo, run_id).vast_interruptible is False
+    assert "vast_interruptible" not in lab.manifest(run_id).run.resolved_config
+    run_id = _fleet_sweep(lab, vast_interruptible=True)
+    assert _spec_of(repo, run_id).vast_interruptible is True
+    assert lab.manifest(run_id).run.resolved_config["vast_interruptible"] is True
+    assert "interruptible" in capsys.readouterr().err
+    monkeypatch.setenv("RUNPOD_API_KEY", RUNPOD_KEY)
+    with pytest.raises(LabError, match="--vast-interruptible applies only when vast"):
+        _fleet_sweep(lab, providers="runpod", vast_interruptible=True)
+    with pytest.raises(LabError, match="--vast-interruptible only applies"):
+        lab.sweep("true", {"n": ["1"]}, vast_interruptible=True)
+
+    result = CliRunner().invoke(app, [*_CLI, "--yes", "--vast-interruptible"])
+    assert result.exit_code == 0, result.output
+    payload = json.loads(result.stdout[result.stdout.index("{"):])
+    assert _spec_of(repo, payload["sweep_id"]).vast_interruptible is True
+    assert _sweep_schema()["properties"]["vast_interruptible"]["default"] is False
+
+
+def test_vast_unverified_reaches_the_spec_and_is_refused_where_it_cannot_apply(
+    providers_env: dict[str, Any], monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """``--vast-unverified``: off by default (spec and config as before); on, it reaches the
+    spec and the config and the confirmation says so; refused without vast in the providers,
+    and on a plain sweep. CLI and MCP alike."""
+    repo = providers_env["repo"]
+    lab = local_lab(repo)
+    run_id = _fleet_sweep(lab)
+    assert _spec_of(repo, run_id).vast_unverified is False
+    assert "vast_unverified" not in lab.manifest(run_id).run.resolved_config
+    run_id = _fleet_sweep(lab, vast_unverified=True)
+    assert _spec_of(repo, run_id).vast_unverified is True
+    assert lab.manifest(run_id).run.resolved_config["vast_unverified"] is True
+    assert "unverified" in capsys.readouterr().err
+    monkeypatch.setenv("RUNPOD_API_KEY", RUNPOD_KEY)
+    with pytest.raises(LabError, match="--vast-unverified applies only when vast"):
+        _fleet_sweep(lab, providers="runpod", vast_unverified=True)
+    with pytest.raises(LabError, match="--vast-unverified only applies"):
+        lab.sweep("true", {"n": ["1"]}, vast_unverified=True)
+
+    result = CliRunner().invoke(app, [*_CLI, "--yes", "--vast-unverified"])
+    assert result.exit_code == 0, result.output
+    payload = json.loads(result.stdout[result.stdout.index("{"):])
+    assert _spec_of(repo, payload["sweep_id"]).vast_unverified is True
+    assert _sweep_schema()["properties"]["vast_unverified"]["default"] is False

@@ -8,6 +8,27 @@ with a **BREAKING** entry and an upgrade note.
 
 ### Added
 
+- **Vast unverified hosts: `lab sweep --embarrassingly-parallel --vast-unverified`** (CLI and MCP
+  `vast_unverified`; off by default). Every Vast query names `verified=any`: +62 % single-GPU
+  offers on our models (measured 2026-12-21). The rent log marks each `UNVERIFIED host` so
+  their boot and dead-launch rates can be measured. Guide: `docs/guides/fleet.md`.
+- **Fleet host memo (`lab.fleet.hostmemo`):** a host that took >= 500 s to boot (or never
+  did) is remembered for 24 h, and an offer answered `410 Gone` for 30 min, in a user-global
+  memo (`~/.lab/fleet/host_memo.json`; `LAB_FLEET_HOST_MEMO_FILE`, `LAB_FLEET_HOST_MEMO=0`);
+  every run ranks such offers after every unmarked one. Advisory: it orders and never
+  removes. Nothing marked = decisions byte-identical. `DeadHostMemo` gained a TTL per key kind.
+
+- **Vast interruptible (bid) fleet rentals: `lab sweep --embarrassingly-parallel
+  --vast-interruptible`** (CLI and MCP `vast_interruptible`; off by default). Bids `min_bid x
+  1.10` where bid + storage is at most 0.85 x the on-demand price; an outbid machine (listed
+  stopped) is destroyed with no strike and its task handed out again, not counted as an
+  attempt. Vast offers now carry `inet_down`/`inet_up`/`disk_bw`, logged with every rent. New
+  read-only `scripts/vast_supply_filters.py` (what each search filter costs in supply) and
+  `scripts/vast_boot_join.py` (past boot times against host speeds). The spec and state carry
+  new fields that only the run's own loop reads; the fleet watcher reads `spec.json`'s timestamp
+  and the loop heartbeat, not their bodies, so it needs no upgrade for this. Guide:
+  `docs/guides/fleet.md`.
+
 - **Live fleet tasks: `lab sweep --referee FILE.py:FUNC [--live-poll-s N]`** (CLI and MCP).
   Running tasks send messages up (`LAB_LIVE_OUT`, an outbox per attempt in R2) to a pure referee
   function in the laptop's fleet loop, which publishes a shared `public` value back down
@@ -73,6 +94,15 @@ with a **BREAKING** entry and an upgrade note.
   Live: 8 x RTX 5080 at Salad batch rented in the first tick (`20261221-190516-18c2fe`). The
   worker is uploaded from the laptop at submit, so loop and worker match; an older loop cannot
   read the new status field (do not downgrade the lab under a running fleet run).
+- **A stopped Vast rental no longer blinds reconcile and SkyPilot teardown checks.**
+  `list_vast_instances` used the SDK's `show_instances`, which computes `time.time() -
+  start_date` per row and raises on any stopped rental (an outbid interruptible one has a null
+  `start_date`): `lab reconcile`'s Vast pass went blind and every `confirm_no_rental` read
+  false. It now pages the v1 listing (`lab.fleet.vast.all_instance_rows`, shared with the fleet
+  loop). An interruptible machine is preempted only on `cur_state == "stopped"`; a container
+  that exited on a running contract is a crash and takes the normal path. A taken bid keeps
+  the machine's on-demand offer as the fallback. The two Vast scripts use the loop's
+  one-attempt client and never print an error's text (it can carry the `api_key` URL).
 - **A fixed fleet larger than `--max-machines` now reaches `--machines`.** Fixed mode capped its
   live machines at `--max-machines` (default 20, an optimise-mode ceiling the confirm prompt
   never mentioned), so live run `20261221-172815-265d20` (`--machines 30` over Vast, RunPod and

@@ -510,6 +510,9 @@ class Observation:
     billed_dph: Mapping[str, float] = field(default_factory=dict)
     instance_keys: Mapping[Id, str] | None = None
     unread_providers: frozenset[str] = frozenset()
+    #: Machine keys whose listed instance the provider shows stopped (``Instance.halted``),
+    #: with why. Only an interruptible machine is ended for it: preempted.
+    halted: Mapping[str, str] = field(default_factory=dict)
 
 
 # -- small pure helpers --------------------------------------------------------------------------
@@ -644,20 +647,39 @@ def _in_flight(a: Attempt) -> bool:
     return a.outcome == "running" and a.ended_at is None
 
 
+#: Attempt outcomes that never count towards ``max_attempts``: another attempt verified first,
+#: or the provider took the machine away (an interruptible rental outbid).
+_NOT_COUNTED = frozenset({"superseded", "preempted"})
+
+
 def _settle(task: TaskRecord, max_attempts: int) -> None:
     """A task with an ``ok`` attempt is verified, one with an attempt running is assigned; else
     it has failed once ``max_attempts`` attempts have ended. A superseded attempt is no failure
     and a backup that did not verify was an extra one: neither counts towards the limit, so a
-    backup never pushes a task into ``failed``."""
+    backup never pushes a task into ``failed``; nor does a preempted one (its interruptible
+    machine was stopped by the provider: no fault of the task's)."""
     outcomes = [a.outcome for a in task.attempts]
     if "ok" in outcomes:
         task.state = TaskState.verified
     elif "running" in outcomes:
         task.state = TaskState.assigned
-    elif sum(a.outcome != "superseded" and not a.backup for a in task.attempts) >= max_attempts:
+    elif sum(a.outcome not in _NOT_COUNTED and not a.backup
+             for a in task.attempts) >= max_attempts:
         task.state = TaskState.failed
     else:
         task.state = TaskState.pending
+
+
+def _attempt_limit(max_attempts: int, rec: TaskRecord | None) -> str:
+    """The "of at most N" an assign reason names: ``max_attempts`` plus the attempts that do
+    not count (:func:`_settle`), each kind named. Unchanged text when there are none."""
+    backups = sum(a.backup for a in rec.attempts) if rec is not None else 0
+    preempted = sum(a.outcome == "preempted" for a in rec.attempts) if rec is not None else 0
+    if not preempted:
+        return (f"{max_attempts + backups} (its backup not counted)" if backups
+                else f"{max_attempts}")
+    what = f"{preempted} preempted" + (" and its backup" if backups else "")
+    return f"{max_attempts + backups + preempted} ({what}, not counted)"
 
 
 def _failed_on(st: FleetState) -> dict[str, set[str]]:
@@ -717,6 +739,23 @@ def gpu_mismatch(m: MachineRecord) -> bool:
     (:func:`lab.fleet.gpus.from_nvidia_smi`), is not ``m.gpu_name``. ``False`` until a status
     names one."""
     return m.gpu_reported is not None and from_nvidia_smi(m.gpu_reported) != m.gpu_name
+
+
+def _preempt(st: FleetState, m: MachineRecord, now: datetime, why: str) -> None:
+    """``m``, an interruptible rental, was stopped by its provider (outbid): it is on its way
+    out (``releasing``: the next decision destroys it by id, with no strike -- the host did
+    nothing wrong) and its attempts in flight are ``preempted``, so their tasks go back to the
+    queue without counting towards ``max_attempts``. Its money runs on at its billed price
+    until it is seen gone: a stopped instance still bills its storage."""
+    m.preempted_at = now
+    if m.phase is not MachinePhase.releasing:
+        m.phase = MachinePhase.releasing
+        m.end_reason = (f"preempted: its interruptible rental was stopped by the provider "
+                        f"({why}); destroyed so it stops billing storage")
+    for _, a in _attempts_on(st, m.key):
+        if _in_flight(a):
+            a.outcome = "preempted"
+            a.ended_at = now
 
 
 def _revive(m: MachineRecord, reason: str) -> None:
@@ -869,6 +908,10 @@ def apply_observation(
             m.unlisted_reads = 0
             if m.overran_at is None and _secs(now, m.deadline_at) > LISTING_LAG_S:
                 m.overran_at = now  # alive past its deadline: its watchdog did not end it
+            halted = obs.halted.get(key)
+            if m.interruptible and halted is not None and settled and m.preempted_at is None:
+                _preempt(st, m, now, halted)
+                continue
         elif listed is False and settled:
             m.unlisted_reads += 1
             if m.unlisted_reads >= UNLISTED_READS_TO_END or m.destroy_outcome == "confirmed":
@@ -961,7 +1004,8 @@ def _eligible_offers(
     an offer a provider refused to create in this run (``FleetState.refused_offer_ids``, Task
     14: a refusal records no machine, and the next search lists the offer again; a rate limit
     is not one). In optimise mode, never one over the per-model price guard
-    (:func:`_eligible_split`)."""
+    (:func:`_eligible_split`). An offer the cross-run host memo marks (``Offer.rank_last``)
+    comes after every unmarked one; it is never left out for it."""
     return _eligible_split(spec, state, offers)[0]
 
 
@@ -1004,7 +1048,10 @@ def _eligible_split(
         and o.offer_id not in used_offers
         and not _host_taken(used_hosts, o)
     ]
-    out.sort(key=lambda o: (o.dph_total, id_sort_key(o.offer_id)))
+    # an offer the cross-run host memo marks (``Offer.rank_last``: its host booted slowly, or
+    # it was gone, in a recent run; lab.fleet.hostmemo) after every other: ordered, never
+    # dropped. With none marked, the order is exactly price then id, as before.
+    out.sort(key=lambda o: (o.rank_last is not None, o.dph_total, id_sort_key(o.offer_id)))
     if spec.mode is not FleetMode.optimize:
         return out, []
     refs = _model_price_refs(state, out)
@@ -1085,6 +1132,7 @@ def choose_rentals(
                 f"fixed fleet of {model}: cheapest eligible offer {o.offer_id} (host "
                 f"{o.machine_id}) at ${o.dph_total:.3f}/h; slice ${slice_usd:.4f} = {run_s:.0f}s "
                 f"run + {term.tail_s}s billing tail, ${uncommitted:.4f} was uncommitted"
+                + (f"; ranked last: {o.rank_last}" if o.rank_last is not None else "")
             ),
         ))
         uncommitted -= slice_usd
@@ -2105,11 +2153,8 @@ def _hand_out(
 
     def plain(m: MachineRecord, tid: str, note: str = "") -> None:
         n = _next_attempt(state, tid)
-        rec = state.tasks.get(tid)
-        # a backup that did not verify is not counted towards the limit (_settle)
-        extra = sum(a.backup for a in rec.attempts) if rec is not None else 0
-        limit = f"{spec.max_attempts + extra} (its backup not counted)" if extra else (
-            f"{spec.max_attempts}")
+        # a backup that did not verify, or a preempted attempt, is not counted (_settle)
+        limit = _attempt_limit(spec.max_attempts, state.tasks.get(tid))
         assigns.append(Assign(
             m.key, tid, n, reason=f"{m.key} is idle: {tid} attempt {n} of at most {limit}" + note,
         ))
@@ -2758,7 +2803,8 @@ def decide(
             n = max((a.n for a in rec.attempts), default=0) + 1 if rec is not None else 1
             assigns.append(Assign(
                 m.key, tid, n,
-                reason=f"{m.key} is idle: {tid} attempt {n} of at most {spec.max_attempts}",
+                reason=(f"{m.key} is idle: {tid} attempt {n} of at most "
+                        f"{_attempt_limit(spec.max_attempts, rec)}"),
             ))
         held = []
 
@@ -2882,6 +2928,7 @@ def apply_action(
             key=key, provider=o.provider, instance_id=instance_id, offer_id=o.offer_id,
             host_id=o.machine_id,
             gpu_name=o.gpu_name, offer_dph=o.dph_total, rented_at=now,
+            interruptible=o.bid_dph is not None,
             slice_usd=action.slice_usd, explore_usd=action.slice_usd if action.explore else 0.0,
             deadline_at=_deadline(now, action.slice_usd, unseen_dph(o.dph_total), term.tail_s),
             billing_tail_s=term.tail_s if own else None,

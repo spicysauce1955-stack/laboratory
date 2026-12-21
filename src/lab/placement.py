@@ -33,6 +33,7 @@ import os
 import re
 import sys
 import time
+from collections.abc import Mapping
 from contextlib import redirect_stdout
 from dataclasses import dataclass
 from functools import wraps
@@ -439,11 +440,16 @@ class DeadHostMemo:
 
     FILENAME = "dead_host_memo.json"
 
-    def __init__(self, path: Path, *, ttl_s: float | None = None, strikes: int | None = None):
+    def __init__(self, path: Path, *, ttl_s: float | None = None, strikes: int | None = None,
+                 kind_ttl_s: Mapping[str, float] | None = None):
         self.path = Path(path)
         if ttl_s is None:
             ttl_s = _env_float("LAB_DEAD_HOST_TTL_S", DEFAULT_DEAD_HOST_TTL_S)
         self.ttl_s = ttl_s
+        # A key kind's own TTL (``<cloud>|<kind>:...``), else ``ttl_s``. The fleet's host memo
+        # (lab.fleet.hostmemo) keeps slow-boot hosts 24 h and gone offers 30 min in one file;
+        # every prune (a record's included) honours each key's own TTL.
+        self.kind_ttl_s: dict[str, float] = dict(kind_ttl_s or {})
         if strikes is None:
             strikes = int(_env_float("LAB_DEAD_HOST_STRIKES", DEFAULT_DEAD_HOST_STRIKES))
         # A threshold below 1 would make every host dead on sight, including hosts that have
@@ -478,10 +484,16 @@ class DeadHostMemo:
                 out[str(k)] = stamps
         return out
 
+    def _ttl_for(self, key: str) -> float:
+        _cloud, _sep, rest = key.partition("|")
+        kind, colon, _ = rest.partition(":")
+        return self.kind_ttl_s.get(kind, self.ttl_s) if colon else self.ttl_s
+
     def _live(self, entries: dict[str, list[float]], *, now_s: float) -> dict[str, list[float]]:
         out: dict[str, list[float]] = {}
         for k, stamps in entries.items():
-            fresh = [t for t in stamps if now_s - t < self.ttl_s]
+            ttl = self._ttl_for(k)
+            fresh = [t for t in stamps if now_s - t < ttl]
             if fresh:
                 out[k] = fresh[-MAX_STRIKES_KEPT:]
         return out
@@ -505,6 +517,13 @@ class DeadHostMemo:
             for k, stamps in self._live(self._load(), now_s=now_s).items()
             if k.startswith(prefix) and len(stamps) >= self.strike_limit
         }
+
+    def live_keys(self, kind: str, *, now_s: float | None = None) -> set[str]:
+        """Every key of ``kind`` (any cloud) with at least one stamp inside its TTL: a mark, not
+        a strike count (the fleet's host memo ranks on one)."""
+        now_s = time.time() if now_s is None else now_s
+        return {k for k in self._live(self._load(), now_s=now_s)
+                if k.partition("|")[2].startswith(f"{kind}:")}
 
     def has_any(self, cloud: str, *, kind: str | None = None, now_s: float | None = None) -> bool:
         """Is there anything to avoid on this cloud at all?
