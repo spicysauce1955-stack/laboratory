@@ -12,6 +12,7 @@ TINY = ["work=256", "chains=4", "difficulty=8", "groups=4", "group_size=8", "bac
 
 
 def run_main(tmp_path, monkeypatch, argv=TINY, seed=0, live_in=None):
+    tmp_path.mkdir(parents=True, exist_ok=True)
     monkeypatch.setenv("LAB_RUN_DIR", str(tmp_path / "run"))
     monkeypatch.setenv("LAB_SEED", str(seed))
     monkeypatch.setenv("LAB_LIVE_OUT", str(tmp_path / "out.jsonl"))
@@ -148,3 +149,148 @@ def test_read_live_rejects_degenerate_v(tmp_path):
         assert (powchain.read_live(str(f), p) == (1, v)) is ok
     f.write_text(json.dumps({"public": {"swaps": 1, "v": "1"}}))
     assert powchain.read_live(str(f)) == (1, 1)  # no modulus given: no range check
+
+
+# ---- rotate mode -------------------------------------------------------------------------------
+
+ROT = ["work=256", "chains=4", "difficulty=4", "groups=4", "group_size=8", "backend=cpu",
+       "v_mode=rotate", "rotate_s=10", "v_count=4"]
+START, TICK, EVERY = 1000.0, 4.0, 8  # fake clock: t0, seconds per call; CPU re-check every 8 steps
+
+
+class FakeClock:
+    """The task's wall clock: START at the first call (the start), then +TICK per call."""
+
+    def __init__(self):
+        self.calls = 0
+
+    def __call__(self):
+        t = START + TICK * self.calls
+        self.calls += 1
+        return t
+
+
+def rotate_expectation(steps=64):
+    """(epoch at start, [(epoch, first_step)] switches) the fake clock must produce."""
+    e0 = int(START // 10)
+    sw, cur = [(e0, 0)], e0
+    for n in range(1, steps // EVERY):  # re-check n happens at step n*EVERY and is clock call n
+        e = int((START + TICK * n) // 10)
+        if e > cur:
+            sw.append((e, n * EVERY))
+            cur = e
+    return sw
+
+
+def run_rotate(tmp_path, monkeypatch, argv=ROT, live_in=None, seed=0):
+    monkeypatch.setattr(powchain, "wall_clock", FakeClock())
+    monkeypatch.setattr(powchain, "CPU_CHECK_STEPS", EVERY)
+    return run_main(tmp_path, monkeypatch, argv, seed=seed, live_in=live_in)
+
+
+def test_rotate_cpu_run_switches_on_the_epoch(tmp_path, monkeypatch):
+    res = run_rotate(tmp_path, monkeypatch)
+    r = derive.run(0, 0, 4, "8", 4)
+    vs = derive.v_list(0, r.p, 4)
+    want = rotate_expectation()
+    assert len(want) >= 3  # the fake clock crosses several boundaries
+    sw = res["switches"]
+    assert [(s["epoch"], s["first_step"]) for s in sw] == want
+    assert all(set(s) == {"epoch", "v", "first_step", "at"} for s in sw)
+    assert all(int(s["v"], 16) == vs[s["epoch"] % 4] for s in sw)
+    assert res["started_live"] is False
+    assert (res["v_mode"], res["rotate_s"], res["v_count"]) == ("rotate", 10, 4)
+
+    def in_force(step):
+        return [e for e, first in want if first <= step][-1]
+
+    expect = set()
+    for b in range(1, 257):
+        e = in_force((b - 1) % 64)
+        h = derive.digest(pow(vs[e % 4], b, r.p))
+        expect |= {(e, b, i, j) for i, j in r.index.get(derive.low(h, 4), [])}
+    assert expect and {m["epoch"] for m in res["matches"]} == {e for e, *_ in expect} - {None}
+    got = {(m["epoch"], m["b"], m["group"], m["key"]) for m in res["matches"]}
+    assert got == expect
+    for m in res["matches"]:
+        assert set(m) == {"type", "epoch", "b", "group", "key", "digest", "found_at"}
+        assert m["digest"] == f"{derive.digest(pow(vs[m['epoch'] % 4], m['b'], r.p)):040x}"
+    lines = [json.loads(x) for x in (tmp_path / "out.jsonl").read_text().splitlines()]
+    assert lines == res["matches"]
+    for s in res["samples"]:  # the chains carried on at their own exponents under the new v
+        e = in_force(s["index"] % 64)
+        assert set(s) == {"index", "b", "epoch", "digest"} and s["epoch"] == e
+        assert s["digest"] == f"{derive.digest(pow(vs[e % 4], s['b'], r.p)):040x}"
+
+
+def test_rotate_clock_going_back_never_switches_back(tmp_path, monkeypatch):
+    times = iter([2000.0, 2004.0, 1000.0, 1000.0, 1000.0, 1000.0, 1000.0, 1000.0])
+    monkeypatch.setattr(powchain, "wall_clock", lambda: next(times))
+    monkeypatch.setattr(powchain, "CPU_CHECK_STEPS", EVERY)
+    res = run_main(tmp_path, monkeypatch, ROT)
+    assert [s["epoch"] for s in res["switches"]] == [200]
+
+
+def test_rotate_skips_hits_on_solved_groups_but_counts_every_key(tmp_path, monkeypatch):
+    base = run_rotate(tmp_path / "a", monkeypatch)
+    assert {m["group"] for m in base["matches"]} >= {1, 2}
+    live = tmp_path / "live.json"
+    live.write_text(json.dumps({"version": 3, "public": {
+        "mode": "rotate", "solved": 2, "solved_hex": "3"}}))  # groups 1 and 2 solved
+    res = run_rotate(tmp_path / "b", monkeypatch, live_in=live)
+    assert {m["group"] for m in res["matches"]} == {m["group"] for m in base["matches"]} - {1, 2}
+    assert res["digest_xor"] == base["digest_xor"] and res["samples"] == base["samples"]
+    lines = (tmp_path / "b" / "out.jsonl").read_text().splitlines()
+    assert [json.loads(x) for x in lines] == res["matches"]
+    for n, junk in enumerate(("{not json", json.dumps({"public": {"mode": "chain"}}),
+                 json.dumps({"public": {"mode": "rotate", "solved_hex": "zz"}}),
+                 json.dumps({"public": {"mode": "rotate", "solved_hex": 3}}))):
+        live.write_text(junk)  # unreadable or foreign: report everything
+        again = run_rotate(tmp_path / f"c{n}", monkeypatch, live_in=live)
+        assert [m["group"] for m in again["matches"]] == [m["group"] for m in base["matches"]]
+
+
+def test_read_solved(tmp_path):
+    f = tmp_path / "x"
+    assert powchain.read_solved(None) == 0 and powchain.read_solved(str(f)) == 0
+    f.write_text(json.dumps({"public": {"mode": "rotate", "solved": 3, "solved_hex": "A5"}}))
+    assert powchain.read_solved(str(f)) == 0xA5
+    f.write_text(json.dumps({"public": {"mode": "rotate", "solved_hex": "f" * 30000}}))
+    assert powchain.read_solved(str(f)) == 0  # absurdly long: ignored
+
+
+def test_chain_mode_result_is_unchanged_by_the_rotate_option(tmp_path, monkeypatch):
+    plain = run_main(tmp_path / "a", monkeypatch)
+    explicit = run_main(tmp_path / "b", monkeypatch, [*TINY, "v_mode=chain"])
+    other = run_main(tmp_path / "c", monkeypatch, [*TINY, "v_mode=chain", "rotate_s=7"])
+    assert set(plain) == {
+        "seed", "work", "chains", "difficulty", "groups", "group_size", "prime_seed", "key_seed",
+        "tries", "digest_xor", "samples", "matches", "switches", "started_live", "backend"}
+
+    def stable(res):  # wall-clock stamps differ between runs
+        res = json.loads(json.dumps(res))
+        for m in res["matches"]:
+            m.pop("found_at")
+        for s in res["switches"]:
+            s.pop("at")
+        return res
+
+    assert stable(plain) == stable(explicit) == stable(other)
+    assert all(set(m) == {"type", "swaps", "b", "group", "key", "digest", "found_at"}
+               for m in plain["matches"])
+    assert all(set(s) == {"swaps", "v", "first_step", "at"} for s in plain["switches"])
+    assert all(set(s) == {"index", "b", "swaps", "digest"} for s in plain["samples"])
+
+
+@pytest.mark.parametrize("bad", [
+    ["v_mode=spin"], ["v_mode="], ["v_mode=rotate", "rotate_s=0"], ["v_mode=rotate", "rotate_s=x"],
+    ["rotate_s=-3"], ["v_mode=rotate", "v_count=0"], ["v_count=4097"], ["v_count=1.5"],
+    ["rotate_s=2147483649"],
+])
+def test_bad_rotate_config_exits_1_before_work(tmp_path, bad):
+    env = {"LAB_RUN_DIR": str(tmp_path / "run"), "LAB_SEED": "0", "PATH": "/usr/bin:/bin"}
+    cp = subprocess.run([sys.executable, str(HERE / "powchain.py"), *TINY, *bad], env=env,
+                        capture_output=True, text=True, cwd=HERE, timeout=60)
+    assert cp.returncode == 1, cp.stderr
+    assert any(w in cp.stderr for w in ("v_mode", "rotate_s", "v_count")), cp.stderr
+    assert not (tmp_path / "run" / "result.json").exists()

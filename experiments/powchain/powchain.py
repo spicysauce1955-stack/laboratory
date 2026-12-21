@@ -1,4 +1,5 @@
 """powchain: a multiply-hash-XOR proof-of-work chain over a 2048-bit prime (a live-task workload).
+Two modes of the shared value v (``v_mode``, default ``chain``).
 
 One try is ``y = v^b mod p``, ``h = SHA-1(y as 256 bytes)``; it matches key ``K^i_j`` when h and
 the key agree in their last ``difficulty`` bits (every key of every group is checked on every
@@ -8,6 +9,15 @@ by one multiplication (``y <- y * v mod p``). The shared value v comes from ``LA
 (``public = {"swaps": e, "v": hex}``), else v_0; it is re-read between units of work and on a
 higher ``swaps`` every chain restarts from ``pow(v, b, p)`` at its current exponent. Each match is
 appended to ``LAB_LIVE_OUT`` as a ``hit`` line and the scan carries on.
+
+``v_mode=rotate``: v comes from a fixed list v_0..v_(L-1) (``v_count`` = L, default 16; derive.py)
+that every machine steps through on its own clock: the epoch ``e = floor(unix_time / rotate_s)``
+(``rotate_s``, default 30) puts v_(e mod L) in force. The epoch is read where ``LAB_LIVE_IN`` is
+re-read (the CPU path every ``CPU_CHECK_STEPS`` steps, the GPU path once per launch) and a higher
+epoch is a switch exactly as above (switch record ``{"epoch", "v", "first_step", "at"}``, every
+chain restarts from ``pow(v, b, p)``). Hits carry ``epoch`` instead of ``swaps``. ``LAB_LIVE_IN``
+is read only for ``public.solved_hex`` (bit i-1 set = group i solved): a hit on a solved group is
+not written, every key is still checked. The clock is injectable (``clock=``; ``wall_clock``).
 
 Parameters (``key=value`` argv): work, chains, difficulty, groups, group_size (M or lo-hi),
 prime_seed, key_seed, backend=auto|cpu|gpu (auto = gpu when usable, else cpu), launch_s (target
@@ -24,6 +34,7 @@ import json
 import os
 import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -32,6 +43,8 @@ import derive
 DEFAULTS: dict[str, str] = {
     "work": str(1 << 34), "chains": "4096", "difficulty": "52", "groups": "1024",
     "group_size": "4096", "prime_seed": "0", "key_seed": "0", "backend": "auto", "launch_s": "0.5",
+    "v_mode": "chain", "rotate_s": str(derive.DEFAULT_ROTATE_S),
+    "v_count": str(derive.DEFAULT_V_COUNT),
 }
 BACKENDS = ("auto", "cpu", "gpu")
 SAMPLE_K = 64
@@ -88,6 +101,14 @@ def validate(cfg: dict[str, str], seed_raw: str) -> dict[str, Any]:
         launch_s = float(cfg["launch_s"])
     except ValueError:
         raise SystemExit(f"launch_s must be a number, got {cfg['launch_s']!r}") from None
+    v_mode = cfg["v_mode"].strip()
+    if v_mode not in derive.V_MODES:
+        raise SystemExit(f"v_mode must be one of {derive.V_MODES}, got {cfg['v_mode']!r}")
+    rotate_s, v_count = _as_int("rotate_s", cfg["rotate_s"]), _as_int("v_count", cfg["v_count"])
+    if not 1 <= rotate_s <= derive.MAX_ROTATE_S:
+        raise SystemExit(f"rotate_s must be in 1..{derive.MAX_ROTATE_S} seconds, got {rotate_s}")
+    if not 1 <= v_count <= derive.MAX_V_COUNT:
+        raise SystemExit(f"v_count must be in 1..{derive.MAX_V_COUNT}, got {v_count}")
     backend = cfg["backend"]
     if backend not in BACKENDS:
         raise SystemExit(f"backend must be one of {BACKENDS}, got {backend!r}")
@@ -115,7 +136,8 @@ def validate(cfg: dict[str, str], seed_raw: str) -> dict[str, Any]:
         raise SystemExit(f"launch_s must be in (0, 60], got {launch_s}")
     return {"work": work, "chains": chains, "difficulty": diff, "groups": groups,
             "group_size": cfg["group_size"].strip(), "prime_seed": pseed, "key_seed": kseed,
-            "seed": seed, "backend": backend, "launch_s": launch_s}
+            "seed": seed, "backend": backend, "launch_s": launch_s,
+            "v_mode": v_mode, "rotate_s": rotate_s, "v_count": v_count}
 
 
 def gpu_usable() -> bool:
@@ -154,13 +176,37 @@ def read_live(path: str | None, p: int | None = None) -> tuple[int, int] | None:
     return swaps, v
 
 
-def switch_record(swaps: int, v: int, first_step: int) -> dict[str, Any]:
-    return {"swaps": swaps, "v": f"{v:x}", "first_step": first_step, "at": time.time()}
+MAX_SOLVED_HEX = 1 << 14  # chars: 2^16 groups at most (verify.MAX_GROUPS); longer is garbage
 
 
-def hit_record(swaps: int, b: int, i: int, j: int, h: int) -> dict[str, Any]:
+def read_solved(path: str | None) -> int:
+    """The solved-groups mask of a rotate run from ``LAB_LIVE_IN`` (bit i-1 set = group i is
+    solved), 0 (report everything) when the file is absent, unreadable or not a rotate public."""
+    if not path:
+        return 0
+    try:
+        pub = json.loads(Path(path).read_text())["public"]
+        raw = pub["solved_hex"]
+        if pub.get("mode") != "rotate" or not isinstance(raw, str) or len(raw) > MAX_SOLVED_HEX:
+            return 0
+        return int(raw, 16)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return 0
+
+
+def wall_clock() -> float:
+    """Unix time: the rotate epoch's clock (tests replace it, or pass ``clock=`` to a scan)."""
+    return time.time()
+
+
+def switch_record(swaps: int, v: int, first_step: int, field: str = "swaps") -> dict[str, Any]:
+    """A switch-log entry; ``field`` is ``swaps`` (chain mode) or ``epoch`` (rotate mode)."""
+    return {field: swaps, "v": f"{v:x}", "first_step": first_step, "at": time.time()}
+
+
+def hit_record(swaps: int, b: int, i: int, j: int, h: int, field: str = "swaps") -> dict[str, Any]:
     """One hit line (the LAB_LIVE_OUT line and the result.json entry): both backends use this."""
-    return {"type": "hit", "swaps": swaps, "b": b, "group": i, "key": j, "digest": f"{h:040x}",
+    return {"type": "hit", field: swaps, "b": b, "group": i, "key": j, "digest": f"{h:040x}",
             "found_at": time.time()}
 
 
@@ -171,6 +217,17 @@ def start_state(
     live = read_live(live_in, r.p)
     swaps, v = live if live is not None else (0, r.v0)
     return swaps, v, live is not None, [switch_record(swaps, v, 0)]
+
+
+def rotate_start(
+    c: dict[str, Any], r: derive.Run, clock: Callable[[], float]
+) -> tuple[int, int, list[int], list[dict[str, Any]]]:
+    """(epoch, v, the v list, switch log) at step 0 of a rotate task: v_(e mod L) for the epoch
+    the clock says now."""
+    vs = derive.v_list(c["key_seed"], r.p, c["v_count"])
+    e = derive.epoch_of(clock(), c["rotate_s"])
+    v = vs[e % len(vs)]
+    return e, v, vs, [switch_record(e, v, 0, "epoch")]
 
 
 class Metrics:
@@ -185,13 +242,22 @@ class Metrics:
 
 def scan_cpu(
     c: dict[str, Any], r: derive.Run, live_in: str | None, live_out: str | None,
-    metrics: Metrics,
+    metrics: Metrics, clock: Callable[[], float] | None = None,
 ) -> dict[str, Any]:
-    """The task in pure Python. Returns digest_xor, matches, switches, started_live."""
+    """The task in pure Python. Returns digest_xor, matches, switches, started_live. In rotate
+    mode ``clock`` (default ``wall_clock``) gives the unix time the epoch comes from."""
     p, work, chains, seed, d = r.p, c["work"], c["chains"], c["seed"], c["difficulty"]
     steps = work // chains
     starts = [derive.chain_start(seed, work, chains, k) for k in range(chains)]
-    swaps, v, started_live, switches = start_state(live_in, r)
+    rotate = c.get("v_mode") == "rotate"
+    field = "epoch" if rotate else "swaps"
+    solved = 0
+    if rotate:
+        clock = clock or wall_clock
+        swaps, v, vs, switches = rotate_start(c, r, clock)
+        started_live, solved = False, read_solved(live_in)
+    else:
+        swaps, v, started_live, switches = start_state(live_in, r)
     ys = [pow(v, b, p) for b in starts]  # y at t = 0 under v
     acc, matches = 0, []
     out = open(live_out, "a") if live_out else None  # noqa: SIM115 - closed in finally
@@ -205,10 +271,16 @@ def scan_cpu(
                     last_report = now
                     metrics.step += 1
                     metrics.log("tries", t * chains)
-                news = read_live(live_in, p)
+                if rotate:
+                    solved = read_solved(live_in)
+                    assert clock is not None
+                    e = derive.epoch_of(clock(), c["rotate_s"])
+                    news = (e, vs[e % len(vs)]) if e > swaps else None
+                else:
+                    news = read_live(live_in, p)
                 if news is not None and news[0] > swaps:
                     swaps, v = news
-                    switches.append(switch_record(swaps, v, t))
+                    switches.append(switch_record(swaps, v, t, field))
                     ys = [pow(v, starts[k] + t, p) for k in range(chains)]
             for k in range(chains):
                 y = ys[k]
@@ -217,7 +289,9 @@ def scan_cpu(
                 hit = r.index.get(derive.low(h, d))
                 if hit:
                     for i, j in hit:
-                        m = hit_record(swaps, starts[k] + t, i, j, h)
+                        if solved >> (i - 1) & 1:
+                            continue  # rotate: the referee has this group; every key counted
+                        m = hit_record(swaps, starts[k] + t, i, j, h, field)
                         matches.append(m)
                         if out:
                             out.write(json.dumps(m) + "\n")
@@ -280,11 +354,12 @@ def write_result(
     # Index x is chain x // steps at step x % steps, i.e. exponent 1 + seed*work + x.
     steps = work // chains
     samples = []
+    field = "epoch" if c.get("v_mode") == "rotate" else "swaps"
     for x in sample_indices(seed, scan["digest_xor"], work):
         e = switch_at(scan["switches"], x % steps)
         b = 1 + seed * work + x
         y = pow(int(e["v"], 16), b, r.p)
-        samples.append({"index": x, "b": b, "swaps": e["swaps"],
+        samples.append({"index": x, "b": b, field: e[field],
                         "digest": f"{derive.digest(y):040x}"})
     res = {
         "seed": seed, "work": work, "chains": chains, "difficulty": c["difficulty"],
@@ -293,6 +368,8 @@ def write_result(
         "samples": samples, "matches": scan["matches"], "switches": scan["switches"],
         "started_live": scan["started_live"], "backend": resolved,
     }
+    if field == "epoch":  # chain-mode results carry none of these (byte-identical to before)
+        res.update(v_mode="rotate", rotate_s=c["rotate_s"], v_count=c["v_count"])
     (run_dir / "result.json").write_text(json.dumps(res))
     return 0
 
