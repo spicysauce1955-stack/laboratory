@@ -95,13 +95,46 @@ boxes in 1-6.5 min instead of about 1.5. That image has no curl or wget: the wor
 DELETE (curl or wget only) cannot run: a box whose worker cannot end it is then ended only by the
 fleet watcher (and, on RunPod, by the pod's lease).
 
-### SaladCloud (provisional: not live-verified)
+### SaladCloud (one small live run verified; parts still provisional)
 
-**Salad has not been verified against the real service.** The live spike was deferred because
-the account had no credit. The design follows Salad's documentation, and two traits are
-provisional until a live run measures them: the restart policy (`never`, which the docs do not
-clearly say stops a finished replica) and the billing tail (900 s + 960 s). Treat Salad as
-experimental, and expect to correct this section after the first live run.
+**One live run has been verified** (2026-12-21, run `20261221-162131-84dc16`): one RTX 4080 at
+`low` priority, image `nvidia/cuda:12.8.1-base-ubuntu24.04`, a live powchain run (D=40, 64
+groups) that reached its goal in 759 s. What it measured:
+
+| Step | Measured |
+|---|---|
+| create accepted -> the instance `running` (Salad's listing) | 15 s (16:21:49.8 -> 16:22:05.2 UTC) |
+| `running` -> the worker's status in R2 | at most 26 s (heartbeat 16:22:30.9; the loop saw it on its next tick, 16:22:42.5) |
+| first assignment -> first solution found (bundle, uv, `uv sync` of CuPy, NVRTC compile included) | 12.5 s |
+| live round trip, median (max) | up 1.54 s (5.57 s, n=917), down 2.95 s (3.49 s, n=62) |
+| container restarts | none (one instance, version 1, for the whole run) |
+| goal reached -> destroy | stop + delete confirmed in the loop's first round; the group was gone from Salad's listing by 16:34:25, under 6 s after the goal (16:34:19.8) |
+| spend (the loop's accounting) | $0.120: $0.036 of machine time at $0.163/h plus $0.084 of the provisional billing tail |
+
+**Still provisional** (not seen live): the restart policy (`never`; the run above ended by a
+delete while its worker ran, so a container that exits on its own was never observed -- the
+worker's exit 3 and the boot script's exit 1 after it were run only locally, in docker), the
+billing tail (900 s + 960 s; Salad has no spend API, so when billing actually stops after the
+delete is not measured, and it is 70 % of the run's spend above), the `batch` priority (no RTX
+4080 was available at `batch` when tried that day), other GPU classes, a run of more than one Salad machine,
+the $0 balance stop, and the watcher ending a Salad run's machines. Salad cannot filter hosts by
+CUDA version, so a host whose driver is older than the image needs fails at launch (the one host
+above reported a CUDA 13.3 driver, `13030`).
+
+**Images.** Salad's container command is `bash -c <script> lab-fleet-boot <pre-signed URL>`:
+the URL is an element of its own, so the script's element (853 bytes) and the URL each stay
+under Salad's 1,000 bytes per element. The script fetches the boot script with curl, then wget,
+then python3. When curl and wget fail, the image has **no python3** and `apt-get` is there, it
+installs `python3` and `ca-certificates` and fetches with python3 at once (the CUDA base images
+have none of the three; the first live Salad run, before this, retried its fetch for 16 minutes
+and never started a worker). It installs once; each apt-get runs under `timeout 300` (bare on an
+image without `timeout`), and a failed install -- not root, no network, a hung mirror or a held
+dpkg lock -- is logged as `lab-fleet: apt-get failed (not root? ...)` and tried again the next
+round. An image that has python3 never installs anything: a fetch that fails there (a 403, an
+expired URL, R2 down) is only retried, on a backoff capped at 60 s. An image with `bash` but none of the fetchers and no `apt-get` cannot boot: the command
+logs `boot fetch failed` and retries, and the loop destroys the machine as a dead launch once
+Salad's 45 min boot allowance has passed. After the fetch, everything the box prints goes to
+`/var/log/lab-worker.log` inside the container, not to Salad's container log.
 
 Salad has **no on-box self-delete and no lease**: a worker cannot end its own billing. So Salad
 is **gated on the watcher**: a run uses Salad only while a fresh (under 300 s) watcher
