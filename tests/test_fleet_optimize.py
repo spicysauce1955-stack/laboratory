@@ -1893,7 +1893,7 @@ def test_model_price_reference_leaves_out_offers_the_run_cannot_rent() -> None:
     assert not _model_skips(acts)
     # its host was this run's (the rental ended) and lists it again: it anchors nothing
     st, now = _fleet(sp, [_M("m01", "RTX 4090", 0.20, 1e8, done=1)], 1500)
-    m01 = st.machines["m01"].model_copy(update={"ended_at": _at(1400), "vast_machine_id": 501,
+    m01 = st.machines["m01"].model_copy(update={"ended_at": _at(1400), "host_id": 501,
                                                 "phase": MachinePhase.ended})
     st = st.model_copy(update={"machines": {"m01": m01}})
     relisted = _offer(3, 0.20, machine_id=501)

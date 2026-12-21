@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import sys
 from pathlib import Path
 from typing import Any
@@ -26,7 +27,7 @@ from lab.backends.local import LocalBackend
 from lab.cli import app
 from lab.core import Lab, LabError
 from lab.fleet.coord import FleetStore
-from lab.fleet.model import FleetMode, FleetSpec
+from lab.fleet.model import DIGEST_DEFAULTS, FleetMode, FleetSpec
 from lab.mcp_server import build_server
 from lab.models import JobState, ResourceRequest
 from lab.storage import R2Store
@@ -43,6 +44,8 @@ FLEET_PARAMS = {
     "uv_project": ".",
     "verifier": None,
     "yes": False,
+    "providers": "vast",
+    "salad_priority": "batch",
 }
 
 
@@ -331,3 +334,538 @@ def test_status_shows_a_fleet_runs_money_and_progress() -> None:
 
     plain = make_manifest("20261217-195341-a1b2c3", "python x.py")
     assert _status_fields(plain, state="queued", mirrored=False)["fleet"] is None
+
+
+# ------------------------------------------------------------- providers (Task 9: --providers)
+
+RUNPOD_KEY = "rpa_TESTKEY0123456789abcdefghijklmnopqrstuv"
+SALAD_KEY = "salad_TESTKEY0123456789abcdefghijklmnop"
+_PROVIDER_ENV = ("RUNPOD_API_KEY", "RUNPOD_API_KEY_FILE", "SALAD_API_KEY", "SALAD_API_KEY_FILE",
+                 "SALAD_ORG", "SALAD_PROJECT")
+
+
+@pytest.fixture
+def providers_env(fleet_env: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """``fleet_env`` with no RunPod or Salad setting, a preflight that records the providers it
+    is asked about (and blocks nothing), and a ``FleetBackend.submit`` that records its calls."""
+    for var in _PROVIDER_ENV:
+        monkeypatch.delenv(var, raising=False)
+    asked: list[list[str]] = []
+
+    def preflight(cloud: Any, res: Any, **kw: Any) -> list[Any]:
+        assert cloud == "fleet"
+        asked.append(list(kw.get("providers", ("vast",))))
+        return []
+
+    monkeypatch.setattr(doctor, "preflight", preflight)
+    submits: list[str] = []
+    real_submit = fleet_backend.FleetBackend.submit
+
+    def submit(self: Any, manifest: Any, spec: Any = None) -> str:
+        submits.append(manifest.job_id)
+        return real_submit(self, manifest, spec)
+
+    monkeypatch.setattr(fleet_backend.FleetBackend, "submit", submit)
+    return {**fleet_env, "asked": asked, "submits": submits}
+
+
+def _salad_settings(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("SALAD_API_KEY", SALAD_KEY)
+    monkeypatch.setenv("SALAD_ORG", "lab-org")
+    monkeypatch.setenv("SALAD_PROJECT", "lab-proj")
+
+
+def _fleet_sweep(lab: Lab, **kw: Any) -> str:
+    run_id, _ = lab.sweep(
+        "python x.py", {}, seeds="0-1", resources=ResourceRequest(accelerators="RTX_4090"),
+        embarrassingly_parallel=True, budget_usd=5.0, machines=1, yes=True, **kw,
+    )
+    return run_id
+
+
+def _spec_of(repo: Path, run_id: str) -> FleetSpec:
+    return FleetSpec.model_validate_json((repo / "runs" / run_id / "fleet_spec.json").read_text())
+
+
+def test_providers_default_is_vast_and_spec_unchanged(providers_env: dict[str, Any]) -> None:
+    """No --providers: Vast alone, and the run is exactly what it was before the flag existed
+    -- the spec digests as one written without the new fields, the manifest says cloud vast
+    and carries no providers, and the preflight is asked about Vast alone."""
+    repo = providers_env["repo"]
+    lab = local_lab(repo)
+    for kw in ({}, {"providers": "vast"}, {"providers": ["vast"], "salad_priority": "batch"}):
+        run_id = _fleet_sweep(lab, **kw)
+        spec = _spec_of(repo, run_id)
+        assert spec.providers == ["vast"] and spec.salad_priority == "batch"
+        assert spec.salad_org is None and spec.salad_project is None
+        old = {k: v for k, v in json.loads(spec.model_dump_json()).items()
+               if k not in DIGEST_DEFAULTS}
+        assert FleetSpec.model_validate(old).digest() == spec.digest()
+        m = lab.manifest(run_id)
+        assert m.resources.cloud == "vast"
+        cfg = m.run.resolved_config
+        assert "providers" not in cfg and "salad_priority" not in cfg
+    assert providers_env["asked"] == [["vast"]] * 3
+
+
+@pytest.mark.parametrize(
+    ("providers", "match"),
+    [
+        ("vast,aws", "unknown provider 'aws'"),
+        ("gcp", "unknown provider 'gcp'"),
+        ("", "--providers names no provider"),
+        (" , ", "--providers names no provider"),
+        ("vast,runpod,vast", "'vast' more than once"),
+        (["runpod", "runpod"], "'runpod' more than once"),
+        ([], "--providers names no provider"),
+    ],
+)
+def test_unknown_provider_refused(
+    providers_env: dict[str, Any], providers: Any, match: str
+) -> None:
+    lab = local_lab(providers_env["repo"])
+    with pytest.raises(LabError, match=match):
+        _fleet_sweep(lab, providers=providers)
+    assert _runs(providers_env["repo"]) == []
+    assert providers_env["spawned"] == [] and providers_env["submits"] == []
+    assert providers_env["asked"] == []  # refused before the preflight
+
+
+def test_unknown_provider_refused_on_the_cli(providers_env: dict[str, Any]) -> None:
+    result = CliRunner().invoke(app, [*_CLI, "--yes", "--providers", "vast,aws"])
+    assert result.exit_code == 1, result.output
+    assert "unknown provider 'aws'" in result.output
+    assert "vast, runpod, salad" in result.output  # the known ones are named
+    assert _runs(providers_env["repo"]) == []
+
+
+@pytest.mark.parametrize("providers", [[], ["vast", "vast"], ["vast", "aws"]])
+def test_fleet_spec_refuses_bad_providers(providers: list[str]) -> None:
+    """Ruling 1: on the model, so every path (CLI, MCP, scheduler, loop) gets it -- an empty
+    list would make a destroy round read "succeeded" over no provider at all."""
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError, match="providers"):
+        FleetSpec(run_id="r", project="p", command="c", tasks=[], budget_usd=1.0,
+                  mode=FleetMode.fixed, image="img", providers=providers)
+    ok = FleetSpec(run_id="r", project="p", command="c", tasks=[], budget_usd=1.0,
+                   mode=FleetMode.fixed, image="img", providers=["salad", "vast", "runpod"])
+    assert ok.providers == ["salad", "vast", "runpod"]
+
+
+def test_missing_key_refused_before_anything_rented(
+    providers_env: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review Focus 5: a provider named without its key (or Salad without its org and
+    project) is refused at submit, naming the variable to set -- before the preflight, the run
+    dir, the backend or the loop."""
+    repo = providers_env["repo"]
+    lab = local_lab(repo)
+    with pytest.raises(LabError, match=r"RUNPOD_API_KEY \(or RUNPOD_API_KEY_FILE\)"):
+        _fleet_sweep(lab, providers="vast,runpod")
+    with pytest.raises(LabError, match=r"SALAD_API_KEY \(or SALAD_API_KEY_FILE\)"):
+        _fleet_sweep(lab, providers="salad")
+    _salad_settings(monkeypatch)
+    monkeypatch.delenv("SALAD_ORG")
+    with pytest.raises(LabError, match="SALAD_ORG") as e:
+        _fleet_sweep(lab, providers="vast,salad")
+    assert "SALAD_PROJECT" not in str(e.value)
+    monkeypatch.setenv("SALAD_ORG", "lab-org")
+    monkeypatch.setenv("SALAD_PROJECT", "Not_A_Salad_Name")
+    with pytest.raises(LabError, match="SALAD_PROJECT"):
+        _fleet_sweep(lab, providers="vast,salad")
+    monkeypatch.delenv("SALAD_PROJECT")
+    with pytest.raises(LabError, match="SALAD_PROJECT"):
+        _fleet_sweep(lab, providers="vast,salad")
+    assert _runs(repo) == []
+    assert providers_env["submits"] == [] and providers_env["spawned"] == []
+    assert providers_env["asked"] == []
+    assert SALAD_KEY not in str(e.value)
+
+
+def test_runpod_key_short_of_a_scope_refused_before_anything_rented(
+    fleet_env: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review Focus 5 (ruling R22): the fleet sweep's own preflight is asked about the run's
+    providers, so a RunPod key that lacks a scope (a 403 on its probe) is refused before
+    anything is rented: no run dir, no backend submit, no loop."""
+    from fakes.fake_runpod import FakeResponse, FakeRunPod
+
+    from lab.fleet.providers import runpod as runpod_mod
+
+    for var in _PROVIDER_ENV:
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("RUNPOD_API_KEY", RUNPOD_KEY)
+    fake = FakeRunPod()
+    fake.script["catalog"] = [403]
+    fake.script.setdefault("other", []).append(FakeResponse(200, {"balance": 25.0}))
+    monkeypatch.setattr(runpod_mod, "_new_session", lambda: fake)
+    monkeypatch.setattr(doctor, "_watcher_r2", lambda: None)
+    monkeypatch.setattr(fleet_backend.FleetBackend, "submit",
+                        lambda *a, **k: pytest.fail("the backend was asked to submit"))
+    lab = local_lab(fleet_env["repo"])
+    with pytest.raises(LabError, match="preflight") as e:
+        _fleet_sweep(lab, providers="vast,runpod")
+    assert "catalog:read" in str(e.value)
+    assert RUNPOD_KEY not in str(e.value)
+    assert _runs(fleet_env["repo"]) == [] and fleet_env["spawned"] == []
+    assert [c["path"] for c in fake.calls] == [
+        "/v2/pods", "/v2/catalog/gpus", "/v2/billing/balance"]  # read-only probes only
+
+
+def test_key_file_that_names_nothing_refused(
+    providers_env: dict[str, Any], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Ruling 2: a ``_FILE`` that names a missing file -- or an empty one -- is refused naming
+    that variable, never read as "no file set"."""
+    repo = providers_env["repo"]
+    lab = local_lab(repo)
+    monkeypatch.setenv("RUNPOD_API_KEY_FILE", str(tmp_path / "missing-key"))
+    with pytest.raises(LabError, match="RUNPOD_API_KEY_FILE"):
+        _fleet_sweep(lab, providers="vast,runpod")
+    empty = tmp_path / "empty-key"
+    empty.write_text("  \n")
+    monkeypatch.setenv("RUNPOD_API_KEY_FILE", str(empty))
+    with pytest.raises(LabError, match="RUNPOD_API_KEY_FILE .*empty"):
+        _fleet_sweep(lab, providers="runpod")
+    _salad_settings(monkeypatch)
+    monkeypatch.delenv("SALAD_API_KEY")
+    monkeypatch.setenv("SALAD_API_KEY_FILE", str(empty))
+    with pytest.raises(LabError, match="SALAD_API_KEY_FILE .*empty"):
+        _fleet_sweep(lab, providers="salad")
+    assert _runs(repo) == [] and providers_env["submits"] == []
+
+    # a key file that holds a key is enough
+    good = tmp_path / "runpod-key"
+    good.write_text(RUNPOD_KEY + "\n")
+    monkeypatch.setenv("RUNPOD_API_KEY_FILE", str(good))
+    run_id = _fleet_sweep(lab, providers="vast,runpod")
+    assert _spec_of(repo, run_id).providers == ["vast", "runpod"]
+
+
+def test_salad_priority_requires_salad(
+    providers_env: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lab = local_lab(providers_env["repo"])
+    with pytest.raises(LabError, match="--salad-priority .*salad"):
+        _fleet_sweep(lab, salad_priority="low")
+    _salad_settings(monkeypatch)
+    with pytest.raises(LabError, match="--salad-priority 'urgent'.*batch, low, medium, high"):
+        _fleet_sweep(lab, providers="salad", salad_priority="urgent")
+    # both are fleet-only: a plain sweep refuses them, naming the flag
+    with pytest.raises(LabError, match="--providers only applies to --embarrassingly-parallel"):
+        lab.sweep("true", {"n": ["1"]}, providers="vast,runpod")
+    with pytest.raises(LabError, match="--salad-priority only applies"):
+        lab.sweep("true", {"n": ["1"]}, salad_priority="high")
+    assert _runs(providers_env["repo"]) == [] and providers_env["submits"] == []
+
+
+def test_salad_run_pins_its_scope_and_priority(
+    providers_env: dict[str, Any], monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Ruling R19: a run naming Salad carries ``SALAD_ORG``/``SALAD_PROJECT`` as read at
+    submit; the confirmation lists the providers; the manifest says cloud ``multi``; the
+    preflight is asked about the run's providers. A RunPod-only run pins no Salad scope."""
+    repo = providers_env["repo"]
+    lab = local_lab(repo)
+    _salad_settings(monkeypatch)
+    monkeypatch.setenv("RUNPOD_API_KEY", RUNPOD_KEY)
+    run_id = _fleet_sweep(lab, providers="vast,runpod,salad", salad_priority="low")
+    spec = _spec_of(repo, run_id)
+    assert spec.providers == ["vast", "runpod", "salad"] and spec.salad_priority == "low"
+    assert (spec.salad_org, spec.salad_project) == ("lab-org", "lab-proj")
+    m = lab.manifest(run_id)
+    assert m.resources.cloud == "multi"
+    assert m.run.resolved_config["providers"] == ["vast", "runpod", "salad"]
+    assert m.run.resolved_config["salad_priority"] == "low"
+    err = capsys.readouterr().err
+    assert "Vast, RunPod and Salad (low priority)" in err
+    assert SALAD_KEY not in err and RUNPOD_KEY not in err
+    assert providers_env["asked"] == [["vast", "runpod", "salad"]]
+    assert providers_env["submits"] == [run_id]
+
+    run_id = _fleet_sweep(lab, providers="runpod")
+    spec = _spec_of(repo, run_id)
+    assert spec.providers == ["runpod"] and spec.salad_org is None and spec.salad_project is None
+    assert lab.manifest(run_id).resources.cloud == "multi"
+    assert "salad_priority" not in lab.manifest(run_id).run.resolved_config
+    assert "RunPod machines rented directly" in capsys.readouterr().err
+
+
+def test_cli_providers_reach_the_spec(
+    providers_env: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _salad_settings(monkeypatch)
+    result = CliRunner().invoke(
+        app, [*_CLI, "--yes", "--providers", "vast, salad", "--salad-priority", "medium"])
+    assert result.exit_code == 0, result.output
+    payload = json.loads(result.stdout[result.stdout.index("{"):])
+    spec = _spec_of(providers_env["repo"], payload["sweep_id"])
+    assert spec.providers == ["vast", "salad"] and spec.salad_priority == "medium"
+    assert SALAD_KEY not in result.output
+
+    result = CliRunner().invoke(app, ["sweep", "-c", "true", "--seeds", "0-1",
+                                      "--providers", "runpod"])
+    assert result.exit_code == 1, result.output
+    assert "--providers only applies to --embarrassingly-parallel" in result.output
+
+
+def test_mcp_sweep_has_provider_params(
+    providers_env: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    props = _sweep_schema()["properties"]
+    assert props["providers"]["default"] == "vast"
+    assert props["salad_priority"]["default"] == "batch"
+
+    repo = providers_env["repo"]
+    home = repo / "runs"
+    server = build_server(Lab(backend=LocalBackend(home=home, repo=repo), repo=repo, home=home))
+    monkeypatch.setenv("RUNPOD_API_KEY", RUNPOD_KEY)
+
+    async def go(providers: Any) -> Any:
+        async with Client(server) as c:
+            return await c.call_tool("sweep", {
+                "command": "python x.py", "seeds": "0-1", "embarrassingly_parallel": True,
+                "budget": 5.0, "accelerators": "RTX_4090", "machines": 2, "yes": True,
+                "providers": providers,
+            })
+
+    out = asyncio.run(go(["vast", "runpod"]))
+    run_id = out.data["sweep_id"]
+    assert _spec_of(repo, run_id).providers == ["vast", "runpod"]
+
+    from fastmcp.exceptions import ToolError
+
+    with pytest.raises(ToolError, match="unknown provider"):
+        asyncio.run(go("vast,aws"))
+
+
+# ------------------------------------------------------- spec 7.6: a stale watcher at submit
+
+
+def _stale_watcher(monkeypatch: pytest.MonkeyPatch, age_s: float = 900.0) -> None:
+    """The real fleet preflight for a RunPod run, every probe answered by a fake: RunPod's key
+    has every scope, and the bucket's fleet watcher heartbeat is ``age_s`` old."""
+    from datetime import datetime, timedelta, timezone
+
+    from fakes.fake_runpod import FakeResponse, FakeRunPod
+
+    from lab.fleet.coord import WATCHER_HEARTBEAT_KEY
+    from lab.fleet.providers import runpod as runpod_mod
+
+    monkeypatch.setenv("RUNPOD_API_KEY", RUNPOD_KEY)
+    fake = FakeRunPod()
+    fake.script.setdefault("other", []).append(FakeResponse(200, {"balance": 25.0}))
+    monkeypatch.setattr(runpod_mod, "_new_session", lambda: fake)
+    r2 = R2Store("https://r2.fake.test", "bkt", client=FakeS3())
+    r2.put_text(WATCHER_HEARTBEAT_KEY, json.dumps({
+        "at": (datetime.now(timezone.utc) - timedelta(seconds=age_s)).isoformat(),
+        "lab_version": "0.15.1", "bucket": "bkt", "providers": ["vast", "runpod"],
+        "configured": ["vast", "runpod"], "salad_org": None, "salad_project": None,
+        "watcher_id": "lab-fleet-watcher-1"}))
+    monkeypatch.setattr(doctor, "_watcher_r2", lambda: r2)
+
+
+def test_runpod_sweep_warns_of_a_stale_watcher_and_still_submits(
+    fleet_env: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Spec 7.6, final review Important 3: ``lab sweep --embarrassingly-parallel`` warns when
+    the fleet watcher is stale. For a RunPod run that is a warning, not a block: the sweep
+    prints it to stderr (before the budget is confirmed), still submits, and carries it in its
+    result as ``warnings`` -- in the CLI's JSON and the MCP tool's -- with no secret in it."""
+    for var in _PROVIDER_ENV:
+        monkeypatch.delenv(var, raising=False)
+    _stale_watcher(monkeypatch)
+    argv = ["sweep", "-c", "python x.py", "--seeds", "0-1", "--embarrassingly-parallel",
+            "--budget", "5", "--accelerators", "RTX_4090", "--machines", "1",
+            "--providers", "runpod", "--yes"]
+    result = CliRunner().invoke(app, argv)
+    assert result.exit_code == 0, result.output
+    payload = json.loads(result.stdout[result.stdout.index("{"):])
+    assert payload["job_ids"] == [payload["sweep_id"]] and len(fleet_env["spawned"]) == 1
+    warnings = payload["warnings"]
+    assert len(warnings) == 1 and warnings[0].startswith("fleet_watcher: RunPod:")
+    assert "the fleet watcher's heartbeat is 9" in warnings[0] and " s old" in warnings[0]
+    err = result.stderr
+    assert "[lab] preflight warning: fleet_watcher: RunPod:" in err
+    assert err.index("preflight warning") < err.index("Hard budget")  # shown before the ask
+    assert RUNPOD_KEY not in result.output
+    spec = _spec_of(fleet_env["repo"], payload["sweep_id"])
+    assert spec.providers == ["runpod"]
+
+    repo = fleet_env["repo"]
+    home = repo / "runs"
+    server = build_server(Lab(backend=LocalBackend(home=home, repo=repo), repo=repo, home=home))
+
+    async def go() -> Any:
+        async with Client(server) as c:
+            return await c.call_tool("sweep", {
+                "command": "python x.py", "seeds": "0-1", "embarrassingly_parallel": True,
+                "budget": 5.0, "accelerators": "RTX_4090", "machines": 1, "yes": True,
+                "providers": "runpod",
+            })
+
+    out = asyncio.run(go()).data
+    assert out["job_ids"] == [out["sweep_id"]] and len(fleet_env["spawned"]) == 2
+    def shape(lines: list[str]) -> list[str]:  # the heartbeat ages a second between the two
+        return [re.sub(r"\d+ s old", "N s old", ln) for ln in lines]
+
+    assert shape(out["warnings"]) == shape(warnings)
+
+
+def test_a_vast_only_sweep_result_has_no_warnings_key(
+    fleet_env: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A Vast-only fleet sweep asks nothing of the watcher and has no warning: its result has
+    exactly the shape it always had, in the CLI and the MCP tool -- even with a stale watcher
+    in the bucket."""
+    _stale_watcher(monkeypatch)
+    result = CliRunner().invoke(app, [*_CLI, "--yes"])
+    assert result.exit_code == 0, result.output
+    payload = json.loads(result.stdout[result.stdout.index("{"):])
+    assert set(payload) == {"sweep_id", "count", "job_ids"}
+    assert "preflight warning" not in result.stderr
+
+    repo = fleet_env["repo"]
+    home = repo / "runs"
+    server = build_server(Lab(backend=LocalBackend(home=home, repo=repo), repo=repo, home=home))
+
+    async def go() -> Any:
+        async with Client(server) as c:
+            return await c.call_tool("sweep", {
+                "command": "python x.py", "seeds": "0-1", "embarrassingly_parallel": True,
+                "budget": 5.0, "accelerators": "RTX_4090", "machines": 1, "yes": True,
+            })
+
+    assert set(asyncio.run(go()).data) == {"sweep_id", "job_ids"}
+
+
+# ------------------------------------------------------------------- doctor --providers (R22)
+
+
+def test_doctor_providers_reach_the_checks(
+    fleet_env: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: list[tuple[Any, Any]] = []
+
+    def run_checks(cloud: Any, res: Any, **kw: Any) -> list[Any]:
+        seen.append((cloud, kw.get("providers")))
+        return []
+
+    monkeypatch.setattr(doctor, "run_checks", run_checks)
+    result = CliRunner().invoke(
+        app, ["doctor", "--cloud", "fleet", "--providers", "runpod,salad", "--json"])
+    assert result.exit_code == 0, result.output
+    assert seen == [("fleet", ["runpod", "salad"])]
+    result = CliRunner().invoke(app, ["doctor", "--cloud", "fleet", "--json"])
+    assert result.exit_code == 0, result.output
+    assert seen[-1] == ("fleet", ["vast"])
+
+    for argv, match in (
+        (["--cloud", "fleet", "--providers", "vast,aws"], "unknown provider 'aws'"),
+        (["--cloud", "gcp", "--providers", "runpod"], "--providers applies only to --cloud fleet"),
+    ):
+        result = CliRunner().invoke(app, ["doctor", *argv])
+        assert result.exit_code == 2, result.output
+        assert match in result.output
+    assert len(seen) == 2
+
+    lab = local_lab(fleet_env["repo"])
+
+    async def go(args: dict[str, Any]) -> Any:
+        async with Client(build_server(lab)) as c:
+            schema = next(t.inputSchema for t in await c.list_tools() if t.name == "doctor")
+            assert schema["properties"]["providers"]["default"] == "vast"
+            return await c.call_tool("doctor", args)
+
+    asyncio.run(go({"cloud": "fleet", "providers": ["vast", "runpod"]}))
+    assert seen[-1] == ("fleet", ["vast", "runpod"])
+    from fastmcp.exceptions import ToolError
+
+    with pytest.raises(ToolError, match="--providers applies only to --cloud fleet"):
+        asyncio.run(go({"cloud": "vast", "providers": "salad"}))
+
+
+# ------------------------------------------------------------ lab status: per-provider figures
+
+
+def test_status_shows_per_provider_breakdown() -> None:
+    """``manifest.fleet.providers``: machines and spend per provider, in ``lab status``'s
+    ``fleet`` block; a run that names Vast alone has none, and its manifest's ``fleet`` is
+    shaped exactly as before (no ``providers`` key)."""
+    from datetime import timedelta
+
+    from helpers import make_manifest
+
+    from lab._util import now
+    from lab.core import _status_fields
+    from lab.fleet.model import FleetRuntime, ProviderRuntime
+    from lab.models import BackendInfo
+
+    fleet = FleetRuntime(
+        tasks_total=8, spent_usd=0.75, machines_live=3, machines_total=4,
+        providers={
+            "vast": ProviderRuntime(machines_live=1, machines_total=2, spent_usd=0.5),
+            "runpod": ProviderRuntime(machines_live=2, machines_total=2, spent_usd=0.25),
+        },
+    )
+    live = make_manifest("20261220-195340-e552d1", "python x.py").model_copy(update={
+        "backend": BackendInfo(provisioner="fleet"),
+        "status": JobState.running,
+        "started_at": now() - timedelta(minutes=7),
+        "fleet": fleet,
+    })
+    view = _status_fields(live, state="running", mirrored=False)
+    by = view["fleet"]["providers"]
+    assert by == {
+        "vast": {"machines_live": 1, "machines_total": 2, "spent_usd": 0.5},
+        "runpod": {"machines_live": 2, "machines_total": 2, "spent_usd": 0.25},
+    }
+    json.dumps(view, default=str)
+
+    vast_only = FleetRuntime(tasks_total=8, spent_usd=0.5)
+    assert "providers" not in vast_only.model_dump()
+    assert "providers" not in json.loads(vast_only.model_dump_json())
+    m = live.model_copy(update={"fleet": vast_only})
+    assert "providers" not in _status_fields(m, state="running", mirrored=False)["fleet"]
+    assert '"providers"' not in m.model_dump_json(indent=2)
+    # read back: a manifest without the key loads with none; one with it round-trips
+    assert FleetRuntime.model_validate_json(vast_only.model_dump_json()).providers == {}
+    assert FleetRuntime.model_validate_json(fleet.model_dump_json()) == fleet
+
+
+def test_state_breaks_machines_and_spend_down_by_provider() -> None:
+    """``FleetState.by_provider``: each named provider's live and total machines and spend
+    (summed as ``spent_usd`` sums them, each machine at its own tail), zeros for a named
+    provider with none; the per-provider spend sums to the run's."""
+    from datetime import datetime, timedelta, timezone
+
+    from lab.fleet.model import FleetState, MachinePhase, MachineRecord, ProviderRuntime
+
+    t0 = datetime(2026, 12, 20, 12, 0, tzinfo=timezone.utc)
+
+    def machine(key: str, provider: str, dph: float, *, ended: bool) -> MachineRecord:
+        return MachineRecord(
+            key=key, provider=provider, instance_id=1 if provider == "vast" else f"{provider}:x",
+            offer_id=1 if provider == "vast" else f"{provider}:o", host_id=None, gpu_name="g",
+            offer_dph=dph, billed_dph=dph, rented_at=t0,
+            ended_at=t0 + timedelta(hours=1) if ended else None, slice_usd=1.0,
+            deadline_at=t0 + timedelta(hours=2), phase=MachinePhase.running,
+            billing_tail_s=60.0 if provider != "vast" else None)
+
+    st = FleetState(spec_digest="d", machines={
+        "m01": machine("m01", "vast", 0.4, ended=True),
+        "m02": machine("m02", "vast", 0.4, ended=False),
+        "m03": machine("m03", "runpod", 0.3, ended=False),
+    })
+    at = t0 + timedelta(hours=2)
+    by = st.by_provider(["vast", "runpod", "salad"], at, billing_tail_s=600)
+    assert list(by) == ["vast", "runpod", "salad"]
+    assert by["salad"] == ProviderRuntime(machines_live=0, machines_total=0, spent_usd=0.0)
+    assert (by["vast"].machines_live, by["vast"].machines_total) == (1, 2)
+    assert (by["runpod"].machines_live, by["runpod"].machines_total) == (1, 1)
+    total = st.spent_usd(at, billing_tail_s=600)
+    assert sum(p.spent_usd for p in by.values()) == pytest.approx(total)
+    assert by["runpod"].spent_usd == pytest.approx(
+        st.machines["m03"].spent_usd(at, billing_tail_s=600))

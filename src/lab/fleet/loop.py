@@ -4,9 +4,11 @@
 (cwd = the repo, ``LAB_FLEET_HOME`` = the job store). It is the only thing that rents machines
 and the only writer of the run's progress. Every tick (``spec.tick_s``) it:
 
-1. reads the world — the run's own rentals (:meth:`VastFleet.instances_for_run`, the anchored
-   label match: never the account-wide listing, which holds other experiments' machines), every
-   machine's status and every running attempt's result (:class:`FleetStore`);
+1. reads the world — the run's own rentals on every provider its spec names
+   (:meth:`~lab.fleet.providers.base.Provider.instances_for_run`, the anchored label match:
+   never the account-wide listing, which holds other experiments' machines; a provider that
+   cannot be listed whole makes the whole listing unreadable this tick), every machine's status
+   and every running attempt's result (:class:`FleetStore`);
 2. verifies uploaded results — every file against the record's sha256 and size, then the
    optional ``spec.verifier`` (``path/to/file.py:func(result_dir) -> bool``, stdlib-only, loaded
    from the repo) — inside a per-tick time bound, so a slow download never stalls a tick;
@@ -19,11 +21,15 @@ and the only writer of the run's progress. Every tick (``spec.tick_s``) it:
 4. writes every live machine's assignment (fresh ``loop_heartbeat_at``, current ``deadline_at``:
    the worker's dead-man and deadline hang on it), then persists ``fleet_state.json`` and
    ``fleet_decisions.jsonl`` (locally and in R2) and ``manifest.fleet`` (in optimise mode with
-   ``projected_total_usd``). A rent or release records the figures the decision core used
+   ``projected_total_usd``), and moves each live machine's lease forward on a provider that
+   has one (``traits.lease_s``; Vast has none). A rent or release records the figures the
+   decision core used
    (``action.numbers``) with the loop's own beside them, its reason first, so the evaluation
    harness reads both. Only then are offers refreshed (at most every :data:`OFFER_REFRESH_S`,
    a failed search included: offers read as unreadable until the next is due), for the next
-   tick, so a search -- in optimise mode up to :data:`OPTIMISE_PRICE_BANDS` price
+   tick -- provider by provider: one whose search fails leaves out only its own offers, and
+   offers are unreadable only when every provider still rentable failed -- so a search -- in
+   optimise mode up to :data:`OPTIMISE_PRICE_BANDS` price
    bands, 2 s apart, capped at :data:`OFFER_SEARCH_MAX_S` -- never stands between the tick's
    ``now`` and its destroys, nor between what workers were told and the saved state; only a
    tick with no live machine, which has nothing to delay, searches first (in step 3).
@@ -60,6 +66,18 @@ that began to hang after its reads can take the loop client's full bound). A han
 not an observation for the loop-gap accounting: it leaves the state's ``observed_at`` as the
 scheduled tick set it, and does not run at all when the loop has been away.
 
+**The fleet watcher (design §7.6).** Every scheduled tick starts by writing the loop's
+heartbeat, ``fleet/<run>/loop_heartbeat.json`` -- so before the run's first rent, and before
+any rent of a tick -- which the fleet watcher (:mod:`lab.fleet.watch`, on its own droplet)
+reads to tell a live loop from one silent for more than 15 min, whose billing machines it then
+destroys. It then folds in the watcher's log, ``fleet/<run>/watcher_log.jsonl``: each
+``confirmed`` line naming a live machine of this run is recorded as a destroy -- "destroyed by
+the fleet watcher", outcome confirmed, so its first listing without it ends it -- once; a
+``failed`` or ``unknown`` line is left to the loop's own checks, which see the machine listed or
+not. Neither is ever a reason to stop: a heartbeat that cannot be written or a log that cannot
+be read is logged and the tick goes on (the watcher then reads the assignments' heartbeat). A
+run with no watcher log reads one object more a tick and decides exactly as before.
+
 The decision core is pure and has the money rules; this module keeps the IO honest for it:
 
 * **Time** is the loop's own: the wall clock read once at start, advanced by an elapsed clock
@@ -89,6 +107,19 @@ The decision core is pure and has the money rules; this module keeps the IO hone
   next run of its workload (:func:`lab.fleet.priors.record_run`; advisory, it changes nothing
   about how the run ended).
 
+**Several providers (Vast, RunPod, Salad).** A run rents on every provider its spec names
+(``spec.providers``; Vast alone by default). Ids keep their native type -- Vast's ints, the
+others' provider-prefixed strings -- so they never collide; every call about a machine goes to
+its own provider (``MachineRecord.provider``, ``Offer.provider``, ``Instance.provider``). A
+provider that answers a rent with ``stop_provider`` (out of balance, an account cap) is rented
+on no more in this run (``FleetState.stopped_providers``, so a restart keeps it); its machines
+are still listed, worked and destroyed. R24 is judged per provider: one whose listing cannot be
+read whole is left out of that tick -- its machines are no news (never gone), its offers are not
+taken -- while the others' listings count and the run keeps renting there; the listing is
+unreadable as a whole only when no provider could be listed. At the end, a provider that cannot
+be listed keeps the teardown verdict from ``succeeded`` only if the run ever rented there. A
+Vast-only run passes no traits to the decision core and decides exactly as it always did.
+
 Imports neither ``vastai-sdk`` nor ``boto3`` at module scope.
 """
 
@@ -96,6 +127,7 @@ from __future__ import annotations
 
 import hashlib
 import importlib.util
+import json
 import os
 import re
 import shlex
@@ -110,7 +142,7 @@ import uuid
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import FrameType
 from typing import Any, Literal, TypeVar
@@ -129,8 +161,10 @@ from lab.backends.fleet import (
     fleet_loop_alive,
     teardown_verdict,
 )
-from lab.fleet.coord import FleetStore
+from lab.fleet.boot import fetches, payload_for
+from lab.fleet.coord import HOST_JSON_MAX_BYTES, WATCHER_HEARTBEAT_KEY, FleetStore
 from lab.fleet.decide import (
+    GPU_MISMATCH_ENDS,
     LOOP_GAP_ALLOWANCE_TICKS,
     NEW_RENTAL_GRACE_S,
     UNLISTED_READS_TO_END,
@@ -147,6 +181,7 @@ from lab.fleet.decide import (
     apply_action,
     apply_observation,
     decide,
+    gpu_mismatch,
     initial_state,
     projected_total,
 )
@@ -164,10 +199,14 @@ from lab.fleet.model import (
     MachineStatus,
     ResultRecord,
     TaskState,
+    id_number,
 )
-from lab.fleet.onstart import build_onstart, worker_args
+from lab.fleet.onstart import worker_args
 from lab.fleet.priors import Prior, load_priors, record_run
-from lab.fleet.vast import Offer, VastFleet, fleet_label, vast_gpu_name
+from lab.fleet.providers import ProviderSet, build_providers, provider_title
+from lab.fleet.providers.base import BootPayload, Id, Instance, Offer, ProviderTraits, id_sort_key
+from lab.fleet.providers.salad import scope_refusal, watcher_covers
+from lab.fleet.vast import VastFleet, fleet_label, vast_gpu_name
 from lab.models import JobManifest, JobState
 from lab.placement import DeadHostMemo, machine_key
 from lab.redact import redact
@@ -233,6 +272,10 @@ POLL_R2_ATTEMPTS = 1
 R2_IO_WORKERS = 8
 #: A wall clock this far from the loop's own time is reported (each time it moves this much).
 CLOCK_DIVERGENCE_S = 60.0
+#: The most of the fleet watcher's log a tick reads (it is the watcher's, never trusted small).
+WATCHER_LOG_MAX_BYTES = 4 << 20
+#: What a decision says of a machine the fleet watcher destroyed (``lab.fleet.watch``).
+WATCHER_DESTROYED = "was destroyed by the fleet watcher"
 #: Consecutive failing ticks before the loop stops the run rather than keep paying for it.
 MAX_TICK_ERRORS = 3
 #: ``teardown_detail.via`` of the loop's own end. Deliberately unlike everything the backend's
@@ -313,6 +356,24 @@ def _dur(seconds: float) -> str:
         return f"{s}s"
     h, m = divmod(s // 60, 60)
     return f"{h}h{m}m" if h and m else (f"{h}h" if h else f"{m}m")
+
+
+def _id_numbers(name: str, iid: Id | None) -> dict[str, float]:
+    """An id as a decision record's ``numbers`` carry it (floats only): an int id (Vast's) as
+    itself, no id as ``0.0`` (as the Vast log always had it); a provider-prefixed str id is left
+    out -- the record's target and reason name it, and ``float`` would raise on it."""
+    if iid is None:
+        return {name: 0.0}
+    n = id_number(iid)
+    return {} if n is None else {name: n}
+
+
+def _destroy_numbers(m: MachineRecord, action: Destroy) -> dict[str, float]:
+    """A Destroy record's ``numbers``. ``dead_launch``: the structured fact the evaluation counts
+    dead launches by -- a strike on a box never ready (a wrong answer or a silent worker came
+    from a box that was) -- never the reason's text, which may quote anything (Task 13)."""
+    return {**_id_numbers("instance_id", m.instance_id), "strike": float(action.strike),
+            "dead_launch": float(action.strike and m.ready_at is None)}
 
 
 def _min_cuda(image: str) -> float | None:
@@ -487,13 +548,14 @@ class FleetLoop:
         *,
         home: Path,
         repo: Path,
-        vast: VastFleet,
         store: FleetStore,
         clock: Callable[[], float],
         sleep: Callable[[float], None],
         wall: Callable[[], float],
         memo: DeadHostMemo | None,
         max_ticks: int | None,
+        providers: ProviderSet | None = None,
+        vast: VastFleet | None = None,
         teardown_sleep: Callable[[float], None] | None = None,
         verify_wait_s: float | None = None,
         undecided_max_s: float = UNDECIDED_MAX_S,
@@ -506,7 +568,16 @@ class FleetLoop:
         self.jobs = JobStore(Path(home))
         self.job_dir = self.jobs.job_dir(run_id)
         self.repo = Path(repo)
-        self.vast = vast
+        # every provider a run may name, by name (the run uses those its spec names);
+        # ``vast=`` is ``providers={"vast": vast}``
+        if providers is not None and vast is None:
+            self.providers: ProviderSet = dict(providers)
+        elif vast is not None and providers is None:
+            self.providers = {"vast": vast}
+        else:
+            raise TypeError("a fleet loop takes exactly one of providers= and vast=")
+        # the decision core's traits per provider: None on a Vast-only run (_provider_traits)
+        self._traits: dict[str, ProviderTraits] | None = None
         self.fs = store
         # the result poll's and hand-off status reads (R38): a client with short limits, else
         # ``store``'s
@@ -527,20 +598,31 @@ class FleetLoop:
         self._offers: list[Offer] | None = None
         self._offers_at: float | None = None
         # when the last offer search failed: none is tried again for OFFER_REFRESH_S after it
-        # (offers read as unreadable meanwhile), so Vast is searched at most that often even
-        # while it is down
+        # (offers read as unreadable meanwhile), so a provider is searched at most that often
+        # even while it is down
         self._search_failed_at: float | None = None
         self._offers_empty_noted = False
         # was the last scheduled tick's listing readable? A hand-off tick decides on the offer
         # cache only then (:meth:`_handoff_offers`)
         self._listing_readable = False
+        # Spec 7.4, the Salad gate: why Salad's offers are left out, as the last scheduled tick
+        # read the fleet watcher's heartbeat (None: a watcher covers the run); and the shape of
+        # the last cause recorded as a decision (digits masked: a stale heartbeat's age moves
+        # every tick, and is recorded once)
+        self._salad_unwatched: str | None = "the fleet watcher heartbeat has not been read yet"
+        self._salad_noted: str | None = None
+        # R24 per provider: the providers whose rentals the last scheduled tick could not list
+        # while others' it could, with why (their offers are not taken meanwhile: an unknown
+        # create there could not be adopted)
+        self._unlisted: dict[str, str] = {}
         # machines whose listed row had no usable dph_total, logged once each (R39: their money
         # stays at the offer x 1.10 while no row prices them)
         self._unpriced_logged: set[str] = set()
         # optimise mode: the latest in-task rate each machine's status carried, and for which
         # attempt (a status that cannot be read this tick is no news, not "no rate")
         self._rates: dict[str, tuple[tuple[str, int], float]] = {}
-        self._rows: dict[int, dict[str, Any]] = {}
+        # this tick's listing by instance id (ids never collide across providers)
+        self._rows: dict[Id, Instance] = {}
         self._decisions: list[Decision] = []
         self._written: set[str] = set()
         self._verified_dirs: dict[tuple[str, int], Path] = {}
@@ -640,6 +722,26 @@ class FleetLoop:
                 self._record(now, "skip", a.machine_key, why,
                              {"attempt": float(a.n), "superseded": 1.0})
 
+    def _note_gpus(self, before: FleetState, now: datetime) -> None:
+        """Log, once per machine, a GPU its worker reports (its first status naming one) that is
+        not the model it was rented as (:func:`~lab.fleet.decide.gpu_mismatch`). On Salad,
+        where the platform picks the card, the decision core destroys the machine; on Vast and
+        RunPod it is logged only: a spelling difference must never end a healthy machine."""
+        for key, m in sorted(self.state.machines.items()):
+            was = before.machines.get(key)
+            if was is not None and was.gpu_reported is not None:
+                continue
+            if not gpu_mismatch(m):
+                continue
+            ends = m.provider in GPU_MISMATCH_ENDS
+            why = (f"GPU mismatch: {key} was rented as {m.gpu_name} on "
+                   f"{provider_title(m.provider)} but its worker reports {m.gpu_reported}"
+                   + (": it is destroyed (the platform picks the card)" if ends else
+                      ": logged only (the offer named the card: a spelling difference must "
+                      "never end a healthy machine)"))
+            _log(why)
+            self._record(now, "skip", key, why)
+
     # -- startup -------------------------------------------------------------------------------
     def _load_spec(self) -> FleetSpec:
         path = self.job_dir / SPEC_FILE
@@ -718,6 +820,15 @@ class FleetLoop:
         try:
             self.spec = self._load_spec()
             self.dspec = self._decision_spec(self.spec)
+            missing = [n for n in self.spec.providers if n not in self.providers]
+            if missing:
+                raise _StartRefused(f"no client for provider(s) {', '.join(missing)} named by "
+                                    "the run's spec")
+            if "salad" in self.spec.providers:
+                why = self._salad_scope_refusal()
+                if why is not None:
+                    raise _StartRefused(why)
+            self._traits = self._provider_traits()
             self.state = self._load_state()
         except _StartRefused as e:
             _log(f"refusing to start: {e}")  # built from _err texts
@@ -749,7 +860,7 @@ class FleetLoop:
             except Exception as e:  # noqa: BLE001
                 self._refuse(f"verifier {self.spec.verifier} could not be loaded: {_err(e)}", now)
                 return
-        try:  # every rent builds one: a run whose onstart cannot be built must not start
+        try:  # every rent builds one: a run whose boot cannot be built must not start
             self._sample_onstart(now)
         except Exception as e:  # noqa: BLE001
             self._refuse(f"its machines' onstart script cannot be built: {_err(e)}", now)
@@ -784,11 +895,14 @@ class FleetLoop:
         _log("fleet priors (this workload's earlier runs, used only to choose which models to "
              "try first): " + ", ".join(parts))
 
-    def _sample_onstart(self, now: datetime) -> str:
-        """The longest onstart this run can need: a 4-digit machine key and a deadline at the
-        end of a machine's capped life (its URLs are as long as any)."""
+    def _sample_onstart(self, now: datetime) -> list[BootPayload]:
+        """The longest boot this run can need on each provider its spec names: a 4-digit
+        machine key and a deadline at the end of a machine's capped life (its URLs are as long
+        as any), each built under its own provider's limit (``boot.MAX_BOOT_BYTES``: Vast's
+        onstart, RunPod's script, Salad's command). Raises when any cannot be built. Nothing is
+        uploaded."""
         deadline = datetime.fromtimestamp(now.timestamp() + self._life_cap_s, tz=timezone.utc)
-        return self._onstart("m9999", deadline)
+        return [self._boot(name, "m9999", deadline) for name in self.spec.providers]
 
     def _ticks(self) -> None:
         ticks = 0
@@ -871,6 +985,52 @@ class FleetLoop:
             "accelerators": [vast_gpu_name(a) for a in spec.accelerators],
         })
 
+    def _provider_traits(self) -> dict[str, ProviderTraits] | None:
+        """The traits the decision core prices each provider's rentals with: ``None`` on a
+        Vast-only run, which decides exactly as it always did (Vast's terms are the spec's)."""
+        if self._vast_only:
+            return None
+        return {n: self.providers[n].traits for n in self.spec.providers}
+
+    @property
+    def _vast_only(self) -> bool:
+        return all(n == "vast" for n in self.spec.providers)
+
+    def _salad_scope_refusal(self) -> str | None:
+        """R19: why this run's Salad machines must not be rented, listed or destroyed from here
+        -- no pinned ``salad_org``/``salad_project``, a ``SALAD_ORG``/``SALAD_PROJECT`` here
+        that differs from them (:func:`~lab.fleet.providers.salad.scope_refusal`), or a Salad
+        client built for another org or project -- else ``None``. A wrong project that exists
+        lists whole and empty: every destroy there would read confirmed while the run's groups
+        bill elsewhere, so the loop refuses to start (R27) rather than run on it."""
+        why = scope_refusal(self.spec.salad_org, self.spec.salad_project)
+        if why is not None:
+            return why
+        client = self.providers["salad"]
+        have = (getattr(client, "org", None), getattr(client, "project", None))
+        pinned = (self.spec.salad_org, self.spec.salad_project)
+        if have != (None, None) and have != pinned:
+            return (f"its Salad client is for {str(have[0])[:80]}/{str(have[1])[:80]}, not the "
+                    f"run's pinned {pinned[0]}/{pinned[1]}")
+        return None
+
+    def _on(self, name: str) -> str:
+        """`` on <provider>`` in a text of a multi-provider run; nothing in a Vast-only run's,
+        whose decisions read as they always did."""
+        return "" if self._vast_only else f" on {provider_title(name)}"
+
+    def _destroy(self, provider: str, iid: Id) -> Literal["confirmed", "failed", "unknown"]:
+        """Destroy instance ``iid`` on its own provider; ``unknown`` when the run has no
+        client for that provider (nothing was sent)."""
+        p = self.providers.get(provider)
+        return p.destroy(iid) if p is not None else "unknown"
+
+    def _rented_on(self, provider: str) -> bool:
+        """May ``provider`` hold a machine of this run? Yes once any create was sent there: the
+        state holds every machine from before its create call (ended ones included), and a
+        create refused outright records none."""
+        return any(m.provider == provider for m in self.state.machines.values())
+
     def _ever_rented(self) -> bool:
         """Has this run ever sent a create? The state is written to disk before every create
         call, and a rent advances ``next_machine_index`` whatever came of it."""
@@ -880,15 +1040,20 @@ class FleetLoop:
     def _tick(self, stop: _Stop | None) -> None:
         now = self.now()
         self._check_clock(now)
+        self._write_heartbeat(now)  # before any rent: the fleet watcher's ordering (§7.6)
+        self._fold_watcher_log(now)
         self._written = set()
         self._handoff_keys = set()  # this tick reads every status
-        rows = self._list()
+        listed, unread = self._list()
+        if listed is not None:  # unreadable as a whole: no offer is taken this tick anyway
+            self._note_unlisted(unread, now)
         stopping = stop is not None or self.state.stopped_reason is not None
-        obs = self._observe(rows, now, stopping=stopping)
+        obs = self._observe(listed, now, stopping=stopping, unread=frozenset(unread))
         delivered = self._delivered(obs.results)
         before = self.state
         self.state = apply_observation(self.state, obs, self.dspec, now)
         self._note_superseded(before, now)
+        self._note_gpus(before, now)
         self._note_rates(obs.statuses)
         self._keep_verified()
         if stop is None and self.state.stopped_reason is None:
@@ -905,47 +1070,137 @@ class FleetLoop:
         # saved state does not (a loop killed mid-search). The cache is in memory only. With no
         # live machine there is nothing to delay: then it searches first, and the run's first
         # rents are not a tick late. A cache holding nothing (a restarted loop, or a last
-        # refresh that failed) reads as Vast unreadable: nothing is rented until the next tick.
+        # refresh that failed) reads as offers unreadable: nothing is rented until the next tick.
         offers = None
-        readable = rows is not None and self.state.stopped_reason is None
+        readable = listed is not None and self.state.stopped_reason is None
         self._listing_readable = readable
         searched = False
+        # Spec 7.4: whether a fleet watcher covers the run, read once per scheduled tick just
+        # before any offer is taken -- from a search or from the cache -- and kept for this
+        # tick's offers and the hand-off ticks until the next one.
+        if readable and "salad" in self.spec.providers and (
+                "salad" not in self.state.stopped_providers):
+            self._check_salad_watch(now)
         if readable and not any(m.ended_at is None for m in self.state.machines.values()):
             offers, searched = self._current_offers(now), True
         elif readable:
-            offers = list(self._offers) if self._offers is not None else None
+            offers = self._watched(self._offers) if self._offers is not None else None
         for action in decide(self.dspec, self.state, offers, now,
-                             in_task_rates=self._in_task_rates(), priors=self.priors):
+                             in_task_rates=self._in_task_rates(), priors=self.priors,
+                             traits=self._traits):
             self._apply(action, now)
         if self.state.stopped_reason is None:  # R38: retried on the next poll
             self._handoff_keys = {k for k in delivered if self._awaits_handoff(k)}
         self._write_assignments(now)
         self._persist(now)
+        # Provider calls after the state is saved (Task 3 review): what the workers were just
+        # told and the saved state are never apart by a slow provider.
+        if self.state.stopped_reason is None:
+            self._renew_leases(now)
         if readable and not searched and self.state.stopped_reason is None:
             self._current_offers(now)
 
-    def _list(self) -> list[dict[str, Any]] | None:
-        """This run's rentals, or ``None`` when they cannot be read whole (a row without a
-        readable id or label counts as unreadable)."""
+    def _write_heartbeat(self, now: datetime) -> None:
+        """The loop's heartbeat for the fleet watcher, at the start of every scheduled tick.
+        A write that fails is logged, never fatal: the watcher then reads the newest heartbeat
+        in the assignments, which the tick rewrites anyway."""
         try:
-            rows = self.vast.instances_for_run(self.run_id, self.spec.project)
-        except Exception as e:  # noqa: BLE001 — unreadable is "no news", never "gone"
-            _log(f"listing this run's rentals failed: {_err(e)}")
-            self._unserved_cause = f"this run's rentals could not be listed ({_err(e)})"
-            self._rows = {}
-            return None
-        by_id: dict[int, dict[str, Any]] = {}
-        for r in rows:
+            self.fs.write_loop_heartbeat(now)
+        except Exception as e:  # noqa: BLE001 — never a failed tick
+            _log(f"the loop's heartbeat could not be written (the fleet watcher reads the "
+                 f"assignments' instead): {_err(e)}")
+
+    def _fold_watcher_log(self, now: datetime) -> None:
+        """Record what the fleet watcher destroyed of this run: each ``confirmed`` line of its
+        log whose provider, instance id and label's machine key name a machine of the run that
+        is not ended and not yet recorded as confirmed is applied as a :class:`Destroy` with
+        outcome ``confirmed`` (the first listing without it ends it) and one decision. Every
+        other line -- ``failed``, ``unknown``, unreadable, someone else's -- is skipped: the
+        loop's own listing and checks deal with that machine. A log that cannot be read is
+        read again next tick."""
+        try:
+            data = self.fs.r2.get_bytes(self.fs.watcher_log_key(),
+                                        max_bytes=WATCHER_LOG_MAX_BYTES)
+        except Exception as e:  # noqa: BLE001 — never a failed tick
+            _log(f"the fleet watcher's log could not be read (read again next tick): {_err(e)}")
+            return
+        if not data:
+            return
+        for raw in data.decode("utf-8", "replace").splitlines():
             try:
-                iid = int(r["id"])
-                label = str(r["label"])
-            except (KeyError, TypeError, ValueError):
-                _log("a listed rental of this run has no readable id: listing unreadable")
-                self._rows = {}
-                return None
-            by_id[iid] = {**r, "id": iid, "label": label}
+                self._fold_watcher_line(raw, now)
+            except Exception as e:  # noqa: BLE001 — the bucket's content never fails a tick
+                _log(f"a line of the fleet watcher's log was skipped: {_err(e)}")
+
+    def _fold_watcher_line(self, raw: str, now: datetime) -> None:
+        """One line of the watcher's log (:meth:`_fold_watcher_log`): applied only when its
+        outcome is ``confirmed`` and its provider, instance id and full label are those of a
+        machine of this run that is neither ended nor already confirmed destroyed."""
+        try:
+            line = json.loads(raw)
+        except ValueError:
+            return
+        if not isinstance(line, dict) or line.get("outcome") != "confirmed":
+            return
+        iid, label = line.get("instance_id"), line.get("label")
+        if isinstance(iid, bool) or not isinstance(iid, (int, str)):
+            return
+        m = next((m for m in self.state.machines.values()
+                  if m.instance_id == iid and m.provider == line.get("provider")), None)
+        if m is None or m.ended_at is not None or m.destroy_outcome == "confirmed":
+            return
+        if label != fleet_label(self.run_id, int(m.key[1:]), project=self.spec.project):
+            return
+        at = line.get("at")
+        reason = (f"{m.key} {WATCHER_DESTROYED} (instance {iid}{self._on(m.provider)}"
+                  + (f", at {at[:40]}" if isinstance(at, str) else "")
+                  + "): its loop was silent; ended at its first listing without it")
+        self.state = apply_action(self.dspec, self.state, Destroy(m.key, reason), now,
+                                  destroy_outcome="confirmed")
+        self._record(now, "destroy", m.key, scrub(reason), _id_numbers("instance_id", iid))
+        _log(reason)
+
+    def _list(self) -> tuple[list[Instance] | None, dict[str, str]]:
+        """This run's rentals on every provider its spec names -- a stopped one's too: its
+        machines are still watched -- and the providers whose rentals could not be read whole,
+        with why. R24 holds per provider: one whose listing fails (or lists an instance with no
+        usable id or label, or one it does not own) is left out *whole* and named, never read
+        as "its machines are gone" -- its machines are no news this tick
+        (``Observation.unread_providers``) and its offers are not taken (:meth:`_watched`) --
+        while the others' listings still count. The instances are ``None`` when no provider
+        could be listed: the listing is unreadable as a whole, as on a Vast-only run whose
+        listing fails."""
+        by_id: dict[Id, Instance] = {}
+        unread: dict[str, str] = {}
+        causes: list[str] = []
+        for name in self.spec.providers:
+            try:
+                found = self.providers[name].instances_for_run(self.run_id, self.spec.project)
+            except Exception as e:  # noqa: BLE001 — unreadable is "no news", never "gone"
+                _log(f"listing this run's rentals{self._on(name)} failed: {_err(e)}")
+                unread[name] = _err(e)
+                causes.append(f"this run's rentals{self._on(name)} could not be listed "
+                              f"({_err(e)})")
+                continue
+            mine: dict[Id, Instance] = {}
+            for inst in found:
+                iid = inst.instance_id
+                if (isinstance(iid, bool) or not isinstance(iid, (int, str))
+                        or not isinstance(inst.label, str) or inst.provider != name):
+                    _log(f"a listed rental of this run{self._on(name)} has no readable id: "
+                         "listing unreadable")
+                    unread[name] = "a listed rental has no readable id"
+                    break
+                mine[iid] = inst
+            else:
+                by_id.update(mine)
+        if unread and len(unread) == len(self.spec.providers):
+            if causes:
+                self._unserved_cause = "; ".join(causes)
+            self._rows = {}
+            return None, unread
         self._rows = by_id
-        return list(by_id.values())
+        return list(by_id.values()), unread
 
     @staticmethod
     def _key_of(label: str) -> str:
@@ -954,25 +1209,26 @@ class FleetLoop:
         return label.rsplit("-", 1)[1]
 
     def _observe(
-        self, rows: list[dict[str, Any]] | None, now: datetime, *, stopping: bool = False
+        self, listed: list[Instance] | None, now: datetime, *, stopping: bool = False,
+        unread: frozenset[str] = frozenset(),
     ) -> Observation:
-        alive: set[int] | None = None
-        keys: dict[int, str] | None = None
+        alive: set[Id] | None = None
+        keys: dict[Id, str] | None = None
         billed: dict[str, float] = {}
-        if rows is not None:
+        if listed is not None:
             alive, keys = set(), {}
-            for row in sorted(rows, key=lambda r: int(r["id"])):
-                iid, key = int(row["id"]), self._key_of(str(row["label"]))
+            for inst in sorted(listed, key=lambda i: id_sort_key(i.instance_id)):
+                iid, key = inst.instance_id, self._key_of(inst.label)
                 alive.add(iid)
                 keys[iid] = key
-                if self._place(iid, key, now):
-                    dph = VastFleet.billed_dph(row)
+                if self._place(inst, key, now):
+                    dph = inst.billed_dph
                     if dph is not None:
                         billed[key] = dph
                     if (dph is None or dph <= 0) and key not in self._unpriced_logged:
                         self._unpriced_logged.add(key)
                         _log(f"{key}'s listed row has no usable dph_total "
-                             f"({str(row.get('dph_total'))[:40]!r}): its money is counted at "
+                             f"({str(inst.raw.get('dph_total'))[:40]!r}): its money is counted at "
                              "the highest billed price seen, or at its offer x 1.10 while none "
                              "has been (R39); logged once per machine")
         live = [key for key, m in sorted(self.state.machines.items()) if m.ended_at is None]
@@ -982,13 +1238,18 @@ class FleetLoop:
         return Observation(
             statuses=statuses, results=results, verified=verified,
             instances_alive=alive, billed_dph=billed, instance_keys=keys,
+            unread_providers=unread if listed is not None else frozenset(),
         )
 
-    def _place(self, iid: int, key: str, now: datetime) -> bool:
+    def _place(self, inst: Instance, key: str, now: datetime) -> bool:
         """Tie a listed instance of this run to its machine: ``True`` when it is (or now is,
-        through adoption) the instance of machine ``key``; an instance no machine holds is
-        destroyed — it is this run's (the label proves it) and bills outside the budget."""
+        through adoption) the instance of machine ``key`` -- on the machine's own provider; an
+        instance no machine holds is destroyed on its provider — it is this run's (the label
+        proves it) and bills outside the budget."""
+        iid = inst.instance_id
         m = self.state.machines.get(key)
+        if m is not None and m.provider != inst.provider:
+            m = None  # never another provider's machine, whatever the label says
         if m is not None and m.instance_id == iid:
             return True
         if m is not None and m.instance_id is None:
@@ -1001,17 +1262,17 @@ class FleetLoop:
                     now, "rent", key,
                     f"adopted instance {iid}: the label sweep found the rental that {key}'s "
                     "create (outcome unknown) made",
-                    {"instance_id": float(iid)},
+                    _id_numbers("instance_id", iid),
                 )
                 return True
         if any(o.instance_id == iid for o in self.state.machines.values()):
             return False
-        outcome = self.vast.destroy(iid)
+        outcome = self._destroy(inst.provider, iid)
         self._record(
             now, "destroy", f"instance {iid}",
             f"instance {iid} carries this run's label ({key}) but no machine of the run holds "
             f"it: destroyed on sight (outcome {outcome})",
-            {"instance_id": float(iid)},
+            _id_numbers("instance_id", iid),
         )
         return False
 
@@ -1301,6 +1562,7 @@ class FleetLoop:
             before = self.state
             self.state = apply_observation(self.state, obs, self.dspec, now)
             self._note_superseded(before, now)
+            self._note_gpus(before, now)
             machines = dict(self.state.machines)
             for k, at in read_at.items():
                 machines[k] = machines[k].model_copy(update={"status_read_at": at})
@@ -1309,7 +1571,8 @@ class FleetLoop:
             self._keep_verified()
             if self._local_stop is None and not store_failing:
                 actions = decide(self.dspec, self.state, self._handoff_offers(), now,
-                                 in_task_rates=self._in_task_rates(), priors=self.priors)
+                                 in_task_rates=self._in_task_rates(), priors=self.priors,
+                                 traits=self._traits)
                 if not any(isinstance(a, StopAll) for a in actions):
                     told: set[str] = set()
                     for action in actions:
@@ -1520,7 +1783,80 @@ class FleetLoop:
             return None
         if self.clock() - self._offers_at > OFFER_REFRESH_S + self.dspec.tick_s:
             return None
-        return list(self._offers)
+        return self._watched(self._offers)  # the last scheduled tick's Salad gate: no read
+
+    # -- the Salad gate (spec 7.4) -------------------------------------------------------------
+    def _salad_watch_reason(self, now: datetime) -> str | None:
+        """Why no fleet watcher covers this run's Salad machines now -- read from its heartbeat
+        (one R2 GET) and judged by :func:`~lab.fleet.providers.salad.watcher_covers` against the
+        run's bucket and pinned Salad org and project -- or ``None``. A heartbeat that cannot be
+        read is a reason, never cover."""
+        try:
+            raw = self.fs.r2.get_bytes(WATCHER_HEARTBEAT_KEY, max_bytes=HOST_JSON_MAX_BYTES)
+        except Exception as e:  # noqa: BLE001 — unreadable: not covered
+            return f"the fleet watcher heartbeat could not be read ({_err(e)})"
+        hb: Any = None
+        if raw is not None:
+            try:
+                hb = json.loads(raw)
+            except ValueError:
+                return "the fleet watcher heartbeat is unreadable (not JSON)"
+            if not isinstance(hb, dict):
+                return "the fleet watcher heartbeat is unreadable (not a JSON object)"
+        return watcher_covers(hb, now=now, bucket=self.fs.r2.bucket,
+                              salad_org=self.spec.salad_org or "",
+                              salad_project=self.spec.salad_project or "")
+
+    def _check_salad_watch(self, now: datetime) -> None:
+        """Spec 7.4: Salad's offers are ranked only while a fleet watcher covers the run --
+        nothing on a Salad box can end its own billing, so one is rented only while something
+        other than this loop would end it. Read once per scheduled tick (never on a hand-off
+        tick, which keeps this verdict); a cause is recorded as a ``skip`` decision when it
+        first appears (or changes), and the watcher's return once. Machines already rented
+        are unaffected: their controller is alive."""
+        why = self._salad_watch_reason(now)
+        self._salad_unwatched = why
+        if why is None:
+            if self._salad_noted is not None:
+                self._note(now, "Salad offers are ranked again: a fresh fleet watcher heartbeat "
+                                "covers this run")
+            self._salad_noted = None
+            return
+        shape = re.sub(r"\d+", "N", why)
+        if shape != self._salad_noted:
+            self._salad_noted = shape
+            self._note(now, f"Salad offers left out until a fleet watcher covers this run: {why}")
+
+    def _watched(self, offers: Sequence[Offer]) -> list[Offer]:
+        """``offers`` less those of a provider whose rentals the last scheduled tick could not
+        list (R24 per provider: a create there whose outcome is unknown could never be adopted
+        or confirmed gone), and less Salad's while no fleet watcher covers the run (the last
+        check's verdict)."""
+        out = [o for o in offers if o.provider not in self._unlisted]
+        if self._salad_unwatched is None:
+            return out
+        return [o for o in out if o.provider != "salad"]
+
+    def _note_unlisted(self, unread: Mapping[str, str], now: datetime) -> None:
+        """Keep the providers this scheduled tick could not list while it could list others
+        (``unread``) for :meth:`_watched`, and record a ``skip`` decision when that set
+        changes: which are left out and why, or that every provider lists again. Never called
+        on a listing unreadable as a whole (no offer is taken then), so a Vast-only run never
+        records one."""
+        before = set(self._unlisted)
+        self._unlisted = dict(unread)
+        if set(unread) == before:
+            return
+        if unread:
+            self._note(now, "offers left out on " + ", ".join(
+                f"{provider_title(n)} (this run's rentals there could not be listed: "
+                f"{why[:200]})" for n, why in sorted(unread.items()))
+                + ": no rent there until it lists again; its machines are no news meanwhile, "
+                  "never gone")
+        else:
+            self._note(now, "every provider of the run lists again: "
+                            + ", ".join(provider_title(n) for n in sorted(before))
+                            + " offers are taken again")
 
     def _current_offers(self, now: datetime) -> list[Offer] | None:
         """The cached offers, refreshed at most every :data:`OFFER_REFRESH_S` while there is
@@ -1528,38 +1864,61 @@ class FleetLoop:
         :data:`OFFER_REFRESH_S` after it, with no new search: a failed search counts against
         the refresh interval like any other (final review: it was retried every tick while
         Vast was down). The cache stays dropped meanwhile, so a hand-off tick decides with no
-        offers either (:meth:`_handoff_offers`)."""
+        offers either (:meth:`_handoff_offers`).
+
+        A refresh searches each provider still rentable (``spec.providers`` less
+        ``stopped_providers``) in turn. One whose search fails is logged and leaves out only
+        its own offers (Review Focus 1: RunPod down must not stop a run Vast can serve); the
+        refresh has failed only when every one of them did. With none left rentable there is
+        nothing to search: no offers, which is not "unreadable".
+
+        Salad's offers are left out of what is returned unless a fleet watcher covers the run,
+        as the scheduled tick last read it (:meth:`_check_salad_watch`). The cache keeps them: a
+        watcher that comes back lets them in at once."""
         pending = any(t.state is TaskState.pending for t in self.state.tasks.values())
         failed = self._search_failed_at
         if pending and failed is not None and self.clock() - failed < OFFER_REFRESH_S:
             return None
         stale = self._offers_at is None or self.clock() - self._offers_at >= OFFER_REFRESH_S
         if pending and stale:
-            try:
-                self._offers = self.vast.search(
-                    gpu_names=self.dspec.accelerators,
-                    disk_gb=self.spec.disk_gb,
-                    dead=self.memo,
-                    min_cuda=_min_cuda(self.spec.image),
-                    price_bands=(OPTIMISE_PRICE_BANDS if self.spec.mode is FleetMode.optimize
-                                 else 1),
-                    max_s=OFFER_SEARCH_MAX_S,
-                )
-                _log("offer search: " + "; ".join(self.vast.last_search))
-            except Exception as e:  # noqa: BLE001 — Vast unreadable: rent nothing
-                _log(f"offer search failed: {_err(e)}")
-                self._unserved_cause = f"the offer search failed ({_err(e)})"
+            rentable = [n for n in self.spec.providers if n not in self.state.stopped_providers]
+            found: list[Offer] = []
+            errors: list[str] = []
+            for name in rentable:
+                provider = self.providers[name]
+                try:
+                    found.extend(provider.search(
+                        gpu_names=self.dspec.accelerators,
+                        disk_gb=self.spec.disk_gb,
+                        dead=self.memo,
+                        min_cuda=_min_cuda(self.spec.image),
+                        price_bands=(OPTIMISE_PRICE_BANDS
+                                     if self.spec.mode is FleetMode.optimize else 1),
+                        max_s=OFFER_SEARCH_MAX_S,
+                    ))
+                    _log(f"offer search{self._on(name)}: " + "; ".join(provider.last_search))
+                except Exception as e:  # noqa: BLE001 — that provider unreadable: its offers out
+                    _log(f"offer search{self._on(name)} failed: {_err(e)}")
+                    errors.append(f"{_err(e)}" if self._vast_only else f"{name}: {_err(e)}")
+            if rentable and len(errors) == len(rentable):  # every provider unreadable
+                self._unserved_cause = f"the offer search failed ({'; '.join(errors)})"
                 self._offers, self._offers_at = None, None
                 self._search_failed_at = self.clock()
                 return None
+            self._offers = found
             self._offers_at = self.clock()
             self._search_failed_at = None
-            if not self._offers:
+            if not rentable:
+                self._unserved_cause = "every provider of the run is stopped (" + "; ".join(
+                    f"{n}: {why}" for n, why in sorted(self.state.stopped_providers.items())
+                ) + ")"
+            elif not self._offers:
                 self._unserved_cause = (
                     "the offer search matched nothing for "
                     f"{', '.join(self.dspec.accelerators or ['any GPU'])}"
+                    + (f" (search failed: {'; '.join(errors)})" if errors else "")
                 )
-            if not self._offers and not self._offers_empty_noted:
+            if not self._offers and rentable and not self._offers_empty_noted:
                 self._offers_empty_noted = True
                 self._note(
                     now,
@@ -1570,7 +1929,16 @@ class FleetLoop:
                 )
             elif self._offers:
                 self._offers_empty_noted = False
-        return list(self._offers) if self._offers is not None else []
+        if self._offers is None:
+            return []
+        offers = self._watched(self._offers)
+        if self._offers and not offers and self._unlisted:
+            self._unserved_cause = "the offers on " + ", ".join(
+                f"{provider_title(n)} are left out (this run's rentals there could not be "
+                f"listed: {why[:200]})" for n, why in sorted(self._unlisted.items()))
+        elif self._offers and not offers and self._salad_unwatched is not None:
+            self._unserved_cause = f"Salad's offers are left out ({self._salad_unwatched})"
+        return offers
 
     def _unserved_stop(self) -> _Stop | None:
         """R26: the stop for a run that has had work pending and no machine alive or committed
@@ -1611,19 +1979,15 @@ class FleetLoop:
             if action.strike:
                 self._strike(m)
             outcome: Literal["confirmed", "failed", "unknown"] = (
-                self.vast.destroy(m.instance_id) if m.instance_id is not None else "unknown"
+                self._destroy(m.provider, m.instance_id) if m.instance_id is not None
+                else "unknown"
             )
             self.state = apply_action(
                 self.dspec, self.state, action, now, destroy_outcome=outcome
             )
-            # ``dead_launch``: the structured fact the evaluation counts dead launches by -- a
-            # strike on a box never ready (a wrong answer or a silent worker came from a box
-            # that was) -- never the reason's text, which may quote anything (Task 13)
             self._record(
                 now, "destroy", action.machine_key,
-                f"{action.reason} -> destroy {outcome}",
-                {"instance_id": float(m.instance_id or 0), "strike": float(action.strike),
-                 "dead_launch": float(action.strike and m.ready_at is None)},
+                f"{action.reason} -> destroy {outcome}", _destroy_numbers(m, action),
             )
         elif isinstance(action, Release):
             if action.strike:
@@ -1644,16 +2008,18 @@ class FleetLoop:
             self._record(now, "skip", None, action.reason, action.numbers)
 
     def _strike(self, m: MachineRecord) -> None:
-        """A strike on the physical host in ``DeadHostMemo`` (advisory; never raises). The
-        machine id is read from this tick's listing while the instance still exists, else
-        from the offer it was rented from."""
-        row = self._rows.get(m.instance_id) if m.instance_id is not None else None
-        mid: Any = row.get("machine_id") if row is not None else None
+        """A strike on the physical host in ``DeadHostMemo``, keyed by the machine's provider
+        (advisory; never raises). The host is read from this tick's listing while the instance
+        still exists, else from the offer it was rented from; a machine with no host (a
+        provider that sells by type) strikes nothing."""
         try:
-            host = int(mid) if mid is not None else m.vast_machine_id
-        except (TypeError, ValueError):
-            host = m.vast_machine_id
-        self.memo.record(machine_key("vast", host))
+            inst = self._rows.get(m.instance_id) if m.instance_id is not None else None
+            listed = inst.host_id if inst is not None and inst.provider == m.provider else None
+            host = listed if listed is not None else m.host_id
+            if host is not None:
+                self.memo.record(machine_key(m.provider, host))
+        except Exception as e:  # noqa: BLE001 — a memo is advice: never a failed tick
+            _log(f"striking {m.key}'s host failed (the strike is advisory): {_err(e)}")
 
     def _assign(self, action: Assign, now: datetime) -> None:
         m = self.state.machines[action.machine_key]
@@ -1680,46 +2046,65 @@ class FleetLoop:
         index = self.state.next_machine_index
         key = f"m{index:02d}"
         offer = action.offer
+        provider = self.providers.get(offer.provider)
+        if provider is None or offer.provider in self.state.stopped_providers:
+            # stopped earlier this tick (a rent decided on the same offers), or never built
+            why = self.state.stopped_providers.get(offer.provider, "the run has no client for it")
+            self._drop_offer(offer)
+            self._record(now, "skip", None, f"not renting offer {offer.offer_id}: "
+                         f"{provider_title(offer.provider)} is stopped for this run ({why})")
+            return
         # What the state will hold if the outcome is unknown: its deadline is the box's own.
-        pending = apply_action(self.dspec, self.state, action, now, rent_unknown=True)
+        pending = apply_action(self.dspec, self.state, action, now, rent_unknown=True,
+                               traits=self._traits)
         try:
-            onstart = self._onstart(key, self._worker_deadline(pending.machines[key]))
+            boot = self._boot(offer.provider, key, self._worker_deadline(pending.machines[key]))
         except Exception as e:  # noqa: BLE001 — nothing was sent: nothing can exist
             self._drop_offer(offer)
             self._unserved_cause = f"the onstart could not be built ({_err(e)})"
             self._record(now, "skip", key, f"not renting offer {offer.offer_id}: the onstart "
                          f"could not be built ({_err(e)})")
             return
+        if boot.fetch_url is not None:
+            try:  # the machine fetches it at boot: it must be there before the create
+                self.fs.write_boot(key, boot.script)
+            except Exception as e:  # noqa: BLE001 — nothing was sent: nothing can exist
+                self._drop_offer(offer)
+                self._unserved_cause = f"a boot script could not be uploaded ({_err(e)})"
+                self._record(now, "skip", key, f"not renting offer {offer.offer_id}: its boot "
+                             f"script could not be uploaded to R2 ({_err(e)})")
+                return
         before = self.state
         # Written ahead: from the moment the call is sent a rental may exist and bill.
         self.state = pending
         self._save_state_local()
-        result = self.vast.rent(
+        result = provider.rent(
             offer,
             label=fleet_label(self.run_id, index, project=self.spec.project),
             image=self.spec.image,
             disk_gb=self.spec.disk_gb,
-            onstart=onstart,
-            env={},  # visible to the whole account: never anything secret
+            boot=boot,
         )
         numbers = {
             **action.numbers,  # optimise mode's figures (fixed mode has none)
-            "offer_id": float(offer.offer_id), "dph": offer.dph_total,
+            **_id_numbers("offer_id", offer.offer_id), "dph": offer.dph_total,
             "slice_usd": action.slice_usd,
         }
         if result.instance_id is not None:
             self.state = apply_action(
-                self.dspec, before, action, now, instance_id=result.instance_id
+                self.dspec, before, action, now, instance_id=result.instance_id,
+                traits=self._traits,
             )
-            numbers["instance_id"] = float(result.instance_id)
+            numbers.update(_id_numbers("instance_id", result.instance_id))
             self._record(now, "rent", key, f"{action.reason} -> instance {result.instance_id}",
                          numbers)
         elif result.refused:
-            # Nothing created: the slice is released. Only Vast's refusal of the offer itself
-            # (a 4xx other than 429) keeps it out for the rest of the run; a rate limit, or a
-            # refusal with no status, leaves it to come back at the next search (fail open).
+            # Nothing created: the slice is released. Only the provider's refusal of the offer
+            # itself (on Vast a 4xx other than 429) keeps it out for the rest of the run; a rate
+            # limit, or a refusal with no status, leaves it to come back at the next search
+            # (fail open).
             self.state = apply_action(self.dspec, before, action, now,
-                                      offer_refused=result.offer_refused)
+                                      offer_refused=result.offer_refused, traits=self._traits)
             self._drop_offer(offer)
             self._unserved_cause = (
                 f"every offer tried was refused (last: offer {offer.offer_id}: {result.error})"
@@ -1729,8 +2114,9 @@ class FleetLoop:
                 else "a rate limit (429): the offer stays eligible" if result.rate_limited
                 else "no HTTP status to judge the offer by: it stays eligible"
             )
-            self._record(now, "rent", key, f"{action.reason} -> refused by Vast, nothing "
-                         f"created ({result.error}); {after}",
+            self._record(now, "rent", key, f"{action.reason} -> refused by "
+                         f"{provider_title(offer.provider)}, nothing created ({result.error}); "
+                         f"{after}",
                          {**numbers, "http_status": float(result.status)}
                          if result.status is not None else numbers)
         else:
@@ -1741,6 +2127,48 @@ class FleetLoop:
                 "committed until the label sweep finds the rental or two listings show nothing",
                 numbers,
             )
+        if result.stop_provider:
+            self._stop_provider(offer.provider, result.stop_provider, now)
+
+    def _stop_provider(self, name: str, reason: str, now: datetime) -> None:
+        """Rent nothing more on provider ``name`` in this run (it said why: out of balance, an
+        account cap): it leaves the rentable set -- in the state, so a restart keeps it -- and
+        its offers leave the cache. Its machines are still listed, worked and destroyed."""
+        if name in self.state.stopped_providers:
+            return
+        why = scrub(redact(reason))[:300]  # a provider's own text: as an error's (_err)
+        self.state = self.state.model_copy(update={
+            "stopped_providers": {**self.state.stopped_providers, name: why}})
+        if self._offers is not None:
+            self._offers = [o for o in self._offers if o.provider != name]
+        self._note(now, f"provider {name} stopped for this run: {why}. Nothing more is rented "
+                        f"on {provider_title(name)}; its machines are still watched and "
+                        "destroyed")
+
+    def _renew_leases(self, now: datetime) -> None:
+        """Move each live machine's lease to ``now + traits.lease_s`` on a provider that has
+        one (RunPod's ``stopAt``; Vast has none): the provider stops a machine whose lease runs
+        out, the backstop for a loop that has gone. Scheduled ticks only -- a hand-off tick
+        calls no provider -- and not for a machine being released or a run stopping: those
+        keep the lease they have. A renewal that fails is logged, never fatal: the next tick
+        tries again, inside the lease left. Called after the tick's state is persisted."""
+        for key, m in sorted(self.state.machines.items()):
+            if m.ended_at is not None or m.instance_id is None:
+                continue
+            if m.phase is MachinePhase.releasing:
+                continue
+            provider = self.providers.get(m.provider)
+            lease = provider.traits.lease_s if provider is not None else None
+            if provider is None or lease is None:
+                continue
+            try:
+                ok = provider.renew(m.instance_id, now + timedelta(seconds=lease))
+            except Exception as e:  # noqa: BLE001 — the lease left is the margin
+                _log(f"renewing {key}'s lease on {provider_title(m.provider)} failed: {_err(e)}")
+                continue
+            if not ok:
+                _log(f"renewing {key}'s lease on {provider_title(m.provider)} was not "
+                     "confirmed: the next tick tries again")
 
     # -- what machines are told ----------------------------------------------------------------
     @property
@@ -1760,7 +2188,11 @@ class FleetLoop:
         )
         return min(m.deadline_at, cap)
 
-    def _onstart(self, key: str, deadline: datetime) -> str:
+    def _boot(self, provider: str, key: str, deadline: datetime) -> BootPayload:
+        """What machine ``key`` boots with on ``provider`` (:func:`lab.fleet.boot.payload_for`).
+        On a provider that fetches its script (Salad), ``fetch_url`` is a pre-signed GET of
+        ``fs.boot_key(key)``, where :meth:`_rent` uploads the script before the create. Every
+        URL outlives the machine's capped life."""
         ttl = self._url_ttl_s
         args = worker_args(
             machine_key=key,
@@ -1770,7 +2202,9 @@ class FleetLoop:
             deadman_s=float(self.spec.deadman_s),
             run_id=self.run_id,
         )
-        return build_onstart(self.fs.presign_get(self.fs.worker_key(), ttl), args)
+        fetch = self.fs.presign_get(self.fs.boot_key(key), ttl) if fetches(provider) else None
+        return payload_for(provider, worker_url=self.fs.presign_get(self.fs.worker_key(), ttl),
+                           worker_args=args, fetch_url=fetch)
 
     def _task(self, task_id: str) -> FleetTask:
         return next(t for t in self.spec.tasks if t.task_id == task_id)
@@ -1909,6 +2343,12 @@ class FleetLoop:
                 projected_total(self.dspec, self.state, now, in_task_rates=self._in_task_rates())
                 if self.spec.mode is FleetMode.optimize else None
             ),
+            # Per provider only for a run that names any but Vast alone: a Vast-only run's
+            # manifest keeps the shape it always had (FleetRuntime leaves an empty one out).
+            "providers": (
+                {} if self.spec.providers == ["vast"]
+                else self.state.by_provider(self.spec.providers, now, billing_tail_s=tail)
+            ),
         })
 
     def _persist(self, now: datetime, *, mirror: bool = True) -> None:
@@ -1957,17 +2397,21 @@ class FleetLoop:
 
     # -- ending --------------------------------------------------------------------------------
     def _finalize(self, stop: _Stop | None, now: datetime, *, waited: bool = True) -> None:
-        """Destroy every rental of the run, confirm it by listing, and record the verdict.
+        """Destroy every rental of the run on every provider, confirm it by listing them all,
+        and record one verdict.
 
         ``waited``: the stopping tick already sent its destroys, so the first re-list waits
-        :data:`TEARDOWN_SPACING_S` for Vast's listing to catch up."""
+        :data:`TEARDOWN_SPACING_S` for the listings (Vast's lags) to catch up."""
         if self.state.stopped_reason is None:
             reason = stop.reason if stop is not None else "stopped"
             self.state = apply_action(self.dspec, self.state, StopAll(reason), now)
             self._record(now, "stop_all", None, reason)
-        outcomes: dict[int, str] = {}
-        remaining: list[int] | None = None
+        outcomes: dict[Id, str] = {}
+        remaining: list[Id] | None = None
         errors: list[str] = []
+        # providers left out of the last listing read that were never rented on in this run:
+        # they hold nothing of it, so they do not keep the verdict from being confirmed
+        idle_unread: dict[str, str] = {}
         rounds = 0
         empty_reads = 0
         if not self._ever_rented():
@@ -1980,21 +2424,32 @@ class FleetLoop:
             while True:
                 now = self.now()
                 self._written = set()
-                rows = self._list()
-                ids = sorted(int(r["id"]) for r in rows) if rows is not None else None
-                if rows is not None:
+                listed, unread = self._list()
+                # R24 per provider: one that cannot be listed while it may hold a machine of
+                # the run keeps the verdict from being confirmed; one never rented on holds
+                # nothing of it
+                blind = sorted(n for n in unread if self._rented_on(n))
+                idle_unread = ({n: why for n, why in unread.items() if n not in blind}
+                               if listed is not None else {})
+                if listed is not None:
+                    listed.sort(key=lambda i: id_sort_key(i.instance_id))
                     self.state = apply_observation(
                         self.state,
                         Observation(
                             statuses={}, results={}, verified={},
-                            instances_alive=set(ids or []),
-                            instance_keys={int(r["id"]): self._key_of(str(r["label"]))
-                                           for r in rows},
+                            instances_alive={i.instance_id for i in listed},
+                            instance_keys={i.instance_id: self._key_of(i.label) for i in listed},
+                            unread_providers=frozenset(unread),
                         ),
                         self.dspec, now,
                     )
+                    if blind:
+                        errors.append("the listing on " + ", ".join(
+                            provider_title(n) for n in blind) + " was unreadable")
                 else:
                     errors.append("the listing was unreadable")
+                ids = ([i.instance_id for i in listed]
+                       if listed is not None and not blind else None)
                 newest = max((m.rented_at for m in self.state.machines.values()), default=None)
                 settled = newest is None or (now - newest).total_seconds() >= NEW_RENTAL_GRACE_S
                 if ids is not None and not ids and settled:
@@ -2015,12 +2470,23 @@ class FleetLoop:
                     remaining = ids
                     break
                 rounds += 1
-                targets = ids if ids is not None else sorted(
-                    m.instance_id for m in self.state.machines.values()
-                    if m.ended_at is None and m.instance_id is not None
-                )
-                for iid in targets:
-                    outcome = self.vast.destroy(iid)
+                # what is listed, each on its own provider; with no readable listing, every
+                # machine the state holds open -- and on a provider that could not be listed,
+                # every machine the state holds open there
+                targets: list[tuple[str, Id]] = []
+                if listed is not None:
+                    targets = [(i.provider, i.instance_id) for i in listed]
+                    extra = [(m.provider, m.instance_id) for m in self.state.machines.values()
+                             if m.ended_at is None and m.instance_id is not None
+                             and m.provider in unread]
+                    targets += sorted(extra, key=lambda t: id_sort_key(t[1]))
+                else:
+                    for m in self.state.machines.values():
+                        if m.ended_at is None and m.instance_id is not None:
+                            targets.append((m.provider, m.instance_id))
+                    targets.sort(key=lambda t: id_sort_key(t[1]))
+                for provider, iid in targets:
+                    outcome = self._destroy(provider, iid)
                     outcomes[iid] = outcome
                     holder = next(
                         (m for m in self.state.machines.values() if m.instance_id == iid), None
@@ -2035,7 +2501,7 @@ class FleetLoop:
                         now, "destroy", holder.key if holder else f"instance {iid}",
                         f"teardown round {rounds}/{TEARDOWN_ROUNDS}: instance {iid} still "
                         f"listed -> destroy {outcome}",
-                        {"instance_id": float(iid)},
+                        _id_numbers("instance_id", iid),
                     )
                 self._write_assignments(now)
                 self._persist(now)
@@ -2045,11 +2511,16 @@ class FleetLoop:
             "status": verdict,
             "via": via,
             "rounds": rounds,
-            "outcomes": {str(k): v for k, v in sorted(outcomes.items())},
+            "outcomes": {str(k): v for k, v in sorted(outcomes.items(),
+                                                       key=lambda kv: id_sort_key(kv[0]))},
             "remaining": remaining,
         }
         if errors:
             detail["errors"] = errors[-3:]
+        if idle_unread:
+            detail["unlisted_never_rented"] = {
+                n: f"could not be listed ({why[:200]}), but was never rented on in this run: "
+                   "it holds nothing of it" for n, why in sorted(idle_unread.items())}
         self._keep_verified()
         self._record_end(stop, verdict, detail)
         self._clean_staging()
@@ -2121,8 +2592,9 @@ class FleetLoop:
         except Exception as e:  # noqa: BLE001
             _log(f"recording the run's end failed: {_err(e)}")
         if verdict != TEARDOWN_CONFIRMED:
-            _log(f"teardown {verdict}: machines may still be billing — verify on Vast and run "
-                 f"`lab reconcile` ({detail})")
+            where = ", ".join(provider_title(n) for n in self.spec.providers)
+            _log(f"teardown {verdict}: machines may still be billing — verify on {where} and "
+                 f"run `lab reconcile` ({detail})")
         _log(f"run {self.run_id} {status.value}: {end_reason}; teardown {verdict}")
 
     def _refuse(self, reason: str, now: datetime) -> None:
@@ -2155,10 +2627,11 @@ def run_loop(
     *,
     home: Path,
     repo: Path,
-    vast: VastFleet,
     store: FleetStore,
     clock: Callable[[], float],
     sleep: Callable[[float], None],
+    providers: ProviderSet | None = None,
+    vast: VastFleet | None = None,
     max_ticks: int | None = None,
     wall: Callable[[], float] = time.time,
     memo: DeadHostMemo | None = None,
@@ -2172,6 +2645,8 @@ def run_loop(
 ) -> None:
     """Run fleet run ``run_id`` to its end (see the module docstring).
 
+    ``providers``: the provider clients by name (every one the run's spec names must be there);
+    ``vast=`` is the same as ``providers={"vast": vast}``. Exactly one of the two.
     ``clock`` is an elapsed-time clock (:func:`elapsed_clock` in production), ``wall`` the wall
     clock read once at start. ``max_ticks`` (tests) returns after that many ticks *without*
     ending the run. ``memo`` defaults to the job store's ``DeadHostMemo``. ``teardown_sleep``
@@ -2187,8 +2662,8 @@ def run_loop(
     one call after another, which is what a simulation that advances one shared clock inside
     each call models (its calls would race on that clock and add up)."""
     FleetLoop(
-        run_id, home=home, repo=repo, vast=vast, store=store, clock=clock, sleep=sleep,
-        wall=wall, memo=memo, max_ticks=max_ticks, teardown_sleep=teardown_sleep,
+        run_id, home=home, repo=repo, providers=providers, vast=vast, store=store, clock=clock,
+        sleep=sleep, wall=wall, memo=memo, max_ticks=max_ticks, teardown_sleep=teardown_sleep,
         verify_wait_s=verify_wait_s, undecided_max_s=undecided_max_s,
         no_offer_timeout_s=no_offer_timeout_s, result_poll_s=result_poll_s,
         poll_store=poll_store, io_workers=io_workers,
@@ -2212,6 +2687,13 @@ def _loop_vast_client() -> Any:
         if hasattr(http, "timeout"):
             http.timeout = VAST_CALL_TIMEOUT_S
     return client
+
+
+def loop_vast_fleet() -> VastFleet:
+    """The loop's Vast provider -- and ``build_providers``' default for ``"vast"``: the client of
+    :func:`_loop_vast_client` (one attempt per request), every call bounded by
+    :data:`VAST_CALL_BOUND_S`."""
+    return VastFleet(BoundedClient(_loop_vast_client(), VAST_CALL_BOUND_S))
 
 
 def _bounded_r2_store(connect_s: int, read_s: int, attempts: int) -> R2Store | None:
@@ -2243,6 +2725,32 @@ def _poll_r2_store() -> R2Store | None:
     read 5 s, one attempt. They are opportunistic, so a hung read must not hold the loop past
     a scheduled tick."""
     return _bounded_r2_store(POLL_R2_CONNECT_TIMEOUT_S, POLL_R2_READ_TIMEOUT_S, POLL_R2_ATTEMPTS)
+
+
+def _client_spec(home: Path, run_id: str, r2: R2Store) -> FleetSpec | None:
+    """The run's spec as the process reads it to build its clients -- the local copy, else
+    the bucket's -- or ``None`` when neither can be read (the loop's own read then says why)."""
+    fs = FleetStore(r2, run_id)
+    reads: tuple[Callable[[], str | None], ...] = (
+        lambda: (JobStore(home).job_dir(run_id) / SPEC_FILE).read_text(),
+        lambda: fs.r2.get_text(fs.spec_key()),
+    )
+    for read in reads:
+        try:
+            text = read()
+            if text is not None:
+                return FleetSpec.model_validate_json(text)
+        except Exception:  # noqa: BLE001 — the loop's own read of the spec says why
+            continue
+    return None
+
+
+def _spec_providers(home: Path, run_id: str, r2: R2Store) -> tuple[list[str], str]:
+    """The providers the run's spec names, and the priority it rents Salad at -- read as the
+    loop reads its spec: the local copy, else the bucket's. A spec that cannot be read here
+    names Vast alone: the loop then refuses to start on it, as it always did."""
+    spec = _client_spec(home, run_id, r2)
+    return (list(spec.providers), spec.salad_priority) if spec is not None else (["vast"], "batch")
 
 
 def _on_signal(signum: int, frame: FrameType | None) -> None:
@@ -2279,11 +2787,19 @@ def main(argv: list[str] | None = None) -> int:
         if r2 is None:
             raise RuntimeError("R2 is not configured (LAB_R2_ENDPOINT and credentials)")
         poll_r2 = _poll_r2_store()
-        vast = VastFleet(BoundedClient(_loop_vast_client(), VAST_CALL_BOUND_S))
+        # A spec that cannot be read here names Vast alone: the loop then refuses to start on
+        # it. R19: Salad on the run's pinned org and project (a conflict with SALAD_ORG/
+        # SALAD_PROJECT raises here: the run never starts); none pinned, the loop refuses it.
+        spec = _client_spec(home, run_id, r2)
+        providers = build_providers(
+            list(spec.providers) if spec is not None else ["vast"],
+            salad_priority=spec.salad_priority if spec is not None else "batch",
+            salad_org=spec.salad_org if spec is not None else None,
+            salad_project=spec.salad_project if spec is not None else None)
     except Exception as e:  # noqa: BLE001 — nothing rented yet: end the run, say why
         _log(f"fleet loop could not start: {_err(e)}")
         loop = FleetLoop(
-            run_id, home=home, repo=repo, vast=VastFleet(None), store=None,  # type: ignore[arg-type]
+            run_id, home=home, repo=repo, providers={}, store=None,  # type: ignore[arg-type]
             clock=elapsed_clock, sleep=time.sleep, wall=time.time, memo=None, max_ticks=None,
         )
         loop._end_unstarted(f"its clients could not be built: {_err(e)}",
@@ -2291,7 +2807,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     try:
         run_loop(
-            run_id, home=home, repo=repo, vast=vast, store=FleetStore(r2, run_id),
+            run_id, home=home, repo=repo, providers=providers, store=FleetStore(r2, run_id),
             poll_store=FleetStore(poll_r2, run_id) if poll_r2 is not None else None,
             clock=elapsed_clock, sleep=_sleep_unless_signalled, wall=time.time,
             teardown_sleep=time.sleep, io_workers=R2_IO_WORKERS,

@@ -1,4 +1,5 @@
-"""Direct Vast.ai offer source for the fleet: search, rent, destroy and list *our* rentals.
+"""The fleet's Vast provider (:class:`~lab.fleet.providers.base.Provider`), direct to Vast.ai:
+search, rent, destroy and list *our* rentals.
 
 The SDK client is built lazily (``lab.backends.skypilot._get_vast_client``) so importing this
 module never needs ``vastai-sdk``. Three rules shape it:
@@ -15,8 +16,9 @@ Two more, for the loop's money rules:
 
 * **A listing is whole or it is an error** (:class:`VastListingError`). A page cap reached, a
   page token seen twice (the API ignores a page parameter it does not know and serves page one
-  again) or a page that is not a list of rows raises: a partial listing would read as "these
-  rentals are gone", which is how live machines get forgotten.
+  again), a page that is not a list of rows, or a rental of ours with no readable id raises: a
+  partial listing would read as "these rentals are gone", which is how live machines get
+  forgotten.
 * **A rent is a refusal only when Vast said so** (:attr:`RentResult.refused`). An exception
   without a 4xx answer, a timeout, an unreadable reply or "created but no id" may have created a
   rental that bills; the loop keeps such a slice committed until its label sweep finds it.
@@ -29,11 +31,23 @@ import math
 import re
 import threading
 import time
-from collections.abc import Callable
-from dataclasses import dataclass
+from collections.abc import Callable, Mapping
+from datetime import datetime
 from typing import Any, Literal
 
-from lab.backends.skypilot import cluster_name_for
+from lab.backends.skypilot import cluster_name_for, parse_cluster_name
+from lab.fleet.model import FleetSpec
+from lab.fleet.predict import DEAD_PRIOR
+from lab.fleet.providers.base import (
+    BootPayload,
+    Id,
+    Instance,
+    ListingError,
+    ProviderTraits,
+    RentResult,
+    created_time,
+)
+from lab.fleet.providers.base import Offer as Offer  # re-exported: it lived here first
 from lab.placement import DeadHostMemo, machine_key
 from lab.redact import redact
 
@@ -47,7 +61,21 @@ _PAGE_LIMIT = 25
 MAX_INET_COST_PER_GB = 0.02
 
 
-class VastListingError(RuntimeError):
+#: Vast's traits: the run's own defaults (``FleetSpec.billing_tail_s``/``boot_allowance_s``),
+#: the measured dead-launch prior and the politeness spacing. The decision core prices a Vast
+#: rental with the run's spec and :data:`~lab.fleet.predict.DEAD_PRIOR`, never with these: they
+#: are what the other providers' traits are measured against.
+VAST_TRAITS = ProviderTraits(
+    billing_tail_s=float(FleetSpec.model_fields["billing_tail_s"].default),
+    dead_prior=DEAD_PRIOR,
+    boot_allowance_s=float(FleetSpec.model_fields["boot_allowance_s"].default),
+    min_interval_s=2.0,
+    self_stop="own_delete",  # the worker deletes its rental through Vast's per-instance API
+    lease_s=None,
+)
+
+
+class VastListingError(ListingError):
     """The account's rentals could not be read whole. Never a partial list."""
 
 # Fields of an instance row we keep. Never ``onstart``/``extra_env``/``jupyter_token``.
@@ -77,84 +105,77 @@ def _num(v: Any) -> float | None:
     return f if f == f and f not in (float("inf"), float("-inf")) else None
 
 
-@dataclass(frozen=True)
-class Offer:
-    offer_id: int
-    machine_id: int
-    gpu_name: str
-    num_gpus: int
-    dph_total: float
-    reliability: float
-    cpu_cores: float | None
-    compute_cap: int | None
-    cuda_max_good: float | None
-    disk_gb: float | None
-    inet_down_cost_per_gb: float | None
-    geolocation: str | None
-    dlperf: float | None
-    inet_up_cost_per_gb: float | None = None
-
-    @classmethod
-    def from_vast(cls, d: Any) -> Offer | None:
-        """Parse one ``search_offers`` row; anything malformed is ``None``, never an exception."""
-        if not isinstance(d, dict):
-            return None
-        try:
-            offer_id = int(d["id"])
-            machine_id = int(d["machine_id"])
-            gpu_name = d["gpu_name"]
-            num_gpus = int(d.get("num_gpus", 1))
-        except (KeyError, TypeError, ValueError):
-            return None
-        dph = _num(d.get("dph_total"))
-        rel = _num(d.get("reliability", d.get("reliability2")))
-        if not isinstance(gpu_name, str) or not gpu_name or dph is None or dph <= 0 or rel is None:
-            return None
-        cc = _num(d.get("compute_cap"))
-        geo = d.get("geolocation")
-        return cls(
-            offer_id=offer_id,
-            machine_id=machine_id,
-            gpu_name=gpu_name,
-            num_gpus=num_gpus,
-            dph_total=dph,
-            reliability=rel,
-            cpu_cores=_num(d.get("cpu_cores_effective", d.get("cpu_cores"))),
-            compute_cap=int(cc) if cc is not None else None,
-            cuda_max_good=_num(d.get("cuda_max_good")),
-            disk_gb=_num(d.get("disk_space")),
-            inet_down_cost_per_gb=_num(d.get("inet_down_cost")),
-            geolocation=geo if isinstance(geo, str) else None,
-            dlperf=_num(d.get("dlperf")),
-            inet_up_cost_per_gb=_num(d.get("inet_up_cost")),
-        )
+def offer_from_vast(d: Any) -> Offer | None:
+    """Parse one ``search_offers`` row; anything malformed is ``None``, never an exception."""
+    if not isinstance(d, dict):
+        return None
+    try:
+        offer_id = int(d["id"])
+        machine_id = int(d["machine_id"])
+        gpu_name = d["gpu_name"]
+        num_gpus = int(d.get("num_gpus", 1))
+    except (KeyError, TypeError, ValueError):
+        return None
+    dph = _num(d.get("dph_total"))
+    rel = _num(d.get("reliability", d.get("reliability2")))
+    if not isinstance(gpu_name, str) or not gpu_name or dph is None or dph <= 0 or rel is None:
+        return None
+    cc = _num(d.get("compute_cap"))
+    geo = d.get("geolocation")
+    return Offer(
+        offer_id=offer_id,
+        machine_id=machine_id,
+        gpu_name=gpu_name,
+        num_gpus=num_gpus,
+        dph_total=dph,
+        reliability=rel,
+        cpu_cores=_num(d.get("cpu_cores_effective", d.get("cpu_cores"))),
+        compute_cap=int(cc) if cc is not None else None,
+        cuda_max_good=_num(d.get("cuda_max_good")),
+        disk_gb=_num(d.get("disk_space")),
+        inet_down_cost_per_gb=_num(d.get("inet_down_cost")),
+        geolocation=geo if isinstance(geo, str) else None,
+        dlperf=_num(d.get("dlperf")),
+        inet_up_cost_per_gb=_num(d.get("inet_up_cost")),
+    )
 
 
-@dataclass(frozen=True)
-class RentResult:
-    """``instance_id`` when Vast created one. Without it, ``refused`` says Vast definitively
-    created nothing (an error reply, or an HTTP 4xx answer to the one request sent); otherwise
-    the outcome is unknown and a rental may exist and bill. ``status``: the HTTP status of a
-    failed request, when the SDK carried one."""
+def instance_from_vast(row: Mapping[str, Any]) -> Instance:
+    """One listed rental (a row projected onto :data:`INSTANCE_FIELDS`) as an
+    :class:`Instance`: its int id, its label, its billed price (:meth:`VastFleet.billed_dph`)
+    its host (``machine_id``, ``None`` when unreadable) and its creation time (``start_date``,
+    epoch seconds; ``None`` when unreadable). A row without a readable id or label raises
+    :class:`ValueError`: such a rental cannot be named."""
+    raw = row.get("id")
+    if isinstance(raw, bool):
+        raise ValueError("a listed rental has no readable id")
+    try:
+        iid = int(raw)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        raise ValueError("a listed rental has no readable id") from None
+    label = row.get("label")
+    if not isinstance(label, str):
+        raise ValueError(f"listed rental {iid} has no readable label")
+    host: int | None
+    try:
+        mid = row.get("machine_id")
+        host = int(mid) if mid is not None and not isinstance(mid, bool) else None
+    except (TypeError, ValueError):
+        host = None
+    state = row.get("actual_status")
+    return Instance(
+        provider="vast", instance_id=iid, label=label, billed_dph=VastFleet.billed_dph(row),
+        host_id=host, state=state if isinstance(state, str) else "", bills=True,
+        raw=dict(row), created_at=created_time(row.get("start_date"), "epoch"),
+    )
 
-    instance_id: int | None
-    error: str | None
-    refused: bool = False
-    status: int | None = None
 
-    @property
-    def rate_limited(self) -> bool:
-        """Vast throttled the request (HTTP 429): nothing created, nothing said of the offer."""
-        return self.status == 429
-
-    @property
-    def offer_refused(self) -> bool:
-        """Vast refused *this offer* (Task 14): an HTTP 4xx other than 429 -- the run never
-        rents it again. A rate limit created nothing too but says nothing about the offer, and
-        a refusal with no status (an error reply) is not taken as one either: fail open, the
-        worst case is one more try at the next search."""
-        return (self.refused and self.status is not None and 400 <= self.status < 500
-                and not self.rate_limited)
+def is_fleet_label(label: str) -> bool:
+    """Has ``label`` the shape every fleet rental's label has -- ``<cluster name>-mNN`` of
+    some run of some project (:func:`fleet_label`)? Shape only: it proves no ownership."""
+    head, sep, index = label.rpartition("-m")
+    return (bool(sep) and re.fullmatch(r"[0-9]{2,}", index) is not None
+            and head == head.strip().lower() and parse_cluster_name(head) is not None)
 
 
 def fleet_label(run_id: str, index: int, *, project: str | None = None) -> str:
@@ -180,6 +201,14 @@ def vast_gpu_name(name: str) -> str:
     return re.sub(r"^([RG]TX)(\d)", r"\1 \2", base, flags=re.IGNORECASE)
 
 
+def _offer_refusal(status: int | None) -> bool:
+    """Vast refused *this offer*: an HTTP 4xx other than 429 -- the run never rents it again. A
+    rate limit created nothing too but says nothing about the offer, and a refusal with no
+    status (an error reply) is not taken as one either: fail open, the worst case is one more
+    try at the next search."""
+    return status is not None and 400 <= status < 500 and status != 429
+
+
 def _http_status(e: BaseException) -> int | None:
     status = getattr(getattr(e, "response", None), "status_code", None)
     return status if isinstance(status, int) else None
@@ -202,6 +231,12 @@ class CallSpacing:
 
 
 class VastFleet:
+    """The Vast provider (:class:`~lab.fleet.providers.base.Provider`): today's direct Vast
+    client behind the provider-neutral interface, unchanged in what it sends."""
+
+    name = "vast"
+    traits = VAST_TRAITS
+
     def __init__(
         self,
         client: Any | None = None,
@@ -322,13 +357,13 @@ class VastFleet:
             models: set[str] = set()
             new = 0
             for row in page:
-                o = Offer.from_vast(row)
+                o = offer_from_vast(row)
                 if o is None:
                     continue
                 prices.append(o.dph_total)
                 models.add(o.gpu_name)
                 if o.offer_id not in rows:
-                    rows[o.offer_id] = row
+                    rows[int(o.offer_id)] = row
                     new += 1
             where = f">= ${floor_txt}/h" if floor_txt else "cheapest"
             line = f"band {k} ({where}): {len(page)} rows, {len(models)} models"
@@ -353,7 +388,7 @@ class VastFleet:
         wanted = {_norm_gpu(n) for n in gpu_names} if gpu_names else None
         out: list[Offer] = []
         for row in rows.values():
-            o = Offer.from_vast(row)
+            o = offer_from_vast(row)
             if o is None or o.num_gpus != 1 or o.reliability < min_reliability:
                 continue
             if wanted is not None and _norm_gpu(o.gpu_name) not in wanted:
@@ -367,7 +402,7 @@ class VastFleet:
                 continue
             if min_cuda is not None and (o.cuda_max_good is None or o.cuda_max_good < min_cuda):
                 continue
-            if machine_key("vast", o.machine_id) in struck:
+            if o.machine_id is not None and machine_key("vast", o.machine_id) in struck:
                 continue
             out.append(o)
         out.sort(key=lambda o: o.dph_total)
@@ -377,15 +412,10 @@ class VastFleet:
 
     # -- rent / destroy -----------------------------------------------------------------------
     def rent(
-        self,
-        offer: Offer,
-        *,
-        label: str,
-        image: str,
-        disk_gb: int,
-        onstart: str,
-        env: dict[str, str],
+        self, offer: Offer, *, label: str, image: str, disk_gb: int, boot: BootPayload
     ) -> RentResult:
+        """Create a rental of ``offer`` running ``boot.script`` as its onstart. Its ``env`` is
+        always empty: it is visible to the whole account, so nothing secret may go there."""
         try:
             resp = self._call(
                 "create_instance",
@@ -393,8 +423,8 @@ class VastFleet:
                 image=image,
                 disk=disk_gb,
                 label=label,
-                onstart_cmd=onstart,
-                env=env,
+                onstart_cmd=boot.script,
+                env={},
                 runtype="ssh",
                 cancel_unavail=True,
             )
@@ -404,7 +434,7 @@ class VastFleet:
             # connection or a 5xx may have created a rental whose reply was lost.
             status = _http_status(e)
             return RentResult(None, _safe_text(e), refused=status is not None and status < 500,
-                              status=status)
+                              status=status, refuse_offer=_offer_refusal(status))
         if not isinstance(resp, dict):
             return RentResult(None, "create_instance returned an unreadable response")
         if resp.get("success") is not True:
@@ -416,9 +446,12 @@ class VastFleet:
         except (KeyError, TypeError, ValueError):
             return RentResult(None, "create_instance succeeded but returned no instance id")
 
-    def destroy(self, instance_id: int) -> Literal["confirmed", "failed", "unknown"]:
+    def destroy(self, instance_id: Id) -> Literal["confirmed", "failed", "unknown"]:
         """Destroy-call verdict. ``confirmed`` means the call said so (or the instance was already
-        gone); the caller still re-checks the listing before trusting it."""
+        gone); the caller still re-checks the listing before trusting it. An id that is not
+        Vast's (not an int) is never sent: ``unknown``."""
+        if not isinstance(instance_id, int) or isinstance(instance_id, bool):
+            return "unknown"
         try:
             resp = self._call("destroy_instance", id=instance_id)
         except Exception as e:  # noqa: BLE001
@@ -488,18 +521,37 @@ class VastFleet:
             raise VastListingError("a listed instance is not a readable row")
         return rows
 
-    def instances_for_run(self, run_id: str, project: str) -> list[dict[str, Any]]:
-        """This run's rentals (the anchored label match), projected onto
-        :data:`INSTANCE_FIELDS`. Raises when the account cannot be listed whole."""
-        pat = run_label_re(run_id, project)
-        out: list[dict[str, Any]] = []
+    def _matching(self, keep: Callable[[str], bool]) -> list[Instance]:
+        """Every rental whose label ``keep`` accepts, projected onto :data:`INSTANCE_FIELDS`
+        (``raw``). Raises :class:`VastListingError` when the account cannot be listed whole --
+        or a kept rental cannot be named (no readable id)."""
+        out: list[Instance] = []
         for r in self._all_instances():
             label = r.get("label")
-            if isinstance(label, str) and pat.fullmatch(label):
-                out.append({k: r[k] for k in INSTANCE_FIELDS if k in r})
+            if isinstance(label, str) and keep(label):
+                try:
+                    out.append(instance_from_vast({k: r[k] for k in INSTANCE_FIELDS if k in r}))
+                except ValueError as e:
+                    raise VastListingError(str(e)) from None
         return out
 
+    def instances_for_run(self, run_id: str, project: str) -> list[Instance]:
+        """This run's rentals (the anchored label match). Raises when the account cannot be
+        listed whole."""
+        pat = run_label_re(run_id, project)
+        return self._matching(lambda label: pat.fullmatch(label) is not None)
+
+    def fleet_instances(self) -> list[Instance]:
+        """Every rental whose label has a fleet label's shape, of any run of any project (for
+        the watcher and ``reconcile``, which prove ownership themselves). Raises when the
+        account cannot be listed whole."""
+        return self._matching(is_fleet_label)
+
+    def renew(self, instance_id: Id, until: datetime) -> bool:
+        """Vast has no lease (``traits.lease_s`` is ``None``): nothing to renew."""
+        return True
+
     @staticmethod
-    def billed_dph(instance: dict[str, Any]) -> float | None:
+    def billed_dph(instance: Mapping[str, Any]) -> float | None:
         v = _num(instance.get("dph_total"))
         return v if v is not None and v >= 0 else None

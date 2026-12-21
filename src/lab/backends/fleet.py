@@ -1,15 +1,18 @@
-"""The fleet backend: a Vast fleet run (``lab sweep --embarrassingly-parallel``) as one ordinary
-lab job — ``status``/``wait``/``cancel``/``list``/``reconcile`` work on it like on any other.
+"""The fleet backend: a fleet run (``lab sweep --embarrassingly-parallel``, on Vast and the other
+providers its spec names) as one ordinary lab job — ``status``/``wait``/``cancel``/``list``/
+``reconcile`` work on it like on any other.
 
 The run's work is done by a detached **loop process** on this machine (``python -m
 lab.fleet.loop <run_id>``), which rents machines, hands out tasks and is the only writer of the
 run's progress (``manifest.fleet``, ``fleet_state.json``, ``fleet_decisions.jsonl``). This module
 starts it, watches that it is alive, and cleans up after it when it is not:
 
-* **Ownership is proved by the run id.** Every destroy here goes through
-  :meth:`~lab.fleet.vast.VastFleet.instances_for_run`, the anchored full-label match on
+* **Ownership is proved by the run id.** Every destroy here goes through each provider's
+  :meth:`~lab.fleet.providers.base.Provider.instances_for_run`, the anchored full-label match on
   ``lab-<slug>-<run_id>-mNN`` and nothing broader: the account is shared with other experiments'
-  live rentals (``lab-break-hashes-…``) and with this project's other runs.
+  live rentals (``lab-break-hashes-…``) and with this project's other runs. A round spans every
+  provider the run's spec names (``lab cancel`` ends a dead loop's machines on all of them) and
+  gives one verdict: a provider that cannot be listed whole makes it ``unknown``.
 * **Teardown is three-state, and ``succeeded`` is earned.** ``teardown_status`` is
   :data:`TEARDOWN_CONFIRMED` (the manifest's word for "every machine confirmed gone" — the value
   ``lab wait`` treats as clean) only when a listing *read after the destroys* shows none of the
@@ -25,8 +28,8 @@ starts it, watches that it is alive, and cleans up after it when it is not:
   non-blocking per-run lock (a concurrent poller returns the current state at once), makes one
   destroy round and one re-list per poll under one deadline (:data:`_FINALIZE_BUDGET_S`, checked
   inside every call, pages of a listing included), through an SDK client with a short timeout and
-  no retries. A Vast client that cannot even be built (no key, no ``vastai-sdk``) is an
-  ``unknown`` round like any other. A round that cannot confirm leaves the run to the next poll —
+  no retries. A provider client that cannot even be built (no key, no ``vastai-sdk``) is an
+  ``unknown`` round like any other -- the other providers' rentals are still destroyed. A round that cannot confirm leaves the run to the next poll —
   at most :data:`_FINALIZE_ATTEMPTS` rounds, at least :data:`_FINALIZE_SPACING_S` apart (end to
   start), however often it is polled — and then to ``lab reconcile``.
 * **A loop that may be running is never cleaned up after — and is never silent.** A run with its
@@ -52,7 +55,7 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from importlib.util import find_spec
@@ -68,12 +71,17 @@ from lab._util import (
     process_start_time,
 )
 from lab.fleet.model import FleetRuntime, FleetSpec, FleetState, TaskState
+from lab.fleet.providers.base import Id
 from lab.manifest import sha256_file
 from lab.models import ArtifactRecord, JobManifest, JobState
 from lab.redact import redact
 from lab.store import JobStore
 
 if TYPE_CHECKING:
+    from lab.fleet.providers import ProviderSet
+    from lab.fleet.providers.base import Provider
+    from lab.fleet.providers.runpod import RunPodProvider
+    from lab.fleet.providers.salad import SaladProvider
     from lab.fleet.vast import CallSpacing, VastFleet
     from lab.storage import R2Store
 
@@ -128,6 +136,12 @@ _LOOP_START_GRACE_S = 300.0
 _VAST_CALL_TIMEOUT_S = 15.0  # the SDK's own per-request timeout, set on its client
 _VAST_CALL_BOUND_S = 20.0  # our bound on any one call, whatever the SDK does
 _VAST_MIN_INTERVAL_S = 2.0  # politeness between calls (VastFleet's default)
+# RunPod's read-path calls (plain HTTP, one attempt each): requests' own timeout, and our bound.
+_RUNPOD_CALL_TIMEOUT_S = 10.0
+_RUNPOD_CALL_BOUND_S = 15.0
+# Salad's, the same way.
+_SALAD_CALL_TIMEOUT_S = 10.0
+_SALAD_CALL_BOUND_S = 15.0
 _FINALIZE_BUDGET_S = 60.0  # one round's deadline, enforced inside every call (and page)
 _FINALIZE_ATTEMPTS = 3  # rounds before an unconfirmed teardown is recorded as unknown
 # Least time from one round's end to the next one's start, however often the run is polled. Vast
@@ -187,24 +201,72 @@ def _vast_fleet(
 
     return VastFleet(
         BoundedClient(_vast_client(), _VAST_CALL_BOUND_S, deadline=deadline, clock=clock),
-        min_interval_s=_VAST_MIN_INTERVAL_S, spacing=_read_path_spacing(),
+        min_interval_s=_VAST_MIN_INTERVAL_S, spacing=_read_path_spacing("vast"),
     )
 
 
-_SPACING: list[CallSpacing] = []
+def _runpod_fleet(
+    *, deadline: float | None = None, clock: Callable[[], float] = time.monotonic
+) -> RunPodProvider:
+    """RunPod for a read-path destroy round, bounded as :func:`_vast_fleet` is: every call
+    bounded (:data:`_RUNPOD_CALL_BOUND_S`, requests' own timeout :data:`_RUNPOD_CALL_TIMEOUT_S`)
+    and none started or left running past ``deadline`` (on ``clock``), so a listing cut off
+    reads as unreadable and a destroy as ``unknown``. Raises when there is no key; its caller
+    guards it."""
+    from lab.fleet.providers import runpod
+
+    return runpod.RunPodProvider(
+        BoundedClient(runpod._new_session(), _RUNPOD_CALL_BOUND_S, deadline=deadline,
+                      clock=clock, what="RunPod"),
+        timeout_s=_RUNPOD_CALL_TIMEOUT_S, spacing=_read_path_spacing("runpod"),
+    )
+
+
+def _salad_fleet(
+    *,
+    org: str | None,
+    project: str | None,
+    priority: str = "batch",
+    deadline: float | None = None,
+    clock: Callable[[], float] = time.monotonic,
+    sleep: Callable[[float], None] = time.sleep,
+) -> SaladProvider:
+    """Salad for a read-path destroy round, bounded as :func:`_runpod_fleet` is: every call
+    bounded (:data:`_SALAD_CALL_BOUND_S`, requests' own timeout :data:`_SALAD_CALL_TIMEOUT_S`)
+    and none started or left running past ``deadline`` (on ``clock``), so a listing cut off
+    reads as unreadable and a destroy as ``unknown``. ``org``/``project``: a run's pinned pair
+    (R19) -- checked against ``SALAD_ORG``/``SALAD_PROJECT``, a conflict raises -- or both
+    ``None`` for ``SALAD_ORG``/``SALAD_PROJECT`` themselves (the fleet watcher's scope). Calls
+    are spaced on the process's one Salad politeness clock, in real time (``sleep``: tests).
+    Raises when there is no key or no scope; its caller guards it."""
+    from lab.fleet.providers import salad
+
+    if org is not None or project is not None:
+        why = salad.scope_refusal(org, project)
+        if why is not None:
+            raise RuntimeError(why)
+    return salad.SaladProvider(
+        BoundedClient(salad._new_session(), _SALAD_CALL_BOUND_S, deadline=deadline,
+                      clock=clock, what="Salad"),
+        priority=priority, org=org, project=project, sleep=sleep,
+        timeout_s=_SALAD_CALL_TIMEOUT_S, spacing=_read_path_spacing("salad"),
+    )
+
+
+_SPACING: dict[str, CallSpacing] = {}
 _SPACING_LOCK = threading.Lock()
 
 
-def _read_path_spacing() -> CallSpacing:
-    """The process's one politeness clock for read-path Vast calls: every cleanup round builds
-    its own client, and they space their calls on this one (final review: ``lab wait a b c``
-    over dead loops listed back to back)."""
+def _read_path_spacing(provider: str = "vast") -> CallSpacing:
+    """The process's one politeness clock per provider for read-path calls: every cleanup
+    round builds its own client, and they space their calls on this one (final review:
+    ``lab wait a b c`` over dead loops listed back to back)."""
     from lab.fleet.vast import CallSpacing
 
     with _SPACING_LOCK:
-        if not _SPACING:
-            _SPACING.append(CallSpacing())
-        return _SPACING[0]
+        if provider not in _SPACING:
+            _SPACING[provider] = CallSpacing()
+        return _SPACING[provider]
 
 
 # Loop processes this process spawned: holding the handle lets a long-lived spawner (the MCP
@@ -240,7 +302,8 @@ class BoundedClient:
     the thread is left to finish (or die with the process) — the answer it may still get is not
     trusted, so an abandoned destroy reads ``unknown``, never confirmed, and a listing cut off
     between its pages raises rather than return the pages it had. Attribute lookups pass straight
-    through, so ``hasattr(client, "show_instances_v1")`` answers for the SDK."""
+    through, so ``hasattr(client, "show_instances_v1")`` answers for the SDK. ``what`` names the
+    provider in the errors (``"Vast"``, ``"RunPod"``)."""
 
     def __init__(
         self,
@@ -249,11 +312,13 @@ class BoundedClient:
         *,
         deadline: float | None = None,
         clock: Callable[[], float] = time.monotonic,
+        what: str = "Vast",
     ) -> None:
         self._inner = inner
         self._bound_s = bound_s
         self._deadline = deadline
         self._clock = clock
+        self._what = what
 
     def __getattr__(self, name: str) -> Any:
         attr = getattr(self._inner, name)
@@ -265,7 +330,8 @@ class BoundedClient:
             if self._deadline is not None:
                 left = self._deadline - self._clock()
                 if left <= 0:
-                    raise TimeoutError(f"Vast {name} not sent: the round's deadline has passed")
+                    raise TimeoutError(
+                        f"{self._what} {name} not sent: the round's deadline has passed")
                 bound_s = min(bound_s, left)
             box: dict[str, Any] = {}
 
@@ -275,11 +341,12 @@ class BoundedClient:
                 except BaseException as e:  # noqa: BLE001 — re-raised in the caller below
                     box["error"] = e
 
-            t = threading.Thread(target=run, name=f"lab-vast-{name}", daemon=True)
+            t = threading.Thread(target=run, name=f"lab-{self._what.lower()}-{name}",
+                                 daemon=True)
             t.start()
             t.join(bound_s)
             if t.is_alive():
-                raise TimeoutError(f"Vast {name} did not answer within {bound_s:g}s")
+                raise TimeoutError(f"{self._what} {name} did not answer within {bound_s:g}s")
             if "error" in box:
                 raise box["error"]
             return box.get("value")
@@ -363,9 +430,10 @@ def fleet_unrecorded(store: JobStore, m: JobManifest) -> bool:
     return (job_dir / SPEC_FILE).exists() and not (job_dir / STOP_FILE).exists()
 
 
-def teardown_verdict(outcomes: dict[int, str], remaining: list[int] | None) -> str:
+def teardown_verdict(outcomes: dict[Id, str], remaining: list[Id] | None) -> str:
     """A run's ``teardown_status`` from its destroy outcomes and the listing read after them
-    (``remaining is None``: that listing could not be read).
+    (``remaining is None``: that listing could not be read), over every provider of the run
+    (ids never collide across providers: Vast's are ints, the others' prefixed strings).
 
     :data:`TEARDOWN_CONFIRMED` only when a readable listing shows none of the run's rentals;
     ``failed`` when a destroy was definitively refused; otherwise ``unknown`` — never success."""
@@ -381,56 +449,90 @@ def _safe_error(e: BaseException) -> str:
 
 
 def destroy_round(
-    vast: VastFleet,
+    providers: ProviderSet | Provider,
     run_id: str,
     project: str,
     *,
     clock: Callable[[], float] = time.monotonic,
     deadline: float | None = None,
+    unavailable: Mapping[str, str] | None = None,
 ) -> tuple[str, dict[str, Any]]:
-    """One bounded destroy round over ``run_id``'s rentals — list (anchored label match,
-    :meth:`VastFleet.instances_for_run`, nothing broader), destroy each, re-list once. Returns
-    ``(teardown_status, teardown_detail)`` by :func:`teardown_verdict`'s rules. No destroy or
-    re-list is started past ``deadline`` (on ``clock``; default: :data:`_FINALIZE_BUDGET_S` from
-    now) — what was not reached is left to the next round. ``vast`` should enforce the same
-    deadline inside its calls (:func:`_vast_fleet`), so a listing it cuts off reads as unreadable,
-    never as complete. Never raises: a call that fails or times out is an ``unknown``."""
+    """One bounded destroy round over ``run_id``'s rentals on every provider of ``providers``
+    (a provider set by name, or one provider) — list each (anchored label match,
+    :meth:`~lab.fleet.providers.base.Provider.instances_for_run`, nothing broader), destroy what
+    each lists on that provider, re-list once. Returns ``(teardown_status, teardown_detail)``
+    by :func:`teardown_verdict`'s rules: one verdict for the run. A provider whose listing
+    cannot be read makes ``listed``/``remaining`` ``None`` (``unknown``), and what the others
+    list is still destroyed; ``listed`` and ``remaining`` are otherwise every provider's, in
+    turn. ``unavailable``: providers of the run whose client could not be built, with why --
+    each an unreadable listing. No destroy or re-list is started past ``deadline`` (on
+    ``clock``; default: :data:`_FINALIZE_BUDGET_S` from now) — what was not reached is left to
+    the next round. Each provider should enforce the same deadline inside its calls
+    (:func:`_vast_fleet`), so a listing it cuts off reads as unreadable, never as complete.
+    Never raises: a call that fails or times out is an ``unknown``."""
     if deadline is None:
         deadline = clock() + _FINALIZE_BUDGET_S
-    outcomes: dict[int, str] = {}
-    errors: list[str] = []
+    clients: dict[str, Provider] = (
+        dict(providers) if isinstance(providers, Mapping) else {providers.name: providers})
+    outcomes: dict[Id, str] = {}
+    errors = list((unavailable or {}).values())
+    names = [*clients, *(n for n in unavailable or {} if n not in clients)]
+    multi = any(n != "vast" for n in names)
 
     def spent() -> bool:
         return clock() >= deadline
 
-    def listing() -> list[int] | None:
+    def error(msg: str) -> None:
+        if msg not in errors:
+            errors.append(msg)
+
+    def listing(name: str, provider: Provider) -> list[Id] | None:
+        on = f" on {name}" if multi else ""
         try:
-            rows = vast.instances_for_run(run_id, project)
+            insts = provider.instances_for_run(run_id, project)
         except Exception as e:  # noqa: BLE001 — unreadable is a verdict (unknown), not a crash
-            errors.append(f"listing failed: {_safe_error(e)}")
+            error(f"listing{on} failed: {_safe_error(e)}")
             return None
-        ids: list[int] = []
-        for row in rows:
-            try:
-                ids.append(int(row["id"]))
-            except (KeyError, TypeError, ValueError):
-                errors.append("a listed rental has no readable id")
+        ids: list[Id] = []
+        for inst in insts:
+            iid = inst.instance_id
+            if isinstance(iid, bool) or not isinstance(iid, (int, str)):
+                error(f"a listed rental{on} has no readable id")
                 return None
+            ids.append(iid)
         return ids
 
-    listed = listing()
-    remaining = listed
-    if listed:
-        for iid in listed:
+    def combined(per: dict[str, list[Id] | None]) -> list[Id] | None:
+        if any(v is None for v in per.values()):
+            return None
+        return [i for v in per.values() for i in v or []]
+
+    def first_listing(name: str) -> list[Id] | None:
+        if name not in clients:
+            return None
+        if spent():  # Task 3 review: no listing begun past the deadline either
+            error("round deadline passed before the listing" + (f" on {name}" if multi else ""))
+            return None
+        return listing(name, clients[name])
+
+    first = {name: first_listing(name) for name in names}
+    listed = combined(first)
+    after: dict[str, list[Id] | None] = dict(first)
+    for name, p in clients.items():
+        ids = first[name]
+        if not ids:
+            continue
+        for iid in ids:
             if spent():
-                errors.append("round deadline passed before every destroy was sent")
+                error("round deadline passed before every destroy was sent")
                 break
-            outcomes[iid] = vast.destroy(iid)
+            outcomes[iid] = p.destroy(iid)
         if spent():
-            errors.append("round deadline passed before the confirming re-list")
-            remaining = None
+            error("round deadline passed before the confirming re-list")
+            after[name] = None
         else:
-            remaining = listing()
+            after[name] = listing(name, p)
+    remaining = combined(after)
     verdict = teardown_verdict(outcomes, remaining)
     detail: dict[str, Any] = {
         "status": verdict,
@@ -775,7 +877,7 @@ class FleetBackend:
             job_id,
             **{FINALIZE_STATE: {**progress, "attempts": attempts, "last_at": self._wall()}},
         )
-        verdict, detail = self._round(job_id, spec.project)
+        verdict, detail = self._round(job_id, spec)
         detail["round"] = attempts
         # The wall time an earlier round first read the run's listing empty (None: none did,
         # or a later one listed a rental again: the count starts over, as in the loop).
@@ -844,30 +946,54 @@ class FleetBackend:
                     "empty listing is not enough: the next round reads it again")
         return None
 
-    def _round(self, job_id: str, project: str) -> tuple[str, dict[str, Any]]:
-        """One destroy round under one deadline. Building the Vast client is inside the guard:
-        no key or no ``vastai-sdk`` is an ``unknown`` round carrying the error, never a raise."""
+    def _round(self, job_id: str, spec: FleetSpec) -> tuple[str, dict[str, Any]]:
+        """One destroy round under one deadline, over every provider the run's spec names
+        (Vast's, RunPod's and Salad's clients through :func:`_vast_fleet`/:func:`_runpod_fleet`/
+        :func:`_salad_fleet`, bounded by the round's deadline -- Salad's on the run's pinned org
+        and project, R19; any other through :func:`~lab.fleet.providers.build_providers`).
+        Building each client is inside the guard: no key, no ``vastai-sdk``, or a Salad scope
+        that is not pinned or that this process's ``SALAD_ORG``/``SALAD_PROJECT`` contradict
+        makes the round ``unknown``, carrying the error, never a raise -- and the other
+        providers' rentals are still destroyed."""
+        from lab.fleet.providers import build_providers, provider_title
+        from lab.fleet.providers.salad import scope_refusal
+
         deadline = self._clock() + _FINALIZE_BUDGET_S
-        try:
-            vast = _vast_fleet(deadline=deadline, clock=self._clock)
-        except Exception as e:  # noqa: BLE001 — unreadable is a verdict (unknown), not a crash
-            return "unknown", {
-                "status": "unknown",
-                "via": "fleet destroy round (instances_for_run)",
-                "listed": None,
-                "outcomes": {},
-                "remaining": None,
-                "errors": [f"Vast client unavailable: {_safe_error(e)}"],
-            }
-        return destroy_round(vast, job_id, project, clock=self._clock, deadline=deadline)
+        clients: dict[str, Provider] = {}
+        unavailable: dict[str, str] = {}
+        for name in spec.providers:
+            try:
+                if name == "vast":
+                    clients[name] = _vast_fleet(deadline=deadline, clock=self._clock)
+                elif name == "runpod":
+                    clients[name] = _runpod_fleet(deadline=deadline, clock=self._clock)
+                elif name == "salad":
+                    why = scope_refusal(spec.salad_org, spec.salad_project)
+                    if why is not None:  # never the environment's scope for a run's groups
+                        raise RuntimeError(why)
+                    clients[name] = _salad_fleet(
+                        org=spec.salad_org, project=spec.salad_project,
+                        priority=spec.salad_priority, deadline=deadline, clock=self._clock)
+                else:
+                    clients[name] = build_providers(
+                        [name], salad_priority=spec.salad_priority)[name]
+            except Exception as e:  # noqa: BLE001 — unreadable is a verdict (unknown)
+                unavailable[name] = (
+                    f"{provider_title(name)} client unavailable: {_safe_error(e)}")
+        return destroy_round(clients, job_id, spec.project, clock=self._clock,
+                             deadline=deadline, unavailable=unavailable)
 
     def _finish(
         self, job_id: str, status: JobState, reason: str, verdict: str, detail: dict[str, Any]
     ) -> JobState:
         if verdict != TEARDOWN_CONFIRMED:
+            from lab.fleet.providers import provider_title
+
+            spec = self.read_spec(job_id)
+            where = ", ".join(provider_title(n) for n in (spec.providers if spec else ["vast"]))
             print(
                 f"[lab] fleet run {job_id}: teardown {verdict} — its machines may still be "
-                "billing; verify on Vast and run `lab reconcile`",
+                f"billing; verify on {where} and run `lab reconcile`",
                 file=sys.stderr,
             )
         events.note("fleet.finalized_dead_loop", job_id=job_id, teardown=verdict, reason=reason)

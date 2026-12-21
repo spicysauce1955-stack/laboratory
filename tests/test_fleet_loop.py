@@ -56,6 +56,8 @@ from lab.fleet.model import (
     FleetSpec,
     FleetState,
     FleetTask,
+    MachinePhase,
+    MachineRecord,
     MachineStatus,
     ResultRecord,
     TaskState,
@@ -99,7 +101,9 @@ def _offer(i: int, dph: float = 0.30, gpu: str = "RTX 4090", **kw: Any) -> dict[
 
 
 def _onstart_args(onstart: str) -> tuple[str, dict[str, str]]:
-    line = next(ln for ln in onstart.splitlines() if ln.startswith("nohup sh "))
+    """The worker URL and arguments baked into a boot script: Vast's detached ``nohup sh``
+    line, or RunPod's and Salad's foreground ``exec sh`` (the same tokens in the same places)."""
+    line = next(ln for ln in onstart.splitlines() if ln.startswith(("nohup sh ", "exec sh ")))
     tok = shlex.split(line)
     args: dict[str, str] = {}
     i = 6
@@ -177,6 +181,7 @@ class SimWorker:
             machine_key=self.key, seq_seen=self.assign.seq if self.assign else -1, phase=phase,
             task_id=run[0] if run else None, attempt=run[1] if run else None,
             heartbeat_at=datetime.fromtimestamp(now, timezone.utc), rate_cps=rate,
+            gpu_name=self.world.smi.get(self.gpu),
         )
         self.world.s3.put_url(self.status_url, st.model_dump_json().encode())
 
@@ -317,6 +322,9 @@ class World(FakeVast):
         self.status_lag_s = 0.0  # after a delivery, "uploading" this long before "idle"
         self.gaps: list[tuple[str, float, float]] = []  # (machine, result PUT, next task start)
         self.deliveries: list[float] = []  # when (world.t) each result JSON was PUT
+        # rented model -> the GPU name its workers' statuses carry (nvidia-smi's spelling);
+        # a model not in it: no gpu_name, as from a worker that predates it
+        self.smi: dict[str, str] = {}
 
     # clocks
     def true_wall(self) -> float:
@@ -737,6 +745,34 @@ def test_loop_logs_once_per_machine_whose_listed_row_has_no_price(
     store, _ = _setup(tmp_path / "priced", world)
     _run(world, store, tmp_path / "priced", max_ticks=12)
     assert "has no usable dph_total" not in capsys.readouterr().err
+
+
+def test_destroy_record_numbers_carry_int_instance_ids_only() -> None:
+    """A Destroy's record numbers (floats only) carry a Vast int instance id as itself and a
+    machine with none as 0.0, as the Vast log always has, and leave a provider-prefixed str id
+    out instead of raising on it: the record is written after the destroy and its state
+    update, so a raise there would escape the cost-critical destroy path. (The loop cannot
+    reach a str id here yet -- ``_vast_id`` refuses one first -- so the builder is tested.)"""
+    at = datetime.fromtimestamp(T0, timezone.utc)
+
+    def rec(iid: int | str | None, provider: str = "vast") -> MachineRecord:
+        return MachineRecord(
+            key="m01", provider=provider, instance_id=iid, offer_id=1,
+            host_id=7 if provider == "vast" else None, gpu_name="RTX 4090", offer_dph=0.3,
+            rented_at=at, slice_usd=1.0, deadline_at=at, phase=MachinePhase.booting)
+
+    strike = Destroy("m01", reason="dead launch", strike=True)
+    vast = loop_mod._destroy_numbers(rec(5001), strike)
+    assert vast == {"instance_id": 5001.0, "strike": 1.0, "dead_launch": 1.0}
+    assert list(vast) == ["instance_id", "strike", "dead_launch"]  # the log's key order
+    assert loop_mod._destroy_numbers(rec(None), Destroy("m01", reason="r")) == {
+        "instance_id": 0.0, "strike": 0.0, "dead_launch": 0.0}
+    runpod = loop_mod._destroy_numbers(rec("runpod:abc", "runpod"), strike)
+    assert runpod == {"strike": 1.0, "dead_launch": 1.0}
+    # every id the loop records goes through the same rule
+    assert loop_mod._id_numbers("offer_id", 42) == {"offer_id": 42.0}
+    assert loop_mod._id_numbers("offer_id", "salad:g:batch@1#1") == {}
+    assert loop_mod._id_numbers("instance_id", None) == {"instance_id": 0.0}
 
 
 def test_loop_unknown_destroy_sets_teardown_unknown(tmp_path: Path) -> None:
@@ -1562,7 +1598,7 @@ def test_loop_refusal_reads_as_never_started(
     elif why == "spec":
         (store.job_dir(RUN) / SPEC_FILE).unlink()  # and none in R2
     else:
-        monkeypatch.setattr(loop_mod, "build_onstart", boom)
+        monkeypatch.setattr(loop_mod, "payload_for", boom)
     _run(world, store, tmp_path, max_ticks=3)
 
     assert world.calls_named("create_instance") == []

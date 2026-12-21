@@ -21,7 +21,7 @@ import shlex
 import tempfile
 import time
 import uuid
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
@@ -224,6 +224,72 @@ def _lab_identity(identifier: str) -> tuple[str | None, list[str]]:
                 if cand and cand not in candidates:
                     candidates.append(cand)
     return slug, candidates
+
+
+#: The fleet providers :meth:`Lab.reconcile` lists by label beside the Vast pass (a Vast
+#: fleet's rentals are in the Vast-direct pass itself), each with the settings its client
+#: needs: the key (or ``<KEY>_FILE``) first, then Salad's org and project. A fleet sweep
+#: naming one requires the same (:func:`fleet_provider_settings`).
+_FLEET_RECONCILE_PROVIDERS: dict[str, tuple[str, ...]] = {
+    "runpod": ("RUNPOD_API_KEY",),
+    "salad": ("SALAD_API_KEY", "SALAD_ORG", "SALAD_PROJECT"),
+}
+
+
+def _fleet_reconcile_client(name: str) -> tuple[Any, str, bool]:
+    """``(client, "", True)`` for :meth:`Lab.reconcile`'s RunPod or Salad pass, or
+    ``(None, why, configured)`` when that pass is skipped: no key (or, for Salad, no org or
+    project), a ``_FILE`` that cannot be read, or a client that cannot be built (no ``fleet``
+    extra). Presence is read first, so an account this machine holds no key for is never
+    called. ``configured``: something of it is set, so the skip is worth a line on stderr.
+    Every call the client makes is bounded, as in a destroy round's read path."""
+    import os
+
+    from lab.fleet.providers import provider_title
+    from lab.fleet.providers.base import KeyFileError, read_key
+
+    key_var, *settings = _FLEET_RECONCILE_PROVIDERS[name]
+    configured = any(os.environ.get(v, "").strip()
+                     for v in (key_var, f"{key_var}_FILE", *settings))
+    title = provider_title(name)
+    try:
+        key = read_key(key_var)
+    except KeyFileError as e:
+        return None, redact(str(e)), configured
+    unset = [] if key else [f"{key_var} (or {key_var}_FILE)"]
+    unset += [v for v in settings if not os.environ.get(v, "").strip()]
+    if unset:
+        return None, f"no {title} account set up here: {', '.join(unset)} unset", configured
+    try:
+        from lab.backends import fleet as fleet_backend
+
+        if name == "runpod":
+            return fleet_backend._runpod_fleet(), "", True
+        # SALAD_ORG/SALAD_PROJECT themselves (no run's pinned pair): the account this
+        # machine's settings name, read whole and proved run by run by the caller.
+        return fleet_backend._salad_fleet(org=None, project=None), "", True
+    except ImportError as e:
+        return None, f"the `fleet` extra is not installed ({e.name or e})", True
+    except Exception as e:  # noqa: BLE001 — a client that cannot be built: this pass is out
+        return None, f"the {title} client cannot be built: {redact(str(e))[:200]}", True
+
+
+def _fleet_reconcile_listing(name: str) -> tuple[str, Any, list[Any]]:
+    """``(pass, client, instances)`` for :meth:`Lab.reconcile`'s RunPod or Salad pass:
+    ``pass`` is ``"ran"``, ``"skipped (why)"`` or ``"unreadable (why)"``; ``instances`` every
+    fleet-labelled instance on the account (``Provider.fleet_instances``: any run of any
+    project; ownership is proved by the caller), ``[]`` unless the pass ran. A listing that
+    is not whole (``ListingError``, R24) -- or that fails any other way -- is ``unreadable``,
+    never an empty account."""
+    client, why, configured = _fleet_reconcile_client(name)
+    if client is None:
+        if configured:
+            print(f"[lab] reconcile {name}_pass skipped: {why}", file=sys.stderr)
+        return f"skipped ({why})", None, []
+    try:
+        return "ran", client, list(client.fleet_instances())
+    except Exception as e:  # noqa: BLE001 — the adapters' texts are safe; redacted again anyway
+        return f"unreadable ({redact(str(e))[:300]})", None, []
 
 
 def orphan_key(field: str, item: Any) -> str:
@@ -597,6 +663,8 @@ _FLEET_REFUSED: tuple[tuple[str, str], ...] = (
 # The fleet-only sweep options' defaults (Lab.sweep), so "was it given?" has one definition.
 _FLEET_MAX_MACHINES_DEFAULT = 20
 _FLEET_UV_PROJECT_DEFAULT = "."
+_FLEET_PROVIDERS_DEFAULT = "vast"
+_FLEET_SALAD_PRIORITY_DEFAULT = "batch"
 
 # Cloud/placement fields that mean nothing on an internal OpenShift cluster, with the flag each
 # one is spelled as — a refused flag must be named, or the caller cannot tell what to drop.
@@ -812,6 +880,8 @@ def refuse_fleet_only_flags(
     image: str | None,
     uv_project: str,
     verifier: str | None,
+    providers: str | Sequence[str] = _FLEET_PROVIDERS_DEFAULT,
+    salad_priority: str = _FLEET_SALAD_PRIORITY_DEFAULT,
 ) -> None:
     """Refuse a fleet-only sweep option given without ``--embarrassingly-parallel``. Pure; a no-op
     at the defaults, so a plain ``lab sweep`` behaves exactly as before. ``--budget`` in
@@ -829,6 +899,8 @@ def refuse_fleet_only_flags(
             ("--image", image is not None),
             ("--uv-project", uv_project != _FLEET_UV_PROJECT_DEFAULT),
             ("--verifier", verifier is not None),
+            ("--providers", split_providers(providers) != [_FLEET_PROVIDERS_DEFAULT]),
+            ("--salad-priority", salad_priority != _FLEET_SALAD_PRIORITY_DEFAULT),
         )
         if is_set
     ]
@@ -859,6 +931,84 @@ def fleet_accelerators(spec: str | None) -> list[str] | None:
     return names
 
 
+def split_providers(spec: str | Sequence[str]) -> list[str]:
+    """``--providers`` as names: a comma list (the CLI's spelling) or a list (MCP's), each
+    stripped, blanks dropped. Unvalidated (:func:`fleet_providers` checks them). Pure."""
+    parts = spec.split(",") if isinstance(spec, str) else list(spec)
+    return [p.strip() for p in parts if isinstance(p, str) and p.strip()]
+
+
+def fleet_providers(spec: str | Sequence[str]) -> list[str]:
+    """``--providers`` for a fleet run: the providers it rents on, in the order given -- at
+    least one, each one of :data:`~lab.fleet.providers.PROVIDER_NAMES`, none twice (the rule
+    :class:`~lab.fleet.model.FleetSpec` holds every spec to; refused here first, naming the
+    flag). Pure."""
+    from lab.fleet.providers import PROVIDER_NAMES
+
+    known = ", ".join(PROVIDER_NAMES)
+    names = split_providers(spec)
+    if not names:
+        raise LabError(f"--providers names no provider: name one or more of {known}")
+    unknown = [n for n in names if n not in PROVIDER_NAMES]
+    if unknown:
+        raise LabError(f"--providers: unknown provider {', '.join(map(repr, unknown))} "
+                       f"(known: {known})")
+    twice = sorted({n for n in names if names.count(n) > 1})
+    if twice:
+        raise LabError(f"--providers names {', '.join(map(repr, twice))} more than once")
+    return names
+
+
+def fleet_provider_settings(providers: Sequence[str]) -> tuple[str | None, str | None]:
+    """Refuse a fleet run naming a provider this machine cannot rent on -- RunPod or Salad
+    with no key (``<KEY>`` or ``<KEY>_FILE``), a ``_FILE`` that names a missing, unreadable or
+    empty file, Salad without ``SALAD_ORG``/``SALAD_PROJECT`` (or with one that is not a Salad
+    name) -- each message naming the variable to set and never a value. Vast's key is the
+    preflight's ``vast_key`` check, as it always was (vastai-sdk reads its own file too).
+    Returns the Salad scope the run is pinned to (ruling R19: ``SALAD_ORG``/``SALAD_PROJECT``
+    as read now), ``(None, None)`` when it names no Salad. Reads the environment only."""
+    import os
+
+    from lab.fleet.providers import provider_title
+    from lab.fleet.providers.base import KeyFileError, read_key
+
+    for name in providers:
+        if name not in _FLEET_RECONCILE_PROVIDERS:
+            continue
+        key_var, *settings = _FLEET_RECONCILE_PROVIDERS[name]
+        title = provider_title(name)
+        try:
+            key = read_key(key_var)
+        except KeyFileError as e:
+            raise LabError(f"--providers {name}: {redact(str(e))} -- point {key_var}_FILE at "
+                           f"the file that holds the {title} key (or set {key_var})") from None
+        if not key:
+            if os.environ.get(f"{key_var}_FILE", "").strip():
+                raise LabError(f"--providers {name}: {key_var}_FILE names an empty file -- put "
+                               f"the {title} key in it (or set {key_var})")
+            raise LabError(f"--providers {name}: no {title} API key here -- set {key_var} (or "
+                           f"{key_var}_FILE) in .env; the _FILE form names a mode-600 file "
+                           "holding the key")
+        unset = [v for v in settings if not os.environ.get(v, "").strip()]
+        if unset:
+            raise LabError(f"--providers {name}: {' and '.join(unset)} "
+                           f"{'is' if len(unset) == 1 else 'are'} unset -- set "
+                           f"{'it' if len(unset) == 1 else 'them'} in .env to the {title} "
+                           "organization and project names the Salad portal shows")
+    if "salad" not in providers:
+        return None, None
+    from lab.fleet.providers.salad import _NAME
+
+    org = os.environ.get("SALAD_ORG", "").strip()
+    project = os.environ.get("SALAD_PROJECT", "").strip()
+    bad = [v for v, val in (("SALAD_ORG", org), ("SALAD_PROJECT", project))
+           if not _NAME.fullmatch(val)]
+    if bad:
+        raise LabError(f"--providers salad: {' and '.join(bad)} must be a Salad name (lowercase "
+                       "letters, digits and hyphens, starting with a letter)")
+    return org, project
+
+
 def validate_fleet_sweep(
     *,
     budget_usd: float | None,
@@ -871,9 +1021,12 @@ def validate_fleet_sweep(
     shard_size: int | None,
     sweep_max_cost: float | None,
     code_ref: str,
+    providers: Sequence[str] = ("vast",),
+    salad_priority: str = _FLEET_SALAD_PRIORITY_DEFAULT,
 ) -> float:
     """Refuse a ``--embarrassingly-parallel`` sweep that cannot run as asked; return the budget.
-    Pure: runs before anything is created, so a refusal leaves no run dir behind."""
+    Pure: runs before anything is created, so a refusal leaves no run dir behind.
+    ``providers``: already checked by :func:`fleet_providers`."""
     if budget_usd is None:
         raise LabError(
             "--embarrassingly-parallel requires --budget USD: the hard cap at which every machine "
@@ -883,20 +1036,29 @@ def validate_fleet_sweep(
         raise LabError(f"--budget must be a positive number of USD (got {budget_usd})")
     if backend_name not in ("local", "fleet"):
         raise LabError(
-            "--embarrassingly-parallel rents its own Vast machines; drop --backend "
+            "--embarrassingly-parallel rents its own machines; drop --backend "
             f"(got {backend_name!r})"
         )
     if (resources.cloud or "vast") != "vast":
         raise LabError(
-            "--embarrassingly-parallel rents Vast machines directly: --cloud must be unset or vast "
-            f"(got {resources.cloud!r})"
+            "--embarrassingly-parallel rents its machines directly (pick where with --providers):"
+            f" --cloud must be unset or vast (got {resources.cloud!r})"
         )
     for field, flag in _FLEET_REFUSED:
         if getattr(resources, field) not in (None, False):
             raise LabError(
-                f"{flag} does not apply to --embarrassingly-parallel (it rents single-GPU Vast "
+                f"{flag} does not apply to --embarrassingly-parallel (it rents single-GPU "
                 f"machines itself, under --budget); drop {flag}"
             )
+    from lab.fleet.providers.salad import PRIORITIES
+
+    if salad_priority not in PRIORITIES:
+        raise LabError(f"--salad-priority {salad_priority!r}: one of {', '.join(PRIORITIES)}")
+    if salad_priority != _FLEET_SALAD_PRIORITY_DEFAULT and "salad" not in providers:
+        raise LabError(
+            f"--salad-priority {salad_priority} applies only when salad is in --providers "
+            f"(got {','.join(providers)})"
+        )
     if resources.openshift is not None:
         raise LabError("--mount/--secret-env/--expires are --backend openshift options; drop them")
     if shard_size is not None:
@@ -999,6 +1161,12 @@ def _stdin_is_a_tty() -> bool:
         return False
 
 
+def _preflight_warning(r: Any) -> str:
+    """A non-blocking preflight finding as one short line for a shell's result: its check's
+    name and detail, redacted (check details carry no secret by design; this is the belt)."""
+    return redact(f"{r.name}: {r.detail}")[:300]
+
+
 def confirm_paid_run(summary: str, *, yes: bool) -> None:
     """Show what a paid run may spend (stderr — stdout carries JSON only) and get a yes.
 
@@ -1093,6 +1261,9 @@ class Lab:
         # Manifests the most recent `list_jobs` could not read: [{job_id, error}] (see there).
         self.unreadable_jobs: list[dict[str, str]] = []
         self._warned_unreadable: set[str] = set()
+        # The most recent `sweep`'s non-blocking preflight findings (a fleet run's: spec 7.6, a
+        # stale fleet watcher), as printed to stderr; see `sweep_extras`.
+        self.sweep_warnings: list[str] = []
 
     @property
     def workloads(self) -> Workloads:
@@ -1446,6 +1617,8 @@ class Lab:
         uv_project: str = _FLEET_UV_PROJECT_DEFAULT,
         verifier: str | None = None,
         yes: bool = False,
+        providers: str | Sequence[str] = _FLEET_PROVIDERS_DEFAULT,
+        salad_priority: str = _FLEET_SALAD_PRIORITY_DEFAULT,
     ) -> tuple[str, list[str]]:
         """Submit one job per grid point under a shared sweep_id (FR-A5).
 
@@ -1463,15 +1636,18 @@ class Lab:
         persisted for aggregation/retry. ``seeds`` absent ⇒ today's behavior, no plan written.
 
         ``embarrassingly_parallel`` runs every (grid cell, seed) instead as a task of one **fleet
-        run** on Vast machines rented directly, under the hard cap ``budget_usd``
+        run** on machines rented directly -- on ``providers`` (a comma list or a list; default
+        Vast alone), Salad's at ``salad_priority`` -- under the hard cap ``budget_usd``
         (:meth:`_sweep_fleet`); it returns ``(run_id, [run_id])``. The other fleet options are
         refused without it, and with them all at their defaults this path is untouched.
         """
+        self.sweep_warnings = []
         if not embarrassingly_parallel:
             refuse_fleet_only_flags(
                 optimize=optimize, budget_usd=budget_usd, machines=machines,
                 max_machines=max_machines, work_key=work_key, cycles_metric=cycles_metric,
-                image=image, uv_project=uv_project, verifier=verifier,
+                image=image, uv_project=uv_project, verifier=verifier, providers=providers,
+                salad_priority=salad_priority,
             )
         if not grid and seeds is None:
             # One guard for every shell (thin-shell rule): a "sweep" with no axis would silently
@@ -1484,7 +1660,7 @@ class Lab:
                 sweep_max_cost=sweep_max_cost, optimize=optimize, budget_usd=budget_usd,
                 machines=machines, max_machines=max_machines, work_key=work_key,
                 cycles_metric=cycles_metric, image=image, uv_project=uv_project,
-                verifier=verifier, yes=yes,
+                verifier=verifier, yes=yes, providers=providers, salad_priority=salad_priority,
             )
         row_key_cols = _parse_row_key(row_key, seed_column) if row_key is not None else None
         cells = expand_grid(grid)
@@ -1598,26 +1774,36 @@ class Lab:
         uv_project: str,
         verifier: str | None,
         yes: bool,
+        providers: str | Sequence[str] = _FLEET_PROVIDERS_DEFAULT,
+        salad_priority: str = _FLEET_SALAD_PRIORITY_DEFAULT,
     ) -> tuple[str, list[str]]:
         """One fleet run for the whole grid x seeds: validate, preflight, confirm the budget,
         then create the run's manifest (provenance exactly as a job's) and hand it, with its
         :class:`~lab.fleet.model.FleetSpec`, to the fleet backend, which starts the loop.
 
         Every refusal comes before the run id is claimed, so a refused run leaves nothing
-        behind; the budget confirmation is the last of them (exit 4 without a tty or ``yes``)."""
+        behind; the budget confirmation is the last of them (exit 4 without a tty or ``yes``).
+        A provider this machine holds no key (or Salad scope) for is refused before the
+        preflight, which is then asked about the run's own providers (a RunPod key short of a
+        scope is refused there, before anything is rented)."""
         from lab._util import parse_duration
         from lab.backends.fleet import DEFAULT_IMAGE, FleetBackend
         from lab.backends.skypilot import current_project
-        from lab.fleet.model import FleetMode, FleetSpec
+        from lab.fleet.model import FleetMode, FleetSpec, SaladPriority
+        from lab.fleet.providers import provider_title
 
         res = resources or ResourceRequest()
         accelerators = fleet_accelerators(res.accelerators)
+        names = fleet_providers(providers)
         budget = validate_fleet_sweep(
             budget_usd=budget_usd, optimize=optimize, machines=machines,
             max_machines=max_machines, accelerators=accelerators, resources=res,
             backend_name=self.backend.name, shard_size=shard_size,
-            sweep_max_cost=sweep_max_cost, code_ref=code_ref,
+            sweep_max_cost=sweep_max_cost, code_ref=code_ref, providers=names,
+            salad_priority=salad_priority,
         )
+        salad_org, salad_project = fleet_provider_settings(names)
+        vast_only = names == [_FLEET_PROVIDERS_DEFAULT]
         validate_durations(res)
         if seeds is not None and "seed" in grid:
             raise LabError(
@@ -1635,14 +1821,23 @@ class Lab:
         mode = FleetMode.optimize if optimize else FleetMode.fixed
         image = image or DEFAULT_IMAGE
 
-        from lab.doctor import format_report, preflight
+        from lab.doctor import CheckResult, format_report, preflight
 
-        blocking = preflight("fleet", res, home=self.home, repo=self.repo)
+        warned: list[CheckResult] = []
+        blocking = preflight("fleet", res, home=self.home, repo=self.repo, providers=names,
+                             warnings=warned)
         if blocking:
             raise LabError(
                 "preflight refused this fleet run — it could not rent or coordinate machines:\n"
                 + format_report(blocking)
             )
+        # Spec 7.6: what does not block is still shown -- before the budget is confirmed -- and
+        # carried into the shells' result (`sweep_extras`). A RunPod run under a stale fleet
+        # watcher is the case in point: nothing backs its pods' own deletes up.
+        self.sweep_warnings = [_preflight_warning(r) for r in warned]
+        for r, line in zip(warned, self.sweep_warnings, strict=True):
+            fix = f" (fix: {redact(r.fix)[:200]})" if r.fix else ""
+            print(f"[lab] preflight warning: {line}{fix}", file=sys.stderr, flush=True)
 
         total_cycles = sum(t.cycles for t in tasks)
         fleet_shape = (
@@ -1651,9 +1846,13 @@ class Lab:
             if optimize
             else f"fixed: {machines} x {accelerators[0] if accelerators else '?'}"
         )
+        titles = [provider_title(n) for n in names]
+        where = titles[0] if len(titles) == 1 else f"{', '.join(titles[:-1])} and {titles[-1]}"
+        if "salad" in names:
+            where += f" ({salad_priority} priority)"
         confirm_paid_run(
             f"[lab] fleet run: {len(tasks)} task(s) ({total_cycles:g} cycles) of {command!r} on "
-            f"Vast machines rented directly — {fleet_shape}, image {image}. Hard budget "
+            f"{where} machines rented directly — {fleet_shape}, image {image}. Hard budget "
             f"${budget:.2f}: machines bill until the work is done or the budget is spent; at "
             "the cap everything stops and the unfinished tasks are reported.",
             yes=yes,
@@ -1662,20 +1861,28 @@ class Lab:
         backend = self._backend_for("fleet")
         if not isinstance(backend, FleetBackend):  # pragma: no cover — build_backend's mapping
             raise LabError(f"the fleet backend resolved to {type(backend).__name__}")
-        fleet_resources = res.model_copy(update={"cloud": "vast", "disk_size": disk_gb})
+        # `cloud` names the one provider of a Vast-only run, as it always has; a run on any
+        # other (or more than one) says "multi" -- its spec and `fleet.providers` say which.
+        fleet_resources = res.model_copy(
+            update={"cloud": "vast" if vast_only else "multi", "disk_size": disk_gb})
+        config: dict[str, Any] = {
+            "fleet": True,
+            "grid": grid,
+            "seeds": seed_set,
+            "work_key": work_key,
+            "budget_usd": budget,
+            "mode": mode.value,
+            "tasks": len(tasks),
+        }
+        if not vast_only:  # a Vast-only run's config is what it always was
+            config["providers"] = names
+            if "salad" in names:
+                config["salad_priority"] = salad_priority
         manifest = self._create_manifest(
             JobSpec(
                 code_ref="HEAD",
                 command=command,
-                config={
-                    "fleet": True,
-                    "grid": grid,
-                    "seeds": seed_set,
-                    "work_key": work_key,
-                    "budget_usd": budget,
-                    "mode": mode.value,
-                    "tasks": len(tasks),
-                },
+                config=config,
                 seed=seed if seed is not None else 0,
                 resources=fleet_resources,
                 submitted_by=submitted_by,  # type: ignore[arg-type]
@@ -1702,6 +1909,10 @@ class Lab:
             cycles_metric=cycles_metric,
             task_timeout_s=int(timeout_s) if timeout_s is not None else None,
             verifier=verifier,
+            providers=names,
+            salad_priority=cast("SaladPriority", salad_priority),  # checked above
+            salad_org=salad_org,
+            salad_project=salad_project,
         )
         backend.submit(manifest, spec)
         return run_id, [run_id]
@@ -1757,6 +1968,12 @@ class Lab:
                 next_step="the launched points carry this sweep_id (`lab export`, `lab list`)",
             ) from e
         return sweep_id, job_ids
+
+    def sweep_extras(self) -> dict[str, Any]:
+        """What a shell adds to the most recent :meth:`sweep`'s result: ``warnings`` -- the
+        preflight's non-blocking findings, short and redacted, as printed to stderr -- only when
+        there were any, so a sweep with none returns exactly the shape it always did."""
+        return {"warnings": list(self.sweep_warnings)} if self.sweep_warnings else {}
 
     def sweep_plan(self, sweep_id: str) -> SweepPlan:
         """Read the persisted shard plan for a sharded sweep (P1-2)."""
@@ -2839,6 +3056,19 @@ class Lab:
             orphans.append(name)
         return orphans
 
+    @staticmethod
+    def fleet_watch_once(providers: list[str]) -> dict[str, Any]:
+        """One pass of the fleet watcher (``lab fleet watch --once``, :mod:`lab.fleet.watch`):
+        destroy the billing machines of fleet runs in this R2 bucket whose loop has been silent
+        for more than 15 min, on the ``providers`` this host holds keys for, and write the
+        watcher's heartbeat. A static method: the watcher's host has no job store, and must
+        not grow one (its unit runs from ``/``). Raises :class:`ValueError` for a name that is
+        no provider and :class:`~lab.fleet.watch.WatchRefused` (a ``RuntimeError``) when R2 is
+        not configured."""
+        from lab.fleet import watch
+
+        return watch.run_once(providers)
+
     def reconcile(self, *, apply: bool = False, only: set[str] | None = None) -> dict[str, Any]:
         """Cross-check Vast.ai rentals against the local job DB (FR-C2 leak detection).
 
@@ -2883,6 +3113,16 @@ class Lab:
         recorded loop pid past the start grace may have a loop running unrecorded: its rentals
         stay protected and are never destroyed here, but the run and their ids are listed under
         ``fleet_unrecorded`` (and named on stderr with the remedy, ``lab cancel <job_id>``).
+
+        RunPod and Salad fleet machines get passes of their own (``runpod_pass``/``salad_pass``,
+        ``runpod_orphans``/``salad_orphans``, ``runpod_destroyed``/``salad_destroyed``) over
+        every fleet-labelled instance on each account, under the same protection and ownership
+        proof as a Vast fleet's rentals. A pass is ``skipped`` (with why) where no key -- or for
+        Salad no org or project -- is set up, never an error. A listing that is not whole is a
+        blind pass like any other: a dry run raises :class:`LabError`; under ``apply`` the pass
+        reads ``unreadable``, nothing is destroyed from it, and it is listed in ``pass_errors``
+        and as an ``unknown`` outcome (exit 5). A destroy that is not ``confirmed`` goes into
+        ``destroy_outcomes``.
         """
         from lab.backends.skypilot import (  # local import: skypilot is an optional extra
             _instance_label,
@@ -2937,6 +3177,10 @@ class Lab:
         except Exception as e:  # noqa: BLE001
             vast_pass = _blind("orphans", f"could not list Vast.ai rentals: {e}", e)
             instances = []
+
+        # RunPod's and Salad's fleet-labelled instances, snapshotted with the others (before
+        # the protected set is read). Skipped -- never an error -- where no key is set up.
+        fleet_listed = {p: _fleet_reconcile_listing(p) for p in _FLEET_RECONCILE_PROVIDERS}
 
         # DO/GCP ground truth for the ghost pass (and the sky orphan pass): Vast has the
         # provider-direct rental listing above; for DO/GCP SkyPilot's own tracked state is the
@@ -3253,6 +3497,69 @@ class Lab:
                 except Exception as e:  # noqa: BLE001
                     _unconfirmed("orphans", orph, e)
 
+        # The RunPod and Salad fleet passes, under the Vast fleet pass's own rules: a label that
+        # carries a protected cluster name (a live run's: its loop alive, or possibly running
+        # unrecorded) is never an orphan, and every other one must be proved this store's
+        # (`_ours_only`: its run in this runs/, or the index naming this runs_dir) before it may
+        # be destroyed -- another store's is `other_projects`, an unprovable one `unattributed`.
+        # A listing that was not whole is a blind pass, like any other: a dry run raises (exit
+        # 2); under `--apply` the pass reads `unreadable`, nothing from it is destroyed, and it
+        # is a cleanup this run cannot vouch for (exit 5). Not gated on SkyPilot skew: these
+        # talk straight to their providers.
+        from lab.fleet.providers import provider_title
+
+        fleet_passes: dict[str, str] = {}
+        fleet_orphans: dict[str, list[dict[str, Any]]] = {}
+        fleet_destroyed: dict[str, list[Any]] = {}
+        for prov, (pass_value, client, listed) in fleet_listed.items():
+            field, title = f"{prov}_orphans", provider_title(prov)
+            fleet_passes[prov] = pass_value
+            fleet_destroyed[prov] = []
+            if pass_value.startswith("unreadable"):
+                message = f"could not list {title} instances whole: {pass_value}"
+                print(f"[lab] reconcile {field}: {message} — this pass examined and destroyed "
+                      "nothing", file=sys.stderr)
+                # A blind pass, like every other: a dry run raises (exit 2 -- a report that read
+                # clean while blind would be a lie); under `apply` it is recorded in
+                # `pass_errors` and the sweep carries on, the pass value staying `unreadable`.
+                _blind(field, message, RuntimeError(pass_value), say=False)
+            candidates: list[dict[str, Any]] = []
+            for inst in listed:
+                label = str(inst.label)
+                matched = next((c for c in protected if c.lower() in label.lower()), None)
+                if matched is not None:
+                    if (unrecorded := fleet_unrecorded_runs.get(protected[matched])) is not None:
+                        unrecorded["rentals"].append(inst.instance_id)
+                    continue
+                candidates.append({"id": inst.instance_id, "label": label,
+                                   "status": inst.state, "bills": inst.bills})
+            fleet_orphans[field] = _ours_only(field, candidates, lambda o: str(o["label"]))
+            if not apply or client is None:
+                continue
+            for orph in fleet_orphans[field]:
+                if not _approved(field, orph):
+                    continue
+                try:
+                    outcome = client.destroy(orph["id"])
+                    error = f"{title} destroy answered {outcome!r}"
+                except Exception as e:  # noqa: BLE001 — no answer to read: not a confirmation
+                    outcome, error = "unknown", redact(str(e))[:300]
+                if outcome == "confirmed":
+                    fleet_destroyed[prov].append(orph["id"])
+                    continue
+                if outcome != "failed":
+                    outcome = "unknown"  # anything unrecognised is unknown, never success
+                detail = (
+                    f"{title} refused the destroy: the instance is still there and may be billing"
+                    if outcome == "failed" else
+                    f"{title} did not confirm the destroy: the instance may be gone or may still "
+                    "be billing — verify against the provider"
+                )
+                destroy_outcomes.append({"pass": field, "resource": orph["id"],
+                                         "outcome": outcome, "detail": detail, "error": error})
+                print(f"[lab] reconcile {field} {orph['id']}: {outcome} — {detail}",
+                      file=sys.stderr)
+
         matched_jobs = {protected[c] for c in matched_clusters if c in protected}
 
         # `None` means unverifiable (skew) rather than "confirmed gone" — a job on a cloud we
@@ -3513,6 +3820,17 @@ class Lab:
             "gcp_destroyed": gcp_destroyed,
             "gcp_disk_orphans": gcp_disk_orphans,
             "gcp_disks_destroyed": gcp_disks_destroyed,
+            # Additive: the RunPod and Salad fleet passes. `*_pass` is "ran", "skipped (why)"
+            # (no key set up here) or, under `apply` only, "unreadable (why)" (the listing was
+            # not whole; a dry run raises instead, like every blind pass); orphans
+            # are `{id, label, status, bills}` (`bills: false` is a stopped RunPod pod: nothing
+            # bills, but it is still ours to clean up); destroyed are the confirmed ids.
+            "runpod_pass": fleet_passes["runpod"],
+            "salad_pass": fleet_passes["salad"],
+            "runpod_orphans": fleet_orphans["runpod_orphans"],
+            "salad_orphans": fleet_orphans["salad_orphans"],
+            "runpod_destroyed": fleet_destroyed["runpod"],
+            "salad_destroyed": fleet_destroyed["salad"],
             # `lab-*` resources this project could not prove it owns. Never destroyed, and
             # deliberately NOT orphan fields: `--apply` cannot act on them, so exit 3's "re-run
             # with --apply" would be wrong advice (the reasoning `gcp_unmatched` already used).

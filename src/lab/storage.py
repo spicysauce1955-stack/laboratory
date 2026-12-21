@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import os
 import stat
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal
 
@@ -35,6 +36,11 @@ def _error_code(e: BaseException) -> str | None:
     error = error or {}
     code = error.get("Code") if isinstance(error, dict) else None
     return str(code) if code is not None else None
+
+
+def _utc(at: datetime) -> datetime:
+    """``at`` in UTC; a naive time (some S3 clones) is taken as UTC."""
+    return at.replace(tzinfo=timezone.utc) if at.tzinfo is None else at.astimezone(timezone.utc)
 
 
 def r2_enabled() -> bool:
@@ -244,6 +250,46 @@ class R2Store:
                 return False
             raise
         return True
+
+    def last_modified(self, key: str) -> datetime | None:
+        """When the object was last written, by the store's own clock (a HEAD's
+        ``LastModified``, as UTC); ``None`` only when the store *says* there is no such object.
+
+        Every other failure re-raises, as :meth:`exists` does -- and so does an answer that
+        carries no readable time (:class:`ValueError`): an object that exists must never read as
+        missing, nor as written at some made-up time. The fleet watcher (``lab.fleet.watch``)
+        reads a run's ``spec.json`` age with it, where a wrong "missing" or "old" ends machines.
+        """
+        try:
+            head = self._s3.head_object(Bucket=self.bucket, Key=key)
+        except Exception as e:  # noqa: BLE001 — boto raises dynamic ClientError subclasses
+            if _error_code(e) in ("404", "NoSuchKey", "NotFound"):
+                return None
+            raise
+        at = head.get("LastModified") if isinstance(head, dict) else None
+        if not isinstance(at, datetime):
+            raise ValueError(f"{key}: the store's answer carries no LastModified")
+        return _utc(at)
+
+    def list_times(self, prefix: str) -> list[tuple[str, datetime | None]]:
+        """Every key under ``prefix`` with its ``LastModified`` (UTC; ``None`` for an entry
+        the listing gives no time for), in the store's order, paging to the end. A page that
+        fails raises: never a shorter list."""
+        out: list[tuple[str, datetime | None]] = []
+        token: str | None = None
+        while True:
+            kwargs: dict[str, Any] = {"Bucket": self.bucket, "Prefix": prefix}
+            if token:
+                kwargs["ContinuationToken"] = token
+            resp = self._s3.list_objects_v2(**kwargs)
+            for o in resp.get("Contents", []):
+                at = o.get("LastModified")
+                out.append((o["Key"], _utc(at) if isinstance(at, datetime) else None))
+            if not resp.get("IsTruncated"):
+                return out
+            token = resp.get("NextContinuationToken")
+            if not token:
+                raise ValueError(f"listing {prefix}: a truncated page with no continuation token")
 
     def delete(self, key: str) -> None:
         self._s3.delete_object(Bucket=self.bucket, Key=key)

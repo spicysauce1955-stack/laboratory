@@ -84,6 +84,8 @@ CLI_ONLY_COMMANDS: dict[str, str] = {
     "raise its own budget would defeat it",
     "queue wait-drain": "the redeploy safety gate run by deploy/scheduler/deploy.sh",
     "scheduler tick": "run by the always-on host's systemd timer, never by a client",
+    "fleet watch": "run by the fleet watcher host's systemd timer every 60 s, never by a client; "
+    "it destroys other runs' machines, which no agent may do",
     "openshift setup": "one-time cluster provisioning (volume, RBAC, token, controller) run by "
     "an operator with namespace rights; an agent must not create cluster objects",
     "openshift window set": "the daily GPU windows and per-model cap are a human's limit on "

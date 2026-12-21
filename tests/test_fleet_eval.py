@@ -18,7 +18,7 @@ import pytest
 
 from fakes.fake_vast import FakeVast
 from lab.backends.skypilot import cluster_name_for
-from lab.fleet.vast import Offer, VastFleet
+from lab.fleet.vast import Offer, VastFleet, offer_from_vast
 
 REPO = Path(__file__).resolve().parents[1]
 _spec = importlib.util.spec_from_file_location("fleet_eval", REPO / "scripts/fleet_eval.py")
@@ -44,7 +44,7 @@ def at(minutes: float) -> str:
 
 
 def offer(i: int, gpu: str, dph: float, num_gpus: int = 1) -> Offer:
-    o = Offer.from_vast({
+    o = offer_from_vast({
         "id": i, "machine_id": 5000 + i, "gpu_name": gpu, "num_gpus": num_gpus,
         "dph_total": dph, "reliability": 0.99, "cuda_max_good": 12.9, "disk_space": 100.0,
         "inet_down_cost": 0.005,
@@ -444,6 +444,24 @@ def test_corrupt_decision_lines_are_skipped_and_named(tmp_path: Path) -> None:
     rf = fe.load_run(d)
     assert len(rf.decisions) == 7
     assert any("fleet_decisions.jsonl" in p for p in rf.problems)
+
+
+def test_decision_targets_name_machines_by_str_ids_whole() -> None:
+    """A decision's target may name an offer or instance instead of a machine key: Vast's int
+    ids by their number, the other providers' prefixed str ids whole -- never by the digits in
+    them, which could be any Vast id."""
+    machines = {
+        "m01": {"offer_id": 1734696000, "instance_id": 5001},
+        "m02": {"offer_id": "salad:cls:batch@1734696000#1", "instance_id": "salad:lab-x-m02"},
+    }
+    assert fe._machine_for_target("instance 5001", machines) == "m01"
+    assert fe._machine_for_target(1734696000, machines) == "m01"
+    assert fe._machine_for_target("salad:lab-x-m02", machines) == "m02"
+    assert fe._machine_for_target("instance salad:lab-x-m02", machines) == "m02"
+    assert fe._machine_for_target("salad:cls:batch@1734696000#1", machines) == "m02"
+    assert fe._machine_for_target("salad:cls:batch@1734696000#2", machines) is None
+    assert fe._machine_for_target("instance runpod:pod-5001", machines) is None
+    assert fe._machine_for_target("m03", machines) is None
 
 
 def test_snapshot_copies_small_files_only(tmp_path: Path) -> None:

@@ -1,0 +1,13 @@
+[Unit]
+Description=Laboratory fleet watcher (one pass: end machines of fleet runs whose controller went silent)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# Secrets and bucket settings live in a root-only file written by cloud-init (mode 0600).
+EnvironmentFile=/etc/lab-fleet-watcher.env
+Environment=LAB_DOTENV=0
+ExecStart=/opt/lab-fleet-watcher/bin/lab fleet watch --once --providers vast,runpod,salad
+# A pass must finish well inside the 60s timer period, so two never overlap.
+TimeoutStartSec=50

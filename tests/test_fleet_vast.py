@@ -6,7 +6,8 @@ from typing import Any
 import pytest
 
 from lab.backends.skypilot import cluster_name_for
-from lab.fleet.vast import Offer, VastFleet, fleet_label, run_label_re
+from lab.fleet.providers.base import BootPayload
+from lab.fleet.vast import VastFleet, fleet_label, offer_from_vast, run_label_re
 from lab.placement import DeadHostMemo, machine_key
 from fakes.fake_vast import FakeVast, FakeVastError, FakeVastLegacy
 
@@ -193,7 +194,7 @@ def test_search_skips_struck_machine_ids(tmp_path: Any) -> None:
                                  _o(1, dph_total=None), _o(1, machine_id=None),
                                  _o(1, gpu_name=None), _o(1, reliability=None)])
 def test_offer_from_malformed_dict_is_none(bad: Any) -> None:
-    assert Offer.from_vast(bad) is None
+    assert offer_from_vast(bad) is None
 
 
 def test_search_ignores_malformed_rows() -> None:
@@ -203,14 +204,15 @@ def test_search_ignores_malformed_rows() -> None:
 
 def test_rent_success_passes_ruled_kwargs_and_hides_key() -> None:
     fake = FakeVast()
-    offer = Offer.from_vast(_o(7))
+    offer = offer_from_vast(_o(7))
     assert offer is not None
-    r = _fleet(fake).rent(offer, label="l", image="img", disk_gb=30, onstart="x", env={"A": "b"})
+    r = _fleet(fake).rent(offer, label="l", image="img", disk_gb=30,
+                          boot=BootPayload(script="x", fetch_url=None))
     assert r.error is None and r.instance_id == 9001
     assert "k" * 64 not in repr(r)
     assert fake.calls[0][1] == {
         "id": 7, "image": "img", "disk": 30, "label": "l", "onstart_cmd": "x",
-        "env": {"A": "b"}, "runtype": "ssh", "cancel_unavail": True,
+        "env": {}, "runtype": "ssh", "cancel_unavail": True,
     }
 
 
@@ -218,9 +220,10 @@ def test_rent_error_dict_is_error_not_id() -> None:
     fake = FakeVast()
     fake.return_on["create_instance"] = {
         "success": False, "error": "invalid_args", "msg": "no_such_ask", "instance_api_key": "s3cr3t"}
-    offer = Offer.from_vast(_o(7))
+    offer = offer_from_vast(_o(7))
     assert offer is not None
-    r = _fleet(fake).rent(offer, label="l", image="i", disk_gb=30, onstart="", env={})
+    r = _fleet(fake).rent(offer, label="l", image="i", disk_gb=30,
+                          boot=BootPayload(script="", fetch_url=None))
     assert r.instance_id is None and r.error and "s3cr3t" not in r.error
 
 
@@ -228,9 +231,10 @@ def test_rent_exception_redacts_url_query() -> None:
     fake = FakeVast()
     fake.raise_on["create_instance"] = FakeVastError(
         "400 for url: https://console.vast.ai/api/v0/asks/1/?api_key=SECRETKEY123")
-    offer = Offer.from_vast(_o(7))
+    offer = offer_from_vast(_o(7))
     assert offer is not None
-    r = _fleet(fake).rent(offer, label="l", image="i", disk_gb=30, onstart="", env={})
+    r = _fleet(fake).rent(offer, label="l", image="i", disk_gb=30,
+                          boot=BootPayload(script="", fetch_url=None))
     assert r.instance_id is None and r.error and "SECRETKEY123" not in r.error
 
 
@@ -264,8 +268,8 @@ def test_instances_for_run_never_matches_other_projects(cls: type) -> None:
     insts = [{"id": i, "label": lb, "onstart": "SECRET"} for i, lb in enumerate(labels, 1)]
     insts.append({"id": 99})  # no label key at all
     got = _fleet(cls(instances=insts)).instances_for_run(RUN, PROJ)
-    assert [g["label"] for g in got] == ours
-    assert all("onstart" not in g for g in got)
+    assert [g.label for g in got] == ours
+    assert all("onstart" not in g.raw for g in got)
 
 
 def test_label_helpers_match_cluster_name_including_slug_drop() -> None:
@@ -322,8 +326,8 @@ def test_prefix_colliding_run_ids_do_not_claim_each_other() -> None:
     # A's label with extra "-m01"-like tail also must not leak into either run
     insts = [{"id": 1, "label": la}, {"id": 2, "label": lb}]
     f = _fleet(FakeVast(instances=insts))
-    assert [i["label"] for i in f.instances_for_run(run_a, PROJ)] == [la]
-    assert [i["label"] for i in f.instances_for_run(run_b, PROJ)] == [lb]
+    assert [i.label for i in f.instances_for_run(run_a, PROJ)] == [la]
+    assert [i.label for i in f.instances_for_run(run_b, PROJ)] == [lb]
     # and the other direction: B's label shape built from A plus "-m" digits only
     assert not run_label_re(run_b, PROJ).fullmatch(la)
     assert not run_label_re(run_a, PROJ).fullmatch(lb)
@@ -333,7 +337,7 @@ def test_label_with_trailing_newline_is_not_ours() -> None:
     good = f"lab-laboratory-{RUN}-m01"
     insts = [{"id": 1, "label": good + "\n"}, {"id": 2, "label": good}]
     got = _fleet(FakeVast(instances=insts)).instances_for_run(RUN, PROJ)
-    assert [g["id"] for g in got] == [2]
+    assert [g.instance_id for g in got] == [2]
     assert run_label_re(RUN, PROJ).match(good + "\n") is None
 
 
@@ -382,7 +386,8 @@ def test_listing_fails_closed_on_partial_pagination() -> None:
     # a whole listing over several pages still reads
     insts = [{"id": i, "label": f"lab-laboratory-{RUN}-m{i:02d}"} for i in range(1, 8)]
     whole = FakeVast(instances=insts, page_size=3)
-    assert [r["id"] for r in _fleet(whole).instances_for_run(RUN, PROJ)] == list(range(1, 8))
+    assert [r.instance_id for r in _fleet(whole).instances_for_run(RUN, PROJ)] == list(
+        range(1, 8))
 
 
 def test_listing_pages_with_the_api_after_token() -> None:
@@ -438,9 +443,10 @@ def test_rent_tells_a_refusal_from_an_unknown_outcome(reply: Any, refused: bool)
         fake.raise_on["create_instance"] = reply
     else:
         fake.return_on["create_instance"] = reply
-    offer = Offer.from_vast(_o(7))
+    offer = offer_from_vast(_o(7))
     assert offer is not None
-    r = _fleet(fake).rent(offer, label="l", image="i", disk_gb=30, onstart="", env={})
+    r = _fleet(fake).rent(offer, label="l", image="i", disk_gb=30,
+                          boot=BootPayload(script="", fetch_url=None))
     assert r.instance_id is None and r.error
     assert r.refused is refused
 
@@ -464,9 +470,10 @@ def test_rent_result_says_whether_vast_refused_the_offer_itself(
         fake.raise_on["create_instance"] = reply
     else:
         fake.return_on["create_instance"] = reply
-    offer = Offer.from_vast(_o(7))
+    offer = offer_from_vast(_o(7))
     assert offer is not None
-    r = _fleet(fake).rent(offer, label="l", image="i", disk_gb=30, onstart="", env={})
+    r = _fleet(fake).rent(offer, label="l", image="i", disk_gb=30,
+                          boot=BootPayload(script="", fetch_url=None))
     assert r.status == status
     assert r.offer_refused is offer_refused
     assert r.rate_limited is (status == 429)

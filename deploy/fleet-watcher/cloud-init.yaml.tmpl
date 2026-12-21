@@ -1,0 +1,46 @@
+#cloud-config
+# Rendered by deploy/fleet-watcher/deploy.sh via envsubst. Placeholders: $DROPLET_NAME and four
+# base64 blobs -- $ENV_B64 (the root-only env file: R2 + provider keys), $WHEEL_URL_B64 (the 1 h
+# pre-signed wheel URL), $SERVICE_B64 and $TIMER_B64 (the checked-in systemd units).
+# Every secret travels ONLY as base64 and is decoded by cloud-init itself (`encoding: b64`), so
+# nothing secret is ever substituted into a shell string. No SSH involved.
+
+hostname: $DROPLET_NAME
+fqdn: $DROPLET_NAME
+prefer_fqdn_over_hostname: false
+
+package_update: true
+
+write_files:
+  - path: /etc/lab-fleet-watcher.env
+    owner: root:root
+    permissions: '0600'
+    encoding: b64
+    content: $ENV_B64
+  - path: /root/wheel-url
+    owner: root:root
+    permissions: '0600'
+    encoding: b64
+    content: $WHEEL_URL_B64
+  - path: /etc/systemd/system/lab-fleet-watch.service
+    owner: root:root
+    permissions: '0644'
+    encoding: b64
+    content: $SERVICE_B64
+  - path: /etc/systemd/system/lab-fleet-watch.timer
+    owner: root:root
+    permissions: '0644'
+    encoding: b64
+    content: $TIMER_B64
+
+runcmd:
+  - 'curl -LsSf https://astral.sh/uv/install.sh | UV_INSTALL_DIR=/usr/local/bin sh'
+  - uv venv /opt/lab-fleet-watcher
+  # The wheel URL is read from a file, never from this command line, so the signed URL stays out
+  # of cloud-init's logged commands. The `fleet` extra brings vastai-sdk, boto3 and requests.
+  - >-
+    bash -c 'uv pip install --python /opt/lab-fleet-watcher/bin/python
+    "laboratory[fleet] @ $(cat /root/wheel-url)"'
+  - rm -f /root/wheel-url
+  - systemctl daemon-reload
+  - systemctl enable --now lab-fleet-watch.timer

@@ -619,9 +619,9 @@ def sweep(
     ),
     embarrassingly_parallel: bool = typer.Option(
         False, "--embarrassingly-parallel",
-        help="run every (grid cell, seed) as an independent task of ONE fleet run on Vast "
-        "machines the lab rents directly, under a hard --budget (one run id; --timeout is per "
-        "task, --disk-size per machine)",
+        help="run every (grid cell, seed) as an independent task of ONE fleet run on machines "
+        "the lab rents directly (on --providers), under a hard --budget (one run id; --timeout "
+        "is per task, --disk-size per machine)",
     ),
     optimize: bool = typer.Option(
         False, "--optimize",
@@ -663,13 +663,26 @@ def sweep(
         help="accept the fleet run's --budget without a prompt (required with no terminal; "
         "without it there exits 4)",
     ),
+    providers: str = typer.Option(
+        "vast", "--providers",
+        help="with --embarrassingly-parallel: comma-separated providers to rent on, of vast, "
+        "runpod, salad (default vast); runpod needs RUNPOD_API_KEY (or RUNPOD_API_KEY_FILE), "
+        "salad SALAD_API_KEY (or SALAD_API_KEY_FILE), SALAD_ORG and SALAD_PROJECT",
+    ),
+    salad_priority: str = typer.Option(
+        "batch", "--salad-priority",
+        help="with salad in --providers: batch | low | medium | high, the priority Salad "
+        "machines are rented at (default batch, the cheapest)",
+    ),
 ) -> None:
     """Submit a parameter-grid sweep: one job per point under a sweep_id (FR-A5). A seeds-only
     sweep (no --grid) is one cell sharded over --seeds.
 
     With --embarrassingly-parallel the whole grid x seeds is instead ONE fleet run on directly
-    rented Vast machines, bounded by --budget: it prints the budget to stderr and asks (exit 4
-    with no terminal and no --yes), then prints {sweep_id, count: 1, job_ids: [run_id]}."""
+    rented machines (Vast unless --providers names others), bounded by --budget: it prints the
+    budget to stderr and asks (exit 4 with no terminal and no --yes), then prints
+    {sweep_id, count: 1, job_ids: [run_id]} -- plus `warnings` when the preflight found
+    something that does not block (e.g. a stale fleet watcher on a RunPod run)."""
     resources = ResourceRequest(
         cpus=cpus, memory=memory, gpus=gpus, disk_size=disk_size, accelerators=accelerators,
         cloud=cloud, region=region, zone=zone, max_hourly_usd=price_cap,
@@ -716,6 +729,8 @@ def sweep(
             uv_project=uv_project,
             verifier=verifier,
             yes=yes,
+            providers=providers,
+            salad_priority=salad_priority,
         )
     except ConfirmationRefused as e:
         # Nothing was created. Exit 4 (reconcile --apply's contract for the same refusal), so a
@@ -729,9 +744,10 @@ def sweep(
         _fail(1, e)
     if lab.store.has_sweep_plan(sweep_id):
         plan = lab.sweep_plan(sweep_id)
-        _emit(plan.view())
+        _emit({**plan.view(), **lab.sweep_extras()})
     else:
-        _emit({"sweep_id": sweep_id, "count": len(job_ids), "job_ids": job_ids})
+        _emit({"sweep_id": sweep_id, "count": len(job_ids), "job_ids": job_ids,
+               **lab.sweep_extras()})
 
 
 @app.command()
@@ -1492,6 +1508,8 @@ _ORPHAN_FIELDS = (
     # orphans skipped the prompt and still killed machines.
     "unsupervised",
     "openshift_orphans",  # lab segment Jobs still holding GPUs for a terminal job
+    "runpod_orphans",  # RunPod fleet pods this store owns with no live run
+    "salad_orphans",  # Salad fleet container groups this store owns with no live run
 )
 # Deliberately NOT here: `gcp_unmatched` — `lab-*` GCE names that do not match our cluster-node
 # shape. It is advisory (something in this project is named like us but is not ours to destroy),
@@ -1675,6 +1693,11 @@ def doctor(
     spot: bool = typer.Option(False, "--spot", help="price the spec as spot"),
     as_json: bool = typer.Option(False, "--json", help="emit the structured findings"),
     no_cache: bool = typer.Option(False, "--no-cache", help="re-run every check, ignoring the cache"),
+    providers: str = typer.Option(
+        "vast", "--providers",
+        help="with --cloud fleet: comma-separated providers a fleet run would rent on (vast, "
+        "runpod, salad; default vast) -- their keys and the fleet watcher are checked",
+    ),
 ) -> None:
     """Check whether a launch on this cloud would work, before it costs a provision.
 
@@ -1685,14 +1708,15 @@ def doctor(
     Quota is checked at both levels GCP enforces: a fresh project can hold regional GPU quota and
     still be blocked by a global ``GPUS_ALL_REGIONS`` of 0.
     """
-    from lab.doctor import doctor_view, format_report, run_checks, validate_doctor_cloud
+    from lab import doctor as doctor_mod
 
     resources = ResourceRequest(
         cpus=cpus, disk_size=disk_size, accelerators=accelerators,
         cloud=cloud, region=region, zone=zone, use_spot=spot,
     )
     try:
-        validate_doctor_cloud(cloud)
+        doctor_mod.validate_doctor_cloud(cloud)
+        names = doctor_mod.validate_doctor_providers(cloud, providers)
     except LabError as e:
         _emit({"error": str(e)})
         _fail(2, e)
@@ -1700,12 +1724,13 @@ def doctor(
     # that would actually be provisioned rather than the one the user happened to type.
     resources = resources.model_copy(update={"disk_size": default_disk_gb(resources)})
     repo = repo_root()  # its uv.lock is what a job would fetch from (ocp_egress)
-    results = run_checks(cloud, resources, home=repo / "runs", use_cache=not no_cache, repo=repo)
+    results = doctor_mod.run_checks(cloud, resources, home=repo / "runs",
+                                    use_cache=not no_cache, repo=repo, providers=names)
     if as_json:
-        _emit(doctor_view(cloud, results))
+        _emit(doctor_mod.doctor_view(cloud, results))
     else:
         typer.echo(f"lab doctor — {cloud or 'vast'}")
-        typer.echo(format_report(results))
+        typer.echo(doctor_mod.format_report(results))
     if failing := [r.name for r in results if r.status == "fail"]:
         _fail(1, f"doctor: failing check(s): {failing}")
 
@@ -2105,6 +2130,42 @@ def queue_budget(
 
 scheduler_app = typer.Typer(help="Scheduler host commands (spec §4).", no_args_is_help=True)
 app.add_typer(scheduler_app, name="scheduler")
+
+fleet_app = typer.Typer(help="Fleet watcher host commands (design §7.6).", no_args_is_help=True)
+app.add_typer(fleet_app, name="fleet")
+
+
+@fleet_app.command(name="watch")
+def fleet_watch(
+    providers: str = typer.Option(
+        ..., "--providers",
+        help="comma-separated providers to watch (vast,runpod,salad); one this host holds no "
+        "key for is named on stderr and left out of the pass and of the heartbeat",
+    ),
+    once: bool = typer.Option(
+        False, "--once", help="run one pass and exit (required: the systemd timer repeats it)"
+    ),
+) -> None:
+    """One fleet watcher pass -- what the watcher host's systemd timer runs every 60 s: end the
+    billing machines of fleet runs in this R2 bucket whose loop has been silent for more than
+    15 min, and write the watcher's heartbeat. Exit 1 when the heartbeat could not be written."""
+    if not once:
+        raise typer.BadParameter(
+            "lab fleet watch runs one pass and exits: pass --once (the systemd timer repeats "
+            "it every 60 s)", param_hint="--once")
+    from lab.fleet.watch import WatchRefused
+
+    names = [p.strip() for p in providers.split(",") if p.strip()]
+    try:
+        out = Lab.fleet_watch_once(names)
+    except ValueError as e:
+        raise typer.BadParameter(str(e), param_hint="--providers") from e
+    except WatchRefused as e:  # no R2: the pass cannot run at all
+        typer.echo(f"lab fleet watch: {e}", err=True)
+        _fail(1, e)
+    _emit(out)
+    if not out.get("heartbeat_written"):
+        _fail(1, "the fleet watcher's heartbeat could not be written")
 
 
 @scheduler_app.command(name="tick")

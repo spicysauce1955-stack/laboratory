@@ -231,9 +231,11 @@ agent-usable **MCP** interface + a CLI, live observability, and cost-bounded aut
   reporting `seeds_present` vs expected and naming missing seeds on partial failure;
   `lab sweep-retry` resubmits only the missing shards. A `SweepPlan` under the `sweep_id` is the
   cell→shards map. Guide: `docs/guides/sharded-sweeps.md`.
-- **Vast fleets (`lab sweep --embarrassingly-parallel`, `fleet` extra):** the whole grid x seeds
+- **Fleets -- Vast, RunPod, SaladCloud (`lab sweep --embarrassingly-parallel`, `fleet` extra):** the whole grid x seeds
   is ONE run whose tasks a detached laptop-side loop (`python -m lab.fleet.loop <run_id>`,
-  spawned by `FleetBackend`) hands to Vast machines it rents **directly** (no SkyPilot), through
+  spawned by `FleetBackend`) hands to machines it rents **directly** (no SkyPilot) from Vast and, with
+  `--providers vast,runpod,salad` (default `vast`), RunPod and SaladCloud (the facts up to
+  "Multi-provider + watcher" were measured on Vast), through
   R2 (`fleet/<run_id>/`), under a hard `--budget`. Pure decisions live in `lab.fleet.decide`; the
   loop only reads the world, applies actions and persists. **Money has one source of truth,
   `FleetState.spent_usd/committed_usd`** (billed `dph_total` -- the offer's x 1.10 until a
@@ -280,7 +282,28 @@ agent-usable **MCP** interface + a CLI, live observability, and cost-bounded aut
   which unmeasured models the opening spread and exploration try first** -- never money,
   projections, rankings or fixed mode; no priors = decisions byte-identical (pinned), advisory
   like the other memos.
-  Guide: `docs/guides/vast-fleet.md`.
+  **Multi-provider + watcher (`--providers`, `--salad-priority batch|low|medium|high`):** submit
+  refuses a provider whose key is missing (names the variable), an empty/missing `*_API_KEY_FILE`
+  and salad without `SALAD_ORG`/`SALAD_PROJECT`; a salad run PINS org/project at submit and the
+  loop refuses to run if the environment later names others. RunPod: pods carry a lease
+  (`stopAt`, renewed every tick) and delete themselves through the API when the worker ends; two
+  distinct pools answering 403 on create stop RunPod for the run (the key may lack pods write).
+  R24 is judged **per provider**: one whose search or listing fails is left out while it does
+  (its machines no news, never gone; nothing rented there) and the others keep renting; at the
+  end it keeps the verdict `unknown` only if the run ever rented there.
+  **SaladCloud is NOT live-verified** (spike deferred, no credit): its restart policy (`never`)
+  and billing tail (900 s + 960 s) are provisional. Salad has no on-box self-delete and no lease,
+  so a run uses it only while a fresh (<300 s) watcher heartbeat covers this bucket and the run's
+  org/project; a small prepaid Salad balance is advised as a money hint, not a proven hard cap (its $0 stop is unverified). **The watcher**
+  (`deploy/fleet-watcher/deploy.sh`, ~$6/month DO droplet) runs `lab fleet watch --once
+  --providers vast,runpod,salad` every 60 s, heartbeat `fleet/_watcher/heartbeat.json`; it ends
+  the billing machines of a run whose loop has been silent >15 min, never one created in the last
+  15 min, only ones whose label proves a fleet run with a `spec.json` in this bucket, and writes
+  `fleet/<run>/watcher_log.jsonl`, which the loop folds in. Laptop sleep: Vast/RunPod workers end
+  themselves, the watcher ends what is left. `lab reconcile` has `runpod_pass`/`salad_pass` (same
+  ownership proof; a blind dry run exits 2). A spec/state from this version carries fields
+  (`providers`, `salad_*`, `host_id`) an older lab cannot read: upgrade laptop and watcher together.
+  Guide: `docs/guides/fleet.md` (`vast-fleet.md` is a pointer).
 
 - **Agent-UX hardening (field report 2026-08-05):** entrypoints report consumed config via
   `$LAB_RUN_DIR/effective_config.json` (helper: `lab.experiment.get_overrides`); a succeeded job

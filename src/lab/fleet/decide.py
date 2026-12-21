@@ -69,6 +69,26 @@ key until the loop's label sweep adopts the instance (:func:`adopt_instance`), t
 nothing it could be, or its deadline passes -- then it ends with its whole slice spent, and a
 later find still goes through :func:`adopt_instance`.
 
+**Several providers.** Offers and machines may come from providers other than Vast
+(``Offer.provider``, ``MachineRecord.provider``). Ids keep their native type -- Vast's ints, the
+others' provider-prefixed strings -- and every sort over them goes through ``id_sort_key``
+(ints first), so a Vast-only order is what it always was. A model is a (provider, card) pair
+(:func:`lab.fleet.predict.model_of`). A host is never rented twice in a run on the provider
+that named it; an offer with no host (a provider that rents by GPU type) is never held back
+for one. A non-Vast rental is priced and judged with its provider's traits (``decide``'s and
+``apply_action``'s ``traits``): its billing tail, its boot allowance -- so its boot window --
+and its dead-launch prior; its machine records the first two at the rent
+(``MachineRecord.billing_tail_s``/``boot_allowance_s``), and money and boot reads use a
+machine's own where it has them. Vast's are the spec's and ``DEAD_PRIOR``, as they always
+were: with ``traits=None`` (a Vast-only run) every decision is what it was. A provider with no
+traits cannot be priced and is refused (``ValueError``), never priced as Vast.
+
+**The GPU a machine runs on.** A worker names its GPU in its status (``nvidia-smi``'s
+spelling); the first status that names one is kept (``MachineRecord.gpu_reported``) and compared
+with the model rented (:func:`gpu_mismatch`). A mismatch destroys the machine only where the
+platform picks the card (``GPU_MISMATCH_ENDS``: Salad), before it is given work; on Vast and
+RunPod the offer names the card, so a mismatch is left to the loop to log.
+
 **Optimise mode** (``FleetMode.optimize``) changes only what is rented, which machine takes
 which task, adds three kinds of Release and adds backup attempts (Task 13); every rule above
 holds as in fixed mode, and its Rents take their slices from the same running uncommitted
@@ -129,7 +149,7 @@ tick, with work pending and offers readable:
   ranking by speed had no upper limit.
   **Per-model price guard** (Task 14 pre-review, optimise only): an offer priced over
   ``MODEL_PRICE_MULT`` (3) x its model's reference price is not eligible at all -- the
-  reference being the lowest ``dph_total`` among that model's (``gpu_key``) offers in the
+  reference being the lowest ``dph_total`` among that model's (``model_of``) offers in the
   tick's listing that this run may rent (not refused by Vast, not rented by it, not on a host
   it rented) and this run's *live* machines of the model, at their recorded offer price
   (pre-review round 2). An ended machine and an offer the run cannot rent anchor nothing, so
@@ -270,6 +290,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from typing import Literal
 
+from lab.fleet.gpus import from_nvidia_smi
 from lab.fleet.model import DESTROY_LEAD_TICKS as DESTROY_LEAD_TICKS
 from lab.fleet.model import UNSEEN_DPH_FACTOR as UNSEEN_DPH_FACTOR
 from lab.fleet.model import (
@@ -283,10 +304,12 @@ from lab.fleet.model import (
     ResultRecord,
     TaskRecord,
     TaskState,
+    id_number,
     unseen_dph,
 )
 from lab.fleet.predict import (
     BASIS_CODE,
+    DEAD_PRIOR,
     DeadRate,
     Member,
     Prediction,
@@ -296,11 +319,13 @@ from lab.fleet.predict import (
     gpu_key,
     machine_usd_per_cycle,
     median_boot_s,
+    model_of,
     p_dead,
     project,
 )
 from lab.fleet.priors import Prior
-from lab.fleet.vast import Offer
+from lab.fleet.providers import provider_title
+from lab.fleet.providers.base import Id, Offer, ProviderTraits, id_sort_key
 
 # A rental shorter than this (after the billing tail) buys mostly boot: ~40 s warm, ~300 s cold.
 # It also keeps a 1.6x billed-over-offer surprise from putting a fresh box's deadline before the
@@ -321,6 +346,12 @@ NEW_RENTAL_GRACE_S = 60
 HOST_FAILURE_LIMIT = 2
 # Readable listings in a row without an instance before it is taken for gone (one can be partial).
 UNLISTED_READS_TO_END = 2
+# Providers whose machines a GPU mismatch ends (gpu_mismatch): where the platform, not the offer,
+# picks the card (Salad). On Vast and RunPod the offer names the card, so a mismatch there is a
+# spelling difference far likelier than a wrong card, and must never end a healthy machine (the
+# loop logs it). The longest reported name the state keeps: the worker's text is the box's.
+GPU_MISMATCH_ENDS = frozenset({"salad"})
+GPU_REPORTED_MAX = 100
 # Time between two observations beyond this many ticks is the loop's absence (asleep, restarted,
 # one slow tick): it is never counted as a machine's silence or an attempt's lease (boot time:
 # see BOOT_GAP_GRACE_TICKS). Not a reset -- a loop slow on every tick still counts this much.
@@ -360,7 +391,7 @@ TAIL_HOLD_MARGIN_FRAC = 0.25
 # 1660 S, 23x the $ per cycle of the same model at $0.064, because nothing bounded it.
 CAP_VALUE_MULT = 3.0
 # The per-model price guard (Task 14 pre-review), optimise mode only: an offer priced over this
-# many times its model's reference -- the lowest dph_total among that model's (gpu_key)
+# many times its model's reference -- the lowest dph_total among that model's (model_of)
 # offers in the tick's listing that this run may rent and its live machines of the model
 # (their recorded offer price): _model_price_refs -- is never eligible, on any path (warm
 # start, spread, both regimes, upgrade, exploration, the empty-fleet rent). The value ceiling
@@ -388,8 +419,9 @@ class Rent:
 
 @dataclass(frozen=True)
 class Release:
-    """Tell the worker to end its own rental. ``strike`` asks the loop to strike the host's
-    ``machine_id`` in ``DeadHostMemo`` (set once, on the first end request for a fault).
+    """Tell the worker to end its own rental. ``strike`` asks the loop to strike the host
+    (``MachineRecord.host_id``) in ``DeadHostMemo`` (set once, on the first end request for a
+    fault).
     ``numbers``: the figures a value release used, for ``Decision.numbers``."""
 
     machine_key: str
@@ -401,7 +433,7 @@ class Release:
 @dataclass(frozen=True)
 class Destroy:
     """Destroy the rental by instance id now (dead launch, wrong answers, slice running out,
-    an unconfirmed release or destroy, or a stopped run)."""
+    an unconfirmed release or destroy, a GPU mismatch on Salad, or a stopped run)."""
 
     machine_key: str
     reason: str
@@ -457,20 +489,27 @@ Action = Rent | Release | Destroy | Assign | Extend | StopAll | Skip
 @dataclass(frozen=True)
 class Observation:
     """What the loop read this tick. A missing key or ``None`` value means "no news" (not there
-    yet, or unreadable); ``instances_alive=None`` means the Vast listing was unreadable.
+    yet, or unreadable); ``instances_alive=None`` means the listing was unreadable. Instance ids
+    keep their native type (Vast's ints, the other providers' prefixed strings).
     ``billed_dph`` maps machine key to the ``dph_total`` the listing shows for its instance; the
     state keeps the highest reading, so a lower one never re-prices the past.
     ``instance_keys`` maps a listed instance to the machine key its label names (any other
     string for another run's label or none). With it, an instance this state cannot place stands
     only for the unknown rental its label names; one missing from the map, or no map (``None``,
-    labels not read), could be any of them."""
+    labels not read), could be any of them.
+    ``unread_providers`` names the providers whose listing could not be read whole this tick
+    while the others' could (R24 per provider): ``instances_alive`` holds only the others'
+    instances, and every machine on one of these is "no news" from the listing -- never ended,
+    revived or overrun by it, and no unlisted read counted -- exactly as on a listing that is
+    unreadable as a whole (``instances_alive=None``)."""
 
     statuses: Mapping[str, MachineStatus | None]
     results: Mapping[tuple[str, int], ResultRecord | None]
     verified: Mapping[tuple[str, int], bool]
-    instances_alive: Set[int] | None
+    instances_alive: Set[Id] | None
     billed_dph: Mapping[str, float] = field(default_factory=dict)
-    instance_keys: Mapping[int, str] | None = None
+    instance_keys: Mapping[Id, str] | None = None
+    unread_providers: frozenset[str] = frozenset()
 
 
 # -- small pure helpers --------------------------------------------------------------------------
@@ -496,9 +535,10 @@ def _deadline(rented_at: datetime, slice_usd: float, dph: float, billing_tail_s:
 
 def slice_deadline(m: MachineRecord, billing_tail_s: float) -> datetime:
     """When ``m``'s slice runs out: ``rented_at + slice / dph - tail``, at the billed price once
-    known, else the offer's times ``UNSEEN_DPH_FACTOR`` (rulings R4, R39). The tail is part of the slice, so the box must be gone
-    by this time for its whole bill to fit the slice."""
-    return _deadline(m.rented_at, m.slice_usd, m.dph, billing_tail_s)
+    known, else the offer's times ``UNSEEN_DPH_FACTOR`` (rulings R4, R39). The tail is part of
+    the slice, so the box must be gone by this time for its whole bill to fit the slice: the
+    spec's ``billing_tail_s``, or the machine's own when it carries one."""
+    return _deadline(m.rented_at, m.slice_usd, m.dph, m.tail_s(billing_tail_s))
 
 
 def _lead_s(spec: FleetSpec) -> int:
@@ -512,22 +552,83 @@ def _boot_window_s(spec: FleetSpec) -> int:
     return spec.boot_allowance_s + _lead_s(spec)
 
 
-def _min_slice_usd(dph: float, spec: FleetSpec) -> float:
-    return dph * (spec.billing_tail_s + min(MIN_RUN_S, spec.slice_s)) / 3600.0
+def _machine_window_s(m: MachineRecord, spec: FleetSpec) -> float:
+    """``m``'s boot window: its boot allowance (its own, else the spec's) plus the destroy
+    lead."""
+    return m.allowance_s(spec.boot_allowance_s) + _lead_s(spec)
 
 
-def rent_slice_usd(dph: float, spec: FleetSpec, uncommitted: float) -> float | None:
+@dataclass(frozen=True)
+class _Terms:
+    """What a rental on one provider costs and allows beyond its price: the billing tail after
+    deletion, the boot allowance, the boot window (allowance + destroy lead: what a dead launch
+    bills) and the dead-launch prior."""
+
+    tail_s: float
+    allowance_s: float
+    window_s: float
+    dead_prior: float
+
+
+def _all_terms(spec: FleetSpec, traits: Mapping[str, ProviderTraits] | None) -> dict[str, _Terms]:
+    """Each provider's :class:`_Terms`: Vast's are the spec's and :data:`DEAD_PRIOR`, as they
+    always were (its traits, if passed, are not read); another provider's come from its
+    traits."""
+    out = {"vast": _Terms(spec.billing_tail_s, spec.boot_allowance_s, _boot_window_s(spec),
+                          DEAD_PRIOR)}
+    for name, t in (traits or {}).items():
+        if name != "vast":
+            out[name] = _Terms(t.billing_tail_s, t.boot_allowance_s,
+                               t.boot_allowance_s + _lead_s(spec), t.dead_prior)
+    return out
+
+
+def _term(terms: Mapping[str, _Terms], provider: str) -> _Terms:
+    """``provider``'s terms. One with no traits cannot be priced: refused, never priced as
+    Vast."""
+    found = terms.get(provider)
+    if found is None:
+        raise ValueError(f"no traits for provider {provider!r}: its rentals cannot be priced "
+                         "(pass them as traits=)")
+    return found
+
+
+def _host_of(o: Offer) -> tuple[str, Id] | None:
+    """The host ``o`` is on, on the provider that named it; ``None`` for an offer with no host
+    (a provider that rents by GPU type), which no host rule ever holds back."""
+    return None if o.machine_id is None else (o.provider, o.machine_id)
+
+
+def _host_taken(hosts: Set[tuple[str, Id]], o: Offer) -> bool:
+    h = _host_of(o)
+    return h is not None and h in hosts
+
+
+def _take_host(hosts: set[tuple[str, Id]], o: Offer) -> None:
+    h = _host_of(o)
+    if h is not None:
+        hosts.add(h)
+
+
+def _min_slice_usd(dph: float, spec: FleetSpec, tail_s: float) -> float:
+    return dph * (tail_s + min(MIN_RUN_S, spec.slice_s)) / 3600.0
+
+
+def rent_slice_usd(
+    dph: float, spec: FleetSpec, uncommitted: float, terms: _Terms | None = None
+) -> float | None:
     """A new rental's slice for an offer at ``dph``: ``slice_s`` of run -- or its boot window, if
     longer, so a box that boots slowly is not cut off before its allowance -- plus the billing
     tail, priced at :func:`~lab.fleet.model.unseen_dph` (R39: no billed price is seen before
     the rent), capped by the uncommitted budget (a box not yet ready is topped up to its window
     later, as the budget allows); ``None`` when that cannot pay for the tail plus a minimum
-    useful run."""
+    useful run. The window and tail are the spec's, or ``terms``' (the offer's provider's)."""
     price = unseen_dph(dph)
-    run_s = max(spec.slice_s, _boot_window_s(spec))
-    want = price * (run_s + spec.billing_tail_s) / 3600.0
+    tail = spec.billing_tail_s if terms is None else terms.tail_s
+    run_s = max(spec.slice_s, _boot_window_s(spec) if terms is None else terms.window_s)
+    want = price * (run_s + tail) / 3600.0
     got = min(want, uncommitted)
-    return got if got >= _min_slice_usd(price, spec) else None
+    return got if got >= _min_slice_usd(price, spec, tail) else None
 
 
 def _secs(a: datetime, b: datetime) -> float:
@@ -610,6 +711,14 @@ def _end(st: FleetState, m: MachineRecord, now: datetime, reason: str) -> None:
             _lose(a, now)
 
 
+def gpu_mismatch(m: MachineRecord) -> bool:
+    """``m``'s worker reported running on another GPU than the model it was rented as: the name
+    from its first status that named one, in ``nvidia-smi``'s spelling, mapped to the fleet's
+    (:func:`lab.fleet.gpus.from_nvidia_smi`), is not ``m.gpu_name``. ``False`` until a status
+    names one."""
+    return m.gpu_reported is not None and from_nvidia_smi(m.gpu_reported) != m.gpu_name
+
+
 def _revive(m: MachineRecord, reason: str) -> None:
     """An ended machine shown alive again: live (its commitment back) and on its way out. Any
     earlier destroy verdict is void -- it did not end it."""
@@ -643,14 +752,16 @@ def apply_observation(
     if gap > 0:
         shift = timedelta(seconds=gap)
         # The boot clock counts the gap in full up to BOOT_GAP_GRACE_TICKS short of the
-        # allowance, and beyond that like silence: a gap postpones a dead launch a few ticks.
-        boot_hold = spec.boot_allowance_s - BOOT_GAP_GRACE_TICKS * spec.tick_s
+        # allowance (the machine's own), and beyond that like silence: a gap postpones a dead
+        # launch a few ticks.
         for m in st.machines.values():
             if m.ended_at is not None:
                 continue
             if m.heard_at is not None:
                 m.heard_at = min(m.heard_at, prev) + shift
             if m.ready_at is None:
+                boot_hold = (m.allowance_s(spec.boot_allowance_s)
+                             - BOOT_GAP_GRACE_TICKS * spec.tick_s)
                 booted = _secs(now, m.rented_at) - m.loop_gap_s
                 m.loop_gap_s += booted - max(booted - gap, min(booted, boot_hold))
         for task in st.tasks.values():
@@ -715,14 +826,17 @@ def apply_observation(
                 and not any(_in_flight(a) for _, a in _attempts_on(st, key))):
             fm.phase = MachinePhase.idle
 
-    # 3. machines: billed price, listing (ended, revived, overrun), status, lease
+    # 3. machines: billed price, listing (ended, revived, overrun), status, lease. A machine on
+    # a provider whose listing was not read this tick (``unread_providers``) is no news from it.
     alive = obs.instances_alive
+    unread = obs.unread_providers
     known = {m.instance_id for m in st.machines.values() if m.instance_id is not None}
     unplaced = set(alive) - known if alive is not None else set()
     keys_of = obs.instance_keys
     for key in sorted(st.machines):
         m = st.machines[key]
-        listed = None if alive is None or m.instance_id is None else m.instance_id in alive
+        listed = (None if alive is None or m.provider in unread or m.instance_id is None
+                  else m.instance_id in alive)
         if m.ended_at is not None:
             if listed is not True:
                 continue
@@ -746,6 +860,8 @@ def apply_observation(
             if changed:
                 m.heard_at = now
             m.last_heartbeat_at, m.last_seq_seen = s.heartbeat_at, s.seq_seen
+            if m.gpu_reported is None and s.gpu_name and s.gpu_name.strip():
+                m.gpu_reported = s.gpu_name.strip()[:GPU_REPORTED_MAX]  # the first one counts
 
         settled = _secs(now, m.rented_at) >= NEW_RENTAL_GRACE_S
         if listed is True:
@@ -768,7 +884,7 @@ def apply_observation(
             )
             if s is not None or could_be:
                 m.unlisted_reads = 0
-            elif alive is not None and settled:
+            elif alive is not None and m.provider not in unread and settled:
                 m.unlisted_reads += 1
                 if m.unlisted_reads >= UNLISTED_READS_TO_END:
                     _end(st, m, now, "create outcome unknown and no unplaced instance in "
@@ -838,28 +954,30 @@ def apply_observation(
 def _eligible_offers(
     spec: FleetSpec, state: FleetState, offers: Sequence[Offer]
 ) -> list[Offer]:
-    """Offers this run may rent, cheapest first (ties by offer id): the wanted model(s), single
-    GPU, never an offer or a host this run has already rented (a host that ended here -- dead,
-    wrong or released -- is not taken again within the run), and never an offer Vast refused to
-    create in this run (``FleetState.refused_offer_ids``, Task 14: a refusal records no
-    machine, and the next search lists the offer again; a rate limit is not one). In optimise
-    mode, never one over the per-model price guard (:func:`_eligible_split`)."""
+    """Offers this run may rent, cheapest first (ties by offer id, ``id_sort_key``): the wanted
+    card(s) on any provider, single GPU, never an offer or a host this run has already rented
+    (a host that ended here -- dead, wrong or released -- is not taken again within the run, on
+    the provider that named it; an offer with no host is never held back for one), and never
+    an offer a provider refused to create in this run (``FleetState.refused_offer_ids``, Task
+    14: a refusal records no machine, and the next search lists the offer again; a rate limit
+    is not one). In optimise mode, never one over the per-model price guard
+    (:func:`_eligible_split`)."""
     return _eligible_split(spec, state, offers)[0]
 
 
 def _model_price_refs(state: FleetState, rentable: Sequence[Offer]) -> dict[str, float]:
-    """Each model's (``gpu_key``) reference price for the per-model guard (pre-review round 2):
+    """Each model's (``model_of``) reference price for the per-model guard (pre-review round 2):
     the lowest ``dph_total`` among its listed offers this run may rent -- ``rentable``, i.e.
-    neither refused by Vast (the memo), nor rented by this run, nor on a host it rented -- and
-    this run's *live* machines of it, at their recorded offer price. An ended machine anchors
-    nothing, and neither does an offer the run cannot rent (a refused one still listed, or an
-    ended rental's host listed again at its old price): so the cheapest offer of a model the
-    run may rent always passes its own guard, and the guard alone never leaves a run with
-    nothing to rent -- one allowed a single model included."""
+    neither refused by its provider (the memo), nor rented by this run, nor on a host it
+    rented -- and this run's *live* machines of it, at their recorded offer price. An ended
+    machine anchors nothing, and neither does an offer the run cannot rent (a refused one still
+    listed, or an ended rental's host listed again at its old price): so the cheapest offer of
+    a model the run may rent always passes its own guard, and the guard alone never leaves a
+    run with nothing to rent -- one allowed a single model included."""
     refs: dict[str, float] = {}
     live = (m for m in state.machines.values() if m.ended_at is None)
-    for g, dph in [*((gpu_key(o.gpu_name), o.dph_total) for o in rentable),
-                   *((gpu_key(m.gpu_name), m.offer_dph) for m in live)]:
+    for g, dph in [*((model_of(o), o.dph_total) for o in rentable),
+                   *((model_of(m), m.offer_dph) for m in live)]:
         refs[g] = min(refs.get(g, math.inf), dph)
     return refs
 
@@ -876,23 +994,24 @@ def _eligible_split(
     else:
         models = {gpu_key(a) for a in spec.accelerators} if spec.accelerators else None
     used_offers = {m.offer_id for m in state.machines.values()} | set(state.refused_offer_ids)
-    used_hosts = {m.vast_machine_id for m in state.machines.values()}
+    used_hosts = {(m.provider, m.host_id) for m in state.machines.values()
+                  if m.host_id is not None}
     out = [
         o
         for o in offers
         if o.num_gpus == 1
         and (models is None or gpu_key(o.gpu_name) in models)
         and o.offer_id not in used_offers
-        and o.machine_id not in used_hosts
+        and not _host_taken(used_hosts, o)
     ]
-    out.sort(key=lambda o: (o.dph_total, o.offer_id))
+    out.sort(key=lambda o: (o.dph_total, id_sort_key(o.offer_id)))
     if spec.mode is not FleetMode.optimize:
         return out, []
     refs = _model_price_refs(state, out)
     kept: list[Offer] = []
     dropped: list[tuple[Offer, float]] = []
     for o in out:
-        ref = refs.get(gpu_key(o.gpu_name), o.dph_total)
+        ref = refs.get(model_of(o), o.dph_total)
         if o.dph_total > MODEL_PRICE_MULT * ref * (1 + 1e-9):
             dropped.append((o, ref))
         else:
@@ -906,7 +1025,8 @@ def _model_price_skip(
     """The tick's one line for what the per-model price guard kept out (Task 14 pre-review)."""
     if not dropped:
         return None
-    ranked = sorted(dropped, key=lambda d: (-d[0].dph_total / d[1], d[0].offer_id))
+    ranked = sorted(dropped,
+                    key=lambda d: (-d[0].dph_total / d[1], id_sort_key(d[0].offer_id)))
     names = ", ".join(
         f"offer {o.offer_id} ({o.gpu_name}, ${o.dph_total:.3f}/h = {o.dph_total / ref:.1f}x "
         f"${ref:.3f}/h)" for o, ref in ranked[:5]
@@ -934,35 +1054,41 @@ def choose_rentals(
     *,
     count: int,
     uncommitted: float,
+    traits: Mapping[str, ProviderTraits] | None = None,
 ) -> list[Rent]:
     """Fixed mode's rents this tick: at most ``count`` of the cheapest offers of
-    ``spec.accelerators[0]`` whose slices fit ``uncommitted``. Optimise mode chooses by predicted
-    $ per cycle in :func:`decide` (it needs the tick's plan) and gets nothing here."""
+    ``spec.accelerators[0]`` whose slices fit ``uncommitted``, each slice priced with its
+    provider's terms (``traits``; Vast's are the spec's). Optimise mode chooses by predicted $
+    per cycle in :func:`decide` (it needs the tick's plan) and gets nothing here."""
     if count <= 0 or spec.mode is not FleetMode.fixed or not spec.accelerators:
         return []
     model = spec.accelerators[0]
+    terms = _all_terms(spec, traits)
     rents: list[Rent] = []
-    hosts: set[int] = set()
+    hosts: set[tuple[str, Id]] = set()
     for o in _eligible_offers(spec, state, offers):
         if len(rents) >= count:
             break
-        if o.machine_id in hosts:  # two offers on one box: rent it once
+        if _host_taken(hosts, o):  # two offers on one box: rent it once
             continue
-        slice_usd = rent_slice_usd(o.dph_total, spec, uncommitted)
+        term = _term(terms, o.provider)
+        slice_usd = rent_slice_usd(o.dph_total, spec, uncommitted, term)
         if slice_usd is None:
-            break  # cheapest first: no later offer fits either
-        run_s = slice_usd / unseen_dph(o.dph_total) * 3600.0 - spec.billing_tail_s
+            # cheapest first: no later offer of the same terms fits either (another
+            # provider's, with a shorter tail, may)
+            continue
+        run_s = slice_usd / unseen_dph(o.dph_total) * 3600.0 - term.tail_s
         rents.append(Rent(
             offer=o,
             slice_usd=slice_usd,
             reason=(
                 f"fixed fleet of {model}: cheapest eligible offer {o.offer_id} (host "
                 f"{o.machine_id}) at ${o.dph_total:.3f}/h; slice ${slice_usd:.4f} = {run_s:.0f}s "
-                f"run + {spec.billing_tail_s}s billing tail, ${uncommitted:.4f} was uncommitted"
+                f"run + {term.tail_s}s billing tail, ${uncommitted:.4f} was uncommitted"
             ),
         ))
         uncommitted -= slice_usd
-        hosts.add(o.machine_id)
+        _take_host(hosts, o)
     return rents
 
 
@@ -974,6 +1100,7 @@ def _stop_reason(
     live: list[MachineRecord],
     pending: list[str],
     committed: float,
+    terms: Mapping[str, _Terms],
 ) -> str | None:
     tail = spec.billing_tail_s
     budget = spec.budget_usd
@@ -1002,12 +1129,18 @@ def _stop_reason(
         if left <= 0:
             return f"budget exhausted: ${committed:.4f} of ${budget:.2f} spent, tasks unfinished"
         if offers is not None:
+            # (cheapest per hour first; on one provider, an offer the money left cannot rent
+            # means no dearer one can either -- another provider's shorter tail might)
             eligible = _eligible_offers(spec, state, offers)
-            if eligible and rent_slice_usd(eligible[0].dph_total, spec, left) is None:
+            if eligible and all(
+                rent_slice_usd(o.dph_total, spec, left, _term(terms, o.provider)) is None
+                for o in eligible
+            ):
                 return (
                     f"budget exhausted: ${left:.4f} left cannot pay a {MIN_RUN_S}s run plus the "
-                    f"{tail}s billing tail at the cheapest eligible offer "
-                    f"(${eligible[0].dph_total:.3f}/h); {len(pending)} tasks unfinished"
+                    f"{_term(terms, eligible[0].provider).tail_s}s billing tail at the cheapest "
+                    f"eligible offer (${eligible[0].dph_total:.3f}/h); {len(pending)} tasks "
+                    "unfinished"
                 )
     return None
 
@@ -1027,7 +1160,7 @@ class _Plan:
     boot_s: float
     dead: Mapping[str, DeadRate] = field(default_factory=dict)
     tasks_left: int = 0
-    window_s: float = 0.0  # a dead launch's boot window: allowance + destroy lead
+    terms: Mapping[str, _Terms] = field(default_factory=dict)  # by provider (_all_terms)
 
     def projection(
         self, spec: FleetSpec, add: Sequence[Member] = (), extra: float = 0.0
@@ -1038,14 +1171,25 @@ class _Plan:
             extra_usd=self.extra + extra,
         )
 
-    def p_dead(self, gpu_name: str) -> float:
-        return p_dead(self.dead, gpu_name)
+    def term(self, o: Offer) -> _Terms:
+        """``o``'s provider's terms."""
+        return _term(self.terms, o.provider)
+
+    def member(self, o: Offer, cps: float) -> Member:
+        """``o`` as a projection member: its price, ``cps`` and its provider's billing tail."""
+        return Member(f"offer {o.offer_id}", o.dph_total / 3600.0, cps,
+                      tail_s=self.term(o).tail_s)
+
+    def p_dead(self, o: Offer) -> float:
+        """``o``'s model's dead-launch rate, smoothed toward its provider's prior."""
+        return p_dead(self.dead, model_of(o), prior=self.term(o).dead_prior)
 
     def boot_usd(self, o: Offer) -> float:
         """What adding ``o`` costs before it works (R32, amended): its median boot, plus
-        ``p / (1 - p)`` dead launches -- each billing its whole boot window -- at its price."""
-        p = self.p_dead(o.gpu_name)
-        return o.dph_total * (self.boot_s + p / (1.0 - p) * self.window_s) / 3600.0
+        ``p / (1 - p)`` dead launches -- each billing its whole boot window (its provider's)
+        -- at its price."""
+        p = self.p_dead(o)
+        return o.dph_total * (self.boot_s + p / (1.0 - p) * self.term(o).window_s) / 3600.0
 
 
 def _held_usd(m: MachineRecord, now: datetime, tail: float) -> float:
@@ -1063,19 +1207,21 @@ def _plan(
     pred: Predictor,
     fleet: Sequence[MachineRecord],
     leaving: Sequence[MachineRecord],
+    terms: Mapping[str, _Terms],
 ) -> _Plan:
     """The plan before anything is decided: ``fleet`` works on (a machine with no rate holds its
-    slice left), ``leaving`` costs at most its destroy lead and billing tail."""
+    slice left), ``leaving`` costs at most its destroy lead and billing tail (its own)."""
     tail = spec.billing_tail_s
     members = []
     for m in fleet:
         r = pred.rate_for(m)
         members.append(
-            Member(m.key, m.dph / 3600.0, r.cps) if r is not None
+            Member(m.key, m.dph / 3600.0, r.cps, tail_s=m.billing_tail_s) if r is not None
             else Member(m.key, m.dph / 3600.0, None, _held_usd(m, now, tail))
         )
     out_usd = sum(
-        min(_held_usd(m, now, tail), m.dph * (_lead_s(spec) + tail) / 3600.0) for m in leaving
+        min(_held_usd(m, now, tail), m.dph * (_lead_s(spec) + m.tail_s(tail)) / 3600.0)
+        for m in leaving
     )
     done = (TaskState.verified, TaskState.failed)
     left = [
@@ -1086,7 +1232,7 @@ def _plan(
         spent=state.spent_usd(now, billing_tail_s=tail), remaining=sum(t.cycles for t in left),
         members=tuple(members), extra=out_usd, boot_s=median_boot_s(state, now),
         dead=dead_launch_rates(state, now, boot_allowance_s=spec.boot_allowance_s),
-        tasks_left=len(left), window_s=float(_boot_window_s(spec)),
+        tasks_left=len(left), terms=terms,
     )
 
 
@@ -1110,6 +1256,7 @@ def projected_total(
         spec, state, now, pred,
         fleet=[m for m in live if m.phase is not MachinePhase.releasing],
         leaving=[m for m in live if m.phase is MachinePhase.releasing],
+        terms=_all_terms(spec, None),  # machines only: each carries its own tail
     )
     return plan.projection(spec).total_usd
 
@@ -1167,7 +1314,7 @@ def _value_releases(
             members=tuple(x for x in plan.members if x.key != m.key),
             remaining=max(0.0, plan.remaining - finishing),
             extra=plan.extra + finishing / cps * mem.usd_per_s
-            + mem.usd_per_s * (_lead_s(spec) + tail),
+            + mem.usd_per_s * (_lead_s(spec) + m.tail_s(tail)),
         )
         trial = trial_plan.projection(spec)
         if trial.total_usd is None or trial.total_usd >= proj.total_usd:
@@ -1253,13 +1400,13 @@ def _upgrade(
         plan,
         members=tuple(x for x in plan.members if x.key != slow.key),
         extra=plan.extra + min(_held_usd(slow, now, tail),
-                               slow.dph * (_lead_s(spec) + tail) / 3600.0),
+                               slow.dph * (_lead_s(spec) + slow.tail_s(tail)) / 3600.0),
     )
     task_cycles = plan.remaining / plan.tasks_left
     eligible, priced_out = _eligible_split(spec, state, offers)
     guard = _model_price_skip("upgrade", priced_out)
     cands = [
-        _Cand(o, p, plan.p_dead(o.gpu_name), plan.boot_usd(o))
+        _Cand(o, p, plan.p_dead(o), plan.boot_usd(o))
         for o in eligible
         if (p := pred.predict(o)).cps is not None and p.cps >= UPGRADE_SPEEDUP * cps0
     ]
@@ -1277,8 +1424,7 @@ def _upgrade(
         task_s = task_cycles / c.cps
         if proj.finish_s <= 2.0 * plan.boot_s + task_s:
             continue
-        trial = out_plan.projection(
-            spec, [Member(f"offer {o.offer_id}", o.dph_total / 3600.0, c.cps)], c.boot_usd)
+        trial = out_plan.projection(spec, [out_plan.member(o, c.cps)], c.boot_usd)
         if trial.total_usd is None or trial.total_usd > limit:
             continue
         if c.upc > ceiling:
@@ -1301,7 +1447,7 @@ def _upgrade(
             numbers={**_finite(
                 regime_code=REGIME_CODE["cap-bound"], released_cps=cps0,
                 usd_per_cycle=mem.usd_per_s / cps0, basis_code=BASIS_CODE["measured"],
-                candidate_offer_id=float(o.offer_id), candidate_dph=o.dph_total,
+                candidate_offer_id=id_number(o.offer_id), candidate_dph=o.dph_total,
                 candidate_cps=c.cps, speedup=c.cps / cps0, candidate_task_s=task_s,
                 p_dead=c.p_dead, boot_usd=c.boot_usd, median_boot_s=plan.boot_s,
                 work_time_before_s=proj.finish_s, remaining_work_time_s=trial.finish_s,
@@ -1349,10 +1495,10 @@ def _value_order(cands: Sequence[_Cand]) -> list[_Cand]:
         return []
     best = min(c.upc for c in cands)
 
-    def key(c: _Cand) -> tuple[int, float, float, float, float, int]:
+    def key(c: _Cand) -> tuple[int, float, float, float, float, tuple[int, int, str]]:
         near = c.upc <= best * (1.0 + VALUE_TIE_FRAC)
         return (0 if near else 1, -c.cps if near else c.upc, c.upc, c.p_dead,
-                c.offer.dph_total, c.offer.offer_id)
+                c.offer.dph_total, id_sort_key(c.offer.offer_id))
 
     return sorted(cands, key=key)
 
@@ -1361,7 +1507,7 @@ def _speed_order(cands: Sequence[_Cand]) -> list[_Cand]:
     """Cap-bound ranking: fastest predicted first. Ties: $ per cycle, model dead-launch rate,
     price, offer id."""
     return sorted(cands, key=lambda c: (-c.cps, c.upc, c.p_dead, c.offer.dph_total,
-                                        c.offer.offer_id))
+                                        id_sort_key(c.offer.offer_id)))
 
 
 def _value_ref(plan: _Plan, cands: Sequence[_Cand]) -> tuple[float, bool]:
@@ -1380,11 +1526,11 @@ def _ceiling_skip(
     what: str,
 ) -> Skip:
     """The tick's one line for what the value ceiling skipped (Task 14)."""
-    cheapest = min(skipped, key=lambda c: (c.upc, c.offer.offer_id))
+    cheapest = min(skipped, key=lambda c: (c.upc, id_sort_key(c.offer.offer_id)))
     names = ", ".join(
         f"offer {c.offer.offer_id} ({c.offer.gpu_name}, ${c.offer.dph_total:.3f}/h, "
         f"${c.upc * 1e9:.4g} per 1e9 cycles = {c.upc / ref:.1f}x)"
-        for c in sorted(skipped, key=lambda c: (c.upc, c.offer.offer_id))[:5]
+        for c in sorted(skipped, key=lambda c: (c.upc, id_sort_key(c.offer.offer_id)))[:5]
     )
     more = f" and {len(skipped) - 5} more" if len(skipped) > 5 else ""
     basis = ("the planned fleet's" if by_fleet else
@@ -1422,7 +1568,7 @@ def _fill(
     *,
     count: int,
     committed: float,
-    hosts: Set[int],
+    hosts: Set[tuple[str, Id]],
     proj: Projection,
     diversify: _Diversify | None = None,
 ) -> tuple[_Fill, Projection]:
@@ -1440,16 +1586,16 @@ def _fill(
         if len(out.picks) >= count or _near_end(plan, proj):
             break
         o = c.offer
-        if o.machine_id in used:
+        if _host_taken(used, o):
             continue
-        g = gpu_key(o.gpu_name)
+        g = model_of(o)
         if diversify is not None and taken.get(g, 0) >= diversify.room(g):
             continue
-        s = rent_slice_usd(o.dph_total, spec, budget - out.committed)
+        s = rent_slice_usd(o.dph_total, spec, budget - out.committed, plan.term(o))
         if s is None:
             out.money_cut = True
             continue
-        add = Member(f"offer {o.offer_id}", o.dph_total / 3600.0, c.cps)
+        add = plan.member(o, c.cps)
         trial = plan.projection(spec, [*out.added, add], out.extra + c.boot_usd)
         if trial.total_usd is None or trial.total_usd > limit:
             out.money_cut = True
@@ -1458,7 +1604,7 @@ def _fill(
         out.added.append(add)
         out.extra += c.boot_usd
         out.committed += s
-        used.add(o.machine_id)
+        _take_host(used, o)
         taken[g] = taken.get(g, 0) + 1
         proj = trial
     return out, proj
@@ -1467,7 +1613,7 @@ def _fill(
 @dataclass(frozen=True)
 class _Diversify:
     """R36 while it holds: ``half`` of the free slots (free now, or rented since the opening)
-    and how many of them each model (``gpu_key``) has taken already."""
+    and how many of them each model (``model_of``) has taken already."""
 
     half: int
     since: Mapping[str, int]
@@ -1486,23 +1632,22 @@ def _diversify(
 ) -> _Diversify | None:
     """R36's limit this tick, or ``None`` once it has lapsed: two models have a verified rate,
     or no machine of the opening (those rented at the run's first rental time) is still inside
-    its boot window (not ready, not ended, younger than the window). The opening is found by
+    its boot window (not ready, not ended, younger than its window). The opening is found by
     time because :mod:`lab.fleet.loop` records every action of a tick at that tick's one
     ``now``: the first tick's rents share the earliest ``rented_at``."""
     if pred.measured_models() >= 2 or not state.machines:
         return None
     opened = min(m.rented_at for m in state.machines.values())
-    window = _boot_window_s(spec)
     if not any(
         m.rented_at == opened and m.ended_at is None and m.ready_at is None
-        and _secs(now, m.rented_at) < window
+        and _secs(now, m.rented_at) < _machine_window_s(m, spec)
         for m in state.machines.values()
     ):
         return None
     since: dict[str, int] = {}
     for m in fleet:
         if m.rented_at > opened:
-            since[gpu_key(m.gpu_name)] = since.get(gpu_key(m.gpu_name), 0) + 1
+            since[model_of(m)] = since.get(model_of(m), 0) + 1
     return _Diversify(half=(count + sum(since.values())) // 2, since=since)
 
 
@@ -1540,7 +1685,8 @@ def prior_opening_slots(spec: FleetSpec) -> int:
 
 
 def _usable_priors(priors: Mapping[str, Prior] | None) -> dict[str, Prior]:
-    """``priors`` by ``gpu_key``, those with a positive finite rate only (Task 15)."""
+    """``priors`` by model (``model_of``; ``gpu_key`` keeps a model key), those with a
+    positive finite rate only (Task 15)."""
     return {
         gpu_key(g): p for g, p in sorted((priors or {}).items())
         if isinstance(p.cps, (int, float)) and math.isfinite(p.cps) and p.cps > 0
@@ -1563,10 +1709,10 @@ def _explore_order(eligible: Sequence[Offer], priors: Mapping[str, Prior]) -> li
     $ per cycle at the offer's price (ties: the cheaper, then the model), then the rest as
     ``eligible`` has them, cheapest per hour first."""
     def key(o: Offer) -> tuple[int, float, float, str]:
-        p = priors.get(gpu_key(o.gpu_name))
+        p = priors.get(model_of(o))
         if p is None:
             return (1, 0.0, 0.0, "")
-        return (0, o.dph_total / 3600.0 / p.cps, o.dph_total, gpu_key(o.gpu_name))
+        return (0, o.dph_total / 3600.0 / p.cps, o.dph_total, model_of(o))
 
     return sorted(eligible, key=key)  # stable: offers of one key keep eligible's order
 
@@ -1591,7 +1737,7 @@ def _optimize_rentals(
     projection says. Slices come from ``uncommitted`` (R10). Cap-bound, only candidates within
     the value ceiling are ranked (Task 14); a ``Skip`` names those it kept out that the
     ranking would have rented, and another the offers the per-model price guard kept out of
-    the eligible ones (pre-review fix), on every path. ``priors`` (Task 15, by ``gpu_key``)
+    the eligible ones (pre-review fix), on every path. ``priors`` (Task 15, by ``model_of``)
     choose only which unmeasured models the opening spread and exploration try first."""
     regime = _headroom_regime(spec, plan)
     skip: Skip | None = None
@@ -1605,7 +1751,7 @@ def _optimize_rentals(
     eligible, priced_out = _eligible_split(spec, state, offers)
     guard = _model_price_skip("rent", priced_out)
     rents: list[Rent] = []
-    hosts: set[int] = set()
+    hosts: set[tuple[str, Id]] = set()
 
     def take(o: Offer, slice_usd: float, reason: str, explore: bool, p: Prediction,
              before: Projection | None, after: Projection | None, boot_usd: float | None,
@@ -1613,7 +1759,7 @@ def _optimize_rentals(
         nonlocal committed, tally
         committed += slice_usd
         tally += slice_usd if explore else 0.0
-        hosts.add(o.machine_id)
+        _take_host(hosts, o)
         rents.append(Rent(
             offer=o, slice_usd=slice_usd, explore=explore,
             reason=f"{reason}; slice ${slice_usd:.4f}, committed ${committed:.4f} of "
@@ -1628,13 +1774,13 @@ def _optimize_rentals(
                 remaining_cycles=plan.remaining,
                 remaining_work_time_s=after.finish_s if after else None,
                 fleet_cps=after.fleet_cps if after else None, boot_usd=boot_usd,
-                median_boot_s=plan.boot_s, p_dead=plan.p_dead(o.gpu_name),
+                median_boot_s=plan.boot_s, p_dead=plan.p_dead(o),
                 explore_usd=tally, explore_cap_usd=cap, **more,
             ),
         ))
 
     def fits(o: Offer) -> float | None:
-        return rent_slice_usd(o.dph_total, spec, budget - committed)
+        return rent_slice_usd(o.dph_total, spec, budget - committed, plan.term(o))
 
     if not state.machines:
         # The opening spread (R31): explore_models models spanning the price range. Its floor
@@ -1644,7 +1790,7 @@ def _optimize_rentals(
         share = cap / (spec.explore_models + SPREAD_ROOM_MODELS)
         best: dict[str, Offer] = {}
         for o in eligible:  # cheapest first: a model's first offer is its best-priced
-            best.setdefault(gpu_key(o.gpu_name), o)
+            best.setdefault(model_of(o), o)
         models = list(best.items())
         fit = [(g, o, 0.0) for g, o in models[:1]] + [
             (g, o, s) for g, o in models[1:]
@@ -1671,7 +1817,7 @@ def _optimize_rentals(
             if len(by_prior) >= slots:
                 break
             s = fits(o)
-            if o.machine_id in hosts or s is None:
+            if _host_taken(hosts, o) or s is None:
                 continue
             if s > share + 1e-12 or committed + s > limit + 1e-12:
                 continue
@@ -1701,7 +1847,7 @@ def _optimize_rentals(
             if i == 1:
                 continue  # the floor, rented above
             s = fits(o)
-            if o.machine_id in hosts or s is None:
+            if _host_taken(hosts, o) or s is None:
                 continue
             if s > share + 1e-12 or committed + s > limit + 1e-12:
                 continue
@@ -1718,15 +1864,16 @@ def _optimize_rentals(
             # cheapest model up to open_n machines in all (the floor above counted), as many
             # as half the slots and a quarter of the budget in first slices of its best offer.
             g0, o0 = models[0]
-            first_usd = unseen_dph(o0.dph_total) * (max(spec.slice_s, _boot_window_s(spec))
-                                                    + spec.billing_tail_s) / 3600.0
+            t0 = plan.term(o0)
+            first_usd = unseen_dph(o0.dph_total) * (max(spec.slice_s, t0.window_s)
+                                                    + t0.tail_s) / 3600.0
             open_n = min(spec.max_machines // 2,
                          math.floor(WARM_START_FRAC * budget / first_usd + 1e-9))
-            have = sum(gpu_key(r.offer.gpu_name) == g0 for r in rents)
+            have = sum(model_of(r.offer) == g0 for r in rents)
             for o in eligible:
                 if len(rents) >= count or have >= open_n:
                     break
-                if gpu_key(o.gpu_name) != g0 or o.machine_id in hosts:
+                if model_of(o) != g0 or _host_taken(hosts, o):
                     continue
                 s = fits(o)
                 if s is None:
@@ -1742,7 +1889,7 @@ def _optimize_rentals(
     else:
         proj = plan.projection(spec)
         cands = [
-            _Cand(o, p, plan.p_dead(o.gpu_name), plan.boot_usd(o))
+            _Cand(o, p, plan.p_dead(o), plan.boot_usd(o))
             for o in eligible
             if (p := pred.predict(o)).usd_per_cycle is not None and p.cps is not None
         ]
@@ -1800,15 +1947,15 @@ def _optimize_rentals(
         # One model explored at a time: a machine rented to measure a model (explore_usd > 0)
         # that has not measured it yet. The baseline's rent (R33) is not one. A model with a
         # machine in the fleet is being measured already.
-        exploring = any(m.explore_usd > 0 and pred.model(m.gpu_name) is None for m in fleet)
-        in_fleet = {gpu_key(m.gpu_name) for m in fleet}
+        exploring = any(m.explore_usd > 0 and pred.model(model_of(m)) is None for m in fleet)
+        in_fleet = {model_of(m) for m in fleet}
         if not exploring and len(rents) < count and not _near_end(plan, proj):
             # Task 15: models with a prior first, best prior value first; then the rest,
             # cheapest per hour first, as before
             for o in _explore_order(eligible, priors):
-                if pred.model(o.gpu_name) is not None or o.machine_id in hosts:
+                if pred.model(model_of(o)) is not None or _host_taken(hosts, o):
                     continue
-                if gpu_key(o.gpu_name) in in_fleet:
+                if model_of(o) in in_fleet:
                     continue
                 s = fits(o)
                 if s is None or tally + s > cap + 1e-12:
@@ -1820,7 +1967,7 @@ def _optimize_rentals(
                     continue
                 allowance = (f"exploration slices ${tally + s:.4f} of the ${cap:.4f} allowance "
                              f"({spec.explore_frac:.0%} of the budget)")
-                known = priors.get(gpu_key(o.gpu_name))
+                known = priors.get(model_of(o))
                 if known is None:
                     take(o, s, (
                         f"exploration of unmeasured model {o.gpu_name}: offer {o.offer_id} "
@@ -1844,7 +1991,7 @@ def _optimize_rentals(
         ranked = sorted(
             ((pred.predict(o), o) for o in eligible),
             key=lambda po: (po[0].usd_per_cycle is None, po[0].usd_per_cycle or 0.0,
-                            po[1].dph_total, po[1].offer_id),
+                            po[1].dph_total, id_sort_key(po[1].offer_id)),
         )
         for p, o in ranked:
             s = fits(o)
@@ -2157,7 +2304,7 @@ def _hand_out(
 
             def cost_of(s: _Slot) -> float:
                 # R10: its machine for its task time, and the billing tail it keeps
-                return s.m.dph * (own_s(s) + spec.billing_tail_s) / 3600.0
+                return s.m.dph * (own_s(s) + s.m.tail_s(spec.billing_tail_s)) / 3600.0
 
             def fits(s: _Slot) -> float | None:
                 total = plan.projection(spec, extra=reserved + cost_of(s)).total_usd
@@ -2295,6 +2442,7 @@ def decide(
     *,
     in_task_rates: Mapping[str, float] | None = None,
     priors: Mapping[str, Prior] | None = None,
+    traits: Mapping[str, ProviderTraits] | None = None,
 ) -> list[Action]:
     """This tick's actions, in a fixed order: StopAll, destroys, releases, extends, assigns, rents,
     and optimise mode's ``Skip`` lines, if any: the per-model price guard's, then the value
@@ -2305,18 +2453,24 @@ def decide(
     end after the rest), then backups -- and rents in the order their paths chose them: the
     opening spread (its floor, any prior picks, its price picks) and warm start, the rents
     ranked by the binding constraint, exploration, the empty-fleet rent. ``offers=None`` means
-    Vast is unreadable: nothing is rented, but nothing that ends a machine is held back.
+    the offers are unreadable: nothing is rented, but nothing that ends a machine is held back.
 
     ``in_task_rates`` (optimise mode only): machine key -> the in-task rate its latest status
     carried (``MachineStatus.rate_cps``), the provisional rate before its first verified task;
     anything that is not a positive finite number is ignored.
 
-    ``priors`` (optimise mode only, Task 15): model (``gpu_key``) -> its rate on this workload in
-    earlier runs (:func:`lab.fleet.priors.load_priors`). They choose only which unmeasured
+    ``priors`` (optimise mode only, Task 15): model (``model_of``) -> its rate on this workload
+    in earlier runs (:func:`lab.fleet.priors.load_priors`). They choose only which unmeasured
     models the opening spread and in-run exploration try first; nothing else reads them.
     ``None`` or empty -- or naming no model on offer -- decides exactly as without them, and
-    fixed mode ignores them."""
+    fixed mode ignores them.
+
+    ``traits``: provider name -> its traits, which price an offer of any provider but Vast
+    (its billing tail, boot window and dead-launch prior; see the module docstring). ``None``
+    is a Vast-only run: every decision exactly as before; an offer of another provider then
+    raises ``ValueError``, since it cannot be priced."""
     tail = spec.billing_tail_s
+    terms = _all_terms(spec, traits)
     budget = spec.budget_usd
     lead = _lead_s(spec)  # destroy this far ahead of a deadline, so the box is gone by it
     live = [state.machines[k] for k in sorted(state.machines) if state.machines[k].ended_at is None]
@@ -2338,7 +2492,7 @@ def decide(
     stopped = state.stopped_reason
     actions: list[Action] = []
     if stopped is None:
-        stopped = _stop_reason(spec, state, offers, now, live, pending, committed)
+        stopped = _stop_reason(spec, state, offers, now, live, pending, committed, terms)
         if stopped is not None:
             actions.append(StopAll(reason=stopped))
     if stopped is not None:
@@ -2384,8 +2538,9 @@ def decide(
             destroys.append(Destroy(
                 k,
                 reason=(
-                    f"{k} returned a wrong result for {tid} attempt {n}: destroy it and never "
-                    f"rent host {m.vast_machine_id} again"
+                    f"{k} returned a wrong result for {tid} attempt {n}: destroy it"
+                    + (f" and never rent host {m.host_id} again" if m.host_id is not None
+                       else "")
                 ),
                 strike=m.destroy_outcome is None,
             ))
@@ -2399,20 +2554,33 @@ def decide(
                 ),
             ))
             continue
+        if m.provider in GPU_MISMATCH_ENDS and gpu_mismatch(m):
+            destroys.append(Destroy(
+                k,
+                reason=(
+                    f"GPU mismatch: {k} was rented as {m.gpu_name} but its worker reports "
+                    f"{m.gpu_reported}, and on {provider_title(m.provider)} the platform picks "
+                    "the card: destroy it before it is given work"
+                ),
+            ))
+            continue
         booted_for = age - m.loop_gap_s  # a loop gap postpones this by a few ticks at most
         never_ready = m.ready_at is None
         deadline = slice_deadline(m, tail)
+        # Its boot allowance and window: its own when its provider's are not the spec's.
+        allowance = m.allowance_s(spec.boot_allowance_s)
+        window = _machine_window_s(m, spec)
         # A box not yet ready lives at most to the end of its boot window, wall time from its
         # rental (no loop gap moves it). At its allowance, one whose slice ends inside the window
         # cannot wait for another tick -- on a slow loop the next comes after the window -- so it
         # is judged now.
-        boot_limit = m.rented_at + timedelta(seconds=_boot_window_s(spec))
-        closing = age >= spec.boot_allowance_s and deadline <= boot_limit
-        if never_ready and (booted_for >= spec.boot_allowance_s or closing):
+        boot_limit = m.rented_at + timedelta(seconds=window)
+        closing = age >= allowance and deadline <= boot_limit
+        if never_ready and (booted_for >= allowance or closing):
             destroys.append(Destroy(
                 k,
                 reason=(
-                    f"dead launch: {k} sent no ready status within the {spec.boot_allowance_s}s "
+                    f"dead launch: {k} sent no ready status within the {allowance}s "
                     f"boot allowance ({age:.0f}s since rental, {booted_for:.0f}s on its boot "
                     "clock)"
                 ),
@@ -2452,8 +2620,8 @@ def decide(
             "no work is left for it" if not (busy[k] or pending)
             else (
                 f"it has sent no ready status ({booted_for:.0f}s of its "
-                f"{spec.boot_allowance_s}s boot allowance) and is extended only to the end of its "
-                f"boot window, {_boot_window_s(spec)}s after rental, as the budget allows "
+                f"{allowance}s boot allowance) and is extended only to the end of its "
+                f"boot window, {window}s after rental, as the budget allows "
                 f"(${budget - committed:.4f} uncommitted)"
             ) if never_ready
             else "its worker went back to booting after being ready" if rebooting
@@ -2465,7 +2633,7 @@ def decide(
             if never_ready:
                 # Straight to its boot window's end and never past it: the slice whose deadline
                 # is that end, at the price it bills (computed whole, so rounding can't overshoot).
-                window_usd = m.dph * (_boot_window_s(spec) + tail) / 3600.0
+                window_usd = m.dph * (window + m.tail_s(tail)) / 3600.0
                 add = min(max(0.0, window_usd - m.slice_usd), budget - committed)
                 # A billed price a little over the offer leaves it short of its window by less
                 # than a tick's worth: a second's worth is enough to be worth topping up.
@@ -2473,7 +2641,7 @@ def decide(
             else:
                 add = min(m.dph * spec.slice_s / 3600.0, budget - committed)
                 min_add = m.dph * spec.tick_s / 3600.0
-            extended = _deadline(m.rented_at, m.slice_usd + add, m.dph, tail)
+            extended = _deadline(m.rented_at, m.slice_usd + add, m.dph, m.tail_s(tail))
             if add >= min_add and _secs(extended, now) < lead:
                 # Even the most the budget allows leaves it past due or inside the destroy lead (a
                 # billed price learned late, a spent budget): it is destroyed either way, so no
@@ -2505,14 +2673,15 @@ def decide(
             # not proven dead and is not struck. (Wall age at the allowance implies its boot
             # clock is within a destroy lead of it, since a gap holds that clock at most
             # BOOT_GAP_GRACE_TICKS <= DESTROY_LEAD_TICKS short.)
-            dead = never_ready and age >= spec.boot_allowance_s
+            dead = never_ready and age >= allowance
             destroys.append(Destroy(
                 k,
                 reason=(
                     f"{k}'s slice runs out in {remaining:.0f}s at ${m.dph:.3f}/h and is not "
                     f"extended: {why}"
-                    + (f"; a dead launch: never rent host {m.vast_machine_id} again" if dead
-                       else "")
+                    + ("; a dead launch" if dead else "")
+                    + (f": never rent host {m.host_id} again"
+                       if dead and m.host_id is not None else "")
                 ),
                 strike=dead,
             ))
@@ -2535,6 +2704,7 @@ def decide(
             spec, state, now, pred,
             fleet=[m for m in live if m.key not in out and m.phase is not MachinePhase.releasing],
             leaving=[m for m in live if m.key in out or m.phase is MachinePhase.releasing],
+            terms=terms,
         )
         value_out, plan = _value_releases(spec, state, now, pred, plan, {m.key for m in idle})
         if not value_out and offers is not None and not out and not any(
@@ -2618,7 +2788,8 @@ def decide(
                 spec.max_machines - len(live),
             )
             rents = choose_rentals(
-                spec, state, offers, now, count=count, uncommitted=budget - committed
+                spec, state, offers, now, count=count, uncommitted=budget - committed,
+                traits=traits,
             )
 
     if optimize and plan is not None:
@@ -2653,10 +2824,11 @@ def apply_action(
     action: Action,
     now: datetime,
     *,
-    instance_id: int | None = None,
+    instance_id: Id | None = None,
     rent_unknown: bool = False,
     offer_refused: bool | None = None,
     destroy_outcome: Literal["confirmed", "failed", "unknown"] | None = None,
+    traits: Mapping[str, ProviderTraits] | None = None,
 ) -> FleetState:
     """Record that the loop carried out ``action`` at ``now``.
 
@@ -2665,13 +2837,17 @@ def apply_action(
     one, ``rent_unknown=True`` means the create call's outcome is unknown (timed out, raised, an
     unreadable reply): an instance may exist and bill, so the machine is recorded with no id,
     its slice committed and its deadline at the offer price, until :func:`adopt_instance` or two
-    listings resolve it. Without either, Vast definitively created nothing: no machine is
-    recorded, and -- when ``offer_refused`` (Vast refused the offer itself: the loop passes
-    :attr:`lab.fleet.vast.RentResult.offer_refused`, an HTTP 4xx other than 429) -- the offer
-    joins ``refused_offer_ids``, never chosen again in this run. A rate limit, or a refusal
-    with no status, leaves it eligible (fail open: one more try at worst). ``offer_refused``
-    has no default: such a Rent without it raises ``ValueError``, so a caller that forgets it
-    can neither strike an offer by accident nor fail open by accident (final review).
+    listings resolve it. Without either, the provider definitively created nothing: no machine
+    is recorded, and -- when ``offer_refused`` (the provider refused the offer itself: the loop
+    passes ``RentResult.offer_refused``; on Vast an HTTP 4xx other than 429) -- the offer joins
+    ``refused_offer_ids`` (in ``id_sort_key`` order), never chosen again in this run. A rate
+    limit, or a refusal with no status, leaves it eligible (fail open: one more try at worst).
+    ``offer_refused`` has no default: such a Rent without it raises ``ValueError``, so a caller
+    that forgets it can neither strike an offer by accident nor fail open by accident (final
+    review). A recorded machine takes its offer's ``provider`` and host (``host_id``) and, off
+    Vast, its provider's billing tail and boot allowance from ``traits`` (a Vast record is the
+    same with or without them); its deadline is its slice less that tail. A machine on a
+    provider ``traits`` does not name cannot be priced: ``ValueError``.
     ``Destroy``: ``destroy_outcome`` is the API's verdict (missing reads as
     ``unknown``); the machine is *not* ended by it, only by later listings without it.
     """
@@ -2690,17 +2866,22 @@ def apply_action(
                     "itself (RentResult.offer_refused)?")
             if not offer_refused:
                 return st
-            refused = sorted({*st.refused_offer_ids, action.offer.offer_id})
+            refused = sorted({*st.refused_offer_ids, action.offer.offer_id}, key=id_sort_key)
             return st.model_copy(update={"refused_offer_ids": refused})
         key = f"m{index:02d}"
         if key in st.machines:
             raise ValueError(f"machine key {key} already in use")
         o = action.offer
+        term = _term(_all_terms(spec, traits), o.provider)
+        own = o.provider != "vast"  # Vast's terms are the spec's: its record names none
         m = MachineRecord(
-            key=key, instance_id=instance_id, offer_id=o.offer_id, vast_machine_id=o.machine_id,
+            key=key, provider=o.provider, instance_id=instance_id, offer_id=o.offer_id,
+            host_id=o.machine_id,
             gpu_name=o.gpu_name, offer_dph=o.dph_total, rented_at=now,
             slice_usd=action.slice_usd, explore_usd=action.slice_usd if action.explore else 0.0,
-            deadline_at=_deadline(now, action.slice_usd, unseen_dph(o.dph_total), tail),
+            deadline_at=_deadline(now, action.slice_usd, unseen_dph(o.dph_total), term.tail_s),
+            billing_tail_s=term.tail_s if own else None,
+            boot_allowance_s=term.allowance_s if own else None,
             phase=MachinePhase.booting if instance_id is not None else MachinePhase.requested,
         )
         return st.model_copy(update={"machines": {**st.machines, key: m}})
@@ -2747,7 +2928,7 @@ def apply_action(
 
 
 def adopt_instance(
-    spec: FleetSpec, state: FleetState, machine_key: str, instance_id: int, now: datetime
+    spec: FleetSpec, state: FleetState, machine_key: str, instance_id: Id, now: datetime
 ) -> FleetState:
     """The loop's label sweep found ``instance_id`` carrying ``machine_key``'s label: the
     instance an unknown-outcome create (``apply_action(..., rent_unknown=True)``) made.
