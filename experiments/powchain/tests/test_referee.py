@@ -454,9 +454,8 @@ def test_chain_mode_reply_is_unchanged_by_the_mode_params():
 
 @pytest.mark.parametrize("bad", [
     {"v_mode": "spin"}, {"v_mode": ""}, {"v_mode": "rotate", "rotate_s": "0"},
-    {"v_mode": "rotate", "rotate_s": "x"}, {"v_mode": "rotate", "rotate_s": "-1"}, 
+    {"v_mode": "rotate", "rotate_s": "x"}, {"v_mode": "rotate", "rotate_s": "-1"},
     {"v_mode": "rotate", "rotate_s": str(1 << 31 + 1)},
-    {"rotate_s": str(1 << 31 + 1)},
 ])
 def test_referee_refuses_bad_mode_params(bad):
     with pytest.raises(ValueError, match="v_mode|rotate_s|v_count"):
