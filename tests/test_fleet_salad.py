@@ -295,13 +295,12 @@ def test_search_offers_a_share_of_the_estimate_up_to_the_cap() -> None:
 def test_a_class_whose_groups_stay_allocating_is_held() -> None:
     """Salad's estimate is not a reservation: a create on a class with no node free is still
     answered 201, and its instance stays ``allocating`` (Salad's troubleshooting page) -- that
-    is how a create fails for capacity there. A group of this run still allocating (no
-    instance past ``allocating``) :data:`ALLOCATE_STALL_S` after its create holds its class:
-    searches offer none of it, and a rent of an offer already made is refused unsent, until
-    :data:`CLASS_HOLD_S` after the last listing that saw a group of it stalled. Other classes
-    are untouched; ``downloading`` (a node took it) is no stall; a group this client did not
-    create (a restarted loop) is aged by Salad's ``create_time``. The hold says why, in the
-    search's log."""
+    is how a create fails for capacity there. A group this client created, never seen placed
+    and still with an instance ``allocating`` :data:`ALLOCATE_STALL_S` after its create holds
+    its class: searches offer none of it, and a rent of an offer already made is refused
+    unsent, until :data:`CLASS_HOLD_S` after the last listing that saw a group of it stalled.
+    Other classes are untouched. The hold says what it saw in the search's log, not a cause it
+    cannot know."""
     assert (ALLOCATE_STALL_S, CLASS_HOLD_S) == (180.0, 600.0)
     fake = FakeSalad(available={U4090: {"batch": 10}, U3090: {"batch": 10}}, quota=50)
     fake.never_allocate.add(U4090)
@@ -322,6 +321,7 @@ def test_a_class_whose_groups_stay_allocating_is_held() -> None:
     assert {o.provider_ref for o in held} == {U3090}
     line = next(ln for ln in sp.last_search if ln.startswith("RTX 4090"))
     assert "held" in line and "2 of this run's groups" in line and "allocating" in line
+    assert "estimate" not in line  # a cause it cannot know
     creates = len(fake.calls_to("create"))
     r = _rent(sp, _of(offers, U4090, 3), 4)  # an offer made before the hold
     assert r.instance_id is None and r.refused and not r.refuse_offer
@@ -342,32 +342,62 @@ def test_a_class_whose_groups_stay_allocating_is_held() -> None:
     assert U4090 in {o.provider_ref for o in back}
     assert len(fake.calls_to("availability")) == reads + 2  # read afresh (older than the TTL)
 
-    # downloading is a node at work, never a stall
-    fake2 = FakeSalad(available={U4090: {"batch": 10}}, quota=50)
-    c2 = Clock()
-    sp2 = _sp(fake2, c2)
-    assert _rent(sp2, _of(_search(sp2, ["RTX 4090"]), U4090, 1), 1).instance_id
-    fake2.set_state(_label(1), instance_state="downloading")
-    c2.t += 1000.0
-    sp2.instances_for_run(RUN, PROJ)
-    assert _search(sp2, ["RTX 4090"])
 
-    # a restarted loop's client did not create the group: Salad's create_time ages it
+
+def _stalled_world() -> tuple[FakeSalad, Clock, SaladProvider]:
+    fake = FakeSalad(available={U4090: {"batch": 10}}, quota=50)
+    clock = Clock()
+    sp = _sp(fake, clock)
+    assert _rent(sp, _of(_search(sp, ["RTX 4090"]), U4090, 1), 1).instance_id
+    return fake, clock, sp
+
+
+def _held_after(fake: FakeSalad, clock: Clock, sp: SaladProvider, dt: float) -> bool:
+    clock.t += dt
+    sp.instances_for_run(RUN, PROJ)
+    return _search(sp, ["RTX 4090"]) == []
+
+
+def test_a_group_that_was_placed_or_is_preparing_or_stopped_holds_nothing() -> None:
+    """Only a group never seen placed, with an instance waiting for a node, is a capacity
+    stall. Not: a group a node took (``downloading`` and on) that Salad later reallocates (its
+    node interrupted, the instance ``allocating`` again, long after the create); a group in
+    Salad's image-preparing phase (``pending`` with no instance yet); a stopped group, whatever
+    its instance reads; a group this client did not create (a restarted loop cannot know
+    whether it was ever placed); another run's group."""
+    # reallocation: placed (seen running), then back to allocating 20 min after the create
+    fake, clock, sp = _stalled_world()
+    fake.set_state(_label(1), status="running", instance_state="running")
+    sp.instances_for_run(RUN, PROJ)
+    fake.set_state(_label(1), status="pending", instance_state="allocating")
+    assert not _held_after(fake, clock, sp, 1200.0)
+    assert not _held_after(fake, clock, sp, 600.0)
+    # ... and a node seen pulling the image counts as placed too
+    fake, clock, sp = _stalled_world()
+    fake.set_state(_label(1), instance_state="downloading")
+    sp.instances_for_run(RUN, PROJ)
+    fake.set_state(_label(1), instance_state="allocating")
+    assert not _held_after(fake, clock, sp, 1000.0)
+    # Salad preparing the image: pending, no instance yet
+    fake, clock, sp = _stalled_world()
+    fake.set_state(_label(1), status="pending", instances=0)
+    assert not _held_after(fake, clock, sp, ALLOCATE_STALL_S + 60.0)
+    # a stopped group with an instance still reading allocating
+    fake, clock, sp = _stalled_world()
+    fake.set_state(_label(1), status="stopped", instance_state="allocating")
+    assert not _held_after(fake, clock, sp, ALLOCATE_STALL_S + 60.0)
+    # the control: the same group, never placed, pending with an allocating instance is held
+    fake, clock, sp = _stalled_world()
+    fake.set_state(_label(1), status="pending", instance_state="allocating")
+    assert _held_after(fake, clock, sp, ALLOCATE_STALL_S + 1.0)
+
+    # a restarted loop's client did not create the group: it never holds on it
     fake3 = FakeSalad(available={U4090: {"batch": 10}}, quota=50)
     fake3.add_group(_label(1), uuid=U4090, status="pending", instance_state="allocating",
                     create_time=T0.isoformat().replace("+00:00", "Z"))
     c3 = Clock()
-    sp3 = _sp(fake3, c3)  # its wall clock reads T0 + c3.t
-    sp3.instances_for_run(RUN, PROJ)
-    assert _search(sp3, ["RTX 4090"])  # 0 s old
-    c3.t += ALLOCATE_STALL_S + 1.0
-    sp3.instances_for_run(RUN, PROJ)
-    assert _search(sp3, ["RTX 4090"]) == []
-    # ... and a group with no instance yet that is not ended reads as allocating too
-    fake3.set_state(_label(1), instances=0)
-    c3.t += CLASS_HOLD_S + 1.0
-    sp3.instances_for_run(RUN, PROJ)
-    assert _search(sp3, ["RTX 4090"]) == []
+    sp3 = _sp(fake3, c3)
+    assert not _held_after(fake3, c3, sp3, ALLOCATE_STALL_S + 600.0)
     # only this run's groups count: another run's stalled group holds nothing here
     fake4 = FakeSalad(available={U4090: {"batch": 10}}, quota=50)
     fake4.add_group(fleet_label(OTHER, 1, project=PROJ), uuid=U4090, status="pending",

@@ -53,10 +53,11 @@ fixed fleet's whole size in one search where the estimate shows it (live run
 ``20261221-180908-dacfb4`` got 4 a search, a search every ~2 min, and spent 14.5 of its 18 min
 renting 32) -- with the estimate still read at most once per class per
 :data:`AVAILABILITY_TTL_S` and lowered by one per create meanwhile. What stands in for a create
-that failed for capacity is a group of this run still allocating :data:`ALLOCATE_STALL_S` after
-its create (as :meth:`SaladProvider.instances_for_run` lists it): its class is *held* -- no offer
-of it, and a rent of one made before is refused unsent -- until :data:`CLASS_HOLD_S` after the
-last listing that saw one of its groups stalled.
+that failed for capacity is a group this client created that was never seen placed and still
+waits for a node :data:`ALLOCATE_STALL_S` after its create (as
+:meth:`SaladProvider.instances_for_run` lists it): its class is *held* -- no offer of it, and a
+rent of one made before is refused unsent -- while such a group is listed and for
+:data:`CLASS_HOLD_S` after the last listing that saw one.
 
 Refusals (``RentResult``), by the problem ``type`` Salad names the cause with: a 429 is a rate
 limit; over the replica quota creates nothing and holds further creates until the quota is read
@@ -108,13 +109,14 @@ ESTIMATE_SHARE = 0.5
 #: of up to this many on one class rents in one search (the quota left caps it too). It was 4,
 #: which took live run 20261221-180908-dacfb4 8 searches (~2 min apart) to rent 32.
 MAX_OFFERS_PER_CLASS = 32
-#: A group of this run still allocating (no instance past ``allocating``, or none at all and the
-#: group not ended) this long after its create is a create that failed for capacity: Salad
-#: answers 201 whatever the supply, and a class with no node free leaves the instance
-#: allocating (troubleshooting). The one live measurement was create -> running in 15 s.
+#: A group this client created, never seen placed (no instance ever past ``allocating``), not
+#: ended, with an instance and every instance ``allocating`` this long after its create, is a
+#: create that failed for capacity: Salad answers 201 whatever the supply, and a class with no
+#: node free leaves the instance allocating (troubleshooting). The one live measurement was
+#: create -> running in 15 s; 8 creates at batch were all past allocating within 62 s.
 ALLOCATE_STALL_S = 180.0
 #: How long a class with a stalled group is held (no offer of it, no create on it), counted from
-#: the last listing that saw one of its groups stalled. Twice the availability TTL, so the
+#: the last listing that saw one of its groups stalled (so: while one is listed, and then this). Twice the availability TTL, so the
 #: estimate is read afresh when the hold ends.
 CLASS_HOLD_S = 600.0
 #: What a container does when it exits. Provisional -- not yet live-verified (G1 deferred): the
@@ -170,6 +172,8 @@ _CLASS_TYPES = frozenset({"gpu_class_no_longer_available", "invalid_gpu_option",
 _ENDED = frozenset({"stopped", "succeeded", "failed"})
 #: Instance states, furthest along first: a listed group reads as its furthest instance.
 _STATE_ORDER = ("running", "creating", "downloading", "allocating", "stopping")
+#: Instance states that mean a node took the group (it was placed).
+_PLACED_STATES = frozenset({"downloading", "creating", "running", "stopping"})
 
 #: Fields of a listed group we keep. Never ``container.command`` (the boot command and its
 #: pre-signed URL), ``environment_variables``, ``registry_authentication`` or ``logging``.
@@ -412,6 +416,9 @@ class SaladProvider:
         #: Held classes: uuid -> (held until, on the client's clock; this run's groups on it
         #: seen stalled at the last listing that saw any).
         self._held: dict[str, tuple[float, int]] = {}
+        #: Groups a listing has seen placed (an instance past ``allocating``): never a stall
+        #: again, even when Salad reallocates them (their instance ``allocating`` once more).
+        self._placed: set[str] = set()
         #: Has this client listed the project whole (so it exists, for this key)? Until then a
         #: delete answered 404 proves nothing (R19).
         self._scope_seen = False
@@ -681,44 +688,42 @@ class SaladProvider:
         if left <= 0:
             del self._held[uuid]
             return None
-        return (f"held {left:.0f} s more: {held[1]} of this run's groups on it were still "
-                f"allocating {ALLOCATE_STALL_S:g} s or more after their create (Salad's "
-                "estimate showed nodes it did not give)")
+        return (f"held {left:.0f} s more: {held[1]} of this run's groups on it were never "
+                f"placed, still allocating {ALLOCATE_STALL_S:g} s or more after their create")
 
     def _note_stalls(self, listed: Sequence[Instance]) -> None:
-        """Hold every class with a group of this run (``listed``) still allocating
-        :data:`ALLOCATE_STALL_S` after its create, until :data:`CLASS_HOLD_S` from now. A group
-        is allocating when no instance of it is past ``allocating`` (or it has none) and it is
-        not stopped, succeeded or failed; its age is from this client's create, else Salad's
-        ``create_time`` against the wall (a restarted loop); its class is the one it was
-        created on."""
-        now, wall = self._clock(), self._wall()
+        """Hold every class with a capacity stall among this run's groups (``listed``), until
+        :data:`CLASS_HOLD_S` from now. A group is a stall only when all of these hold:
+
+        * this client created it -- a restarted loop cannot know whether a group was ever
+          placed, so it never holds on one it did not create;
+        * no listing has seen it placed (an instance past ``allocating``): Salad reallocates a
+          group whose node is interrupted, and its instance reads ``allocating`` again long
+          after the create;
+        * it is not stopped, succeeded or failed;
+        * it has an instance, and every instance reads ``allocating`` (a group with none yet
+          may be in Salad's image-preparing phase);
+        * its create was :data:`ALLOCATE_STALL_S` ago or more.
+
+        Its class is the one it was created on."""
+        now = self._clock()
         stalled: dict[str, int] = {}
         for inst in listed:
-            raw = inst.raw
-            insts = raw.get("instances")
-            states = ({i.get("state") for i in insts if isinstance(i, Mapping)}
-                      if isinstance(insts, list) else {None})
-            cur = raw.get("current_state")
-            status = cur.get("status") if isinstance(cur, Mapping) else None
-            if states - {"allocating"} or (not states and status in _ENDED):
-                continue  # a node took it (or it ended): no capacity stall
             mine = self._created.get(inst.label)
-            if mine is not None:
-                age: float | None = now - mine[0]
-            elif inst.created_at is not None:
-                age = (wall - inst.created_at).total_seconds()
-            else:
-                age = None
-            if age is None or age < ALLOCATE_STALL_S:
+            if mine is None or inst.label in self._placed:
                 continue
-            c = raw.get("container")
-            res = c.get("resources") if isinstance(c, Mapping) else None
-            classes = res.get("gpu_classes") if isinstance(res, Mapping) else None
-            uuid = (classes[0] if isinstance(classes, list) and len(classes) == 1
-                    and isinstance(classes[0], str) else mine[1] if mine is not None else None)
-            if uuid is not None:
-                stalled[uuid] = stalled.get(uuid, 0) + 1
+            insts = inst.raw.get("instances")
+            states = ([i.get("state") for i in insts if isinstance(i, Mapping)]
+                      if isinstance(insts, list) else [])
+            if any(st in _PLACED_STATES for st in states):
+                self._placed.add(inst.label)
+                continue
+            cur = inst.raw.get("current_state")
+            status = cur.get("status") if isinstance(cur, Mapping) else None
+            if (status in _ENDED or not states or any(st != "allocating" for st in states)
+                    or now - mine[0] < ALLOCATE_STALL_S):
+                continue
+            stalled[mine[1]] = stalled.get(mine[1], 0) + 1
         for uuid, n in stalled.items():
             self._held[uuid] = (now + CLASS_HOLD_S, n)
 

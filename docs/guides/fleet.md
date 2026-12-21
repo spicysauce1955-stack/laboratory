@@ -160,17 +160,22 @@ available) took 14.5 of its 18 minutes to rent its 32.
 
 **A create that fails for capacity holds its class.** Salad answers a create `201` whatever the
 supply; with no node free, the instance just stays `allocating` ("Instances stay in Allocating
-until a node that meets every requirement picks them up"). So a group of this run still
-allocating (no instance past `allocating`, or none yet) **180 s** after its create
-(`ALLOCATE_STALL_S`; the one measured create took 15 s to `running`) holds its GPU class: no
-search offers it, and a rent of an offer made earlier is refused without being sent, until
-**600 s** (`CLASS_HOLD_S`) after the last listing that saw a group of that class stalled. The
-search log says so (`RTX 5080 (16 GB): held 540 s more: 3 of this run's groups on it were still
-allocating 180 s or more after their create ...: no offer`). A group the loop did not create in
-this process (a restarted loop) is aged by Salad's own `create_time`. `downloading` is not a
-stall: a node took the group and is pulling the image. The stalled groups themselves stay: they
-bill nothing while allocating and may still get a node; one that never does is destroyed as a
-dead launch at Salad's 45 min boot allowance. Other classes, and other providers, rent as before.
+until a node that meets every requirement picks them up"). So a group the loop created that
+was **never seen placed** and still waits for a node **180 s** after its create
+(`ALLOCATE_STALL_S`; the one measured create took 15 s to `running`, and 8 creates at batch were
+all placed within 62 s) holds its GPU class: no search offers it, and a rent of an offer made
+earlier is refused without being sent (nor is its boot script uploaded), **while such a group
+is listed and for 600 s after** the last listing that saw one (`CLASS_HOLD_S`). The search log
+says what it saw (`RTX 5080 (16 GB): held 540 s more: 3 of this run's groups on it were never
+placed, still allocating 180 s or more after their create: no offer`), not why.
+
+What is **not** a stall: a group a node took (`downloading`, `creating`, `running`) that Salad
+later reallocates -- its node interrupted, its instance `allocating` again long after the
+create; a group in Salad's image-preparing phase (`pending` with no instance yet); a stopped,
+succeeded or failed group; a group a restarted loop did not create (it cannot know whether the
+group was ever placed). The stalled groups themselves stay: they bill nothing while allocating
+and may still get a node; one that never does is destroyed as a dead launch at Salad's 45 min
+boot allowance. Other classes, and other providers, rent as before.
 
 **Calls and caching.** Calls are spaced at least **0.30 s** apart (Salad allows 240 a minute per
 key, one per 0.25 s; spacing exactly at the limit left no margin). Every group is created with
