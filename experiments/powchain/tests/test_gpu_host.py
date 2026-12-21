@@ -200,3 +200,31 @@ def test_step_modulus_and_limb_pattern_families(harness, impl, p_bits):
         text += "".join(f"step {limbs(x)}\n" for x in xs)
         for x, row in zip(xs, call(harness, text), strict=True):
             assert int(row[0], 16) == x * w % pp, (impl, p_bits, hex(x)[:20], hex(w)[:20])
+
+
+# Natural x < p inputs with r = x*w - q~*p in [2p, 3p) (found with continued fractions of w'/R),
+# so the SECOND subtraction is needed without any test hook. col63 is the kernel's column-63 word:
+# 0xFFFFFFC1 is the lowest ever seen, which pins the vote threshold (0xFFFFFF7F) from above.
+SECOND_SUB_PINS = [
+    (R - 159, 0x14ee4a1019c2d14ee4a1019c2d14ee4a1019c2d14ee4a1019c2d14ee4a1019c2d14ee4a1019c2d14ee4a1019c2d14ee4a1019c2d14ee4a1019c2d14ee4a1019c2d14ee4a1019c2d14ee4a1019c2d14ee4a1019c2d14ee4a1019c2d14ee4a1019c2d14ee4a1019c2d14ee4a1019c2d14ee4a1019c2d14ee4a1019c2d14ee4a1019c2d14ee4a1019c2d14ee4a1019c2d14ee4a1019c2d14ee4a1019c2d14ee4a1019c2d14ee4a1019c2d14ee4a1019c2d14ee4a1019c2d14ee4a1019c2d14ee4a1019c2d14ee4a1019c2d14ee4a1019c2d14ee4a1019c2d14ee4a1019c2d14ee4a1019c2d14ee4a1019c2d14ee4a1019c2d14ee4a1019c2d14ee3b5e1f90cf4da6,
+     0xfffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffec2,
+     0xffffffc2),
+    (R - (1 << 1024) + 1, 0x89daa990a56a21ecd30aeb665f3d4e4abd65e18bd959f8453aefae698fb3754eac87720d04f704c6621d2b1022ef677ff852293a3af04f700a59c75727e98f990f9d0bbb34d6116759ea520000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000,
+     0xfffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe9014f6c62a4e32b950c4a36aff76cab4ebfa180af777b82a29e23dd89d2b0410ed7fc055ddfc2f24212ed74c709251c03d1c808ed4d932915cde33675f177fd4fc99b437b0184e24871114ce35236e850851aeae9f41d87ac49be4ef8bb1a8f2aafd6c4c0e1a6c87edf2b7a3c8f9c8b30f1649df4fa510008a5edff046879128,
+     0xffffffdd),
+    (R - 1, 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffddd8d9278d78cc4f1bd9c81a43ea89a3a09486d402797e27a41787ff6e9fd50aaa6a564b73a3afc01d76de90bedc395984ce50e14a4935e13e3605059749dde7dfd00ca16457bf62039af08da8656875b913636bd2fa715ed2f6a87530f5e2b6783f165cf7f1d578a292e08acdfe604535cd8ded0c2ff62dff5a740762ae8d98df92d265eba58554f0c92caabcd605859c3b2bcbbc62,
+     0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe9834e5ebdc60ff04845b5146a309aebf32e87d094ed826dead5e22ca02235340586701d8ce3a8e4e6df51c3b70d73474604174d4c69172781a889e1d883ebc1e7c826b090533b61a5d1d314b83b8d62ef58cde880f7b9d09cac34e970bcef6bfa0582aff630b0a334a5ab,
+     0xffffffc1),
+]
+
+
+@pytest.mark.parametrize("pin", range(len(SECOND_SUB_PINS)))
+def test_step_natural_second_subtraction(harness, impl, pin, second):
+    """These inputs reach r >= 2p by themselves (the kernel's quotient is two below the exact
+    one), so the vote and the second subtraction are exercised by the production code path."""
+    if second:
+        pytest.skip("the test hook would lower q again")
+    pp, w, x, _col63 = SECOND_SUB_PINS[pin]
+    text = setup_line(pp, g.mont_hat(3, pp, impl), g.mont_hat(w, pp, impl), impl)
+    text += f"step {limbs(x)}\n"
+    assert int(call(harness, text)[0][0], 16) == x * w % pp

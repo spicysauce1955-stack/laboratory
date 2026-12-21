@@ -44,11 +44,12 @@ VARIANT_DEFINES = {"full": None, "mul_only": "MUL_ONLY", "hash_only": "HASH_ONLY
                    "no_lookup": "NO_LOOKUP"}
 KERNEL_NAMES = ("pc_chain", "pc_pow", "pc_sha1_test")
 # Multiplication implementations (task parameter ``mul_impl``). All give the same canonical
-# y*w mod p bit for bit; they differ only in the schedule and so in speed. Measured on TWO card
-# models only (RTX 5080 = sm_120, RTX 4080 = sm_89), full step vs mont32: eo +28% / +42%, eo16
-# +29% / +24%, r28 +3% / -8%, shoup +50% / +75% (probe, 2026-12-21; shoup over eo: +15% / +22%). The default is a measurement on those two, not
-# a property of the arithmetic: on any other card model run gpu_probe.py (it compares every impl
-# with mont32 in check2.impls) before relying on it.
+# y*w mod p bit for bit; they differ only in the schedule and so in speed. Measured on five card
+# models of three architectures (RTX 3090 sm_86; RTX 4080, 4090 sm_89; RTX 5080, 5090 sm_120),
+# full step vs mont32: eo +28% / +42% (5080 / 4080), r28 +3% / -8%, shoup +50% / +75%; shoup over
+# eo: +15% 5080, +22% 4080, +27% 4090, +13% 5090, but -18% on the 3090 (probes, 2026-12-21). The
+# default is a measurement, not a property of the arithmetic: on any other card model run
+# gpu_probe.py (it compares every impl with mont32 in check2.impls) before relying on it.
 #   mont32  64 x 32-bit limbs, MonPro with R = 2^2048 (the original kernel).
 #   eo      the same 32-bit MonPro (R = 2^2048) with the accumulator split into two lanes of
 #           pair-aligned carry chains, so the compiler need not realign registers every row.
@@ -68,7 +69,7 @@ SHOUP_IMPLS = ("shoup", "shoupf", "shoupl")
 IMPLS = ("mont32", "r28", "eo", "eo16", "shoup", "shoupf", "shoupl")
 BASELINE_IMPL = "mont32"  # the original kernel: the reference the others are measured against
 DEFAULT_IMPL = "shoup"  # measured faster than eo and mont32 on sm_89 / sm_120 cards
-AMPERE_IMPL = "eo"  # below sm_89 shoup's full step lost to eo (RTX 3090, sm_86: 0.34 vs 0.42 G/s)
+AMPERE_IMPL = "eo"  # below sm_89 shoup's full step lost to eo (RTX 3090, sm_86: 0.339 vs 0.412 G/s)
 AUTO_IMPL = "auto"  # the task's default ``mul_impl``: resolve_impl picks per architecture
 NLIMBS = 64
 MAX_BITS = NLIMBS * 32  # R = 2^2048
@@ -97,11 +98,20 @@ def gpu_available() -> bool:
 
 
 def resolve_impl(impl: str, cc: str | int) -> str:
-    """``auto`` -> AMPERE_IMPL on compute capability < 89 (measured), else DEFAULT_IMPL; any other
-    name is returned unchanged."""
+    """``auto`` -> AMPERE_IMPL on compute capability < 89, else DEFAULT_IMPL; any other name is
+    returned unchanged. Measured: sm_86 (RTX 3090), sm_89 (RTX 4080, 4090), sm_120 (RTX 5080,
+    5090). Every other architecture (sm_70/75 Turing, sm_80 A100, sm_90 H100, ...) is an
+    extrapolation along that line: run gpu_probe.py there before relying on it."""
     if impl != AUTO_IMPL:
         return impl
     return AMPERE_IMPL if int(cc) < 89 else DEFAULT_IMPL
+
+
+def auto_impl() -> str:
+    """What ``mul_impl=auto`` picks on the current device."""
+    import cupy
+
+    return resolve_impl(AUTO_IMPL, cupy.cuda.Device().compute_capability)
 
 
 def build_source(variant: str = "full", impl: str = DEFAULT_IMPL) -> str:
@@ -608,6 +618,9 @@ def scan_gpu(
 
     impl = resolve_impl(impl or c.get("mul_impl", AUTO_IMPL),
                         cupy.cuda.Device().compute_capability)
+    if impl in ("shoupf", "shoupl") and int(cupy.cuda.Device().compute_capability) >= 120:
+        print(f"[powchain] warning: mul_impl={impl} spills heavily on sm_120 (0.04-0.6 G/s "
+              "measured on an RTX 5080); use shoup or auto", file=sys.stderr)
     k = kernels(variant, impl)
     cp = k.cp
     kt = keytable.build(r, density_shift)
