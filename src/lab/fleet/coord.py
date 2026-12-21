@@ -89,6 +89,11 @@ class FleetStore:
     def live_log_key(self) -> str:
         return f"{self.prefix}/live/log.jsonl"
 
+    def live_log_chunk_key(self, index: int) -> str:
+        """The R2 mirror of ``live/log.jsonl`` is chunked (the loop's ``_persist``): chunk
+        ``index`` holds a fixed range of its lines; read the chunks in key order."""
+        return f"{self.prefix}/live/log/{index:06d}.jsonl"
+
     # -- pre-signed URLs -------------------------------------------------------
     def presign_get(self, key: str, expires_s: int) -> str:
         return self.r2.presigned_url(key, "get_object", expires_s)

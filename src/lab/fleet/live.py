@@ -428,7 +428,10 @@ def _latency(xs: list[float]) -> LiveLatency:
 
 class LiveRun:
     """A live run's referee state, versions, delivered messages and timings, kept in
-    ``<job_dir>/live/``. Build it with :meth:`open`. The loop's main thread owns it.
+    ``<job_dir>/live/``. Build it with :meth:`open`. Not thread-safe: one thread at a time owns
+    it -- the loop's live pass thread while that runs, its main thread before the pass thread
+    starts and after it is joined. :meth:`log_length` and :meth:`log_slice` alone may be read
+    from another thread (the log only grows).
 
     Exactly once (3.3, 3.7): ``state.json`` is the commit point. A referee call's result is
     written there first (with the call's log line in ``tail``), then the line is appended to
@@ -557,9 +560,18 @@ class LiveRun:
             self._dropped[key] = max(self._dropped.get(key, 0), min(dropped, _COUNT_MAX))
 
     def log_lines_since(self, n: int) -> list[str]:
-        """``live/log.jsonl``'s lines from the n-th on (0-based), as written: for the R2
-        mirror, which tracks how many it has."""
+        """``live/log.jsonl``'s lines from the n-th on (0-based), as written."""
         return self._lines[n:]
+
+    @property
+    def log_length(self) -> int:
+        """How many lines ``live/log.jsonl`` has."""
+        return len(self._lines)
+
+    def log_slice(self, start: int, end: int) -> list[str]:
+        """``live/log.jsonl``'s lines ``start`` to ``end`` (0-based, end excluded), as written:
+        for the R2 mirror's chunks. Safe beside the owning thread's appends (one list slice)."""
+        return self._lines[start:end]
 
     def referee_json(self) -> str:
         """The run's live state as ``live/state.json`` holds it (the R2 ``referee.json``)."""

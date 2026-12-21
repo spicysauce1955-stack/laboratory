@@ -136,6 +136,8 @@ def test_live_keys_and_outbox_read():
     assert fs.live_outbox_key("t0001", 2) == "fleet/run1/live/out/t0001/2.json"
     assert fs.live_referee_key() == "fleet/run1/live/referee.json"
     assert fs.live_log_key() == "fleet/run1/live/log.jsonl"
+    assert fs.live_log_chunk_key(0) == "fleet/run1/live/log/000000.jsonl"
+    assert fs.live_log_chunk_key(12) == "fleet/run1/live/log/000012.jsonl"
     assert fs.read_outbox("t0001", 2, None).status == "missing"
     fs.r2.put_bytes(fs.live_outbox_key("t0001", 2), b"{}")
     first = fs.read_outbox("t0001", 2, None)

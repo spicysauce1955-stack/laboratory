@@ -83,18 +83,23 @@ run with no watcher log reads one object more a tick and decides exactly as befo
 (:class:`lab.fleet.live.LiveRun`: the referee's initial call, or the files a previous loop left)
 and publishes the current version to ``fleet/<run>/live/state.json`` -- so version 0 is in R2
 before anything is rented; any failure refuses the run. A run's ``run`` assignments then carry
-the state's pre-signed GET and the attempt's own outbox PUT. Every ``spec.live_poll_s`` (and at
-the start of each scheduled tick) a *live pass* (:meth:`FleetLoop._live_pass`) reads the
-outboxes of the attempts in flight -- R2 only, conditional on their ETags, several at once --
-and gives the referee every message it has not had, with those read from result archives
+the state's pre-signed GET and the attempt's own outbox PUT. The *live passes*
+(:meth:`FleetLoop._live_pass`) run on their own thread, every ``spec.live_poll_s`` on a fixed
+timer, with their own R2 client and pool, whatever the main thread is doing (a scheduled tick's
+reads, writes and offer search; a hand-off tick's checks): each reads the outboxes of the
+attempts in flight -- R2 only, conditional on their ETags, several at once -- and gives the
+referee every message it has not had, with those read from result archives
 (``live_out.jsonl``, read in the result check before the verifier); a new ``public`` is
-published at once. Between scheduled ticks the passes run beside the result poll and hand-off
-ticks, which are as above. The referee's ``done`` ends the run ``succeeded`` and a referee fault
-ends it ``failed`` -- either applied by a tick started at once, which destroys every machine
-without waiting for the tasks they run; a run whose every task verified without ``done`` ends
-``failed``. The live files are mirrored to R2 on scheduled ticks only. A run without a referee
-does none of this: its R2 calls, assignments, decisions and waits are those it always had
-(pinned by ``test_static_run_is_byte_identical``).
+published at once. That thread owns the LiveRun while it runs; the main thread reads a snapshot
+it publishes after each pass. The referee's ``done`` ends the run ``succeeded`` and a referee
+fault (or a pass thread that dies, or passes failing for two minutes) ends it ``failed`` --
+either wakes the main thread, whose next tick, started at once, destroys every machine without
+waiting for the tasks they run; a run whose every task verified without ``done`` ends
+``failed``. A loop restarted after ``done`` stops the run at its first tick. The live files are
+mirrored to R2 on scheduled ticks only: the log as append-only chunks, ``referee.json`` when the
+version moved (every five minutes at most) and at the end. A run without a referee does none of
+this: its R2 calls, assignments, decisions and waits are those it always had (pinned by
+``test_static_run_is_byte_identical``).
 
 The decision core is pure and has the money rules; this module keeps the IO honest for it:
 
@@ -229,6 +234,7 @@ from lab.fleet.model import (
     FleetSpec,
     FleetState,
     FleetTask,
+    LiveRuntime,
     MachinePhase,
     MachineRecord,
     MachineStatus,
@@ -308,6 +314,30 @@ R2_IO_WORKERS = 8
 #: The most of a result archive's ``live_out.jsonl`` a check reads (a box wrote it, so never
 #: trusted small; a worker's outbox of the same lines stays under the outbox's read limit).
 LIVE_ARCHIVE_MAX_BYTES = LIVE_OUTBOX_MAX_BYTES
+#: The live log's R2 mirror is chunk objects (``live/log/<n>.jsonl``) of a fixed range of its
+#: lines: a chunk closes at this many lines, or before a line that would take it past this
+#: many bytes (a single longer line is a chunk of its own). Only a chunk that gained lines is
+#: written, so a scheduled tick sends what is new, not the whole log (review, fix round 1:
+#: the whole log every tick was ~24 MB a tick by the end of a 10 h run).
+LIVE_LOG_CHUNK_LINES = 10_000
+LIVE_LOG_CHUNK_BYTES = 1 << 20
+#: ``live/referee.json``'s R2 mirror (~1.8 MB late in a run): written on a scheduled tick when
+#: the version moved and at least this long after its last write, and at the end.
+LIVE_REFEREE_MIRROR_S = 300.0
+#: Live passes failing this long in a row, and at least :data:`LIVE_PASS_ERRORS_MIN` times,
+#: stop the run ``failed``: the live path is broken, and a run that cannot give the referee
+#: its messages is paying for nothing it can use.
+LIVE_PASS_FAILING_MAX_S = 120.0
+LIVE_PASS_ERRORS_MIN = 3
+#: Outboxes of attempts out of flight a pass reads at most, beyond those in flight: each
+#: attempt's last read after it leaves flight, and a restarted loop's one read of every
+#: attempt in its state (spread over passes rather than one long first pass).
+LIVE_LAST_READS_PER_PASS = 32
+#: How long the end waits for the live pass thread to stop (after the teardown rounds, so a
+#: hung referee call can never hold up a destroy).
+LIVE_JOIN_S = 30.0
+#: The manifest's ``end_reason`` cap (``_record_end``).
+END_REASON_MAX = 300
 #: A wall clock this far from the loop's own time is reported (each time it moves this much).
 CLOCK_DIVERGENCE_S = 60.0
 #: The most of the fleet watcher's log a tick reads (it is the watcher's, never trusted small).
@@ -596,6 +626,61 @@ class _StartRefused(Exception):
     pass
 
 
+@dataclass(frozen=True)
+class _LiveSnap:
+    """What the main thread reads of a live run while the pass thread owns the
+    :class:`~lab.fleet.live.LiveRun`, published by that thread after each pass (a reference
+    swap): the version, how many log lines there are, the manifest's ``live`` block, and
+    ``referee.json`` as of the last version change (exact at the end)."""
+
+    version: int
+    lines: int
+    runtime: LiveRuntime
+    referee_json: str
+
+
+class LiveTimer:
+    """How a live run's two threads wait (spec 3.3.3): the pass thread for its next pass on
+    its fixed timer, the main thread for its next tick or poll -- on the loop's clock, in real
+    time. The main thread's wait ends early once ``wake`` is set (the pass thread reached a
+    goal or a fault) or on a signal. The test suite's simulation passes its own, which runs
+    the pass thread inside the simulated clock's steps."""
+
+    def __init__(self, clock: Callable[[], float]) -> None:
+        self.clock = clock
+
+    def starting(self) -> None:
+        """The main thread, just before it starts the pass thread."""
+
+    def started(self) -> None:
+        """The main thread, just after: returns once the pass thread waits (or ended)."""
+
+    def halted(self) -> None:
+        """The main thread, just after it set the pass thread's ``halt``."""
+
+    def wait_pass(self, until: float, halt: threading.Event) -> bool:
+        """The pass thread: wait until the loop's clock reads ``until``; False once ``halt``
+        is set."""
+        while not halt.is_set():
+            left = until - self.clock()
+            if left <= 0:
+                return True
+            halt.wait(min(left, 1.0))
+        return False
+
+    def ended(self) -> None:
+        """The pass thread, as it ends."""
+
+    def wait_main(self, seconds: float, wake: threading.Event) -> None:
+        """The main thread: ``seconds``, cut short by ``wake`` or a signal."""
+        end = self.clock() + seconds
+        while not _SIGNALS and not wake.is_set():
+            left = end - self.clock()
+            if left <= 0:
+                return
+            wake.wait(min(left, 1.0))
+
+
 # ------------------------------------------------------------------------------- the loop
 
 
@@ -621,6 +706,8 @@ class FleetLoop:
         result_poll_s: float | None = RESULT_POLL_S,
         poll_store: FleetStore | None = None,
         io_workers: int = 1,
+        live_store: FleetStore | None = None,
+        live_timer: LiveTimer | None = None,
     ) -> None:
         self.run_id = run_id
         self.jobs = JobStore(Path(home))
@@ -640,6 +727,11 @@ class FleetLoop:
         # the result poll's and hand-off status reads (R38): a client with short limits, else
         # ``store``'s
         self.poll_fs = poll_store if poll_store is not None else store
+        # a live run's pass thread: its own client (its own connection pool; short limits, as
+        # the poll's -- an in-run publish that fails is retried at the next pass), else the
+        # poll's; and how its threads wait (real time; the simulation passes its own)
+        self.live_fs = live_store if live_store is not None else self.poll_fs
+        self._live_timer = live_timer if live_timer is not None else LiveTimer(clock)
         self.clock = clock
         self.sleep = sleep
         # teardown's spacing is what lets Vast's listing catch up with a destroy: it is kept even
@@ -720,34 +812,63 @@ class FleetLoop:
         # at start (lab.fleet.priors); they choose only which models are tried first
         self.priors: dict[str, Prior] = {}
         # A live run (spec 3): its referee, state, versions and timings (None: a static run,
-        # which none of the live paths below touch); this side's offset to R2's clock; the last
-        # ETag of each attempt's outbox (moved only once a pass's messages are delivered, so a
-        # pass that fails reads them again); messages read from result archives, for the next
-        # pass; a version whose PUT failed (retried at the next pass); attempts whose outbox is
-        # not read again (over the read limit) or whose last read failed or gave nothing (each
-        # logged once); and what of the live files the R2 mirror holds
+        # which none of the live paths below touch). Its passes run on their own thread
+        # (:meth:`_live_thread_main`), which owns the LiveRun while it runs; the main thread
+        # reads ``_live_snap``, which that thread publishes after each pass, and owns the
+        # LiveRun again once the thread is joined. Shared between the two: the messages read
+        # from result archives for the next pass (``_live_inbox``, under its lock), this side's
+        # offset to R2's clock (under its lock), and the stop the pass thread reached
+        # (``_live_stop``, under ``_live_lock``; ``_live_wake`` wakes the main thread's wait).
         self.live: LiveRun | None = None
+        self._live_snap: _LiveSnap | None = None
+        self._live_lock = threading.Lock()
+        self._live_stop: _Stop | None = None
+        self._live_wake = threading.Event()
+        self._live_halt = threading.Event()
+        self._live_thread: threading.Thread | None = None
+        self._live_pool: ThreadPoolExecutor | None = None
+        self._live_inbox_lock = threading.Lock()
+        self._live_inbox: list[tuple[str, int, list[Message], int]] = []
+        self._live_clock_lock = threading.Lock()
         self._live_clock = R2Clock()
+        # The pass thread's own: the last ETag of each attempt's outbox (moved only once a
+        # pass's messages are delivered, so a pass that fails reads them again); a version
+        # whose PUT failed (retried at the next pass); attempts whose outbox is not read again
+        # (over the read limit) or whose last read failed or gave nothing (each logged once);
+        # since when passes have been failing, and how many in a row
         self._outbox_etags: dict[tuple[str, int], str | None] = {}
-        self._live_pending: list[Message] = []
         self._live_unpublished: dict[str, Any] | None = None
         self._outbox_given_up: set[tuple[str, int]] = set()
         self._outbox_unreadable: set[tuple[str, int]] = set()
         self._outbox_causes: dict[tuple[str, int], str] = {}
         self._outbox_dropped: set[tuple[str, int]] = set()
-        # the attempts the last pass read as in flight, and those that have left flight since
-        # and whose outbox the next pass reads once more (:meth:`_live_reads`)
+        self._live_failing_since: float | None = None
+        self._live_failures = 0
+        # the attempts the last pass read as in flight, and those whose outbox a pass reads
+        # once more although they are not (:meth:`_live_reads`): each that left flight since,
+        # and on a restart every attempt of the state
         self._live_inflight: list[tuple[str, int, str]] = []
         self._live_last_reads: dict[tuple[str, int], tuple[str, int, str]] = {}
         # the version current when each attempt was assigned (an attempt this loop did not
         # assign: the version it started at): a worker's sighting of a version no newer is not
         # a down latency -- it was published before the attempt existed (version 0 before the
         # machine even booted), so the time to it measures the wait for the task, not the
-        # state's way down (R-P2)
+        # state's way down (R-P2). Written by the main thread before the attempt is in the
+        # state the pass thread reads.
         self._live_baseline: dict[tuple[str, int], int] = {}
         self._live_start_version = 0
-        self._live_log_mirrored = 0
+        # The R2 mirrors (main thread, scheduled ticks): the log's chunks -- where each starts,
+        # the open one's size, how many lines are assigned to one, and how many lines of each
+        # R2 holds -- and referee.json's version, time and text as last written; once the pass
+        # thread is joined at the end, ``_live_closed`` (referee.json then goes whatever it is)
+        self._log_starts: list[int] = [0]
+        self._log_open_bytes = 0
+        self._log_scanned = 0
+        self._log_mirrored: dict[int, int] = {}
+        self._live_referee_version: int | None = None
+        self._live_referee_at: float | None = None
         self._live_referee_mirrored: str | None = None
+        self._live_closed = False
         self.spec: FleetSpec
         self.dspec: FleetSpec
         self.state: FleetState
@@ -964,7 +1085,16 @@ class FleetLoop:
         )
         if self.spec.mode is FleetMode.optimize:
             self._load_priors(now)
-        self._ticks()
+        if self.live is not None and self._live_stop is None:
+            try:
+                self._start_live_thread()
+            except Exception as e:  # noqa: BLE001 — a live run without its passes must not run
+                self._refuse(f"its live pass thread could not start: {_err(e)}", now)
+                return
+        try:
+            self._ticks()
+        finally:
+            self._halt_live_thread()
 
     def _load_priors(self, now: datetime) -> None:
         """Task 15: read this workload's priors once, and log them in one line. Advisory: a
@@ -1003,6 +1133,7 @@ class FleetLoop:
         while True:
             started = self.clock()
             stop = self._stop_requested()
+            self._take_live_stop()
             try:
                 self._tick(stop)
                 errors = 0
@@ -1037,20 +1168,19 @@ class FleetLoop:
         short, as before. A hand-off tick that fails is logged and the rest of the wait is
         slept: the scheduled tick does everything it would have.
 
-        A live run waits in :meth:`_until_next_tick_live` instead; a static run's wait is this
-        one, unchanged (spec 3.8)."""
-        if self.live is not None:
-            self._until_next_tick_live(started)
-            return
+        A live run's waits (:meth:`_wait`) also end at once when its pass thread reaches the
+        referee's goal or a fault (``_live_wake``), so the next tick applies the stop -- the
+        machines are destroyed then, not a tick later. Its live passes are not here: they run
+        on their own thread (spec 3.3.3). A static run waits exactly as it always did."""
         due = started + self.spec.tick_s
         poll = self.result_poll_s
         while True:
             left = due - self.clock()
             if poll is None or left <= poll:
-                self.sleep(max(0.0, left))
+                self._wait(max(0.0, left))
                 return
-            self.sleep(poll)
-            if _SIGNALS or self.clock() >= due:
+            self._wait(poll)
+            if _SIGNALS or self._live_wake.is_set() or self.clock() >= due:
                 return
             try:
                 fresh, landed, failed = self._poll_results(due)
@@ -1059,56 +1189,16 @@ class FleetLoop:
             except Exception as e:  # noqa: BLE001 — the scheduled tick does all of it anyway
                 _log(f"hand-off tick failed (the scheduled tick goes on): {_err(e)}\n"
                      + traceback.format_exc())
-                self.sleep(max(0.0, due - self.clock()))
+                self._wait(max(0.0, due - self.clock()))
                 return
 
-    def _until_next_tick_live(self, started: float) -> None:
-        """A live run's wait for its next scheduled tick (spec 3.3.3): a live pass every
-        ``spec.live_poll_s`` from the tick's start (:meth:`_live_pass`; on a fixed rate, a pass
-        that runs late moves the next to the following slot, never several back to back), and
-        between them the result poll and hand-off ticks exactly as a static run has them (a
-        poll every :attr:`result_poll_s` after the last one ended, none that would end after
-        the tick is due; after a failed hand-off tick the passes go on and the polls wait for
-        the scheduled tick). When a pass and a poll fall due together, the pass goes first. It
-        returns at once once a stop is decided here (``_local_stop``: the referee's goal or
-        fault, a result undecided too long), so the next tick applies it at once -- the
-        machines are destroyed then, not a tick later -- or on a signal, or once the tick is
-        due. The passes stop reading once the tick is due."""
-        due = started + self.spec.tick_s
-        every = float(self.spec.live_poll_s)
-        poll = self.result_poll_s
-        next_live = started + every
-        next_poll = self.clock() + poll if poll is not None else None
-        while True:
-            if _SIGNALS or self._local_stop is not None:
-                return
-            now = self.clock()
-            if now >= due:
-                return
-            wake = min(due, next_live)
-            if next_poll is not None and next_poll < due:
-                wake = min(wake, next_poll)
-            if wake > now:
-                self.sleep(wake - now)
-            if _SIGNALS or self.clock() >= due:
-                return
-            if self.clock() >= next_live - 1e-9:
-                self._live_pass_guarded(self.now(), due=due)
-                while next_live <= self.clock() + 1e-9:
-                    next_live += every
-                if self._local_stop is not None:
-                    return
-            if (poll is not None and next_poll is not None and next_poll < due
-                    and self.clock() >= next_poll - 1e-9):
-                try:
-                    fresh, landed, failed = self._poll_results(due)
-                    if (landed or self._handoff_keys) and not failed and self.clock() < due:
-                        self._handoff_tick(fresh, due)
-                    next_poll = self.clock() + poll
-                except Exception as e:  # noqa: BLE001 — the scheduled tick does all of it anyway
-                    _log(f"hand-off tick failed (the scheduled tick goes on): {_err(e)}\n"
-                         + traceback.format_exc())
-                    next_poll = None
+    def _wait(self, seconds: float) -> None:
+        """The main thread's sleep between ticks: a static run's injected ``sleep``, as it
+        always was; a live run's :class:`LiveTimer` wait, which its pass thread can cut short."""
+        if self.live is None:
+            self.sleep(seconds)
+        else:
+            self._live_timer.wait_main(seconds, self._live_wake)
 
     def _stop_requested(self) -> _Stop | None:
         if _SIGNALS:
@@ -1189,8 +1279,6 @@ class FleetLoop:
         self._check_clock(now)
         self._write_heartbeat(now)  # before any rent: the fleet watcher's ordering (§7.6)
         self._fold_watcher_log(now)
-        if self.live is not None and stop is None and self.state.stopped_reason is None:
-            self._live_pass_guarded(now)  # a goal or fault it reaches is applied this tick
         self._written = set()
         self._handoff_keys = set()  # this tick reads every status
         listed, unread = self._list()
@@ -1528,7 +1616,7 @@ class FleetLoop:
             self._undecided_since.pop(rkey, None)
             self._undecided_cause.pop(rkey, None)
         self._reap_abandoned()
-        if not stopping and not (self.live is not None and self.live.done):
+        if not stopping and not self._live_done():
             # spec 3.6: results that arrive after a live run's goal are not verified
             self._run_checks([(rkey, r) for rkey, r, _ in eligible])
         for rkey, _r, machine in eligible:
@@ -1575,43 +1663,79 @@ class FleetLoop:
     # -- live runs (spec 3) --------------------------------------------------------------------
     def _r2_now(self) -> datetime:
         """The loop's time on R2's clock (spec 3.5): its own time plus the offset measured on
-        the ``Date`` of its live reads and writes (unchanged before the first one)."""
-        return self._live_clock.to_r2(self.now())
+        the ``Date`` of its live reads and writes (unchanged before the first one). Either
+        thread."""
+        with self._live_clock_lock:
+            return self._live_clock.to_r2(self.now())
+
+    def _observe_r2(self, server: datetime | None, local: datetime) -> None:
+        with self._live_clock_lock:
+            self._live_clock.observe(server, local)
 
     def _start_live(self) -> None:
         """Spec 3.1, 3.4.1, 3.7: load the referee from the repo, open the run's live state --
         the referee's initial call on a fresh run, the files a previous loop left on a restart
-        (whose repairs are logged) -- and publish the current version, so that it is in R2
-        before the first tick rents anything. Raises on any failure (a referee that cannot be
-        loaded, a fault in its first call, live files this lab did not write, a PUT that
-        fails): the run is then refused."""
+        (whose repairs are logged) -- and publish the current version through the loop's
+        client, so that it is in R2 before the first tick rents anything. Raises on any
+        failure (a referee that cannot be loaded, a fault in its first call, live files this
+        lab did not write, a PUT that fails): the run is then refused.
+
+        On a restart, every attempt of the state not in flight gets one more (conditional)
+        outbox read (:meth:`_live_reads`): what the last loop held only in memory -- messages
+        read from a result archive, not yet given to the referee -- is then not lost. And a
+        restart after the referee reached its goal stops the run at once: the stop that loop
+        had not taken yet is taken by the first tick (the pass thread does not start)."""
         ref = self.spec.referee
         assert ref is not None
         fn = _load_function(self.repo, ref, "referee")
         live = LiveRun.open(self.job_dir, fn, run_params(self.spec.tasks), self._r2_now())
         if live.recovery is not None:
             _log(f"live: the run's live files were repaired: {live.recovery}")
-        self._write_live_state(live.state_doc(self._r2_now()))
+        self._write_live_state(live.state_doc(self._r2_now()), self.fs)
         self.live = live
         self._live_start_version = live.version
+        self._snap_live(whole=True)
+        for task in self.state.tasks.values():
+            for a in task.attempts:
+                if not (a.outcome == "running" and a.ended_at is None):
+                    self._live_last_reads[(task.task_id, a.n)] = (task.task_id, a.n,
+                                                                  a.machine_key)
         _log(f"live run: referee {ref}; version {live.version} published "
              f"({live.runtime().messages} message(s) delivered before); live passes every "
-             f"{self.spec.live_poll_s:g}s")
+             f"{self.spec.live_poll_s:g}s on their own thread")
+        if live.done:
+            self._live_goal()
 
-    def _write_live_state(self, doc: Mapping[str, Any]) -> None:
-        """PUT ``live/state.json`` through the loop's client (a write needs a definite outcome),
-        and take R2's clock from the response. Raises when the PUT fails."""
+    def _snap_live(self, *, whole: bool = False) -> None:
+        """Publish :class:`_LiveSnap` for the main thread (by the LiveRun's owner): its
+        ``referee.json`` is made again only when the version moved, or ``whole``."""
+        live = self.live
+        assert live is not None
+        prev = self._live_snap
+        text = (prev.referee_json if prev is not None and not whole
+                and prev.version == live.version else live.referee_json())
+        self._live_snap = _LiveSnap(version=live.version, lines=live.log_length,
+                                    runtime=live.runtime(), referee_json=text)
+
+    def _live_done(self) -> bool:
+        """Has the referee reached its goal (as the pass thread last published)?"""
+        snap = self._live_snap
+        return snap is not None and snap.runtime.done
+
+    def _write_live_state(self, doc: Mapping[str, Any], fs: FleetStore) -> None:
+        """PUT ``live/state.json`` through ``fs`` and take R2's clock from the response.
+        Raises when the PUT fails."""
         before = self.now()
-        server = self.fs.write_live_state(doc)
+        server = fs.write_live_state(doc)
         after = self.now()
-        self._live_clock.observe(server, before + (after - before) / 2)
+        self._observe_r2(server, before + (after - before) / 2)
 
     def _publish_live(self, doc: dict[str, Any]) -> None:
-        """Publish ``doc`` (a version's ``state.json``); a PUT that fails is logged and the
-        version stays pending, retried at the next pass unless a newer one is published
-        first."""
+        """Publish ``doc`` (a version's ``state.json``) through the pass thread's client; a
+        PUT that fails is logged and the version stays pending, retried at the next pass
+        unless a newer one is published first (a publish is idempotent)."""
         try:
-            self._write_live_state(doc)
+            self._write_live_state(doc, self.live_fs)
         except Exception as e:  # noqa: BLE001 — retried at the next live pass
             self._live_unpublished = doc
             _log(f"live: publishing version {doc.get('version')} failed (retried at the next "
@@ -1620,21 +1744,143 @@ class FleetLoop:
         self._live_unpublished = None
         _log(f"live: version {doc.get('version')} published")
 
+    # the pass thread
+    def _start_live_thread(self) -> None:
+        """Start the live pass thread (spec 3.3.3): a pass every ``spec.live_poll_s`` on its
+        own fixed timer, whatever the main thread is doing -- a scheduled tick's listing,
+        reads, writes and offer search, a hand-off tick's checks -- with its own R2 client and
+        its own :attr:`io_workers` reads at once (review, fix round 1: passes run between ticks
+        were held up by every tick, up to 19 s by an offer search)."""
+        self._live_halt.clear()
+        if self.io_workers > 1:
+            self._live_pool = ThreadPoolExecutor(max_workers=self.io_workers,
+                                                 thread_name_prefix="fleet-live-r2")
+        thread = threading.Thread(target=self._live_thread_main, name="lab-fleet-live",
+                                  daemon=True)
+        self._live_timer.starting()
+        try:
+            thread.start()
+        except BaseException:
+            if self._live_pool is not None:
+                self._live_pool.shutdown(wait=False)
+                self._live_pool = None
+            raise
+        self._live_thread = thread  # only a started thread is ever joined
+        self._live_timer.started()
+
+    def _halt_live_thread(self, *, join: bool = True) -> bool:
+        """Ask the pass thread to end (it finishes the pass under way: its reads stop
+        starting) and, with ``join``, wait for it up to :data:`LIVE_JOIN_S`. True once it has
+        ended (or never ran). The end halts it first and joins it only after the teardown
+        rounds, so a hung referee call never holds up a destroy."""
+        thread = self._live_thread
+        if thread is None:
+            return True
+        if not self._live_halt.is_set():
+            self._live_halt.set()
+            self._live_timer.halted()
+        if not join:
+            return not thread.is_alive()
+        thread.join(LIVE_JOIN_S)
+        if thread.is_alive():
+            _log(f"live: the live pass thread did not stop within {_dur(LIVE_JOIN_S)} (a "
+                 "referee call or an R2 read still running)")
+            return False
+        if self._live_pool is not None:
+            self._live_pool.shutdown(wait=False)
+            self._live_pool = None
+        return True
+
+    def _live_thread_main(self) -> None:
+        """The pass thread: :meth:`_live_pass_guarded` every ``spec.live_poll_s`` on a fixed
+        rate (a pass that runs late moves the next to the following slot, never several back to
+        back) until halted. Whatever escapes it stops the run ``failed`` -- never a silent
+        end of the live passes."""
+        timer = self._live_timer
+        try:
+            every = float(self.spec.live_poll_s)
+            next_at = self.clock() + every
+            while timer.wait_pass(next_at, self._live_halt):
+                self._live_pass_guarded()
+                now = self.clock()
+                while next_at <= now + 1e-9:
+                    next_at += every
+        except BaseException as e:  # noqa: BLE001 — reported as the run's stop
+            _log(f"live pass thread crashed: {_err(e)}\n" + traceback.format_exc())
+            self._set_live_stop(_Stop(JobState.failed, f"live pass thread crashed: {_err(e)}"))
+        finally:
+            timer.ended()
+
+    def _live_pass_guarded(self) -> None:
+        """:meth:`_live_pass`; a pass that raises is logged and the next one reads again what
+        it did not deliver -- but passes failing for :data:`LIVE_PASS_FAILING_MAX_S` (and at
+        least :data:`LIVE_PASS_ERRORS_MIN` in a row) stop the run ``failed``."""
+        try:
+            self._live_pass()
+        except Exception as e:  # noqa: BLE001 — the next pass tries again
+            now = self.clock()
+            if self._live_failing_since is None:
+                self._live_failing_since = now
+                _log(f"live pass failed (the next one tries again): {_err(e)}\n"
+                     + traceback.format_exc())
+            else:
+                _log(f"live pass failed again: {_err(e)}")
+            self._live_failures += 1
+            span = now - self._live_failing_since
+            if self._live_failures >= LIVE_PASS_ERRORS_MIN and span >= LIVE_PASS_FAILING_MAX_S:
+                self._set_live_stop(_Stop(
+                    JobState.failed, f"live passes failing for {_dur(span)}: {_err(e)}"))
+            return
+        self._live_failing_since = None
+        self._live_failures = 0
+
+    def _set_live_stop(self, stop: _Stop) -> bool:
+        """The pass thread's stop (the first one counts), and the main thread woken for it."""
+        with self._live_lock:
+            if self._live_stop is not None:
+                return False
+            self._live_stop = stop
+        self._live_wake.set()
+        return True
+
+    def _take_live_stop(self) -> None:
+        """The main thread, before each scheduled tick: take the stop the pass thread reached
+        as this side's (``_local_stop``, applied by the tick), and clear the wake-up -- so a
+        tick that fails is retried a tick later, not at once. A pass thread found ended with no
+        stop (it cannot: what escapes it is a stop) stops the run all the same."""
+        if self.live is None:
+            return
+        self._live_wake.clear()
+        with self._live_lock:
+            stop = self._live_stop
+            thread = self._live_thread
+            if (stop is None and thread is not None and not thread.is_alive()
+                    and not self._live_halt.is_set()):
+                stop = self._live_stop = _Stop(JobState.failed,
+                                               "live pass thread ended unexpectedly")
+        if stop is not None and self._local_stop is None:
+            self._local_stop = stop
+
     def _live_targets(self) -> list[tuple[str, int, str]]:
-        """The attempts in flight whose outbox a pass reads: (task, attempt, machine)."""
+        """The attempts in flight whose outbox a pass reads: (task, attempt, machine). The
+        main thread replaces the state, never changes it: one read of the reference is one
+        whole state."""
+        state = self.state
         return [(task.task_id, a.n, a.machine_key)
-                for task in sorted(self.state.tasks.values(), key=lambda t: t.task_id)
+                for task in sorted(state.tasks.values(), key=lambda t: t.task_id)
                 for a in task.attempts
                 if a.outcome == "running" and a.ended_at is None
                 and (task.task_id, a.n) not in self._outbox_given_up]
 
     def _live_reads(self) -> list[tuple[str, int, str]]:
-        """What a pass reads: every attempt in flight, and once more each attempt that has
-        left flight since a pass last read it as in flight. Its last outbox is PUT before its
-        result, but a result can be folded in before any pass read it -- and a result that
-        exits non-zero is never checked, so its archive is never read: without this last read
-        its last messages would never reach the referee. An attempt stays on the list until a
-        pass that read it (changed, unchanged or missing) has delivered."""
+        """What a pass reads: every attempt in flight, and up to
+        :data:`LIVE_LAST_READS_PER_PASS` attempts out of flight once more -- each that has
+        left flight since a pass last read it as in flight, and on a restart every attempt of
+        the state. Its last outbox is PUT before its result, but a result can be folded in
+        before any pass read it -- and a result that exits non-zero is never checked, so its
+        archive is never read: without this last read its last messages would never reach the
+        referee. An attempt stays on the list until a pass that read it (changed, unchanged or
+        missing) has delivered."""
         current = self._live_targets()
         keys = {(t, n) for t, n, _ in current}
         for target in self._live_inflight:
@@ -1643,60 +1889,65 @@ class FleetLoop:
         self._live_inflight = current
         last = [t for k, t in sorted(self._live_last_reads.items())
                 if k not in keys and k not in self._outbox_given_up]
-        return current + last
+        return current + last[:LIVE_LAST_READS_PER_PASS]
 
     def _read_outbox(
         self, target: tuple[str, int, str]
     ) -> tuple[CondRead | None, Exception | None, datetime]:
-        """One attempt's outbox, read conditionally on its last ETag through the poll's client
-        (R-P3), with the local time of the read (the midpoint) for R2's clock; or the
-        exception. Never raises: safe in :meth:`_gather`'s threads."""
+        """One attempt's outbox, read conditionally on its last ETag through the pass thread's
+        client (R-P3), with the local time of the read (the midpoint) for R2's clock; or the
+        exception. Never raises: safe in the pass thread's pool."""
         tid, n, _ = target
         before = self.now()
         try:
-            got = self.poll_fs.read_outbox(tid, n, self._outbox_etags.get((tid, n)))
+            got = self.live_fs.read_outbox(tid, n, self._outbox_etags.get((tid, n)))
         except Exception as e:  # noqa: BLE001 — the pass decides what a failed read means
             return None, e, before
         after = self.now()
         return got, None, before + (after - before) / 2
 
-    def _live_pass_guarded(self, now: datetime, *, due: float | None = None) -> None:
-        """:meth:`_live_pass`, never a failed tick: whatever it raises is logged, and the next
-        pass reads again what this one did not deliver."""
-        try:
-            self._live_pass(now, due=due)
-        except Exception as e:  # noqa: BLE001 — the next pass tries again
-            _log(f"live pass failed (the next one tries again): {_err(e)}")
+    def _live_gather(
+        self, fn: Callable[[_T], _R], items: Sequence[_T]
+    ) -> list[_R | None]:
+        """``fn`` over ``items`` in the pass thread's own pool (one after another without
+        one); none started once the thread is halted (``None``). ``fn`` must not raise."""
+        def call(item: _T) -> _R | None:
+            return None if self._live_halt.is_set() else fn(item)
 
-    def _live_pass(self, now: datetime, *, due: float | None = None) -> None:
-        """One live pass (spec 3.3.3-3.4.1): R2 reads and the referee only, never a provider.
+        pool = self._live_pool
+        if pool is None or len(items) <= 1:
+            return [call(item) for item in items]
+        futures = [pool.submit(call, item) for item in items]
+        return [f.result() for f in futures]
 
-        Reads the outbox of every attempt in flight, and once more of each that has left flight
-        (:meth:`_live_reads`) -- :attr:`io_workers` at once, through :attr:`poll_fs`, each
-        conditional on its last ETag (a 304 is unchanged), none started once the scheduled
-        tick is ``due`` -- parses each under its limits, notes what it
-        dropped and the versions its worker saw, and gives the referee, in one call, every
-        message it has not had: these, and those read from result archives since the last
-        pass. A new ``public`` is published at once. A referee fault stops the run ``failed``
-        (no machine is blamed); ``done`` stops it ``succeeded`` (R-P8). Either is applied by the
-        next tick, which :meth:`_until_next_tick_live` starts at once. Nothing read is logged
-        raw: counts and fixed-word causes only (3.9). An outbox over the read limit is not read
-        again for that attempt (its archive still carries its messages); a read that fails is
-        no news, logged once until one succeeds. ``now``: when the pass was asked for; its
-        times are read fresh (and put on R2's clock), since its reads take time."""
+    def _live_pass(self) -> None:
+        """One live pass (spec 3.3.3-3.4.1), on the pass thread: R2 reads and the referee only,
+        never a provider.
+
+        Reads the outbox of every attempt in flight, and once more of attempts out of flight
+        (:meth:`_live_reads`) -- each conditional on its last ETag (a 304 is unchanged) --
+        parses each under its limits, notes what it dropped and the versions its worker saw,
+        and gives the referee, in one call, every message it has not had: these, and those
+        read from result archives since the last pass (``_live_inbox``). A new ``public`` is
+        published at once. A referee fault stops the run ``failed`` (no machine is blamed);
+        ``done`` stops it ``succeeded`` (R-P8): the main thread is woken and its next tick
+        applies the stop. Nothing read is logged raw: counts and fixed-word causes only (3.9).
+        An outbox over the read limit is not read again for that attempt (its archive still
+        carries its messages); a read that fails is no news, logged once until one
+        succeeds."""
         live = self.live
-        if live is None or live.done or self._local_stop is not None:
+        if (live is None or live.done or self._live_stop is not None
+                or self._local_stop is not None):
             return
         t0 = self.clock()
         targets = self._live_reads()
-        go_on = None if due is None else (lambda: self.clock() < due)
-        reads = self._gather(self._read_outbox, targets, go_on=go_on)
-        messages: list[Message] = list(self._live_pending)
+        reads = self._live_gather(self._read_outbox, targets)
+        messages: list[Message] = []
         etags: dict[tuple[str, int], str | None] = {}
         read_once: set[tuple[str, int]] = set()  # read, with nothing new in it
         for (tid, n, machine), read in zip(targets, reads, strict=True):
             if read is None:
-                continue  # not started: the scheduled tick fell due
+                continue  # not started: the thread is halted
             got, err, local = read
             rkey = (tid, n)
             if err is not None or got is None:
@@ -1711,12 +1962,14 @@ class FleetLoop:
                          f"at the next pass): {_err(err) if err is not None else 'no reply'}")
                 continue
             self._outbox_unreadable.discard(rkey)
-            self._live_clock.observe(got.server_time, local)
+            self._observe_r2(got.server_time, local)
             if got.status != "changed" or got.data is None:
                 read_once.add(rkey)
                 continue
+            with self._live_clock_lock:
+                received_at = self._live_clock.to_r2(local)
             ob = parse_outbox(got.data, task_id=tid, attempt=n, machine=machine,
-                              received_at=self._live_clock.to_r2(local))
+                              received_at=received_at)
             live.note_dropped(tid, n, ob.dropped)
             if ob.dropped and rkey not in self._outbox_dropped:
                 self._outbox_dropped.add(rkey)
@@ -1729,11 +1982,17 @@ class FleetLoop:
             live.note_seen(machine, [(v, at) for v, at in ob.seen if v > base])
             messages.extend(ob.messages)
             etags[rkey] = got.etag
+        with self._live_inbox_lock:
+            inbox = list(self._live_inbox)
+        for tid, n, msgs, dropped in inbox:
+            live.note_dropped(tid, n, dropped)
+            messages.extend(msgs)
         pending = self._live_unpublished
         version = live.version
         try:
             result = live.deliver(messages, self._r2_now())
         except RefereeFault as e:
+            self._snap_live()
             self._live_fault(e)
             return
         except Exception as e:  # noqa: BLE001 — this side's files: the next pass reads again
@@ -1742,7 +2001,8 @@ class FleetLoop:
             result = None
         if result is not None:
             self._outbox_etags.update(etags)
-            self._live_pending = []
+            with self._live_inbox_lock:
+                del self._live_inbox[:len(inbox)]  # the main thread only appends
             for rkey in [k for k in self._live_last_reads if k in etags or k in read_once]:
                 del self._live_last_reads[rkey]  # its last read is delivered (or had nothing)
         doc = result.published if result is not None else None
@@ -1752,37 +2012,37 @@ class FleetLoop:
             doc = pending
         if doc is not None:
             self._publish_live(doc)
+        live.note_pass(max(0.0, self.clock() - t0))
+        self._snap_live()
         if live.done:
             self._live_goal()
-        live.note_pass(max(0.0, self.clock() - t0))
 
     def _live_fault(self, e: RefereeFault) -> None:
         """Spec 3.2: a referee fault is this side's -- no machine is struck -- and stops the
         run ``failed``, naming it (unless another stop came first)."""
         fault = f"referee fault: {scrub(redact(str(e)))[:300]}"
-        _log(f"{fault}: stopping the run (no machine is blamed)")
-        if self._local_stop is None:
-            self._local_stop = _Stop(JobState.failed, fault)
+        if self._set_live_stop(_Stop(JobState.failed, fault)):
+            _log(f"{fault}: stopping the run (no machine is blamed)")
 
     def _live_goal(self) -> None:
-        """Spec 3.6, R-P8: the referee said ``done``: stop the run ``succeeded``."""
+        """Spec 3.6, R-P8: the referee said ``done``: stop the run ``succeeded`` (by the
+        LiveRun's owner)."""
         assert self.live is not None
-        if self._local_stop is None:
-            reason = scrub(redact(self.live.reason))[:200]
-            self._local_stop = _Stop(JobState.succeeded, f"{GOAL_PREFIX}: {reason}")
+        reason = scrub(redact(self.live.reason))[:200]
+        if self._set_live_stop(_Stop(JobState.succeeded, f"{GOAL_PREFIX}: {reason}")):
             _log(f"live: the referee reached the goal ({reason}): stopping the run")
 
+    # the main thread
     def _queue_archive(self, tid: str, n: int, machine: str, data: bytes) -> None:
         """Spec 3.3.4, R-P4: an attempt's ``live_out.jsonl`` from its verified-or-not result
         archive, as messages for the next pass (the outbox's numbering, so nothing it already
-        delivered is given twice); what it dropped is counted. Nothing once the run is done."""
-        live = self.live
-        if live is None or live.done:
+        delivered is given twice), with what it dropped. Nothing once the goal is reached."""
+        if self.live is None or self._live_done():
             return
         msgs, dropped = parse_live_lines(data, task_id=tid, attempt=n, machine=machine,
                                          received_at=self._r2_now())
-        live.note_dropped(tid, n, dropped)
-        self._live_pending.extend(msgs)
+        with self._live_inbox_lock:
+            self._live_inbox.append((tid, n, msgs, dropped))
 
     def _archive_live(self, files: Path, r: ResultRecord) -> bytes | None:
         """A result's ``live_out.jsonl`` (its files already match their record), at most
@@ -1799,32 +2059,49 @@ class FleetLoop:
             return None
 
     def _live_final(self, stop: _Stop | None) -> _Stop | None:
-        """At the end, give the referee what result archives brought since the last pass (the
-        last results land on the tick that ends the run, so their messages would otherwise
-        never be delivered): the goal they reach counts, a fault they raise stops the run
-        ``failed`` unless an explicit stop came first. Not for a run ended elsewhere."""
+        """At the end, once the pass thread is joined: give the referee what result archives
+        brought since its last pass (the last results land on the tick that ends the run, so
+        their messages would otherwise never be delivered) -- the goal they reach counts, a
+        fault they raise stops the run ``failed`` unless an explicit stop came first -- and
+        publish a version still pending. Not for a run ended elsewhere. A pass thread that
+        will not stop keeps the LiveRun: the end is then recorded from its last snapshot."""
         live = self.live
-        if (live is None or live.done or not self._live_pending
-                or (stop is not None and stop.status is None)):
+        if live is None:
             return stop
+        if not self._halt_live_thread():
+            _log("live: the run's last messages are not given to the referee (the pass "
+                 "thread still holds the live state)")
+            return stop
+        self._live_closed = True
+        with self._live_inbox_lock:
+            inbox, self._live_inbox = self._live_inbox, []
         version = live.version
-        try:
-            result = live.deliver(self._live_pending, self._r2_now())
-        except RefereeFault as e:
-            fault = f"referee fault: {scrub(redact(str(e)))[:300]}"
-            _log(f"{fault} (on the run's last messages)")
-            return stop if stop is not None and stop.status is not None else _Stop(
-                JobState.failed, fault)
-        except Exception as e:  # noqa: BLE001 — the end is recorded anyway
-            _log(f"live: the run's last messages could not be given to the referee: {_err(e)}")
-            return stop
-        self._live_pending = []
-        doc = result.published
+        result = None
+        if not live.done and inbox and not (stop is not None and stop.status is None):
+            messages: list[Message] = []
+            for tid, n, msgs, dropped in inbox:
+                live.note_dropped(tid, n, dropped)
+                messages.extend(msgs)
+            try:
+                result = live.deliver(messages, self._r2_now())
+            except RefereeFault as e:
+                fault = f"referee fault: {scrub(redact(str(e)))[:300]}"
+                _log(f"{fault} (on the run's last messages)")
+                self._snap_live(whole=True)
+                return stop if stop is not None and stop.status is not None else _Stop(
+                    JobState.failed, fault)
+            except Exception as e:  # noqa: BLE001 — the end is recorded anyway
+                _log(f"live: the run's last messages could not be given to the referee: "
+                     f"{_err(e)}")
+        doc = result.published if result is not None else None
         if doc is None and live.version != version:
             doc = live.state_doc(self._r2_now())
+        if doc is None:
+            doc = self._live_unpublished
         if doc is not None:
             self._publish_live(doc)
-        if live.done:
+        self._snap_live(whole=True)
+        if result is not None and live.done:
             _log(f"live: the referee reached the goal on the run's last messages "
                  f"({scrub(redact(live.reason))[:200]})")
         return stop
@@ -1835,22 +2112,77 @@ class FleetLoop:
         rules. The referee's ``done`` ends it ``succeeded`` -- "goal reached: <reason>; k/n
         tasks verified, the rest not needed" -- unless an explicit stop came first (a cancel,
         a signal, a fault); every task verified without ``done`` is ``failed``: "goal not
-        reached: all n tasks verified; <the referee's summary>"."""
-        live = self.live
-        assert live is not None
+        reached: all n tasks verified; <the referee's summary>" (:meth:`_goal_not_reached`)."""
+        snap = self._live_snap
+        assert snap is not None
+        rt = snap.runtime
         explicit = (stop is not None and stop.status is not None
                     and not stop.reason.startswith(GOAL_PREFIX))
-        if live.done and not explicit:
-            reason = scrub(redact(live.reason))[:200]
+        if rt.done and not explicit:
+            reason = scrub(redact(rt.reason or ""))[:200]
             return JobState.succeeded, (f"{GOAL_PREFIX}: {reason}; {verified}/{total} tasks "
                                         "verified, the rest not needed")
         if verified != total:
             return None
         if stop is not None and stop.status is not None:
             return stop.status, f"{stop.reason}: {verified}/{total} tasks verified"
-        summary = json.dumps(live.summary, sort_keys=True, separators=(",", ":"))
-        return JobState.failed, (f"goal not reached: all {total} tasks verified; "
-                                 f"{scrub(redact(summary))}")
+        return JobState.failed, self._goal_not_reached(total, rt.summary)
+
+    @staticmethod
+    def _goal_not_reached(total: int, summary: Mapping[str, Any]) -> str:
+        """"goal not reached: all n tasks verified; <summary as compact JSON>" within
+        :data:`END_REASON_MAX`: a summary too long is cut on a JSON boundary -- the keys that
+        fit, in order, then " (summary cut: ...)" -- never mid-token (review minor 7); the whole
+        summary is the manifest's ``fleet.live.summary``."""
+        head = f"goal not reached: all {total} tasks verified; "
+
+        def text(d: Mapping[str, Any]) -> str | None:
+            t = scrub(redact(json.dumps(d, sort_keys=True, separators=(",", ":"))))
+            try:
+                json.loads(t)
+            except ValueError:
+                return None  # a mask that broke the JSON: not shown
+            return t
+
+        whole = text(summary)
+        if whole is not None and len(head) + len(whole) <= END_REASON_MAX:
+            return head + whole
+        note = " (summary cut: the whole summary is the run's fleet.live.summary)"
+        part: dict[str, Any] = {}
+        shown = "{}"
+        for key in sorted(summary):
+            trial = {**part, key: summary[key]}
+            t = text(trial)
+            if t is None or len(head) + len(t) + len(note) > END_REASON_MAX:
+                break
+            part, shown = trial, t
+        return head + shown + note
+
+    def _live_log_chunks(self, total: int) -> list[tuple[int, int, int]]:
+        """The R2 log chunks a scheduled tick writes, as (index, first line, end line): those
+        that gained lines since their last write -- the open one, and any closed since. Chunk
+        boundaries are fixed by the lines themselves (:data:`LIVE_LOG_CHUNK_LINES`,
+        :data:`LIVE_LOG_CHUNK_BYTES`), so a restarted loop draws the same ones (and writes them
+        all once). Main thread; the lines are read with :meth:`LiveRun.log_slice`."""
+        live = self.live
+        assert live is not None
+        for i, line in enumerate(live.log_slice(self._log_scanned, total)):
+            at = self._log_scanned + i
+            size = len(line.encode()) + 1
+            count = at - self._log_starts[-1]
+            if count >= LIVE_LOG_CHUNK_LINES or (
+                    count > 0 and self._log_open_bytes + size > LIVE_LOG_CHUNK_BYTES):
+                self._log_starts.append(at)
+                self._log_open_bytes = 0
+            self._log_open_bytes += size
+        self._log_scanned = max(self._log_scanned, total)
+        out: list[tuple[int, int, int]] = []
+        for idx, start in enumerate(self._log_starts):
+            end = (self._log_starts[idx + 1] if idx + 1 < len(self._log_starts)
+                   else self._log_scanned)
+            if end > start and self._log_mirrored.get(idx) != end:
+                out.append((idx, start, end))
+        return out
 
     # -- hand-off ticks (R38) -------------------------------------------------------------------
     def _poll_results(
@@ -1962,8 +2294,9 @@ class FleetLoop:
         been away (``observed_at`` over ``LOOP_GAP_ALLOWANCE_TICKS`` ticks old: scheduled
         ticks failed): its fold would credit that absence and the scheduled tick credit it
         again."""
-        if self.state.stopped_reason is not None or self._stop_requested() is not None:
-            return  # the scheduled tick carries the stop
+        if (self.state.stopped_reason is not None or self._live_stop is not None
+                or self._stop_requested() is not None):
+            return  # the scheduled tick carries the stop (a live run's goal or fault too)
         now = self.now()
         last = self.state.observed_at
         if last is not None and (
@@ -2055,8 +2388,8 @@ class FleetLoop:
                 mine.append(check)
             waiting = [c for c in mine if c.thread.is_alive()]
             left = end - time.monotonic()
-            if not waiting or left <= 0:
-                return
+            if not waiting or left <= 0 or self._live_wake.is_set():
+                return  # (a live run's goal or fault: its stop comes first)
             waiting[0].thread.join(min(left, 0.02))
 
     def _start_check(self, rkey: tuple[str, int], r: ResultRecord) -> _Check:
@@ -2468,8 +2801,8 @@ class FleetLoop:
             )
             return
         self._written.add(m.key)
-        if self.live is not None:
-            self._live_baseline[(action.task_id, action.attempt)] = self.live.version
+        if self._live_snap is not None:  # before the state the pass thread reads has it
+            self._live_baseline[(action.task_id, action.attempt)] = self._live_snap.version
         self.state = apply_action(self.dspec, self.state, action, now)
         self._record(now, "assign", m.key, action.reason,
                      {**action.numbers, "attempt": float(action.attempt)})
@@ -2795,8 +3128,8 @@ class FleetLoop:
                 else self.state.by_provider(self.spec.providers, now, billing_tail_s=tail)
             ),
         }
-        if self.live is not None:  # a static run's manifest has no live block (spec 3.8)
-            update["live"] = self.live.runtime()
+        if self._live_snap is not None:  # a static run's manifest has no live block (3.8)
+            update["live"] = self._live_snap.runtime
         return (cur.fleet or FleetRuntime()).model_copy(update=update)
 
     def _persist(self, now: datetime, *, mirror: bool = True) -> None:
@@ -2822,21 +3155,10 @@ class FleetLoop:
             if self._decisions_dirty:
                 writes.append(("decisions", lambda: self.fs.r2.put_text(
                     self.fs.decisions_key(), path.read_text())))
-            referee_text: str | None = None
-            log_lines = 0
-            if self.live is not None:  # spec 3.7: a live run's files, mirrored when they moved
-                referee_text = self.live.referee_json()
-                if referee_text != self._live_referee_mirrored:
-                    writes.append(("live referee", functools.partial(
-                        self.fs.write_live_referee, referee_text)))
-                lines = self.live.log_lines_since(0)
-                if len(lines) != self._live_log_mirrored:
-                    # the whole log, as the decisions are sent: an append (read-modify-write)
-                    # would double the traffic, and after a restart repeat every line
-                    log_lines = len(lines)
-                    writes.append(("live log", functools.partial(
-                        self.fs.r2.put_text, self.fs.live_log_key(),
-                        "".join(f"{ln}\n" for ln in lines))))
+            # spec 3.7: a live run's files, mirrored when they moved (callbacks on success)
+            on_ok: dict[str, Callable[[], None]] = {}
+            if self.live is not None and self._live_snap is not None:
+                self._live_mirrors(self._live_snap, writes, on_ok)
 
             def write(item: tuple[str, Callable[[], None]]) -> Exception | None:
                 try:
@@ -2850,10 +3172,8 @@ class FleetLoop:
                     _log(f"writing the {what} to R2 failed: {_err(err)}")
                 elif what == "decisions":
                     self._decisions_dirty = False
-                elif what == "live referee":
-                    self._live_referee_mirrored = referee_text
-                elif what == "live log":
-                    self._live_log_mirrored = log_lines
+                elif what in on_ok:
+                    on_ok[what]()
         try:
             self.jobs.update_manifest(
                 self.run_id, only_if_active=True,
@@ -2862,13 +3182,47 @@ class FleetLoop:
         except Exception as e:  # noqa: BLE001
             _log(f"updating the manifest failed: {_err(e)}")
 
+    def _live_mirrors(self, snap: _LiveSnap, writes: list[tuple[str, Callable[[], None]]],
+                      on_ok: dict[str, Callable[[], None]]) -> None:
+        """A scheduled tick's live R2 writes (spec 3.7; review, fix round 1): the log chunks
+        that gained lines (:meth:`_live_log_chunks`) -- never the whole log -- and
+        ``referee.json`` when the version moved and :data:`LIVE_REFEREE_MIRROR_S` have passed
+        since its last write, or, at the end, whenever it changed."""
+        live = self.live
+        assert live is not None
+        text = snap.referee_json
+        due = (snap.version != self._live_referee_version and (
+            self._live_referee_at is None
+            or self.clock() - self._live_referee_at >= LIVE_REFEREE_MIRROR_S))
+        if due or (self._live_closed and text != self._live_referee_mirrored):
+            writes.append(("live referee", functools.partial(self.fs.write_live_referee, text)))
+
+            def referee_ok(version: int = snap.version) -> None:
+                self._live_referee_version, self._live_referee_mirrored = version, text
+                self._live_referee_at = self.clock()
+
+            on_ok["live referee"] = referee_ok
+        for idx, start, end in self._live_log_chunks(snap.lines):
+            what = f"live log chunk {idx}"
+            body = "".join(f"{ln}\n" for ln in live.log_slice(start, end))
+            writes.append((what, functools.partial(
+                self.fs.r2.put_text, self.fs.live_log_chunk_key(idx), body)))
+
+            def chunk_ok(idx: int = idx, end: int = end) -> None:
+                self._log_mirrored[idx] = end
+
+            on_ok[what] = chunk_ok
+
     # -- ending --------------------------------------------------------------------------------
     def _finalize(self, stop: _Stop | None, now: datetime, *, waited: bool = True) -> None:
         """Destroy every rental of the run on every provider, confirm it by listing them all,
         and record one verdict.
 
         ``waited``: the stopping tick already sent its destroys, so the first re-list waits
-        :data:`TEARDOWN_SPACING_S` for the listings (Vast's lags) to catch up."""
+        :data:`TEARDOWN_SPACING_S` for the listings (Vast's lags) to catch up. A live run's
+        pass thread is halted first and joined only after the teardown rounds
+        (:meth:`_live_final`)."""
+        self._halt_live_thread(join=False)
         if self.state.stopped_reason is None:
             reason = stop.reason if stop is not None else "stopped"
             self.state = apply_action(self.dspec, self.state, StopAll(reason), now)
@@ -3113,6 +3467,8 @@ def run_loop(
     result_poll_s: float | None = RESULT_POLL_S,
     poll_store: FleetStore | None = None,
     io_workers: int = 1,
+    live_store: FleetStore | None = None,
+    live_timer: LiveTimer | None = None,
 ) -> None:
     """Run fleet run ``run_id`` to its end (see the module docstring).
 
@@ -3131,13 +3487,16 @@ def run_loop(
     one whose client has short limits (:func:`_poll_r2_store`). ``io_workers`` is how many R2
     calls a tick makes at once: :func:`main` passes :data:`R2_IO_WORKERS`; the default, 1, is
     one call after another, which is what a simulation that advances one shared clock inside
-    each call models (its calls would race on that clock and add up)."""
+    each call models (its calls would race on that clock and add up). ``live_store`` (default
+    ``poll_store``) is a live run's pass thread's own client, ``live_timer`` (default real time,
+    :class:`LiveTimer`) how its threads wait."""
     FleetLoop(
         run_id, home=home, repo=repo, providers=providers, vast=vast, store=store, clock=clock,
         sleep=sleep, wall=wall, memo=memo, max_ticks=max_ticks, teardown_sleep=teardown_sleep,
         verify_wait_s=verify_wait_s, undecided_max_s=undecided_max_s,
         no_offer_timeout_s=no_offer_timeout_s, result_poll_s=result_poll_s,
-        poll_store=poll_store, io_workers=io_workers,
+        poll_store=poll_store, io_workers=io_workers, live_store=live_store,
+        live_timer=live_timer,
     ).run()
 
 
@@ -3258,6 +3617,7 @@ def main(argv: list[str] | None = None) -> int:
         if r2 is None:
             raise RuntimeError("R2 is not configured (LAB_R2_ENDPOINT and credentials)")
         poll_r2 = _poll_r2_store()
+        live_r2 = _poll_r2_store()  # a live run's pass thread: its own client and pool
         # A spec that cannot be read here names Vast alone: the loop then refuses to start on
         # it. R19: Salad on the run's pinned org and project (a conflict with SALAD_ORG/
         # SALAD_PROJECT raises here: the run never starts); none pinned, the loop refuses it.
@@ -3280,6 +3640,7 @@ def main(argv: list[str] | None = None) -> int:
         run_loop(
             run_id, home=home, repo=repo, providers=providers, store=FleetStore(r2, run_id),
             poll_store=FleetStore(poll_r2, run_id) if poll_r2 is not None else None,
+            live_store=FleetStore(live_r2, run_id) if live_r2 is not None else None,
             clock=elapsed_clock, sleep=_sleep_unless_signalled, wall=time.time,
             teardown_sleep=time.sleep, io_workers=R2_IO_WORKERS,
         )
