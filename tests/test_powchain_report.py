@@ -167,3 +167,94 @@ def test_out_file(tmp_path: Path) -> None:
     out = tmp_path / "sub" / "r.md"
     assert pr.main([str(make_run(tmp_path)), "--out", str(out)]) == 0
     assert out.read_text().startswith("# powchain run report")
+
+
+# ---- rotate mode ---------------------------------------------------------------------------------
+
+RPARAMS = {"difficulty": "10", "groups": "4", "group_size": "100", "v_mode": "rotate",
+           "rotate_s": "30"}
+
+
+def rotate_referee(state: dict[str, Any] | None, messages: list[dict[str, Any]],
+                   params: dict[str, str]) -> dict[str, Any]:
+    """Accepts every 'good' claim on a not-yet-solved group in one call (no stale)."""
+    solved = [] if state is None else list(state["solved"])
+    verdicts = []
+    for m in messages:
+        kind, grp = m["payload"].get("kind"), m["payload"].get("group")
+        if kind == "good" and grp not in solved:
+            solved.append(grp)
+            verdicts.append({"verdict": "accepted", "why": "x"})
+        elif kind == "good":
+            verdicts.append({"verdict": "already_solved", "why": "x"})
+        else:
+            verdicts.append({"verdict": kind, "why": "x"})
+    return {"state": {"solved": solved},
+            "public": {"mode": "rotate", "solved": len(solved), "solved_hex": "0"},
+            "verdicts": verdicts, "done": len(solved) == 4, "reason": "", "summary": {}}
+
+
+def rmsg(task: str, seq: int, read: float, received: float, kind: str, group: int | None = None
+         ) -> Message:
+    return Message(task_id=task, attempt=1, machine="m01", seq=seq, read_at=at(read),
+                   received_at=at(received), payload={"kind": kind, "group": group})
+
+
+def make_rotate_run(root: Path) -> Path:
+    run = root / "20261221-140000-rot111"
+    (run / "tasks").mkdir(parents=True)
+    live = LiveRun.open(run, rotate_referee, RPARAMS, at(0))
+    live.state_doc(at(0))
+    # t=10: two groups solved in one call (+ a duplicate); t=40: a third; t=70: the last
+    live.deliver([rmsg("t0", 1, 4, 8, "good", 1), rmsg("t1", 1, 5, 8, "good", 2),
+                  rmsg("t0", 2, 5, 8, "good", 2), rmsg("t1", 2, 5, 8, "duplicate")], at(10))
+    live.deliver([rmsg("t0", 3, 33, 38, "good", 3), rmsg("t1", 3, 34, 38, "invalid")], at(40))
+    live.deliver([rmsg("t0", 4, 60, 65, "good", 4)], at(70))
+    (run / "manifest.json").write_text(json.dumps({
+        "job_id": run.name, "status": "succeeded", "end_reason": "goal reached: x",
+        "fleet": {"tasks_total": 2, "tasks_verified": 2, "machines_total": 1, "spent_usd": 0.5,
+                  "committed_usd": 0.5, "live": {"version": 3, "messages": 9, "dropped": 0,
+                                                 "done": True}}}))
+    att = {"n": 1, "machine_key": "m01", "started_at": at(0).isoformat(),
+           "ended_at": at(100).isoformat(), "outcome": "ok"}
+    (run / "fleet_state.json").write_text(json.dumps({
+        "machines": {"m01": machine("m01", "RTX 4080", "vast", 0.36, 3600)},
+        "tasks": {"t0": {"state": "verified", "attempts": [att]},
+                  "t1": {"state": "verified", "attempts": [att]}}}))
+    for tid in ("t0", "t1"):
+        d = run / "tasks" / tid
+        d.mkdir()
+        (d / "result.json").write_text(json.dumps({"tries": 5e10, "switches": [
+            {"epoch": 5, "first_step": 0, "at": T0.timestamp()}]}))
+        (d / "metrics.jsonl").write_text(json.dumps(
+            {"name": "tries_per_s", "value": 0.5e9, "step": 1}) + "\n")
+    return run
+
+
+def test_rotate_report_per_solution_figures(tmp_path: Path) -> None:
+    rf = pr.RunFiles(make_rotate_run(tmp_path))
+    assert pr.run_mode(rf) == "rotate"
+    assert dict(pr.verdict_counts(rf)) == {"accepted": 4, "already_solved": 1, "duplicate": 1,
+                                           "invalid": 1}
+    # every accepted verdict counts, not one per call; the first interval runs from version 0
+    sols = pr.accepted_all(rf)
+    assert [round((a - T0).total_seconds()) for a, *_ in sols] == [10, 10, 40, 70]
+    stats = pr.rotate_stats(rf, fleet_rate=1.0e9)
+    assert stats["solutions"] == 4 and stats["intervals"] == [10.0, 0.0, 30.0, 30.0]
+    assert stats["messages"] == 9 and stats["messages_per_solution"] == pytest.approx(9 / 4)
+    # search-alone expectation: sum over u = 4..1 open groups of 2^D / (rate * u * mean size)
+    mbar, rate = 100.0, 1.0e9
+    assert stats["expected_total_s"] == pytest.approx(
+        sum(2**10 / (rate * u * mbar) for u in (4, 3, 2, 1)))
+    assert stats["measured_rate"] == 1.0e9
+    assert stats["by_verdict"] == {"already_solved": 1, "duplicate": 1, "invalid": 1}
+
+
+def test_rotate_report_renders_without_the_chain_round_trip_model(tmp_path: Path) -> None:
+    text = pr.render(pr.RunFiles(make_rotate_run(tmp_path)))
+    assert "## Solutions (rotate mode)" in text and "messages per solution" in text
+    assert "total from search alone" in text and "| already_solved | 1 |" in text
+    assert "## Swap times" not in text and "## Round trip per swap" not in text
+    # the chain run still renders its own sections
+    chain = pr.render(pr.RunFiles(make_run(tmp_path)))
+    assert "## Swap times" in chain and "Solutions (rotate mode)" not in chain

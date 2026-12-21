@@ -17,6 +17,8 @@ the CPU path's, in a different order.
 Launches are sized to ``launch_s`` (default 0.5 s); between launches the hit buffer is read and
 its rows are resolved to every (i, j) on the host (``keytable``) and appended to ``LAB_LIVE_OUT``,
 and ``LAB_LIVE_IN`` is re-read. A hit-buffer overflow is an error (exit 1), never a silent drop.
+``v_mode=rotate`` drives the same switch path from the epoch (``floor(unix_time / rotate_s)``,
+read once per launch) instead of ``LAB_LIVE_IN``'s ``swaps``; see ``run_launches``.
 Everything that needs CuPy imports it inside functions, so this module imports without it.
 """
 
@@ -29,6 +31,7 @@ import os
 import re
 import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -395,23 +398,37 @@ def run_launches(
     block: int, batch: int, split: int, total_k: int, base: int, steps_user: int,
     difficulty: int, p: int, n_steps: int, launch_s: float, live_in: str | None, swaps: int,
     v: int, switches: list[dict[str, Any]], out: Any, metrics: Any,
+    rotate: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """The launch loop of a task (no CuPy of its own: ``k``/``cp`` are the kernels and the module,
     so tests drive it with fakes). Per launch: re-read LAB_LIVE_IN and, on a higher ``swaps``,
     record the switch at ``first_step = done * split`` and restart every chain with ``pow_all`` at
     ``k0 = done``; launch ``n`` internal steps; read the hit rows (count > HIT_CAP is fatal, == is
     fine), resolve each to every (i, j) (a row in no table row is fatal), append to ``out`` and
-    clear the counter. ``pc`` is the powchain module (read_live, switch_record, hit_record)."""
+    clear the counter. ``pc`` is the powchain module (read_live, switch_record, hit_record).
+
+    ``rotate`` = ``{"v_of": epoch -> v, "rotate_s": int, "clock": () -> unix time}`` is rotate mode:
+    ``swaps`` is then the epoch, the re-read per launch is the epoch from ``clock`` (a higher one
+    is a switch to ``v_of(e)``, recorded and restarted exactly as above; ``LAB_LIVE_IN``
+    is read only by ``pc.read_solved``), hit lines carry ``epoch`` and a hit on a group the
+    referee has solved is not written (it is still counted by the kernel and the XOR)."""
+    field = "epoch" if rotate else "swaps"
+    solved = pc.read_solved(live_in) if rotate else 0
     matches: list[dict[str, Any]] = []
     done = launches = n_hits = 0
     kernel_s = 0.0
     last_report = time.monotonic()
     while done < total_k:
         if done:
-            news = pc.read_live(live_in, p)
+            if rotate:
+                solved = pc.read_solved(live_in)
+                e = derive.epoch_of(rotate["clock"](), rotate["rotate_s"])
+                news = (e, rotate["v_of"](e)) if e > swaps else None
+            else:
+                news = pc.read_live(live_in, p)
             if news is not None and news[0] > swaps:
                 swaps, v = news
-                switches.append(pc.switch_record(swaps, v, done * split))
+                switches.append(pc.switch_record(swaps, v, done * split, field))
                 k.set_multiplier(v, split)
                 k.pow_all(ys, batch, base, steps_user, split, done)
                 cp.cuda.Stream.null.synchronize()
@@ -436,7 +453,9 @@ def run_launches(
                         f"kernel reported a hit (b={b}) that is in no table row: the GPU "
                         "and the host table disagree")
                 for i, j in owners:
-                    m = pc.hit_record(swaps, b, i, j, h)
+                    if solved >> (i - 1) & 1:
+                        continue
+                    m = pc.hit_record(swaps, b, i, j, h, field)
                     matches.append(m)
                     n_hits += 1
                     if out:
@@ -457,7 +476,7 @@ def run_launches(
 def scan_gpu(
     c: dict[str, Any], r: derive.Run, live_in: str | None, live_out: str | None, metrics: Any,
     run_dir: Path, *, config: tuple[int, int] | None = None, variant: str = "full",
-    density_shift: int = 5,
+    density_shift: int = 5, clock: Callable[[], float] | None = None,
 ) -> dict[str, Any]:
     """The task on the GPU. Returns what ``powchain.scan_cpu`` returns (digest_xor, matches,
     switches, started_live) and writes ``gpu.json``. ``config`` = (block, per_sm) skips the
@@ -499,7 +518,15 @@ def scan_gpu(
     rate = float(tune_info.get("tries_per_s") or 0.0)
     n_steps = max(1, int(c["launch_s"] * rate / batch)) if rate > 0 else 1
 
-    swaps, v, started_live, switches = powchain.start_state(live_in, r)
+    rotate: dict[str, Any] | None = None
+    if c.get("v_mode") == "rotate":  # the epoch, once per launch, from this clock
+        clock = clock or powchain.wall_clock
+        swaps, v, switches = powchain.rotate_start(c, r, clock)
+        started_live = False
+        rotate = {"v_of": lambda e: derive.derive_v(c["key_seed"], e, p),
+                  "rotate_s": c["rotate_s"], "clock": clock}
+    else:
+        swaps, v, started_live, switches = powchain.start_state(live_in, r)
     k.set_multiplier(v, split)
     ys = cp.zeros((NLIMBS, batch), dtype=cp.uint32)
     k.pow_all(ys, batch, base, steps_user, split, 0)
@@ -510,7 +537,7 @@ def scan_gpu(
             k=k, cp=cp, pc=powchain, tab=tab, kt=kt, ys=ys, buf=buf, block=block, batch=batch,
             split=split, total_k=total_k, base=base, steps_user=steps_user, difficulty=d, p=p,
             n_steps=n_steps, launch_s=c["launch_s"], live_in=live_in, swaps=swaps, v=v,
-            switches=switches, out=out, metrics=metrics)
+            switches=switches, out=out, metrics=metrics, rotate=rotate)
     finally:
         if out:
             out.close()

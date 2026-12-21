@@ -1,7 +1,8 @@
 """Re-check a finished powchain live run from v_0 (spec 2.3: "anyone can re-check a finished run
 from (p, v_0, the keys)").
 
-    python check_chain.py runs/<run_id> [difficulty=D groups=N group_size=M prime_seed=S key_seed=K]
+    python check_chain.py runs/<run_id> [difficulty=D groups=N group_size=M prime_seed=S key_seed=K
+                                         v_mode=chain|rotate rotate_s=S]
 
 Reads ``live/state.json``, as the lab's fleet loop (``lab.fleet.live.LiveRun``) writes it: the
 referee's own state is under ``referee_state`` (``state`` in files from before that name), and
@@ -16,6 +17,14 @@ ran with other params than the chain's is an error. Checks:
   iff the run is ``done``;
 * every v in every task's switch log is the chain's v for that swap number (``foreign_v``
   otherwise): the half of ruling R-P5 the per-task verifier cannot do.
+
+**Rotate mode** (the state file's ``referee_state`` has ``"mode": "rotate"``; the run params say
+``v_mode=rotate``, absent = chain): there is no chain to follow. Every accepted solution
+``(epoch, b, group, key)`` is re-derived under its epoch's own v (``derive.derive_v``, never
+repeating), its digest must match the key and the stored one, every group is solved exactly once,
+``open``/``done``/``public`` must agree with the solutions, and every v in every task's switch log
+must be its epoch's (``foreign_v`` entries then carry ``epoch``). The output gains ``"mode":
+"rotate"`` (chain-mode output is unchanged and carries no ``mode``).
 
 Prints ``{"ok", "solutions", "errors", "foreign_v", "tasks_checked"}`` as JSON (``solutions`` =
 how many re-derived cleanly from v_0); exit 0 when ok, else 1. Standard library only.
@@ -32,8 +41,10 @@ import derive
 import referee as ref
 
 PARAM_KEYS = ref.PARAM_KEYS
+MODE_KEYS = ref.MODE_KEYS
 USAGE = ("usage: python check_chain.py runs/<run_id> "
-         "[difficulty=D groups=N group_size=M prime_seed=S key_seed=K]")
+         "[difficulty=D groups=N group_size=M prime_seed=S key_seed=K "
+         "v_mode=chain|rotate rotate_s=S]")
 
 
 def _int(v: object) -> int:
@@ -52,8 +63,15 @@ def _norm(params: dict[str, Any]) -> dict[str, str]:
     """Params compared by value: '08' and 8 are the same difficulty."""
     out = {}
     for k, v in params.items():
-        out[k] = str(v).strip() if k == "group_size" else str(int(str(v).strip(), 10))
+        out[k] = str(v).strip() if k in ("group_size", "v_mode") else str(int(str(v).strip(), 10))
     return out
+
+
+def _eff(params: dict[str, str]) -> dict[str, str]:
+    """What the run was configured as: the run params plus its mode (chain unless said so, and
+    then the default period when ``rotate_s`` is absent)."""
+    mode, rotate_s = ref.mode_params(params)
+    return {**{k: params[k] for k in PARAM_KEYS}, "v_mode": mode, "rotate_s": str(rotate_s)}
 
 
 def _tasks(run_dir: Path, errors: list[str]) -> list[tuple[str, dict[str, Any]]]:
@@ -81,7 +99,8 @@ def _params(
     per_task: dict[str, dict[str, str]] = {}
     for tid, res in tasks:
         try:
-            per_task[tid] = _norm({k: res[k] for k in PARAM_KEYS})
+            per_task[tid] = _norm({k: res[k] for k in (*PARAM_KEYS, *MODE_KEYS)
+                                   if k in res or k in PARAM_KEYS})
         except (KeyError, ValueError):
             errors.append(f"task {tid}: result.json does not name the run params")
     distinct = {tuple(sorted(p.items())) for p in per_task.values()}
@@ -89,7 +108,8 @@ def _params(
     from_state: dict[str, str] = {}
     if isinstance(recorded, dict):
         try:
-            from_state = _norm({k: recorded[k] for k in PARAM_KEYS if k in recorded})
+            from_state = _norm({k: recorded[k] for k in (*PARAM_KEYS, *MODE_KEYS)
+                                if k in recorded})
         except ValueError:
             errors.append("live/state.json: params holds a value that is not a run param")
     params = {**from_tasks, **from_state, **_norm(given)}
@@ -99,9 +119,14 @@ def _params(
                else "neither the state file nor a task result names them")
         errors.append(f"params unknown ({', '.join(missing)}): {why}; pass them as key=value")
         return None
-    for tid, p in per_task.items():
-        if p != params:
-            errors.append(f"task {tid} ran with other params than the chain's")
+    try:
+        want = _eff(params)
+        for tid, p in per_task.items():
+            if _eff(p) != want:
+                errors.append(f"task {tid} ran with other params than the chain's")
+    except ValueError as e:
+        errors.append(str(e))
+        return None
     return params
 
 
@@ -111,15 +136,23 @@ def check_run(run_dir: Path, params: dict[str, str] | None = None) -> dict[str, 
     foreign: list[dict[str, Any]] = []
     tasks = _tasks(run_dir, errors)
 
+    rotate_run = False
+
     def result(good: int = 0) -> dict[str, Any]:
-        return {"ok": not errors and not foreign, "solutions": good, "errors": errors,
-                "foreign_v": foreign, "tasks_checked": len(tasks)}
+        out = {"ok": not errors and not foreign, "solutions": good, "errors": errors,
+               "foreign_v": foreign, "tasks_checked": len(tasks)}
+        if rotate_run:
+            out = {"ok": out["ok"], "mode": "rotate", **{k: out[k] for k in list(out)[1:]}}
+        return out
 
     try:
         doc = json.loads((run_dir / "live" / "state.json").read_text())
         st = doc["referee_state"] if "referee_state" in doc else doc["state"]
-        vs_raw, sols = st["vs"], st["solutions"]
-        if not isinstance(vs_raw, list) or not vs_raw or not isinstance(sols, list):
+        rotate_run = isinstance(st, dict) and st.get("mode") == "rotate"
+        sols = st["solutions"]
+        vs_raw = [] if rotate_run else st["vs"]
+        if not isinstance(vs_raw, list) or (not vs_raw and not rotate_run) \
+                or not isinstance(sols, list):
             raise ValueError("vs/solutions are not lists")
     except (OSError, ValueError, KeyError, TypeError) as e:
         errors.append(f"live/state.json unreadable ({type(e).__name__}: {e})")
@@ -133,6 +166,12 @@ def check_run(run_dir: Path, params: dict[str, str] | None = None) -> dict[str, 
         errors.append(str(e))
         return result()
     p, n_groups, d = ctx.p, ctx.groups, ctx.difficulty
+    if rotate_run != (ctx.v_mode == "rotate"):
+        errors.append(f"the state file is a {'rotate' if rotate_run else 'chain'}-mode state but "
+                      f"the run params say v_mode={ctx.v_mode}")
+        return result()
+    if rotate_run:
+        return _check_rotate(ctx, st, doc, tasks, errors, foreign, result)
 
     # the chain, re-derived from v_0 with each solution's own b
     try:
@@ -211,6 +250,70 @@ def check_run(run_dir: Path, params: dict[str, str] | None = None) -> dict[str, 
     return result(good)
 
 
+def _check_rotate(
+    ctx: ref.Context, st: dict[str, Any], doc: dict[str, Any],
+    tasks: list[tuple[str, dict[str, Any]]], errors: list[str], foreign: list[dict[str, Any]],
+    result: Any,
+) -> dict[str, Any]:
+    """The rotate-mode checks (see the module docstring); each solution stands alone."""
+    p, n_groups, d = ctx.p, ctx.groups, ctx.difficulty
+    sols = st["solutions"]
+    solved: set[int] = set()
+    good = 0
+    for n, s in enumerate(sols, 1):
+        before = len(errors)
+        try:
+            i, j, b, e = _int(s["group"]), _int(s["key"]), _int(s["b"]), _int(s["epoch"])
+            if _int(s["n"]) != n:
+                errors.append(f"solution {n}: numbered {s['n']}")
+            if not 1 <= b < ref.MAX_B or not 0 <= e < ref.MAX_EPOCH:
+                errors.append(f"solution {n}: b or epoch out of range")
+                break
+            h = derive.digest(pow(derive.derive_v(ctx.key_seed, e, p), b, p))
+            if not 1 <= i <= n_groups:
+                errors.append(f"solution {n}: group out of range 1..{n_groups}")
+            elif i in solved:
+                errors.append(f"solution {n}: group {i} solved twice")
+            elif not 1 <= j <= ctx.sizes[i - 1]:
+                errors.append(f"solution {n}: key out of range for group {i}")
+            elif derive.low(h ^ derive.key(ctx.key_seed, i, j), d):
+                errors.append(f"solution {n}: SHA-1 of v_{e}^b does not match key ({i}, {j})")
+            if _hex40(s["digest"]) != h:
+                errors.append(f"solution {n}: digest is not SHA-1 of v_{e}^b")
+        except (KeyError, TypeError, ValueError) as ex:
+            errors.append(f"solution {n}: malformed ({type(ex).__name__})")
+            break
+        solved.add(i)
+        good += len(errors) == before
+    if st.get("open") != sorted(set(range(1, n_groups + 1)) - solved):
+        errors.append("the open groups are not the ones without a solution")
+    done = doc.get("done")
+    if not isinstance(done, bool) or done != (len(solved) == n_groups == len(sols)):
+        errors.append(f"done is {done!r} with {len(sols)} of {n_groups} groups solved")
+    mask = sum(1 << (i - 1) for i in solved if 1 <= i <= n_groups)
+    if doc.get("public") != {"mode": "rotate", "solved": len(sols), "solved_hex": f"{mask:x}"}:
+        errors.append("public does not say which groups the solutions solve")
+
+    # every v a task worked under is the epoch's own
+    for tid, res in tasks:
+        sw = res.get("switches")
+        if not isinstance(sw, list) or not sw:
+            errors.append(f"task {tid}: no switch log")
+            continue
+        for s in sw:
+            e = s.get("epoch") if isinstance(s, dict) else None
+            vh = s.get("v") if isinstance(s, dict) else None
+            try:
+                ok = 0 <= _int(e) < ref.MAX_EPOCH and derive.derive_v(
+                    ctx.key_seed, _int(e), p) == _hexint(vh)
+            except ValueError:
+                ok = False
+            if not ok:
+                foreign.append({"task": tid, "epoch": e if isinstance(e, int) else None,
+                                "v_head": vh[:16] if isinstance(vh, str) else None})
+    return result(good)
+
+
 def _hex40(v: object) -> int:
     if not isinstance(v, str) or len(v) != 40:
         raise ValueError("not a 40-digit digest")
@@ -224,8 +327,8 @@ def main(argv: list[str]) -> int:
     given: dict[str, str] = {}
     for tok in argv[1:]:
         k, sep, v = tok.partition("=")
-        if not sep or k not in PARAM_KEYS:
-            print(f"unknown argument {tok!r}; params are {', '.join(PARAM_KEYS)}",
+        if not sep or k not in (*PARAM_KEYS, *MODE_KEYS):
+            print(f"unknown argument {tok!r}; params are {', '.join((*PARAM_KEYS, *MODE_KEYS))}",
                   file=sys.stderr)
             return 1
         given[k] = v

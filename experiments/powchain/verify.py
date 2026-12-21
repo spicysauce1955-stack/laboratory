@@ -28,6 +28,13 @@ entrypoint's default); no such task is a failed check. A spec that is there but 
 raises: the lab treats that as its own fault (no strike, the run stops). **Without a spec** (a
 unit test, a copied directory re-checked by hand) only self-consistency is checked, as before.
 
+**Rotate mode** (``v_mode == "rotate"`` in the result, with ``rotate_s``; a result without
+``v_mode`` is chain mode and is checked exactly as above): the switch log's entries and the
+samples and matches carry ``epoch`` in place of ``swaps``, and every v must be the epoch's own,
+``derive_v(key_seed, epoch, p)`` (no cold-start rule: any epoch's v is a legitimate start). A
+claimed hit or sampled try is recomputed under the v of the epoch the switch log puts in force at
+its step and must name that epoch: a real match under another epoch's v fails.
+
 **Bounds before work.** Every number in ``result.json`` is untrusted, so all are bounded before
 anything is derived or allocated (``MAX_*`` below, far above the proof of concept's 1024 groups
 of <= 5120 keys and 4096 chains), and the caches of p, v_0 and the sizes keep at most
@@ -77,6 +84,7 @@ MAX_SEED = (1 << 63) - 1  # prime_seed, key_seed
 MAX_GROUP_SPEC_CHARS = 32
 MAX_MATCHES = 1 << 13  # a POC task reports about 16; each costs a pow here
 MAX_SWITCHES = 1 << 16
+MAX_EPOCH = 1 << 40  # as the referee
 MAX_RESULT_BYTES = 16 << 20  # a POC result is a few KB; refuse before parsing
 CACHE_MAX = 4  # runs whose p, v_0 and sizes are kept (deriving p takes 1-3 s)
 SPEC_FILE = "fleet_spec.json"
@@ -86,6 +94,7 @@ SPEC_LEVELS = 4
 DEFAULTS: dict[str, str] = {
     "work": str(1 << 34), "chains": "4096", "difficulty": "52", "groups": "1024",
     "group_size": "4096", "prime_seed": "0", "key_seed": "0",
+    "v_mode": "chain", "rotate_s": str(derive.DEFAULT_ROTATE_S),
 }
 _INT_KEYS = ("work", "chains", "difficulty", "groups", "prime_seed", "key_seed")
 RESULT_KEYS = frozenset({
@@ -93,6 +102,7 @@ RESULT_KEYS = frozenset({
     "tries", "digest_xor", "samples", "matches", "switches", "started_live",
 })
 SAMPLE_KEYS = frozenset({"index", "b", "swaps", "digest"})
+ROTATE_SAMPLE_KEYS = frozenset({"index", "b", "epoch", "digest"})
 _HEX40 = re.compile(r"[0-9a-f]{40}")
 _HEXV = re.compile(r"[0-9a-f]{1,512}")
 _STAGING = re.compile(r"(.+)-[0-9]+-[0-9a-f]{8}")
@@ -173,6 +183,14 @@ def _claims(res: dict[str, Any]) -> dict[str, Any] | None:
     if not 0 <= c["key_seed"] <= MAX_SEED or c["seed"] < 0 or (c["seed"] + 1) * work >= 1 << 63:
         return None
     c["group_size"], c["started_live"] = spec, live
+    mode = res.get("v_mode", "chain")  # chain-mode results carry no mode keys at all
+    if mode not in derive.V_MODES:
+        return None
+    c["v_mode"], c["rotate_s"] = mode, None
+    if mode == "rotate":
+        c["rotate_s"] = _int(res["rotate_s"])
+        if not 1 <= c["rotate_s"] <= derive.MAX_ROTATE_S:
+            return None
     return c
 
 
@@ -193,6 +211,10 @@ def _is_assigned(c: dict[str, Any], task: dict[str, Any]) -> bool:
     vals = _ran_with(task)
     try:
         if any(int(vals[k].strip(), 10) != c[k] for k in _INT_KEYS):
+            return False
+        if vals["v_mode"].strip() != c["v_mode"]:
+            return False
+        if c["v_mode"] == "rotate" and int(vals["rotate_s"].strip(), 10) != c["rotate_s"]:
             return False
     except ValueError:  # the entrypoint refuses such a value: no result can be that task's
         return False
@@ -230,18 +252,24 @@ def check_result(
                                                         "key_seed"))
         p, v0, sizes = _run_constants(c["prime_seed"], kseed, c["groups"], c["group_size"])
         steps, lo = work // chains, 1 + seed * work
+        rotate = c["v_mode"] == "rotate"
+        ekey = "epoch" if rotate else "swaps"
+        sample_keys = ROTATE_SAMPLE_KEYS if rotate else SAMPLE_KEYS
 
-        # the switch log: swaps rising, first steps from 0 and not falling, every v in [2, p-2]
+        # the switch log: swaps (epochs) rising, first steps from 0 and not falling, every v in
+        # [2, p-2]; rotate mode: every v is its epoch's own
         firsts: list[int] = []
         log: list[tuple[int, int]] = []  # (swaps, v)
         for s in switches:
             if not isinstance(s, dict):
                 return False
-            e, first, vh = _int(s["swaps"]), _int(s["first_step"]), s["v"]
+            e, first, vh = _int(s[ekey]), _int(s["first_step"]), s["v"]
             if not isinstance(vh, str) or not _HEXV.fullmatch(vh):
                 return False
             v = int(vh, 16)
             if e < 0 or not 2 <= v <= p - 2 or not 0 <= first < steps:
+                return False
+            if rotate and (e >= MAX_EPOCH or v != derive.derive_v(kseed, e, p)):
                 return False
             if log and (e <= log[-1][0] or first < firsts[-1]):
                 return False
@@ -249,7 +277,7 @@ def check_result(
             log.append((e, v))
         if firsts[0] != 0:
             return False
-        if not c["started_live"] and log[0] != (0, v0):  # R-P5: a cold start begins at v_0
+        if not rotate and not c["started_live"] and log[0] != (0, v0):  # R-P5: cold = v_0
             return False
 
         def in_force(t: int) -> tuple[int, int]:
@@ -265,7 +293,7 @@ def check_result(
         # the 64 samples, at the indices the commitment draws
         acc = 0
         for s, x in zip(samples, sample_indices(seed, xor_hex, work), strict=True):
-            if not isinstance(s, dict) or not SAMPLE_KEYS <= s.keys() or _int(s["index"]) != x:
+            if not isinstance(s, dict) or not sample_keys <= s.keys() or _int(s["index"]) != x:
                 return False
             cc, t = divmod(x, steps)
             b = _int(s["b"])
@@ -273,7 +301,7 @@ def check_result(
                 return False
             e, v = in_force(t)
             h = _hex40(s["digest"])
-            if _int(s["swaps"]) != e or h_of(e, v, b) != h:
+            if _int(s[ekey]) != e or h_of(e, v, b) != h:
                 return False
             acc ^= h
         if work <= SAMPLE_K and acc != xor:  # every try is sampled: the commitment is checkable
@@ -292,7 +320,7 @@ def check_result(
             claimed.add((b, i, j))
             e, v = in_force((b - lo) % steps)
             h = _hex40(m["digest"])
-            if _int(m["swaps"]) != e or h_of(e, v, b) != h:
+            if _int(m[ekey]) != e or h_of(e, v, b) != h:
                 return False
             if derive.low(h ^ derive.key(kseed, i, j), d):
                 return False

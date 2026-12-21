@@ -250,3 +250,250 @@ def test_loads_beside_another_workloads_derive(monkeypatch):
         spec.loader.exec_module(mod)
         assert mod.derive is not fake and mod.derive.MAX_DIFFICULTY == 64
     assert sys.modules["derive"] is fake
+
+
+# ---- rotate mode -------------------------------------------------------------------------------
+
+import pytest  # noqa: E402
+
+PR = {**P, "v_mode": "rotate", "rotate_s": "30"}
+E0 = 100  # every epoch has its own v: derive_v(key_seed, e, p)
+
+
+def v_of(e):
+    return derive.derive_v(0, e, R.p)
+
+
+RCOUNTS = ("accepted", "already_solved", "invalid", "duplicate", "ignored")
+
+
+def rhit(e, b, i, j, h, **kw):
+    return {"type": "hit", "epoch": e, "b": b, "group": i, "key": j, "digest": f"{h:040x}",
+            "found_at": 1766318400.0, **kw}
+
+
+def claims_under(e, want=1, start=1, groups=None):
+    """Matches under the v of epoch e, as (e, b, i, j, h)."""
+    return [(e, *m) for m in matches_under(v_of(e), want, start, groups)]
+
+
+def test_rotate_initial_call():
+    r = referee(None, [], PR)
+    assert set(r) == {"state", "public", "verdicts", "done", "reason", "summary"}
+    assert r["public"] == {"mode": "rotate", "solved": 0, "solved_hex": "0"}
+    s = r["state"]
+    assert s["mode"] == "rotate" and s["open"] == [1, 2, 3, 4] and s["solutions"] == []
+    assert s["counts"] == dict.fromkeys(RCOUNTS, 0)
+    assert r["done"] is False and r["verdicts"] == []
+    assert r["summary"] == {"solved": 0, "groups": 4, "already_solved": 0, "invalid": 0,
+                            "duplicate": 0}
+    assert json.loads(json.dumps(r)) == r
+
+
+def test_rotate_verdicts():
+    r0 = referee(None, [], PR)
+    c = claims_under(E0, want=6, groups=None)
+    first = c[0]
+    other_group = next(x for x in c if x[2] != first[2])
+    same_group = next((x for x in c[1:] if x[2] == first[2]), None) or \
+        claims_under(E0, want=1, start=first[1] + 1, groups={first[2]})[0]
+    batch = [msg(rhit(*first[:4], first[4]), seq=1), msg(rhit(*other_group[:4], other_group[4]), 2),
+             msg(rhit(*same_group[:4], same_group[4]), 3), msg(rhit(*first[:4], first[4]), 4),
+             msg({"type": "progress"}, 5)]
+    r1 = referee(r0["state"], batch, PR)
+    assert verdicts(r1) == ["accepted", "accepted", "already_solved", "duplicate", "ignored"]
+    # two accepted in one call: no stale, no swap: both groups close
+    s = r1["state"]
+    assert s["open"] == sorted({1, 2, 3, 4} - {first[2], other_group[2]})
+    assert [x["group"] for x in s["solutions"]] == [first[2], other_group[2]]
+    assert s["solutions"][0] == {
+        "n": 1, "group": first[2], "key": first[3], "epoch": E0, "b": first[1],
+        "digest": f"{first[4]:040x}", "task_id": "t0", "attempt": 1, "machine": "m0",
+        "received_at": "2026-12-21T12:00:00+00:00"}
+    mask = (1 << (first[2] - 1)) | (1 << (other_group[2] - 1))
+    assert r1["public"] == {"mode": "rotate", "solved": 2, "solved_hex": f"{mask:x}"}
+    assert r1["summary"]["solved"] == 2 and r1["summary"]["already_solved"] == 1
+    assert r1["summary"]["duplicate"] == 1 and "stale" not in r1["summary"]
+    assert r1["state"]["counts"] == {"accepted": 2, "already_solved": 1, "invalid": 0,
+                                     "duplicate": 1, "ignored": 1}
+    # later call: the accepted solution again is a duplicate; another claim on that group is
+    # already_solved; the already_solved claim repeated is still already_solved
+    r2 = referee(s, [msg(rhit(*first[:4], first[4]), 6), msg(rhit(*same_group[:4],
+                                                                   same_group[4]), 7)], PR)
+    assert verdicts(r2) == ["duplicate", "already_solved"] and r2["public"] == r1["public"]
+    assert r2["done"] is False and r2["state"]["open"] == s["open"]
+
+
+def test_rotate_claim_under_another_epoch_is_invalid():
+    r0 = referee(None, [], PR)
+    e, b, i, j, h = claims_under(E0)[0]
+    # real under epoch 100: claimed under 101, 99, 0 and 100 + 4, each has its own v
+    bad = [rhit(E0 + 1, b, i, j, h), rhit(E0 - 1, b, i, j, h), rhit(0, b, i, j, h),
+           rhit(E0 + 4, b, i, j, h)]
+    r1 = referee(r0["state"], [msg(p, seq=k) for k, p in enumerate(bad)], PR)
+    assert verdicts(r1) == ["invalid"] * 4 and r1["state"]["solutions"] == []
+    # and the converse: a digest from epoch e+1 (which matches the key) claimed as e
+    e1, b1, i1, j1, h1 = claims_under(E0 + 1)[0]
+    r2 = referee(r0["state"], [msg(rhit(E0, b1, i1, j1, h1), 1), msg(rhit(E0 + 1, b1, i1, j1, h1), 2)],
+                 PR)
+    assert verdicts(r2) == ["invalid", "accepted"]
+    assert len({v_of(e) for e in range(E0 - 5, E0 + 50)}) == 55
+
+
+def test_rotate_invalid_claims():
+    r0 = referee(None, [], PR)
+    e, b, i, j, h = claims_under(E0)[0]
+    other = next(k for k in range(1, 7) if derive.low(derive.key(0, i, k) ^ h, 8))
+    forged = f"{h ^ (1 << 100):040x}"
+    bad = [rhit(E0, b, i, j, h, digest=forged), rhit(E0, b, i, 7, h), rhit(E0, b, i, 0, h),
+           rhit(E0, b, 5, j, h), rhit(E0, b, 0, j, h), rhit(E0, 0, i, j, h),
+           rhit(E0, 1 << 63, i, j, h), rhit(E0, b + 1, i, j, h), rhit(E0, b, i, other, h),
+           rhit(-1, b, i, j, h), rhit(1 << 80, b, i, j, h), rhit(str(E0), b, i, j, h),
+           rhit(True, b, i, j, h), rhit(E0, b, i, j, h, digest=None),
+           rhit(E0, b, i, j, h, digest=f"{h:040x}".upper()),
+           {k: v for k, v in rhit(E0, b, i, j, h).items() if k != "epoch"},
+           {k: v for k, v in rhit(E0, b, i, j, h).items() if k != "key"},
+           {**rhit(E0, b, i, j, h), "swaps": 0, "epoch": None},
+           {"type": "hit", "swaps": 0, "b": b, "group": i, "key": j, "digest": f"{h:040x}"}]
+    r1 = referee(r0["state"], [msg(p, seq=k) for k, p in enumerate(bad)], PR)
+    assert verdicts(r1) == ["invalid"] * len(bad)
+    assert all(isinstance(v["why"], str) and v["why"] for v in r1["verdicts"])
+    assert r1["state"]["solutions"] == [] and r1["public"] == r0["public"]
+    assert r1["state"]["counts"]["invalid"] == len(bad) == r1["summary"]["invalid"]
+    ignored = [{"type": "progress"}, ["hit"], "hit", None, {"epoch": 0, "b": b}]
+    r2 = referee(r0["state"], [msg(p, seq=k) for k, p in enumerate(ignored)], PR)
+    assert verdicts(r2) == ["ignored"] * len(ignored)
+
+
+def test_rotate_order_inside_a_call_is_irrelevant():
+    import random
+
+    r0 = referee(None, [], PR)
+    cs = claims_under(E0, want=3) + claims_under(E0 + 1, want=3, start=1) + claims_under(
+        E0 + 2, want=2)
+    batch = [msg(rhit(*c[:4], c[4]), seq=1) for c in cs]
+    batch += [batch[0], batch[3]]  # identical repeats (same sender): duplicates
+    ref = referee(r0["state"], batch, PR)
+    by_claim = {}
+    for m, v in zip(batch, ref["verdicts"], strict=True):
+        by_claim.setdefault(json.dumps(m["payload"], sort_keys=True), []).append(v["verdict"])
+    rnd = random.Random(5)
+    for _ in range(6):
+        shuffled = batch[:]
+        rnd.shuffle(shuffled)
+        got = referee(r0["state"], shuffled, PR)
+        assert got["state"] == ref["state"] and got["public"] == ref["public"]
+        again = {}
+        for m, v in zip(shuffled, got["verdicts"], strict=True):
+            again.setdefault(json.dumps(m["payload"], sort_keys=True), []).append(v["verdict"])
+        assert {k: sorted(v) for k, v in again.items()} == {k: sorted(v) for k, v in by_claim.items()}
+    # the winner on a group is the lowest (e, b, i, j), not the first to arrive
+    g = {c[2] for c in cs}
+    for grp in g:
+        mine = sorted((c[:4] for c in cs if c[2] == grp))
+        won = [s for s in ref["state"]["solutions"] if s["group"] == grp]
+        assert len(won) == 1 and (won[0]["epoch"], won[0]["b"], won[0]["group"],
+                                  won[0]["key"]) == mine[0]
+
+
+def test_rotate_done_after_last_group():
+    r = referee(None, [], PR)
+    n = 0
+    while r["state"]["open"]:
+        assert r["done"] is False and r["reason"] == ""
+        e = E0 + n
+        c = claims_under(e, groups=set(r["state"]["open"]), start=1 + 100 * n)[0]
+        r = referee(r["state"], [msg(rhit(*c[:4], c[4]), seq=n)], PR)
+        assert verdicts(r) == ["accepted"]
+        n += 1
+    assert n == 4 and r["done"] is True and r["reason"] == "all 4 groups solved"
+    assert r["public"] == {"mode": "rotate", "solved": 4, "solved_hex": "f"}
+    assert [s["n"] for s in r["state"]["solutions"]] == [1, 2, 3, 4]
+    c = claims_under(E0, start=5000)[0]
+    r2 = referee(r["state"], [msg(rhit(*c[:4], c[4]))], PR)
+    assert verdicts(r2) == ["already_solved"] and r2["done"] is True
+    assert r2["public"] == r["public"]
+
+
+def test_rotate_referee_is_pure():
+    r0 = referee(None, [], PR)
+    cs = claims_under(E0, want=3)
+    batch = [msg(rhit(*c[:4], c[4]), seq=k) for k, c in enumerate(cs)] + [msg({"type": "x"}, 9)]
+    state = r0["state"]
+    snap_state, snap_batch, snap_params = (copy.deepcopy(x) for x in (state, batch, PR))
+    a = referee(state, batch, PR)
+    assert referee(state, batch, PR) == a
+    assert state == snap_state and batch == snap_batch and PR == snap_params
+    assert referee(json.loads(json.dumps(state)), batch, PR) == a
+    assert json.loads(json.dumps(a)) == a
+    st = a["state"]
+    assert referee(st, batch, PR) == referee(json.loads(json.dumps(st)), batch, PR)
+    snap = copy.deepcopy(st)
+    referee(st, batch, PR)
+    assert st == snap
+    a["state"]["open"].append(99)
+    a["state"]["solutions"][0]["b"] = 0
+    a["state"]["counts"]["invalid"] = -1
+    assert state == snap_state
+    # the chain mode's cache entries do not leak into rotate ones and back
+    assert referee(None, [], P)["public"] == {"swaps": 0, "v": hx(R.v0)}
+    assert referee(None, [], PR) == r0
+
+
+def test_chain_mode_reply_is_unchanged_by_the_mode_params():
+    ms = matches_under(R.v0, want=3)
+    batch = [msg(hit(0, *m), seq=k, task_id=f"t{k}") for k, m in enumerate(ms)]
+    base = referee(referee(None, [], P)["state"], batch, P)
+    for extra in ({"v_mode": "chain"}, {"v_mode": "chain", "rotate_s": "7", "v_count": "3"},
+                  {"rotate_s": "7"}):
+        p = {**P, **extra}
+        assert referee(None, [], p) == referee(None, [], P)
+        assert referee(referee(None, [], p)["state"], batch, p) == base
+    assert set(base["public"]) == {"swaps", "v"} and "mode" not in base["state"]
+
+
+@pytest.mark.parametrize("bad", [
+    {"v_mode": "spin"}, {"v_mode": ""}, {"v_mode": "rotate", "rotate_s": "0"},
+    {"v_mode": "rotate", "rotate_s": "x"}, {"v_mode": "rotate", "rotate_s": "-1"},
+    {"v_mode": "rotate", "rotate_s": str(1 << 31 + 1)},
+])
+def test_referee_refuses_bad_mode_params(bad):
+    with pytest.raises(ValueError, match="v_mode|rotate_s|v_count"):
+        referee(None, [], {**P, **bad})
+
+
+def test_rotate_state_and_params_must_agree():
+    rs = referee(None, [], PR)["state"]
+    cs = referee(None, [], P)["state"]
+    with pytest.raises(ValueError, match="state"):
+        referee(rs, [], P)
+    with pytest.raises(ValueError, match="state"):
+        referee(cs, [], PR)
+    with pytest.raises(ValueError, match="state"):
+        referee({k: v for k, v in rs.items() if k != "open"}, [], PR)
+    # rotate defaults apply when the keys are absent (the lab passes only common overrides)
+    d = referee(None, [], {**P, "v_mode": "rotate"})
+    assert d["public"]["mode"] == "rotate"
+
+
+def test_chain_mode_ignores_rotate_s_entirely():
+    for junk in ("-1", "x", "0", "1.5", str(1 << 40)):
+        assert referee(None, [], {**P, "rotate_s": junk}) == referee(None, [], P)
+    with pytest.raises(ValueError, match="v_mode"):
+        referee(None, [], {**P, "v_mode": "spin", "rotate_s": "30"})
+
+
+def test_rotate_winner_of_identical_claims_does_not_depend_on_arrival():
+    r0 = referee(None, [], PR)
+    e, b, i, j, h = claims_under(E0)[0]
+    payload = rhit(e, b, i, j, h)
+    a = msg(payload, seq=1, task_id="t7", machine="m7")
+    c = msg(payload, seq=1, task_id="t2", machine="m2")
+    d = msg(payload, seq=1, task_id="t5", machine="m5", attempt=2)
+    outs = []
+    for order in ([a, c, d], [d, c, a], [c, a, d]):
+        r = referee(r0["state"], order, PR)
+        outs.append((r["state"]["solutions"][0]["task_id"], r["state"], r["public"]))
+        got = {m["task_id"]: v["verdict"] for m, v in zip(order, r["verdicts"], strict=True)}
+        assert got == {"t2": "accepted", "t5": "duplicate", "t7": "duplicate"}
+    assert outs[0] == outs[1] == outs[2] and outs[0][0] == "t2"

@@ -14,7 +14,7 @@ the task runs on v_0, as an ordinary task.
         work=256 chains=4 difficulty=8 groups=4 group_size=8 backend=cpu
 
 Keys: `work`, `chains` (work % chains == 0), `difficulty` (1..64), `groups`, `group_size` (`M` or
-`lo-hi`), `prime_seed`, `key_seed`, `backend=auto|cpu|gpu`, `launch_s`. Anything else, or a bad
+`lo-hi`), `prime_seed`, `key_seed`, `backend=auto|cpu|gpu`, `launch_s`, `v_mode=chain|rotate`, `rotate_s`. Anything else, or a bad
 value, exits 1 before any work. `backend=gpu` needs CuPy and a CUDA device (`gpu_powchain.py` + `powchain.cu`, compiled by NVRTC
 at start-up); `auto` falls back to the pure-Python CPU path, which is the ground truth. Outputs: `result.json`
 (`digest_xor`, 64 samples, matches, switch log), `metrics.jsonl`, `effective_config.json`.
@@ -55,6 +55,36 @@ Referee cost at the POC parameters (2048-bit p, 1024 groups of 3072-5120 keys, b
 64 valid hits could be built by brute force; this laptop, 2026-12-21): the first call (deriving p)
 1.46 s; a call with 64 hits 25 ms (0.44 ms per `pow`); the same with 1023 groups solved 29 ms, its
 state then 1.8 MB of JSON. The budget is 10 s per call; the POC delivers about 7 hits/s.
+
+## Rotate mode (`v_mode=rotate`)
+
+The default (`v_mode=chain`) is the chain above: each accepted match changes v for everyone, and
+the new v reaches the machines a round trip later (work done in that window is `stale`). Rotate
+mode removes that: every epoch has its own v, derived from the epoch number alone, and each
+machine switches on its own clock. Epoch `e = floor(unix_time / rotate_s)` and
+`v_e = 2 + SHAKE-256("powchain-v:<key_seed>:<e>", 256 bytes) mod (p - 3)`, so a v never repeats
+(user decision 2026-12-21). Nothing a match does changes what anyone searches, and nothing waits
+on the round trip.
+
+- Param: `rotate_s` (seconds, default 30). `v_mode` defaults to `chain`; chain-mode outputs are
+  unchanged byte for byte.
+- Tasks read the epoch where they re-read `LAB_LIVE_IN` (CPU every 1024 steps, GPU once per launch);
+  a higher epoch is a switch (record `{"epoch", "v", "first_step", "at"}`, every chain restarts at
+  its current exponent via the existing `pc_pow` path, no kernel change). Hits carry `epoch`
+  instead of `swaps`. The task reads `public.solved_hex` from `LAB_LIVE_IN` only to skip writing
+  hits on groups already solved; every key is still checked.
+- Referee: recomputes each claim under `v_e` and answers `accepted` / `already_solved` /
+  `duplicate` / `invalid` (including a real match claimed under the wrong epoch) / `ignored`;
+  there is no `stale`. Claims of one call are taken in `(e, b, i, j)` order.
+  `public = {"mode": "rotate", "solved": n, "solved_hex": ...}`.
+- `verify.py` re-derives samples and hits under the epoch the switch log puts in force; the
+  result carries `v_mode`/`rotate_s` (the run spec's overrides must agree). `check_chain.py`
+  re-derives every solution under its epoch's v and checks every v in each task's switch log (its
+  output then has `"mode": "rotate"`). `scripts/powchain_report.py` prints per-solution intervals,
+  verdict counts, messages per solution and the search-alone expected time instead of the swap and
+  round-trip tables.
+
+Add `--grid v_mode=rotate` (and optionally `--grid rotate_s=<s>`) to the sweep line below.
 
 ## The rule, in one place
 

@@ -407,3 +407,209 @@ def test_check_chain_usage(capsys):
     assert check_chain.main([]) == 1
     err = capsys.readouterr().err
     assert "python check_chain.py runs/<run_id>" in err and "key_seed=K" in err
+
+
+# ---- rotate mode -------------------------------------------------------------------------------
+
+ROT = [*TINY4, "v_mode=rotate", "rotate_s=10"]
+
+
+def rotate_clock(start=1000.0, tick=4.0):
+    n = iter(range(10**6))
+    return lambda: start + tick * next(n)
+
+
+def run_rotate_task(tmp_path, monkeypatch, out, argv=ROT, seed=0, tick=4.0):
+    monkeypatch.setattr(powchain, "wall_clock", rotate_clock(tick=tick))
+    monkeypatch.setattr(powchain, "CPU_CHECK_STEPS", 8)
+    return run_task(tmp_path, monkeypatch, out, argv, seed=seed)
+
+
+def test_verify_accepts_a_rotate_run_and_rejects_forgery(tmp_path, monkeypatch):
+    d = run_rotate_task(tmp_path, monkeypatch, tmp_path / "rot")
+    res = load(d)
+    assert len(res["switches"]) >= 3 and res["matches"] and res["v_mode"] == "rotate"
+    assert verify.check(d) is True
+    m0 = res["matches"][0]
+    other_epoch = next(s["epoch"] for s in res["switches"] if s["epoch"] != m0["epoch"])
+    cases = {
+        "match epoch to another switch's": lambda r: r["matches"][0].update(epoch=other_epoch),
+        "match epoch + 1": lambda r: r["matches"][0].update(epoch=m0["epoch"] + 1),
+        "match epoch to 0": lambda r: r["matches"][0].update(epoch=0),
+        "match swaps instead": lambda r: r["matches"][0].update(
+            swaps=r["matches"][0].pop("epoch")),
+        "match digest": lambda r: r["matches"][0].update(digest=flip(m0["digest"])),
+        "match b": lambda r: r["matches"][0].update(b=m0["b"] + 1),
+        "forged extra claim": lambda r: r["matches"].append(
+            {**m0, "b": m0["b"] + 1, "digest": flip(m0["digest"])}),
+        "match repeated": lambda r: r["matches"].append(dict(m0)),
+        "sample epoch": lambda r: r["samples"][3].update(epoch=r["samples"][3]["epoch"] + 1),
+        "sample digest": lambda r: r["samples"][5].update(digest=flip(r["samples"][5]["digest"])),
+        "switch v": lambda r: r["switches"][1].update(v=flip(r["switches"][1]["v"])),
+        "switch epoch": lambda r: r["switches"][1].update(epoch=r["switches"][1]["epoch"] + 1),
+        "switch epochs not rising": lambda r: r["switches"][1].update(
+            epoch=r["switches"][0]["epoch"]),
+        "first switch is chain v_0": lambda r: r["switches"][0].update(
+            v=f"{R4.v0:x}", epoch=0),
+        "switch moved": lambda r: r["switches"][1].update(
+            first_step=r["switches"][1]["first_step"] + 1),
+        "mode flipped to chain": lambda r: r.update(v_mode="chain"),
+        "mode dropped": lambda r: r.pop("v_mode"),
+        "rotate_s missing": lambda r: r.pop("rotate_s"),
+        "rotate_s zero": lambda r: r.update(rotate_s=0),
+        "rotate_s text": lambda r: r.update(rotate_s="10"),
+        "unknown mode": lambda r: r.update(v_mode="spin"),
+    }
+    for k, (name, fn) in enumerate(cases.items()):
+        assert tampered(d, tmp_path / f"r{k}", fn) is False, name
+    # one that moves rotate_s does not change what a result is checked under (the epoch names v)
+    assert tampered(d, tmp_path / "rs", lambda r: r.update(rotate_s=11)) is True
+
+
+def test_verify_rotate_task_is_held_to_its_assignment(tmp_path, monkeypatch):
+    rot = run_rotate_task(tmp_path, monkeypatch, tmp_path / "rot")
+    chain = run_task(tmp_path, monkeypatch, tmp_path / "chain")
+    tasks = lambda over: [{"task_id": "t", "overrides": over, "seed": 0}]  # noqa: E731
+    res_r, res_c = load(rot), load(chain)
+    assert verify.check_result(res_r, tasks(ROT), "t") is True
+    assert verify.check_result(res_c, tasks(TINY4), "t") is True
+    assert verify.check_result(res_r, tasks(TINY4), "t") is False  # the task ran in chain mode
+    assert verify.check_result(res_c, tasks(ROT), "t") is False  # a chain result for a rotate task
+    assert verify.check_result(res_r, tasks([*ROT, "rotate_s=11"]), "t") is False
+    assert verify.check_result(res_r, tasks([*TINY4, "v_mode=rotate"]), "t") is False  # 30 != 10
+    assert verify.check_result(res_c, tasks([*TINY4, "v_mode=chain", "rotate_s=7"]), "t") is True
+
+
+# ---- check_chain, rotate mode --------------------------------------------------------------------
+
+PROT = {**P8, "v_mode": "rotate", "rotate_s": "10"}
+ROT8 = [*TINY8, "v_mode=rotate", "rotate_s=10"]
+
+
+def v_at(e):
+    return derive.derive_v(0, e, R8.p)
+
+
+def first_match_at(e, groups, start=1):
+    b, y = start, pow(v_at(e), start, R8.p)
+    while True:
+        h = derive.digest(y)
+        for i, j in sorted(R8.index.get(derive.low(h, 8), [])):
+            if i in groups:
+                return b, i, j, h
+        b, y = b + 1, y * v_at(e) % R8.p
+
+
+def simulate_rotate_run(tmp_path, monkeypatch):
+    """A finished rotate run as the lab leaves it: the rotate referee driven to done with one
+    solution per epoch (plus a repeat and a second claim on a solved group in later batches),
+    live/state.json, and two verified rotate tasks."""
+    run = tmp_path / "runs" / "20261221-120000-rot123"
+    r = referee(None, [], PROT)
+    n, prev = 0, None
+    while not r["done"]:
+        e = 100 + n
+        b, i, j, h = first_match_at(e, set(r["state"]["open"]), start=1 + 1000 * n)
+        batch = [msg({"type": "hit", "epoch": e, "b": b, "group": i, "key": j,
+                      "digest": f"{h:040x}"}, 2 * n)]
+        if prev is not None:
+            batch.append(msg(prev, 2 * n + 1))  # an earlier claim again: duplicate
+        r = referee(r["state"], batch, PROT)
+        assert r["verdicts"][0]["verdict"] == "accepted"
+        prev, n = batch[0]["payload"], n + 1
+    (run / "live").mkdir(parents=True)
+    (run / "live" / "state.json").write_text(json.dumps({
+        "format": 1, "version": n, "public": r["public"], "referee_state": r["state"],
+        "done": r["done"], "reason": r["reason"], "summary": r["summary"],
+        "params": {**PROT, "work": "256", "chains": "4", "backend": "cpu"},
+        "published_at": {}, "calls": n + 1, "messages": 2 * n - 1, "dropped": [], "tail": []}))
+    run_rotate_task(tmp_path, monkeypatch, run / "tasks" / "t0", ROT8, seed=0)
+    run_rotate_task(tmp_path, monkeypatch, run / "tasks" / "t1", ROT8, seed=1, tick=7.0)
+    return run
+
+
+def test_check_chain_rotate_on_a_simulated_run(tmp_path, monkeypatch):
+    run = simulate_rotate_run(tmp_path, monkeypatch)
+    out = check_chain.check_run(run)
+    assert out == {"ok": True, "mode": "rotate", "solutions": 4, "errors": [], "foreign_v": [],
+                   "tasks_checked": 2}
+    cp = subprocess.run([sys.executable, str(HERE / "check_chain.py"), str(run)],
+                        capture_output=True, text=True, cwd=tmp_path, timeout=120)
+    assert cp.returncode == 0, cp.stderr
+    assert json.loads(cp.stdout)["mode"] == "rotate"
+
+    state = run / "live" / "state.json"
+    good = state.read_text()
+
+    def broken(fn):
+        state.write_text(good)
+        edit_json(state, fn)
+        res = check_chain.check_run(run)
+        state.write_text(good)
+        return res
+
+    sols = lambda d: d["referee_state"]["solutions"]  # noqa: E731
+    # a solution under the wrong v: its epoch moved by one (digest is then not v_e's)
+    out = broken(lambda d: sols(d)[1].update(epoch=sols(d)[1]["epoch"] + 1))
+    assert out["ok"] is False and out["solutions"] == 3 and out["mode"] == "rotate"
+    assert any("solution 2" in e for e in out["errors"])
+    out = broken(lambda d: sols(d)[0].update(epoch=0))
+    assert out["ok"] is False and out["solutions"] == 3
+    out = broken(lambda d: sols(d)[2].update(b=sols(d)[2]["b"] + 1))
+    assert out["ok"] is False
+    out = broken(lambda d: sols(d)[2].update(group=sols(d)[0]["group"]))
+    assert out["ok"] is False and any("solved twice" in e for e in out["errors"])
+    out = broken(lambda d: sols(d)[0].update(key=sols(d)[0]["key"] + 1000))
+    assert out["ok"] is False
+    out = broken(lambda d: d.update(done=False))
+    assert out["ok"] is False
+    out = broken(lambda d: [sols(d).pop(), d["referee_state"]["open"].clear()])
+    assert out["ok"] is False  # done with 3 of 4 and nothing open
+    out = broken(lambda d: d["referee_state"].update(open=[1, 2, 3, 4]))
+    assert out["ok"] is False
+    out = broken(lambda d: d["public"].update(solved_hex="1"))
+    assert out["ok"] is False
+    out = broken(lambda d: d["referee_state"].pop("mode"))  # a chain-shaped state under rotate
+    assert out["ok"] is False
+    # a task that worked under a v the run never had
+    t1 = run / "tasks" / "t1" / "result.json"
+    keep = t1.read_text()
+    edit_json(t1, lambda r: r["switches"][1].update(v=flip(r["switches"][1]["v"])))
+    out = check_chain.check_run(run)
+    assert out["ok"] is False and [f["task"] for f in out["foreign_v"]] == ["t1"]
+    assert out["foreign_v"][0]["epoch"] == load(run / "tasks" / "t1")["switches"][1]["epoch"]
+    t1.write_text(keep)
+    # a task that ran in chain mode in a rotate run
+    edit_json(t1, lambda r: r.pop("v_mode"))
+    assert check_chain.check_run(run)["ok"] is False
+    t1.write_text(keep)
+    assert check_chain.check_run(run)["ok"] is True
+
+
+def test_check_chain_rotate_params_from_argv(tmp_path, monkeypatch):
+    run = simulate_rotate_run(tmp_path, monkeypatch)
+    shutil.rmtree(run / "tasks")
+    edit_json(run / "live" / "state.json", lambda d: d.pop("params"))
+    out = check_chain.check_run(run, P8)  # nothing says it is a rotate run: read as chain
+    assert out["ok"] is False
+    out = check_chain.check_run(run, {**P8, "v_mode": "rotate", "rotate_s": "10"})
+    assert out["ok"] is True and out["mode"] == "rotate"
+    assert check_chain.main([str(run), *(f"{k}={v}" for k, v in PROT.items())]) == 0
+    assert check_chain.main([str(run), "v_count=4"]) == 1
+
+
+def test_verify_accepts_a_rotate_result_with_solved_groups_left_out(tmp_path, monkeypatch):
+    """The lab relies on this: a task that skips hits on solved groups (matches is then not
+    complete) still verifies, including when a sampled try is a match on a solved group."""
+    live = {"mode": "rotate", "solved": 3, "solved_hex": "7"}  # groups 1-3 solved
+    monkeypatch.setattr(powchain, "wall_clock", rotate_clock())
+    monkeypatch.setattr(powchain, "CPU_CHECK_STEPS", 8)
+    d = run_task(tmp_path, monkeypatch, tmp_path / "masked", ROT, live=live)
+    res = load(d)
+    assert {m["group"] for m in res["matches"]} <= {4}
+    solved_hit = [s for s in res["samples"] if any(
+        i in (1, 2, 3) for i, _ in R4.index.get(
+            derive.low(int(s["digest"], 16), 4), []))]
+    assert solved_hit, "a sampled try must be a match on a solved group"
+    assert verify.check_result(res) is True
+    assert verify.check(d) is True

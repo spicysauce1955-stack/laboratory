@@ -236,6 +236,97 @@ def test_switch_bookkeeping(monkeypatch):
     assert ran["done"] == 10 and ran["launches"] == 3
 
 
+# ---- rotate mode: the same loop, the epoch from an injected clock ------------------------------
+
+def drive_rotate(k, cp, buf, r, kt, clock, live_in="x", total_k=10, n_steps=1, split=4,
+                 launch_s=1e9, rotate_s=10, out=None):
+    def v_of(e):
+        return derive.derive_v(0, e, r.p)
+
+    e0 = int(clock.peek() // rotate_s)
+    switches = [powchain.switch_record(e0, v_of(e0), 0, "epoch")]
+    metrics = SimpleNamespace(step=0, log=lambda *a: None)
+    pc = SimpleNamespace(read_live=lambda *a: pytest.fail("chain-mode read in rotate mode"),
+                         read_solved=powchain.read_solved, switch_record=powchain.switch_record,
+                         hit_record=powchain.hit_record, REPORT_EVERY_S=1e9)
+    ran = g.run_launches(
+        k=k, cp=cp, pc=pc, tab=None, kt=kt, ys=None, buf=buf, block=64, batch=8, split=split,
+        total_k=total_k, base=1, steps_user=total_k * split, difficulty=8, p=r.p,
+        n_steps=n_steps, launch_s=launch_s, live_in=live_in, swaps=e0, v=v_of(e0),
+        switches=switches, out=out, metrics=metrics,
+        rotate={"v_of": v_of, "rotate_s": rotate_s, "clock": clock})
+    return ran, switches, v_of
+
+
+class StepClock:
+    """Unix time that advances 10 s (one epoch at rotate_s=10) per call after the first ``hold``."""
+
+    def __init__(self, start, per_call, hold=0):
+        self.t, self.per, self.hold, self.n = start, per_call, hold, 0
+
+    def peek(self):
+        return self.t
+
+    def __call__(self):
+        self.n += 1
+        if self.n > self.hold:
+            self.t += self.per
+        return self.t
+
+
+def test_rotate_switches_per_launch_on_the_epoch(monkeypatch):
+    cp, buf, r, kt = fake_world(monkeypatch)
+    h = int(kt.lows[0])
+    n_owners = len(kt.resolve(h))
+    clock = StepClock(1000.0, 10.0)  # epoch 100 at the start, +1 at every launch's re-read
+    k = FakeKernels([[(0, 0, h)]] * 3)
+    ran, sw, v_of = drive_rotate(k, cp, buf, r, kt, clock)
+    launches = [c for c in k.calls if c[0] == "launch"]
+    assert launches == [("launch", 0, 1), ("launch", 1, 4), ("launch", 5, 5)]  # as chain mode
+    assert [(s["epoch"], s["first_step"]) for s in sw] == [(100, 0), (101, 4), (102, 20)]
+    assert all(set(s) == {"epoch", "v", "first_step", "at"} for s in sw)
+    assert [int(s["v"], 16) for s in sw] == [v_of(100), v_of(101), v_of(102)]
+    assert [c for c in k.calls if c[0] == "pow"] == [
+        ("pow", 8, 1, 40, 4, 1), ("pow", 8, 1, 40, 4, 5)]  # restart at k0 = done, per switch
+    assert ("mult", v_of(101), 4) in k.calls and ("mult", v_of(102), 4) in k.calls
+    assert [m["epoch"] for m in ran["matches"]] == (
+        [100] * n_owners + [101] * n_owners + [102] * n_owners)
+    assert all("swaps" not in m and m["type"] == "hit" for m in ran["matches"])
+
+
+def test_rotate_same_epoch_is_not_a_switch(monkeypatch):
+    cp, buf, r, kt = fake_world(monkeypatch)
+    clock = StepClock(1000.0, 1.0)  # 1 s per launch inside a 10 s epoch (100: 1000..1009)
+    k = FakeKernels([])
+    _ran, sw, _ = drive_rotate(k, cp, buf, r, kt, clock)
+    assert [s["epoch"] for s in sw] == [100] and not [c for c in k.calls if c[0] == "pow"]
+    back = StepClock(1000.0, -10.0)  # a clock stepped back never switches to an older epoch
+    _ran, sw, _ = drive_rotate(FakeKernels([]), cp, buf, r, kt, back)
+    assert [s["epoch"] for s in sw] == [100]
+
+
+def test_rotate_skips_solved_groups_in_the_hit_lines(monkeypatch, tmp_path):
+    cp, buf, r, kt = fake_world(monkeypatch)
+    h = int(kt.lows[0])
+    owners = kt.resolve(h)
+    assert len({i for i, _ in owners}) >= 1
+    live = tmp_path / "live.json"
+    first = min(i for i, _ in owners)
+    live.write_text(json.dumps({"public": {"mode": "rotate", "solved": 1,
+                                           "solved_hex": f"{1 << (first - 1):x}"}}))
+    out = []
+    sink = SimpleNamespace(write=out.append, flush=lambda: None)
+    ran, _, _ = drive_rotate(FakeKernels([[(0, 0, h)]]), cp, buf, r, kt, StepClock(1000.0, 0.0),
+                             live_in=str(live), total_k=3, n_steps=3, out=sink)
+    want = [(i, j) for i, j in owners if i != first]
+    assert [(m["group"], m["key"]) for m in ran["matches"]] == want
+    assert [json.loads(x)["group"] for x in out] == [i for i, _ in want]
+    # an absent file reports everything
+    ran, _, _ = drive_rotate(FakeKernels([[(0, 0, h)]]), cp, buf, r, kt, StepClock(1000.0, 0.0),
+                             live_in=str(tmp_path / "nope"), total_k=3, n_steps=3)
+    assert len(ran["matches"]) == len(owners)
+
+
 # ---- only nvrtc + the runtime: no cuRAND (or any other separate CUDA library) -----------------
 
 def test_no_cupy_random_or_library_backed_calls():

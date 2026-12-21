@@ -5,6 +5,10 @@ referee, the verifier and the checker, so it imports nothing beside it.
   the top and low bit set, then the first probable prime >= n stepping by 2 (trial division by the
   primes < 2000, then Miller-Rabin with the fixed bases ``MR_BASES``).
 * ``v_0 = 2 + shake_256(b"powchain-v0:<key_seed>", 256 bytes) mod (p - 3)``, in [2, p - 2].
+* rotate mode (``v_mode=rotate``): every epoch has its own value, never repeating (user decision
+  2026-12-21): the v in effect at unix time t is ``v_e`` with epoch ``e = floor(t / rotate_s)``
+  (``epoch_of``) and ``v_e = 2 + shake_256(b"powchain-v:<key_seed>:<e>", 256 bytes) mod (p - 3)``
+  (``derive_v``; same shape as v_0, which chain mode keeps).
 * group sizes: ``"M"`` for all, or ``"lo-hi"`` drawn per group from ``key_seed`` (uniform).
 * key ``K^i_j`` (i, j 1-based) = SHA-1(``b"powchain-key:<key_seed>:<i>:<j>"``) as a 160-bit int.
 * try: ``y = v^b mod p``, ``h = SHA-1(y as 256 bytes big-endian)`` as a 160-bit int; a match is
@@ -21,6 +25,9 @@ from dataclasses import dataclass, field
 
 MR_BASES = (2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37)
 MAX_DIFFICULTY = 64
+V_MODES = ("chain", "rotate")
+DEFAULT_ROTATE_S = 30
+MAX_ROTATE_S = 1 << 31
 
 
 def _small_primes(limit: int) -> tuple[int, ...]:
@@ -71,6 +78,20 @@ def derive_prime(prime_seed: int, bits: int = 2048) -> int:
 def derive_v0(key_seed: int, p: int) -> int:
     raw = hashlib.shake_256(b"powchain-v0:%d" % key_seed).digest(256)
     return 2 + int.from_bytes(raw) % (p - 3)
+
+
+@functools.lru_cache(maxsize=1024)
+def derive_v(key_seed: int, epoch: int, p: int) -> int:
+    """The rotate-mode value of ``epoch`` (>= 0): one SHAKE-256 per epoch, so no two repeat. The
+    bounded cache keeps a referee or verifier from re-deriving the epochs it sees again."""
+    if epoch < 0:
+        raise ValueError(f"epoch must be >= 0, got {epoch}")
+    raw = hashlib.shake_256(b"powchain-v:%d:%d" % (key_seed, epoch)).digest(256)
+    return 2 + int.from_bytes(raw) % (p - 3)
+
+
+def epoch_of(unix_time: float, rotate_s: int) -> int:
+    return int(unix_time // rotate_s)
 
 
 def parse_group_size(spec: str) -> tuple[int, int]:
