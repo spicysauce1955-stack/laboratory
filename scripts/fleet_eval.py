@@ -108,11 +108,11 @@ EXIT_SURVIVOR = 3
 EXIT_MONEY = 4
 EXIT_RUN = 5
 
+GOAL_REACHED = "goal reached"  # end_reason prefix of a live run its referee ended (lab.fleet.live)
+GOAL_NOT_REACHED = "goal not reached"  # ... of one whose every task verified without the goal
 #: How ``lab.backends.fleet`` (Task 6a) marks a run whose loop did not record its own verdict.
 #: Mirrored because this branch predates it; ``test_dead_loop_markers_match_the_backend`` pins
 #: them against the backend once it is importable.
-GOAL_REACHED = "goal reached"  # end_reason prefix of a live run its referee ended (lab.fleet.live)
-GOAL_NOT_REACHED = "goal not reached"  # ... of one whose every task verified without the goal
 LOOP_DIED = "fleet loop died"  # end_reason of a run whose loop died
 LOOP_NEVER_STARTED = "fleet loop never started"  # end_reason prefix: no loop was recorded
 #: ``teardown_detail.via`` written only by the backend's dead-loop cleanup: its destroy round, or

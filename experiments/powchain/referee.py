@@ -62,7 +62,8 @@ _HEX40 = re.compile(r"[0-9a-f]{40}")
 
 class Context:
     """What the run's parameters fix: p, v_0, the group sizes, D and the key seed. A plain class,
-    not a dataclass: the lab executes this file without registering it in ``sys.modules``, and
+    not a dataclass: the file may be loaded by a path without being registered in
+    ``sys.modules`` (the lab now registers it, but this keeps working either way), and a
     ``@dataclass`` with postponed annotations looks its module up there (and crashes)."""
 
     __slots__ = ("p", "v0", "sizes", "difficulty", "key_seed")

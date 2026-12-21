@@ -108,7 +108,7 @@ class FleetSpec(_Wire):
     # read confirmed while the run's groups bill elsewhere. Left out of digest() while unset.
     salad_org: str | None = Field(default=None, pattern=_SALAD_NAME)
     salad_project: str | None = Field(default=None, pattern=_SALAD_NAME)
-    # A live run: ``referee`` is the "module.path:callable" the loop calls each tick to make the
+    # A live run: ``referee`` is the "path/file.py:func" the loop calls each live pass to make the
     # next shared state, and ``live_poll_s`` is how often a machine re-reads it. Both are left
     # out of digest() while at their defaults, so a static run digests as it always did.
     referee: str | None = None

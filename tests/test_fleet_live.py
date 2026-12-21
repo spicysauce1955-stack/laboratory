@@ -547,6 +547,23 @@ def test_reopen_with_other_params_is_refused(tmp_path):
     assert LiveRun.open(tmp_path, counting, {"difficulty": "52"}, T1).version == 0
 
 
+def test_reopen_with_another_referee_file_is_refused(tmp_path):
+    """M-1: the state records the referee file's hash; a reopen whose file differs is refused,
+    naming the file. A state without a hash (an older run) is accepted and records none."""
+    LiveRun.open(tmp_path, counting, {}, T0, referee_sha256="a" * 64, referee_name="ref.py")
+    with pytest.raises(LiveStateError, match="ref.py"):
+        LiveRun.open(tmp_path, counting, {}, T1, referee_sha256="b" * 64, referee_name="ref.py")
+    LiveRun.open(tmp_path, counting, {}, T1, referee_sha256="a" * 64, referee_name="ref.py")
+    state = tmp_path / "live" / "state.json"
+    doc = json.loads(state.read_text())
+    assert doc["referee_sha256"] == "a" * 64
+    del doc["referee_sha256"]
+    state.write_text(json.dumps(doc))
+    run = LiveRun.open(tmp_path, counting, {}, T1, referee_sha256="b" * 64, referee_name="ref.py")
+    assert run.version == 0
+    assert "referee_sha256" not in json.loads(run.referee_json())
+
+
 @pytest.mark.parametrize("how", ["nested too deep", "huge version key", "overflowing seen"])
 def test_open_turns_pathological_files_into_live_state_error(tmp_path, how):
     """Files that make the parsers raise something other than ``ValueError`` -- nesting past

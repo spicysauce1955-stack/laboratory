@@ -355,6 +355,42 @@ def roundtrip(rf: RunFiles) -> dict[str, list[float]]:
     return {"up": up, "referee": ref, "down": down, "switch": switch}
 
 
+def machine_latency(rf: RunFiles) -> dict[str, dict[str, list[float]]]:
+    """machine key -> {"up": [...], "down": [...]} over every message / every version seen.
+
+    Up: a call line's ``machines[i]`` sent message i, read at ``read_at[i]``, judged at the
+    call's ``at``. Down: a ``seen`` line names its machine; the third element is the latency."""
+    out: dict[str, dict[str, list[float]]] = defaultdict(lambda: {"up": [], "down": []})
+    for r in calls(rf):
+        at = _ts(r.get("at"))
+        ms, ra = r.get("machines") or [], r.get("read_at") or []
+        for i, m in enumerate(ms):
+            t = _ts(ra[i]) if i < len(ra) else None
+            if at and t and isinstance(m, str):
+                out[m]["up"].append((at - t).total_seconds())
+    for r in rf.log:
+        if r.get("kind") == "seen" and isinstance(r.get("machine"), str):
+            for s in r.get("seen") or []:
+                if isinstance(s, list) and len(s) == 3 and _num(s[2]) is not None:
+                    out[r["machine"]]["down"].append(float(s[2]))
+    return out
+
+
+def latency_rows(rf: RunFiles) -> tuple[list[list[str]], list[list[str]]]:
+    """(per-provider rows, per-machine rows): n, median and max for up and down."""
+    machines = _dict(rf.state.get("machines"))
+    by_m = machine_latency(rf)
+    by_p: dict[str, dict[str, list[float]]] = defaultdict(lambda: {"up": [], "down": []})
+    mrows: list[list[str]] = []
+    for key in sorted(by_m):
+        prov = str(_dict(machines.get(key)).get("provider") or "unknown")
+        for d in ("up", "down"):
+            by_p[prov][d].extend(by_m[key][d])
+        mrows.append([key, prov, *_lat(by_m[key]["up"]), *_lat(by_m[key]["down"])])
+    prows = [[p, *_lat(v["up"]), *_lat(v["down"])] for p, v in sorted(by_p.items())]
+    return prows, mrows
+
+
 def render(rf: RunFiles) -> str:
     man, fleet = rf.manifest, _dict(rf.manifest.get("fleet"))
     out: list[str] = [f"# powchain run report: {man.get('job_id') or rf.dir.name}\n"]
@@ -409,6 +445,13 @@ def render(rf: RunFiles) -> str:
                                f"median={_dict(live.get(k)).get('median_s')} "
                                f"max={_dict(live.get(k)).get('max_s')}"
                                for k in ("up_s", "down_s")) + "\n")
+
+    prows, mrows = latency_rows(rf)
+    lat_head = ["up n", "up median", "up max", "down n", "down median", "down max"]
+    out.append("## Latency per provider (seconds, every message / every version)\n")
+    out.append(_table(["provider", *lat_head], prows))
+    out.append("## Latency per machine (seconds)\n")
+    out.append(_table(["machine", "provider", *lat_head], mrows))
 
     out.append("## Referee verdicts\n")
     vc = verdict_counts(rf)

@@ -845,7 +845,9 @@ nothing here exists: no extra R2 calls, no live files, decisions byte-identical 
         --referee experiments/powchain/referee.py:referee [--live-poll-s 2]
 
 The referee file is loaded on the laptop like `--verifier` (by path and function name, from the
-run's code bundle) and must import with the **standard library only**: it runs in the lab's own
+**working tree the loop runs in**, read once at the loop's start: do not edit it during a run. The
+state records its sha256 and a restarted loop whose file differs refuses, naming the file; a state
+from before this check records none and is accepted) and must import with the **standard library only**: it runs in the lab's own
 process, not in the experiment's uv environment. It is the experiment's code on your machine, the
 same trust as a verifier. Run-level constants reach it as `params`: every **single-valued grid
 key** (one value across the whole grid; values are strings as written), so the task and the
@@ -900,6 +902,11 @@ to about 30 machines.
 
 ### Timing
 
+A restarted loop's **first referee call** also pays the referee's one-time setup (powchain derives
+p: 0.4-4.3 s) plus the whole backlog of the attempts in flight, all inside the 10 s call budget; a
+timeout is fatal (the run stops `failed`). After a long loop outage with many machines the margin
+is under about 2x.
+
 Everything is put on **R2's clock** (the laptop and each worker keep their offset to R2's `Date`
 header; one second resolution). Expected round trip, swap found to every machine working under
 the new value: about 6-7 s typical, under 10 s at worst (file check up to 1 s, PUT about 1.5 s, loop
@@ -920,7 +927,11 @@ into tables.
   as a completed run.
 - Every task verified but no `done` (the planned work ran out first): **`failed`**,
   `goal not reached: all n tasks verified; <the referee's summary>`.
-- Budget, cancel and a referee fault end it as for a static run (`failed`, the fault named).
+- Budget and a referee fault end it as for a static run: `failed`, the fault named (a referee
+  fault reads `referee fault: <cause>: k/n tasks verified`). A cancel ends it `cancelled`.
+- `--live-poll-s` without `--referee` is refused (it only means something to a live run).
+- A loop restart refuses when machines were rented but `runs/<run>/live/state.json` is missing
+  (starting fresh would publish version 0 under workers holding a later one).
 
 ### Restart and trust
 

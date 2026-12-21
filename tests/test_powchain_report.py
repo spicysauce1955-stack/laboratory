@@ -101,8 +101,7 @@ def make_run(root: Path) -> Path:
 
 def test_computed_figures(tmp_path: Path) -> None:
     rf = pr.RunFiles(make_run(tmp_path))
-    assert rf.problems == ["fleet_decisions.jsonl: missing"] or all(
-        "live/" not in p and "tasks" not in p for p in rf.problems)
+    assert rf.problems == ["fleet_decisions.jsonl: missing"]
     # verdicts: only call lines are read (seen lines have no verdicts)
     assert dict(pr.verdict_counts(rf)) == {"accepted": 2, "stale": 1, "invalid": 1}
     rows, fleet_rate, per_machine = pr.rate_rows(rf)
@@ -123,6 +122,25 @@ def test_computed_figures(tmp_path: Path) -> None:
     assert srows == [[">= 1 open", "2", "20.0", "20.0",
                       f"{(2**10/(1e9*4*100) + 2**10/(1e9*3*100))/2:,.1f}",
                       f"{0.6931471805599453*(2**10/(1e9*4*100) + 2**10/(1e9*3*100))/2:,.1f}"]]
+
+
+def test_latency_per_provider_and_machine(tmp_path: Path) -> None:
+    run = make_run(tmp_path)
+    # the helper's msg() defaults every machine to m01; say m02 owns the second message
+    log = run / "live" / "log.jsonl"
+    lines = [json.loads(x) for x in log.read_text().splitlines()]
+    for r in lines:
+        if r.get("kind") == "call":
+            r["machines"] = ["m01", "m02"]
+    log.write_text("\n".join(json.dumps(r) for r in lines) + "\n")
+    prows, mrows = pr.latency_rows(pr.RunFiles(run))
+    # up: m01 read 4 and 33 -> 6, 7; m02 read 5 and 34 -> 5, 6. down: m01 3, 2; m02 5, 6
+    assert prows == [["runpod", "2", "5.500", "6.000", "2", "5.500", "6.000"],
+                     ["vast", "2", "6.500", "7.000", "2", "2.500", "3.000"]]
+    assert mrows == [["m01", "vast", "2", "6.500", "7.000", "2", "2.500", "3.000"],
+                     ["m02", "runpod", "2", "5.500", "6.000", "2", "5.500", "6.000"]]
+    text = pr.render(pr.RunFiles(run))
+    assert "## Latency per provider" in text and "## Latency per machine" in text
 
 
 def test_render_names_everything(tmp_path: Path) -> None:

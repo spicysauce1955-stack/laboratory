@@ -78,6 +78,10 @@ proof-of-concept series, each from the lab worktree:
         --grid groups=1024 --grid group_size=3072-5120 --grid prime_seed=1 --grid key_seed=1 \
         --grid backend=gpu --grid chains=<from the probe> --grid difficulty=52 --seeds 0-<n>
 
+Every powchain parameter must be a grid key (`--grid k=v`), never `k=v` inside `-c`: the
+verifier ignores inline ones, so a static run would have every result rejected and its machines
+struck (a live run is refused at start, its referee lacking the keys).
+
 (Add `--live-poll-s 1` for the runs that poll at 1 s.) After a run:
 `python experiments/powchain/check_chain.py runs/<run_id>` re-derives every solution;
 `python scripts/powchain_report.py runs/<run_id> --out research/20-live-tasks/<label>.md` writes

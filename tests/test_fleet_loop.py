@@ -4096,6 +4096,39 @@ def test_referee_that_cannot_start_refuses_the_run(tmp_path: Path, how: str) -> 
     assert FleetStore(world.r2, RUN).live_state_key() not in world.s3.blobs
 
 
+def test_a_restart_after_the_referee_file_changed_is_refused(tmp_path: Path) -> None:
+    """M-1: a loop restarted over an edited referee file would judge with new code under old
+    state; it refuses and names the file."""
+    world = _live_world()
+    world.live_script = {"t0": [(10.0, BUMP)], "t1": [(10.0, BUMP)]}
+    store, _ = _live_setup(tmp_path, world, n_tasks=3)
+    _run(world, store, tmp_path, max_ticks=4)
+    ref = tmp_path / "repo" / "referee.py"
+    ref.write_text(ref.read_text() + "\n# edited mid-run\n")
+    _run(world, store, tmp_path)
+    m = store.read_manifest(RUN)
+    assert m.status is JobState.failed
+    assert m.end_reason is not None and "referee.py" in m.end_reason \
+        and "changed" in m.end_reason, m.end_reason
+
+
+def test_a_restart_with_the_live_files_gone_is_refused(tmp_path: Path) -> None:
+    """M-3: machines were rented but live/state.json is gone: starting fresh would publish
+    version 0 under workers holding a later one. Refuse."""
+    import shutil
+
+    world = _live_world()
+    world.live_script = {"t0": [(10.0, BUMP)], "t1": [(10.0, BUMP)]}
+    store, _ = _live_setup(tmp_path, world, n_tasks=3)
+    _run(world, store, tmp_path, max_ticks=4)
+    shutil.rmtree(store.job_dir(RUN) / "live")
+    _run(world, store, tmp_path)
+    m = store.read_manifest(RUN)
+    assert m.status is JobState.failed
+    assert m.end_reason is not None and "live/state.json" in m.end_reason, m.end_reason
+    assert not (store.job_dir(RUN) / "live" / "state.json").exists()
+
+
 def test_archive_messages_delivered_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Spec 3.3.4 (Review Focus 2): t0's outbox PUTs all fail, so its result's
     ``live_out.jsonl`` delivers its messages; t1's fail while it runs and its last one lands,

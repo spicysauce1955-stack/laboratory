@@ -244,6 +244,16 @@ def test_verify_bounds_every_number_before_any_work(tmp_path, monkeypatch):
     assert calls == []
 
 
+def test_verify_caps_matches_at_a_cost_the_laptop_can_bear(tmp_path, monkeypatch):
+    """M-6: a hostile result listing more than 2**13 matches is refused before any is checked
+    (each costs a pow on the laptop), with the constant as shipped."""
+    d = run_task(tmp_path, monkeypatch, tmp_path / "ok")
+    assert verify.MAX_MATCHES == 1 << 13
+    m0 = load(d)["matches"][0]
+    assert tampered(d, tmp_path / "big",
+                    lambda r: r.update(matches=[dict(m0) for _ in range((1 << 13) + 1)])) is False
+
+
 def test_verify_caches_are_bounded(tmp_path, monkeypatch):
     d = run_task(tmp_path, monkeypatch, tmp_path / "ok")
     monkeypatch.setattr(verify, "_PRIMES", {})

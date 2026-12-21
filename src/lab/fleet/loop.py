@@ -218,6 +218,7 @@ from lab.fleet.live import (
     GOAL_PREFIX,
     LIVE_OUT_NAME,
     LiveRun,
+    LiveStateError,
     Message,
     R2Clock,
     RefereeFault,
@@ -1691,7 +1692,7 @@ class FleetLoop:
             self._live_clock.observe(server, local)
 
     def _start_live(self) -> None:
-        """Spec 3.1, 3.4.1, 3.7: load the referee from the repo, open the run's live state --
+        """Spec 3.1, 3.4.1, 3.7: load the referee from the working tree (cwd), open the run's live state --
         the referee's initial call on a fresh run, the files a previous loop left on a restart
         (whose repairs are logged) -- and publish the current version through the loop's
         client, so that it is in R2 before the first tick rents anything. Raises on any
@@ -1706,7 +1707,14 @@ class FleetLoop:
         ref = self.spec.referee
         assert ref is not None
         fn = _load_function(self.repo, ref, "referee")
-        live = LiveRun.open(self.job_dir, fn, run_params(self.spec.tasks), self._r2_now())
+        if self._ever_rented() and not (self.job_dir / "live" / "state.json").exists():
+            raise LiveStateError(
+                "machines were rented but live/state.json is missing: starting fresh would "
+                "publish version 0 under workers holding a later one")
+        ref_path = (self.repo / ref.rpartition(":")[0]).resolve()
+        live = LiveRun.open(self.job_dir, fn, run_params(self.spec.tasks), self._r2_now(),
+                            hashlib.sha256(ref_path.read_bytes()).hexdigest(),
+                            ref.rpartition(":")[0])
         if live.recovery is not None:
             _log(f"live: the run's live files were repaired: {live.recovery}")
         self._write_live_state(live.state_doc(self._r2_now()), self.fs)

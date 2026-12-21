@@ -439,8 +439,13 @@ class LiveRun:
     a torn last line and appends whatever ``tail`` holds that the log lacks -- so a crash
     between the two writes neither loses a call nor repeats one."""
 
-    def __init__(self, job_dir: Path, fn: Callable[..., Any], params: dict[str, str]) -> None:
+    def __init__(self, job_dir: Path, fn: Callable[..., Any], params: dict[str, str],
+                 referee_sha256: str | None = None, referee_name: str = "the referee file"
+                 ) -> None:
         self._dir = job_dir / "live"
+        #: The referee file's hash as the state records it (None: an older state, none kept).
+        self._referee_sha = referee_sha256
+        self._referee_name = referee_name
         self._fn = fn
         self._params = dict(params)
         self.version = 0
@@ -474,15 +479,18 @@ class LiveRun:
 
     @classmethod
     def open(cls, job_dir: Path, fn: Callable[..., Any], params: dict[str, str],
-             now: datetime) -> LiveRun:
+             now: datetime, referee_sha256: str | None = None,
+             referee_name: str = "the referee file") -> LiveRun:
         """The run's live state: loaded from ``job_dir/live/state.json`` when present (the
         referee is not called; the delivered ids and timings are rebuilt from
         ``live/log.jsonl``), else made by calling the referee with ``(None, [], params)`` at
         version 0. Raises :class:`RefereeFault` on a bad initial call (nothing written) and
         :class:`LiveStateError` on files it cannot trust -- those of other ``params``
         included, and those that make a parser fail in any way (nesting past the recursion
-        limit, a number too big to convert)."""
-        run = cls(job_dir, fn, params)
+        limit, a number too big to convert). ``referee_sha256`` is the referee file's hash: a
+        fresh state records it, a loaded one that recorded another is refused naming
+        ``referee_name``; a loaded state with none (an older run) is accepted and records none."""
+        run = cls(job_dir, fn, params, referee_sha256, referee_name)
         if run._state_path.exists():
             try:
                 run._load()
@@ -599,6 +607,8 @@ class LiveRun:
             "dropped": [[t, a, n] for (t, a), n in sorted(self._dropped.items())],
             "tail": self._tail,
         }
+        if self._referee_sha is not None:
+            doc["referee_sha256"] = self._referee_sha
         doc.update(changes)
         doc["published_at"] = {str(v): _iso(t) for v, t in sorted(doc["published_at"].items())}
         return doc
@@ -719,6 +729,16 @@ class LiveRun:
             raise bad("version")
         if doc.get("params") != self._params:
             raise LiveStateError("live/state.json was written for other referee params")
+        stored = doc.get("referee_sha256")
+        if isinstance(stored, str):
+            if self._referee_sha is not None and stored != self._referee_sha:
+                raise LiveStateError(
+                    f"{self._referee_name} changed since this run's live state was made "
+                    f"(sha256 {stored[:12]} then, {self._referee_sha[:12]} now): restore the "
+                    "file as it was, a restart must judge with the same code")
+            self._referee_sha = stored
+        else:
+            self._referee_sha = None  # an older state: record nothing new
         for key in ("public", "referee_state", "summary"):
             if not isinstance(doc.get(key), dict):
                 raise bad(key)
