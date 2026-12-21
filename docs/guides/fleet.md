@@ -105,7 +105,10 @@ with the API's `stop_instance` (standing in for an outbid) and one stopped with 
 ours 90 s after it was rented (most likely outbid; that build did not yet log
 `intended_status`) both listed `actual_status=running, cur_state=stopped` within 30 s, were
 destroyed in that tick, gone from the listing in the next, and the task went to the next idle
-machine. Billed `dph_total` was exactly bid + storage on every bid rental.
+machine. Billed `dph_total` was exactly bid + storage on every bid rental (9 of them over
+three runs, 18-34 % below the cheapest on-demand offer of the model). 4 of 13 bid creates were
+refused (three `410 Gone`, one `400`), each costing a tick and nothing else; the one on-demand
+create in those runs was not.
 
 **Money is unchanged.** The offer's price is bid + storage, counted x 1.10 until a listing shows
 the billed `dph_total` (R39), and every slice, extension, budget check and the 10-minute billing

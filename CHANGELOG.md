@@ -14,8 +14,10 @@ with a **BREAKING** entry and an upgrade note.
   stopped) is destroyed with no strike and its task handed out again, not counted as an
   attempt. Vast offers now carry `inet_down`/`inet_up`/`disk_bw`, logged with every rent. New
   read-only `scripts/vast_supply_filters.py` (what each search filter costs in supply) and
-  `scripts/vast_boot_join.py` (past boot times against host speeds). Spec/state carry new
-  fields: upgrade the laptop and the fleet watcher together. Guide: `docs/guides/fleet.md`.
+  `scripts/vast_boot_join.py` (past boot times against host speeds). The spec and state carry
+  new fields that only the run's own loop reads; the fleet watcher reads `spec.json`'s timestamp
+  and the loop heartbeat, not their bodies, so it needs no upgrade for this. Guide:
+  `docs/guides/fleet.md`.
 
 - **Live fleet tasks: `lab sweep --referee FILE.py:FUNC [--live-poll-s N]`** (CLI and MCP).
   Running tasks send messages up (`LAB_LIVE_OUT`, an outbox per attempt in R2) to a pure referee
