@@ -1077,9 +1077,10 @@ def _uv_tarball(path: Path, members: list[tuple[str, str, bytes]]) -> None:
                 tf.addfile(ti, io.BytesIO(data))
 
 
-def _no_installer(monkeypatch, tmp_path, machine, members):
+def _no_installer(monkeypatch, tmp_path, machine, members, *, pinned: bool = True):
     """No uv anywhere, installer runs are no-ops, the installer URL fails, the release URL
-    serves a tarball built from ``members``. Returns the list of requested URLs."""
+    serves a tarball built from ``members`` -- whose digest is the pinned one for every triple
+    (``pinned``) or not. Returns the list of requested URLs."""
     home = tmp_path / "home"
     home.mkdir(exist_ok=True)
     monkeypatch.setenv("HOME", str(home))
@@ -1088,12 +1089,19 @@ def _no_installer(monkeypatch, tmp_path, machine, members):
     monkeypatch.setattr(worker_mod.platform, "machine", lambda: machine)
     monkeypatch.setenv("PATH", "/usr/bin")
     urls: list[str] = []
+    built = tmp_path / "served-uv.tar.gz"
+    _uv_tarball(built, members)
+    body = built.read_bytes()
+    if pinned:
+        digest = hashlib.sha256(body).hexdigest()
+        monkeypatch.setattr(worker_mod, "UV_RELEASE_SHA256",
+                            {t: digest for t in set(worker_mod.UV_RELEASE_TRIPLES.values())})
 
     def fake_get(url, dest, delays=()):
         urls.append(url)
         if url == worker_mod.UV_INSTALLER:
             return "HTTP 404"
-        _uv_tarball(Path(dest), members)
+        Path(dest).write_bytes(body)
         return None
 
     monkeypatch.setattr(worker_mod, "get_to_file", fake_get)
@@ -1118,7 +1126,29 @@ def test_ensure_uv_falls_back_to_release_tarball(tmp_path, monkeypatch, machine,
     assert not (work / "uv-bin" / "uvx").exists()
     assert os.environ["PATH"].split(os.pathsep)[0] == str(work / "uv-bin")
     assert urls[-1].endswith(f"uv-{triple}.tar.gz")
-    assert urls[-1].startswith("https://github.com/astral-sh/uv/releases/latest/download/")
+    assert urls[-1].startswith(
+        f"https://github.com/astral-sh/uv/releases/download/{worker_mod.UV_VERSION}/")
+
+
+def test_uv_is_pinned_and_its_tarball_checked(tmp_path, monkeypatch, capsys):
+    """Review M-4: both ways to install uv name one version -- the installer's URL and the
+    release tarball's (never ``latest``) -- and the tarball must hash to astral's published
+    sha256 for that version, pinned in the worker (read from the ``.sha256`` beside each file
+    and checked against the file when the pin was taken). One that does not is never extracted:
+    no uv, a log line."""
+    assert re.fullmatch(r"\d+\.\d+\.\d+", worker_mod.UV_VERSION)
+    assert worker_mod.UV_INSTALLER == f"https://astral.sh/uv/{worker_mod.UV_VERSION}/install.sh"
+    assert "latest" not in worker_mod.UV_RELEASE_BASE
+    assert worker_mod.UV_RELEASE_BASE.endswith(f"/releases/download/{worker_mod.UV_VERSION}")
+    assert set(worker_mod.UV_RELEASE_SHA256) == set(worker_mod.UV_RELEASE_TRIPLES.values())
+    assert all(re.fullmatch(r"[0-9a-f]{64}", d) for d in worker_mod.UV_RELEASE_SHA256.values())
+    _no_installer(monkeypatch, tmp_path, "x86_64", [
+        ("uv-x86_64-unknown-linux-gnu/uv", "file", b"#!/bin/sh\necho not astral's\n")],
+        pinned=False)
+    work = tmp_path / "work"
+    assert worker_mod.ensure_uv(work) is None
+    assert not (work / "uv-bin" / "uv").exists()
+    assert "sha256" in capsys.readouterr().out  # the worker logs to stdout (its log file)
 
 
 @pytest.mark.parametrize(

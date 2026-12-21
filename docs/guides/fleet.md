@@ -94,7 +94,9 @@ Community pods sent nothing within the 15 min boot allowance. With `--image
 nvidia/cuda:12.8.1-base-ubuntu24.04` (0.1 GB) RunPod pods were working in 1-1.5 min, and Vast
 boxes in 1-6.5 min instead of about 1.5. That image has no curl or wget: the worker then fetches
 `uv`'s release tarball through Python itself, at once (it used to run the official installer
-first, which needs curl or wget and so only cost about 7 s there). On such an image the onstart supervisor's backstop
+first, which needs curl or wget and so only cost about 7 s there). Both ways install one pinned
+uv (`UV_VERSION` in `lab.fleet.worker`, 0.11.8), and the tarball must hash to astral's
+published sha256 for it, pinned beside the version; one that does not is never unpacked. On such an image the onstart supervisor's backstop
 DELETE (curl or wget only) cannot run: a box whose worker cannot end it is then ended only by the
 fleet watcher (and, on RunPod, by the pod's lease).
 

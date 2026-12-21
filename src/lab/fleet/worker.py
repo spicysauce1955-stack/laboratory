@@ -137,12 +137,25 @@ END_FAILED_EXIT = 4
 #: The GPU's name, as ``nvidia-smi`` reads it: the first line is the first GPU.
 GPU_NAME_CMD = ("nvidia-smi", "--query-gpu=name", "--format=csv,noheader")
 GPU_NAME_TIMEOUT_S = 30.0
-UV_INSTALLER = "https://astral.sh/uv/install.sh"
+#: The uv a box installs when it has none, by either way (review M-4: never "latest"). To move
+#: it, change the version and take both digests from astral's ``uv-<triple>.tar.gz.sha256``
+#: beside each tarball of that release, checking them against the tarballs.
+UV_VERSION = "0.11.8"
+#: astral's installer for that version (it downloads with curl or wget).
+UV_INSTALLER = f"https://astral.sh/uv/{UV_VERSION}/install.sh"
 #: astral's release tarballs (``uv-<triple>.tar.gz``): the fallback for a box with no curl/wget.
-UV_RELEASE_BASE = "https://github.com/astral-sh/uv/releases/latest/download"
+UV_RELEASE_BASE = f"https://github.com/astral-sh/uv/releases/download/{UV_VERSION}"
 UV_RELEASE_TRIPLES = {
     "x86_64": "x86_64-unknown-linux-gnu", "amd64": "x86_64-unknown-linux-gnu",
     "aarch64": "aarch64-unknown-linux-gnu", "arm64": "aarch64-unknown-linux-gnu",
+}
+#: astral's published sha256 of each tarball of :data:`UV_VERSION` (its ``.sha256`` files,
+#: checked against the tarballs on 2026-12-21). A tarball that hashes otherwise is not used.
+UV_RELEASE_SHA256 = {
+    "x86_64-unknown-linux-gnu":
+        "56dd1b66701ecb62fe896abb919444e4b83c5e8645cca953e6ddd496ff8a0feb",
+    "aarch64-unknown-linux-gnu":
+        "eee8dd658d20e5ac85fec9c2326b6cbc9d83a1eef09ef07433e58698ac849591",
 }
 UV_MAX_BYTES = 200 * 1024 * 1024
 #: Backoff between end-rental attempts (one more attempt than delays).
@@ -467,9 +480,10 @@ def find_uv() -> str | None:
 
 
 def uv_from_release(work: Path) -> str | None:
-    """Stdlib-only install of ``uv`` from astral's release tarball, for a box with neither curl
-    nor wget (the installer needs one). Extracts only a regular-file member named exactly ``uv``
-    to ``work/uv-bin/uv``; ``None`` (with a log line) when that is not possible."""
+    """Stdlib-only install of ``uv`` :data:`UV_VERSION` from astral's release tarball, for a box
+    with neither curl nor wget (the installer needs one). The tarball must hash to
+    :data:`UV_RELEASE_SHA256`; then only a regular-file member named exactly ``uv`` is extracted,
+    to ``work/uv-bin/uv``. ``None`` (with a log line) when that is not possible."""
     machine = platform.machine()
     triple = UV_RELEASE_TRIPLES.get(machine.lower())
     if triple is None:
@@ -480,6 +494,20 @@ def uv_from_release(work: Path) -> str | None:
     err = get_to_file(f"{UV_RELEASE_BASE}/uv-{triple}.tar.gz", archive, delays=(2.0, 4.0))
     if err is not None:
         log(f"uv release download failed: {err}")
+        return None
+    try:  # (hashlib.file_digest is 3.11+; this runs on 3.10)
+        h = hashlib.sha256()
+        with archive.open("rb") as f:
+            for chunk in iter(lambda: f.read(1 << 20), b""):
+                h.update(chunk)
+        digest = h.hexdigest()
+    except OSError as e:
+        log(f"uv release unreadable: {type(e).__name__}")
+        return None
+    if digest != UV_RELEASE_SHA256.get(triple):
+        log(f"uv release rejected: its sha256 {digest[:16]}... is not astral's published one "
+            f"for uv {UV_VERSION} ({triple})")
+        archive.unlink(missing_ok=True)
         return None
     dest = work / "uv-bin" / "uv"
     try:
