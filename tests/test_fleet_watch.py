@@ -13,6 +13,7 @@ infrastructure.
 from __future__ import annotations
 
 import json
+import re
 import socket
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
@@ -841,7 +842,9 @@ def test_cli_fleet_watch_needs_once(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(Lab, "fleet_watch_once", fake)
     runner = CliRunner()
     res = runner.invoke(app, ["fleet", "watch", "--providers", "vast"])
-    assert res.exit_code == 2 and res.stdout == "" and "--once" in res.stderr
+    # Under GitHub Actions rich colours the usage panel, and the ANSI codes split `--once`.
+    assert res.exit_code == 2 and res.stdout == ""
+    assert "--once" in re.sub(r"\x1b\[[0-9;]*m", "", res.stderr)
     assert calls == []
     res = runner.invoke(app, ["fleet", "watch", "--once", "--providers", "vast,aws"])
     assert res.exit_code == 2 and res.stdout == "" and "aws" in res.stderr
