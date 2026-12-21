@@ -351,6 +351,11 @@ class MachineStatus(_Wire):
     error: str | None = None
     # The GPU the worker runs on, as it reads it (optional: older workers send none).
     gpu_name: str | None = None
+    # Where the box's boot went, by its own clock (optional: older workers send none):
+    # ``worker_start`` and ``container_start`` (its PID 1's, when /proc says it) as Unix times,
+    # and the seconds from the worker's start to the end of each stage it has passed -- ``gpu``,
+    # ``assignment``, ``bundle``, ``uv``, ``synced`` (``uv sync`` done: ready).
+    boot: dict[str, float] | None = None
 
 
 class FileDigest(_Wire):

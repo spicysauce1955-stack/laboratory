@@ -77,7 +77,10 @@ def load_optimize_pin() -> dict[str, dict[str, str]]:
 
 #: A static fleet run's whole R2 traffic and decisions, end to end on the loop tests' simulated
 #: world (``test_fleet_loop.test_static_run_is_byte_identical``), taken at commit 46cca3e, before
-#: the loop learned live runs: a run without a referee must make exactly these calls.
+#: the loop learned live runs: a run without a referee must make exactly these calls. Retaken
+#: once, when the result poll learned to read booting machines' statuses (feat/vendor-salad):
+#: decisions unchanged, and with those reads switched off the traffic was the 46cca3e pin's
+#: exactly (fixed 272 calls, optimize 1,169); they add 20 and 90 status GETs.
 LOOP_STATIC_PIN_PATH = Path(__file__).resolve().parent / "data" / "fleet_loop_static_pin.json"
 
 

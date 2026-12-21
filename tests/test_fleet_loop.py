@@ -192,7 +192,7 @@ class SimWorker:
             machine_key=self.key, seq_seen=self.assign.seq if self.assign else -1, phase=phase,
             task_id=run[0] if run else None, attempt=run[1] if run else None,
             heartbeat_at=datetime.fromtimestamp(now, timezone.utc), rate_cps=rate,
-            gpu_name=self.world.smi.get(self.gpu),
+            gpu_name=self.world.smi.get(self.gpu), boot=self.world.boot_timeline,
         )
         self.world.s3.put_url(self.status_url, st.model_dump_json().encode())
 
@@ -466,6 +466,7 @@ class World(FakeVast):
         self.task_s_by_gpu: dict[str, float] = {}  # a task's time on a model (else task_s)
         self.task_s_by_key: dict[str, float] = {}  # ... on one machine (before the model's)
         self.rates = False  # workers report an in-task rate while running (--cycles-metric)
+        self.boot_timeline: dict[str, float] | None = None  # MachineStatus.boot, as sent
         self.rate_scale_by_key: dict[str, float] = {}  # a machine's in-task rate off by this
         self.s3 = FakeS3()
         self.r2 = R2Store("https://r2.fake.test", "bkt", client=self.s3)
@@ -2209,6 +2210,65 @@ def test_handoff_tick_assigns_next_task_within_seconds(tmp_path: Path) -> None:
     assert mean_after <= mean_before / 3, (mean_after, mean_before)
 
 
+def test_booted_machine_gets_its_first_task_within_seconds(tmp_path: Path) -> None:
+    """Every machine of every live run so far was first seen ready on a scheduled tick: its
+    ``ready_at`` is a whole number of 30 s ticks after its rent (60, 90, 120 s ...; 116
+    machines over Vast, RunPod and Salad), so each waited half a tick on average, up to a whole
+    one, between booting and its first task. The result poll now also reads the status of each
+    machine still booting, and one that reads ready gets its first task from a hand-off tick
+    within ``RESULT_POLL_S`` -- with the same machines, boot and tasks, and without it."""
+    first: dict[str, list[float]] = {}
+    for name, poll in (("before", None), ("after", loop_mod.RESULT_POLL_S)):
+        home = tmp_path / name
+        home.mkdir()
+        world = _handoff_world(boot_s=47.0)
+        store, _ = _setup(home, world, n_tasks=4, machines=2)
+        _run(world, store, home, result_poll_s=poll, max_ticks=6)
+        st = _state(store)
+        rented = {k: m.rented_at for k, m in st.machines.items()}
+        assigns = [d for d in _decisions(store) if d["kind"] == "assign"]
+        got: dict[str, float] = {}
+        for d in assigns:
+            k = d["target"]
+            if k not in got:
+                got[k] = (datetime.fromisoformat(d["at"]) - rented[k]).total_seconds()
+                if name == "after":
+                    assert d.get("tick") == "handoff", d
+        assert set(got) == set(rented) == {"m01", "m02"}
+        for k, m in st.machines.items():
+            assert m.ready_at is not None
+            assert (m.ready_at - m.rented_at).total_seconds() == pytest.approx(got[k])
+        first[name] = sorted(got.values())
+    assert first["before"] == [60.0, 60.0]  # booted at 47 s, seen on the 60 s tick
+    bound = 47.0 + loop_mod.RESULT_POLL_S + 1.0  # boot, one poll, a simulated step
+    assert all(47.0 <= t <= bound for t in first["after"]), first
+
+
+def test_a_booted_machine_logs_where_its_boot_went(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """When a machine is first seen ready, the loop logs -- once -- its rent to ready and, from
+    its worker's boot timeline (``MachineStatus.boot``), the container's start, the worker's
+    and each boot stage's end, in seconds after the rent. A worker that sends none (an older
+    one) gets the first part only."""
+    world = _handoff_world(boot_s=47.0)
+    t_rent = world.true_wall()
+    world.boot_timeline = {"container_start": t_rent + 12.0, "worker_start": t_rent + 20.0,
+                           "gpu": 0.5, "assignment": 0.9, "bundle": 1.4, "uv": 4.0,
+                           "synced": 26.0}
+    store, _ = _setup(tmp_path, world, n_tasks=4, machines=1)
+    _run(world, store, tmp_path, max_ticks=4)
+    lines = [ln for ln in capsys.readouterr().err.splitlines() if "boot of m01" in ln]
+    assert len(lines) == 1, lines
+    assert ("seen ready 50 s after its rent: container start +12 s, worker start +20 s, "
+            "gpu +20 s, assignment +21 s, bundle +21 s, uv +24 s, synced +46 s") in lines[0]
+    world2 = _handoff_world(boot_s=47.0)
+    store2, _ = _setup(tmp_path / "old", world2, n_tasks=4, machines=1)
+    _run(world2, store2, tmp_path / "old", max_ticks=4)
+    lines = [ln for ln in capsys.readouterr().err.splitlines() if "boot of m01" in ln]
+    assert len(lines) == 1 and lines[0].endswith("seen ready 50 s after its rent"), lines
+
+
 def test_handoff_tick_makes_no_vast_calls(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A hand-off tick reads R2 only: no listing, no offer search, no create, no destroy."""
     world = _handoff_world()
@@ -3112,9 +3172,9 @@ def test_concurrent_poll_starts_no_read_after_one_failed(
 
     def poll(self: loop_mod.FleetLoop, due: float) -> Any:
         before = rec["started"]["poll get result.json"]
-        fresh, landed, failed = real_poll(self, due)
+        fresh, landed, failed, booted = real_poll(self, due)
         polls.append((rec["started"]["poll get result.json"] - before, failed))
-        return fresh, landed, failed
+        return fresh, landed, failed, booted
 
     handoffs: list[float] = []
     monkeypatch.setattr(loop_mod.FleetLoop, "_poll_results", poll)

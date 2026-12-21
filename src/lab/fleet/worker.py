@@ -86,7 +86,11 @@ thread, file, request or variable (spec 3.8).
 Status (``MachineStatus``) is PUT on every phase change and every ``heartbeat_s`` (15 s), with the
 latest value of the cycles metric from ``metrics.jsonl`` and the rate between its first and latest
 points, and the GPU the box runs on as ``nvidia-smi`` names it (read once, after the watchdog is
-armed; ``None`` when it cannot be read; ``LAB_FLEET_GPU_NAME_CMD`` replaces it for tests).
+armed; ``None`` when it cannot be read; ``LAB_FLEET_GPU_NAME_CMD`` replaces it for tests). It also
+carries the box's boot timeline (``boot``): the worker's start and its container's
+(:func:`container_start_epoch`) as Unix times, and the seconds from the worker's start to the end
+of each boot stage (``gpu``, ``assignment``, ``bundle``, ``uv``, ``synced``), which the loop logs
+once the box is ready.
 ``seq_seen`` is -1 until an assignment has been read. Pre-signed query strings never reach the
 log or a status: :func:`redact` strips them from every message.
 """
@@ -428,6 +432,24 @@ def read_gpu_name(cmd: str | None = None) -> str | None:
         return None
     name = lines[0].strip() if lines else ""
     return redact(name, 100) or None
+
+
+def container_start_epoch(proc: Path = Path("/proc"), now: float | None = None) -> float | None:
+    """When this container's first process (PID 1) started, as a Unix time: ``now`` less the
+    host's uptime plus PID 1's start (field 22 of ``/proc/1/stat``: clock ticks since the host
+    booted; ``/proc/uptime`` is the host's in a container). ``None`` when it cannot be read or
+    is implausible: in the future (an ``/proc/uptime`` namespaced to the container makes the two
+    disagree) or over a week ago (a host's own PID 1, not a container's)."""
+    try:
+        uptime = float((proc / "uptime").read_text().split()[0])
+        stat = (proc / "1" / "stat").read_text()
+        start_ticks = int(stat.rsplit(")", 1)[1].split()[19])
+        hz = os.sysconf("SC_CLK_TCK")
+    except (OSError, ValueError, IndexError):
+        return None
+    t = time.time() if now is None else now
+    at = t - uptime + start_ticks / hz
+    return at if t - 7 * 86400.0 <= at <= t + 1.0 else None
 
 
 # -- uv ----------------------------------------------------------------------------------------------
@@ -1174,6 +1196,11 @@ class Worker:
         self.last_log: str | None = None
         self.error: str | None = None
         self.gpu_name: str | None = None
+        # the boot timeline (``MachineStatus.boot``): Unix times, then seconds from the start
+        self.boot: dict[str, float] = {"worker_start": round(time.time(), 3)}
+        started = container_start_epoch()
+        if started is not None:
+            self.boot["container_start"] = round(started, 3)
         self.proc: subprocess.Popen[bytes] | None = None
         self.tail: MetricTail | None = None
         self.task_log: Path | None = None
@@ -1299,6 +1326,7 @@ class Worker:
                 "heartbeat_at": now_iso(),
                 "error": self.error,
                 "gpu_name": self.gpu_name,
+                "boot": dict(self.boot),
             }
 
     def publish(self) -> None:
@@ -1390,14 +1418,21 @@ class Worker:
 
     # ---- the main thread ---------------------------------------------------------------------
 
+    def _boot_mark(self, stage: str) -> None:
+        """The end of boot ``stage``, in seconds from the worker's start (the first time only)."""
+        with self.lock:
+            self.boot.setdefault(stage, round(time.time() - self.boot["worker_start"], 3))
+
     def _main(self) -> None:
         self._kill_orphan()
         gpu = read_gpu_name(self.gpu_cmd)  # a stuck nvidia-smi is bounded by its timeout
         with self.lock:
             self.gpu_name = gpu
+        self._boot_mark("gpu")
         log(f"GPU: {gpu or 'unnamed (nvidia-smi gave no name)'}")
         self.publish()
         self.got_assign.wait()
+        self._boot_mark("assignment")
         a = self.current()
         assert a is not None
         if a.action == "release":
@@ -1445,11 +1480,13 @@ class Worker:
                 self.end(f"bundle unreadable: {type(e).__name__}: {e}")
                 return False
             ready.touch()
+        self._boot_mark("bundle")
         self.set_phase("syncing")
         uv = ensure_uv(self.work)
         if uv is None:
             self.end("uv is missing and could not be installed")
             return False
+        self._boot_mark("uv")
         self.uv = uv
         a = self.current()
         assert a is not None
@@ -1466,6 +1503,7 @@ class Worker:
                 except subprocess.TimeoutExpired:
                     rc = TIMEOUT_EXIT
             if rc == 0:
+                self._boot_mark("synced")
                 return True
             log(f"uv sync attempt {attempt + 1} exited {rc}")
             time.sleep(5 * (attempt + 1))

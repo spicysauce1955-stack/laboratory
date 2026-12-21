@@ -2,15 +2,15 @@
   "fixed": {
     "decisions": 9,
     "decisions_digest": "50e450b8edbbb0e03a3355ea05fc22102eaabe570dd8f9c5b39ac56720cc287d",
-    "r2_calls": 272,
-    "r2_digest": "3e680aa10dc9de2ce5f1e69179e53958447c850185ce2cb0f762e07b6992829b",
+    "r2_calls": 292,
+    "r2_digest": "1cd60b8d25801e813350a726ac365452664697451a8ad6b5968ea44b2427c20f",
     "status": "succeeded"
   },
   "optimize": {
     "decisions": 44,
     "decisions_digest": "1311c0a4a1e23e3d7e387405f710f6d62ed683a7b8961ad9e63efe8d9b262993",
-    "r2_calls": 1169,
-    "r2_digest": "fe500dbe8e0c7f8125ad15ffc5c8ec07703de9d95f1d01419c7b9e3a5e3d8475",
+    "r2_calls": 1259,
+    "r2_digest": "3fb39fc121fda9eb8a2f4f5629e87dba3848dd64edf6a079ca3e05a7b1b5b0d1",
     "status": "succeeded"
   }
 }

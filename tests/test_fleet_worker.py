@@ -911,6 +911,51 @@ def test_runpod_key_scrubbed_from_task_env(tmp_path, server, boxes):
                                             "LAB_FLEET_GPU_NAME_CMD", "LAB_FLEET_WORKER_LOCK"}
 
 
+def test_status_reports_its_boot_timeline(tmp_path, server, boxes):
+    """Where a box's boot goes (the vendor-salad workstream): every status carries ``boot``,
+    the worker's start (Unix time) and the seconds from it to the end of each boot stage --
+    the GPU read, the first assignment, the bundle, uv, ``uv sync`` -- each stage once, in
+    order; and the container's own start (its PID 1's) when ``/proc`` can say it."""
+    t0 = time.time()
+    server.put_json("/assign/m01.json", _assignment(server, 1, "idle"))
+    box = _start(tmp_path, server)
+    boxes.append(box)
+    _wait(lambda: any(s.phase == "idle" for s in server.statuses()), 20, box)
+    first = server.statuses()[0]
+    assert first.boot is not None and set(first.boot) <= {"worker_start", "container_start",
+                                                          "gpu"}
+    boot = server.statuses()[-1].boot
+    assert boot is not None
+    assert t0 - 1 <= boot["worker_start"] <= time.time()
+    stages = [boot[k] for k in ("gpu", "assignment", "bundle", "uv", "synced")]
+    assert stages == sorted(stages) and stages[0] >= 0 and stages[-1] < 20
+    if "container_start" in boot:
+        assert boot["container_start"] <= boot["worker_start"]
+
+
+def test_container_start_is_pid_1s_start_or_nothing(tmp_path):
+    """PID 1's start time (clock ticks since the host booted, field 22 of ``/proc/1/stat``)
+    against the host's uptime: the container's start as a Unix time. Unreadable, unparseable
+    or implausible (in the future -- an ``/proc/uptime`` namespaced to the container -- or over
+    a week old: not a container's PID 1) reads as ``None``."""
+    hz = os.sysconf("SC_CLK_TCK")
+    (tmp_path / "1").mkdir()
+
+    def at(uptime: float, start_s: float, comm: str = "bash") -> float | None:
+        (tmp_path / "uptime").write_text(f"{uptime} 1234.5\n")
+        fields = ["S"] + ["0"] * 18 + [str(int(start_s * hz))] + ["0"] * 30
+        (tmp_path / "1" / "stat").write_text(f"1 ({comm}) " + " ".join(fields) + "\n")
+        return worker_mod.container_start_epoch(tmp_path, now=1_000_000.0)
+
+    assert at(5000.0, 4900.0) == pytest.approx(1_000_000.0 - 100.0)
+    assert at(5000.0, 4900.0, comm="a) b c") == pytest.approx(1_000_000.0 - 100.0)
+    assert at(100.0, 4900.0) is None  # 4,800 s in the future
+    assert at(9e6, 10.0) is None  # PID 1 of a host up for months
+    (tmp_path / "uptime").write_text("garbage")
+    assert worker_mod.container_start_epoch(tmp_path, now=1_000_000.0) is None
+    assert worker_mod.container_start_epoch(tmp_path / "missing", now=1.0) is None
+
+
 @pytest.mark.parametrize("cmd, want", [
     ("printf 'NVIDIA GeForce RTX 4090\\nNVIDIA GeForce RTX 4090\\n'", "NVIDIA GeForce RTX 4090"),
     ("exit 9", None),
