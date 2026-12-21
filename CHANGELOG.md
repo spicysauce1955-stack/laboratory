@@ -48,6 +48,16 @@ with a **BREAKING** entry and an upgrade note.
 
 ### Fixed
 
+- **Salad fleet machines boot on an image with no curl, wget or python3** (e.g.
+  `nvidia/cuda:12.8.1-base-ubuntu24.04`). The container command fetched its boot script with
+  curl, wget or python3 only, so on that image it retried for ever and no worker started (the
+  first live Salad run, 2026-12-21). It now apt-gets `python3` and `ca-certificates` once when
+  every fetcher failed, then fetches; the pre-signed URL is a command element of its own, so the
+  script no longer shares Salad's 1,000-byte element limit with it. Verified with
+  one small live Salad run (`20261221-162131-84dc16`, RTX 4080 at low priority: goal reached in
+  759 s, $0.12 by the loop's accounting, destroy confirmed); the guide's Salad section now says
+  what that run measured and what is still provisional (restart policy, billing tail).
+
 - **The on-box backstop now really ends a Vast rental.** At wall + margin (and at the boot
   watchdog's deadline) a SkyPilot box ran `poweroff`, which was measured to do nothing on a Vast
   box (no systemd, no `CAP_SYS_BOOT`; the rental kept billing). It now first `DELETE`s its own
