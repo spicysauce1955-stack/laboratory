@@ -1,7 +1,8 @@
 # Live tasks and the key-group proof of work (powchain): design
 
-Status: draft for the user's approval (2026-12-21; benchmark reformulated by the user on review;
-proof-of-concept sizes set by the user).
+Status: **approved by the user 2026-12-21** ("looks good, go ahead"), after the benchmark was
+reformulated by the user, the proof-of-concept sizes set, and the budget raised to $100 for a
+series of runs.
 Builds on the merged fleet work (Vast, RunPod, SaladCloud fleets and the fleet watcher, PRs #26
 and #27).
 
@@ -36,8 +37,10 @@ and, asked whether groups are searched together or one after another: "all at on
 at all times".
 
 Decided by the user: that rule; every group searched at once, every key counting at all times; the
-referee runs in the **control loop on the computer that starts the run** (approach A below); **$10
-budget** for all live spending of this work.
+referee runs in the **control loop on the computer that starts the run** (approach A below); a
+**$100 budget** for all live spending of this phase (first $10 for one run, raised by the user to
+$100 for the series in section 5); SaladCloud may be used ("there's now budget on salad you can
+use").
 
 **Phases, set by the user.** First a **proof of concept**: "D = 52 on 4080s with 2 s check is the
 POC for our code and will serve us to validate our estimations and learn how to improve and make
@@ -45,6 +48,10 @@ our runs faster and more efficient (and find and fix bugs along the way)", with 
 about 2^12 keys and "as much concurrent rtx 4080 as you can with 10$ budget". Then: "improve, fix
 and publish this feature and run this benchmark with D=64 on a slightly different setup and
 checks". This document covers the first phase; the D = 64 run gets its own design after it.
+With the budget raised to $100, the first phase is a **series of runs** that each answer one
+question (section 5), because adding money to one run buys no speed (2.4.5). The user also raised,
+for the D = 64 talk, "a set of v values" rotated "on every match or every x epochs"; not in this
+phase.
 
 My calls, stated to the user with the reformulation and not objected to: `[:-D]` means the **last**
 D bits; the new v is **the winning number**, v ← v^b mod p, so each solution chains to the one
@@ -229,7 +236,9 @@ through R2, polled. Approaches considered: section 6.
    it does anything else that tick. The initial state (version 0) is written before the first machine is
    rented.
 2. Every worker of a live run reads that object through a pre-signed GET link in its assignment
-   **every 2 s while a task runs** (`--live-poll-s`), and once right before starting a task.
+   **every 2 s while a task runs**, and once right before starting a task. `--live-poll-s`
+   (default 2, at least 1) sets both this interval and the loop's outbox pass (3.3); the worker's
+   own file check stays at most 1 s, and at most half the interval.
 3. When the version is newer than the one it holds, the worker atomically replaces the file named
    by **`LAB_LIVE_IN`** (write a temporary file, then rename) with the same JSON. A task starts with
    that file already present.
@@ -347,37 +356,49 @@ derives p, v_0 and the keys; tests pin that p is prime and a known answer for on
   p and the keys in memory between calls, as long as its outputs depend only on its inputs. Plus a
   stand-alone `check_chain.py` that re-checks a finished run's solutions from v_0.
 
-## 5. The proof-of-concept run
+## 5. The proof-of-concept series
 
 **Purpose (the user's):** prove the code end to end, check the estimates of 2.5 against
 measurements, find and fix bugs, and learn what makes runs faster and cheaper, as input to the
-D = 64 phase.
+D = 64 phase. Each run answers one question; fixes go in between runs.
 
-- Providers `vast,runpod`, image `nvidia/cuda:12.8.1-base-ubuntu24.04` (needed for RunPod, see
-  the multi-provider findings), **a fixed fleet of RTX 4080s, `--machines 12 --accelerators RTX4080:1`** (fixed mode takes one
-  model; the 4080 SUPER measured the same rate, so if 4080 offers are short at launch the run may
-  name `RTX4080S` instead), **`--budget 9`**, 2 s live polls.
-- **Why 12 machines (the review page's pick; 15 is the alternative):** the run is latency-bound (2.4.5), so its length barely depends on the
-  count while its cost grows with it; 12 is the most that fits the $10 cap with about 25% margin
-  for the estimates being wrong (13: $7.8, 15: $8.6 expected against the $9 run budget). If the
-  margin goes, the budget stops the run with the swaps made so far, which still measures
-  everything; it is not retried automatically.
-- D = 52, N = 1024, `group_size=3072-5120` (mean 4096). **400 tasks** of 2^38 tries (about 7.4
-  min each on a 4080): twice what twelve 4080s consume in 2.1 h. Unused tasks cost nothing.
-- **Before it:** a probe on one 4080 (about $0.25): the GPU kernel against the CPU reference, the
-  try rate, the key lookup's cost, a few swaps through the live paths at a tiny scale.
-- **Predictions the report checks:** tries/s per card (0.49-0.62 G); round trip per swap and its
-  parts (up about 3 s, referee, down about 3 s); run time (2.0-2.2 h); spend (about $7.2 in the
-  lab's accounting); matches (about 50,000: 1,024 solutions, the rest stale or on solved groups);
-  the loop's outbox pass time at 12 machines (about 0.6 s of 2 s).
-- **Report** (`research/20-live-tasks/`): each prediction against its measurement; the solutions
-  log; where a swap's time goes; tries/s and $ per try per card; the whole spend; bugs found;
-  what to change for D = 64.
-- **Hard cap: $10 for all live spending of this phase**, the probe and the watcher droplet
-  included. Stop and report if the next step would pass it. The budget is the go-ahead: no
-  further approval is needed to spend inside it.
+Common to every run unless it says otherwise: image `nvidia/cuda:12.8.1-base-ubuntu24.04` (needed
+for RunPod, see the multi-provider findings); a fixed fleet, `--accelerators RTX4080:1` (fixed mode
+takes one model; the 4080 SUPER measured the same rate, so if 4080 offers are short at launch a run
+may name `RTX4080S` instead); N = 1024, `group_size=3072-5120` (mean 4096); 2 s live polls; tasks
+sized by time, about twice what the fleet consumes in the predicted run time (unused tasks cost
+nothing); at a goal the machines stop at once (3.6). Run budgets are about 1.4x the expected spend,
+so a budget stop means the estimates were badly wrong.
+
+| # | Run | Question it answers | Expected | `--budget` |
+|---|---|---|---|---|
+| 0 | One RTX 4080 each on Vast, RunPod and Salad, short live runs at a tiny scale | the GPU kernel against the CPU reference; the try rate; the key lookup's cost; our multiply against CGBN; the live paths and the timing on each provider; Salad's first live use (billing start and stop, restarts, its $0 stop) | about $1.50 | $1 each |
+| 1 | **The baseline:** D = 52, `--machines 12`, `vast,runpod`, 400 tasks of 2^38 tries (about 7.4 min each) | every prediction below, and the bugs | 2.0-2.2 h, about $7.2 | $10 |
+| 2 | Run 1 again after its fixes | whether the fixes worked | about $7 | $10 |
+| 3 | D = 52, `--machines 30`, `vast,runpod,salad` (Salad at `batch` priority) | the loop at 2.5x the message traffic, near the outbox pass's limit (3.3); Salad in a live run; mixed providers | 1.8-1.9 h, about $16 | $22 |
+| 4 | Run 1 with `--live-poll-s 1` | what faster polling buys (simulated 2.04 h -> 1.81 h) | about $6.5 | $9 |
+| 5 | **D = 56**, `--machines 12`, `vast,runpod`, about 700 tasks of 2^39 tries | hashing becomes most of the cost (74% of tries useful, against 17% at D = 52), as it will be at D = 64; the rate and the tail of the swap times over a 7 h run | about 7.3 h, $24 | $32 |
+
+About $62 expected; what is left pays for repeats after fixes. Run 5 needs the laptop awake for
+about 7 hours (the referee runs there). If Salad fails run 0, run 3 goes ahead on Vast and RunPod
+and the report says why. The order after run 2 may change with what runs 1-2 teach; the questions
+stay.
+
+- **Predictions the report checks (run 1, and the others where they apply):** tries/s per card
+  (0.49-0.62 G on a 4080); round trip per swap and its parts (up about 3 s, referee, down about
+  3 s); run time; spend in the lab's accounting; matches (about 50,000 at D = 52: 1,024 solutions,
+  the rest stale or on solved groups); the loop's outbox pass time (about 0.6 s of 2 s at 12
+  machines, about 1.5 s at 30).
+- **Report** (`research/20-live-tasks/`): each prediction against its measurement, run by run; the
+  solutions logs; where a swap's time goes; tries/s and $ per try per card and provider; the whole
+  spend; bugs found and fixed; what to change for D = 64.
+- **Hard cap: $100 for all live spending of this phase**, the probes and the watcher droplet
+  included. Before each run, its `--budget` must fit what is left of the cap; stop and report if
+  the next step would pass it. The budget is the go-ahead: no further approval is needed to spend
+  inside it.
 - The fleet watcher is redeployed from this version (`deploy/fleet-watcher/deploy.sh`, about 2 min)
-  before the main run and deleted after it, as in the multi-provider live test.
+  before the first run that needs it (Salad requires a fresh watcher heartbeat; every run uses it)
+  and deleted after the last one, as in the multi-provider live test.
 
 ## 6. Approaches considered
 
@@ -398,8 +419,9 @@ possible later.
 ## 7. Goals, non-goals, anti-goals
 
 **Goals:** live tasks as a general fleet feature (any experiment, any provider the fleet supports);
-powchain as its first user; the proof-of-concept run on Vast + RunPod with measured swap times,
-staleness and round trips; a report that checks every estimate and says what to change.
+powchain as its first user; the proof-of-concept series on Vast, RunPod and SaladCloud with
+measured swap times, staleness and round trips; a report that checks every estimate and says what
+to change.
 
 **Non-goals:**
 - reaction times below the polling floor (no push connections, no sockets to the laptop);
@@ -409,7 +431,7 @@ staleness and round trips; a report that checks every estimate and says what to 
   `--machines` and works until the goal or the budget);
 - protection against cheating machines beyond the referee and verifier re-checking claims (a
   task could, for instance, claim work under a v it was never sent);
-- a live SaladCloud test (no credit; the paths are provider-independent but unverified there);
+- rotating a set of v values (the user's idea for the D = 64 phase);
 - live state shared between runs.
 
 **Anti-goals (it fails even if it works):**
@@ -424,7 +446,7 @@ staleness and round trips; a report that checks every estimate and says what to 
   GPU computation: kernels run only on rented machines; local tests use the CPU reference.
 - `ruff check` and `mypy --strict` on `src/lab`; never `ruff format`. CLI/MCP parity.
 - Secrets never in the repo, logs or manifests; machines get only pre-signed links.
-- Live spending: $10 hard, all of this work. Do not touch other people's rentals, droplets or runs;
+- Live spending: $100 hard, all of this phase. Do not touch other people's rentals, droplets or runs;
   Vast API calls at least 2 s apart.
 - An older lab cannot read a live run's new spec fields: upgrade laptop and watcher together
   (as with the multi-provider fields).
