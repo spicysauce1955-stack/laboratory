@@ -60,10 +60,13 @@ with a **BREAKING** entry and an upgrade note.
   are spaced 0.30 s (was 0.25 s, exactly Salad's 240/min), and groups are created with
   `container.image_caching: true`. Between ticks the loop's 5 s result poll now also reads the
   status of each machine still booting and hands one that reads ready its first task at once (a
-  hand-off tick): every machine of the earlier live runs was first seen ready on a 30 s tick,
+  hand-off tick): all 110 first assignments of the earlier live runs were made on a 30 s tick,
   half a tick late on average. Workers report their boot timeline (`MachineStatus.boot`:
   container start, worker start, GPU read, assignment, bundle, uv, `uv sync`), which the loop
-  logs once per machine (`boot of m03 on Salad: seen ready ... s after its rent: ...`). The
+  logs once per machine (`boot of m03 on Salad: seen ready ... s after its rent: ...`). A worker on
+  a box with no curl or wget (the CUDA base images) fetches uv's release tarball at once instead
+  of first running the official installer, which needs one of them (uv: 8-11 s -> about 3 s).
+  Live: 8 x RTX 5080 at Salad batch rented in the first tick (`20261221-190516-18c2fe`). The
   worker is uploaded from the laptop at submit, so loop and worker match; an older loop cannot
   read the new status field (do not downgrade the lab under a running fleet run).
 - **A fixed fleet larger than `--max-machines` now reaches `--machines`.** Fixed mode capped its

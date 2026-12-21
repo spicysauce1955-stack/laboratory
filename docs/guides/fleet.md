@@ -93,11 +93,12 @@ default image is 8.2 GB: Vast hosts keep it cached, but RunPod pulls it cold, an
 Community pods sent nothing within the 15 min boot allowance. With `--image
 nvidia/cuda:12.8.1-base-ubuntu24.04` (0.1 GB) RunPod pods were working in 1-1.5 min, and Vast
 boxes in 1-6.5 min instead of about 1.5. That image has no curl or wget: the worker then fetches
-`uv`'s release tarball through Python itself. On such an image the onstart supervisor's backstop
+`uv`'s release tarball through Python itself, at once (it used to run the official installer
+first, which needs curl or wget and so only cost about 7 s there). On such an image the onstart supervisor's backstop
 DELETE (curl or wget only) cannot run: a box whose worker cannot end it is then ended only by the
 fleet watcher (and, on RunPod, by the pod's lease).
 
-### SaladCloud (one small live run verified; parts still provisional)
+### SaladCloud (live-verified up to 32 machines at batch; parts still provisional)
 
 **One live run has been verified** (2026-12-21, run `20261221-162131-84dc16`): one RTX 4080 at
 `low` priority, image `nvidia/cuda:12.8.1-base-ubuntu24.04`, a live powchain run (D=40, 64
@@ -113,13 +114,19 @@ groups) that reached its goal in 759 s. What it measured:
 | goal reached -> destroy | stop + delete confirmed in the loop's first round; the group was gone from Salad's listing by 16:34:25, under 6 s after the goal (16:34:19.8) |
 | spend (the loop's accounting) | $0.120: $0.036 of machine time at $0.163/h plus $0.084 of the provisional billing tail |
 
+**Many machines at `batch`** have been verified since: run `20261221-180908-dacfb4` rented 32 x
+RTX 5080 at batch (over 14.5 min, before the change below), and run `20261221-190516-18c2fe`
+(D=40, `--machines 8`) rented all 8 in its first tick from one search (67 available -> 32
+offers), 7 of them ready 60-103 s after the rent and the 8th not before the goal, 111 s in.
+Spend $0.673, of which about $0.62 is the provisional billing tail (8 x 1,860 s at $0.15/h).
+
 **Still provisional** (not seen live): the restart policy (`never`; the run above ended by a
 delete while its worker ran, so a container that exits on its own was never observed -- the
 worker's exit 3 and the boot script's exit 1 after it were run only locally, in docker), the
 billing tail (900 s + 960 s; Salad has no spend API, so when billing actually stops after the
-delete is not measured, and it is 70 % of the run's spend above), the `batch` priority (no RTX
-4080 was available at `batch` when tried that day), other GPU classes, a run of more than one Salad machine,
-the $0 balance stop, and the watcher ending a Salad run's machines. Salad cannot filter hosts by
+delete is not measured, and it is 70 % of the run's spend above), GPU classes other than the
+RTX 4080 and 5080, a class hold (see below) on a real capacity stall, the $0 balance stop, and
+the watcher ending a Salad run's machines. Salad cannot filter hosts by
 CUDA version, so a host whose driver is older than the image needs fails at launch (the one host
 above reported a CUDA 13.3 driver, `13030`).
 
@@ -361,10 +368,10 @@ due, the machine waits for that tick, as it did before hand-off ticks.
 **A machine that has just booted** gets its first task the same way. The poll also reads the
 status of every machine still booting (rented, never seen ready), and one whose status reads
 ready (`idle`) is handed its first task by a hand-off tick within one poll. Before this, every
-machine of every live run was first seen ready on a scheduled tick: its `ready_at` was a whole
-number of 30 s ticks after its rent (60, 90, 120 s, ... over 116 machines on all three
-providers), so each lost half a tick on average, up to a whole one, between its boot and its
-first task. The reads cost one R2 GET per booting machine per poll, 8 at once.
+machine was first seen ready on a scheduled tick: all 110 first assignments of the earlier live
+runs on Vast, RunPod and Salad were made on one, so each machine lost half a tick on average,
+up to a whole one, between its boot and its first task. The reads cost one R2 GET per booting
+machine per poll, 8 at once.
 
 A hand-off tick **never calls Vast**. It treats the tick as one whose listing could not be read,
 so the decision core ends no machine because it is missing from a listing, and still enforces
@@ -438,6 +445,54 @@ download per result. Without hand-off ticks it made about 90. Its PUTs grow by o
 result handed off, from 44 to about 50 a minute. A hand-off tick saves the state and decision
 log locally and updates the manifest; the R2 copies of both wait for the scheduled tick. The
 decisions a hand-off tick makes carry `"tick": "handoff"` in `fleet_decisions.jsonl`.
+
+## Boot: from rent to first task
+
+A worker sends its boot timeline in its status (`MachineStatus.boot`) and the loop logs it once
+per machine, when it is first seen ready, in seconds after the rent (the box's clock against
+the loop's: a few seconds of skew either way):
+
+```
+boot of m04 on Salad: seen ready 78 s after its rent: container start +32 s, worker start +47 s,
+gpu +47 s, assignment +49 s, bundle +51 s, uv +61 s, synced +82 s, (the box's clock)
+```
+
+`container start` is the container's PID 1 (from `/proc`); before it is the provider's part
+(placing the machine, pulling the image, starting it). `worker start` follows the boot command:
+on an image with no python3, `apt-get install python3 ca-certificates`, then the boot script
+and the worker fetched from R2. Then the GPU read, the first assignment read, the bundle, `uv`
+and `uv sync`, after which the worker reads `idle` (ready).
+
+Measured on `nvidia/cuda:12.8.1-base-ubuntu24.04`, one D=40 powchain run per provider
+(2026-12-21: Vast `20261221-190532-ad1870`, RunPod `20261221-190544-685efd`, Salad batch
+`20261221-190516-18c2fe`, 7 machines), seconds:
+
+| Step | Vast | RunPod | Salad (median, range) |
+|---|---|---|---|
+| rent -> container start (the provider's part) | 35 | 7 | 32 (28-62) |
+| -> worker start (apt python3, boot script, worker) | 4 | 13 | 13 (12-17) |
+| -> first assignment read (incl. the GPU read and the first status PUT) | 4 | 2 | 3 (2-4) |
+| -> bundle | 3 | 2 | 2 (1-2) |
+| -> uv | 3 | 9 | 9 (8-11) |
+| -> `uv sync` (CuPy wheels from PyPI) | 13 | 16 | 5 (3-21) |
+| rent -> seen ready by the loop | 70 | 51 | 78 (60-103) |
+| ready -> first task | 0 (hand-off) | 0 (hand-off) | 0 (3 on the 60 s tick, 3 by hand-off) |
+| first task -> its first solution (start, NVRTC compile, 2.3 s autotune, the first hit) | 10 | 13 | (not fetched) |
+
+Before the hand-off on boot, every machine of the earlier runs was first seen ready on a 30 s
+tick (Vast median 101 s, n=72; Salad 90 s, n=40; RunPod 60 and 150 s). The uv step on RunPod
+and Salad (no curl or wget there) is now about 3 s: the worker no longer runs the official
+installer, which needs one of them. Vast's 3 s says its boxes have curl.
+
+**Choosing the image.** The provider's part (pulling and starting) is the biggest share, and a
+small image keeps it small; Salad creates every group with image caching on. An image that
+already has python3 and curl skips the apt step (about 10-13 s on Salad and RunPod) and runs
+the official uv installer; one that also has uv skips that too. `uv sync` fetches CuPy's wheels
+(about 170 MB) whatever the image. Two options were measured and not taken: caching the venv or
+the wheels in R2 moves the same bytes (`uv sync` took 3-21 s on Salad, median 5 s), and
+narrowing apt to Ubuntu `main` (no CUDA repo, 9 MB of indexes instead of 58 MB) saved 2 of 39 s
+in docker and does not fit in Salad's 1,000-byte command element. The lab never publishes an
+image of its own.
 
 ## Money
 

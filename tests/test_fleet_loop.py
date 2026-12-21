@@ -2211,10 +2211,9 @@ def test_handoff_tick_assigns_next_task_within_seconds(tmp_path: Path) -> None:
 
 
 def test_booted_machine_gets_its_first_task_within_seconds(tmp_path: Path) -> None:
-    """Every machine of every live run so far was first seen ready on a scheduled tick: its
-    ``ready_at`` is a whole number of 30 s ticks after its rent (60, 90, 120 s ...; 116
-    machines over Vast, RunPod and Salad), so each waited half a tick on average, up to a whole
-    one, between booting and its first task. The result poll now also reads the status of each
+    """Every machine of every live run so far was first seen ready on a scheduled tick (all
+    110 first assignments over Vast, RunPod and Salad were made on one), so each waited half a
+    tick on average, up to a whole one, between booting and its first task. The result poll now also reads the status of each
     machine still booting, and one that reads ready gets its first task from a hand-off tick
     within ``RESULT_POLL_S`` -- with the same machines, boot and tasks, and without it."""
     first: dict[str, list[float]] = {}

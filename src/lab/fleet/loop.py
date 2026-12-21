@@ -57,9 +57,8 @@ assignments, extends and releases, and leaves every Rent, Destroy and StopAll to
 scheduled tick, which decides afresh from the listing. The poll also reads the status of
 each machine still booting (rented, never seen ready), and one that reads ready is handed its
 first task by a hand-off tick the same way: every machine of the live runs before this was
-first seen ready on a scheduled tick (its ``ready_at`` a whole number of 30 s ticks after its
-rent), so each waited half a tick on average, up to a whole one, between its boot and its first
-task. At most one runs per
+first seen ready on a scheduled tick (all 110 first assignments were made on one), so each
+waited half a tick on average, up to a whole one, between its boot and its first task. At most one runs per
 :data:`RESULT_POLL_S`; the poll stops reading and none starts once a scheduled tick is due or
 after a failed poll read, and one that is running reads statuses and waits for checks only
 until then. The poll and a hand-off tick's status reads go through a client with short limits
