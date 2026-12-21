@@ -411,10 +411,12 @@ class PassResult:
     reason: str
 
 
-class LiveStateError(ValueError):
-    """``live/state.json`` and ``live/log.jsonl`` are not files this module wrote, or disagree
-    beyond what a crash between their two writes leaves. Carrying on could give a message to
-    the referee twice, or restart the versions at 0 under machines holding a later one."""
+class LiveStateError(Exception):
+    """``live/state.json`` and ``live/log.jsonl`` are not files this module wrote, were written
+    for other referee params, or disagree beyond what a crash between their two writes leaves.
+    Carrying on could give a message to the referee twice, or restart the versions at 0 under
+    machines holding a later one. Its own kind, not a ``ValueError``: a caller catching that for
+    something else must never swallow it."""
 
 
 def _latency(xs: list[float]) -> LiveLatency:
@@ -474,10 +476,17 @@ class LiveRun:
         referee is not called; the delivered ids and timings are rebuilt from
         ``live/log.jsonl``), else made by calling the referee with ``(None, [], params)`` at
         version 0. Raises :class:`RefereeFault` on a bad initial call (nothing written) and
-        :class:`LiveStateError` on files it cannot trust."""
+        :class:`LiveStateError` on files it cannot trust -- those of other ``params``
+        included, and those that make a parser fail in any way (nesting past the recursion
+        limit, a number too big to convert)."""
         run = cls(job_dir, fn, params)
         if run._state_path.exists():
-            run._load()
+            try:
+                run._load()
+            except (ValueError, RecursionError, OverflowError) as e:
+                raise LiveStateError(
+                    f"live/state.json or live/log.jsonl is not one this lab wrote "
+                    f"({type(e).__name__})") from None
         else:
             run._start(now)
         return run
@@ -696,6 +705,8 @@ class LiveRun:
         pubs, dropped = doc.get("published_at"), doc.get("dropped")
         if not (_is_int(v) and v >= 0):
             raise bad("version")
+        if doc.get("params") != self._params:
+            raise LiveStateError("live/state.json was written for other referee params")
         for key in ("public", "referee_state", "summary"):
             if not isinstance(doc.get(key), dict):
                 raise bad(key)

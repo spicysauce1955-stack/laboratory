@@ -73,3 +73,13 @@ def load_pin() -> dict[str, dict[str, str]]:
 
 def load_optimize_pin() -> dict[str, dict[str, str]]:
     return json.loads(OPTIMIZE_PIN_PATH.read_text())  # type: ignore[no-any-return]
+
+
+#: A static fleet run's whole R2 traffic and decisions, end to end on the loop tests' simulated
+#: world (``test_fleet_loop.test_static_run_is_byte_identical``), taken at commit 46cca3e, before
+#: the loop learned live runs: a run without a referee must make exactly these calls.
+LOOP_STATIC_PIN_PATH = Path(__file__).resolve().parent / "data" / "fleet_loop_static_pin.json"
+
+
+def load_loop_static_pin() -> dict[str, Any]:
+    return json.loads(LOOP_STATIC_PIN_PATH.read_text())  # type: ignore[no-any-return]

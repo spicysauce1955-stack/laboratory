@@ -1,0 +1,16 @@
+{
+  "fixed": {
+    "decisions": 9,
+    "decisions_digest": "50e450b8edbbb0e03a3355ea05fc22102eaabe570dd8f9c5b39ac56720cc287d",
+    "r2_calls": 272,
+    "r2_digest": "3e680aa10dc9de2ce5f1e69179e53958447c850185ce2cb0f762e07b6992829b",
+    "status": "succeeded"
+  },
+  "optimize": {
+    "decisions": 44,
+    "decisions_digest": "1311c0a4a1e23e3d7e387405f710f6d62ed683a7b8961ad9e63efe8d9b262993",
+    "r2_calls": 1169,
+    "r2_digest": "fe500dbe8e0c7f8125ad15ffc5c8ec07703de9d95f1d01419c7b9e3a5e3d8475",
+    "status": "succeeded"
+  }
+}

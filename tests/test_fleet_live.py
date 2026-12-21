@@ -529,3 +529,41 @@ def test_open_refuses_files_it_did_not_write(tmp_path):
     (live / "log.jsonl").write_text(log + "not json\n")
     with pytest.raises(LiveStateError):
         LiveRun.open(tmp_path, counting, {}, T3)
+
+
+def test_live_state_error_is_not_a_value_error():
+    """The loop refuses a run on any exception from ``open``; ``LiveStateError`` is its own kind
+    so that a caller catching ``ValueError`` for something else never swallows it."""
+    assert issubclass(LiveStateError, Exception)
+    assert not issubclass(LiveStateError, ValueError)
+
+
+def test_reopen_with_other_params_is_refused(tmp_path):
+    """The saved state belongs to the referee params it was made with: files left by a run of
+    other params are refused, never carried on under these."""
+    LiveRun.open(tmp_path, counting, {"difficulty": "52"}, T0)
+    with pytest.raises(LiveStateError, match="params"):
+        LiveRun.open(tmp_path, counting, {"difficulty": "53"}, T1)
+    assert LiveRun.open(tmp_path, counting, {"difficulty": "52"}, T1).version == 0
+
+
+@pytest.mark.parametrize("how", ["nested too deep", "huge version key", "overflowing seen"])
+def test_open_turns_pathological_files_into_live_state_error(tmp_path, how):
+    """Files that make the parsers raise something other than ``ValueError`` -- nesting past
+    the recursion limit, an int too long to convert, a number too big for a float -- are
+    refused as files this lab did not write, like any other."""
+    run = LiveRun.open(tmp_path, counting, {}, T0)
+    run.note_seen("m1", [(0, T1)])
+    state, log = tmp_path / "live" / "state.json", tmp_path / "live" / "log.jsonl"
+    if how == "nested too deep":
+        state.write_text("[" * 100_000 + "]" * 100_000)
+    elif how == "huge version key":
+        doc = json.loads(state.read_text())
+        doc["published_at"]["9" * 5000] = "2026-12-21T12:00:00.000+00:00"
+        state.write_text(json.dumps(doc))
+    else:
+        line = {"kind": "seen", "machine": "m2", "seen": [[0, "2026-12-21T12:00:10.000+00:00",
+                                                          10**400]]}
+        log.write_text(log.read_text() + json.dumps(line) + "\n")
+    with pytest.raises(LiveStateError):
+        LiveRun.open(tmp_path, counting, {}, T1)

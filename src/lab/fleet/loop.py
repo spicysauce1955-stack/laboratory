@@ -78,6 +78,24 @@ not. Neither is ever a reason to stop: a heartbeat that cannot be written or a l
 be read is logged and the tick goes on (the watcher then reads the assignments' heartbeat). A
 run with no watcher log reads one object more a tick and decides exactly as before.
 
+**Live runs (spec 3, ``spec.referee``).** Before the first tick the loop loads the referee
+(``path/to/file.py:func`` from the repo, like the verifier), opens the run's live state
+(:class:`lab.fleet.live.LiveRun`: the referee's initial call, or the files a previous loop left)
+and publishes the current version to ``fleet/<run>/live/state.json`` -- so version 0 is in R2
+before anything is rented; any failure refuses the run. A run's ``run`` assignments then carry
+the state's pre-signed GET and the attempt's own outbox PUT. Every ``spec.live_poll_s`` (and at
+the start of each scheduled tick) a *live pass* (:meth:`FleetLoop._live_pass`) reads the
+outboxes of the attempts in flight -- R2 only, conditional on their ETags, several at once --
+and gives the referee every message it has not had, with those read from result archives
+(``live_out.jsonl``, read in the result check before the verifier); a new ``public`` is
+published at once. Between scheduled ticks the passes run beside the result poll and hand-off
+ticks, which are as above. The referee's ``done`` ends the run ``succeeded`` and a referee fault
+ends it ``failed`` -- either applied by a tick started at once, which destroys every machine
+without waiting for the tasks they run; a run whose every task verified without ``done`` ends
+``failed``. The live files are mirrored to R2 on scheduled ticks only. A run without a referee
+does none of this: its R2 calls, assignments, decisions and waits are those it always had
+(pinned by ``test_static_run_is_byte_identical``).
+
 The decision core is pure and has the money rules; this module keeps the IO honest for it:
 
 * **Time** is the loop's own: the wall clock read once at start, advanced by an elapsed clock
@@ -125,6 +143,7 @@ Imports neither ``vastai-sdk`` nor ``boto3`` at module scope.
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import importlib.util
 import json
@@ -162,7 +181,12 @@ from lab.backends.fleet import (
     teardown_verdict,
 )
 from lab.fleet.boot import fetches, payload_for
-from lab.fleet.coord import HOST_JSON_MAX_BYTES, WATCHER_HEARTBEAT_KEY, FleetStore
+from lab.fleet.coord import (
+    HOST_JSON_MAX_BYTES,
+    LIVE_OUTBOX_MAX_BYTES,
+    WATCHER_HEARTBEAT_KEY,
+    FleetStore,
+)
 from lab.fleet.decide import (
     GPU_MISMATCH_ENDS,
     LOOP_GAP_ALLOWANCE_TICKS,
@@ -184,6 +208,17 @@ from lab.fleet.decide import (
     gpu_mismatch,
     initial_state,
     projected_total,
+)
+from lab.fleet.live import (
+    GOAL_PREFIX,
+    LIVE_OUT_NAME,
+    LiveRun,
+    Message,
+    R2Clock,
+    RefereeFault,
+    parse_live_lines,
+    parse_outbox,
+    run_params,
 )
 from lab.fleet.model import (
     Assignment,
@@ -210,7 +245,7 @@ from lab.fleet.vast import VastFleet, fleet_label, vast_gpu_name
 from lab.models import JobManifest, JobState
 from lab.placement import DeadHostMemo, machine_key
 from lab.redact import redact
-from lab.storage import ObjectTooLarge, R2Store
+from lab.storage import CondRead, ObjectTooLarge, R2Store
 from lab.store import JobStore
 
 #: Offer searches at most this often (Vast politeness, Global Constraints).
@@ -270,6 +305,9 @@ POLL_R2_ATTEMPTS = 1
 #: have taken ~55 s at 20 machines. The R2 clients' connection pool is sized for these plus
 #: the result checks (:data:`MAX_CHECKS`).
 R2_IO_WORKERS = 8
+#: The most of a result archive's ``live_out.jsonl`` a check reads (a box wrote it, so never
+#: trusted small; a worker's outbox of the same lines stays under the outbox's read limit).
+LIVE_ARCHIVE_MAX_BYTES = LIVE_OUTBOX_MAX_BYTES
 #: A wall clock this far from the loop's own time is reported (each time it moves this much).
 CLOCK_DIVERGENCE_S = 60.0
 #: The most of the fleet watcher's log a tick reads (it is the watcher's, never trusted small).
@@ -411,34 +449,51 @@ def _log(msg: str) -> None:
         pass
 
 
-def _load_verifier(repo: Path, ref: str) -> Callable[[Path], Any]:
+def _load_function(repo: Path, ref: str, kind: str) -> Callable[..., Any]:
     """``path/to/file.py:func`` (relative to the repo) → the function, loaded from the file
-    (``spec_from_file_location``): it runs in the loop's environment, not the task's.
+    (``spec_from_file_location``): it runs in the loop's environment, not the task's. ``kind``
+    (``verifier``, ``referee``) names it in messages.
 
     While the file executes, its own directory leads ``sys.path``, as it would for ``python
     file.py``, so it may import a module beside it (``experiments/modmult/verify.py`` imports
     ``derive``; without this the loop refused to start the smoke's own verifier). ``sys.path``
-    is restored afterwards, so that directory cannot shadow a module the loop imports later."""
+    is restored afterwards, so that directory cannot shadow a module the loop imports later.
+
+    The module is registered in ``sys.modules`` under a name of its own before it executes, as
+    an import would: a ``@dataclass`` under ``from __future__ import annotations`` looks its
+    module up there while the class is built, and crashed the load without it. A file that
+    fails to execute is removed from there again."""
     path_s, sep, func = ref.rpartition(":")
     if not sep or not path_s or not func:
-        raise ValueError(f"verifier {ref!r} is not path/to/file.py:func")
+        raise ValueError(f"{kind} {ref!r} is not path/to/file.py:func")
     path = (repo / path_s).resolve()
     if not path.is_file():
-        raise ValueError(f"verifier file {path_s} does not exist in {repo}")
-    spec = importlib.util.spec_from_file_location(f"lab_fleet_verifier_{uuid.uuid4().hex}", path)
+        raise ValueError(f"{kind} file {path_s} does not exist in {repo}")
+    name = f"lab_fleet_{kind}_{uuid.uuid4().hex}"
+    spec = importlib.util.spec_from_file_location(name, path)
     if spec is None or spec.loader is None:
-        raise ValueError(f"verifier file {path_s} cannot be loaded")
+        raise ValueError(f"{kind} file {path_s} cannot be loaded")
     module = importlib.util.module_from_spec(spec)
     saved_path = list(sys.path)
     sys.path.insert(0, str(path.parent))
+    sys.modules[name] = module
     try:
         spec.loader.exec_module(module)
+    except BaseException:
+        sys.modules.pop(name, None)
+        raise
     finally:
         sys.path[:] = saved_path
     fn = getattr(module, func, None)
     if not callable(fn):
-        raise ValueError(f"verifier {ref!r}: {func} is not a function in {path_s}")
+        sys.modules.pop(name, None)
+        raise ValueError(f"{kind} {ref!r}: {func} is not a function in {path_s}")
     return fn  # type: ignore[no-any-return]
+
+
+def _load_verifier(repo: Path, ref: str) -> Callable[[Path], Any]:
+    """The run's ``--verifier`` (:func:`_load_function`)."""
+    return _load_function(repo, ref, "verifier")
 
 
 def _extract_listed(tar_path: Path, dest: Path, files: Mapping[str, FileDigest]) -> None:
@@ -500,6 +555,9 @@ class _Outcome:
     files: Path | None = None
     cause: str = ""
     local_fault: bool = False
+    #: A live run's ``live_out.jsonl`` from the archive, read once its files matched their
+    #: record and before the verifier (R-P4); None when there is none or the run is static.
+    live: bytes | None = None
 
 
 @dataclass
@@ -661,6 +719,35 @@ class FleetLoop:
         # Task 15, optimise mode: this workload's per-model rates in earlier runs, read once
         # at start (lab.fleet.priors); they choose only which models are tried first
         self.priors: dict[str, Prior] = {}
+        # A live run (spec 3): its referee, state, versions and timings (None: a static run,
+        # which none of the live paths below touch); this side's offset to R2's clock; the last
+        # ETag of each attempt's outbox (moved only once a pass's messages are delivered, so a
+        # pass that fails reads them again); messages read from result archives, for the next
+        # pass; a version whose PUT failed (retried at the next pass); attempts whose outbox is
+        # not read again (over the read limit) or whose last read failed or gave nothing (each
+        # logged once); and what of the live files the R2 mirror holds
+        self.live: LiveRun | None = None
+        self._live_clock = R2Clock()
+        self._outbox_etags: dict[tuple[str, int], str | None] = {}
+        self._live_pending: list[Message] = []
+        self._live_unpublished: dict[str, Any] | None = None
+        self._outbox_given_up: set[tuple[str, int]] = set()
+        self._outbox_unreadable: set[tuple[str, int]] = set()
+        self._outbox_causes: dict[tuple[str, int], str] = {}
+        self._outbox_dropped: set[tuple[str, int]] = set()
+        # the attempts the last pass read as in flight, and those that have left flight since
+        # and whose outbox the next pass reads once more (:meth:`_live_reads`)
+        self._live_inflight: list[tuple[str, int, str]] = []
+        self._live_last_reads: dict[tuple[str, int], tuple[str, int, str]] = {}
+        # the version current when each attempt was assigned (an attempt this loop did not
+        # assign: the version it started at): a worker's sighting of a version no newer is not
+        # a down latency -- it was published before the attempt existed (version 0 before the
+        # machine even booted), so the time to it measures the wait for the task, not the
+        # state's way down (R-P2)
+        self._live_baseline: dict[tuple[str, int], int] = {}
+        self._live_start_version = 0
+        self._live_log_mirrored = 0
+        self._live_referee_mirrored: str | None = None
         self.spec: FleetSpec
         self.dspec: FleetSpec
         self.state: FleetState
@@ -865,6 +952,12 @@ class FleetLoop:
         except Exception as e:  # noqa: BLE001
             self._refuse(f"its machines' onstart script cannot be built: {_err(e)}", now)
             return
+        if self.spec.referee:
+            try:  # spec 3.4.1: the current version is in R2 before the first tick's rents
+                self._start_live()
+            except Exception as e:  # noqa: BLE001 — a run whose referee cannot start must not
+                self._refuse(f"referee {self.spec.referee}: {_err(e)}", now)
+                return
         _log(
             f"run {self.run_id}: {len(self.spec.tasks)} task(s), budget "
             f"${self.spec.budget_usd:.2f}, {self.spec.mode.value} mode, pid {self.pid}"
@@ -942,7 +1035,13 @@ class FleetLoop:
         tick is late at most by what a hand-off tick had under way when it fell due: one read
         in flight, then its decisions and the assignments they write. A signal cuts the wait
         short, as before. A hand-off tick that fails is logged and the rest of the wait is
-        slept: the scheduled tick does everything it would have."""
+        slept: the scheduled tick does everything it would have.
+
+        A live run waits in :meth:`_until_next_tick_live` instead; a static run's wait is this
+        one, unchanged (spec 3.8)."""
+        if self.live is not None:
+            self._until_next_tick_live(started)
+            return
         due = started + self.spec.tick_s
         poll = self.result_poll_s
         while True:
@@ -962,6 +1061,54 @@ class FleetLoop:
                      + traceback.format_exc())
                 self.sleep(max(0.0, due - self.clock()))
                 return
+
+    def _until_next_tick_live(self, started: float) -> None:
+        """A live run's wait for its next scheduled tick (spec 3.3.3): a live pass every
+        ``spec.live_poll_s`` from the tick's start (:meth:`_live_pass`; on a fixed rate, a pass
+        that runs late moves the next to the following slot, never several back to back), and
+        between them the result poll and hand-off ticks exactly as a static run has them (a
+        poll every :attr:`result_poll_s` after the last one ended, none that would end after
+        the tick is due; after a failed hand-off tick the passes go on and the polls wait for
+        the scheduled tick). When a pass and a poll fall due together, the pass goes first. It
+        returns at once once a stop is decided here (``_local_stop``: the referee's goal or
+        fault, a result undecided too long), so the next tick applies it at once -- the
+        machines are destroyed then, not a tick later -- or on a signal, or once the tick is
+        due. The passes stop reading once the tick is due."""
+        due = started + self.spec.tick_s
+        every = float(self.spec.live_poll_s)
+        poll = self.result_poll_s
+        next_live = started + every
+        next_poll = self.clock() + poll if poll is not None else None
+        while True:
+            if _SIGNALS or self._local_stop is not None:
+                return
+            now = self.clock()
+            if now >= due:
+                return
+            wake = min(due, next_live)
+            if next_poll is not None and next_poll < due:
+                wake = min(wake, next_poll)
+            if wake > now:
+                self.sleep(wake - now)
+            if _SIGNALS or self.clock() >= due:
+                return
+            if self.clock() >= next_live - 1e-9:
+                self._live_pass_guarded(self.now(), due=due)
+                while next_live <= self.clock() + 1e-9:
+                    next_live += every
+                if self._local_stop is not None:
+                    return
+            if (poll is not None and next_poll is not None and next_poll < due
+                    and self.clock() >= next_poll - 1e-9):
+                try:
+                    fresh, landed, failed = self._poll_results(due)
+                    if (landed or self._handoff_keys) and not failed and self.clock() < due:
+                        self._handoff_tick(fresh, due)
+                    next_poll = self.clock() + poll
+                except Exception as e:  # noqa: BLE001 — the scheduled tick does all of it anyway
+                    _log(f"hand-off tick failed (the scheduled tick goes on): {_err(e)}\n"
+                         + traceback.format_exc())
+                    next_poll = None
 
     def _stop_requested(self) -> _Stop | None:
         if _SIGNALS:
@@ -1042,6 +1189,8 @@ class FleetLoop:
         self._check_clock(now)
         self._write_heartbeat(now)  # before any rent: the fleet watcher's ordering (§7.6)
         self._fold_watcher_log(now)
+        if self.live is not None and stop is None and self.state.stopped_reason is None:
+            self._live_pass_guarded(now)  # a goal or fault it reaches is applied this tick
         self._written = set()
         self._handoff_keys = set()  # this tick reads every status
         listed, unread = self._list()
@@ -1379,7 +1528,8 @@ class FleetLoop:
             self._undecided_since.pop(rkey, None)
             self._undecided_cause.pop(rkey, None)
         self._reap_abandoned()
-        if not stopping:
+        if not stopping and not (self.live is not None and self.live.done):
+            # spec 3.6: results that arrive after a live run's goal are not verified
             self._run_checks([(rkey, r) for rkey, r, _ in eligible])
         for rkey, _r, machine in eligible:
             check = self._checks.get(rkey)
@@ -1393,6 +1543,8 @@ class FleetLoop:
                     err, BaseException) else "checking it failed here")
                 shutil.rmtree(check.staging, ignore_errors=True)
             tid, n = rkey
+            if out.live is not None:  # R-P4: for the next live pass, whatever the verdict
+                self._queue_archive(tid, n, machine, out.live)
             if out.verdict is None:
                 self._undecided_cause[rkey] = out.cause
                 _log(f"{tid} attempt {n} from {machine} not decided: {out.cause}")
@@ -1419,6 +1571,286 @@ class FleetLoop:
                 )
                 break
         return results, verified
+
+    # -- live runs (spec 3) --------------------------------------------------------------------
+    def _r2_now(self) -> datetime:
+        """The loop's time on R2's clock (spec 3.5): its own time plus the offset measured on
+        the ``Date`` of its live reads and writes (unchanged before the first one)."""
+        return self._live_clock.to_r2(self.now())
+
+    def _start_live(self) -> None:
+        """Spec 3.1, 3.4.1, 3.7: load the referee from the repo, open the run's live state --
+        the referee's initial call on a fresh run, the files a previous loop left on a restart
+        (whose repairs are logged) -- and publish the current version, so that it is in R2
+        before the first tick rents anything. Raises on any failure (a referee that cannot be
+        loaded, a fault in its first call, live files this lab did not write, a PUT that
+        fails): the run is then refused."""
+        ref = self.spec.referee
+        assert ref is not None
+        fn = _load_function(self.repo, ref, "referee")
+        live = LiveRun.open(self.job_dir, fn, run_params(self.spec.tasks), self._r2_now())
+        if live.recovery is not None:
+            _log(f"live: the run's live files were repaired: {live.recovery}")
+        self._write_live_state(live.state_doc(self._r2_now()))
+        self.live = live
+        self._live_start_version = live.version
+        _log(f"live run: referee {ref}; version {live.version} published "
+             f"({live.runtime().messages} message(s) delivered before); live passes every "
+             f"{self.spec.live_poll_s:g}s")
+
+    def _write_live_state(self, doc: Mapping[str, Any]) -> None:
+        """PUT ``live/state.json`` through the loop's client (a write needs a definite outcome),
+        and take R2's clock from the response. Raises when the PUT fails."""
+        before = self.now()
+        server = self.fs.write_live_state(doc)
+        after = self.now()
+        self._live_clock.observe(server, before + (after - before) / 2)
+
+    def _publish_live(self, doc: dict[str, Any]) -> None:
+        """Publish ``doc`` (a version's ``state.json``); a PUT that fails is logged and the
+        version stays pending, retried at the next pass unless a newer one is published
+        first."""
+        try:
+            self._write_live_state(doc)
+        except Exception as e:  # noqa: BLE001 — retried at the next live pass
+            self._live_unpublished = doc
+            _log(f"live: publishing version {doc.get('version')} failed (retried at the next "
+                 f"live pass): {_err(e)}")
+            return
+        self._live_unpublished = None
+        _log(f"live: version {doc.get('version')} published")
+
+    def _live_targets(self) -> list[tuple[str, int, str]]:
+        """The attempts in flight whose outbox a pass reads: (task, attempt, machine)."""
+        return [(task.task_id, a.n, a.machine_key)
+                for task in sorted(self.state.tasks.values(), key=lambda t: t.task_id)
+                for a in task.attempts
+                if a.outcome == "running" and a.ended_at is None
+                and (task.task_id, a.n) not in self._outbox_given_up]
+
+    def _live_reads(self) -> list[tuple[str, int, str]]:
+        """What a pass reads: every attempt in flight, and once more each attempt that has
+        left flight since a pass last read it as in flight. Its last outbox is PUT before its
+        result, but a result can be folded in before any pass read it -- and a result that
+        exits non-zero is never checked, so its archive is never read: without this last read
+        its last messages would never reach the referee. An attempt stays on the list until a
+        pass that read it (changed, unchanged or missing) has delivered."""
+        current = self._live_targets()
+        keys = {(t, n) for t, n, _ in current}
+        for target in self._live_inflight:
+            if (target[0], target[1]) not in keys:
+                self._live_last_reads[(target[0], target[1])] = target
+        self._live_inflight = current
+        last = [t for k, t in sorted(self._live_last_reads.items())
+                if k not in keys and k not in self._outbox_given_up]
+        return current + last
+
+    def _read_outbox(
+        self, target: tuple[str, int, str]
+    ) -> tuple[CondRead | None, Exception | None, datetime]:
+        """One attempt's outbox, read conditionally on its last ETag through the poll's client
+        (R-P3), with the local time of the read (the midpoint) for R2's clock; or the
+        exception. Never raises: safe in :meth:`_gather`'s threads."""
+        tid, n, _ = target
+        before = self.now()
+        try:
+            got = self.poll_fs.read_outbox(tid, n, self._outbox_etags.get((tid, n)))
+        except Exception as e:  # noqa: BLE001 — the pass decides what a failed read means
+            return None, e, before
+        after = self.now()
+        return got, None, before + (after - before) / 2
+
+    def _live_pass_guarded(self, now: datetime, *, due: float | None = None) -> None:
+        """:meth:`_live_pass`, never a failed tick: whatever it raises is logged, and the next
+        pass reads again what this one did not deliver."""
+        try:
+            self._live_pass(now, due=due)
+        except Exception as e:  # noqa: BLE001 — the next pass tries again
+            _log(f"live pass failed (the next one tries again): {_err(e)}")
+
+    def _live_pass(self, now: datetime, *, due: float | None = None) -> None:
+        """One live pass (spec 3.3.3-3.4.1): R2 reads and the referee only, never a provider.
+
+        Reads the outbox of every attempt in flight, and once more of each that has left flight
+        (:meth:`_live_reads`) -- :attr:`io_workers` at once, through :attr:`poll_fs`, each
+        conditional on its last ETag (a 304 is unchanged), none started once the scheduled
+        tick is ``due`` -- parses each under its limits, notes what it
+        dropped and the versions its worker saw, and gives the referee, in one call, every
+        message it has not had: these, and those read from result archives since the last
+        pass. A new ``public`` is published at once. A referee fault stops the run ``failed``
+        (no machine is blamed); ``done`` stops it ``succeeded`` (R-P8). Either is applied by the
+        next tick, which :meth:`_until_next_tick_live` starts at once. Nothing read is logged
+        raw: counts and fixed-word causes only (3.9). An outbox over the read limit is not read
+        again for that attempt (its archive still carries its messages); a read that fails is
+        no news, logged once until one succeeds. ``now``: when the pass was asked for; its
+        times are read fresh (and put on R2's clock), since its reads take time."""
+        live = self.live
+        if live is None or live.done or self._local_stop is not None:
+            return
+        t0 = self.clock()
+        targets = self._live_reads()
+        go_on = None if due is None else (lambda: self.clock() < due)
+        reads = self._gather(self._read_outbox, targets, go_on=go_on)
+        messages: list[Message] = list(self._live_pending)
+        etags: dict[tuple[str, int], str | None] = {}
+        read_once: set[tuple[str, int]] = set()  # read, with nothing new in it
+        for (tid, n, machine), read in zip(targets, reads, strict=True):
+            if read is None:
+                continue  # not started: the scheduled tick fell due
+            got, err, local = read
+            rkey = (tid, n)
+            if err is not None or got is None:
+                if isinstance(err, ObjectTooLarge):
+                    self._outbox_given_up.add(rkey)
+                    _log(f"live: the outbox of {tid} attempt {n} is larger than "
+                         f"{LIVE_OUTBOX_MAX_BYTES:,} bytes: it is not read again (its result "
+                         "archive still carries its messages)")
+                elif rkey not in self._outbox_unreadable:
+                    self._outbox_unreadable.add(rkey)
+                    _log(f"live: the outbox of {tid} attempt {n} could not be read (read again "
+                         f"at the next pass): {_err(err) if err is not None else 'no reply'}")
+                continue
+            self._outbox_unreadable.discard(rkey)
+            self._live_clock.observe(got.server_time, local)
+            if got.status != "changed" or got.data is None:
+                read_once.add(rkey)
+                continue
+            ob = parse_outbox(got.data, task_id=tid, attempt=n, machine=machine,
+                              received_at=self._live_clock.to_r2(local))
+            live.note_dropped(tid, n, ob.dropped)
+            if ob.dropped and rkey not in self._outbox_dropped:
+                self._outbox_dropped.add(rkey)
+                _log(f"live: {tid} attempt {n}: messages dropped (over a limit or malformed; "
+                     "counted in the run's live figures)")
+            if ob.cause is not None and self._outbox_causes.get(rkey) != ob.cause:
+                self._outbox_causes[rkey] = ob.cause
+                _log(f"live: the outbox of {tid} attempt {n} gave nothing ({ob.cause})")
+            base = self._live_baseline.get(rkey, self._live_start_version)
+            live.note_seen(machine, [(v, at) for v, at in ob.seen if v > base])
+            messages.extend(ob.messages)
+            etags[rkey] = got.etag
+        pending = self._live_unpublished
+        version = live.version
+        try:
+            result = live.deliver(messages, self._r2_now())
+        except RefereeFault as e:
+            self._live_fault(e)
+            return
+        except Exception as e:  # noqa: BLE001 — this side's files: the next pass reads again
+            _log(f"live: giving {len(messages)} message(s) to the referee failed here (read "
+                 f"again at the next pass): {_err(e)}")
+            result = None
+        if result is not None:
+            self._outbox_etags.update(etags)
+            self._live_pending = []
+            for rkey in [k for k in self._live_last_reads if k in etags or k in read_once]:
+                del self._live_last_reads[rkey]  # its last read is delivered (or had nothing)
+        doc = result.published if result is not None else None
+        if doc is None and live.version != version:  # committed, then a later write failed
+            doc = live.state_doc(self._r2_now())
+        if doc is None:
+            doc = pending
+        if doc is not None:
+            self._publish_live(doc)
+        if live.done:
+            self._live_goal()
+        live.note_pass(max(0.0, self.clock() - t0))
+
+    def _live_fault(self, e: RefereeFault) -> None:
+        """Spec 3.2: a referee fault is this side's -- no machine is struck -- and stops the
+        run ``failed``, naming it (unless another stop came first)."""
+        fault = f"referee fault: {scrub(redact(str(e)))[:300]}"
+        _log(f"{fault}: stopping the run (no machine is blamed)")
+        if self._local_stop is None:
+            self._local_stop = _Stop(JobState.failed, fault)
+
+    def _live_goal(self) -> None:
+        """Spec 3.6, R-P8: the referee said ``done``: stop the run ``succeeded``."""
+        assert self.live is not None
+        if self._local_stop is None:
+            reason = scrub(redact(self.live.reason))[:200]
+            self._local_stop = _Stop(JobState.succeeded, f"{GOAL_PREFIX}: {reason}")
+            _log(f"live: the referee reached the goal ({reason}): stopping the run")
+
+    def _queue_archive(self, tid: str, n: int, machine: str, data: bytes) -> None:
+        """Spec 3.3.4, R-P4: an attempt's ``live_out.jsonl`` from its verified-or-not result
+        archive, as messages for the next pass (the outbox's numbering, so nothing it already
+        delivered is given twice); what it dropped is counted. Nothing once the run is done."""
+        live = self.live
+        if live is None or live.done:
+            return
+        msgs, dropped = parse_live_lines(data, task_id=tid, attempt=n, machine=machine,
+                                         received_at=self._r2_now())
+        live.note_dropped(tid, n, dropped)
+        self._live_pending.extend(msgs)
+
+    def _archive_live(self, files: Path, r: ResultRecord) -> bytes | None:
+        """A result's ``live_out.jsonl`` (its files already match their record), at most
+        :data:`LIVE_ARCHIVE_MAX_BYTES` of it; None when the record lists none or it cannot be
+        read here. Runs in the check's thread."""
+        if LIVE_OUT_NAME not in r.files:
+            return None
+        try:
+            with (files / LIVE_OUT_NAME).open("rb") as f:
+                return f.read(LIVE_ARCHIVE_MAX_BYTES)
+        except OSError as e:
+            _log(f"live: the {LIVE_OUT_NAME} of {r.task_id} attempt {r.attempt} could not be "
+                 f"read here: {_err(e)}")
+            return None
+
+    def _live_final(self, stop: _Stop | None) -> _Stop | None:
+        """At the end, give the referee what result archives brought since the last pass (the
+        last results land on the tick that ends the run, so their messages would otherwise
+        never be delivered): the goal they reach counts, a fault they raise stops the run
+        ``failed`` unless an explicit stop came first. Not for a run ended elsewhere."""
+        live = self.live
+        if (live is None or live.done or not self._live_pending
+                or (stop is not None and stop.status is None)):
+            return stop
+        version = live.version
+        try:
+            result = live.deliver(self._live_pending, self._r2_now())
+        except RefereeFault as e:
+            fault = f"referee fault: {scrub(redact(str(e)))[:300]}"
+            _log(f"{fault} (on the run's last messages)")
+            return stop if stop is not None and stop.status is not None else _Stop(
+                JobState.failed, fault)
+        except Exception as e:  # noqa: BLE001 — the end is recorded anyway
+            _log(f"live: the run's last messages could not be given to the referee: {_err(e)}")
+            return stop
+        self._live_pending = []
+        doc = result.published
+        if doc is None and live.version != version:
+            doc = live.state_doc(self._r2_now())
+        if doc is not None:
+            self._publish_live(doc)
+        if live.done:
+            _log(f"live: the referee reached the goal on the run's last messages "
+                 f"({scrub(redact(live.reason))[:200]})")
+        return stop
+
+    def _live_end(self, stop: _Stop | None, verified: int,
+                  total: int) -> tuple[JobState, str] | None:
+        """A live run's status and ``end_reason`` (spec 3.6, R-P8), or None for the static
+        rules. The referee's ``done`` ends it ``succeeded`` -- "goal reached: <reason>; k/n
+        tasks verified, the rest not needed" -- unless an explicit stop came first (a cancel,
+        a signal, a fault); every task verified without ``done`` is ``failed``: "goal not
+        reached: all n tasks verified; <the referee's summary>"."""
+        live = self.live
+        assert live is not None
+        explicit = (stop is not None and stop.status is not None
+                    and not stop.reason.startswith(GOAL_PREFIX))
+        if live.done and not explicit:
+            reason = scrub(redact(live.reason))[:200]
+            return JobState.succeeded, (f"{GOAL_PREFIX}: {reason}; {verified}/{total} tasks "
+                                        "verified, the rest not needed")
+        if verified != total:
+            return None
+        if stop is not None and stop.status is not None:
+            return stop.status, f"{stop.reason}: {verified}/{total} tasks verified"
+        summary = json.dumps(live.summary, sort_keys=True, separators=(",", ":"))
+        return JobState.failed, (f"goal not reached: all {total} tasks verified; "
+                                 f"{scrub(redact(summary))}")
 
     # -- hand-off ticks (R38) -------------------------------------------------------------------
     def _poll_results(
@@ -1690,19 +2122,21 @@ class FleetLoop:
             return drop(_Outcome(None, cause=f"hashing it failed here: {_err(e)}"))
         if not ok:
             return drop(_Outcome(False, cause="a file does not match its sha256"))
+        # R-P4: a live run's messages in the archive, read before the verifier runs
+        live = self._archive_live(files, r) if self.live is not None else None
         if self._verifier is not None:
             try:
                 answer = self._verifier(files)
             except Exception as e:  # noqa: BLE001 — the verifier's fault, not the machine's
                 return drop(_Outcome(None, cause=f"verifier raised: {_err(e)}",
-                                     local_fault=True))
+                                     local_fault=True, live=live))
             if not isinstance(answer, bool):  # a forgotten ``return`` is None: not a "no"
                 return drop(_Outcome(
                     None, cause=f"verifier returned {type(answer).__name__}, not a bool",
-                    local_fault=True))
+                    local_fault=True, live=live))
             if not answer:
-                return drop(_Outcome(False, cause="the verifier rejected it"))
-        return _Outcome(True, files=files)
+                return drop(_Outcome(False, cause="the verifier rejected it", live=live))
+        return _Outcome(True, files=files, live=live)
 
     def _keep_verified(self) -> None:
         """Move each verified result whose attempt is now ``ok`` into ``tasks/<task_id>/`` and
@@ -2034,6 +2468,8 @@ class FleetLoop:
             )
             return
         self._written.add(m.key)
+        if self.live is not None:
+            self._live_baseline[(action.task_id, action.attempt)] = self.live.version
         self.state = apply_action(self.dspec, self.state, action, now)
         self._record(now, "assign", m.key, action.reason,
                      {**action.numbers, "attempt": float(action.attempt)})
@@ -2224,10 +2660,18 @@ class FleetLoop:
         ttl = self._url_ttl_s
         task: FleetTask | None = None
         tar_url = json_url = None
+        live: dict[str, Any] = {}
         if run is not None and not release:
             task = self._task(run[0])
             tar_url = self.fs.presign_put(self.fs.result_tar_key(*run), ttl)
             json_url = self.fs.presign_put(self.fs.result_json_key(*run), ttl)
+            if self.live is not None:  # spec 3.9: the state's GET, this attempt's outbox PUT
+                live = {
+                    "live_state_url": self.fs.presign_get(self.fs.live_state_key(), ttl),
+                    "live_outbox_put_url": self.fs.presign_put(
+                        self.fs.live_outbox_key(*run), ttl),
+                    "live_poll_s": self.spec.live_poll_s,
+                }
         return Assignment(
             seq=int(now.timestamp() * 1000),
             action="release" if release else "run" if task is not None else "idle",
@@ -2242,6 +2686,7 @@ class FleetLoop:
             task_timeout_s=self.spec.task_timeout_s,
             loop_heartbeat_at=self.now(),
             deadline_at=self._worker_deadline(m),
+            **live,
         )
 
     def _in_flight(self, key: str) -> tuple[str, int] | None:
@@ -2327,7 +2772,7 @@ class FleetLoop:
         tail = self.spec.billing_tail_s
         tasks = self.state.tasks.values()
         live = [m for m in self.state.machines.values() if m.ended_at is None]
-        return (cur.fleet or FleetRuntime()).model_copy(update={
+        update: dict[str, Any] = {
             "tasks_total": len(self.spec.tasks),
             "tasks_verified": sum(t.state is TaskState.verified for t in tasks),
             "tasks_failed": sum(t.state is TaskState.failed for t in tasks),
@@ -2349,7 +2794,10 @@ class FleetLoop:
                 {} if self.spec.providers == ["vast"]
                 else self.state.by_provider(self.spec.providers, now, billing_tail_s=tail)
             ),
-        })
+        }
+        if self.live is not None:  # a static run's manifest has no live block (spec 3.8)
+            update["live"] = self.live.runtime()
+        return (cur.fleet or FleetRuntime()).model_copy(update=update)
 
     def _persist(self, now: datetime, *, mirror: bool = True) -> None:
         """State and decisions to disk and R2, and the manifest's ``fleet`` figures. A failed
@@ -2374,6 +2822,21 @@ class FleetLoop:
             if self._decisions_dirty:
                 writes.append(("decisions", lambda: self.fs.r2.put_text(
                     self.fs.decisions_key(), path.read_text())))
+            referee_text: str | None = None
+            log_lines = 0
+            if self.live is not None:  # spec 3.7: a live run's files, mirrored when they moved
+                referee_text = self.live.referee_json()
+                if referee_text != self._live_referee_mirrored:
+                    writes.append(("live referee", functools.partial(
+                        self.fs.write_live_referee, referee_text)))
+                lines = self.live.log_lines_since(0)
+                if len(lines) != self._live_log_mirrored:
+                    # the whole log, as the decisions are sent: an append (read-modify-write)
+                    # would double the traffic, and after a restart repeat every line
+                    log_lines = len(lines)
+                    writes.append(("live log", functools.partial(
+                        self.fs.r2.put_text, self.fs.live_log_key(),
+                        "".join(f"{ln}\n" for ln in lines))))
 
             def write(item: tuple[str, Callable[[], None]]) -> Exception | None:
                 try:
@@ -2387,6 +2850,10 @@ class FleetLoop:
                     _log(f"writing the {what} to R2 failed: {_err(err)}")
                 elif what == "decisions":
                     self._decisions_dirty = False
+                elif what == "live referee":
+                    self._live_referee_mirrored = referee_text
+                elif what == "live log":
+                    self._live_log_mirrored = log_lines
         try:
             self.jobs.update_manifest(
                 self.run_id, only_if_active=True,
@@ -2522,6 +2989,7 @@ class FleetLoop:
                 n: f"could not be listed ({why[:200]}), but was never rented on in this run: "
                    "it holds nothing of it" for n, why in sorted(idle_unread.items())}
         self._keep_verified()
+        stop = self._live_final(stop)
         self._record_end(stop, verdict, detail)
         self._clean_staging()
         self._remember_rates()
@@ -2564,7 +3032,10 @@ class FleetLoop:
             for t in self.spec.tasks if t.task_id in self.state.tasks
         )
         why = self.state.stopped_reason or (stop.reason if stop else "stopped")
-        if verified == total:
+        live_end = self._live_end(stop, verified, total) if self.live is not None else None
+        if live_end is not None:
+            status, end_reason = live_end
+        elif verified == total:
             status, end_reason = JobState.succeeded, f"all {total} tasks verified"
         elif stop is not None and stop.status is not None:
             status, end_reason = stop.status, f"{stop.reason}: {verified}/{total} tasks verified"
