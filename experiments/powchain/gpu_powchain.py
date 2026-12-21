@@ -41,8 +41,11 @@ VARIANT_DEFINES = {"full": None, "mul_only": "MUL_ONLY", "hash_only": "HASH_ONLY
                    "no_lookup": "NO_LOOKUP"}
 KERNEL_NAMES = ("pc_chain", "pc_pow", "pc_sha1_test")
 # Multiplication implementations (task parameter ``mul_impl``). All give the same canonical
-# y*w mod p bit for bit; they differ only in the schedule and so in speed. RTX 5080 / RTX 4080,
-# full step vs mont32: eo +28% / +42%, eo16 +29% / +24%, r28 +3% / -8% (probe 2026-12-21).
+# y*w mod p bit for bit; they differ only in the schedule and so in speed. Measured on TWO card
+# models only (RTX 5080 = sm_120, RTX 4080 = sm_89), full step vs mont32: eo +28% / +42%, eo16
+# +29% / +24%, r28 +3% / -8% (probe, 2026-12-21). The default is a measurement on those two, not
+# a property of the arithmetic: on any other card model run gpu_probe.py (it compares every impl
+# with mont32 in check2.impls) before relying on it.
 #   mont32  64 x 32-bit limbs, MonPro with R = 2^2048 (the original kernel).
 #   eo      the same 32-bit MonPro (R = 2^2048) with the accumulator split into two lanes of
 #           pair-aligned carry chains, so the compiler need not realign registers every row.
@@ -180,7 +183,9 @@ class Kernels:
         self.mem_clock_khz = int(props.get("memoryClockRate", 0))
         src = build_source(variant, impl)
         self.source_hash = hashlib.sha256(src.encode()).hexdigest()[:16]
-        # the original kernel keeps its old key, so an existing autotune cache stays valid
+        # the key covers powchain.cu's bytes, so any edit of the source misses old cache entries
+        # (one retune per card and impl); the original kernel's tag stays empty, the others add
+        # their impl name
         tag = variant.encode() + (b"" if impl == BASELINE_IMPL else b"+" + impl.encode())
         self.template_hash = hashlib.sha256(SOURCE.read_bytes() + tag).hexdigest()[:16]
         t0 = time.monotonic()
@@ -206,8 +211,8 @@ class Kernels:
                   "(NVRTC older than the card?)", file=sys.stderr)
         for n, info in self.kernel_info.items():
             if info["local_bytes"]:
-                print(f"[powchain] note: {n} ({variant}/{impl}) uses {info['local_bytes']} bytes of "
-                      "local memory (register spill)", file=sys.stderr)
+                print(f"[powchain] note: {n} ({variant}/{impl}) uses {info['local_bytes']} bytes "
+                      "of local memory (register spill)", file=sys.stderr)
         self.nvrtc = ".".join(str(v) for v in cp.cuda.nvrtc.getVersion())
         self.compiler = f"nvrtc {self.nvrtc}"
         self.driver = cp.cuda.runtime.driverGetVersion()
@@ -242,6 +247,7 @@ class Kernels:
         step_hat = mont_hat(pow(v, split, p), p, self.impl)
         self._put("c_base", to_limbs([base_hat]).reshape(-1))
         self._put("c_step", to_limbs([step_hat]).reshape(-1))
+        self.step_w = pow(v, split, p)  # the plain per-step multiplier (for host-side checks)
         if self.impl == "r28":
             self._put("c_b28", to_limbs28([base_hat]).reshape(-1))
             self._put("c_y28", to_limbs28([step_hat]).reshape(-1))
@@ -351,14 +357,31 @@ def timed_launch(k: Kernels, block: int, ys: Any, batch: int, steps: int, tab: D
     return float(cp.cuda.get_elapsed_time(a, b)) / 1000.0
 
 
-def kernel_rate(k: Kernels, tab: DeviceTable, block: int, batch: int, seconds: float) -> float:
+def kernel_rate(k: Kernels, tab: DeviceTable, block: int, batch: int, seconds: float,
+                check: dict[str, Any] | None = None) -> float:
     """Tries per second of ``k``'s chain kernel on scratch chains (warm-up, then one launch
-    sized to about ``seconds``). The scratch buffers keep tuning out of the task's results."""
+    sized to about ``seconds``). The scratch buffers keep tuning out of the task's results.
+    With ``check`` (a dict) a sample of the chains' start and final values is stored in it (see
+    ``scratch_state_ok``): the timed launch is a full-volume run of the kernel, so it is also a
+    free correctness test of the implementation being timed."""
     ys, buf = scratch_chains(k, batch), k.buffers()
+    cols = sorted({0, batch - 1, *range(0, batch, max(1, batch // 6))})
+    if check is not None:
+        check["start"] = from_limbs(k.cp.asnumpy(ys[:, cols]))
     t1 = timed_launch(k, block, ys, batch, 2, tab, buf)
     n = max(2, min(int(seconds * 2 / max(t1, 1e-6)), 1 << 16))
     t = timed_launch(k, block, ys, batch, n, tab, buf)
+    if check is not None:
+        check.update(p=k.p, w=k.step_w, steps=2 + n, end=from_limbs(k.cp.asnumpy(ys[:, cols])))
     return n * batch / t if t > 0 else 0.0
+
+
+def scratch_state_ok(check: dict[str, Any]) -> bool:
+    """The sampled chains' final values equal start * w^steps mod p (Python integers)."""
+    p, w, steps = check["p"], check["w"], check["steps"]
+    mult = pow(w, steps, p)
+    return len(check["start"]) > 0 and all(
+        e == s * mult % p for s, e in zip(check["start"], check["end"], strict=True))
 
 
 def tune(k: Kernels, tab: DeviceTable, budget_s: float = TUNE_BUDGET_S) -> dict[str, Any]:
@@ -580,7 +603,8 @@ def scan_gpu(
         "clock_khz": k.clock_khz, "mem_clock_khz": k.mem_clock_khz, "compiler": k.compiler,
         "driver": k.driver, "cupy": k.cupy_version, "source_hash": k.source_hash,
         "compile_s": round(k.compile_s, 3), "kernels": k.kernel_info, "variant": variant,
-        "mul_impl": impl, "config": {"block": block, "per_sm": per_sm, "chains": chains, "split": split,
+        "mul_impl": impl,
+        "config": {"block": block, "per_sm": per_sm, "chains": chains, "split": split,
                    "internal_chains": batch, "launch_s": c["launch_s"],
                    "f_bits": kt.f_bits, "table_entries": int(len(kt.lows))},
         "tune": tune_info, "launches": launches, "kernel_s": round(kernel_s, 6),
@@ -629,4 +653,30 @@ def selftest(k: Kernels, p: int, seed: int = 0) -> dict[str, Any]:
             x_want ^= derive.digest(y * pow(w, t, p) % p)
     x_got = int("".join(f"{int(q):08x}" for q in cp.asnumpy(buf["xor"])), 16)
     chain_ok = got2 == want2 and x_got == x_want
-    return {"sha1": sha_ok, "pow": pow_ok, "chain": chain_ok}
+    edges_ok = chain_edges_ok(k, p, tab, buf)
+    k.set_multiplier(v, split)
+    return {"sha1": sha_ok, "pow": pow_ok, "chain": chain_ok, "edges": edges_ok}
+
+
+def selftest_edge_values(p: int) -> list[int]:
+    """Chain values at the edges of the kernel's input range (x < R, not only x < p)."""
+    return [0, 1, p - 1, (1 << MAX_BITS) - 1, 1 << 2047]
+
+
+def selftest_edge_multipliers(p: int) -> list[int]:
+    return [1, p - 1, 1 << 2040]
+
+
+def chain_edges_ok(k: Kernels, p: int, tab: DeviceTable, buf: dict[str, Any]) -> bool:
+    """Two chain steps of the edge values under the edge multipliers, against Python. Tiny: three
+    launches of five chains."""
+    cp = k.cp
+    vals = selftest_edge_values(p)
+    ok = True
+    for w in selftest_edge_multipliers(p):
+        k.set_multiplier(w, 1)  # w = w^1
+        ys = cp.asarray(to_limbs(vals))
+        k.launch(64, ys, len(vals), 0, 2, tab, buf)
+        cp.cuda.Stream.null.synchronize()
+        ok = ok and from_limbs(cp.asnumpy(ys)) == [y * w * w % p for y in vals]
+    return ok

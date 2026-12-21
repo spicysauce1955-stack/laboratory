@@ -157,3 +157,32 @@ def test_step_other_primes(harness, impl):
         text += "".join(f"step {limbs(x)}\n" for x in xs)
         for x, row in zip(xs, call(harness, text), strict=True):
             assert int(row[0], 16) == x * w % pp
+
+
+PATTERNS = [0, 1, 0x7FFFFFFF, 0x80000000, 0xFFFFFFFE, 0xFFFFFFFF]
+
+
+def operand_family(rnd):
+    """Every limb equal to a pattern, alternating pairs of patterns, and random limbs: all < R."""
+    xs = [int.from_bytes(b"".join(v.to_bytes(4, "little") for _ in range(64)), "little")
+          for v in PATTERNS]
+    for a, b in [(0, 0xFFFFFFFF), (0xFFFFFFFF, 0), (0x80000000, 0x7FFFFFFF), (1, 0xFFFFFFFE)]:
+        xs.append(int.from_bytes(b"".join((a if j % 2 == 0 else b).to_bytes(4, "little")
+                                          for j in range(64)), "little"))
+    return xs + [rnd.randrange(R) for _ in range(4)]
+
+
+@pytest.mark.parametrize("p_bits", ["2^2048-1", "2^2048-159", "2^2047+1", "2^2048-2^1024+1"])
+def test_step_modulus_and_limb_pattern_families(harness, impl, p_bits):
+    """Any odd 2048-bit modulus with the top bit set works for Montgomery: extreme moduli
+    (all limbs 0xFFFFFFFF, near R, near R/2, a long run of ones) against extreme limb patterns."""
+    mods = {"2^2048-1": R - 1, "2^2048-159": R - 159, "2^2047+1": (1 << 2047) + 1,
+            "2^2048-2^1024+1": R - (1 << 1024) + 1}
+    pp = mods[p_bits]
+    rnd = random.Random(sum(map(ord, p_bits)))
+    xs = operand_family(rnd)
+    for w in (1, pp - 1, rnd.randrange(2, pp - 1)):
+        text = setup_line(pp, g.mont_hat(3, pp, impl), g.mont_hat(w, pp, impl), impl)
+        text += "".join(f"step {limbs(x)}\n" for x in xs)
+        for x, row in zip(xs, call(harness, text), strict=True):
+            assert int(row[0], 16) == x * w % pp, (impl, p_bits, hex(x)[:20], hex(w)[:20])
