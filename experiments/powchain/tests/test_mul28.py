@@ -142,7 +142,8 @@ def test_probe_impl_rates_with_fakes(monkeypatch):
         def set_multiplier(self, v, s):
             pass
 
-    monkeypatch.setattr(g, "kernels", lambda v="full", i=g.DEFAULT_IMPL: K(v, i))
+    monkeypatch.setattr(g, "kernels", lambda v="full", i=g.DEFAULT_IMPL, lk="plain": K(v, i))
+    monkeypatch.setattr(g, "auto_lookup", lambda impl: "plain")  # no device to ask
     monkeypatch.setattr(g, "tune", lambda k, tab: calls.append(("tune", k.impl)) or {
         "block": 128 if k.impl == "r28" else 64, "per_sm": 2048, "table": []})
     p = derive.derive_prime(0)
@@ -320,4 +321,6 @@ def test_probe_headline_is_what_auto_picks():
 
     src = open(gpu_probe.__file__).read()
     assert src.count("gpu_powchain.auto_impl()") >= 2  # main (check 1) and check2
-    assert 'kernels("full", headline)' in src and "kernels(variant, headline)" in src
+    assert src.count("gpu_powchain.auto_lookup(headline)") >= 2  # and its lookup schedule
+    assert 'kernels("full", headline, hl_lookup)' in src
+    assert "kernels(variant, headline, hl_lookup)" in src

@@ -71,6 +71,14 @@ BASELINE_IMPL = "mont32"  # the original kernel: the reference the others are me
 DEFAULT_IMPL = "shoup"  # measured faster than eo and mont32 on sm_89 / sm_120 cards
 AMPERE_IMPL = "eo"  # below sm_89 shoup's full step lost to eo (RTX 3090, sm_86: 0.339 vs 0.412 G/s)
 AUTO_IMPL = "auto"  # the task's default ``mul_impl``: resolve_impl picks per architecture
+# Key-table lookup schedules (task parameter ``lookup``; powchain.cu, "the key-table lookup"):
+# ``plain`` is the original. The load hint (cs = evict-first, cg = L2 only, ef = no L1 line and
+# evict-first in L2) and ``pipe`` (the pre-filter word loaded before the multiply, tested after
+# it) change only the schedule: every one reports the same hits in the same (chain, step, h).
+LOOKUP_LOADS = {"plain": 0, "cs": 1, "cg": 2, "ef": 3}
+LOOKUPS = ("plain", "cs", "cg", "ef", "pipe", "pipe_cs", "pipe_cg", "pipe_ef")
+DEFAULT_LOOKUP = "plain"
+AUTO_LOOKUP = "auto"
 NLIMBS = 64
 MAX_BITS = NLIMBS * 32  # R = 2^2048
 NL28 = 74  # r28 limbs
@@ -114,13 +122,43 @@ def auto_impl() -> str:
     return resolve_impl(AUTO_IMPL, cupy.cuda.Device().compute_capability)
 
 
-def build_source(variant: str = "full", impl: str = DEFAULT_IMPL) -> str:
-    """``powchain.cu`` with the variant's and the multiplication impl's ``#define``s prepended."""
+def resolve_lookup(lookup: str, cc: str | int, impl: str) -> str:
+    """``auto`` -> the lookup schedule measured fastest for ``impl`` (an already resolved
+    mul_impl) on this architecture; any other name is returned unchanged."""
+    if lookup != AUTO_LOOKUP:
+        return lookup
+    return DEFAULT_LOOKUP
+
+
+def auto_lookup(impl: str) -> str:
+    """What ``lookup=auto`` picks on the current device for ``impl``."""
+    import cupy
+
+    return resolve_lookup(AUTO_LOOKUP, cupy.cuda.Device().compute_capability, impl)
+
+
+def lookup_defines(lookup: str) -> list[str]:
+    """The ``#define``s of a lookup schedule: ``[pipe_]<load>`` (see LOOKUPS)."""
+    if lookup not in LOOKUPS:
+        raise ValueError(f"lookup must be one of {LOOKUPS}, got {lookup!r}")
+    pipe, _, load = lookup.rpartition("_") if "_" in lookup else ("", "", lookup)
+    if load == "pipe":
+        pipe, load = "pipe", "plain"
+    defs = [f"#define PC_LOOKUP_LD {LOOKUP_LOADS[load]}"]
+    if pipe:
+        defs.append("#define PC_LOOKUP_PIPE")
+    return defs
+
+
+def build_source(variant: str = "full", impl: str = DEFAULT_IMPL,
+                 lookup: str = DEFAULT_LOOKUP) -> str:
+    """``powchain.cu`` with the variant's, the multiplication impl's and the lookup schedule's
+    ``#define``s prepended."""
     if variant not in VARIANTS:
         raise ValueError(f"variant must be one of {VARIANTS}, got {variant!r}")
     if impl not in IMPLS:
         raise ValueError(f"mul_impl must be one of {IMPLS}, got {impl!r}")
-    defs = []
+    defs = lookup_defines(lookup)
     if VARIANT_DEFINES[variant]:
         defs.append(f"#define {VARIANT_DEFINES[variant]}")
     if impl == "r28":
@@ -137,6 +175,7 @@ def build_source(variant: str = "full", impl: str = DEFAULT_IMPL) -> str:
         if impl == "eo16":
             defs.append("#define EO_U 16")
     defs.append(f'#define POWCHAIN_IMPL "{impl}"')
+    defs.append(f'#define POWCHAIN_LOOKUP "{lookup}"')
     defs.append(f'#define POWCHAIN_VARIANT "{variant}"')
     return "\n".join(defs) + "\n" + SOURCE.read_text()
 
@@ -211,12 +250,14 @@ class DeviceTable:
 class Kernels:
     """The compiled module of one variant for the current device."""
 
-    def __init__(self, variant: str = "full", impl: str = DEFAULT_IMPL) -> None:
+    def __init__(self, variant: str = "full", impl: str = DEFAULT_IMPL,
+                 lookup: str = DEFAULT_LOOKUP) -> None:
         import cupy as cp
 
         self.cp = cp
         self.variant = variant
         self.impl = impl
+        self.lookup = lookup
         dev = cp.cuda.Device()
         props = cp.cuda.runtime.getDeviceProperties(dev.id)
         name = props["name"]
@@ -225,12 +266,13 @@ class Kernels:
         self.sm_count = int(props["multiProcessorCount"])
         self.clock_khz = int(props.get("clockRate", 0))
         self.mem_clock_khz = int(props.get("memoryClockRate", 0))
-        src = build_source(variant, impl)
+        src = build_source(variant, impl, lookup)
         self.source_hash = hashlib.sha256(src.encode()).hexdigest()[:16]
         # the key covers powchain.cu's bytes, so any edit of the source misses old cache entries
         # (one retune per card and impl); the original kernel's tag stays empty, the others add
-        # their impl name
+        # their impl name, and a lookup schedule other than plain its name
         tag = variant.encode() + (b"" if impl == BASELINE_IMPL else b"+" + impl.encode())
+        tag += b"" if lookup == DEFAULT_LOOKUP else b"/" + lookup.encode()
         self.template_hash = hashlib.sha256(SOURCE.read_bytes() + tag).hexdigest()[:16]
         t0 = time.monotonic()
         self.module = cp.RawModule(code=src, options=("-std=c++17",))
@@ -255,7 +297,7 @@ class Kernels:
                   "(NVRTC older than the card?)", file=sys.stderr)
         for n, info in self.kernel_info.items():
             if info["local_bytes"]:
-                print(f"[powchain] note: {n} ({variant}/{impl}) uses {info['local_bytes']} bytes "
+                print(f"[powchain] note: {n} ({variant}/{impl}/{lookup}) uses {info['local_bytes']} bytes "
                       "of local memory (register spill)", file=sys.stderr)
         self.nvrtc = ".".join(str(v) for v in cp.cuda.nvrtc.getVersion())
         self.compiler = f"nvrtc {self.nvrtc}"
@@ -345,8 +387,9 @@ class Kernels:
 
 
 @functools.cache
-def kernels(variant: str = "full", impl: str = DEFAULT_IMPL) -> Kernels:
-    return Kernels(variant, impl)
+def kernels(variant: str = "full", impl: str = DEFAULT_IMPL,
+            lookup: str = DEFAULT_LOOKUP) -> Kernels:
+    return Kernels(variant, impl, lookup)
 
 
 # ---- autotune ---------------------------------------------------------------------------------
@@ -604,6 +647,7 @@ def scan_gpu(
     c: dict[str, Any], r: derive.Run, live_in: str | None, live_out: str | None, metrics: Any,
     run_dir: Path, *, config: tuple[int, int] | None = None, variant: str = "full",
     density_shift: int = 5, clock: Callable[[], float] | None = None, impl: str | None = None,
+    lookup: str | None = None,
 ) -> dict[str, Any]:
     """The task on the GPU. Returns what ``powchain.scan_cpu`` returns (digest_xor, matches,
     switches, started_live) and writes ``gpu.json``. ``config`` = (block, per_sm) skips the
@@ -621,7 +665,9 @@ def scan_gpu(
     if impl in ("shoupf", "shoupl") and int(cupy.cuda.Device().compute_capability) >= 120:
         print(f"[powchain] warning: mul_impl={impl} spills heavily on sm_120 (0.04-0.6 G/s "
               "measured on an RTX 5080); use shoup or auto", file=sys.stderr)
-    k = kernels(variant, impl)
+    lookup = resolve_lookup(lookup or c.get("lookup", AUTO_LOOKUP),
+                            cupy.cuda.Device().compute_capability, impl)
+    k = kernels(variant, impl, lookup)
     cp = k.cp
     kt = keytable.build(r, density_shift)
     tab = DeviceTable(cp, kt)
@@ -684,7 +730,7 @@ def scan_gpu(
         "clock_khz": k.clock_khz, "mem_clock_khz": k.mem_clock_khz, "compiler": k.compiler,
         "driver": k.driver, "cupy": k.cupy_version, "source_hash": k.source_hash,
         "compile_s": round(k.compile_s, 3), "kernels": k.kernel_info, "variant": variant,
-        "mul_impl": impl,
+        "mul_impl": impl, "lookup": lookup,
         "config": {"block": block, "per_sm": per_sm, "chains": chains, "split": split,
                    "internal_chains": batch, "launch_s": c["launch_s"],
                    "f_bits": kt.f_bits, "table_entries": int(len(kt.lows))},

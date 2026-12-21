@@ -626,10 +626,89 @@ __device__ __forceinline__ void pc_sha1(const u32 (&x)[NLIMBS], u32 out[5]) {
   out[4] = h4 + e;
 }
 
+// ---- the key-table lookup (task parameter ``lookup``) ------------------------------------------
+// Two compile-time knobs, neither of which changes what is reported:
+//   PC_LOOKUP_LD   how the pre-filter word and the binary search's rows are loaded:
+//                  0 plain ld.global (cached in L1 and L2, the original), 1 ld.global.cs
+//                  (evict-first in L1 and L2), 2 ld.global.cg (L2 only, no L1 line),
+//                  3 ld.global.L1::no_allocate with an L2 evict_first cache policy (sm_80+;
+//                  ld.global.cs below that). The table is ~4.2M rows: a 32 MB bitmap and a 32 MB
+//                  sorted array, read at random once a try; the hints keep those lines from
+//                  displacing the multiply's own (spilled) data and code in L1/L2.
+//   PC_LOOKUP_PIPE the pre-filter word of step k's digest is loaded before step k's
+//                  multiplication and tested after it (the original tests it first): the load's
+//                  latency hides behind the multiply, and the hash, the load and the multiply
+//                  are one basic block, as in the no_lookup variant. The (chain, step, h)
+//                  recorded is still step k's: the digest words are kept across the multiply.
+#if !defined(MUL_ONLY) && !defined(HASH_ONLY) && !defined(NO_LOOKUP)
+#define PC_LOOKUP 1  // the full variant: the only one that reads the table
+#endif
+#ifndef PC_LOOKUP_LD
+#define PC_LOOKUP_LD 0
+#endif
+#if defined(POWCHAIN_HOST) || PC_LOOKUP_LD == 0
+__device__ __forceinline__ u32 pc_ld_word(const u32* p) { return *p; }
+__device__ __forceinline__ u64 pc_ld_low(const u64* p) { return *p; }
+#elif PC_LOOKUP_LD == 1 || (PC_LOOKUP_LD == 3 && __CUDA_ARCH__ < 800)
+__device__ __forceinline__ u32 pc_ld_word(const u32* p) {
+  u32 r; asm("ld.global.cs.u32 %0, [%1];" : "=r"(r) : "l"(p)); return r;
+}
+__device__ __forceinline__ u64 pc_ld_low(const u64* p) {
+  u64 r; asm("ld.global.cs.u64 %0, [%1];" : "=l"(r) : "l"(p)); return r;
+}
+#elif PC_LOOKUP_LD == 2
+__device__ __forceinline__ u32 pc_ld_word(const u32* p) {
+  u32 r; asm("ld.global.cg.u32 %0, [%1];" : "=r"(r) : "l"(p)); return r;
+}
+__device__ __forceinline__ u64 pc_ld_low(const u64* p) {
+  u64 r; asm("ld.global.cg.u64 %0, [%1];" : "=l"(r) : "l"(p)); return r;
+}
+#elif PC_LOOKUP_LD == 3
+__device__ __forceinline__ u64 pc_evict_first() {
+  u64 pol; asm("createpolicy.fractional.L2::evict_first.b64 %0, 1.0;" : "=l"(pol)); return pol;
+}
+__device__ __forceinline__ u32 pc_ld_word(const u32* p) {
+  u32 r;
+  asm("ld.global.L1::no_allocate.L2::cache_hint.u32 %0, [%1], %2;"
+      : "=r"(r) : "l"(p), "l"(pc_evict_first()));
+  return r;
+}
+__device__ __forceinline__ u64 pc_ld_low(const u64* p) {
+  u64 r;
+  asm("ld.global.L1::no_allocate.L2::cache_hint.u64 %0, [%1], %2;"
+      : "=l"(r) : "l"(p), "l"(pc_evict_first()));
+  return r;
+}
+#else
+#error "PC_LOOKUP_LD must be 0..3"
+#endif
+
+// The exact check of one pre-filter pass: lower_bound of ``low`` in the sorted table; a match
+// takes a slot of the bounded hit buffer (chain, step, h[5]). The slot counter keeps counting
+// past ``hit_cap`` so the host can tell an overflow from a full buffer.
+__device__ __forceinline__ void pc_exact(
+    const int n, const u64 step, const u64 low, const u32 (&dg)[5], const u64* lows,
+    const u32 nlows, u64* hit_count, u32* hit_chain, u64* hit_step, u32* hit_h,
+    const u32 hit_cap) {
+  u32 lo = 0, hi = nlows;
+  while (lo < hi) {
+    const u32 mid = lo + ((hi - lo) >> 1);
+    if (pc_ld_low(lows + mid) < low) lo = mid + 1; else hi = mid;
+  }
+  if (lo < nlows && pc_ld_low(lows + lo) == low) {
+    const u64 slot = atomicAdd(hit_count, 1ull);
+    if (slot < hit_cap) {
+      hit_chain[slot] = (u32)n;
+      hit_step[slot] = step;
+#pragma unroll
+      for (int q = 0; q < 5; ++q) hit_h[slot * 5 + q] = dg[q];
+    }
+  }
+}
+
 // ---- one thread's work -------------------------------------------------------------------------
 // Chain n of `batch`, ``steps`` steps starting at absolute internal step t0. Hits go to the
-// bounded buffer (chain, step, h[5]); the slot counter keeps counting past ``hit_cap`` so the host
-// can tell an overflow from a full buffer. acc[5] receives the XOR of every digest.
+// bounded buffer (pc_exact). acc[5] receives the XOR of every digest.
 __device__ __forceinline__ void pc_chain_body(
     const int n, u32* ys, const int batch, const u64 t0, const u32 steps, const u32* bitmap,
     const u64* lows, const u32 nlows, const u64 lowmask, const u64 fmask, u64* hit_count,
@@ -647,26 +726,15 @@ __device__ __forceinline__ void pc_chain_body(
     acc[2] ^= dg[2];
     acc[3] ^= dg[3];
     acc[4] ^= dg[4];
-#if !defined(HASH_ONLY) && !defined(NO_LOOKUP)
+#ifdef PC_LOOKUP
     // h's low 64 bits are digest words 3 (high) and 4 (low).
     const u64 low = (((u64)dg[3] << 32) | (u64)dg[4]) & lowmask;
     const u64 fi = low & fmask;
-    if ((bitmap[fi >> 5] >> (u32)(fi & 31u)) & 1u) {
-      u32 lo = 0, hi = nlows;  // lower_bound of low in the sorted table
-      while (lo < hi) {
-        const u32 mid = lo + ((hi - lo) >> 1);
-        if (lows[mid] < low) lo = mid + 1; else hi = mid;
-      }
-      if (lo < nlows && lows[lo] == low) {
-        const u64 slot = atomicAdd(hit_count, 1ull);
-        if (slot < hit_cap) {
-          hit_chain[slot] = (u32)n;
-          hit_step[slot] = t0 + k;
-#pragma unroll
-          for (int q = 0; q < 5; ++q) hit_h[slot * 5 + q] = dg[q];
-        }
-      }
-    }
+    const u32 word = pc_ld_word(bitmap + (fi >> 5));
+#ifndef PC_LOOKUP_PIPE
+    if ((word >> (u32)(fi & 31u)) & 1u)
+      pc_exact(n, t0 + k, low, dg, lows, nlows, hit_count, hit_chain, hit_step, hit_h, hit_cap);
+#endif
 #endif
 #endif
 #if defined(HASH_ONLY)
@@ -680,6 +748,11 @@ __device__ __forceinline__ void pc_chain_body(
 #else
     pc_montmul(x, c_step);
     pc_reduce(x);
+#endif
+#if defined(PC_LOOKUP) && defined(PC_LOOKUP_PIPE)
+    // step k's pre-filter word, loaded before the multiply, tested now: still step k's digest
+    if ((word >> (u32)(fi & 31u)) & 1u)
+      pc_exact(n, t0 + k, low, dg, lows, nlows, hit_count, hit_chain, hit_step, hit_h, hit_cap);
 #endif
   }
 #pragma unroll
