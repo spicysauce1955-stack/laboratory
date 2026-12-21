@@ -891,7 +891,9 @@ def apply_observation(
         # worker's timestamps are only compared with themselves -- its clock may be off by more
         # than a lease, and a first read (a new machine, a restarted loop) is never silence.
         changed = False
-        read_before = m.status_read_at  # the last read before this one (never a ready one)
+        # the last read before this one, of any kind (a ready one too); used below only for a
+        # machine first seen ready now, when it is a read that showed it not ready
+        read_before = m.status_read_at
         if s is not None:
             m.status_read_at = now
             changed = m.heard_at is None or (s.heartbeat_at, s.seq_seen) != (

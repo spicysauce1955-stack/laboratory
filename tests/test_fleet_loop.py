@@ -4892,3 +4892,26 @@ def test_loop_with_an_empty_memo_decides_byte_identically(tmp_path: Path) -> Non
         store = _memo_run(tmp_path / str(i), world, memo)
         logs.append((store.job_dir(RUN) / DECISIONS_FILE).read_bytes())
     assert logs[0] == logs[1]
+
+
+def test_a_restarted_loop_never_marks_a_fast_booted_long_lived_machine(tmp_path: Path) -> None:
+    """Review round 3, I-1: a restarted loop holds none of the first one's memory, and its
+    first state is one where the machine has long been ready (its ``status_read_at`` is a
+    ready read, minutes after the rental). Only a machine first seen ready in this tick is
+    judged, so a 60 s boot stays unmarked however long the machine lives."""
+    from lab.fleet import hostmemo
+
+    world = World([_offer(1, 0.30)], boot_s=60.0, task_s=3000.0)
+    store, _spec = _setup(tmp_path, world, n_tasks=1, machines=1, budget=3.0)
+    memo = hostmemo.memo_at(tmp_path / "host_memo.json")
+    for ticks in (40, 5):  # the first loop, then a restarted one
+        run_loop(
+            RUN, home=store.home, repo=tmp_path / "repo",
+            vast=VastFleet(world, min_interval_s=0.0, sleep=lambda s: None),
+            store=FleetStore(world.r2, RUN), clock=world.clock, sleep=world.sleep,
+            wall=world.loop_wall, max_ticks=ticks, live_timer=world.live_timer, host_memo=memo,
+        )
+        m = next(iter(_state(store).machines.values()))
+        assert m.ready_at is not None and (m.ready_at - m.rented_at).total_seconds() < 120
+    assert (m.status_read_at - m.rented_at).total_seconds() > 600  # long-lived, read ready
+    assert hostmemo.slow_hosts(memo) == set()
