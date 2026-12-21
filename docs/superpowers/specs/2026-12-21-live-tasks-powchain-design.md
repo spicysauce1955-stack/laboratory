@@ -1,6 +1,7 @@
 # Live tasks and the key-group proof of work (powchain): design
 
-Status: draft for the user's approval (2026-12-21; benchmark reformulated by the user on review).
+Status: draft for the user's approval (2026-12-21; benchmark reformulated by the user on review;
+proof-of-concept sizes set by the user).
 Builds on the merged fleet work (Vast, RunPod, SaladCloud fleets and the fleet watcher, PRs #26
 and #27).
 
@@ -37,6 +38,13 @@ at all times".
 Decided by the user: that rule; every group searched at once, every key counting at all times; the
 referee runs in the **control loop on the computer that starts the run** (approach A below); **$10
 budget** for all live spending of this work.
+
+**Phases, set by the user.** First a **proof of concept**: "D = 52 on 4080s with 2 s check is the
+POC for our code and will serve us to validate our estimations and learn how to improve and make
+our runs faster and more efficient (and find and fix bugs along the way)", with 2^10 groups of
+about 2^12 keys and "as much concurrent rtx 4080 as you can with 10$ budget". Then: "improve, fix
+and publish this feature and run this benchmark with D=64 on a slightly different setup and
+checks". This document covers the first phase; the D = 64 run gets its own design after it.
 
 My calls, stated to the user with the reformulation and not objected to: `[:-D]` means the **last**
 D bits; the new v is **the winning number**, v ← v^b mod p, so each solution chains to the one
@@ -109,7 +117,7 @@ reusable, unlike `sha1pow`) and one lookup of h's last D bits in a table of ever
    fleet's tries/s, the open groups produce solutions at rate Λ·Σ_{i in S} M_i / 2^D, so the time to
    the next swap is exponential with that rate, and swaps slow down as groups close. With equal sizes M
    the whole run needs about (2^D/M)·(1 + 1/2 + ... + 1/N) tries; searching all groups at once costs
-   H_N/N of searching them one after another (4.5/50 for N = 50).
+   H_N/N of searching them one after another (7.5/1024 for N = 1024).
 2. **A swap makes in-flight work obsolete.** v is inside every hashed number, so every try after a
    swap is a new number and saved hashes are worthless (the first draft's weakness is gone). A
    machine that is slow to hear of a swap wastes its tries: with reaction time L, each swap wastes
@@ -119,21 +127,36 @@ reusable, unlike `sha1pow`) and one lookup of h's last D bits in a table of ever
    position across a swap (it carries on with its range under the new v). A retried task re-covers
    its range under the v current then: new numbers, unless v has not changed, in which case a
    re-found match is a duplicate.
-4. **Cheap to check on the laptop.** y = pow(v_e, b, p) with b of about 30 bits, and one SHA-1.
+4. **Cheap to check on the laptop.** y = pow(v_e, b, p) with b of about 47 bits, and one SHA-1.
+5. **One swap per round trip.** The referee accepts at most one solution per batch, and a new v
+   reaches every machine only after a round trip RTT (match found -> referee -> machines working
+   under the new v). With u groups open, the next match comes after about 2^D/(Λ·Σ_{i in S} M_i)
+   seconds of search; while that is shorter than RTT, the run advances one swap per round trip
+   and every other match found meanwhile is stale. So the run takes about
+   Σ_u max(RTT, search time with u groups open), not just the search time: a cheap D makes the
+   run **latency-bound**, and adding machines then buys stale matches, not speed. Tries are
+   consumed at the full fleet rate either way, so a run's planned work is sized by time x fleet
+   rate, not by the expected useful work.
 
-### 2.5 Expected cost (from measured rates)
+### 2.5 Expected rates and sizes
 
-- Measured: RTX 4080 / 4080S 0.70 Gmodmult/s at $0.22-0.25/h; Titan Xp 0.08 at $0.048/h
-  (`research/18-vast-fleet/report.md`). SHA-1 over 5 blocks is estimated from `sha1pow`'s measured
-  146-round rates at about 2.7x their cost: roughly 7-10x the multiply rate on Ada cards (estimate;
-  the probe measures it), and the key lookup is a few shared-memory reads. So tries/s ≈ the modmult
-  rate, a little lower: Λ ≈ 7·10^9 on 10 RTX 4080s.
-- D = 48, M = 64: one open group yields a solution every 2^42 tries, about 10.5 min on that fleet.
-- N = 50 (the review page's pick; 20 is the alternative): first swap after about 13 s, the last
-  group alone about 10.5 min; the whole run 2^42·H_50 ≈ 2.0·10^13 tries, about 47 min and $1.90 of
-  4080 time, plus boot and billing tails. About 225 reported matches (every key counts, so most are
-  on solved groups), about 5-10 stale with a 5 s poll. With N = 20: about 38 min and $1.50, but only
-  about 1-2 stale expected and an 18-41% chance of none, so the stale path might go unmeasured.
+- **Per-card rate, from the last two benchmarks.** A try is one multiply plus one 5-block SHA-1
+  (400 rounds; a `sha1pow` hash is 146), so tries/s = 1 / (1/modmult rate + 1/(sha1pow rate x
+  146/400)). RTX 4080: 0.70 Gmodmult/s measured with NVIDIA's CGBN library
+  (`research/18-vast-fleet/report.md`; our own Montgomery kernel measured 20-26% slower on the
+  cards raced), SHA-1 not measured on a 4080 (scaled from the 4090's 23.7 GH/s by SM count: about
+  14 GH/s) -> **about 0.62 G tries/s** (0.49 with our own multiply), at $0.24-0.25/h. The multiply
+  is about 88% of a try. RTX 5090 (kernel race, one card): 1.20 Gmodmult/s at $0.78/h -> about
+  1.08 G tries/s, 1.8x a 4080's cost per try.
+- **The proof of concept (D = 52, N = 1024, M_i about 4096, 2^22 keys in all):** about 2^40·H_1024
+  ≈ 8·10^12 useful tries (+9% for sizes spread 3,072-5,120), about 20 minutes of search on twelve
+  4080s. The search for the next match is shorter than a round trip until fewer than about 25
+  groups are open, so the run is latency-bound (2.4.5): simulated at **about 2.0-2.2 h** with 2 s
+  polls on 10-40 machines (10: 2.1 h, 20: 1.9 h, 40: 1.8 h), about **$7.2** for twelve 4080s in
+  the lab's own accounting (billed price x 1.10 until listed, boot, 10 min tail per machine). About
+  7 matches/s reach the referee, about 50,000 in all, almost all stale or on solved groups.
+- **The later D = 64 run, for scale:** 2^52·H_1024 ≈ 3.4·10^16 tries: about 64 days and $3,700 on
+  ten 4080s, 36 days and $6,700 on ten 5090s. Not latency-bound (first swap after about 12 min).
 
 ## 3. The lab feature: live tasks
 
@@ -187,8 +210,9 @@ through R2, polled. Approaches considered: section 6.
    sequence numbers) to `fleet/<run>/live/out/<task_id>/<attempt>.json` through a pre-signed PUT
    link carried in the assignment, overwriting the previous one. It uploads once more when the
    task ends, before the result.
-3. The loop reads the outbox of every attempt in flight in the same **5 s poll** that already reads
-   result records (`RESULT_POLL_S`), skipping unchanged ones (ETag). New messages, identified by
+3. The loop reads the outbox of every attempt in flight **every 2 s** (decided by the user), in a
+   live-only pass beside the 5 s result poll (`RESULT_POLL_S`), skipping unchanged ones (ETag); with
+   8 concurrent reads at about 0.4 s, that holds up to about 30 machines. New messages, identified by
    (task_id, attempt, seq), go to the referee **at once**, in a hand-off-style tick that never
    calls a provider. One poll pass is one batch.
 4. Each message is given to the referee **exactly once** across the run, restarts included (3.7).
@@ -212,8 +236,9 @@ through R2, polled. Approaches considered: section 6.
 4. The task reads `LAB_LIVE_IN` between its own units of work (for powchain: between kernel
    launches of about 0.5 s). How often is the experiment's choice; the guide recommends <= 1 s.
 
-Expected reaction time with these numbers: about 5 s typical, under 10 s at worst (worker file
-check 1 s + upload + up to 5 s poll + referee + PUT + up to 2 s worker poll + up to 0.5 s launch).
+Expected round trip with these numbers: about 6-7 s typical, under 10 s at worst (worker file check
+up to 1 s + PUT about 1.5 s + up to 2 s loop poll + referee + PUT about 1.5 s + up to 2 s worker poll
++ up to 0.5 s launch).
 
 ### 3.5 Timing is measured, on one clock
 
@@ -284,7 +309,8 @@ experiments). Its `derive.py` (stdlib only, imported by the task, the referee an
 derives p, v_0 and the keys; tests pin that p is prime and a known answer for one seed.
 
 - **Entrypoint** `powchain.py`, keys: `work` (W, tries per task), `chains` (J), `difficulty` (D),
-  `groups` (N), `group_size` (M for every group, or a comma-separated list of N sizes),
+  `groups` (N), `group_size` (one M for every group, or `lo-hi`: each group's size drawn from
+  `key_seed`, uniform in [lo, hi]),
   `prime_seed`, `key_seed`, `backend=gpu|cpu`. Task seed s covers b in [1 + s·W, 1 + (s+1)·W).
 - **Live:** reads `public` = `{"swaps": e, "v": <hex>}` from `LAB_LIVE_IN`; without `LAB_LIVE_IN`
   (a static run, a probe, a test) it uses v_0, so it also runs as an ordinary task. It re-reads
@@ -300,9 +326,12 @@ derives p, v_0 and the keys; tests pin that p is prime and a known answer for on
   - SHA-1 message word i is limb 63 - i of the 64 little-endian 32-bit limbs (no byte swaps); the
     fifth block is the constant padding block (0x80000000, zeros, length 2048), so its message
     schedule is a constant;
-  - the match test looks up h's last D bits (from h3, h4) in a table of every key's last D bits,
-    N·M entries (3,200 in the evaluation), held in shared memory; the table never changes during a
-    run.
+  - the match test looks up h's last D bits (from h3, h4) in a table of every key's last D bits:
+    2^22 entries in the proof of concept, 32 MB, too big for shared memory. It lives in global
+    memory (a 4080's L2 is 64 MB) behind a cheap pre-filter, such as a bitmap indexed by low bits
+    of h; the table never changes during a run. Its cost per try is measured by the probe;
+  - the multiply is our own Montgomery kernel or CGBN, whichever the builder can fuse with the
+    hash; the probe measures both rates against 2.5.
 - **CPU reference** (`backend=cpu`) in Python: the local tests and the verifier's ground truth.
   GPU code runs only on rented machines; local runs use tiny `work`.
 - **Result and verification** (commit-then-sample, as in `sha1pow`): `result.json` carries
@@ -311,38 +340,50 @@ derives p, v_0 and the keys; tests pin that p is prime and a known answer for on
   `verify.py:check` (stdlib) recomputes the samples and the matches (one `pow` each) under the v the
   switch log gives for their step, and checks the log starts at v_0.
 - **Referee** `referee.py:referee` (stdlib): implements 2.3. `public` = `{"swaps", "v"}`; `state`
-  adds the solutions log, the open groups, every v so far, the matches already seen and counts of
-  stale, already-solved, invalid and duplicate matches. `done` when no group is open. It may cache
+  adds the solutions log, the open groups, every v so far, the matches already seen **under the
+  current v** (a duplicate under an older v is stale anyway, so the set resets at each swap and
+  the state stays small at 50,000 messages) and counts of stale, already-solved, invalid and
+  duplicate matches. It computes a key from its seed when it needs it rather than holding 2^22. `done` when no group is open. It may cache
   p and the keys in memory between calls, as long as its outputs depend only on its inputs. Plus a
   stand-alone `check_chain.py` that re-checks a finished run's solutions from v_0.
 
-## 5. The evaluation run
+## 5. The proof-of-concept run
+
+**Purpose (the user's):** prove the code end to end, check the estimates of 2.5 against
+measurements, find and fix bugs, and learn what makes runs faster and cheaper, as input to the
+D = 64 phase.
 
 - Providers `vast,runpod`, image `nvidia/cuda:12.8.1-base-ubuntu24.04` (needed for RunPod, see
-  the multi-provider findings), `--optimize --max-machines 10`, `--budget 8`.
-- D = 48, N = 50 groups of M = 64 keys. Total work **3x the expected** 2^42·H_50 tries, in tasks of
-  about 2^38 tries (about 6.5 min on an RTX 4080): about 216 tasks. The chance that 3x is not enough
-  is under 0.01% (simulated; 2x would miss 0.5% of the time). The optimiser plans for finishing
-  every task (about $5.70 at 4080 prices), which keeps it inside the budget and lets it choose fast
-  cards.
-- Before it: one short probe run per backend path to check the GPU kernel against the CPU
-  reference and measure the rate (about $0.20).
-- Report (`research/20-live-tasks/`): the solutions log; swap times against the exponential with
-  rate Λ·M·|S|/2^D; stale, already-solved, invalid and duplicate matches; up and down latency per
-  machine and provider; tries/s and $ per try per card; $ per solution; the whole spend.
-- **Hard cap: $10 for all live spending of this work**, probes and the watcher droplet included.
-  Stop and report if the next step would pass it.
-- The live runs are part of this work: the user's $10 budget is the go-ahead, and no further
-  approval is needed to spend inside it. If a run hits its budget before every group is solved, it
-  ends as budget runs do today; the report covers what it got, and there is no automatic retry.
+  the multi-provider findings), **a fixed fleet of RTX 4080s, `--machines 12 --accelerators RTX4080:1`** (fixed mode takes one
+  model; the 4080 SUPER measured the same rate, so if 4080 offers are short at launch the run may
+  name `RTX4080S` instead), **`--budget 9`**, 2 s live polls.
+- **Why 12 machines (the review page's pick; 15 is the alternative):** the run is latency-bound (2.4.5), so its length barely depends on the
+  count while its cost grows with it; 12 is the most that fits the $10 cap with about 25% margin
+  for the estimates being wrong (13: $7.8, 15: $8.6 expected against the $9 run budget). If the
+  margin goes, the budget stops the run with the swaps made so far, which still measures
+  everything; it is not retried automatically.
+- D = 52, N = 1024, `group_size=3072-5120` (mean 4096). **400 tasks** of 2^38 tries (about 7.4
+  min each on a 4080): twice what twelve 4080s consume in 2.1 h. Unused tasks cost nothing.
+- **Before it:** a probe on one 4080 (about $0.25): the GPU kernel against the CPU reference, the
+  try rate, the key lookup's cost, a few swaps through the live paths at a tiny scale.
+- **Predictions the report checks:** tries/s per card (0.49-0.62 G); round trip per swap and its
+  parts (up about 3 s, referee, down about 3 s); run time (2.0-2.2 h); spend (about $7.2 in the
+  lab's accounting); matches (about 50,000: 1,024 solutions, the rest stale or on solved groups);
+  the loop's outbox pass time at 12 machines (about 0.6 s of 2 s).
+- **Report** (`research/20-live-tasks/`): each prediction against its measurement; the solutions
+  log; where a swap's time goes; tries/s and $ per try per card; the whole spend; bugs found;
+  what to change for D = 64.
+- **Hard cap: $10 for all live spending of this phase**, the probe and the watcher droplet
+  included. Stop and report if the next step would pass it. The budget is the go-ahead: no
+  further approval is needed to spend inside it.
 - The fleet watcher is redeployed from this version (`deploy/fleet-watcher/deploy.sh`, about 2 min)
   before the main run and deleted after it, as in the multi-provider live test.
 
 ## 6. Approaches considered
 
 - **A. The referee in the laptop's loop (chosen).** Reuses the hand-off path and pre-signed links;
-  the laptop stays the only judge and the only holder of keys. Reaction time about 5-10 s, set by
-  polling. The chain pauses while the loop is down.
+  the laptop stays the only judge and the only holder of keys. Round trip about 6-7 s with 2 s
+  polls. The chain pauses while the loop is down.
 - **B. Machines referee each other through R2** (compare-and-swap on a shared "latest v"
   object). About 1-3 s and no laptop in the hot path, but machines would need write access to a
   shared object, one bad box could break the chain, and forks need handling: a change in how the
@@ -357,14 +398,15 @@ possible later.
 ## 7. Goals, non-goals, anti-goals
 
 **Goals:** live tasks as a general fleet feature (any experiment, any provider the fleet supports);
-powchain as its first user; a live run on Vast + RunPod with measured swap times, staleness and
-reaction times; a written report.
+powchain as its first user; the proof-of-concept run on Vast + RunPod with measured swap times,
+staleness and round trips; a report that checks every estimate and says what to change.
 
 **Non-goals:**
 - reaction times below the polling floor (no push connections, no sockets to the laptop);
 - referees anywhere but the laptop (B, C);
-- a goal-aware cost projection in the optimiser (it still plans for every task; the evaluation
-  sizes the work so that is harmless);
+- the D = 64 run and the changes it needs (the next phase, its own design);
+- a goal-aware cost projection in the optimiser (the proof of concept uses a fixed fleet, which rents
+  `--machines` and works until the goal or the budget);
 - protection against cheating machines beyond the referee and verifier re-checking claims (a
   task could, for instance, claim work under a v it was never sent);
 - a live SaladCloud test (no credit; the paths are provider-independent but unverified there);
