@@ -1,0 +1,252 @@
+import copy
+import importlib.util
+import json
+import sys
+import time
+import types
+from pathlib import Path
+
+import derive
+from referee import referee
+
+HERE = Path(__file__).resolve().parent.parent
+# run keys the referee reads, plus two it must ignore (the lab passes every single-valued key)
+P = {"difficulty": "8", "groups": "4", "group_size": "6", "prime_seed": "0", "key_seed": "0",
+     "work": "256", "chains": "4"}
+R = derive.run(0, 0, 4, "6", 8)
+COUNTS = ("accepted", "stale", "already_solved", "invalid", "duplicate", "ignored")
+
+
+def hx(v):
+    return f"{v:x}"
+
+
+def matches_under(v, want=1, start=1, groups=None, r=R, d=8):
+    """The first ``want`` (b, i, j, h) matching under v from exponent ``start`` on, in (b, i, j)
+    order, by brute force (one multiplication per exponent, as the task does)."""
+    out, b, y = [], start, pow(v, start, r.p)
+    while len(out) < want:
+        h = derive.digest(y)
+        out += [(b, i, j, h) for i, j in sorted(r.index.get(derive.low(h, d), []))
+                if groups is None or i in groups]
+        b, y = b + 1, y * v % r.p
+    return out[:want]
+
+
+def hit(swaps, b, i, j, h, **kw):
+    return {"type": "hit", "swaps": swaps, "b": b, "group": i, "key": j, "digest": f"{h:040x}",
+            "found_at": 1766318400.0, **kw}
+
+
+def msg(payload, seq=1, task_id="t0", attempt=1, machine="m0"):
+    return {"task_id": task_id, "attempt": attempt, "machine": machine, "seq": seq,
+            "received_at": "2026-12-21T12:00:00+00:00", "payload": payload}
+
+
+def verdicts(r):
+    return [v["verdict"] for v in r["verdicts"]]
+
+
+def test_initial_call():
+    r = referee(None, [], P)
+    assert set(r) == {"state", "public", "verdicts", "done", "reason", "summary"}
+    assert r["public"] == {"swaps": 0, "v": hx(R.v0)}
+    s = r["state"]
+    assert s["open"] == [1, 2, 3, 4] and s["swaps"] == 0 and s["v"] == hx(R.v0)
+    assert s["vs"] == [hx(R.v0)] and s["solutions"] == [] and s["seen"] == []
+    assert s["counts"] == dict.fromkeys(COUNTS, 0)
+    assert r["verdicts"] == [] and r["done"] is False and isinstance(r["reason"], str)
+    assert r["summary"] == {"solved": 0, "groups": 4, "stale": 0, "already_solved": 0,
+                            "invalid": 0, "duplicate": 0}
+    assert json.loads(json.dumps(r)) == r
+
+
+def test_first_valid_match_swaps_and_rest_of_batch_is_stale():
+    r0 = referee(None, [], P)
+    ms = matches_under(R.v0, want=3)
+    batch = [msg(hit(0, *m), seq=k + 1, task_id=f"t{k}", machine=f"m{k}")
+             for k, m in enumerate(ms)]
+    r1 = referee(r0["state"], batch, P)
+    assert verdicts(r1) == ["accepted", "stale", "stale"]
+    b, i, j, h = ms[0]
+    y = pow(R.v0, b, R.p)
+    assert r1["public"] == {"swaps": 1, "v": hx(y)}
+    s = r1["state"]
+    assert s["swaps"] == 1 and s["v"] == hx(y) and s["vs"] == [hx(R.v0), hx(y)]
+    assert s["open"] == sorted({1, 2, 3, 4} - {i}) and s["seen"] == []
+    assert s["solutions"] == [{
+        "n": 1, "group": i, "key": j, "b": b, "v_before": hx(R.v0), "y": hx(y),
+        "digest": f"{h:040x}", "task_id": "t0", "attempt": 1, "machine": "m0",
+        "received_at": "2026-12-21T12:00:00+00:00",
+    }]
+    assert s["counts"]["accepted"] == 1 and s["counts"]["stale"] == 2
+    assert r1["summary"]["solved"] == 1 and r1["summary"]["stale"] == 2
+    assert r1["done"] is False
+    # arriving again in a later batch they are under an older v: stale, the winner included
+    r2 = referee(s, batch, P)
+    assert verdicts(r2) == ["stale", "stale", "stale"] and r2["public"] == r1["public"]
+    assert r2["state"]["counts"]["stale"] == 5
+
+
+def test_order_within_a_batch_is_b_i_j():
+    r0 = referee(None, [], P)
+    ms = matches_under(R.v0, want=3)
+    batch = [msg(hit(0, *m), seq=k) for k, m in enumerate(reversed(ms))]  # highest b first
+    r1 = referee(r0["state"], batch, P)
+    assert verdicts(r1) == ["stale", "stale", "accepted"]
+    assert r1["state"]["solutions"][0]["b"] == ms[0][0]
+    # one b matching two keys (D=4: 24 keys over 16 values must collide): lower (i, j) wins
+    p4, r4 = {**P, "difficulty": "4"}, derive.run(0, 0, 4, "6", 4)
+    b, y = 1, r4.v0
+    while len(r4.index.get(derive.low(derive.digest(y), 4), [])) < 2:
+        b, y = b + 1, y * r4.v0 % r4.p
+    h = derive.digest(y)
+    (i1, j1), (i2, j2) = sorted(r4.index[derive.low(h, 4)])[:2]
+    s0 = referee(None, [], p4)["state"]
+    r2 = referee(s0, [msg(hit(0, b, i2, j2, h), seq=1), msg(hit(0, b, i1, j1, h), seq=2)], p4)
+    assert verdicts(r2) == ["stale", "accepted"]
+    assert (r2["state"]["solutions"][0]["group"], r2["state"]["solutions"][0]["key"]) == (i1, j1)
+
+
+def test_match_on_a_solved_group_is_already_solved():
+    r0 = referee(None, [], P)
+    b, i, j, h = matches_under(R.v0)[0]
+    r1 = referee(r0["state"], [msg(hit(0, b, i, j, h))], P)
+    v1 = pow(R.v0, b, R.p)
+    solved = matches_under(v1, groups={i})[0]
+    r2 = referee(r1["state"], [msg(hit(1, *solved), seq=2)], P)
+    assert verdicts(r2) == ["already_solved"]
+    assert r2["public"] == r1["public"] and r2["state"]["swaps"] == 1
+    assert r2["state"]["counts"]["already_solved"] == 1 and r2["summary"]["already_solved"] == 1
+    # an already-solved match does not block an open group's match later in (b, i, j) order
+    opened = matches_under(v1, start=solved[0] + 1, groups=set(r1["state"]["open"]))[0]
+    r3 = referee(r1["state"], [msg(hit(1, *opened), seq=3), msg(hit(1, *solved), seq=4)], P)
+    assert verdicts(r3) == ["accepted", "already_solved"]
+    assert r3["state"]["swaps"] == 2 and r3["state"]["solutions"][1]["group"] == opened[1]
+
+
+def test_forged_digest_or_key_out_of_range_is_invalid():
+    r0 = referee(None, [], P)
+    good = matches_under(R.v0)[0]
+    b, i, j, h = good
+    other = next(k for k in range(1, 7) if derive.low(derive.key(0, i, k) ^ h, 8))
+    forged = f"{h ^ (1 << 100):040x}"  # wrong digest whose last D bits still match the key
+    bad = [
+        hit(0, b, i, j, h, digest=forged),
+        hit(0, b, i, 7, h), hit(0, b, i, 0, h),  # key out of 1..6
+        hit(0, b, 5, j, h), hit(0, b, 0, j, h),  # group out of 1..4
+        hit(0, 0, i, j, h),  # b = 0 gives y = 1 under every v
+        hit(0, 1 << 63, i, j, h),  # beyond the exponent range any task covers
+        hit(0, b + 1, i, j, h),  # the digest is not that of v^(b+1)
+        hit(0, b, i, other, h),  # a key the digest does not match
+        hit(1, b, i, j, h),  # names a v that does not exist yet
+        hit(-1, b, i, j, h),
+        hit(0, str(b), i, j, h), hit(True, b, i, j, h), hit(0, b, i, j, h, digest=None),
+        hit(0, b, i, j, h, digest=f"{h:040x}".upper()),
+        {k: v for k, v in hit(0, b, i, j, h).items() if k != "key"},
+    ]
+    ignored = [{"type": "progress", "tries": 5}, ["hit"], "hit", None, {"swaps": 0, "b": b}]
+    batch = [msg(p, seq=k) for k, p in enumerate(bad + ignored)]
+    r1 = referee(r0["state"], batch, P)
+    assert verdicts(r1) == ["invalid"] * len(bad) + ["ignored"] * len(ignored)
+    assert all(isinstance(v["why"], str) and v["why"] for v in r1["verdicts"])
+    assert r1["public"] == r0["public"] and r1["state"]["solutions"] == []
+    c = r1["state"]["counts"]
+    assert c["invalid"] == len(bad) and c["ignored"] == len(ignored) and c["accepted"] == 0
+    assert r1["summary"]["invalid"] == len(bad)
+    # the honest claim in the same batch still wins
+    r2 = referee(r0["state"], [*batch, msg(hit(0, *good), seq=99)], P)
+    assert verdicts(r2)[-1] == "accepted" and r2["state"]["swaps"] == 1
+    # valid under v_0 but naming the current v_1: invalid, not stale
+    other_m = matches_under(R.v0, start=b + 1)[0]
+    r3 = referee(r2["state"], [msg(hit(1, *other_m))], P)
+    assert verdicts(r3) == ["invalid"]
+
+
+def test_duplicate_under_current_v():
+    r0 = referee(None, [], P)
+    b, i, j, h = matches_under(R.v0)[0]
+    r1 = referee(r0["state"], [msg(hit(0, b, i, j, h))], P)
+    v1 = pow(R.v0, b, R.p)
+    m = matches_under(v1, groups={i})[0]
+    again = msg(hit(1, *m), task_id="t0", attempt=2, seq=1)  # a retried task re-finding it
+    r2 = referee(r1["state"], [msg(hit(1, *m), seq=7), again], P)
+    assert verdicts(r2) == ["already_solved", "duplicate"]
+    assert r2["state"]["seen"] == [[m[0], m[1], m[2]]]
+    r3 = referee(r2["state"], [again], P)
+    assert verdicts(r3) == ["duplicate"] and r3["summary"]["duplicate"] == 2
+    assert r3["public"] == r1["public"]
+    # after the next swap the same claim is under an older v (stale) and `seen` starts afresh
+    o = matches_under(v1, groups=set(r3["state"]["open"]))[0]
+    r4 = referee(r3["state"], [msg(hit(1, *o), seq=8)], P)
+    assert verdicts(r4) == ["accepted"] and r4["state"]["seen"] == []
+    assert verdicts(referee(r4["state"], [again], P)) == ["stale"]
+
+
+def test_done_after_last_group():
+    r = referee(None, [], P)
+    v, n = R.v0, 0
+    while r["state"]["open"]:
+        assert r["done"] is False and r["reason"] == ""
+        b, i, j, h = matches_under(v, groups=set(r["state"]["open"]))[0]
+        r = referee(r["state"], [msg(hit(n, b, i, j, h), seq=n)], P)
+        assert verdicts(r) == ["accepted"]
+        v, n = pow(v, b, R.p), n + 1
+    assert n == 4 and r["done"] is True and r["reason"] == "all 4 groups solved"
+    assert r["summary"]["solved"] == 4 and len(r["state"]["vs"]) == 5
+    assert r["public"] == {"swaps": 4, "v": hx(v)}
+    assert [s["n"] for s in r["state"]["solutions"]] == [1, 2, 3, 4]
+    # after done, a match is recorded and changes nothing
+    r2 = referee(r["state"], [msg(hit(4, *matches_under(v)[0]))], P)
+    assert verdicts(r2) == ["already_solved"] and r2["done"] is True
+    assert r2["public"] == r["public"]
+
+
+def test_referee_is_pure():
+    r0 = referee(None, [], P)
+    ms = matches_under(R.v0, want=3)
+    batch = [msg(hit(0, *m), seq=k) for k, m in enumerate(ms)] + [msg({"type": "x"}, seq=9)]
+    state = r0["state"]
+    snap_state, snap_batch, snap_params = (copy.deepcopy(x) for x in (state, batch, P))
+    a = referee(state, batch, P)
+    assert referee(state, batch, P) == a
+    assert state == snap_state and batch == snap_batch and P == snap_params
+    assert referee(json.loads(json.dumps(state)), batch, P) == a  # the lab hands back JSON
+    assert json.loads(json.dumps(a)) == a
+    # another run's params in between do not leak through the cache
+    other = referee(None, [], {**P, "key_seed": "1"})
+    assert other["public"]["v"] != r0["public"]["v"]
+    assert referee(None, [], P) == r0 and referee(state, batch, P) == a
+    # the output shares nothing mutable with the input
+    a["state"]["open"].append(99)
+    a["state"]["vs"].append("0")
+    a["state"]["solutions"][0]["b"] = 0
+    a["state"]["counts"]["stale"] = -1
+    assert state == snap_state
+
+
+def test_a_64_hit_call_at_poc_exponents_is_well_under_the_budget():
+    """The POC's b is about 2^47 (task seed ~2^13 x work 2^34); D=8 so matches can be found by
+    brute force. One pow per message: the 10 s budget must be nowhere near."""
+    s0 = referee(None, [], P)["state"]
+    ms = matches_under(R.v0, want=64, start=1 + 8191 * (1 << 34))
+    batch = [msg(hit(0, *m), seq=k, task_id=f"t{k % 12}") for k, m in enumerate(ms)]
+    t0 = time.perf_counter()
+    r = referee(s0, batch, P)
+    dt = time.perf_counter() - t0
+    assert verdicts(r) == ["accepted"] + ["stale"] * 63
+    assert dt < 2.0, dt
+
+
+def test_loads_beside_another_workloads_derive(monkeypatch):
+    """The lab loads referees and verifiers by path into its own process, where another
+    workload's ``derive`` (modmult has one) may already sit in sys.modules."""
+    fake = types.ModuleType("derive")
+    fake.__file__ = "/elsewhere/derive.py"
+    monkeypatch.setitem(sys.modules, "derive", fake)
+    for name in ("referee", "verify"):
+        spec = importlib.util.spec_from_file_location(f"copy_of_{name}", HERE / f"{name}.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        assert mod.derive is not fake and mod.derive.MAX_DIFFICULTY == 64
+    assert sys.modules["derive"] is fake

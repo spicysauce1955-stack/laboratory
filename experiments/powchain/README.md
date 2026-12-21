@@ -30,3 +30,22 @@ hits, digest_xor and switch semantics as the CPU path (a switch lands on a launc
 `powchain.cu` is also compiled as host C++ in the tests (`tests/host_pc.cpp`, no GPU needed).
 `gpu_probe.py` is the first run on a rented card: it checks the kernel against the CPU path
 (strict equality), then times each variant (`MUL_ONLY`, `HASH_ONLY`, `NO_LOOKUP`, full) at D=52.
+
+Live run, laptop side (all stdlib; `referee.py` and `verify.py` load their own `derive.py` by path
+even if another workload's `derive` is already imported in the lab's process):
+
+- `referee.py:referee` (`--referee`): spec 2.3. Recomputes every hit (one `pow`, two SHA-1s) and
+  judges it `accepted` / `stale` / `already_solved` / `invalid` / `duplicate` / `ignored`; the
+  current-v matches of one batch are taken in `(b, i, j)` order, the first on an open group swaps
+  v, the rest of the batch is stale. `public = {"swaps", "v"}`; `done` when every group is solved.
+- `verify.py:check` (`--verifier`): recomputes the 64 samples and every match under the v the
+  switch log puts in force at their step, the sample indices from `digest_xor`, and holds a task
+  that started without `LAB_LIVE_IN` to v_0 (R-P5).
+- `python check_chain.py runs/<run_id> [key=value ...]`: after the run, re-derives every solution
+  from v_0 (each group once, N solutions iff done) and checks every v in every task's switch log
+  is the chain's (`foreign_v`). Params come from the task results unless given. Exit 0/1.
+
+Referee cost at the POC parameters (2048-bit p, 1024 groups of 3072-5120 keys, b ~ 2^47; D=8 so
+64 valid hits could be built by brute force; this laptop, 2026-12-21): the first call (deriving p)
+1.46 s; a call with 64 hits 25 ms (0.44 ms per `pow`); the same with 1023 groups solved 29 ms, its
+state then 1.8 MB of JSON. The budget is 10 s per call; the POC delivers about 7 hits/s.
