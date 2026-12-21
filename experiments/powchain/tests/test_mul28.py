@@ -226,3 +226,24 @@ def test_shoup_vote_uses_the_active_mask():
     src = g.build_source("full", "shoup")
     assert "__any_sync(__activemask()" in src
     assert "__any_sync(FULL_MASK" not in src
+
+
+@pytest.mark.parametrize("sm", [16, 46, 76, 84, 96, 128, 170, 192])
+def test_check1_switches_at_any_sm_count(sm):
+    """check 1 forces the v switch at the SWITCH_AT_CALL-th read_live call; the launches (1, 4,
+    16, 64, ... internal steps, then the rest) must still be running then, whatever the card's
+    SM count (RTX 4090: 128, RTX 5090: 170 ran out after 4 calls)."""
+    import gpu_probe
+
+    c = gpu_probe.CHECK1
+    per_sm = gpu_probe.small_per_sm(sm)
+    split = g.choose_split(c["work"] // c["chains"], c["chains"], sm * per_sm)
+    total_k = c["work"] // c["chains"] // split
+    done, n, calls = 0, 1, 1  # call 1 is the start
+    while done < total_k:
+        if done:
+            calls += 1  # the read_live before each later launch
+        step = min(n, total_k - done)
+        done += step
+        n = 4 * step
+    assert calls >= gpu_probe.SWITCH_AT_CALL and total_k > 85
