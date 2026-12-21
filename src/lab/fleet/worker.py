@@ -72,6 +72,17 @@ next task within seconds (its hand-off ticks, :mod:`lab.fleet.loop`). Going idle
 at once, and a newer assignment wakes the main thread at once, so the worker's share of the gap
 between a result and the next task is at most one idle poll.
 
+**Live runs (spec 3.3-3.5).** An assignment carrying ``live_state_url`` and
+``live_outbox_put_url`` is a live run's task, run through a :class:`LiveChannel`: before the task
+starts, the run's live state is read into ``$LAB_RUN_DIR/live_in.json`` (``LAB_LIVE_IN``) -- the
+task waits until it has been read once (R-P7); while it runs, the state is re-read every
+``live_poll_s`` (default 2 s) and the file replaced atomically on a newer ``version``, and the
+lines the task appends to ``$LAB_RUN_DIR/live_out.jsonl`` (``LAB_LIVE_OUT``) are checked every
+``min(1 s, live_poll_s / 2)`` and PUT, as the attempt's whole outbox, to its pre-signed outbox
+URL; a last outbox marked ``final`` goes up before the result. Times are on R2's clock (its
+``Date`` header, :func:`http_call_dated`). Without those fields nothing of this exists: no
+thread, file, request or variable (spec 3.8).
+
 Status (``MachineStatus``) is PUT on every phase change and every ``heartbeat_s`` (15 s), with the
 latest value of the cycles metric from ``metrics.jsonl`` and the rate between its first and latest
 points, and the GPU the box runs on as ``nvidia-smi`` names it (read once, after the watchdog is
@@ -83,6 +94,7 @@ log or a status: :func:`redact` strips them from every message.
 from __future__ import annotations
 
 import argparse
+import email.utils
 import hashlib
 import json
 import math
@@ -92,6 +104,7 @@ import re
 import shlex
 import shutil
 import signal
+import statistics
 import subprocess
 import sys
 import tarfile
@@ -99,6 +112,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from collections import deque
 from datetime import datetime, timezone
 from http.client import HTTPException
 from pathlib import Path
@@ -146,6 +160,25 @@ HTTP_TIMEOUT_S = 30.0
 STATUS_TIMEOUT_S = 10.0
 KILL_GRACE_S = 3.0
 TASK_LOG = "lab-task.log"
+#: Live runs (spec 3.3-3.5), each equal to ``lab.fleet.live``'s (a test pins them): the most
+#: bytes one ``LAB_LIVE_OUT`` line may hold (its newline not counted), the most messages one
+#: attempt may send, the files ``LAB_LIVE_IN``/``LAB_LIVE_OUT`` name in the task's run dir, how
+#: many R2 ``Date`` samples the clock offset is the median of, and the most versions one outbox's
+#: ``seen`` records (the lab looks at no more).
+LIVE_LINE_MAX_BYTES = 4096
+LIVE_MAX_MESSAGES = 1000
+LIVE_IN_NAME = "live_in.json"
+LIVE_OUT_NAME = "live_out.jsonl"
+CLOCK_SAMPLES = 15
+LIVE_SEEN_MAX = 10_000
+#: The live state's poll interval when an assignment names none (``--live-poll-s``'s default).
+LIVE_POLL_DEFAULT_S = 2.0
+#: ``LAB_LIVE_OUT`` is checked at least this often, and at least twice per poll interval.
+LIVE_SCAN_MAX_S = 1.0
+#: The most of ``LAB_LIVE_OUT`` one read takes (a periodic check reads one; the last, all).
+LIVE_READ_BYTES = 1 << 22
+#: A live GET or PUT gives up on a silent socket after this: a hung one delays its path.
+LIVE_TIMEOUT_S = 10.0
 
 
 def log(msg: str) -> None:
@@ -219,16 +252,31 @@ def http_call(
 ) -> tuple[int, bytes]:
     """``(status, body)`` for any HTTP response, 2xx or not. Raises ``OSError`` when no response
     came back at all (DNS, refused, timeout)."""
+    status, body, _ = http_call_dated(method, url, data=data, headers=headers, timeout=timeout)
+    return status, body
+
+
+def http_call_dated(
+    method: str,
+    url: str,
+    *,
+    data: bytes | IO[bytes] | None = None,
+    headers: dict[str, str] | None = None,
+    timeout: float = HTTP_TIMEOUT_S,
+) -> tuple[int, bytes, str | None]:
+    """:func:`http_call` plus the response's ``Date`` header as sent (``None`` without one): R2's
+    clock, which a live run's times are put on (spec 3.5)."""
     try:
         req = urllib.request.Request(url, data=data, method=method, headers=headers or {})
         with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return int(resp.status), resp.read()
+            return int(resp.status), resp.read(), resp.headers.get("Date")
     except urllib.error.HTTPError as e:
         try:
             body = e.read()
         except Exception:  # noqa: BLE001 — the status is what matters
             body = b""
-        return int(e.code), body
+        date = e.headers.get("Date") if e.headers is not None else None
+        return int(e.code), body, date
     except (HTTPException, ValueError) as e:  # a garbled reply or URL: no response either
         raise OSError(f"{type(e).__name__}: {e}") from e
 
@@ -497,6 +545,12 @@ class Assign:
         self.task_timeout_s = float(tmo) if tmo is not None else None
         self.loop_heartbeat_at = parse_time(_str(d["loop_heartbeat_at"]))
         self.deadline_at = parse_time(_str(d["deadline_at"]))
+        # A live run's (spec 3.3-3.4): the state's pre-signed GET, this attempt's outbox PUT and
+        # how often to read the state; absent from a static run's assignment.
+        state_url, outbox_url = d.get("live_state_url"), d.get("live_outbox_put_url")
+        self.live_state_url = _str(state_url) if state_url is not None else None
+        self.live_outbox_put_url = _str(outbox_url) if outbox_url is not None else None
+        self.live_poll_s = _live_poll_s(d.get("live_poll_s"))
         self.task_id: str | None = None
         self.seed = 0
         self.overrides: list[str] = []
@@ -516,10 +570,31 @@ class Assign:
             self.attempt = _int(d["attempt"])
             self.tar_url = _str(d["result_tar_put_url"])
             self.json_url = _str(d["result_json_put_url"])
+            if (self.live_state_url is None) != (self.live_outbox_put_url is None):
+                raise ValueError("a live run needs both live_state_url and live_outbox_put_url")
 
     @property
     def run_key(self) -> str | None:
         return f"{self.task_id}/{self.attempt}" if self.action == "run" else None
+
+    @property
+    def live(self) -> bool:
+        """A live run's task: a run carrying both live URLs. Anything else runs as before."""
+        return (self.action == "run" and self.live_state_url is not None
+                and self.live_outbox_put_url is not None)
+
+
+def _live_poll_s(v: object) -> float:
+    """``live_poll_s``: :data:`LIVE_POLL_DEFAULT_S` when absent, else a finite number of seconds
+    above 0 (0 or less would spin on R2; the lab sends 1 to 60)."""
+    if v is None:
+        return LIVE_POLL_DEFAULT_S
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        raise TypeError(f"live_poll_s: expected a number, got {type(v).__name__}")
+    f = float(v)
+    if not (math.isfinite(f) and f > 0):
+        raise ValueError(f"live_poll_s must be a finite number of seconds > 0, not {v!r}")
+    return f
 
 
 def _str(v: object) -> str:
@@ -691,6 +766,364 @@ def kill_group(proc: subprocess.Popen[bytes], grace: float = KILL_GRACE_S) -> No
 
 def exit_code(rc: int) -> int:
     return 128 - rc if rc < 0 else rc
+
+
+# -- live runs ---------------------------------------------------------------------------------------
+
+
+def _iso_ms(epoch: float) -> str:
+    """``epoch`` as the lab's times are written: UTC, milliseconds, ``+00:00``."""
+    return datetime.fromtimestamp(epoch, timezone.utc).isoformat(timespec="milliseconds")
+
+
+def _no_constant(name: str) -> Any:
+    raise ValueError(f"{name} is not JSON")
+
+
+def live_payload(raw: bytes) -> str | None:
+    """One ``LAB_LIVE_OUT`` line (its newline cut) as its payload's compact JSON, or ``None`` when
+    it is dropped: over :data:`LIVE_LINE_MAX_BYTES`, not UTF-8, not a JSON object, NaN or an
+    infinity in it, or a compact form over the limit (the loop's own test of a payload,
+    ``lab.fleet.live``) or not sendable as UTF-8 (a lone surrogate escape)."""
+    if len(raw) > LIVE_LINE_MAX_BYTES:
+        return None
+    try:
+        obj = json.loads(raw.decode("utf-8"), parse_constant=_no_constant)
+        if not isinstance(obj, dict):
+            return None
+        text = json.dumps(obj, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+        size = len(text.encode("utf-8"))
+    except (ValueError, RecursionError):  # Unicode errors and JSONDecodeError are ValueErrors
+        return None
+    return text if size <= LIVE_LINE_MAX_BYTES else None
+
+
+def _state_version(body: bytes) -> int | None:
+    """The ``version`` of a live state document (``{"version", "public", "published_at"}``), or
+    ``None`` when ``body`` is not one."""
+    try:
+        doc = json.loads(body.decode("utf-8"))
+    except (ValueError, RecursionError):
+        return None
+    v = doc.get("version") if isinstance(doc, dict) else None
+    return v if isinstance(v, int) and not isinstance(v, bool) and v >= 0 else None
+
+
+class LiveChannel:
+    """One live attempt's two paths (spec 3.3-3.5) between its run dir and R2.
+
+    **Down.** :meth:`prime` reads the run's live state (``fleet/<run>/live/state.json``, through
+    the assignment's pre-signed GET) into ``LAB_LIVE_IN`` before the task starts, so the task's
+    first line already sees the current version -- v_0, or a later one after swaps (R-P7).
+    While the task runs, a thread re-reads it every ``live_poll_s`` and, when its ``version`` is
+    newer than the one the file holds, replaces the file with the same JSON (a temporary file,
+    then a rename: the task never reads half of one) and records the version in the outbox's
+    ``seen`` with when it was written. **Only a version first written by that running poll is a
+    sighting; the one :meth:`prime` reads never is.** The loop (``LiveRun.note_seen``) takes each
+    machine's first sighting of a version as publish-to-worker latency, and a primed version may
+    have been published before this machine booted or while it sat idle: reporting it would turn
+    boot and idle time into down latency.
+
+    **Up.** Another thread checks ``LAB_LIVE_OUT`` every ``min(1 s, live_poll_s / 2)`` and, when
+    the outbox changed (lines completed, or a new sighting), PUTs all of it through the
+    attempt's pre-signed PUT, overwriting the last. Every complete line takes the next number
+    (``seq``, from 1), blank or invalid ones included, so the numbers are the archive's
+    (``lab.fleet.live.parse_live_lines``); a line over :data:`LIVE_LINE_MAX_BYTES` (newline not
+    counted), not a JSON object, or past :data:`LIVE_MAX_MESSAGES` is dropped and counted, and
+    the task is never killed for it. A last partial line waits for its newline. :meth:`stop`
+    reads the last lines and PUTs the outbox once more, marked ``final``, before the result.
+
+    The outbox: ``{"task_id", "attempt", "machine", "clock_offset_s", "seen": [{"version",
+    "at"}], "dropped", "final", "messages": [{"seq", "read_at", "payload"}]}`` (UTF-8).
+    ``read_at`` and ``at`` are on R2's clock: each live response's ``Date`` minus the midpoint of
+    the request's local send and receive is one sample of the offset, and the median of the last
+    :data:`CLOCK_SAMPLES` is applied (``clock_offset_s``).
+
+    Messages are untrusted (spec 3.9): no payload reaches a log, nor does a URL. Each request
+    takes its URL from the newest assignment while that still names this run, so a re-issued
+    assignment's fresh links replace expiring ones."""
+
+    def __init__(self, worker: Worker, a: Assign, run_dir: Path) -> None:
+        if not a.live or a.run_key is None:
+            raise ValueError("a live channel needs a live run's assignment")
+        self.worker, self.a, self.run_dir = worker, a, run_dir
+        self.in_path = (run_dir / LIVE_IN_NAME).absolute()
+        self.out_path = (run_dir / LIVE_OUT_NAME).absolute()
+        self.poll_s = a.live_poll_s
+        self.scan_s = min(LIVE_SCAN_MAX_S, a.live_poll_s / 2)
+        self.lock = threading.Lock()  # what both threads touch: seen, dirty, offsets
+        self.stopping = threading.Event()
+        self.threads: list[threading.Thread] = []
+        self.version: int | None = None  # the version LAB_LIVE_IN holds
+        self.offsets: deque[float] = deque(maxlen=CLOCK_SAMPLES)
+        self.seen: list[dict[str, Any]] = []
+        self.messages: list[str] = []  # each message's JSON, in seq order
+        self.dropped = 0
+        self.lines = 0  # complete lines of LAB_LIVE_OUT numbered so far
+        self.offset = 0  # bytes of LAB_LIVE_OUT read so far
+        self.partial = b""  # the line being written; at most LIVE_LINE_MAX_BYTES + 1 bytes kept
+        self.dirty = False  # the outbox changed since its last PUT began
+        self.errors: dict[str, str] = {}  # the last error logged per path
+
+    # ---- the channel's life ------------------------------------------------------------------
+
+    def prime(self) -> bool:
+        """Write the live state to ``LAB_LIVE_IN`` before the task starts (R-P7): retried after
+        each of :data:`IO_DELAYS`, then every ``live_poll_s``, while the newest assignment still
+        names this run and the machine is not ending. ``True`` once written; ``False`` when it
+        gave up for one of those reasons. What it reads is never a sighting (class docstring)."""
+        delays = list(IO_DELAYS)
+        primed = False
+        while self._mine():
+            err = self._read_state(sighting=False)
+            self._note("state", None if err is None else f"live state not read yet: {err}")
+            if err is None:
+                primed = True
+                break
+            self._status_error(f"live state not read yet: {err}")
+            if not self.worker._wait_while_mine(self.a, delays.pop(0) if delays else self.poll_s):
+                break
+        self._status_error(None)
+        return primed
+
+    def start(self) -> None:
+        """Run both paths, each in its own thread (a slow PUT never holds up a state read), until
+        :meth:`stop`."""
+        self.threads = [
+            _thread(lambda: self._every(self.scan_s, self._up, "outbox"), "live-out"),
+            _thread(lambda: self._every(self.poll_s, self._down, "state"), "live-in"),
+        ]
+
+    def stop(self, final: bool = True) -> None:
+        """End both threads -- joined, so none of their PUTs can land after the final one --
+        then, with ``final``, read the last lines and PUT the outbox marked ``final``, retried
+        after each of :data:`IO_DELAYS` while the run is still this machine's. A failure is
+        logged, never raised: the result archive carries ``LAB_LIVE_OUT`` and the loop reads it
+        from there with the same numbers."""
+        self.stopping.set()
+        for t in self.threads:
+            t.join()
+        if not final:
+            return
+        try:
+            self._scan(to_end=True)
+        except Exception as e:  # noqa: BLE001 — the result still goes up
+            log(f"live outbox for {self.a.run_key}: reading the last lines failed: "
+                f"{type(e).__name__}")
+        err: str | None = None
+        for i in range(len(IO_DELAYS) + 1):
+            err = self._put(final=True)
+            if err is None or i == len(IO_DELAYS):
+                break
+            if not self.worker._wait_while_mine(self.a, IO_DELAYS[i]):
+                break
+        if err is not None:
+            log(f"final outbox for {self.a.run_key} not uploaded: {err}; the result archive "
+                "carries its lines")
+
+    def _every(self, period: float, step: Callable[[], None], what: str) -> None:
+        """``step`` every ``period`` s, the first one period from now, until :meth:`stop`; a step
+        that overran its period is followed at once. Nothing it raises ends the thread."""
+        due = time.monotonic() + period
+        while not self.stopping.wait(max(0.0, due - time.monotonic())):
+            try:
+                step()
+            except Exception as e:  # noqa: BLE001 — a live path must outlive any one step
+                log(f"live {what} for {self.a.run_key} failed: {type(e).__name__}: {e}")
+            due = max(due + period, time.monotonic())
+
+    def _mine(self) -> bool:
+        """The machine is not ending and the newest assignment still names this run."""
+        cur = self.worker.current()
+        return not self.worker.ending and (cur is None or cur.run_key == self.a.run_key)
+
+    def _src(self) -> Assign:
+        """The newest assignment while it still names this run (its links are the freshest),
+        else the one this channel was made for."""
+        cur = self.worker.current()
+        return cur if cur is not None and cur.run_key == self.a.run_key and cur.live else self.a
+
+    def _note(self, path: str, err: str | None) -> None:
+        """Log a path's error when it changes, and its recovery: a path failing every poll
+        would otherwise fill the log."""
+        last = self.errors.get(path)
+        if err == last:
+            return
+        if err is None:
+            self.errors.pop(path, None)
+            log(f"live {path} for {self.a.run_key}: working again")
+        else:
+            self.errors[path] = err
+            log(f"live {path} for {self.a.run_key}: {err}")
+
+    def _status_error(self, err: str | None) -> None:
+        with self.worker.lock:
+            if not self.worker.ending:  # never over the reason the machine is ending
+                self.worker.error = None if err is None else redact(err)
+
+    # ---- R2's clock --------------------------------------------------------------------------
+
+    def _observe(self, date: str | None, sent: float, received: float) -> None:
+        """One sample of the offset to R2's clock: its ``Date`` minus the midpoint of the
+        request's local send and receive. An absent or unreadable ``Date`` is none."""
+        if not date:
+            return
+        try:
+            server = email.utils.parsedate_to_datetime(date)
+            if server.tzinfo is None:
+                server = server.replace(tzinfo=timezone.utc)
+            offset = server.timestamp() - (sent + received) / 2
+        except Exception:  # noqa: BLE001 — TypeError on 3.10, ValueError later: no sample
+            return
+        if math.isfinite(offset):
+            with self.lock:
+                self.offsets.append(offset)
+
+    @property
+    def offset_s(self) -> float | None:
+        """R2's clock minus this one: the median of the last samples, ``None`` before any."""
+        with self.lock:
+            return statistics.median(self.offsets) if self.offsets else None
+
+    def _r2_iso(self, local: float) -> str:
+        """A local epoch time on R2's clock (unchanged while there is no sample, or when the
+        offset would put it out of range)."""
+        try:
+            return _iso_ms(local + (self.offset_s or 0.0))
+        except (OverflowError, ValueError, OSError):
+            return _iso_ms(local)
+
+    # ---- down: the live state ----------------------------------------------------------------
+
+    def _down(self) -> None:
+        self._note("state", self._read_state(sighting=True))
+
+    def _read_state(self, *, sighting: bool) -> str | None:
+        """One GET of the live state; ``LAB_LIVE_IN`` is replaced when its version is newer than
+        the one held. ``None`` when the file holds the current version, else what went wrong."""
+        url = self._src().live_state_url
+        assert url is not None
+        sent = time.time()
+        try:
+            status, body, date = http_call_dated("GET", url, timeout=LIVE_TIMEOUT_S)
+        except OSError as e:
+            return f"{type(e).__name__}: {e}"
+        self._observe(date, sent, time.time())
+        if status != 200:
+            return f"HTTP {status}"
+        version = _state_version(body)
+        if version is None:
+            return "not a live state document"
+        if self.version is not None and version <= self.version:
+            return None
+        tmp = self.in_path.with_name(LIVE_IN_NAME + ".tmp")
+        try:
+            tmp.write_bytes(body)
+            os.replace(tmp, self.in_path)
+        except OSError as e:
+            return f"writing {LIVE_IN_NAME}: {type(e).__name__}"
+        self.version = version
+        if sighting:
+            at = self._r2_iso(time.time())
+            with self.lock:
+                if len(self.seen) < LIVE_SEEN_MAX:
+                    self.seen.append({"version": version, "at": at})
+                    self.dirty = True
+        return None
+
+    # ---- up: the outbox ----------------------------------------------------------------------
+
+    def _up(self) -> None:
+        self._scan()
+        with self.lock:
+            due = self.dirty
+        if due:
+            self._note("outbox", self._put(final=False))
+
+    def _scan(self, *, to_end: bool = False) -> None:
+        """Take what ``LAB_LIVE_OUT`` gained since the last read: :data:`LIVE_READ_BYTES` of it,
+        or (``to_end``) all of it. A file not written yet holds nothing."""
+        while True:
+            try:
+                with self.out_path.open("rb") as f:
+                    f.seek(self.offset)
+                    chunk = f.read(LIVE_READ_BYTES)
+            except OSError:
+                return
+            if not chunk:
+                return
+            read_at = self._r2_iso(time.time())
+            with self.lock:
+                self.offset += len(chunk)
+                if self._take(chunk, read_at):
+                    self.dirty = True
+            if not to_end or len(chunk) < LIVE_READ_BYTES:
+                return
+
+    def _take(self, chunk: bytes, read_at: str) -> bool:
+        """Number and judge the lines ``chunk`` completes (the kept partial line first); ``True``
+        when it completed any. The caller holds ``self.lock``."""
+        pos, completed = 0, False
+        while self.lines < LIVE_MAX_MESSAGES:
+            nl = chunk.find(b"\n", pos)
+            if nl < 0:
+                break
+            size = len(self.partial) + nl - pos
+            raw = self.partial + chunk[pos:nl] if size <= LIVE_LINE_MAX_BYTES else None
+            self.partial, pos = b"", nl + 1
+            self.lines += 1
+            completed = True
+            payload = live_payload(raw) if raw is not None else None
+            if payload is None:
+                self.dropped += 1
+            else:
+                self.messages.append(
+                    f'{{"seq":{self.lines},"read_at":"{read_at}","payload":{payload}}}')
+        if self.lines >= LIVE_MAX_MESSAGES:  # past the limit: counted, never parsed
+            past = chunk.count(b"\n", pos)
+            if past:
+                self.lines += past
+                self.dropped += past
+                self.partial, pos = b"", chunk.rfind(b"\n") + 1
+                completed = True
+        rest = chunk[pos:pos + LIVE_LINE_MAX_BYTES + 1]  # enough to know a line is over
+        self.partial = (self.partial + rest)[:LIVE_LINE_MAX_BYTES + 1]
+        return completed
+
+    def _body(self, final: bool) -> bytes:
+        """The whole outbox as it stands (the wire format in the class docstring)."""
+        off = self.offset_s
+        with self.lock:
+            head = json.dumps({
+                "task_id": self.a.task_id, "attempt": self.a.attempt,
+                "machine": self.worker.key,
+                "clock_offset_s": None if off is None else round(off, 3),
+                "seen": self.seen, "dropped": self.dropped, "final": final,
+            }, separators=(",", ":"))
+            messages = ",".join(self.messages)
+        return f'{head[:-1]},"messages":[{messages}]}}'.encode()
+
+    def _put(self, final: bool) -> str | None:
+        """PUT the outbox; ``None`` once it landed, else what went wrong (and it stays due)."""
+        url = self._src().live_outbox_put_url
+        assert url is not None
+        with self.lock:
+            self.dirty = False  # first: a change from here on is in this body or the next
+        body = self._body(final)
+        sent = time.time()
+        try:
+            status, _, date = http_call_dated(
+                "PUT", url, data=body, headers={"Content-Type": "application/json"},
+                timeout=LIVE_TIMEOUT_S)
+        except OSError as e:
+            err: str | None = f"{type(e).__name__}: {e}"
+        else:
+            self._observe(date, sent, time.time())
+            err = None if 200 <= status < 300 else f"HTTP {status}"
+        if err is not None:
+            with self.lock:
+                self.dirty = True
+        return err
 
 
 # -- the worker --------------------------------------------------------------------------------------
@@ -1050,6 +1483,16 @@ class Worker:
             "LAB_RUN_ID": self.run_id, "LAB_TASK_ID": a.task_id, "LAB_SEED": str(a.seed),
             "LAB_ATTEMPT": str(a.attempt), "LAB_RUN_DIR": str(run_dir),
         })
+        live: LiveChannel | None = None
+        if a.live:  # a static run makes no live file, thread or request (spec 3.8)
+            live = LiveChannel(self, a, run_dir)
+            if not live.prime():  # R-P7: never started without the live state
+                if not self.ending:
+                    log(f"task {a.run_key} not started: the run was taken away before its live "
+                        "state could be read")
+                    self.set_phase("idle", clear_task=True)
+                return
+            env.update({"LAB_LIVE_IN": str(live.in_path), "LAB_LIVE_OUT": str(live.out_path)})
         argv = [self.uv, "run", "--frozen", "--no-default-groups", "--project", a.uv_project,
                 *shlex.split(a.command), *a.overrides]
         started = now_iso()
@@ -1071,6 +1514,11 @@ class Worker:
                     proc = None
                     self.error = redact(f"task did not start: {type(e).__name__}: {e}")
                 self.proc = proc
+            if live is not None:
+                if proc is None:
+                    live = None  # nothing ran: nothing to read or send
+                else:
+                    live.start()
             self.publish()
             code: int
             why: str | None
@@ -1082,6 +1530,9 @@ class Worker:
                 with self.lock:
                     self.proc = None
                 (self.work / "task.pgid").unlink(missing_ok=True)
+        if live is not None and (self.ending or why == "preempted"):
+            live.stop(final=False)  # the machine is ending, or the run is no longer its own
+            live = None
         if self.ending:
             return
         if why == "preempted":
@@ -1094,6 +1545,8 @@ class Worker:
         cycles = tail.poll()[0] if tail is not None else None
         timeout_msg = why if why and why.startswith("timed out") else None
         self.set_phase("uploading", error=timeout_msg)
+        if live is not None:
+            live.stop()  # the last lines, and the final outbox before the result (spec 3.3)
         if not self._deliver(a, run_dir, code, cycles, started, ended):
             if not self.ending:
                 log(f"result for {a.run_key} abandoned: the loop took the run away")
