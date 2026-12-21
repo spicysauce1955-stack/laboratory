@@ -1572,7 +1572,7 @@ def test_salad_command_fetches_and_runs_the_boot_script(tmp_path, server):
     server.blobs["/boot.sh"] = f'echo "booted $0" > {out}\n'.encode()
     fakebin = _boot_bin(tmp_path)
     cmd = boot_mod.salad_command(server.url("/boot.sh"))
-    assert cmd[:2] == ["bash", "-c"] and len(cmd) == 3
+    assert cmd[:2] == ["bash", "-c"] and cmd[3:] == [boot_mod.SALAD_ARGV0, server.url("/boot.sh")]
     assert all(len(e.encode()) <= boot_mod.MAX_BOOT_BYTES["salad"] for e in cmd)
     subprocess.run([str(fakebin / "bash"), *cmd[1:]],
                    env={"PATH": str(fakebin), "HOME": str(tmp_path), "TMPDIR": str(tmp_path)},

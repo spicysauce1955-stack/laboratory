@@ -24,6 +24,9 @@ from __future__ import annotations
 import hashlib
 import json
 import shlex
+import shutil
+import signal
+import subprocess
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -446,6 +449,155 @@ def test_command_fits_limits(monkeypatch: pytest.MonkeyPatch) -> None:
     assert r.refused and r.stop_provider and "filter" in r.stop_provider
     assert len(fake.calls_to("create")) == 1
     assert URL not in r.stop_provider and SIG not in r.stop_provider
+
+
+# ------------------------------------------------------------ the boot command on a bare image
+# The first live Salad run (2026-12-21, nvidia/cuda:12.8.1-base-ubuntu24.04) booted a container
+# that has no curl, no wget and no python3: the command's fetch loop retried forever and no
+# worker ever started. These run the real command in bash with a PATH that holds only what the
+# test puts there, so "the image has no curl" is literally true.
+
+#: A test's sleep: records how long it was asked to wait and returns at once; on its
+#: ``$MAXSLEEP``-th call it ends the command (its parent), so a loop that retries forever stops.
+_SLEEP = ('echo "$1" >>"$LOG/sleeps"\n'
+          'n=$(($(wc -l <"$LOG/sleeps" 2>/dev/null || echo 0)))\n'
+          '[ "$n" -lt "${MAXSLEEP:-99}" ] || kill -TERM "$PPID"\n')
+#: What a fetcher writes as the boot script: proves the command execs what it fetched.
+_BOOTED = 'echo booted >>"$LOG/booted"'
+
+
+def _image(tmp_path: Path, tools: dict[str, str]) -> tuple[Path, dict[str, str]]:
+    """A bin dir standing for an image that ships only ``bash``, the test's ``sleep`` and
+    ``tools`` (name -> a bash body; ``chmod`` is there for a stub ``apt-get`` to install with),
+    and the environment that runs the command in it. Every stub logs to ``$LOG/calls``."""
+    bin_dir, log = tmp_path / "bin", tmp_path / "log"
+    bin_dir.mkdir()
+    log.mkdir()
+    real_bash = shutil.which("bash")
+    assert real_bash is not None
+    (bin_dir / "bash").symlink_to(real_bash)
+    (bin_dir / "wc").symlink_to(shutil.which("wc") or "/usr/bin/wc")
+    (bin_dir / "chmod").symlink_to(shutil.which("chmod") or "/bin/chmod")
+    for name, body in {"sleep": _SLEEP, **tools}.items():
+        (bin_dir / name).write_text(f"#!{real_bash}\n{body}\n")
+        (bin_dir / name).chmod(0o755)
+    env = {"PATH": str(bin_dir), "LOG": str(log), "TMPDIR": str(tmp_path),
+           "BIN": str(bin_dir), "STUB_BASH": real_bash}
+    return log, env
+
+
+def _calls(log: Path) -> list[str]:
+    f = log / "calls"
+    return f.read_text().splitlines() if f.exists() else []
+
+
+#: ``apt-get`` as on a Debian/Ubuntu image: ``install`` puts a ``python3`` on the PATH (a stub
+#: that "fetches" by writing the boot script to its last argument) and a CA bundle beside it.
+_APT_GET = (
+    'echo "apt-get $* DEBIAN_FRONTEND=$DEBIAN_FRONTEND" >>"$LOG/calls"\n'
+    '[ -z "$APT_FAILS" ] || exit 100\n'
+    'if [ "$1" = install ]; then\n'
+    '  : >"$LOG/certs"\n'
+    '  [ -e "$BIN/python3" ] || {\n'
+    '    printf "#!%s\\n%s\\n" "$STUB_BASH" "$PY3" >"$BIN/python3"; chmod 755 "$BIN/python3"; }\n'
+    'fi\n'
+)
+#: ``python3 -c <code> "$u" "$f"``: fails without a CA bundle (``$LOG/certs``), else writes the
+#: boot script to ``$f``.
+_PY3 = ('echo "python3 $3" >>"$LOG/calls"\n'
+        '[ -e "$LOG/certs" ] && [ -z "$R2_DOWN" ] || exit 1\n'
+        f"printf '%s\\n' '{_BOOTED}' >\"$4\"\n")
+
+
+def _run_boot(cmd: list[str], env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=60)
+
+
+def test_boot_command_installs_a_fetcher_on_an_image_with_none(tmp_path: Path) -> None:
+    """An image with no curl, no wget and no python3, but apt-get (the CUDA base images): the
+    command installs python3 and ca-certificates non-interactively, fetches the script with
+    python3 and execs it -- no retry wait. The pre-signed URL is its own command element (the
+    script's element stays under Salad's 1,000 whatever the URL's length), and nothing the
+    command prints carries it (``$0``, which bash's own messages lead with, is a name)."""
+    log, env = _image(tmp_path, {"apt-get": _APT_GET})
+    env["PY3"] = _PY3
+    cmd = boot.salad_command(URL)
+    assert cmd[:2] == ["bash", "-c"] and cmd[-1] == URL and URL not in cmd[2]
+    assert len(cmd[2].encode()) <= boot.MAX_BOOT_BYTES["salad"]
+    out = _run_boot(cmd, env)
+    assert out.returncode == 0, out.stderr
+    assert (log / "booted").read_text() == "booted\n"
+    assert _calls(log) == [
+        "apt-get update -qq DEBIAN_FRONTEND=noninteractive",
+        "apt-get install -y -qq --no-install-recommends python3 ca-certificates "
+        "DEBIAN_FRONTEND=noninteractive",
+        f"python3 {URL}",
+    ]
+    assert not (log / "sleeps").exists()
+    assert SIG not in out.stdout + out.stderr and "X-Amz" not in out.stdout + out.stderr
+
+
+def test_boot_command_installs_ca_certificates_for_a_python3_without_them(
+    tmp_path: Path,
+) -> None:
+    """python3 is there but its https fetch fails (an image without a CA bundle): the command
+    installs python3 and ca-certificates once and fetches again at once."""
+    log, env = _image(tmp_path, {"apt-get": _APT_GET, "python3": _PY3})
+    out = _run_boot(boot.salad_command(URL), env)
+    assert out.returncode == 0, out.stderr
+    assert (log / "booted").read_text() == "booted\n"
+    assert [c.split()[0] for c in _calls(log)] == ["python3", "apt-get", "apt-get", "python3"]
+
+
+def test_boot_command_uses_curl_and_installs_nothing(tmp_path: Path) -> None:
+    """Where curl is in the image the command fetches with it, as before: nothing installed."""
+    curl = ('echo "curl $6" >>"$LOG/calls"\n'
+            f"printf '%s\\n' '{_BOOTED}' >\"$5\"\n")
+    log, env = _image(tmp_path, {"curl": curl, "apt-get": _APT_GET})
+    out = _run_boot(boot.salad_command(URL), env)
+    assert out.returncode == 0, out.stderr
+    assert (log / "booted").read_text() == "booted\n"
+    assert _calls(log) == [f"curl {URL}"]
+
+
+def test_boot_command_without_apt_get_retries_and_logs(tmp_path: Path) -> None:
+    """Nothing to fetch with and nothing to install one with: the command neither crashes nor
+    exits -- it logs each failure and retries on a doubling wait (5, 10, 20 s ...)."""
+    log, env = _image(tmp_path, {})
+    env["MAXSLEEP"] = "3"
+    out = _run_boot(boot.salad_command(URL), env)
+    assert out.returncode == -signal.SIGTERM  # still retrying when the test ended it
+    assert (log / "sleeps").read_text().split() == ["5", "10", "20"]
+    assert [ln for ln in out.stdout.splitlines() if "boot fetch failed" in ln] == [
+        f"lab-fleet: boot fetch failed, retry in {t} s" for t in (5, 10, 20)]
+    assert not (log / "booted").exists() and URL not in out.stdout + out.stderr
+
+
+@pytest.mark.parametrize("apt_fails", [False, True])
+def test_boot_command_installs_once_and_retries_a_failed_install(
+    tmp_path: Path, apt_fails: bool
+) -> None:
+    """While the fetch keeps failing (R2 down) the command installs once, not every round; an
+    install that failed (no network for apt) is tried again the next round."""
+    log, env = _image(tmp_path, {"apt-get": _APT_GET, "python3": _PY3})
+    env.update(R2_DOWN="1", MAXSLEEP="3", **({"APT_FAILS": "1"} if apt_fails else {}))
+    out = _run_boot(boot.salad_command(URL), env)
+    assert out.returncode == -signal.SIGTERM
+    apt = [c.split()[1] for c in _calls(log) if c.startswith("apt-get")]
+    assert apt == (["update"] * 3 if apt_fails else ["update", "install"])
+
+
+def test_boot_command_fits_any_url_up_to_salads_limit() -> None:
+    """The URL is an element of its own, so the script's element is the same for every URL and
+    a URL of up to 1,000 bytes fits; one byte more is refused before anything is sent."""
+    head = "https://0123456789abcdef0123456789abcdef.r2.cloudflarestorage.com/b/k?X-Amz-Signature="
+    for n in (405, 600, 1000):
+        url = head + "a" * (n - len(head))
+        cmd = boot.salad_command(url)
+        assert cmd == [*boot.salad_command(URL)[:-1], url]
+        assert len(cmd) <= 100 and max(len(e.encode()) for e in cmd) <= 1000
+    with pytest.raises(ValueError, match="1,000"):
+        boot.salad_command(head + "a" * (1001 - len(head)))
 
 
 # ------------------------------------------------------------------------------------ destroy

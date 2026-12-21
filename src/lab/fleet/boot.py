@@ -8,8 +8,9 @@
 * **Salad:** each container command argument is capped at 1,000 characters, so the full script
   lives in R2 (``FleetStore.boot_key(m)`` = ``fleet/<run>/machines/<m>/boot.sh``, uploaded by
   the loop before the create) and the command (:func:`salad_command`) only fetches it through a
-  pre-signed GET and runs it. Salad may restart a container: the command fetches again, and the
-  script's worker lock keeps a re-run from starting a second worker.
+  pre-signed GET (the URL an element of its own; on an image with no fetcher it apt-gets
+  python3 first) and runs it. Salad may restart a container: the command fetches again, and
+  the script's worker lock keeps a re-run from starting a second worker.
 
 RunPod's and Salad's workers are told their provider (``--provider``), which is how each ends
 its own rental (:mod:`lab.fleet.worker`); Vast's argv is as it always was (the worker's default).
@@ -17,8 +18,6 @@ Pure: no I/O. The URLs are pre-signed and scoped; nothing here may be logged who
 """
 
 from __future__ import annotations
-
-import shlex
 
 from lab.fleet.onstart import LOG_PATH, MAX_ONSTART_CHARS, WORKER_PATH, build_onstart
 from lab.fleet.providers.base import BootPayload
@@ -30,21 +29,41 @@ MAX_BOOT_BYTES = {"vast": MAX_ONSTART_CHARS, "runpod": 90000, "salad": 1000}
 #: Providers whose command cannot carry the script: it is fetched from R2.
 _FETCHES = frozenset({"salad"})
 
-# Salad's command after ``u=<url>``: fetch the script (curl, then wget, then python3's urllib,
-# retrying with backoff capped at 60 s -- a blip must not end the box) to a file of its own run
-# (``$$``: a re-run never overwrites a script another run is still reading), then run it.
-# Salad's security filter rejects a command where curl, wget or perl comes right after ``;``,
-# ``|`` or ``||`` ("Specifying a Command"), so each fetcher starts a line of its own inside a
-# function, and a fetch that worked returns through ``&&`` (Task 8 part B; the predicate is
+#: The ``$0`` of Salad's command (``bash -c <script> $0 $1``): a name, so that the URL is only
+#: ever ``$1`` -- bash prefixes its own error messages with ``$0``, and the container log keeps
+#: them.
+SALAD_ARGV0 = "lab-fleet-boot"
+
+# Salad's command script, run as ``bash -c <script> lab-fleet-boot <url>`` (the pre-signed URL is
+# ``$1``, an element of its own: the script's element is the same whatever the URL's length).
+# It fetches the boot script with curl, then wget, then python3's urllib, to a file of its own
+# run (``$$``: a re-run never overwrites a script another run is still reading), then runs it.
+# An image may ship none of the three -- nvidia/cuda's base images have no curl, no wget and no
+# python3, which is how the first live Salad run (2026-12-21) retried its fetch for 16 minutes
+# and never started a worker -- so when all three fail and apt-get is there, it installs python3
+# and ca-certificates (non-interactively; https to R2 needs the CA bundle) and fetches again at
+# once. It installs once: a fetch that still fails (R2 down) retries without reinstalling, and an
+# install that failed is tried again the next round. With nothing to fetch or install with, it
+# logs and retries, with backoff capped at 60 s (a blip must not end the box); the worker's own
+# supervisor (``build_onstart``) then has python3 already. Salad's security filter rejects a
+# command where curl, wget or perl comes right after ``;``, ``|`` or ``||`` ("Specifying a
+# Command"), so each fetcher starts a line of its own inside a function, and a fetch that worked
+# returns through ``&&`` (Task 8 part B; the predicate is
 # :func:`lab.fleet.providers.salad.filter_hazard`).
 _SALAD_FETCH = (
-    ';f=${TMPDIR:-/tmp}/lab-fleet-boot.$$.sh;t=5\n'
+    'u=$1 f=${TMPDIR:-/tmp}/lab-fleet-boot.$$.sh t=5 a=\n'
+    "p(){ python3 -c 'import sys,urllib.request as r;"
+    'open(sys.argv[2],"wb").write(r.urlopen(sys.argv[1],timeout=60).read())'
+    "' \"$u\" \"$f\";}\n"
     'g(){\n'
     'curl -fsS -m 120 -o "$f" "$u"&&return\n'
     'wget -q -T 60 -t 1 -O "$f" "$u"&&return\n'
-    "python3 -c 'import sys,urllib.request as r;"
-    'open(sys.argv[2],"wb").write(r.urlopen(sys.argv[1],timeout=60).read())'
-    "' \"$u\" \"$f\"\n"
+    'p&&return\n'
+    '[ -z "$a" ]&&command -v apt-get >/dev/null||return\n'
+    'echo "lab-fleet: no fetcher worked: apt-get install python3 ca-certificates"\n'
+    'export DEBIAN_FRONTEND=noninteractive\n'
+    'apt-get update -qq&&apt-get install -y -qq --no-install-recommends python3 ca-certificates'
+    '&&a=1&&p\n'
     '}\n'
     'until g;do '
     'echo "lab-fleet: boot fetch failed, retry in $t s";sleep $t;t=$((t*2));[ $t -le 60 ]||t=60;'
@@ -58,12 +77,13 @@ def fetches(provider: str) -> bool:
 
 
 def salad_command(fetch_url: str) -> list[str]:
-    """Salad's container command: ``["bash", "-c", <fetch-and-exec>]``, fetching the boot
-    script through ``fetch_url`` (a pre-signed GET). :class:`ValueError` when an element is over
-    Salad's per-argument limit (``MAX_BOOT_BYTES["salad"]``)."""
+    """Salad's container command: ``["bash", "-c", <fetch-and-exec>, SALAD_ARGV0, fetch_url]``,
+    fetching the boot script through ``fetch_url`` (a pre-signed GET, the script's ``$1``).
+    :class:`ValueError` when an element is over Salad's per-argument limit
+    (``MAX_BOOT_BYTES["salad"]``)."""
     if not fetch_url.startswith(("https://", "http://")):
         raise ValueError("fetch_url must be an http(s) pre-signed URL")
-    cmd = ["bash", "-c", "u=" + shlex.quote(fetch_url) + _SALAD_FETCH]
+    cmd = ["bash", "-c", _SALAD_FETCH, SALAD_ARGV0, fetch_url]
     size, limit = max(len(e.encode()) for e in cmd), MAX_BOOT_BYTES["salad"]
     if size > limit:
         raise ValueError(f"Salad's command has an argument of {size:,} bytes, over its "
