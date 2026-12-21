@@ -1005,7 +1005,8 @@ def _eligible_offers(
     14: a refusal records no machine, and the next search lists the offer again; a rate limit
     is not one). In optimise mode, never one over the per-model price guard
     (:func:`_eligible_split`). An offer the cross-run host memo marks (``Offer.rank_last``)
-    comes after every unmarked one; it is never left out for it."""
+    comes after every unmarked one in fixed mode and after an equal-priced unmarked one in
+    optimise mode; it is never left out for it."""
     return _eligible_split(spec, state, offers)[0]
 
 
@@ -1049,9 +1050,14 @@ def _eligible_split(
         and not _host_taken(used_hosts, o)
     ]
     # an offer the cross-run host memo marks (``Offer.rank_last``: its host booted slowly, or
-    # it was gone, in a recent run; lab.fleet.hostmemo) after every other: ordered, never
-    # dropped. With none marked, the order is exactly price then id, as before.
-    out.sort(key=lambda o: (o.rank_last is not None, o.dph_total, id_sort_key(o.offer_id)))
+    # it was gone, in a recent run; lab.fleet.hostmemo) is ordered, never dropped. With none
+    # marked, the order is exactly price then id, as before.
+    # Fixed mode: last of all. Optimise mode only breaks ties with it: its paths take a model's
+    # first offer as its cheapest and stop at the first offer that does not fit (review round 2).
+    if spec.mode is FleetMode.optimize:
+        out.sort(key=lambda o: (o.dph_total, o.rank_last is not None, id_sort_key(o.offer_id)))
+    else:
+        out.sort(key=lambda o: (o.rank_last is not None, o.dph_total, id_sort_key(o.offer_id)))
     if spec.mode is not FleetMode.optimize:
         return out, []
     refs = _model_price_refs(state, out)
@@ -1184,10 +1190,12 @@ def _stop_reason(
                 rent_slice_usd(o.dph_total, spec, left, _term(terms, o.provider)) is None
                 for o in eligible
             ):
+                # the cheapest, not the first: a memo-marked offer is sorted after dearer ones
+                low = min(eligible, key=lambda o: (o.dph_total, id_sort_key(o.offer_id)))
                 return (
                     f"budget exhausted: ${left:.4f} left cannot pay a {MIN_RUN_S}s run plus the "
-                    f"{_term(terms, eligible[0].provider).tail_s}s billing tail at the cheapest "
-                    f"eligible offer (${eligible[0].dph_total:.3f}/h); {len(pending)} tasks "
+                    f"{_term(terms, low.provider).tail_s}s billing tail at the cheapest "
+                    f"eligible offer (${low.dph_total:.3f}/h); {len(pending)} tasks "
                     "unfinished"
                 )
     return None

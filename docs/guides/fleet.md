@@ -158,15 +158,19 @@ took 500 s or more 8 times in 18; after a faster one, 1 time in 80. No floor on 
 (`~/.lab/fleet/host_memo.json`, `$LAB_FLEET_HOST_MEMO_FILE`; `LAB_FLEET_HOST_MEMO=0` turns it off
 both ways; module `lab.fleet.hostmemo`):
 
-- a host whose machine took **500 s or more** from rental to its worker's first status, or was a
-  dead launch, for **24 h**. 500 s is about 4x the median boot (122 s); every threshold from
+- a host whose machine was *provably* still booting **500 s or more** after its rental (a status
+  read that late showed it not yet ready; a late first ready status alone, after a loop gap or a
+  status outage, proves nothing), or was a dead launch whose status reads all worked, for
+  **24 h**. A host already marked is not stamped again, so a restarted loop does not extend it. 500 s is about 4x the median boot (122 s); every threshold from
   240 s to 600 s flagged the same 8 of 9 next-slow hosts, and 500 s sits inside that range
   rather than at its edge. It marks about 14 % of boots;
 - an offer whose create was answered **410 Gone**, for **30 min** (Vast listed one such ask for at
   least 11 minutes, and each new run spent a tick on it).
 
-When a run chooses offers, a marked one is ranked **after every unmarked one** (fixed mode), or
-after an unmarked one of equal standing (optimise mode's rankings keep it as the tie-break). Its
+When a run chooses offers, a marked one is ranked **after every unmarked one** in fixed mode. In
+optimise mode it only breaks a tie of price (an equal-priced unmarked offer goes first): that
+mode's paths take a model's first offer as its cheapest, so a mark must never move a cheaper
+model behind a dearer one. Its
 rent decision says `ranked last: its host ... booted slowly ...`. The memo is advisory like
 the others: it orders and never removes, so a marked offer is still taken when nothing else is
 left, and a missing, corrupt or unwritable memo is ignored. With nothing marked, decisions are

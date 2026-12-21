@@ -10,9 +10,11 @@ own path.
 
 **What is remembered.**
 
-- ``<provider>|slowboot:<host>`` for :data:`SLOW_HOST_TTL_S` (24 h): a machine of a run took
-  :data:`SLOW_BOOT_S` or more from rental to its worker's first status, or never sent one (a dead
-  launch). One such boot is enough. The threshold is the 2026-12-21 join of 262 Vast boots
+- ``<provider>|slowboot:<host>`` for :data:`SLOW_HOST_TTL_S` (24 h): a machine of a run was
+  *provably* still booting :data:`SLOW_BOOT_S` or more after its rental -- a status read that
+  late showed it not ready (a late ``ready_at`` alone, after a loop gap or a status outage,
+  proves nothing) -- or was a dead launch whose status reads all worked. One such boot is
+  enough; a host already marked is not stamped again (a restarted loop does not extend it). The threshold is the 2026-12-21 join of 262 Vast boots
   (``scripts/vast_boot_join.py``; vendor-vast report): the median boot was 122 s, and every
   threshold from 240 s to 600 s flags 8 of the 9 hosts whose *next* boot took 500 s or more,
   against 1 next-slow boot in 80 after a fast one. 500 s (about 4x the median) sits inside that
@@ -23,9 +25,9 @@ own path.
   spent a tick on it; inside a run ``FleetState.refused_offer_ids`` already holds it out.
 
 **What it does.** :func:`mark_offers` sets ``Offer.rank_last`` (why) on a marked offer, and the
-decision core sorts every offer it may rent by (marked, price, id): a marked offer is taken only
-when no unmarked one is left (fixed mode), or after an unmarked one of the same standing
-(optimise mode's own rankings keep it as their tie-break). **Advisory**, like every memo: it
+decision core sorts every offer it may rent by (marked, price, id) in fixed mode -- a marked offer
+is taken only when no unmarked one is left -- and by (price, marked, id) in optimise mode, whose
+paths take a model's first offer as its cheapest: there a mark only breaks a tie of price. **Advisory**, like every memo: it
 orders and never removes, so it can never be why a run rents nothing; a missing, corrupt or
 unwritable memo reads as empty and a failed write is swallowed. No marks = decisions
 byte-identical (pinned).
@@ -78,6 +80,22 @@ def record_slow_boot(memo: DeadHostMemo | None, provider: str, host: Id, *,
     """Mark ``host`` as slow to boot. Best-effort; never raises."""
     if memo is not None:
         memo.record(_key(provider, SLOW, host), now_s=now_s)
+
+
+def mark_slow_once(memo: DeadHostMemo | None, provider: str, host: Id, *,
+                   now_s: float | None = None) -> bool:
+    """:func:`record_slow_boot` unless ``host`` is already marked inside its TTL (a restarted
+    loop re-judging the boots of its state must not extend the mark). True when it recorded.
+    Best-effort; never raises."""
+    if memo is None:
+        return False
+    try:
+        if (provider, str(host)) in slow_hosts(memo, now_s=now_s):
+            return False
+    except Exception:  # noqa: BLE001 — unreadable: record as if unmarked
+        pass
+    record_slow_boot(memo, provider, host, now_s=now_s)
+    return True
 
 
 def record_gone_offer(memo: DeadHostMemo | None, provider: str, offer_id: Id, *,

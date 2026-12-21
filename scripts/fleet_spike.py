@@ -16,7 +16,7 @@ What one invocation does:
    waits 60 s, then ends the rental by ``--end-method``: ``api`` (DELETE on itself with the
    Vast-injected per-instance ``CONTAINER_API_KEY``) or ``poweroff`` (the poweroff/shutdown
    chain). Each step reports to R2 *before* it runs, so a step that kills the box is still timed.
-5. Poll ``show_instances`` every 15 s (all Vast calls >= 2 s apart) and R2 every 5 s, recording
+5. Poll the account's rentals (the paged v1 listing) every 15 s (all Vast calls >= 2 s apart) and R2 every 5 s, recording
    timestamps, until the rental vanishes or the observation window ends.
 6. ``finally`` (SIGINT/SIGTERM/SIGHUP ignored from here on): destroy every rental this process
    created *plus any listed under the run's fresh label* (an interrupted create can commit with
@@ -360,8 +360,16 @@ def label_for(job_id: str) -> str:
     return label
 
 
+def list_all(vast: PacedVast) -> list[dict[str, Any]]:
+    """Every rental on the account through the paged v1 listing (``all_instance_rows``), never
+    the SDK's ``show_instances``, which raises on a stopped rental (``start_date`` null)."""
+    from lab.fleet.vast import all_instance_rows
+
+    return all_instance_rows(vast.call, v1=hasattr(vast._c, "show_instances_v1"))
+
+
 def snapshot_others(vast: PacedVast, ours: set[int]) -> dict[int, dict[str, Any]]:
-    rows = vast.call("show_instances")
+    rows = list_all(vast)
     return {int(r["id"]): project(r, ("label", "actual_status", "intended_status", "gpu_name"))
             for r in rows if int(r["id"]) not in ours}
 
@@ -399,7 +407,7 @@ def search_offer(vast: PacedVast, args: argparse.Namespace) -> list[dict[str, An
 
 
 def find_ours(vast: PacedVast, label: str) -> list[dict[str, Any]]:
-    return [r for r in vast.call("show_instances") if r.get("label") == label]
+    return [r for r in list_all(vast) if r.get("label") == label]
 
 
 def v1_by_label(vast: PacedVast, label: str) -> dict[str, Any]:
@@ -585,7 +593,7 @@ def run(args: argparse.Namespace) -> int:  # noqa: C901 — a linear operator sc
             if now - last_vast >= VAST_POLL_S:
                 last_vast = time.time()
                 try:
-                    rows = vast.call("show_instances")
+                    rows = list_all(vast)
                     mine = [r for r in rows if int(r["id"]) == iid or r.get("label") == label]
                     rec = {"t": last_vast, "since_create": round(last_vast - t_create, 1),
                            "rows": [project(r, INSTANCE_FIELDS) for r in mine]}
@@ -608,7 +616,7 @@ def run(args: argparse.Namespace) -> int:  # noqa: C901 — a linear operator sc
                         res["v1_first_poll"] = v1_by_label(vast, label)
                 except Exception as e:  # noqa: BLE001
                     res["errors"].append({"vast_poll": http_error_detail(e)})
-                    say(f"show_instances failed: {http_error_detail(e)}")
+                    say(f"instance listing failed: {http_error_detail(e)}")
 
             if boot_seen_at and not logs_fetched and gone_at is None:
                 logs_fetched = True
@@ -734,7 +742,7 @@ def _teardown(vast: PacedVast, created: list[int], label: str,
         return new
 
     try:
-        claim(vast.call("show_instances"))
+        claim(list_all(vast))
     except Exception as e:  # noqa: BLE001
         res["verify"].append({"t": time.time(), "label_sweep_raised": http_error_detail(e)})
         say(f"teardown label sweep failed: {http_error_detail(e)}")
@@ -751,7 +759,7 @@ def _teardown(vast: PacedVast, created: list[int], label: str,
                 continue
             _destroy(vast, iid, res)
         try:
-            rows = vast.call("show_instances")
+            rows = list_all(vast)
             v1 = v1_by_label(vast, label)
             if claim(rows) or claim(v1["rows"]):
                 clean = 0

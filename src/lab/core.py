@@ -3242,7 +3242,8 @@ class Lab:
             instances = []
             vast_pass = "skipped (vastai-sdk not installed)"
         except Exception as e:  # noqa: BLE001
-            vast_pass = _blind("orphans", f"could not list Vast.ai rentals: {e}", e)
+            # redacted: an SDK HTTPError repeats the URL, api_key included
+            vast_pass = _blind("orphans", f"could not list Vast.ai rentals: {redact(str(e))}", e)
             instances = []
 
         # RunPod's and Salad's fleet-labelled instances, snapshotted with the others (before

@@ -519,3 +519,58 @@ def test_vast_fallback_destroys_through_a_stopped_rental(
     monkeypatch.setattr(skypilot_mod, "_get_vast_client", lambda: vast)
     out = robust_teardown(_FakeSky(fail_times=99), "lab-proj-abc")
     assert out["status"] == "succeeded" and vast.destroyed == [7]
+
+
+_KEY = "b" * 64
+
+
+class _KeyLeakingVast(_SdkLikeVast):
+    def destroy_instance(self, id: int) -> dict:  # noqa: A002
+        raise RuntimeError(f"400 Client Error for url: https://console.vast.ai/api/v0/instances/"
+                           f"{id}/?api_key={_KEY}")
+
+
+def test_vast_destroy_failure_lines_never_carry_the_key(
+    _no_sleep, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    vast = _KeyLeakingVast([{"id": 7, "label": "lab-proj-abc-head", "start_date": 1.0e9}])
+    destroyed, failures = skypilot_mod._vast_destroy_matching("lab-proj-abc", client=vast)
+    assert destroyed == [] and failures and all(_KEY not in f for f in failures)
+    assert _KEY not in capsys.readouterr().out
+
+
+def test_vast_fallback_error_never_carries_the_key(
+    _no_sleep, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class _Down:
+        def show_instances_v1(self, params: dict) -> dict:
+            raise RuntimeError(f"500 for url: https://console.vast.ai/api/v1/instances/"
+                               f"?api_key={_KEY}")
+
+    monkeypatch.setattr(skypilot_mod, "_get_vast_client", lambda: _Down())
+    out = robust_teardown(_FakeSky(fail_times=99), "lab-proj-abc")
+    assert out["error"] and _KEY not in out["error"]
+
+
+def test_listing_spaces_its_pages(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Review round 2 (d): outside the fleet loop's spaced client, a paged listing waits >= 2 s
+    between page calls (Vast politeness); one page waits nothing."""
+    waits: list[float] = []
+    clock = [100.0]
+    monkeypatch.setattr(skypilot_mod.time, "sleep", lambda s: (waits.append(s), clock.__setitem__(0, clock[0] + s)))
+    monkeypatch.setattr(skypilot_mod.time, "monotonic", lambda: clock[0])
+
+    class _Paged:
+        def __init__(self, pages: int) -> None:
+            self.pages = pages
+
+        def show_instances_v1(self, params: dict) -> dict:
+            i = int(params.get("after_token") or 0)
+            nxt = str(i + 1) if i + 1 < self.pages else None
+            return {"instances": [{"id": i, "label": "x"}], "next_token": nxt}
+
+    assert len(skypilot_mod.list_vast_instances(client=_Paged(3))) == 3
+    assert len(waits) == 2 and all(w >= 2.0 for w in waits)
+    waits.clear()
+    skypilot_mod.list_vast_instances(client=_Paged(1))
+    assert waits == []

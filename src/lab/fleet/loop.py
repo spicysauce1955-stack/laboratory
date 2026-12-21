@@ -848,6 +848,14 @@ class FleetLoop:
         # for the checks it starts (R38)
         self._check_cap_s: float | None = None
         self._status_read_failures = 0  # how many status reads raised (a hand-off stops at one)
+        # machine keys whose status read raised at least once: a dead launch among them is not
+        # proved (it may have come up unseen), so it strikes nothing (_strike)
+        self._status_failed_keys: set[str] = set()
+        # per machine key, the loop's time of its last status read that did not raise (an
+        # absent object included: a worker not started yet), and of the last such read while
+        # it was not ready -- what proves a slow boot (_note_slow_hosts)
+        self._status_ok_at: dict[str, datetime] = {}
+        self._unready_ok_at: dict[str, datetime] = {}
         # R2 calls made at once (1: one after another); see _gather
         self.io_workers = max(1, io_workers)
         self._io_lock = threading.Lock()
@@ -974,22 +982,41 @@ class FleetLoop:
                 self._record(now, "skip", a.machine_key, why,
                              {"attempt": float(a.n), "superseded": 1.0})
 
-    def _note_boots(self) -> None:
-        """Once per machine, as it first reports ready: a boot of
-        :data:`~lab.fleet.hostmemo.SLOW_BOOT_S` or more (rental to first status) marks its host
-        in the cross-run host memo (a dead launch is marked where it is struck, :meth:`_strike`).
-        Advisory: never raises."""
+    def _note_slow_hosts(self, before: FleetState) -> None:
+        """Once per machine, as it first reports ready: a boot *provably* of
+        :data:`~lab.fleet.hostmemo.SLOW_BOOT_S` or more marks its host in the cross-run host
+        memo. Proved means by a read: its last status read before the ready one that showed it
+        not ready came that long after its rental -- a read that did not raise, an absent object
+        included (its worker not started yet: :meth:`_read_status`), or ``before``'s
+        ``status_read_at`` -- or its censored lower bound after a loop gap
+        (``boot_at_least_s``) is that long. A late
+        ``ready_at`` alone -- a laptop asleep, a loop gap, a status-read outage -- proves nothing
+        and marks nothing (review round 2). A host already marked inside its TTL is not stamped
+        again, so a restarted loop does not extend it. A dead launch is marked where it is
+        struck (:meth:`_strike`). Advisory: never raises."""
         if self.host_memo is None:
             return
         for key, m in sorted(self.state.machines.items()):
-            if key in self._boots_noted or m.ready_at is None:
+            if m.ready_at is None:
+                ok = self._status_ok_at.get(key)
+                if ok is not None:
+                    self._unready_ok_at[key] = ok
+                continue
+            if key in self._boots_noted:
                 continue
             self._boots_noted.add(key)
-            boot_s = (m.ready_at - m.rented_at).total_seconds()
-            if boot_s >= hostmemo.SLOW_BOOT_S and m.host_id is not None:
-                hostmemo.record_slow_boot(self.host_memo, m.provider, m.host_id)
-                _log(f"{key}'s host {m.host_id} booted in {boot_s:.0f}s (>= "
-                     f"{hostmemo.SLOW_BOOT_S:.0f}s): ranked last by later runs for "
+            if m.host_id is None:
+                continue
+            prev = before.machines.get(key)
+            reads = [r for r in (prev.status_read_at if prev is not None else None,
+                                 self._unready_ok_at.get(key)) if r is not None]
+            proved = max([m.boot_at_least_s or 0.0,
+                          *((r - m.rented_at).total_seconds() for r in reads)])
+            if proved < hostmemo.SLOW_BOOT_S:
+                continue
+            if hostmemo.mark_slow_once(self.host_memo, m.provider, m.host_id):
+                _log(f"{key}'s host {m.host_id} was still booting {proved:.0f}s after its "
+                     f"rental (>= {hostmemo.SLOW_BOOT_S:.0f}s): ranked last by later runs for "
                      f"{hostmemo.SLOW_HOST_TTL_S / 3600:.0f} h")
 
     def _note_gpus(self, before: FleetState, now: datetime) -> None:
@@ -1353,7 +1380,7 @@ class FleetLoop:
         self.state = apply_observation(self.state, obs, self.dspec, now)
         self._note_superseded(before, now)
         self._note_gpus(before, now)
-        self._note_boots()
+        self._note_slow_hosts(before)
         self._note_rates(obs.statuses)
         self._keep_verified()
         self._fold_live_stop()  # a goal or fault the pass thread reached during the listing
@@ -1622,10 +1649,14 @@ class FleetLoop:
         raises is "no news" and counted in ``_status_read_failures``. Safe to call from
         :meth:`_gather`'s threads."""
         try:
-            return (fs or self.fs).read_status(key)
+            out = (fs or self.fs).read_status(key)
+            with self._io_lock:
+                self._status_ok_at[key] = self.now()
+            return out
         except Exception as e:  # noqa: BLE001 — unreadable is "no news"
             with self._io_lock:
                 self._status_read_failures += 1
+                self._status_failed_keys.add(key)
             _log(f"status of {key} unreadable: {_err(e)}")
             return None
 
@@ -2438,7 +2469,7 @@ class FleetLoop:
             self.state = apply_observation(self.state, obs, self.dspec, now)
             self._note_superseded(before, now)
             self._note_gpus(before, now)
-            self._note_boots()
+            self._note_slow_hosts(before)
             machines = dict(self.state.machines)
             for k, at in read_at.items():
                 machines[k] = machines[k].model_copy(update={"status_read_at": at})
@@ -2889,7 +2920,13 @@ class FleetLoop:
         """A strike on the physical host in ``DeadHostMemo``, keyed by the machine's provider
         (advisory; never raises). The host is read from this tick's listing while the instance
         still exists, else from the offer it was rented from; a machine with no host (a
-        provider that sells by type) strikes nothing."""
+        provider that sells by type) strikes nothing. Nor does a dead launch whose status could
+        not be read at some point in its life (a store outage): it may have come up unseen, so
+        neither its dead-host strike nor its slow-host mark is proved (review round 2)."""
+        if m.ready_at is None and m.key in self._status_failed_keys:
+            _log(f"not striking {m.key}'s host: never seen ready, but its status was unreadable "
+                 "at times, so that is not proved")
+            return
         try:
             inst = self._rows.get(m.instance_id) if m.instance_id is not None else None
             listed = inst.host_id if inst is not None and inst.provider == m.provider else None
@@ -2897,7 +2934,7 @@ class FleetLoop:
             if host is not None:
                 self.memo.record(machine_key(m.provider, host))
                 if m.ready_at is None:  # a dead launch: the slowest boot of all
-                    hostmemo.record_slow_boot(self.host_memo, m.provider, host)
+                    hostmemo.mark_slow_once(self.host_memo, m.provider, host)
         except Exception as e:  # noqa: BLE001 — a memo is advice: never a failed tick
             _log(f"striking {m.key}'s host failed (the strike is advisory): {_err(e)}")
 

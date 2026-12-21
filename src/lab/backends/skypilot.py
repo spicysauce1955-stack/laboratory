@@ -40,6 +40,7 @@ from lab.manifest import repo_root, sha256_file
 from lab.metrics import METRICS_FILE, read_points
 from lab.models import ArtifactRecord, JobManifest, JobState, ResourceRequest
 from lab.preemption import gcp_terminal_state
+from lab.redact import redact
 from lab.store import JobStore
 
 if TYPE_CHECKING:
@@ -677,9 +678,15 @@ def _instance_label(inst: dict[str, Any]) -> str:
     return " ".join(p for p in parts if p).lower()
 
 
+#: Seconds between the pages of :func:`list_vast_instances` (Vast politeness: its callers --
+#: reconcile, SkyPilot teardown -- have no spaced client of their own, unlike the fleet loop).
+VAST_PAGE_SPACING_S = 2.0
+
+
 def list_vast_instances(client: Any | None = None) -> list[dict[str, Any]]:
-    """Return every active rental on the Vast.ai account (raises if vastai-sdk unavailable, or
-    if the account cannot be listed whole).
+    """Return every rental on the Vast.ai account, stopped ones included (raises if vastai-sdk
+    is unavailable, or if the account cannot be listed whole). Pages are
+    :data:`VAST_PAGE_SPACING_S` apart; a one-page account waits nothing.
 
     Through the paged v1 listing (:func:`lab.fleet.vast.all_instance_rows`), never the SDK's
     ``show_instances``: that one computes ``time.time() - start_date`` per row and raises
@@ -690,8 +697,19 @@ def list_vast_instances(client: Any | None = None) -> list[dict[str, Any]]:
 
     if client is None:
         client = _get_vast_client()
-    return all_instance_rows(lambda name, *a: getattr(client, name)(*a),
-                             v1=hasattr(client, "show_instances_v1"))
+    last: list[float] = []
+
+    def call(name: str, *args: Any) -> Any:
+        if last:
+            wait = last[0] + VAST_PAGE_SPACING_S - time.monotonic()
+            if wait > 0:
+                time.sleep(wait)
+        try:
+            return getattr(client, name)(*args)
+        finally:
+            last[:] = [time.monotonic()]
+
+    return all_instance_rows(call, v1=hasattr(client, "show_instances_v1"))
 
 
 def _get_do_client() -> Any:
@@ -1734,8 +1752,9 @@ def _vast_destroy_matching(
             destroyed.append(int(inst_id))
             print(f"[lab] vast-direct destroyed instance {inst_id} (cluster={cluster})")
         except Exception as e:  # noqa: BLE001 — best-effort; the next instance might still go
-            failures.append(f"{inst_id}: {type(e).__name__}: {e}")
-            print(f"[lab] vast-direct destroy {inst_id} failed: {e}")
+            # redacted: vastai-sdk puts api_key in the URL, which an HTTPError repeats
+            failures.append(f"{inst_id}: {type(e).__name__}: {redact(str(e))}")
+            print(f"[lab] vast-direct destroy {inst_id} failed: {redact(str(e))}")
     return destroyed, failures
 
 
@@ -2019,7 +2038,7 @@ def robust_teardown(
             "attempts": attempts_made,
             "vast_fallback_used": True,
             "vast_destroyed": [],
-            "error": f"sky.down: {last_err}; vast-direct: {type(e).__name__}: {e}",
+            "error": f"sky.down: {last_err}; vast-direct: {type(e).__name__}: {redact(str(e))}",
         }
 
 
