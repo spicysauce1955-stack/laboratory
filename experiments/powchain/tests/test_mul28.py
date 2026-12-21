@@ -115,7 +115,7 @@ def test_impls_and_default():
 def test_task_parameter_mul_impl():
     import powchain
 
-    assert powchain.DEFAULTS["mul_impl"] == g.DEFAULT_IMPL
+    assert powchain.DEFAULTS["mul_impl"] == g.AUTO_IMPL
     cfg = powchain.parse_args(["mul_impl=r28"])
     assert powchain.validate(cfg, "0")["mul_impl"] == "r28"
     with pytest.raises(SystemExit, match="mul_impl"):
@@ -247,3 +247,9 @@ def test_check1_switches_at_any_sm_count(sm):
         done += step
         n = 4 * step
     assert calls >= gpu_probe.SWITCH_AT_CALL and total_k > 85
+
+
+def test_auto_impl_per_architecture():
+    assert g.resolve_impl("auto", "86") == "eo" and g.resolve_impl("auto", 80) == "eo"
+    assert g.resolve_impl("auto", "89") == "shoup" and g.resolve_impl("auto", 120) == "shoup"
+    assert g.resolve_impl("mont32", "89") == "mont32" and g.resolve_impl("shoup", "86") == "shoup"

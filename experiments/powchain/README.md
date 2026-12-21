@@ -27,10 +27,10 @@ GPU path: one thread per internal chain (each user chain is cut into `split` int
 sub-chains, so `chains=4096` still fills a card), a 2048-bit modular multiply (`mul_impl`, below), SHA-1 of the 256
 bytes, a pre-filter bitmap and a binary search over `keytable.py`'s sorted low-D-bits array. Same
 hits, digest_xor and switch semantics as the CPU path (a switch lands on a launch boundary).
-The multiplication is selectable (`mul_impl=`, see `gpu_powchain.IMPLS`; default `shoup`): `mont32` (one 64-limb
+The multiplication is selectable (`mul_impl=`, see `gpu_powchain.IMPLS`; default `auto`: `shoup` from sm_89 up, `eo` on Ampere): `mont32` (one 64-limb
 Montgomery product, the original), `eo`/`eo16` (the same arithmetic with the accumulator in two
 pair-aligned lanes, which removes ~300 register moves per row), `r28` (74 x 28-bit limbs, 64-bit
-lazy accumulators). `shoup` (the default) is a fixed-multiplier product: the per-epoch multiplier w and floor(w*R/p) are precomputed and a step costs about 6,300 wide multiply-adds instead of 8,192, with the q-error corrected by one conditional subtraction (a second only when a warp vote says it may be needed); `shoupf` fuses its two low products. The default is a **measurement on two card models only** (RTX 4080 =
+lazy accumulators). `shoup` is a fixed-multiplier product: the per-epoch multiplier w and floor(w*R/p) are precomputed and a step costs about 6,300 wide multiply-adds instead of 8,192, with the q-error corrected by one conditional subtraction (a second only when a warp vote says it may be needed); `shoupf` fuses its two low products. On Ampere (RTX 3090, sm_86) shoup's multiply alone is 48% faster than eo but the full step is 18% slower, so `auto` keeps `eo` below sm_89. The choice is a **measurement on a few card models only** (RTX 4080 =
 sm_89: +75% on the full step against `mont32`, +22% against `eo`; RTX 5080 = sm_120: +50% / +15%); on any other card
 model run `gpu_probe.py` (it compares every impl with `mont32`, check 1 + `check2.impls`) before
 relying on it, and pass `mul_impl=mont32` if it is not faster there. All four return the identical canonical `y*w mod p`; `gpu_probe.py` checks each

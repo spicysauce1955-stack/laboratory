@@ -67,7 +67,9 @@ KERNEL_NAMES = ("pc_chain", "pc_pow", "pc_sha1_test")
 SHOUP_IMPLS = ("shoup", "shoupf", "shoupl")
 IMPLS = ("mont32", "r28", "eo", "eo16", "shoup", "shoupf", "shoupl")
 BASELINE_IMPL = "mont32"  # the original kernel: the reference the others are measured against
-DEFAULT_IMPL = "shoup"  # measured faster than eo and mont32 on both card models tried
+DEFAULT_IMPL = "shoup"  # measured faster than eo and mont32 on sm_89 / sm_120 cards
+AMPERE_IMPL = "eo"  # below sm_89 shoup's full step lost to eo (RTX 3090, sm_86: 0.34 vs 0.42 G/s)
+AUTO_IMPL = "auto"  # the task's default ``mul_impl``: resolve_impl picks per architecture
 NLIMBS = 64
 MAX_BITS = NLIMBS * 32  # R = 2^2048
 NL28 = 74  # r28 limbs
@@ -92,6 +94,14 @@ def gpu_available() -> bool:
         return True
     except Exception:  # no cupy, no driver, no device, no NVRTC: all mean "not usable"
         return False
+
+
+def resolve_impl(impl: str, cc: str | int) -> str:
+    """``auto`` -> AMPERE_IMPL on compute capability < 89 (measured), else DEFAULT_IMPL; any other
+    name is returned unchanged."""
+    if impl != AUTO_IMPL:
+        return impl
+    return AMPERE_IMPL if int(cc) < 89 else DEFAULT_IMPL
 
 
 def build_source(variant: str = "full", impl: str = DEFAULT_IMPL) -> str:
@@ -594,7 +604,10 @@ def scan_gpu(
     work, chains, seed = c["work"], c["chains"], c["seed"]
     steps_user = work // chains
     base = 1 + seed * work
-    impl = impl or c.get("mul_impl", DEFAULT_IMPL)
+    import cupy
+
+    impl = resolve_impl(impl or c.get("mul_impl", AUTO_IMPL),
+                        cupy.cuda.Device().compute_capability)
     k = kernels(variant, impl)
     cp = k.cp
     kt = keytable.build(r, density_shift)
