@@ -228,7 +228,7 @@ def test_shoup_vote_uses_the_active_mask():
     assert "__any_sync(FULL_MASK" not in src
 
 
-@pytest.mark.parametrize("sm", [16, 46, 76, 84, 96, 128, 170, 192])
+@pytest.mark.parametrize("sm", [16, 46, 76, 84, 96, 128, 170, 192, 256, 511])
 def test_check1_switches_at_any_sm_count(sm):
     """check 1 forces the v switch at the SWITCH_AT_CALL-th read_live call; the launches (1, 4,
     16, 64, ... internal steps, then the rest) must still be running then, whatever the card's
@@ -253,3 +253,71 @@ def test_auto_impl_per_architecture():
     assert g.resolve_impl("auto", "86") == "eo" and g.resolve_impl("auto", 80) == "eo"
     assert g.resolve_impl("auto", "89") == "shoup" and g.resolve_impl("auto", 120) == "shoup"
     assert g.resolve_impl("mont32", "89") == "mont32" and g.resolve_impl("shoup", "86") == "shoup"
+
+
+# ---- shoup's quotient: the error bound and the vote threshold, in Python ---------------------
+
+def shoup_model(x: int, w: int, p: int) -> dict:
+    """The kernel's q~: the kept partial products of x * w' (columns >= 63; only the high word of
+    column 62), as in pc_high_q."""
+    m32 = 0xFFFFFFFF
+    wq = g.shoup_constant(w, p)
+    xs = [(x >> (32 * k)) & m32 for k in range(64)]
+    ws = [(wq >> (32 * k)) & m32 for k in range(64)]
+    total = 0
+    for i in range(64):
+        for j in range(64):
+            c = i + j
+            if c >= 63:
+                total += (xs[j] * ws[i]) << (32 * c)
+            elif c == 62:
+                total += ((xs[j] * ws[i]) >> 32) << (32 * 63)
+    return {"qt": total >> 2048, "qh": x * wq >> 2048, "q": x * w // p,
+            "col63": (total >> (32 * 63)) & m32}
+
+
+def test_shoup_quotient_error_and_vote_threshold():
+    """q~ is never more than one below q^ = floor(x*w'/R), and whenever it is low the column-63
+    word is at least 0xFFFFFF80 (the kernel votes above 0xFFFFFF7F), over worst-case limbs: all
+    limbs maximal, alternating, random, and the pinned natural cases that reach r >= 2p."""
+    import random
+
+    import test_gpu_host as th
+
+    rnd = random.Random(21)
+    r_ = 1 << 2048
+    cases = [(r_ - 1, (1 << 2047) + 12345), ((r_ - 1) // 3 * 2, r_ - 160)]
+    p0 = derive.derive_prime(0)
+    cases += [(rnd.randrange(r_), rnd.randrange(p0)) for _ in range(6)]
+    seen_low = 0
+    for x, w in cases:
+        p = r_ - 159 if w > p0 else p0
+        w = w % p
+        m = shoup_model(x, w, p)
+        assert 0 <= m["qh"] - m["qt"] <= 1 and m["qt"] <= m["q"]
+        if m["qt"] < m["qh"]:
+            assert m["col63"] >= 0xFFFFFF80
+    for pp, w, x, col63 in th.SECOND_SUB_PINS:
+        m = shoup_model(x, w, pp)
+        assert m["col63"] == col63 and m["qh"] - m["qt"] == 1
+        assert 0xFFFFFF80 <= m["col63"] <= 0xFFFFFFFF
+        assert x * w - m["qt"] * pp >= 2 * pp  # r >= 2p: the second subtraction is needed
+        seen_low += 1
+    assert seen_low >= 3
+
+
+def test_check1_refuses_512_sms():
+    import gpu_probe
+
+    with pytest.raises(ValueError, match="at most 511"):
+        gpu_probe.small_per_sm(512)
+    split = g.choose_split(4096, 8, 512 * 1)  # why: 64 internal steps, four read_live calls
+    assert 4096 // split < 85
+
+
+def test_probe_headline_is_what_auto_picks():
+    import gpu_probe
+
+    src = open(gpu_probe.__file__).read()
+    assert src.count("gpu_powchain.auto_impl()") >= 2  # main (check 1) and check2
+    assert 'kernels("full", headline)' in src and "kernels(variant, headline)" in src

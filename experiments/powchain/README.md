@@ -30,10 +30,10 @@ hits, digest_xor and switch semantics as the CPU path (a switch lands on a launc
 The multiplication is selectable (`mul_impl=`, see `gpu_powchain.IMPLS`; default `auto`: `shoup` from sm_89 up, `eo` on Ampere): `mont32` (one 64-limb
 Montgomery product, the original), `eo`/`eo16` (the same arithmetic with the accumulator in two
 pair-aligned lanes, which removes ~300 register moves per row), `r28` (74 x 28-bit limbs, 64-bit
-lazy accumulators). `shoup` is a fixed-multiplier product: the per-epoch multiplier w and floor(w*R/p) are precomputed and a step costs about 6,300 wide multiply-adds instead of 8,192, with the q-error corrected by one conditional subtraction (a second only when a warp vote says it may be needed); `shoupf` fuses its two low products. On Ampere (RTX 3090, sm_86) shoup's multiply alone is 48% faster than eo but the full step is 18% slower, so `auto` keeps `eo` below sm_89. The choice is a **measurement on a few card models only** (RTX 4080 =
+lazy accumulators). `shoup` is a fixed-multiplier product: the per-epoch multiplier w and floor(w*R/p) are precomputed and a step costs about 6,300 wide multiply-adds instead of 8,192, with the q-error corrected by one conditional subtraction (a second only when a warp vote says it may be needed); `shoupf` fuses its two low products (fewer instructions on sm_89, heavy spills on sm_120) and `shoupl` runs them as one two-pass loop (half the code; faster than `shoup` on the 3090 full step, 0.364 vs 0.340 G/s, slower on the Ada and Blackwell cards). On Ampere (RTX 3090, sm_86) shoup's multiply alone is 48% faster than eo but the full step is 18% slower, so `auto` keeps `eo` below sm_89. The choice is a **measurement on a few card models only** (RTX 4080 =
 sm_89: +75% on the full step against `mont32`, +22% against `eo`; RTX 5080 = sm_120: +50% / +15%); on any other card
 model run `gpu_probe.py` (it compares every impl with `mont32`, check 1 + `check2.impls`) before
-relying on it, and pass `mul_impl=mont32` if it is not faster there. All four return the identical canonical `y*w mod p`; `gpu_probe.py` checks each
+relying on it, and pass `mul_impl=mont32` if it is not faster there. All of them return the identical canonical `y*w mod p`; `gpu_probe.py` checks each
 against the CPU path and measures each at its own tuned launch config.
 `powchain.cu` is also compiled as host C++ in the tests (`tests/host_pc.cpp`, no GPU needed).
 `gpu_probe.py` is the first run on a rented card: it checks the kernel against the CPU path

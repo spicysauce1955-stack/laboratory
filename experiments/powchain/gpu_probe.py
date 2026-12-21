@@ -49,10 +49,16 @@ SWITCH_AT_CALL = 5  # read_live call number (1 = the start) at which v changes; 
 SMALL_PER_SM = 4  # check 1: few internal chains per SM, so the task takes several launches
 
 
+MAX_CHECK1_SMS = 511  # with 1 per SM, 512 SMs cut the task into only 64 steps again
+
+
 def small_per_sm(sm_count: int) -> int:
     """per_sm for check 1: 4 on cards up to 96 SMs, else 1. With 4 per SM a 128-SM card cuts the
     task into 64 internal steps (launches 1, 4, 16, 43): only four read_live calls, so the forced
-    switch (the 5th) never happened and check 1 failed on RTX 4090 / 5090 for that reason alone."""
+    switch (the 5th) never happened and check 1 failed on RTX 4090 / 5090 for that reason alone.
+    Holds up to MAX_CHECK1_SMS SMs; a bigger card needs a bigger CHECK1 task, so it is refused."""
+    if sm_count > MAX_CHECK1_SMS:
+        raise ValueError(f"check 1 is sized for at most {MAX_CHECK1_SMS} SMs, got {sm_count}")
     return SMALL_PER_SM if sm_count <= 96 else 1
 
 
@@ -168,9 +174,11 @@ def check3(out: dict[str, Any]) -> tuple[derive.Run, keytable.KeyTable] | None:
 
 
 def check2(out: dict[str, Any], run: derive.Run, kt: keytable.KeyTable) -> None:
-    """tries/s per kernel variant at the tuned config; every sub-measurement is its own
-    try/except."""
-    full = gpu_powchain.kernels("full")
+    """tries/s per kernel variant at the tuned config (of the impl ``mul_impl=auto`` picks on this
+    card); every sub-measurement is its own try/except."""
+    headline = gpu_powchain.auto_impl()
+    out["headline_impl"] = headline
+    full = gpu_powchain.kernels("full", headline)
     cp = full.cp
     full.set_modulus(run.p)
     full.set_multiplier(run.v0, 1)
@@ -195,7 +203,7 @@ def check2(out: dict[str, Any], run: derive.Run, kt: keytable.KeyTable) -> None:
     attempt(out, "occupancy", occupancy)
 
     def variant_rate(variant: str) -> dict[str, Any]:
-        k = gpu_powchain.kernels(variant)
+        k = gpu_powchain.kernels(variant, headline)
         k.set_modulus(run.p)
         k.set_multiplier(run.v0, 1)
         rate = gpu_powchain.kernel_rate(k, tab, block, batch, 1.0)
@@ -305,15 +313,18 @@ def main() -> int:
         try:
             result["device"] = device_info()
             save()
-            result["check1"] = check1(Path(tmp))
+            headline = gpu_powchain.auto_impl()
+            result["headline_impl"] = headline
+            result["check1"] = check1(Path(tmp), headline)
             ok = bool(result["check1"].get("ok"))
         except BaseException as e:  # noqa: BLE001 - the probe must leave its evidence
             result["check1"] = {"ok": False, "error": f"{type(e).__name__}: {e}",
                                 "trace": traceback.format_exc()}
         save()
-        result["check1_impls"] = {gpu_powchain.DEFAULT_IMPL: result["check1"]}
+        headline = result.get("headline_impl", gpu_powchain.DEFAULT_IMPL)
+        result["check1_impls"] = {headline: result["check1"]}
         for impl in gpu_powchain.IMPLS:
-            if impl == gpu_powchain.DEFAULT_IMPL:
+            if impl == headline:
                 continue
             attempt(result["check1_impls"], impl,
                     lambda i=impl: check1(Path(tmp) / i, i))
