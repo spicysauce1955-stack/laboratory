@@ -45,6 +45,7 @@ static inline u32 __funnelshift_r(u32 lo, u32 hi, u32 n) {
   return n == 0 ? lo : (lo >> n) | (hi << (32 - n));
 }
 static inline int __any_sync(u32, int p) { return p; }
+static inline u32 __activemask() { return 1; }
 static inline u32 __funnelshift_l(u32 a, u32 b, u32 n) { return (a << n) | (b >> (32 - n)); }
 static inline int __clzll(long long x) { return __builtin_clzll((unsigned long long)x); }
 static inline u64 atomicAdd(u64* p, u64 v) { u64 o = *p; *p += v; return o; }

@@ -510,7 +510,7 @@ __device__ __forceinline__ void pc_mul_shoup(u32 (&x)[NLIMBS]) {
   P[NLIMBS] = addc(E[NLIMBS], O[NLIMBS - 1]) + top;
   // P < 3p: subtract p (selects), then once more only if some lane might need it.
   for (int round = 0; round < 2; ++round) {
-    if (round == 1 && !__any_sync(FULL_MASK, col63 > 0xFFFFFF7Fu)) break;
+    if (round == 1 && !__any_sync(__activemask(), col63 > 0xFFFFFF7Fu)) break;
     u32 d[NLIMBS + 1];
     d[0] = sub_cc(P[0], c_m[0]);
 #pragma unroll

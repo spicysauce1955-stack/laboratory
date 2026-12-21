@@ -217,3 +217,12 @@ def test_shoup_constants_and_error_bound():
 def test_build_source_shoup():
     s = g.build_source("full", "shoup")
     assert "\n#define PC_MUL_SHOUP\n" in "\n" + s and "\n#define PC_MUL_EO\n" in "\n" + s
+
+
+def test_shoup_vote_uses_the_active_mask():
+    """pc_chain's last warp can be partial (the thread count is not a multiple of 32): a vote with
+    the full mask over exited threads hung the first card run, so the vote takes the active lanes
+    only."""
+    src = g.build_source("full", "shoup")
+    assert "__any_sync(__activemask()" in src
+    assert "__any_sync(FULL_MASK" not in src
