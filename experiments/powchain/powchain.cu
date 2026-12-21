@@ -492,15 +492,34 @@ __device__ __forceinline__ void pc_mul_shoup(u32 (&x)[NLIMBS]) {
 #pragma unroll
   for (int k = 0; k < NLIMBS + 1; ++k) { E[k] = 0; O[k] = 0; }
   u32 top = 0;  // column 64's words that are the low half of a product
+#ifdef PC_SHOUP_FUSED
+  // both products row by row (fewer instructions on sm_89, but ptxas for sm_120 spills heavily)
 #pragma unroll
   for (int i = 0; i < NLIMBS; ++i) {
     const u32 yw = c_ws[i], yp = c_np[i];
     pc_low_row<0>(E, O, x, yw, i);
-    pc_low_row<0>(E, O, q, yp, i);
     pc_low_row<1>(E, O, x, yw, i);
+    pc_low_row<0>(E, O, q, yp, i);
     pc_low_row<1>(E, O, q, yp, i);
     if (i >= 1) top += x[NLIMBS - i] * yw + q[NLIMBS - i] * yp;  // low words at column 64
   }
+#else
+  // one product after the other (x*w, then q*np): the same sums, less register pressure
+#pragma unroll
+  for (int i = 0; i < NLIMBS; ++i) {
+    const u32 yw = c_ws[i];
+    pc_low_row<0>(E, O, x, yw, i);
+    pc_low_row<1>(E, O, x, yw, i);
+    if (i >= 1) top += x[NLIMBS - i] * yw;
+  }
+#pragma unroll
+  for (int i = 0; i < NLIMBS; ++i) {
+    const u32 yp = c_np[i];
+    pc_low_row<0>(E, O, q, yp, i);
+    pc_low_row<1>(E, O, q, yp, i);
+    if (i >= 1) top += q[NLIMBS - i] * yp;
+  }
+#endif
   top += q[0] * c_np[NLIMBS];
   u32 P[NLIMBS + 1];
   P[0] = E[0];

@@ -57,10 +57,13 @@ KERNEL_NAMES = ("pc_chain", "pc_pow", "pc_sha1_test")
 #   shoup   the chain step as a fixed-multiplier product (w and floor(w*R/p) precomputed per
 #           epoch; ~6,300 instead of 8,192 wide multiply-adds, canonical result, no Montgomery R);
 #           pc_pow, whose multiplier changes, still uses the eo Montgomery product.
+#   shoupf  shoup with both low products accumulated row by row (fewer instructions on sm_89,
+#           heavy register spills in ptxas for sm_120).
 #   r28     74 x 28-bit limbs held as 64-bit lazy accumulators (no carry chains in the row loop),
 #           MonPro with R = 2^2072; operands are repacked from / to 32-bit limbs around each
 #           product, so the stored chain state and the hash input are unchanged.
-IMPLS = ("mont32", "r28", "eo", "eo16", "shoup")
+SHOUP_IMPLS = ("shoup", "shoupf")
+IMPLS = ("mont32", "r28", "eo", "eo16", "shoup", "shoupf")
 BASELINE_IMPL = "mont32"  # the original kernel: the reference the others are measured against
 DEFAULT_IMPL = "eo"  # measured faster than mont32 on every card tried (probe.json check2.impls)
 NLIMBS = 64
@@ -100,9 +103,11 @@ def build_source(variant: str = "full", impl: str = DEFAULT_IMPL) -> str:
         defs.append(f"#define {VARIANT_DEFINES[variant]}")
     if impl == "r28":
         defs.append("#define PC_MUL_R28")
-    elif impl == "shoup":
+    elif impl in ("shoup", "shoupf"):
         defs.append("#define PC_MUL_EO")  # pc_pow's Montgomery product
         defs.append("#define PC_MUL_SHOUP")
+        if impl == "shoupf":
+            defs.append("#define PC_SHOUP_FUSED")
     elif impl in ("eo", "eo16"):
         defs.append("#define PC_MUL_EO")
         if impl == "eo16":
@@ -250,7 +255,7 @@ class Kernels:
         mprime = (-pow(p, -1, 1 << 32)) % (1 << 32)
         self._put("c_m", to_limbs([p]).reshape(-1))
         self._put("c_mprime", np.array([mprime], dtype=np.uint32))
-        if self.impl == "shoup":
+        if self.impl in SHOUP_IMPLS:
             neg = (1 << (32 * (NLIMBS + 1))) - p  # 2^2080 - p, 65 words
             self._put("c_np", np.array([(neg >> (32 * k)) & 0xFFFFFFFF for k in range(NLIMBS + 1)],
                                        dtype=np.uint32))
@@ -267,7 +272,7 @@ class Kernels:
         self._put("c_base", to_limbs([base_hat]).reshape(-1))
         self._put("c_step", to_limbs([step_hat]).reshape(-1))
         self.step_w = pow(v, split, p)  # the plain per-step multiplier (for host-side checks)
-        if self.impl == "shoup":
+        if self.impl in SHOUP_IMPLS:
             self._put("c_ws", to_limbs([self.step_w]).reshape(-1))
             self._put("c_wq", to_limbs([shoup_constant(self.step_w, p)]).reshape(-1))
         if self.impl == "r28":
