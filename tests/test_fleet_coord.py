@@ -153,12 +153,10 @@ def test_write_live_state_sorted_json_and_server_time():
     assert fake.blobs[fs.live_state_key()] == b'{"a": 2, "b": 1}'
 
 
-def test_live_referee_and_log_append():
+def test_live_referee_and_no_whole_log_append():
     fs, fake = make()
     fs.write_live_referee("ref")
     assert fake.blobs[fs.live_referee_key()] == b"ref"
-    fs.append_live_log([])
-    assert fs.live_log_key() not in fake.blobs
-    fs.append_live_log(["a", "b"])
-    fs.append_live_log(["c"])
-    assert fake.blobs[fs.live_log_key()] == b"a\nb\nc\n"
+    # the live log is mirrored as chunks (live_log_chunk_key); a whole-file read-modify-write
+    # append would bring back the traffic the chunks remove (review, fix round 2)
+    assert not hasattr(fs, "append_live_log")

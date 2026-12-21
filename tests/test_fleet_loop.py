@@ -4613,3 +4613,124 @@ def test_a_broken_live_pass_thread_ends_the_run_failed(
     assert m.teardown_status == "succeeded", m.teardown_detail
     assert world.ours() == []
     assert world.t < 600.0  # long before any task could end
+
+
+# -- fix round 2: a stop reached mid-tick; passes that fail on this side ------------------------
+
+
+@pytest.mark.parametrize("when", ["listing, tick 1", "listing, tick 3", "offer search",
+                                  "between rents", "hand-off tick"])
+def test_a_live_stop_reached_mid_tick_is_applied_by_that_tick(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, when: str
+) -> None:
+    """Spec 3.6 ("the way a cancel does"; re-review, fix round 2): a goal the pass thread
+    reaches while a tick is under way -- during a scheduled tick's listing, during the offer
+    search it makes before deciding, between two of its rents, or during a hand-off tick -- is
+    applied by that tick: no machine rented and no task assigned after it, and the machines
+    destroyed in that same instant."""
+    world = _live_world(task_s=40.0)
+    store, _ = _live_setup(tmp_path, world, goal=1000, n_tasks=12, machines=3)
+    creates: list[float] = []
+    orig_create = world.create_instance
+
+    def create(**kw: Any) -> dict[str, Any]:
+        creates.append(world.t)
+        return orig_create(**kw)
+
+    world.create_instance = create  # type: ignore[method-assign]
+    destroys = _destroy_times(world)
+    at: dict[str, Any] = {"set": None, "creates": 0, "assigns": 0, "lists": 0}
+    applied: list[str] = []
+
+    def fire(loop: loop_mod.FleetLoop) -> None:
+        if at["set"] is None:
+            loop._set_live_stop(loop_mod._Stop(JobState.succeeded, "goal reached: probe"))
+            at.update(set=world.t, creates=len(creates), assigns=len(applied))
+
+    real_list = loop_mod.FleetLoop._list
+
+    def lst(self: loop_mod.FleetLoop) -> Any:
+        out = real_list(self)
+        if self.state.stopped_reason is None:  # a scheduled tick's (not the teardown's)
+            at["lists"] += 1
+            if when == f"listing, tick {at['lists']}":
+                fire(self)
+        return out
+
+    monkeypatch.setattr(loop_mod.FleetLoop, "_list", lst)
+    real_offers = loop_mod.FleetLoop._current_offers
+
+    def offers(self: loop_mod.FleetLoop, now: datetime) -> Any:
+        out = real_offers(self, now)
+        if when == "offer search" and not any(
+                m.ended_at is None for m in self.state.machines.values()):
+            fire(self)  # the search a tick makes before it decides (no machine alive)
+        return out
+
+    monkeypatch.setattr(loop_mod.FleetLoop, "_current_offers", offers)
+    real_rent = loop_mod.FleetLoop._rent
+
+    def rent(self: loop_mod.FleetLoop, action: Any, now: datetime) -> None:
+        real_rent(self, action, now)
+        if when == "between rents":
+            fire(self)
+
+    monkeypatch.setattr(loop_mod.FleetLoop, "_rent", rent)
+    real_status = loop_mod.FleetLoop._read_status
+
+    def status(self: loop_mod.FleetLoop, key: str, **kw: Any) -> Any:
+        out = real_status(self, key, **kw)
+        if when == "hand-off tick" and self._handoff:
+            fire(self)
+        return out
+
+    monkeypatch.setattr(loop_mod.FleetLoop, "_read_status", status)
+    real_assign = loop_mod.FleetLoop._assign
+
+    def assign(self: loop_mod.FleetLoop, action: Any, now: datetime) -> None:
+        applied.append(f"{action.task_id}#{action.attempt}@{world.t}")
+        real_assign(self, action, now)
+
+    monkeypatch.setattr(loop_mod.FleetLoop, "_assign", assign)
+    _run(world, store, tmp_path)
+
+    assert at["set"] is not None, "the stop never fired"
+    assert len(creates) == at["creates"], (at, creates)
+    assert applied[at["assigns"]:] == [], (at, applied)
+    ours = [t for i, t in destroys if i not in (FOREIGN_ID, SIBLING_ID)]
+    if at["creates"]:
+        assert ours and min(ours) == at["set"], (at, ours)
+    m = store.read_manifest(RUN)
+    assert m.status is JobState.succeeded, m.end_reason
+    assert world.ours() == []
+
+
+def test_a_live_pass_failing_on_this_side_stops_the_run_and_logs_little(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Re-review minor 1: giving the referee its messages can fail on this side (its files: a
+    full disk) -- every pass then fails the same way. That counts as a failed pass: after two
+    minutes of them the run stops ``failed``; and the failure is logged once, then at most once
+    a minute, not on every pass."""
+    world = _live_world(task_s=900.0)
+    world.live_script = {"t0": [(10.0, BUMP)]}
+    store, _ = _live_setup(tmp_path, world, n_tasks=2)
+    real = loop_mod.LiveRun.deliver
+
+    def deliver(self: Any, messages: Any, now: datetime) -> Any:
+        if messages:
+            raise OSError(28, "No space left on device")
+        return real(self, messages, now)
+
+    monkeypatch.setattr(loop_mod.LiveRun, "deliver", deliver)
+    _run(world, store, tmp_path)
+
+    m = store.read_manifest(RUN)
+    assert m.status is JobState.failed, m.end_reason
+    assert m.end_reason is not None
+    assert m.end_reason.startswith("live passes failing for "), m.end_reason
+    assert "No space left on device" in m.end_reason
+    assert world.t < 600.0
+    err = capsys.readouterr().err
+    lines = [ln for ln in err.splitlines() if "live pass" in ln and "No space left" in ln]
+    assert 1 <= len(lines) <= 5, lines

@@ -187,15 +187,6 @@ class FleetStore:
     def write_live_referee(self, text: str) -> None:
         self.r2.put_text(self.live_referee_key(), text)
 
-    def append_live_log(self, lines: Sequence[str]) -> None:
-        """Append JSONL lines (read-modify-write; the loop is the sole writer of this key)."""
-        if not lines:
-            return
-        old = self.r2.get_text(self.live_log_key()) or ""
-        if old and not old.endswith("\n"):
-            old += "\n"
-        self.r2.put_text(self.live_log_key(), old + "".join(f"{ln}\n" for ln in lines))
-
     def append_decisions(self, ds: list[Decision]) -> None:
         """Append JSONL lines. R2 has no append: read-modify-write, safe because the laptop loop
         is the sole writer of this key."""

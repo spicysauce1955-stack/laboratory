@@ -329,6 +329,9 @@ LIVE_REFEREE_MIRROR_S = 300.0
 #: its messages is paying for nothing it can use.
 LIVE_PASS_FAILING_MAX_S = 120.0
 LIVE_PASS_ERRORS_MIN = 3
+#: Failing passes are logged on the first failure, then at most this often (one a pass was
+#: ~1,800 lines an hour at 2 s).
+LIVE_PASS_LOG_EVERY_S = 60.0
 #: Outboxes of attempts out of flight a pass reads at most, beyond those in flight: each
 #: attempt's last read after it leaves flight, and a restarted loop's one read of every
 #: attempt in its state (spread over passes rather than one long first pass).
@@ -626,6 +629,11 @@ class _StartRefused(Exception):
     pass
 
 
+class _LivePassError(Exception):
+    """A live pass that failed on this side after it did what it could (its text is already
+    redacted): counted as a failed pass."""
+
+
 @dataclass(frozen=True)
 class _LiveSnap:
     """What the main thread reads of a live run while the pass thread owns the
@@ -843,6 +851,7 @@ class FleetLoop:
         self._outbox_causes: dict[tuple[str, int], str] = {}
         self._outbox_dropped: set[tuple[str, int]] = set()
         self._live_failing_since: float | None = None
+        self._live_failure_logged: float | None = None
         self._live_failures = 0
         # the attempts the last pass read as in flight, and those whose outbox a pass reads
         # once more although they are not (:meth:`_live_reads`): each that left flight since,
@@ -1293,14 +1302,13 @@ class FleetLoop:
         self._note_gpus(before, now)
         self._note_rates(obs.statuses)
         self._keep_verified()
+        self._fold_live_stop()  # a goal or fault the pass thread reached during the listing
         if stop is None and self.state.stopped_reason is None:
             stop = self._local_stop or self._unserved_stop()
             if stop is not None:
                 self._local_stop = stop
         if stop is not None and self.state.stopped_reason is None:
-            self.state = apply_action(self.dspec, self.state, StopAll(stop.reason), now)
-            self._record(now, "stop_all", None, stop.reason)
-            _log(f"stopping: {stop.reason}")
+            self._stop_all(stop, now)
         # Offers: the cache, refreshed after this tick's actions -- and after the state they
         # changed is saved -- for the next one, so a search (several queries 2 s apart) never
         # delays a destroy, an extend or an assignment, nor leaves workers holding deadlines the
@@ -1322,6 +1330,11 @@ class FleetLoop:
             offers, searched = self._current_offers(now), True
         elif readable:
             offers = self._watched(self._offers) if self._offers is not None else None
+        if stop is None and self.state.stopped_reason is None and self._fold_live_stop():
+            # ... or during the offer search just made: this tick applies it all the same
+            stop = self._local_stop
+            assert stop is not None
+            self._stop_all(stop, now)
         for action in decide(self.dspec, self.state, offers, now,
                              in_task_rates=self._in_task_rates(), priors=self.priors,
                              traits=self._traits):
@@ -1336,6 +1349,11 @@ class FleetLoop:
             self._renew_leases(now)
         if readable and not searched and self.state.stopped_reason is None:
             self._current_offers(now)
+
+    def _stop_all(self, stop: _Stop, now: datetime) -> None:
+        self.state = apply_action(self.dspec, self.state, StopAll(stop.reason), now)
+        self._record(now, "stop_all", None, stop.reason)
+        _log(f"stopping: {stop.reason}")
 
     def _write_heartbeat(self, now: datetime) -> None:
         """The loop's heartbeat for the fleet watcher, at the start of every scheduled tick.
@@ -1812,25 +1830,32 @@ class FleetLoop:
             timer.ended()
 
     def _live_pass_guarded(self) -> None:
-        """:meth:`_live_pass`; a pass that raises is logged and the next one reads again what
-        it did not deliver -- but passes failing for :data:`LIVE_PASS_FAILING_MAX_S` (and at
-        least :data:`LIVE_PASS_ERRORS_MIN` in a row) stop the run ``failed``."""
+        """:meth:`_live_pass`; a pass that raises -- or that could not give the referee its
+        messages for a fault on this side (its files) -- is a failed pass: the next one reads
+        again what it did not deliver, but passes failing for :data:`LIVE_PASS_FAILING_MAX_S`
+        (and at least :data:`LIVE_PASS_ERRORS_MIN` in a row) stop the run ``failed``. Logged on
+        the first failure, then every :data:`LIVE_PASS_LOG_EVERY_S` at most, and when they
+        work again."""
         try:
             self._live_pass()
         except Exception as e:  # noqa: BLE001 — the next pass tries again
             now = self.clock()
+            why = str(e) if isinstance(e, _LivePassError) else _err(e)
             if self._live_failing_since is None:
-                self._live_failing_since = now
-                _log(f"live pass failed (the next one tries again): {_err(e)}\n"
-                     + traceback.format_exc())
-            else:
-                _log(f"live pass failed again: {_err(e)}")
+                self._live_failing_since = self._live_failure_logged = now
+                _log(f"live pass failed (the next one tries again): {why}" + (
+                    "" if isinstance(e, _LivePassError) else "\n" + traceback.format_exc()))
+            elif now - (self._live_failure_logged or now) >= LIVE_PASS_LOG_EVERY_S:
+                self._live_failure_logged = now
+                _log(f"live passes still failing ({self._live_failures + 1} in a row): {why}")
             self._live_failures += 1
             span = now - self._live_failing_since
             if self._live_failures >= LIVE_PASS_ERRORS_MIN and span >= LIVE_PASS_FAILING_MAX_S:
                 self._set_live_stop(_Stop(
-                    JobState.failed, f"live passes failing for {_dur(span)}: {_err(e)}"))
+                    JobState.failed, f"live passes failing for {_dur(span)}: {why}"))
             return
+        if self._live_failing_since is not None:
+            _log(f"live passes work again (after {self._live_failures} failed)")
         self._live_failing_since = None
         self._live_failures = 0
 
@@ -1841,6 +1866,24 @@ class FleetLoop:
                 return False
             self._live_stop = stop
         self._live_wake.set()
+        return True
+
+    def _live_stop_now(self) -> _Stop | None:
+        """The stop the pass thread has reached, if any (None for a static run)."""
+        if self.live is None:
+            return None
+        with self._live_lock:
+            return self._live_stop
+
+    def _fold_live_stop(self) -> bool:
+        """Take the pass thread's stop as this side's (``_local_stop``) if there is none yet,
+        mid-tick (re-review, fix round 2): a goal or fault reached while a tick lists or
+        searches is applied by that tick, as a cancel is, not by the next -- which it would
+        precede by its rents and assignments. True when one was taken."""
+        stop = self._live_stop_now()
+        if stop is None or self._local_stop is not None:
+            return False
+        self._local_stop = stop
         return True
 
     def _take_live_stop(self) -> None:
@@ -1989,6 +2032,7 @@ class FleetLoop:
             messages.extend(msgs)
         pending = self._live_unpublished
         version = live.version
+        failure: Exception | None = None
         try:
             result = live.deliver(messages, self._r2_now())
         except RefereeFault as e:
@@ -1996,9 +2040,7 @@ class FleetLoop:
             self._live_fault(e)
             return
         except Exception as e:  # noqa: BLE001 — this side's files: the next pass reads again
-            _log(f"live: giving {len(messages)} message(s) to the referee failed here (read "
-                 f"again at the next pass): {_err(e)}")
-            result = None
+            failure, result = e, None
         if result is not None:
             self._outbox_etags.update(etags)
             with self._live_inbox_lock:
@@ -2016,6 +2058,10 @@ class FleetLoop:
         self._snap_live()
         if live.done:
             self._live_goal()
+        if failure is not None:  # a failed pass (re-review minor 1): counted and logged there
+            raise _LivePassError(
+                f"giving {len(messages)} message(s) to the referee failed here (read again at "
+                f"the next pass): {_err(failure)}") from failure
 
     def _live_fault(self, e: RefereeFault) -> None:
         """Spec 3.2: a referee fault is this side's -- no machine is struck -- and stops the
@@ -2334,7 +2380,7 @@ class FleetLoop:
             self.state = self.state.model_copy(update={"machines": machines, "observed_at": last})
             self._note_rates(statuses)
             self._keep_verified()
-            if self._local_stop is None and not store_failing:
+            if self._local_stop is None and self._live_stop is None and not store_failing:
                 actions = decide(self.dspec, self.state, self._handoff_offers(), now,
                                  in_task_rates=self._in_task_rates(), priors=self.priors,
                                  traits=self._traits)
@@ -2808,7 +2854,8 @@ class FleetLoop:
                      {**action.numbers, "attempt": float(action.attempt)})
 
     def _rent(self, action: Rent, now: datetime) -> None:
-        stop = self._stop_requested()
+        # a cancel or a signal, or a live run's goal or fault, that came after this tick decided
+        stop = self._stop_requested() or self._live_stop_now()
         if stop is not None:
             self._record(now, "skip", None, f"not renting: {stop.reason}")
             return
