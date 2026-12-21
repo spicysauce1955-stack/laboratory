@@ -116,6 +116,9 @@ class FleetSpec(_Wire):
     # Rent Vast machines as interruptible (bid) rentals where the bid saves enough over
     # on-demand (``--vast-interruptible``; lab.fleet.vast). Left out of digest() while False.
     vast_interruptible: bool = False
+    # Search unverified Vast hosts too (``--vast-unverified``: ``verified=any``). Left out of
+    # digest() while False.
+    vast_unverified: bool = False
 
     @field_validator("providers")
     @classmethod
@@ -168,6 +171,7 @@ class FleetSpec(_Wire):
 DIGEST_DEFAULTS: dict[str, object] = {
     "providers": ["vast"], "salad_priority": "batch", "salad_org": None, "salad_project": None,
     "referee": None, "live_poll_s": 2.0, "vast_interruptible": False,
+    "vast_unverified": False,
 }
 
 

@@ -70,6 +70,13 @@ class Offer:
     #: The on-demand price the bid was held under (``dph_total`` of the same machine's on-demand
     #: offer, else of the model's cheapest), for the logs; ``None`` on an on-demand offer.
     ondemand_dph: float | None = None
+    #: The provider says its host is verified (Vast's ``verified``); ``None`` when not stated.
+    #: Logged with each rent, so runs with ``--vast-unverified`` can be measured by host kind.
+    verified: bool | None = None
+    #: Why this offer is ranked after every other the run may rent (the fleet's host memo,
+    #: :mod:`lab.fleet.hostmemo`: its host booted slowly, or the offer was gone, in a recent
+    #: run); ``None``: ranked by price as always. Advisory: it orders, it never removes.
+    rank_last: str | None = None
 
 
 @dataclass(frozen=True)

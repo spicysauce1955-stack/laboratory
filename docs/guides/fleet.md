@@ -53,6 +53,7 @@ uv run lab doctor --cloud fleet --providers vast,runpod,salad
 | `--providers vast,runpod,salad` | Comma list, default `vast`. Valid **only** with `--embarrassingly-parallel`. |
 | `--salad-priority batch\|low\|medium\|high` | Salad's price tier, default `batch` (cheapest). Valid only with `salad` in `--providers`. |
 | `--vast-interruptible` | Rent Vast machines as interruptible (bid) rentals where the bid saves enough (below). Off by default; valid only with `vast` in `--providers`. |
+| `--vast-unverified` | Search unverified Vast hosts too (`verified=any`, below). Off by default; valid only with `vast` in `--providers`. |
 
 Submit refuses, renting nothing: a provider whose key is missing (the message names the
 variable), a `*_API_KEY_FILE` that is empty or missing, and `salad` without `SALAD_ORG` and
@@ -130,6 +131,43 @@ Vast: host …`), so boot times can be joined against them later. Joined over 26
 from fast ones: slow boots happen at 56-5,036 Mb/s down. What predicts a slow boot is the
 **host** itself: after a slow or failed boot, the same host's next boot was slow 8 times in 18;
 after a fast one, 1 in 80.
+
+### Unverified Vast hosts (`--vast-unverified`)
+
+Vast's search returns only *verified* hosts unless asked otherwise. With the flag every query
+(on-demand and, with `--vast-interruptible`, bid) names `verified=any`. Measured 2026-12-21
+(`scripts/vast_supply_filters.py`), that is the one filter that costs a lot of single-GPU supply:
+169 -> 273 offers (+62 %) over RTX 5080/4090/4080/5090/4070S Ti/3090 (RTX 5080 18 -> 32, RTX 5090
+50 -> 85, RTX 3090 38 -> 65), at about the same median price. How often an unverified host is a
+dead launch or a slow boot is **not measured yet**: the rent log line says `UNVERIFIED host` for
+each one (Vast's own `verified` field), so a run's `fleet_loop.log` and `fleet_state.json` give
+boot time and dead launches per host kind. Everything else (the money rules, the dead-launch
+handling, the host memo below) is the same as for verified hosts.
+
+### The host memo: slow hosts ranked last across runs
+
+A host's own history predicts a slow boot: joined over 262 past Vast boots
+(`scripts/vast_boot_join.py`), after a boot of 500 s or more (or none) the same host's next boot
+took 500 s or more 8 times in 18; after a faster one, 1 time in 80. No floor on listed speeds
+(`inet_down`, `disk_bw`) separated them. So every run records, in a **user-global** memo
+(`~/.lab/fleet/host_memo.json`, `$LAB_FLEET_HOST_MEMO_FILE`; `LAB_FLEET_HOST_MEMO=0` turns it off
+both ways; module `lab.fleet.hostmemo`):
+
+- a host whose machine took **500 s or more** from rental to its worker's first status, or was a
+  dead launch, for **24 h**. 500 s is about 4x the median boot (122 s); every threshold from
+  240 s to 600 s flagged the same 8 of 9 next-slow hosts, and 500 s sits inside that range
+  rather than at its edge. It marks about 14 % of boots;
+- an offer whose create was answered **410 Gone**, for **30 min** (Vast listed one such ask for at
+  least 11 minutes, and each new run spent a tick on it).
+
+When a run chooses offers, a marked one is ranked **after every unmarked one** (fixed mode), or
+after an unmarked one of equal standing (optimise mode's rankings keep it as the tie-break). Its
+rent decision says `ranked last: its host ... booted slowly ...`. The memo is advisory like
+the others: it orders and never removes, so a marked offer is still taken when nothing else is
+left, and a missing, corrupt or unwritable memo is ignored. With nothing marked, decisions are
+byte-identical. It is a `DeadHostMemo` (the same file format and lock) with a TTL per key kind.
+It has its own file because the run's dead-host strikes (`runs/dead_host_memo.json`) live in
+each checkout's `runs/` directory and are not shared between worktrees.
 
 ### Keys
 

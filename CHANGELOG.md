@@ -8,6 +8,16 @@ with a **BREAKING** entry and an upgrade note.
 
 ### Added
 
+- **Vast unverified hosts: `lab sweep --embarrassingly-parallel --vast-unverified`** (CLI and MCP
+  `vast_unverified`; off by default). Every Vast query names `verified=any`: +62 % single-GPU
+  offers on our models (measured 2026-12-21). The rent log marks each `UNVERIFIED host` so
+  their boot and dead-launch rates can be measured. Guide: `docs/guides/fleet.md`.
+- **Fleet host memo (`lab.fleet.hostmemo`):** a host that took >= 500 s to boot (or never
+  did) is remembered for 24 h, and an offer answered `410 Gone` for 30 min, in a user-global
+  memo (`~/.lab/fleet/host_memo.json`; `LAB_FLEET_HOST_MEMO_FILE`, `LAB_FLEET_HOST_MEMO=0`);
+  every run ranks such offers after every unmarked one. Advisory: it orders and never
+  removes. Nothing marked = decisions byte-identical. `DeadHostMemo` gained a TTL per key kind.
+
 - **Vast interruptible (bid) fleet rentals: `lab sweep --embarrassingly-parallel
   --vast-interruptible`** (CLI and MCP `vast_interruptible`; off by default). Bids `min_bid x
   1.10` where bid + storage is at most 0.85 x the on-demand price; an outbid machine (listed

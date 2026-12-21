@@ -251,6 +251,7 @@ from lab.fleet.providers.base import BootPayload, Id, Instance, Offer, ProviderT
 from lab.fleet.providers.salad import scope_refusal, watcher_covers
 from lab.fleet.vast import VastFleet, fleet_label, vast_gpu_name
 from lab.models import JobManifest, JobState
+from lab.fleet import hostmemo
 from lab.placement import DeadHostMemo, machine_key
 from lab.redact import redact
 from lab.storage import CondRead, ObjectTooLarge, R2Store
@@ -471,6 +472,7 @@ def _offer_quality(offer: Offer) -> str:
             f"inet_up={f(offer.inet_up_mbps)} Mb/s disk_bw={f(offer.disk_bw_mbps)} MB/s "
             f"dlperf={f(offer.dlperf, '.1f')} reliability={f(offer.reliability, '.3f')} "
             f"geo={offer.geolocation or '-'}"
+            + (" UNVERIFIED host" if offer.verified is False else "")
             + (f" interruptible bid=${offer.bid_dph:.4f}/h" if offer.bid_dph is not None else ""))
 
 
@@ -743,9 +745,15 @@ class FleetLoop:
         io_workers: int = 1,
         live_store: FleetStore | None = None,
         live_timer: LiveTimer | None = None,
+        host_memo: DeadHostMemo | None = None,
     ) -> None:
         self.run_id = run_id
         self.jobs = JobStore(Path(home))
+        # the cross-run host memo (lab.fleet.hostmemo): slow-boot hosts and gone offers, ranked
+        # last; user-global, unlike ``memo`` (the job store's dead-host strikes). ``None``: the
+        # environment's (off with LAB_FLEET_HOST_MEMO=0)
+        self.host_memo = host_memo if host_memo is not None else hostmemo.open_memo()
+        self._boots_noted: set[str] = set()
         self.job_dir = self.jobs.job_dir(run_id)
         self.repo = Path(repo)
         # every provider a run may name, by name (the run uses those its spec names);
@@ -965,6 +973,24 @@ class FleetLoop:
                 _log(why)
                 self._record(now, "skip", a.machine_key, why,
                              {"attempt": float(a.n), "superseded": 1.0})
+
+    def _note_boots(self) -> None:
+        """Once per machine, as it first reports ready: a boot of
+        :data:`~lab.fleet.hostmemo.SLOW_BOOT_S` or more (rental to first status) marks its host
+        in the cross-run host memo (a dead launch is marked where it is struck, :meth:`_strike`).
+        Advisory: never raises."""
+        if self.host_memo is None:
+            return
+        for key, m in sorted(self.state.machines.items()):
+            if key in self._boots_noted or m.ready_at is None:
+                continue
+            self._boots_noted.add(key)
+            boot_s = (m.ready_at - m.rented_at).total_seconds()
+            if boot_s >= hostmemo.SLOW_BOOT_S and m.host_id is not None:
+                hostmemo.record_slow_boot(self.host_memo, m.provider, m.host_id)
+                _log(f"{key}'s host {m.host_id} booted in {boot_s:.0f}s (>= "
+                     f"{hostmemo.SLOW_BOOT_S:.0f}s): ranked last by later runs for "
+                     f"{hostmemo.SLOW_HOST_TTL_S / 3600:.0f} h")
 
     def _note_gpus(self, before: FleetState, now: datetime) -> None:
         """Log, once per machine, a GPU its worker reports (its first status naming one) that is
@@ -1327,6 +1353,7 @@ class FleetLoop:
         self.state = apply_observation(self.state, obs, self.dspec, now)
         self._note_superseded(before, now)
         self._note_gpus(before, now)
+        self._note_boots()
         self._note_rates(obs.statuses)
         self._keep_verified()
         self._fold_live_stop()  # a goal or fault the pass thread reached during the listing
@@ -2411,6 +2438,7 @@ class FleetLoop:
             self.state = apply_observation(self.state, obs, self.dspec, now)
             self._note_superseded(before, now)
             self._note_gpus(before, now)
+            self._note_boots()
             machines = dict(self.state.machines)
             for k, at in read_at.items():
                 machines[k] = machines[k].model_copy(update={"status_read_at": at})
@@ -2755,7 +2783,7 @@ class FleetLoop:
                 self._offers, self._offers_at = None, None
                 self._search_failed_at = self.clock()
                 return None
-            self._offers = found
+            self._offers = hostmemo.mark_offers(found, self.host_memo)
             self._offers_at = self.clock()
             self._search_failed_at = None
             if not rentable:
@@ -2868,6 +2896,8 @@ class FleetLoop:
             host = listed if listed is not None else m.host_id
             if host is not None:
                 self.memo.record(machine_key(m.provider, host))
+                if m.ready_at is None:  # a dead launch: the slowest boot of all
+                    hostmemo.record_slow_boot(self.host_memo, m.provider, host)
         except Exception as e:  # noqa: BLE001 — a memo is advice: never a failed tick
             _log(f"striking {m.key}'s host failed (the strike is advisory): {_err(e)}")
 
@@ -2960,6 +2990,8 @@ class FleetLoop:
             self.state = apply_action(self.dspec, before, action, now,
                                       offer_refused=result.offer_refused, traits=self._traits)
             self._drop_offer(offer)
+            if result.status == 410:  # gone: other runs rank it last for a while (hostmemo)
+                hostmemo.record_gone_offer(self.host_memo, offer.provider, offer.offer_id)
             self._unserved_cause = (
                 f"every offer tried was refused (last: offer {offer.offer_id}: {result.error})"
             )
@@ -3554,6 +3586,7 @@ def run_loop(
     io_workers: int = 1,
     live_store: FleetStore | None = None,
     live_timer: LiveTimer | None = None,
+    host_memo: DeadHostMemo | None = None,
 ) -> None:
     """Run fleet run ``run_id`` to its end (see the module docstring).
 
@@ -3574,14 +3607,15 @@ def run_loop(
     one call after another, which is what a simulation that advances one shared clock inside
     each call models (its calls would race on that clock and add up). ``live_store`` (default
     ``poll_store``) is a live run's pass thread's own client, ``live_timer`` (default real time,
-    :class:`LiveTimer`) how its threads wait."""
+    :class:`LiveTimer`) how its threads wait. ``host_memo`` (default: the user-global one,
+    :func:`lab.fleet.hostmemo.open_memo`) is the cross-run slow-host and gone-offer memo."""
     FleetLoop(
         run_id, home=home, repo=repo, providers=providers, vast=vast, store=store, clock=clock,
         sleep=sleep, wall=wall, memo=memo, max_ticks=max_ticks, teardown_sleep=teardown_sleep,
         verify_wait_s=verify_wait_s, undecided_max_s=undecided_max_s,
         no_offer_timeout_s=no_offer_timeout_s, result_poll_s=result_poll_s,
         poll_store=poll_store, io_workers=io_workers, live_store=live_store,
-        live_timer=live_timer,
+        live_timer=live_timer, host_memo=host_memo,
     ).run()
 
 
@@ -3604,13 +3638,13 @@ def _loop_vast_client() -> Any:
     return client
 
 
-def loop_vast_fleet(*, interruptible: bool = False) -> VastFleet:
+def loop_vast_fleet(*, interruptible: bool = False, unverified: bool = False) -> VastFleet:
     """The loop's Vast provider -- and ``build_providers``' default for ``"vast"``: the client of
     :func:`_loop_vast_client` (one attempt per request), every call bounded by
     :data:`VAST_CALL_BOUND_S`; bidding on interruptible offers when the run's spec says so
-    (``vast_interruptible``)."""
+    (``vast_interruptible``), and searching unverified hosts too (``vast_unverified``)."""
     return VastFleet(BoundedClient(_loop_vast_client(), VAST_CALL_BOUND_S),
-                     interruptible=interruptible)
+                     interruptible=interruptible, unverified=unverified)
 
 
 def _bounded_r2_store(connect_s: int, read_s: int, attempts: int) -> R2Store | None:
@@ -3714,7 +3748,8 @@ def main(argv: list[str] | None = None) -> int:
             salad_priority=spec.salad_priority if spec is not None else "batch",
             salad_org=spec.salad_org if spec is not None else None,
             salad_project=spec.salad_project if spec is not None else None,
-            vast_interruptible=spec.vast_interruptible if spec is not None else False)
+            vast_interruptible=spec.vast_interruptible if spec is not None else False,
+            vast_unverified=spec.vast_unverified if spec is not None else False)
     except Exception as e:  # noqa: BLE001 — nothing rented yet: end the run, say why
         _log(f"fleet loop could not start: {_err(e)}")
         loop = FleetLoop(

@@ -29,7 +29,8 @@ OFFER_DEFAULTS: dict[str, Any] = {"provider": "vast", "capacity": 1, "tier": Non
                                   "provider_ref": None,
                                   # host speeds and the interruptible bid (vendor-vast work)
                                   "inet_down_mbps": None, "inet_up_mbps": None,
-                                  "disk_bw_mbps": None, "bid_dph": None, "ondemand_dph": None}
+                                  "disk_bw_mbps": None, "bid_dph": None, "ondemand_dph": None,
+                                  "verified": None, "rank_last": None}
 
 
 def _value(v: Any) -> Any:

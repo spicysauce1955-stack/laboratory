@@ -1004,7 +1004,8 @@ def _eligible_offers(
     an offer a provider refused to create in this run (``FleetState.refused_offer_ids``, Task
     14: a refusal records no machine, and the next search lists the offer again; a rate limit
     is not one). In optimise mode, never one over the per-model price guard
-    (:func:`_eligible_split`)."""
+    (:func:`_eligible_split`). An offer the cross-run host memo marks (``Offer.rank_last``)
+    comes after every unmarked one; it is never left out for it."""
     return _eligible_split(spec, state, offers)[0]
 
 
@@ -1047,7 +1048,10 @@ def _eligible_split(
         and o.offer_id not in used_offers
         and not _host_taken(used_hosts, o)
     ]
-    out.sort(key=lambda o: (o.dph_total, id_sort_key(o.offer_id)))
+    # an offer the cross-run host memo marks (``Offer.rank_last``: its host booted slowly, or
+    # it was gone, in a recent run; lab.fleet.hostmemo) after every other: ordered, never
+    # dropped. With none marked, the order is exactly price then id, as before.
+    out.sort(key=lambda o: (o.rank_last is not None, o.dph_total, id_sort_key(o.offer_id)))
     if spec.mode is not FleetMode.optimize:
         return out, []
     refs = _model_price_refs(state, out)
@@ -1128,6 +1132,7 @@ def choose_rentals(
                 f"fixed fleet of {model}: cheapest eligible offer {o.offer_id} (host "
                 f"{o.machine_id}) at ${o.dph_total:.3f}/h; slice ${slice_usd:.4f} = {run_s:.0f}s "
                 f"run + {term.tail_s}s billing tail, ${uncommitted:.4f} was uncommitted"
+                + (f"; ranked last: {o.rank_last}" if o.rank_last is not None else "")
             ),
         ))
         uncommitted -= slice_usd

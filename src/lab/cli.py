@@ -689,6 +689,11 @@ def sweep(
         "where the bid (min bid x 1.10) bills at most 0.85 x the on-demand price; an outbid "
         "machine is destroyed and its task handed out again",
     ),
+    vast_unverified: bool = typer.Option(
+        False, "--vast-unverified",
+        help="with vast in --providers: search unverified Vast hosts too (verified=any; "
+        "their dead-launch and boot rates are not measured yet)",
+    ),
 ) -> None:
     """Submit a parameter-grid sweep: one job per point under a sweep_id (FR-A5). A seeds-only
     sweep (no --grid) is one cell sharded over --seeds.
@@ -749,6 +754,7 @@ def sweep(
             providers=providers,
             salad_priority=salad_priority,
             vast_interruptible=vast_interruptible,
+            vast_unverified=vast_unverified,
         )
     except ConfirmationRefused as e:
         # Nothing was created. Exit 4 (reconcile --apply's contract for the same refusal), so a

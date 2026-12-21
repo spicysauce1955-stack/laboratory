@@ -44,8 +44,9 @@ def _bid(i: int, min_bid: float, storage_h: float = 0.01, **kw: Any) -> dict[str
     return _row(i, dph_total=min_bid + storage_h, dph_base=min_bid, min_bid=min_bid, **kw)
 
 
-def _fleet(fake: Any, *, interruptible: bool = False) -> VastFleet:
-    return VastFleet(fake, min_interval_s=0.0, sleep=lambda s: None, interruptible=interruptible)
+def _fleet(fake: Any, *, interruptible: bool = False, unverified: bool = False) -> VastFleet:
+    return VastFleet(fake, min_interval_s=0.0, sleep=lambda s: None, interruptible=interruptible,
+                     unverified=unverified)
 
 
 # -- offer quality fields ------------------------------------------------------------------------
@@ -282,18 +283,20 @@ def test_build_providers_hands_the_flag_to_the_loops_vast_client(
     from lab.fleet import loop
     from lab.fleet.providers import build_providers
 
-    seen: list[bool] = []
+    seen: list[tuple[bool, bool]] = []
 
-    def fake(*, interruptible: bool = False) -> VastFleet:
-        seen.append(interruptible)
-        return _fleet(FakeVast(), interruptible=interruptible)
+    def fake(*, interruptible: bool = False, unverified: bool = False) -> VastFleet:
+        seen.append((interruptible, unverified))
+        return _fleet(FakeVast(), interruptible=interruptible, unverified=unverified)
 
     monkeypatch.setattr(loop, "loop_vast_fleet", fake)
     off = build_providers(["vast"], salad_priority="batch")
     on = build_providers(["vast"], salad_priority="batch", vast_interruptible=True)
-    assert seen == [False, True]
+    unv = build_providers(["vast"], salad_priority="batch", vast_unverified=True)
+    assert seen == [(False, False), (True, False), (False, True)]
     assert getattr(off["vast"], "interruptible") is False
     assert getattr(on["vast"], "interruptible") is True
+    assert getattr(unv["vast"], "unverified") is True
 
 
 def test_rent_log_line_names_host_speeds_and_the_bid() -> None:
@@ -305,3 +308,40 @@ def test_rent_log_line_names_host_speeds_and_the_bid() -> None:
     line = _offer_quality(od)
     assert "inet_down=812" in line and "disk_bw=2300" in line and "bid" not in line
     assert "interruptible bid=$0.1100/h" in _offer_quality(ir)
+
+
+
+# -- unverified hosts (--vast-unverified) ----------------------------------------------------------
+
+
+def test_query_keeps_vasts_verified_default_unless_unverified_is_asked() -> None:
+    from lab.fleet.vast import offer_query_parts
+
+    base = offer_query_parts(gpu_names=["RTX 4090"], disk_gb=30)
+    assert not any(p.startswith("verified") for p in base)  # the SDK adds verified=true
+    assert "verified=any" in offer_query_parts(gpu_names=["RTX 4090"], disk_gb=30,
+                                               verified=False)
+
+
+def test_unverified_fleet_searches_both_pools_with_verified_any() -> None:
+    fake = FakeVast(offers=[_row(1)], bid_offers=[_bid(1, 0.10)])
+    _fleet(fake, unverified=True, interruptible=True).search(gpu_names=["RTX 4090"], disk_gb=30)
+    queries = [kw["query"] for name, kw in fake.calls if name == "search_offers"]
+    assert len(queries) == 2 and all("verified=any" in q for q in queries)
+    fake = FakeVast(offers=[_row(1)])
+    _fleet(fake).search(gpu_names=["RTX 4090"], disk_gb=30)
+    assert all("verified=any" not in kw["query"]
+               for name, kw in fake.calls if name == "search_offers")
+
+
+def test_offer_carries_whether_its_host_is_verified() -> None:
+    assert offer_from_vast({**_row(1), "verified": True}).verified is True  # type: ignore[union-attr]
+    assert offer_from_vast({**_row(1), "verified": False}).verified is False  # type: ignore[union-attr]
+    assert offer_from_vast({k: v for k, v in _row(1).items() if k != "verified"}).verified is None  # type: ignore[union-attr]
+
+
+def test_spec_unverified_defaults_off_and_is_left_out_of_the_digest() -> None:
+    sp = _spec()
+    assert sp.vast_unverified is False
+    assert DIGEST_DEFAULTS["vast_unverified"] is False
+    assert _spec(vast_unverified=True).digest() != sp.digest()

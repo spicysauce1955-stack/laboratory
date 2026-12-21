@@ -24,16 +24,18 @@ def provider_title(name: str) -> str:
     return _TITLES.get(name, name)
 
 
-def _vast(*, vast_interruptible: bool = False, **_: object) -> Provider:
+def _vast(*, vast_interruptible: bool = False, vast_unverified: bool = False,
+          **_: object) -> Provider:
     """The loop's Vast client (:func:`lab.fleet.loop.loop_vast_fleet`): one attempt per request
     and every call bounded. Never a bare ``VastFleet()``: the SDK's default client retries each
     request 3 times with a 120 s timeout, and a retried create that succeeded is answered
     "offer gone" -- which reads as a refusal while the first attempt's rental bills. Built
     here, eagerly: no key or no ``vastai-sdk`` raises now, not at the first call.
-    ``vast_interruptible``: the run bids on interruptible offers (``FleetSpec``)."""
+    ``vast_interruptible``: the run bids on interruptible offers; ``vast_unverified``: it
+    searches unverified hosts too (both ``FleetSpec``)."""
     from lab.fleet import loop
 
-    return loop.loop_vast_fleet(interruptible=vast_interruptible)
+    return loop.loop_vast_fleet(interruptible=vast_interruptible, unverified=vast_unverified)
 
 
 def _runpod(**_: object) -> Provider:
@@ -84,12 +86,14 @@ def build_providers(
     salad_project: str | None = None,
     overrides: Mapping[str, Callable[[], Provider]] | None = None,
     vast_interruptible: bool = False,
+    vast_unverified: bool = False,
 ) -> ProviderSet:
     """One provider per name in ``names`` (in that order; a repeat is built once).
     ``salad_priority``/``salad_org``/``salad_project``: the run's Salad settings (its spec's;
     a run's loop passes its pinned pair, R19 -- without them Salad's org and project come from
     ``SALAD_ORG``/``SALAD_PROJECT``, the fleet watcher's scope). ``vast_interruptible``: Vast
-    bids on interruptible offers (the run's spec's ``vast_interruptible``). ``overrides``: a name's own
+    bids on interruptible offers (the run's spec's ``vast_interruptible``), and searches
+    unverified hosts too with ``vast_unverified``. ``overrides``: a name's own
     builder, used instead of its default (tests' fakes). A name that is known but has no
     adapter yet, or one that is not a provider at all, is a :class:`ValueError`: a run must
     never start on fewer providers than its spec names."""
@@ -107,5 +111,6 @@ def build_providers(
                 raise ValueError(f"provider {name!r} is not available yet")
             raise ValueError(f"unknown provider {name!r} (known: {', '.join(PROVIDER_NAMES)})")
         out[name] = factory(salad_priority=salad_priority, salad_org=salad_org,
-                            salad_project=salad_project, vast_interruptible=vast_interruptible)
+                            salad_project=salad_project, vast_interruptible=vast_interruptible,
+                            vast_unverified=vast_unverified)
     return out

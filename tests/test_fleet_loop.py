@@ -4841,3 +4841,54 @@ def test_loop_interruptible_outbid_machine_is_destroyed_and_its_task_handed_out(
     assert gone.ended_at is not None and gone.billed_dph == pytest.approx(0.175)
     assert gone.spent_usd(gone.ended_at, billing_tail_s=spec.billing_tail_s) == pytest.approx(
         0.175 * ((gone.ended_at - gone.rented_at).total_seconds() + spec.billing_tail_s) / 3600)
+
+
+# -- the cross-run host memo (lab.fleet.hostmemo) -------------------------------------------------
+
+
+def _memo_run(tmp_path: Path, world: World, memo: DeadHostMemo | None, **kw: Any) -> JobStore:
+    store, _spec = _setup(tmp_path, world, n_tasks=2, machines=1, budget=3.0, **kw)
+    run_loop(
+        RUN, home=store.home, repo=tmp_path / "repo", vast=VastFleet(world, min_interval_s=0.0,
+                                                                    sleep=lambda s: None),
+        store=FleetStore(world.r2, RUN), clock=world.clock, sleep=world.sleep,
+        wall=world.loop_wall, max_ticks=300, live_timer=world.live_timer, host_memo=memo,
+    )
+    return store
+
+
+def test_loop_remembers_a_slow_boot_and_a_gone_offer_for_the_next_run(tmp_path: Path) -> None:
+    """A boot of >= SLOW_BOOT_S marks its host, and a 410 marks its offer, in the user-global
+    memo; the run itself decides as before (the host is not taken again in it anyway)."""
+    from lab.fleet import hostmemo
+
+    world = World([_offer(1, 0.30), _offer(2, 0.31)], boot_s=600.0)
+    world.refuse_http[1] = [410]
+    memo = hostmemo.memo_at(tmp_path / "host_memo.json")
+    store = _memo_run(tmp_path, world, memo)
+    assert store.read_manifest(RUN).status is JobState.succeeded
+    assert hostmemo.gone_offers(memo) == {("vast", "1")}
+    assert hostmemo.slow_hosts(memo) == {("vast", "1002")}  # offer 2's host, booted in 600 s
+
+
+def test_loop_ranks_a_remembered_slow_host_last(tmp_path: Path) -> None:
+    from lab.fleet import hostmemo
+
+    memo = hostmemo.memo_at(tmp_path / "host_memo.json")
+    hostmemo.record_slow_boot(memo, "vast", 1001)  # offer 1's host, the cheapest
+    world = World([_offer(1, 0.30), _offer(2, 0.30)])
+    store = _memo_run(tmp_path, world, memo)
+    rents = [d for d in _decisions(store) if d["kind"] == "rent"]
+    assert rents[0]["numbers"]["offer_id"] == 2.0
+    assert hostmemo.slow_hosts(memo) == {("vast", "1001")}  # a 60 s boot marks nothing
+
+
+def test_loop_with_an_empty_memo_decides_byte_identically(tmp_path: Path) -> None:
+    from lab.fleet import hostmemo
+
+    logs = []
+    for i, memo in enumerate((None, hostmemo.memo_at(tmp_path / "empty.json"))):
+        world = World([_offer(1, 0.30), _offer(2, 0.30), _offer(3, 0.25)])
+        store = _memo_run(tmp_path / str(i), world, memo)
+        logs.append((store.job_dir(RUN) / DECISIONS_FILE).read_bytes())
+    assert logs[0] == logs[1]

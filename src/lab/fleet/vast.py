@@ -156,6 +156,7 @@ def offer_from_vast(d: Any) -> Offer | None:
         inet_down_mbps=_num(d.get("inet_down")),
         inet_up_mbps=_num(d.get("inet_up")),
         disk_bw_mbps=_num(d.get("disk_bw")),
+        verified=d["verified"] if isinstance(d.get("verified"), bool) else None,
     )
 
 
@@ -285,11 +286,14 @@ def offer_query_parts(
     max_inet_up_cost_per_gb: float = MAX_INET_COST_PER_GB,
     max_inet_down_cost_per_gb: float = MAX_INET_COST_PER_GB,
     min_cuda: float | None = None,
+    verified: bool = True,
 ) -> list[str]:
     """The filters of :meth:`VastFleet.search`'s query, one term each (joined with spaces).
     The SDK adds ``verified=true external=false rentable=true`` itself unless a term names
-    them; ``scripts/vast_supply_filters.py`` drops terms from this list to measure what each
-    one costs in supply."""
+    them; ``verified=False`` names ``verified=any`` (``--vast-unverified``: unverified hosts
+    too, +62 % single-GPU offers on our models, 2026-12-21).
+    ``scripts/vast_supply_filters.py`` drops terms from this list to measure what each one
+    costs in supply."""
     parts = [
         "num_gpus=1",
         f"reliability>={min_reliability}",
@@ -301,6 +305,8 @@ def offer_query_parts(
     ]
     if min_cuda is not None:
         parts.append(f"cuda_vers>={min_cuda}")
+    if not verified:
+        parts.append("verified=any")
     if gpu_names:
         parts.append("gpu_name in [" + ",".join(n.strip().replace(" ", "_") for n in gpu_names) + "]")
     return parts
@@ -334,8 +340,11 @@ class VastFleet:
         sleep: Callable[[float], None] = time.sleep,
         spacing: CallSpacing | None = None,
         interruptible: bool = False,
+        unverified: bool = False,
     ) -> None:
         self._client = client
+        #: Unverified hosts too (``FleetSpec.vast_unverified``): ``verified=any`` in every query.
+        self.unverified = unverified
         #: Search the interruptible (bid) pool too, and bid where it saves enough
         #: (``FleetSpec.vast_interruptible``; :func:`interruptible_offer`).
         self.interruptible = interruptible
@@ -411,6 +420,7 @@ class VastFleet:
             gpu_names=gpu_names, disk_gb=disk_gb, min_reliability=min_reliability,
             max_inet_up_cost_per_gb=max_inet_up_cost_per_gb,
             max_inet_down_cost_per_gb=max_inet_down_cost_per_gb, min_cuda=min_cuda,
+            verified=not self.unverified,
         )
         rows: dict[int, Any] = {}
         floor: float | None = None

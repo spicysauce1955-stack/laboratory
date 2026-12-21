@@ -885,6 +885,7 @@ def refuse_fleet_only_flags(
     referee: str | None = None,
     live_poll_s: float | None = None,
     vast_interruptible: bool = False,
+    vast_unverified: bool = False,
 ) -> None:
     """Refuse a fleet-only sweep option given without ``--embarrassingly-parallel``. Pure; a no-op
     at the defaults, so a plain ``lab sweep`` behaves exactly as before. ``--budget`` in
@@ -907,6 +908,7 @@ def refuse_fleet_only_flags(
             ("--providers", split_providers(providers) != [_FLEET_PROVIDERS_DEFAULT]),
             ("--salad-priority", salad_priority != _FLEET_SALAD_PRIORITY_DEFAULT),
             ("--vast-interruptible", vast_interruptible),
+            ("--vast-unverified", vast_unverified),
         )
         if is_set
     ]
@@ -1030,6 +1032,7 @@ def validate_fleet_sweep(
     providers: Sequence[str] = ("vast",),
     salad_priority: str = _FLEET_SALAD_PRIORITY_DEFAULT,
     vast_interruptible: bool = False,
+    vast_unverified: bool = False,
 ) -> float:
     """Refuse a ``--embarrassingly-parallel`` sweep that cannot run as asked; return the budget.
     Pure: runs before anything is created, so a refusal leaves no run dir behind.
@@ -1069,6 +1072,11 @@ def validate_fleet_sweep(
     if vast_interruptible and "vast" not in providers:
         raise LabError(
             f"--vast-interruptible applies only when vast is in --providers "
+            f"(got {','.join(providers)})"
+        )
+    if vast_unverified and "vast" not in providers:
+        raise LabError(
+            f"--vast-unverified applies only when vast is in --providers "
             f"(got {','.join(providers)})"
         )
     if resources.openshift is not None:
@@ -1656,6 +1664,7 @@ class Lab:
         referee: str | None = None,
         live_poll_s: float | None = None,
         vast_interruptible: bool = False,
+        vast_unverified: bool = False,
     ) -> tuple[str, list[str]]:
         """Submit one job per grid point under a shared sweep_id (FR-A5).
 
@@ -1685,7 +1694,7 @@ class Lab:
                 max_machines=max_machines, work_key=work_key, cycles_metric=cycles_metric,
                 image=image, uv_project=uv_project, verifier=verifier, providers=providers,
                 salad_priority=salad_priority, referee=referee, live_poll_s=live_poll_s,
-                vast_interruptible=vast_interruptible,
+                vast_interruptible=vast_interruptible, vast_unverified=vast_unverified,
             )
         if not grid and seeds is None:
             # One guard for every shell (thin-shell rule): a "sweep" with no axis would silently
@@ -1700,6 +1709,7 @@ class Lab:
                 cycles_metric=cycles_metric, image=image, uv_project=uv_project,
                 verifier=verifier, yes=yes, providers=providers, salad_priority=salad_priority,
                 referee=referee, live_poll_s=live_poll_s, vast_interruptible=vast_interruptible,
+                vast_unverified=vast_unverified,
             )
         row_key_cols = _parse_row_key(row_key, seed_column) if row_key is not None else None
         cells = expand_grid(grid)
@@ -1818,6 +1828,7 @@ class Lab:
         referee: str | None = None,
         live_poll_s: float | None = None,
         vast_interruptible: bool = False,
+        vast_unverified: bool = False,
     ) -> tuple[str, list[str]]:
         """One fleet run for the whole grid x seeds: validate, preflight, confirm the budget,
         then create the run's manifest (provenance exactly as a job's) and hand it, with its
@@ -1843,6 +1854,7 @@ class Lab:
             backend_name=self.backend.name, shard_size=shard_size,
             sweep_max_cost=sweep_max_cost, code_ref=code_ref, providers=names,
             salad_priority=salad_priority, vast_interruptible=vast_interruptible,
+            vast_unverified=vast_unverified,
         )
         salad_org, salad_project = fleet_provider_settings(names)
         vast_only = names == [_FLEET_PROVIDERS_DEFAULT]
@@ -1895,6 +1907,8 @@ class Lab:
             where += f" ({salad_priority} priority)"
         if vast_interruptible:
             where += " (Vast as interruptible bids where they save enough)"
+        if vast_unverified:
+            where += " (unverified Vast hosts too)"
         confirm_paid_run(
             f"[lab] fleet run: {len(tasks)} task(s) ({total_cycles:g} cycles) of {command!r} on "
             f"{where} machines rented directly — {fleet_shape}, image {image}. Hard budget "
@@ -1925,6 +1939,8 @@ class Lab:
                 config["salad_priority"] = salad_priority
         if vast_interruptible:  # left out while off: such a run's config is what it always was
             config["vast_interruptible"] = True
+        if vast_unverified:  # likewise
+            config["vast_unverified"] = True
         manifest = self._create_manifest(
             JobSpec(
                 code_ref="HEAD",
@@ -1963,6 +1979,7 @@ class Lab:
             salad_org=salad_org,
             salad_project=salad_project,
             vast_interruptible=vast_interruptible,
+            vast_unverified=vast_unverified,
         )
         backend.submit(manifest, spec)
         return run_id, [run_id]
