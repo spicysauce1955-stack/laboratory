@@ -28,6 +28,7 @@ from typing import Any, TypeVar
 
 from lab import events
 from lab._util import actual_cost, duration_seconds, now, parse_duration, timeout_reason
+from lab.backends.sky_workdir import SnapshotError, discard_snapshot, launch_workdir
 from lab.backends.skypilot import (
     DEFAULT_AUTOSTOP_MIN,
     REMOTE_RUN_DIR,
@@ -1915,6 +1916,25 @@ def run_job(job_dir: Path, adopt: bool = False) -> int:
                 # `sky.launch`, identical to the path before rotation existed.
                 rotation = LaunchRotation.for_manifest(manifest)
                 attempt_res = manifest.resources
+                # The code frozen at submit, for every attempt: SkyPilot syncs the workdir only
+                # once a host is up, so handing it the live tree here let a job run edits made
+                # during its own provisioning, which its manifest does not record (FR-B1).
+                try:
+                    workdir = launch_workdir(store, job_id)
+                except SnapshotError as e:
+                    # A refusal, recorded as one: no cloud was asked for anything, so the
+                    # launch-error path's capacity memo and per-cloud diagnosis (a Vast balance
+                    # lookup) would only misattribute it. The teardown stays, as on every way
+                    # out of here: it is what gives `lab wait` a settled teardown to read.
+                    events.note("refused", why=str(e))
+                    store.update_manifest(
+                        job_id,
+                        status=JobState.failed,
+                        ended_at=now(),
+                        end_reason=f"refused before launch: {e}"[:300],
+                    )
+                    _teardown()
+                    return 1
 
                 def _rotate_to(nxt: ResourceRequest) -> None:
                     """Make ``nxt`` the job's spec — on disk *and* in memory.
@@ -1933,7 +1953,7 @@ def run_job(job_dir: Path, adopt: bool = False) -> int:
 
                 while True:
                     attempt_manifest = manifest.model_copy(update={"resources": attempt_res})
-                    task = build_task(attempt_manifest, workdir=Path.cwd(), memo=memo)
+                    task = build_task(attempt_manifest, workdir=workdir, memo=memo)
                     events.note(
                         "provision.attempt",
                         cloud=cloud,
@@ -2038,6 +2058,9 @@ def run_job(job_dir: Path, adopt: bool = False) -> int:
                 # local wall-clock deadline. Durable, so a supervisor restart (`--adopt`) budgets
                 # from the same moment instead of from the launch request.
                 inflight_request = None  # the launch request has completed
+                # ...and with it the workdir sync, which SkyPilot runs before it submits the job.
+                # Nothing reads the snapshot again; a multi-day run should not hold a copy.
+                discard_snapshot(store, job_id)
                 run_anchor = now()
                 store.write_runtime(job_id, run_anchor_at=run_anchor.isoformat())
                 # Record cost up-front so a running job already shows it (FR-I2). The host is UP now,
@@ -2401,6 +2424,10 @@ def run_job(job_dir: Path, adopt: bool = False) -> int:
     except BaseException as e:  # noqa: BLE001 — every exit path must be recorded
         _abort(e, outcome="crash", why=f"supervisor crashed: {type(e).__name__}: {e}")
         raise
+    finally:
+        # Every way out, after any abort teardown: a launch that failed or was cut short leaves
+        # its snapshot behind otherwise. Never raises.
+        discard_snapshot(store, job_id)
     events.finish(
         call,
         outcome=("ok" if code == 0 else "error"),

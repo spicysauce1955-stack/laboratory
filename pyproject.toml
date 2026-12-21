@@ -39,6 +39,9 @@ do = ["skypilot[do]>=0.12", "pydo"]
 gcp = ["skypilot[gcp]>=0.12", "pip"]
 # Durable artifact storage on Cloudflare R2 (S3-compatible) for the lab control plane.
 r2 = ["boto3>=1.34"]
+# Fleets (`lab sweep --embarrassingly-parallel`): direct Vast rentals, RunPod over plain HTTP
+# (`requests`) + R2 coordination. lab.fleet imports without it.
+fleet = ["vastai-sdk>=1.0", "boto3>=1.34", "requests>=2.32"]
 # Experiment tracking (opt-in; not needed to run the lab or most experiments).
 tracking = ["mlflow>=2"]
 # OpenShift GPU-window backend (`--backend openshift`): the Kubernetes client, imported lazily and

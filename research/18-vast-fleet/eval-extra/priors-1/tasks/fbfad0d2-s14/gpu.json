@@ -1,0 +1,175 @@
+{
+ "arch": "sm_89",
+ "cc": "89",
+ "cgbn_commit": "114601b07ae8c3e4d46b250208ea8d9def7a12f0",
+ "compile_s": 0.016,
+ "compiler": "nvcc 12.8.93 (PATH)",
+ "config": {
+  "block": 512,
+  "tpi": 4
+ },
+ "cupy": "14.3.0",
+ "device": "NVIDIA GeForce RTX 4080",
+ "driver": 13020,
+ "end_to_end_s": 191.262,
+ "kernel_modmults_per_s": 722916587.4251992,
+ "kernel_s": 190.117305,
+ "kernels": {
+  "16": {
+   "binary_version": 89,
+   "local_bytes": 0,
+   "max_threads_per_block": 1024,
+   "regs": 46,
+   "spill_store_bytes": 0
+  },
+  "32": {
+   "binary_version": 89,
+   "local_bytes": 0,
+   "max_threads_per_block": 1024,
+   "regs": 32,
+   "spill_store_bytes": 0
+  },
+  "4": {
+   "binary_version": 89,
+   "local_bytes": 0,
+   "max_threads_per_block": 512,
+   "regs": 118,
+   "spill_store_bytes": 0
+  },
+  "8": {
+   "binary_version": 89,
+   "local_bytes": 0,
+   "max_threads_per_block": 896,
+   "regs": 72,
+   "spill_store_bytes": 0
+  }
+ },
+ "launches": 381,
+ "nvcc_compile_s": 0.0,
+ "nvcc_path": "/usr/local/cuda/bin/nvcc",
+ "sm_count": 76,
+ "source_hash": "6c3907c24ec3e4f3",
+ "tune": {
+  "batch": 65536,
+  "block": 512,
+  "modmults_per_s": 729985741.4198153,
+  "source": "cache /root/.cache/lab-modmult/NVIDIA_GeForce_RTX_4080-89-cgbn.json",
+  "table": [
+   {
+    "block": 64,
+    "modmults_per_s": 673818309.2962314,
+    "seconds": 0.063025,
+    "steps": 648,
+    "tpi": 4
+   },
+   {
+    "block": 128,
+    "modmults_per_s": 673099271.7933108,
+    "seconds": 0.062508,
+    "steps": 642,
+    "tpi": 4
+   },
+   {
+    "block": 256,
+    "modmults_per_s": 696378202.3347754,
+    "seconds": 0.052984,
+    "steps": 563,
+    "tpi": 4
+   },
+   {
+    "block": 512,
+    "modmults_per_s": 729985741.4198153,
+    "seconds": 0.038155,
+    "steps": 425,
+    "tpi": 4
+   },
+   {
+    "block": 64,
+    "modmults_per_s": 699962904.4321609,
+    "seconds": 0.070876,
+    "steps": 757,
+    "tpi": 8
+   },
+   {
+    "block": 128,
+    "modmults_per_s": 700097102.5931355,
+    "seconds": 0.070675,
+    "steps": 755,
+    "tpi": 8
+   },
+   {
+    "block": 256,
+    "modmults_per_s": 702765696.7992748,
+    "seconds": 0.068915,
+    "steps": 739,
+    "tpi": 8
+   },
+   {
+    "block": 512,
+    "modmults_per_s": 672813813.8357053,
+    "seconds": 0.057859,
+    "steps": 594,
+    "tpi": 8
+   },
+   {
+    "block": 64,
+    "modmults_per_s": 587472484.4394021,
+    "seconds": 0.072177,
+    "steps": 647,
+    "tpi": 16
+   },
+   {
+    "block": 128,
+    "modmults_per_s": 585580907.6921598,
+    "seconds": 0.070619,
+    "steps": 631,
+    "tpi": 16
+   },
+   {
+    "block": 256,
+    "modmults_per_s": 587266087.073252,
+    "seconds": 0.070974,
+    "steps": 636,
+    "tpi": 16
+   },
+   {
+    "block": 512,
+    "modmults_per_s": 589358172.4680806,
+    "seconds": 0.070167,
+    "steps": 631,
+    "tpi": 16
+   },
+   {
+    "block": 64,
+    "modmults_per_s": 476644084.8696604,
+    "seconds": 0.07136,
+    "steps": 519,
+    "tpi": 32
+   },
+   {
+    "block": 128,
+    "modmults_per_s": 474115001.9773474,
+    "seconds": 0.071187,
+    "steps": 515,
+    "tpi": 32
+   },
+   {
+    "block": 256,
+    "modmults_per_s": 475394591.8334169,
+    "seconds": 0.070582,
+    "steps": 512,
+    "tpi": 32
+   },
+   {
+    "block": 512,
+    "modmults_per_s": 478086001.2077033,
+    "seconds": 0.070185,
+    "steps": 512,
+    "tpi": 32
+   }
+  ],
+  "tpi": 4,
+  "tune_s": 1.057,
+  "tuned_at": "2026-12-19T18:04:44Z"
+ }
+}

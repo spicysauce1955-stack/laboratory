@@ -1,0 +1,32 @@
+{
+ "_note": "sha256 of canon_actions, generated from decide at c8d79b6, before Task 15 gave it cross-run priors. 'market_optimize': every tick of the simulated market (test_fleet_optimize._run_market(_market(seed), optimize)), per seed. 'scenarios': one tick each of the hand-built optimise worlds in test_fleet_optimize's Task 15 section. With priors None, empty, or naming no listed model, decide must give exactly these.",
+ "market_optimize": {
+  "0": "c98814ed4dc49bc972abbdc1dbdee2a4f8caeda4a8d0df1cca82f659ee3df428",
+  "1": "a00409a2a608c640f8f3b62c1b150678636623cf83788bc6820a17872ed1b539",
+  "10": "a69a5ecf24a9f52a0d35aeba4fd339ee23ab1dff4ccd6abf0d7360837bea6ae3",
+  "11": "67f9e754cc8227c71d57973c8a0243b901a01e9270afe19e970bb2904cb48ec7",
+  "12": "6249f94d0e30f97067b364e5396ff0f08e45b558bddfaa7e448285ce756b3561",
+  "13": "36c8fbc04adb3b9cef170066fe61735dab82c78e2c8d0352310892f0c7df536e",
+  "14": "f3a1694268087d4b91e8b1a003322c49057b526a0d5e2e6db307901e811fde18",
+  "15": "059e4a0fd4d0cf4c591229118de14a783355cfb54f48f6bcfcdf8ad4ae1661fc",
+  "16": "3ef3c901032db7cea205c1ab073e0c7e1d5684a3cf52d86f73ee7e6f9181cc08",
+  "17": "010aad02d3c05df2f8f8ebff314856d13dc63d2f11ba97b1f0a337ca5b36efac",
+  "18": "e90ecdc77e3ddc0770d99142b7304134388da5871569b05afbff5033491e6bf3",
+  "19": "e08e2d9eaf2e57fb26cd6a2471aa285a4fcae12c948a60a3dea0538a2e2039f6",
+  "2": "ad608884407482ba3650434b4946d56b53eb3455a3982c83628e05b0cec315c2",
+  "3": "f64b6de5ed6fb17360527edd4ece781f45ea21a0cf03ca08222085423a533440",
+  "4": "07098fa1e1d59ec598820e0b59ad9c19f77284e728c9f5b2b9460a575138333f",
+  "5": "2d712862ea44e876c9d480b56b1e0af009a0948ad0b69cce014e0a12f615704a",
+  "6": "351b491439a21496fbaa21828b66f1818b350edc642ce9982efcdc6499fb7c86",
+  "7": "8202cd7931c858cf977c8ce11a514ce570875ab5eb43226ba174b044b7445305",
+  "8": "8e1b6f9f7fc7d6ee0423ab74fdc08da5fe4ec2aa4ec814bc3277234fc4d0e25f",
+  "9": "f1eb08a89457080f5d15bd3696e1b9ff4449885e185a5b1a4efaec5eda690f3a"
+ },
+ "scenarios": {
+  "opening_spread": "836fcd4346f8cc0563378db97258e9297e576546637fc64876231b30be95ed20",
+  "opening_warm": "f27a7bbb12d0d66e9a3c8a3f5f6abab940005003c1495ae94b15e32ba7e592c0",
+  "explore_mid_run": "cf452d9fa8482ea09cb05ce630fd7cd303400ed70c299d9ce806f70e8bee9939",
+  "cap_bound": "02151175195af1cf90d75685763c87e38a81f12768e52647fdddd60896d5fbc9",
+  "budget_bound": "9275be909c65e1137fdf127626b5be8ab87254c415ce705a34cab66b198101e7"
+ }
+}

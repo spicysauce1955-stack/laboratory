@@ -1,0 +1,50 @@
+{
+ "job_id": "20261217-154740-e21a06",
+ "label": "lab-laboratory-20261217-154740-e21a06-m01",
+ "gpu": "Tesla_T4",
+ "image": "vastai/base-image:cuda-12.8.1-auto",
+ "t_start": 1797522460.124485,
+ "events": {
+  "status-boot.json": 824.5,
+  "status-synced.json": 919.1
+ },
+ "destroy": [
+  {
+   "id": 66443866,
+   "attempt": 1,
+   "success": true,
+   "t": 1797524007.2277608
+  }
+ ],
+ "verify": [
+  {
+   "t": 1797524010.1926365,
+   "still": [],
+   "label": []
+  }
+ ],
+ "errors": [],
+ "offer": {
+  "id": 56283821,
+  "machine_id": 68004,
+  "gpu_name": "Tesla T4",
+  "dph_total": 0.11555555555555556,
+  "geolocation": "California, US",
+  "cuda_max_good": 13.0,
+  "driver_version": "580.126.09",
+  "reliability2": 0.9952818,
+  "cpu_cores_effective": 36.0
+ },
+ "t_created": 1797522466.857502,
+ "dph_total": 0.11555555555555555,
+ "machine_id": 68004,
+ "t_results": 1536.0,
+ "others_missing_after": [],
+ "teardown_verified": true,
+ "created": [
+  66443866
+ ],
+ "t_end": 1797524010.1928437,
+ "rental_wall_s": 1543.3,
+ "r2_deleted": 5
+}

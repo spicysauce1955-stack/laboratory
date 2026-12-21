@@ -13,8 +13,9 @@ from __future__ import annotations
 
 import os
 import stat
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 R2_CREDENTIALS_FILE = Path.home() / ".cloudflare" / "r2.credentials"
 DEFAULT_BUCKET = "lab-artifacts"
@@ -37,6 +38,11 @@ def _error_code(e: BaseException) -> str | None:
     return str(code) if code is not None else None
 
 
+def _utc(at: datetime) -> datetime:
+    """``at`` in UTC; a naive time (some S3 clones) is taken as UTC."""
+    return at.replace(tzinfo=timezone.utc) if at.tzinfo is None else at.astimezone(timezone.utc)
+
+
 def r2_enabled() -> bool:
     """True if R2 is configured (endpoint + some credential source)."""
     if not os.environ.get("LAB_R2_ENDPOINT"):
@@ -44,8 +50,22 @@ def r2_enabled() -> bool:
     return bool(os.environ.get("AWS_ACCESS_KEY_ID")) or R2_CREDENTIALS_FILE.exists()
 
 
+class ObjectTooLarge(ValueError):
+    """An object larger than the caller allowed (:meth:`R2Store.get_to_file`,
+    :meth:`R2Store.get_bytes`)."""
+
+
 class R2Store:
-    def __init__(self, endpoint: str, bucket: str = DEFAULT_BUCKET, client: Any | None = None) -> None:
+    def __init__(
+        self,
+        endpoint: str,
+        bucket: str = DEFAULT_BUCKET,
+        client: Any | None = None,
+        *,
+        config: Any | None = None,
+    ) -> None:
+        """``config``: a ``botocore.config.Config`` for the client built here (timeouts,
+        retries); ignored when ``client`` is given."""
         self.bucket = bucket
         if client is not None:
             self._s3 = client
@@ -55,14 +75,16 @@ class R2Store:
         # Let boto3 read the R2 creds file unless AWS creds are already in the env.
         if not os.environ.get("AWS_ACCESS_KEY_ID") and R2_CREDENTIALS_FILE.exists():
             os.environ.setdefault("AWS_SHARED_CREDENTIALS_FILE", str(R2_CREDENTIALS_FILE))
-        self._s3 = boto3.client("s3", endpoint_url=endpoint, region_name="auto")
+        self._s3 = boto3.client("s3", endpoint_url=endpoint, region_name="auto", config=config)
 
     @classmethod
-    def from_env(cls) -> R2Store | None:
+    def from_env(cls, *, config: Any | None = None) -> R2Store | None:
         endpoint = os.environ.get("LAB_R2_ENDPOINT")
         if not endpoint:
             return None
-        return cls(endpoint, os.environ.get("LAB_R2_BUCKET", DEFAULT_BUCKET))
+        if config is None:
+            return cls(endpoint, os.environ.get("LAB_R2_BUCKET", DEFAULT_BUCKET))
+        return cls(endpoint, os.environ.get("LAB_R2_BUCKET", DEFAULT_BUCKET), config=config)
 
     def uri(self, prefix: str) -> str:
         return f"r2://{self.bucket}/{prefix}"
@@ -140,6 +162,78 @@ class R2Store:
             raise
         return body.decode()
 
+    def get_bytes(self, key: str, *, max_bytes: int | None = None) -> bytes | None:
+        """The object's bytes, or None if the key doesn't exist. With ``max_bytes``, an object
+        larger than that raises :class:`ObjectTooLarge`, read no further than the first chunk
+        past it (a host-written object is never trusted to be small)."""
+        try:
+            if max_bytes is None:
+                body: bytes = self._s3.get_object(Bucket=self.bucket, Key=key)["Body"].read()
+                return body
+            stream = self._s3.get_object(Bucket=self.bucket, Key=key)["Body"]
+        except Exception as e:  # noqa: BLE001 — boto raises dynamic ClientError subclasses
+            if "NoSuchKey" in str(e) or _error_code(e) in ("NoSuchKey", "404"):
+                return None
+            raise
+        chunks: list[bytes] = []
+        size = 0
+        try:
+            while True:
+                chunk = stream.read(1 << 16)
+                if not chunk:
+                    return b"".join(chunks)
+                size += len(chunk)
+                if size > max_bytes:
+                    raise ObjectTooLarge(f"{key} is larger than {max_bytes:,} bytes")
+                chunks.append(chunk)
+        finally:
+            close = getattr(stream, "close", None)
+            if callable(close):
+                close()
+
+    def get_to_file(self, key: str, dest: Path, *, max_bytes: int | None = None) -> int | None:
+        """Stream the object to ``dest`` (never whole in memory): its size, or ``None`` if the
+        key doesn't exist. More than ``max_bytes`` raises :class:`ObjectTooLarge`; on any
+        failure the partial file is removed."""
+        try:
+            body = self._s3.get_object(Bucket=self.bucket, Key=key)["Body"]
+        except Exception as e:  # noqa: BLE001 — boto raises dynamic ClientError subclasses
+            if "NoSuchKey" in str(e) or _error_code(e) in ("NoSuchKey", "404"):
+                return None
+            raise
+        dest = Path(dest)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        size = 0
+        try:
+            with dest.open("wb") as f:
+                while True:
+                    chunk = body.read(1 << 20)
+                    if not chunk:
+                        break
+                    size += len(chunk)
+                    if max_bytes is not None and size > max_bytes:
+                        raise ObjectTooLarge(f"{key} is larger than {max_bytes:,} bytes")
+                    f.write(chunk)
+        except BaseException:
+            dest.unlink(missing_ok=True)
+            raise
+        finally:
+            close = getattr(body, "close", None)
+            if callable(close):
+                close()
+        return size
+
+    def presigned_url(
+        self, key: str, method: Literal["get_object", "put_object"], expires_s: int
+    ) -> str:
+        """A time-limited URL for one object and one method (SigV4 caps validity at 7 days)."""
+        if not 0 < expires_s <= 604800:
+            raise ValueError(f"expires_s must be in 1..604800 (7 days), got {expires_s}")
+        url: str = self._s3.generate_presigned_url(
+            method, Params={"Bucket": self.bucket, "Key": key}, ExpiresIn=expires_s
+        )
+        return url
+
     def exists(self, key: str) -> bool:
         """True if the object exists, False only when the store *says* it does not.
 
@@ -156,6 +250,46 @@ class R2Store:
                 return False
             raise
         return True
+
+    def last_modified(self, key: str) -> datetime | None:
+        """When the object was last written, by the store's own clock (a HEAD's
+        ``LastModified``, as UTC); ``None`` only when the store *says* there is no such object.
+
+        Every other failure re-raises, as :meth:`exists` does -- and so does an answer that
+        carries no readable time (:class:`ValueError`): an object that exists must never read as
+        missing, nor as written at some made-up time. The fleet watcher (``lab.fleet.watch``)
+        reads a run's ``spec.json`` age with it, where a wrong "missing" or "old" ends machines.
+        """
+        try:
+            head = self._s3.head_object(Bucket=self.bucket, Key=key)
+        except Exception as e:  # noqa: BLE001 — boto raises dynamic ClientError subclasses
+            if _error_code(e) in ("404", "NoSuchKey", "NotFound"):
+                return None
+            raise
+        at = head.get("LastModified") if isinstance(head, dict) else None
+        if not isinstance(at, datetime):
+            raise ValueError(f"{key}: the store's answer carries no LastModified")
+        return _utc(at)
+
+    def list_times(self, prefix: str) -> list[tuple[str, datetime | None]]:
+        """Every key under ``prefix`` with its ``LastModified`` (UTC; ``None`` for an entry
+        the listing gives no time for), in the store's order, paging to the end. A page that
+        fails raises: never a shorter list."""
+        out: list[tuple[str, datetime | None]] = []
+        token: str | None = None
+        while True:
+            kwargs: dict[str, Any] = {"Bucket": self.bucket, "Prefix": prefix}
+            if token:
+                kwargs["ContinuationToken"] = token
+            resp = self._s3.list_objects_v2(**kwargs)
+            for o in resp.get("Contents", []):
+                at = o.get("LastModified")
+                out.append((o["Key"], _utc(at) if isinstance(at, datetime) else None))
+            if not resp.get("IsTruncated"):
+                return out
+            token = resp.get("NextContinuationToken")
+            if not token:
+                raise ValueError(f"listing {prefix}: a truncated page with no continuation token")
 
     def delete(self, key: str) -> None:
         self._s3.delete_object(Bucket=self.bucket, Key=key)

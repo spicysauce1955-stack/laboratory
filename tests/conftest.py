@@ -37,6 +37,14 @@ def _isolate_event_ledger(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     # Same isolation for the machine-wide job index: a test must never claim a job in the
     # real `~/.lab/jobs`, nor read another project's real claims.
     monkeypatch.setenv("LAB_JOBS_INDEX_DIR", str(tmp_path / "lab-jobs"))
+    # And for SkyPilot workdir snapshots, a copy of the submitting tree per job.
+    monkeypatch.setenv("LAB_WORKDIRS_DIR", str(tmp_path / "lab-workdirs"))
+    # The fleet's cross-run rate memo (`lab.fleet.priors`) is off by default, the way the
+    # developer's `.env` is (`LAB_DOTENV=0`): a fleet loop test must neither read this machine's
+    # `~/.lab/fleet/rates.jsonl` -- it would steer the opening -- nor write its simulated runs
+    # into it. A test of the memo turns it on with its own `tmp_path` file.
+    monkeypatch.setenv("LAB_FLEET_PRIORS", "0")
+    monkeypatch.setenv("LAB_FLEET_PRIORS_FILE", str(tmp_path / "lab-fleet-rates.jsonl"))
     _record_module._current.set(None)
     yield
     _record_module._current.set(None)
@@ -55,6 +63,15 @@ _CLOUD_ENV = (
     # (`KUBECONFIG` is not unset but pointed at nothing: see `_point_kubeconfig_nowhere`.)
     "LAB_OCP_CONTEXT",
     "LAB_OCP_NAMESPACE",
+    # The fleet's RunPod key (multi-provider fleet): with it a provider built without a fake
+    # session would authenticate against the developer's account.
+    "RUNPOD_API_KEY",
+    "RUNPOD_API_KEY_FILE",
+    # ...and its Salad key and scope (Task 8): the same, against the developer's Salad org.
+    "SALAD_API_KEY",
+    "SALAD_API_KEY_FILE",
+    "SALAD_ORG",
+    "SALAD_PROJECT",
 )
 
 
@@ -133,9 +150,12 @@ def pytest_configure(config: pytest.Config) -> None:
         ("LAB_EVENTS_DIR", "events"),
         ("LAB_JOBS_INDEX_DIR", "jobs"),
         ("LAB_NOTES_DIR", "notes"),
+        ("LAB_WORKDIRS_DIR", "workdirs"),
     ):
         os.environ[name] = str(root / sub)
     os.environ["LAB_DOTENV"] = "0"
+    os.environ["LAB_FLEET_PRIORS"] = "0"  # the fleet's rate memo: off unless a test opts in
+    os.environ["LAB_FLEET_PRIORS_FILE"] = str(root / "fleet" / "rates.jsonl")
     # A run that opted in to live tests keeps what it scrubs, for `live_cloud` tests only (F5:
     # the scrub used to run before the live module read LAB_OCP_CONTEXT, so it always skipped).
     live_settings.save(_CLOUD_ENV)
@@ -158,6 +178,14 @@ def pytest_configure(config: pytest.Config) -> None:
 
     _sp._get_do_client = _no_real_client  # type: ignore[assignment]
     _sp._get_vast_client = _no_real_client  # type: ignore[assignment]
+    from lab.fleet.providers import runpod as _runpod
+
+    _UNGUARDED.setdefault("lab.fleet.providers.runpod._new_session", _runpod._new_session)
+    _runpod._new_session = _no_real_client  # type: ignore[assignment]
+    from lab.fleet.providers import salad as _salad
+
+    _UNGUARDED.setdefault("lab.fleet.providers.salad._new_session", _salad._new_session)
+    _salad._new_session = _no_real_client  # type: ignore[assignment]
     from lab.openshift import client as _ocp_client
     from lab.openshift import kube as _kube
 
@@ -176,10 +204,10 @@ def pytest_configure(config: pytest.Config) -> None:
     _ocp_client.client_for_job = _no_real_client  # type: ignore[assignment]
     _real_r2_init = _R2Store.__init__
 
-    def _r2_fakes_only(self, endpoint, bucket="lab-artifacts", client=None):  # type: ignore[no-untyped-def]
+    def _r2_fakes_only(self, endpoint, bucket="lab-artifacts", client=None, **kw):  # type: ignore[no-untyped-def]
         if client is None:
             _no_real_client()
-        _real_r2_init(self, endpoint, bucket, client)
+        _real_r2_init(self, endpoint, bucket, client, **kw)
 
     _R2Store.__init__ = _r2_fakes_only  # type: ignore[method-assign]
 
@@ -209,13 +237,13 @@ def _no_developer_dotenv(monkeypatch: pytest.MonkeyPatch, request: pytest.Fixtur
 
     real_init = R2Store.__init__
 
-    def _fake_clients_only(self, endpoint, bucket="lab-artifacts", client=None):  # type: ignore[no-untyped-def]
+    def _fake_clients_only(self, endpoint, bucket="lab-artifacts", client=None, **kw):  # type: ignore[no-untyped-def]
         if client is None:
             raise AssertionError(
                 "a test tried to build a real R2 (boto3) client — pass a fake `client=` to "
                 "R2Store or monkeypatch the store factory in this test"
             )
-        real_init(self, endpoint, bucket, client)
+        real_init(self, endpoint, bucket, client, **kw)
 
     monkeypatch.setattr(R2Store, "__init__", _fake_clients_only)
 
@@ -256,14 +284,34 @@ def _no_real_cloud_clients(monkeypatch, request: pytest.FixtureRequest):
             "a test tried to build a real Kubernetes client — use tests/fakes/fake_kube.FakeKube"
         )
 
+    def _refuse_runpod(*a, **k):
+        # R10 (multi-provider fleet): the fleet's RunPod adapter talks plain HTTP through a
+        # `requests` session; a provider a test builds without a fake session must not reach
+        # the developer's RunPod account. Tests use tests/fakes/fake_runpod.FakeRunPod.
+        raise AssertionError(
+            "a test tried to build a real RunPod HTTP session — pass a FakeRunPod as the "
+            "session, or monkeypatch lab.fleet.providers.runpod._new_session in this test"
+        )
+
+    def _refuse_salad(*a, **k):
+        # R10 (multi-provider fleet, Task 8): the same for the fleet's Salad adapter. Tests use
+        # tests/fakes/fake_salad.FakeSalad.
+        raise AssertionError(
+            "a test tried to build a real Salad HTTP session — pass a FakeSalad as the "
+            "session, or monkeypatch lab.fleet.providers.salad._new_session in this test"
+        )
+
     if request.node.get_closest_marker("live_cloud"):
         # The one narrow opt-out: a `live_cloud` test (skipped unless LAB_TEST_LIVE=1) drives a
-        # real cluster, so it gets the real OpenShift clients back -- and only those. The DO and
-        # Vast refusals above stay on, and an unmarked test never gets here.
+        # real cluster or account, so it gets the real OpenShift clients and the real RunPod
+        # and Salad sessions back -- and only those. The DO and Vast refusals above stay on, and an
+        # unmarked test never gets here.
         for _key, _real in _UNGUARDED.items():
             if "." in _key:
                 monkeypatch.setattr(_key, _real)
         return
+    monkeypatch.setattr("lab.fleet.providers.runpod._new_session", _refuse_runpod)
+    monkeypatch.setattr("lab.fleet.providers.salad._new_session", _refuse_salad)
     monkeypatch.setattr("lab.openshift.kube.real_kube_ops", _refuse_kube)
     monkeypatch.setattr("lab.openshift.kube.api_client", _refuse_kube)
     monkeypatch.setattr("lab.openshift.kube.admin_ops", _refuse_kube)

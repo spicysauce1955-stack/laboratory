@@ -1,0 +1,227 @@
+{
+ "arch": "sm_89",
+ "cc": "89",
+ "compile_s": 0.007,
+ "cupy": "14.3.0",
+ "device": "NVIDIA GeForce RTX 4090",
+ "driver": 13020,
+ "kernels": {
+  "sample": {
+   "binary_version": 89,
+   "local_bytes": 0,
+   "max_threads_per_block": 1024,
+   "regs": 30
+  },
+  "scan": {
+   "binary_version": 89,
+   "local_bytes": 0,
+   "max_threads_per_block": 1024,
+   "regs": 40
+  }
+ },
+ "nvrtc": "12.9",
+ "sm_count": 128,
+ "sustained": {
+  "batch": 1073741824,
+  "config": {
+   "batch": 1073741824,
+   "block": 512,
+   "grid": 4096,
+   "per_sm": 32
+  },
+  "digest_xor": "ecd5689bf07457e18a5f58e560fa42f0c41b38ce",
+  "end_to_end_hashes_per_s": 21728210863.282272,
+  "hits_found": 283,
+  "kernel_hashes_per_s": 21728575354.6917,
+  "kernel_s": 59.94175,
+  "launches": 1213,
+  "wall_s": 59.943,
+  "work": 1302448832512,
+  "zero_bytes": 4
+ },
+ "task": {
+  "batch": 1073741824,
+  "end_to_end_hashes_per_s": 21746901598.442562,
+  "exit": 0,
+  "hits_found": 87,
+  "seed": 1,
+  "self_check": {
+   "checked": 151,
+   "hits": 87,
+   "passed": true,
+   "sampled": 64
+  },
+  "verify_check": true,
+  "wall_s": 19.95,
+  "work": 433791696896,
+  "zero_bytes": 4
+ },
+ "tune": {
+  "block": 512,
+  "hashes_per_s": 21714041724.943893,
+  "per_sm": 32,
+  "table": [
+   {
+    "block": 64,
+    "grid": 256,
+    "hashes_per_s": 19186680683.16256,
+    "nonces": 1268848077,
+    "per_sm": 2,
+    "seconds": 0.066132
+   },
+   {
+    "block": 64,
+    "grid": 512,
+    "hashes_per_s": 20071235252.84981,
+    "nonces": 1531214955,
+    "per_sm": 4,
+    "seconds": 0.076289
+   },
+   {
+    "block": 64,
+    "grid": 1024,
+    "hashes_per_s": 20460746950.599968,
+    "nonces": 1574674833,
+    "per_sm": 8,
+    "seconds": 0.076961
+   },
+   {
+    "block": 64,
+    "grid": 2048,
+    "hashes_per_s": 20651641383.440136,
+    "nonces": 1591162394,
+    "per_sm": 16,
+    "seconds": 0.077048
+   },
+   {
+    "block": 64,
+    "grid": 4096,
+    "hashes_per_s": 20758698807.69432,
+    "nonces": 1599414253,
+    "per_sm": 32,
+    "seconds": 0.077048
+   },
+   {
+    "block": 128,
+    "grid": 256,
+    "hashes_per_s": 20078933783.66425,
+    "nonces": 1425276625,
+    "per_sm": 2,
+    "seconds": 0.070984
+   },
+   {
+    "block": 128,
+    "grid": 512,
+    "hashes_per_s": 20459461191.1298,
+    "nonces": 1581085595,
+    "per_sm": 4,
+    "seconds": 0.077279
+   },
+   {
+    "block": 128,
+    "grid": 1024,
+    "hashes_per_s": 20656920567.57252,
+    "nonces": 1585388552,
+    "per_sm": 8,
+    "seconds": 0.076749
+   },
+   {
+    "block": 128,
+    "grid": 2048,
+    "hashes_per_s": 20753342174.236866,
+    "nonces": 1599658311,
+    "per_sm": 16,
+    "seconds": 0.07708
+   },
+   {
+    "block": 128,
+    "grid": 4096,
+    "hashes_per_s": 20811566456.393284,
+    "nonces": 1590679634,
+    "per_sm": 32,
+    "seconds": 0.076432
+   },
+   {
+    "block": 256,
+    "grid": 256,
+    "hashes_per_s": 21452125810.746044,
+    "nonces": 1654949542,
+    "per_sm": 2,
+    "seconds": 0.077146
+   },
+   {
+    "block": 256,
+    "grid": 512,
+    "hashes_per_s": 21456182729.237106,
+    "nonces": 1652341660,
+    "per_sm": 4,
+    "seconds": 0.07701
+   },
+   {
+    "block": 256,
+    "grid": 1024,
+    "hashes_per_s": 21458291930.483196,
+    "nonces": 1646633150,
+    "per_sm": 8,
+    "seconds": 0.076736
+   },
+   {
+    "block": 256,
+    "grid": 2048,
+    "hashes_per_s": 21456439695.73003,
+    "nonces": 1636099199,
+    "per_sm": 16,
+    "seconds": 0.076252
+   },
+   {
+    "block": 256,
+    "grid": 4096,
+    "hashes_per_s": 21456821720.573486,
+    "nonces": 1622178252,
+    "per_sm": 32,
+    "seconds": 0.075602
+   },
+   {
+    "block": 512,
+    "grid": 256,
+    "hashes_per_s": 21692639039.4864,
+    "nonces": 1671836789,
+    "per_sm": 2,
+    "seconds": 0.077069
+   },
+   {
+    "block": 512,
+    "grid": 512,
+    "hashes_per_s": 21703541389.98168,
+    "nonces": 1648963615,
+    "per_sm": 4,
+    "seconds": 0.075977
+   },
+   {
+    "block": 512,
+    "grid": 1024,
+    "hashes_per_s": 21707383856.583263,
+    "nonces": 1555289205,
+    "per_sm": 8,
+    "seconds": 0.071648
+   },
+   {
+    "block": 512,
+    "grid": 2048,
+    "hashes_per_s": 21710317917.46262,
+    "nonces": 1622178252,
+    "per_sm": 16,
+    "seconds": 0.074719
+   },
+   {
+    "block": 512,
+    "grid": 4096,
+    "hashes_per_s": 21714041724.943893,
+    "nonces": 1567846850,
+    "per_sm": 32,
+    "seconds": 0.072204
+   }
+  ],
+  "tune_s": 1.511
+ }
+}

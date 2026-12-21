@@ -10,6 +10,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_serializer, field_validator
 
+from lab.fleet.model import FleetRuntime
+
 ArtifactType = Literal["figure", "table", "checkpoint", "log", "other"]
 Submitter = Literal["human", "agent"]
 
@@ -249,6 +251,7 @@ class JobManifest(BaseModel):
     exit_code: int | None = None
     end_reason: str | None = None
     cost: CostInfo | None = None  # FR-I2
+    fleet: FleetRuntime | None = None  # Vast fleet runs only; None for everything else
     openshift: OpenShiftRuntime | None = None  # None for every other backend and legacy manifests
     # FR-C2 leak detection. "succeeded" = the machine is confirmed gone. "failed" = the
     # destroy was definitively refused, a real leak, `lab wait` exits 3. "unknown" = the

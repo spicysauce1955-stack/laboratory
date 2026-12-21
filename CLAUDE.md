@@ -44,8 +44,15 @@ agent-usable **MCP** interface + a CLI, live observability, and cost-bounded aut
   only begin inside the boot allowance, so `timeout` ends the entrypoint a full margin inside the
   total. Sized to the slowest legitimate boot and deliberately **not** fitted to the one incident,
   whose mechanism is unproven — `actual_usd` is `hourly x supervisor wall`, i.e. the lab's estimate
-  of its own blindness, not a Vast invoice. Remember what `poweroff` is worth per cloud: it ends a
-  Vast rental, turns a GCP compute leak into a disk leak, and **does nothing on DO** — so
+  of its own blindness, not a Vast invoice. Remember what the on-box backstop is worth per cloud:
+  on **Vast, `poweroff` is not relied on** — it was measured to fail in one configuration (a direct
+  rental, runtype ssh, the nvidia/cuda devel image, one host: no systemd, no `CAP_SYS_BOOT`, every
+  link exited 1 and the rental kept billing; 2026-12-17, `research/18-vast-fleet/`) and has not
+  been observed on a SkyPilot-launched box — so `SELF_DESTRUCT_CMD` first DELETEs the instance
+  through Vast's per-instance API (`CONTAINER_ID` + `CONTAINER_API_KEY`, read from
+  `/proc/1/environ` when the ssh/Ray session lacks them; live-verified on a SkyPilot box), and
+  that is what ends a Vast rental; on GCP `poweroff` turns a compute leak into a disk leak; and it
+  **does nothing on DO** — so
   `--backend cpu --cloud do` gains nothing from any on-box backstop, and teardown + reconcile stay
   its only mechanisms. Mid-run rows are mirrored to `<job_id>/_partial/` (whole lines only, marked
   with the producing job's own `_shard_status`, sentinels never eligible so a dead job can't be
@@ -114,7 +121,12 @@ agent-usable **MCP** interface + a CLI, live observability, and cost-bounded aut
   reproduce the run (null SHA, or `git_dirty` without a `diff_ref`) — enforced on create only, so
   legacy manifests still read. A dirty `submit` auto-snapshots the diff+untracked into
   `code_diff.tar.gz` (`capture_diff`/`apply_diff`), mirrored to R2; `--no-dirty`/`allow_dirty=false`
-  refuses instead. Deferred paths set `diff_ref` to the bundle key. Timeout `end_reason` carries the
+  refuses instead. Deferred paths set `diff_ref` to the bundle key. A SkyPilot job uploads a copy
+  made at submit with SkyPilot's own rsync filter into `~/.lab/workdirs/<runs-dir key>/<job_id>/`
+  (`LAB_WORKDIRS_DIR`; **never inside the work tree**, where capture_diff/bundles/pytest would see
+  it; path recorded in `_runtime.json`, cleanup reads it from there) and checked against
+  commit+diff (mismatch = submit refused, job `failed`), never the live tree at launch
+  (`lab.backends.sky_workdir`; bundle trees are not copied). Timeout `end_reason` carries the
   wall ("timed out after Ns wall-clock cap"). Guide: `docs/guides/provenance-and-timeouts.md`.
 - **CPU backend (FR P1-1):** `lab submit --backend cpu` provisions a cheap multi-core **DigitalOcean**
   droplet (default **4 vCPU + 50 GB volume**, up to 48; on-demand) via SkyPilot — sugar over skypilot +
@@ -219,6 +231,79 @@ agent-usable **MCP** interface + a CLI, live observability, and cost-bounded aut
   reporting `seeds_present` vs expected and naming missing seeds on partial failure;
   `lab sweep-retry` resubmits only the missing shards. A `SweepPlan` under the `sweep_id` is the
   cell→shards map. Guide: `docs/guides/sharded-sweeps.md`.
+- **Fleets -- Vast, RunPod, SaladCloud (`lab sweep --embarrassingly-parallel`, `fleet` extra):** the whole grid x seeds
+  is ONE run whose tasks a detached laptop-side loop (`python -m lab.fleet.loop <run_id>`,
+  spawned by `FleetBackend`) hands to machines it rents **directly** (no SkyPilot) from Vast and, with
+  `--providers vast,runpod,salad` (default `vast`), RunPod and SaladCloud (the facts up to
+  "Multi-provider + watcher" were measured on Vast), through
+  R2 (`fleet/<run_id>/`), under a hard `--budget`. Pure decisions live in `lab.fleet.decide`; the
+  loop only reads the world, applies actions and persists. **Money has one source of truth,
+  `FleetState.spent_usd/committed_usd`** (billed `dph_total` -- the offer's x 1.10 until a
+  listing shows it, R39 -- x time + a 10 min billing tail per machine, R37), mirrored to
+  `manifest.fleet.spent_usd` for `lab list` and `lab status`'s `fleet` block. **Bandwidth is not
+  in it**, so `VastFleet.search` caps offers at $0.02/GB up and down instead. The loop sees **only**
+  `instances_for_run` (anchored on this run's label), and a listing that is not whole raises
+  (`VastListingError`, R24) rather than returning a shorter list: a partial listing once read as
+  "the machine is gone". It pages with **`after_token`**, because Vast ignores any other name and
+  serves page one again. A create is "nothing rented" only on Vast's explicit refusal; an unknown
+  outcome keeps its slice and is adopted by label later (the loop's Vast client makes **one
+  attempt per request**, because an SDK retry of a create that succeeded can come back as "offer
+  gone"). Workers bound their own lives (deadline + dead-man on the loop's heartbeat, deleting the
+  rental through Vast's per-instance API), so the loop rewrites every assignment every scheduled
+  tick; a *hand-off tick* between two (R38: a result landed) writes only the assignments of the
+  machines it assigned, extended or released, never calls Vast, never starts (or keeps reading)
+  once a scheduled tick is due, and is no observation for loop-gap credit. A tick's R2 calls
+  (status/result reads, the scheduled tick's heartbeat rewrite of every assignment, mirrors,
+  poll reads) go **8 at once** (`R2_IO_WORKERS`, passed by `main`; `io_workers=1` is the tests'
+  serial default, since the simulation advances one shared clock inside each call): one after
+  another, at the ~0.4 s read / ~1.5 s PUT measured live, a tick took ~21 s of 30 s at 8
+  machines. An **Assign's** own write stays one at a time, because it is applied only after it
+  is written (an Assign the worker cannot see is never applied), and so do a hand-off tick's. Its time is
+  wall-at-start + `CLOCK_BOOTTIME` elapsed, so a wall-clock jump moves no deadline. Ends:
+  `succeeded` iff every task verified, else `failed` (`budget exhausted: k/n tasks verified (…)`)
+  or `cancelled` (`fleet_stop`). `teardown_status` is written **in the same update**
+  (`only_if_active`), after up to 5 confirm rounds 30 s apart that a signal cannot shorten. The
+  loop's `teardown_detail.via` is `fleet loop teardown`; **never** reuse the backend's dead-loop
+  markers (`fleet loop died`, `via` `fleet destroy round …`/`none`), which `scripts/fleet_eval.py`
+  reads as "measured nothing". A loop that *refuses* to start (nothing rented) does lead with the
+  backend's `fleet loop never started` prefix (R27), and is read as VOID too, as is a loop
+  that ends unable to name what it may have rented (`LOOP_UNNAMED_VIA`, mirrored in
+  `fleet_eval`). **Every log line
+  and error text is redacted** (`_log`/`_err`). vastai-sdk sends `api_key` in the query string,
+  and requests quotes the URL without its scheme, so a URL-query scrub alone leaked the key into
+  `fleet_loop.log`. Results are checked in threads that live across ticks: one download each,
+  streamed and capped at what the record lists. A verifier that raises **or returns anything but
+  a bool** (`None` from a missing `return`) is a local fault: no strike, and the run stops. A
+  run that can rent nothing ends after 30 min (R26). **Priors (`lab.fleet.priors`)**: every run
+  appends its measured per-model rates to `~/.lab/fleet/rates.jsonl` (`LAB_FLEET_PRIORS_FILE`,
+  `LAB_FLEET_PRIORS=0` off; keyed by a hash of project/command/uv_project/cycles_metric/image),
+  and an optimise run reads, per model, the newest 5 runs in the last 30 days that measured it
+  (per model, not per run: single-model fixed runs must not evict the others) to choose **only
+  which unmeasured models the opening spread and exploration try first** -- never money,
+  projections, rankings or fixed mode; no priors = decisions byte-identical (pinned), advisory
+  like the other memos.
+  **Multi-provider + watcher (`--providers`, `--salad-priority batch|low|medium|high`):** submit
+  refuses a provider whose key is missing (names the variable), an empty/missing `*_API_KEY_FILE`
+  and salad without `SALAD_ORG`/`SALAD_PROJECT`; a salad run PINS org/project at submit and the
+  loop refuses to run if the environment later names others. RunPod: pods carry a lease
+  (`stopAt`, renewed every tick) and delete themselves through the API when the worker ends; two
+  distinct pools answering 403 on create stop RunPod for the run (the key may lack pods write).
+  R24 is judged **per provider**: one whose search or listing fails is left out while it does
+  (its machines no news, never gone; nothing rented there) and the others keep renting; at the
+  end it keeps the verdict `unknown` only if the run ever rented there.
+  **SaladCloud is NOT live-verified** (spike deferred, no credit): its restart policy (`never`)
+  and billing tail (900 s + 960 s) are provisional. Salad has no on-box self-delete and no lease,
+  so a run uses it only while a fresh (<300 s) watcher heartbeat covers this bucket and the run's
+  org/project; a small prepaid Salad balance is advised as a money hint, not a proven hard cap (its $0 stop is unverified). **The watcher**
+  (`deploy/fleet-watcher/deploy.sh`, ~$6/month DO droplet) runs `lab fleet watch --once
+  --providers vast,runpod,salad` every 60 s, heartbeat `fleet/_watcher/heartbeat.json`; it ends
+  the billing machines of a run whose loop has been silent >15 min, never one created in the last
+  15 min, only ones whose label proves a fleet run with a `spec.json` in this bucket, and writes
+  `fleet/<run>/watcher_log.jsonl`, which the loop folds in. Laptop sleep: Vast/RunPod workers end
+  themselves, the watcher ends what is left. `lab reconcile` has `runpod_pass`/`salad_pass` (same
+  ownership proof; a blind dry run exits 2). A spec/state from this version carries fields
+  (`providers`, `salad_*`, `host_id`) an older lab cannot read: upgrade laptop and watcher together.
+  Guide: `docs/guides/fleet.md` (`vast-fleet.md` is a pointer).
 
 - **Agent-UX hardening (field report 2026-08-05):** entrypoints report consumed config via
   `$LAB_RUN_DIR/effective_config.json` (helper: `lab.experiment.get_overrides`); a succeeded job
@@ -301,9 +386,10 @@ agent-usable **MCP** interface + a CLI, live observability, and cost-bounded aut
   the **skill** changed, pointing at its `Corrections — things that are no longer true` section.
   `--row-key seed,alpha` shipped 2026-08-06 and the consumer recorded it as impossible on
   08-14 with the refreshed skill already on disk; and it still guards a wall-clock cap that has
-  been enforced on the instance (GNU `timeout` + `poweroff` backstop, independent of the local
-  supervisor) since v0.1.0. Retiring folklore is a release task, and notes are where the next
-  batch comes from.
+  been enforced on the instance (GNU `timeout` + an on-box backstop at wall+margin, independent
+  of the local supervisor) since v0.1.0 -- a backstop that on Vast is a `DELETE` of the instance
+  through Vast's per-instance API, not a `poweroff`, which was measured to do nothing there.
+  Retiring folklore is a release task, and notes are where the next batch comes from.
 - **Event ledger (`lab.events`):** every CLI/MCP call writes an open/close pair to
   `~/.lab/events/YYYY-MM-DD.jsonl` (user-global, project-tagged; `LAB_EVENTS_DIR` overrides,
   `LAB_EVENTS=0` disables). Internals call `events.note(...)`, buffered in memory and flushed

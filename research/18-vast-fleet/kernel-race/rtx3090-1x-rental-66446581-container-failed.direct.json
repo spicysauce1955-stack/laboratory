@@ -1,0 +1,46 @@
+{
+ "job_id": "20261217-160903-c1603c",
+ "label": "lab-laboratory-20261217-160903-c1603c-m01",
+ "gpu": "RTX_3090",
+ "image": "nvidia/cuda:12.8.1-base-ubuntu22.04",
+ "t_start": 1797523743.5546932,
+ "events": {},
+ "destroy": [
+  {
+   "id": 66446581,
+   "attempt": 1,
+   "success": true,
+   "t": 1797523941.8093219
+  }
+ ],
+ "verify": [
+  {
+   "t": 1797523944.702288,
+   "still": [],
+   "label": []
+  }
+ ],
+ "errors": [],
+ "offer": {
+  "id": 65948898,
+  "machine_id": 158248,
+  "gpu_name": "RTX 3090",
+  "dph_total": 0.19511111111111112,
+  "geolocation": "Quebec, CA",
+  "cuda_max_good": 13.2,
+  "driver_version": "595.99.02",
+  "reliability2": 0.9786335,
+  "cpu_cores_effective": 14.0
+ },
+ "t_created": 1797523750.1572416,
+ "dph_total": 0.19511111111111112,
+ "machine_id": 158248,
+ "others_missing_after": [],
+ "teardown_verified": true,
+ "created": [
+  66446581
+ ],
+ "t_end": 1797523944.7024868,
+ "rental_wall_s": 194.5,
+ "r2_deleted": 1
+}

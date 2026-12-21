@@ -4,6 +4,59 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning is 
 breaks the surface in [`docs/COMPATIBILITY.md`](docs/COMPATIBILITY.md); MINOR may, and says so
 with a **BREAKING** entry and an upgrade note.
 
+## Unreleased
+
+### Added
+
+- **Vast fleets: `lab sweep --embarrassingly-parallel`** (new `fleet` extra: vastai-sdk + boto3).
+  Every (grid cell, seed) of a sweep becomes a task of **one** run under a hard `--budget`
+  (required). A detached laptop-side loop rents Vast machines **directly** (no SkyPilot), hands
+  each one task at a time through R2, checks every result (`--verifier file.py:func`, run on the
+  laptop) and destroys everything at the budget, the end or a `lab cancel`. Fixed fleets take
+  `--accelerators M --machines N`; per-task `--timeout`, per-machine `--disk-size`, `--image`,
+  `--uv-project`, `--work-key`, `--cycles-metric`. Flags that mean nothing here (`--price-cap`,
+  `--region`, `--spot`, `--shard-size`, …) are refused, never dropped. The run is an ordinary
+  job: `lab status` carries a `fleet` block (tasks verified/total, `spent_usd`,
+  `committed_usd`, `machines_live`) and a live run's `estimated_running_usd` is its spend;
+  `lab wait`, `lab list`, `lab logs` (the decision log), `lab cancel` and `lab fetch` work on it.
+  Machines bound their own lives (a deadline the loop rewrites every tick, and a dead-man on the
+  loop's heartbeat: about 10 minutes after the laptop stops), and only ever see and destroy this
+  run's own rentals. `lab doctor --cloud fleet` checks the extra, the Vast key and R2. Guide:
+  `docs/guides/vast-fleet.md`.
+- **`--optimize` / `--max-machines N`**: the loop decides the fleet live -- it measures each
+  model's $/cycle, rents by whichever of time or money binds, hands tasks out by predicted end,
+  backs up the tail, and releases what no longer pays -- within the same budget. Every decision
+  and the figures it used are in `fleet_decisions.jsonl`.
+- **Fleet rate priors**: each fleet run records its measured per-model rates in
+  `~/.lab/fleet/rates.jsonl` (`LAB_FLEET_PRIORS_FILE`; `LAB_FLEET_PRIORS=0` off), and an
+  `--optimize` run of the same workload uses them only to choose which models its opening and
+  exploration try first (seed it with `python -m lab.fleet.priors backfill RUN_DIR ...`).
+- `lab reconcile` protects a running fleet run's machines while its loop is alive, finalizes a
+  dead loop's run through the same anchored destroy round, and lists a run whose loop pid was
+  never recorded under `fleet_unrecorded` (never destroyed).
+
+### Fixed
+
+- **The on-box backstop now really ends a Vast rental.** At wall + margin (and at the boot
+  watchdog's deadline) a SkyPilot box ran `poweroff`, which was measured to do nothing on a Vast
+  box (no systemd, no `CAP_SYS_BOOT`; the rental kept billing). It now first `DELETE`s its own
+  instance through Vast's per-instance API with the key Vast gives the box, and counts that done
+  only on Vast's own answer (200 `success: true`, or 404 `no_such_instance`); GCP and DO are
+  unchanged. **A Vast job that reaches its cap now has 600 s after the cap** for its outputs to
+  be collected before the box deletes itself.
+- **A SkyPilot job uploads the code as it was at submit, not the live tree at launch.** SkyPilot
+  syncs the workdir only once provisioning finishes, so edits made after `lab submit` used to
+  reach a job still provisioning. The submit now freezes a copy outside the work tree
+  (`~/.lab/workdirs/`, `LAB_WORKDIRS_DIR`) and checks it against the manifest's commit + diff; a
+  tree that changes mid-submit, or cannot be rebuilt from its own git record, is refused with
+  nothing rented. A relative `LAB_WORKDIRS_DIR` is resolved where the submit runs. See
+  `docs/guides/provenance-and-timeouts.md`.
+- A SkyPilot job that fails before its supervisor starts records teardown `succeeded` (nothing
+  launched) with its `failed` status, so `lab wait` no longer exits 6 for a job that never
+  rented anything.
+- Skill: two new rows in `Corrections — things that are no longer true` (the Vast backstop, and
+  code frozen at submit).
+
 ## v0.15.1 — 2026-12-08
 
 ### Fixed

@@ -1,0 +1,183 @@
+{
+ "what": "Vast's own charges (show_invoices_v1 charges=True, format=tree) and contract records (fetch_contracts) for the spike's three rentals, read-only, projected to ids, labels, timestamps, hours (in Vast's descriptions) and amounts.",
+ "field_notes": "charges[].items[].description carries Vast's billed hours ('<h> hours at $<rate>/hour'), rounded to 0.001 h. start/end on charge rows are the day bucket (UTC midnight), not rental times. In contracts, start_date and deleted_at bound the rental; created_at and end_date predate/postdate it by ~13+ days, so they are not the rental's own times. Fetched after all three rentals were gone; the hand reads at 15:04-15:08 UTC on the same day gave the same settled values.",
+ "instance_ids": [
+  66434015,
+  66434507,
+  66435758
+ ],
+ "charges_fetched_at": 1797521021.8,
+ "contracts_fetched_at": 1797521025.0,
+ "charges": [
+  {
+   "start": 1797465600,
+   "end": 1797465600,
+   "type": "instance",
+   "source": "instance-66435758",
+   "description": "Instance 66435758 Charges - 1 day",
+   "amount": 0.006,
+   "label": "lab-laboratory-20261217-145109-8ac360-m01",
+   "items": [
+    {
+     "start": 1797465600,
+     "end": 1797465600,
+     "type": "gpu",
+     "source": null,
+     "description": "0.101 hours at $0.040/hour",
+     "amount": 0.004
+    },
+    {
+     "start": 1797465600,
+     "end": 1797465600,
+     "type": "disk",
+     "source": null,
+     "description": "0.176 hours at $0.011/hour",
+     "amount": 0.002
+    },
+    {
+     "start": 1797465600,
+     "end": 1797465600,
+     "type": "bwd",
+     "source": null,
+     "description": "Bandwidth (download)",
+     "amount": 0.0
+    },
+    {
+     "start": 1797465600,
+     "end": 1797465600,
+     "type": "bwu",
+     "source": null,
+     "description": "Bandwidth (upload)",
+     "amount": 0.0
+    }
+   ]
+  },
+  {
+   "start": 1797465600,
+   "end": 1797465600,
+   "type": "instance",
+   "source": "instance-66434507",
+   "description": "Instance 66434507 Charges - 1 day",
+   "amount": 0.006,
+   "label": "lab-laboratory-20261217-144227-b845a6-m01",
+   "items": [
+    {
+     "start": 1797465600,
+     "end": 1797465600,
+     "type": "gpu",
+     "source": null,
+     "description": "0.128 hours at $0.040/hour",
+     "amount": 0.005
+    },
+    {
+     "start": 1797465600,
+     "end": 1797465600,
+     "type": "disk",
+     "source": null,
+     "description": "0.134 hours at $0.011/hour",
+     "amount": 0.001
+    },
+    {
+     "start": 1797465600,
+     "end": 1797465600,
+     "type": "bwd",
+     "source": null,
+     "description": "Bandwidth (download)",
+     "amount": 0.0
+    },
+    {
+     "start": 1797465600,
+     "end": 1797465600,
+     "type": "bwu",
+     "source": null,
+     "description": "Bandwidth (upload)",
+     "amount": 0.0
+    }
+   ]
+  },
+  {
+   "start": 1797465600,
+   "end": 1797465600,
+   "type": "instance",
+   "source": "instance-66434015",
+   "description": "Instance 66434015 Charges - 1 day",
+   "amount": 0.005,
+   "label": "lab-laboratory-20261217-143914-6d5fb6-m01",
+   "items": [
+    {
+     "start": 1797465600,
+     "end": 1797465600,
+     "type": "gpu",
+     "source": null,
+     "description": "0.088 hours at $0.040/hour",
+     "amount": 0.004
+    },
+    {
+     "start": 1797465600,
+     "end": 1797465600,
+     "type": "disk",
+     "source": null,
+     "description": "0.088 hours at $0.011/hour",
+     "amount": 0.001
+    },
+    {
+     "start": 1797465600,
+     "end": 1797465600,
+     "type": "bwd",
+     "source": null,
+     "description": "Bandwidth (download)",
+     "amount": 0.0
+    },
+    {
+     "start": 1797465600,
+     "end": 1797465600,
+     "type": "bwu",
+     "source": null,
+     "description": "Bandwidth (upload)",
+     "amount": 0.0
+    }
+   ]
+  }
+ ],
+ "contracts": [
+  {
+   "id": 66434015,
+   "created_at": 1796389627.1296039,
+   "start_date": 1797518363.8318195,
+   "deleted_at": 1797518476.7380178,
+   "end_date": 1798636014.0,
+   "client_run_time": 1.1,
+   "host_run_time": 2592000.0,
+   "last_billup": null,
+   "duration": null,
+   "type": "contract",
+   "compute_type": "container"
+  },
+  {
+   "id": 66434507,
+   "created_at": 1796389627.2232177,
+   "start_date": 1797518554.461632,
+   "deleted_at": 1797518972.6107264,
+   "end_date": 1798636014.0,
+   "client_run_time": 1.1,
+   "host_run_time": 2592000.0,
+   "last_billup": null,
+   "duration": null,
+   "type": "contract",
+   "compute_type": "container"
+  },
+  {
+   "id": 66435758,
+   "created_at": 1796556895.5276122,
+   "start_date": 1797519075.992235,
+   "deleted_at": 1797519454.2821999,
+   "end_date": 1801395220.0,
+   "client_run_time": 1.1,
+   "host_run_time": 2592000.0,
+   "last_billup": null,
+   "duration": null,
+   "type": "contract",
+   "compute_type": "container"
+  }
+ ]
+}

@@ -1,0 +1,14 @@
+..........s...........................s............................      [100%]
+============================= slowest 8 durations ==============================
+5.33s call     tests/test_gpu_cgbn.py::test_entrypoint_gpu_cgbn
+3.71s call     tests/test_gpu_cgbn.py::test_cgbn_compiles_without_spills_for[75]
+3.61s call     tests/test_gpu_cgbn.py::test_cgbn_compiles_without_spills_for[86]
+3.58s call     tests/test_gpu_cgbn.py::test_cgbn_compiles_without_spills_for[89]
+3.05s call     tests/test_gpu_cgbn.py::test_cgbn_compiles_without_spills_for[120]
+2.73s call     tests/test_modmult.py::test_task_determined_by_seed
+2.38s call     tests/test_gpu_own.py::test_entrypoint_gpu_own_and_auto
+1.61s call     tests/test_modmult.py::test_verification_json_written
+=========================== short test summary info ============================
+SKIPPED [1] tests/test_gpu_cgbn.py:129: checks the no-GPU path
+SKIPPED [1] tests/test_gpu_own.py:86: checks the no-GPU path
+65 passed, 2 skipped in 46.13s

@@ -836,6 +836,67 @@ MCP: `workload_create`, `_append`, `_status`, `_items`, `_manifest`, `_results`,
 - Commands that change a workload refuse a controller older than this lab (or of another major
   version): re-run `lab openshift setup`. Reads never check.
 
+## 7c. Fleets: Vast, RunPod, SaladCloud (`lab sweep --embarrassingly-parallel`)
+
+For many independent tasks (grid x seeds, hundreds to thousands) on a few rented GPUs, under one
+hard budget. The whole sweep is **one run id**. A detached loop on this machine rents Vast boxes
+directly, hands each box one task at a time through R2, checks every result and destroys
+everything at the end. Needs the `fleet` extra, a key per provider used and R2:
+`uv run lab doctor --cloud fleet` (add `--providers vast,runpod,salad` for the others).
+Full guide:
+[Fleets](https://github.com/spicysauce1955-stack/laboratory/blob/main/docs/guides/fleet.md).
+
+```bash
+uv run lab sweep -c "python experiments/capacity.py" --grid alpha=0.5,1.0 --seeds 0-199 \
+  --embarrassingly-parallel --accelerators RTX4090 --machines 4 --budget 12 --timeout 30m \
+  --verifier checks/capacity.py:check --yes
+uv run lab wait <run_id>            # then: lab fetch <run_id>  -> runs/<run_id>/tasks/<task_id>/
+```
+
+- **`--budget` is required and hard.** At the cap every machine is destroyed and the run ends
+  `failed` / `budget exhausted: k/n tasks verified (…)`. `succeeded` means **every** task verified.
+  Without a terminal, `--yes` (MCP: `yes=True`) is required, or it exits 4 and rents nothing.
+- **Bandwidth is not in `spent_usd`** (nor in the budget): Vast bills it per GB, and the lab only
+  rents offers at ≤ $0.02/GB up and down. Keep bundles and task outputs small.
+- Fixed mode: `--accelerators <one model>` + `--machines N`. `--optimize --max-machines N` lets
+  the loop rent and release live. `--timeout` is **per task**, `--disk-size` **per machine**.
+  `RTX4090`/`RTX_4090` reach Vast as `RTX 4090`; other models need Vast's own spelling. A name
+  Vast doesn't know matches no offer: the run rents nothing ($0) and, after 30 min with no
+  machine, ends `failed` / `no matching offers for 30m (…)`.
+- A task runs as `uv run --frozen --no-default-groups --project <--uv-project> <command>
+  <key=value…>` with the seed in `LAB_SEED`. **Don't prefix the command with `uv run`**,
+  `uv.lock` must be current, and dependency groups are not installed.
+- Every result is checked by sha256 and, with `--verifier file.py:func` (stdlib-only,
+  `func(result_dir) -> bool`, runs **here**), by your check. A wrong result destroys and strikes
+  the box, and the task is retried elsewhere (≤ 3 attempts). The verifier must return an actual
+  `True`/`False` (`False` for output it can't parse). One that **raises or returns anything
+  else** (`None` from a missing `return`) strikes nothing: the run ends `failed`, so test the
+  verifier first. A run whose
+  loop refuses to start ends `fleet loop never started: …` with nothing rented.
+- Watch: `lab status`/`lab wait` (teardown exit codes as usual: 3 failed, 6 unknown; `lab status`
+  has a `fleet` block with tasks verified and `spent_usd`), `lab list`
+  (spend = `manifest.fleet.spent_usd`), and `lab logs <run_id>` (the decision log: every rent,
+  assign, extend, release and destroy with its reason). `lab cancel` stops it at the next tick
+  (≤ 30 s) and ends it `cancelled`.
+- **Keep this machine awake.** The loop lives here. If it stops heartbeating (sleep, lost network,
+  crash), Vast and RunPod boxes end themselves within ~10 min (dead-man; RunPod also by its
+  lease); Salad boxes cannot -- only the fleet watcher ends them (after 15 min of silence). The
+  work stops either way.
+  A loop that died ends `failed` / `fleet loop died` at the next `lab status`/`lab wait`.
+
+- **Providers:** `--providers vast,runpod,salad` (comma list, default `vast`; only with
+  `--embarrassingly-parallel`) spreads the run over several clouds; `--salad-priority
+  batch|low|medium|high` (default `batch`) applies only with salad. Submit refuses a provider
+  whose key is missing, an empty/missing `*_API_KEY_FILE`, or salad without `SALAD_ORG` /
+  `SALAD_PROJECT` (`RUNPOD_API_KEY[_FILE]`, `SALAD_API_KEY[_FILE]`).
+  **Salad is not live-verified yet** (restart policy and billing tail are provisional) and is
+  used only while the **fleet watcher** (`deploy/fleet-watcher/deploy.sh`, always-on DO droplet)
+  has a fresh heartbeat covering this bucket. With no covering watcher at submit, a run naming
+  salad is refused whole (the `fleet_watcher` preflight check fails); if the watcher goes stale
+  mid-run, only Salad's offers are left out until it is back. The watcher ends the machines of a run whose loop
+  has been silent >15 min, so a sleeping laptop no longer strands them. A small prepaid
+  Salad balance is a hint, not a proven hard cap (Salad's $0 stop is unverified). Upgrade the laptop and the watcher together.
+
 ## 8. Reproducibility & manifests
 
 Every job writes `runs/<job_id>/manifest.json` (schema: `lab.models.JobManifest`)
@@ -933,7 +994,9 @@ past its cause costs real time. Each row below is a rule that was once right.
 | "`--timeout` only takes one unit, and `--since` only takes a duration — write `210m` and `2d`." | `3h30m` and `1d2h` parse (largest unit first, each at most once; bare `3h30` is still refused as ambiguous), and `--since` also takes an absolute **UTC** date or ISO datetime, e.g. `--since 2026-09-06`. | v0.12.0 |
 | "SkyPilot re-draws dead Vast hosts because it picks from a stale catalog, so rotate accelerator pools by hand during a dead-host storm." | It does **not**: Vast host selection is a *live* `search_offers` at launch, and the catalog only fixes instance type and region. The lab now remembers a Vast `machine_id` that failed to come up and spends one attempt rather than a whole provisioning budget re-drawing it. Measured on the campaign that prompted the folklore: region-level blacklisting is nearly signal-free (48% vs a 42% base) and the placement with the *most* failures was the healthiest supply, so hand-rotation could steer you into a worse pool. `--accelerator-pool` exists as an operator lever, off by default. | v0.12.0 |
 | "If a deferred job misbehaves in a way the flags should have prevented, the flag must not exist on `lab register`." | Check for **version skew first**: `lab queue list` reports `scheduler_skew` and warns when the always-on host runs an older lab, which deserialises registrations with *its* models and silently drops fields it does not know. That — not a missing flag — is what once lost `--price-cap` on the deferred path. | v0.12.0 |
-| "The wall-clock cap is unreliable — wrap the command in your own timer, or run an external instance-killer." | `--timeout` is enforced **on the instance** by GNU `timeout`, plus a `poweroff` backstop at wall+margin. It does **not** depend on the local supervisor surviving, so a dead supervisor or a killed watcher does not extend the cap. | v0.1.0 |
+| "The wall-clock cap is unreliable — wrap the command in your own timer, or run an external instance-killer." | `--timeout` is enforced **on the instance** by GNU `timeout`, plus a backstop at wall+margin. It does **not** depend on the local supervisor surviving, so a dead supervisor or a killed watcher does not extend the cap. | v0.1.0 |
+| "The on-box backstop at wall+margin is a `poweroff`, so on Vast it ends the rental." | On **Vast** it is a `DELETE` of the instance through Vast's per-instance API, with the key Vast gives the box itself: `poweroff` was measured to do nothing on a Vast box (no systemd, no `CAP_SYS_BOOT`; the rental kept billing). So it now really ends the rental — and with it the disk: a Vast job that reaches its cap has **600 s after the cap** for the lab to collect its outputs before the box deletes itself. GCP still powers off (a compute leak becomes a disk leak); DO gains nothing from any on-box backstop. | Unreleased |
+| "Edits made after `lab submit` still reach a SkyPilot job that is still provisioning, so keep the tree still until it is up." | **No:** the code is frozen at submit. The lab copies what SkyPilot would upload into `~/.lab/workdirs/…/<job_id>/` before anything is launched, and every launch attempt uploads that copy; edit freely once `lab submit` returns. A tree that changes *during* the submit is refused (job `failed`, nothing rented), with one of two messages: `the tree changed while the job was being submitted … (changed)` (resubmit), or `not an edit during submit: this tree cannot be rebuilt from its own git record` (sparse checkout, skip-worktree, LFS pointers, line-ending filters: fix the tree first). | Unreleased |
 | "Killing a backgrounded `lab wait` orphans the job and unsets its cap." | `lab wait` is a *poller*; the supervisor is detached (`start_new_session`) and the cap lives on the box. Killing a wait loses your notification, not your cost bound. A stale `running` manifest afterwards is a *reporting* gap — `lab status <job>` re-checks liveness and finalizes. | v0.1.0 |
 | "`sweep-aggregate` cannot handle a grid with more than one row per seed (e.g. per-α rows)." | Declare the row identity: `--row-key seed,alpha`. Composite keys are supported, and `--row-key` also retrofits a plan made before the flag existed. | v0.2.1 |
 | "`reconcile --apply` may destroy another project's machines, so run it only when nothing else is live." | Ownership must be **proved** before anything is destroyed; resources belonging to another project land in `other_projects` and unprovable ones in `unattributed`, and neither is ever destroyed. Its own `instances_total` counts *all* rentals on the account, so a non-zero value with empty orphan lists is normal when a sibling job is live. | v0.7.0 |

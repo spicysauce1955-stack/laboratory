@@ -25,7 +25,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NoReturn
 
 from lab import events
 from lab._util import (
@@ -35,6 +35,7 @@ from lab._util import (
     pid_alive,
     process_start_time,
 )
+from lab.backends.sky_workdir import discard_snapshot, freeze_workdir
 from lab.manifest import repo_root, sha256_file
 from lab.metrics import METRICS_FILE, read_points
 from lab.models import ArtifactRecord, JobManifest, JobState, ResourceRequest
@@ -48,7 +49,7 @@ REMOTE_RUN_DIR = "/tmp/lab_run"
 TIMEOUT_SENTINEL = ".lab_timed_out"  # written by the run script when `timeout` kills the job
 SUCCESS_SENTINEL = ".lab_success"  # written only on a clean exit-0; gates the `succeeded` label
 TIMEOUT_KILL_GRACE_S = 30  # SIGTERM -> wait -> SIGKILL grace for a process that ignores TERM
-SELF_DESTRUCT_MARGIN_S = 600  # instance self-poweroff backstop fires at wall + this (§6)
+SELF_DESTRUCT_MARGIN_S = 600  # instance self-destruct backstop fires at wall + this (§6)
 DEFAULT_AUTOSTOP_MIN = 5  # safety-net teardown if the supervisor process dies
 # Provisioning watchdog: a healthy Vast host reaches UP in ~2-4 min, so 8 min clears
 # slow-but-alive hosts while catching ones stuck in "loading" forever (a dead offer).
@@ -311,7 +312,7 @@ def _safe_segment(value: str) -> str:
 # ---------------------------------------------------------------------------
 #
 # Every wall-clock guarantee the lab makes is anchored to the moment the *entrypoint* starts:
-# GNU `timeout` wraps the entrypoint, and the `poweroff` backstop in `build_run_script` is armed
+# GNU `timeout` wraps the entrypoint, and the self-destruct backstop in `build_run_script` is armed
 # by the run script. Provisioning, workdir sync and `uv sync` all happen in front of that, and a
 # box that hangs there is bounded by nothing that runs on it.
 #
@@ -369,10 +370,58 @@ better-informed one: it can cancel the request, rotate accelerators and record a
 box-side backstop must never fire *first* and pre-empt it, so it starts from that number and
 doubles it."""
 
-SELF_DESTRUCT_CMD = "sudo poweroff -f || poweroff -f || sudo shutdown -h now || shutdown -h now"
-"""What "stop billing" means from inside the box. See :func:`build_run_script` for the per-cloud
-table of what this actually releases — it is defence in depth behind teardown, not a substitute
-for it. Named so tests can exercise the watchdog without a privileged call."""
+VAST_INSTANCES_URL = "https://console.vast.ai/api/v0/instances"
+"""Vast's per-instance endpoint. ``DELETE <url>/<id>/`` with the instance's own key ends the
+rental: 200 ``success: true``, or 404 ``no_such_instance`` when it is already gone (the body is
+checked, not just the status)."""
+
+PID1_ENVIRON_VAR = "LAB_PID1_ENVIRON"
+"""Overrides where :data:`SELF_DESTRUCT_CMD` reads PID 1's environment (default
+``/proc/1/environ``). Exists for tests, which run the real command against a fake file."""
+
+POWEROFF_CMD = "sudo poweroff -f || poweroff -f || sudo shutdown -h now || shutdown -h now"
+"""The OS-level half of :data:`SELF_DESTRUCT_CMD`: what ends the machine where powering it off
+ends anything (GCP). Not relied on for Vast: it failed in the one Vast configuration measured (no
+systemd, no ``CAP_SYS_BOOT``) — see :func:`build_run_script`."""
+
+_SELF_DESTRUCT_RETRY_GAP_S = 10  # between the (three) DELETE tries; only on a 5xx / no answer
+
+# Vast first, then the OS. Vast hands its instance `CONTAINER_ID` and `CONTAINER_API_KEY` (a key
+# scoped to that one instance) in the environment of the onstart and of PID 1 only; SkyPilot runs
+# setup over ssh and the run script under a Ray worker, which need not inherit them, so they are
+# read from PID 1's environ when this process lacks them. Both must be present, so a GCP or DO box
+# (neither variable) goes straight to the poweroff chain exactly as before. Constraints, all
+# load-bearing: one line with no single quote (both callers wrap it in `bash -c '...'`); quiet
+# (no `set -x`, curl silent, output discarded); the key never on a command line — `echo` is a
+# bash builtin and curl reads the header as config on stdin (`-K -`), so neither `ps` nor
+# `/proc/<pid>/cmdline` ever shows it. A status alone is not an answer (final review, as the fleet
+# worker reads it): 200 is done only with `"success": true` in the body and 404 only with
+# `no_such_instance`; anything else -- a proxy's 200, a refusal, a 404 from the wrong path -- is
+# retried like a 5xx. The body stays in a shell variable and is never printed.
+SELF_DESTRUCT_CMD = (
+    f"lab_pe=${{{PID1_ENVIRON_VAR}:-/proc/1/environ}}; "
+    'lab_cid=$CONTAINER_ID; lab_key=$CONTAINER_API_KEY; '
+    '[ -n "$lab_cid" ] || lab_cid=$(tr "\\000" "\\n" 2>/dev/null < "$lab_pe" '
+    '| sed -n "s/^CONTAINER_ID=//p" | head -n 1); '
+    '[ -n "$lab_key" ] || lab_key=$(tr "\\000" "\\n" 2>/dev/null < "$lab_pe" '
+    '| sed -n "s/^CONTAINER_API_KEY=//p" | head -n 1); '
+    'if [ -n "$lab_cid" ] && [ -n "$lab_key" ]; then '
+    "for lab_try in 1 2 3; do "
+    'lab_out=$(echo "header = \\"Authorization: Bearer $lab_key\\"" '
+    '| curl -s -m 30 -w " %{http_code}" -K - -X DELETE '
+    '-H "Content-Type: application/json" -d "{}" '
+    f'"{VAST_INSTANCES_URL}/$lab_cid/" 2>/dev/null); '
+    'case "${lab_out##* }" in '
+    '200) case "$lab_out" in *\\"success\\":true*|*\\"success\\":\\ true*) break;; esac;; '
+    '404) case "$lab_out" in *\\"no_such_instance\\"*) break;; esac;; '
+    "esac; "
+    f'[ "$lab_try" -lt 3 ] && sleep {_SELF_DESTRUCT_RETRY_GAP_S}; '
+    "done; fi; " + POWEROFF_CMD
+)
+"""What "stop billing" means from inside the box: the Vast per-instance ``DELETE`` when the box is
+a Vast instance, then :data:`POWEROFF_CMD` regardless. See :func:`build_run_script` for the
+per-cloud table of what this actually releases — it is defence in depth behind teardown, not a
+substitute for it. Named so tests can exercise the watchdog without a privileged call."""
 
 
 def boot_allowance_s(manifest: JobManifest) -> int:
@@ -411,10 +460,11 @@ def build_boot_watchdog(manifest: JobManifest) -> list[str]:
     Survives everything it is meant to survive. ``nohup setsid`` puts it in its own session, so
     neither the ssh session that ran setup, nor SkyPilot's own process group, nor ``timeout``'s
     group-kill of the entrypoint tree, nor the death of the local supervisor can take it with
-    them. It needs no network, no credentials and no lab code on the box: it is ``bash``,
-    ``date`` and ``sleep``.
+    them. It needs no lab code on the box: it is ``bash``, ``date`` and ``sleep`` until a deadline
+    passes, and then :data:`SELF_DESTRUCT_CMD` — whose Vast half needs the network and the
+    instance's own key, both of which the box already has.
 
-    It also retires itself rather than powering off a machine that is no longer its own. Two
+    It also retires itself rather than destroying a machine that is no longer its own. Two
     markers, both checked before either deadline:
 
     * ``owner`` holds a token minted at arming. A relaunch onto the same cluster name (the
@@ -423,7 +473,7 @@ def build_boot_watchdog(manifest: JobManifest) -> list[str]:
       is now using.
     * ``disarm`` is the operator's (and an adopting supervisor's) explicit escape hatch.
 
-    It does not fight teardown. The run script's existing ``poweroff`` sits at
+    It does not fight teardown. The run script's existing backstop sits at
     ``run_start + wall + margin``, which is always at or before the total deadline here — the
     boot phase is the entire difference — so a clean teardown races nothing that it did not
     already race before this existed.
@@ -523,25 +573,30 @@ def build_run_script(manifest: JobManifest) -> str:
     * **Primary:** the entrypoint runs under GNU ``timeout`` — see :func:`_wall_clock_wrap` for the
       group-kill/sentinel mechanics. When it fires the host goes idle and SkyPilot's autostop /
       ``down=True`` tears it down with no supervisor involved.
-    * **Backstop:** a detached ``poweroff`` watchdog at ``wall + SELF_DESTRUCT_MARGIN_S``. This is
-      best-effort only — it is a no-op inside an unprivileged container — so it is defence in depth
-      behind ``timeout``, not the mechanism we rely on.
+    * **Backstop:** a detached :data:`SELF_DESTRUCT_CMD` at ``wall + SELF_DESTRUCT_MARGIN_S`` —
+      defence in depth behind ``timeout``, not the mechanism we rely on.
 
-    **What ``poweroff`` actually stops is per-cloud** (GCP-LEAK-9) — it is not the hard backstop
-    the word suggests:
+    **What the backstop actually stops is per-cloud** (GCP-LEAK-9; the Vast DELETE live-verified
+    2026-12-17, ``research/18-vast-fleet/``) — it is not the hard backstop the word suggests:
 
-    ===== ================================= ==========================================
-    Cloud ``poweroff`` does                 Still billing afterwards
-    ===== ================================= ==========================================
-    Vast  ends the rental                   nothing
-    GCP   TERMINATEs the VM; compute stops  **the persistent disk, indefinitely**
-    DO    powers the droplet off            **the whole droplet, at full price**
-    ===== ================================= ==========================================
+    ===== ========================================== ==========================================
+    Cloud The backstop does                          Still billing afterwards
+    ===== ========================================== ==========================================
+    Vast  DELETEs its own instance (per-instance     nothing — after Vast's own 1.1-4.3 min
+          key); ``poweroff`` is not relied on        billing tail past deletion
+    GCP   ``poweroff`` TERMINATEs the VM             **the persistent disk, indefinitely**
+    DO    nothing (``poweroff`` powers it off)       **the whole droplet, at full price**
+    ===== ========================================== ==========================================
 
-    So on GCP this converts a compute leak into a storage leak — a real improvement, but not a
-    release of resources. The actual teardown path is ``down=True`` + autostop, with
-    ``lab reconcile``'s unattached-disk pass as the net behind it; on DO the backstop stops
-    nothing at all and teardown is the only mechanism.
+    On Vast ``poweroff`` was measured to fail in one configuration — a direct rental (runtype
+    ssh, the nvidia/cuda devel image, one host) with no systemd and no ``CAP_SYS_BOOT``, where
+    every link exited 1 and the container kept running and billing — and it has not been
+    observed on a SkyPilot-launched box. So the command no longer relies on it there and asks
+    Vast's API first; the DELETE is what was live-verified on a SkyPilot box. On GCP
+    this converts a compute leak into a storage leak — a real improvement, but not a release of
+    resources. The actual teardown path is ``down=True`` + autostop, with ``lab reconcile``'s
+    unattached-disk pass as the net behind it; on DO the backstop stops nothing at all and
+    teardown is the only mechanism.
     """
     timeout = parse_duration(manifest.resources.timeout)
     lines = [
@@ -567,9 +622,9 @@ def build_run_script(manifest: JobManifest) -> str:
         # a boot-phase hang. `mkdir -p` because a job submitted without a cap arms no watchdog
         # and this must still not be able to fail the run.
         f'mkdir -p "{BOOT_WATCHDOG_DIR}" 2>/dev/null; touch "{BOOT_WATCHDOG_DIR}/started"',
-        # Best-effort backstop (a no-op in unprivileged containers): power the box off at
-        # wall+margin so billing can't run far past the cap if teardown is wedged. Detached in its
-        # own session so `timeout`'s group-kill above never touches it (§6 cost cap).
+        # Best-effort backstop: end the rental (Vast) or power the box off (GCP) at wall+margin
+        # so billing can't run far past the cap if teardown is wedged. Detached in its own
+        # session so `timeout`'s group-kill above never touches it (§6 cost cap).
         f"nohup setsid bash -c 'sleep {wall + SELF_DESTRUCT_MARGIN_S}; "
         f"{SELF_DESTRUCT_CMD}' >/dev/null 2>&1 </dev/null &",
         *_wall_clock_wrap(manifest.run.entrypoint_command, wall),
@@ -1916,7 +1971,7 @@ def robust_teardown(
                 "error": f"sky.down: {last_err}; do-direct: {type(e).__name__}: {e}",
             }
     if cloud != "vast":
-        # No provider-direct fallback for this cloud; sky.down + autostop + the poweroff
+        # No provider-direct fallback for this cloud; sky.down + autostop + the on-box
         # backstop + `lab reconcile` (sky.status pass) are the safety net. Nothing here can
         # settle an unreadable reply, so say "unknown" rather than raising a leak alarm we
         # cannot stand behind — a `failed` that is usually wrong teaches operators to ignore
@@ -2572,21 +2627,31 @@ class SkyPilotBackend:
         reap_supervisors()
         job_dir = self.store.job_dir(manifest.job_id)
         job_dir.mkdir(parents=True, exist_ok=True)
-        # Supervisor's stdout/stderr (incl. sky.launch streamed logs) -> the job log file (FR-D1).
-        logf = self.store.logs_path(manifest.job_id).open("w")
+        # Freeze the code now: SkyPilot uploads the workdir only after provisioning, and the live
+        # tree by then is not what the manifest records (FR-B1, see `lab.backends.sky_workdir`).
+        # Recorded before the supervisor exists, so it can never read a runtime file without it.
+        try:
+            freeze_workdir(self.store, manifest, self.repo)
+        except BaseException as e:  # noqa: BLE001 — a Ctrl-C mid-copy must not strand the job
+            self._fail_before_launch(manifest.job_id, "workdir snapshot failed", e)
         # Group the supervisor's own ledger call into this submit's session, even when
         # LAB_SESSION_ID was never a real env var (the common case: this process generated one
         # in memory) — plain env inheritance would miss that. job_id stays the join key either
         # way (see run_job's events.begin call).
         child_env = {**os.environ, "LAB_SESSION_ID": events.session_id()}
-        proc = subprocess.Popen(
-            [sys.executable, "-m", "lab.sky_runner", str(job_dir)],
-            stdout=logf,
-            stderr=subprocess.STDOUT,
-            cwd=str(self.repo),
-            start_new_session=True,
-            env=child_env,
-        )
+        try:
+            # Supervisor's stdout/stderr (incl. sky.launch streamed logs) -> the job log (FR-D1).
+            logf = self.store.logs_path(manifest.job_id).open("w")
+            proc = subprocess.Popen(
+                [sys.executable, "-m", "lab.sky_runner", str(job_dir)],
+                stdout=logf,
+                stderr=subprocess.STDOUT,
+                cwd=str(self.repo),
+                start_new_session=True,
+                env=child_env,
+            )
+        except BaseException as e:  # noqa: BLE001 — no supervisor: nothing else will end the job
+            self._fail_before_launch(manifest.job_id, "could not start the supervisor", e)
         self.store.write_runtime(
             manifest.job_id,
             runner_pid=proc.pid,
@@ -2599,6 +2664,38 @@ class SkyPilotBackend:
         # and it stays valid for exactly as long as *this* process lives (F5).
         _register_supervisor(manifest.job_id, proc, self.store)
         return manifest.job_id
+
+    def _fail_before_launch(self, job_id: str, what: str, exc: BaseException) -> NoReturn:
+        """End a job that never reached its supervisor, and raise.
+
+        Nothing was launched, and nothing but this call knows it: without a supervisor the job
+        would read ``queued`` forever with its workdir snapshot on disk. So delete the copy, end
+        the job ``failed`` with the reason, and raise — a failure as :class:`LabError` (a
+        handled refusal, not a crash), an interrupt unchanged.
+
+        Its teardown is settled in the same update: nothing was launched, so nothing can be
+        billing (``succeeded``, ``via`` naming why). Left unset, ``lab wait`` read the job as
+        "teardown not confirmed" and exited 6 — verify on the provider — for a job that never
+        rented anything (final review).
+        """
+        from lab.core import LabError  # lazy: avoid import cycle
+
+        discard_snapshot(self.store, job_id)
+        if isinstance(exc, Exception):
+            reason = f"{what}, nothing launched: {exc}"
+        else:
+            reason = f"{what}: interrupted ({type(exc).__name__}), nothing launched"
+        self.store.update_manifest(
+            job_id, status=JobState.failed, ended_at=now(), end_reason=reason[:300],
+            teardown_status="succeeded",
+            teardown_detail={
+                "at": now().isoformat(), "status": "succeeded",
+                "via": f"none: nothing launched ({what})",
+            },
+        )
+        if isinstance(exc, Exception):
+            raise LabError(reason) from exc
+        raise exc
 
     def status(self, job_id: str) -> JobState:
         m = self.store.read_manifest(job_id)
@@ -2643,7 +2740,7 @@ class SkyPilotBackend:
                 # deliberate act and, worse, make a cancel indistinguishable from the supervisor
                 # failure this branch exists to catch.
                 cancelling = bool(rt.get("cancelling"))
-                return self.store.update_manifest(
+                final = self.store.update_manifest(
                     job_id,
                     only_if_active=True,  # a verdict the supervisor recorded before dying stands
                     status=JobState.cancelled if cancelling else JobState.failed,
@@ -2658,6 +2755,12 @@ class SkyPilotBackend:
                         else dead_supervisor_reason(exit_record)
                     ),
                 ).status
+                discard_snapshot(self.store, job_id)  # its supervisor never got to
+                return final
+        else:
+            # Cheap (one `lexists`), and the net for a supervisor that died after recording its
+            # verdict but before removing its workdir snapshot.
+            discard_snapshot(self.store, job_id)
         return m.status
 
     def tail_logs(
@@ -2725,9 +2828,11 @@ class SkyPilotBackend:
         except Exception:  # noqa: BLE001 - best-effort; teardown below is what matters
             pass
         tear_down_and_record(sky, cluster, self.store, job_id, m.resources.cloud or "vast")
-        return self.store.update_manifest(
+        final = self.store.update_manifest(
             job_id, status=JobState.cancelled, ended_at=now(), end_reason="cancelled by user"
         ).status
+        discard_snapshot(self.store, job_id)
+        return final
 
     def collect_artifacts(self, job_id: str, dest: str) -> list[ArtifactRecord]:
         # The supervisor rsyncs the remote run dir into output/ before teardown; read it locally.
