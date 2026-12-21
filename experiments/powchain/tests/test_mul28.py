@@ -169,9 +169,10 @@ def test_probe_impl_rates_with_fakes(monkeypatch):
     assert not bad["state_ok"] and not bad["rates"]["mul_only"]["state_ok"]
     good["flip"] = False
     assert res["config"]["block"] == 128 and res["config"]["batch"] == 20480
-    assert res["rates"]["full"]["tries_per_s"] == 2.0 and len(res["rates"]["mul_only"]["all"]) == 2
+    assert res["rates"]["full"]["tries_per_s"] == 2.0
+    assert len(res["rates"]["mul_only"]["all"]) == 2
     assert ("full", "r28", 128, 20480) in calls and ("mul_only", "r28", 128, 20480) in calls
-    assert not any(c[0] == "tune" and c[1] != "r28" for c in calls)
+    assert ("tune", "r28") in calls and ("tune", "mont32") in calls  # each impl tunes itself
 
 
 def test_selftest_edge_cases_are_listed():
