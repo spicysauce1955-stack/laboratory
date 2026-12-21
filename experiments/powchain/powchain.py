@@ -10,9 +10,9 @@ by one multiplication (``y <- y * v mod p``). The shared value v comes from ``LA
 higher ``swaps`` every chain restarts from ``pow(v, b, p)`` at its current exponent. Each match is
 appended to ``LAB_LIVE_OUT`` as a ``hit`` line and the scan carries on.
 
-``v_mode=rotate``: v comes from a fixed list v_0..v_(L-1) (``v_count`` = L, default 16; derive.py)
-that every machine steps through on its own clock: the epoch ``e = floor(unix_time / rotate_s)``
-(``rotate_s``, default 30) puts v_(e mod L) in force. The epoch is read where ``LAB_LIVE_IN`` is
+``v_mode=rotate``: every epoch has its own v that never repeats (derive.py: ``v_e`` from a hash
+of the epoch number), and each machine steps through them on its own clock: the epoch
+``e = floor(unix_time / rotate_s)`` (``rotate_s``, default 30) puts v_e in force. The epoch is read where ``LAB_LIVE_IN`` is
 re-read (the CPU path every ``CPU_CHECK_STEPS`` steps, the GPU path once per launch) and a higher
 epoch is a switch exactly as above (switch record ``{"epoch", "v", "first_step", "at"}``, every
 chain restarts from ``pow(v, b, p)``). Hits carry ``epoch`` instead of ``swaps``. ``LAB_LIVE_IN``
@@ -44,7 +44,6 @@ DEFAULTS: dict[str, str] = {
     "work": str(1 << 34), "chains": "4096", "difficulty": "52", "groups": "1024",
     "group_size": "4096", "prime_seed": "0", "key_seed": "0", "backend": "auto", "launch_s": "0.5",
     "v_mode": "chain", "rotate_s": str(derive.DEFAULT_ROTATE_S),
-    "v_count": str(derive.DEFAULT_V_COUNT),
 }
 BACKENDS = ("auto", "cpu", "gpu")
 SAMPLE_K = 64
@@ -104,11 +103,9 @@ def validate(cfg: dict[str, str], seed_raw: str) -> dict[str, Any]:
     v_mode = cfg["v_mode"].strip()
     if v_mode not in derive.V_MODES:
         raise SystemExit(f"v_mode must be one of {derive.V_MODES}, got {cfg['v_mode']!r}")
-    rotate_s, v_count = _as_int("rotate_s", cfg["rotate_s"]), _as_int("v_count", cfg["v_count"])
+    rotate_s = _as_int("rotate_s", cfg["rotate_s"])
     if not 1 <= rotate_s <= derive.MAX_ROTATE_S:
         raise SystemExit(f"rotate_s must be in 1..{derive.MAX_ROTATE_S} seconds, got {rotate_s}")
-    if not 1 <= v_count <= derive.MAX_V_COUNT:
-        raise SystemExit(f"v_count must be in 1..{derive.MAX_V_COUNT}, got {v_count}")
     backend = cfg["backend"]
     if backend not in BACKENDS:
         raise SystemExit(f"backend must be one of {BACKENDS}, got {backend!r}")
@@ -137,7 +134,7 @@ def validate(cfg: dict[str, str], seed_raw: str) -> dict[str, Any]:
     return {"work": work, "chains": chains, "difficulty": diff, "groups": groups,
             "group_size": cfg["group_size"].strip(), "prime_seed": pseed, "key_seed": kseed,
             "seed": seed, "backend": backend, "launch_s": launch_s,
-            "v_mode": v_mode, "rotate_s": rotate_s, "v_count": v_count}
+            "v_mode": v_mode, "rotate_s": rotate_s}
 
 
 def gpu_usable() -> bool:
@@ -221,13 +218,11 @@ def start_state(
 
 def rotate_start(
     c: dict[str, Any], r: derive.Run, clock: Callable[[], float]
-) -> tuple[int, int, list[int], list[dict[str, Any]]]:
-    """(epoch, v, the v list, switch log) at step 0 of a rotate task: v_(e mod L) for the epoch
-    the clock says now."""
-    vs = derive.v_list(c["key_seed"], r.p, c["v_count"])
+) -> tuple[int, int, list[dict[str, Any]]]:
+    """(epoch, v, switch log) at step 0 of a rotate task: v_e for the epoch the clock says now."""
     e = derive.epoch_of(clock(), c["rotate_s"])
-    v = vs[e % len(vs)]
-    return e, v, vs, [switch_record(e, v, 0, "epoch")]
+    v = derive.derive_v(c["key_seed"], e, r.p)
+    return e, v, [switch_record(e, v, 0, "epoch")]
 
 
 class Metrics:
@@ -254,7 +249,7 @@ def scan_cpu(
     solved = 0
     if rotate:
         clock = clock or wall_clock
-        swaps, v, vs, switches = rotate_start(c, r, clock)
+        swaps, v, switches = rotate_start(c, r, clock)
         started_live, solved = False, read_solved(live_in)
     else:
         swaps, v, started_live, switches = start_state(live_in, r)
@@ -275,7 +270,7 @@ def scan_cpu(
                     solved = read_solved(live_in)
                     assert clock is not None
                     e = derive.epoch_of(clock(), c["rotate_s"])
-                    news = (e, vs[e % len(vs)]) if e > swaps else None
+                    news = (e, derive.derive_v(c["key_seed"], e, p)) if e > swaps else None
                 else:
                     news = read_live(live_in, p)
                 if news is not None and news[0] > swaps:
@@ -369,7 +364,7 @@ def write_result(
         "started_live": scan["started_live"], "backend": resolved,
     }
     if field == "epoch":  # chain-mode results carry none of these (byte-identical to before)
-        res.update(v_mode="rotate", rotate_s=c["rotate_s"], v_count=c["v_count"])
+        res.update(v_mode="rotate", rotate_s=c["rotate_s"])
     (run_dir / "result.json").write_text(json.dumps(res))
     return 0
 

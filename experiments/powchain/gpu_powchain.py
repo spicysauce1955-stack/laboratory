@@ -407,9 +407,9 @@ def run_launches(
     fine), resolve each to every (i, j) (a row in no table row is fatal), append to ``out`` and
     clear the counter. ``pc`` is the powchain module (read_live, switch_record, hit_record).
 
-    ``rotate`` = ``{"vs": [...], "rotate_s": int, "clock": () -> unix time}`` is rotate mode:
+    ``rotate`` = ``{"v_of": epoch -> v, "rotate_s": int, "clock": () -> unix time}`` is rotate mode:
     ``swaps`` is then the epoch, the re-read per launch is the epoch from ``clock`` (a higher one
-    is a switch to ``vs[e % len(vs)]``, recorded and restarted exactly as above; ``LAB_LIVE_IN``
+    is a switch to ``v_of(e)``, recorded and restarted exactly as above; ``LAB_LIVE_IN``
     is read only by ``pc.read_solved``), hit lines carry ``epoch`` and a hit on a group the
     referee has solved is not written (it is still counted by the kernel and the XOR)."""
     field = "epoch" if rotate else "swaps"
@@ -423,7 +423,7 @@ def run_launches(
             if rotate:
                 solved = pc.read_solved(live_in)
                 e = derive.epoch_of(rotate["clock"](), rotate["rotate_s"])
-                news = (e, rotate["vs"][e % len(rotate["vs"])]) if e > swaps else None
+                news = (e, rotate["v_of"](e)) if e > swaps else None
             else:
                 news = pc.read_live(live_in, p)
             if news is not None and news[0] > swaps:
@@ -521,9 +521,10 @@ def scan_gpu(
     rotate: dict[str, Any] | None = None
     if c.get("v_mode") == "rotate":  # the epoch, once per launch, from this clock
         clock = clock or powchain.wall_clock
-        swaps, v, vs, switches = powchain.rotate_start(c, r, clock)
+        swaps, v, switches = powchain.rotate_start(c, r, clock)
         started_live = False
-        rotate = {"vs": vs, "rotate_s": c["rotate_s"], "clock": clock}
+        rotate = {"v_of": lambda e: derive.derive_v(c["key_seed"], e, p),
+                  "rotate_s": c["rotate_s"], "clock": clock}
     else:
         swaps, v, started_live, switches = powchain.start_state(live_in, r)
     k.set_multiplier(v, split)

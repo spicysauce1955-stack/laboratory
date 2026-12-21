@@ -66,26 +66,18 @@ def test_run_index_covers_every_key():
 import hashlib  # noqa: E402
 
 
-def test_v_list_is_deterministic_and_starts_at_v0():
+def test_derive_v_is_per_epoch_deterministic_and_never_repeats():
     p = derive.derive_prime(0)
-    vs = derive.v_list(0, p, 16)
-    assert len(vs) == 16 and vs[0] == derive.derive_v0(0, p)
-    assert vs == derive.v_list(0, p, 16) and derive.v_list(0, p, 4) == vs[:4]
-    assert derive.v_list(0, p, 1) == [vs[0]]
-    assert len(set(vs)) == 16 and all(2 <= v <= p - 2 for v in vs)
-    assert vs != derive.v_list(1, p, 16) and vs[1:] != derive.v_list(1, p, 16)[1:]
+    vs = [derive.derive_v(0, e, p) for e in range(300)]
+    assert len(set(vs)) == 300 and all(2 <= v <= p - 2 for v in vs)
+    assert vs == [derive.derive_v(0, e, p) for e in range(300)]
+    assert derive.derive_v(1, 5, p) != vs[5] and derive.derive_v(0, 5, derive.derive_prime(1)) != vs[5]
     raw = hashlib.shake_256(b"powchain-v:0:3").digest(256)  # the spec's formula, written out
-    assert vs[3] == 2 + int.from_bytes(raw) % (p - 3) == derive.derive_v(0, 3, p)
-    assert derive.derive_v(0, 0, p) == derive.derive_v0(0, p)
+    assert vs[3] == 2 + int.from_bytes(raw) % (p - 3)
+    assert derive.derive_v(0, 1766318400 // 30, p) != derive.derive_v(0, 1766318400 // 30 + 1, p)
     assert vs[5] % 10**12 == PIN_V5  # self-pinned regression value
-
-
-def test_v_list_bounds():
-    p = derive.derive_prime(0)
-    for bad in (0, -1, derive.MAX_V_COUNT + 1):
-        with pytest.raises(ValueError):
-            derive.v_list(0, p, bad)
-    assert len(derive.v_list(0, p, derive.MAX_V_COUNT)) == derive.MAX_V_COUNT
+    with pytest.raises(ValueError):
+        derive.derive_v(0, -1, p)
 
 
 def test_epoch_of():

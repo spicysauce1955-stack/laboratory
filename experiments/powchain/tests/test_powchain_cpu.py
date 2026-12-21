@@ -154,7 +154,7 @@ def test_read_live_rejects_degenerate_v(tmp_path):
 # ---- rotate mode -------------------------------------------------------------------------------
 
 ROT = ["work=256", "chains=4", "difficulty=4", "groups=4", "group_size=8", "backend=cpu",
-       "v_mode=rotate", "rotate_s=10", "v_count=4"]
+       "v_mode=rotate", "rotate_s=10"]
 START, TICK, EVERY = 1000.0, 4.0, 8  # fake clock: t0, seconds per call; CPU re-check every 8 steps
 
 
@@ -191,15 +191,18 @@ def run_rotate(tmp_path, monkeypatch, argv=ROT, live_in=None, seed=0):
 def test_rotate_cpu_run_switches_on_the_epoch(tmp_path, monkeypatch):
     res = run_rotate(tmp_path, monkeypatch)
     r = derive.run(0, 0, 4, "8", 4)
-    vs = derive.v_list(0, r.p, 4)
+    def v_of(e):
+        return derive.derive_v(0, e, r.p)
+
     want = rotate_expectation()
     assert len(want) >= 3  # the fake clock crosses several boundaries
     sw = res["switches"]
     assert [(s["epoch"], s["first_step"]) for s in sw] == want
     assert all(set(s) == {"epoch", "v", "first_step", "at"} for s in sw)
-    assert all(int(s["v"], 16) == vs[s["epoch"] % 4] for s in sw)
+    assert all(int(s["v"], 16) == v_of(s["epoch"]) for s in sw)
+    assert len({s["v"] for s in sw}) == len(sw)  # no v repeats
     assert res["started_live"] is False
-    assert (res["v_mode"], res["rotate_s"], res["v_count"]) == ("rotate", 10, 4)
+    assert (res["v_mode"], res["rotate_s"]) == ("rotate", 10) and "v_count" not in res
 
     def in_force(step):
         return [e for e, first in want if first <= step][-1]
@@ -207,20 +210,20 @@ def test_rotate_cpu_run_switches_on_the_epoch(tmp_path, monkeypatch):
     expect = set()
     for b in range(1, 257):
         e = in_force((b - 1) % 64)
-        h = derive.digest(pow(vs[e % 4], b, r.p))
+        h = derive.digest(pow(v_of(e), b, r.p))
         expect |= {(e, b, i, j) for i, j in r.index.get(derive.low(h, 4), [])}
     assert expect and {m["epoch"] for m in res["matches"]} == {e for e, *_ in expect} - {None}
     got = {(m["epoch"], m["b"], m["group"], m["key"]) for m in res["matches"]}
     assert got == expect
     for m in res["matches"]:
         assert set(m) == {"type", "epoch", "b", "group", "key", "digest", "found_at"}
-        assert m["digest"] == f"{derive.digest(pow(vs[m['epoch'] % 4], m['b'], r.p)):040x}"
+        assert m["digest"] == f"{derive.digest(pow(v_of(m['epoch']), m['b'], r.p)):040x}"
     lines = [json.loads(x) for x in (tmp_path / "out.jsonl").read_text().splitlines()]
     assert lines == res["matches"]
     for s in res["samples"]:  # the chains carried on at their own exponents under the new v
         e = in_force(s["index"] % 64)
         assert set(s) == {"index", "b", "epoch", "digest"} and s["epoch"] == e
-        assert s["digest"] == f"{derive.digest(pow(vs[e % 4], s['b'], r.p)):040x}"
+        assert s["digest"] == f"{derive.digest(pow(v_of(e), s['b'], r.p)):040x}"
 
 
 def test_rotate_clock_going_back_never_switches_back(tmp_path, monkeypatch):
@@ -284,7 +287,7 @@ def test_chain_mode_result_is_unchanged_by_the_rotate_option(tmp_path, monkeypat
 
 @pytest.mark.parametrize("bad", [
     ["v_mode=spin"], ["v_mode="], ["v_mode=rotate", "rotate_s=0"], ["v_mode=rotate", "rotate_s=x"],
-    ["rotate_s=-3"], ["v_mode=rotate", "v_count=0"], ["v_count=4097"], ["v_count=1.5"],
+    ["rotate_s=-3"], ["v_count=4"],
     ["rotate_s=2147483649"],
 ])
 def test_bad_rotate_config_exits_1_before_work(tmp_path, bad):

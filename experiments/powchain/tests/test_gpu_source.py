@@ -239,10 +239,12 @@ def test_switch_bookkeeping(monkeypatch):
 # ---- rotate mode: the same loop, the epoch from an injected clock ------------------------------
 
 def drive_rotate(k, cp, buf, r, kt, clock, live_in="x", total_k=10, n_steps=1, split=4,
-                 launch_s=1e9, rotate_s=10, vs=None, out=None):
-    vs = vs or [r.v0, 11111, 22222, 33333]
+                 launch_s=1e9, rotate_s=10, out=None):
+    def v_of(e):
+        return derive.derive_v(0, e, r.p)
+
     e0 = int(clock.peek() // rotate_s)
-    switches = [powchain.switch_record(e0, vs[e0 % 4], 0, "epoch")]
+    switches = [powchain.switch_record(e0, v_of(e0), 0, "epoch")]
     metrics = SimpleNamespace(step=0, log=lambda *a: None)
     pc = SimpleNamespace(read_live=lambda *a: pytest.fail("chain-mode read in rotate mode"),
                          read_solved=powchain.read_solved, switch_record=powchain.switch_record,
@@ -250,10 +252,10 @@ def drive_rotate(k, cp, buf, r, kt, clock, live_in="x", total_k=10, n_steps=1, s
     ran = g.run_launches(
         k=k, cp=cp, pc=pc, tab=None, kt=kt, ys=None, buf=buf, block=64, batch=8, split=split,
         total_k=total_k, base=1, steps_user=total_k * split, difficulty=8, p=r.p,
-        n_steps=n_steps, launch_s=launch_s, live_in=live_in, swaps=e0, v=vs[e0 % 4],
+        n_steps=n_steps, launch_s=launch_s, live_in=live_in, swaps=e0, v=v_of(e0),
         switches=switches, out=out, metrics=metrics,
-        rotate={"vs": vs, "rotate_s": rotate_s, "clock": clock})
-    return ran, switches, vs
+        rotate={"v_of": v_of, "rotate_s": rotate_s, "clock": clock})
+    return ran, switches, v_of
 
 
 class StepClock:
@@ -278,15 +280,15 @@ def test_rotate_switches_per_launch_on_the_epoch(monkeypatch):
     n_owners = len(kt.resolve(h))
     clock = StepClock(1000.0, 10.0)  # epoch 100 at the start, +1 at every launch's re-read
     k = FakeKernels([[(0, 0, h)]] * 3)
-    ran, sw, vs = drive_rotate(k, cp, buf, r, kt, clock)
+    ran, sw, v_of = drive_rotate(k, cp, buf, r, kt, clock)
     launches = [c for c in k.calls if c[0] == "launch"]
     assert launches == [("launch", 0, 1), ("launch", 1, 4), ("launch", 5, 5)]  # as chain mode
     assert [(s["epoch"], s["first_step"]) for s in sw] == [(100, 0), (101, 4), (102, 20)]
     assert all(set(s) == {"epoch", "v", "first_step", "at"} for s in sw)
-    assert [int(s["v"], 16) for s in sw] == [vs[0], vs[1], vs[2]]
+    assert [int(s["v"], 16) for s in sw] == [v_of(100), v_of(101), v_of(102)]
     assert [c for c in k.calls if c[0] == "pow"] == [
         ("pow", 8, 1, 40, 4, 1), ("pow", 8, 1, 40, 4, 5)]  # restart at k0 = done, per switch
-    assert ("mult", vs[1], 4) in k.calls and ("mult", vs[2], 4) in k.calls
+    assert ("mult", v_of(101), 4) in k.calls and ("mult", v_of(102), 4) in k.calls
     assert [m["epoch"] for m in ran["matches"]] == (
         [100] * n_owners + [101] * n_owners + [102] * n_owners)
     assert all("swaps" not in m and m["type"] == "hit" for m in ran["matches"])
