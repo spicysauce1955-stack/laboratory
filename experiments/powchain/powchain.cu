@@ -46,6 +46,10 @@ __device__ __forceinline__ u32 mad_lo_cc(u32 a, u32 b, u32 c) {
   u32 r; asm volatile("mad.lo.cc.u32 %0, %1, %2, %3;" : "=r"(r) : "r"(a), "r"(b), "r"(c));
   return r;
 }
+__device__ __forceinline__ u32 mad_hi_cc(u32 a, u32 b, u32 c) {
+  u32 r; asm volatile("mad.hi.cc.u32 %0, %1, %2, %3;" : "=r"(r) : "r"(a), "r"(b), "r"(c));
+  return r;
+}
 __device__ __forceinline__ u32 madc_lo_cc(u32 a, u32 b, u32 c) {
   u32 r; asm volatile("madc.lo.cc.u32 %0, %1, %2, %3;" : "=r"(r) : "r"(a), "r"(b), "r"(c));
   return r;
@@ -369,6 +373,158 @@ __device__ __forceinline__ void pc_mont_eo(u32 (&x)[NLIMBS], const Y& yf) {
 }
 #endif  // PC_MUL_EO
 
+#ifdef PC_MUL_SHOUP
+// ---- fixed-multiplier (Shoup) product (mul_impl=shoup) ----------------------------------------
+// Within an epoch the multiplier w (< p) is fixed, so w' = floor(w*R/p) (R = 2^2048) is computed
+// once on the host. Then for any x < R:
+//     q^ = floor(x*w'/R)   is q or q-1, q = floor(x*w/p)        (x*w'/R > x*w/p - x/R > x*w/p - 1)
+//     r  = x*w - q^*p      is in [0, 2p)
+// and r is the answer after at most one subtraction of p. Only the HIGH half of x*w' is needed and
+// only approximately: this kernel adds the products x_j*w'_i of column i+j >= 63 (and only the
+// high word of those at column 62); what is dropped is below 126 * 2^(32*63), so q~ (the 64 words
+// from column 64 up) is q^ or q^-1 and r < 3p. r is then (x*w - q~*p) mod 2^2080, i.e. the LOW 65
+// words of two triangular products, with no carry to propagate at the top. That is about 6,300
+// wide multiply-adds against the 8,192 of the Montgomery product, with no pc_reduce. q~ = q^ - 1
+// happens when the 32-bit word at column 63 of the approximation is within 126 of 2^32 (about once
+// in 2^25 products): a warp-wide vote runs a second conditional subtraction only then.
+// The pow kernel keeps the Montgomery (eo) product: its multiplier changes every step.
+// Every row is fully unrolled (the triangle's shape is compile-time), two carry chains per row, one
+// per parity of the limb index, as in the eo kernel; accumulators sit at fixed columns.
+__constant__ u32 c_ws[NLIMBS];      // w
+__constant__ u32 c_wq[NLIMBS];      // floor(w*R/p)
+__constant__ u32 c_np[NLIMBS + 1];  // 2^2080 - p (65 words): x*w + q*np = x*w - q*p mod 2^2080
+
+// The accumulators are two lanes by the parity of a product's low column: lane 0 holds the pairs
+// (even, odd), lane 1 the pairs (odd, even), so every wide multiply-add of every row lands on the
+// same register pairs and nothing is ever realigned (the sum of the two lanes is the real
+// accumulator). pc_lw<LANE>(L0, L1, LB, col) is the lane's word at ``col`` (lane 1's index is
+// col - 1); LANE is a template argument so that the choice is not a run-time select of two arrays.
+template <int LANE, int LB, int N>
+__device__ __forceinline__ u32& pc_lw(u32 (&L0)[N], u32 (&L1)[N], const int col) {
+  if constexpr (LANE) return L1[col - 1 - LB]; else return L0[col - LB];
+}
+
+// One row of the high product, lane LANE: the products x_j * yi with (i + j) & 1 == LANE.
+template <int LANE>
+__device__ __forceinline__ void pc_high_row(
+    u32 (&L0)[NLIMBS + 4], u32 (&L1)[NLIMBS + 4], const u32 (&x)[NLIMBS], const u32 yi, const int i) {
+  constexpr int LB = 62;
+  const int jh = 62 - i;  // only the high word of this product is kept (column 63)
+  const int e = (LANE ^ i) & 1;  // parity of j
+  int j0 = (jh > 0) ? jh : 0;
+  if ((j0 & 1) != e) ++j0;
+  const int jl = e ? NLIMBS - 1 : NLIMBS - 2;
+#pragma unroll
+  for (int j = j0; j <= jl; j += 2) {
+    if (j == j0 && j == jh) {
+      pc_lw<LANE, LB>(L0, L1, i + j + 1) =
+          mad_hi_cc(x[j], yi, pc_lw<LANE, LB>(L0, L1, i + j + 1));
+    } else {
+      pc_lw<LANE, LB>(L0, L1, i + j) = (j == j0)
+          ? mad_lo_cc(x[j], yi, pc_lw<LANE, LB>(L0, L1, i + j))
+          : madc_lo_cc(x[j], yi, pc_lw<LANE, LB>(L0, L1, i + j));
+      pc_lw<LANE, LB>(L0, L1, i + j + 1) =
+          madc_hi_cc(x[j], yi, pc_lw<LANE, LB>(L0, L1, i + j + 1));
+    }
+  }
+  // the chain's carry goes to the next column of the same lane (only small carries live there)
+  pc_lw<LANE, LB>(L0, L1, i + jl + 2) = addc(pc_lw<LANE, LB>(L0, L1, i + jl + 2), 0u);
+}
+
+// q[0..63] = words 64..127 of the truncated x * w' (see above); returns the word at column 63.
+__device__ __forceinline__ u32 pc_high_q(const u32 (&x)[NLIMBS], u32 (&q)[NLIMBS]) {
+  constexpr int LB = 62;
+  u32 L0[NLIMBS + 4], L1[NLIMBS + 4];  // columns 62 .. 129
+#pragma unroll
+  for (int k = 0; k < NLIMBS + 4; ++k) { L0[k] = 0; L1[k] = 0; }
+#pragma unroll
+  for (int i = 0; i < NLIMBS; ++i) {
+    const u32 yi = c_wq[i];
+    pc_high_row<0>(L0, L1, x, yi, i);
+    pc_high_row<1>(L0, L1, x, yi, i);
+  }
+  const u32 col63 = add_cc(pc_lw<0, LB>(L0, L1, 63), pc_lw<1, LB>(L0, L1, 63));
+#pragma unroll
+  for (int c = 64; c < 128; ++c)
+    q[c - 64] = addc_cc(pc_lw<0, LB>(L0, L1, c), pc_lw<1, LB>(L0, L1, c));
+  return col63;
+}
+
+// One row of the low product, lane LANE, source a (x or q) times yi.
+template <int LANE>
+__device__ __forceinline__ void pc_low_row(
+    u32 (&E)[NLIMBS + 1], u32 (&O)[NLIMBS + 1], const u32 (&a)[NLIMBS], const u32 yi, const int i) {
+  const int tj = NLIMBS - 1 - i;  // the last j with i + j <= 63
+  const int j0 = (LANE ^ i) & 1;
+  const int jl = LANE ? tj : tj - 1;
+#pragma unroll
+  for (int j = j0; j <= jl; j += 2) {
+    pc_lw<LANE, 0>(E, O, i + j) = (j == j0) ? mad_lo_cc(a[j], yi, pc_lw<LANE, 0>(E, O, i + j))
+                                            : madc_lo_cc(a[j], yi, pc_lw<LANE, 0>(E, O, i + j));
+    pc_lw<LANE, 0>(E, O, i + j + 1) = madc_hi_cc(a[j], yi, pc_lw<LANE, 0>(E, O, i + j + 1));
+  }
+  if (LANE == 0 && jl >= j0) E[NLIMBS] = addc(E[NLIMBS], 0u);
+}
+
+// x <- x * w mod p, canonical (any x < 2^2048).
+__device__ __forceinline__ void pc_mul_shoup(u32 (&x)[NLIMBS]) {
+  u32 q[NLIMBS];
+  u32 col63 = pc_high_q(x, q);
+#ifdef PC_SHOUP_TEST
+  const bool natural = col63 > 0xFFFFFF7Fu;  // already possibly one low: leave q alone then
+  col63 = 0xFFFFFFFFu;  // forces the second correction ...
+  if (!natural) {
+    u32 b = 1;  // ... and lowers q by one (when it is not zero), which is what that path is for
+#pragma unroll
+    for (int k = 0; k < NLIMBS; ++k) {
+      const u32 nq = q[k] - b;
+      b = (q[k] < b) ? 1u : 0u;
+      q[k] = nq;
+    }
+    if (b) {
+#pragma unroll
+      for (int k = 0; k < NLIMBS; ++k) q[k] = 0;
+    }
+  }
+#endif
+  // r = x*w + q*np mod 2^2080 (= x*w - q*p, in [0, 3p)), two lanes, rows fully unrolled.
+  u32 E[NLIMBS + 1], O[NLIMBS + 1];  // lane 0: columns 0..64; lane 1: columns 1..64 (index col - 1)
+#pragma unroll
+  for (int k = 0; k < NLIMBS + 1; ++k) { E[k] = 0; O[k] = 0; }
+  u32 top = 0;  // column 64's words that are the low half of a product
+#pragma unroll
+  for (int i = 0; i < NLIMBS; ++i) {
+    const u32 yw = c_ws[i], yp = c_np[i];
+    pc_low_row<0>(E, O, x, yw, i);
+    pc_low_row<0>(E, O, q, yp, i);
+    pc_low_row<1>(E, O, x, yw, i);
+    pc_low_row<1>(E, O, q, yp, i);
+    if (i >= 1) top += x[NLIMBS - i] * yw + q[NLIMBS - i] * yp;  // low words at column 64
+  }
+  top += q[0] * c_np[NLIMBS];
+  u32 P[NLIMBS + 1];
+  P[0] = E[0];
+  P[1] = add_cc(E[1], O[0]);
+#pragma unroll
+  for (int k = 2; k < NLIMBS; ++k) P[k] = addc_cc(E[k], O[k - 1]);
+  P[NLIMBS] = addc(E[NLIMBS], O[NLIMBS - 1]) + top;
+  // P < 3p: subtract p (selects), then once more only if some lane might need it.
+  for (int round = 0; round < 2; ++round) {
+    if (round == 1 && !__any_sync(FULL_MASK, col63 > 0xFFFFFF7Fu)) break;
+    u32 d[NLIMBS + 1];
+    d[0] = sub_cc(P[0], c_m[0]);
+#pragma unroll
+    for (int k = 1; k < NLIMBS; ++k) d[k] = subc_cc(P[k], c_m[k]);
+    d[NLIMBS] = subc_cc(P[NLIMBS], 0u);
+    const u32 borrow = subc(0, 0) & 1u;
+#pragma unroll
+    for (int k = 0; k <= NLIMBS; ++k) P[k] = borrow ? P[k] : d[k];
+  }
+#pragma unroll
+  for (int k = 0; k < NLIMBS; ++k) x[k] = P[k];
+}
+#endif  // PC_MUL_SHOUP
+
 // ---- SHA-1 of a 2048-bit number (sha1pow.cu) ---------------------------------------------------
 #define PC_ROTL(x, n) __funnelshift_l((x), (x), (n))
 
@@ -482,6 +638,8 @@ __device__ __forceinline__ void pc_chain_body(
     x[0] += 1u;  // keeps the next hash from being hoisted out of the loop
 #elif defined(PC_MUL_R28)
     pc_mul28(x, Y28Step());
+#elif defined(PC_MUL_SHOUP)
+    pc_mul_shoup(x);
 #elif defined(PC_MUL_EO)
     pc_mont_eo(x, Y32Step());
 #else

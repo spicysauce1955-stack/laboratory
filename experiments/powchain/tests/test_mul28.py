@@ -108,7 +108,7 @@ def test_build_source_selects_impl():
 
 
 def test_impls_and_default():
-    assert g.IMPLS == ("mont32", "r28", "eo", "eo16")
+    assert g.IMPLS == ("mont32", "r28", "eo", "eo16", "shoup")
     assert g.DEFAULT_IMPL == "eo" and g.BASELINE_IMPL == "mont32"
 
 
@@ -190,3 +190,30 @@ def test_scratch_state_check_compares_with_python():
     assert g.scratch_state_ok(chk)
     chk["end"][0] += 1
     assert not g.scratch_state_ok(chk)
+
+
+def test_shoup_constants_and_error_bound():
+    """Shoup's multiplier w' = floor(w*R/p): for x < R the quotient q_hat = floor(x*w'/R) is q or
+    q-1 (q = floor(x*w/p)), so r = x*w - q_hat*p is in [0, 2p); the kernel's truncated high
+    product is at most one lower still, so r < 3p, which a 65-limb remainder holds."""
+    import random
+
+    p = derive.derive_prime(0)
+    r_ = 1 << 2048
+    rnd = random.Random(5)
+    seen = set()
+    for _ in range(300):
+        w = rnd.randrange(1, p)
+        x = rnd.choice([rnd.randrange(r_), r_ - 1, p - 1, 0])
+        wq = g.shoup_constant(w, p)
+        assert wq < r_
+        q, qh = x * w // p, x * wq // r_
+        assert 0 <= q - qh <= 1
+        seen.add(q - qh)
+        assert 0 <= x * w - qh * p < 2 * p and 3 * p < 1 << 2080
+    assert seen == {0, 1}
+
+
+def test_build_source_shoup():
+    s = g.build_source("full", "shoup")
+    assert "\n#define PC_MUL_SHOUP\n" in "\n" + s and "\n#define PC_MUL_EO\n" in "\n" + s

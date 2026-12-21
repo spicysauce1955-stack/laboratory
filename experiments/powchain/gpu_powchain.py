@@ -54,10 +54,13 @@ KERNEL_NAMES = ("pc_chain", "pc_pow", "pc_sha1_test")
 #           pair-aligned carry chains, so the compiler need not realign registers every row.
 #   eo16    eo with 16 rows per unrolled loop body instead of 8 (fewer back-edge register moves,
 #           twice the code).
+#   shoup   the chain step as a fixed-multiplier product (w and floor(w*R/p) precomputed per
+#           epoch; ~6,300 instead of 8,192 wide multiply-adds, canonical result, no Montgomery R);
+#           pc_pow, whose multiplier changes, still uses the eo Montgomery product.
 #   r28     74 x 28-bit limbs held as 64-bit lazy accumulators (no carry chains in the row loop),
 #           MonPro with R = 2^2072; operands are repacked from / to 32-bit limbs around each
 #           product, so the stored chain state and the hash input are unchanged.
-IMPLS = ("mont32", "r28", "eo", "eo16")
+IMPLS = ("mont32", "r28", "eo", "eo16", "shoup")
 BASELINE_IMPL = "mont32"  # the original kernel: the reference the others are measured against
 DEFAULT_IMPL = "eo"  # measured faster than mont32 on every card tried (probe.json check2.impls)
 NLIMBS = 64
@@ -97,6 +100,9 @@ def build_source(variant: str = "full", impl: str = DEFAULT_IMPL) -> str:
         defs.append(f"#define {VARIANT_DEFINES[variant]}")
     if impl == "r28":
         defs.append("#define PC_MUL_R28")
+    elif impl == "shoup":
+        defs.append("#define PC_MUL_EO")  # pc_pow's Montgomery product
+        defs.append("#define PC_MUL_SHOUP")
     elif impl in ("eo", "eo16"):
         defs.append("#define PC_MUL_EO")
         if impl == "eo16":
@@ -139,6 +145,12 @@ def to_limbs28(values: list[int]) -> Any:
 def from_limbs28(arr: Any) -> list[int]:
     """Inverse of ``to_limbs28`` (host array)."""
     return [sum(int(arr[i, c]) << (RADIX28 * i) for i in range(NL28)) for c in range(arr.shape[1])]
+
+
+def shoup_constant(w: int, p: int) -> int:
+    """floor(w * 2^2048 / p): the precomputed quotient of the fixed-multiplier product (< R for
+    w < p)."""
+    return (w << MAX_BITS) // p
 
 
 def mont_hat(v: int, p: int, impl: str = DEFAULT_IMPL) -> int:
@@ -238,6 +250,10 @@ class Kernels:
         mprime = (-pow(p, -1, 1 << 32)) % (1 << 32)
         self._put("c_m", to_limbs([p]).reshape(-1))
         self._put("c_mprime", np.array([mprime], dtype=np.uint32))
+        if self.impl == "shoup":
+            neg = (1 << (32 * (NLIMBS + 1))) - p  # 2^2080 - p, 65 words
+            self._put("c_np", np.array([(neg >> (32 * k)) & 0xFFFFFFFF for k in range(NLIMBS + 1)],
+                                       dtype=np.uint32))
         if self.impl == "r28":
             mp28 = (-pow(p, -1, 1 << RADIX28)) % (1 << RADIX28)
             self._put("c_m28", to_limbs28([p]).reshape(-1))
@@ -251,6 +267,9 @@ class Kernels:
         self._put("c_base", to_limbs([base_hat]).reshape(-1))
         self._put("c_step", to_limbs([step_hat]).reshape(-1))
         self.step_w = pow(v, split, p)  # the plain per-step multiplier (for host-side checks)
+        if self.impl == "shoup":
+            self._put("c_ws", to_limbs([self.step_w]).reshape(-1))
+            self._put("c_wq", to_limbs([shoup_constant(self.step_w, p)]).reshape(-1))
         if self.impl == "r28":
             self._put("c_b28", to_limbs28([base_hat]).reshape(-1))
             self._put("c_y28", to_limbs28([step_hat]).reshape(-1))
