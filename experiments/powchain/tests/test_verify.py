@@ -304,9 +304,14 @@ def simulate_run(tmp_path, monkeypatch):
         assert r["verdicts"][0]["verdict"] == "accepted"
         prev, v, n = (b, i, j, h), pow(v, b, R8.p), n + 1
     (run / "live").mkdir(parents=True)
+    # the shape lab.fleet.live.LiveRun writes (its _snapshot): the referee's own state is under
+    # "referee_state", beside the run params the referee was called with
     (run / "live" / "state.json").write_text(json.dumps({
-        "version": n, "public": r["public"], "published_at": "2026-12-21T12:05:00+00:00",
-        "done": r["done"], "reason": r["reason"], "summary": r["summary"], "state": r["state"]}))
+        "format": 1, "version": n, "public": r["public"], "referee_state": r["state"],
+        "done": r["done"], "reason": r["reason"], "summary": r["summary"],
+        "params": {**P8, "work": "256", "chains": "4", "backend": "cpu"},
+        "published_at": {str(k): f"2026-12-21T12:0{k}:00+00:00" for k in range(n + 1)},
+        "calls": n + 1, "messages": 2 * n - 1, "dropped": [], "tail": []}))
     vs = [int(x, 16) for x in r["state"]["vs"]]
     run_task(tmp_path, monkeypatch, run / "tasks" / "t0", TINY8, seed=0)
     run_task(tmp_path, monkeypatch, run / "tasks" / "t1", TINY8, seed=1,
@@ -351,24 +356,32 @@ def test_check_chain_on_a_simulated_run(tmp_path, monkeypatch):
         state.write_text(good_state)
         return res
 
-    out = broken(lambda d: d["state"]["solutions"][1].update(b=d["state"]["solutions"][1]["b"] + 1))
+    sols = lambda d: d["referee_state"]["solutions"]  # noqa: E731
+    out = broken(lambda d: sols(d)[1].update(b=sols(d)[1]["b"] + 1))
     assert out["ok"] is False and out["errors"] and out["solutions"] < 4
-    out = broken(lambda d: d["state"]["solutions"][2].update(
-        group=d["state"]["solutions"][0]["group"]))
+    out = broken(lambda d: sols(d)[2].update(group=sols(d)[0]["group"]))
     assert out["ok"] is False and any("solved twice" in e for e in out["errors"])
-    out = broken(lambda d: d["state"]["vs"].__setitem__(3, flip(d["state"]["vs"][3])))
+    vs = lambda d: d["referee_state"]["vs"]  # noqa: E731
+    out = broken(lambda d: vs(d).__setitem__(3, flip(vs(d)[3])))
     assert out["ok"] is False
     out = broken(lambda d: d.update(done=False))  # N solutions iff done
     assert out["ok"] is False
-    out = broken(lambda d: [d["state"]["solutions"].pop(), d["state"]["vs"].pop(),
-                            d["state"].update(swaps=3)])  # done with 3 of 4
+    out = broken(lambda d: [sols(d).pop(), vs(d).pop(),
+                            d["referee_state"].update(swaps=3)])  # done with 3 of 4
     assert out["ok"] is False
+    # a file from before the loop wrote "referee_state" keeps the referee's state under "state"
+    out = broken(lambda d: d.update(state=d.pop("referee_state")))
+    assert out["ok"] is True and out["solutions"] == 4
     assert check_chain.check_run(run)["ok"] is True
 
 
 def test_check_chain_params_from_argv_and_refusals(tmp_path, monkeypatch):
     run = simulate_run(tmp_path, monkeypatch)
     shutil.rmtree(run / "tasks")
+    # no task finished: the params the loop called the referee with are in the state file
+    out = check_chain.check_run(run)
+    assert out == {"ok": True, "solutions": 4, "errors": [], "foreign_v": [], "tasks_checked": 0}
+    edit_json(run / "live" / "state.json", lambda d: d.pop("params"))
     out = check_chain.check_run(run)  # nothing says which keys/p the run used
     assert out["ok"] is False and any("params" in e for e in out["errors"])
     out = check_chain.check_run(run, P8)

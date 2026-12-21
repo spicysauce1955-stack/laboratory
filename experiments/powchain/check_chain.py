@@ -3,9 +3,12 @@ from (p, v_0, the keys)").
 
     python check_chain.py runs/<run_id> [difficulty=D groups=N group_size=M prime_seed=S key_seed=K]
 
-Reads ``live/state.json`` (the lab's copy; its ``state`` is the referee's) and every
-``tasks/<task_id>/result.json``. The run parameters come from the task results (which must
-agree) unless given as ``key=value``. Checks:
+Reads ``live/state.json``, as the lab's fleet loop (``lab.fleet.live.LiveRun``) writes it: the
+referee's own state is under ``referee_state`` (``state`` in files from before that name), and
+``params`` holds the run params the referee was called with. Also reads every
+``tasks/<task_id>/result.json``. The run parameters are, in rising precedence: the task results'
+(which must agree), the state file's ``params``, then any given as ``key=value``; a task that
+ran with other params than the chain's is an error. Checks:
 
 * the solutions, re-derived from v_0 alone: solution n is ``(i, j, b)`` with ``v_n = v_{n-1}^b
   mod p``, its digest is SHA-1 of v_n and matches key K^i_j in its last D bits, group i was open
@@ -72,7 +75,8 @@ def _tasks(run_dir: Path, errors: list[str]) -> list[tuple[str, dict[str, Any]]]
 
 
 def _params(
-    tasks: list[tuple[str, dict[str, Any]]], given: dict[str, str], errors: list[str]
+    tasks: list[tuple[str, dict[str, Any]]], recorded: object, given: dict[str, str],
+    errors: list[str],
 ) -> dict[str, str] | None:
     per_task: dict[str, dict[str, str]] = {}
     for tid, res in tasks:
@@ -82,10 +86,17 @@ def _params(
             errors.append(f"task {tid}: result.json does not name the run params")
     distinct = {tuple(sorted(p.items())) for p in per_task.values()}
     from_tasks = dict(distinct.pop()) if len(distinct) == 1 else {}
-    params = {**from_tasks, **_norm(given)}
+    from_state: dict[str, str] = {}
+    if isinstance(recorded, dict):
+        try:
+            from_state = _norm({k: recorded[k] for k in PARAM_KEYS if k in recorded})
+        except ValueError:
+            errors.append("live/state.json: params holds a value that is not a run param")
+    params = {**from_tasks, **from_state, **_norm(given)}
     missing = [k for k in PARAM_KEYS if k not in params]
     if missing:
-        why = "the tasks disagree" if len(distinct) > 1 else "no task result names them"
+        why = ("the tasks disagree" if len(distinct) > 1
+               else "neither the state file nor a task result names them")
         errors.append(f"params unknown ({', '.join(missing)}): {why}; pass them as key=value")
         return None
     for tid, p in per_task.items():
@@ -106,14 +117,14 @@ def check_run(run_dir: Path, params: dict[str, str] | None = None) -> dict[str, 
 
     try:
         doc = json.loads((run_dir / "live" / "state.json").read_text())
-        st = doc["state"]
+        st = doc["referee_state"] if "referee_state" in doc else doc["state"]
         vs_raw, sols = st["vs"], st["solutions"]
         if not isinstance(vs_raw, list) or not vs_raw or not isinstance(sols, list):
             raise ValueError("vs/solutions are not lists")
     except (OSError, ValueError, KeyError, TypeError) as e:
         errors.append(f"live/state.json unreadable ({type(e).__name__}: {e})")
         return result()
-    run_params = _params(tasks, dict(params or {}), errors)
+    run_params = _params(tasks, doc.get("params"), dict(params or {}), errors)
     if run_params is None:
         return result()
     try:
