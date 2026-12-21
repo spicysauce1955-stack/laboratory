@@ -18,14 +18,24 @@ def impl(request):
     return request.param
 
 
+@pytest.fixture(scope="module", params=[False, True], ids=["", "second"])
+def second(request):
+    return request.param
+
+
 @pytest.fixture(scope="module")
-def harness(tmp_path_factory, impl):
+def harness(tmp_path_factory, impl, second):
+    """``second``: the shoup kernel with its quotient lowered by one and the rare second
+    correction forced (PC_SHOUP_TEST), which is how the r >= 2p path is reached at all."""
+    if second and impl not in g.SHOUP_IMPLS:
+        pytest.skip("only the shoup kernel has a second correction")
+    shoup_flags = ["-DPC_SHOUP_TEST"] if second else []
     d = tmp_path_factory.mktemp("host")
     (d / "rendered.cu").write_text(g.build_source("full", impl))
     exe = d / "host_pc"
     cpp = g.SOURCE.parent / "tests" / "host_pc.cpp"
     subprocess.run(["g++", "-O1", "-std=c++17", "-w", f'-DRENDERED="{d / "rendered.cu"}"',
-                    str(cpp), "-o", str(exe)],
+                    *shoup_flags, str(cpp), "-o", str(exe)],
                    check=True, timeout=900)
     return exe
 
@@ -48,6 +58,10 @@ def setup_line(p, base_hat, step_hat, impl="mont32"):
     """``base_hat``/``step_hat`` are v*R and w*R mod p for the impl's own R (use hats())."""
     text = f"setup {limbs(p)} {(-pow(p, -1, 1 << 32)) % (1 << 32):x} {limbs(base_hat)} " \
            f"{limbs(step_hat)}\n"
+    if impl in g.SHOUP_IMPLS:  # the chain step takes the plain w and floor(w*R/p), not the hat
+        w = step_hat * pow(R, -1, p) % p
+        npl = " ".join(f"{((1 << 2080) - p >> (32 * k)) & 0xFFFFFFFF:x}" for k in range(65))
+        text += f"setups {limbs(w)} {limbs(g.shoup_constant(w, p))} {npl}\n"
     if impl == "r28":
         text += (f"setup28 {limbs28(p)} {limbs28(step_hat)} {limbs28(base_hat)} "
                  f"{(-pow(p, -1, 1 << 28)) % (1 << 28):x}\n")

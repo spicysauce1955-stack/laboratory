@@ -21,6 +21,9 @@ static u32 CF = 0;
 static inline u32 mad_lo_cc(u32 a, u32 b, u32 c) {
   u64 s = (u64)(u32)(a * b) + c; CF = (u32)(s >> 32); return (u32)s;
 }
+static inline u32 mad_hi_cc(u32 a, u32 b, u32 c) {
+  u64 s = (((u64)a * b) >> 32) + c; CF = (u32)(s >> 32); return (u32)s;
+}
 static inline u32 madc_lo_cc(u32 a, u32 b, u32 c) {
   u64 s = (u64)(u32)(a * b) + c + CF; CF = (u32)(s >> 32); return (u32)s;
 }
@@ -41,6 +44,8 @@ static inline u64 mad_wide(u32 a, u32 b, u64 cc) { return (u64)a * b + cc; }
 static inline u32 __funnelshift_r(u32 lo, u32 hi, u32 n) {
   return n == 0 ? lo : (lo >> n) | (hi << (32 - n));
 }
+static inline int __any_sync(u32, int p) { return p; }
+static inline u32 __activemask() { return 1; }
 static inline u32 __funnelshift_l(u32 a, u32 b, u32 n) { return (a << n) | (b >> (32 - n)); }
 static inline int __clzll(long long x) { return __builtin_clzll((unsigned long long)x); }
 static inline u64 atomicAdd(u64* p, u64 v) { u64 o = *p; *p += v; return o; }
@@ -84,6 +89,17 @@ int main() {
       u32 x[64];
       for (int j = 0; j < 64; ++j) x[j] = y[j];
       pc_mul28(x, Y28Step());
+      print_number(x, 1, 0);
+#elif defined(PC_MUL_SHOUP)
+    } else if (cmd == "setups") {  // w, w' (64 hex limbs each)
+      auto w = limbs_in(in), wq = limbs_in(in);
+      for (int j = 0; j < 64; ++j) { c_ws[j] = w[j]; c_wq[j] = wq[j]; }
+      for (int j = 0; j < 65; ++j) { std::string t; in >> t; c_np[j] = (u32)std::stoul(t, nullptr, 16); }
+    } else if (cmd == "step") {
+      auto y = limbs_in(in);
+      u32 x[64];
+      for (int j = 0; j < 64; ++j) x[j] = y[j];
+      pc_mul_shoup(x);
       print_number(x, 1, 0);
 #elif defined(PC_MUL_EO)
     } else if (cmd == "step") {

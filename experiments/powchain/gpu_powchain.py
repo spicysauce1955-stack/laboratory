@@ -46,7 +46,7 @@ KERNEL_NAMES = ("pc_chain", "pc_pow", "pc_sha1_test")
 # Multiplication implementations (task parameter ``mul_impl``). All give the same canonical
 # y*w mod p bit for bit; they differ only in the schedule and so in speed. Measured on TWO card
 # models only (RTX 5080 = sm_120, RTX 4080 = sm_89), full step vs mont32: eo +28% / +42%, eo16
-# +29% / +24%, r28 +3% / -8% (probe, 2026-12-21). The default is a measurement on those two, not
+# +29% / +24%, r28 +3% / -8%, shoup +50% / +75% (probe, 2026-12-21; shoup over eo: +15% / +22%). The default is a measurement on those two, not
 # a property of the arithmetic: on any other card model run gpu_probe.py (it compares every impl
 # with mont32 in check2.impls) before relying on it.
 #   mont32  64 x 32-bit limbs, MonPro with R = 2^2048 (the original kernel).
@@ -54,12 +54,22 @@ KERNEL_NAMES = ("pc_chain", "pc_pow", "pc_sha1_test")
 #           pair-aligned carry chains, so the compiler need not realign registers every row.
 #   eo16    eo with 16 rows per unrolled loop body instead of 8 (fewer back-edge register moves,
 #           twice the code).
+#   shoup   the chain step as a fixed-multiplier product (w and floor(w*R/p) precomputed per
+#           epoch; ~6,300 instead of 8,192 wide multiply-adds, canonical result, no Montgomery R);
+#           pc_pow, whose multiplier changes, still uses the eo Montgomery product.
+#   shoupf  shoup with both low products accumulated row by row (fewer instructions on sm_89,
+#           heavy register spills in ptxas for sm_120).
+#   shoupl  shoup with the two low products as one two-pass loop (half the code for the
+#           instruction cache; the full step of shoup is ~190 KB of SASS).
 #   r28     74 x 28-bit limbs held as 64-bit lazy accumulators (no carry chains in the row loop),
 #           MonPro with R = 2^2072; operands are repacked from / to 32-bit limbs around each
 #           product, so the stored chain state and the hash input are unchanged.
-IMPLS = ("mont32", "r28", "eo", "eo16")
+SHOUP_IMPLS = ("shoup", "shoupf", "shoupl")
+IMPLS = ("mont32", "r28", "eo", "eo16", "shoup", "shoupf", "shoupl")
 BASELINE_IMPL = "mont32"  # the original kernel: the reference the others are measured against
-DEFAULT_IMPL = "eo"  # measured faster than mont32 on every card tried (probe.json check2.impls)
+DEFAULT_IMPL = "shoup"  # measured faster than eo and mont32 on sm_89 / sm_120 cards
+AMPERE_IMPL = "eo"  # below sm_89 shoup's full step lost to eo (RTX 3090, sm_86: 0.34 vs 0.42 G/s)
+AUTO_IMPL = "auto"  # the task's default ``mul_impl``: resolve_impl picks per architecture
 NLIMBS = 64
 MAX_BITS = NLIMBS * 32  # R = 2^2048
 NL28 = 74  # r28 limbs
@@ -86,6 +96,14 @@ def gpu_available() -> bool:
         return False
 
 
+def resolve_impl(impl: str, cc: str | int) -> str:
+    """``auto`` -> AMPERE_IMPL on compute capability < 89 (measured), else DEFAULT_IMPL; any other
+    name is returned unchanged."""
+    if impl != AUTO_IMPL:
+        return impl
+    return AMPERE_IMPL if int(cc) < 89 else DEFAULT_IMPL
+
+
 def build_source(variant: str = "full", impl: str = DEFAULT_IMPL) -> str:
     """``powchain.cu`` with the variant's and the multiplication impl's ``#define``s prepended."""
     if variant not in VARIANTS:
@@ -97,6 +115,13 @@ def build_source(variant: str = "full", impl: str = DEFAULT_IMPL) -> str:
         defs.append(f"#define {VARIANT_DEFINES[variant]}")
     if impl == "r28":
         defs.append("#define PC_MUL_R28")
+    elif impl in SHOUP_IMPLS:
+        defs.append("#define PC_MUL_EO")  # pc_pow's Montgomery product
+        defs.append("#define PC_MUL_SHOUP")
+        if impl == "shoupf":
+            defs.append("#define PC_SHOUP_FUSED")
+        elif impl == "shoupl":
+            defs.append("#define PC_SHOUP_LOOP")
     elif impl in ("eo", "eo16"):
         defs.append("#define PC_MUL_EO")
         if impl == "eo16":
@@ -139,6 +164,12 @@ def to_limbs28(values: list[int]) -> Any:
 def from_limbs28(arr: Any) -> list[int]:
     """Inverse of ``to_limbs28`` (host array)."""
     return [sum(int(arr[i, c]) << (RADIX28 * i) for i in range(NL28)) for c in range(arr.shape[1])]
+
+
+def shoup_constant(w: int, p: int) -> int:
+    """floor(w * 2^2048 / p): the precomputed quotient of the fixed-multiplier product (< R for
+    w < p)."""
+    return (w << MAX_BITS) // p
 
 
 def mont_hat(v: int, p: int, impl: str = DEFAULT_IMPL) -> int:
@@ -238,6 +269,10 @@ class Kernels:
         mprime = (-pow(p, -1, 1 << 32)) % (1 << 32)
         self._put("c_m", to_limbs([p]).reshape(-1))
         self._put("c_mprime", np.array([mprime], dtype=np.uint32))
+        if self.impl in SHOUP_IMPLS:
+            neg = (1 << (32 * (NLIMBS + 1))) - p  # 2^2080 - p, 65 words
+            self._put("c_np", np.array([(neg >> (32 * k)) & 0xFFFFFFFF for k in range(NLIMBS + 1)],
+                                       dtype=np.uint32))
         if self.impl == "r28":
             mp28 = (-pow(p, -1, 1 << RADIX28)) % (1 << RADIX28)
             self._put("c_m28", to_limbs28([p]).reshape(-1))
@@ -251,6 +286,9 @@ class Kernels:
         self._put("c_base", to_limbs([base_hat]).reshape(-1))
         self._put("c_step", to_limbs([step_hat]).reshape(-1))
         self.step_w = pow(v, split, p)  # the plain per-step multiplier (for host-side checks)
+        if self.impl in SHOUP_IMPLS:
+            self._put("c_ws", to_limbs([self.step_w]).reshape(-1))
+            self._put("c_wq", to_limbs([shoup_constant(self.step_w, p)]).reshape(-1))
         if self.impl == "r28":
             self._put("c_b28", to_limbs28([base_hat]).reshape(-1))
             self._put("c_y28", to_limbs28([step_hat]).reshape(-1))
@@ -566,7 +604,10 @@ def scan_gpu(
     work, chains, seed = c["work"], c["chains"], c["seed"]
     steps_user = work // chains
     base = 1 + seed * work
-    impl = impl or c.get("mul_impl", DEFAULT_IMPL)
+    import cupy
+
+    impl = resolve_impl(impl or c.get("mul_impl", AUTO_IMPL),
+                        cupy.cuda.Device().compute_capability)
     k = kernels(variant, impl)
     cp = k.cp
     kt = keytable.build(r, density_shift)

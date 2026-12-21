@@ -99,7 +99,7 @@ def test_build_source_selects_impl():
     assert "\n#define PC_MUL_R28\n" in "\n" + r28
     assert '#define POWCHAIN_IMPL "mont32"' in base and '#define POWCHAIN_IMPL "r28"' in r28
     eo, eo16 = g.build_source("full", "eo"), g.build_source("full", "eo16")
-    assert g.build_source("full") == eo  # eo is the default
+    assert g.build_source("full") == g.build_source("full", "shoup")  # the default
     assert "\n#define PC_MUL_EO\n" in "\n" + eo
     assert "#define EO_U" not in eo.split("// powchain.cu")[0]
     assert "\n#define PC_MUL_EO\n#define EO_U 16\n" in "\n" + eo16
@@ -108,14 +108,14 @@ def test_build_source_selects_impl():
 
 
 def test_impls_and_default():
-    assert g.IMPLS == ("mont32", "r28", "eo", "eo16")
-    assert g.DEFAULT_IMPL == "eo" and g.BASELINE_IMPL == "mont32"
+    assert g.IMPLS == ("mont32", "r28", "eo", "eo16", "shoup", "shoupf", "shoupl")
+    assert g.DEFAULT_IMPL == "shoup" and g.BASELINE_IMPL == "mont32"
 
 
 def test_task_parameter_mul_impl():
     import powchain
 
-    assert powchain.DEFAULTS["mul_impl"] == g.DEFAULT_IMPL
+    assert powchain.DEFAULTS["mul_impl"] == g.AUTO_IMPL
     cfg = powchain.parse_args(["mul_impl=r28"])
     assert powchain.validate(cfg, "0")["mul_impl"] == "r28"
     with pytest.raises(SystemExit, match="mul_impl"):
@@ -190,3 +190,66 @@ def test_scratch_state_check_compares_with_python():
     assert g.scratch_state_ok(chk)
     chk["end"][0] += 1
     assert not g.scratch_state_ok(chk)
+
+
+def test_shoup_constants_and_error_bound():
+    """Shoup's multiplier w' = floor(w*R/p): for x < R the quotient q_hat = floor(x*w'/R) is q or
+    q-1 (q = floor(x*w/p)), so r = x*w - q_hat*p is in [0, 2p); the kernel's truncated high
+    product is at most one lower still, so r < 3p, which a 65-limb remainder holds."""
+    import random
+
+    p = derive.derive_prime(0)
+    r_ = 1 << 2048
+    rnd = random.Random(5)
+    seen = set()
+    for _ in range(300):
+        w = rnd.randrange(1, p)
+        x = rnd.choice([rnd.randrange(r_), r_ - 1, p - 1, 0])
+        wq = g.shoup_constant(w, p)
+        assert wq < r_
+        q, qh = x * w // p, x * wq // r_
+        assert 0 <= q - qh <= 1
+        seen.add(q - qh)
+        assert 0 <= x * w - qh * p < 2 * p and 3 * p < 1 << 2080
+    assert seen == {0, 1}
+
+
+def test_build_source_shoup():
+    s = g.build_source("full", "shoup")
+    assert "\n#define PC_MUL_SHOUP\n" in "\n" + s and "\n#define PC_MUL_EO\n" in "\n" + s
+
+
+def test_shoup_vote_uses_the_active_mask():
+    """pc_chain's last warp can be partial (the thread count is not a multiple of 32): a vote with
+    the full mask over exited threads hung the first card run, so the vote takes the active lanes
+    only."""
+    src = g.build_source("full", "shoup")
+    assert "__any_sync(__activemask()" in src
+    assert "__any_sync(FULL_MASK" not in src
+
+
+@pytest.mark.parametrize("sm", [16, 46, 76, 84, 96, 128, 170, 192])
+def test_check1_switches_at_any_sm_count(sm):
+    """check 1 forces the v switch at the SWITCH_AT_CALL-th read_live call; the launches (1, 4,
+    16, 64, ... internal steps, then the rest) must still be running then, whatever the card's
+    SM count (RTX 4090: 128, RTX 5090: 170 ran out after 4 calls)."""
+    import gpu_probe
+
+    c = gpu_probe.CHECK1
+    per_sm = gpu_probe.small_per_sm(sm)
+    split = g.choose_split(c["work"] // c["chains"], c["chains"], sm * per_sm)
+    total_k = c["work"] // c["chains"] // split
+    done, n, calls = 0, 1, 1  # call 1 is the start
+    while done < total_k:
+        if done:
+            calls += 1  # the read_live before each later launch
+        step = min(n, total_k - done)
+        done += step
+        n = 4 * step
+    assert calls >= gpu_probe.SWITCH_AT_CALL and total_k > 85
+
+
+def test_auto_impl_per_architecture():
+    assert g.resolve_impl("auto", "86") == "eo" and g.resolve_impl("auto", 80) == "eo"
+    assert g.resolve_impl("auto", "89") == "shoup" and g.resolve_impl("auto", 120) == "shoup"
+    assert g.resolve_impl("mont32", "89") == "mont32" and g.resolve_impl("shoup", "86") == "shoup"

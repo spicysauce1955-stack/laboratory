@@ -49,6 +49,13 @@ SWITCH_AT_CALL = 5  # read_live call number (1 = the start) at which v changes; 
 SMALL_PER_SM = 4  # check 1: few internal chains per SM, so the task takes several launches
 
 
+def small_per_sm(sm_count: int) -> int:
+    """per_sm for check 1: 4 on cards up to 96 SMs, else 1. With 4 per SM a 128-SM card cuts the
+    task into 64 internal steps (launches 1, 4, 16, 43): only four read_live calls, so the forced
+    switch (the 5th) never happened and check 1 failed on RTX 4090 / 5090 for that reason alone."""
+    return SMALL_PER_SM if sm_count <= 96 else 1
+
+
 def strip(res: dict[str, Any]) -> dict[str, Any]:
     """result.json without wall-clock fields and the backend label."""
     out = {k: v for k, v in res.items() if k not in ("matches", "switches", "backend")}
@@ -84,7 +91,8 @@ def run_task(backend: str, v1: int, switch_step: int | None, d: Path,
         t0 = time.monotonic()
         if backend == "gpu":
             scan = gpu_powchain.scan_gpu(c, r, "x", str(out), metrics, d,
-                                         config=(64, SMALL_PER_SM))
+                                         config=(64, small_per_sm(
+                                             gpu_powchain.kernels("full", impl).sm_count)))
         else:
             scan = powchain.scan_cpu(c, r, "x", str(out), metrics)
         powchain.write_result(c, r, scan, backend, d, metrics, time.monotonic() - t0)
