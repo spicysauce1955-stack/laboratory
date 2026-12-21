@@ -99,7 +99,7 @@ def test_build_source_selects_impl():
     assert "\n#define PC_MUL_R28\n" in "\n" + r28
     assert '#define POWCHAIN_IMPL "mont32"' in base and '#define POWCHAIN_IMPL "r28"' in r28
     eo, eo16 = g.build_source("full", "eo"), g.build_source("full", "eo16")
-    assert g.build_source("full") == eo  # eo is the default
+    assert g.build_source("full") == g.build_source("full", "shoup")  # the default
     assert "\n#define PC_MUL_EO\n" in "\n" + eo
     assert "#define EO_U" not in eo.split("// powchain.cu")[0]
     assert "\n#define PC_MUL_EO\n#define EO_U 16\n" in "\n" + eo16
@@ -109,7 +109,7 @@ def test_build_source_selects_impl():
 
 def test_impls_and_default():
     assert g.IMPLS == ("mont32", "r28", "eo", "eo16", "shoup", "shoupf")
-    assert g.DEFAULT_IMPL == "eo" and g.BASELINE_IMPL == "mont32"
+    assert g.DEFAULT_IMPL == "shoup" and g.BASELINE_IMPL == "mont32"
 
 
 def test_task_parameter_mul_impl():

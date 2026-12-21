@@ -46,7 +46,7 @@ KERNEL_NAMES = ("pc_chain", "pc_pow", "pc_sha1_test")
 # Multiplication implementations (task parameter ``mul_impl``). All give the same canonical
 # y*w mod p bit for bit; they differ only in the schedule and so in speed. Measured on TWO card
 # models only (RTX 5080 = sm_120, RTX 4080 = sm_89), full step vs mont32: eo +28% / +42%, eo16
-# +29% / +24%, r28 +3% / -8% (probe, 2026-12-21). The default is a measurement on those two, not
+# +29% / +24%, r28 +3% / -8%, shoup +50% / +75% (probe, 2026-12-21; shoup over eo: +15% / +22%). The default is a measurement on those two, not
 # a property of the arithmetic: on any other card model run gpu_probe.py (it compares every impl
 # with mont32 in check2.impls) before relying on it.
 #   mont32  64 x 32-bit limbs, MonPro with R = 2^2048 (the original kernel).
@@ -65,7 +65,7 @@ KERNEL_NAMES = ("pc_chain", "pc_pow", "pc_sha1_test")
 SHOUP_IMPLS = ("shoup", "shoupf")
 IMPLS = ("mont32", "r28", "eo", "eo16", "shoup", "shoupf")
 BASELINE_IMPL = "mont32"  # the original kernel: the reference the others are measured against
-DEFAULT_IMPL = "eo"  # measured faster than mont32 on every card tried (probe.json check2.impls)
+DEFAULT_IMPL = "shoup"  # measured faster than eo and mont32 on both card models tried
 NLIMBS = 64
 MAX_BITS = NLIMBS * 32  # R = 2^2048
 NL28 = 74  # r28 limbs
