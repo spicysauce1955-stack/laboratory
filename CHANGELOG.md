@@ -8,6 +8,15 @@ with a **BREAKING** entry and an upgrade note.
 
 ### Added
 
+- **Vast interruptible (bid) fleet rentals: `lab sweep --embarrassingly-parallel
+  --vast-interruptible`** (CLI and MCP `vast_interruptible`; off by default). Bids `min_bid x
+  1.10` where bid + storage is at most 0.85 x the on-demand price; an outbid machine (listed
+  stopped) is destroyed with no strike and its task handed out again, not counted as an
+  attempt. Vast offers now carry `inet_down`/`inet_up`/`disk_bw`, logged with every rent. New
+  read-only `scripts/vast_supply_filters.py` (what each search filter costs in supply) and
+  `scripts/vast_boot_join.py` (past boot times against host speeds). Spec/state carry new
+  fields: upgrade the laptop and the fleet watcher together. Guide: `docs/guides/fleet.md`.
+
 - **Live fleet tasks: `lab sweep --referee FILE.py:FUNC [--live-poll-s N]`** (CLI and MCP).
   Running tasks send messages up (`LAB_LIVE_OUT`, an outbox per attempt in R2) to a pure referee
   function in the laptop's fleet loop, which publishes a shared `public` value back down

@@ -52,6 +52,7 @@ uv run lab doctor --cloud fleet --providers vast,runpod,salad
 |------|---------|
 | `--providers vast,runpod,salad` | Comma list, default `vast`. Valid **only** with `--embarrassingly-parallel`. |
 | `--salad-priority batch\|low\|medium\|high` | Salad's price tier, default `batch` (cheapest). Valid only with `salad` in `--providers`. |
+| `--vast-interruptible` | Rent Vast machines as interruptible (bid) rentals where the bid saves enough (below). Off by default; valid only with `vast` in `--providers`. |
 
 Submit refuses, renting nothing: a provider whose key is missing (the message names the
 variable), a `*_API_KEY_FILE` that is empty or missing, and `salad` without `SALAD_ORG` and
@@ -66,6 +67,55 @@ other providers keep renting meanwhile. Only when every provider's listing fails
 listing unreadable as a whole. At the end, a provider that still cannot be listed keeps
 `teardown_status` at `unknown` if the run ever rented there; one the run never rented on holds
 nothing of it and does not (the teardown detail names it under `unlisted_never_rented`).
+
+### Interruptible Vast rentals (`--vast-interruptible`)
+
+Vast sells the same machines a second way: as **interruptible** rentals at a price you bid. The
+highest bid runs; an on-demand renter or a higher bid stops yours ("outbid": its processes are
+killed, the instance is kept and **keeps billing its storage** until destroyed). Fleet tasks are
+short and handed out again, and live messages are sent as they are found, so a preemption costs
+a boot and the unfinished part of one task. With the flag, each offer search also asks Vast for
+the interruptible pool (`search_offers(type="bid")`, the same filters) and, per machine:
+
+- **the bid** is the offer's current minimum bid (`min_bid`) x **1.10** (`BID_MARGIN`), so a
+  renter bidding exactly the minimum does not outbid us. A larger margin buys little: an
+  on-demand renter outbids any bid.
+- **it is taken only when it saves:** bid + storage (what Vast bills while it runs) must be at
+  most **0.85 x** the on-demand price (`MAX_BID_FRACTION`) of the same machine, else of the
+  model's cheapest on-demand offer in the same search. With no on-demand price to hold it to it
+  is never taken; where it does not save enough the machine's on-demand offer stays. So a bid
+  is never above the on-demand price.
+- the create sends `price=<bid>` and, as always, `cancel_unavail=true`: a bid that does not win
+  at create is an error with nothing rented, never a stopped instance.
+
+**Preemption.** A listing that shows an interruptible machine stopped (`actual_status` exited or
+stopped, or `cur_state` stopped; read past the first 60 s of its life) ends it in the decision
+core: its attempts in flight become `preempted` (they do **not** count towards
+the spec's `max_attempts`, 3, and blame no host), the machine goes to `releasing` and the same tick destroys
+it by id with **no strike** (the host did nothing wrong; it is still never rented again in the
+run, like any host the run has used). The task goes back to the queue. A machine whose worker
+goes silent without the listing showing it stopped is handled as on-demand ones are (the lease).
+
+**Money is unchanged.** The offer's price is bid + storage, counted x 1.10 until a listing shows
+the billed `dph_total` (R39), and every slice, extension, budget check and the 10-minute billing
+tail apply as to on-demand machines. A stopped instance bills only storage, but the loop keeps
+charging it at its billed price until it is seen gone: an over-count of at most a tick or two,
+never an under-count.
+
+Measured 2026-12-21 (`scripts/vast_supply_filters.py`, same machines in both searches,
+medians): bid + storage was 0.42-0.90 of on-demand by model (RTX 3090 0.50, RTX 5090 0.71,
+RTX 4090 0.72, RTX 4080 0.72, RTX 4070S Ti 0.74, RTX 5080 0.90), and about half the
+interruptible pool sits on machines whose on-demand ask is not rentable at that moment.
+Vast's own "50-80 % cheaper" is the top of that range, not the typical saving. How often a
+machine is outbid is not measured yet.
+
+**Host speed in the log.** Every Vast rent logs the host's listed `inet_down`/`inet_up`
+(Mb/s), `disk_bw` (MB/s), DLPerf, reliability and location (`fleet_loop.log`, `mNN rented on
+Vast: host …`), so boot times can be joined against them later. Joined over 262 past boots
+(`scripts/vast_boot_join.py`) no floor on these separates slow boots (>= 500 s or never ready)
+from fast ones: slow boots happen at 56-5,036 Mb/s down. What predicts a slow boot is the
+**host** itself: after a slow or failed boot, the same host's next boot was slow 8 times in 18;
+after a fast one, 1 in 80.
 
 ### Keys
 

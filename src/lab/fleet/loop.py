@@ -152,6 +152,7 @@ import functools
 import hashlib
 import importlib.util
 import json
+import math
 import os
 import re
 import shlex
@@ -446,6 +447,31 @@ def _destroy_numbers(m: MachineRecord, action: Destroy) -> dict[str, float]:
     from a box that was) -- never the reason's text, which may quote anything (Task 13)."""
     return {**_id_numbers("instance_id", m.instance_id), "strike": float(action.strike),
             "dead_launch": float(action.strike and m.ready_at is None)}
+
+
+def _offer_numbers(offer: Offer) -> dict[str, float]:
+    """The bid figures a rent decision records for an interruptible offer: its bid and the
+    on-demand price it was held under. An on-demand offer adds nothing, so its decision is
+    what it always was (the static-run pin)."""
+    out: dict[str, float] = {}
+    for name, v in (("bid_dph", offer.bid_dph), ("ondemand_dph", offer.ondemand_dph)):
+        if v is not None and math.isfinite(v):
+            out[name] = float(v)
+    return out
+
+
+def _offer_quality(offer: Offer) -> str:
+    """The host's measured figures as an offer states them, for the rent's log line (joined
+    later against its boot time): ``inet_down``/``inet_up`` Mb/s, ``disk_bw`` MB/s, DLPerf,
+    reliability, location; ``-`` for one not stated."""
+    def f(v: float | None, fmt: str = ".0f") -> str:
+        return "-" if v is None or not math.isfinite(v) else format(v, fmt)
+
+    return (f"host {offer.machine_id} {offer.gpu_name}: inet_down={f(offer.inet_down_mbps)} "
+            f"inet_up={f(offer.inet_up_mbps)} Mb/s disk_bw={f(offer.disk_bw_mbps)} MB/s "
+            f"dlperf={f(offer.dlperf, '.1f')} reliability={f(offer.reliability, '.3f')} "
+            f"geo={offer.geolocation or '-'}"
+            + (f" interruptible bid=${offer.bid_dph:.4f}/h" if offer.bid_dph is not None else ""))
 
 
 def _min_cuda(image: str) -> float | None:
@@ -1471,6 +1497,7 @@ class FleetLoop:
         alive: set[Id] | None = None
         keys: dict[Id, str] | None = None
         billed: dict[str, float] = {}
+        halted: dict[str, str] = {}
         if listed is not None:
             alive, keys = set(), {}
             for inst in sorted(listed, key=lambda i: id_sort_key(i.instance_id)):
@@ -1478,6 +1505,8 @@ class FleetLoop:
                 alive.add(iid)
                 keys[iid] = key
                 if self._place(inst, key, now):
+                    if inst.halted is not None:
+                        halted[key] = inst.halted
                     dph = inst.billed_dph
                     if dph is not None:
                         billed[key] = dph
@@ -1494,7 +1523,7 @@ class FleetLoop:
         return Observation(
             statuses=statuses, results=results, verified=verified,
             instances_alive=alive, billed_dph=billed, instance_keys=keys,
-            unread_providers=unread if listed is not None else frozenset(),
+            unread_providers=unread if listed is not None else frozenset(), halted=halted,
         )
 
     def _place(self, inst: Instance, key: str, now: datetime) -> bool:
@@ -2912,7 +2941,7 @@ class FleetLoop:
         numbers = {
             **action.numbers,  # optimise mode's figures (fixed mode has none)
             **_id_numbers("offer_id", offer.offer_id), "dph": offer.dph_total,
-            "slice_usd": action.slice_usd,
+            "slice_usd": action.slice_usd, **_offer_numbers(offer),
         }
         if result.instance_id is not None:
             self.state = apply_action(
@@ -2922,6 +2951,7 @@ class FleetLoop:
             numbers.update(_id_numbers("instance_id", result.instance_id))
             self._record(now, "rent", key, f"{action.reason} -> instance {result.instance_id}",
                          numbers)
+            _log(f"{key} rented on {provider_title(offer.provider)}: {_offer_quality(offer)}")
         elif result.refused:
             # Nothing created: the slice is released. Only the provider's refusal of the offer
             # itself (on Vast a 4xx other than 429) keeps it out for the rest of the run; a rate
@@ -3574,11 +3604,13 @@ def _loop_vast_client() -> Any:
     return client
 
 
-def loop_vast_fleet() -> VastFleet:
+def loop_vast_fleet(*, interruptible: bool = False) -> VastFleet:
     """The loop's Vast provider -- and ``build_providers``' default for ``"vast"``: the client of
     :func:`_loop_vast_client` (one attempt per request), every call bounded by
-    :data:`VAST_CALL_BOUND_S`."""
-    return VastFleet(BoundedClient(_loop_vast_client(), VAST_CALL_BOUND_S))
+    :data:`VAST_CALL_BOUND_S`; bidding on interruptible offers when the run's spec says so
+    (``vast_interruptible``)."""
+    return VastFleet(BoundedClient(_loop_vast_client(), VAST_CALL_BOUND_S),
+                     interruptible=interruptible)
 
 
 def _bounded_r2_store(connect_s: int, read_s: int, attempts: int) -> R2Store | None:
@@ -3681,7 +3713,8 @@ def main(argv: list[str] | None = None) -> int:
             list(spec.providers) if spec is not None else ["vast"],
             salad_priority=spec.salad_priority if spec is not None else "batch",
             salad_org=spec.salad_org if spec is not None else None,
-            salad_project=spec.salad_project if spec is not None else None)
+            salad_project=spec.salad_project if spec is not None else None,
+            vast_interruptible=spec.vast_interruptible if spec is not None else False)
     except Exception as e:  # noqa: BLE001 — nothing rented yet: end the run, say why
         _log(f"fleet loop could not start: {_err(e)}")
         loop = FleetLoop(

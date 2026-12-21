@@ -20,8 +20,11 @@ class FakeVast:
         *,
         page_size: int = 2,
         honor_search: bool = False,
+        bid_offers: list[Any] | None = None,
     ) -> None:
         self.offers: list[Any] = list(offers or [])
+        # what an interruptible search (``type="bid"``) returns; on-demand searches get ``offers``
+        self.bid_offers: list[Any] = list(bid_offers or [])
         # search_offers like Vast's: a ``dph_total>=X`` part of the query filters, ``order``
         # sorts and ``limit`` caps (off: every offer, as the older tests expect)
         self.honor_search = honor_search
@@ -45,9 +48,10 @@ class FakeVast:
         r = self._rec("search_offers", **kw)
         if r is not None:
             return r  # type: ignore[no-any-return]
+        pool = self.bid_offers if kw.get("type") == "bid" else self.offers
         if not self.honor_search:
-            return list(self.offers)
-        rows = [o for o in self.offers if isinstance(o, dict)]
+            return list(pool)
+        rows = [o for o in pool if isinstance(o, dict)]
         for part in str(kw.get("query", "")).split():
             m = re.fullmatch(r"dph_total>=([0-9.]+)", part)
             if m:

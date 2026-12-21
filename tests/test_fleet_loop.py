@@ -4767,3 +4767,77 @@ def test_a_live_pass_failing_on_this_side_stops_the_run_and_logs_little(
     err = capsys.readouterr().err
     lines = [ln for ln in err.splitlines() if "live pass" in ln and "No space left" in ln]
     assert 1 <= len(lines) <= 5, lines
+
+
+# ------------------------------------------------------------- interruptible Vast rentals
+
+
+class _BidWorld(World):
+    """``World`` whose machines can be rented as bids: a create with ``price`` bills that
+    plus $0.01/h storage, and ``outbid(iid)`` stops it the way Vast does (processes killed,
+    the instance listed as exited, still billing)."""
+
+    def create_instance(self, **kw: Any) -> dict[str, Any]:
+        out = super().create_instance(**kw)
+        if kw.get("price") is not None and out.get("success"):
+            row = next(i for i in self.instances if i["id"] == out["new_contract"])
+            row["dph_total"] = round(kw["price"] + 0.01, 6)
+        return out
+
+    def outbid(self, iid: int) -> None:
+        row = next(i for i in self.instances if i["id"] == iid)
+        row["actual_status"], row["cur_state"] = "exited", "stopped"
+        self.workers[iid].alive = False
+
+
+def test_loop_interruptible_outbid_machine_is_destroyed_and_its_task_handed_out(
+    tmp_path: Path,
+) -> None:
+    """``vast_interruptible``: the loop rents the bid where it saves enough (create with
+    ``price``), and when Vast stops a machine (outbid) the next listing shows it halted: the
+    loop destroys it by id -- no strike, no dead-host memo -- and its task goes to another
+    machine without counting as an attempt. Money keeps every rule: the run ends inside its
+    budget, the stopped machine charged at its billed price up to its destroy, plus the tail."""
+    world = _BidWorld([_offer(1, 0.40), _offer(2, 0.40), _offer(3, 0.40), _offer(4, 0.40)])
+    world.bid_offers = [
+        _offer(i, round(0.15 + 0.01, 6), dph_base=0.15, min_bid=0.15) for i in (1, 2, 3, 4)]
+    world.task_s = 600.0
+    store, spec = _setup(tmp_path, world, n_tasks=3, machines=2, budget=3.0,
+                         max_attempts=1, vast_interruptible=True)
+    first: list[int] = []
+
+    def sleep(s: float) -> None:
+        World.sleep(world, s)
+        busy = [i for i, w in world.workers.items() if w.alive and w.current is not None]
+        if not first and busy and world.t > 300:
+            first.append(busy[0])
+            world.outbid(busy[0])
+
+    world.sleep = sleep  # type: ignore[method-assign]
+    run_loop(
+        RUN, home=store.home, repo=tmp_path / "repo",
+        vast=VastFleet(world, min_interval_s=0.0, sleep=lambda s: None, interruptible=True),
+        store=FleetStore(world.r2, RUN), clock=world.clock, sleep=world.sleep,
+        wall=world.loop_wall, max_ticks=400, live_timer=world.live_timer,
+    )
+    creates = world.calls_named("create_instance")
+    assert creates and all(c["price"] == pytest.approx(0.165) for c in creates)
+    assert first, "no machine was ever busy to be outbid"
+    m = store.read_manifest(RUN)
+    assert m.status is JobState.succeeded, m.end_reason
+    state = _state(store)
+    preempted = [mm for mm in state.machines.values() if mm.preempted_at is not None]
+    assert [mm.instance_id for mm in preempted] == first
+    assert all(mm.interruptible for mm in state.machines.values())
+    outcomes = [a.outcome for t in state.tasks.values() for a in t.attempts]
+    assert outcomes.count("preempted") == 1 and outcomes.count("ok") == 3
+    destroys = [d for d in _decisions(store) if d["kind"] == "destroy"
+                and d["target"] == preempted[0].key]
+    assert destroys and "preempted" in destroys[0]["reason"]
+    assert first[0] in {kw["id"] for kw in world.calls_named("destroy_instance")}
+    assert world.ours() == []
+    assert m.fleet is not None and 0 < m.fleet.spent_usd <= spec.budget_usd
+    gone = preempted[0]
+    assert gone.ended_at is not None and gone.billed_dph == pytest.approx(0.175)
+    assert gone.spent_usd(gone.ended_at, billing_tail_s=spec.billing_tail_s) == pytest.approx(
+        0.175 * ((gone.ended_at - gone.rented_at).total_seconds() + spec.billing_tail_s) / 3600)
