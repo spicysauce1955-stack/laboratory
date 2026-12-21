@@ -234,3 +234,52 @@ def test_switch_bookkeeping(monkeypatch):
     assert k.calls.index(pows[0]) < k.calls.index(("launch", 5, 5))  # pow before that launch
     assert [m["swaps"] for m in ran["matches"]] == [1 for _ in range(2 * len(kt.resolve(int(kt.lows[0]))))] + [2] * len(kt.resolve(int(kt.lows[0])))
     assert ran["done"] == 10 and ran["launches"] == 3
+
+
+# ---- only nvrtc + the runtime: no cuRAND (or any other separate CUDA library) -----------------
+
+def test_no_cupy_random_or_library_backed_calls():
+    """The rented image has only the nvrtc + cuda-runtime wheels: cupy.random needs libcurand
+    (field failure, probe run 1). Also refused: anything else backed by a separate CUDA library."""
+    import re
+    from pathlib import Path
+
+    banned = re.compile(
+        r"\b(?:cp|cupy)\.(?:random|fft|linalg|sparse|cublas|cusolver|cusparse|curand|cufft|"
+        r"matmul|dot|tensordot|einsum|inner|vdot|cutensor|cudnn)\b|\bcupyx\b|"
+        r"\.(?:dot|matmul)\(")
+    here = Path(g.__file__).parent
+    for name in ("gpu_powchain.py", "gpu_probe.py", "keytable.py", "powchain.py"):
+        text = (here / name).read_text()
+        code = "\n".join(line for line in text.splitlines()
+                         if not line.lstrip().startswith("#"))
+        assert not banned.search(code), (name, banned.search(code).group(0))
+
+
+def test_scratch_chains_are_host_generated():
+    import numpy as np
+
+    asked = []
+
+    class FakeKernels:
+        cp = SimpleNamespace(asarray=lambda a: asked.append(a) or a)  # no .random attribute
+
+    arr = g.scratch_chains(FakeKernels(), 5)
+    assert arr.shape == (64, 5) and arr.dtype == np.uint32 and asked
+    assert (arr == g.scratch_chains(FakeKernels(), 5)).all()  # deterministic
+    assert arr.max() > 1 << 31  # the full 32-bit range
+
+
+def test_probe_isolates_failures_and_check3_is_host_only():
+    import inspect
+
+    import gpu_probe as pr
+
+    out = {}
+    pr.attempt(out, "a", lambda: 1 / 0)
+    pr.attempt(out, "b", lambda: {"ok": 1})
+    assert "ZeroDivisionError" in out["a"]["error"] and out["b"] == {"ok": 1}
+    res = {}
+    assert pr.guard(res, lambda: 1 / 0) is None and "ZeroDivisionError" in res["error"]
+    assert pr.guard({}, lambda: 5) == 5
+    assert "gpu_powchain" not in inspect.getsource(pr.check3)  # numpy and derive only

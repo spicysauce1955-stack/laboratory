@@ -13,7 +13,7 @@ fast is each part of it":
    samples must be equal;
 2. tries/s at D=52, groups=1024, group_size=3072-5120, for each kernel variant (full, mul_only,
    hash_only, no_lookup), on scratch chains at the full variant's tuned launch config;
-3. the pre-filter's measured false-positive rate on that table;
+3. the pre-filter's measured false-positive rate on that table (host numpy only, no GPU);
 4. device name, clocks (nvidia-smi if present), launch config.
 """
 
@@ -117,16 +117,42 @@ def check1(work: Path) -> dict[str, Any]:
     return out
 
 
-def check2_3(work: Path) -> dict[str, Any]:
-    out: dict[str, Any] = {}
+def attempt(out: dict[str, Any], key: str, fn: Any) -> Any:
+    """out[key] = fn(); an exception becomes out[key] = {"error", "trace"} so the other
+    measurements still run."""
+    try:
+        out[key] = fn()
+        return out[key]
+    except BaseException as e:  # noqa: BLE001 - one failure must not hide the others
+        out[key] = {"error": f"{type(e).__name__}: {e}", "trace": traceback.format_exc()}
+        return None
+
+
+def guard(out: dict[str, Any], fn: Any) -> Any:
+    """fn(); an exception is recorded in out["error"]/out["trace"] and fn's result is None."""
+    try:
+        return fn()
+    except BaseException as e:  # noqa: BLE001 - the probe must leave its evidence
+        out["error"] = f"{type(e).__name__}: {e}"
+        out["trace"] = traceback.format_exc()
+        return None
+
+
+def check3(out: dict[str, Any]) -> tuple[derive.Run, keytable.KeyTable] | None:
+    """The D=52 table and the pre-filter's false-positive rate: host (numpy) only, no GPU."""
     t0 = time.monotonic()
     run = derive.run(0, 0, 1024, "3072-5120", 52)
     kt = keytable.build(run)
     out["table"] = {"entries": int(len(kt.lows)), "f_bits": kt.f_bits,
                     "bitmap_mb": round(len(kt.bitmap) * 4 / 2**20, 1),
                     "build_s": round(time.monotonic() - t0, 1)}
-    fp = kt.false_positive_rate(1 << 22)
-    out["false_positive_rate"] = {"sample": 1 << 22, "rate": fp}
+    out["false_positive_rate"] = {"sample": 1 << 22, "rate": kt.false_positive_rate(1 << 22)}
+    return run, kt
+
+
+def check2(out: dict[str, Any], run: derive.Run, kt: keytable.KeyTable) -> None:
+    """tries/s per kernel variant at the tuned config; every sub-measurement is its own
+    try/except."""
     full = gpu_powchain.kernels("full")
     cp = full.cp
     full.set_modulus(run.p)
@@ -137,40 +163,42 @@ def check2_3(work: Path) -> dict[str, Any]:
     batch = full.sm_count * per_sm
     out["config"] = {"block": block, "per_sm": per_sm, "batch": batch,
                      "tune": cfg.get("table"), "tune_source": cfg.get("source")}
-    # What the POC task shapes get: internal chains N = chains * split against the tuned batch.
-    shapes = {"D52 work=2^38 chains=4096": (1 << 38, 4096),
-              "D56 work=2^39 chains=4096": (1 << 39, 4096)}
-    out["occupancy"] = {}
-    for name, (w, ch) in shapes.items():
-        occ = gpu_powchain.occupancy(w // ch, ch, batch)
-        occ["recommended_chains"] = gpu_powchain.recommend_chains(w, batch)
-        out["occupancy"][name] = occ
-    rates: dict[str, Any] = {}
+
+    def occupancy() -> dict[str, Any]:
+        # What the POC task shapes get: internal chains N = chains * split vs the tuned batch.
+        shapes = {"D52 work=2^38 chains=4096": (1 << 38, 4096),
+                  "D56 work=2^39 chains=4096": (1 << 39, 4096)}
+        res = {}
+        for name, (w, ch) in shapes.items():
+            occ = gpu_powchain.occupancy(w // ch, ch, batch)
+            occ["recommended_chains"] = gpu_powchain.recommend_chains(w, batch)
+            res[name] = occ
+        return res
+
+    attempt(out, "occupancy", occupancy)
+
+    def variant_rate(variant: str) -> dict[str, Any]:
+        k = gpu_powchain.kernels(variant)
+        k.set_modulus(run.p)
+        k.set_multiplier(run.v0, 1)
+        rate = gpu_powchain.kernel_rate(k, tab, block, batch, 1.0)
+        return {"tries_per_s": rate, "regs": k.kernel_info["pc_chain"]["regs"],
+                "local_bytes": k.kernel_info["pc_chain"]["local_bytes"]}
+
+    out["rates"] = {}
     for variant in gpu_powchain.VARIANTS:
-        try:
-            k = gpu_powchain.kernels(variant)
-            k.set_modulus(run.p)
-            k.set_multiplier(run.v0, 1)
-            rate = gpu_powchain.kernel_rate(k, tab, block, batch, 1.0)
-            rates[variant] = {"tries_per_s": rate, "regs": k.kernel_info["pc_chain"]["regs"],
-                              "local_bytes": k.kernel_info["pc_chain"]["local_bytes"]}
-        except Exception as e:  # one variant failing to compile must not hide the others
-            rates[variant] = {"error": f"{type(e).__name__}: {e}"}
-    out["rates"] = rates
-    # Pre-filter density: the full variant at density_shift 5 (above) against 7 (4x sparser bitmap).
-    try:
+        attempt(out["rates"], variant, lambda v=variant: variant_rate(v))
+
+    def density7() -> dict[str, Any]:
+        # Pre-filter density: the full variant at density_shift 5 (above) against 7 (4x sparser).
         kt7 = keytable.build(run, 7)
-        tab7 = gpu_powchain.DeviceTable(cp, kt7)
-        rate7 = gpu_powchain.kernel_rate(full, tab7, block, batch, 1.0)
-        out["density"] = {
-            "shift5": {"f_bits": kt.f_bits, "tries_per_s": rates.get("full", {}).get("tries_per_s"),
-                       "false_positive_rate": fp},
-            "shift7": {"f_bits": kt7.f_bits, "tries_per_s": rate7,
-                       "false_positive_rate": kt7.false_positive_rate(1 << 22)},
-        }
-    except Exception as e:
-        out["density"] = {"error": f"{type(e).__name__}: {e}"}
-    return out
+        rate7 = gpu_powchain.kernel_rate(full, gpu_powchain.DeviceTable(cp, kt7), block, batch, 1.0)
+        return {"shift5": {"f_bits": kt.f_bits,
+                           "tries_per_s": out["rates"].get("full", {}).get("tries_per_s")},
+                "shift7": {"f_bits": kt7.f_bits, "tries_per_s": rate7,
+                           "false_positive_rate": kt7.false_positive_rate(1 << 22)}}
+
+    attempt(out, "density", density7)
 
 
 def device_info() -> dict[str, Any]:
@@ -215,11 +243,14 @@ def main() -> int:
             result["check1"] = {"ok": False, "error": f"{type(e).__name__}: {e}",
                                 "trace": traceback.format_exc()}
         save()
-        try:
-            result["check2_3"] = check2_3(Path(tmp))
-        except BaseException as e:  # noqa: BLE001
-            result["check2_3"] = {"error": f"{type(e).__name__}: {e}",
-                                  "trace": traceback.format_exc()}
+        result["check3"] = {}
+        table = guard(result["check3"], lambda: check3(result["check3"]))
+        save()
+        result["check2"] = {}
+        if table is not None:
+            guard(result["check2"], lambda: check2(result["check2"], *table))
+        else:
+            result["check2"]["error"] = "skipped: the table could not be built"
         save()
     result["check1_ok"] = ok
     save()

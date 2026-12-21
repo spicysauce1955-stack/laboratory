@@ -277,10 +277,11 @@ def store_entry(path: Path, key: str, entry: dict[str, Any], header: dict[str, A
 
 def scratch_chains(k: Kernels, batch: int) -> Any:
     """``batch`` arbitrary 2048-bit values below R (x < R is all the kernel needs to run)."""
-    cp = k.cp
-    rng = cp.random.RandomState(12345)
-    hi = rng.randint(0, 1 << 31, size=(NLIMBS, batch)).astype(cp.uint32)
-    return (hi << cp.uint32(1)) | rng.randint(0, 2, size=(NLIMBS, batch)).astype(cp.uint32)
+    import numpy as np
+
+    # Host-generated (numpy): cupy.random needs cuRAND, which a base CUDA image does not have.
+    rng = np.random.default_rng(12345)
+    return k.cp.asarray(rng.integers(0, 1 << 32, size=(NLIMBS, batch), dtype=np.uint32))
 
 
 def timed_launch(k: Kernels, block: int, ys: Any, batch: int, steps: int, tab: DeviceTable,
