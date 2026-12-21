@@ -108,6 +108,11 @@ class FleetSpec(_Wire):
     # read confirmed while the run's groups bill elsewhere. Left out of digest() while unset.
     salad_org: str | None = Field(default=None, pattern=_SALAD_NAME)
     salad_project: str | None = Field(default=None, pattern=_SALAD_NAME)
+    # A live run: ``referee`` is the "module.path:callable" the loop calls each tick to make the
+    # next shared state, and ``live_poll_s`` is how often a machine re-reads it. Both are left
+    # out of digest() while at their defaults, so a static run digests as it always did.
+    referee: str | None = None
+    live_poll_s: float = Field(default=2.0, ge=1.0, le=60.0)
 
     @field_validator("providers")
     @classmethod
@@ -159,6 +164,7 @@ class FleetSpec(_Wire):
 #: before it has (``FleetSpec.digest`` leaves it out while it is at that value).
 DIGEST_DEFAULTS: dict[str, object] = {
     "providers": ["vast"], "salad_priority": "batch", "salad_org": None, "salad_project": None,
+    "referee": None, "live_poll_s": 2.0,
 }
 
 
@@ -315,6 +321,21 @@ class Assignment(_Wire):
     task_timeout_s: int | None = None
     loop_heartbeat_at: AwareDatetime
     deadline_at: AwareDatetime
+    # A live run only: the pre-signed GET of the shared state, the pre-signed PUT of this
+    # machine's outbox, and the poll interval. Each is left out of the JSON while None, so a
+    # static run's assignment is shaped exactly as before.
+    live_state_url: str | None = None
+    live_outbox_put_url: str | None = None
+    live_poll_s: float | None = None
+
+    @model_serializer(mode="wrap")
+    def _omit_unset_live(self, handler: SerializerFunctionWrapHandler) -> Any:
+        out = handler(self)
+        if isinstance(out, dict):
+            for name in ("live_state_url", "live_outbox_put_url", "live_poll_s"):
+                if out.get(name) is None:
+                    out.pop(name, None)
+        return out
 
 
 class MachineStatus(_Wire):
@@ -434,6 +455,28 @@ class ProviderRuntime(BaseModel):
     spent_usd: float = 0.0
 
 
+class LiveLatency(BaseModel):
+    """Count, median and max of one kind of message latency, in seconds."""
+
+    n: int = 0
+    median_s: float | None = None
+    max_s: float | None = None
+
+
+class LiveRuntime(BaseModel):
+    """Manifest summary of a live run's shared state (``FleetRuntime.live``)."""
+
+    version: int = 0
+    messages: int = 0
+    dropped: int = 0
+    done: bool = False
+    reason: str | None = None
+    summary: dict[str, Any] = Field(default_factory=dict)
+    down_s: LiveLatency = Field(default_factory=LiveLatency)
+    up_s: LiveLatency = Field(default_factory=LiveLatency)
+    pass_s: LiveLatency = Field(default_factory=LiveLatency)
+
+
 class FleetRuntime(BaseModel):
     """Manifest summary of a fleet run (JobManifest.fleet). ``providers``: machines and spend
     per provider, for a run that names any provider but Vast alone (``lab status``'s ``fleet``
@@ -453,10 +496,15 @@ class FleetRuntime(BaseModel):
     loop_heartbeat_at: AwareDatetime | None = None
     stopped_reason: str | None = None
     providers: dict[str, ProviderRuntime] = Field(default_factory=dict)
+    # A live run's shared-state summary; None -- and then left out of the serialised form -- for
+    # a static run.
+    live: LiveRuntime | None = None
 
     @model_serializer(mode="wrap")
     def _omit_empty_providers(self, handler: SerializerFunctionWrapHandler) -> Any:
         out = handler(self)
         if isinstance(out, dict) and not self.providers:
             out.pop("providers", None)
+        if isinstance(out, dict) and self.live is None:
+            out.pop("live", None)
         return out
