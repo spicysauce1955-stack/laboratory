@@ -74,13 +74,15 @@ def test_model_is_montgomery_product(seed):
 
 
 def test_headroom_worst_case():
-    """The largest operands the kernel accepts (x = 2^2048 - 1, y = p - 1), for a modulus with
-    every limb of p maximal too: the u64 accumulator of the schedule stays far below 2^64, and
-    the analytic bound (2 products per row, 74 rows, carries < 2^40) holds with room."""
+    """The analytic bound first: a column takes at most 2 products per row for 74 rows, each
+    below (2^28-1)^2, plus a carry below 2^36, and that is under 2^64. Then the largest operands
+    the kernel accepts (x = 2^2048 - 1, y = p - 1) for a modulus with every limb maximal: the
+    accumulator the model reaches stays below the bound (and so below 2^64)."""
+    bound = 2 * NL * (MASK * MASK) + (1 << 36)
+    assert bound < U64
     p = (1 << 2048) - 1  # odd, top bit set, all limbs maximal (not prime; the model needs odd)
     _, worst = model_mul28((1 << 2048) - 1, p - 1, p)
-    assert worst < U64 // 2, worst.bit_length()
-    assert 2 * NL * (MASK * MASK) + (1 << 40) < U64
+    assert worst <= bound, worst.bit_length()
 
 
 def test_mont_hat_uses_the_impls_r():
@@ -98,14 +100,16 @@ def test_build_source_selects_impl():
     assert '#define POWCHAIN_IMPL "mont32"' in base and '#define POWCHAIN_IMPL "r28"' in r28
     eo, eo16 = g.build_source("full", "eo"), g.build_source("full", "eo16")
     assert g.build_source("full") == eo  # eo is the default
-    assert "\n#define PC_MUL_EO\n" in "\n" + eo and "#define EO_U" not in eo.split("// powchain.cu")[0]
+    assert "\n#define PC_MUL_EO\n" in "\n" + eo
+    assert "#define EO_U" not in eo.split("// powchain.cu")[0]
     assert "\n#define PC_MUL_EO\n#define EO_U 16\n" in "\n" + eo16
     with pytest.raises(ValueError):
         g.build_source("full", "karatsuba")
 
 
 def test_impls_and_default():
-    assert g.IMPLS == ("mont32", "r28", "eo", "eo16") and g.DEFAULT_IMPL == "eo" and g.BASELINE_IMPL == "mont32"
+    assert g.IMPLS == ("mont32", "r28", "eo", "eo16")
+    assert g.DEFAULT_IMPL == "eo" and g.BASELINE_IMPL == "mont32"
 
 
 def test_task_parameter_mul_impl():
@@ -141,11 +145,48 @@ def test_probe_impl_rates_with_fakes(monkeypatch):
     monkeypatch.setattr(g, "kernels", lambda v="full", i=g.DEFAULT_IMPL: K(v, i))
     monkeypatch.setattr(g, "tune", lambda k, tab: calls.append(("tune", k.impl)) or {
         "block": 128 if k.impl == "r28" else 64, "per_sm": 2048, "table": []})
-    monkeypatch.setattr(g, "kernel_rate", lambda k, tab, block, batch, s: calls.append(
-        (k.variant, k.impl, block, batch)) or (2.0 if k.impl == "r28" else 1.0))
-    run = SimpleNamespace(p=derive.derive_prime(0), v0=3)
+    p = derive.derive_prime(0)
+    good = {"flip": False}
+
+    def fake_rate(k, tab, block, batch, s, check=None):
+        calls.append((k.variant, k.impl, block, batch))
+        if check is not None:  # one sample column: start value, final value after 5 steps (w = 3)
+            check.update(p=p, w=3, steps=5, start=[7, p - 1], end=[
+                7 * 3**5 % p, ((p - 1) * 3**5 + (1 if good["flip"] else 0)) % p])
+        return 2.0 if k.impl == "r28" else 1.0
+
+    monkeypatch.setattr(g, "kernel_rate", fake_rate)
+    run = SimpleNamespace(p=p, v0=3)
     res = gpu_probe.impl_rates("r28", run, None)
+    assert res["state_ok"] and res["rates"]["full"]["state_ok"]
+    assert res["resources"]["full"]["regs"] == 103
+    impls = {"mont32": gpu_probe.impl_rates("mont32", run, None), "r28": res}
+    gpu_probe.summarize_impls(impls)
+    assert impls["r28"]["speedup_vs_baseline"]["full"] == 2.0
+    assert impls["r28"]["resources"]["full"]["baseline_regs"] == 106
+    good["flip"] = True  # a wrong final state must show
+    bad = gpu_probe.impl_rates("r28", run, None)
+    assert not bad["state_ok"] and not bad["rates"]["mul_only"]["state_ok"]
+    good["flip"] = False
     assert res["config"]["block"] == 128 and res["config"]["batch"] == 20480
-    assert res["rates"]["full"]["tries_per_s"] == 2.0 and len(res["rates"]["mul_only"]["all"]) == 2
+    assert res["rates"]["full"]["tries_per_s"] == 2.0
+    assert len(res["rates"]["mul_only"]["all"]) == 2
     assert ("full", "r28", 128, 20480) in calls and ("mul_only", "r28", 128, 20480) in calls
-    assert not any(c[0] == "tune" and c[1] != "r28" for c in calls)
+    assert ("tune", "r28") in calls and ("tune", "mont32") in calls  # each impl tunes itself
+
+
+def test_selftest_edge_cases_are_listed():
+    """The on-card selftest includes chain edge cases: values 0, p-1, R-1 and multipliers 1, p-1,
+    2^2040 (the host `step` tests cover the same arithmetic for every impl)."""
+    p = derive.derive_prime(0)
+    vals, mults = g.selftest_edge_values(p), g.selftest_edge_multipliers(p)
+    assert {0, p - 1, (1 << 2048) - 1} <= set(vals) and all(v < 1 << 2048 for v in vals)
+    assert mults == [1, p - 1, 1 << 2040]
+
+
+def test_scratch_state_check_compares_with_python():
+    p = derive.derive_prime(0)
+    chk = {"p": p, "w": 5, "steps": 3, "start": [9, 0], "end": [9 * 125 % p, 0]}
+    assert g.scratch_state_ok(chk)
+    chk["end"][0] += 1
+    assert not g.scratch_state_ok(chk)

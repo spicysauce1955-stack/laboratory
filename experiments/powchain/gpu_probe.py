@@ -13,7 +13,9 @@ fast is each part of it":
    samples must be equal;
    Check 1 runs once per multiplication implementation (``mul_impl``: gpu_powchain.IMPLS); the
    top-level ``check1`` is the default impl's, ``check1_impls`` has every impl's, and the exit
-   status follows the default's (a failing non-default impl is data, not a crash);
+   status is non-zero when any impl fails check 1 or a timed run's sampled final chain states
+   differ from Python (``check2.impls.<impl>.state_ok``, ``rates_state_ok``); the selftest also
+   runs chain edge cases (values 0, p-1, R-1; multipliers 1, p-1, 2^2040);
 2. tries/s at D=52, groups=1024, group_size=3072-5120, for each kernel variant (full, mul_only,
    hash_only, no_lookup), on scratch chains at the full variant's tuned launch config; then per
    multiplication implementation the full and mul_only rates, each at that impl's own tuned
@@ -209,9 +211,19 @@ def check2(out: dict[str, Any], run: derive.Run, kt: keytable.KeyTable) -> None:
     out["impls"] = {}
     for impl in gpu_powchain.IMPLS:
         attempt(out["impls"], impl, lambda i=impl: impl_rates(i, run, tab))
-    base = out["impls"].get(gpu_powchain.BASELINE_IMPL, {})
-    for impl, res in out["impls"].items():
+    summarize_impls(out["impls"])
+
+
+def summarize_impls(impls: dict[str, Any]) -> None:
+    """Add, to each impl's result, its speedups over the baseline impl and (next to them) the
+    registers and local-memory bytes it costs against the baseline's."""
+    base = impls.get(gpu_powchain.BASELINE_IMPL, {})
+    for res in impls.values():
         if isinstance(res, dict) and "rates" in res and "rates" in base:
+            for v, r in res["resources"].items():
+                if v in base["resources"]:
+                    r["baseline_regs"] = base["resources"][v]["regs"]
+                    r["baseline_local_bytes"] = base["resources"][v]["local_bytes"]
             res["speedup_vs_baseline"] = {
                 v: res["rates"][v]["tries_per_s"] / base["rates"][v]["tries_per_s"]
                 for v in res["rates"] if v in base["rates"]}
@@ -234,11 +246,18 @@ def impl_rates(impl: str, run: derive.Run, tab: gpu_powchain.DeviceTable,
         k = gpu_powchain.kernels(variant, impl)
         k.set_modulus(run.p)
         k.set_multiplier(run.v0, 1)
-        rates = [gpu_powchain.kernel_rate(k, tab, block, batch, 1.0) for _ in range(reps)]
+        checks: list[dict[str, Any]] = [{} for _ in range(reps)]
+        rates = [gpu_powchain.kernel_rate(k, tab, block, batch, 1.0, check=c) for c in checks]
         res["rates"][variant] = {
             "tries_per_s": max(rates), "all": rates,
             "regs": k.kernel_info["pc_chain"]["regs"],
-            "local_bytes": k.kernel_info["pc_chain"]["local_bytes"]}
+            "local_bytes": k.kernel_info["pc_chain"]["local_bytes"],
+            # sampled final chain states of the timed (full-volume) launches against Python
+            "state_ok": all(gpu_powchain.scratch_state_ok(c) for c in checks),
+            "state_sample": len(checks[0].get("start", []))}
+    res["state_ok"] = all(r["state_ok"] for r in res["rates"].values())
+    res["resources"] = {v: {"regs": r["regs"], "local_bytes": r["local_bytes"]}
+                        for v, r in res["rates"].items()}
     return res
 
 
@@ -304,8 +323,14 @@ def main() -> int:
         save()
     result["check1_ok"] = ok
     save()
-    print(json.dumps({"check1_ok": ok}), file=sys.stderr)
-    return 0 if ok else 1
+    impls = result.get("check2", {}).get("impls", {})
+    state_ok = all(r.get("state_ok", True) for r in impls.values() if isinstance(r, dict))
+    result["rates_state_ok"] = state_ok
+    save()
+    all_ok = ok and bool(result["check1_all_ok"]) and state_ok
+    print(json.dumps({"check1_ok": ok, "check1_all_ok": result["check1_all_ok"],
+                      "rates_state_ok": state_ok}), file=sys.stderr)
+    return 0 if all_ok else 1
 
 
 if __name__ == "__main__":

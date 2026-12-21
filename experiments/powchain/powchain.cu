@@ -267,7 +267,8 @@ __device__ __forceinline__ void pc_mul28(u32 (&x)[NLIMBS], const Y& yf) {
 // only the loop's back edge moves the lanes (2 x 64 moves per EO_U rows; 8 by default, 16 for
 // mul_impl=eo16: SASS-wise fewer moves, more code).
 //   lane P limb i is at position i, lane Q limb i at position i + 1; cp (position 64) and cq
-//   (position 65) are the carries out of the chains; pend (0..2) is a carry at position 1.
+//   (position 65) are the carries out of the chains; pend (0 or 1: the sum folded
+//   below is at most 2*(2^32-1) + 1) is a carry at position 1.
 #ifndef EO_U
 #define EO_U 8
 #endif

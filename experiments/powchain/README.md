@@ -24,13 +24,16 @@ Python (seeds 0..4: 1.46, 1.18, 2.89, 1.11, 1.13 s). Tests: `uv run pytest -q`; 
 values are self-pinned regression values, not independent references.
 
 GPU path: one thread per internal chain (each user chain is cut into `split` interleaved
-sub-chains, so `chains=4096` still fills a card), Montgomery multiply + reduce, SHA-1 of the 256
+sub-chains, so `chains=4096` still fills a card), a 2048-bit modular multiply (`mul_impl`, below), SHA-1 of the 256
 bytes, a pre-filter bitmap and a binary search over `keytable.py`'s sorted low-D-bits array. Same
 hits, digest_xor and switch semantics as the CPU path (a switch lands on a launch boundary).
 The multiplication is selectable (`mul_impl=`, see `gpu_powchain.IMPLS`; default `eo`): `mont32` (one 64-limb
 Montgomery product, the original), `eo`/`eo16` (the same arithmetic with the accumulator in two
 pair-aligned lanes, which removes ~300 register moves per row), `r28` (74 x 28-bit limbs, 64-bit
-lazy accumulators). All four return the identical canonical `y*w mod p`; `gpu_probe.py` checks each
+lazy accumulators). The default `eo` is a **measurement on two card models only** (RTX 4080 =
+sm_89: +42% on the full step; RTX 5080 = sm_120: +28%, both against `mont32`); on any other card
+model run `gpu_probe.py` (it compares every impl with `mont32`, check 1 + `check2.impls`) before
+relying on it, and pass `mul_impl=mont32` if it is not faster there. All four return the identical canonical `y*w mod p`; `gpu_probe.py` checks each
 against the CPU path and measures each at its own tuned launch config.
 `powchain.cu` is also compiled as host C++ in the tests (`tests/host_pc.cpp`, no GPU needed).
 `gpu_probe.py` is the first run on a rented card: it checks the kernel against the CPU path
