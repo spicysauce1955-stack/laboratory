@@ -11,8 +11,13 @@ fast is each part of it":
    small task at D=16 on the GPU and on the CPU path, with a switch of v forced mid-range at a
    launch boundary: every hit (b, group, key, digest, swaps), the switch log, digest_xor and the 64
    samples must be equal;
+   Check 1 runs once per multiplication implementation (``mul_impl``: gpu_powchain.IMPLS); the
+   top-level ``check1`` is the default impl's, ``check1_impls`` has every impl's, and the exit
+   status follows the default's (a failing non-default impl is data, not a crash);
 2. tries/s at D=52, groups=1024, group_size=3072-5120, for each kernel variant (full, mul_only,
-   hash_only, no_lookup), on scratch chains at the full variant's tuned launch config;
+   hash_only, no_lookup), on scratch chains at the full variant's tuned launch config; then per
+   multiplication implementation the full and mul_only rates, each at that impl's own tuned
+   launch config (``check2.impls``);
 3. the pre-filter's measured false-positive rate on that table (host numpy only, no GPU);
 4. device name, clocks (nvidia-smi if present), launch config.
 """
@@ -52,11 +57,12 @@ def strip(res: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-def run_task(backend: str, v1: int, switch_step: int | None, d: Path) -> dict[str, Any]:
+def run_task(backend: str, v1: int, switch_step: int | None, d: Path,
+             impl: str = gpu_powchain.DEFAULT_IMPL) -> dict[str, Any]:
     """One CHECK1 task through powchain's own ending (write_result). The GPU run switches when
     the read_live hook says so (call SWITCH_AT_CALL); the CPU run switches at the step the GPU
     run reported, one read_live call per step (CPU_CHECK_STEPS = 1)."""
-    c = dict(CHECK1)
+    c = dict(CHECK1, mul_impl=impl)
     r = derive.run(c["prime_seed"], c["key_seed"], c["groups"], c["group_size"], c["difficulty"])
     d.mkdir(parents=True, exist_ok=True)
     out = d / "live_out.jsonl"
@@ -88,22 +94,22 @@ def run_task(backend: str, v1: int, switch_step: int | None, d: Path) -> dict[st
     return res
 
 
-def check1(work: Path) -> dict[str, Any]:
-    out: dict[str, Any] = {}
+def check1(work: Path, impl: str = gpu_powchain.DEFAULT_IMPL) -> dict[str, Any]:
+    out: dict[str, Any] = {"mul_impl": impl}
     r = derive.run(0, 0, 1, "1", 64)
-    k = gpu_powchain.kernels("full")
+    k = gpu_powchain.kernels("full", impl)
     out["selftest"] = gpu_powchain.selftest(k, r.p)
     run = derive.run(CHECK1["prime_seed"], CHECK1["key_seed"], CHECK1["groups"],
                      CHECK1["group_size"], CHECK1["difficulty"])
     v1 = (run.v0 * 7919 + 12345) % (run.p - 3) + 2
-    gpu = run_task("gpu", v1, None, work / "gpu")
+    gpu = run_task("gpu", v1, None, work / "gpu", impl)
     sw = gpu["switches"]
     out["gpu_switches"] = [{"swaps": s["swaps"], "first_step": s["first_step"]} for s in sw]
     if len(sw) != 2:
         out["error"] = f"expected exactly one switch on the GPU run, got {len(sw)}"
         out["ok"] = False
         return out
-    cpu = run_task("cpu", v1, sw[1]["first_step"], work / "cpu")
+    cpu = run_task("cpu", v1, sw[1]["first_step"], work / "cpu", impl)
     a, b = strip(gpu), strip(cpu)
     out["tries"] = a["tries"]
     out["hits_gpu"], out["hits_cpu"] = len(a["matches"]), len(b["matches"])
@@ -111,7 +117,8 @@ def check1(work: Path) -> dict[str, Any]:
     out["equal"] = {key: a[key] == b[key] for key in sorted(set(a) | set(b))
                     if not key.startswith("_")}
     out["swaps_seen"] = sorted({m["swaps"] for m in a["matches"]})
-    out["ok"] = (all(out["equal"].values()) and out["swaps_seen"] == [1, 2] and all(out["selftest"].values())
+    out["ok"] = (all(out["equal"].values()) and out["swaps_seen"] == [1, 2]
+                 and all(out["selftest"].values())
                  and len(a["matches"]) > 0 and out["live_out_lines_gpu"] == len(a["matches"])
                  and a["started_live"] == b["started_live"])
     return out
@@ -199,6 +206,40 @@ def check2(out: dict[str, Any], run: derive.Run, kt: keytable.KeyTable) -> None:
                            "false_positive_rate": kt7.false_positive_rate(1 << 22)}}
 
     attempt(out, "density", density7)
+    out["impls"] = {}
+    for impl in gpu_powchain.IMPLS:
+        attempt(out["impls"], impl, lambda i=impl: impl_rates(i, run, tab))
+    base = out["impls"].get(gpu_powchain.DEFAULT_IMPL, {})
+    for impl, res in out["impls"].items():
+        if isinstance(res, dict) and "rates" in res and "rates" in base:
+            res["speedup_vs_default"] = {
+                v: res["rates"][v]["tries_per_s"] / base["rates"][v]["tries_per_s"]
+                for v in res["rates"] if v in base["rates"]}
+
+
+def impl_rates(impl: str, run: derive.Run, tab: gpu_powchain.DeviceTable,
+               reps: int = 2) -> dict[str, Any]:
+    """One multiplication implementation: tune the full kernel's launch config (its own: block and
+    per_sm differ with the register count), then tries/s of the full and mul_only kernels at that
+    config, ``reps`` back-to-back measurements each (the spread is the noise)."""
+    full = gpu_powchain.kernels("full", impl)
+    full.set_modulus(run.p)
+    full.set_multiplier(run.v0, 1)
+    cfg = gpu_powchain.tune(full, tab)  # always fresh: an old cache entry is not a measurement
+    block, per_sm = int(cfg["block"]), int(cfg["per_sm"])
+    batch = full.sm_count * per_sm
+    res: dict[str, Any] = {"config": {"block": block, "per_sm": per_sm, "batch": batch,
+                                      "tune": cfg["table"]}, "rates": {}}
+    for variant in ("full", "mul_only"):
+        k = gpu_powchain.kernels(variant, impl)
+        k.set_modulus(run.p)
+        k.set_multiplier(run.v0, 1)
+        rates = [gpu_powchain.kernel_rate(k, tab, block, batch, 1.0) for _ in range(reps)]
+        res["rates"][variant] = {
+            "tries_per_s": max(rates), "all": rates,
+            "regs": k.kernel_info["pc_chain"]["regs"],
+            "local_bytes": k.kernel_info["pc_chain"]["local_bytes"]}
+    return res
 
 
 def device_info() -> dict[str, Any]:
@@ -243,6 +284,15 @@ def main() -> int:
             result["check1"] = {"ok": False, "error": f"{type(e).__name__}: {e}",
                                 "trace": traceback.format_exc()}
         save()
+        result["check1_impls"] = {gpu_powchain.DEFAULT_IMPL: result["check1"]}
+        for impl in gpu_powchain.IMPLS:
+            if impl == gpu_powchain.DEFAULT_IMPL:
+                continue
+            attempt(result["check1_impls"], impl,
+                    lambda i=impl: check1(Path(tmp) / i, i))
+            save()
+        result["check1_all_ok"] = all(
+            isinstance(r, dict) and r.get("ok") for r in result["check1_impls"].values())
         result["check3"] = {}
         table = guard(result["check3"], lambda: check3(result["check3"]))
         save()

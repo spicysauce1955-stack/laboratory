@@ -1,0 +1,147 @@
+"""The radix-2^28 multiply (mul_impl=r28): its constants, a pure-Python model of the limb
+schedule (64-bit lazy accumulators) with the headroom bound asserted on every intermediate, and
+the host-side selection plumbing. The kernel itself is checked in test_gpu_host.py (g++)."""
+import random
+
+import derive
+import gpu_powchain as g
+import pytest
+
+NL, RB = g.NL28, g.RADIX28
+MASK = (1 << RB) - 1
+U64 = 1 << 64
+
+
+def split28(v: int) -> list[int]:
+    return [(v >> (RB * i)) & MASK for i in range(NL)]
+
+
+def model_mul28(x: int, y: int, p: int) -> tuple[int, int]:
+    """The kernel's schedule on Python ints: returns (result, max accumulator seen). Every
+    accumulator must stay below 2^64 (it is a u64 on the device)."""
+    mp = (-pow(p, -1, 1 << RB)) % (1 << RB)
+    a, yl, ml = split28(x), split28(y), split28(p)
+    t = [0] * NL
+    worst = 0
+    for i in range(NL):
+        for j in range(NL):
+            t[j] += a[j] * yl[i]
+            worst = max(worst, t[j])
+        u = ((t[0] & MASK) * mp) & MASK
+        for j in range(NL):
+            t[j] += ml[j] * u
+            worst = max(worst, t[j])
+        assert t[0] & MASK == 0
+        carry = t[0] >> RB
+        t = t[1:] + [0]
+        t[0] += carry
+        worst = max(worst, t[0])
+    out, c = 0, 0
+    for j in range(NL):
+        v = t[j] + c
+        worst = max(worst, v)
+        out |= (v & MASK) << (RB * j)
+        c = v >> RB
+    assert c == 0
+    return out, worst
+
+
+def test_constants():
+    assert (NL, RB) == (74, 28) and NL * RB >= g.MAX_BITS and (NL - 1) * RB < g.MAX_BITS
+    assert g.r_bits("mont32") == 2048 and g.r_bits("r28") == 2072
+
+
+def test_limbs28_roundtrip():
+    p = derive.derive_prime(0)
+    arr = g.to_limbs28([p, 1, 0, (1 << 2048) - 1])
+    assert arr.shape == (74, 4) and int(arr.max()) <= MASK
+    assert g.from_limbs28(arr) == [p, 1, 0, (1 << 2048) - 1]
+
+
+@pytest.mark.parametrize("seed", [0, 1, 2])
+def test_model_is_montgomery_product(seed):
+    p = derive.derive_prime(seed)
+    rnd = random.Random(seed)
+    r_ = 1 << g.r_bits("r28")
+    rinv = pow(r_, -1, p)
+    xs = [0, 1, p - 1, p, (1 << 2048) - 1, *[rnd.randrange(1 << 2048) for _ in range(4)]]
+    ys = [0, 1, p - 1, *[rnd.randrange(p) for _ in range(4)]]
+    for x in xs:
+        for y in ys:
+            got, _ = model_mul28(x, y, p)
+            assert got % p == x * y * rinv % p
+            assert got < p + (p >> 24) + 1  # < p(1 + 2^-24): one subtraction of p always suffices
+
+
+def test_headroom_worst_case():
+    """The largest operands the kernel accepts (x = 2^2048 - 1, y = p - 1), for a modulus with
+    every limb of p maximal too: the u64 accumulator of the schedule stays far below 2^64, and
+    the analytic bound (2 products per row, 74 rows, carries < 2^40) holds with room."""
+    p = (1 << 2048) - 1  # odd, top bit set, all limbs maximal (not prime; the model needs odd)
+    _, worst = model_mul28((1 << 2048) - 1, p - 1, p)
+    assert worst < U64 // 2, worst.bit_length()
+    assert 2 * NL * (MASK * MASK) + (1 << 40) < U64
+
+
+def test_mont_hat_uses_the_impls_r():
+    p = derive.derive_prime(0)
+    v = 123456789
+    assert g.mont_hat(v, p) == v * (1 << 2048) % p
+    assert g.mont_hat(v, p, "r28") == v * (1 << 2072) % p
+
+
+def test_build_source_selects_impl():
+    base = g.build_source("full")
+    r28 = g.build_source("full", "r28")
+    assert "#define PC_MUL_R28" not in base.replace("#ifdef PC_MUL_R28", "")
+    assert "\n#define PC_MUL_R28\n" in "\n" + r28
+    assert '#define POWCHAIN_IMPL "mont32"' in base and '#define POWCHAIN_IMPL "r28"' in r28
+    with pytest.raises(ValueError):
+        g.build_source("full", "karatsuba")
+
+
+def test_impls_and_default():
+    assert g.IMPLS == ("mont32", "r28") and g.DEFAULT_IMPL == "mont32"
+
+
+def test_task_parameter_mul_impl():
+    import powchain
+
+    assert powchain.DEFAULTS["mul_impl"] == g.DEFAULT_IMPL
+    cfg = powchain.parse_args(["mul_impl=r28"])
+    assert powchain.validate(cfg, "0")["mul_impl"] == "r28"
+    with pytest.raises(SystemExit, match="mul_impl"):
+        powchain.validate(powchain.parse_args(["mul_impl=fast"]), "0")
+
+
+def test_probe_impl_rates_with_fakes(monkeypatch):
+    """gpu_probe.impl_rates tunes each impl on its own kernel and times full and mul_only at that
+    impl's config (fakes: no GPU)."""
+    from types import SimpleNamespace
+
+    import gpu_probe
+
+    calls = []
+
+    class K:
+        def __init__(self, variant, impl):
+            self.variant, self.impl, self.sm_count = variant, impl, 10
+            self.kernel_info = {"pc_chain": {"regs": 100 + len(impl), "local_bytes": 0}}
+
+        def set_modulus(self, p):
+            pass
+
+        def set_multiplier(self, v, s):
+            pass
+
+    monkeypatch.setattr(g, "kernels", lambda v="full", i=g.DEFAULT_IMPL: K(v, i))
+    monkeypatch.setattr(g, "tune", lambda k, tab: calls.append(("tune", k.impl)) or {
+        "block": 128 if k.impl == "r28" else 64, "per_sm": 2048, "table": []})
+    monkeypatch.setattr(g, "kernel_rate", lambda k, tab, block, batch, s: calls.append(
+        (k.variant, k.impl, block, batch)) or (2.0 if k.impl == "r28" else 1.0))
+    run = SimpleNamespace(p=derive.derive_prime(0), v0=3)
+    res = gpu_probe.impl_rates("r28", run, None)
+    assert res["config"]["block"] == 128 and res["config"]["batch"] == 20480
+    assert res["rates"]["full"]["tries_per_s"] == 2.0 and len(res["rates"]["mul_only"]["all"]) == 2
+    assert ("full", "r28", 128, 20480) in calls and ("mul_only", "r28", 128, 20480) in calls
+    assert not any(c[0] == "tune" and c[1] != "r28" for c in calls)
