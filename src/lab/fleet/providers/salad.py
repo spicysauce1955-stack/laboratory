@@ -34,8 +34,9 @@ Rules, as for Vast and RunPod (:mod:`lab.fleet.vast`, :mod:`lab.fleet.providers.
   with no environment. Its command carries a **pre-signed GET of the boot script** -- a secret:
   it is masked out of every error text, and listed groups are projected onto
   :data:`GROUP_FIELDS` (never ``container.command``/``environment_variables``).
-* **One attempt per request**, at least ``traits.min_interval_s`` (0.25 s: Salad allows 240
-  calls a minute per key) apart, on this client's clock. **A create is never retried**: Salad
+* **One attempt per request**, at least ``traits.min_interval_s`` (0.30 s: Salad allows 240
+  calls a minute per key, one per 0.25 s, so 0.30 s keeps a margin under it) apart, on this
+  client's clock. **A create is never retried**: Salad
   has no idempotency key, so a create whose reply was lost (or a 5xx) is *unknown* -- the loop
   keeps its slice committed until the label sweep adopts the group or shows there is none.
 * **A listing is whole or it raises** (:class:`SaladListingError`, R24): the group list, and
@@ -43,6 +44,19 @@ Rules, as for Vast and RunPod (:mod:`lab.fleet.vast`, :mod:`lab.fleet.providers.
 * **Never a command Salad's security filter rejects** (``curl``/``wget``/``perl`` right after
   ``;``, ``|`` or ``||``, per Salad's "Specifying a Command"): :func:`filter_hazard`; such a rent
   is refused before anything is sent, and Salad is stopped for the run with the reason.
+
+**Renting fast without trusting the estimate.** Salad's availability is "an estimate, not a
+reservation" (other customers can take the nodes first), and a create on a class with no node
+free is still answered 201: its instance stays ``allocating``. So a search offers half of a
+class's estimate, rounded up (:data:`ESTIMATE_SHARE`), up to :data:`MAX_OFFERS_PER_CLASS` -- a
+fixed fleet's whole size in one search where the estimate shows it (live run
+``20261221-180908-dacfb4`` got 4 a search, a search every ~2 min, and spent 14.5 of its 18 min
+renting 32) -- with the estimate still read at most once per class per
+:data:`AVAILABILITY_TTL_S` and lowered by one per create meanwhile. What stands in for a create
+that failed for capacity is a group of this run still allocating :data:`ALLOCATE_STALL_S` after
+its create (as :meth:`SaladProvider.instances_for_run` lists it): its class is *held* -- no offer
+of it, and a rent of one made before is refused unsent -- until :data:`CLASS_HOLD_S` after the
+last listing that saw one of its groups stalled.
 
 Refusals (``RentResult``), by the problem ``type`` Salad names the cause with: a 429 is a rate
 limit; over the replica quota creates nothing and holds further creates until the quota is read
@@ -82,12 +96,27 @@ from lab.redact import redact
 SALAD_API = "https://api.salad.com/api/public"
 #: Priorities, cheapest first (``batch`` is the portal's "Lowest").
 PRIORITIES = ("batch", "low", "medium", "high")
-#: An availability estimate is reused for this long per class (Salad: "don't poll continuously").
+#: An availability estimate is reused for this long per class (Salad: "don't poll continuously");
+#: meanwhile each create lowers the cached count by one.
 AVAILABILITY_TTL_S = 300
-#: The most offers one class makes in one search, whatever Salad's estimate says (as RunPod's
-#: ``HIGH`` cap): the estimate is not a promise, and a run must not commit to many machines of
-#: one class on it.
-MAX_OFFERS_PER_CLASS = 4
+#: The share of a class's availability estimate one search offers, rounded up: the count is
+#: "an estimate, not a reservation" -- other customers can take those nodes first, and it counts
+#: nodes where our workload exited non-zero, which Salad will not give us again
+#: (https://docs.salad.com/container-engine/how-to-guides/troubleshooting).
+ESTIMATE_SHARE = 0.5
+#: The most offers one class makes in one search, whatever Salad's estimate says: a fixed fleet
+#: of up to this many on one class rents in one search (the quota left caps it too). It was 4,
+#: which took live run 20261221-180908-dacfb4 8 searches (~2 min apart) to rent 32.
+MAX_OFFERS_PER_CLASS = 32
+#: A group of this run still allocating (no instance past ``allocating``, or none at all and the
+#: group not ended) this long after its create is a create that failed for capacity: Salad
+#: answers 201 whatever the supply, and a class with no node free leaves the instance
+#: allocating (troubleshooting). The one live measurement was create -> running in 15 s.
+ALLOCATE_STALL_S = 180.0
+#: How long a class with a stalled group is held (no offer of it, no create on it), counted from
+#: the last listing that saw one of its groups stalled. Twice the availability TTL, so the
+#: estimate is read afresh when the hold ends.
+CLASS_HOLD_S = 600.0
 #: What a container does when it exits. Provisional -- not yet live-verified (G1 deferred): the
 #: docs never say what ``never`` does on exit (an older page says an exited container is
 #: restarted or reallocated), so G1 checks it ends the replica and its billing.
@@ -108,13 +137,14 @@ WATCHER_REACTION_S = 960.0
 #: Salad's traits: the billing tail is the stop-to-billing-end latency plus the watcher's
 #: reaction (provisional -- not yet live-verified, G1 deferred), a 30 % dead-launch prior
 #: (consumer PCs, Windows hosts, image pulls into Salad's own registry), a 45 min boot
-#: allowance (allocation and the pull are unbilled but slow), the 0.25 s politeness spacing, no
-#: self-stop (nothing on the box can end its own billing) and no lease.
+#: allowance (allocation and the pull are unbilled but slow), a 0.30 s politeness spacing (Salad
+#: allows 240 calls a minute per key: 0.25 s would sit exactly on it), no self-stop (nothing on
+#: the box can end its own billing) and no lease.
 SALAD_TRAITS = ProviderTraits(
     billing_tail_s=STOP_TO_BILLING_END_S + WATCHER_REACTION_S,
     dead_prior=0.3,
     boot_allowance_s=2700.0,
-    min_interval_s=0.25,
+    min_interval_s=0.30,
     self_stop="none",
     lease_s=None,
 )
@@ -377,6 +407,11 @@ class SaladProvider:
         self._quota_left: int | None = None
         #: Classes Salad refused for this run: uuid -> why.
         self._refused: dict[str, str] = {}
+        #: Groups this client created: name -> (created at, on the client's clock; class uuid).
+        self._created: dict[str, tuple[float, str]] = {}
+        #: Held classes: uuid -> (held until, on the client's clock; this run's groups on it
+        #: seen stalled at the last listing that saw any).
+        self._held: dict[str, tuple[float, int]] = {}
         #: Has this client listed the project whole (so it exists, for this key)? Until then a
         #: delete answered 404 proves nothing (R19).
         self._scope_seen = False
@@ -520,10 +555,12 @@ class SaladProvider:
         :data:`AVAILABILITY_TTL_S`. A candidate is a single-model NVIDIA CUDA class -- of
         ``gpu_names`` (the run's cards, in Vast's spelling), when given -- with a price at the
         run's priority, whose bounds admit our group, and that Salad has not refused this run.
-        It is ``min(available at the priority, quota left, 4)`` copies of one offer (at most
-        :data:`MAX_OFFERS_PER_CLASS`, whatever the estimate), each with its
+        It is ``min(ceil(available at the priority x ESTIMATE_SHARE), quota left,
+        MAX_OFFERS_PER_CLASS)`` copies of one offer, each with its
         own id ``salad:<class uuid>:<priority>@<stamp>#<k>`` (the stamp: the search's wall time
-        in whole seconds, one more than the last search's when two fall in one second).
+        in whole seconds, one more than the last search's when two fall in one second). A class
+        held for a stalled create (:meth:`instances_for_run`) offers nothing and is not asked
+        about until its hold ends.
 
         Never an offer: AMD, workload buckets (``Stable Diffusion Compatible``) and multi-model
         classes; an availability reply that leaves the priority out (*unknown*, not zero); a
@@ -589,6 +626,10 @@ class SaladProvider:
         out: list[Offer] = []
         read_ok = failed = 0
         for uuid, name, price in candidates:
+            held = self._hold(uuid)
+            if held is not None:
+                log.append(f"{name}: {held}: no offer")
+                continue
             fresh = self._available.get((uuid, disk_gb))
             if (fresh is None or self._clock() - fresh[0] >= AVAILABILITY_TTL_S) and (
                     max_s is not None and self._next_call_at() - started >= max_s):
@@ -606,9 +647,10 @@ class SaladProvider:
                 log.append(f"{name}: availability at {self.priority} is unknown (not in the "
                            "reply): no offer")
                 continue
-            capacity = max(min(count, MAX_OFFERS_PER_CLASS, self._quota_left)
+            share = math.ceil(max(count, 0) * ESTIMATE_SHARE)
+            capacity = max(min(share, MAX_OFFERS_PER_CLASS, self._quota_left)
                            if self._quota_left is not None
-                           else min(count, MAX_OFFERS_PER_CLASS), 0)
+                           else min(share, MAX_OFFERS_PER_CLASS), 0)
             log.append(f"{name}: {count} available at {self.priority} "
                        f"({'read' if read else 'cached'}), ${price:g}/h -> {capacity} offers")
             gpu_name = canonical("salad", name)
@@ -630,18 +672,70 @@ class SaladProvider:
         log.append(f"kept {len(out)} offers of {len({o.gpu_name for o in out})} models")
         return out
 
+    def _hold(self, uuid: str) -> str | None:
+        """Why class ``uuid`` is held now (see :meth:`instances_for_run`), or None."""
+        held = self._held.get(uuid)
+        if held is None:
+            return None
+        left = held[0] - self._clock()
+        if left <= 0:
+            del self._held[uuid]
+            return None
+        return (f"held {left:.0f} s more: {held[1]} of this run's groups on it were still "
+                f"allocating {ALLOCATE_STALL_S:g} s or more after their create (Salad's "
+                "estimate showed nodes it did not give)")
+
+    def _note_stalls(self, listed: Sequence[Instance]) -> None:
+        """Hold every class with a group of this run (``listed``) still allocating
+        :data:`ALLOCATE_STALL_S` after its create, until :data:`CLASS_HOLD_S` from now. A group
+        is allocating when no instance of it is past ``allocating`` (or it has none) and it is
+        not stopped, succeeded or failed; its age is from this client's create, else Salad's
+        ``create_time`` against the wall (a restarted loop); its class is the one it was
+        created on."""
+        now, wall = self._clock(), self._wall()
+        stalled: dict[str, int] = {}
+        for inst in listed:
+            raw = inst.raw
+            insts = raw.get("instances")
+            states = ({i.get("state") for i in insts if isinstance(i, Mapping)}
+                      if isinstance(insts, list) else {None})
+            cur = raw.get("current_state")
+            status = cur.get("status") if isinstance(cur, Mapping) else None
+            if states - {"allocating"} or (not states and status in _ENDED):
+                continue  # a node took it (or it ended): no capacity stall
+            mine = self._created.get(inst.label)
+            if mine is not None:
+                age: float | None = now - mine[0]
+            elif inst.created_at is not None:
+                age = (wall - inst.created_at).total_seconds()
+            else:
+                age = None
+            if age is None or age < ALLOCATE_STALL_S:
+                continue
+            c = raw.get("container")
+            res = c.get("resources") if isinstance(c, Mapping) else None
+            classes = res.get("gpu_classes") if isinstance(res, Mapping) else None
+            uuid = (classes[0] if isinstance(classes, list) and len(classes) == 1
+                    and isinstance(classes[0], str) else mine[1] if mine is not None else None)
+            if uuid is not None:
+                stalled[uuid] = stalled.get(uuid, 0) + 1
+        for uuid, n in stalled.items():
+            self._held[uuid] = (now + CLASS_HOLD_S, n)
+
     # -- rent / destroy / renew -----------------------------------------------------------------
     def rent(
         self, offer: Offer, *, label: str, image: str, disk_gb: int, boot: BootPayload
     ) -> RentResult:
         """Create one container group for ``offer`` named ``label`` (see the module docstring):
         one replica on the offer's class at the run's priority, :data:`RESTART_POLICY`,
-        autostart, 2 vCPU / 4096 MB, ``disk_gb`` of disk, no environment, and the command
+        autostart, 2 vCPU / 4096 MB, ``disk_gb`` of disk, image caching on, no environment,
+        and the command
         :func:`~lab.fleet.boot.salad_command` builds from ``boot.fetch_url``. Sent once. A rent
         is refused before anything is sent for an offer that is not Salad's at this run's
         priority, a class Salad refused earlier, a label or disk Salad cannot take, a command
-        that does not fit or that Salad's filter rejects (:func:`filter_hazard`), or a replica
-        quota known to be used up."""
+        that does not fit or that Salad's filter rejects (:func:`filter_hazard`), a replica
+        quota known to be used up, or a class held for a stalled create (:meth:`_note_stalls`;
+        no status, so the offer is not refused for good)."""
         uuid, prio = offer.provider_ref, offer.tier
         if (offer.provider != self.name or not isinstance(uuid, str)
                 or not _UUID.fullmatch(uuid) or prio != self.priority):
@@ -651,6 +745,9 @@ class SaladProvider:
             return RentResult(None, f"class {uuid} was refused by Salad earlier in this run "
                               f"({self._refused[uuid]}): not sent", refused=True,
                               refuse_offer=True)
+        held = self._hold(uuid)
+        if held is not None:
+            return RentResult(None, f"class {uuid} is {held}: not sent", refused=True)
         if not _NAME.fullmatch(label):
             why = f"label {label[:80]!r} cannot name a Salad container group: not sent"
             return RentResult(None, why, refused=True, stop_provider=why)
@@ -682,6 +779,11 @@ class SaladProvider:
                 "resources": {"cpu": GROUP_CPU, "memory": GROUP_MEMORY_MB,
                               "gpu_classes": [uuid], "storage_amount": disk_gb * 1024**3},
                 "priority": self.priority,
+                # Salad caches the image for the group (``container.image_caching``, a boolean
+                # in the create-container-group schema,
+                # https://docs.salad.com/reference/saladcloud-api/container-groups/create-container-group;
+                # Salad's own recipes set it). Its default is not documented: sent explicitly.
+                "image_caching": True,
             },
             "replicas": 1,
             "restart_policy": RESTART_POLICY,
@@ -701,6 +803,7 @@ class SaladProvider:
             if named is not None and named != label:
                 return RentResult(None, f"Salad create answered {status} for another group "
                                   f"({str(named)[:80]!r})")
+            self._created[label] = (self._clock(), uuid)
             if self._quota_left is not None:
                 self._quota_left = max(self._quota_left - 1, 0)
             for (u, gb), (at, reply) in list(self._available.items()):  # one fewer to rent
@@ -855,9 +958,12 @@ class SaladProvider:
         spend API; ``None`` until a search has read the prices); no host; the state of its
         furthest-along instance, else the group's status; ``bills`` unless it is stopped,
         succeeded or failed with no instance left. Raises when the project cannot be listed
-        whole."""
+        whole. A group still allocating :data:`ALLOCATE_STALL_S` after its create holds its
+        class (:meth:`_note_stalls`)."""
         pat = run_label_re(run_id, project)
-        return self._matching(lambda name: pat.fullmatch(name) is not None)
+        listed = self._matching(lambda name: pat.fullmatch(name) is not None)
+        self._note_stalls(listed)
+        return listed
 
     def fleet_instances(self) -> list[Instance]:
         """Every group in the project whose name has a fleet label's shape, of any run of any
