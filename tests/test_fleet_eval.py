@@ -332,6 +332,32 @@ def test_money_refusal_is_inclusive_of_the_cap() -> None:
 # ------------------------------------------------------------------------------- aggregation
 
 
+def _goal_run(tmp_path: Path, end_reason: str, verified: int, total: int) -> dict[str, Any]:
+    tasks = {f"c0-s{i}": {"state": "verified" if i < verified else "pending",
+                          "attempts": [attempt("m01", 1, 5)] if i < verified else []}
+             for i in range(total)}
+    d = write_run(tmp_path, OPT, machines={"m01": machine("RTX 4080", 0.25, 0, 1, 6)},
+                  tasks=tasks, decisions=[], end_reason=end_reason,
+                  status="failed" if end_reason.startswith("goal not") else "succeeded")
+    return fe.summarize_run(fe.load_run(d), bin_s=300)
+
+
+def test_goal_reached_is_a_completed_run_though_tasks_are_unverified(tmp_path: Path) -> None:
+    s = _goal_run(tmp_path, "goal reached: all 8 groups solved; 2/4 tasks verified, "
+                  "the rest not needed", 2, 4)
+    assert s["goal"] == "reached" and s["complete"] and s["tasks_verified"] == 2
+
+
+def test_goal_not_reached_is_failed_though_every_task_verified(tmp_path: Path) -> None:
+    s = _goal_run(tmp_path, "goal not reached: all 4 tasks verified; solved 3/8", 4, 4)
+    assert s["goal"] == "not_reached" and not s["complete"]
+
+
+def test_a_static_run_has_no_goal(tmp_path: Path) -> None:
+    s = _goal_run(tmp_path, "all 4 tasks verified", 4, 4)
+    assert s["goal"] is None and s["complete"]
+
+
 def test_summary_of_a_complete_optimised_run(tmp_path: Path) -> None:
     s = fe.summarize_run(fe.load_run(full_optimised_run(tmp_path)), bin_s=300)
     assert s["missing"] == []

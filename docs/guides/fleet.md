@@ -831,11 +831,120 @@ rents. `fleet_eval` counts them by those words, so a value rent never uses them,
 the normal rents of the cheapest model (`baseline: ...`, `warm start: ...`, and the
 never-stalled rent).
 
+## Live tasks (`--referee`)
+
+A static fleet task gets its inputs at start and reports at its end. A **live** run adds two paths
+while tasks run: messages **up** from a task to a *referee* function on the laptop, and a shared
+value **down** from the referee to every running task. What a message means is the experiment's:
+the referee is a function it supplies, the way a run supplies a verifier. Without `--referee`
+nothing here exists: no extra R2 calls, no live files, decisions byte-identical to a static run's
+(pinned by a test), and tasks see neither env var.
+
+    lab sweep -c "python experiments/powchain/powchain.py" --embarrassingly-parallel ... \
+        --verifier experiments/powchain/verify.py:check \
+        --referee experiments/powchain/referee.py:referee [--live-poll-s 2]
+
+The referee file is loaded on the laptop like `--verifier` (by path and function name, from the
+run's code bundle) and must import with the **standard library only**: it runs in the lab's own
+process, not in the experiment's uv environment. It is the experiment's code on your machine, the
+same trust as a verifier. Run-level constants reach it as `params`: every **single-valued grid
+key** (one value across the whole grid; values are strings as written), so the task and the
+referee read one source.
+
+### The referee contract
+
+    def referee(state: dict | None, messages: list[dict], params: dict[str, str]) -> dict
+
+Called once at start with `state=None, messages=[]` (return the initial state), then once per
+batch of new messages, in arrival order, with the state it returned last. A message is
+`{"task_id", "attempt", "machine", "seq", "received_at", "payload"}`; `payload` is the JSON object
+the task wrote. Return exactly these keys:
+
+| key | meaning |
+|---|---|
+| `state` | the referee's whole state (JSON); kept on the laptop, never sent to machines |
+| `public` | what tasks see. **Only a change to `public` makes a new version** (0, 1, 2, ...) and is published; a call that changes only `state` publishes nothing |
+| `verdicts` | one JSON object per input message, for the log (accepted / stale / invalid ...) |
+| `done`, `reason` | the goal is met: the run ends (below) |
+| `summary` | a small JSON object shown in `lab status`'s `live` block |
+
+It must be **pure and deterministic** (same inputs, same outputs, no state of its own): that is what
+lets a restarted loop carry on and anyone replay the log. A referee that raises, returns a
+malformed value, or takes longer than **10 s** is a local fault: no strike against any machine,
+and the run stops, on the safe side. Messages are untrusted input: the referee checks every
+claim itself.
+
+### What a task does
+
+- **Up: `LAB_LIVE_OUT`**: the task appends one JSON object per line to this file (in its
+  `LAB_RUN_DIR`). Limits: **4 KB a line**, **1000 messages an attempt**; the worker drops the
+  excess and counts it (the task is not killed). The worker checks the file at least once a second
+  (at most half the poll interval) and uploads the attempt's outbox through a pre-signed PUT, once more
+  at the end of the task, before the result. A message's identity is `(task_id, attempt, seq)`,
+  `seq` = its line number; each goes to the referee **exactly once** across the run, restarts
+  included. The file also comes back in the result archive, so a message the outbox missed is
+  delivered at the result.
+- **Down: `LAB_LIVE_IN`**: a JSON file `{"version", "public", "published_at"}`, present before
+  the task starts and atomically replaced whenever the worker sees a newer version (it polls a
+  pre-signed GET every `--live-poll-s`). The task reads it between its own units of work; the
+  recommendation is at most 1 s apart (powchain: between kernel launches of about 0.5 s).
+- A task that finds neither variable is an ordinary task: powchain uses its initial value, so it also
+  runs as a static task or a probe.
+
+`--live-poll-s` (default 2, 1 to 60) sets the loop's outbox pass and the worker's state poll. The
+loop reads every in-flight attempt's outbox each interval (skipping unchanged ones by ETag, 8
+reads at once), in a live-only pass beside the 5 s result poll (it runs on its own thread, every `--live-poll-s`, with its
+own R2 client, so tick work such as offer searches, result checks and hand-offs never delays a referee call
+or a publish); at about 0.4 s a read that holds up
+to about 30 machines.
+
+### Timing
+
+Everything is put on **R2's clock** (the laptop and each worker keep their offset to R2's `Date`
+header; one second resolution). Expected round trip, swap found to every machine working under
+the new value: about 6-7 s typical, under 10 s at worst (file check up to 1 s, PUT about 1.5 s, loop
+poll up to 2 s, referee, PUT about 1.5 s, worker poll up to 2 s, a launch up to 0.5 s). The figures
+are measured and kept: `manifest.fleet.live` (`version`, `messages`, `dropped`, `done`, `summary`,
+`up_s`, `down_s`, `pass_s`, each `{n, median_s, max_s}`) and `lab status`'s `live` block; per
+sample in `live/log.jsonl`. **Down** = publish to the worker writing the version; **up** = the
+worker reading a line to the referee's verdict. `scripts/powchain_report.py` turns a run's files
+into tables.
+
+### How a live run ends
+
+- `done: true`: the run stops the way a cancel does (every live machine destroyed at once, the same
+  teardown and confirmations), but ends **`succeeded`** with `end_reason`
+  `goal reached: <reason>; k/n tasks verified, the rest not needed`. Unfinished tasks stay
+  unverified and are neither failed nor retried; results arriving after `done` are not verified.
+  Billing up to destruction counts as usual, inside the budget. `scripts/fleet_eval.py` reads this
+  as a completed run.
+- Every task verified but no `done` (the planned work ran out first): **`failed`**,
+  `goal not reached: all n tasks verified; <the referee's summary>`.
+- Budget, cancel and a referee fault end it as for a static run (`failed`, the fault named).
+
+### Restart and trust
+
+`runs/<run>/live/state.json` (keys `format`, `version`, `public`, `referee_state` (the referee's
+whole state), `done`, `reason`, `summary`, `params`, `published_at`, `calls`, `messages`, `dropped`,
+`tail`; rewritten atomically after every call) and `live/log.jsonl` (one `call` line per referee call: message ids, verdicts,
+version, read/received times; one `seen` line per batch of first sightings of a version) are
+mirrored to R2 (the log as chunk objects `fleet/<run_id>/live/log/NNNNNN.jsonl`, read in key order,
+only the open chunk rewritten, on scheduled ticks and at the end; the local file stays one
+`live/log.jsonl`; R2's `referee.json` copy can lag up to about 5 min during a run and is exact at the
+end). A restarted loop loads them, rebuilds the set of delivered messages from the log,
+re-reads the outboxes and carries on; a crash between the two writes is repaired on load, and a
+log written for other `params` is refused. Readers of `log.jsonl` must filter `kind == "call"`. A
+live run whose loop is down simply stops swapping; machines keep working on the last value until
+their dead-man ends them. The watcher needs no change, but a live run's spec carries a new field:
+**upgrade the laptop and the watcher together**. Machines hold only pre-signed links: one GET for
+the live state, one PUT for their own outbox; they cannot write the state or another attempt's
+outbox.
+
 ## How a run ends
 
 | `status` | `end_reason` (examples) |
 |----------|-------------------------|
-| `succeeded` | `all 600 tasks verified`: only when **every** task verified |
+| `succeeded` | `all 600 tasks verified`: only when **every** task verified (a live run: also `goal reached: ...`, see [Live tasks](#live-tasks---referee)) |
 | `failed` | `budget exhausted: 412/600 tasks verified (spent $40.0000 … reached the $40.00 budget)` |
 | `failed` | `tasks failed: 598/600 tasks verified (all 600 tasks terminal: 598 verified, 2 failed)` |
 | `failed` | `stopped to protect the budget: …` (committed money exceeded the cap) |
@@ -941,6 +1050,7 @@ Under `runs/<run_id>/`:
 | `fleet_decisions.jsonl` | Every rent/assign/extend/release/destroy/stop with its reason (`lab logs`) and, in `numbers`, the figures it used (optimise mode: see [What the decision log shows](#what-the-decision-log-shows)); `"tick": "handoff"` on a hand-off tick's decisions |
 | `fleet_loop.log` | The loop process's stderr, redacted: credentials such as the `api_key` vastai-sdk puts in its URLs, and pre-signed query strings |
 | `fleet_stop` | The cancel marker |
+| `live/state.json`, `live/log.jsonl` | A live run only: the referee's state and its call log ([Live tasks](#live-tasks---referee)) |
 | `tasks/<task_id>/` | Verified outputs |
 
 In R2, under `fleet/<run_id>/`: `spec.json`, `state.json`, `decisions.jsonl`, `bundle.tar.gz`,

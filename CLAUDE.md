@@ -304,6 +304,12 @@ agent-usable **MCP** interface + a CLI, live observability, and cost-bounded aut
   ownership proof; a blind dry run exits 2). A spec/state from this version carries fields
   (`providers`, `salad_*`, `host_id`) an older lab cannot read: upgrade laptop and watcher together.
   Guide: `docs/guides/fleet.md` (`vast-fleet.md` is a pointer).
+  **Live runs (`--referee file.py:func`, `lab.fleet.live`):** tasks append messages to
+  `LAB_LIVE_OUT`, a pure stdlib referee in the laptop's loop judges them exactly once (restarts
+  included) and publishes a versioned `public` value tasks poll via `LAB_LIVE_IN`; `done` ends the run
+  `goal reached` (succeeded), all-verified-without-done is `goal not reached` (failed). Static runs
+  stay byte-identical. Readers of `live/log.jsonl` filter `kind == "call"`. Upgrade laptop and watcher
+  together. First user: `experiments/powchain`; report tool `scripts/powchain_report.py`.
 
 - **Agent-UX hardening (field report 2026-08-05):** entrypoints report consumed config via
   `$LAB_RUN_DIR/effective_config.json` (helper: `lab.experiment.get_overrides`); a succeeded job

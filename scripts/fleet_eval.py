@@ -111,6 +111,8 @@ EXIT_RUN = 5
 #: How ``lab.backends.fleet`` (Task 6a) marks a run whose loop did not record its own verdict.
 #: Mirrored because this branch predates it; ``test_dead_loop_markers_match_the_backend`` pins
 #: them against the backend once it is importable.
+GOAL_REACHED = "goal reached"  # end_reason prefix of a live run its referee ended (lab.fleet.live)
+GOAL_NOT_REACHED = "goal not reached"  # ... of one whose every task verified without the goal
 LOOP_DIED = "fleet loop died"  # end_reason of a run whose loop died
 LOOP_NEVER_STARTED = "fleet loop never started"  # end_reason prefix: no loop was recorded
 #: ``teardown_detail.via`` written only by the backend's dead-loop cleanup: its destroy round, or
@@ -874,7 +876,14 @@ def summarize_run(
     t_last = max(ends) if ends else None
     t_last_s = (t_last - t_start).total_seconds() if t_last and t_start else None
     wall_s = (t_end - t_start).total_seconds() if t_end and t_start else None
-    complete = bool(tasks_total) and tasks_verified == tasks_total
+    # A live run ends on the referee's goal (spec 3.6): "goal reached: ..." is a completed run
+    # (the tasks it did not need stay unverified, by design), "goal not reached: ..." is a
+    # failed one even though every task verified. Everything else: all tasks verified.
+    end_text = str(man.get("end_reason") or "")
+    goal = ("reached" if end_text.startswith(GOAL_REACHED)
+            else "not_reached" if end_text.startswith(GOAL_NOT_REACHED) else None)
+    complete = (goal == "reached" if goal is not None
+                else bool(tasks_total) and tasks_verified == tasks_total)
 
     gmod = cycles / 1e9 if cycles else None
     usd_per_gmod = spent / gmod if spent is not None and gmod else None
@@ -1145,6 +1154,7 @@ def summarize_run(
         "tasks_verified": tasks_verified,
         "tasks_failed": tasks_failed,
         "complete": complete,
+        "goal": goal,
         "started_at": iso(t_start) if t_start else None,
         "wall_s": wall_s,
         "t_last_verified_s": t_last_s,

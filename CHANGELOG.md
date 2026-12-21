@@ -8,6 +8,17 @@ with a **BREAKING** entry and an upgrade note.
 
 ### Added
 
+- **Live fleet tasks: `lab sweep --referee FILE.py:FUNC [--live-poll-s N]`** (CLI and MCP).
+  Running tasks send messages up (`LAB_LIVE_OUT`, an outbox per attempt in R2) to a pure referee
+  function in the laptop's fleet loop, which publishes a shared `public` value back down
+  (`LAB_LIVE_IN`, versioned, polled). New module `lab.fleet.live`; `lab status` / the manifest
+  carry a `live` block with up/down/pass latencies on R2's clock; `live/state.json` and
+  `live/log.jsonl` make a restart exact. A referee's `done` ends the run `succeeded` with
+  `goal reached: ...` (every machine destroyed at once); every task verified without it ends
+  `failed` with `goal not reached: ...`. Static runs are byte-identical. **Upgrade the laptop and
+  the fleet watcher together** (the spec carries a new field). `scripts/fleet_eval.py` reads the
+  two new end reasons; `scripts/powchain_report.py` turns a run's files into the report tables;
+  `experiments/powchain` is the first user. Guide: `docs/guides/fleet.md`, Live tasks.
 - **Vast fleets: `lab sweep --embarrassingly-parallel`** (new `fleet` extra: vastai-sdk + boto3).
   Every (grid cell, seed) of a sweep becomes a task of **one** run under a hard `--budget`
   (required). A detached laptop-side loop rents Vast machines **directly** (no SkyPilot), hands

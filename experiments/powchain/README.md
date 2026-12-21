@@ -55,3 +55,45 @@ Referee cost at the POC parameters (2048-bit p, 1024 groups of 3072-5120 keys, b
 64 valid hits could be built by brute force; this laptop, 2026-12-21): the first call (deriving p)
 1.46 s; a call with 64 hits 25 ms (0.44 ms per `pow`); the same with 1023 groups solved 29 ms, its
 state then 1.8 MB of JSON. The budget is 10 s per call; the POC delivers about 7 hits/s.
+
+## The rule, in one place
+
+N groups K_i of keys (160-bit, derived from `key_seed`), a prime p (from `prime_seed`), a shared
+value v (initially v_0). A try is `y = v^b mod p`, `h = SHA-1(y)`; it matches key K^i_j when `h` and
+the key agree in their last D bits. The first match on an open group under the current v is
+accepted: the group closes and v becomes y. Every key of every group counts on every try. Matches
+under an older v are stale. Spec section 2.
+
+## Running it
+
+Keys for `lab sweep`: `groups`, `group_size`, `difficulty`, `prime_seed`, `key_seed`, `backend`,
+`chains`, `work` (tries per task). The single-valued ones reach the referee as its params. The
+proof-of-concept series, each from the lab worktree:
+
+    lab sweep -c "python experiments/powchain/powchain.py" --embarrassingly-parallel \
+        --image nvidia/cuda:12.8.1-base-ubuntu24.04 --accelerators RTX4080:1 \
+        --uv-project experiments/powchain --work-key work --cycles-metric tries \
+        --verifier experiments/powchain/verify.py:check \
+        --referee experiments/powchain/referee.py:referee --yes --budget <usd> \
+        --grid groups=1024 --grid group_size=3072-5120 --grid prime_seed=1 --grid key_seed=1 \
+        --grid backend=gpu --grid chains=<from the probe> --grid difficulty=52 --seeds 0-<n>
+
+(Add `--live-poll-s 1` for the runs that poll at 1 s.) After a run:
+`python experiments/powchain/check_chain.py runs/<run_id>` re-derives every solution;
+`python scripts/powchain_report.py runs/<run_id> --out research/20-live-tasks/<label>.md` writes
+the report tables (rates, $ per 10^12 tries, swap times against the exponential expectation,
+round trip split into up / referee / down / task switch, verdict counts, pass times, spend).
+
+## Measured (rented cards, 2026-12-21, D = 52)
+
+| Card (provider) | full kernel | multiply only | hash only | lookup |
+|---|---|---|---|---|
+| RTX 4080 (Vast) | 0.393 G tries/s | 0.458 | 4.63 | about free |
+| RTX 5080 (RunPod Community) | 0.561 G tries/s | | | |
+
+The multiply is about 86% of a try. The pre-filter's false-positive rate is 1.55%. Context and
+what it does to the run plans: `research/20-live-tasks/probe-analysis.md`.
+
+First live runs (D = 40, 64 groups of 64 keys, one machine, 2026-12-21): both ended
+`goal reached: all 64 groups solved`. Vast RTX 4080: 914 s, $0.09, 3/10 tasks verified; RunPod
+RTX 5080: 813 s, $0.12, 4/10. Down latency median about 2.4 s, up median about 2-2.6 s.
