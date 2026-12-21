@@ -108,7 +108,7 @@ def test_build_source_selects_impl():
 
 
 def test_impls_and_default():
-    assert g.IMPLS == ("mont32", "r28", "eo", "eo16", "shoup", "shoupf")
+    assert g.IMPLS == ("mont32", "r28", "eo", "eo16", "shoup", "shoupf", "shoupl")
     assert g.DEFAULT_IMPL == "shoup" and g.BASELINE_IMPL == "mont32"
 
 

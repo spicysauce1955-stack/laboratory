@@ -492,7 +492,23 @@ __device__ __forceinline__ void pc_mul_shoup(u32 (&x)[NLIMBS]) {
 #pragma unroll
   for (int k = 0; k < NLIMBS + 1; ++k) { E[k] = 0; O[k] = 0; }
   u32 top = 0;  // column 64's words that are the low half of a product
-#ifdef PC_SHOUP_FUSED
+#if defined(PC_SHOUP_LOOP)
+  // the two products through ONE code body (a loop of two passes, not unrolled): half the code of
+  // the unrolled low products, for the instruction cache; the operands are selected per pass
+#pragma unroll 1
+  for (int pass = 0; pass < 2; ++pass) {
+    u32 a[NLIMBS];
+#pragma unroll
+    for (int k = 0; k < NLIMBS; ++k) a[k] = pass ? q[k] : x[k];
+#pragma unroll
+    for (int i = 0; i < NLIMBS; ++i) {
+      const u32 yi = pass ? c_np[i] : c_ws[i];
+      pc_low_row<0>(E, O, a, yi, i);
+      pc_low_row<1>(E, O, a, yi, i);
+      if (i >= 1) top += a[NLIMBS - i] * yi;
+    }
+  }
+#elif defined(PC_SHOUP_FUSED)
   // both products row by row (fewer instructions on sm_89, but ptxas for sm_120 spills heavily)
 #pragma unroll
   for (int i = 0; i < NLIMBS; ++i) {

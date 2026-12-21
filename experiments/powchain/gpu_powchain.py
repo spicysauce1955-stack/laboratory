@@ -59,11 +59,13 @@ KERNEL_NAMES = ("pc_chain", "pc_pow", "pc_sha1_test")
 #           pc_pow, whose multiplier changes, still uses the eo Montgomery product.
 #   shoupf  shoup with both low products accumulated row by row (fewer instructions on sm_89,
 #           heavy register spills in ptxas for sm_120).
+#   shoupl  shoup with the two low products as one two-pass loop (half the code for the
+#           instruction cache; the full step of shoup is ~190 KB of SASS).
 #   r28     74 x 28-bit limbs held as 64-bit lazy accumulators (no carry chains in the row loop),
 #           MonPro with R = 2^2072; operands are repacked from / to 32-bit limbs around each
 #           product, so the stored chain state and the hash input are unchanged.
-SHOUP_IMPLS = ("shoup", "shoupf")
-IMPLS = ("mont32", "r28", "eo", "eo16", "shoup", "shoupf")
+SHOUP_IMPLS = ("shoup", "shoupf", "shoupl")
+IMPLS = ("mont32", "r28", "eo", "eo16", "shoup", "shoupf", "shoupl")
 BASELINE_IMPL = "mont32"  # the original kernel: the reference the others are measured against
 DEFAULT_IMPL = "shoup"  # measured faster than eo and mont32 on both card models tried
 NLIMBS = 64
@@ -103,11 +105,13 @@ def build_source(variant: str = "full", impl: str = DEFAULT_IMPL) -> str:
         defs.append(f"#define {VARIANT_DEFINES[variant]}")
     if impl == "r28":
         defs.append("#define PC_MUL_R28")
-    elif impl in ("shoup", "shoupf"):
+    elif impl in SHOUP_IMPLS:
         defs.append("#define PC_MUL_EO")  # pc_pow's Montgomery product
         defs.append("#define PC_MUL_SHOUP")
         if impl == "shoupf":
             defs.append("#define PC_SHOUP_FUSED")
+        elif impl == "shoupl":
+            defs.append("#define PC_SHOUP_LOOP")
     elif impl in ("eo", "eo16"):
         defs.append("#define PC_MUL_EO")
         if impl == "eo16":
