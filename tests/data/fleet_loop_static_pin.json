@@ -6,6 +6,13 @@
     "r2_digest": "1cd60b8d25801e813350a726ac365452664697451a8ad6b5968ea44b2427c20f",
     "status": "succeeded"
   },
+  "fixed_offgrid": {
+    "decisions": 9,
+    "decisions_digest": "95470a4645fd1f0ba8ba29c6428f54267d91a5af6046a0ccc6a8524811c95b30",
+    "r2_calls": 285,
+    "r2_digest": "e8cc19a036048e2ecc957cb1e9e7ea5c71227c307cdf47c446396ba149e5862f",
+    "status": "succeeded"
+  },
   "optimize": {
     "decisions": 44,
     "decisions_digest": "1311c0a4a1e23e3d7e387405f710f6d62ed683a7b8961ad9e63efe8d9b262993",

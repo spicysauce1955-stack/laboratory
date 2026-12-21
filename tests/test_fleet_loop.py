@@ -3810,9 +3810,15 @@ def _static_transcript(home: Path, kind: str) -> dict[str, Any]:
     """A static run end to end, as digests of its R2 calls and its decisions: ``fixed``, the
     fleet of :func:`test_loop_end_to_end_fixed_fleet_with_fakes`; ``optimize``, the market of
     :func:`test_loop_end_to_end_optimise_with_fakes` with workers on the real worker's poll
-    cadence and a status that lags its result (so hand-off ticks retry). Hand-off ticks on."""
+    cadence and a status that lags its result (so hand-off ticks retry); ``fixed_offgrid``,
+    the fixed fleet with machines that boot in 47 s, off the 30 s tick grid, so each gets its
+    first task from the poll's hand-off on boot (review M-3: the other two boot at exactly
+    60 s, on a tick). Hand-off ticks on."""
     if kind == "fixed":
         world = World()
+        store, _ = _setup(home, world)
+    elif kind == "fixed_offgrid":
+        world = World(boot_s=47.0)
         store, _ = _setup(home, world)
     else:
         world = _opt_world()
@@ -3839,10 +3845,17 @@ def test_static_run_is_byte_identical(tmp_path: Path) -> None:
     from fleet_pin import load_loop_static_pin
 
     pin = load_loop_static_pin()
-    for kind in ("fixed", "optimize"):
+    for kind in ("fixed", "optimize", "fixed_offgrid"):
         home = tmp_path / kind
         home.mkdir()
         assert _static_transcript(home, kind) == pin[kind], kind
+    firsts: dict[str, Any] = {}  # the off-grid world does exercise the hand-off on boot
+    for line in JobStore(tmp_path / "fixed_offgrid" / "runs").job_dir(RUN).joinpath(
+            DECISIONS_FILE).read_text().splitlines():
+        d = json.loads(line)
+        if d["kind"] == "assign":
+            firsts.setdefault(d["target"], d)
+    assert firsts and all(d.get("tick") == "handoff" for d in firsts.values()), firsts
     world = World()
     other = tmp_path / "b"
     other.mkdir()

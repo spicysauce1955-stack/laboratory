@@ -80,7 +80,9 @@ def load_optimize_pin() -> dict[str, dict[str, str]]:
 #: the loop learned live runs: a run without a referee must make exactly these calls. Retaken
 #: once, when the result poll learned to read booting machines' statuses (feat/vendor-salad):
 #: decisions unchanged, and with those reads switched off the traffic was the 46cca3e pin's
-#: exactly (fixed 272 calls, optimize 1,169); they add 20 and 90 status GETs.
+#: exactly (fixed 272 calls, optimize 1,169); they add 20 and 90 status GETs. Both of those
+#: worlds boot at exactly 60 s, on the tick grid, so ``fixed_offgrid`` (machines that boot in
+#: 47 s, each first assigned by the hand-off on boot) was added then, taken at the same change.
 LOOP_STATIC_PIN_PATH = Path(__file__).resolve().parent / "data" / "fleet_loop_static_pin.json"
 
 
