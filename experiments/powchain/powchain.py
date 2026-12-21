@@ -1,0 +1,301 @@
+"""powchain: a multiply-hash-XOR proof-of-work chain over a 2048-bit prime (a live-task workload).
+
+One try is ``y = v^b mod p``, ``h = SHA-1(y as 256 bytes)``; it matches key ``K^i_j`` when h and
+the key agree in their last ``difficulty`` bits (every key of every group is checked on every
+try). Task seed s covers the exponents ``[1 + s*work, 1 + (s+1)*work)`` split into ``chains``
+contiguous chains; step t tries ``b = chain_start(c) + t`` for every chain c, each chain advancing
+by one multiplication (``y <- y * v mod p``). The shared value v comes from ``LAB_LIVE_IN``
+(``public = {"swaps": e, "v": hex}``), else v_0; it is re-read between units of work and on a
+higher ``swaps`` every chain restarts from ``pow(v, b, p)`` at its current exponent. Each match is
+appended to ``LAB_LIVE_OUT`` as a ``hit`` line and the scan carries on.
+
+Parameters (``key=value`` argv): work, chains, difficulty, groups, group_size (M or lo-hi),
+prime_seed, key_seed, backend=auto|cpu|gpu (auto = gpu when usable, else cpu), launch_s (target
+seconds per GPU launch). Env: LAB_SEED, LAB_RUN_DIR, optional LAB_LIVE_IN, LAB_LIVE_OUT. Outputs in
+$LAB_RUN_DIR: result.json, metrics.jsonl (cumulative ``tries``, final ``tries_per_s``),
+effective_config.json. Exit 1 on a bad config (before any work). No dependency on ``lab``.
+The CPU backend (pure Python: ``pow``, ``hashlib``) is the ground truth.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+import derive
+
+DEFAULTS: dict[str, str] = {
+    "work": str(1 << 34), "chains": "4096", "difficulty": "52", "groups": "1024",
+    "group_size": "4096", "prime_seed": "0", "key_seed": "0", "backend": "auto", "launch_s": "0.5",
+}
+BACKENDS = ("auto", "cpu", "gpu")
+SAMPLE_K = 64
+MAX_WORK = 1 << 50
+REPORT_EVERY_S = 5.0  # progress is flushed at least this often (contract: <= 10 s)
+CPU_CHECK_STEPS = 1 << 10  # CPU path: steps between LAB_LIVE_IN re-reads and progress checks
+
+
+def parse_args(argv: list[str]) -> dict[str, str]:
+    out = dict(DEFAULTS)
+    for tok in argv:
+        if "=" not in tok or tok.startswith("-"):
+            continue
+        k, _, v = tok.partition("=")
+        out[k] = v
+    return out
+
+
+def argv_keys(argv: list[str]) -> list[str]:
+    return [t.partition("=")[0] for t in argv if "=" in t and not t.startswith("-")]
+
+
+def _as_int(name: str, raw: str) -> int:
+    try:
+        return int(raw.strip(), 10)
+    except ValueError:
+        raise SystemExit(f"{name} must be a decimal integer, got {raw!r}") from None
+
+
+def sample_indices(seed: int, digest_xor: str, work: int) -> list[int]:
+    """64 distinct indices in [0, work), unknowable before ``digest_xor`` is committed:
+    sha256-counter draws of (seed, digest_xor, counter), rejecting repeats."""
+    k = min(SAMPLE_K, work)
+    out: list[int] = []
+    seen: set[int] = set()
+    counter = 0
+    while len(out) < k:
+        raw = hashlib.sha256(b"powchain-sample:%d:%s:%d" % (seed, digest_xor.encode(), counter))
+        counter += 1
+        i = int.from_bytes(raw.digest()) % work
+        if i not in seen:
+            seen.add(i)
+            out.append(i)
+    return out
+
+
+def validate(cfg: dict[str, str], seed_raw: str) -> dict[str, Any]:
+    """Every check before any work: a bad value exits non-zero with a message, nothing runs."""
+    work, chains = _as_int("work", cfg["work"]), _as_int("chains", cfg["chains"])
+    diff, groups = _as_int("difficulty", cfg["difficulty"]), _as_int("groups", cfg["groups"])
+    pseed, kseed = _as_int("prime_seed", cfg["prime_seed"]), _as_int("key_seed", cfg["key_seed"])
+    seed = _as_int("LAB_SEED", seed_raw)
+    try:
+        launch_s = float(cfg["launch_s"])
+    except ValueError:
+        raise SystemExit(f"launch_s must be a number, got {cfg['launch_s']!r}") from None
+    backend = cfg["backend"]
+    if backend not in BACKENDS:
+        raise SystemExit(f"backend must be one of {BACKENDS}, got {backend!r}")
+    if chains < 1:
+        raise SystemExit(f"chains must be >= 1, got {chains}")
+    if work < chains or work % chains:
+        raise SystemExit(f"work must be a positive multiple of chains ({chains}), got {work}")
+    if work > MAX_WORK:
+        raise SystemExit(f"work must be <= {MAX_WORK} (2^50), got {work}")
+    if not 1 <= diff <= derive.MAX_DIFFICULTY:
+        raise SystemExit(f"difficulty must be in 1..{derive.MAX_DIFFICULTY}, got {diff}")
+    if groups < 1:
+        raise SystemExit(f"groups must be >= 1, got {groups}")
+    try:
+        derive.parse_group_size(cfg["group_size"])
+    except ValueError as e:
+        raise SystemExit(f"group_size: {e}") from None
+    if pseed < 0 or kseed < 0:
+        raise SystemExit("prime_seed and key_seed must be >= 0")
+    if seed < 0:
+        raise SystemExit(f"LAB_SEED must be >= 0, got {seed}")
+    if (seed + 1) * work >= 1 << 63:
+        raise SystemExit("exponents [1 + seed*work, 1 + (seed+1)*work) exceed 2^63")
+    if not 0 < launch_s <= 60:
+        raise SystemExit(f"launch_s must be in (0, 60], got {launch_s}")
+    return {"work": work, "chains": chains, "difficulty": diff, "groups": groups,
+            "group_size": cfg["group_size"].strip(), "prime_seed": pseed, "key_seed": kseed,
+            "seed": seed, "backend": backend, "launch_s": launch_s}
+
+
+def gpu_usable() -> bool:
+    """True when ``gpu_powchain`` is importable and reports a usable CUDA device."""
+    try:
+        import gpu_powchain  # type: ignore[import-not-found]
+
+        return bool(gpu_powchain.gpu_available())
+    except Exception:  # not shipped yet, no cupy, no driver, no device: all mean "not usable"
+        return False
+
+
+def resolve_backend(backend: str) -> str:
+    if backend == "auto":
+        return "gpu" if gpu_usable() else "cpu"
+    if backend == "gpu" and not gpu_usable():
+        raise SystemExit("backend=gpu needs a usable CUDA device with cupy (none found)")
+    return backend
+
+
+def read_live(path: str | None, p: int | None = None) -> tuple[int, int] | None:
+    """(swaps, v) from the ``LAB_LIVE_IN`` file, or None when absent/unreadable/malformed (and,
+    given the modulus ``p``, when v is outside [2, p-2]: 0, 1 and -1 are degenerate chains). The
+    lab replaces the file atomically, so a failed read just means 'no news'."""
+    if not path:
+        return None
+    try:
+        pub = json.loads(Path(path).read_text())["public"]
+        swaps, v = pub["swaps"], int(pub["v"], 16)
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    if isinstance(swaps, bool) or not isinstance(swaps, int) or swaps < 0:
+        return None
+    if p is not None and not 2 <= v <= p - 2:
+        return None
+    return swaps, v
+
+
+def switch_record(swaps: int, v: int, first_step: int) -> dict[str, Any]:
+    return {"swaps": swaps, "v": f"{v:x}", "first_step": first_step, "at": time.time()}
+
+
+def hit_record(swaps: int, b: int, i: int, j: int, h: int) -> dict[str, Any]:
+    """One hit line (the LAB_LIVE_OUT line and the result.json entry): both backends use this."""
+    return {"type": "hit", "swaps": swaps, "b": b, "group": i, "key": j, "digest": f"{h:040x}",
+            "found_at": time.time()}
+
+
+def start_state(
+    live_in: str | None, r: derive.Run
+) -> tuple[int, int, bool, list[dict[str, Any]]]:
+    """(swaps, v, started_live, switch log) at step 0: the live value if the file has one."""
+    live = read_live(live_in, r.p)
+    swaps, v = live if live is not None else (0, r.v0)
+    return swaps, v, live is not None, [switch_record(swaps, v, 0)]
+
+
+class Metrics:
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self.step = 0
+
+    def log(self, name: str, value: float) -> None:
+        with self.path.open("a") as f:
+            f.write(json.dumps({"name": name, "value": value, "step": self.step}) + "\n")
+
+
+def scan_cpu(
+    c: dict[str, Any], r: derive.Run, live_in: str | None, live_out: str | None,
+    metrics: Metrics,
+) -> dict[str, Any]:
+    """The task in pure Python. Returns digest_xor, matches, switches, started_live."""
+    p, work, chains, seed, d = r.p, c["work"], c["chains"], c["seed"], c["difficulty"]
+    steps = work // chains
+    starts = [derive.chain_start(seed, work, chains, k) for k in range(chains)]
+    swaps, v, started_live, switches = start_state(live_in, r)
+    ys = [pow(v, b, p) for b in starts]  # y at t = 0 under v
+    acc, matches = 0, []
+    out = open(live_out, "a") if live_out else None  # noqa: SIM115 - closed in finally
+    last_report = time.monotonic()
+    try:
+        t = 0
+        while t < steps:
+            if t and t % CPU_CHECK_STEPS == 0:
+                now = time.monotonic()
+                if now - last_report >= REPORT_EVERY_S:
+                    last_report = now
+                    metrics.step += 1
+                    metrics.log("tries", t * chains)
+                news = read_live(live_in, p)
+                if news is not None and news[0] > swaps:
+                    swaps, v = news
+                    switches.append(switch_record(swaps, v, t))
+                    ys = [pow(v, starts[k] + t, p) for k in range(chains)]
+            for k in range(chains):
+                y = ys[k]
+                h = derive.digest(y)
+                acc ^= h
+                hit = r.index.get(derive.low(h, d))
+                if hit:
+                    for i, j in hit:
+                        m = hit_record(swaps, starts[k] + t, i, j, h)
+                        matches.append(m)
+                        if out:
+                            out.write(json.dumps(m) + "\n")
+                            out.flush()
+                ys[k] = y * v % p
+            t += 1
+    finally:
+        if out:
+            out.close()
+    return {"digest_xor": f"{acc:040x}", "matches": matches, "switches": switches,
+            "started_live": started_live}
+
+
+def switch_at(switches: list[dict[str, Any]], step: int) -> dict[str, Any]:
+    """The switch-log entry in force at ``step``: the last whose first_step <= step."""
+    cur = switches[0]
+    for s in switches:
+        if s["first_step"] <= step:
+            cur = s
+    return cur
+
+
+def main(argv: list[str]) -> int:
+    cfg = parse_args(argv)
+    run_dir = Path(os.environ.get("LAB_RUN_DIR", "runs/local-dev"))
+    run_dir.mkdir(parents=True, exist_ok=True)
+    consumed = {k: cfg[k] for k in argv_keys(argv) if k in DEFAULTS}
+    (run_dir / "effective_config.json").write_text(json.dumps(consumed, indent=2, sort_keys=True))
+    unknown = [k for k in argv_keys(argv) if k not in DEFAULTS]
+    if unknown:
+        raise SystemExit(f"unknown config key(s): {', '.join(unknown)}")
+    c = validate(cfg, os.environ.get("LAB_SEED", "0"))
+    resolved = resolve_backend(c["backend"])
+    r = derive.run(c["prime_seed"], c["key_seed"], c["groups"], c["group_size"], c["difficulty"])
+    metrics = Metrics(run_dir / "metrics.jsonl")
+    live_in, live_out = os.environ.get("LAB_LIVE_IN"), os.environ.get("LAB_LIVE_OUT")
+    t0 = time.monotonic()
+    if resolved == "gpu":
+        import gpu_powchain  # type: ignore[import-not-found]
+
+        scan = gpu_powchain.scan_gpu(c, r, live_in, live_out, metrics, run_dir)
+    else:
+        scan = scan_cpu(c, r, live_in, live_out, metrics)
+    return write_result(c, r, scan, resolved, run_dir, metrics, time.monotonic() - t0)
+
+
+def write_result(
+    c: dict[str, Any], r: derive.Run, scan: dict[str, Any], resolved: str, run_dir: Path,
+    metrics: Metrics, elapsed: float,
+) -> int:
+    """The end of a task, shared by both backends: final metrics, the 64 samples (recomputed on
+    the host: pow + SHA-1), result.json."""
+    work, chains, seed = c["work"], c["chains"], c["seed"]
+    elapsed = max(elapsed, 1e-9)
+    metrics.step += 1
+    metrics.log("tries", work)
+    metrics.log("tries_per_s", work / elapsed)
+
+    # Commit to every h (digest_xor), then sample: indices unknowable before the commitment.
+    # Index x is chain x // steps at step x % steps, i.e. exponent 1 + seed*work + x.
+    steps = work // chains
+    samples = []
+    for x in sample_indices(seed, scan["digest_xor"], work):
+        e = switch_at(scan["switches"], x % steps)
+        b = 1 + seed * work + x
+        y = pow(int(e["v"], 16), b, r.p)
+        samples.append({"index": x, "b": b, "swaps": e["swaps"],
+                        "digest": f"{derive.digest(y):040x}"})
+    res = {
+        "seed": seed, "work": work, "chains": chains, "difficulty": c["difficulty"],
+        "groups": c["groups"], "group_size": c["group_size"], "prime_seed": c["prime_seed"],
+        "key_seed": c["key_seed"], "tries": work, "digest_xor": scan["digest_xor"],
+        "samples": samples, "matches": scan["matches"], "switches": scan["switches"],
+        "started_live": scan["started_live"], "backend": resolved,
+    }
+    (run_dir / "result.json").write_text(json.dumps(res))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

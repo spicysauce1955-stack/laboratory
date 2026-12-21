@@ -1,0 +1,575 @@
+"""backend=gpu: the powchain kernels (``powchain.cu``) driven through CuPy.
+
+The source is ``powchain.cu`` behind a few variant ``#define``s (:func:`build_source`), compiled at
+start-up by NVRTC via ``cupy.RawModule``; CuPy passes ``-arch=sm_XY`` for the current device, so
+the module is SASS for that exact card (checked after loading against ``binary_version``).
+
+How a task runs. The task's ``chains`` user chains (step t of chain c tries b = start_c + t) are
+cut into ``N = chains * split`` internal chains, one thread each, so a card with 76 SMs is full
+even at ``chains=4096``: internal chain (c, s) takes the exponents ``start_c + s + k*split`` for
+k = 0, 1, ..., multiplying by ``w = v^split`` per step. A launch advances every internal chain by
+the same ``n`` steps, so after k internal steps exactly the user steps ``[0, k*split)`` of every
+chain are done, and a switch to a new v at that point is the CPU path's "switch at step
+k*split" (``first_step = k*split``): every chain restarts at ``v_new^b`` for its next exponent
+(``pc_pow``). The tried exponents, the digests and so the XOR and the hits are therefore exactly
+the CPU path's, in a different order.
+
+Launches are sized to ``launch_s`` (default 0.5 s); between launches the hit buffer is read and
+its rows are resolved to every (i, j) on the host (``keytable``) and appended to ``LAB_LIVE_OUT``,
+and ``LAB_LIVE_IN`` is re-read. A hit-buffer overflow is an error (exit 1), never a silent drop.
+Everything that needs CuPy imports it inside functions, so this module imports without it.
+"""
+
+from __future__ import annotations
+
+import functools
+import hashlib
+import json
+import os
+import re
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+import derive
+import keytable
+
+SOURCE = Path(__file__).with_name("powchain.cu")
+VARIANTS = ("full", "mul_only", "hash_only", "no_lookup")
+VARIANT_DEFINES = {"full": None, "mul_only": "MUL_ONLY", "hash_only": "HASH_ONLY",
+                   "no_lookup": "NO_LOOKUP"}
+KERNEL_NAMES = ("pc_chain", "pc_pow", "pc_sha1_test")
+NLIMBS = 64
+MAX_BITS = NLIMBS * 32  # R = 2^2048
+BLOCKS = (64, 128, 256, 512)  # threads per block (multiples of 32: the warp XOR reduction)
+PER_SM = (1024, 2048, 4096)  # internal chains (threads) per SM: N = sm_count * per_sm
+HIT_CAP = 1 << 18  # hit rows per launch; the host reads and clears them after each launch
+MAX_BATCH = 1 << 25  # internal chains: 32-bit indices in the kernel
+TUNE_BUDGET_S = 2.0
+OCCUPANCY_WARN = 0.75  # warn when a task's internal chains < this x the tuned target
+POW_BLOCK = 64
+
+
+def gpu_available() -> bool:
+    """True when CuPy imports, sees at least one CUDA device and can load NVRTC."""
+    try:
+        import cupy
+
+        if cupy.cuda.runtime.getDeviceCount() < 1:
+            return False
+        cupy.cuda.nvrtc.getVersion()
+        return True
+    except Exception:  # no cupy, no driver, no device, no NVRTC: all mean "not usable"
+        return False
+
+
+def build_source(variant: str = "full") -> str:
+    """``powchain.cu`` with the variant's ``#define``s prepended."""
+    if variant not in VARIANTS:
+        raise ValueError(f"variant must be one of {VARIANTS}, got {variant!r}")
+    defs = []
+    if VARIANT_DEFINES[variant]:
+        defs.append(f"#define {VARIANT_DEFINES[variant]}")
+    defs.append(f'#define POWCHAIN_VARIANT "{variant}"')
+    return "\n".join(defs) + "\n" + SOURCE.read_text()
+
+
+def to_limbs(values: list[int]) -> Any:
+    """``values`` (each < 2^2048) -> uint32 array of shape (64, len(values)), limb-major."""
+    import numpy as np
+
+    raw = b"".join(v.to_bytes(4 * NLIMBS, "little") for v in values)
+    return np.ascontiguousarray(np.frombuffer(raw, dtype="<u4").reshape(len(values), NLIMBS).T)
+
+
+def from_limbs(arr: Any) -> list[int]:
+    """Inverse of ``to_limbs`` (host array)."""
+    import numpy as np
+
+    rows = np.ascontiguousarray(arr.T.astype("<u4"))
+    return [int.from_bytes(r.tobytes(), "little") for r in rows]
+
+
+def mont_hat(v: int, p: int) -> int:
+    """v * R mod p, R = 2^2048: MonPro(y, v_hat) = y * v mod p."""
+    return v * (1 << MAX_BITS) % p
+
+
+def choose_split(steps: int, chains: int, target: int) -> int:
+    """The largest divisor of ``steps`` (user steps per chain) that is at most
+    ``max(1, target // chains)``: internal chains N = chains * split ~ ``target`` threads."""
+    d = min(max(1, target // chains), steps)
+    while steps % d:
+        d -= 1
+    return d
+
+
+class DeviceTable:
+    """The key table on the device: pre-filter bitmap and the sorted exact values."""
+
+    def __init__(self, cp: Any, kt: keytable.KeyTable) -> None:
+        self.kt = kt
+        self.bitmap = cp.asarray(kt.bitmap)
+        self.lows = cp.asarray(kt.lows)
+        self.nlows = len(kt.lows)
+        self.fmask = (1 << kt.f_bits) - 1
+        self.lowmask = (1 << kt.difficulty) - 1
+
+
+class Kernels:
+    """The compiled module of one variant for the current device."""
+
+    def __init__(self, variant: str = "full") -> None:
+        import cupy as cp
+
+        self.cp = cp
+        self.variant = variant
+        dev = cp.cuda.Device()
+        props = cp.cuda.runtime.getDeviceProperties(dev.id)
+        name = props["name"]
+        self.device_name = name.decode() if isinstance(name, bytes) else str(name)
+        self.cc = str(dev.compute_capability)  # e.g. "89"
+        self.sm_count = int(props["multiProcessorCount"])
+        self.clock_khz = int(props.get("clockRate", 0))
+        self.mem_clock_khz = int(props.get("memoryClockRate", 0))
+        src = build_source(variant)
+        self.source_hash = hashlib.sha256(src.encode()).hexdigest()[:16]
+        self.template_hash = hashlib.sha256(SOURCE.read_bytes() + variant.encode()).hexdigest()[:16]
+        t0 = time.monotonic()
+        self.module = cp.RawModule(code=src, options=("-std=c++17",))
+        self.chain = self.module.get_function("pc_chain")
+        self.pow = self.module.get_function("pc_pow")
+        self.sha = self.module.get_function("pc_sha1_test")
+        # Reading the attributes forces the (lazy) compile + load, so it is timed here.
+        self.kernel_info = {
+            n: {
+                "regs": int(k.num_regs),
+                "local_bytes": int(k.local_size_bytes),
+                "max_threads_per_block": int(k.max_threads_per_block),
+                "binary_version": int(k.binary_version),
+            }
+            for n, k in (("pc_chain", self.chain), ("pc_pow", self.pow), ("pc_sha1_test", self.sha))
+        }
+        self.compile_s = time.monotonic() - t0
+        built = {v["binary_version"] for v in self.kernel_info.values()}
+        self.arch = "sm_" + "/".join(str(b) for b in sorted(built))
+        if built != {int(self.cc)}:
+            print(f"[powchain] warning: kernel built for {self.arch}, device is sm_{self.cc} "
+                  "(NVRTC older than the card?)", file=sys.stderr)
+        for n, info in self.kernel_info.items():
+            if info["local_bytes"]:
+                print(f"[powchain] note: {n} ({variant}) uses {info['local_bytes']} bytes of "
+                      "local memory (register spill)", file=sys.stderr)
+        self.nvrtc = ".".join(str(v) for v in cp.cuda.nvrtc.getVersion())
+        self.compiler = f"nvrtc {self.nvrtc}"
+        self.driver = cp.cuda.runtime.driverGetVersion()
+        self.cupy_version = cp.__version__
+        self.p = 0
+
+    def fits(self, block: int) -> bool:
+        return block <= self.kernel_info["pc_chain"]["max_threads_per_block"]
+
+    def _put(self, name: str, host: Any) -> None:
+        dst = self.cp.ndarray(host.shape, self.cp.uint32, self.module.get_global(name))
+        dst.set(host)
+
+    def set_modulus(self, p: int) -> None:
+        import numpy as np
+
+        if p % 2 == 0 or p.bit_length() != MAX_BITS:
+            raise SystemExit(f"powchain needs an odd {MAX_BITS}-bit modulus (R < 2p)")
+        self.p = p
+        mprime = (-pow(p, -1, 1 << 32)) % (1 << 32)
+        self._put("c_m", to_limbs([p]).reshape(-1))
+        self._put("c_mprime", np.array([mprime], dtype=np.uint32))
+
+    def set_multiplier(self, v: int, split: int) -> None:
+        """c_base = v*R mod p (pc_pow), c_step = v^split * R mod p (the per-step multiplier)."""
+        p = self.p
+        self._put("c_base", to_limbs([mont_hat(v, p)]).reshape(-1))
+        self._put("c_step", to_limbs([mont_hat(pow(v, split, p), p)]).reshape(-1))
+
+    def pow_all(self, ys: Any, batch: int, base: int, steps_user: int, split: int, k0: int) -> None:
+        """ys[:, n] = v^b mod p, b = base + (n // split)*steps_user + n % split + k0*split."""
+        import numpy as np
+
+        block = min(POW_BLOCK, self.kernel_info["pc_pow"]["max_threads_per_block"])
+        self.pow(((batch + block - 1) // block,), (block,), (
+            ys, np.int32(batch), np.uint64(base), np.uint64(steps_user), np.uint32(split),
+            np.uint64(k0)))
+
+    def launch(self, block: int, ys: Any, batch: int, t0: int, steps: int, tab: DeviceTable,
+               buf: dict[str, Any]) -> None:
+        import numpy as np
+
+        self.chain(((batch + block - 1) // block,), (block,), (
+            ys, np.int32(batch), np.uint64(t0), np.uint32(steps), tab.bitmap, tab.lows,
+            np.uint32(tab.nlows), np.uint64(tab.lowmask), np.uint64(tab.fmask), buf["count"],
+            buf["chain"], buf["step"], buf["h"], np.uint32(HIT_CAP), buf["xor"]))
+
+    def buffers(self) -> dict[str, Any]:
+        cp = self.cp
+        return {
+            "count": cp.zeros(1, dtype=cp.uint64),
+            "chain": cp.zeros(HIT_CAP, dtype=cp.uint32),
+            "step": cp.zeros(HIT_CAP, dtype=cp.uint64),
+            "h": cp.zeros(HIT_CAP * 5, dtype=cp.uint32),
+            "xor": cp.zeros(5, dtype=cp.uint32),
+        }
+
+    def sha1_of(self, values: list[int]) -> list[int]:
+        """SHA-1 digests (as ints) of the 256-byte big-endian forms of ``values``, on the GPU."""
+        import numpy as np
+
+        cp = self.cp
+        n = len(values)
+        dev = cp.asarray(to_limbs(values))
+        out = cp.zeros(n * 5, dtype=cp.uint32)
+        self.sha(((n + 63) // 64,), (64,), (dev, np.int32(n), out))
+        words = cp.asnumpy(out).reshape(n, 5)
+        return [int("".join(f"{int(w):08x}" for w in row), 16) for row in words]
+
+
+@functools.cache
+def kernels(variant: str = "full") -> Kernels:
+    return Kernels(variant)
+
+
+# ---- autotune ---------------------------------------------------------------------------------
+
+def cache_dir() -> Path:
+    env = os.environ.get("POWCHAIN_CACHE_DIR")
+    return Path(env) if env else Path.home() / ".cache" / "lab-powchain"
+
+
+def cache_path(device_name: str, cc: str) -> Path:
+    slug = re.sub(r"[^A-Za-z0-9._-]+", "_", device_name).strip("_") or "gpu"
+    return cache_dir() / f"{slug}-{cc}.json"
+
+
+def load_entry(path: Path, key: str) -> dict[str, Any] | None:
+    try:
+        entry = json.loads(path.read_text())["entries"][key]
+        int(entry["block"]), int(entry["per_sm"]), float(entry["tries_per_s"])
+        return dict(entry)
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def store_entry(path: Path, key: str, entry: dict[str, Any], header: dict[str, Any]) -> None:
+    try:
+        try:
+            data = json.loads(path.read_text())
+            if not isinstance(data.get("entries"), dict):
+                raise ValueError
+        except (OSError, ValueError, AttributeError):
+            data = {"entries": {}}
+        data.update(header)
+        data["entries"][key] = entry
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(f".tmp{os.getpid()}")
+        tmp.write_text(json.dumps(data, indent=1, sort_keys=True))
+        os.replace(tmp, path)
+    except OSError as e:
+        print(f"[powchain] autotune cache not written ({e})", file=sys.stderr)
+
+
+def scratch_chains(k: Kernels, batch: int) -> Any:
+    """``batch`` arbitrary 2048-bit values below R (x < R is all the kernel needs to run)."""
+    import numpy as np
+
+    # Host-generated (numpy): cupy.random needs cuRAND, which a base CUDA image does not have.
+    rng = np.random.default_rng(12345)
+    return k.cp.asarray(rng.integers(0, 1 << 32, size=(NLIMBS, batch), dtype=np.uint32))
+
+
+def timed_launch(k: Kernels, block: int, ys: Any, batch: int, steps: int, tab: DeviceTable,
+                 buf: dict[str, Any]) -> float:
+    cp = k.cp
+    a, b = cp.cuda.Event(), cp.cuda.Event()
+    a.record()
+    k.launch(block, ys, batch, 0, steps, tab, buf)
+    b.record()
+    b.synchronize()
+    return float(cp.cuda.get_elapsed_time(a, b)) / 1000.0
+
+
+def kernel_rate(k: Kernels, tab: DeviceTable, block: int, batch: int, seconds: float) -> float:
+    """Tries per second of ``k``'s chain kernel on scratch chains (warm-up, then one launch
+    sized to about ``seconds``). The scratch buffers keep tuning out of the task's results."""
+    ys, buf = scratch_chains(k, batch), k.buffers()
+    t1 = timed_launch(k, block, ys, batch, 2, tab, buf)
+    n = max(2, min(int(seconds * 2 / max(t1, 1e-6)), 1 << 16))
+    t = timed_launch(k, block, ys, batch, n, tab, buf)
+    return n * batch / t if t > 0 else 0.0
+
+
+def tune(k: Kernels, tab: DeviceTable, budget_s: float = TUNE_BUDGET_S) -> dict[str, Any]:
+    cands = [(b, s) for b in BLOCKS for s in PER_SM if k.fits(b)]
+    per = budget_s / max(1, len(cands))
+    t_start = time.monotonic()
+    table: list[dict[str, Any]] = []
+    for block, per_sm in cands:
+        if time.monotonic() - t_start > 2 * budget_s:
+            table.append({"block": block, "per_sm": per_sm, "skipped": "over budget"})
+            continue
+        batch = min(k.sm_count * per_sm, MAX_BATCH)
+        rate = kernel_rate(k, tab, block, batch, per)
+        table.append({"block": block, "per_sm": per_sm, "batch": batch, "tries_per_s": rate})
+    rows = [r for r in table if "tries_per_s" in r]
+    best = max(rows, key=lambda r: r["tries_per_s"])
+    return {"block": best["block"], "per_sm": best["per_sm"], "tries_per_s": best["tries_per_s"],
+            "tune_s": round(time.monotonic() - t_start, 3), "table": table}
+
+
+def choose(k: Kernels, tab: DeviceTable) -> dict[str, Any]:
+    """The cached launch config for (device, kernel template), else a fresh tune."""
+    path = cache_path(k.device_name, k.cc)
+    key = k.template_hash
+    hit = load_entry(path, key)
+    if hit is not None and k.fits(int(hit["block"])):
+        hit["source"] = f"cache {path}"
+        return hit
+    result = tune(k, tab)
+    result["tuned_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    store_entry(path, key, result, {"device": k.device_name, "cc": k.cc, "compiler": k.compiler})
+    print(f"[powchain] autotune {k.device_name} sm_{k.cc} in {result['tune_s']}s -> "
+          f"block={result['block']} per_sm={result['per_sm']} "
+          f"({result['tries_per_s']:.3g} tries/s)", file=sys.stderr)
+    result["source"] = "measured"
+    return result
+
+
+# ---- one task ---------------------------------------------------------------------------------
+
+def hits_from_buffers(
+    cp: Any, buf: dict[str, Any], count: int, split: int, starts_base: int, steps_user: int
+) -> list[tuple[int, int, int, int]]:
+    """(user step, user chain, b, h) of each reported row, sorted by (step, chain)."""
+    chain = cp.asnumpy(buf["chain"][:count])
+    step = cp.asnumpy(buf["step"][:count])
+    words = cp.asnumpy(buf["h"][: count * 5]).reshape(count, 5)
+    rows = []
+    for n, kk, w in zip(chain.tolist(), step.tolist(), words, strict=True):
+        c, s = divmod(int(n), split)
+        t = int(kk) * split + s
+        h = int("".join(f"{int(x):08x}" for x in w), 16)
+        rows.append((t, c, starts_base + c * steps_user + t, h))
+    rows.sort()
+    return rows
+
+
+def occupancy(steps_user: int, chains: int, target: int) -> dict[str, Any]:
+    """The internal-chain count a task really gets against the tuned target (sm_count * per_sm).
+    ``choose_split`` only takes divisors of ``steps_user``, so a steps_user with few small
+    divisors can leave N = chains * split well short of what the autotune measured."""
+    split = choose_split(steps_user, chains, target)
+    n = chains * split
+    return {"chains": chains, "steps_user": steps_user, "split": split, "internal_chains": n,
+            "target": target, "ratio": n / target if target else 0.0,
+            "ok": n >= OCCUPANCY_WARN * target}
+
+
+def recommend_chains(work: int, target: int, prefer: int = 4096) -> int:
+    """The power-of-two ``chains`` dividing ``work`` closest to ``prefer`` (in log2) whose task
+    reaches the occupancy threshold; if none does, the one with the most internal chains."""
+    ok: list[int] = []
+    best, best_n = 1, 0
+    for e in range(0, 21):
+        chains = 1 << e
+        if work % chains or chains > MAX_BATCH:
+            continue
+        n = chains * choose_split(work // chains, chains, target)
+        if OCCUPANCY_WARN * target <= n <= MAX_BATCH:
+            ok.append(chains)
+        if n > best_n:
+            best, best_n = chains, n
+    if ok:
+        return min(ok, key=lambda c: abs(c.bit_length() - prefer.bit_length()) * 2 + (c < prefer))
+    return best
+
+
+def run_launches(
+    *, k: Any, cp: Any, pc: Any, tab: Any, kt: keytable.KeyTable, ys: Any, buf: dict[str, Any],
+    block: int, batch: int, split: int, total_k: int, base: int, steps_user: int,
+    difficulty: int, p: int, n_steps: int, launch_s: float, live_in: str | None, swaps: int,
+    v: int, switches: list[dict[str, Any]], out: Any, metrics: Any,
+) -> dict[str, Any]:
+    """The launch loop of a task (no CuPy of its own: ``k``/``cp`` are the kernels and the module,
+    so tests drive it with fakes). Per launch: re-read LAB_LIVE_IN and, on a higher ``swaps``,
+    record the switch at ``first_step = done * split`` and restart every chain with ``pow_all`` at
+    ``k0 = done``; launch ``n`` internal steps; read the hit rows (count > HIT_CAP is fatal, == is
+    fine), resolve each to every (i, j) (a row in no table row is fatal), append to ``out`` and
+    clear the counter. ``pc`` is the powchain module (read_live, switch_record, hit_record)."""
+    matches: list[dict[str, Any]] = []
+    done = launches = n_hits = 0
+    kernel_s = 0.0
+    last_report = time.monotonic()
+    while done < total_k:
+        if done:
+            news = pc.read_live(live_in, p)
+            if news is not None and news[0] > swaps:
+                swaps, v = news
+                switches.append(pc.switch_record(swaps, v, done * split))
+                k.set_multiplier(v, split)
+                k.pow_all(ys, batch, base, steps_user, split, done)
+                cp.cuda.Stream.null.synchronize()
+        n = min(n_steps, total_k - done)
+        t0 = time.monotonic()
+        k.launch(block, ys, batch, done, n, tab, buf)
+        cp.cuda.Stream.null.synchronize()
+        dt = time.monotonic() - t0
+        kernel_s += dt
+        launches += 1
+        done += n
+        count = int(cp.asnumpy(buf["count"])[0])
+        if count > HIT_CAP:
+            raise SystemExit(
+                f"hit buffer overflow: {count} hits in one launch of {n} steps (capacity "
+                f"{HIT_CAP}); lower launch_s or raise difficulty")
+        if count:
+            for _t, _chain, b, h in hits_from_buffers(cp, buf, count, split, base, steps_user):
+                owners = kt.resolve(h & ((1 << difficulty) - 1))
+                if not owners:
+                    raise SystemExit(
+                        f"kernel reported a hit (b={b}) that is in no table row: the GPU "
+                        "and the host table disagree")
+                for i, j in owners:
+                    m = pc.hit_record(swaps, b, i, j, h)
+                    matches.append(m)
+                    n_hits += 1
+                    if out:
+                        out.write(json.dumps(m) + "\n")
+            if out:
+                out.flush()
+            buf["count"].fill(0)
+        now = time.monotonic()
+        if now - last_report >= pc.REPORT_EVERY_S:
+            last_report = now
+            metrics.step += 1
+            metrics.log("tries", done * batch)
+        n_steps = max(1, min(int(n * launch_s / max(dt, 1e-6)), 4 * n))
+    return {"matches": matches, "launches": launches, "kernel_s": kernel_s, "hits": n_hits,
+            "done": done}
+
+
+def scan_gpu(
+    c: dict[str, Any], r: derive.Run, live_in: str | None, live_out: str | None, metrics: Any,
+    run_dir: Path, *, config: tuple[int, int] | None = None, variant: str = "full",
+    density_shift: int = 5,
+) -> dict[str, Any]:
+    """The task on the GPU. Returns what ``powchain.scan_cpu`` returns (digest_xor, matches,
+    switches, started_live) and writes ``gpu.json``. ``config`` = (block, per_sm) skips the
+    autotune."""
+    import powchain  # the shared helpers: read_live, hit_record, start_state, REPORT_EVERY_S
+
+    p, d = r.p, c["difficulty"]
+    work, chains, seed = c["work"], c["chains"], c["seed"]
+    steps_user = work // chains
+    base = 1 + seed * work
+    k = kernels(variant)
+    cp = k.cp
+    kt = keytable.build(r, density_shift)
+    tab = DeviceTable(cp, kt)
+    k.set_modulus(p)
+    k.set_multiplier(r.v0, 1)  # placeholder constants so tuning (scratch values) can run
+
+    if config is None:
+        tune_info = choose(k, tab)
+        block, per_sm = int(tune_info["block"]), int(tune_info["per_sm"])
+    else:
+        block, per_sm = config
+        if block not in BLOCKS or per_sm < 1 or not k.fits(block):
+            raise SystemExit(f"gpu: config block={block} per_sm={per_sm} is not available")
+        tune_info = {"source": "given", "block": block, "per_sm": per_sm}
+    target = min(k.sm_count * per_sm, MAX_BATCH)
+    occ = occupancy(steps_user, chains, target)
+    split = occ["split"]
+    batch = chains * split
+    if not occ["ok"]:
+        rec = recommend_chains(work, target)
+        print(f"[powchain] warning: this task runs {batch} internal chains, {occ['ratio']:.0%} of "
+              f"the {target} the launch config was tuned for (steps per chain {steps_user} has no "
+              f"divisor near {max(1, target // chains)}); throughput will be below the tuned "
+              f"rate. chains={rec} would reach the target.", file=sys.stderr)
+    if batch > MAX_BATCH:
+        raise SystemExit(f"gpu: chains={chains} exceeds the {MAX_BATCH} internal-chain limit")
+    total_k = steps_user // split  # internal steps every chain takes
+    rate = float(tune_info.get("tries_per_s") or 0.0)
+    n_steps = max(1, int(c["launch_s"] * rate / batch)) if rate > 0 else 1
+
+    swaps, v, started_live, switches = powchain.start_state(live_in, r)
+    k.set_multiplier(v, split)
+    ys = cp.zeros((NLIMBS, batch), dtype=cp.uint32)
+    k.pow_all(ys, batch, base, steps_user, split, 0)
+    buf = k.buffers()
+    out = open(live_out, "a") if live_out else None  # noqa: SIM115 - closed in finally
+    try:
+        ran = run_launches(
+            k=k, cp=cp, pc=powchain, tab=tab, kt=kt, ys=ys, buf=buf, block=block, batch=batch,
+            split=split, total_k=total_k, base=base, steps_user=steps_user, difficulty=d, p=p,
+            n_steps=n_steps, launch_s=c["launch_s"], live_in=live_in, swaps=swaps, v=v,
+            switches=switches, out=out, metrics=metrics)
+    finally:
+        if out:
+            out.close()
+    matches, launches, kernel_s, n_hits = (
+        ran["matches"], ran["launches"], ran["kernel_s"], ran["hits"])
+    xor = "".join(f"{int(w):08x}" for w in cp.asnumpy(buf["xor"]))
+
+    details = {
+        "device": k.device_name, "cc": k.cc, "arch": k.arch, "sm_count": k.sm_count,
+        "clock_khz": k.clock_khz, "mem_clock_khz": k.mem_clock_khz, "compiler": k.compiler,
+        "driver": k.driver, "cupy": k.cupy_version, "source_hash": k.source_hash,
+        "compile_s": round(k.compile_s, 3), "kernels": k.kernel_info, "variant": variant,
+        "config": {"block": block, "per_sm": per_sm, "chains": chains, "split": split,
+                   "internal_chains": batch, "launch_s": c["launch_s"],
+                   "f_bits": kt.f_bits, "table_entries": int(len(kt.lows))},
+        "tune": tune_info, "launches": launches, "kernel_s": round(kernel_s, 6),
+        "kernel_tries_per_s": (total_k * batch / kernel_s) if kernel_s > 0 else None,
+        "hits_resolved": n_hits, "occupancy": occ,
+    }
+    (run_dir / "gpu.json").write_text(json.dumps(details, indent=1))
+    return {"digest_xor": xor, "matches": matches, "switches": switches,
+            "started_live": started_live}
+
+
+def selftest(k: Kernels, p: int, seed: int = 0) -> dict[str, Any]:
+    """The kernel's pieces against Python: SHA-1 of 2048-bit numbers (incl. edge values), pc_pow
+    for a range of exponents, one step of the chain kernel. Returns {check: bool, ...}."""
+    import random
+
+    cp = k.cp
+    rnd = random.Random(seed)
+    r_ = 1 << MAX_BITS
+    k.set_modulus(p)
+    vals = [0, 1, p - 1, r_ - 1, 1 << 2047, *[rnd.randrange(r_) for _ in range(61)]]
+    sha_ok = k.sha1_of(vals) == [derive.digest(y) for y in vals]
+    v = rnd.randrange(2, p - 1)
+    split, steps_user, base = 3, 1 << 20, 1 + 5 * (1 << 20)
+    k.set_multiplier(v, split)
+    n_pow = 97
+    ys = cp.zeros((NLIMBS, n_pow), dtype=cp.uint32)
+    k.pow_all(ys, n_pow, base, steps_user, split, 7)
+    got = from_limbs(cp.asnumpy(ys))
+    want = [pow(v, base + (n // split) * steps_user + n % split + 7 * split, p)
+            for n in range(n_pow)]
+    pow_ok = got == want
+    # one chain step on those values: y -> y * v^split mod p, XOR of the 97 digests
+    kt_run = derive.run(0, 0, 1, "1", 64)  # a 1-entry table: a hit is essentially impossible
+    tab = DeviceTable(cp, keytable.build(kt_run))
+    buf = k.buffers()
+    steps = 4
+    k.launch(64, ys, n_pow, 0, steps, tab, buf)
+    cp.cuda.Stream.null.synchronize()
+    got2 = from_limbs(cp.asnumpy(ys))
+    w = pow(v, split, p)
+    want2 = [y * pow(w, steps, p) % p for y in want]
+    x_want = 0
+    for y in want:
+        for t in range(steps):
+            x_want ^= derive.digest(y * pow(w, t, p) % p)
+    x_got = int("".join(f"{int(q):08x}" for q in cp.asnumpy(buf["xor"])), 16)
+    chain_ok = got2 == want2 and x_got == x_want
+    return {"sha1": sha_ok, "pow": pow_ok, "chain": chain_ok}
