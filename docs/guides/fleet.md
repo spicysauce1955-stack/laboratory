@@ -86,6 +86,8 @@ itself. When its worker ends, a pod also **deletes itself through the API**. A c
 **403 from two distinct pools** stops RunPod for that run (the key most likely lacks pods write);
 the other providers carry on. There is **no pre-launch RunPod balance check**: an empty balance shows up only as a create refusal (402), which stops RunPod for the run.
 
+Each search line names every card a cloud offers, with its stock and list price (`COMMUNITY: 48 GPU types, 1 in stock and wanted -> 1 offers (RTX 5080 LOW at $0.39/h)`), so a run's log says why a RunPod card was or was not rented: a fixed fleet rents the cheapest offers first, across every provider.
+
 **Use a small image with RunPod** (measured 2026-12-20, `research/19-multi-provider-fleet/`). The
 default image is 8.2 GB: Vast hosts keep it cached, but RunPod pulls it cold, and two of three
 Community pods sent nothing within the 15 min boot allowance. With `--image
@@ -135,6 +137,8 @@ expired URL, R2 down) is only retried, on a backoff capped at 60 s. An image wit
 logs `boot fetch failed` and retries, and the loop destroys the machine as a dead launch once
 Salad's 45 min boot allowance has passed. After the fetch, everything the box prints goes to
 `/var/log/lab-worker.log` inside the container, not to Salad's container log.
+
+**Offers per search.** A search offers at most **4** machines of one GPU class (`MAX_OFFERS_PER_CLASS`), whatever Salad's availability estimate says, and never more than the replica quota left: the estimate is not a promise. Each search mints fresh offer ids (`salad:<class>:<priority>@<stamp>#<k>`), so the cap is per search, not per run: a fixed fleet bigger than that tops up by up to 4 Salad machines at each search (every 120 s at most) while the estimate and the quota allow.
 
 Salad has **no on-box self-delete and no lease**: a worker cannot end its own billing. So Salad
 is **gated on the watcher**: a run uses Salad only while a fresh (under 300 s) watcher
@@ -205,8 +209,8 @@ read a provider's listing exits 2.
 | `--embarrassingly-parallel` | Run this sweep as one fleet run. |
 | `--budget USD` | **Required.** Hard cap for the whole run. At the cap every machine is destroyed and unfinished tasks are reported. |
 | `--accelerators M` | One GPU model, count 1 (fixed mode requires it). |
-| `--machines N` | Fixed-fleet size (required without `--optimize`). |
-| `--optimize` / `--max-machines N` | The decision core rents and releases live; at most N machines at once (default 20). See [Optimise mode](#optimise-mode---optimize). |
+| `--machines N` | Fixed-fleet size (required without `--optimize`). The fleet tops up to N whatever `--max-machines` says: that is optimise mode's ceiling, and in a fixed fleet it only adds room above N for a replacement while a destroy is unconfirmed. (Before this, the default 20 silently held a larger fixed fleet at 20.) |
+| `--optimize` / `--max-machines N` | The decision core rents and releases live; at most N machines at once (default 20). See [Optimise mode](#optimise-mode---optimize). It never holds a fixed fleet below `--machines`. |
 | `--timeout` | **Per task.** |
 | `--disk-size` | **Per machine**, in GB. |
 | `--image` | Machines' container image (default `vastai/base-image:cuda-12.8.1-auto`). Its CUDA version also sets the minimum CUDA a host must offer. |
