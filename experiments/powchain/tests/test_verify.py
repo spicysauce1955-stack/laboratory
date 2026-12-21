@@ -586,3 +586,20 @@ def test_check_chain_rotate_params_from_argv(tmp_path, monkeypatch):
     assert out["ok"] is True and out["mode"] == "rotate"
     assert check_chain.main([str(run), *(f"{k}={v}" for k, v in PROT.items())]) == 0
     assert check_chain.main([str(run), "v_count=4"]) == 1
+
+
+def test_verify_accepts_a_rotate_result_with_solved_groups_left_out(tmp_path, monkeypatch):
+    """The lab relies on this: a task that skips hits on solved groups (matches is then not
+    complete) still verifies, including when a sampled try is a match on a solved group."""
+    live = {"mode": "rotate", "solved": 3, "solved_hex": "7"}  # groups 1-3 solved
+    monkeypatch.setattr(powchain, "wall_clock", rotate_clock())
+    monkeypatch.setattr(powchain, "CPU_CHECK_STEPS", 8)
+    d = run_task(tmp_path, monkeypatch, tmp_path / "masked", ROT, live=live)
+    res = load(d)
+    assert {m["group"] for m in res["matches"]} <= {4}
+    solved_hit = [s for s in res["samples"] if any(
+        i in (1, 2, 3) for i, _ in R4.index.get(
+            derive.low(int(s["digest"], 16), 4), []))]
+    assert solved_hit, "a sampled try must be a match on a solved group"
+    assert verify.check_result(res) is True
+    assert verify.check(d) is True

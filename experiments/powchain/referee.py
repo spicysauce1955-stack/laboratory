@@ -111,15 +111,17 @@ def _int_param(name: str, raw: object) -> int:
 
 
 def mode_params(params: dict[str, Any]) -> tuple[str, int]:
-    """(v_mode, rotate_s) from the run's params; (``chain``, 0) in chain mode, where rotate_s
-    does not matter (it is still checked when given). Raises ValueError."""
+    """(v_mode, rotate_s) from the run's params; (``chain``, 0) in chain mode, where rotate_s is
+    not looked at (chain mode accepts exactly what it always did). Raises ValueError."""
     mode = str(params.get("v_mode", "chain")).strip()
     if mode not in derive.V_MODES:
         raise ValueError(f"referee param v_mode must be one of {derive.V_MODES}")
+    if mode == "chain":
+        return "chain", 0
     rotate_s = _int_param("rotate_s", params.get("rotate_s", derive.DEFAULT_ROTATE_S))
     if not 1 <= rotate_s <= derive.MAX_ROTATE_S:
         raise ValueError(f"referee param rotate_s must be in 1..{derive.MAX_ROTATE_S}")
-    return (mode, rotate_s) if mode == "rotate" else ("chain", 0)
+    return mode, rotate_s
 
 
 def context(params: dict[str, Any]) -> Context:
@@ -237,7 +239,7 @@ def _copy_rotate_state(state: dict[str, Any]) -> dict[str, Any]:
 def check_rotate_claim(
     ctx: Context, payload: dict[str, Any]
 ) -> tuple[tuple[int, int, int, int], int] | str:
-    """``((epoch, b, i, j), h)`` when the hit is a real match under ``v_(epoch mod L)``, else why
+    """``((epoch, b, i, j), h)`` when the hit is a real match under ``v_epoch``, else why
     not. Cheap checks first, one ``pow`` last; reasons never echo a claimed value."""
     vals = []
     for k in ("epoch", "b", "group", "key"):
@@ -282,7 +284,14 @@ def _referee_rotate(
             out[k] = _verdict("invalid", res)
         else:
             valid.append((res[0], k, res[1]))
-    valid.sort(key=lambda c: c[0])  # (e, b, i, j); stable, so identical claims keep arrival
+    def order(c: tuple[tuple[int, int, int, int], int, int]) -> tuple[Any, ...]:
+        # (e, b, i, j), then who sent it, so even identical claims from different messages are
+        # judged in an order that does not depend on arrival (the winner's sender is recorded)
+        m = messages[c[1]]
+        return (c[0], *(str(m.get(f)) for f in ("received_at", "task_id", "attempt", "machine",
+                                                "seq")))
+
+    valid.sort(key=order)
     won = {s["group"]: (s["epoch"], s["b"], s["group"], s["key"]) for s in st["solutions"]}
     open_groups = set(st["open"])
     seen: set[tuple[int, int, int, int]] = set()

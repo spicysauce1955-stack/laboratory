@@ -454,8 +454,8 @@ def test_chain_mode_reply_is_unchanged_by_the_mode_params():
 
 @pytest.mark.parametrize("bad", [
     {"v_mode": "spin"}, {"v_mode": ""}, {"v_mode": "rotate", "rotate_s": "0"},
-    {"v_mode": "rotate", "rotate_s": "x"}, {"rotate_s": "-1"}, 
-
+    {"v_mode": "rotate", "rotate_s": "x"}, {"v_mode": "rotate", "rotate_s": "-1"}, 
+    {"v_mode": "rotate", "rotate_s": str(1 << 31 + 1)},
     {"rotate_s": str(1 << 31 + 1)},
 ])
 def test_referee_refuses_bad_mode_params(bad):
@@ -475,3 +475,26 @@ def test_rotate_state_and_params_must_agree():
     # rotate defaults apply when the keys are absent (the lab passes only common overrides)
     d = referee(None, [], {**P, "v_mode": "rotate"})
     assert d["public"]["mode"] == "rotate"
+
+
+def test_chain_mode_ignores_rotate_s_entirely():
+    for junk in ("-1", "x", "0", "1.5", str(1 << 40)):
+        assert referee(None, [], {**P, "rotate_s": junk}) == referee(None, [], P)
+    with pytest.raises(ValueError, match="v_mode"):
+        referee(None, [], {**P, "v_mode": "spin", "rotate_s": "30"})
+
+
+def test_rotate_winner_of_identical_claims_does_not_depend_on_arrival():
+    r0 = referee(None, [], PR)
+    e, b, i, j, h = claims_under(E0)[0]
+    payload = rhit(e, b, i, j, h)
+    a = msg(payload, seq=1, task_id="t7", machine="m7")
+    c = msg(payload, seq=1, task_id="t2", machine="m2")
+    d = msg(payload, seq=1, task_id="t5", machine="m5", attempt=2)
+    outs = []
+    for order in ([a, c, d], [d, c, a], [c, a, d]):
+        r = referee(r0["state"], order, PR)
+        outs.append((r["state"]["solutions"][0]["task_id"], r["state"], r["public"]))
+        got = {m["task_id"]: v["verdict"] for m, v in zip(order, r["verdicts"], strict=True)}
+        assert got == {"t2": "accepted", "t5": "duplicate", "t7": "duplicate"}
+    assert outs[0] == outs[1] == outs[2] and outs[0][0] == "t2"
