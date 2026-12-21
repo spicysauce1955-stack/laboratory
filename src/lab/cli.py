@@ -658,6 +658,15 @@ def sweep(
         None, "--verifier",
         help="path/to/file.py:func(result_dir) -> bool, run on this machine for every result",
     ),
+    referee: str | None = typer.Option(
+        None, "--referee",
+        help="a live run: this function on this machine judges messages from running tasks and "
+        "publishes the value they share (docs/guides/fleet.md, Live tasks)",
+    ),
+    live_poll_s: float | None = typer.Option(
+        None, "--live-poll-s",
+        help="seconds between the live run's polls of task messages, 1 to 60 (default 2)",
+    ),
     yes: bool = typer.Option(
         False, "--yes", "-y",
         help="accept the fleet run's --budget without a prompt (required with no terminal; "
@@ -728,6 +737,8 @@ def sweep(
             image=image,
             uv_project=uv_project,
             verifier=verifier,
+            referee=referee,
+            live_poll_s=live_poll_s,
             yes=yes,
             providers=providers,
             salad_priority=salad_priority,

@@ -43,6 +43,8 @@ FLEET_PARAMS = {
     "image": None,
     "uv_project": ".",
     "verifier": None,
+    "referee": None,
+    "live_poll_s": None,
     "yes": False,
     "providers": "vast",
     "salad_priority": "batch",
@@ -869,3 +871,45 @@ def test_state_breaks_machines_and_spend_down_by_provider() -> None:
     assert sum(p.spent_usd for p in by.values()) == pytest.approx(total)
     assert by["runpod"].spent_usd == pytest.approx(
         st.machines["m03"].spent_usd(at, billing_tail_s=600))
+
+
+# ------------------------------------------------------------------------------------ live flags
+
+
+def _live_sweep(fleet_env: dict[str, Any], **kw: Any) -> Any:
+    lab = local_lab(fleet_env["repo"])
+    args: dict[str, Any] = {
+        "seeds": "0-1", "resources": ResourceRequest(accelerators="RTX_4090"),
+        "embarrassingly_parallel": True, "budget_usd": 5.0, "machines": 2, "yes": True,
+    }
+    return lab.sweep("python x.py", {}, **{**args, **kw})
+
+
+def test_sweep_referee_reaches_the_spec(fleet_env: dict[str, Any]) -> None:
+    run_id, _ = _live_sweep(fleet_env, referee="x.py:referee")
+    spec = _spec_of(fleet_env["repo"], run_id)
+    assert spec.referee == "x.py:referee" and spec.live_poll_s == 2.0
+
+
+def test_live_poll_s_reaches_the_spec(fleet_env: dict[str, Any]) -> None:
+    run_id, _ = _live_sweep(fleet_env, referee="x.py:referee", live_poll_s=1.0)
+    assert _spec_of(fleet_env["repo"], run_id).live_poll_s == 1.0
+
+
+@pytest.mark.parametrize(
+    ("kw", "match"),
+    [
+        ({"embarrassingly_parallel": False, "referee": "x.py:referee"}, "--referee"),
+        ({"embarrassingly_parallel": False, "live_poll_s": 2.0}, "--live-poll-s"),
+        ({"live_poll_s": 2.0}, "--live-poll-s only applies with --referee"),
+        ({"referee": "x.py:referee", "live_poll_s": 0.5}, "--live-poll-s"),
+        ({"referee": "x.py:referee", "live_poll_s": 61.0}, "--live-poll-s"),
+        ({"referee": "missing.py:referee"}, "--referee"),
+        ({"referee": "x.py"}, "--referee"),
+    ],
+)
+def test_live_flags_refused(fleet_env: dict[str, Any], kw: dict[str, Any], match: str) -> None:
+    with pytest.raises(LabError, match=match):
+        _live_sweep(fleet_env, **kw)
+    assert _runs(fleet_env["repo"]) == []
+    assert fleet_env["spawned"] == []

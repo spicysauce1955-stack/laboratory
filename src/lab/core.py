@@ -882,6 +882,8 @@ def refuse_fleet_only_flags(
     verifier: str | None,
     providers: str | Sequence[str] = _FLEET_PROVIDERS_DEFAULT,
     salad_priority: str = _FLEET_SALAD_PRIORITY_DEFAULT,
+    referee: str | None = None,
+    live_poll_s: float | None = None,
 ) -> None:
     """Refuse a fleet-only sweep option given without ``--embarrassingly-parallel``. Pure; a no-op
     at the defaults, so a plain ``lab sweep`` behaves exactly as before. ``--budget`` in
@@ -899,6 +901,8 @@ def refuse_fleet_only_flags(
             ("--image", image is not None),
             ("--uv-project", uv_project != _FLEET_UV_PROJECT_DEFAULT),
             ("--verifier", verifier is not None),
+            ("--referee", referee is not None),
+            ("--live-poll-s", live_poll_s is not None),
             ("--providers", split_providers(providers) != [_FLEET_PROVIDERS_DEFAULT]),
             ("--salad-priority", salad_priority != _FLEET_SALAD_PRIORITY_DEFAULT),
         )
@@ -1085,6 +1089,28 @@ def validate_fleet_sweep(
         if machines is None:
             raise LabError("a fixed fleet (no --optimize) needs --machines N")
     return budget_usd
+
+
+def _validate_referee(
+    repo: Path, referee: str | None, live_poll_s: float | None
+) -> None:
+    """``--referee path/to/file.py:func`` (a live run) and ``--live-poll-s``: the same shape
+    check as ``--verifier``, and the poll interval's bounds (the spec's own: 1 to 60 s)."""
+    if live_poll_s is not None:
+        if referee is None:
+            raise LabError("--live-poll-s only applies with --referee")
+        if not 1.0 <= live_poll_s <= 60.0:
+            raise LabError(f"--live-poll-s {live_poll_s}: must be between 1 and 60 seconds")
+    if referee is None:
+        return
+    path, sep, func = referee.rpartition(":")
+    if not sep or not path.endswith(".py") or not func.isidentifier():
+        raise LabError(
+            f"--referee {referee!r}: expected path/to/file.py:func (a function judging a "
+            "task's messages)"
+        )
+    if not (repo / path).is_file():
+        raise LabError(f"--referee {referee!r}: {path} is not a file in {repo}")
 
 
 def _validate_verifier(repo: Path, verifier: str | None) -> None:
@@ -1619,6 +1645,8 @@ class Lab:
         yes: bool = False,
         providers: str | Sequence[str] = _FLEET_PROVIDERS_DEFAULT,
         salad_priority: str = _FLEET_SALAD_PRIORITY_DEFAULT,
+        referee: str | None = None,
+        live_poll_s: float | None = None,
     ) -> tuple[str, list[str]]:
         """Submit one job per grid point under a shared sweep_id (FR-A5).
 
@@ -1647,7 +1675,7 @@ class Lab:
                 optimize=optimize, budget_usd=budget_usd, machines=machines,
                 max_machines=max_machines, work_key=work_key, cycles_metric=cycles_metric,
                 image=image, uv_project=uv_project, verifier=verifier, providers=providers,
-                salad_priority=salad_priority,
+                salad_priority=salad_priority, referee=referee, live_poll_s=live_poll_s,
             )
         if not grid and seeds is None:
             # One guard for every shell (thin-shell rule): a "sweep" with no axis would silently
@@ -1661,6 +1689,7 @@ class Lab:
                 machines=machines, max_machines=max_machines, work_key=work_key,
                 cycles_metric=cycles_metric, image=image, uv_project=uv_project,
                 verifier=verifier, yes=yes, providers=providers, salad_priority=salad_priority,
+                referee=referee, live_poll_s=live_poll_s,
             )
         row_key_cols = _parse_row_key(row_key, seed_column) if row_key is not None else None
         cells = expand_grid(grid)
@@ -1776,6 +1805,8 @@ class Lab:
         yes: bool,
         providers: str | Sequence[str] = _FLEET_PROVIDERS_DEFAULT,
         salad_priority: str = _FLEET_SALAD_PRIORITY_DEFAULT,
+        referee: str | None = None,
+        live_poll_s: float | None = None,
     ) -> tuple[str, list[str]]:
         """One fleet run for the whole grid x seeds: validate, preflight, confirm the budget,
         then create the run's manifest (provenance exactly as a job's) and hand it, with its
@@ -1816,6 +1847,7 @@ class Lab:
             raise LabError(str(e)) from e
         tasks = fleet_tasks(expand_grid(grid), seeds=seed_set, seed=seed, work_key=work_key)
         _validate_verifier(self.repo, verifier)
+        _validate_referee(self.repo, referee, live_poll_s)
         timeout_s = parse_duration(res.timeout)
         disk_gb = res.disk_size or int(FleetSpec.model_fields["disk_gb"].default)
         mode = FleetMode.optimize if optimize else FleetMode.fixed
@@ -1909,6 +1941,8 @@ class Lab:
             cycles_metric=cycles_metric,
             task_timeout_s=int(timeout_s) if timeout_s is not None else None,
             verifier=verifier,
+            referee=referee,
+            live_poll_s=live_poll_s or 2.0,
             providers=names,
             salad_priority=cast("SaladPriority", salad_priority),  # checked above
             salad_org=salad_org,
