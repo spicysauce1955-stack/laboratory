@@ -48,6 +48,24 @@ with a **BREAKING** entry and an upgrade note.
 
 ### Fixed
 
+- **Salad fleets rent their size in one search, and a machine's first task no longer waits for
+  the next tick (all providers).** A Salad search offered at most 4 machines of a class, a
+  search every 120 s at most, so live run `20261221-180908-dacfb4` (32 x RTX 5080 at batch,
+  46-82 available) spent 14.5 of its 18 minutes renting. A class now offers half its
+  availability estimate, rounded up, up to 32 a search (`ESTIMATE_SHARE`,
+  `MAX_OFFERS_PER_CLASS`; estimate still read at most once per class per 300 s), and a group of
+  the run still `allocating` 180 s after its create -- how a create fails for capacity on Salad,
+  which answers 201 whatever the supply -- holds its class (no offer, no create) until 600 s
+  after the last listing that saw one stalled (`ALLOCATE_STALL_S`, `CLASS_HOLD_S`). Salad calls
+  are spaced 0.30 s (was 0.25 s, exactly Salad's 240/min), and groups are created with
+  `container.image_caching: true`. Between ticks the loop's 5 s result poll now also reads the
+  status of each machine still booting and hands one that reads ready its first task at once (a
+  hand-off tick): every machine of the earlier live runs was first seen ready on a 30 s tick,
+  half a tick late on average. Workers report their boot timeline (`MachineStatus.boot`:
+  container start, worker start, GPU read, assignment, bundle, uv, `uv sync`), which the loop
+  logs once per machine (`boot of m03 on Salad: seen ready ... s after its rent: ...`). The
+  worker is uploaded from the laptop at submit, so loop and worker match; an older loop cannot
+  read the new status field (do not downgrade the lab under a running fleet run).
 - **A fixed fleet larger than `--max-machines` now reaches `--machines`.** Fixed mode capped its
   live machines at `--max-machines` (default 20, an optimise-mode ceiling the confirm prompt
   never mentioned), so live run `20261221-172815-265d20` (`--machines 30` over Vast, RunPod and

@@ -138,7 +138,38 @@ logs `boot fetch failed` and retries, and the loop destroys the machine as a dea
 Salad's 45 min boot allowance has passed. After the fetch, everything the box prints goes to
 `/var/log/lab-worker.log` inside the container, not to Salad's container log.
 
-**Offers per search.** A search offers at most **4** machines of one GPU class (`MAX_OFFERS_PER_CLASS`), whatever Salad's availability estimate says, and never more than the replica quota left: the estimate is not a promise. Each search mints fresh offer ids (`salad:<class>:<priority>@<stamp>#<k>`), so the cap is per search, not per run: a fixed fleet bigger than that tops up by up to 4 Salad machines at each search (every 120 s at most) while the estimate and the quota allow.
+**Offers per search, and how fast a fleet fills.** Salad's availability is "an estimate, not a
+reservation": other customers can take those nodes first, and it counts nodes where your
+workload exited non-zero, which Salad will not give you again (Salad's troubleshooting page). So
+a search offers **half** of a class's estimate at the run's priority, rounded up
+(`ESTIMATE_SHARE`), at most **32** a search (`MAX_OFFERS_PER_CLASS`) and never more than the
+replica quota left. Each search mints fresh offer ids (`salad:<class>:<priority>@<stamp>#<k>`),
+so these are per search, not per run. The estimate is read at most once per class every 300 s
+(`AVAILABILITY_TTL_S`: Salad asks not to poll it continuously) and lowered by one for each
+create meanwhile. A fixed fleet of up to 32 on a class whose estimate shows at least twice that
+rents **in one search, on the run's first tick**. Before this the cap was 4 a search and a search
+comes at most every 120 s: live run `20261221-180908-dacfb4` (32 x RTX 5080 at batch, 46-82
+available) took 14.5 of its 18 minutes to rent its 32.
+
+**A create that fails for capacity holds its class.** Salad answers a create `201` whatever the
+supply; with no node free, the instance just stays `allocating` ("Instances stay in Allocating
+until a node that meets every requirement picks them up"). So a group of this run still
+allocating (no instance past `allocating`, or none yet) **180 s** after its create
+(`ALLOCATE_STALL_S`; the one measured create took 15 s to `running`) holds its GPU class: no
+search offers it, and a rent of an offer made earlier is refused without being sent, until
+**600 s** (`CLASS_HOLD_S`) after the last listing that saw a group of that class stalled. The
+search log says so (`RTX 5080 (16 GB): held 540 s more: 3 of this run's groups on it were still
+allocating 180 s or more after their create ...: no offer`). A group the loop did not create in
+this process (a restarted loop) is aged by Salad's own `create_time`. `downloading` is not a
+stall: a node took the group and is pulling the image. The stalled groups themselves stay: they
+bill nothing while allocating and may still get a node; one that never does is destroyed as a
+dead launch at Salad's 45 min boot allowance. Other classes, and other providers, rent as before.
+
+**Calls and caching.** Calls are spaced at least **0.30 s** apart (Salad allows 240 a minute per
+key, one per 0.25 s; spacing exactly at the limit left no margin). Every group is created with
+`container.image_caching: true` (a boolean in Salad's create-container-group schema,
+<https://docs.salad.com/reference/saladcloud-api/container-groups/create-container-group>; Salad's
+own recipes set it; its default is not documented, so it is sent explicitly).
 
 Salad has **no on-box self-delete and no lease**: a worker cannot end its own billing. So Salad
 is **gated on the watcher**: a run uses Salad only while a fresh (under 300 s) watcher
@@ -326,6 +357,14 @@ waits for them up to the check budget (`min(60 s, lease / 5)`, never past the ne
 tick). A small result adds a second or two. A large archive or a slow verifier adds its whole
 download and verify time to the gap. If the check is still running when the scheduled tick is
 due, the machine waits for that tick, as it did before hand-off ticks.
+
+**A machine that has just booted** gets its first task the same way. The poll also reads the
+status of every machine still booting (rented, never seen ready), and one whose status reads
+ready (`idle`) is handed its first task by a hand-off tick within one poll. Before this, every
+machine of every live run was first seen ready on a scheduled tick: its `ready_at` was a whole
+number of 30 s ticks after its rent (60, 90, 120 s, ... over 116 machines on all three
+providers), so each lost half a tick on average, up to a whole one, between its boot and its
+first task. The reads cost one R2 GET per booting machine per poll, 8 at once.
 
 A hand-off tick **never calls Vast**. It treats the tick as one whose listing could not be read,
 so the decision core ends no machine because it is missing from a listing, and still enforces
