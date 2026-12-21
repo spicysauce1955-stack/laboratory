@@ -48,6 +48,14 @@ with a **BREAKING** entry and an upgrade note.
 
 ### Fixed
 
+- **A fixed fleet larger than `--max-machines` now reaches `--machines`.** Fixed mode capped its
+  live machines at `--max-machines` (default 20, an optimise-mode ceiling the confirm prompt
+  never mentioned), so live run `20261221-172815-265d20` (`--machines 30` over Vast, RunPod and
+  Salad) held 20 for good: Salad's 4 + Vast's 16 filled the cap on the first tick, RunPod's
+  dearer card never came up, and later searches' fresh Salad copies were never rented. The cap is
+  now `max(--max-machines, --machines)` in fixed mode: a fleet within it decides exactly as
+  before (fixed-mode pins unchanged), and a bigger one tops up -- on Salad by up to 4 a search.
+  RunPod's search line now names each card's stock and price.
 - **Salad fleet machines boot on an image with no curl, wget or python3** (e.g.
   `nvidia/cuda:12.8.1-base-ubuntu24.04`). The container command fetched its boot script with
   curl, wget or python3 only, so on that image it retried for ever and no worker started (the

@@ -78,6 +78,9 @@ OUT_OF_STOCK_DETAIL = ("There are no longer any instances available with the req
                        "specifications. Please refresh and try again.")
 #: Offers per (GPU type, cloud) by the catalog's stock bucket (the builder's call; NONE is none).
 CAPACITY = {"LOW": 1, "MEDIUM": 2, "HIGH": 4}
+_STOCK_OF = {n: stock for stock, n in CAPACITY.items()}
+#: A search line names at most this many cards per cloud (cheapest first), then "and N more".
+MAX_LOGGED_CARDS = 8
 #: The clouds searched, in this order (the catalog defaults to SECURE; each needs its own read).
 CLOUDS = ("SECURE", "COMMUNITY")
 
@@ -392,8 +395,15 @@ class RunPodProvider:
                 continue
             got = self._offers(rows, cloud, stamp, wanted, cooling)
             out.extend(got)
-            log.append(f"{cloud}: {len(rows)} GPU types, {len({o.provider_ref for o in got})} "
-                       f"in stock and wanted -> {len(got)} offers")
+            # each card's stock and price, so a run's log says why its offers lost (or won)
+            cards = {o.provider_ref: o for o in got}
+            priced = sorted(cards.values(), key=lambda o: (o.dph_total, o.gpu_name))
+            named = ", ".join(f"{o.gpu_name} {_STOCK_OF.get(o.capacity, '?')} at "
+                              f"${o.dph_total:g}/h" for o in priced[:MAX_LOGGED_CARDS])
+            if len(priced) > MAX_LOGGED_CARDS:
+                named += f" and {len(priced) - MAX_LOGGED_CARDS} more"
+            log.append(f"{cloud}: {len(rows)} GPU types, {len(cards)} in stock and wanted -> "
+                       f"{len(got)} offers" + (f" ({named})" if named else ""))
         if failed and len(failed) == len(CLOUDS):
             raise RuntimeError("the RunPod catalog could not be read (" + "; ".join(failed) + ")")
         if cooling:

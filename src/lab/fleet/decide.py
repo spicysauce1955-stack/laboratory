@@ -2782,10 +2782,14 @@ def decide(
             skips += rent_skips
         else:
             target = spec.machines if spec.machines is not None else 1
+            # A fixed fleet's size is --machines; max_machines (optimise mode's ceiling, default
+            # 20) only ever adds headroom above it for replacements while a destroy is
+            # unconfirmed, never holds the fleet below it: run 20261221-172815-265d20 asked for
+            # 30 and held 20 for good.
             count = min(
                 target - len(fleet),
                 len(queue) - len(booting),
-                spec.max_machines - len(live),
+                max(spec.max_machines, target) - len(live),
             )
             rents = choose_rentals(
                 spec, state, offers, now, count=count, uncommitted=budget - committed,

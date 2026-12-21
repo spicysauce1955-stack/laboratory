@@ -27,6 +27,7 @@ import shlex
 import shutil
 import signal
 import subprocess
+from collections import Counter
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -37,6 +38,7 @@ from test_fleet_loop import PROJECT as LOOP_PROJECT
 from test_fleet_loop import RUN as LOOP_RUN
 from test_fleet_loop import T0 as LOOP_T0
 from test_fleet_loop import World, _decisions, _offer, _setup, _state
+from test_fleet_multi import FakeProvider
 
 import lab.backends.fleet as fleet_backend
 import lab.fleet.loop as loop_mod
@@ -1264,6 +1266,49 @@ def test_gate_drops_salad_without_a_covering_watcher(
     assert fake.calls_to("create")
     first = min(m.rented_at for m in _state(store).machines.values())
     assert first.timestamp() - LOOP_T0 >= 60  # rented only once the watcher was back
+
+
+def test_fixed_fleet_tops_up_on_salad_past_max_machines_and_takes_the_dearer_runpod(
+    tmp_path: Path,
+) -> None:
+    """Live run ``20261221-172815-265d20`` in the simulated world: a fixed fleet asked for more
+    machines than ``max_machines`` (the default 20) over Vast, RunPod and Salad. Vast lists 16
+    offers (a real supply limit), RunPod one card dearer than every Vast offer, and Salad's
+    estimate is 78 at batch -- 4 offers a search (``MAX_OFFERS_PER_CLASS``), the cheapest of
+    all. The run held 20 for good: Salad's 4 + Vast's 16 filled the cap on the first tick, so
+    RunPod's dearer card never came up and no later search's fresh Salad copies were rented.
+
+    Each search mints fresh Salad ids (``@<stamp>#1..#4``), so the cap of 4 is per search, never
+    per run: the fleet rents RunPod's card on the first tick and tops up on Salad, at most 4 a
+    search, until it holds ``--machines``, and never more."""
+    machines = 24
+    world = World(offers=[_offer(i, 0.20 + 0.01 * i) for i in range(1, 17)], task_s=3000.0)
+    store = _salad_run(tmp_path, world, n_tasks=100, machines=machines, budget=40.0,
+                       providers=["vast", "runpod", "salad"])
+    fake, sp = _loop_salad(world)
+    fake.available = {U4090: {"batch": 78, "low": 78, "medium": 78, "high": 78}}
+    fake.quota = 50
+    keep_watcher_alive(world)
+    rp = FakeProvider(world, "runpod", stock=(("RTX 4090", 0.39, 1),))
+    run_loop(LOOP_RUN, home=store.home, repo=tmp_path / "repo",
+             providers={"vast": VastFleet(world, min_interval_s=0.0, sleep=lambda s: None),
+                        "runpod": rp, "salad": sp},
+             store=FleetStore(world.r2, LOOP_RUN), clock=world.clock, sleep=world.sleep,
+             wall=world.loop_wall, max_ticks=24)
+
+    st = _state(store)
+    assert len(st.machines) == machines  # every one of --machines, and no more
+    assert all(m.ended_at is None for m in st.machines.values())
+    by: dict[str, list[str]] = {}
+    for m in st.machines.values():
+        by.setdefault(m.provider, []).append(str(m.offer_id))
+    assert len(by["vast"]) == 16  # all Vast had
+    assert len(by["runpod"]) == 1 and len(rp.rents) == 1  # the dearest card, once
+    assert len(by["salad"]) == machines - 17
+    stamps = Counter(o.split("@")[1].split("#")[0] for o in by["salad"])
+    assert len(stamps) >= 2  # topped up over several searches ...
+    assert max(stamps.values()) <= MAX_OFFERS_PER_CLASS  # ... at most 4 a search
+    assert len(fake.calls_to("create")) == machines - 17
 
 
 def test_never_allocating_group_is_destroyed_at_boot_allowance_and_not_struck(
