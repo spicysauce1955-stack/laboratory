@@ -1361,3 +1361,18 @@ def test_a_probed_preemption_survives_the_classifier(tmp_path, monkeypatch):
     runner_mod.run_job(tmp_path / "runs" / "gp4", adopt=True)
 
     assert store.read_manifest("gp4").status is JobState.preempted
+
+
+def test_reconcile_never_repeats_a_vast_error_url_with_its_key(tmp_path, monkeypatch):
+    """vastai-sdk puts ``api_key`` in the URL and requests' HTTPError repeats the URL: the
+    reconcile message must be redacted (review round 2, e)."""
+    lab = Lab(backend=LocalBackend(home=tmp_path, repo=tmp_path), repo=tmp_path, home=tmp_path)
+    key = "a" * 64
+    monkeypatch.setattr(
+        "lab.backends.skypilot.list_vast_instances",
+        lambda *a, **k: (_ for _ in ()).throw(RuntimeError(
+            f"500 Server Error for url: https://console.vast.ai/api/v1/instances/?api_key={key}")),
+    )
+    with pytest.raises(LabError) as info:
+        lab.reconcile()
+    assert "could not list Vast" in str(info.value) and key not in str(info.value)

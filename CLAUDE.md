@@ -304,8 +304,11 @@ agent-usable **MCP** interface + a CLI, live observability, and cost-bounded aut
   offers; rows carry `verification`, logged as `UNVERIFIED host`). **Host memo
   (`lab.fleet.hostmemo`)**: user-global `~/.lab/fleet/host_memo.json` (a `DeadHostMemo` with a
   TTL per key kind; the job store's dead-host memo is per `runs/`, not shared across
-  worktrees): a boot >= 500 s or none marks the host 24 h, a `410 Gone` the offer 30 min; the
-  decision core sorts marked offers last (ordered, never dropped; none marked = byte-identical).
+  worktrees): a boot *provably* >= 500 s (a status read that late showed it not ready -- never a
+  late `ready_at` alone) or a dead launch whose status reads worked marks the host 24 h, a
+  `410 Gone` the offer 30 min; fixed mode sorts marked offers last, optimise mode only among
+  equal prices (its paths take a model's first offer as its cheapest); ordered, never dropped;
+  none marked = byte-identical. A dead launch with a failed status read strikes nothing.
   The SDK's `show_instances`/`show_instance` raise on a stopped rental (`start_date` null):
   list through the paged v1 listing (`lab.fleet.vast.all_instance_rows`), never those.
   **SaladCloud is live-verified** for small runs and at `batch` up to 32 machines (2026-12-21,

@@ -12,11 +12,13 @@ with a **BREAKING** entry and an upgrade note.
   `vast_unverified`; off by default). Every Vast query names `verified=any`: +62 % single-GPU
   offers on our models (measured 2026-12-21). The rent log marks each `UNVERIFIED host` so
   their boot and dead-launch rates can be measured. Guide: `docs/guides/fleet.md`.
-- **Fleet host memo (`lab.fleet.hostmemo`):** a host that took >= 500 s to boot (or never
-  did) is remembered for 24 h, and an offer answered `410 Gone` for 30 min, in a user-global
-  memo (`~/.lab/fleet/host_memo.json`; `LAB_FLEET_HOST_MEMO_FILE`, `LAB_FLEET_HOST_MEMO=0`);
-  every run ranks such offers after every unmarked one. Advisory: it orders and never
-  removes. Nothing marked = decisions byte-identical. `DeadHostMemo` gained a TTL per key kind.
+- **Fleet host memo (`lab.fleet.hostmemo`):** a host provably still booting >= 500 s after
+  its rental (a status read that late; a late ready alone proves nothing), or a dead launch
+  whose status reads worked, is remembered for 24 h, and an offer answered `410 Gone` for
+  30 min, in a user-global memo (`~/.lab/fleet/host_memo.json`; `LAB_FLEET_HOST_MEMO_FILE`,
+  `LAB_FLEET_HOST_MEMO=0`). Fixed mode ranks such offers after every unmarked one; optimise
+  mode only among equal prices. Advisory: it orders and never removes. Nothing marked =
+  decisions byte-identical. `DeadHostMemo` gained a TTL and a key cap per key kind.
 
 - **Vast interruptible (bid) fleet rentals: `lab sweep --embarrassingly-parallel
   --vast-interruptible`** (CLI and MCP `vast_interruptible`; off by default). Bids `min_bid x
@@ -102,7 +104,10 @@ with a **BREAKING** entry and an upgrade note.
   loop). An interruptible machine is preempted only on `cur_state == "stopped"`; a container
   that exited on a running contract is a crash and takes the normal path. A taken bid keeps
   the machine's on-demand offer as the fallback. The two Vast scripts use the loop's
-  one-attempt client and never print an error's text (it can carry the `api_key` URL).
+  one-attempt client and never print an error's text (it can carry the `api_key` URL), and
+  reconcile's Vast pass and SkyPilot's Vast-direct teardown redact theirs; that listing's pages
+  are 2 s apart. A dead launch whose status read failed strikes nothing (it may have come up
+  unseen).
 - **A fixed fleet larger than `--max-machines` now reaches `--machines`.** Fixed mode capped its
   live machines at `--max-machines` (default 20, an optimise-mode ceiling the confirm prompt
   never mentioned), so live run `20261221-172815-265d20` (`--machines 30` over Vast, RunPod and

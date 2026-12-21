@@ -895,9 +895,10 @@ uv run lab wait <run_id>            # then: lab fetch <run_id>  -> runs/<run_id>
   outbid is not measured yet); an outbid machine is destroyed and its task handed out again,
   not counted as an attempt. `--vast-unverified` searches unverified hosts too (+62 %
   single-GPU offers; their dead-launch/boot rates are not measured yet; the rent log marks each
-  `UNVERIFIED host`). Every fleet run also ranks last, for 24 h, a host that booted in >= 500 s
-  (or never) in any run on this machine, and for 30 min an offer answered `410 Gone`
-  (`~/.lab/fleet/host_memo.json`, `LAB_FLEET_HOST_MEMO=0` off): ordered, never refused.
+  `UNVERIFIED host`). Every fleet run also ranks last, for 24 h, a host provably still booting
+  500 s after its rental (or a dead launch) in any run on this machine, and for 30 min an offer
+  answered `410 Gone` (`~/.lab/fleet/host_memo.json`, `LAB_FLEET_HOST_MEMO=0` off); optimise
+  mode only among equal prices: ordered, never refused.
   **Salad is live-verified for one small run only** (1 x RTX 4080, low priority, 2026-12-21; its
   boot now apt-gets python3 when an image like `nvidia/cuda:*-base` ships no curl/wget/python3);
   its restart policy and billing tail are still provisional. It is used only while the **fleet watcher** (`deploy/fleet-watcher/deploy.sh`, always-on DO droplet)

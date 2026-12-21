@@ -78,3 +78,19 @@ def test_supply_filters_makes_one_attempt_per_query_and_never_prints_the_error(
     out = capsys.readouterr()
     assert client.retries_seen and set(client.retries_seen) == {1}
     assert SECRET not in out.out + out.err
+
+
+def test_nothing_lists_the_account_through_the_sdks_show_instances() -> None:
+    """Review round 2 (g): the SDK's ``show_instances`` raises on a stopped rental, so no module
+    or script calls it -- only ``all_instance_rows``' fallback for a client without
+    ``show_instances_v1``."""
+    import re
+
+    root = Path(__file__).resolve().parents[1]
+    calls = re.compile(r"""(\.show_instances\(\)|call\(\s*["']show_instances["'])""")
+    found = []
+    for path in [*sorted((root / "src" / "lab").rglob("*.py")), *sorted(SCRIPTS.glob("*.py"))]:
+        for n, line in enumerate(path.read_text().splitlines(), 1):
+            if calls.search(line):
+                found.append(f"{path.relative_to(root)}:{n}")
+    assert len(found) == 1 and found[0].startswith("src/lab/fleet/vast.py:"), found

@@ -73,7 +73,6 @@ BID_MARGIN = 1.10
 MAX_BID_FRACTION = 0.85
 #: ``Offer.tier`` of an interruptible offer.
 INTERRUPTIBLE = "interruptible"
-#: Instance states a listing reads as "stopped by Vast" (``Instance.halted``).
 
 
 #: Vast's traits: the run's own defaults (``FleetSpec.billing_tail_s``/``boot_allowance_s``),
@@ -584,10 +583,11 @@ class VastFleet:
         self, ondemand: list[Offer], *, query: str, limit: int, disk_gb: int,
         passes: Callable[[Offer | None], bool], log: list[str],
     ) -> list[Offer]:
-        """``ondemand`` with each machine's interruptible offer in place of its on-demand one
-        where :func:`interruptible_offer` takes it, plus machines offered only as interruptible.
-        One more query, with the same filters, for ``type="bid"``. It is advisory: a failure
-        keeps the on-demand offers as they are."""
+        """``ondemand`` plus each machine's interruptible offer where :func:`interruptible_offer`
+        takes it (the machine's on-demand offer stays too, after it: the fallback when the bid
+        is refused), and machines offered only as interruptible. One more query, with the same
+        filters, for ``type="bid"``. It is advisory: a failure keeps the on-demand offers as
+        they are."""
         try:
             raw = self._call("search_offers", query=query, type="bid", order="dph_total",
                              limit=limit, storage=disk_gb)

@@ -484,10 +484,16 @@ class DeadHostMemo:
                 out[str(k)] = stamps
         return out
 
-    def _ttl_for(self, key: str) -> float:
+    @staticmethod
+    def _kind_of(key: str) -> str:
+        """``<cloud>|<kind>:...`` -> kind; ``""`` for a key of no kind."""
         _cloud, _sep, rest = key.partition("|")
         kind, colon, _ = rest.partition(":")
-        return self.kind_ttl_s.get(kind, self.ttl_s) if colon else self.ttl_s
+        return kind if colon else ""
+
+    def _ttl_for(self, key: str) -> float:
+        kind = self._kind_of(key)
+        return self.kind_ttl_s.get(kind, self.ttl_s) if kind else self.ttl_s
 
     def _live(self, entries: dict[str, list[float]], *, now_s: float) -> dict[str, list[float]]:
         out: dict[str, list[float]] = {}
@@ -544,11 +550,19 @@ class DeadHostMemo:
                 entries = self._live(self._load(), now_s=now_s)  # prune expired while here
                 entries.setdefault(key, []).append(now_s)
                 entries[key] = entries[key][-MAX_STRIKES_KEPT:]
-                if len(entries) > MAX_MEMO_KEYS:
-                    # Evict whole keys oldest-last-strike first: the least recent evidence is the
-                    # least useful, and an unbounded cache is a different bug from the one we fix.
-                    ordered = sorted(entries.items(), key=lambda kv: max(kv[1]), reverse=True)
-                    entries = dict(ordered[:MAX_MEMO_KEYS])
+                # Evict whole keys oldest-last-strike first: the least recent evidence is the
+                # least useful, and an unbounded cache is a different bug from the one we fix.
+                # The cap is per key kind, so a burst of one kind (the fleet's gone offers)
+                # can never push out another's (its slow hosts).
+                by_kind: dict[str, list[tuple[str, list[float]]]] = {}
+                for k, stamps in entries.items():
+                    by_kind.setdefault(self._kind_of(k), []).append((k, stamps))
+                if any(len(v) > MAX_MEMO_KEYS for v in by_kind.values()):
+                    kept: dict[str, list[float]] = {}
+                    for items in by_kind.values():
+                        ordered = sorted(items, key=lambda kv: max(kv[1]), reverse=True)
+                        kept.update(ordered[:MAX_MEMO_KEYS])
+                    entries = kept
                 # The field is `host`, not `key`: `lab.events.sanitize` is a deny-list and masks
                 # a param literally named "key" as a probable secret — which would have redacted
                 # the one thing this note exists to record.

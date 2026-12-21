@@ -138,3 +138,129 @@ def test_threshold_is_the_joins_choice() -> None:
     assert hostmemo.SLOW_HOST_TTL_S == 24 * 3600.0
     assert hostmemo.GONE_OFFER_TTL_S == 1800.0
     assert json.dumps(hostmemo.KIND_TTL_S, sort_keys=True)  # plain data
+
+
+# -- review round 2 --------------------------------------------------------------------------------
+
+from datetime import timedelta  # noqa: E402
+
+from lab.fleet.decide import Destroy, StopAll, apply_observation  # noqa: E402
+from lab.fleet.loop import FleetLoop  # noqa: E402
+from lab.placement import MAX_MEMO_KEYS  # noqa: E402
+from test_fleet_decide import _obs, _rent, _status  # noqa: E402
+
+
+def _boot(reads_booting: list[int], ready_at: int):  # type: ignore[no-untyped-def]
+    """A machine read booting at ``reads_booting`` (s after rental), first read ready at
+    ``ready_at``; the state before and after that ready read."""
+    sp = _spec(n_tasks=2, machines=1)
+    st = initial_state(sp)
+    st, key = _rent(sp, st, _offer(1, 0.5), T0, instance_id=5000)
+    for s_ in reads_booting:
+        t = T0 + timedelta(seconds=s_)
+        st = apply_observation(st, _obs(alive={5000}, statuses={
+            key: _status(key, "booting", t, seq=s_)}), sp, t)
+    t = T0 + timedelta(seconds=ready_at)
+    before = st
+    st = apply_observation(st, _obs(alive={5000}, statuses={
+        key: _status(key, "idle", t, seq=10_000)}), sp, t)
+    return before, st
+
+
+def _note(tmp_path: Path, before, after, memo=None):  # type: ignore[no-untyped-def]
+    loop = FleetLoop.__new__(FleetLoop)
+    loop.host_memo = memo if memo is not None else hostmemo.memo_at(tmp_path / "memo.json")
+    loop._boots_noted = set()
+    loop._status_ok_at, loop._unready_ok_at = {}, {}
+    loop.state = after
+    loop._note_slow_hosts(before)
+    return loop.host_memo
+
+
+def test_a_boot_slow_only_because_of_a_loop_gap_marks_nothing(tmp_path: Path) -> None:
+    """Review round 2, I-1: read booting at 90 s, then the laptop slept 20 min: ready_at says
+    1,290 s, but all that is proved is >= 90 s. Nothing is marked."""
+    before, after = _boot([30, 60, 90], 90 + 1200)
+    memo = _note(tmp_path, before, after)
+    assert hostmemo.slow_hosts(memo) == set()
+
+
+def test_a_boot_slow_by_its_last_booting_read_is_marked(tmp_path: Path) -> None:
+    before, after = _boot(list(range(30, 541, 30)), 570)  # booting at 540 s, ready at 570 s
+    memo = _note(tmp_path, before, after)
+    assert hostmemo.slow_hosts(memo) == {("vast", "10001")}
+
+
+def test_a_boot_without_a_read_proving_500s_marks_nothing(tmp_path: Path) -> None:
+    """Ready at 600 s, but the last read before it (a status outage) was at 60 s."""
+    before, after = _boot([30, 60], 600)
+    assert hostmemo.slow_hosts(_note(tmp_path, before, after)) == set()
+
+
+def test_a_restarted_loop_does_not_restamp_a_host_already_marked(tmp_path: Path) -> None:
+    """Minor (a): the noted set is per process; a host already marked inside its TTL is not
+    stamped again (that would extend its 24 h every restart)."""
+    memo = hostmemo.memo_at(tmp_path / "memo.json")
+    before, after = _boot(list(range(30, 541, 30)), 570)
+    _note(tmp_path, before, after, memo)
+    _note(tmp_path, before, after, memo)  # a second process, same state
+    assert memo.strikes("vast|slowboot:10001") == 1
+
+
+def test_optimise_marks_only_break_ties_never_move_a_cheaper_model() -> None:
+    """Review round 2, I-2: optimise mode's paths take a model's first offer as its cheapest,
+    so a mark there may only break a tie: every RTX 3090 host marked, the 3090s (half the
+    price) still open the run exactly as unmarked."""
+    spec = _spec(n_tasks=40, mode=FleetMode.optimize, machines=None, max_machines=8,
+                 budget_usd=8.0, accelerators=None)
+    offers = [_offer(i, 0.20, "RTX 3090") for i in range(1, 5)]
+    offers += [_offer(10 + i, 0.40, "RTX 4090") for i in range(1, 5)]
+    marked = [dataclasses.replace(o, rank_last="slow") if o.gpu_name == "RTX 3090" else o
+              for o in offers]
+    plain = [(r.offer.offer_id, r.offer.gpu_name) for r in _rents(spec, offers)]
+    got = [(r.offer.offer_id, r.offer.gpu_name) for r in _rents(spec, marked)]
+    assert any(g == "RTX 3090" for _, g in plain)
+    assert got == plain
+
+
+def test_dead_launch_whose_status_was_unreadable_strikes_nothing(tmp_path: Path) -> None:
+    """Minor (b): a box never seen ready while its status reads failed (a store outage) may
+    have come up unseen: no dead-host strike and no slow-host mark. One whose reads worked
+    takes both."""
+    from lab.fleet.decide import decide as dec
+
+    for failed in (False, True):
+        sp = _spec(n_tasks=2, machines=1)
+        st = initial_state(sp)
+        st, key = _rent(sp, st, _offer(1, 0.5), T0, instance_id=5000)
+        t = T0 + timedelta(seconds=sp.boot_allowance_s + 60)
+        st = apply_observation(st, _obs(alive={5000}), sp, t)
+        destroys = [a for a in dec(sp, st, [], t) if isinstance(a, Destroy)]
+        assert destroys and destroys[0].reason.startswith("dead launch") and destroys[0].strike
+        loop = FleetLoop.__new__(FleetLoop)
+        loop.memo = DeadHostMemo.for_home(tmp_path / str(failed))
+        loop.host_memo = hostmemo.memo_at(tmp_path / str(failed) / "host.json")
+        loop._rows = {}
+        loop._status_failed_keys = {key} if failed else set()
+        loop._strike(st.machines[key])
+        assert (loop.memo.strikes("vast|machine:10001") == 1) is not failed
+        assert (hostmemo.slow_hosts(loop.host_memo) == {("vast", "10001")}) is not failed
+
+
+def test_budget_exhausted_names_the_cheapest_offer_not_the_first() -> None:
+    """Minor (c): with marked offers sorted last, the first eligible offer is not the cheapest."""
+    sp = _spec(n_tasks=2, machines=1, budget_usd=0.01)
+    cheap = dataclasses.replace(_offer(1, 0.20), rank_last="slow")
+    acts = decide(sp, initial_state(sp), [cheap, _offer(2, 0.30)], T0)
+    stops = [a for a in acts if isinstance(a, StopAll)]
+    assert stops and "budget exhausted" in stops[0].reason and "$0.200/h" in stops[0].reason
+
+
+def test_one_kind_never_evicts_another(tmp_path: Path) -> None:
+    """Minor (f): a burst of 410s cannot push slow-host marks out of the memo."""
+    memo = hostmemo.memo_at(tmp_path / "memo.json")
+    hostmemo.record_slow_boot(memo, "vast", 1, now_s=1000.0)
+    for i in range(MAX_MEMO_KEYS + 20):
+        hostmemo.record_gone_offer(memo, "vast", 10_000 + i, now_s=1001.0 + i)
+    assert ("vast", "1") in hostmemo.slow_hosts(memo, now_s=1500.0)
+    assert len(hostmemo.gone_offers(memo, now_s=1500.0)) == MAX_MEMO_KEYS
