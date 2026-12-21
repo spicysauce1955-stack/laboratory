@@ -19,6 +19,7 @@ import glob
 import json
 import os
 import statistics
+import sys
 from datetime import datetime
 from typing import Any
 
@@ -65,12 +66,17 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
     boots = _boots(args.dirs)
     hosts = sorted({b["host"] for b in boots})
-    from lab.backends.skypilot import _get_vast_client
+    # the loop's client: one attempt per request (an SDK retry would not be spaced) and a bound
+    from lab.fleet.loop import _loop_vast_client
 
-    client = _get_vast_client()
+    client = _loop_vast_client()
     query = ("machine_id in [" + ",".join(map(str, hosts)) + "] verified=any external=any "
              "rentable=any")
-    rows = client.search_offers(query=query, order="dph_total", limit=3000, storage=30)
+    try:
+        rows = client.search_offers(query=query, order="dph_total", limit=3000, storage=30)
+    except Exception as e:  # noqa: BLE001 — its text can carry the URL, api_key included
+        print(f"offer search failed ({type(e).__name__}); nothing joined", file=sys.stderr)
+        return 1
     by_host: dict[int, dict[str, Any]] = {}
     for r in rows if isinstance(rows, list) else []:
         if isinstance(r, dict) and r.get("machine_id") is not None:

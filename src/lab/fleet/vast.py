@@ -74,7 +74,6 @@ MAX_BID_FRACTION = 0.85
 #: ``Offer.tier`` of an interruptible offer.
 INTERRUPTIBLE = "interruptible"
 #: Instance states a listing reads as "stopped by Vast" (``Instance.halted``).
-_HALTED_STATUS = frozenset({"exited", "stopped"})
 
 
 #: Vast's traits: the run's own defaults (``FleetSpec.billing_tail_s``/``boot_allowance_s``),
@@ -121,6 +120,16 @@ def _num(v: Any) -> float | None:
     return f if f == f and f not in (float("inf"), float("-inf")) else None
 
 
+def _verified(d: Mapping[str, Any]) -> bool | None:
+    """Vast's ``verification`` (``verified``/``unverified``/``deverified``, what offer rows carry,
+    read live 2026-12-21), else a ``verified`` bool; ``None`` when neither is readable."""
+    v = d.get("verification")
+    if isinstance(v, str) and v.strip():
+        return v.strip().lower() == "verified"
+    b = d.get("verified")
+    return b if isinstance(b, bool) else None
+
+
 def offer_from_vast(d: Any) -> Offer | None:
     """Parse one ``search_offers`` row; anything malformed is ``None``, never an exception."""
     if not isinstance(d, dict):
@@ -156,7 +165,7 @@ def offer_from_vast(d: Any) -> Offer | None:
         inet_down_mbps=_num(d.get("inet_down")),
         inet_up_mbps=_num(d.get("inet_up")),
         disk_bw_mbps=_num(d.get("disk_bw")),
-        verified=d["verified"] if isinstance(d.get("verified"), bool) else None,
+        verified=_verified(d),
     )
 
 
@@ -185,13 +194,15 @@ def interruptible_offer(d: Any, ondemand_ref: float | None) -> Offer | None:
 
 
 def _halted(row: Mapping[str, Any]) -> str | None:
-    """Why a listed rental reads as stopped by Vast (``actual_status`` exited/stopped, or
-    ``cur_state`` stopped), from its own fields; ``None`` when it does not. The reason carries
+    """Why a listed rental reads as stopped by Vast (``cur_state`` stopped: its contract is
+    stopped), from its own fields; ``None`` when it does not. ``actual_status`` exited on a
+    contract still running is the container crashing, not a preemption: the normal path
+    (strike, dead-host memo, the attempt counted) handles it (review M-1). The reason carries
     ``intended_status``: ``running`` there with ``cur_state`` stopped is Vast stopping it
     (outbid), ``stopped`` is a stop someone sent. A running bid rental reads ``cur_state``
     running (seen live 2026-12-21), so this is not its normal state."""
     actual, cur = row.get("actual_status"), row.get("cur_state")
-    if actual in _HALTED_STATUS or cur == "stopped":
+    if cur == "stopped":
         msg = row.get("status_msg")
         why = (f"actual_status={actual}, cur_state={cur}, "
                f"intended_status={row.get('intended_status')}")
@@ -322,6 +333,64 @@ class CallSpacing:
     def __init__(self) -> None:
         self.last: float | None = None
         self.lock = threading.Lock()
+
+
+def all_instance_rows(call: Callable[..., Any], *, v1: bool) -> list[dict[str, Any]]:
+    """Every rental on the account, or :class:`VastListingError` — never part of them.
+    ``call(name, *args)`` makes one SDK call; ``v1``: the client has ``show_instances_v1``.
+
+    The v1 listing pages with ``after_token`` (the parameter vastai-sdk's own CLI sends; an
+    unknown one is ignored and page one is served again, which the repeated-token check turns
+    into an error rather than a silently short listing). It returns the rows as they are: the
+    SDK's ``show_instances`` computes ``time.time() - start_date`` for each row and so raises
+    on any stopped rental (an outbid bid's ``start_date`` is null), which is why every listing
+    of the account -- the loop's, reconcile's, SkyPilot teardown's -- goes through here. Only a
+    client without ``show_instances_v1`` (an old SDK) falls back to it."""
+    rows: list[Any] = []
+    if v1:
+        token: str | None = None
+        seen: set[str] = set()
+        for _ in range(_MAX_PAGES):
+            params: dict[str, Any] = {
+                "order_by": json.dumps([{"col": "id", "dir": "asc"}]),
+                "limit": _PAGE_LIMIT,
+            }
+            if token:
+                params["after_token"] = token
+            page = call("show_instances_v1", params)
+            if isinstance(page, dict):
+                chunk, nxt = page.get("instances"), page.get("next_token")
+            elif isinstance(page, list):
+                chunk, nxt = page, None
+            else:
+                raise VastListingError(
+                    f"the instance listing returned a {type(page).__name__}, not a page"
+                )
+            if not isinstance(chunk, list):
+                raise VastListingError("an instance listing page carries no list of rows")
+            rows.extend(chunk)
+            if not nxt:
+                break
+            if str(nxt) in seen:
+                raise VastListingError(
+                    "the instance listing repeated a page token: it cannot be read whole"
+                )
+            seen.add(str(nxt))
+            token = str(nxt)
+        else:
+            raise VastListingError(
+                f"the instance listing did not end within {_MAX_PAGES} pages"
+            )
+    else:
+        page = call("show_instances")
+        if not isinstance(page, list):
+            raise VastListingError(
+                f"the instance listing returned a {type(page).__name__}, not a list"
+            )
+        rows = list(page)
+    if not all(isinstance(r, dict) for r in rows):
+        raise VastListingError("a listed instance is not a readable row")
+    return rows
 
 
 class VastFleet:
@@ -546,13 +615,15 @@ class VastFleet:
             best = bids.get(bid.machine_id)
             if best is None or bid.dph_total < best.dph_total:
                 bids[bid.machine_id] = bid
-        kept = [o for o in ondemand if o.machine_id not in bids]
-        replaced = len(ondemand) - len(kept)
-        out = sorted([*kept, *bids.values()], key=lambda o: o.dph_total)
+        # the machine's on-demand offer stays too, after its bid (cheaper by the rule above):
+        # the fallback when the bid is refused at create (review M-2). Where Vast lists both
+        # under one ask id, a refusal holds out both, as a refused ask always did.
+        fallback = sum(1 for o in ondemand if o.machine_id in bids)
+        out = sorted([*ondemand, *bids.values()], key=lambda o: o.dph_total)
         log.append(
             f"interruptible: {len(page)} rows, {len(bids)} taken (bid = min_bid x {BID_MARGIN:g},"
-            f" billed <= {MAX_BID_FRACTION:g} x on-demand), {replaced} on-demand offers replaced"
-            f", {len(bids) - replaced} machines offered only as interruptible")
+            f" billed <= {MAX_BID_FRACTION:g} x on-demand), {fallback} with the on-demand offer "
+            f"kept as fallback, {len(bids) - fallback} machines offered only as interruptible")
         return out
 
     # -- rent / destroy -----------------------------------------------------------------------
@@ -619,57 +690,10 @@ class VastFleet:
 
     # -- listing ------------------------------------------------------------------------------
     def _all_instances(self) -> list[dict[str, Any]]:
-        """Every rental on the account, or :class:`VastListingError` — never part of them.
-
-        The v1 listing pages with ``after_token`` (the parameter vastai-sdk's own CLI sends; an
-        unknown one is ignored and page one is served again, which the repeated-token check
-        turns into an error rather than a silently short listing)."""
+        """Every rental on the account, or :class:`VastListingError` — never part of them
+        (:func:`all_instance_rows`, through this client's spaced, bounded calls)."""
         client = self._get_client()
-        rows: list[Any] = []
-        if hasattr(client, "show_instances_v1"):
-            token: str | None = None
-            seen: set[str] = set()
-            for _ in range(_MAX_PAGES):
-                params: dict[str, Any] = {
-                    "order_by": json.dumps([{"col": "id", "dir": "asc"}]),
-                    "limit": _PAGE_LIMIT,
-                }
-                if token:
-                    params["after_token"] = token
-                page = self._call("show_instances_v1", params)
-                if isinstance(page, dict):
-                    chunk, nxt = page.get("instances"), page.get("next_token")
-                elif isinstance(page, list):
-                    chunk, nxt = page, None
-                else:
-                    raise VastListingError(
-                        f"the instance listing returned a {type(page).__name__}, not a page"
-                    )
-                if not isinstance(chunk, list):
-                    raise VastListingError("an instance listing page carries no list of rows")
-                rows.extend(chunk)
-                if not nxt:
-                    break
-                if str(nxt) in seen:
-                    raise VastListingError(
-                        "the instance listing repeated a page token: it cannot be read whole"
-                    )
-                seen.add(str(nxt))
-                token = str(nxt)
-            else:
-                raise VastListingError(
-                    f"the instance listing did not end within {_MAX_PAGES} pages"
-                )
-        else:
-            page = self._call("show_instances")
-            if not isinstance(page, list):
-                raise VastListingError(
-                    f"the instance listing returned a {type(page).__name__}, not a list"
-                )
-            rows = list(page)
-        if not all(isinstance(r, dict) for r in rows):
-            raise VastListingError("a listed instance is not a readable row")
-        return rows
+        return all_instance_rows(self._call, v1=hasattr(client, "show_instances_v1"))
 
     def _matching(self, keep: Callable[[str], bool]) -> list[Instance]:
         """Every rental whose label ``keep`` accepts, projected onto :data:`INSTANCE_FIELDS`

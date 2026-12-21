@@ -69,6 +69,15 @@ with a **BREAKING** entry and an upgrade note.
 
 ### Fixed
 
+- **A stopped Vast rental no longer blinds reconcile and SkyPilot teardown checks.**
+  `list_vast_instances` used the SDK's `show_instances`, which computes `time.time() -
+  start_date` per row and raises on any stopped rental (an outbid interruptible one has a null
+  `start_date`): `lab reconcile`'s Vast pass went blind and every `confirm_no_rental` read
+  false. It now pages the v1 listing (`lab.fleet.vast.all_instance_rows`, shared with the fleet
+  loop). An interruptible machine is preempted only on `cur_state == "stopped"`; a container
+  that exited on a running contract is a crash and takes the normal path. A taken bid keeps
+  the machine's on-demand offer as the fallback. The two Vast scripts use the loop's
+  one-attempt client and never print an error's text (it can carry the `api_key` URL).
 - **A fixed fleet larger than `--max-machines` now reaches `--machines`.** Fixed mode capped its
   live machines at `--max-machines` (default 20, an optimise-mode ceiling the confirm prompt
   never mentioned), so live run `20261221-172815-265d20` (`--machines 30` over Vast, RunPod and

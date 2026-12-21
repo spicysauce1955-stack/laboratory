@@ -85,12 +85,15 @@ the interruptible pool (`search_offers(type="bid")`, the same filters) and, per 
   most **0.85 x** the on-demand price (`MAX_BID_FRACTION`) of the same machine, else of the
   model's cheapest on-demand offer in the same search. With no on-demand price to hold it to it
   is never taken; where it does not save enough the machine's on-demand offer stays. So a bid
-  is never above the on-demand price.
+  is never above the on-demand price. Where the bid is taken, the machine's on-demand offer
+  stays in the list too, after it: if the bid is refused at create, the next tick can still rent
+  the machine on demand. (About a third of machines list the bid under its own ask id; where the
+  two share one, a refusal holds out both, as a refused ask always has.)
 - the create sends `price=<bid>` and, as always, `cancel_unavail=true`: a bid that does not win
   at create is an error with nothing rented, never a stopped instance.
 
-**Preemption.** A listing that shows an interruptible machine stopped (`actual_status` exited or
-stopped, or `cur_state` stopped; read past the first 60 s of its life) ends it in the decision
+**Preemption.** A listing that shows an interruptible machine's contract stopped (`cur_state`
+stopped; read past the first 60 s of its life) ends it in the decision
 core: its attempts in flight become `preempted` (they do **not** count towards
 the spec's `max_attempts`, 3, and blame no host), the machine goes to `releasing` and the same tick destroys
 it by id with **no strike** (the host did nothing wrong; it is still never rented again in the
@@ -99,7 +102,9 @@ the attempt that was not counted (`attempt 2 of at most 4 (1 preempted, not coun
 reason logged carries `intended_status`: `running` with `cur_state` stopped is Vast stopping
 the rental, `stopped` a stop someone sent. A running bid rental lists `cur_state` running, so
 this is not its normal state. A machine whose worker goes silent without the listing showing it
-stopped is handled as on-demand ones are.
+stopped is handled as on-demand ones are, and so is one whose container exited on a contract
+still running (`actual_status` exited, `cur_state` running): that is a crash, so it takes a strike
+and the attempt counts.
 
 Seen live (2026-12-21, run `20261221-185833-fa0e9b`, 4 x RTX 4090 bids): one rental stopped
 with the API's `stop_instance` (standing in for an outbid) and one stopped with no action of
@@ -140,7 +145,7 @@ Vast's search returns only *verified* hosts unless asked otherwise. With the fla
 169 -> 273 offers (+62 %) over RTX 5080/4090/4080/5090/4070S Ti/3090 (RTX 5080 18 -> 32, RTX 5090
 50 -> 85, RTX 3090 38 -> 65), at about the same median price. How often an unverified host is a
 dead launch or a slow boot is **not measured yet**: the rent log line says `UNVERIFIED host` for
-each one (Vast's own `verified` field), so a run's `fleet_loop.log` and `fleet_state.json` give
+each one (Vast's own `verification` field: `verified`, `unverified` or `deverified`), so a run's `fleet_loop.log` and `fleet_state.json` give
 boot time and dead launches per host kind. Everything else (the money rules, the dead-launch
 handling, the host memo below) is the same as for verified hosts.
 

@@ -112,7 +112,10 @@ def test_interruptible_search_takes_the_bid_where_it_saves() -> None:
     got = vf.search(gpu_names=["RTX 4090"], disk_gb=30)
     assert [c[1].get("type") for c in fake.calls] == [None, "bid"]
     assert fake.calls[0][1]["query"] == fake.calls[1][1]["query"]  # same filters
-    by_machine = {o.machine_id: o for o in got}
+    # machine 1001's on-demand offer stays, after its bid, as the fallback when the bid is
+    # refused (review M-2)
+    assert [o.bid_dph is not None for o in got if o.machine_id == 1001] == [True, False]
+    by_machine = {o.machine_id: o for o in reversed(got)}  # the first (cheapest) of each
     assert set(by_machine) == {1001, 1002, 1003, 1004}
     assert by_machine[1001].bid_dph == pytest.approx(0.165)
     assert by_machine[1002].bid_dph is None
@@ -159,7 +162,10 @@ def test_rent_sends_the_bid_only_for_an_interruptible_offer() -> None:
     ({"actual_status": "running", "cur_state": "running"}, False),
     ({"actual_status": "loading", "cur_state": "running"}, False),
     ({"actual_status": None, "cur_state": None}, False),
-    ({"actual_status": "exited", "cur_state": "running"}, True),
+    # a crashed container on a contract still running is no preemption: the normal path
+    # (strike, dead-host memo, the attempt counted) takes it (review M-1)
+    ({"actual_status": "exited", "cur_state": "running"}, False),
+    ({"actual_status": "exited", "cur_state": None}, False),
     ({"actual_status": "stopped", "cur_state": "stopped"}, True),
     ({"actual_status": "loading", "cur_state": "stopped"}, True),
 ])
@@ -334,10 +340,21 @@ def test_unverified_fleet_searches_both_pools_with_verified_any() -> None:
                for name, kw in fake.calls if name == "search_offers")
 
 
-def test_offer_carries_whether_its_host_is_verified() -> None:
-    assert offer_from_vast({**_row(1), "verified": True}).verified is True  # type: ignore[union-attr]
-    assert offer_from_vast({**_row(1), "verified": False}).verified is False  # type: ignore[union-attr]
-    assert offer_from_vast({k: v for k, v in _row(1).items() if k != "verified"}).verified is None  # type: ignore[union-attr]
+@pytest.mark.parametrize("field, verified", [
+    # what Vast's offer rows carry (read live 2026-12-21): a ``verification`` string
+    ({"verification": "verified"}, True),
+    ({"verification": "unverified"}, False),
+    ({"verification": "deverified"}, False),
+    ({"verified": True}, True),
+    ({"verified": False}, False),
+    ({}, None),
+    ({"verification": 3}, None),
+])
+def test_offer_carries_whether_its_host_is_verified(
+    field: dict[str, Any], verified: bool | None,
+) -> None:
+    o = offer_from_vast({**_row(1), **field})
+    assert o is not None and o.verified is verified
 
 
 def test_spec_unverified_defaults_off_and_is_left_out_of_the_digest() -> None:
@@ -345,3 +362,19 @@ def test_spec_unverified_defaults_off_and_is_left_out_of_the_digest() -> None:
     assert sp.vast_unverified is False
     assert DIGEST_DEFAULTS["vast_unverified"] is False
     assert _spec(vast_unverified=True).digest() != sp.digest()
+
+
+
+def test_a_refused_bid_leaves_the_machines_on_demand_offer_eligible() -> None:
+    """Review M-2: a bid offer with its own id (Vast lists the bid ask apart from the on-demand
+    one on about a third of machines) refused at create: the machine's on-demand offer is
+    still there to rent. (Where the two share an id, the refusal holds out both.)"""
+    from lab.fleet.decide import Rent, decide, initial_state
+
+    fake = FakeVast(offers=[_row(1, dph_total=0.40)], bid_offers=[_bid(11, 0.15, machine_id=1001)])
+    got = _fleet(fake, interruptible=True).search(gpu_names=["RTX 4090"], disk_gb=30)
+    assert [(o.offer_id, o.bid_dph is not None) for o in got] == [(11, True), (1, False)]
+    spec = _spec(machines=1)
+    st = initial_state(spec).model_copy(update={"refused_offer_ids": [11]})
+    rents = [a for a in decide(spec, st, got, T0) if isinstance(a, Rent)]
+    assert [r.offer.offer_id for r in rents] == [1]

@@ -889,6 +889,15 @@ uv run lab wait <run_id>            # then: lab fetch <run_id>  -> runs/<run_id>
   batch|low|medium|high` (default `batch`) applies only with salad. Submit refuses a provider
   whose key is missing, an empty/missing `*_API_KEY_FILE`, or salad without `SALAD_ORG` /
   `SALAD_PROJECT` (`RUNPOD_API_KEY[_FILE]`, `SALAD_API_KEY[_FILE]`).
+  Two Vast opt-ins (off by default, only with vast in `--providers`): `--vast-interruptible`
+  rents interruptible (bid) machines where bid + storage is at most 0.85x on-demand (bid =
+  min bid x 1.10; live 2026-12-21: 18-34 % under the cheapest on-demand offer; how often one is
+  outbid is not measured yet); an outbid machine is destroyed and its task handed out again,
+  not counted as an attempt. `--vast-unverified` searches unverified hosts too (+62 %
+  single-GPU offers; their dead-launch/boot rates are not measured yet; the rent log marks each
+  `UNVERIFIED host`). Every fleet run also ranks last, for 24 h, a host that booted in >= 500 s
+  (or never) in any run on this machine, and for 30 min an offer answered `410 Gone`
+  (`~/.lab/fleet/host_memo.json`, `LAB_FLEET_HOST_MEMO=0` off): ordered, never refused.
   **Salad is live-verified for one small run only** (1 x RTX 4080, low priority, 2026-12-21; its
   boot now apt-gets python3 when an image like `nvidia/cuda:*-base` ships no curl/wget/python3);
   its restart policy and billing tail are still provisional. It is used only while the **fleet watcher** (`deploy/fleet-watcher/deploy.sh`, always-on DO droplet)

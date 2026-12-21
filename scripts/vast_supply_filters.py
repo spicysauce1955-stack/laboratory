@@ -149,9 +149,10 @@ def main(argv: list[str] | None = None) -> int:
     if args.spacing < 2.0:
         ap.error("--spacing must be at least 2 s (Vast politeness)")
 
-    from lab.backends.skypilot import _get_vast_client
+    # the loop's client: one attempt per request, so an SDK retry cannot break the spacing
+    from lab.fleet.loop import _loop_vast_client
 
-    client = _get_vast_client()
+    client = _loop_vast_client()
     base = offer_query_parts(
         gpu_names=MODELS, disk_gb=DISK_GB, min_cuda=MIN_CUDA,
         max_inet_up_cost_per_gb=MAX_INET_COST_PER_GB,
