@@ -25,7 +25,7 @@ def harness(tmp_path_factory, impl):
     exe = d / "host_pc"
     cpp = g.SOURCE.parent / "tests" / "host_pc.cpp"
     subprocess.run(["g++", "-O1", "-std=c++17", "-w", f'-DRENDERED="{d / "rendered.cu"}"',
-                    *(["-DPC_MUL_R28"] if impl == "r28" else []), str(cpp), "-o", str(exe)],
+                    str(cpp), "-o", str(exe)],
                    check=True, timeout=900)
     return exe
 

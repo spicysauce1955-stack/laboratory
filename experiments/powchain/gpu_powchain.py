@@ -43,10 +43,14 @@ KERNEL_NAMES = ("pc_chain", "pc_pow", "pc_sha1_test")
 # Multiplication implementations (task parameter ``mul_impl``). Both give the same canonical
 # y*w mod p bit for bit; they differ only in the schedule and so in speed.
 #   mont32  64 x 32-bit limbs, MonPro with R = 2^2048 (the original kernel).
+#   eo      the same 32-bit MonPro (R = 2^2048) with the accumulator split into two lanes of
+#           pair-aligned carry chains, so the compiler need not realign registers every row.
+#   eo16    eo with 16 rows per unrolled loop body instead of 8 (fewer back-edge register moves,
+#           twice the code).
 #   r28     74 x 28-bit limbs held as 64-bit lazy accumulators (no carry chains in the row loop),
 #           MonPro with R = 2^2072; operands are repacked from / to 32-bit limbs around each
 #           product, so the stored chain state and the hash input are unchanged.
-IMPLS = ("mont32", "r28")
+IMPLS = ("mont32", "r28", "eo", "eo16")
 DEFAULT_IMPL = "mont32"
 NLIMBS = 64
 MAX_BITS = NLIMBS * 32  # R = 2^2048
@@ -85,6 +89,10 @@ def build_source(variant: str = "full", impl: str = DEFAULT_IMPL) -> str:
         defs.append(f"#define {VARIANT_DEFINES[variant]}")
     if impl == "r28":
         defs.append("#define PC_MUL_R28")
+    elif impl in ("eo", "eo16"):
+        defs.append("#define PC_MUL_EO")
+        if impl == "eo16":
+            defs.append("#define EO_U 16")
     defs.append(f'#define POWCHAIN_IMPL "{impl}"')
     defs.append(f'#define POWCHAIN_VARIANT "{variant}"')
     return "\n".join(defs) + "\n" + SOURCE.read_text()

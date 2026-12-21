@@ -85,6 +85,13 @@ int main() {
       for (int j = 0; j < 64; ++j) x[j] = y[j];
       pc_mul28(x, Y28Step());
       print_number(x, 1, 0);
+#elif defined(PC_MUL_EO)
+    } else if (cmd == "step") {
+      auto y = limbs_in(in);
+      u32 x[64];
+      for (int j = 0; j < 64; ++j) x[j] = y[j];
+      pc_mont_eo(x, Y32Step());
+      print_number(x, 1, 0);
 #else
     } else if (cmd == "step") {
       auto y = limbs_in(in);

@@ -96,12 +96,15 @@ def test_build_source_selects_impl():
     assert "#define PC_MUL_R28" not in base.replace("#ifdef PC_MUL_R28", "")
     assert "\n#define PC_MUL_R28\n" in "\n" + r28
     assert '#define POWCHAIN_IMPL "mont32"' in base and '#define POWCHAIN_IMPL "r28"' in r28
+    eo, eo16 = g.build_source("full", "eo"), g.build_source("full", "eo16")
+    assert "\n#define PC_MUL_EO\n" in "\n" + eo and "#define EO_U" not in eo.split("// powchain.cu")[0]
+    assert "\n#define PC_MUL_EO\n#define EO_U 16\n" in "\n" + eo16
     with pytest.raises(ValueError):
         g.build_source("full", "karatsuba")
 
 
 def test_impls_and_default():
-    assert g.IMPLS == ("mont32", "r28") and g.DEFAULT_IMPL == "mont32"
+    assert g.IMPLS == ("mont32", "r28", "eo", "eo16") and g.DEFAULT_IMPL == "mont32"
 
 
 def test_task_parameter_mul_impl():
