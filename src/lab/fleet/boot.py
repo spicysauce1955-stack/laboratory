@@ -8,8 +8,8 @@
 * **Salad:** each container command argument is capped at 1,000 characters, so the full script
   lives in R2 (``FleetStore.boot_key(m)`` = ``fleet/<run>/machines/<m>/boot.sh``, uploaded by
   the loop before the create) and the command (:func:`salad_command`) only fetches it through a
-  pre-signed GET (the URL an element of its own; on an image with no fetcher it apt-gets
-  python3 first) and runs it. Salad may restart a container: the command fetches again, and
+  pre-signed GET (the URL an element of its own; on an image with no fetcher and no python3
+  it apt-gets python3 first) and runs it. Salad may restart a container: the command fetches again, and
   the script's worker lock keeps a re-run from starting a second worker.
 
 RunPod's and Salad's workers are told their provider (``--provider``), which is how each ends
@@ -40,30 +40,35 @@ SALAD_ARGV0 = "lab-fleet-boot"
 # run (``$$``: a re-run never overwrites a script another run is still reading), then runs it.
 # An image may ship none of the three -- nvidia/cuda's base images have no curl, no wget and no
 # python3, which is how the first live Salad run (2026-12-21) retried its fetch for 16 minutes
-# and never started a worker -- so when all three fail and apt-get is there, it installs python3
-# and ca-certificates (non-interactively; https to R2 needs the CA bundle) and fetches again at
-# once. It installs once: a fetch that still fails (R2 down) retries without reinstalling, and an
-# install that failed is tried again the next round. With nothing to fetch or install with, it
-# logs and retries, with backoff capped at 60 s (a blip must not end the box); the worker's own
-# supervisor (``build_onstart``) then has python3 already. Salad's security filter rejects a
-# command where curl, wget or perl comes right after ``;``, ``|`` or ``||`` ("Specifying a
-# Command"), so each fetcher starts a line of its own inside a function, and a fetch that worked
-# returns through ``&&`` (Task 8 part B; the predicate is
-# :func:`lab.fleet.providers.salad.filter_hazard`).
+# and never started a worker -- so when curl and wget fail and **python3 is missing** (the boot
+# path needs it next anyway) and apt-get is there, it installs python3 and ca-certificates
+# (non-interactively; https to R2 needs the CA bundle) and fetches with python3 at once. An
+# image that has python3 never installs anything: a fetch that fails there (a 403, an expired
+# URL, R2 down) is only retried. It installs once; an install that failed -- not root, no
+# network, or a hung mirror or held dpkg lock, which ``timeout 300`` ends (bare where the image
+# has no ``timeout``) -- is logged as such and tried again the next round. With nothing to fetch
+# or install with, it logs and retries, with backoff capped at 60 s (a blip must not end the
+# box). Salad's security filter rejects a command where curl, wget or perl comes right after
+# ``;``, ``|`` or ``||`` ("Specifying a Command"), so each fetcher starts a line of its own
+# inside a function, and a fetch that worked returns through ``&&`` (Task 8 part B; the
+# predicate is :func:`lab.fleet.providers.salad.filter_hazard`).
 _SALAD_FETCH = (
     'u=$1 f=${TMPDIR:-/tmp}/lab-fleet-boot.$$.sh t=5 a=\n'
     "p(){ python3 -c 'import sys,urllib.request as r;"
     'open(sys.argv[2],"wb").write(r.urlopen(sys.argv[1],timeout=60).read())'
     "' \"$u\" \"$f\";}\n"
+    "i(){ w=;command -v timeout >/dev/null&&w='timeout 300'\n"
+    'echo "lab-fleet: no python3: apt-get install python3 ca-certificates"\n'
+    'export DEBIAN_FRONTEND=noninteractive\n'
+    '$w apt-get update -qq&&$w apt-get install -y -qq --no-install-recommends python3 '
+    'ca-certificates&&a=1&&return\n'
+    'echo "lab-fleet: apt-get failed (not root? no network? hung or locked: timeout 300 s)"'
+    ';return 1;}\n'
     'g(){\n'
     'curl -fsS -m 120 -o "$f" "$u"&&return\n'
     'wget -q -T 60 -t 1 -O "$f" "$u"&&return\n'
-    'p&&return\n'
-    '[ -z "$a" ]&&command -v apt-get >/dev/null||return\n'
-    'echo "lab-fleet: no fetcher worked: apt-get install python3 ca-certificates"\n'
-    'export DEBIAN_FRONTEND=noninteractive\n'
-    'apt-get update -qq&&apt-get install -y -qq --no-install-recommends python3 ca-certificates'
-    '&&a=1&&p\n'
+    '[ -z "$a" ]&&command -v apt-get >/dev/null&&! command -v python3 >/dev/null&&{ i||return;}\n'
+    'p\n'
     '}\n'
     'until g;do '
     'echo "lab-fleet: boot fetch failed, retry in $t s";sleep $t;t=$((t*2));[ $t -le 60 ]||t=60;'

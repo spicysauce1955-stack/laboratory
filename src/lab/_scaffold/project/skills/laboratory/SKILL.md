@@ -890,7 +890,7 @@ uv run lab wait <run_id>            # then: lab fetch <run_id>  -> runs/<run_id>
   whose key is missing, an empty/missing `*_API_KEY_FILE`, or salad without `SALAD_ORG` /
   `SALAD_PROJECT` (`RUNPOD_API_KEY[_FILE]`, `SALAD_API_KEY[_FILE]`).
   **Salad is live-verified for one small run only** (1 x RTX 4080, low priority, 2026-12-21; its
-  boot now apt-gets python3 on images like `nvidia/cuda:*-base` that ship no curl/wget/python3);
+  boot now apt-gets python3 when an image like `nvidia/cuda:*-base` ships no curl/wget/python3);
   its restart policy and billing tail are still provisional. It is used only while the **fleet watcher** (`deploy/fleet-watcher/deploy.sh`, always-on DO droplet)
   has a fresh heartbeat covering this bucket. With no covering watcher at submit, a run naming
   salad is refused whole (the `fleet_watcher` preflight check fails); if the watcher goes stale

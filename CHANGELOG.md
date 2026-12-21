@@ -51,9 +51,13 @@ with a **BREAKING** entry and an upgrade note.
 - **Salad fleet machines boot on an image with no curl, wget or python3** (e.g.
   `nvidia/cuda:12.8.1-base-ubuntu24.04`). The container command fetched its boot script with
   curl, wget or python3 only, so on that image it retried for ever and no worker started (the
-  first live Salad run, 2026-12-21). It now apt-gets `python3` and `ca-certificates` once when
-  every fetcher failed, then fetches; the pre-signed URL is a command element of its own, so the
-  script no longer shares Salad's 1,000-byte element limit with it. Verified with
+  first live Salad run, 2026-12-21). When curl and wget fail and the image has **no python3**,
+  it now apt-gets `python3` and `ca-certificates` (once; each apt-get bounded by `timeout 300`,
+  so a hung mirror or held dpkg lock cannot stall the box silently; a failed install is logged
+  as `apt-get failed (not root? ...)` and retried the next round), then fetches with python3. An
+  image that has python3 never installs anything: a failed fetch there (a 403, an expired URL, R2
+  down) is only retried. The pre-signed URL is a command element of its own, so the script no
+  longer shares Salad's 1,000-byte element limit with it. Verified with
   one small live Salad run (`20261221-162131-84dc16`, RTX 4080 at low priority: goal reached in
   759 s, $0.12 by the loop's accounting, destroy confirmed); the guide's Salad section now says
   what that run measured and what is still provisional (restart policy, billing tail).

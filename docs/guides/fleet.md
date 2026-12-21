@@ -122,12 +122,16 @@ CUDA version, so a host whose driver is older than the image needs fails at laun
 above reported a CUDA 13.3 driver, `13030`).
 
 **Images.** Salad's container command is `bash -c <script> lab-fleet-boot <pre-signed URL>`:
-the URL is an element of its own, so the script's element (664 bytes) and the URL each stay
+the URL is an element of its own, so the script's element (853 bytes) and the URL each stay
 under Salad's 1,000 bytes per element. The script fetches the boot script with curl, then wget,
-then python3; when all three fail and `apt-get` is there it installs `python3` and
-`ca-certificates` once and fetches again (the CUDA base images have none of the three; the
-first live Salad run, before this, retried its fetch for 16 minutes and never started a
-worker). An image with `bash` but none of the fetchers and no `apt-get` cannot boot: the command
+then python3. When curl and wget fail, the image has **no python3** and `apt-get` is there, it
+installs `python3` and `ca-certificates` and fetches with python3 at once (the CUDA base images
+have none of the three; the first live Salad run, before this, retried its fetch for 16 minutes
+and never started a worker). It installs once; each apt-get runs under `timeout 300` (bare on an
+image without `timeout`), and a failed install -- not root, no network, a hung mirror or a held
+dpkg lock -- is logged as `lab-fleet: apt-get failed (not root? ...)` and tried again the next
+round. An image that has python3 never installs anything: a fetch that fails there (a 403, an
+expired URL, R2 down) is only retried, on a backoff capped at 60 s. An image with `bash` but none of the fetchers and no `apt-get` cannot boot: the command
 logs `boot fetch failed` and retries, and the loop destroys the machine as a dead launch once
 Salad's 45 min boot allowance has passed. After the fetch, everything the box prints goes to
 `/var/log/lab-worker.log` inside the container, not to Salad's container log.

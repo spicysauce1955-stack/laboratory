@@ -466,10 +466,20 @@ _SLEEP = ('echo "$1" >>"$LOG/sleeps"\n'
 _BOOTED = 'echo booted >>"$LOG/booted"'
 
 
-def _image(tmp_path: Path, tools: dict[str, str]) -> tuple[Path, dict[str, str]]:
-    """A bin dir standing for an image that ships only ``bash``, the test's ``sleep`` and
-    ``tools`` (name -> a bash body; ``chmod`` is there for a stub ``apt-get`` to install with),
-    and the environment that runs the command in it. Every stub logs to ``$LOG/calls``."""
+#: ``timeout`` as coreutils': records what it wraps in ``$LOG/timeouts`` (not ``calls``) and
+#: runs it -- or, with ``$TIMEOUT_EXPIRES``, gives up at once as a hung command would (124).
+_TIMEOUT = ('echo "timeout $*" >>"$LOG/timeouts"\n'
+            '[ -z "$TIMEOUT_EXPIRES" ] || exit 124\n'
+            'shift\n'
+            'exec "$@"\n')
+
+
+def _image(tmp_path: Path, tools: dict[str, str], *, timeout: bool = True
+           ) -> tuple[Path, dict[str, str]]:
+    """A bin dir standing for an image that ships only ``bash``, the test's ``sleep``, a
+    ``timeout`` (unless ``timeout=False``) and ``tools`` (name -> a bash body; ``chmod`` is
+    there for a stub ``apt-get`` to install with), and the environment that runs the command in
+    it. Every stub logs to ``$LOG/calls``."""
     bin_dir, log = tmp_path / "bin", tmp_path / "log"
     bin_dir.mkdir()
     log.mkdir()
@@ -478,7 +488,8 @@ def _image(tmp_path: Path, tools: dict[str, str]) -> tuple[Path, dict[str, str]]
     (bin_dir / "bash").symlink_to(real_bash)
     (bin_dir / "wc").symlink_to(shutil.which("wc") or "/usr/bin/wc")
     (bin_dir / "chmod").symlink_to(shutil.which("chmod") or "/bin/chmod")
-    for name, body in {"sleep": _SLEEP, **tools}.items():
+    stubs = {"sleep": _SLEEP, **({"timeout": _TIMEOUT} if timeout else {}), **tools}
+    for name, body in stubs.items():
         (bin_dir / name).write_text(f"#!{real_bash}\n{body}\n")
         (bin_dir / name).chmod(0o755)
     env = {"PATH": str(bin_dir), "LOG": str(log), "TMPDIR": str(tmp_path),
@@ -486,40 +497,51 @@ def _image(tmp_path: Path, tools: dict[str, str]) -> tuple[Path, dict[str, str]]
     return log, env
 
 
-def _calls(log: Path) -> list[str]:
-    f = log / "calls"
+def _calls(log: Path, name: str = "calls") -> list[str]:
+    f = log / name
     return f.read_text().splitlines() if f.exists() else []
 
 
 #: ``apt-get`` as on a Debian/Ubuntu image: ``install`` puts a ``python3`` on the PATH (a stub
-#: that "fetches" by writing the boot script to its last argument) and a CA bundle beside it.
+#: that "fetches" by writing the boot script to its last argument, ``$PY3``).
 _APT_GET = (
     'echo "apt-get $* DEBIAN_FRONTEND=$DEBIAN_FRONTEND" >>"$LOG/calls"\n'
     '[ -z "$APT_FAILS" ] || exit 100\n'
-    'if [ "$1" = install ]; then\n'
-    '  : >"$LOG/certs"\n'
-    '  [ -e "$BIN/python3" ] || {\n'
-    '    printf "#!%s\\n%s\\n" "$STUB_BASH" "$PY3" >"$BIN/python3"; chmod 755 "$BIN/python3"; }\n'
+    'if [ "$1" = install ] && [ ! -e "$BIN/python3" ]; then\n'
+    '  printf "#!%s\\n%s\\n" "$STUB_BASH" "$PY3" >"$BIN/python3"; chmod 755 "$BIN/python3"\n'
     'fi\n'
 )
-#: ``python3 -c <code> "$u" "$f"``: fails without a CA bundle (``$LOG/certs``), else writes the
-#: boot script to ``$f``.
+#: ``python3 -c <code> "$u" "$f"``: fails while ``$R2_DOWN`` is set, else writes the boot
+#: script to ``$f``.
 _PY3 = ('echo "python3 $3" >>"$LOG/calls"\n'
-        '[ -e "$LOG/certs" ] && [ -z "$R2_DOWN" ] || exit 1\n'
+        '[ -z "$R2_DOWN" ] || exit 1\n'
         f"printf '%s\\n' '{_BOOTED}' >\"$4\"\n")
+#: ``curl -fsS -m 120 -o "$f" "$u"``: fails (as a 403 or an expired URL would) on its first
+#: ``$CURL_FAILS`` calls, then writes the boot script to ``$f``.
+_CURL = ('echo "curl $6" >>"$LOG/calls"; echo x >>"$LOG/curls"\n'
+         'n=$(($(wc -l <"$LOG/curls")))\n'
+         '[ "$n" -gt "${CURL_FAILS:-0}" ] || exit 22\n'
+         f"printf '%s\\n' '{_BOOTED}' >\"$5\"\n")
+_APT_UPDATE = "apt-get update -qq DEBIAN_FRONTEND=noninteractive"
+_APT_INSTALL = ("apt-get install -y -qq --no-install-recommends python3 ca-certificates "
+                "DEBIAN_FRONTEND=noninteractive")
 
 
 def _run_boot(cmd: list[str], env: dict[str, str]) -> subprocess.CompletedProcess[str]:
     return subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=60)
 
 
-def test_boot_command_installs_a_fetcher_on_an_image_with_none(tmp_path: Path) -> None:
+@pytest.mark.parametrize("has_timeout", [True, False])
+def test_boot_command_installs_a_fetcher_on_an_image_with_none(
+    tmp_path: Path, has_timeout: bool
+) -> None:
     """An image with no curl, no wget and no python3, but apt-get (the CUDA base images): the
-    command installs python3 and ca-certificates non-interactively, fetches the script with
-    python3 and execs it -- no retry wait. The pre-signed URL is its own command element (the
-    script's element stays under Salad's 1,000 whatever the URL's length), and nothing the
-    command prints carries it (``$0``, which bash's own messages lead with, is a name)."""
-    log, env = _image(tmp_path, {"apt-get": _APT_GET})
+    command installs python3 and ca-certificates non-interactively, each apt-get bounded by
+    ``timeout 300`` (run bare on an image without ``timeout``), fetches the script with python3
+    and execs it -- no retry wait. The pre-signed URL is its own command element (the script's
+    element stays under Salad's 1,000 whatever the URL's length), and nothing the command
+    prints carries it (``$0``, which bash's own messages lead with, is a name)."""
+    log, env = _image(tmp_path, {"apt-get": _APT_GET}, timeout=has_timeout)
     env["PY3"] = _PY3
     cmd = boot.salad_command(URL)
     assert cmd[:2] == ["bash", "-c"] and cmd[-1] == URL and URL not in cmd[2]
@@ -527,33 +549,41 @@ def test_boot_command_installs_a_fetcher_on_an_image_with_none(tmp_path: Path) -
     out = _run_boot(cmd, env)
     assert out.returncode == 0, out.stderr
     assert (log / "booted").read_text() == "booted\n"
-    assert _calls(log) == [
-        "apt-get update -qq DEBIAN_FRONTEND=noninteractive",
-        "apt-get install -y -qq --no-install-recommends python3 ca-certificates "
-        "DEBIAN_FRONTEND=noninteractive",
-        f"python3 {URL}",
-    ]
+    assert _calls(log) == [_APT_UPDATE, _APT_INSTALL, f"python3 {URL}"]
+    assert _calls(log, "timeouts") == ([
+        "timeout 300 apt-get update -qq",
+        "timeout 300 apt-get install -y -qq --no-install-recommends python3 ca-certificates",
+    ] if has_timeout else [])
     assert not (log / "sleeps").exists()
     assert SIG not in out.stdout + out.stderr and "X-Amz" not in out.stdout + out.stderr
 
 
-def test_boot_command_installs_ca_certificates_for_a_python3_without_them(
-    tmp_path: Path,
+@pytest.mark.parametrize("fetcher", ["curl", "python3"])
+def test_boot_command_never_installs_where_python3_is_there(
+    tmp_path: Path, fetcher: str
 ) -> None:
-    """python3 is there but its https fetch fails (an image without a CA bundle): the command
-    installs python3 and ca-certificates once and fetches again at once."""
-    log, env = _image(tmp_path, {"apt-get": _APT_GET, "python3": _PY3})
+    """python3 is in the image: a fetch that fails (a 403, an expired URL, R2 down) is retried
+    on the doubling wait and never sets off an apt-get -- the boot path needs nothing more.
+    With curl the fetch works on its third try; with python3 alone it never does."""
+    log, env = _image(tmp_path, {"apt-get": _APT_GET, "python3": _PY3,
+                                 **({"curl": _CURL} if fetcher == "curl" else {})})
+    env.update(CURL_FAILS="2", R2_DOWN="1", MAXSLEEP="3")
     out = _run_boot(boot.salad_command(URL), env)
-    assert out.returncode == 0, out.stderr
-    assert (log / "booted").read_text() == "booted\n"
-    assert [c.split()[0] for c in _calls(log)] == ["python3", "apt-get", "apt-get", "python3"]
+    assert not [c for c in _calls(log) if c.startswith("apt-get")], _calls(log)
+    if fetcher == "curl":
+        assert out.returncode == 0, out.stderr
+        assert (log / "booted").read_text() == "booted\n"
+        assert (log / "sleeps").read_text().split() == ["5", "10"]
+    else:
+        assert out.returncode == -signal.SIGTERM  # still retrying when the test ended it
+        assert (log / "sleeps").read_text().split() == ["5", "10", "20"]
+        assert not (log / "booted").exists()
 
 
 def test_boot_command_uses_curl_and_installs_nothing(tmp_path: Path) -> None:
-    """Where curl is in the image the command fetches with it, as before: nothing installed."""
-    curl = ('echo "curl $6" >>"$LOG/calls"\n'
-            f"printf '%s\\n' '{_BOOTED}' >\"$5\"\n")
-    log, env = _image(tmp_path, {"curl": curl, "apt-get": _APT_GET})
+    """Where curl is in the image the command fetches with it, as before: nothing installed --
+    even with no python3 (the boot script's supervisor installs that itself)."""
+    log, env = _image(tmp_path, {"curl": _CURL, "apt-get": _APT_GET})
     out = _run_boot(boot.salad_command(URL), env)
     assert out.returncode == 0, out.stderr
     assert (log / "booted").read_text() == "booted\n"
@@ -573,18 +603,31 @@ def test_boot_command_without_apt_get_retries_and_logs(tmp_path: Path) -> None:
     assert not (log / "booted").exists() and URL not in out.stdout + out.stderr
 
 
-@pytest.mark.parametrize("apt_fails", [False, True])
+@pytest.mark.parametrize("fault", ["none", "apt fails", "apt hangs"])
 def test_boot_command_installs_once_and_retries_a_failed_install(
-    tmp_path: Path, apt_fails: bool
+    tmp_path: Path, fault: str
 ) -> None:
-    """While the fetch keeps failing (R2 down) the command installs once, not every round; an
-    install that failed (no network for apt) is tried again the next round."""
-    log, env = _image(tmp_path, {"apt-get": _APT_GET, "python3": _PY3})
-    env.update(R2_DOWN="1", MAXSLEEP="3", **({"APT_FAILS": "1"} if apt_fails else {}))
+    """No fetcher, and the fetch keeps failing after python3 is installed (R2 down): the
+    command installs once, not every round. An install that failed -- apt-get's own error
+    (not root, no network) or ``timeout 300`` ending a hung mirror or a held dpkg lock -- is
+    logged as such and tried again the next round."""
+    log, env = _image(tmp_path, {"apt-get": _APT_GET})
+    env.update(PY3=_PY3, R2_DOWN="1", MAXSLEEP="3")
+    if fault == "apt fails":
+        env["APT_FAILS"] = "1"
+    if fault == "apt hangs":
+        env["TIMEOUT_EXPIRES"] = "1"
     out = _run_boot(boot.salad_command(URL), env)
     assert out.returncode == -signal.SIGTERM
     apt = [c.split()[1] for c in _calls(log) if c.startswith("apt-get")]
-    assert apt == (["update"] * 3 if apt_fails else ["update", "install"])
+    failed = [ln for ln in out.stdout.splitlines() if "apt-get failed" in ln]
+    if fault == "none":
+        assert apt == ["update", "install"] and failed == []
+        assert len(_calls(log, "timeouts")) == 2
+    else:
+        assert apt == (["update"] * 3 if fault == "apt fails" else [])
+        assert len(failed) == 3 and "not root?" in failed[0]
+        assert len(_calls(log, "timeouts")) == 3
 
 
 def test_boot_command_fits_any_url_up_to_salads_limit() -> None:

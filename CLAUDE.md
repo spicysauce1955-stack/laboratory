@@ -297,9 +297,10 @@ agent-usable **MCP** interface + a CLI, live observability, and cost-bounded aut
   up/down medians 1.5 s/2.9 s, no container restart, and the goal's stop+delete confirmed in the
   loop's first round (the group gone from Salad's listing within seconds). Its command is `bash -c
   <script> lab-fleet-boot <url>` (the pre-signed URL an element of its own; each <=1,000 bytes);
-  when curl, wget and python3 all fail it apt-gets `python3 ca-certificates` once -- the CUDA base
-  images have none of the three, and the first live Salad run retried its fetch for 16 min with
-  no worker. **Still provisional:** the restart policy (`never`: a container that exits on its
+  when curl and wget fail and there is no python3 it apt-gets `python3 ca-certificates` (once,
+  each apt-get under `timeout 300`, a failure logged and retried next round; an image with python3
+  never installs) -- the CUDA base images have none of the three, and the first live Salad run
+  retried its fetch for 16 min with no worker. **Still provisional:** the restart policy (`never`: a container that exits on its
   own was not seen live -- the worker's exit 3 -> `bye` exit 1 path was run only in docker), the
   billing tail (900 s + 960 s: Salad has no spend API, so when billing stops after the delete is
   unmeasured; it is 70 % of that run's $0.12), `batch` priority, the $0 balance stop, and the
