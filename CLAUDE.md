@@ -250,7 +250,8 @@ agent-usable **MCP** interface + a CLI, live observability, and cost-bounded aut
   attempt per request**, because an SDK retry of a create that succeeded can come back as "offer
   gone"). Workers bound their own lives (deadline + dead-man on the loop's heartbeat, deleting the
   rental through Vast's per-instance API), so the loop rewrites every assignment every scheduled
-  tick; a *hand-off tick* between two (R38: a result landed) writes only the assignments of the
+  tick; a *hand-off tick* between two (R38: a result landed, or a booting machine's status now
+  reads ready) writes only the assignments of the
   machines it assigned, extended or released, never calls Vast, never starts (or keeps reading)
   once a scheduled tick is due, and is no observation for loop-gap credit. A tick's R2 calls
   (status/result reads, the scheduled tick's heartbeat rewrite of every assignment, mirrors,
@@ -291,8 +292,9 @@ agent-usable **MCP** interface + a CLI, live observability, and cost-bounded aut
   R24 is judged **per provider**: one whose search or listing fails is left out while it does
   (its machines no news, never gone; nothing rented there) and the others keep renting; at the
   end it keeps the verdict `unknown` only if the run ever rented there.
-  **SaladCloud is live-verified for one small run only** (2026-12-21, `20261221-162131-84dc16`:
-  1 x RTX 4080 at low priority, `nvidia/cuda:12.8.1-base-ubuntu24.04`, a live powchain run to its
+  **SaladCloud is live-verified** for small runs and at `batch` up to 32 machines (2026-12-21,
+  `20261221-180908-dacfb4`, `-190516-18c2fe`), first in `20261221-162131-84dc16`
+  (1 x RTX 4080 at low priority, `nvidia/cuda:12.8.1-base-ubuntu24.04`, a live powchain run to its
   goal in 759 s): create -> instance `running` in 15 s, worker status in R2 <=26 s later, live
   up/down medians 1.5 s/2.9 s, no container restart, and the goal's stop+delete confirmed in the
   loop's first round (the group gone from Salad's listing within seconds). Its command is `bash -c
@@ -300,11 +302,18 @@ agent-usable **MCP** interface + a CLI, live observability, and cost-bounded aut
   when curl and wget fail and there is no python3 it apt-gets `python3 ca-certificates` (once,
   each apt-get under `timeout 300`, a failure logged and retried next round; an image with python3
   never installs) -- the CUDA base images have none of the three, and the first live Salad run
-  retried its fetch for 16 min with no worker. **Still provisional:** the restart policy (`never`: a container that exits on its
+  retried its fetch for 16 min with no worker. A search offers half a class's availability
+  estimate, up to 32 (so a fixed fleet rents in its first tick: 8 of 8 live), and a group this
+  loop created, never seen placed, with every instance still `allocating` 180 s after its create
+  -- Salad answers a create 201 whatever the supply -- holds its class (no offer, no create, no
+  boot upload: `precheck`) while such a group is listed and for 600 s after; a reallocated, a
+  preparing (`pending`, no instance), an ended or another loop's group never does. Calls are
+  spaced 0.30 s; `image_caching` is on.
+  **Still provisional:** the restart policy (`never`: a container that exits on its
   own was not seen live -- the worker's exit 3 -> `bye` exit 1 path was run only in docker), the
   billing tail (900 s + 960 s: Salad has no spend API, so when billing stops after the delete is
-  unmeasured; it is 70 % of that run's $0.12), `batch` priority, the $0 balance stop, and the
-  watcher ending Salad machines. Salad has no on-box self-delete and no lease,
+  unmeasured; it is 70 % of that run's $0.12), a class hold on a real stall, the $0 balance
+  stop, and the watcher ending Salad machines. Salad has no on-box self-delete and no lease,
   so a run uses it only while a fresh (<300 s) watcher heartbeat covers this bucket and the run's
   org/project; a small prepaid Salad balance is advised as a money hint, not a proven hard cap (its $0 stop is unverified). **The watcher**
   (`deploy/fleet-watcher/deploy.sh`, ~$6/month DO droplet) runs `lab fleet watch --once
@@ -315,6 +324,12 @@ agent-usable **MCP** interface + a CLI, live observability, and cost-bounded aut
   themselves, the watcher ends what is left. `lab reconcile` has `runpod_pass`/`salad_pass` (same
   ownership proof; a blind dry run exits 2). A spec/state from this version carries fields
   (`providers`, `salad_*`, `host_id`) an older lab cannot read: upgrade laptop and watcher together.
+  **Boot:** the 5 s result poll also reads booting machines' statuses, so a machine gets its
+  first task within a poll of booting (it waited for a 30 s tick), and workers report a boot
+  timeline the loop logs once (`boot of m04 on Salad: seen ready 78 s after its rent: container
+  start +32 s, ...`); the provider's part (place + pull) is the largest share. A box installs
+  uv 0.11.8 (`UV_VERSION`; the tarball fallback must match astral's pinned sha256), and with no
+  curl or wget goes straight to the tarball. A status that does not parse is logged once.
   Guide: `docs/guides/fleet.md` (`vast-fleet.md` is a pointer).
   **Live runs (`--referee file.py:func`, `lab.fleet.live`):** tasks append messages to
   `LAB_LIVE_OUT`, a pure stdlib referee in the laptop's loop judges them exactly once (restarts

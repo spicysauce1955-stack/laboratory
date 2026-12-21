@@ -911,6 +911,51 @@ def test_runpod_key_scrubbed_from_task_env(tmp_path, server, boxes):
                                             "LAB_FLEET_GPU_NAME_CMD", "LAB_FLEET_WORKER_LOCK"}
 
 
+def test_status_reports_its_boot_timeline(tmp_path, server, boxes):
+    """Where a box's boot goes (the vendor-salad workstream): every status carries ``boot``,
+    the worker's start (Unix time) and the seconds from it to the end of each boot stage --
+    the GPU read, the first assignment, the bundle, uv, ``uv sync`` -- each stage once, in
+    order; and the container's own start (its PID 1's) when ``/proc`` can say it."""
+    t0 = time.time()
+    server.put_json("/assign/m01.json", _assignment(server, 1, "idle"))
+    box = _start(tmp_path, server)
+    boxes.append(box)
+    _wait(lambda: any(s.phase == "idle" for s in server.statuses()), 20, box)
+    first = server.statuses()[0]
+    assert first.boot is not None and set(first.boot) <= {"worker_start", "container_start",
+                                                          "gpu"}
+    boot = server.statuses()[-1].boot
+    assert boot is not None
+    assert t0 - 1 <= boot["worker_start"] <= time.time()
+    stages = [boot[k] for k in ("gpu", "assignment", "bundle", "uv", "synced")]
+    assert stages == sorted(stages) and stages[0] >= 0 and stages[-1] < 20
+    if "container_start" in boot:
+        assert boot["container_start"] <= boot["worker_start"]
+
+
+def test_container_start_is_pid_1s_start_or_nothing(tmp_path):
+    """PID 1's start time (clock ticks since the host booted, field 22 of ``/proc/1/stat``)
+    against the host's uptime: the container's start as a Unix time. Unreadable, unparseable
+    or implausible (in the future -- an ``/proc/uptime`` namespaced to the container -- or over
+    a week old: not a container's PID 1) reads as ``None``."""
+    hz = os.sysconf("SC_CLK_TCK")
+    (tmp_path / "1").mkdir()
+
+    def at(uptime: float, start_s: float, comm: str = "bash") -> float | None:
+        (tmp_path / "uptime").write_text(f"{uptime} 1234.5\n")
+        fields = ["S"] + ["0"] * 18 + [str(int(start_s * hz))] + ["0"] * 30
+        (tmp_path / "1" / "stat").write_text(f"1 ({comm}) " + " ".join(fields) + "\n")
+        return worker_mod.container_start_epoch(tmp_path, now=1_000_000.0)
+
+    assert at(5000.0, 4900.0) == pytest.approx(1_000_000.0 - 100.0)
+    assert at(5000.0, 4900.0, comm="a) b c") == pytest.approx(1_000_000.0 - 100.0)
+    assert at(100.0, 4900.0) is None  # 4,800 s in the future
+    assert at(9e6, 10.0) is None  # PID 1 of a host up for months
+    (tmp_path / "uptime").write_text("garbage")
+    assert worker_mod.container_start_epoch(tmp_path, now=1_000_000.0) is None
+    assert worker_mod.container_start_epoch(tmp_path / "missing", now=1.0) is None
+
+
 @pytest.mark.parametrize("cmd, want", [
     ("printf 'NVIDIA GeForce RTX 4090\\nNVIDIA GeForce RTX 4090\\n'", "NVIDIA GeForce RTX 4090"),
     ("exit 9", None),
@@ -1032,9 +1077,10 @@ def _uv_tarball(path: Path, members: list[tuple[str, str, bytes]]) -> None:
                 tf.addfile(ti, io.BytesIO(data))
 
 
-def _no_installer(monkeypatch, tmp_path, machine, members):
+def _no_installer(monkeypatch, tmp_path, machine, members, *, pinned: bool = True):
     """No uv anywhere, installer runs are no-ops, the installer URL fails, the release URL
-    serves a tarball built from ``members``. Returns the list of requested URLs."""
+    serves a tarball built from ``members`` -- whose digest is the pinned one for every triple
+    (``pinned``) or not. Returns the list of requested URLs."""
     home = tmp_path / "home"
     home.mkdir(exist_ok=True)
     monkeypatch.setenv("HOME", str(home))
@@ -1043,12 +1089,19 @@ def _no_installer(monkeypatch, tmp_path, machine, members):
     monkeypatch.setattr(worker_mod.platform, "machine", lambda: machine)
     monkeypatch.setenv("PATH", "/usr/bin")
     urls: list[str] = []
+    built = tmp_path / "served-uv.tar.gz"
+    _uv_tarball(built, members)
+    body = built.read_bytes()
+    if pinned:
+        digest = hashlib.sha256(body).hexdigest()
+        monkeypatch.setattr(worker_mod, "UV_RELEASE_SHA256",
+                            {t: digest for t in set(worker_mod.UV_RELEASE_TRIPLES.values())})
 
     def fake_get(url, dest, delays=()):
         urls.append(url)
         if url == worker_mod.UV_INSTALLER:
             return "HTTP 404"
-        _uv_tarball(Path(dest), members)
+        Path(dest).write_bytes(body)
         return None
 
     monkeypatch.setattr(worker_mod, "get_to_file", fake_get)
@@ -1073,7 +1126,29 @@ def test_ensure_uv_falls_back_to_release_tarball(tmp_path, monkeypatch, machine,
     assert not (work / "uv-bin" / "uvx").exists()
     assert os.environ["PATH"].split(os.pathsep)[0] == str(work / "uv-bin")
     assert urls[-1].endswith(f"uv-{triple}.tar.gz")
-    assert urls[-1].startswith("https://github.com/astral-sh/uv/releases/latest/download/")
+    assert urls[-1].startswith(
+        f"https://github.com/astral-sh/uv/releases/download/{worker_mod.UV_VERSION}/")
+
+
+def test_uv_is_pinned_and_its_tarball_checked(tmp_path, monkeypatch, capsys):
+    """Review M-4: both ways to install uv name one version -- the installer's URL and the
+    release tarball's (never ``latest``) -- and the tarball must hash to astral's published
+    sha256 for that version, pinned in the worker (read from the ``.sha256`` beside each file
+    and checked against the file when the pin was taken). One that does not is never extracted:
+    no uv, a log line."""
+    assert re.fullmatch(r"\d+\.\d+\.\d+", worker_mod.UV_VERSION)
+    assert worker_mod.UV_INSTALLER == f"https://astral.sh/uv/{worker_mod.UV_VERSION}/install.sh"
+    assert "latest" not in worker_mod.UV_RELEASE_BASE
+    assert worker_mod.UV_RELEASE_BASE.endswith(f"/releases/download/{worker_mod.UV_VERSION}")
+    assert set(worker_mod.UV_RELEASE_SHA256) == set(worker_mod.UV_RELEASE_TRIPLES.values())
+    assert all(re.fullmatch(r"[0-9a-f]{64}", d) for d in worker_mod.UV_RELEASE_SHA256.values())
+    _no_installer(monkeypatch, tmp_path, "x86_64", [
+        ("uv-x86_64-unknown-linux-gnu/uv", "file", b"#!/bin/sh\necho not astral's\n")],
+        pinned=False)
+    work = tmp_path / "work"
+    assert worker_mod.ensure_uv(work) is None
+    assert not (work / "uv-bin" / "uv").exists()
+    assert "sha256" in capsys.readouterr().out  # the worker logs to stdout (its log file)
 
 
 @pytest.mark.parametrize(
@@ -1092,6 +1167,29 @@ def test_ensure_uv_release_tarball_refuses_unsafe_members(tmp_path, monkeypatch,
     assert not (work / "uv-bin" / "uv").exists()
     assert not (tmp_path / "uv").exists() and not Path("/abs/uv").exists()
     assert not (work / "uv").exists()
+
+
+@pytest.mark.parametrize("fetchers", [(), ("wget",), ("curl",)], ids=["none", "wget", "curl"])
+def test_ensure_uv_runs_the_installer_only_with_curl_or_wget(tmp_path, monkeypatch, fetchers):
+    """The official installer downloads uv with curl or wget, so on a box with neither (the
+    CUDA base images, once apt has given them python3) fetching and running it only costs time
+    -- measured 9.5-10.3 s against 2.4-2.7 s for the release tarball alone, in docker -- and
+    the worker goes straight to the tarball. With either one it is tried first, as before."""
+    urls = _no_installer(monkeypatch, tmp_path, "x86_64", [
+        ("uv-x86_64-unknown-linux-gnu/uv", "file", b"#!/bin/sh\necho uv\n")])
+    monkeypatch.setattr(worker_mod.shutil, "which",
+                        lambda name, *_a, **_k: f"/usr/bin/{name}" if name in fetchers else None)
+    ran: list[list[str]] = []
+    monkeypatch.setattr(worker_mod.subprocess, "run", lambda args, **_k: ran.append(list(args)))
+    work = tmp_path / "work"
+    assert worker_mod.ensure_uv(work) == str(work / "uv-bin" / "uv")
+    assert urls[-1].endswith("uv-x86_64-unknown-linux-gnu.tar.gz")
+    curl_piped = any("curl" in " ".join(a) for a in ran)
+    if not fetchers:
+        assert ran == [] and worker_mod.UV_INSTALLER not in urls
+    else:  # tried: piped from curl, then (no uv yet) fetched by urllib (here a 404)
+        assert curl_piped == ("curl" in fetchers)
+        assert worker_mod.UV_INSTALLER in urls
 
 
 def test_ensure_uv_unknown_arch_skips_release(tmp_path, monkeypatch):

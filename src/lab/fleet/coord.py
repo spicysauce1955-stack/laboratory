@@ -8,10 +8,12 @@ has that shape (they are job ids), and anything that lists ``fleet/`` prefixes m
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal
+
+from pydantic import ValidationError
 
 from lab import __version__, events
 from lab.fleet.model import Assignment, Decision, FleetState, MachineStatus, ResultRecord
@@ -29,11 +31,23 @@ LIVE_OUTBOX_MAX_BYTES = 6 << 20
 WATCHER_HEARTBEAT_KEY = "fleet/_watcher/heartbeat.json"
 
 
+def _what_failed(e: ValueError) -> str:
+    """Which fields failed to parse and why, without their values (a box wrote them, and they
+    change from one read to the next)."""
+    if isinstance(e, ValidationError):
+        return "; ".join(f"{'.'.join(str(x) for x in err['loc']) or '(the object)'}: "
+                         f"{err['msg']}" for err in e.errors()[:5])
+    return type(e).__name__
+
+
 class FleetStore:
     def __init__(self, r2: R2Store, run_id: str) -> None:
         self.r2 = r2
         self.run_id = run_id
         self.prefix = f"fleet/{run_id}"
+        #: Told (machine key, why) when a machine's status is there but does not parse -- the
+        #: loop logs it (review M-5); it still reads as no status.
+        self.on_malformed_status: Callable[[str, str], None] | None = None
 
     # -- keys ------------------------------------------------------------------
     def spec_key(self) -> str:
@@ -145,6 +159,8 @@ class FleetStore:
             return MachineStatus.model_validate_json(text)
         except ValueError as e:  # pydantic ValidationError is a ValueError
             events.note("fleet_status_malformed", machine=m, error=str(e)[:200])
+            if self.on_malformed_status is not None:
+                self.on_malformed_status(m, _what_failed(e))
             return None
 
     def read_result(self, task_id: str, attempt: int) -> ResultRecord | None:

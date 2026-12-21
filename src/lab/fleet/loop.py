@@ -54,7 +54,11 @@ the last scheduled tick holds (so an idle slowest machine can still be released 
 upgrade) -- only while that tick's listing was readable and the cache at most
 ``OFFER_REFRESH_S + tick_s`` old, else with none, as that tick did; it carries out only
 assignments, extends and releases, and leaves every Rent, Destroy and StopAll to the next
-scheduled tick, which decides afresh from the listing. At most one runs per
+scheduled tick, which decides afresh from the listing. The poll also reads the status of
+each machine still booting (rented, never seen ready), and one that reads ready is handed its
+first task by a hand-off tick the same way: every machine of the live runs before this was
+first seen ready on a scheduled tick (all 110 first assignments were made on one), so each
+waited half a tick on average, up to a whole one, between its boot and its first task. At most one runs per
 :data:`RESULT_POLL_S`; the poll stops reading and none starts once a scheduled tick is due or
 after a failed poll read, and one that is running reads statuses and waits for checks only
 until then. The poll and a hand-off tick's status reads go through a client with short limits
@@ -246,7 +250,15 @@ from lab.fleet.model import (
 from lab.fleet.onstart import worker_args
 from lab.fleet.priors import Prior, load_priors, record_run
 from lab.fleet.providers import ProviderSet, build_providers, provider_title
-from lab.fleet.providers.base import BootPayload, Id, Instance, Offer, ProviderTraits, id_sort_key
+from lab.fleet.providers.base import (
+    BootPayload,
+    Id,
+    Instance,
+    Offer,
+    ProviderTraits,
+    RentResult,
+    id_sort_key,
+)
 from lab.fleet.providers.salad import scope_refusal, watcher_covers
 from lab.fleet.vast import VastFleet, fleet_label, vast_gpu_name
 from lab.models import JobManifest, JobState
@@ -740,6 +752,10 @@ class FleetLoop:
         # the poll's -- an in-run publish that fails is retried at the next pass), else the
         # poll's; and how its threads wait (real time; the simulation passes its own)
         self.live_fs = live_store if live_store is not None else self.poll_fs
+        # a status that does not parse reads as none, and is said in the log (review M-5)
+        self._malformed_said: set[tuple[str, str]] = set()
+        for fs in {id(f): f for f in (self.fs, self.poll_fs)}.values():
+            fs.on_malformed_status = self._malformed_status
         self._live_timer = live_timer if live_timer is not None else LiveTimer(clock)
         self.clock = clock
         self.sleep = sleep
@@ -959,6 +975,33 @@ class FleetLoop:
                       "never end a healthy machine)"))
             _log(why)
             self._record(now, "skip", key, why)
+
+    def _note_boots(
+        self, before: FleetState, statuses: Mapping[str, MachineStatus | None]
+    ) -> None:
+        """Log, once per machine -- when it is first seen ready -- where its boot went: its rent
+        to ready (the loop's reading), and from its worker's own timeline
+        (``MachineStatus.boot``, by the box's clock against the loop's) the container's start,
+        the worker's, and the end of each boot stage, in seconds after the rent."""
+        for key, m in sorted(self.state.machines.items()):
+            was = before.machines.get(key)
+            if m.ready_at is None or (was is not None and was.ready_at is not None):
+                continue
+            rent = m.rented_at.timestamp()
+            parts = [f"boot of {key}{self._on(m.provider)}: seen ready "
+                     f"{m.ready_at.timestamp() - rent:.0f} s after its rent"]
+            st = statuses.get(key)
+            b = st.boot if st is not None else None
+            if b and isinstance(b.get("worker_start"), float):
+                ws = b["worker_start"]
+                if isinstance(b.get("container_start"), float):
+                    parts.append(f"container start +{b['container_start'] - rent:.0f} s")
+                parts.append(f"worker start +{ws - rent:.0f} s")
+                parts.extend(f"{stage} +{ws + b[stage] - rent:.0f} s"
+                             for stage in ("gpu", "assignment", "bundle", "uv", "synced")
+                             if isinstance(b.get(stage), float))
+                parts.append("(the box's clock)")
+            _log("; ".join(parts[:1]) + (": " + ", ".join(parts[1:]) if parts[1:] else ""))
 
     # -- startup -------------------------------------------------------------------------------
     def _load_spec(self) -> FleetSpec:
@@ -1193,7 +1236,9 @@ class FleetLoop:
             if _SIGNALS or self._live_wake.is_set() or self.clock() >= due:
                 return
             try:
-                fresh, landed, failed = self._poll_results(due)
+                fresh, landed, failed, booted = self._poll_results(due)
+                if not failed:  # a machine that booted gets its first task from this hand-off
+                    self._handoff_keys |= booted
                 if (landed or self._handoff_keys) and not failed and self.clock() < due:
                     self._handoff_tick(fresh, due)
             except Exception as e:  # noqa: BLE001 — the scheduled tick does all of it anyway
@@ -1301,6 +1346,7 @@ class FleetLoop:
         self.state = apply_observation(self.state, obs, self.dspec, now)
         self._note_superseded(before, now)
         self._note_gpus(before, now)
+        self._note_boots(before, obs.statuses)
         self._note_rates(obs.statuses)
         self._keep_verified()
         self._fold_live_stop()  # a goal or fault the pass thread reached during the listing
@@ -1560,6 +1606,19 @@ class FleetLoop:
                                 thread_name_prefix="fleet-r2") as ex:
             futures = [ex.submit(call, item) for item in items]
         return [f.result() for f in futures]
+
+    def _malformed_status(self, key: str, why: str) -> None:
+        """Log -- once per machine and error -- a status that is there but does not parse: it
+        reads as no status, so a machine whose worker writes a shape this loop does not know
+        (a newer or older lab) would otherwise just never read ready. Thread-safe (poll reads
+        run in :meth:`_gather`'s threads)."""
+        first = " ".join(why.split())[:300]
+        with self._io_lock:
+            if (key, first) in self._malformed_said:
+                return
+            self._malformed_said.add((key, first))
+        _log(f"status of {key} malformed, read as no status (a worker from another lab "
+             f"version, or a damaged object): {first}")
 
     def _read_status(self, key: str, *, fs: FleetStore | None = None) -> MachineStatus | None:
         """Machine ``key``'s status through ``fs`` (default the loop's store); a read that
@@ -2241,11 +2300,14 @@ class FleetLoop:
     # -- hand-off ticks (R38) -------------------------------------------------------------------
     def _poll_results(
         self, due: float
-    ) -> tuple[dict[tuple[str, int], ResultRecord | None], bool, bool]:
+    ) -> tuple[dict[tuple[str, int], ResultRecord | None], bool, bool, set[str]]:
         """R2 reads only: the result JSON of every attempt in flight (running, no result read
-        yet), until the scheduled tick is ``due`` (loop clock). What was read, whether any is
-        the result of the run it names (same task, attempt and machine), and whether a read
-        failed. The reads run :attr:`io_workers` at once (:meth:`_gather`). No read starts
+        yet), then the status of every machine still booting (rented, live, never seen ready),
+        until the scheduled tick is ``due`` (loop clock). What was read, whether any is
+        the result of the run it names (same task, attempt and machine), whether a read
+        failed, and the booting machines whose status now reads ready (``idle``, ``running`` or
+        ``uploading``: the boot is over). The reads run :attr:`io_workers` at once
+        (:meth:`_gather`). No read starts
         after one has failed -- R2 is slow or failing, and the scheduled tick reads every
         result again -- or once the tick is due: an attempt not read is no news. The reads go
         through :attr:`poll_fs`, whose client gives up fast (:data:`POLL_R2_READ_TIMEOUT_S`),
@@ -2275,7 +2337,24 @@ class FleetLoop:
             fresh[rkey] = r
             if r is not None and (r.task_id, r.attempt, r.machine_key) == (*rkey, machine):
                 landed = True
-        return fresh, landed, failed.is_set()
+        booting = [k for k, m in sorted(self.state.machines.items())
+                   if m.ended_at is None and m.instance_id is not None and m.ready_at is None
+                   and m.phase is not MachinePhase.releasing]
+        booted: set[str] = set()
+        if booting and not failed.is_set():
+
+            def status(key: str) -> MachineStatus | None:
+                try:
+                    return self.poll_fs.read_status(key)
+                except Exception:  # noqa: BLE001 — no news; the scheduled tick reads (and logs)
+                    failed.set()  # every status again; stop at once, as a result read does
+                    return None
+
+            for key, st in zip(booting, self._gather(status, booting, go_on=go_on),
+                               strict=True):
+                if st is not None and st.phase in ("idle", "running", "uploading"):
+                    booted.add(key)
+        return fresh, landed, failed.is_set(), booted
 
     def _delivered(self, results: Mapping[tuple[str, int], ResultRecord | None]) -> set[str]:
         """The machines whose attempt in flight (in the state before ``results`` is folded in)
@@ -2294,7 +2373,8 @@ class FleetLoop:
     def _awaits_handoff(self, key: str) -> bool:
         """Machine ``key`` is live and still ``running`` in the state with no attempt in flight:
         its result landed, but no status read since said it is idle (the worker PUTs that just
-        after the result), so the decision core cannot hand it a task yet."""
+        after the result), so the decision core cannot hand it a task yet. (A machine the
+        poll found booted joins the hand-off keys for one hand-off tick: :meth:`_poll_results`.)"""
         m = self.state.machines.get(key)
         if m is None or m.ended_at is not None or m.phase is not MachinePhase.running:
             return False
@@ -2306,8 +2386,9 @@ class FleetLoop:
     def _handoff_tick(
         self, fresh: Mapping[tuple[str, int], ResultRecord | None], due: float
     ) -> None:
-        """A tick between scheduled ones, run when a result has landed (R38): the machine that
-        delivered it gets its next task now, not on the next scheduled tick.
+        """A tick between scheduled ones, run when a result has landed (R38) or a booting machine's
+        status now reads ready: the machine that delivered it gets its next task now -- and the
+        one that booted its first -- not on the next scheduled tick.
 
         It reads R2 only -- nothing more for the results (``fresh``, the poll's reads), then the
         status of each machine that delivered one or still waits for its idle status, through
@@ -2382,6 +2463,7 @@ class FleetLoop:
             self.state = apply_observation(self.state, obs, self.dspec, now)
             self._note_superseded(before, now)
             self._note_gpus(before, now)
+            self._note_boots(before, statuses)
             machines = dict(self.state.machines)
             for k, at in read_at.items():
                 machines[k] = machines[k].model_copy(update={"status_read_at": at})
@@ -2878,6 +2960,13 @@ class FleetLoop:
             self._record(now, "skip", None, f"not renting offer {offer.offer_id}: "
                          f"{provider_title(offer.provider)} is stopped for this run ({why})")
             return
+        # A refusal the provider can give before anything is sent (Salad: a held class, the
+        # quota used up) comes first: nothing is built or uploaded for it (review M-2).
+        precheck = getattr(provider, "precheck", None)
+        early: RentResult | None = precheck(offer) if callable(precheck) else None
+        if early is not None:
+            self._rent_outcome(action, offer, key, self.state, early, now)
+            return
         # What the state will hold if the outcome is unknown: its deadline is the box's own.
         pending = apply_action(self.dspec, self.state, action, now, rent_unknown=True,
                                traits=self._traits)
@@ -2909,6 +2998,12 @@ class FleetLoop:
             disk_gb=self.spec.disk_gb,
             boot=boot,
         )
+        self._rent_outcome(action, offer, key, before, result, now)
+
+    def _rent_outcome(self, action: Rent, offer: Offer, key: str, before: FleetState,
+                      result: RentResult, now: datetime) -> None:
+        """Fold rent ``result`` for ``action`` into the state (``before``: the state before
+        the rent was written ahead) and record it."""
         numbers = {
             **action.numbers,  # optimise mode's figures (fixed mode has none)
             **_id_numbers("offer_id", offer.offer_id), "dph": offer.dph_total,

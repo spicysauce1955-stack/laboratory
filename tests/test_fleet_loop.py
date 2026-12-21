@@ -192,7 +192,7 @@ class SimWorker:
             machine_key=self.key, seq_seen=self.assign.seq if self.assign else -1, phase=phase,
             task_id=run[0] if run else None, attempt=run[1] if run else None,
             heartbeat_at=datetime.fromtimestamp(now, timezone.utc), rate_cps=rate,
-            gpu_name=self.world.smi.get(self.gpu),
+            gpu_name=self.world.smi.get(self.gpu), boot=self.world.boot_timeline,
         )
         self.world.s3.put_url(self.status_url, st.model_dump_json().encode())
 
@@ -466,6 +466,7 @@ class World(FakeVast):
         self.task_s_by_gpu: dict[str, float] = {}  # a task's time on a model (else task_s)
         self.task_s_by_key: dict[str, float] = {}  # ... on one machine (before the model's)
         self.rates = False  # workers report an in-task rate while running (--cycles-metric)
+        self.boot_timeline: dict[str, float] | None = None  # MachineStatus.boot, as sent
         self.rate_scale_by_key: dict[str, float] = {}  # a machine's in-task rate off by this
         self.s3 = FakeS3()
         self.r2 = R2Store("https://r2.fake.test", "bkt", client=self.s3)
@@ -2209,6 +2210,88 @@ def test_handoff_tick_assigns_next_task_within_seconds(tmp_path: Path) -> None:
     assert mean_after <= mean_before / 3, (mean_after, mean_before)
 
 
+def test_booted_machine_gets_its_first_task_within_seconds(tmp_path: Path) -> None:
+    """Every machine of every live run so far was first seen ready on a scheduled tick (all
+    110 first assignments over Vast, RunPod and Salad were made on one), so each waited half a
+    tick on average, up to a whole one, between booting and its first task. The result poll now also reads the status of each
+    machine still booting, and one that reads ready gets its first task from a hand-off tick
+    within ``RESULT_POLL_S`` -- with the same machines, boot and tasks, and without it."""
+    first: dict[str, list[float]] = {}
+    for name, poll in (("before", None), ("after", loop_mod.RESULT_POLL_S)):
+        home = tmp_path / name
+        home.mkdir()
+        world = _handoff_world(boot_s=47.0)
+        store, _ = _setup(home, world, n_tasks=4, machines=2)
+        _run(world, store, home, result_poll_s=poll, max_ticks=6)
+        st = _state(store)
+        rented = {k: m.rented_at for k, m in st.machines.items()}
+        assigns = [d for d in _decisions(store) if d["kind"] == "assign"]
+        got: dict[str, float] = {}
+        for d in assigns:
+            k = d["target"]
+            if k not in got:
+                got[k] = (datetime.fromisoformat(d["at"]) - rented[k]).total_seconds()
+                if name == "after":
+                    assert d.get("tick") == "handoff", d
+        assert set(got) == set(rented) == {"m01", "m02"}
+        for k, m in st.machines.items():
+            assert m.ready_at is not None
+            assert (m.ready_at - m.rented_at).total_seconds() == pytest.approx(got[k])
+        first[name] = sorted(got.values())
+    assert first["before"] == [60.0, 60.0]  # booted at 47 s, seen on the 60 s tick
+    bound = 47.0 + loop_mod.RESULT_POLL_S + 1.0  # boot, one poll, a simulated step
+    assert all(47.0 <= t <= bound for t in first["after"]), first
+
+
+def test_a_booted_machine_logs_where_its_boot_went(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """When a machine is first seen ready, the loop logs -- once -- its rent to ready and, from
+    its worker's boot timeline (``MachineStatus.boot``), the container's start, the worker's
+    and each boot stage's end, in seconds after the rent. A worker that sends none (an older
+    one) gets the first part only."""
+    world = _handoff_world(boot_s=47.0)
+    t_rent = world.true_wall()
+    world.boot_timeline = {"container_start": t_rent + 12.0, "worker_start": t_rent + 20.0,
+                           "gpu": 0.5, "assignment": 0.9, "bundle": 1.4, "uv": 4.0,
+                           "synced": 26.0}
+    store, _ = _setup(tmp_path, world, n_tasks=4, machines=1)
+    _run(world, store, tmp_path, max_ticks=4)
+    lines = [ln for ln in capsys.readouterr().err.splitlines() if "boot of m01" in ln]
+    assert len(lines) == 1, lines
+    assert ("seen ready 50 s after its rent: container start +12 s, worker start +20 s, "
+            "gpu +20 s, assignment +21 s, bundle +21 s, uv +24 s, synced +46 s") in lines[0]
+    world2 = _handoff_world(boot_s=47.0)
+    store2, _ = _setup(tmp_path / "old", world2, n_tasks=4, machines=1)
+    _run(world2, store2, tmp_path / "old", max_ticks=4)
+    lines = [ln for ln in capsys.readouterr().err.splitlines() if "boot of m01" in ln]
+    assert len(lines) == 1 and lines[0].endswith("seen ready 50 s after its rent"), lines
+
+
+def test_a_malformed_status_is_logged_once_per_machine(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Review M-5: a status the loop cannot parse (a worker newer or older than the loop, or a
+    damaged object) reads as no status -- as before -- but is now said in the loop's log, once
+    per machine and error, not only in a note the ledger keeps for failed calls."""
+    world = World()
+    store, _ = _setup(tmp_path, world, n_tasks=2, machines=2)
+    real_put = world.s3.put_url
+
+    def put_url(url: str, data: bytes) -> Any:
+        if "/m01/status.json" in url:  # m01's worker writes a phase this loop does not know
+            data = json.dumps({**json.loads(data), "phase": "warming"}).encode()
+        return real_put(url, data)
+
+    world.s3.put_url = put_url  # type: ignore[method-assign]
+    _run(world, store, tmp_path, max_ticks=8)
+    err = capsys.readouterr().err
+    bad = [ln for ln in err.splitlines() if "status of m01 malformed" in ln]
+    assert len(bad) == 1, bad
+    assert "warming" in bad[0] or "phase" in bad[0]
+    assert not [ln for ln in err.splitlines() if "status of m02 malformed" in ln]
+
+
 def test_handoff_tick_makes_no_vast_calls(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A hand-off tick reads R2 only: no listing, no offer search, no create, no destroy."""
     world = _handoff_world()
@@ -3112,9 +3195,9 @@ def test_concurrent_poll_starts_no_read_after_one_failed(
 
     def poll(self: loop_mod.FleetLoop, due: float) -> Any:
         before = rec["started"]["poll get result.json"]
-        fresh, landed, failed = real_poll(self, due)
+        fresh, landed, failed, booted = real_poll(self, due)
         polls.append((rec["started"]["poll get result.json"] - before, failed))
-        return fresh, landed, failed
+        return fresh, landed, failed, booted
 
     handoffs: list[float] = []
     monkeypatch.setattr(loop_mod.FleetLoop, "_poll_results", poll)
@@ -3751,9 +3834,15 @@ def _static_transcript(home: Path, kind: str) -> dict[str, Any]:
     """A static run end to end, as digests of its R2 calls and its decisions: ``fixed``, the
     fleet of :func:`test_loop_end_to_end_fixed_fleet_with_fakes`; ``optimize``, the market of
     :func:`test_loop_end_to_end_optimise_with_fakes` with workers on the real worker's poll
-    cadence and a status that lags its result (so hand-off ticks retry). Hand-off ticks on."""
+    cadence and a status that lags its result (so hand-off ticks retry); ``fixed_offgrid``,
+    the fixed fleet with machines that boot in 47 s, off the 30 s tick grid, so each gets its
+    first task from the poll's hand-off on boot (review M-3: the other two boot at exactly
+    60 s, on a tick). Hand-off ticks on."""
     if kind == "fixed":
         world = World()
+        store, _ = _setup(home, world)
+    elif kind == "fixed_offgrid":
+        world = World(boot_s=47.0)
         store, _ = _setup(home, world)
     else:
         world = _opt_world()
@@ -3780,10 +3869,17 @@ def test_static_run_is_byte_identical(tmp_path: Path) -> None:
     from fleet_pin import load_loop_static_pin
 
     pin = load_loop_static_pin()
-    for kind in ("fixed", "optimize"):
+    for kind in ("fixed", "optimize", "fixed_offgrid"):
         home = tmp_path / kind
         home.mkdir()
         assert _static_transcript(home, kind) == pin[kind], kind
+    firsts: dict[str, Any] = {}  # the off-grid world does exercise the hand-off on boot
+    for line in JobStore(tmp_path / "fixed_offgrid" / "runs").job_dir(RUN).joinpath(
+            DECISIONS_FILE).read_text().splitlines():
+        d = json.loads(line)
+        if d["kind"] == "assign":
+            firsts.setdefault(d["target"], d)
+    assert firsts and all(d.get("tick") == "handoff" for d in firsts.values()), firsts
     world = World()
     other = tmp_path / "b"
     other.mkdir()

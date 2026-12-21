@@ -86,7 +86,11 @@ thread, file, request or variable (spec 3.8).
 Status (``MachineStatus``) is PUT on every phase change and every ``heartbeat_s`` (15 s), with the
 latest value of the cycles metric from ``metrics.jsonl`` and the rate between its first and latest
 points, and the GPU the box runs on as ``nvidia-smi`` names it (read once, after the watchdog is
-armed; ``None`` when it cannot be read; ``LAB_FLEET_GPU_NAME_CMD`` replaces it for tests).
+armed; ``None`` when it cannot be read; ``LAB_FLEET_GPU_NAME_CMD`` replaces it for tests). It also
+carries the box's boot timeline (``boot``): the worker's start and its container's
+(:func:`container_start_epoch`) as Unix times, and the seconds from the worker's start to the end
+of each boot stage (``gpu``, ``assignment``, ``bundle``, ``uv``, ``synced``), which the loop logs
+once the box is ready.
 ``seq_seen`` is -1 until an assignment has been read. Pre-signed query strings never reach the
 log or a status: :func:`redact` strips them from every message.
 """
@@ -133,12 +137,25 @@ END_FAILED_EXIT = 4
 #: The GPU's name, as ``nvidia-smi`` reads it: the first line is the first GPU.
 GPU_NAME_CMD = ("nvidia-smi", "--query-gpu=name", "--format=csv,noheader")
 GPU_NAME_TIMEOUT_S = 30.0
-UV_INSTALLER = "https://astral.sh/uv/install.sh"
+#: The uv a box installs when it has none, by either way (review M-4: never "latest"). To move
+#: it, change the version and take both digests from astral's ``uv-<triple>.tar.gz.sha256``
+#: beside each tarball of that release, checking them against the tarballs.
+UV_VERSION = "0.11.8"
+#: astral's installer for that version (it downloads with curl or wget).
+UV_INSTALLER = f"https://astral.sh/uv/{UV_VERSION}/install.sh"
 #: astral's release tarballs (``uv-<triple>.tar.gz``): the fallback for a box with no curl/wget.
-UV_RELEASE_BASE = "https://github.com/astral-sh/uv/releases/latest/download"
+UV_RELEASE_BASE = f"https://github.com/astral-sh/uv/releases/download/{UV_VERSION}"
 UV_RELEASE_TRIPLES = {
     "x86_64": "x86_64-unknown-linux-gnu", "amd64": "x86_64-unknown-linux-gnu",
     "aarch64": "aarch64-unknown-linux-gnu", "arm64": "aarch64-unknown-linux-gnu",
+}
+#: astral's published sha256 of each tarball of :data:`UV_VERSION` (its ``.sha256`` files,
+#: checked against the tarballs on 2026-12-21). A tarball that hashes otherwise is not used.
+UV_RELEASE_SHA256 = {
+    "x86_64-unknown-linux-gnu":
+        "56dd1b66701ecb62fe896abb919444e4b83c5e8645cca953e6ddd496ff8a0feb",
+    "aarch64-unknown-linux-gnu":
+        "eee8dd658d20e5ac85fec9c2326b6cbc9d83a1eef09ef07433e58698ac849591",
 }
 UV_MAX_BYTES = 200 * 1024 * 1024
 #: Backoff between end-rental attempts (one more attempt than delays).
@@ -430,6 +447,24 @@ def read_gpu_name(cmd: str | None = None) -> str | None:
     return redact(name, 100) or None
 
 
+def container_start_epoch(proc: Path = Path("/proc"), now: float | None = None) -> float | None:
+    """When this container's first process (PID 1) started, as a Unix time: ``now`` less the
+    host's uptime plus PID 1's start (field 22 of ``/proc/1/stat``: clock ticks since the host
+    booted; ``/proc/uptime`` is the host's in a container). ``None`` when it cannot be read or
+    is implausible: in the future (an ``/proc/uptime`` namespaced to the container makes the two
+    disagree) or over a week ago (a host's own PID 1, not a container's)."""
+    try:
+        uptime = float((proc / "uptime").read_text().split()[0])
+        stat = (proc / "1" / "stat").read_text()
+        start_ticks = int(stat.rsplit(")", 1)[1].split()[19])
+        hz = os.sysconf("SC_CLK_TCK")
+    except (OSError, ValueError, IndexError):
+        return None
+    t = time.time() if now is None else now
+    at = t - uptime + start_ticks / hz
+    return at if t - 7 * 86400.0 <= at <= t + 1.0 else None
+
+
 # -- uv ----------------------------------------------------------------------------------------------
 
 
@@ -445,9 +480,10 @@ def find_uv() -> str | None:
 
 
 def uv_from_release(work: Path) -> str | None:
-    """Stdlib-only install of ``uv`` from astral's release tarball, for a box with neither curl
-    nor wget (the installer needs one). Extracts only a regular-file member named exactly ``uv``
-    to ``work/uv-bin/uv``; ``None`` (with a log line) when that is not possible."""
+    """Stdlib-only install of ``uv`` :data:`UV_VERSION` from astral's release tarball, for a box
+    with neither curl nor wget (the installer needs one). The tarball must hash to
+    :data:`UV_RELEASE_SHA256`; then only a regular-file member named exactly ``uv`` is extracted,
+    to ``work/uv-bin/uv``. ``None`` (with a log line) when that is not possible."""
     machine = platform.machine()
     triple = UV_RELEASE_TRIPLES.get(machine.lower())
     if triple is None:
@@ -458,6 +494,20 @@ def uv_from_release(work: Path) -> str | None:
     err = get_to_file(f"{UV_RELEASE_BASE}/uv-{triple}.tar.gz", archive, delays=(2.0, 4.0))
     if err is not None:
         log(f"uv release download failed: {err}")
+        return None
+    try:  # (hashlib.file_digest is 3.11+; this runs on 3.10)
+        h = hashlib.sha256()
+        with archive.open("rb") as f:
+            for chunk in iter(lambda: f.read(1 << 20), b""):
+                h.update(chunk)
+        digest = h.hexdigest()
+    except OSError as e:
+        log(f"uv release unreadable: {type(e).__name__}")
+        return None
+    if digest != UV_RELEASE_SHA256.get(triple):
+        log(f"uv release rejected: its sha256 {digest[:16]}... is not astral's published one "
+            f"for uv {UV_VERSION} ({triple})")
+        archive.unlink(missing_ok=True)
         return None
     dest = work / "uv-bin" / "uv"
     try:
@@ -492,10 +542,15 @@ def uv_from_release(work: Path) -> str | None:
 
 def ensure_uv(work: Path) -> str | None:
     """The path of a ``uv`` binary, installing it with the official installer when missing
-    (``curl … | sh``, else python's urllib fetches the installer). Its directory is put on
+    (``curl … | sh``, else python's urllib fetches the installer), else from the release tarball
+    (:func:`uv_from_release`). The installer downloads uv with curl or wget, so on a box with
+    neither it is not tried at all: fetching and running it there only cost time (9.5-10.3 s
+    against 2.4-2.7 s for the tarball alone, measured in docker). Its directory is put on
     ``PATH`` so tasks find it too. ``None`` when it could not be installed."""
     uv = find_uv()
-    if uv is None:
+    if uv is None and not (shutil.which("curl") or shutil.which("wget")):
+        uv = uv_from_release(work)
+    elif uv is None:
         work.mkdir(parents=True, exist_ok=True)
         env = {**os.environ, "UV_NO_MODIFY_PATH": "1", "INSTALLER_NO_MODIFY_PATH": "1"}
         with (work / "uv-install.log").open("ab") as out:
@@ -508,7 +563,8 @@ def ensure_uv(work: Path) -> str | None:
                     log(f"uv installer failed: {type(e).__name__}")
 
             # The pipe's status is sh's, which is 0 on an empty script: judge by the binary.
-            sh("-c", f"curl -LsSf {UV_INSTALLER} | sh")
+            if shutil.which("curl"):
+                sh("-c", f"curl -LsSf {UV_INSTALLER} | sh")
             uv = find_uv()
             if uv is None:
                 script = work / "uv-install.sh"
@@ -1174,6 +1230,11 @@ class Worker:
         self.last_log: str | None = None
         self.error: str | None = None
         self.gpu_name: str | None = None
+        # the boot timeline (``MachineStatus.boot``): Unix times, then seconds from the start
+        self.boot: dict[str, float] = {"worker_start": round(time.time(), 3)}
+        started = container_start_epoch()
+        if started is not None:
+            self.boot["container_start"] = round(started, 3)
         self.proc: subprocess.Popen[bytes] | None = None
         self.tail: MetricTail | None = None
         self.task_log: Path | None = None
@@ -1299,6 +1360,7 @@ class Worker:
                 "heartbeat_at": now_iso(),
                 "error": self.error,
                 "gpu_name": self.gpu_name,
+                "boot": dict(self.boot),
             }
 
     def publish(self) -> None:
@@ -1390,14 +1452,21 @@ class Worker:
 
     # ---- the main thread ---------------------------------------------------------------------
 
+    def _boot_mark(self, stage: str) -> None:
+        """The end of boot ``stage``, in seconds from the worker's start (the first time only)."""
+        with self.lock:
+            self.boot.setdefault(stage, round(time.time() - self.boot["worker_start"], 3))
+
     def _main(self) -> None:
         self._kill_orphan()
         gpu = read_gpu_name(self.gpu_cmd)  # a stuck nvidia-smi is bounded by its timeout
         with self.lock:
             self.gpu_name = gpu
+        self._boot_mark("gpu")
         log(f"GPU: {gpu or 'unnamed (nvidia-smi gave no name)'}")
         self.publish()
         self.got_assign.wait()
+        self._boot_mark("assignment")
         a = self.current()
         assert a is not None
         if a.action == "release":
@@ -1445,11 +1514,13 @@ class Worker:
                 self.end(f"bundle unreadable: {type(e).__name__}: {e}")
                 return False
             ready.touch()
+        self._boot_mark("bundle")
         self.set_phase("syncing")
         uv = ensure_uv(self.work)
         if uv is None:
             self.end("uv is missing and could not be installed")
             return False
+        self._boot_mark("uv")
         self.uv = uv
         a = self.current()
         assert a is not None
@@ -1466,6 +1537,7 @@ class Worker:
                 except subprocess.TimeoutExpired:
                     rc = TIMEOUT_EXIT
             if rc == 0:
+                self._boot_mark("synced")
                 return True
             log(f"uv sync attempt {attempt + 1} exited {rc}")
             time.sleep(5 * (attempt + 1))
