@@ -2268,6 +2268,30 @@ def test_a_booted_machine_logs_where_its_boot_went(
     assert len(lines) == 1 and lines[0].endswith("seen ready 50 s after its rent"), lines
 
 
+def test_a_malformed_status_is_logged_once_per_machine(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Review M-5: a status the loop cannot parse (a worker newer or older than the loop, or a
+    damaged object) reads as no status -- as before -- but is now said in the loop's log, once
+    per machine and error, not only in a note the ledger keeps for failed calls."""
+    world = World()
+    store, _ = _setup(tmp_path, world, n_tasks=2, machines=2)
+    real_put = world.s3.put_url
+
+    def put_url(url: str, data: bytes) -> Any:
+        if "/m01/status.json" in url:  # m01's worker writes a phase this loop does not know
+            data = json.dumps({**json.loads(data), "phase": "warming"}).encode()
+        return real_put(url, data)
+
+    world.s3.put_url = put_url  # type: ignore[method-assign]
+    _run(world, store, tmp_path, max_ticks=8)
+    err = capsys.readouterr().err
+    bad = [ln for ln in err.splitlines() if "status of m01 malformed" in ln]
+    assert len(bad) == 1, bad
+    assert "warming" in bad[0] or "phase" in bad[0]
+    assert not [ln for ln in err.splitlines() if "status of m02 malformed" in ln]
+
+
 def test_handoff_tick_makes_no_vast_calls(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A hand-off tick reads R2 only: no listing, no offer search, no create, no destroy."""
     world = _handoff_world()

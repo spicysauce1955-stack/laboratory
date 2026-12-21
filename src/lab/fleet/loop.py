@@ -752,6 +752,10 @@ class FleetLoop:
         # the poll's -- an in-run publish that fails is retried at the next pass), else the
         # poll's; and how its threads wait (real time; the simulation passes its own)
         self.live_fs = live_store if live_store is not None else self.poll_fs
+        # a status that does not parse reads as none, and is said in the log (review M-5)
+        self._malformed_said: set[tuple[str, str]] = set()
+        for fs in {id(f): f for f in (self.fs, self.poll_fs)}.values():
+            fs.on_malformed_status = self._malformed_status
         self._live_timer = live_timer if live_timer is not None else LiveTimer(clock)
         self.clock = clock
         self.sleep = sleep
@@ -1602,6 +1606,19 @@ class FleetLoop:
                                 thread_name_prefix="fleet-r2") as ex:
             futures = [ex.submit(call, item) for item in items]
         return [f.result() for f in futures]
+
+    def _malformed_status(self, key: str, why: str) -> None:
+        """Log -- once per machine and error -- a status that is there but does not parse: it
+        reads as no status, so a machine whose worker writes a shape this loop does not know
+        (a newer or older lab) would otherwise just never read ready. Thread-safe (poll reads
+        run in :meth:`_gather`'s threads)."""
+        first = " ".join(why.split())[:300]
+        with self._io_lock:
+            if (key, first) in self._malformed_said:
+                return
+            self._malformed_said.add((key, first))
+        _log(f"status of {key} malformed, read as no status (a worker from another lab "
+             f"version, or a damaged object): {first}")
 
     def _read_status(self, key: str, *, fs: FleetStore | None = None) -> MachineStatus | None:
         """Machine ``key``'s status through ``fs`` (default the loop's store); a read that
