@@ -85,11 +85,11 @@ def test_cpu_run_switches_on_a_new_live_in(tmp_path, monkeypatch):
     monkeypatch.setattr(powchain, "CPU_CHECK_STEPS", 8)
     real, calls = powchain.read_live, []
 
-    def hooked(path):  # the lab rewriting the file mid-run, after the third re-read
+    def hooked(path, p=None):  # the lab rewriting the file mid-run, after the third re-read
         calls.append(1)
         if len(calls) == 4:
             live.write_text(json.dumps({"public": {"swaps": 2, "v": f"{v1:x}"}}))
-        return real(path)
+        return real(path, p)
 
     monkeypatch.setattr(powchain, "read_live", hooked)
     res = run_main(tmp_path, monkeypatch, [*TINY[:2], "difficulty=4", *TINY[3:]], live_in=live)
@@ -138,3 +138,13 @@ def test_bad_seed_exits_1(tmp_path, monkeypatch):
     with pytest.raises(SystemExit) as e:
         powchain.main(TINY)
     assert e.value.code not in (0, None)
+
+
+def test_read_live_rejects_degenerate_v(tmp_path):
+    f = tmp_path / "x"
+    p = derive.derive_prime(0)
+    for v, ok in ((0, False), (1, False), (2, True), (p - 2, True), (p - 1, False), (p, False)):
+        f.write_text(json.dumps({"public": {"swaps": 1, "v": f"{v:x}"}}))
+        assert (powchain.read_live(str(f), p) == (1, v)) is ok
+    f.write_text(json.dumps({"public": {"swaps": 1, "v": "1"}}))
+    assert powchain.read_live(str(f)) == (1, 1)  # no modulus given: no range check

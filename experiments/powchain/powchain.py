@@ -119,7 +119,7 @@ def validate(cfg: dict[str, str], seed_raw: str) -> dict[str, Any]:
 
 
 def gpu_usable() -> bool:
-    """True when ``gpu_powchain`` (Task 9) is importable and reports a usable CUDA device."""
+    """True when ``gpu_powchain`` is importable and reports a usable CUDA device."""
     try:
         import gpu_powchain  # type: ignore[import-not-found]
 
@@ -132,12 +132,13 @@ def resolve_backend(backend: str) -> str:
     if backend == "auto":
         return "gpu" if gpu_usable() else "cpu"
     if backend == "gpu" and not gpu_usable():
-        raise SystemExit("backend=gpu needs gpu_powchain and a usable CUDA device (none found)")
+        raise SystemExit("backend=gpu needs a usable CUDA device with cupy (none found)")
     return backend
 
 
-def read_live(path: str | None) -> tuple[int, int] | None:
-    """(swaps, v) from the ``LAB_LIVE_IN`` file, or None when absent/unreadable/malformed. The
+def read_live(path: str | None, p: int | None = None) -> tuple[int, int] | None:
+    """(swaps, v) from the ``LAB_LIVE_IN`` file, or None when absent/unreadable/malformed (and,
+    given the modulus ``p``, when v is outside [2, p-2]: 0, 1 and -1 are degenerate chains). The
     lab replaces the file atomically, so a failed read just means 'no news'."""
     if not path:
         return None
@@ -148,7 +149,28 @@ def read_live(path: str | None) -> tuple[int, int] | None:
         return None
     if isinstance(swaps, bool) or not isinstance(swaps, int) or swaps < 0:
         return None
+    if p is not None and not 2 <= v <= p - 2:
+        return None
     return swaps, v
+
+
+def switch_record(swaps: int, v: int, first_step: int) -> dict[str, Any]:
+    return {"swaps": swaps, "v": f"{v:x}", "first_step": first_step, "at": time.time()}
+
+
+def hit_record(swaps: int, b: int, i: int, j: int, h: int) -> dict[str, Any]:
+    """One hit line (the LAB_LIVE_OUT line and the result.json entry): both backends use this."""
+    return {"type": "hit", "swaps": swaps, "b": b, "group": i, "key": j, "digest": f"{h:040x}",
+            "found_at": time.time()}
+
+
+def start_state(
+    live_in: str | None, r: derive.Run
+) -> tuple[int, int, bool, list[dict[str, Any]]]:
+    """(swaps, v, started_live, switch log) at step 0: the live value if the file has one."""
+    live = read_live(live_in, r.p)
+    swaps, v = live if live is not None else (0, r.v0)
+    return swaps, v, live is not None, [switch_record(swaps, v, 0)]
 
 
 class Metrics:
@@ -169,12 +191,7 @@ def scan_cpu(
     p, work, chains, seed, d = r.p, c["work"], c["chains"], c["seed"], c["difficulty"]
     steps = work // chains
     starts = [derive.chain_start(seed, work, chains, k) for k in range(chains)]
-    live = read_live(live_in)
-    started_live = live is not None
-    swaps, v = live if live is not None else (0, r.v0)
-    switches: list[dict[str, Any]] = [
-        {"swaps": swaps, "v": f"{v:x}", "first_step": 0, "at": time.time()}
-    ]
+    swaps, v, started_live, switches = start_state(live_in, r)
     ys = [pow(v, b, p) for b in starts]  # y at t = 0 under v
     acc, matches = 0, []
     out = open(live_out, "a") if live_out else None  # noqa: SIM115 - closed in finally
@@ -188,12 +205,10 @@ def scan_cpu(
                     last_report = now
                     metrics.step += 1
                     metrics.log("tries", t * chains)
-                news = read_live(live_in)
+                news = read_live(live_in, p)
                 if news is not None and news[0] > swaps:
                     swaps, v = news
-                    switches.append(
-                        {"swaps": swaps, "v": f"{v:x}", "first_step": t, "at": time.time()}
-                    )
+                    switches.append(switch_record(swaps, v, t))
                     ys = [pow(v, starts[k] + t, p) for k in range(chains)]
             for k in range(chains):
                 y = ys[k]
@@ -202,8 +217,7 @@ def scan_cpu(
                 hit = r.index.get(derive.low(h, d))
                 if hit:
                     for i, j in hit:
-                        m = {"type": "hit", "swaps": swaps, "b": starts[k] + t, "group": i,
-                             "key": j, "digest": f"{h:040x}", "found_at": time.time()}
+                        m = hit_record(swaps, starts[k] + t, i, j, h)
                         matches.append(m)
                         if out:
                             out.write(json.dumps(m) + "\n")
@@ -237,17 +251,27 @@ def main(argv: list[str]) -> int:
         raise SystemExit(f"unknown config key(s): {', '.join(unknown)}")
     c = validate(cfg, os.environ.get("LAB_SEED", "0"))
     resolved = resolve_backend(c["backend"])
-    if resolved == "gpu":
-        raise SystemExit("backend=gpu is not implemented in this build (Task 9)")
-
     r = derive.run(c["prime_seed"], c["key_seed"], c["groups"], c["group_size"], c["difficulty"])
-    work, chains, seed = c["work"], c["chains"], c["seed"]
     metrics = Metrics(run_dir / "metrics.jsonl")
+    live_in, live_out = os.environ.get("LAB_LIVE_IN"), os.environ.get("LAB_LIVE_OUT")
     t0 = time.monotonic()
-    scan = scan_cpu(
-        c, r, os.environ.get("LAB_LIVE_IN"), os.environ.get("LAB_LIVE_OUT"), metrics
-    )
-    elapsed = max(time.monotonic() - t0, 1e-9)
+    if resolved == "gpu":
+        import gpu_powchain  # type: ignore[import-not-found]
+
+        scan = gpu_powchain.scan_gpu(c, r, live_in, live_out, metrics, run_dir)
+    else:
+        scan = scan_cpu(c, r, live_in, live_out, metrics)
+    return write_result(c, r, scan, resolved, run_dir, metrics, time.monotonic() - t0)
+
+
+def write_result(
+    c: dict[str, Any], r: derive.Run, scan: dict[str, Any], resolved: str, run_dir: Path,
+    metrics: Metrics, elapsed: float,
+) -> int:
+    """The end of a task, shared by both backends: final metrics, the 64 samples (recomputed on
+    the host: pow + SHA-1), result.json."""
+    work, chains, seed = c["work"], c["chains"], c["seed"]
+    elapsed = max(elapsed, 1e-9)
     metrics.step += 1
     metrics.log("tries", work)
     metrics.log("tries_per_s", work / elapsed)

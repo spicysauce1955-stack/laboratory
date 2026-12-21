@@ -15,10 +15,18 @@ the task runs on v_0, as an ordinary task.
 
 Keys: `work`, `chains` (work % chains == 0), `difficulty` (1..64), `groups`, `group_size` (`M` or
 `lo-hi`), `prime_seed`, `key_seed`, `backend=auto|cpu|gpu`, `launch_s`. Anything else, or a bad
-value, exits 1 before any work. `backend=gpu` needs `gpu_powchain` (not yet shipped); `auto` falls
-back to the pure-Python CPU path, which is the ground truth. Outputs: `result.json`
+value, exits 1 before any work. `backend=gpu` needs CuPy and a CUDA device (`gpu_powchain.py` + `powchain.cu`, compiled by NVRTC
+at start-up); `auto` falls back to the pure-Python CPU path, which is the ground truth. Outputs: `result.json`
 (`digest_xor`, 64 samples, matches, switch log), `metrics.jsonl`, `effective_config.json`.
 
 `derive.py` (stdlib only) holds every derivation; `derive_prime` takes 1.1-2.9 s per seed in plain
 Python (seeds 0..4: 1.46, 1.18, 2.89, 1.11, 1.13 s). Tests: `uv run pytest -q`; the known-answer
 values are self-pinned regression values, not independent references.
+
+GPU path: one thread per internal chain (each user chain is cut into `split` interleaved
+sub-chains, so `chains=4096` still fills a card), Montgomery multiply + reduce, SHA-1 of the 256
+bytes, a pre-filter bitmap and a binary search over `keytable.py`'s sorted low-D-bits array. Same
+hits, digest_xor and switch semantics as the CPU path (a switch lands on a launch boundary).
+`powchain.cu` is also compiled as host C++ in the tests (`tests/host_pc.cpp`, no GPU needed).
+`gpu_probe.py` is the first run on a rented card: it checks the kernel against the CPU path
+(strict equality), then times each variant (`MUL_ONLY`, `HASH_ONLY`, `NO_LOOKUP`, full) at D=52.

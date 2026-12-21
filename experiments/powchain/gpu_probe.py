@@ -1,0 +1,208 @@
+"""First run of the GPU kernel on a rented card (a fleet task):
+
+    LAB_RUN_DIR=... uv run --project experiments/powchain python experiments/powchain/gpu_probe.py
+
+Writes ``$LAB_RUN_DIR/probe.json`` after every check (a crash leaves what finished) and exits 1
+if check 1 fails. Nothing here is a benchmark of the lab; it answers "is the kernel right, and how
+fast is each part of it":
+
+1. correctness (strict, no tolerance): the kernel's pieces against Python (SHA-1 of 2048-bit
+   numbers incl. edge values, the exponentiation kernel, one chain launch with its XOR), then a
+   small task at D=16 on the GPU and on the CPU path, with a switch of v forced mid-range at a
+   launch boundary: every hit (b, group, key, digest, swaps), the switch log, digest_xor and the 64
+   samples must be equal;
+2. tries/s at D=52, groups=1024, group_size=3072-5120, for each kernel variant (full, mul_only,
+   hash_only, no_lookup), on scratch chains at the full variant's tuned launch config;
+3. the pre-filter's measured false-positive rate on that table;
+4. device name, clocks (nvidia-smi if present), launch config.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import traceback
+from pathlib import Path
+from typing import Any
+
+import derive
+import gpu_powchain
+import keytable
+import powchain
+
+CHECK1 = {"work": 8 * 4096, "chains": 8, "difficulty": 16, "groups": 8, "group_size": "16",
+          "prime_seed": 0, "key_seed": 0, "seed": 0, "launch_s": 0.5, "backend": "gpu"}
+SWITCH_AT_CALL = 3  # read_live call number (1 = the start) at which v changes
+SMALL_PER_SM = 4  # check 1: few internal chains per SM, so the task takes several launches
+
+
+def strip(res: dict[str, Any]) -> dict[str, Any]:
+    """result.json without wall-clock fields and the backend label."""
+    out = {k: v for k, v in res.items() if k not in ("matches", "switches", "backend")}
+    out["matches"] = sorted(
+        ({k: v for k, v in m.items() if k != "found_at"} for m in res["matches"]),
+        key=lambda m: (m["b"], m["group"], m["key"]))
+    out["switches"] = [{k: v for k, v in s.items() if k != "at"} for s in res["switches"]]
+    return out
+
+
+def run_task(backend: str, v1: int, switch_step: int | None, d: Path) -> dict[str, Any]:
+    """One CHECK1 task through powchain's own ending (write_result). The GPU run switches when
+    the read_live hook says so (call SWITCH_AT_CALL); the CPU run switches at the step the GPU
+    run reported, one read_live call per step (CPU_CHECK_STEPS = 1)."""
+    c = dict(CHECK1)
+    r = derive.run(c["prime_seed"], c["key_seed"], c["groups"], c["group_size"], c["difficulty"])
+    d.mkdir(parents=True, exist_ok=True)
+    out = d / "live_out.jsonl"
+    metrics = powchain.Metrics(d / "metrics.jsonl")
+    calls = [0]
+    real_read, real_every = powchain.read_live, powchain.CPU_CHECK_STEPS
+
+    def hooked(path: str | None, p: int | None = None) -> tuple[int, int] | None:
+        calls[0] += 1
+        if backend == "gpu":
+            return (2, v1) if calls[0] >= SWITCH_AT_CALL else (1, r.v0)
+        # call 1 is the start, call t + 1 is the re-read at step t
+        return (2, v1) if switch_step is not None and calls[0] > switch_step else (1, r.v0)
+
+    powchain.read_live, powchain.CPU_CHECK_STEPS = hooked, 1
+    try:
+        t0 = time.monotonic()
+        if backend == "gpu":
+            scan = gpu_powchain.scan_gpu(c, r, "x", str(out), metrics, d,
+                                         config=(64, SMALL_PER_SM))
+        else:
+            scan = powchain.scan_cpu(c, r, "x", str(out), metrics)
+        powchain.write_result(c, r, scan, backend, d, metrics, time.monotonic() - t0)
+    finally:
+        powchain.read_live, powchain.CPU_CHECK_STEPS = real_read, real_every
+    res = json.loads((d / "result.json").read_text())
+    lines = [json.loads(x) for x in out.read_text().splitlines()] if out.exists() else []
+    res["_live_out_lines"] = len(lines)
+    return res
+
+
+def check1(work: Path) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    r = derive.run(0, 0, 1, "1", 64)
+    k = gpu_powchain.kernels("full")
+    out["selftest"] = gpu_powchain.selftest(k, r.p)
+    run = derive.run(CHECK1["prime_seed"], CHECK1["key_seed"], CHECK1["groups"],
+                     CHECK1["group_size"], CHECK1["difficulty"])
+    v1 = (run.v0 * 7919 + 12345) % (run.p - 3) + 2
+    gpu = run_task("gpu", v1, None, work / "gpu")
+    sw = gpu["switches"]
+    out["gpu_switches"] = [{"swaps": s["swaps"], "first_step": s["first_step"]} for s in sw]
+    if len(sw) != 2:
+        out["error"] = f"expected exactly one switch on the GPU run, got {len(sw)}"
+        out["ok"] = False
+        return out
+    cpu = run_task("cpu", v1, sw[1]["first_step"], work / "cpu")
+    a, b = strip(gpu), strip(cpu)
+    out["tries"] = a["tries"]
+    out["hits_gpu"], out["hits_cpu"] = len(a["matches"]), len(b["matches"])
+    out["live_out_lines_gpu"] = gpu["_live_out_lines"]
+    out["equal"] = {key: a[key] == b[key] for key in sorted(set(a) | set(b))
+                    if not key.startswith("_")}
+    out["ok"] = (all(out["equal"].values()) and all(out["selftest"].values())
+                 and len(a["matches"]) > 0 and out["live_out_lines_gpu"] == len(a["matches"])
+                 and a["started_live"] == b["started_live"])
+    return out
+
+
+def check2_3(work: Path) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    t0 = time.monotonic()
+    run = derive.run(0, 0, 1024, "3072-5120", 52)
+    kt = keytable.build(run)
+    out["table"] = {"entries": int(len(kt.lows)), "f_bits": kt.f_bits,
+                    "bitmap_mb": round(len(kt.bitmap) * 4 / 2**20, 1),
+                    "build_s": round(time.monotonic() - t0, 1)}
+    fp = kt.false_positive_rate(1 << 22)
+    out["false_positive_rate"] = {"sample": 1 << 22, "rate": fp}
+    full = gpu_powchain.kernels("full")
+    cp = full.cp
+    full.set_modulus(run.p)
+    full.set_multiplier(run.v0, 1)
+    tab = gpu_powchain.DeviceTable(cp, kt)
+    cfg = gpu_powchain.choose(full, tab)
+    block, per_sm = int(cfg["block"]), int(cfg["per_sm"])
+    batch = full.sm_count * per_sm
+    out["config"] = {"block": block, "per_sm": per_sm, "batch": batch,
+                     "tune": cfg.get("table"), "tune_source": cfg.get("source")}
+    rates: dict[str, Any] = {}
+    for variant in gpu_powchain.VARIANTS:
+        try:
+            k = gpu_powchain.kernels(variant)
+            k.set_modulus(run.p)
+            k.set_multiplier(run.v0, 1)
+            rate = gpu_powchain.kernel_rate(k, tab, block, batch, 1.0)
+            rates[variant] = {"tries_per_s": rate, "regs": k.kernel_info["pc_chain"]["regs"],
+                              "local_bytes": k.kernel_info["pc_chain"]["local_bytes"]}
+        except Exception as e:  # one variant failing to compile must not hide the others
+            rates[variant] = {"error": f"{type(e).__name__}: {e}"}
+    out["rates"] = rates
+    return out
+
+
+def device_info() -> dict[str, Any]:
+    k = gpu_powchain.kernels("full")
+    info: dict[str, Any] = {"device": k.device_name, "cc": k.cc, "arch": k.arch,
+                            "sm_count": k.sm_count, "clock_khz": k.clock_khz,
+                            "mem_clock_khz": k.mem_clock_khz, "compiler": k.compiler,
+                            "driver": k.driver, "cupy": k.cupy_version,
+                            "compile_s": round(k.compile_s, 3), "kernels": k.kernel_info}
+    if shutil.which("nvidia-smi"):
+        try:
+            q = "name,clocks.sm,clocks.max.sm,clocks.mem,power.draw,temperature.gpu,driver_version"
+            cp = subprocess.run(["nvidia-smi", f"--query-gpu={q}", "--format=csv,noheader"],
+                                capture_output=True, text=True, timeout=30)
+            info["nvidia_smi"] = cp.stdout.strip()
+        except (OSError, subprocess.SubprocessError) as e:
+            info["nvidia_smi"] = f"unavailable: {e}"
+    return info
+
+
+def main() -> int:
+    run_dir = Path(os.environ.get("LAB_RUN_DIR", "runs/local-dev"))
+    run_dir.mkdir(parents=True, exist_ok=True)
+    result: dict[str, Any] = {"started": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+
+    def save() -> None:
+        (run_dir / "probe.json").write_text(json.dumps(result, indent=1, default=str))
+
+    if not gpu_powchain.gpu_available():
+        result["error"] = "no usable CUDA device"
+        save()
+        return 1
+    save()
+    ok = False
+    with tempfile.TemporaryDirectory() as tmp:
+        try:
+            result["device"] = device_info()
+            save()
+            result["check1"] = check1(Path(tmp))
+            ok = bool(result["check1"].get("ok"))
+        except BaseException as e:  # noqa: BLE001 - the probe must leave its evidence
+            result["check1"] = {"ok": False, "error": f"{type(e).__name__}: {e}",
+                                "trace": traceback.format_exc()}
+        save()
+        try:
+            result["check2_3"] = check2_3(Path(tmp))
+        except BaseException as e:  # noqa: BLE001
+            result["check2_3"] = {"error": f"{type(e).__name__}: {e}",
+                                  "trace": traceback.format_exc()}
+        save()
+    result["check1_ok"] = ok
+    save()
+    print(json.dumps({"check1_ok": ok}), file=sys.stderr)
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
