@@ -23,6 +23,7 @@ reports into every (i, j) with ``resolve``.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import os
@@ -177,7 +178,9 @@ def _load(entry: Path, want: dict[str, object], sizes: list[int]) -> KeyTable | 
     """The cached table (memory-mapped), or None when absent or when anything about it does not
     match what was asked for -- a cache that cannot prove itself is rebuilt, never trusted."""
     try:
-        if json.loads((entry / "meta.json").read_text()) != want:
+        meta = json.loads((entry / "meta.json").read_text())
+        bitmap_sha = meta.pop("bitmap_sha256", None)
+        if meta != want:
             return None
         arr = {a: np.load(entry / f"{a}.npy", mmap_mode="r", allow_pickle=False) for a in _ARRAYS}
         lows, owners = arr["lows"], arr["owners"]
@@ -195,10 +198,14 @@ def _load(entry: Path, want: dict[str, object], sizes: list[int]) -> KeyTable | 
                 return None
         if n and d < 64 and int(lows[-1]) >> d:
             return None
+        if not np.array_equal(arr["fence"], _fence(lows, d)):  # milliseconds
+            return None
+        if bitmap_sha != _sha256(arr["bitmap"]):  # recorded at build time
+            return None
         cum = np.concatenate(([0], np.cumsum(sizes, dtype=np.int64)))
         key_seed = int(want["key_seed"])  # type: ignore[call-overload]
         mask = (1 << d) - 1
-        rng = np.random.default_rng(0)
+        rng = np.random.default_rng()  # fresh rows every load
         for r in (int(x) for x in rng.integers(0, max(n, 1), size=SPOT_CHECKS)) if n else ():
             i, j = int(owners[r, 0]), int(owners[r, 1])
             if not (1 <= i <= len(sizes) and 1 <= j <= sizes[i - 1]):
@@ -208,6 +215,13 @@ def _load(entry: Path, want: dict[str, object], sizes: list[int]) -> KeyTable | 
         return KeyTable(d, f, lows, owners, arr["bitmap"], arr["fence"], d - g)
     except Exception:
         return None
+
+
+def _sha256(a: np.ndarray) -> str:
+    h = hashlib.sha256()
+    for s in range(0, len(a), CHUNK):
+        h.update(np.ascontiguousarray(a[s : s + CHUNK]).tobytes())
+    return h.hexdigest()
 
 
 def _reap(base: Path) -> None:
@@ -229,7 +243,8 @@ def _store(base: Path, name: str, kt: KeyTable, want: dict[str, object]) -> None
         tmp.mkdir()
         for a in _ARRAYS:
             np.save(tmp / f"{a}.npy", getattr(kt, a), allow_pickle=False)
-        (tmp / "meta.json").write_text(json.dumps(want))
+        (tmp / "meta.json").write_text(
+            json.dumps({**want, "bitmap_sha256": _sha256(kt.bitmap)}))
         if final.exists():
             shutil.rmtree(final, ignore_errors=True)  # it failed verification: overwrite
         os.rename(tmp, final)
@@ -247,6 +262,8 @@ def build_fast(prime_seed: int, key_seed: int, groups: int, group_size: str, dif
     2^26 keys is ~1.7 GB rather than 4.7. The table is cached in ``$POWCHAIN_TABLE_CACHE``
     (default: a 0700 ``powchain-<uid>`` dir under the system temp dir) as .npy files, written
     to a temp dir then renamed, loaded memory-mapped and verified against its parameters.
+    The cache dir must be on disk, not tmpfs (a 2^26 table is ~1 GB, and tmpfs pages count against
+    RAM); if writing it fails the build is returned uncached.
     (``prime_seed`` does not enter the keys, so it is not part of the cache key.)"""
     sizes = derive.group_sizes(key_seed, groups, group_size)
     n = sum(sizes)

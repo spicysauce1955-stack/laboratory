@@ -203,3 +203,30 @@ def test_default_cache_dir_is_private(tmp_path, monkeypatch):
     (d,) = [p for p in tmp_path.iterdir()]
     assert d.name == f"powchain-{os.getuid()}" and stat.S_IMODE(d.stat().st_mode) == 0o700
     assert len(_entries(d)) == 1
+
+
+def test_cache_flipped_bitmap_or_fence_is_rebuilt(tmp_path, monkeypatch):
+    def flip(name):
+        def damage(e):
+            a = np.load(e / f"{name}.npy")
+            a[len(a) // 2] ^= 1 if name == "bitmap" else 0  # set below for fence
+            if name == "fence":
+                a[len(a) // 2] += 1
+            np.save(e / f"{name}.npy", a)
+        return damage
+
+    for name in ("bitmap", "fence"):
+        root = tmp_path / name
+        root.mkdir()
+        _corrupt_then_rebuilt(root, monkeypatch, flip(name))
+
+
+def test_unwritable_cache_falls_back_to_build(tmp_path, monkeypatch):
+    monkeypatch.setenv("POWCHAIN_TABLE_CACHE", str(tmp_path))
+
+    def boom(*a, **k):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(keytable.np, "save", boom)
+    _same(keytable.build_fast(0, 3, 8, "64", 20), keytable.build(derive.run(0, 3, 8, "64", 20)))
+    assert not list(tmp_path.iterdir())
