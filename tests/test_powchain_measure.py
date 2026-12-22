@@ -1007,3 +1007,13 @@ def test_out_of_range_group_index_is_counted_and_not_solved(tmp_path: Path) -> N
     c = json.loads((out / "summary.json").read_text())["runs"][0]["checks"]
     assert c["hits_out_of_range"]["value"] == 2
     assert read_csv(out / "solved_groups_t.csv")[-1]["cum_solved_observed"] == "1"
+
+
+def test_two_sided_p_keeps_an_underflowed_zero() -> None:
+    ds = pm.dispersion_stats([10000] * 3 + [0], [1.0] * 4)
+    assert ds["p_u_over"] is not None and ds["p_u_over"] < 1e-12  # may underflow to 0.0
+    p = pm.two_sided(ds["p_u_over"], ds["p_u_under"])
+    assert p is not None and p < 1e-12  # 0.0 is not "missing": it must not read as 1.0
+    assert pm.two_sided(0.4, 0.7) == pytest.approx(0.8)
+    assert pm.two_sided(0.7, 0.9) == 1.0
+    assert pm.two_sided(None, 0.5) is None

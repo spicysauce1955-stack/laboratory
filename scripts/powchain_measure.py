@@ -1375,6 +1375,13 @@ def _norm_tails(z: float) -> tuple[float, float]:
     return 0.5 * math.erfc(z / math.sqrt(2.0)), 0.5 * math.erfc(-z / math.sqrt(2.0))
 
 
+def two_sided(over: float | None, under: float | None) -> float | None:
+    """min(1, 2 x the nearer tail); None when either tail is unknown (0.0 is a real value)."""
+    if over is None or under is None:
+        return None
+    return min(1.0, 2.0 * min(over, under))
+
+
 def dispersion_stats(xs: list[int], lams: list[float]) -> dict[str, float | None]:
     """Pearson dispersion of counts ``xs`` against Poisson means ``lams``, two ways, each
     standardised with its own exact variance and read on a normal tail (a chi-square(df)
@@ -1522,15 +1529,14 @@ def check_rows(run: Run, label: str, lines: list[dict[str, Any]]
                        dispersion_index_unconditional=ds["index_u"],
                        dispersion_p_unconditional_over=ds["p_u_over"],
                        dispersion_p_unconditional_under=ds["p_u_under"])
-            pc = (min(ds["p_c_over"], ds["p_c_under"]) if ds["p_c_over"] is not None
-                  and ds["p_c_under"] is not None else None)
-            flag = pc is not None and 2 * pc < DISPERSION_ALPHA
+            pc = two_sided(ds["p_c_over"], ds["p_c_under"])
+            flag = pc is not None and pc < DISPERSION_ALPHA
             cnt["dispersion_flag"] = int(flag)
             ext = [(*_poisson_tail(r["matches_n"], lm), r, lm) for r, lm in zip(tested, lam)]
             p_min = min(e[0] for e in ext)
             adj = -math.expm1(n * math.log1p(-p_min)) if p_min < 1 else 1.0
             cnt["extreme_p_adj"] = adj
-            pu = min(ds["p_u_over"] or 1.0, ds["p_u_under"] or 1.0)  # type: ignore[operator]
+            pu = two_sided(ds["p_u_over"], ds["p_u_under"])
             cond = (f"conditional on the total (df = n - 1 = {n - 1}): index = "
                     f"{ds['index_c']:.4g}, p_over = {ds['p_c_over']:.4g}, p_under = "
                     f"{ds['p_c_under']:.4g}; flag when 2 x min < {DISPERSION_ALPHA}"
