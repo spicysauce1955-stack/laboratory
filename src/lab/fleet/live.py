@@ -458,7 +458,10 @@ class LiveRun:
     messages (counted in :attr:`rerun_messages`), while the same ident with the same payload is a
     re-read and never goes twice. A call line records each message's digest
     (``payload_sha256``); one from before digests (none recorded) keeps its idents delivered
-    whatever the payload, as it always did."""
+    whatever the payload, as it always did. The line also carries the payloads themselves
+    (``payloads``, aligned with ``ids``; each at most :data:`LIVE_LINE_MAX_BYTES`), so a message
+    the referee ignores is still in the log; the reader needs none of it, and a line without
+    the field (an older lab's) folds exactly as before."""
 
     def __init__(self, job_dir: Path, fn: Callable[..., Any], params: dict[str, str],
                  referee_sha256: str | None = None, referee_name: str = "the referee file"
@@ -667,6 +670,7 @@ class LiveRun:
         line = _dumps({
             "kind": "call", "at": _iso(at), "version": version,
             "ids": [list(m.ident) for m in new], "payload_sha256": digests,
+            "payloads": [m.payload for m in new],
             "machines": [m.machine for m in new],
             "verdicts": reply.verdicts,
             "read_at": [None if m.read_at is None else _iso(m.read_at) for m in new],

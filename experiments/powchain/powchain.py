@@ -25,7 +25,8 @@ seconds per GPU launch), v_mode=chain|rotate, rotate_s (seconds per epoch),
 mul_impl=auto|shoup|shoupf|shoupl|eo|eo16|mont32|r28 (GPU multiplication kernel, same results),
 lookup=auto|plain|cs|csb|pipe|pipe_cs|pipe_csb|fence|csb_fence|pipe_fence|pipe_csb_fence (GPU
 key-table lookup schedule, same results; gpu_powchain.LOOKUPS, auto per architecture in
-gpu_powchain.resolve_lookup).
+gpu_powchain.resolve_lookup), stat_every (rotate mode only: epochs per ``stat`` line, default 1;
+see ``EpochStats``).
 Env: LAB_SEED, LAB_RUN_DIR, optional LAB_LIVE_IN, LAB_LIVE_OUT. Outputs in
 $LAB_RUN_DIR: result.json, metrics.jsonl (cumulative ``tries``, final ``tries_per_s``),
 effective_config.json. Exit 1 on a bad config (before any work). No dependency on ``lab``.
@@ -49,13 +50,22 @@ DEFAULTS: dict[str, str] = {
     "work": str(1 << 34), "chains": "4096", "difficulty": "52", "groups": "1024",
     "group_size": "4096", "prime_seed": "0", "key_seed": "0", "backend": "auto", "launch_s": "0.5",
     "v_mode": "chain", "rotate_s": str(derive.DEFAULT_ROTATE_S),
-    "mul_impl": "auto", "lookup": "auto",
+    "mul_impl": "auto", "lookup": "auto", "stat_every": "1",
 }
 BACKENDS = ("auto", "cpu", "gpu")
 SAMPLE_K = 64
 MAX_WORK = 1 << 50
 REPORT_EVERY_S = 5.0  # progress is flushed at least this often (contract: <= 10 s)
 CPU_CHECK_STEPS = 1 << 10  # CPU path: steps between LAB_LIVE_IN re-reads and progress checks
+SOLVED_HITS_CAP = 60  # [b, i, j] entries one stat line lists (its count stays exact); ~2 KB
+MAX_STAT_EVERY = 1 << 16
+LIVE_MAX_MESSAGES = 1000  # lines one attempt may send (lab.fleet.live); later ones are dropped
+#: Lines kept free for hit lines: per-epoch stat lines stop once this many fewer than the budget
+#: are written, and the rest of the span goes out as the one closing line. A 2^40-try task at
+#: D=56 writes ~64 hit lines (Poisson mean 2^40 * 2^22 keys / 2^56; 99.9th percentile ~90), so
+#: 250 is ~2.7x that; hits themselves are never held back.
+HIT_RESERVE = 250
+MAX_SOLVED_MATCHES = 1 << 13  # result.json's solved_matches (= verify.MAX_MATCHES)
 
 
 def parse_args(argv: list[str]) -> dict[str, str]:
@@ -137,6 +147,9 @@ def validate(cfg: dict[str, str], seed_raw: str) -> dict[str, Any]:
         raise SystemExit("exponents [1 + seed*work, 1 + (seed+1)*work) exceed 2^63")
     if not 0 < launch_s <= 60:
         raise SystemExit(f"launch_s must be in (0, 60], got {launch_s}")
+    stat_every = _as_int("stat_every", cfg["stat_every"])
+    if not 1 <= stat_every <= MAX_STAT_EVERY:
+        raise SystemExit(f"stat_every must be in 1..{MAX_STAT_EVERY}, got {stat_every}")
     from gpu_powchain import AUTO_IMPL, AUTO_LOOKUP, IMPLS, LOOKUPS  # cupy-free import
 
     if cfg["mul_impl"] not in (*IMPLS, AUTO_IMPL):
@@ -147,7 +160,7 @@ def validate(cfg: dict[str, str], seed_raw: str) -> dict[str, Any]:
             "group_size": cfg["group_size"].strip(), "prime_seed": pseed, "key_seed": kseed,
             "seed": seed, "backend": backend, "launch_s": launch_s,
             "v_mode": v_mode, "rotate_s": rotate_s, "mul_impl": cfg["mul_impl"],
-            "lookup": cfg["lookup"]}
+            "lookup": cfg["lookup"], "stat_every": stat_every}
 
 
 def gpu_usable() -> bool:
@@ -238,6 +251,88 @@ def rotate_start(
     return e, v, [switch_record(e, v, 0, "epoch")]
 
 
+class EpochStats:
+    """Rotate mode's per-epoch ``stat`` lines (both backends share this, so their fields agree).
+
+    What a task did under each epoch it searched in, appended to ``LAB_LIVE_OUT`` as
+    ``{"type": "stat", "epoch", "tries", "rows", "owners", "owners_open", "solved_view",
+    "solved_hits": [[b, i, j], ...], "solved_hits_n", "t"}``: ``tries`` exact (launch-granular on
+    the GPU), ``rows`` the matching tries / kernel hit rows, ``owners`` the (i, j) they resolved
+    to, ``owners_open`` those written as hit lines, ``solved_hits`` the owners skipped because
+    the task's solved mask said so (at most ``SOLVED_HITS_CAP`` listed, ``solved_hits_n`` exact),
+    ``solved_view`` the popcount of that mask at the last launch/re-read, ``t`` the worker's wall
+    clock. A line is written when the task moves to a higher epoch and once when the search ends.
+    With ``every`` > 1 one line covers that many epochs (``epoch`` = the last, ``epochs`` = how
+    many, all sums exact over the span); at ``every`` = 1 the line has no ``epochs`` key.
+
+    Message budget: the lab drops every line of an attempt past its ``LIVE_MAX_MESSAGES`` = 1,000th
+    (by position, hit or stat). A 2^40-try task lasts ~60-110 epochs (30 s each) plus ~64 hit
+    lines, so a stat line per epoch fits; a slower or longer task would not, so this class counts
+    every line the task writes (``hit_rows``' ``opened``, its own stat lines) and, once that
+    reaches ``LIVE_MAX_MESSAGES - HIT_RESERVE``, stops writing per-epoch lines: the span keeps
+    accumulating (sums stay exact) and ``close`` writes it as one line with ``epochs`` > 1. Hit
+    lines are never held back. With ``every`` > 1, or a span over several epochs, ``solved_hits``
+    entries are ``[epoch, b, i, j]`` (``[b, i, j]`` for one epoch). ``out`` None counts only.
+    ``clock`` is the line's ``t`` source (default ``time.time``)."""
+
+    def __init__(self, epoch: int, out: Any, every: int = 1,
+                 clock: Callable[[], float] = time.time) -> None:
+        self.out, self.every, self.clock = out, max(1, every), clock
+        self.epoch, self.closed_epochs = epoch, 0
+        self.tries = self.rows = self.owners = self.owners_open = 0
+        self.solved_view = self.solved_hits_n = 0
+        self.solved_hits: list[list[int]] = []
+        self.lines = 0
+        self.wrote = 0  # lines this task has written to LAB_LIVE_OUT: hits and stats
+
+    def hit_rows(self, rows: int, owners: int, opened: int) -> None:
+        self.rows += rows
+        self.owners += owners
+        self.owners_open += opened
+        self.wrote += opened  # each opened owner is one hit line
+
+    def skipped(self, b: int, i: int, j: int) -> None:
+        """An owner skipped because the solved mask said so."""
+        self.solved_hits_n += 1
+        if len(self.solved_hits) < SOLVED_HITS_CAP:
+            self.solved_hits.append([self.epoch, b, i, j])
+
+    def switch(self, epoch: int) -> None:
+        """The task moves to a higher epoch: the one it leaves is complete."""
+        self.closed_epochs += 1
+        if self.closed_epochs >= self.every and self.wrote < LIVE_MAX_MESSAGES - HIT_RESERVE:
+            self.flush(0)
+        self.epoch = epoch
+
+    def flush(self, open_epochs: int) -> None:
+        """Write the pending span: the epochs closed so far plus ``open_epochs`` (1 for the
+        epoch the task is still in, if it searched anything). Nothing when it spans none."""
+        epochs = self.closed_epochs + open_epochs
+        if not epochs:
+            return
+        line: dict[str, Any] = {
+            "type": "stat", "epoch": self.epoch, "tries": self.tries, "rows": self.rows,
+            "owners": self.owners, "owners_open": self.owners_open,
+            "solved_view": self.solved_view,
+            "solved_hits": ([x[1:] for x in self.solved_hits] if epochs == 1
+                            else self.solved_hits),
+            "solved_hits_n": self.solved_hits_n, "t": round(self.clock(), 3)}
+        if self.every > 1 or epochs > 1:
+            line["epochs"] = epochs
+        if self.out:
+            self.out.write(json.dumps(line) + "\n")
+            self.out.flush()
+        self.lines += 1
+        self.wrote += 1
+        self.closed_epochs = 0
+        self.tries = self.rows = self.owners = self.owners_open = self.solved_hits_n = 0
+        self.solved_hits = []
+
+    def close(self) -> None:
+        """The search ended (also the normal end of the last epoch): write what is pending."""
+        self.flush(1 if self.tries else 0)
+
+
 class Metrics:
     def __init__(self, path: Path) -> None:
         self.path = path
@@ -253,7 +348,9 @@ def scan_cpu(
     metrics: Metrics, clock: Callable[[], float] | None = None,
 ) -> dict[str, Any]:
     """The task in pure Python. Returns digest_xor, matches, switches, started_live. In rotate
-    mode ``clock`` (default ``wall_clock``) gives the unix time the epoch comes from."""
+    mode ``clock`` (default ``wall_clock``) gives the unix time the epoch comes from; rotate mode
+    also appends one ``stat`` line per epoch (``EpochStats``) and returns ``solved_matches``, the
+    hit records of the owners skipped as solved (at most ``MAX_SOLVED_MATCHES``)."""
     p, work, chains, seed, d = r.p, c["work"], c["chains"], c["seed"], c["difficulty"]
     steps = work // chains
     starts = [derive.chain_start(seed, work, chains, k) for k in range(chains)]
@@ -267,8 +364,10 @@ def scan_cpu(
     else:
         swaps, v, started_live, switches = start_state(live_in, r)
     ys = [pow(v, b, p) for b in starts]  # y at t = 0 under v
-    acc, matches = 0, []
+    acc, matches, skipped = 0, [], []
     out = open(live_out, "a") if live_out else None  # noqa: SIM115 - closed in finally
+    stats = EpochStats(swaps, out, c.get("stat_every", 1)) if rotate else None
+    view = solved.bit_count()
     last_report = time.monotonic()
     try:
         t = 0
@@ -282,6 +381,7 @@ def scan_cpu(
                 if rotate:
                     solved = read_solved(live_in)
                     assert clock is not None
+                    view = solved.bit_count()
                     e = derive.epoch_of(clock(), c["rotate_s"])
                     news = (e, derive.derive_v(c["key_seed"], e, p)) if e > swaps else None
                 else:
@@ -289,28 +389,47 @@ def scan_cpu(
                 if news is not None and news[0] > swaps:
                     swaps, v = news
                     switches.append(switch_record(swaps, v, t, field))
+                    if stats is not None:
+                        stats.switch(swaps)
                     ys = [pow(v, starts[k] + t, p) for k in range(chains)]
+            if stats is not None:
+                stats.tries += chains
+                stats.solved_view = view  # the mask this step searches under
             for k in range(chains):
                 y = ys[k]
                 h = derive.digest(y)
                 acc ^= h
                 hit = r.index.get(derive.low(h, d))
                 if hit:
+                    opened = 0
                     for i, j in hit:
                         if solved >> (i - 1) & 1:
-                            continue  # rotate: the referee has this group; every key counted
+                            # rotate: the referee has this group; every key counted
+                            assert stats is not None
+                            stats.skipped(starts[k] + t, i, j)
+                            if len(skipped) < MAX_SOLVED_MATCHES:
+                                skipped.append(hit_record(swaps, starts[k] + t, i, j, h, field))
+                            continue
                         m = hit_record(swaps, starts[k] + t, i, j, h, field)
                         matches.append(m)
+                        opened += 1
                         if out:
                             out.write(json.dumps(m) + "\n")
                             out.flush()
+                    if stats is not None:
+                        stats.hit_rows(1, len(hit), opened)
                 ys[k] = y * v % p
             t += 1
+        if stats is not None:
+            stats.close()  # the search ended: the last epoch's line
     finally:
         if out:
             out.close()
-    return {"digest_xor": f"{acc:040x}", "matches": matches, "switches": switches,
-            "started_live": started_live}
+    res = {"digest_xor": f"{acc:040x}", "matches": matches, "switches": switches,
+           "started_live": started_live}
+    if rotate:
+        res["solved_matches"] = skipped
+    return res
 
 
 def switch_at(switches: list[dict[str, Any]], step: int) -> dict[str, Any]:
@@ -377,7 +496,8 @@ def write_result(
         "started_live": scan["started_live"], "backend": resolved,
     }
     if field == "epoch":  # chain-mode results carry none of these (byte-identical to before)
-        res.update(v_mode="rotate", rotate_s=c["rotate_s"])
+        res.update(v_mode="rotate", rotate_s=c["rotate_s"],
+                   solved_matches=scan.get("solved_matches", []))
     (run_dir / "result.json").write_text(json.dumps(res))
     return 0
 

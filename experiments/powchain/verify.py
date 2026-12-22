@@ -33,7 +33,9 @@ unit test, a copied directory re-checked by hand) only self-consistency is check
 samples and matches carry ``epoch`` in place of ``swaps``, and every v must be the epoch's own,
 ``derive_v(key_seed, epoch, p)`` (no cold-start rule: any epoch's v is a legitimate start). A
 claimed hit or sampled try is recomputed under the v of the epoch the switch log puts in force at
-its step and must name that epoch: a real match under another epoch's v fails.
+its step and must name that epoch: a real match under another epoch's v fails. The optional
+``solved_matches`` (the owners the task skipped as solved) is checked entry by entry exactly
+like ``matches``, under the same cap; a result without it (older results) verifies as before.
 
 **Bounds before work.** Every number in ``result.json`` is untrusted, so all are bounded before
 anything is derived or allocated (``MAX_*`` below, far above the proof of concept's 1024 groups
@@ -309,7 +311,13 @@ def check_result(
 
         # every reported match: a real match under the v in force at its step, each claimed once
         claimed: set[tuple[int, int, int]] = set()
-        for m in matches:
+        # solved_matches (rotate results, optional): owners the task skipped because its solved
+        # mask said so; each is checked exactly like a match, under the same cap, and none may
+        # also be a match
+        skipped = res.get("solved_matches", [])
+        if not isinstance(skipped, list) or len(skipped) > MAX_MATCHES:
+            return False
+        for m in [*matches, *skipped]:
             if not isinstance(m, dict) or m.get("type") != "hit":
                 return False
             b, i, j = _int(m["b"]), _int(m["group"]), _int(m["key"])

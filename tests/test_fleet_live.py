@@ -716,3 +716,55 @@ def test_open_turns_pathological_files_into_live_state_error(tmp_path, how):
         log.write_text(log.read_text() + json.dumps(line) + "\n")
     with pytest.raises(LiveStateError):
         LiveRun.open(tmp_path, counting, {}, T1)
+
+
+def test_call_lines_carry_the_delivered_payloads_aligned_with_ids(tmp_path):
+    """Every delivered message's payload is in its call line (``payloads``, aligned with ``ids``),
+    so a payload the referee ignores (a powchain ``stat`` line) is still in the log."""
+    run = LiveRun.open(tmp_path, counting, {}, T0)
+    a = msg(seq=1, payload={"bump": True, "v": 1})
+    b = msg(seq=2, payload={"type": "stat", "epoch": 7, "tries": 123})
+    run.deliver([a, b], T1)
+    line = call_lines(tmp_path)[-1]
+    assert [i[2] for i in line["ids"]] == [1, 2]
+    assert line["payloads"] == [a.payload, b.payload]
+    assert len(line["payloads"]) == len(line["payload_sha256"]) == len(line["ids"])
+
+
+def test_a_log_without_payloads_still_reopens_and_new_lines_add_them(tmp_path):
+    """A call line from before ``payloads`` existed folds as it did; the next call carries them."""
+    run = LiveRun.open(tmp_path, counting, {}, T0)
+    run.deliver([msg(seq=1)], T1)
+    live = tmp_path / "live"
+    lines = [json.loads(ln) for ln in (live / "log.jsonl").read_text().splitlines()]
+    for ln in lines:
+        ln.pop("payloads", None)
+    (live / "log.jsonl").write_text("".join(
+        json.dumps(ln, separators=(",", ":")) + "\n" for ln in lines))
+    state = _state(tmp_path)
+    state["tail"] = [json.dumps({k: v for k, v in json.loads(t).items() if k != "payloads"},
+                                separators=(",", ":")) for t in state["tail"]]
+    (live / "state.json").write_text(json.dumps(state, separators=(",", ":")))
+    assert "payloads" not in log_lines(tmp_path)[-1]
+    again = LiveRun.open(tmp_path, counting, {}, T2)
+    assert again.recovery is None and again.runtime().messages == 1
+    again.deliver([msg(seq=2, payload={"bump": True, "v": 9})], T3)
+    assert call_lines(tmp_path)[-1]["payloads"] == [{"bump": True, "v": 9}]
+    assert LiveRun.open(tmp_path, counting, {}, T4).runtime().messages == 2
+
+
+def test_powchain_message_budget_matches_the_lab_cap() -> None:
+    """powchain's stat-line budget (EpochStats) is sized against the lab's per-attempt cap; a
+    drift would let stat lines crowd hit lines past the cut. Read by AST: powchain is not a
+    package of the lab."""
+    import ast
+    from pathlib import Path
+
+    src = Path(__file__).resolve().parents[1] / "experiments/powchain/powchain.py"
+    values = {
+        node.targets[0].id: node.value.value
+        for node in ast.parse(src.read_text()).body
+        if isinstance(node, ast.Assign) and len(node.targets) == 1
+        and isinstance(node.targets[0], ast.Name) and isinstance(node.value, ast.Constant)
+    }
+    assert values["LIVE_MAX_MESSAGES"] == LIVE_MAX_MESSAGES

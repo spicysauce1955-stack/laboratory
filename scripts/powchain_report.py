@@ -206,11 +206,28 @@ def calls(rf: RunFiles) -> list[dict[str, Any]]:
     return [r for r in rf.log if r.get("kind") == "call"]
 
 
+def _is_stat(r: dict[str, Any], i: int) -> bool:
+    """Message ``i`` of call line ``r`` is a task's ``stat`` line (the call line's ``payloads``,
+    aligned with its verdicts; a line from before payloads were logged has none: not a stat)."""
+    pl = r.get("payloads")
+    return (isinstance(pl, list) and i < len(pl) and isinstance(pl[i], dict)
+            and pl[i].get("type") == "stat")
+
+
+def stat_count(rf: RunFiles) -> int:
+    """Delivered ``stat`` lines (diagnostics the referee ignores), counted apart from the
+    claims so they do not inflate ``messages per solution`` or the ``ignored`` verdicts."""
+    return sum(1 for r in calls(rf) for i, v in enumerate(r.get("verdicts") or [])
+               if isinstance(v, dict) and _is_stat(r, i))
+
+
 def verdict_counts(rf: RunFiles) -> Counter[str]:
+    """Verdicts of the claims; ``stat`` lines are left out (see :func:`stat_count`)."""
     c: Counter[str] = Counter()
     for r in calls(rf):
-        for v in r.get("verdicts") or []:
-            if isinstance(v, dict) and isinstance(v.get("verdict"), str):
+        for i, v in enumerate(r.get("verdicts") or []):
+            if isinstance(v, dict) and isinstance(v.get("verdict"), str) \
+                    and not _is_stat(r, i):
                 c[v["verdict"]] += 1
     return c
 
@@ -327,6 +344,8 @@ def rotate_stats(rf: RunFiles, fleet_rate: float | None) -> dict[str, Any]:
         msgs = _num(rf.live_state.get("messages"))
     if msgs is None:
         msgs = float(sum(vc.values()))
+    else:
+        msgs -= stat_count(rf)  # the manifest counts every delivered line; stats are not claims
     d, groups, mbar = params.get("difficulty"), params.get("groups"), _mean_group_size(
         params.get("group_size", ""))
     expected = None
@@ -531,6 +550,9 @@ def render(rf: RunFiles) -> str:
                       + [[k, str(n)] for k, n in sorted(vc.items())
                          if k not in ("accepted", "stale", "already_solved", "invalid",
                                       "duplicate", "ignored")]))
+    if stat_count(rf):
+        out.append(f"Stat lines (ignored by the referee, left out of the table and of messages "
+                   f"per solution): {stat_count(rf)}.\n")
     out.append(f"Referee calls: {len(calls(rf))}; log lines of other kinds: "
                f"{len(rf.log) - len(calls(rf))}.\n")
 

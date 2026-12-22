@@ -239,7 +239,7 @@ def test_switch_bookkeeping(monkeypatch):
 # ---- rotate mode: the same loop, the epoch from an injected clock ------------------------------
 
 def drive_rotate(k, cp, buf, r, kt, clock, live_in="x", total_k=10, n_steps=1, split=4,
-                 launch_s=1e9, rotate_s=10, out=None):
+                 launch_s=1e9, rotate_s=10, out=None, stat_every=1):
     def v_of(e):
         return derive.derive_v(0, e, r.p)
 
@@ -248,13 +248,15 @@ def drive_rotate(k, cp, buf, r, kt, clock, live_in="x", total_k=10, n_steps=1, s
     metrics = SimpleNamespace(step=0, log=lambda *a: None)
     pc = SimpleNamespace(read_live=lambda *a: pytest.fail("chain-mode read in rotate mode"),
                          read_solved=powchain.read_solved, switch_record=powchain.switch_record,
-                         hit_record=powchain.hit_record, REPORT_EVERY_S=1e9)
+                         hit_record=powchain.hit_record, REPORT_EVERY_S=1e9,
+                         EpochStats=powchain.EpochStats,
+                         MAX_SOLVED_MATCHES=powchain.MAX_SOLVED_MATCHES)
     ran = g.run_launches(
         k=k, cp=cp, pc=pc, tab=None, kt=kt, ys=None, buf=buf, block=64, batch=8, split=split,
         total_k=total_k, base=1, steps_user=total_k * split, difficulty=8, p=r.p,
         n_steps=n_steps, launch_s=launch_s, live_in=live_in, swaps=e0, v=v_of(e0),
         switches=switches, out=out, metrics=metrics,
-        rotate={"v_of": v_of, "rotate_s": rotate_s, "clock": clock})
+        rotate={"v_of": v_of, "rotate_s": rotate_s, "clock": clock, "stat_every": stat_every})
     return ran, switches, v_of
 
 
@@ -320,11 +322,187 @@ def test_rotate_skips_solved_groups_in_the_hit_lines(monkeypatch, tmp_path):
                              live_in=str(live), total_k=3, n_steps=3, out=sink)
     want = [(i, j) for i, j in owners if i != first]
     assert [(m["group"], m["key"]) for m in ran["matches"]] == want
-    assert [json.loads(x)["group"] for x in out] == [i for i, _ in want]
+    lines = [json.loads(x) for x in out]
+    assert [x["group"] for x in lines if x["type"] == "hit"] == [i for i, _ in want]
+    assert [x["type"] for x in lines].count("stat") == 1
     # an absent file reports everything
     ran, _, _ = drive_rotate(FakeKernels([[(0, 0, h)]]), cp, buf, r, kt, StepClock(1000.0, 0.0),
                              live_in=str(tmp_path / "nope"), total_k=3, n_steps=3)
     assert len(ran["matches"]) == len(owners)
+
+
+# ---- rotate mode: per-epoch stat lines ---------------------------------------------------------
+
+class Sink:
+    def __init__(self):
+        self.lines = []
+
+    def write(self, text):
+        self.lines.append(json.loads(text))
+
+    def flush(self):
+        pass
+
+    def stats(self):
+        return [x for x in self.lines if x["type"] == "stat"]
+
+    def hits(self):
+        return [x for x in self.lines if x["type"] == "hit"]
+
+
+STAT_KEYS = {"type", "epoch", "tries", "rows", "owners", "owners_open", "solved_view",
+             "solved_hits", "solved_hits_n", "t"}
+
+
+def test_stat_lines_count_exact_tries_per_epoch_across_a_switch(monkeypatch):
+    cp, buf, r, kt = fake_world(monkeypatch)
+    h = int(kt.lows[0])
+    n_owners = len(kt.resolve(h))
+    sink = Sink()
+    # the clock moves one epoch per launch: launches of 1, 4, 5 steps under epochs 100, 101, 102
+    k = FakeKernels([[(0, 0, h)], [], [(0, 0, h), (1, 0, h)]])
+    ran, _sw, _ = drive_rotate(k, cp, buf, r, kt, StepClock(1000.0, 10.0), out=sink)
+    st = sink.stats()
+    assert [s["epoch"] for s in st] == [100, 101, 102]  # one per epoch, the last at the end
+    assert [s["tries"] for s in st] == [1 * 8, 4 * 8, 5 * 8]  # n * batch of each launch
+    assert [s["rows"] for s in st] == [1, 0, 2]
+    assert [s["owners"] for s in st] == [n_owners, 0, 2 * n_owners]
+    assert [s["owners_open"] for s in st] == [n_owners, 0, 2 * n_owners]
+    assert sum(s["tries"] for s in st) == ran["done"] * 8
+    assert all(set(s) == STAT_KEYS and s["solved_hits"] == [] and s["solved_hits_n"] == 0
+               and s["solved_view"] == 0 for s in st)
+    assert all(len(json.dumps(s)) < 4096 and isinstance(s["t"], float) for s in st)
+    # each stat line follows the hit lines of its epoch
+    order = [(x["type"], x["epoch"]) for x in sink.lines]
+    assert order.index(("stat", 100)) > order.index(("hit", 100))
+    assert order.index(("stat", 100)) < order.index(("hit", 102))
+
+
+def test_a_hit_on_a_solved_group_is_in_solved_hits_and_not_in_the_hit_lines(monkeypatch, tmp_path):
+    cp, buf, r, kt = fake_world(monkeypatch)
+    h = int(kt.lows[0])
+    owners = kt.resolve(h)
+    first = min(i for i, _ in owners)
+    live = tmp_path / "live.json"
+    live.write_text(json.dumps({"public": {"mode": "rotate", "solved_hex": f"{1 << (first - 1):x}"}}))
+    sink = Sink()
+    ran, _, _ = drive_rotate(FakeKernels([[(0, 0, h)]]), cp, buf, r, kt, StepClock(1000.0, 0.0),
+                             live_in=str(live), total_k=3, n_steps=3, out=sink)
+    gone = [(i, j) for i, j in owners if i == first]
+    [st] = sink.stats()
+    assert st["solved_hits_n"] == len(gone) and st["owners"] == len(owners)
+    assert st["owners_open"] == len(owners) - len(gone) and st["solved_view"] == 1
+    assert [(i, j) for _b, i, j in st["solved_hits"]] == gone
+    assert all(x["group"] != first for x in sink.hits())
+    assert [(m["group"], m["key"]) for m in ran["solved_matches"]] == gone
+    assert all(m["type"] == "hit" and m["epoch"] == 100 for m in ran["solved_matches"])
+    assert ran["owners_solved_total"] == len(gone) and ran["owners_total"] == len(owners)
+    assert ran["rows_total"] == 1
+
+
+def test_solved_hits_are_capped_with_an_exact_count(monkeypatch):
+    cp, buf, r, kt = fake_world(monkeypatch, cap=200)
+    monkeypatch.setattr(powchain, "SOLVED_HITS_CAP", 5)
+    h = int(kt.lows[0])
+    n_owners = len(kt.resolve(h))
+    sink = Sink()
+    everything = (1 << 4) - 1  # all four groups solved
+    monkeypatch.setattr(powchain, "read_solved", lambda path: everything)
+    rows = [(c, 0, h) for c in range(8)]
+    ran, _, _ = drive_rotate(FakeKernels([rows]), cp, buf, r, kt, StepClock(1000.0, 0.0),
+                             total_k=3, n_steps=3, out=sink)
+    [st] = sink.stats()
+    assert st["solved_hits_n"] == 8 * n_owners and len(st["solved_hits"]) == 5
+    assert st["owners_open"] == 0 and sink.hits() == [] and ran["matches"] == []
+    assert len(ran["solved_matches"]) == 8 * n_owners
+    assert len(json.dumps(st)) < 4096
+
+
+def test_the_search_ending_writes_one_stat_line_and_stat_every_spans_epochs(monkeypatch):
+    cp, buf, r, kt = fake_world(monkeypatch)
+    one = Sink()
+    drive_rotate(FakeKernels([]), cp, buf, r, kt, StepClock(1000.0, 0.0), out=one)
+    [only] = one.stats()  # a single epoch: one line, at the end
+    assert only["tries"] == 10 * 8 and only["epoch"] == 100 and "epochs" not in only
+    h = int(kt.lows[0])
+    n_owners = len(kt.resolve(h))
+    many = Sink()  # epochs 100, 101, 102 with stat_every=2: [100, 101] then [102]
+    drive_rotate(FakeKernels([[(0, 0, h)]] * 3), cp, buf, r, kt, StepClock(1000.0, 10.0),
+                 out=many, stat_every=2)
+    a, b = many.stats()
+    assert (a["epoch"], a["epochs"], a["tries"], a["rows"], a["owners"]) == (
+        101, 2, 5 * 8, 2, 2 * n_owners)
+    assert (b["epoch"], b["epochs"], b["tries"], b["rows"]) == (102, 1, 5 * 8, 1)
+
+
+def test_a_slow_task_never_lets_stat_lines_crowd_out_hit_lines(monkeypatch):
+    """60 epochs of one launch each against a budget of 30 lines (10 reserved for hits): every
+    hit is written, the stat lines stop at budget - reserve and one final line carries the rest
+    of the span, with tries/rows/owners still exact, and the whole stays within the budget."""
+    cp, buf, r, kt = fake_world(monkeypatch)
+    h = int(kt.lows[0])
+    n_owners = len(kt.resolve(h))
+    budget, reserve = 30, 2 * n_owners + 2
+    monkeypatch.setattr(powchain, "LIVE_MAX_MESSAGES", budget)
+    monkeypatch.setattr(powchain, "HIT_RESERVE", reserve)
+    script = [[]] * 50 + [[(0, 0, h)], [], [(0, 0, h)]] + [[]] * 7  # two hit rows, late
+    sink = Sink()
+    ran, _, _ = drive_rotate(FakeKernels(script), cp, buf, r, kt, StepClock(1000.0, 10.0),
+                             total_k=60, n_steps=1, launch_s=1e-9, out=sink)
+    st = sink.stats()
+    assert len(sink.hits()) == 2 * n_owners == len(ran["matches"])  # none crowded out
+    assert len(sink.lines) <= budget
+    assert len(st) <= budget - reserve + 1  # the stat lines stop; one closing line
+    assert sum(s["tries"] for s in st) == ran["done"] * 8 == 60 * 8
+    assert sum(s["rows"] for s in st) == 2 and sum(s["owners"] for s in st) == 2 * n_owners
+    assert sum(s.get("epochs", 1) for s in st) == 60  # every epoch is in some line
+    assert "epochs" in st[-1] and st[-1]["epochs"] > 1  # the closing line spans many epochs
+
+
+def test_stat_every_span_keeps_the_epoch_of_each_solved_hit(monkeypatch):
+    cp, buf, r, kt = fake_world(monkeypatch)
+    monkeypatch.setattr(powchain, "read_solved", lambda path: (1 << 4) - 1)
+    h = int(kt.lows[0])
+    many, one = Sink(), Sink()
+    drive_rotate(FakeKernels([[(0, 0, h)]] * 3), cp, buf, r, kt, StepClock(1000.0, 10.0),
+                 out=many, stat_every=3)
+    drive_rotate(FakeKernels([[(0, 0, h)]] * 3), cp, buf, r, kt, StepClock(1000.0, 10.0),
+                 out=one, stat_every=1)
+    [span] = many.stats()
+    assert span["epochs"] == 3 and all(len(x) == 4 for x in span["solved_hits"])
+    assert sorted({x[0] for x in span["solved_hits"]}) == [100, 101, 102]  # [e, b, i, j]
+    assert all(len(x) == 3 for s in one.stats() for x in s["solved_hits"])  # one epoch: [b, i, j]
+
+
+def test_cpu_and_gpu_paths_emit_the_same_stat_fields(monkeypatch, tmp_path):
+    """The two real paths, same clock and same solved mask: same keys, same solved_view."""
+    cp, buf, r, kt = fake_world(monkeypatch)
+    live = tmp_path / "live.json"
+    live.write_text(json.dumps({"public": {"mode": "rotate", "solved_hex": "1"}}))
+    h = int(kt.lows[0])
+    gpu = Sink()
+    drive_rotate(FakeKernels([[(0, 0, h)]] * 3), cp, buf, r, kt, StepClock(1000.0, 10.0),
+                 live_in=str(live), out=gpu)
+    monkeypatch.setattr(powchain, "CPU_CHECK_STEPS", 8)
+    c = {"work": 64, "chains": 4, "difficulty": 8, "seed": 0, "v_mode": "rotate", "rotate_s": 10,
+         "key_seed": 5, "stat_every": 1}
+    metrics = SimpleNamespace(step=0, log=lambda *a: None)
+    out = tmp_path / "cpu.jsonl"
+    powchain.scan_cpu(c, r, str(live), str(out), metrics, clock=StepClock(1000.0, 10.0))
+    cpu = [x for x in map(json.loads, out.read_text().splitlines()) if x["type"] == "stat"]
+    assert len(cpu) >= 2 and len(gpu.stats()) >= 2
+    assert {frozenset(s) for s in cpu} == {frozenset(s) for s in gpu.stats()} == {
+        frozenset(STAT_KEYS)}
+    assert {s["solved_view"] for s in cpu} == {s["solved_view"] for s in gpu.stats()} == {1}
+
+
+def test_chain_mode_writes_no_stat_line(monkeypatch):
+    cp, buf, r, kt = fake_world(monkeypatch)
+    h = int(kt.lows[0])
+    sink = Sink()
+    ran, _ = drive(FakeKernels([[(0, 0, h)]]), cp, buf, r, kt, lambda: None, out=sink)
+    assert sink.stats() == [] and ran["matches"]
+    assert ran["solved_matches"] == [] and ran["owners_solved_total"] == 0
 
 
 # ---- only nvrtc + the runtime: no cuRAND (or any other separate CUDA library) -----------------

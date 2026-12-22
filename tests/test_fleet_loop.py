@@ -5049,3 +5049,23 @@ def test_a_restarted_loop_never_marks_a_fast_booted_long_lived_machine(tmp_path:
         assert m.ready_at is not None and (m.ready_at - m.rented_at).total_seconds() < 120
     assert (m.status_read_at - m.rented_at).total_seconds() > 600  # long-lived, read ready
     assert hostmemo.slow_hosts(memo) == set()
+
+
+def test_live_log_chunks_still_add_up_with_payload_carrying_lines(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Call lines now carry ``payloads`` and are longer: with a tiny byte cap every line is a
+    chunk of its own and the chunks still concatenate to the local log, payloads included."""
+    monkeypatch.setattr(loop_mod, "LIVE_LOG_CHUNK_BYTES", 64)
+    world = _live_world()
+    world.live_script = {f"t{i}": [(float(t), BUMP) for t in (10, 30, 50)] for i in range(2)}
+    store, _ = _live_setup(tmp_path, world, n_tasks=2)
+    _run(world, store, tmp_path)
+    local = (store.job_dir(RUN) / "live" / "log.jsonl").read_bytes()
+    chunks = [k for k in world.s3.blobs if k.startswith(f"fleet/{RUN}/live/log/")]
+    assert len(chunks) >= 2, chunks  # a line is longer than the cap: one chunk each
+    assert _r2_live_log(world) == local
+    calls = [json.loads(ln) for ln in local.decode().splitlines()
+             if json.loads(ln)["kind"] == "call"]
+    assert any(c["payloads"] for c in calls)
+    assert all(len(c["payloads"]) == len(c["ids"]) for c in calls)
