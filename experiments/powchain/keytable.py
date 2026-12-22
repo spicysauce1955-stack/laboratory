@@ -23,9 +23,12 @@ reports into every (i, j) with ``resolve``.
 
 from __future__ import annotations
 
+import json
 import math
 import os
+import shutil
 import tempfile
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -35,7 +38,10 @@ import numpy as np
 MIN_F = 10
 MAX_F = 32  # 2^32 bits = 512 MB: far beyond any table this benchmark uses
 FENCE_BITS = 16
-CACHE_FORMAT = 1  # bump when the table layout or its derivation changes
+CACHE_FORMAT = 2  # bump when the table layout or its derivation changes
+CHUNK = 1 << 22  # rows per step when building the bitmap (keeps its temporaries ~100 MB)
+SPOT_CHECKS = 64
+TMP_MAX_AGE_S = 3600
 
 
 @dataclass(frozen=True)
@@ -84,6 +90,38 @@ def choose_f(entries: int, difficulty: int, density_shift: int = 5) -> int:
     return max(1, min(f, difficulty, MAX_F))
 
 
+def _bitmap(lows: np.ndarray, f: int) -> np.ndarray:
+    """Bit ``low & (2^f - 1)`` set for every row, built ``CHUNK`` rows at a time."""
+    words = np.zeros(1 << max(f - 5, 0), dtype=np.uint32)
+    mask = np.uint64((1 << f) - 1)
+    for s in range(0, len(lows), CHUNK):
+        idx = (lows[s : s + CHUNK] & mask).astype(np.uint32)  # f <= 32
+        w = idx >> np.uint32(5)
+        bit = np.left_shift(np.uint32(1), idx & np.uint32(31))
+        order = np.argsort(w, kind="stable")
+        w, bit = w[order], bit[order]
+        starts = np.flatnonzero(np.r_[True, w[1:] != w[:-1]])
+        words[w[starts]] |= np.bitwise_or.reduceat(bit, starts)  # w[starts] are distinct
+    return words
+
+
+def _fence(lows: np.ndarray, d: int) -> np.ndarray:
+    """fence[h] = first row whose low D bits have top G bits >= h (no per-row temporary)."""
+    g = min(FENCE_BITS, d)
+    thresholds = np.arange(1 << g, dtype=np.uint64) << np.uint64(d - g)
+    fence = np.empty((1 << g) + 1, dtype=np.uint32)
+    fence[:-1] = np.searchsorted(lows, thresholds, side="left")
+    fence[-1] = len(lows)
+    return fence
+
+
+def _finish(lows: np.ndarray, owners: np.ndarray, d: int, density_shift: int) -> KeyTable:
+    """Sorted ``lows``/``owners`` -> the table with its bitmap and fence (shared by both builds)."""
+    f = choose_f(len(lows), d, density_shift)
+    g = min(FENCE_BITS, d)
+    return KeyTable(d, f, lows, owners, _bitmap(lows, f), _fence(lows, d), d - g)
+
+
 def build(run: derive.Run, density_shift: int = 5) -> KeyTable:
     d = run.difficulty
     n = sum(len(v) for v in run.index.values())
@@ -99,80 +137,147 @@ def build(run: derive.Run, density_shift: int = 5) -> KeyTable:
     return _finish(lows[order], owners[order], d, density_shift)
 
 
-def _finish(lows: np.ndarray, owners: np.ndarray, d: int, density_shift: int) -> KeyTable:
-    """Sorted ``lows``/``owners`` -> the table with its bitmap and fence (shared by both builds)."""
-    n = len(lows)
-    f = choose_f(n, d, density_shift)
-    idx = (lows & np.uint64((1 << f) - 1)).astype(np.int64)
-    words = np.zeros(1 << max(f - 5, 0), dtype=np.uint32)
-    bit = np.left_shift(np.uint32(1), (idx & 31).astype(np.uint32))
-    order = np.argsort(idx >> 5, kind="stable")
-    w_sorted, b_sorted = (idx >> 5)[order], bit[order]
-    starts = np.flatnonzero(np.r_[True, w_sorted[1:] != w_sorted[:-1]])
-    words[w_sorted[starts]] = np.bitwise_or.reduceat(b_sorted, starts)
-    g = min(FENCE_BITS, d)
-    top = (lows >> np.uint64(d - g)).astype(np.int64)
-    fence = np.searchsorted(top, np.arange((1 << g) + 1), side="left").astype(np.uint32)
-    return KeyTable(d, f, lows, owners, words, fence, d - g)
+# ---- on-disk cache (R-M2): one directory per table, plain .npy files so they can be mapped -----
+
+_ARRAYS = ("lows", "owners", "bitmap", "fence")
 
 
-def _cache_path(key_seed: int, groups: int, group_size: str, difficulty: int,
-                density_shift: int) -> Path:
-    base = Path(os.environ.get("POWCHAIN_TABLE_CACHE") or tempfile.gettempdir())
-    gs = group_size.replace("-", "_")
-    return base / (f"powchain-table-v{CACHE_FORMAT}-k{key_seed}-g{groups}-s{gs}-d{difficulty}"
-                   f"-ds{density_shift}.npz")
-
-
-def _load(path: Path, difficulty: int, density_shift: int) -> KeyTable | None:
-    """The cached table, or None when absent or unreadable (a corrupt file is never trusted)."""
+def _cache_base() -> Path | None:
+    env = os.environ.get("POWCHAIN_TABLE_CACHE")
     try:
-        with np.load(path) as z:
-            lows, owners = z["lows"], z["owners"]
-        if (lows.dtype != np.uint64 or owners.dtype != np.uint32 or owners.shape != (len(lows), 2)
-                or (len(lows) > 1 and not bool(np.all(lows[:-1] <= lows[1:])))):
+        if env:
+            base = Path(env)
+            base.mkdir(parents=True, exist_ok=True)
+            return base
+        uid = os.getuid() if hasattr(os, "getuid") else 0
+        base = Path(tempfile.gettempdir()) / f"powchain-{uid}"
+        base.mkdir(mode=0o700, exist_ok=True)
+        st = base.stat()
+        if hasattr(os, "getuid") and (st.st_uid != uid or st.st_mode & 0o077):
+            return None  # not ours alone: never read tables out of it
+        return base
+    except OSError:
+        return None
+
+
+def _entry_name(key_seed: int, groups: int, group_size: str, difficulty: int,
+                density_shift: int) -> str:
+    gs = group_size.replace("-", "_")
+    return f"table-v{CACHE_FORMAT}-k{key_seed}-g{groups}-s{gs}-d{difficulty}-ds{density_shift}"
+
+
+def _meta(key_seed: int, groups: int, group_size: str, difficulty: int, density_shift: int,
+          n: int, f: int) -> dict[str, object]:
+    return {"format": CACHE_FORMAT, "key_seed": key_seed, "groups": groups,
+            "group_size": group_size, "difficulty": difficulty, "density_shift": density_shift,
+            "n": n, "f_bits": f}
+
+
+def _load(entry: Path, want: dict[str, object], sizes: list[int]) -> KeyTable | None:
+    """The cached table (memory-mapped), or None when absent or when anything about it does not
+    match what was asked for -- a cache that cannot prove itself is rebuilt, never trusted."""
+    try:
+        if json.loads((entry / "meta.json").read_text()) != want:
             return None
-        return _finish(lows, owners, difficulty, density_shift)
+        arr = {a: np.load(entry / f"{a}.npy", mmap_mode="r", allow_pickle=False) for a in _ARRAYS}
+        lows, owners = arr["lows"], arr["owners"]
+        n, d = len(lows), int(want["difficulty"])  # type: ignore[call-overload]
+        f = int(want["f_bits"])  # type: ignore[call-overload]
+        g = min(FENCE_BITS, d)
+        if (n != sum(sizes) or lows.dtype != np.uint64 or owners.dtype != np.uint32
+                or owners.shape != (n, 2) or arr["bitmap"].dtype != np.uint32
+                or arr["bitmap"].shape != (1 << max(f - 5, 0),) or arr["fence"].dtype != np.uint32
+                or arr["fence"].shape != ((1 << g) + 1,) or int(arr["fence"][-1]) != n):
+            return None
+        for s in range(0, n, CHUNK):  # sorted, and inside D bits
+            c = np.asarray(lows[s : s + CHUNK + 1])
+            if len(c) > 1 and not bool(np.all(c[:-1] <= c[1:])):
+                return None
+        if n and d < 64 and int(lows[-1]) >> d:
+            return None
+        cum = np.concatenate(([0], np.cumsum(sizes, dtype=np.int64)))
+        key_seed = int(want["key_seed"])  # type: ignore[call-overload]
+        mask = (1 << d) - 1
+        rng = np.random.default_rng(0)
+        for r in (int(x) for x in rng.integers(0, max(n, 1), size=SPOT_CHECKS)) if n else ():
+            i, j = int(owners[r, 0]), int(owners[r, 1])
+            if not (1 <= i <= len(sizes) and 1 <= j <= sizes[i - 1]):
+                return None
+            if derive.key(key_seed, i, j) & mask != int(lows[r]):
+                return None
+        return KeyTable(d, f, lows, owners, arr["bitmap"], arr["fence"], d - g)
     except Exception:
         return None
 
 
+def _reap(base: Path) -> None:
+    """Remove temp entries a killed build left behind (older than an hour)."""
+    now = time.time()
+    for p in base.glob("*.tmp"):
+        try:
+            if now - p.stat().st_mtime > TMP_MAX_AGE_S:
+                shutil.rmtree(p, ignore_errors=True) if p.is_dir() else p.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def _store(base: Path, name: str, kt: KeyTable, want: dict[str, object]) -> None:
+    final = base / name
+    tmp = base / f"{name}.{os.getpid()}.{time.time_ns()}.tmp"
+    try:
+        _reap(base)
+        tmp.mkdir()
+        for a in _ARRAYS:
+            np.save(tmp / f"{a}.npy", getattr(kt, a), allow_pickle=False)
+        (tmp / "meta.json").write_text(json.dumps(want))
+        if final.exists():
+            shutil.rmtree(final, ignore_errors=True)  # it failed verification: overwrite
+        os.rename(tmp, final)
+    except OSError:
+        pass  # an unwritable cache costs a rebuild next time, never the run
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def build_fast(prime_seed: int, key_seed: int, groups: int, group_size: str, difficulty: int,
                density_shift: int = 5) -> KeyTable:
-    """The same table as ``build(derive.run(...))`` without the dict index: one ``derive.key``
-    per key into preallocated arrays, then a stable argsort (equal lows keep (i, j) order). The
-    sorted lows/owners are cached in ``$POWCHAIN_TABLE_CACHE`` (default: the system temp dir),
-    written atomically, so a box builds a table once across its tasks. (``prime_seed`` does not
-    enter the keys, so it is not part of the cache key.)"""
-    path = _cache_path(key_seed, groups, group_size, difficulty, density_shift)
-    cached = _load(path, difficulty, density_shift)
-    if cached is not None:
-        return cached
+    """The same table as ``build(derive.run(...))`` without the dict index. One ``derive.key`` per
+    key; a stable argsort of the flat key number keeps equal lows in (i, j) order, and owners are
+    recovered from that number afterwards (no per-key owner array during the sort), so the peak at
+    2^26 keys is ~1.7 GB rather than 4.7. The table is cached in ``$POWCHAIN_TABLE_CACHE``
+    (default: a 0700 ``powchain-<uid>`` dir under the system temp dir) as .npy files, written
+    to a temp dir then renamed, loaded memory-mapped and verified against its parameters.
+    (``prime_seed`` does not enter the keys, so it is not part of the cache key.)"""
     sizes = derive.group_sizes(key_seed, groups, group_size)
     n = sum(sizes)
+    f = choose_f(n, difficulty, density_shift)
+    want = _meta(key_seed, groups, group_size, difficulty, density_shift, n, f)
+    base = _cache_base()
+    name = _entry_name(key_seed, groups, group_size, difficulty, density_shift)
+    if base is not None:
+        cached = _load(base / name, want, sizes)
+        if cached is not None:
+            return cached
     lows = np.empty(n, dtype=np.uint64)
-    owners = np.empty((n, 2), dtype=np.uint32)
     mask = (1 << difficulty) - 1
     r = 0
     for i, m in enumerate(sizes, 1):
         for j in range(1, m + 1):
             lows[r] = derive.key(key_seed, i, j) & mask
-            owners[r, 0] = i
-            owners[r, 1] = j
             r += 1
     order = np.argsort(lows, kind="stable")
-    lows, owners = lows[order], owners[order]
+    lows = lows[order]
+    flat = order.astype(np.uint32)
     del order
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".", suffix=".tmp")
-        try:
-            with os.fdopen(fd, "wb") as fh:
-                np.savez(fh, lows=lows, owners=owners)
-            os.replace(tmp, path)
-        except BaseException:
-            Path(tmp).unlink(missing_ok=True)
-            raise
-    except OSError:
-        pass  # an unwritable cache dir costs a rebuild next time, never the run
-    return _finish(lows, owners, difficulty, density_shift)
+    cum = np.concatenate(([0], np.cumsum(sizes, dtype=np.int64)))
+    owners = np.empty((n, 2), dtype=np.uint32)
+    for s in range(0, n, CHUNK):
+        fl = flat[s : s + CHUNK].astype(np.int64)
+        i0 = np.searchsorted(cum, fl, side="right") - 1
+        owners[s : s + CHUNK, 0] = i0 + 1
+        owners[s : s + CHUNK, 1] = fl - cum[i0] + 1
+    del flat
+    kt = _finish(lows, owners, difficulty, density_shift)
+    if base is not None:
+        _store(base, name, kt, want)
+    return kt

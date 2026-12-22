@@ -1,4 +1,5 @@
-"""Build seconds and peak RSS of ``keytable.build_fast`` per K = 2^k keys (cold cache).
+"""Build seconds and peak RSS of ``keytable.build_fast`` per K = 2^k keys: a cold build, then a
+cache hit (each in its own process).
 
     uv run python scripts/powchain_keytable_bench.py --k 18,20,22,24,26
 
@@ -10,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import resource
 import shutil
 import subprocess
@@ -31,7 +33,7 @@ def child(k: int) -> None:
     kt = keytable.build_fast(0, 0, (1 << k) // GROUP_SIZE, str(GROUP_SIZE), DIFFICULTY)
     secs = time.perf_counter() - t0
     rss_mb = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024  # Linux: KiB
-    print(json.dumps({"k": k, "keys": len(kt.lows), "build_s": round(secs, 1),
+    print(json.dumps({"k": k, "keys": len(kt.lows), "build_s": round(secs, 2),
                       "peak_rss_mb": round(rss_mb)}))
 
 
@@ -43,15 +45,19 @@ def main() -> None:
     if a.child is not None:
         child(a.child)
         return
-    print("| K | build s | peak RSS MB |\n|---|---|---|")
+    print("| K | cold build s | cold peak RSS MB | hit s | hit peak RSS MB |\n|---|---|---|---|---|")
     for k in (int(x) for x in a.k.split(",")):
         cache = tempfile.mkdtemp(prefix="powchain-bench-")
+        env = {**os.environ, "POWCHAIN_TABLE_CACHE": cache}
         try:
-            out = subprocess.run(
-                [sys.executable, __file__, "--child", str(k)], capture_output=True, text=True,
-                check=True, env={**__import__("os").environ, "POWCHAIN_TABLE_CACHE": cache})
-            r = json.loads(out.stdout.strip().splitlines()[-1])
-            print(f"| 2^{k} | {r['build_s']} | {r['peak_rss_mb']} |", flush=True)
+            res = []
+            for _ in ("cold", "hit"):
+                out = subprocess.run([sys.executable, __file__, "--child", str(k)],
+                                     capture_output=True, text=True, check=True, env=env)
+                res.append(json.loads(out.stdout.strip().splitlines()[-1]))
+            c, h = res
+            print(f"| 2^{k} | {c['build_s']} | {c['peak_rss_mb']} | {h['build_s']} | "
+                  f"{h['peak_rss_mb']} |", flush=True)
         finally:
             shutil.rmtree(cache, ignore_errors=True)
 

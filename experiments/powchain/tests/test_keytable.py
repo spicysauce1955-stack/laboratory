@@ -113,21 +113,93 @@ def test_run_index_is_lazy(monkeypatch):
     assert len(calls) == n  # cached
 
 
-def test_cache_hit_miss_and_corrupt(tmp_path, monkeypatch):
+def _entries(root):
+    return sorted(p for p in root.iterdir() if p.is_dir())
+
+
+def test_cache_hit_miss(tmp_path, monkeypatch):
     monkeypatch.setenv("POWCHAIN_TABLE_CACHE", str(tmp_path))
-    a = keytable.build_fast(0, 3, 4, "8", 20)
-    files = sorted(tmp_path.iterdir())
-    assert len(files) == 1 and not any(".tmp" in f.name for f in files)
+    a = keytable.build_fast(0, 3, 8, "64", 20)
+    assert len(_entries(tmp_path)) == 1 and not list(tmp_path.glob("*.tmp"))
     calls = []
     real = derive.key
     monkeypatch.setattr(derive, "key", lambda *x: calls.append(x) or real(*x))
-    _same(keytable.build_fast(0, 3, 4, "8", 20), a)
-    assert calls == []  # served from the cache
-    keytable.build_fast(0, 3, 4, "8", 21)  # changed parameter misses
-    keytable.build_fast(0, 3, 4, "8", 20, density_shift=4)
-    assert len(list(tmp_path.iterdir())) == 3 and calls
-    files[0].write_bytes(b"not an npz")
+    b = keytable.build_fast(0, 3, 8, "64", 20)
+    _same(a, b)
+    assert isinstance(b.lows, np.memmap)  # loaded, not rebuilt
+    assert len(calls) <= keytable.SPOT_CHECKS
     calls.clear()
-    _same(keytable.build_fast(0, 3, 4, "8", 20), a)
-    assert calls  # rebuilt, not trusted
-    _same(keytable.build_fast(0, 3, 4, "8", 20), a)
+    keytable.build_fast(0, 3, 8, "64", 21)  # changed parameter misses
+    keytable.build_fast(0, 3, 8, "64", 20, density_shift=4)
+    assert len(_entries(tmp_path)) == 3 and len(calls) >= 1024
+
+
+def _corrupt_then_rebuilt(tmp_path, monkeypatch, damage):
+    monkeypatch.setenv("POWCHAIN_TABLE_CACHE", str(tmp_path))
+    a = keytable.build_fast(0, 3, 8, "64", 20)
+    (entry,) = _entries(tmp_path)
+    damage(entry)
+    calls = []
+    real = derive.key
+    monkeypatch.setattr(derive, "key", lambda *x: calls.append(x) or real(*x))
+    _same(keytable.build_fast(0, 3, 8, "64", 20), a)
+    assert len(calls) >= 512  # rebuilt, not trusted
+    calls.clear()
+    _same(keytable.build_fast(0, 3, 8, "64", 20), a)
+    assert len(calls) <= keytable.SPOT_CHECKS  # and overwritten with a good one
+
+
+def test_cache_garbage_file_is_rebuilt(tmp_path, monkeypatch):
+    _corrupt_then_rebuilt(tmp_path, monkeypatch, lambda e: (e / "lows.npy").write_bytes(b"junk"))
+
+
+def test_cache_wrong_content_is_rebuilt(tmp_path, monkeypatch):
+    def damage(e):  # same shape and dtype, but not this table's rows
+        lows = np.load(e / "lows.npy")
+        np.save(e / "lows.npy", np.sort(lows[::-1] ^ np.uint64(0xABCDE)) & np.uint64((1 << 20) - 1))
+
+    _corrupt_then_rebuilt(tmp_path, monkeypatch, damage)
+
+
+def test_cache_unsorted_and_wrong_owner_rebuilt(tmp_path, monkeypatch):
+    def damage(e):
+        o = np.load(e / "owners.npy")
+        o[:] = o[::-1].copy()
+        np.save(e / "owners.npy", o)
+
+    _corrupt_then_rebuilt(tmp_path, monkeypatch, damage)
+
+
+def test_cache_renamed_to_other_params_is_rebuilt(tmp_path, monkeypatch):
+    monkeypatch.setenv("POWCHAIN_TABLE_CACHE", str(tmp_path))
+    keytable.build_fast(0, 3, 8, "64", 20)
+    (entry,) = _entries(tmp_path)
+    other = keytable._entry_name(3, 8, "64", 21, 5)
+    entry.rename(tmp_path / other)  # right files, wrong parameters
+    _same(keytable.build_fast(0, 3, 8, "64", 21), keytable.build(derive.run(0, 3, 8, "64", 21)))
+
+
+def test_stale_tmp_is_reaped(tmp_path, monkeypatch):
+    import os
+    import time
+
+    monkeypatch.setenv("POWCHAIN_TABLE_CACHE", str(tmp_path))
+    old, fresh = tmp_path / "x.1.tmp", tmp_path / "y.2.tmp"
+    for p in (old, fresh):
+        p.mkdir()
+    t = time.time() - 7200
+    os.utime(old, (t, t))
+    keytable.build_fast(0, 3, 8, "64", 20)
+    assert not old.exists() and fresh.exists()
+
+
+def test_default_cache_dir_is_private(tmp_path, monkeypatch):
+    import os
+    import stat
+
+    monkeypatch.delenv("POWCHAIN_TABLE_CACHE", raising=False)
+    monkeypatch.setattr(keytable.tempfile, "gettempdir", lambda: str(tmp_path))
+    keytable.build_fast(0, 3, 8, "64", 20)
+    (d,) = [p for p in tmp_path.iterdir()]
+    assert d.name == f"powchain-{os.getuid()}" and stat.S_IMODE(d.stat().st_mode) == 0o700
+    assert len(_entries(d)) == 1
