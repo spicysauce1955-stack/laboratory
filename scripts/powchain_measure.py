@@ -42,7 +42,7 @@ Definitions:
 * **Sustained tries/s** of a machine: the median, over its stat lines after the first two of
   each attempt (table build and warm-up), of ``tries / dt``, dt the gap to the attempt's
   previous stat line, counted or not, on the worker's own clock (``t``; lines put back in the
-  worker's order). A gap over epochs x rotate_s + 5 s (a line missing) gives no rate.
+  worker's order). A gap over epochs x rotate_s + max(10 s, 2 x launch_s) (a line missing) gives no rate.
 * **Expected matches** = tries x K / 2^D, K = N x M the run's key count (group sizes drawn as
   experiments/powchain/derive.py draws them). The observed/expected ratio's interval is the exact
   (Garwood) Poisson 95% interval of the observed count over the expected one.
@@ -106,7 +106,7 @@ TAIL_NOTE = {
 UNSEEN_DPH_FACTOR = 1.10  # R39: an offer's price x 1.10 until a listing shows the billed one
 WARMUP_LINES = 2
 BOOT_B = 4000
-GAP_SLACK_S = 5.0
+GAP_SLACK_S = 10.0
 #: R-M3: the loop's one line per tick in fleet_loop.log
 TICK_RE = re.compile(r"\[tick\] n=(\d+) kind=(scheduled|handoff) s=([0-9]+(?:\.[0-9]*)?"
                      r"(?:[eE][-+]?[0-9]+)?) machines=(\d+)\b")
@@ -356,6 +356,7 @@ class Run:
         self.N = self._int("groups")
         self.M = self.params.get("group_size")
         self.rotate_s = float(self.params.get("rotate_s") or 30)
+        self.launch_s = float(self.params.get("launch_s") or 2)
         self.K: int | None = None
         if self.N is not None and self.M is not None:
             try:
@@ -651,16 +652,18 @@ def stat_lines(run: Run, minfo: dict[str, dict[str, Any]]) -> list[dict[str, Any
     if unknown:
         run.problems.append(f"{run.id}: stat lines from machine(s) not in fleet_state.json "
                             f"({', '.join(sorted(unknown))}): in the run's totals, in no setup")
-    _rates(out, run.rotate_s)
+    _rates(out, run.rotate_s, run.launch_s)
     return out
 
 
-def _rates(lines: list[dict[str, Any]], rotate_s: float) -> None:
+def _rates(lines: list[dict[str, Any]], rotate_s: float, launch_s: float = 2.0) -> None:
     """Each counted line's rate from the gap to the attempt's previous stat line, counted or
     not, on the worker's clock (``t``). The attempt's lines are put in the worker's order (by
     ``t``, whatever order they reached the loop in); a re-run of the attempt (its seq going
-    back) starts a new chain. A gap longer than the line's epochs x rotate_s + 5 s means a
-    line is missing between the two: no rate. The first two lines of each chain are warm-up."""
+    back) starts a new chain. A gap longer than the line's epochs x rotate_s + max(10 s,
+    2 x launch_s) means a line is missing between the two: no rate. A line with no ``t`` is
+    left out of the chain (no rate of its own, the chain goes on past it). The first two lines of each chain are warm-up."""
+    slack = max(GAP_SLACK_S, 2 * launch_s)
     by_attempt: dict[tuple[str, int], list[tuple[int, dict[str, Any]]]] = defaultdict(list)
     for i, r in enumerate(lines):
         if r["t"] is not None:
@@ -674,7 +677,7 @@ def _rates(lines: list[dict[str, Any]], rotate_s: float) -> None:
             if prev is not None and r["counted"]:
                 dt = r["t"] - prev["t"]
                 epochs = r["epochs"] if isinstance(r["epochs"], int) and r["epochs"] > 0 else 1
-                if 0 < dt <= epochs * rotate_s + GAP_SLACK_S:
+                if 0 < dt <= epochs * rotate_s + slack:
                     r["dt_s"] = dt
                     r["rate"] = r["tries"] / dt
                     r["log2_tries_per_s"] = log2(r["rate"])

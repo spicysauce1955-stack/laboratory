@@ -720,3 +720,28 @@ def test_tick_lines_from_fleet_loop_log(tmp_path: Path) -> None:
     assert float(by["tick_s_p50_handoff"]["value"]) == pytest.approx(1.5)
     assert float(by["tick_s_p95_handoff"]["value"]) == pytest.approx(1.95)
     assert int(by["tick_s_p50_handoff"]["n"]) == 2
+
+
+def _rate_line(seq: int, t: float | None, tries: int = 1000) -> dict[str, Any]:
+    return {"task": "t", "attempt": 1, "seq": seq, "t": t, "epochs": 1, "counted": True,
+            "tries": tries, "dt_s": None, "log2_tries_per_s": None, "rate": None,
+            "sustained": False}
+
+
+def test_rate_gap_limit_is_rotate_plus_max_10_or_two_launches() -> None:
+    """epochs x rotate_s + max(10 s, 2 x launch_s): 38 s passes at the default (30 + 10) and
+    fails with a 2 s launch only when over 40; a 10 s launch widens the limit to 50 s."""
+    for launch_s, gap, rated in ((2.0, 39.0, True), (2.0, 41.0, False),
+                                 (10.0, 49.0, True), (10.0, 51.0, False)):
+        lines = [_rate_line(1, 0.0), _rate_line(2, gap)]
+        pm._rates(lines, 30.0, launch_s)
+        assert (lines[1]["rate"] is not None) is rated, (launch_s, gap)
+
+
+def test_rate_chain_survives_a_line_without_t() -> None:
+    """A stat line without ``t`` gets no rate and leaves the chain intact: the next line's
+    rate is measured from the last line that has a ``t``."""
+    lines = [_rate_line(1, 0.0), _rate_line(2, None), _rate_line(3, 30.0)]
+    pm._rates(lines, 30.0, 2.0)
+    assert lines[1]["rate"] is None
+    assert lines[2]["rate"] == pytest.approx(1000 / 30.0)
