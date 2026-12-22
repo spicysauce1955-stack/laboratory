@@ -3,12 +3,19 @@ cloud, no spending."""
 
 from __future__ import annotations
 
+import fcntl
 import importlib.util
 import io
 import json
 import sys
+import time
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+
+import pytest
+
+from lab.cli import _dumps
 
 REPO = Path(__file__).resolve().parents[1]
 _spec = importlib.util.spec_from_file_location("powchain_programme",
@@ -20,6 +27,21 @@ _spec.loader.exec_module(pp)
 
 PLAN_FILE = REPO / "scripts/powchain_programme_d64.json"
 T0 = 1_800_000_000.0
+
+
+def cli_out(obj: Any) -> str:
+    """Exactly what the real CLI prints for a result (``lab.cli._emit``: ``_dumps``, i.e.
+    indented multi-line JSON, then a newline)."""
+    return _dumps(obj) + "\n"
+
+
+def iso(t: float) -> str:
+    return datetime.fromtimestamp(t, UTC).isoformat()
+
+
+def run_id_at(t: float, n: int) -> str:
+    """A real-shaped id (``YYYYMMDD-HHMMSS-xxxxxx``, UTC) created at ``t``."""
+    return time.strftime("%Y%m%d-%H%M%S", time.gmtime(t)) + f"-{n:06x}"
 
 
 class FakeClock:
@@ -42,8 +64,11 @@ class FakeHandle:
 
 
 class FakeWorld:
-    """Records every call. A run ends ``duration`` s after its launch (never, if None) with
-    ``spent`` in its manifest; a cancel ends it at once. ``rents`` False = it never rents."""
+    """Records every call and answers as the real CLI does (multi-line indented JSON). A run's
+    manifest (with its grid's key_seed) is on disk once its ``lab sweep`` returns. A run ends
+    ``duration`` s after its launch (never, if None) with ``spent`` and ``lines`` counted lines
+    in its manifest; a cancel ends it at once. ``rents`` False = it never rents. ``watcher`` is
+    the fleet_watcher check ``lab doctor`` reports (None: the doctor call fails)."""
 
     def __init__(self, run_dir: Path, clock: FakeClock) -> None:
         self.run_dir, self.clock = run_dir, clock
@@ -51,12 +76,15 @@ class FakeWorld:
         self.runs: dict[str, dict[str, Any]] = {}
         self.duration: float | None = 100.0
         self.spent = 1.0
+        self.lines = 5
         self.rents = True
         self.wait_exit = 0
         self.n = 0
         self.sweep_mode = "ok"  # ok | none (fails, no run) | created (fails, run exists)
         self.list_ok = True
+        self.watcher: str | None = "ok"
         self.timeouts: list[float | None] = []
+        self.on_sweep: Any = None  # called with the argv before a sweep answers
 
     # runner protocol
     def run(self, argv: list[str], env: dict[str, str], cwd: str,
@@ -65,35 +93,46 @@ class FakeWorld:
         self.calls.append((verb, argv, env))
         assert cwd == str(self.run_dir)
         if verb == "sweep":
+            if self.on_sweep is not None:
+                self.on_sweep(argv)
             self.timeouts.append(timeout)
             if self.sweep_mode == "none":
                 return pp.Result(124, "", "timed out")
             self.n += 1
-            rid = f"20261222-1200{self.n:02d}-aaaa{self.n:02d}"
-            self.runs[rid] = {"at": self.clock.now(), "cancelled": False, "argv": argv}
+            rid = run_id_at(self.clock.now(), self.n)
+            seed = next(a.split("=")[1] for a in argv if a.startswith("key_seed="))
+            self.runs[rid] = {"at": self.clock.now(), "cancelled": False, "argv": argv,
+                              "seed": seed}
+            self.write_manifest(rid)  # the lab creates the manifest before it prints the id
             if self.sweep_mode == "created":
-                seed = next(a.split("=")[1] for a in argv if a.startswith("key_seed="))
-                d = self.run_dir / "runs" / rid
-                d.mkdir(parents=True)
-                (d / "manifest.json").write_text(json.dumps(
-                    {"run": {"resolved_config": {"grid": {"key_seed": [seed]}}}}))
                 return pp.Result(124, "", "timed out")
-            return pp.Result(0, json.dumps({"sweep_id": rid, "count": 1, "job_ids": [rid]}))
+            return pp.Result(0, cli_out({"sweep_id": rid, "count": 1, "job_ids": [rid]}))
         if verb == "list":
             if not self.list_ok:
                 return pp.Result(1, "boom")
-            return pp.Result(0, json.dumps({"jobs": [{"job_id": r} for r in self.runs]}))
+            return pp.Result(0, cli_out({"jobs": [{"job_id": r} for r in self.runs]}))
+        if verb == "doctor":
+            if self.watcher is None:
+                return pp.Result(1, "", "doctor crashed")
+            chk = {"name": "fleet_watcher", "status": self.watcher,
+                   "detail": "the fleet watcher's heartbeat is 912 s old", "fix": None}
+            return pp.Result(1 if self.watcher == "fail" else 0, cli_out(
+                {"cloud": "fleet", "ok": self.watcher != "fail", "checks": [chk],
+                 "blocking": [chk] if self.watcher == "fail" else []}))
         rid = argv[argv.index(verb) + 1]
         if verb == "cancel":
             self.runs[rid]["cancelled"] = True
             self.finish(rid)
-            return pp.Result(0, "{}")
+            return pp.Result(0, cli_out({"job_id": rid, "status": "cancelled"}))
         if verb == "status":
             done = self.is_done(rid)
-            return pp.Result(0, json.dumps({
+            return pp.Result(0, cli_out({
+                "job_id": rid,
                 "status": "cancelled" if self.runs[rid]["cancelled"] else (
                     "succeeded" if done else "running"),
-                "fleet": {"machines_total": 3 if self.rents else 0}}))
+                "fleet": {"machines_total": 3 if self.rents else 0,
+                          "live": {"summary": {"mode": "measure",
+                                               "lines": self.lines if self.rents else 0}}}}))
         raise AssertionError(argv)
 
     def spawn(self, argv: list[str], env: dict[str, str], cwd: str) -> FakeHandle:
@@ -111,10 +150,18 @@ class FakeWorld:
         self.finish(rid)
         return self.wait_exit
 
-    def finish(self, rid: str) -> None:
+    def write_manifest(self, rid: str, **fleet: Any) -> None:
         d = self.run_dir / "runs" / rid
         d.mkdir(parents=True, exist_ok=True)
-        (d / "manifest.json").write_text(json.dumps({"fleet": {"spent_usd": self.spent}}))
+        m: dict[str, Any] = {"run": {"resolved_config": {"grid": {
+            "key_seed": [self.runs[rid]["seed"]]}}}}
+        if fleet:
+            m["fleet"] = fleet
+        (d / "manifest.json").write_text(json.dumps(m))
+
+    def finish(self, rid: str) -> None:
+        self.write_manifest(rid, spent_usd=self.spent, live={"summary": {
+            "lines": self.lines if self.rents else 0}})
 
     def verbs(self, verb: str) -> list[list[str]]:
         return [a for v, a, _ in self.calls if v == verb]
@@ -167,7 +214,7 @@ def test_command_matches_template_and_measure_keys(tmp_path: Path) -> None:
     assert argv[argv.index("--image") + 1] == "nvidia/cuda:12.8.1-base-ubuntu24.04"
     for flag, val in (("--uv-project", "experiments/powchain"), ("--work-key", "work"),
                       ("--cycles-metric", "tries"), ("--providers", "salad"),
-                      ("--salad-priority", "batch"), ("--budget", "2.5"), ("--timeout", "40m"),
+                      ("--salad-priority", "batch"), ("--budget", "2.5"), ("--timeout", "80m"),
                       ("--verifier", "experiments/powchain/verify.py:check"),
                       ("--referee", "experiments/powchain/referee.py:referee")):
         assert argv[argv.index(flag) + 1] == val
@@ -235,7 +282,7 @@ def test_unreadable_manifest_counts_at_budget(tmp_path: Path) -> None:
     prog, world = make(tmp_path, [entry("a", budget=2.5)])
     prog.launch(prog.entries[0])
     rid = next(iter(prog.active))
-    prog.finish(prog.active[rid], "terminal")  # no manifest was ever written
+    prog.finish(prog.active[rid], "terminal")  # its manifest never got a spend
     assert prog.ledger()["spent"] == 2.5
 
 
@@ -303,7 +350,7 @@ def test_vast_launches_are_60s_apart(tmp_path: Path) -> None:
 def test_cancels_a_run_that_rented_nothing_after_10_min(tmp_path: Path) -> None:
     prog, world = make(tmp_path, [entry("ghost")])
     world.rents, world.duration = False, None
-    assert prog.run() == 0
+    assert prog.run() == 5  # M9: a "rented nothing" cancel raises the exit severity
     cancel = [r for r in log_actions(tmp_path) if r["action"] == "cancel"]
     assert len(cancel) == 1 and "rented nothing" in cancel[0]["why"]
     run_at = world.runs[cancel[0]["run_id"]]["at"]
@@ -314,13 +361,13 @@ def test_deadline_stops_launching_and_cancels(tmp_path: Path) -> None:
     es = [entry("a"), entry("b"), entry("c")]
     prog, world = make(tmp_path, es, max_salad=3)  # one at a time
     world.duration = None
-    prog.deadline = T0 + 1000
+    prog.deadline = T0 + 4000  # a fits (clamped to 4000 - 900 - 2160 = 940 s)
     assert prog.run() == 4
     assert len(world.verbs("sweep")) == 1  # b and c never launched
     assert len(world.verbs("cancel")) == 1
     acts = [r["action"] for r in log_actions(tmp_path)]
     assert "deadline" in acts and "skipped" in acts
-    assert world.clock.now() >= T0 + 1000
+    assert world.clock.now() >= T0 + 4000
 
 
 def test_teardown_exit_halts_further_launches(tmp_path: Path) -> None:
@@ -425,8 +472,10 @@ def test_dry_run_prints_task_counts_and_fails_on_a_short_pin(tmp_path: Path) -> 
                    out=out) == 5
     assert "TASKS SHORT: pins 5 tasks, needs 12" in out.getvalue()
     # a real run refuses it up front
-    assert pp.main([str(p), "--block", "2", "--run-dir", str(tmp_path)],
-                   runner=FakeWorld(tmp_path, FakeClock())) == 2
+    world = FakeWorld(tmp_path, FakeClock())
+    assert pp.main([str(p), "--block", "2", "--run-dir", str(tmp_path), "--deadline",
+                    iso(T0 + 16 * 3600)], runner=world, clock=world.clock) == 2
+    assert world.calls == []
 
 
 def test_default_vast_ceiling_admits_120_machines() -> None:
@@ -488,3 +537,430 @@ def test_short_env_values_are_scrubbed_from_the_log(tmp_path: Path) -> None:
     pp.main([str(PLAN_FILE), "--block", "2", "--run-dir", str(tmp_path), "--dry-run",
              "--env-file", str(envf)], out=out)
     assert "ab12" not in out.getvalue()
+
+
+# ---- final-review fix wave ---------------------------------------------------------------
+
+DEADLINE_16H = ["--deadline", iso(T0 + 16 * 3600)]
+
+
+def grid_of(argv: list[str]) -> dict[str, str]:
+    return {a.split("=")[0]: a.split("=")[1] for a in
+            (argv[i + 1] for i, x in enumerate(argv) if x == "--grid")}
+
+
+# I3: the launch reads the whole (pretty-printed) stdout
+
+
+def test_sweep_output_is_parsed_whole_not_by_its_last_line(tmp_path: Path) -> None:
+    prog, world = make(tmp_path, [entry("a")])
+    assert prog.run() == 0
+    (rid,) = world.runs
+    acts = log_actions(tmp_path)
+    assert "launch_unknown" not in [r["action"] for r in acts]
+    launch = next(r for r in acts if r["action"] == "launch")
+    assert launch["run_id"] == rid and "adopted" not in launch
+    out = cli_out({"sweep_id": rid, "count": 1, "job_ids": [rid]})
+    assert out.count("\n") > 3 and out.splitlines()[-1] == "}"  # what the old parse read
+
+
+def test_parse_json_out_falls_back_to_the_last_object() -> None:
+    doc = cli_out({"sweep_id": "x", "job_ids": ["y"]})
+    assert pp.parse_json_out(doc) == {"sweep_id": "x", "job_ids": ["y"]}
+    noisy = "warning: something {not json\n" + cli_out({"a": 1}) + cli_out({"b": {"c": 2}})
+    assert pp.parse_json_out(noisy) == {"b": {"c": 2}}
+    assert pp.parse_json_out("") is None and pp.parse_json_out("no json here") is None
+    assert pp.parse_json_out("[1, 2]") is None
+
+
+# I1: the deadline is held lab-side; --timeout is per task
+
+
+def test_launch_clamps_measure_max_s_to_end_before_the_deadline(tmp_path: Path) -> None:
+    prog, world = make(tmp_path, [entry("a", measure_max_s=1200)])
+    room = 600 + 300  # measure seconds the deadline leaves
+    prog.deadline = T0 + pp.BOOT_ALLOWANCE_S + pp.END_MARGIN_S + room
+    assert pp.END_MARGIN_S == pp.TEARDOWN_CONFIRM_S + pp.BILLING_TAIL_S
+    assert prog.run() == 0
+    (argv,) = world.verbs("sweep")
+    assert grid_of(argv)["measure_max_s"] == str(room)
+    launch = next(r for r in log_actions(tmp_path) if r["action"] == "launch")
+    assert launch["measure_max_s"] == room and launch["clamped_from"] == 1200
+    # lab wait is sized from the clamped measure_max_s, not the per-task timeout
+    w = world.verbs("wait")[0]
+    assert w[w.index("--timeout") + 1] == f"{int(room + pp.BOOT_ALLOWANCE_S + pp.WAIT_SLACK_S)}s"
+
+
+def test_an_entry_the_deadline_leaves_under_its_floor_is_skipped(tmp_path: Path) -> None:
+    es = [entry("long", measure_max_s=7200, measure_min_s=3600), entry("short")]
+    prog, world = make(tmp_path, es)
+    prog.deadline = T0 + pp.BOOT_ALLOWANCE_S + pp.END_MARGIN_S + 1000
+    assert prog.run() == 4
+    (argv,) = world.verbs("sweep")  # "long" (floor 3600 s) skipped; "short" fits 1000 s
+    assert grid_of(argv)["key_seed"] == str(prog.entries[1].raw["key_seed"])
+    skipped = [r for r in log_actions(tmp_path) if r["action"] == "skipped"]
+    assert skipped[0]["names"] == ["long"] and "3600 s" in skipped[0]["why"]
+
+
+def test_a_run_adopted_after_the_deadline_is_cancelled(tmp_path: Path) -> None:
+    prog, world = make(tmp_path, [entry("a")])
+    world.duration = None
+    prog.deadline = T0 + 3600
+    world.sweep_mode = "none"
+    prog.replay()
+    prog.launch(prog.entries[0])  # outcome unreadable: booked as unknown
+    world.clock.t = T0 + 3700  # the deadline passes before the run turns up
+    prog.deadline_pass()
+    assert prog.deadline_hit and not prog.active
+    world.sweep_mode = "created"  # the detached launch did create it after all
+    world.run(pp.build_command(prog.plan, prog.entries[0]), prog.env, str(tmp_path))
+    prog.reconcile_unknowns()
+    (rid,) = prog.active
+    assert prog.active[rid].cancelled_at is not None
+    assert [r["why"] for r in log_actions(tmp_path) if r["action"] == "cancel"] == ["deadline"]
+
+
+def test_grace_counts_only_cancelled_runs(tmp_path: Path) -> None:
+    prog, world = make(tmp_path, [entry("a")])
+    world.duration = None
+    prog.deadline = T0 + 3700
+    prog.replay()
+    prog.launch(prog.entries[0])
+    world.clock.t = T0 + 3700
+    real_cancel = world.run
+
+    def no_cancel(argv: list[str], env: dict[str, str], cwd: str,
+                  timeout: float | None = None) -> pp.Result:
+        if "cancel" in argv:  # the cancel is sent but the run never ends
+            world.calls.append(("cancel", argv, env))
+            return pp.Result(0, cli_out({}))
+        return real_cancel(argv, env, cwd, timeout)
+    world.run = no_cancel  # type: ignore[method-assign]
+    assert prog.run() == 3  # it waits the grace out, then flags the unconfirmed run
+    assert world.clock.now() - (T0 + 3700) >= pp.CANCEL_GRACE_S
+
+
+def test_plan_task_timeouts_are_about_twice_a_task() -> None:
+    plan, es = pp.load_plan(PLAN_FILE, "all")
+    for e in es:
+        assert pp.timeout_issue(plan, e) is None, e.name
+        assert pp.seconds_of(e.raw["timeout"]) >= 2 * pp.task_seconds(plan, e)
+    by = {e.name: e for e in es}
+    assert by["b5-rtx5080-d64-full"].raw["timeout"] == "60m"
+    assert by["b5-rtx5080-d64-full"].raw["measure_min_s"] == 3600
+    assert by["b4-rtx5080-mmax"].raw["timeout"] == "110m"
+    e5 = pp.Entry("5", {**by["b5-rtx5080-d64-full"].raw, "timeout": "11h30m"})
+    assert "a hung task bills" in (pp.timeout_issue(plan, e5) or "")
+    e4 = pp.Entry("4", {**by["b4-rtx5080-mmax"].raw, "timeout": "45m"})
+    assert "under 2x" in (pp.timeout_issue(plan, e4) or "")
+
+
+def test_a_bad_timeout_is_flagged_in_a_dry_run_and_refused_for_real(tmp_path: Path) -> None:
+    plan = json.loads(PLAN_FILE.read_text())
+    plan["blocks"] = {"4": plan["blocks"]["4"][:1]}
+    plan["blocks"]["4"][0]["timeout"] = "45m"
+    p = tmp_path / "p.json"
+    p.write_text(json.dumps(plan))
+    out = io.StringIO()
+    assert pp.main([str(p), "--block", "4", "--run-dir", str(tmp_path), "--dry-run"],
+                   out=out) == 5
+    assert "TIMEOUT: per-task timeout 45m is under 2x" in out.getvalue()
+    world = FakeWorld(tmp_path, FakeClock())
+    assert pp.main([str(p), "--block", "4", "--run-dir", str(tmp_path), *DEADLINE_16H],
+                   runner=world, clock=world.clock) == 2 and world.calls == []
+
+
+# I2: block 3 stops on time; matches per task stay under the limit
+
+
+def test_block3_stops_on_time_and_every_entry_fits_the_match_limit() -> None:
+    _, es = pp.load_plan(PLAN_FILE, "all")
+    b3 = [e for e in es if e.block == "3"]
+    assert {e.raw["measure_target_matches"] for e in b3} == {1_000_000_000}
+    assert {e.raw["measure_max_s"] for e in b3} == {1200}
+    for e in es:
+        assert pp.matches_issue(e) is None, e.name
+    assert max(pp.matches_per_task(e) for e in b3) == 4096  # K = 2^26 at 2^38 tries, D=52
+    b2 = next(e for e in es if e.raw["group_size"] == "3072-5120" and e.raw["difficulty"] == 52)
+    assert pp.k_max(b2) == 1024 * 5120  # a range is judged at its top
+
+
+def test_an_entry_at_6000_matches_per_task_is_refused(tmp_path: Path) -> None:
+    plan = json.loads(PLAN_FILE.read_text())
+    e = dict(plan["blocks"]["3"][4])  # K = 2^26, 2^38 tries at D=52: 4,096 per task
+    e["difficulty"] = 51  # 8,192 per task
+    plan["blocks"] = {"3": [e]}
+    p = tmp_path / "p.json"
+    p.write_text(json.dumps(plan))
+    out = io.StringIO()
+    assert pp.main([str(p), "--block", "3", "--run-dir", str(tmp_path), "--dry-run"],
+                   out=out) == 5
+    assert "MATCHES/TASK: expects 8,192 matches per task" in out.getvalue()
+    world = FakeWorld(tmp_path, FakeClock())
+    assert pp.main([str(p), "--block", "3", "--run-dir", str(tmp_path), *DEADLINE_16H],
+                   runner=world, clock=world.clock) == 2 and world.calls == []
+
+
+# I4: an entry is launched at most once
+
+
+def test_an_intent_record_precedes_the_launch_call(tmp_path: Path) -> None:
+    prog, world = make(tmp_path, [entry("a")])
+    seen: list[dict[str, Any]] = []
+    world.on_sweep = lambda argv: seen.append(log_actions(tmp_path)[-1])
+    assert prog.run() == 0
+    assert seen[0]["action"] == "launch_intent" and seen[0]["name"] == "a"
+    assert seen[0]["key_seed"] == prog.entries[0].raw["key_seed"]
+
+
+def test_a_launch_killed_mid_call_is_found_not_relaunched(tmp_path: Path) -> None:
+    prog, world = make(tmp_path, [entry("a")])
+    prog.log("start")
+
+    def killed(argv: list[str]) -> None:  # the orchestrator dies inside `lab sweep` ...
+        raise KeyboardInterrupt
+    world.on_sweep = killed
+    with pytest.raises(KeyboardInterrupt):
+        prog.run()
+    world.on_sweep = None
+    world.runs.clear()
+    # ... while the detached sweep goes on and creates the run
+    world.clock.t += 5
+    world.run(pp.build_command(prog.plan, prog.entries[0]), prog.env, str(tmp_path))
+    prog2 = pp.Programme(prog.plan, prog.entries, tmp_path, world, world.clock, prog.env)
+    prog2.replay()
+    assert "a" in prog2.unknown and prog2.ledger()["committed"] == 2.5
+    assert prog2.run() == 0
+    assert len(world.verbs("sweep")) == 2  # the killed call and the detached one: no third
+    launches = [r for r in log_actions(tmp_path) if r["action"] == "launch"]
+    assert [r["adopted"] for r in launches] == ["found on disk"]
+
+
+def test_a_run_already_on_disk_is_adopted_before_its_launch(tmp_path: Path) -> None:
+    prog, world = make(tmp_path, [entry("a"), entry("b")])
+    prog.log("start")
+    # a run of "b" an earlier invocation started and never recorded
+    world.clock.t += 10
+    world.run(pp.build_command(prog.plan, prog.entries[1]), prog.env, str(tmp_path))
+    world.clock.t += 10
+    assert prog.run() == 0
+    keys = [grid_of(a)["key_seed"] for a in world.verbs("sweep")]
+    assert keys == [str(prog.entries[1].raw["key_seed"]), str(prog.entries[0].raw["key_seed"])]
+    launches = {r["name"]: r for r in log_actions(tmp_path) if r["action"] == "launch"}
+    assert launches["b"]["adopted"] == "found on disk before its launch"
+    assert "adopted" not in launches["a"]
+
+
+def test_a_second_run_of_a_launched_entry_is_booked_and_cancelled(tmp_path: Path) -> None:
+    prog, world = make(tmp_path, [entry("a", budget=2.5)])
+    world.duration = 5000.0
+    prog.replay()
+    prog.launch(prog.entries[0])
+    world.clock.t += 30
+    world.run(pp.build_command(prog.plan, prog.entries[0]), prog.env, str(tmp_path))
+    prog.reconcile_unknowns()
+    assert len(prog.active) == 2 and prog.ledger()["committed"] == 5.0
+    dup = [a for a in prog.active.values() if a.cancelled_at is not None]
+    assert len(dup) == 1 and 5 in prog._severity
+
+
+def test_a_run_older_than_the_programme_is_never_adopted(tmp_path: Path) -> None:
+    prog, world = make(tmp_path, [entry("a")])
+    old = run_id_at(T0 - 86400, 99)  # same key_seed, a day before the programme
+    world.runs[old] = {"at": T0 - 86400, "cancelled": False, "argv": [],
+                       "seed": str(prog.entries[0].raw["key_seed"])}
+    world.write_manifest(old)
+    assert prog.run() == 0
+    assert len(world.verbs("sweep")) == 1 and old not in prog.budgets
+
+
+def test_m7_a_new_run_without_the_key_is_not_adopted(tmp_path: Path) -> None:
+    prog, world = make(tmp_path, [entry("a", budget=2.5)])
+    world.sweep_mode = "none"
+    prog.replay()
+    prog.launch(prog.entries[0])
+    other = run_id_at(world.clock.now(), 77)  # a hand-launched run: readable, other key
+    world.runs[other] = {"at": world.clock.now(), "cancelled": False, "argv": [], "seed": "1"}
+    world.write_manifest(other)
+    unread = tmp_path / "runs" / run_id_at(world.clock.now(), 78)
+    unread.mkdir(parents=True)  # a run whose manifest is not written yet
+    world.clock.t += 600
+    prog.reconcile_unknowns()
+    assert other not in prog.budgets and "a" in prog.unknown  # unreadable: not released yet
+    (unread / "manifest.json").write_text(json.dumps({"run": {}}))
+    prog.reconcile_unknowns()
+    assert "a" not in prog.unknown and not prog.active  # released; nothing adopted
+
+
+def test_m6_unknown_launches_count_in_flight(tmp_path: Path) -> None:
+    prog, world = make(tmp_path, [entry("a", machines=20), entry("b", machines=20)],
+                       max_salad=30)
+    world.sweep_mode = "none"
+    prog.replay()
+    prog.launch(prog.entries[0])
+    assert prog.in_flight("salad") == 20 and not prog.fits_ceilings(prog.entries[1])
+
+
+def test_a_second_orchestrator_on_the_run_dir_is_refused(tmp_path: Path) -> None:
+    with open(tmp_path / "programme.lock", "a") as held:
+        fcntl.flock(held.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        world = FakeWorld(tmp_path, FakeClock())
+        assert pp.main([str(PLAN_FILE), "--only", "b2-rtx3090-vast-d52", "--run-dir",
+                        str(tmp_path), *DEADLINE_16H], runner=world, clock=world.clock) == 2
+        assert world.calls == [] and not (tmp_path / "programme.jsonl").exists()
+    world = FakeWorld(tmp_path, FakeClock())  # released: it runs
+    assert pp.main([str(PLAN_FILE), "--only", "b2-rtx3090-vast-d52", "--run-dir",
+                    str(tmp_path), *DEADLINE_16H], runner=world, clock=world.clock) == 0
+
+
+# I5: data health
+
+
+def test_a_run_with_no_counted_lines_20_min_after_renting_is_cancelled(tmp_path: Path) -> None:
+    prog, world = make(tmp_path, [entry("sick")])
+    world.duration, world.lines = None, 0
+    assert prog.run() == 5
+    cancel = [r for r in log_actions(tmp_path) if r["action"] == "cancel"]
+    assert len(cancel) == 1 and "0 counted lines" in cancel[0]["why"]
+    rid = cancel[0]["run_id"]
+    assert world.clock.now() - world.runs[rid]["at"] >= pp.NO_RENT_S + pp.NO_LINES_S
+
+
+def test_a_run_with_counted_lines_is_left_alone(tmp_path: Path) -> None:
+    prog, world = make(tmp_path, [entry("ok")])
+    world.duration = 3 * 3600.0
+    assert prog.run() == 0
+    acts = log_actions(tmp_path)
+    assert not [r for r in acts if r["action"] == "cancel"]
+    assert [r["lines"] for r in acts if r["action"] == "health"] == [5]
+    assert len(world.verbs("status")) == 1  # one health read, then never again
+
+
+def gated_plan(tmp_path: Path) -> Path:
+    plan = json.loads(PLAN_FILE.read_text())
+    b4 = entry("b4-one", key_seed=1)
+    b5 = entry("b5-one", key_seed=2, requires_lines_from_block="4")
+    plan["blocks"] = {"4": [b4], "5": [b5]}
+    p = tmp_path / "gated.json"
+    p.write_text(json.dumps(plan))
+    return p
+
+
+def test_block5_waits_for_block4_lines_then_launches(tmp_path: Path) -> None:
+    plan, es = pp.load_plan(gated_plan(tmp_path), "all")
+    world = FakeWorld(tmp_path, FakeClock())
+    prog = pp.Programme(plan, es, tmp_path, world, world.clock, {"PATH": "/bin"})
+    assert prog.run() == 0
+    assert [grid_of(a)["key_seed"] for a in world.verbs("sweep")] == ["1", "2"]
+
+
+def test_block5_is_refused_when_block4_recorded_no_lines(tmp_path: Path) -> None:
+    plan, es = pp.load_plan(gated_plan(tmp_path), "all")
+    world = FakeWorld(tmp_path, FakeClock())
+    world.lines, world.duration = 0, 300.0  # block 4 ends before its health read: 0 lines
+    prog = pp.Programme(plan, es, tmp_path, world, world.clock, {"PATH": "/bin"})
+    assert prog.run() == 5
+    assert [grid_of(a)["key_seed"] for a in world.verbs("sweep")] == ["1"]
+    refused = [r for r in log_actions(tmp_path) if r["action"] == "refused"]
+    assert refused[0]["name"] == "b5-one" and "no counted lines" in refused[0]["why"]
+
+
+def test_block5_alone_reads_block4_lines_from_the_ledger(tmp_path: Path) -> None:
+    plan, es = pp.load_plan(gated_plan(tmp_path), "4")
+    world = FakeWorld(tmp_path, FakeClock())
+    assert pp.Programme(plan, es, tmp_path, world, world.clock, {}).run() == 0
+    plan, es5 = pp.load_plan(gated_plan(tmp_path), "5")
+    assert pp.Programme(plan, es5, tmp_path, world, world.clock, {}).run() == 0
+    assert len(world.verbs("sweep")) == 2
+
+
+def test_k_override_is_bounded_at_2_to_26(tmp_path: Path) -> None:
+    assert pp.parse_k("2^26") == 1 << 26
+    with pytest.raises(pp.PlanError):
+        pp.parse_k("2^28")
+    assert pp.main([str(PLAN_FILE), "--block", "5", "--run-dir", str(tmp_path), "--dry-run",
+                    "--k-override", "2^27"]) == 2
+
+
+# I6, M8, M9
+
+
+def test_plan_io_workers_is_64_in_every_launch(tmp_path: Path) -> None:
+    plan = json.loads(PLAN_FILE.read_text())
+    assert plan["io_workers"] == 64
+    world = FakeWorld(tmp_path, FakeClock())
+    assert pp.main([str(PLAN_FILE), "--only", "b2-rtx3090-vast-d52", "--run-dir",
+                    str(tmp_path), *DEADLINE_16H], runner=world, clock=world.clock) == 0
+    (env,) = [e for v, _, e in world.calls if v == "sweep"]
+    assert env["LAB_FLEET_IO_WORKERS"] == "64"
+
+
+def test_deadline_is_required_unless_dry_run(tmp_path: Path) -> None:
+    world = FakeWorld(tmp_path, FakeClock())
+    assert pp.main([str(PLAN_FILE), "--block", "2", "--run-dir", str(tmp_path)],
+                   runner=world, clock=world.clock) == 2
+    assert world.calls == []
+    assert pp.main([str(PLAN_FILE), "--block", "2", "--run-dir", str(tmp_path), "--dry-run"],
+                   out=io.StringIO()) == 0
+
+
+def test_a_stale_watcher_refuses_a_salad_block(tmp_path: Path) -> None:
+    prog, world = make(tmp_path, [entry("s1"), entry("v1", ["vast"]), entry("s2")])
+    world.watcher = "fail"
+    assert prog.run() == 5
+    assert world.verbs("sweep") == []
+    (doctor,) = world.verbs("doctor")
+    assert doctor[doctor.index("doctor"):] == ["doctor", "--cloud", "fleet", "--providers",
+                                               "salad", "--json", "--no-cache"]
+    refused = next(r for r in log_actions(tmp_path) if r["action"] == "refused")
+    assert refused["names"] == ["s1", "v1", "s2"] and "heartbeat" in refused["why"]
+
+
+@pytest.mark.parametrize("watcher", ["ok", "skip", None])
+def test_a_fresh_or_unreadable_watcher_lets_the_block_run(tmp_path: Path,
+                                                          watcher: str | None) -> None:
+    prog, world = make(tmp_path, [entry("s1"), entry("s2")])
+    world.watcher = watcher
+    assert prog.run() == 0
+    assert len(world.verbs("doctor")) == 1 and len(world.verbs("sweep")) == 2
+
+
+def test_a_vast_only_block_reads_no_watcher(tmp_path: Path) -> None:
+    prog, world = make(tmp_path, [entry("v1", ["vast"])])
+    assert prog.run() == 0 and world.verbs("doctor") == []
+
+
+# --only
+
+
+def test_only_runs_one_entry_and_books_it_in_the_ledger(tmp_path: Path) -> None:
+    world = FakeWorld(tmp_path, FakeClock())
+    name = "b2-rtx3090-salad-d52"
+    assert pp.main([str(PLAN_FILE), "--only", name, "--run-dir", str(tmp_path),
+                    *DEADLINE_16H], runner=world, clock=world.clock) == 0
+    (argv,) = world.verbs("sweep")
+    assert grid_of(argv)["key_seed"] == "6402"
+    assert len(world.verbs("wait")) == 1 and len(world.verbs("doctor")) == 1
+    plan, es = pp.load_plan(PLAN_FILE, "all")
+    prog = pp.Programme(plan, es, tmp_path, world, world.clock, {})
+    prog.replay()
+    assert name in prog.launched and prog.ledger()["spent"] == world.spent
+    # the full programme on the same run dir does not launch it again
+    world2 = FakeWorld(tmp_path, world.clock)
+    prog2 = pp.Programme(plan, [e for e in es if e.block == "2"][:2], tmp_path, world2,
+                         world.clock, {})
+    assert prog2.run() == 0
+    assert [grid_of(a)["key_seed"] for a in world2.verbs("sweep")] == ["6401"]
+
+
+def test_only_refuses_a_name_the_plan_does_not_have(tmp_path: Path) -> None:
+    world = FakeWorld(tmp_path, FakeClock())
+    assert pp.main([str(PLAN_FILE), "--only", "b2-no-such-run", "--run-dir", str(tmp_path),
+                    *DEADLINE_16H], runner=world, clock=world.clock) == 2
+    assert world.calls == []
+    assert pp.main([str(PLAN_FILE), "--block", "3", "--only", "b2-rtx3090-salad-d52",
+                    "--run-dir", str(tmp_path), "--dry-run"], out=io.StringIO()) == 2
+    out = io.StringIO()
+    assert pp.main([str(PLAN_FILE), "--only", "b2-rtx3090-salad-d52", "--run-dir",
+                    str(tmp_path), "--dry-run"], out=out) == 0
+    assert "[b2-rtx3090-salad-d52]" in out.getvalue() and "# block 2: 1 runs, $2.5" in out.getvalue()

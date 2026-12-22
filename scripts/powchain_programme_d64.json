@@ -1,5 +1,5 @@
 {
- "io_workers": 8,
+ "io_workers": 64,
  "headroom": 1.25,
  "rates_log2": {
   "RTX3090": 29.05,
@@ -38,7 +38,7 @@
     "measure_target_matches": 1537,
     "measure_max_s": 1200,
     "budget_usd": 2.5,
-    "timeout": "40m",
+    "timeout": "80m",
     "vast_interruptible": false
    },
    {
@@ -56,7 +56,7 @@
     "measure_target_matches": 1537,
     "measure_max_s": 1200,
     "budget_usd": 2.5,
-    "timeout": "40m",
+    "timeout": "30m",
     "vast_interruptible": false
    },
    {
@@ -74,7 +74,7 @@
     "measure_target_matches": 1537,
     "measure_max_s": 1200,
     "budget_usd": 2.5,
-    "timeout": "40m",
+    "timeout": "80m",
     "vast_interruptible": false
    },
    {
@@ -92,7 +92,7 @@
     "measure_target_matches": 1537,
     "measure_max_s": 1200,
     "budget_usd": 2.5,
-    "timeout": "40m",
+    "timeout": "30m",
     "vast_interruptible": false
    },
    {
@@ -110,7 +110,7 @@
     "measure_target_matches": 1537,
     "measure_max_s": 1200,
     "budget_usd": 2.5,
-    "timeout": "40m",
+    "timeout": "55m",
     "vast_interruptible": false
    },
    {
@@ -128,7 +128,7 @@
     "measure_target_matches": 1537,
     "measure_max_s": 1200,
     "budget_usd": 2.5,
-    "timeout": "40m",
+    "timeout": "25m",
     "vast_interruptible": false
    },
    {
@@ -146,7 +146,7 @@
     "measure_target_matches": 1537,
     "measure_max_s": 1200,
     "budget_usd": 2.5,
-    "timeout": "40m",
+    "timeout": "55m",
     "vast_interruptible": false
    },
    {
@@ -164,7 +164,7 @@
     "measure_target_matches": 1537,
     "measure_max_s": 1200,
     "budget_usd": 2.5,
-    "timeout": "40m",
+    "timeout": "25m",
     "vast_interruptible": false
    },
    {
@@ -182,7 +182,7 @@
     "measure_target_matches": 1537,
     "measure_max_s": 1200,
     "budget_usd": 2.5,
-    "timeout": "40m",
+    "timeout": "60m",
     "vast_interruptible": false
    },
    {
@@ -200,7 +200,7 @@
     "measure_target_matches": 1537,
     "measure_max_s": 1200,
     "budget_usd": 2.5,
-    "timeout": "40m",
+    "timeout": "25m",
     "vast_interruptible": false
    },
    {
@@ -218,7 +218,7 @@
     "measure_target_matches": 1537,
     "measure_max_s": 1200,
     "budget_usd": 2.5,
-    "timeout": "40m",
+    "timeout": "60m",
     "vast_interruptible": false
    },
    {
@@ -236,7 +236,7 @@
     "measure_target_matches": 1537,
     "measure_max_s": 1200,
     "budget_usd": 2.5,
-    "timeout": "40m",
+    "timeout": "25m",
     "vast_interruptible": false
    },
    {
@@ -272,7 +272,7 @@
     "measure_target_matches": 1537,
     "measure_max_s": 1200,
     "budget_usd": 2.5,
-    "timeout": "40m",
+    "timeout": "20m",
     "vast_interruptible": false
    },
    {
@@ -308,7 +308,7 @@
     "measure_target_matches": 1537,
     "measure_max_s": 1200,
     "budget_usd": 2.5,
-    "timeout": "40m",
+    "timeout": "20m",
     "vast_interruptible": false
    }
   ],
@@ -325,10 +325,10 @@
     "group_size": "256-256",
     "work": 274877906944,
     "key_seed": 6417,
-    "measure_target_matches": 1537,
+    "measure_target_matches": 1000000000,
     "measure_max_s": 1200,
     "budget_usd": 2.5,
-    "timeout": "40m",
+    "timeout": "25m",
     "vast_interruptible": false
    },
    {
@@ -343,10 +343,10 @@
     "group_size": "1024-1024",
     "work": 274877906944,
     "key_seed": 6418,
-    "measure_target_matches": 1537,
+    "measure_target_matches": 1000000000,
     "measure_max_s": 1200,
     "budget_usd": 2.5,
-    "timeout": "40m",
+    "timeout": "25m",
     "vast_interruptible": false
    },
    {
@@ -361,10 +361,10 @@
     "group_size": "4096-4096",
     "work": 274877906944,
     "key_seed": 6419,
-    "measure_target_matches": 1537,
+    "measure_target_matches": 1000000000,
     "measure_max_s": 1200,
     "budget_usd": 2.5,
-    "timeout": "40m",
+    "timeout": "25m",
     "vast_interruptible": false
    },
    {
@@ -379,10 +379,10 @@
     "group_size": "16384-16384",
     "work": 274877906944,
     "key_seed": 6420,
-    "measure_target_matches": 1537,
+    "measure_target_matches": 1000000000,
     "measure_max_s": 1200,
     "budget_usd": 2.5,
-    "timeout": "40m",
+    "timeout": "25m",
     "vast_interruptible": false
    },
    {
@@ -397,10 +397,10 @@
     "group_size": "65536-65536",
     "work": 274877906944,
     "key_seed": 6421,
-    "measure_target_matches": 1537,
+    "measure_target_matches": 1000000000,
     "measure_max_s": 1200,
     "budget_usd": 2.5,
-    "timeout": "40m",
+    "timeout": "25m",
     "vast_interruptible": false
    },
    {
@@ -415,10 +415,10 @@
     "group_size": "256-256",
     "work": 274877906944,
     "key_seed": 6422,
-    "measure_target_matches": 1537,
+    "measure_target_matches": 1000000000,
     "measure_max_s": 1200,
     "budget_usd": 2.5,
-    "timeout": "40m",
+    "timeout": "30m",
     "vast_interruptible": false
    },
    {
@@ -433,10 +433,10 @@
     "group_size": "1024-1024",
     "work": 274877906944,
     "key_seed": 6423,
-    "measure_target_matches": 1537,
+    "measure_target_matches": 1000000000,
     "measure_max_s": 1200,
     "budget_usd": 2.5,
-    "timeout": "40m",
+    "timeout": "30m",
     "vast_interruptible": false
    },
    {
@@ -451,10 +451,10 @@
     "group_size": "4096-4096",
     "work": 274877906944,
     "key_seed": 6424,
-    "measure_target_matches": 1537,
+    "measure_target_matches": 1000000000,
     "measure_max_s": 1200,
     "budget_usd": 2.5,
-    "timeout": "40m",
+    "timeout": "30m",
     "vast_interruptible": false
    },
    {
@@ -469,10 +469,10 @@
     "group_size": "16384-16384",
     "work": 274877906944,
     "key_seed": 6425,
-    "measure_target_matches": 1537,
+    "measure_target_matches": 1000000000,
     "measure_max_s": 1200,
     "budget_usd": 2.5,
-    "timeout": "40m",
+    "timeout": "30m",
     "vast_interruptible": false
    },
    {
@@ -487,10 +487,10 @@
     "group_size": "65536-65536",
     "work": 274877906944,
     "key_seed": 6426,
-    "measure_target_matches": 1537,
+    "measure_target_matches": 1000000000,
     "measure_max_s": 1200,
     "budget_usd": 2.5,
-    "timeout": "40m",
+    "timeout": "30m",
     "vast_interruptible": false
    },
    {
@@ -505,10 +505,10 @@
     "group_size": "4096-4096",
     "work": 274877906944,
     "key_seed": 6427,
-    "measure_target_matches": 1537,
+    "measure_target_matches": 1000000000,
     "measure_max_s": 1200,
     "budget_usd": 2.5,
-    "timeout": "40m",
+    "timeout": "20m",
     "vast_interruptible": false
    },
    {
@@ -523,10 +523,10 @@
     "group_size": "16384-16384",
     "work": 274877906944,
     "key_seed": 6428,
-    "measure_target_matches": 1537,
+    "measure_target_matches": 1000000000,
     "measure_max_s": 1200,
     "budget_usd": 2.5,
-    "timeout": "40m",
+    "timeout": "20m",
     "vast_interruptible": false
    },
    {
@@ -541,10 +541,10 @@
     "group_size": "65536-65536",
     "work": 274877906944,
     "key_seed": 6429,
-    "measure_target_matches": 1537,
+    "measure_target_matches": 1000000000,
     "measure_max_s": 1200,
     "budget_usd": 2.5,
-    "timeout": "40m",
+    "timeout": "25m",
     "vast_interruptible": false
    },
    {
@@ -559,10 +559,10 @@
     "group_size": "256-256",
     "work": 274877906944,
     "key_seed": 6430,
-    "measure_target_matches": 1537,
+    "measure_target_matches": 1000000000,
     "measure_max_s": 1200,
     "budget_usd": 2.5,
-    "timeout": "40m",
+    "timeout": "25m",
     "vast_interruptible": false
    }
   ],
@@ -582,7 +582,7 @@
     "measure_target_matches": 1000000000,
     "measure_max_s": 1500,
     "budget_usd": 2,
-    "timeout": "45m",
+    "timeout": "110m",
     "vast_interruptible": false
    },
    {
@@ -600,7 +600,7 @@
     "measure_target_matches": 1000000000,
     "measure_max_s": 1500,
     "budget_usd": 3,
-    "timeout": "45m",
+    "timeout": "110m",
     "vast_interruptible": false
    },
    {
@@ -618,7 +618,7 @@
     "measure_target_matches": 1000000000,
     "measure_max_s": 1500,
     "budget_usd": 6,
-    "timeout": "45m",
+    "timeout": "110m",
     "vast_interruptible": false
    },
    {
@@ -637,7 +637,7 @@
     "measure_target_matches": 1000000000,
     "measure_max_s": 1500,
     "budget_usd": 15,
-    "timeout": "45m",
+    "timeout": "110m",
     "vast_interruptible": true,
     "machines_by": {
      "salad": 45,
@@ -660,7 +660,7 @@
     "measure_target_matches": 1000000000,
     "measure_max_s": 1500,
     "budget_usd": 25,
-    "timeout": "45m",
+    "timeout": "110m",
     "vast_interruptible": true,
     "machines_by": {
      "salad": 45,
@@ -685,13 +685,15 @@
     "measure_target_matches": 1537,
     "measure_max_s": 39600,
     "budget_usd": 360,
-    "timeout": "11h30m",
+    "timeout": "60m",
     "vast_interruptible": true,
     "machines_by": {
      "salad": 45,
      "vast": 120
     },
-    "k_from_override": true
+    "k_from_override": true,
+    "measure_min_s": 3600,
+    "requires_lines_from_block": "4"
    }
   ]
  }
