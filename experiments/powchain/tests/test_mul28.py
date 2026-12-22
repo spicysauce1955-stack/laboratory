@@ -251,8 +251,8 @@ def test_check1_switches_at_any_sm_count(sm):
 
 
 def test_auto_impl_per_architecture():
-    # sm_86 moved to shoup in the lookup round: with lookup=cs its full step beats eo (RTX 3090
-    # 0.506 vs 0.421 G/s); below sm_86 (unmeasured) eo stays
+    # sm_86 moved to shoup in the lookup round: with its auto lookup (pipe_csb_fence) its full
+    # step beats eo (RTX 3090 0.585 vs 0.395 G/s); below sm_86 (unmeasured) eo stays
     assert g.resolve_impl("auto", "86") == "shoup" and g.resolve_impl("auto", 80) == "eo"
     assert g.resolve_impl("auto", "75") == "eo"
     assert g.resolve_impl("auto", "89") == "shoup" and g.resolve_impl("auto", 120) == "shoup"

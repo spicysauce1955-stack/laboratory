@@ -70,8 +70,8 @@ IMPLS = ("mont32", "r28", "eo", "eo16", "shoup", "shoupf", "shoupl")
 BASELINE_IMPL = "mont32"  # the original kernel: the reference the others are measured against
 DEFAULT_IMPL = "shoup"  # measured faster than eo and mont32 on sm_86 / sm_89 / sm_120 cards
 # Below sm_86 (unmeasured) eo stays. sm_86 moved to shoup in the lookup round: with the plain
-# lookup shoup's full step lost to eo on an RTX 3090 (0.339 vs 0.413 G/s), with lookup=csb it
-# wins (0.513).
+# lookup shoup's full step lost to eo on an RTX 3090 (0.334 vs 0.395 G/s), with its auto lookup
+# (pipe_csb_fence) it wins (0.585, its no_lookup ceiling).
 AMPERE_IMPL = "eo"
 SHOUP_FROM_CC = 86
 AUTO_IMPL = "auto"  # the task's default ``mul_impl``: resolve_impl picks per architecture
@@ -84,8 +84,9 @@ AUTO_IMPL = "auto"  # the task's default ``mul_impl``: resolve_impl picks per ar
 LOOKUP_LOADS = {"plain": 0, "cs": 1, "csb": 2}
 LOOKUPS = ("plain", "cs", "csb", "pipe", "pipe_cs", "pipe_csb", "fence", "csb_fence",
            "pipe_fence", "pipe_csb_fence")
-# auto below sm_89 (measured on sm_86): evict-first pre-filter loads, except shoupl (pipelined)
-AUTO_LOOKUP_SMALL_L2 = {"shoup": "csb", "shoupf": "csb", "shoupl": "pipe_cs"}
+# auto below sm_89 (measured on sm_86): the evict-first pre-filter load with the fence index, and
+# for shoup the pipelined test as well (only all three reach shoup's no_lookup ceiling there)
+AUTO_LOOKUP_SMALL_L2 = {"shoup": "pipe_csb_fence", "shoupf": "csb_fence", "shoupl": "pipe_cs"}
 # auto from sm_89 below sm_120 (measured on sm_89): the pipelined test, with the fence index
 AUTO_LOOKUP_SM89 = {"shoup": "pipe_fence", "shoupf": "pipe", "shoupl": "pipe_fence"}
 DEFAULT_LOOKUP = "plain"
@@ -138,8 +139,9 @@ def resolve_lookup(lookup: str, cc: str | int, impl: str) -> str:
     """``auto`` -> the lookup schedule measured fastest for ``impl`` (an already resolved
     mul_impl) on this architecture; any other name is returned unchanged. The shoup family:
     below sm_89 AUTO_LOOKUP_SMALL_L2 (RTX 3090, whose 6 MB L2 cannot hold the 32 MB pre-filter:
-    the evict-first pre-filter load, shoup 0.513 vs 0.339 G/s plain, shoupf 0.452 vs 0.376;
-    shoupl pipelined, 0.455 vs 0.383); from sm_89 the pipelined test (their L2 holds the
+    shoup pipe_csb_fence 0.585 G/s = its no_lookup ceiling, vs plain 0.334, csb 0.472, pipe_csb
+    0.483, pipe_fence 0.472; shoupf csb_fence 0.505 vs plain 0.372; shoupl pipe_cs 0.434 vs
+    0.351); from sm_89 the pipelined test (their L2 holds the
     pre-filter and evict-first costs up to 25% there): AUTO_LOOKUP_SM89 below sm_120 (RTX 4090,
     shoup pipe_fence 1.347 vs pipe 1.279 vs plain 1.156 G/s), ``pipe`` from sm_120 (RTX 5080
     0.845 vs 0.807; the fence was not measured there). The other impls keep ``plain`` (eo's

@@ -64,13 +64,14 @@ def test_resolve_lookup_passes_names_through():
 
 def test_auto_lookup_per_architecture():
     """Measured (lookup round, 2026-12-21/22): on sm_86 (RTX 3090, a 6 MB L2 that cannot hold the
-    32 MB pre-filter) shoup and shoupf take the evict-first pre-filter load (csb: shoup 0.513 vs
-    0.339 G/s plain, shoupf 0.452 vs 0.376) and shoupl the pipelined one (pipe_cs 0.455 vs
-    0.383); from sm_89 the pipelined test (RTX 4090 1.093 vs 1.013, RTX 5080 0.845 vs 0.807,
-    where evict-first costs up to 25%: their L2 holds the pre-filter); eo keeps plain everywhere
-    (its lookup already costs ~1%)."""
-    assert g.resolve_lookup("auto", "86", "shoup") == "csb"
-    assert g.resolve_lookup("auto", "86", "shoupf") == "csb"
+    32 MB pre-filter) shoup needs all three: pipe_csb_fence 0.585 G/s = its no_lookup ceiling
+    (0.584), against plain 0.334, csb 0.472, pipe_csb 0.483, pipe_fence 0.472 (Vast box, round
+    4); shoupf csb_fence 0.505 vs csb 0.433 vs plain 0.372; shoupl pipe_cs 0.434 vs 0.351. From
+    sm_89 the pipelined test (RTX 4090 1.093 vs 1.013, RTX 5080 0.845 vs 0.807, where
+    evict-first costs up to 25%: their L2 holds the pre-filter); eo keeps plain everywhere (its
+    lookup already costs ~1%)."""
+    assert g.resolve_lookup("auto", "86", "shoup") == "pipe_csb_fence"
+    assert g.resolve_lookup("auto", "86", "shoupf") == "csb_fence"
     assert g.resolve_lookup("auto", "86", "shoupl") == "pipe_cs"
     # sm_89 (RTX 4090, round 3): the fence index on top of pipe for shoup (1.347 vs 1.279 pipe,
     # 1.156 plain) and shoupl (1.275 vs 1.125); shoupf stays pipe (1.289 vs 1.275). sm_120 keeps
