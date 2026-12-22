@@ -344,7 +344,17 @@ end added about 13% in D2):
      ended up among the last, so the bug lengthened those runs.
    - It also wasted the first run's work, about 3% of D5.
    - Salad restarted several D5 containers at once at 02:37.
-   - Fix: `fix/live-rerun-seq`, below.
+   - **Fixed** on `fix/live-rerun-seq`, merged into `integ2/phase2` (2bf32a3). The loop now identifies
+     a message by its number plus a SHA-256 of its content. A re-run's message is refereed once,
+     counted (`rerun_messages` in `live/state.json`) and logged; an identical re-read is still never
+     refereed twice, across loop restarts too.
+   - The fix is loop-side only, so workers already deployed are covered.
+   - Reviewed (crash windows simulated: no message refereed twice, none lost).
+   - 7 new tests, each failing before the fix.
+   - Left open:
+     - A first run's lines written after the loop's last read are still lost when Salad restarts the
+       container. Fixing that needs a worker change.
+     - Messages delivered before the upgrade carry no content hash.
 
 **Open items (deferred, none blocking):**
 - The fence was not measured on sm_120, and the 4080/5090 were not rerun with the new key check.
