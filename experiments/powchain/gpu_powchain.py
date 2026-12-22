@@ -162,7 +162,8 @@ def auto_lookup(impl: str) -> str:
 
 
 def lookup_defines(lookup: str) -> list[str]:
-    """The ``#define``s of a lookup schedule: ``[pipe_]<load>`` (see LOOKUPS)."""
+    """The ``#define``s of a lookup schedule from its ``_``-joined tokens: ``pipe``, a load hint
+    (``cs``/``csb``, else plain) and ``fence`` (see LOOKUPS)."""
     if lookup not in LOOKUPS:
         raise ValueError(f"lookup must be one of {LOOKUPS}, got {lookup!r}")
     tokens = set(lookup.split("_"))
