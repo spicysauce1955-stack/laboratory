@@ -11,9 +11,14 @@ CPU path's own lookup) into
               1/32 of the bits are set at this table size (``density_shift`` = 5), capped by D and
               ``MAX_F``. 2^22 entries -> F = 27, a 16 MB bitmap.
 
+* ``fence``   2^G + 1 row indices (G = min(FENCE_BITS, D)): fence[h] is the first row whose low
+              D bits have top G bits >= h, so the rows with top bits h are fence[h] .. fence[h+1]
+              (``fence_shift`` = D - G). 2^22 entries: ~64 rows per bucket, a 256 KB table.
+
 The kernel tests a digest's low F bits against the bitmap (one cached read), then binary-searches
-``lows`` for the exact low D bits; the host turns each (chain, step, h) it reports into every
-(i, j) with ``resolve``.
+``lows`` for the exact low D bits (with ``lookup=*fence*`` only within its fence bucket: ~7 steps
+in one 512-byte stretch instead of 22 across the table); the host turns each (chain, step, h) it
+reports into every (i, j) with ``resolve``.
 """
 
 from __future__ import annotations
@@ -26,6 +31,7 @@ import numpy as np
 
 MIN_F = 10
 MAX_F = 32  # 2^32 bits = 512 MB: far beyond any table this benchmark uses
+FENCE_BITS = 16
 
 
 @dataclass(frozen=True)
@@ -35,6 +41,8 @@ class KeyTable:
     lows: np.ndarray = field(repr=False)
     owners: np.ndarray = field(repr=False)
     bitmap: np.ndarray = field(repr=False)
+    fence: np.ndarray = field(repr=False)
+    fence_shift: int = 0
 
     def prefilter(self, low: int) -> bool:
         idx = low & ((1 << self.f_bits) - 1)
@@ -93,4 +101,7 @@ def build(run: derive.Run, density_shift: int = 5) -> KeyTable:
     w_sorted, b_sorted = (idx >> 5)[order], bit[order]
     starts = np.flatnonzero(np.r_[True, w_sorted[1:] != w_sorted[:-1]])
     words[w_sorted[starts]] = np.bitwise_or.reduceat(b_sorted, starts)
-    return KeyTable(d, f, lows, owners, words)
+    g = min(FENCE_BITS, d)
+    top = (lows >> np.uint64(d - g)).astype(np.int64)
+    fence = np.searchsorted(top, np.arange((1 << g) + 1), side="left").astype(np.uint32)
+    return KeyTable(d, f, lows, owners, words, fence, d - g)

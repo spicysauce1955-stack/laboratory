@@ -142,7 +142,8 @@ def test_probe_impl_rates_with_fakes(monkeypatch):
         def set_multiplier(self, v, s):
             pass
 
-    monkeypatch.setattr(g, "kernels", lambda v="full", i=g.DEFAULT_IMPL: K(v, i))
+    monkeypatch.setattr(g, "kernels", lambda v="full", i=g.DEFAULT_IMPL, lk="plain": K(v, i))
+    monkeypatch.setattr(g, "auto_lookup", lambda impl: "plain")  # no device to ask
     monkeypatch.setattr(g, "tune", lambda k, tab: calls.append(("tune", k.impl)) or {
         "block": 128 if k.impl == "r28" else 64, "per_sm": 2048, "table": []})
     p = derive.derive_prime(0)
@@ -250,7 +251,10 @@ def test_check1_switches_at_any_sm_count(sm):
 
 
 def test_auto_impl_per_architecture():
-    assert g.resolve_impl("auto", "86") == "eo" and g.resolve_impl("auto", 80) == "eo"
+    # sm_86 moved to shoup in the lookup round: with its auto lookup (pipe_csb_fence) its full
+    # step beats eo (RTX 3090 0.585 vs 0.395 G/s); below sm_86 (unmeasured) eo stays
+    assert g.resolve_impl("auto", "86") == "shoup" and g.resolve_impl("auto", 80) == "eo"
+    assert g.resolve_impl("auto", "75") == "eo"
     assert g.resolve_impl("auto", "89") == "shoup" and g.resolve_impl("auto", 120) == "shoup"
     assert g.resolve_impl("mont32", "89") == "mont32" and g.resolve_impl("shoup", "86") == "shoup"
 
@@ -320,4 +324,6 @@ def test_probe_headline_is_what_auto_picks():
 
     src = open(gpu_probe.__file__).read()
     assert src.count("gpu_powchain.auto_impl()") >= 2  # main (check 1) and check2
-    assert 'kernels("full", headline)' in src and "kernels(variant, headline)" in src
+    assert src.count("gpu_powchain.auto_lookup(headline)") >= 2  # and its lookup schedule
+    assert 'kernels("full", headline, hl_lookup)' in src
+    assert "kernels(variant, headline, hl_lookup)" in src

@@ -20,6 +20,16 @@ fast is each part of it":
    hash_only, no_lookup), on scratch chains at the full variant's tuned launch config; then per
    multiplication implementation the full and mul_only rates, each at that impl's own tuned
    launch config (``check2.impls``);
+   ``check2.lookup``: per multiplication implementation, the planned key-table lookup
+   schedules (gpu_powchain.LOOKUPS: the evict-first load hints cs/csb, the pre-filter test
+   pipelined behind the multiply, and the fence index that narrows the exact search; see
+   lookup_plan) at that impl's tuned config, timed interleaved, with its no_lookup ceiling and
+   the sampled final states checked; ``check1_lookups`` runs check 1 for each of those schedules
+   (pairs check1_impls already ran are skipped), on a table whose fence buckets hold several rows
+   (CHECK1_FENCE_BITS). Since the lookup round, ``check2.impls`` times each impl at its own
+   ``lookup=auto`` schedule (recorded as its ``lookup``), so its ``speedup_vs_baseline`` mixes
+   the lookup gain into the multiply comparison; probe.json files before that round timed every
+   impl at ``plain``;
 3. the pre-filter's measured false-positive rate on that table (host numpy only, no GPU);
 4. device name, clocks (nvidia-smi if present), launch config.
 """
@@ -50,6 +60,10 @@ SMALL_PER_SM = 4  # check 1: few internal chains per SM, so the task takes sever
 
 
 MAX_CHECK1_SMS = 511  # with 1 per SM, 512 SMs cut the task into only 64 steps again
+# Check 1's table (8 groups of 16 keys at D=16) would have one value per fence bucket at the
+# default keytable.FENCE_BITS (16): the fence schedules' in-bucket search would decide nothing.
+# With 4 bits: 16 buckets of ~8 rows (fence_shift 12), so the search decides every hit.
+CHECK1_FENCE_BITS = 4
 
 
 def small_per_sm(sm_count: int) -> int:
@@ -73,11 +87,12 @@ def strip(res: dict[str, Any]) -> dict[str, Any]:
 
 
 def run_task(backend: str, v1: int, switch_step: int | None, d: Path,
-             impl: str = gpu_powchain.DEFAULT_IMPL) -> dict[str, Any]:
+             impl: str = gpu_powchain.DEFAULT_IMPL,
+             lookup: str = gpu_powchain.DEFAULT_LOOKUP) -> dict[str, Any]:
     """One CHECK1 task through powchain's own ending (write_result). The GPU run switches when
     the read_live hook says so (call SWITCH_AT_CALL); the CPU run switches at the step the GPU
     run reported, one read_live call per step (CPU_CHECK_STEPS = 1)."""
-    c = dict(CHECK1, mul_impl=impl)
+    c = dict(CHECK1, mul_impl=impl, lookup=lookup)
     r = derive.run(c["prime_seed"], c["key_seed"], c["groups"], c["group_size"], c["difficulty"])
     d.mkdir(parents=True, exist_ok=True)
     out = d / "live_out.jsonl"
@@ -93,39 +108,44 @@ def run_task(backend: str, v1: int, switch_step: int | None, d: Path,
         return (2, v1) if switch_step is not None and calls[0] > switch_step else (1, r.v0)
 
     powchain.read_live, powchain.CPU_CHECK_STEPS = hooked, 1
+    real_fence_bits, keytable.FENCE_BITS = keytable.FENCE_BITS, CHECK1_FENCE_BITS
     try:
         t0 = time.monotonic()
         if backend == "gpu":
             scan = gpu_powchain.scan_gpu(c, r, "x", str(out), metrics, d,
-                                         config=(64, small_per_sm(
-                                             gpu_powchain.kernels("full", impl).sm_count)))
+                                         config=(64, small_per_sm(gpu_powchain.kernels(
+                                             "full", impl, lookup).sm_count)))
         else:
             scan = powchain.scan_cpu(c, r, "x", str(out), metrics)
         powchain.write_result(c, r, scan, backend, d, metrics, time.monotonic() - t0)
     finally:
         powchain.read_live, powchain.CPU_CHECK_STEPS = real_read, real_every
+        keytable.FENCE_BITS = real_fence_bits
     res = json.loads((d / "result.json").read_text())
     lines = [json.loads(x) for x in out.read_text().splitlines()] if out.exists() else []
     res["_live_out_lines"] = len(lines)
     return res
 
 
-def check1(work: Path, impl: str = gpu_powchain.DEFAULT_IMPL) -> dict[str, Any]:
-    out: dict[str, Any] = {"mul_impl": impl}
+def check1(work: Path, impl: str = gpu_powchain.DEFAULT_IMPL,
+           lookup: str | None = None) -> dict[str, Any]:
+    """Check 1 for ``impl`` under ``lookup`` (None: what ``lookup=auto`` picks for it)."""
+    lookup = lookup or gpu_powchain.auto_lookup(impl)
+    out: dict[str, Any] = {"mul_impl": impl, "lookup": lookup}
     r = derive.run(0, 0, 1, "1", 64)
-    k = gpu_powchain.kernels("full", impl)
+    k = gpu_powchain.kernels("full", impl, lookup)
     out["selftest"] = gpu_powchain.selftest(k, r.p)
     run = derive.run(CHECK1["prime_seed"], CHECK1["key_seed"], CHECK1["groups"],
                      CHECK1["group_size"], CHECK1["difficulty"])
     v1 = (run.v0 * 7919 + 12345) % (run.p - 3) + 2
-    gpu = run_task("gpu", v1, None, work / "gpu", impl)
+    gpu = run_task("gpu", v1, None, work / "gpu", impl, lookup)
     sw = gpu["switches"]
     out["gpu_switches"] = [{"swaps": s["swaps"], "first_step": s["first_step"]} for s in sw]
     if len(sw) != 2:
         out["error"] = f"expected exactly one switch on the GPU run, got {len(sw)}"
         out["ok"] = False
         return out
-    cpu = run_task("cpu", v1, sw[1]["first_step"], work / "cpu", impl)
+    cpu = run_task("cpu", v1, sw[1]["first_step"], work / "cpu", impl, lookup)
     a, b = strip(gpu), strip(cpu)
     out["tries"] = a["tries"]
     out["hits_gpu"], out["hits_cpu"] = len(a["matches"]), len(b["matches"])
@@ -173,12 +193,14 @@ def check3(out: dict[str, Any]) -> tuple[derive.Run, keytable.KeyTable] | None:
     return run, kt
 
 
-def check2(out: dict[str, Any], run: derive.Run, kt: keytable.KeyTable) -> None:
-    """tries/s per kernel variant at the tuned config (of the impl ``mul_impl=auto`` picks on this
-    card); every sub-measurement is its own try/except."""
+def check2(out: dict[str, Any], run: derive.Run, kt: keytable.KeyTable,
+           save: Any = lambda: None) -> None:
+    """tries/s per kernel variant at the tuned config (of the impl and lookup schedule ``auto``
+    picks on this card); every sub-measurement is its own try/except; ``save`` after each."""
     headline = gpu_powchain.auto_impl()
-    out["headline_impl"] = headline
-    full = gpu_powchain.kernels("full", headline)
+    hl_lookup = gpu_powchain.auto_lookup(headline)
+    out["headline_impl"], out["headline_lookup"] = headline, hl_lookup
+    full = gpu_powchain.kernels("full", headline, hl_lookup)
     cp = full.cp
     full.set_modulus(run.p)
     full.set_multiplier(run.v0, 1)
@@ -203,7 +225,7 @@ def check2(out: dict[str, Any], run: derive.Run, kt: keytable.KeyTable) -> None:
     attempt(out, "occupancy", occupancy)
 
     def variant_rate(variant: str) -> dict[str, Any]:
-        k = gpu_powchain.kernels(variant, headline)
+        k = gpu_powchain.kernels(variant, headline, hl_lookup)
         k.set_modulus(run.p)
         k.set_multiplier(run.v0, 1)
         rate = gpu_powchain.kernel_rate(k, tab, block, batch, 1.0)
@@ -213,6 +235,13 @@ def check2(out: dict[str, Any], run: derive.Run, kt: keytable.KeyTable) -> None:
     out["rates"] = {}
     for variant in gpu_powchain.VARIANTS:
         attempt(out["rates"], variant, lambda v=variant: variant_rate(v))
+    save()
+    out["lookup"] = {}
+    for impl, lookups in lookup_plan(full.cc):
+        attempt(out["lookup"], impl, lambda i=impl, lk=lookups: lookup_rates(i, run, tab, lk))
+        save()
+    attempt(out, "lookup_density", lambda: lookup_density(out["lookup"], run, cp))
+    save()
 
     def density7() -> dict[str, Any]:
         # Pre-filter density: the full variant at density_shift 5 (above) against 7 (4x sparser).
@@ -224,10 +253,116 @@ def check2(out: dict[str, Any], run: derive.Run, kt: keytable.KeyTable) -> None:
                            "false_positive_rate": kt7.false_positive_rate(1 << 22)}}
 
     attempt(out, "density", density7)
+    save()
     out["impls"] = {}
     for impl in gpu_powchain.IMPLS:
         attempt(out["impls"], impl, lambda i=impl: impl_rates(i, run, tab))
+        save()
     summarize_impls(out["impls"])
+
+
+LOOKUP_IMPLS = ("shoup", "eo")  # the density section's impls
+DENSITY_SHIFTS = (3, 7)  # F = 26 (8 MB bitmap) and F = 30 (128 MB) at the D=52 table
+
+
+def check1_lookup_pairs(cc: str | int, check1_impls: dict[str, Any]) -> list[tuple[str, str]]:
+    """The (impl, lookup) pairs of lookup_plan(cc) that check1_lookups runs: all but those
+    check1_impls already ran (each impl at its auto schedule; an errored entry names none)."""
+    done = {(impl, r.get("lookup")) for impl, r in check1_impls.items() if isinstance(r, dict)}
+    return [(impl, lk) for impl, lookups in lookup_plan(cc) for lk in lookups
+            if (impl, lk) not in done]
+
+
+def lookup_plan(cc: str | int) -> list[tuple[str, tuple[str, ...]]]:
+    """(impl, lookup schedules) the probe measures on a card of compute capability ``cc``: for
+    shoup the plain schedule and the measured candidates of this L2 class with and without the
+    fence; for eo plain and fence (its lookup costs ~1%); below sm_120 also shoupf and shoupl
+    (they spill heavily on sm_120) at plain and their auto schedule. Every list holds what
+    ``lookup=auto`` picks there."""
+    if int(cc) < 89:  # small L2: the evict-first pre-filter load
+        shoup = ("plain", "csb", "pipe_csb", "pipe", "fence", "csb_fence", "pipe_csb_fence",
+                 "pipe_fence")
+    else:  # L2 holds the pre-filter: the pipelined test
+        shoup = ("plain", "pipe", "fence", "pipe_fence", "csb", "pipe_csb", "pipe_csb_fence")
+    plan = [("shoup", shoup), ("eo", ("plain", "fence"))]
+    if int(cc) < 120:
+        for impl in ("shoupf", "shoupl"):
+            auto = gpu_powchain.resolve_lookup(gpu_powchain.AUTO_LOOKUP, cc, impl)
+            fenced = (auto + "_fence",) if auto + "_fence" in gpu_powchain.LOOKUPS else ()
+            plan.append((impl, ("plain", auto, *fenced)))
+    return plan
+
+
+def lookup_rates(impl: str, run: derive.Run, tab: gpu_powchain.DeviceTable,
+                 lookups: tuple[str, ...], reps: int = 3) -> dict[str, Any]:
+    """One multiplication implementation under each lookup schedule: the launch config is tuned
+    once on the plain full kernel, then every schedule's full kernel is timed at it, ``reps``
+    rounds that each time every schedule once (interleaved, so a drift of the card's clock
+    spreads over all of them; the max is reported), the sampled final chain states checked
+    against Python; the impl's no_lookup kernel gives the ceiling a schedule can approach."""
+    base = gpu_powchain.kernels("full", impl, gpu_powchain.DEFAULT_LOOKUP)
+    base.set_modulus(run.p)
+    base.set_multiplier(run.v0, 1)
+    cfg = gpu_powchain.tune(base, tab)
+    block, per_sm = int(cfg["block"]), int(cfg["per_sm"])
+    batch = base.sm_count * per_sm
+    res: dict[str, Any] = {"config": {"block": block, "per_sm": per_sm, "batch": batch,
+                                      "tune": cfg["table"]}, "rates": {}}
+
+    def timed_once(variant: str, lookup: str, into: dict[str, Any]) -> dict[str, Any]:
+        k = gpu_powchain.kernels(variant, impl, lookup)
+        k.set_modulus(run.p)
+        k.set_multiplier(run.v0, 1)
+        check: dict[str, Any] = {}
+        rate = gpu_powchain.kernel_rate(k, tab, block, batch, 1.0, check=check)
+        into.setdefault("all", []).append(rate)
+        into["tries_per_s"] = max(into["all"])
+        into["regs"] = k.kernel_info["pc_chain"]["regs"]
+        into["local_bytes"] = k.kernel_info["pc_chain"]["local_bytes"]
+        into["state_ok"] = into.get("state_ok", True) and gpu_powchain.scratch_state_ok(check)
+        return into
+
+    for _ in range(reps):
+        for lookup in lookups:
+            prev = res["rates"].get(lookup, {})
+            if "error" not in prev:
+                attempt(res["rates"], lookup,
+                        lambda lk=lookup, d=prev: timed_once("full", lk, d))
+    attempt(res, "no_lookup", lambda: timed_once("no_lookup", gpu_powchain.DEFAULT_LOOKUP, {}))
+    ok = {lk: r for lk, r in res["rates"].items() if isinstance(r, dict) and "tries_per_s" in r}
+    if ok:
+        res["best"] = max(ok, key=lambda lk: ok[lk]["tries_per_s"])
+        plain = ok.get(gpu_powchain.DEFAULT_LOOKUP, {}).get("tries_per_s")
+        if plain:
+            res["speedup_vs_plain"] = {lk: r["tries_per_s"] / plain for lk, r in ok.items()}
+    res["state_ok"] = len(ok) == len(lookups) and all(r["state_ok"] for r in ok.values())
+    return res
+
+
+def lookup_density(lookup: dict[str, Any], run: derive.Run, cp: Any) -> dict[str, Any]:
+    """The pre-filter's size against the lookup schedule: for shoup and eo, the plain schedule and
+    the best one at each DENSITY_SHIFTS table (F = log2 entries + shift bits; 5 is the default),
+    at the impl's lookup_rates config."""
+    out: dict[str, Any] = {}
+    for shift in DENSITY_SHIFTS:
+        kt = keytable.build(run, shift)
+        tab = gpu_powchain.DeviceTable(cp, kt)
+        row: dict[str, Any] = {"f_bits": kt.f_bits,
+                               "bitmap_mb": round(len(kt.bitmap) * 4 / 2**20, 1)}
+        for impl in LOOKUP_IMPLS:
+            res = lookup.get(impl)
+            if not isinstance(res, dict) or "best" not in res:
+                continue
+            cfg = res["config"]
+            for lk in dict.fromkeys((gpu_powchain.DEFAULT_LOOKUP, res["best"])):
+                k = gpu_powchain.kernels("full", impl, lk)
+                k.set_modulus(run.p)
+                k.set_multiplier(run.v0, 1)
+                row[f"{impl}/{lk}"] = gpu_powchain.kernel_rate(
+                    k, tab, cfg["block"], cfg["batch"], 1.0)
+        out[f"shift{shift}"] = row
+        del tab
+    return out
 
 
 def summarize_impls(impls: dict[str, Any]) -> None:
@@ -250,16 +385,17 @@ def impl_rates(impl: str, run: derive.Run, tab: gpu_powchain.DeviceTable,
     """One multiplication implementation: tune the full kernel's launch config (its own: block and
     per_sm differ with the register count), then tries/s of the full and mul_only kernels at that
     config, ``reps`` back-to-back measurements each (the spread is the noise)."""
-    full = gpu_powchain.kernels("full", impl)
+    lookup = gpu_powchain.auto_lookup(impl)
+    full = gpu_powchain.kernels("full", impl, lookup)
     full.set_modulus(run.p)
     full.set_multiplier(run.v0, 1)
     cfg = gpu_powchain.tune(full, tab)  # always fresh: an old cache entry is not a measurement
     block, per_sm = int(cfg["block"]), int(cfg["per_sm"])
     batch = full.sm_count * per_sm
-    res: dict[str, Any] = {"config": {"block": block, "per_sm": per_sm, "batch": batch,
-                                      "tune": cfg["table"]}, "rates": {}}
+    res: dict[str, Any] = {"lookup": lookup, "config": {
+        "block": block, "per_sm": per_sm, "batch": batch, "tune": cfg["table"]}, "rates": {}}
     for variant in ("full", "mul_only"):
-        k = gpu_powchain.kernels(variant, impl)
+        k = gpu_powchain.kernels(variant, impl, lookup)
         k.set_modulus(run.p)
         k.set_multiplier(run.v0, 1)
         checks: list[dict[str, Any]] = [{} for _ in range(reps)]
@@ -280,7 +416,8 @@ def impl_rates(impl: str, run: derive.Run, tab: gpu_powchain.DeviceTable,
 def device_info() -> dict[str, Any]:
     k = gpu_powchain.kernels("full")
     info: dict[str, Any] = {"device": k.device_name, "cc": k.cc, "arch": k.arch,
-                            "sm_count": k.sm_count, "clock_khz": k.clock_khz,
+                            "sm_count": k.sm_count, "l2_cache_bytes": k.l2_cache_bytes,
+                            "clock_khz": k.clock_khz,
                             "mem_clock_khz": k.mem_clock_khz, "compiler": k.compiler,
                             "driver": k.driver, "cupy": k.cupy_version,
                             "compile_s": round(k.compile_s, 3), "kernels": k.kernel_info}
@@ -315,6 +452,7 @@ def main() -> int:
             save()
             headline = gpu_powchain.auto_impl()
             result["headline_impl"] = headline
+            result["headline_lookup"] = gpu_powchain.auto_lookup(headline)
             result["check1"] = check1(Path(tmp), headline)
             ok = bool(result["check1"].get("ok"))
         except BaseException as e:  # noqa: BLE001 - the probe must leave its evidence
@@ -329,21 +467,29 @@ def main() -> int:
             attempt(result["check1_impls"], impl,
                     lambda i=impl: check1(Path(tmp) / i, i))
             save()
+        result["check1_lookups"] = {}
+        cc = guard(result["check1_lookups"], gpu_powchain.device_cc)  # no compile here
+        for impl, lookup in check1_lookup_pairs(cc, result["check1_impls"]) if cc else []:
+            attempt(result["check1_lookups"], f"{impl}/{lookup}",
+                    lambda i=impl, lk=lookup: check1(Path(tmp) / i / lk, i, lk))
+            save()
         result["check1_all_ok"] = all(
-            isinstance(r, dict) and r.get("ok") for r in result["check1_impls"].values())
+            isinstance(r, dict) and r.get("ok")
+            for part in ("check1_impls", "check1_lookups") for r in result[part].values())
         result["check3"] = {}
         table = guard(result["check3"], lambda: check3(result["check3"]))
         save()
         result["check2"] = {}
         if table is not None:
-            guard(result["check2"], lambda: check2(result["check2"], *table))
+            guard(result["check2"], lambda: check2(result["check2"], *table, save=save))
         else:
             result["check2"]["error"] = "skipped: the table could not be built"
         save()
     result["check1_ok"] = ok
     save()
-    impls = result.get("check2", {}).get("impls", {})
-    state_ok = all(r.get("state_ok", True) for r in impls.values() if isinstance(r, dict))
+    timed = [*result.get("check2", {}).get("impls", {}).values(),
+             *result.get("check2", {}).get("lookup", {}).values()]
+    state_ok = all(r.get("state_ok", True) for r in timed if isinstance(r, dict))
     result["rates_state_ok"] = state_ok
     save()
     all_ok = ok and bool(result["check1_all_ok"]) and state_ok

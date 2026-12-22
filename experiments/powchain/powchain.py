@@ -22,7 +22,10 @@ not written, every key is still checked. The clock is injectable (``clock=``; ``
 Parameters (``key=value`` argv): work, chains, difficulty, groups, group_size (M or lo-hi),
 prime_seed, key_seed, backend=auto|cpu|gpu (auto = gpu when usable, else cpu), launch_s (target
 seconds per GPU launch), v_mode=chain|rotate, rotate_s (seconds per epoch),
-mul_impl=auto|shoup|shoupf|shoupl|eo|eo16|mont32|r28 (GPU multiplication kernel, same results).
+mul_impl=auto|shoup|shoupf|shoupl|eo|eo16|mont32|r28 (GPU multiplication kernel, same results),
+lookup=auto|plain|cs|csb|pipe|pipe_cs|pipe_csb|fence|csb_fence|pipe_fence|pipe_csb_fence (GPU
+key-table lookup schedule, same results; gpu_powchain.LOOKUPS, auto per architecture in
+gpu_powchain.resolve_lookup).
 Env: LAB_SEED, LAB_RUN_DIR, optional LAB_LIVE_IN, LAB_LIVE_OUT. Outputs in
 $LAB_RUN_DIR: result.json, metrics.jsonl (cumulative ``tries``, final ``tries_per_s``),
 effective_config.json. Exit 1 on a bad config (before any work). No dependency on ``lab``.
@@ -46,7 +49,7 @@ DEFAULTS: dict[str, str] = {
     "work": str(1 << 34), "chains": "4096", "difficulty": "52", "groups": "1024",
     "group_size": "4096", "prime_seed": "0", "key_seed": "0", "backend": "auto", "launch_s": "0.5",
     "v_mode": "chain", "rotate_s": str(derive.DEFAULT_ROTATE_S),
-    "mul_impl": "auto",
+    "mul_impl": "auto", "lookup": "auto",
 }
 BACKENDS = ("auto", "cpu", "gpu")
 SAMPLE_K = 64
@@ -134,14 +137,17 @@ def validate(cfg: dict[str, str], seed_raw: str) -> dict[str, Any]:
         raise SystemExit("exponents [1 + seed*work, 1 + (seed+1)*work) exceed 2^63")
     if not 0 < launch_s <= 60:
         raise SystemExit(f"launch_s must be in (0, 60], got {launch_s}")
-    from gpu_powchain import AUTO_IMPL, IMPLS  # cupy-free import
+    from gpu_powchain import AUTO_IMPL, AUTO_LOOKUP, IMPLS, LOOKUPS  # cupy-free import
 
     if cfg["mul_impl"] not in (*IMPLS, AUTO_IMPL):
         raise SystemExit(f"mul_impl must be one of {(*IMPLS, AUTO_IMPL)}, got {cfg['mul_impl']!r}")
+    if cfg["lookup"] not in (*LOOKUPS, AUTO_LOOKUP):
+        raise SystemExit(f"lookup must be one of {(*LOOKUPS, AUTO_LOOKUP)}, got {cfg['lookup']!r}")
     return {"work": work, "chains": chains, "difficulty": diff, "groups": groups,
             "group_size": cfg["group_size"].strip(), "prime_seed": pseed, "key_seed": kseed,
             "seed": seed, "backend": backend, "launch_s": launch_s,
-            "v_mode": v_mode, "rotate_s": rotate_s, "mul_impl": cfg["mul_impl"]}
+            "v_mode": v_mode, "rotate_s": rotate_s, "mul_impl": cfg["mul_impl"],
+            "lookup": cfg["lookup"]}
 
 
 def gpu_usable() -> bool:

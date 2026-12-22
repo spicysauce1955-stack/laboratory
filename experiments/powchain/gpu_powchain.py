@@ -68,9 +68,32 @@ KERNEL_NAMES = ("pc_chain", "pc_pow", "pc_sha1_test")
 SHOUP_IMPLS = ("shoup", "shoupf", "shoupl")
 IMPLS = ("mont32", "r28", "eo", "eo16", "shoup", "shoupf", "shoupl")
 BASELINE_IMPL = "mont32"  # the original kernel: the reference the others are measured against
-DEFAULT_IMPL = "shoup"  # measured faster than eo and mont32 on sm_89 / sm_120 cards
-AMPERE_IMPL = "eo"  # below sm_89 shoup's full step lost to eo (RTX 3090, sm_86: 0.339 vs 0.412 G/s)
+DEFAULT_IMPL = "shoup"  # measured faster than eo and mont32 on sm_86 / sm_89 / sm_120 cards
+# Below sm_86 (unmeasured) eo stays. sm_86 moved to shoup in the lookup round: with the plain
+# lookup shoup's full step lost to eo on an RTX 3090 (0.334 vs 0.395 G/s), with its auto lookup
+# (pipe_csb_fence) it wins (0.585, its no_lookup ceiling).
+AMPERE_IMPL = "eo"
+SHOUP_FROM_CC = 86
+# ... except on sm_86 with the lookup pinned to one of these: shoup's full step then lost to eo
+# (RTX 3090, round 4: plain 0.334 / fence 0.340 vs eo 0.395 / 0.396 G/s), so auto keeps eo
+EO_ON_SM86_LOOKUPS = ("plain", "fence")
 AUTO_IMPL = "auto"  # the task's default ``mul_impl``: resolve_impl picks per architecture
+# Key-table lookup schedules (task parameter ``lookup``; powchain.cu, "the key-table lookup"):
+# ``plain`` is the original. The load hint (cs = evict-first loads of the pre-filter word and the
+# binary search, csb = of the pre-filter word only), ``pipe`` (the pre-filter word loaded
+# before the multiply, tested after it) and ``fence`` (the binary search starts from a 2^16-row
+# index of the table: keytable.fence) change only the schedule: every one reports the same hits
+# in the same (chain, step, h). ``auto`` (resolve_lookup) is per architecture and impl.
+LOOKUP_LOADS = {"plain": 0, "cs": 1, "csb": 2}
+LOOKUPS = ("plain", "cs", "csb", "pipe", "pipe_cs", "pipe_csb", "fence", "csb_fence",
+           "pipe_fence", "pipe_csb_fence")
+# auto below sm_89 (measured on sm_86): the evict-first pre-filter load with the fence index, and
+# for shoup the pipelined test as well (only all three reach shoup's no_lookup ceiling there)
+AUTO_LOOKUP_SMALL_L2 = {"shoup": "pipe_csb_fence", "shoupf": "csb_fence", "shoupl": "pipe_cs"}
+# auto from sm_89 below sm_120 (measured on sm_89): the pipelined test, with the fence index
+AUTO_LOOKUP_SM89 = {"shoup": "pipe_fence", "shoupf": "pipe", "shoupl": "pipe_fence"}
+DEFAULT_LOOKUP = "plain"
+AUTO_LOOKUP = "auto"
 NLIMBS = 64
 MAX_BITS = NLIMBS * 32  # R = 2^2048
 NL28 = 74  # r28 limbs
@@ -97,30 +120,82 @@ def gpu_available() -> bool:
         return False
 
 
-def resolve_impl(impl: str, cc: str | int) -> str:
-    """``auto`` -> AMPERE_IMPL on compute capability < 89, else DEFAULT_IMPL; any other name is
-    returned unchanged. Measured: sm_86 (RTX 3090), sm_89 (RTX 4080, 4090), sm_120 (RTX 5080,
-    5090). Every other architecture (sm_70/75 Turing, sm_80 A100, sm_90 H100, ...) is an
-    extrapolation along that line: run gpu_probe.py there before relying on it."""
+def resolve_impl(impl: str, cc: str | int, lookup: str = AUTO_LOOKUP) -> str:
+    """``auto`` -> DEFAULT_IMPL from compute capability SHOUP_FROM_CC (86) up, AMPERE_IMPL below,
+    and AMPERE_IMPL on sm_86-88 when the task pins ``lookup`` (the requested one, before
+    resolve_lookup) to one of EO_ON_SM86_LOOKUPS; any other name is returned unchanged.
+    Measured: sm_86 (RTX 3090), sm_89 (RTX 4080, 4090), sm_120 (RTX 5080, 5090). Every other
+    architecture (sm_70/75 Turing, sm_80 A100, sm_90 H100, ...) is an extrapolation: run
+    gpu_probe.py there before relying on it."""
     if impl != AUTO_IMPL:
         return impl
-    return AMPERE_IMPL if int(cc) < 89 else DEFAULT_IMPL
+    if int(cc) < SHOUP_FROM_CC or (int(cc) < 89 and lookup in EO_ON_SM86_LOOKUPS):
+        return AMPERE_IMPL
+    return DEFAULT_IMPL
 
 
-def auto_impl() -> str:
-    """What ``mul_impl=auto`` picks on the current device."""
+def device_cc() -> str:
+    """The current device's compute capability (e.g. "86"), without compiling anything."""
     import cupy
 
-    return resolve_impl(AUTO_IMPL, cupy.cuda.Device().compute_capability)
+    return str(cupy.cuda.Device().compute_capability)
 
 
-def build_source(variant: str = "full", impl: str = DEFAULT_IMPL) -> str:
-    """``powchain.cu`` with the variant's and the multiplication impl's ``#define``s prepended."""
+def auto_impl(lookup: str = AUTO_LOOKUP) -> str:
+    """What ``mul_impl=auto`` picks on the current device (for a task asking for ``lookup``)."""
+    return resolve_impl(AUTO_IMPL, device_cc(), lookup)
+
+
+def resolve_lookup(lookup: str, cc: str | int, impl: str) -> str:
+    """``auto`` -> the lookup schedule measured fastest for ``impl`` (an already resolved
+    mul_impl) on this architecture; any other name is returned unchanged. The shoup family:
+    below sm_89 AUTO_LOOKUP_SMALL_L2 (RTX 3090, whose 6 MB L2 cannot hold the 32 MB pre-filter:
+    shoup pipe_csb_fence 0.585 G/s = its no_lookup ceiling, vs plain 0.334, csb 0.472, pipe_csb
+    0.483, pipe_fence 0.472; shoupf csb_fence 0.505 vs plain 0.372; shoupl pipe_cs 0.434 vs
+    0.351); from sm_89 the pipelined test (their L2 holds the
+    pre-filter and evict-first costs up to 25% there): AUTO_LOOKUP_SM89 below sm_120 (RTX 4090,
+    shoup pipe_fence 1.347 vs pipe 1.279 vs plain 1.156 G/s), ``pipe`` from sm_120 (RTX 5080
+    0.845 vs 0.807; the fence was not measured there). The other impls keep ``plain`` (eo's
+    lookup already costs ~1%; mont32/r28/eo16 were not measured). sm_86/89/120 are measured,
+    the rest is extrapolation along the L2 size."""
+    if lookup != AUTO_LOOKUP:
+        return lookup
+    if impl in SHOUP_IMPLS:
+        if int(cc) < 89:
+            return AUTO_LOOKUP_SMALL_L2[impl]
+        return AUTO_LOOKUP_SM89[impl] if int(cc) < 120 else "pipe"
+    return DEFAULT_LOOKUP
+
+
+def auto_lookup(impl: str) -> str:
+    """What ``lookup=auto`` picks on the current device for ``impl``."""
+    return resolve_lookup(AUTO_LOOKUP, device_cc(), impl)
+
+
+def lookup_defines(lookup: str) -> list[str]:
+    """The ``#define``s of a lookup schedule from its ``_``-joined tokens: ``pipe``, a load hint
+    (``cs``/``csb``, else plain) and ``fence`` (see LOOKUPS)."""
+    if lookup not in LOOKUPS:
+        raise ValueError(f"lookup must be one of {LOOKUPS}, got {lookup!r}")
+    tokens = set(lookup.split("_"))
+    load = next((t for t in tokens if t in LOOKUP_LOADS), "plain")
+    defs = [f"#define PC_LOOKUP_LD {LOOKUP_LOADS[load]}"]
+    if "pipe" in tokens:
+        defs.append("#define PC_LOOKUP_PIPE")
+    if "fence" in tokens:
+        defs.append("#define PC_LOOKUP_FENCE")
+    return defs
+
+
+def build_source(variant: str = "full", impl: str = DEFAULT_IMPL,
+                 lookup: str = DEFAULT_LOOKUP) -> str:
+    """``powchain.cu`` with the variant's, the multiplication impl's and the lookup schedule's
+    ``#define``s prepended."""
     if variant not in VARIANTS:
         raise ValueError(f"variant must be one of {VARIANTS}, got {variant!r}")
     if impl not in IMPLS:
         raise ValueError(f"mul_impl must be one of {IMPLS}, got {impl!r}")
-    defs = []
+    defs = lookup_defines(lookup)
     if VARIANT_DEFINES[variant]:
         defs.append(f"#define {VARIANT_DEFINES[variant]}")
     if impl == "r28":
@@ -137,6 +212,7 @@ def build_source(variant: str = "full", impl: str = DEFAULT_IMPL) -> str:
         if impl == "eo16":
             defs.append("#define EO_U 16")
     defs.append(f'#define POWCHAIN_IMPL "{impl}"')
+    defs.append(f'#define POWCHAIN_LOOKUP "{lookup}"')
     defs.append(f'#define POWCHAIN_VARIANT "{variant}"')
     return "\n".join(defs) + "\n" + SOURCE.read_text()
 
@@ -204,6 +280,8 @@ class DeviceTable:
         self.bitmap = cp.asarray(kt.bitmap)
         self.lows = cp.asarray(kt.lows)
         self.nlows = len(kt.lows)
+        self.fence = cp.asarray(kt.fence)
+        self.fshift = kt.fence_shift
         self.fmask = (1 << kt.f_bits) - 1
         self.lowmask = (1 << kt.difficulty) - 1
 
@@ -211,26 +289,32 @@ class DeviceTable:
 class Kernels:
     """The compiled module of one variant for the current device."""
 
-    def __init__(self, variant: str = "full", impl: str = DEFAULT_IMPL) -> None:
+    def __init__(self, variant: str = "full", impl: str = DEFAULT_IMPL,
+                 lookup: str = DEFAULT_LOOKUP) -> None:
         import cupy as cp
 
         self.cp = cp
         self.variant = variant
         self.impl = impl
+        self.lookup = lookup
         dev = cp.cuda.Device()
         props = cp.cuda.runtime.getDeviceProperties(dev.id)
         name = props["name"]
         self.device_name = name.decode() if isinstance(name, bytes) else str(name)
         self.cc = str(dev.compute_capability)  # e.g. "89"
         self.sm_count = int(props["multiProcessorCount"])
+        # recorded only (gpu.json, probe.json): the L2 size is what splits the lookup schedules
+        # (resolve_lookup's classes are keyed on the architecture, measured on three models)
+        self.l2_cache_bytes = int(props.get("l2CacheSize", 0))
         self.clock_khz = int(props.get("clockRate", 0))
         self.mem_clock_khz = int(props.get("memoryClockRate", 0))
-        src = build_source(variant, impl)
+        src = build_source(variant, impl, lookup)
         self.source_hash = hashlib.sha256(src.encode()).hexdigest()[:16]
         # the key covers powchain.cu's bytes, so any edit of the source misses old cache entries
         # (one retune per card and impl); the original kernel's tag stays empty, the others add
-        # their impl name
+        # their impl name, and a lookup schedule other than plain its name
         tag = variant.encode() + (b"" if impl == BASELINE_IMPL else b"+" + impl.encode())
+        tag += b"" if lookup == DEFAULT_LOOKUP else b"/" + lookup.encode()
         self.template_hash = hashlib.sha256(SOURCE.read_bytes() + tag).hexdigest()[:16]
         t0 = time.monotonic()
         self.module = cp.RawModule(code=src, options=("-std=c++17",))
@@ -255,8 +339,9 @@ class Kernels:
                   "(NVRTC older than the card?)", file=sys.stderr)
         for n, info in self.kernel_info.items():
             if info["local_bytes"]:
-                print(f"[powchain] note: {n} ({variant}/{impl}) uses {info['local_bytes']} bytes "
-                      "of local memory (register spill)", file=sys.stderr)
+                print(f"[powchain] note: {n} ({variant}/{impl}/{lookup}) uses "
+                      f"{info['local_bytes']} bytes of local memory (register spill)",
+                      file=sys.stderr)
         self.nvrtc = ".".join(str(v) for v in cp.cuda.nvrtc.getVersion())
         self.compiler = f"nvrtc {self.nvrtc}"
         self.driver = cp.cuda.runtime.driverGetVersion()
@@ -318,7 +403,8 @@ class Kernels:
 
         self.chain(((batch + block - 1) // block,), (block,), (
             ys, np.int32(batch), np.uint64(t0), np.uint32(steps), tab.bitmap, tab.lows,
-            np.uint32(tab.nlows), np.uint64(tab.lowmask), np.uint64(tab.fmask), buf["count"],
+            np.uint32(tab.nlows), tab.fence, np.uint32(tab.fshift), np.uint64(tab.lowmask),
+            np.uint64(tab.fmask), buf["count"],
             buf["chain"], buf["step"], buf["h"], np.uint32(HIT_CAP), buf["xor"]))
 
     def buffers(self) -> dict[str, Any]:
@@ -345,8 +431,9 @@ class Kernels:
 
 
 @functools.cache
-def kernels(variant: str = "full", impl: str = DEFAULT_IMPL) -> Kernels:
-    return Kernels(variant, impl)
+def kernels(variant: str = "full", impl: str = DEFAULT_IMPL,
+            lookup: str = DEFAULT_LOOKUP) -> Kernels:
+    return Kernels(variant, impl, lookup)
 
 
 # ---- autotune ---------------------------------------------------------------------------------
@@ -604,6 +691,7 @@ def scan_gpu(
     c: dict[str, Any], r: derive.Run, live_in: str | None, live_out: str | None, metrics: Any,
     run_dir: Path, *, config: tuple[int, int] | None = None, variant: str = "full",
     density_shift: int = 5, clock: Callable[[], float] | None = None, impl: str | None = None,
+    lookup: str | None = None,
 ) -> dict[str, Any]:
     """The task on the GPU. Returns what ``powchain.scan_cpu`` returns (digest_xor, matches,
     switches, started_live) and writes ``gpu.json``. ``config`` = (block, per_sm) skips the
@@ -616,12 +704,14 @@ def scan_gpu(
     base = 1 + seed * work
     import cupy
 
-    impl = resolve_impl(impl or c.get("mul_impl", AUTO_IMPL),
-                        cupy.cuda.Device().compute_capability)
-    if impl in ("shoupf", "shoupl") and int(cupy.cuda.Device().compute_capability) >= 120:
+    cc = cupy.cuda.Device().compute_capability
+    asked = lookup or c.get("lookup", AUTO_LOOKUP)  # the impl choice may depend on it (sm_86)
+    impl = resolve_impl(impl or c.get("mul_impl", AUTO_IMPL), cc, asked)
+    if impl in ("shoupf", "shoupl") and int(cc) >= 120:
         print(f"[powchain] warning: mul_impl={impl} spills heavily on sm_120 (0.04-0.6 G/s "
               "measured on an RTX 5080); use shoup or auto", file=sys.stderr)
-    k = kernels(variant, impl)
+    lookup = resolve_lookup(asked, cc, impl)
+    k = kernels(variant, impl, lookup)
     cp = k.cp
     kt = keytable.build(r, density_shift)
     tab = DeviceTable(cp, kt)
@@ -681,10 +771,11 @@ def scan_gpu(
 
     details = {
         "device": k.device_name, "cc": k.cc, "arch": k.arch, "sm_count": k.sm_count,
+        "l2_cache_bytes": k.l2_cache_bytes,
         "clock_khz": k.clock_khz, "mem_clock_khz": k.mem_clock_khz, "compiler": k.compiler,
         "driver": k.driver, "cupy": k.cupy_version, "source_hash": k.source_hash,
         "compile_s": round(k.compile_s, 3), "kernels": k.kernel_info, "variant": variant,
-        "mul_impl": impl,
+        "mul_impl": impl, "lookup": lookup,
         "config": {"block": block, "per_sm": per_sm, "chains": chains, "split": split,
                    "internal_chains": batch, "launch_s": c["launch_s"],
                    "f_bits": kt.f_bits, "table_entries": int(len(kt.lows))},

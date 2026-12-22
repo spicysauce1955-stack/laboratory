@@ -60,3 +60,18 @@ def test_false_positive_rate_at_two_pow_22_entries():
     assert 26 <= t.f_bits <= 28
     fp = t.false_positive_rate(1 << 20)
     assert 0.005 < fp <= 0.05, fp
+
+
+def test_fence_narrows_the_search_to_the_top_bits_bucket():
+    """fence[h] = the first row whose low D bits have top G bits >= h (G = min(FENCE_BITS, D)),
+    fence[2^G] = n: the exact search for low looks only at rows fence[h] .. fence[h+1]."""
+    for d, groups, size in ((52, 16, "64"), (8, 4, "8"), (20, 8, "40")):
+        t = keytable.build(derive.run(0, 2, groups, size, d))
+        g = min(keytable.FENCE_BITS, d)
+        assert t.fence_shift == d - g and t.fence.dtype == np.uint32
+        assert len(t.fence) == (1 << g) + 1 and int(t.fence[-1]) == len(t.lows)
+        top = (t.lows >> np.uint64(t.fence_shift)).astype(np.int64)
+        assert np.array_equal(t.fence[:-1], np.searchsorted(top, np.arange(1 << g), "left"))
+        for low in t.lows.tolist()[:50]:
+            h = low >> t.fence_shift
+            assert low in t.lows[t.fence[h]:t.fence[h + 1]].tolist()

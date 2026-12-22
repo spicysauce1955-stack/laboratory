@@ -68,6 +68,11 @@ def setup_line(p, base_hat, step_hat, impl="mont32"):
     return text
 
 
+def fence_text(t):
+    """The chain command's fence fields: shift, count, words (keytable's own fence)."""
+    return f"{t.fence_shift:x} {len(t.fence):x} " + " ".join(f"{int(x):x}" for x in t.fence)
+
+
 @pytest.fixture(scope="module")
 def p():
     return derive.derive_prime(0)
@@ -121,7 +126,7 @@ def test_chain_matches_cpu_path(harness, p, impl):
     lows = " ".join(f"{int(x):x}" for x in t.lows)
     ysl = " ".join(limbs(y) for y in ys)
     text += (f"chain {n_chains:x} {5:x} {steps:x} {lowmask:x} {(1 << t.f_bits) - 1:x} "
-             f"{len(t.bitmap):x} {bm} {len(t.lows):x} {lows} {ysl}\n")
+             f"{len(t.bitmap):x} {bm} {len(t.lows):x} {lows} {fence_text(t)} {ysl}\n")
     out = call(harness, text)
     xor, hits, final = 0, [], []
     for row in out:

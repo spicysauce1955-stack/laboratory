@@ -14,7 +14,8 @@ the task runs on v_0, as an ordinary task.
         work=256 chains=4 difficulty=8 groups=4 group_size=8 backend=cpu
 
 Keys: `work`, `chains` (work % chains == 0), `difficulty` (1..64), `groups`, `group_size` (`M` or
-`lo-hi`), `prime_seed`, `key_seed`, `backend=auto|cpu|gpu`, `launch_s`, `v_mode=chain|rotate`, `rotate_s`. Anything else, or a bad
+`lo-hi`), `prime_seed`, `key_seed`, `backend=auto|cpu|gpu`, `launch_s`, `v_mode=chain|rotate`, `rotate_s`,
+`mul_impl` and `lookup` (GPU schedules, below; neither changes any output). Anything else, or a bad
 value, exits 1 before any work. `backend=gpu` needs CuPy and a CUDA device (`gpu_powchain.py` + `powchain.cu`, compiled by NVRTC
 at start-up); `auto` falls back to the pure-Python CPU path, which is the ground truth. Outputs: `result.json`
 (`digest_xor`, 64 samples, matches, switch log), `metrics.jsonl`, `effective_config.json`.
@@ -27,15 +28,33 @@ GPU path: one thread per internal chain (each user chain is cut into `split` int
 sub-chains, so `chains=4096` still fills a card), a 2048-bit modular multiply (`mul_impl`, below), SHA-1 of the 256
 bytes, a pre-filter bitmap and a binary search over `keytable.py`'s sorted low-D-bits array. Same
 hits, digest_xor and switch semantics as the CPU path (a switch lands on a launch boundary).
-The multiplication is selectable (`mul_impl=`, see `gpu_powchain.IMPLS`; default `auto`: `shoup` from sm_89 up, `eo` on Ampere): `mont32` (one 64-limb
+The multiplication is selectable (`mul_impl=`, see `gpu_powchain.IMPLS`; default `auto`: `shoup` from sm_86 up, `eo` below): `mont32` (one 64-limb
 Montgomery product, the original), `eo`/`eo16` (the same arithmetic with the accumulator in two
 pair-aligned lanes, which removes ~300 register moves per row), `r28` (74 x 28-bit limbs, 64-bit
-lazy accumulators). `shoup` is a fixed-multiplier product: the per-epoch multiplier w and floor(w*R/p) are precomputed and a step costs about 6,300 wide multiply-adds instead of 8,192, with the q-error corrected by one conditional subtraction (a second only when a warp vote says it may be needed); `shoupf` fuses its two low products (fewer instructions on sm_89, heavy spills on sm_120) and `shoupl` runs them as one two-pass loop (half the code; faster than `shoup` on the 3090 full step, 0.364 vs 0.340 G/s, slower on the Ada and Blackwell cards). On Ampere (RTX 3090, sm_86) shoup's multiply alone is 48% faster than eo but the full step is 18% slower, so `auto` keeps `eo` below sm_89. The choice is a **measurement on a few card models only** (RTX 4080 =
+lazy accumulators). `shoup` is a fixed-multiplier product: the per-epoch multiplier w and floor(w*R/p) are precomputed and a step costs about 6,300 wide multiply-adds instead of 8,192, with the q-error corrected by one conditional subtraction (a second only when a warp vote says it may be needed); `shoupf` fuses its two low products (fewer instructions on sm_89, heavy spills on sm_120) and `shoupl` runs them as one two-pass loop (half the code; faster than `shoup` on the 3090 full step, 0.364 vs 0.340 G/s, slower on the Ada and Blackwell cards). On the RTX 3090 (sm_86) shoup's full step lost to eo with the original lookup (0.334 vs 0.395 G/s) and wins with `lookup=pipe_csb_fence` (0.585), so `auto` picks shoup from sm_86 (below that, unmeasured, eo; on sm_86 a task that pins `lookup=plain` or `lookup=fence` keeps eo, which wins there: 0.395 vs 0.334). The choice is a **measurement on a few card models only** (RTX 4080 =
 sm_89: +75% on the full step against `mont32`, +22% against `eo`; RTX 5080 = sm_120: +50% / +15%); on any other card
 model run `gpu_probe.py` (it compares every impl with `mont32`, check 1 + `check2.impls`) before
 relying on it, and pass `mul_impl=mont32` if it is not faster there. All of them return the identical canonical `y*w mod p`; `gpu_probe.py` checks each
 against the CPU path and measures each at its own tuned launch config.
 `powchain.cu` is also compiled as host C++ in the tests (`tests/host_pc.cpp`, no GPU needed).
+The key-table check has its own schedule (`lookup=`, `gpu_powchain.LOOKUPS`; default `auto`, per
+architecture and impl in `resolve_lookup`). Every schedule reports the same (chain, step, h):
+`plain` (the original: test the pre-filter bit, then multiply); `pipe` (load step k's pre-filter
+word before step k's multiply and test it after: the load hides behind the multiply, and ptxas
+compiles the step to the no_lookup shape, ~1,150 fewer instructions on sm_86/89); `cs` / `csb`
+(evict-first loads of the pre-filter word and the binary search / of the pre-filter word only, so
+the random 32 MB table does not displace the step's own lines from a small L2); `fence` (the
+binary search starts from a 2^16-row index of the table, `keytable.fence`: ~7 steps in one
+512-byte stretch instead of 22 across 32 MB); and their `_` combinations. `auto` for shoup, all
+measured in interleaved probe runs (G tries/s, plain -> auto): RTX 3090 (sm_86) `pipe_csb_fence`
+0.334 -> 0.585, its no_lookup ceiling (each part alone gives 0.46-0.48; eo's plain 0.395, so
+`mul_impl=auto` is shoup from sm_86); RTX 4090 (sm_89) `pipe_fence`
+1.156 -> 1.347; RTX 5080 (sm_120) `pipe` 0.807 -> 0.845 (the fence is unmeasured there). eo keeps
+`plain` (its lookup costs ~1%). Evict-first costs up to 25% where L2 holds the pre-filter (RTX
+4090). `gpu_probe.py` times the schedules (`check2.lookup`, interleaved) and runs check 1 under
+each (`check1_lookups`, on a table whose fence buckets hold ~8 rows). Since this change
+`check2.impls` times each impl at its own `lookup=auto` schedule (its `lookup` field), so its
+speedups over `mont32` include the lookup gain; the per-impl figures above were measured at `plain`.
 `gpu_probe.py` is the first run on a rented card: it checks the kernel against the CPU path
 (strict equality), then times each variant (`MUL_ONLY`, `HASH_ONLY`, `NO_LOOKUP`, full) at D=52.
 
