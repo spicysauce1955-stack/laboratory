@@ -79,14 +79,18 @@ Definitions:
   attempt has several passes; the last is named); listed hit records ``(epoch, b, i, j)`` unique
   across the run (``[b, i, j]``: b the searched counter value, i the group 1..N, j the entry in the
   group 1..M_i; ``[e, b, i, j]`` on a multi-epoch line); the Poisson fit of per-line ``matches_n``
-  to tries x K / 2^D: Pearson dispersion index (chi2 / lines, df = lines) with its chi-square p
-  both tails, and each line's exact Poisson tail p, Sidak-adjusted over the run's lines.
+  to tries x K / 2^D: Pearson dispersion, conditional on the run's total (df = lines - 1; isolates
+  dispersion; the run flag) and unconditional (means taken as known; also raised by a rate that is
+  off), each standardised with its exact variance (a chi-square reference would assume 2 per term,
+  Poisson gives 2 + 1/lambda) on a normal tail, both tails; and each line's exact two-sided
+  Poisson p (2 x the nearer tail), Sidak-adjusted over the run's lines.
 * **Solved groups** (``solved_groups_t.csv``): a group is solved at its first listed hit. Expected
   = sum over groups of 1 - exp(-tries x M_g / 2^D) (the drawn sizes when key_seed is known, else
   the mean M, said so); band = 1.96 sd, variance sum p_g (1 - p_g) (independent Bernoullis). A line
   with matches_n above its listed records hit the 40-record cap: observed is a lower bound from it
-  on (``lower_bound``). setups.csv carries the run-level rows (card "all"). The pooled ``all``
-  setups rows exist only for a run with more than one (card, vendor) setup.
+  on (``lower_bound``); ``s_since_run_start`` counts from ``run.t0`` like matches_t. setups.csv
+  carries the run-level rows under card/vendor ``run``; the ``all`` rows are the machines pooled
+  and repeat the sole setup when a run has one.
 * **Figures are drawn last**, after the CSVs and ``summary.json`` are written; a renderer failure
   is recorded under ``problems`` and never stops the tables.
 """
@@ -1275,29 +1279,37 @@ DISPERSION_ALPHA = 0.01  # two-sided, on the run's dispersion index
 LINE_ALPHA = 0.05  # family-wise, on a run's most extreme line (Sidak over its lines)
 
 CHECKS_COLS = ["label", "run", "check", "status", "task", "attempt", "seq", "machine",
-               "observed", "expected", "p_value", "detail"]
+               "observed", "expected", "p_value", "detail", "observed_unconditional",
+               "p_value_unconditional"]
 CHECKS_META = {
     "label": {"unit": "", "kind": "label"}, "run": {"unit": "", "kind": "label"},
-    "check": {"unit": "matches_sum | duplicate_hit | dispersion | dispersion_line",
+    "check": {"unit": "matches_sum | duplicate_hit | hit_out_of_range | dispersion | "
+                       "dispersion_line",
               "kind": "label"},
-    "status": {"unit": "ok | flag | mismatch | skip", "kind": "label"},
+    "status": {"unit": "ok | flag | mismatch | explained_restart | skip", "kind": "label"},
     "task": {"unit": "", "kind": "label"}, "attempt": {"unit": "", "kind": "label"},
     "seq": {"unit": "", "kind": "label"}, "machine": {"unit": "", "kind": "label"},
     "observed": {"unit": "per check (matches / occurrences / dispersion index / line matches)",
                  "kind": "measured"},
     "expected": {"unit": "per check (the result's hit count / 1 / 1 / tries x K / 2^D)",
                  "kind": "derived"},
-    "p_value": {"unit": "probability (per check)", "kind": "derived"},
+    "p_value": {"unit": "probability (per check; dispersion: conditional on the total)",
+                "kind": "derived"},
     "detail": {"unit": "", "kind": "label"},
+    "observed_unconditional": {"unit": "dispersion check only: chi2 / n with the means taken as "
+                               "known (also raised by a rate that is off)", "kind": "derived"},
+    "p_value_unconditional": {"unit": "dispersion check only: 2 x min tail of that index",
+                              "kind": "derived"},
 }
-SOLVED_T_COLS = ["label", "run", "D", "N", "t_s", "log2_cum_tries", "cum_hits",
+SOLVED_T_COLS = ["label", "run", "D", "N", "s_since_run_start", "log2_cum_tries", "cum_hits",
                  "cum_solved_observed", "cum_solved_expected", "band_lo", "band_hi",
                  "lines_at_cap", "lower_bound"]
 SOLVED_T_META = {
     "label": {"unit": "", "kind": "label"}, "run": {"unit": "", "kind": "label"},
     "D": {"unit": "bits", "kind": "measured"}, "N": {"unit": "groups", "kind": "measured"},
-    "t_s": {"unit": "s since the run's first counted line (loop clock, received_at)",
-            "kind": "measured"},
+    "s_since_run_start": {"unit": "s from run.t0 (manifest started_at, the origin of matches_t's "
+                                  "minutes) to the line's received_at (loop clock)",
+                          "kind": "measured"},
     "log2_cum_tries": {"unit": TRIES_UNIT, "kind": "measured"},
     "cum_hits": {"unit": "matches (sum of matches_n)", "kind": "measured"},
     "cum_solved_observed": {"unit": "distinct groups with a listed hit (a lower bound once "
@@ -1351,10 +1363,48 @@ def hit_key(line: dict[str, Any], rec: object) -> tuple[int, int, int, int] | No
 
 
 def _poisson_tail(x: int, lam: float) -> tuple[float, str]:
-    """The exact tail of the side ``x`` is on: P(X >= x) above the mean, P(X <= x) below."""
-    if x >= lam:
-        return (gamma_p(x, lam) if x >= 1 else 1.0), "upper"
-    return poisson_cdf(x, lam), "lower"
+    """The exact two-sided p of ``x`` under Poisson(lam): 2 x min(P(X >= x), P(X <= x)) capped at
+    1 (the side is chosen after looking, so the one-sided tail is doubled); and the side."""
+    upper = gamma_p(x, lam) if x >= 1 else 1.0
+    lower = poisson_cdf(x, lam)
+    return min(1.0, 2.0 * min(upper, lower)), "upper" if upper <= lower else "lower"
+
+
+def _norm_tails(z: float) -> tuple[float, float]:
+    """(P(Z >= z), P(Z <= z)) for a standard normal."""
+    return 0.5 * math.erfc(z / math.sqrt(2.0)), 0.5 * math.erfc(-z / math.sqrt(2.0))
+
+
+def dispersion_stats(xs: list[int], lams: list[float]) -> dict[str, float | None]:
+    """Pearson dispersion of counts ``xs`` against Poisson means ``lams``, two ways, each
+    standardised with its own exact variance and read on a normal tail (a chi-square(df)
+    reference would assume variance 2 per term, but a Poisson term (x - l)^2 / l has
+    2 + 1/l, so small means would raise false flags).
+
+    * unconditional: chi2_u = sum (x - l)^2 / l; mean n, variance sum (2 + 1/l). It mixes
+      overdispersion with a rate that is off (the means are taken as known);
+    * conditional on the total X (multinomial, expected counts X l_k / sum l): chi2_c, mean n - 1,
+      variance 2 (n - 1) + (sum 1/pi_k - n^2 - 2 n + 2) / X (Haldane). It isolates dispersion,
+      whatever the rate. ``None`` when X = 0."""
+    n = len(xs)
+    chi_u = sum((x - lm) ** 2 / lm for x, lm in zip(xs, lams))
+    var_u = sum(2.0 + 1.0 / lm for lm in lams)
+    pu_over, pu_under = _norm_tails((chi_u - n) / math.sqrt(var_u))
+    out: dict[str, float | None] = {
+        "n": n, "chi_u": chi_u, "var_u": var_u, "index_u": chi_u / n,
+        "p_u_over": pu_over, "p_u_under": pu_under,
+        "chi_c": None, "var_c": None, "index_c": None, "p_c_over": None, "p_c_under": None}
+    tot = sum(xs)
+    if tot > 0 and n >= 2:
+        lsum = sum(lams)
+        pi = [lm / lsum for lm in lams]
+        chi_c = sum((x - tot * pk) ** 2 / (tot * pk) for x, pk in zip(xs, pi))
+        var_c = 2.0 * (n - 1) + (sum(1.0 / pk for pk in pi) - n * n - 2 * n + 2) / tot
+        if var_c > 0:
+            pc_over, pc_under = _norm_tails((chi_c - (n - 1)) / math.sqrt(var_c))
+            out.update(chi_c=chi_c, var_c=var_c, index_c=chi_c / (n - 1), p_c_over=pc_over,
+                       p_c_under=pc_under)
+    return out
 
 
 def _line_where(r: dict[str, Any]) -> dict[str, Any]:
@@ -1368,10 +1418,12 @@ def check_rows(run: Run, label: str, lines: list[dict[str, Any]]
     base = {"label": label, "run": run.id}
     cnt: dict[str, Any] = {
         "tasks_with_result": 0, "tasks_mismatch": 0, "tasks_skipped": 0,
-        "tasks_mismatch_last_pass_matches": 0,
-        "hits_listed": 0, "duplicate_keys": 0, "duplicate_extra_records": 0,
+        "tasks_explained_restart": 0,
+        "hits_listed": 0, "hits_out_of_range": 0, "duplicate_keys": 0, "duplicate_extra_records": 0,
         "dispersion_lines": 0, "dispersion_flag": 0, "lines_flagged": 0,
         "dispersion_index": None, "dispersion_p_over": None, "dispersion_p_under": None,
+        "dispersion_index_unconditional": None, "dispersion_p_unconditional_over": None,
+        "dispersion_p_unconditional_under": None,
         "extreme_p_adj": None}
     counted = [r for r in lines if r["counted"]]
     # 1. sum(matches_n) per task against the task's result file
@@ -1407,7 +1459,6 @@ def check_rows(run: Run, label: str, lines: list[dict[str, Any]]
             status = "ok"
         else:
             status = "mismatch"
-            cnt["tasks_mismatch"] += 1
         passes: list[int] = []  # a seq that does not rise starts a new pass of the same attempt
         prev = None
         for r in attempts[top]:
@@ -1421,7 +1472,11 @@ def check_rows(run: Run, label: str, lines: list[dict[str, Any]]
                        f"to {passes} and the last one {'equals' if passes[-1] == len(hits) else 'differs from'}"
                        f" the result")
             if passes[-1] == len(hits):
-                cnt["tasks_mismatch_last_pass_matches"] += 1
+                status = "explained_restart"
+        if status == "mismatch":
+            cnt["tasks_mismatch"] += 1
+        elif status == "explained_restart":
+            cnt["tasks_explained_restart"] += 1
         per = ", ".join(f"attempt {a}: {v}" for a, v in sorted(sums.items()))
         rows.append(dict(base, check="matches_sum", status=status, task=task, attempt=top,
                          observed=sums[top], expected=len(hits),
@@ -1431,12 +1486,20 @@ def check_rows(run: Run, label: str, lines: list[dict[str, Any]]
                                    else "") + restart))
     # 2. listed hit records are unique across the run's lines and machines
     seen: dict[tuple[int, int, int, int], list[dict[str, Any]]] = defaultdict(list)
+    oor: list[tuple[tuple[int, int, int, int], dict[str, Any]]] = []
     for r in counted:
         for rec in r.get("hits") or []:
             k = hit_key(r, rec)
             if k is not None:
                 cnt["hits_listed"] += 1
                 seen[k].append(r)
+                if run.N is not None and not 1 <= k[2] <= run.N:
+                    cnt["hits_out_of_range"] += 1
+                    oor.append((k, r))
+    for k, r in oor:
+        rows.append(dict(base, check="hit_out_of_range", status="flag", **_line_where(r),
+                         observed=k[2], expected=run.N,
+                         detail=f"record (epoch,b,i,j)={k}: group index i outside 1..{run.N}"))
     for k in sorted(k for k, v in seen.items() if len(v) > 1):
         v = seen[k]
         cnt["duplicate_keys"] += 1
@@ -1453,28 +1516,36 @@ def check_rows(run: Run, label: str, lines: list[dict[str, Any]]
         cnt["dispersion_lines"] = n
         if n >= 2:
             lam = [r["tries"] * per_try for r in tested]
-            chi = sum((r["matches_n"] - lm) ** 2 / lm for r, lm in zip(tested, lam))
-            p_over = chi2_sf(chi, n)
-            p_under = gamma_p(n / 2.0, chi / 2.0)
-            cnt.update(dispersion_index=chi / n, dispersion_p_over=p_over,
-                       dispersion_p_under=p_under)
-            flag = 2 * min(p_over, p_under) < DISPERSION_ALPHA
+            ds = dispersion_stats([r["matches_n"] for r in tested], lam)
+            cnt.update(dispersion_index=ds["index_c"], dispersion_p_over=ds["p_c_over"],
+                       dispersion_p_under=ds["p_c_under"],
+                       dispersion_index_unconditional=ds["index_u"],
+                       dispersion_p_unconditional_over=ds["p_u_over"],
+                       dispersion_p_unconditional_under=ds["p_u_under"])
+            pc = (min(ds["p_c_over"], ds["p_c_under"]) if ds["p_c_over"] is not None
+                  and ds["p_c_under"] is not None else None)
+            flag = pc is not None and 2 * pc < DISPERSION_ALPHA
             cnt["dispersion_flag"] = int(flag)
-            ext = []
-            for r, lm in zip(tested, lam):
-                p, side = _poisson_tail(r["matches_n"], lm)
-                ext.append((p, side, r, lm))
+            ext = [(*_poisson_tail(r["matches_n"], lm), r, lm) for r, lm in zip(tested, lam)]
             p_min = min(e[0] for e in ext)
             adj = -math.expm1(n * math.log1p(-p_min)) if p_min < 1 else 1.0
             cnt["extreme_p_adj"] = adj
+            pu = min(ds["p_u_over"] or 1.0, ds["p_u_under"] or 1.0)  # type: ignore[operator]
+            cond = (f"conditional on the total (df = n - 1 = {n - 1}): index = "
+                    f"{ds['index_c']:.4g}, p_over = {ds['p_c_over']:.4g}, p_under = "
+                    f"{ds['p_c_under']:.4g}; flag when 2 x min < {DISPERSION_ALPHA}"
+                    if pc is not None else "conditional test undefined (no matches)")
             rows.append(dict(
                 base, check="dispersion", status="flag" if flag else "ok",
-                observed=chi / n, expected=1.0, p_value=min(p_over, p_under),
-                detail=f"Pearson chi2 = {chi:.4g} on {n} lines (df = n, means known), "
-                       f"index = chi2/n; p_over = {p_over:.4g}, p_under = {p_under:.4g}; "
-                       f"flag when 2 x min < {DISPERSION_ALPHA}; most extreme line's exact tail "
-                       f"p = {p_min:.4g}, Sidak-adjusted {adj:.4g}; mean per-line expected "
-                       f"{sum(lam) / n:.3g}"))
+                observed=ds["index_c"], expected=1.0, p_value=pc,
+                observed_unconditional=ds["index_u"], p_value_unconditional=pu,
+                detail=f"{cond}. Unconditional (means K/2^D taken as known, so a rate that is "
+                       f"off also raises it): index = {ds['index_u']:.4g}, p_over = "
+                       f"{ds['p_u_over']:.4g}, p_under = {ds['p_u_under']:.4g}. Both use the "
+                       f"exact variance of Pearson's statistic on a normal tail; mean per-line "
+                       f"expected {sum(lam) / n:.3g} (the tails are rough when it is below ~5 "
+                       f"and lines are few). Most extreme line: two-sided exact p = "
+                       f"{p_min:.4g}, Sidak-adjusted {adj:.4g}"))
             for p, side, r, lm in ext:
                 adj_l = -math.expm1(n * math.log1p(-p)) if p < 1 else 1.0
                 if adj_l < LINE_ALPHA:
@@ -1482,16 +1553,16 @@ def check_rows(run: Run, label: str, lines: list[dict[str, Any]]
                     rows.append(dict(
                         base, check="dispersion_line", status="flag", **_line_where(r),
                         observed=r["matches_n"], expected=lm, p_value=adj_l,
-                        detail=f"exact Poisson {side} tail p = {p:.4g}, Sidak-adjusted over "
-                               f"{n} lines = {adj_l:.4g}"))
+                        detail=f"exact two-sided Poisson p = {p:.4g} (2 x the {side} tail), "
+                               f"Sidak-adjusted over {n} lines = {adj_l:.4g}"))
     return rows, cnt
 
 
 def check_summary(cnt: dict[str, Any]) -> dict[str, Any]:
     out: dict[str, Any] = {}
     for k, v in cnt.items():
-        floaty = k in ("dispersion_index", "dispersion_p_over", "dispersion_p_under",
-                       "extreme_p_adj")
+        floaty = (k.startswith("dispersion_") and k not in ("dispersion_lines", "dispersion_flag")
+                  ) or k == "extreme_p_adj"
         out[k] = q(v, "derived" if floaty else "measured", "" if floaty else "count")
     return out
 
@@ -1501,14 +1572,22 @@ def check_problems(run_id: str, cnt: dict[str, Any]) -> list[str]:
     if cnt["tasks_mismatch"]:
         out.append(f"{run_id}: checks: {cnt['tasks_mismatch']} of {cnt['tasks_with_result']} "
                    f"task(s) have sum(matches_n) different from their result's hit count")
+    if cnt["tasks_explained_restart"]:
+        out.append(f"{run_id}: checks: {cnt['tasks_explained_restart']} task(s) restarted a "
+                   f"pass within an attempt: all lines sum above the result, the last pass "
+                   f"equals it (explained_restart)")
+    if cnt["hits_out_of_range"]:
+        out.append(f"{run_id}: checks: {cnt['hits_out_of_range']} listed hit record(s) have a "
+                   f"group index outside 1..N")
     if cnt["duplicate_keys"]:
         out.append(f"{run_id}: checks: {cnt['duplicate_keys']} listed hit record(s) occur more "
                    f"than once ({cnt['duplicate_extra_records']} extra occurrence(s) of "
                    f"{cnt['hits_listed']} listed)")
     if cnt["dispersion_flag"]:
-        out.append(f"{run_id}: checks: per-line matches_n is not Poisson (dispersion index "
-                   f"{cnt['dispersion_index']:.3g}, p_over {cnt['dispersion_p_over']:.3g}, "
-                   f"p_under {cnt['dispersion_p_under']:.3g}; flag only, nothing filtered)")
+        out.append(f"{run_id}: checks: per-line matches_n is overdispersed or underdispersed "
+                   f"(conditional index {cnt['dispersion_index']:.3g}, p_over "
+                   f"{cnt['dispersion_p_over']:.3g}, p_under {cnt['dispersion_p_under']:.3g}; "
+                   f"flag only, nothing filtered)")
     if cnt["lines_flagged"]:
         out.append(f"{run_id}: checks: {cnt['lines_flagged']} line(s) flagged as Poisson "
                    f"outliers (see checks.csv)")
@@ -1529,7 +1608,7 @@ def solved_rows(run: Run, label: str, lines: list[dict[str, Any]]
     if not got:
         return [], info
     scale = 2.0**run.D if run.D is not None else None
-    t0 = got[0]["received_at"]
+    t0 = run.t0 if run.t0 is not None else got[0]["received_at"]  # matches_t's origin
     solved: set[int] = set()
     tries = hits = capped = unseen = 0
     rows: list[dict[str, Any]] = []
@@ -1539,7 +1618,7 @@ def solved_rows(run: Run, label: str, lines: list[dict[str, Any]]
         listed = r.get("hits") or []
         for rec in listed:
             k = hit_key(r, rec)
-            if k is not None:
+            if k is not None and (run.N is None or 1 <= k[2] <= run.N):
                 solved.add(k[2])
         if r["matches_n"] > len(listed):
             capped += 1
@@ -1552,7 +1631,7 @@ def solved_rows(run: Run, label: str, lines: list[dict[str, Any]]
             lo, hi = max(0.0, exp - 1.96 * sd), min(float(len(sizes)), exp + 1.96 * sd)
             info["sd"] = sd
         rows.append({"label": label, "run": run.id, "D": run.D, "N": run.N,
-                     "t_s": r["received_at"] - t0,
+                     "s_since_run_start": r["received_at"] - t0,
                      "log2_cum_tries": log2(tries), "cum_hits": hits,
                      "cum_solved_observed": len(solved), "cum_solved_expected": exp,
                      "band_lo": lo, "band_hi": hi, "lines_at_cap": capped,
@@ -1565,7 +1644,7 @@ def solved_rows(run: Run, label: str, lines: list[dict[str, Any]]
 
 def solved_setup_rows(run: Run, label: str, info: dict[str, Any]) -> list[dict[str, Any]]:
     """Run-level rows (card "all": solved groups are not per card) for setups.csv."""
-    base = {"label": label, "run": run.id, "card": "all", "vendor": "all", "N": run.N,
+    base = {"label": label, "run": run.id, "card": "run", "vendor": "run", "N": run.N,
             "M": run.M, "K": run.K, "log2_K": log2(run.K), "D": run.D}
     cap = (f"{info['lines_at_cap']} line(s) hit the {MATCH_LIST_CAP}-record list cap "
            f"({info['hits_unseen']} hits unlisted): the observed count is a lower bound"
@@ -1874,12 +1953,12 @@ def solved_figure(out: Path, label: str, rows: list[dict[str, Any]]
     cols = max(1, min(4, len(runs)))
     rows_n = math.ceil(len(runs) / cols)
     fig, axes = plt.subplots(rows_n, cols, figsize=(3.4 * cols, 2.7 * rows_n), squeeze=False)
-    xl, yl = "seconds since the first counted line", "groups solved, cumulative"
+    xl, yl = "seconds since the run started (loop clock)", "groups solved, cumulative"
     for ax in axes.flat:
         _style(ax)
     for ax, rid in zip(axes.flat, runs):
         rs = by_run[rid]
-        x = [r["t_s"] for r in rs]
+        x = [r["s_since_run_start"] for r in rs]
         if all(r["cum_solved_expected"] is not None for r in rs):
             ax.fill_between(x, [r["band_lo"] for r in rs], [r["band_hi"] for r in rs],
                             color=INK2, alpha=0.10, linewidth=0, label="expected, 95% band")
@@ -1889,8 +1968,8 @@ def solved_figure(out: Path, label: str, rows: list[dict[str, Any]]
                 linewidth=LINE, label="observed")
         first_cap = next((r for r in rs if r["lower_bound"]), None)
         if first_cap is not None:
-            ax.axvline(first_cap["t_s"], color=SERIES[1], linewidth=HAIR, linestyle=":")
-            ax.text(first_cap["t_s"], 0.02, " list cap hit: observed is a lower bound from here",
+            ax.axvline(first_cap["s_since_run_start"], color=SERIES[1], linewidth=HAIR, linestyle=":")
+            ax.text(first_cap["s_since_run_start"], 0.02, " list cap hit: observed is a lower bound from here",
                     transform=ax.get_xaxis_transform(), fontsize=6, color=INK2, va="bottom")
         last = rs[-1]
         e = last["cum_solved_expected"]
@@ -1942,8 +2021,7 @@ def analyse(paths: list[Path], out: Path, label: str) -> dict[str, Any]:
             groups[(m["card"], m["vendor"])].append(k)
         for (card, vendor), keys in sorted(groups.items()):
             setups += setup_rows(run, label, keys, card, vendor, minfo)
-        if len(groups) > 1:  # one (card, vendor) group: "all" would repeat that row verbatim
-            setups += setup_rows(run, label, sorted(minfo), "all", "all", minfo)
+        setups += setup_rows(run, label, sorted(minfo), "all", "all", minfo)
         sg_rows, sg_info = solved_rows(run, label, lines)
         solved += sg_rows
         setups += solved_setup_rows(run, label, sg_info)

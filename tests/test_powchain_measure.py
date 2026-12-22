@@ -781,18 +781,19 @@ def check_by(rows: list[dict[str, str]], check: str) -> list[dict[str, str]]:
     return [r for r in rows if r["check"] == check]
 
 
-def test_all_row_only_when_it_pools_more_than_one_setup(tmp_path: Path) -> None:
-    # one card, one vendor: the pooled row would repeat that row verbatim, so it is not written
+def test_all_rows_stay_and_solved_rows_have_their_own_card(tmp_path: Path) -> None:
+    # one setup: the pooled `all` rows stay (downstream readers use them), equal to the setup
     msgs = stat_lines("m01", "t-s0", 60, WARM, [1] * 10)
     run = build_run(tmp_path, "20261222-140000-aaa111", one_machine(), msgs)
     rows = read_csv(run_tool(tmp_path, run) / "setups.csv")
-    assert {r["card"] for r in rows if not r["quantity"].startswith("solved")} == {"RTX 5080"}
-    # two setups: the pooled row sums, it does not copy either (make_measure_run's 10 + 2)
+    one, pooled1 = setup(rows, "RTX 5080", "salad"), setup(rows, "all", "all")
+    assert pooled1["matches_observed"]["value"] == one["matches_observed"]["value"] == "10"
+    assert not any(r["quantity"].startswith("solved") for r in rows if r["card"] == "all")
+    assert setup(rows, "run", "run")["solved_groups_observed"]["value"]
+    # two setups: the pooled row sums, it copies neither (make_measure_run's 10 + 2)
     rows = read_csv(run_tool(tmp_path / "x", make_measure_run(tmp_path)) / "setups.csv")
     pooled = setup(rows, "all", "all")
     assert pooled["matches_observed"]["value"] == "12"
-    assert pooled["matches_observed"]["value"] != setup(rows, "RTX 5080", "salad")[
-        "matches_observed"]["value"]
 
 
 def test_matches_sum_against_result_and_restarted_pass(tmp_path: Path) -> None:
@@ -809,14 +810,15 @@ def test_matches_sum_against_result_and_restarted_pass(tmp_path: Path) -> None:
     rows = check_by(read_csv(out / "checks.csv"), "matches_sum")
     by = {r["task"]: r for r in rows}
     assert by["t-s0"]["status"] == "ok" and by["t-s0"]["observed"] == "10"
-    assert by["t-s1"]["status"] == "mismatch" and by["t-s1"]["observed"] == "16"
+    assert by["t-s1"]["status"] == "explained_restart" and by["t-s1"]["observed"] == "16"
     assert "last one equals the result" in by["t-s1"]["detail"]
     assert by["t-s2"]["status"] == "mismatch" and by["t-s2"]["expected"] == "9"
     c = json.loads((out / "summary.json").read_text())["runs"][0]["checks"]
     assert (c["tasks_with_result"]["value"], c["tasks_mismatch"]["value"],
-            c["tasks_mismatch_last_pass_matches"]["value"]) == (3, 2, 1)
+            c["tasks_explained_restart"]["value"]) == (3, 1, 1)
     problems = json.loads((out / "summary.json").read_text())["problems"]
-    assert any("2 of 3 task(s)" in p for p in problems)
+    assert any("1 of 3 task(s)" in p for p in problems)
+    assert any("explained_restart" in p for p in problems)
 
 
 def test_task_without_result_file_is_not_checked(tmp_path: Path) -> None:
@@ -858,7 +860,6 @@ def test_dispersion_flags_overdispersed_lines_and_never_filters(tmp_path: Path) 
                                                one_machine(), msgs))
     d = check_by(read_csv(clean / "checks.csv"), "dispersion")[0]
     assert d["status"] == "ok" and float(d["observed"]) < 1.0
-    # the same run with every line's count inflated: dispersion and the extreme line flag
     wild = [0, 0, 0, 0, 9, 0, 0, 0, 0, 0] * 4
     msgs2 = stat_lines("m01", "t-s0", 60, [30 * R] * n, wild)
     out = run_tool(tmp_path / "b", build_run(tmp_path, "20261222-140401-eee556",
@@ -866,16 +867,66 @@ def test_dispersion_flags_overdispersed_lines_and_never_filters(tmp_path: Path) 
     rows = read_csv(out / "checks.csv")
     d = check_by(rows, "dispersion")[0]
     assert d["status"] == "flag"
-    chi = sum((x - lam) ** 2 / lam for x in wild)
-    assert float(d["observed"]) == pytest.approx(chi / n)
+    tot = sum(wild)  # conditional on the total, equal tries: expected tot / n per line
+    chi_c = sum((x - tot / n) ** 2 / (tot / n) for x in wild)
+    assert float(d["observed"]) == pytest.approx(chi_c / (n - 1))
+    chi_u = sum((x - lam) ** 2 / lam for x in wild)
+    assert float(d["observed_unconditional"]) == pytest.approx(chi_u / n)
     assert float(d["p_value"]) < 1e-6
     lines_flagged = check_by(rows, "dispersion_line")
     assert len(lines_flagged) == 4 and all(r["observed"] == "9" for r in lines_flagged)
     p_tail = 1 - sum(math.exp(-lam) * lam**k / math.factorial(k) for k in range(9))
-    assert float(lines_flagged[0]["p_value"]) == pytest.approx(1 - (1 - p_tail) ** n, rel=1e-6)
-    # flag only: every line is still in the totals
+    p2 = min(1.0, 2 * p_tail)  # two-sided: the side was picked after looking
+    assert float(lines_flagged[0]["p_value"]) == pytest.approx(1 - (1 - p2) ** n, rel=1e-6)
     s = setup(read_csv(out / "setups.csv"), "RTX 5080", "salad")
-    assert s["matches_observed"]["value"] == str(sum(wild))
+    assert s["matches_observed"]["value"] == str(sum(wild))  # flag only
+
+
+def _poisson(rng: Any, lam: float) -> int:
+    if lam > 50:  # normal approximation is plenty for a test of the test
+        return max(0, round(rng.gauss(lam, math.sqrt(lam))))
+    limit, k, p = math.exp(-lam), 0, 1.0
+    while True:
+        p *= rng.random()
+        if p <= limit:
+            return k
+        k += 1
+
+
+@pytest.mark.parametrize("mean", [0.05, 0.5, 5.0])
+def test_dispersion_false_flag_rate_is_near_nominal_at_small_means(mean: float) -> None:
+    import random
+    rng = random.Random(20261222)
+    flagged_c = flagged_u = trials = 0
+    for _ in range(300):
+        lams = [mean * rng.choice([0.25, 1.0, 1.0, 4.0]) for _ in range(120)]
+        xs = [_poisson(rng, lm) for lm in lams]
+        if sum(xs) == 0:
+            continue
+        ds = pm.dispersion_stats(xs, lams)
+        trials += 1
+        flagged_c += 2 * min(ds["p_c_over"], ds["p_c_under"]) < 0.01
+        flagged_u += 2 * min(ds["p_u_over"], ds["p_u_under"]) < 0.01
+    assert trials > 250
+    assert flagged_c / trials < 0.04 and flagged_u / trials < 0.04, (flagged_c, flagged_u)
+
+
+def test_rate_mismatch_raises_unconditional_but_not_conditional_dispersion() -> None:
+    import random
+    rng = random.Random(5)
+    lams = [200.0] * 100
+    xs = [_poisson(rng, 1.15 * lm) for lm in lams]  # Poisson, but 15% above K / 2^D
+    ds = pm.dispersion_stats(xs, lams)
+    assert 2 * min(ds["p_u_over"], ds["p_u_under"]) < 1e-6
+    assert 2 * min(ds["p_c_over"], ds["p_c_under"]) > 0.01
+
+
+def test_line_outlier_p_is_two_sided() -> None:
+    lam = 4.0
+    up = 1 - sum(math.exp(-lam) * lam**k / math.factorial(k) for k in range(10))  # P(X >= 10)
+    p, side = pm._poisson_tail(10, lam)
+    assert side == "upper" and p == pytest.approx(2 * up)
+    assert pm._poisson_tail(4, lam)[0] == 1.0  # at the mean: capped at 1
 
 
 def test_solved_groups_through_time_and_setups_row(tmp_path: Path) -> None:
@@ -891,7 +942,11 @@ def test_solved_groups_through_time_and_setups_row(tmp_path: Path) -> None:
     assert [r["cum_hits"] for r in rows] == ["3", "5", "6"]
     for k, r in enumerate(rows, 1):
         assert float(r["log2_cum_tries"]) == pytest.approx(math.log2(30 * R * k))
-    assert [float(r["t_s"]) for r in rows] == [0.0, 30.0, 60.0]
+    first = float(rows[0]["s_since_run_start"])
+    assert first == pytest.approx(60 + 30 + 0.01 + 2.0)  # run.t0 = T0; line 1 received then
+    assert [float(r["s_since_run_start"]) - first for r in rows] == pytest.approx([0, 30, 60])
+    mt = read_csv(out / "matches_t.csv")  # the same origin: minute m ends at 60 m s after t0
+    assert float(mt[0]["minute"]) == 1 and first > 60
     assert {r["lower_bound"] for r in rows} == {"False"}
     for k, r in enumerate(rows, 1):
         t = 30 * R * k
@@ -900,7 +955,7 @@ def test_solved_groups_through_time_and_setups_row(tmp_path: Path) -> None:
         sd = math.sqrt(4 * p * (1 - p))
         assert float(r["band_lo"]) == pytest.approx(max(0.0, 4 * p - 1.96 * sd))
         assert float(r["band_hi"]) == pytest.approx(4 * p + 1.96 * sd)
-    sr = setup(read_csv(out / "setups.csv"), "all", "all")
+    sr = setup(read_csv(out / "setups.csv"), "run", "run")
     assert sr["solved_groups_observed"]["value"] == "3"
     assert float(sr["solved_groups_expected"]["value"]) == pytest.approx(
         float(rows[-1]["cum_solved_expected"]))
@@ -918,7 +973,7 @@ def test_solved_groups_marks_a_line_at_the_list_cap(tmp_path: Path) -> None:
     assert [r["lower_bound"] for r in rows] == ["True", "True"]
     assert [r["lines_at_cap"] for r in rows] == ["1", "1"]
     assert rows[0]["cum_hits"] == "47"  # matches_n is exact; only the records are missing
-    note = setup(read_csv(out / "setups.csv"), "all", "all")["solved_groups_observed"]["note"]
+    note = setup(read_csv(out / "setups.csv"), "run", "run")["solved_groups_observed"]["note"]
     assert "lower bound" in note and "7 hits unlisted" in note
     # a line with exactly 40 hits listed in full is not at the cap
     full = set_hits(stat_lines("m01", "t-s0", 60, [30 * R], [0]), [listed[0]])
@@ -938,5 +993,17 @@ def test_expected_solved_groups_with_drawn_sizes(tmp_path: Path) -> None:
     assert float(r["cum_solved_expected"]) == pytest.approx(
         sum(1 - math.exp(-30 * R * m / 2**D) for m in sizes))
     assert r["N"] == "16"
-    note = setup(read_csv(out / "setups.csv"), "all", "all")["solved_groups_expected"]["method"]
+    note = setup(read_csv(out / "setups.csv"), "run", "run")["solved_groups_expected"]["method"]
     assert "as drawn from key_seed" in note
+
+
+def test_out_of_range_group_index_is_counted_and_not_solved(tmp_path: Path) -> None:
+    msgs = set_hits(stat_lines("m01", "t-s0", 60, [30 * R] * 2, [0, 0]),
+                    [[[1, 1, 1], [2, 9, 1]], [[3, 0, 1]]])  # N = 4: groups 9 and 0 do not exist
+    run = build_run(tmp_path, "20261222-140800-iii999", one_machine(), msgs)
+    out = run_tool(tmp_path, run)
+    bad = check_by(read_csv(out / "checks.csv"), "hit_out_of_range")
+    assert len(bad) == 2 and {b["observed"] for b in bad} == {"9", "0"}
+    c = json.loads((out / "summary.json").read_text())["runs"][0]["checks"]
+    assert c["hits_out_of_range"]["value"] == 2
+    assert read_csv(out / "solved_groups_t.csv")[-1]["cum_solved_observed"] == "1"
