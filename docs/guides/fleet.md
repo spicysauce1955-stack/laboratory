@@ -1195,8 +1195,9 @@ into tables.
 
 `runs/<run>/live/state.json` (keys `format`, `version`, `public`, `referee_state` (the referee's
 whole state), `done`, `reason`, `summary`, `params`, `published_at`, `calls`, `messages`, `dropped`,
-`tail`; rewritten atomically after every call) and `live/log.jsonl` (one `call` line per referee call: message ids, verdicts,
-version, read/received times; one `seen` line per batch of first sightings of a version) are
+`tail`; rewritten atomically after every call) and `live/log.jsonl` (one `call` line per referee call: message ids, each payload's
+`payload_sha256` and the payload itself (`payloads`, aligned with `ids`, each at most 4,096 bytes; a line
+from an older lab lacks it and still reads), verdicts, version, read/received times; one `seen` line per batch of first sightings of a version) are
 mirrored to R2 (the log as chunk objects `fleet/<run_id>/live/log/NNNNNN.jsonl`, read in key order,
 only the open chunk rewritten, on scheduled ticks and at the end; the local file stays one
 `live/log.jsonl`; R2's `referee.json` copy can lag up to about 5 min during a run and is exact at the
