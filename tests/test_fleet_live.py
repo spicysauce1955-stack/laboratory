@@ -751,3 +751,20 @@ def test_a_log_without_payloads_still_reopens_and_new_lines_add_them(tmp_path):
     again.deliver([msg(seq=2, payload={"bump": True, "v": 9})], T3)
     assert call_lines(tmp_path)[-1]["payloads"] == [{"bump": True, "v": 9}]
     assert LiveRun.open(tmp_path, counting, {}, T4).runtime().messages == 2
+
+
+def test_powchain_message_budget_matches_the_lab_cap() -> None:
+    """powchain's stat-line budget (EpochStats) is sized against the lab's per-attempt cap; a
+    drift would let stat lines crowd hit lines past the cut. Read by AST: powchain is not a
+    package of the lab."""
+    import ast
+    from pathlib import Path
+
+    src = Path(__file__).resolve().parents[1] / "experiments/powchain/powchain.py"
+    values = {
+        node.targets[0].id: node.value.value
+        for node in ast.parse(src.read_text()).body
+        if isinstance(node, ast.Assign) and len(node.targets) == 1
+        and isinstance(node.targets[0], ast.Name) and isinstance(node.value, ast.Constant)
+    }
+    assert values["LIVE_MAX_MESSAGES"] == LIVE_MAX_MESSAGES
