@@ -2216,8 +2216,8 @@ class FleetLoop:
             return
         except Exception as e:  # noqa: BLE001 — this side's files: the next pass reads again
             failure, result = e, None
+        _log_reruns(live, reruns)  # also when a write after the commit failed
         if result is not None:
-            _log_reruns(live, reruns)
             self._outbox_etags.update(etags)
             with self._live_inbox_lock:
                 del self._live_inbox[:len(inbox)]  # the main thread only appends
@@ -2307,7 +2307,6 @@ class FleetLoop:
             reruns = live.rerun_messages
             try:
                 result = live.deliver(messages, self._r2_now())
-                _log_reruns(live, reruns)
             except RefereeFault as e:
                 fault = f"referee fault: {scrub(redact(str(e)))[:300]}"
                 _log(f"{fault} (on the run's last messages)")
@@ -2317,6 +2316,7 @@ class FleetLoop:
             except Exception as e:  # noqa: BLE001 — the end is recorded anyway
                 _log(f"live: the run's last messages could not be given to the referee: "
                      f"{_err(e)}")
+            _log_reruns(live, reruns)  # also when a write after the commit failed
         doc = result.published if result is not None else None
         if doc is None and live.version != version:
             doc = live.state_doc(self._r2_now())
