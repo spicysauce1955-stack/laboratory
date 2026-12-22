@@ -318,15 +318,16 @@ def test_chain_mode_writes_no_stat_line_and_no_solved_matches(tmp_path, monkeypa
     assert lines == res["matches"] and "solved_matches" not in res
 
 
-def test_cpu_and_gpu_stat_lines_have_the_same_fields():
-    import gpu_powchain  # noqa: F401 - cupy-free import
-    from io import StringIO
-
-    buf = StringIO()
-    st = powchain.EpochStats(7, buf)
-    st.tries = 5
-    st.close()
-    assert set(json.loads(buf.getvalue())) == STAT_KEYS_CPU
+def test_rotate_cpu_solved_view_is_the_mask_used_in_that_epoch(tmp_path, monkeypatch):
+    """The mask changes at every re-read (read n has n bits set); each epoch's line reports the
+    last mask it searched under, not the one read as it switched away."""
+    reads = iter(range(10**6))
+    monkeypatch.setattr(powchain, "read_solved", lambda path: (1 << next(reads)) - 1)
+    run_rotate(tmp_path, monkeypatch, live_in=tmp_path / "x")
+    st = stat_lines(tmp_path)
+    want = rotate_expectation()
+    ends = [f for _, f in want][1:] + [64]  # each epoch's end step; a re-read lands every EVERY
+    assert [s["solved_view"] for s in st] == [(g - 1) // EVERY for g in ends]
 
 
 def test_read_solved(tmp_path):

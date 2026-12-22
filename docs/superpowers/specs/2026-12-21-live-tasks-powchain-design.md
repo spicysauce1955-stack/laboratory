@@ -318,8 +318,12 @@ neither `LAB_LIVE_IN` nor `LAB_LIVE_OUT`.
 - Machines still hold only pre-signed links: one GET for the live state, one PUT for their own
   outbox per attempt. They cannot write the live state or another attempt's outbox.
 - Messages are untrusted input: size limits (3.3), parsed as JSON objects only, and redacted and
-  sanitised before any log, like every other text the loop logs. The referee checks every claim
-  itself (for powchain: it recomputes the match).
+  sanitised before any *human* log, like every other text the loop logs. `live/log.jsonl` (and its
+  R2 chunks, `state.json`'s tail and `referee.json`) is a data record, not a human log: each call
+  line keeps the delivered payloads verbatim (`payloads`, JSON, ASCII-escaped, each at most 4,096
+  bytes), so a message the referee ignores (powchain's per-epoch `stat` lines) can still be read
+  after the run. The same bytes are already in the R2 outboxes and archives. The referee checks
+  every claim itself (for powchain: it recomputes the match).
 - The referee is the experiment's code running on the laptop, the same trust as `--verifier`.
 
 ## 4. `experiments/powchain`

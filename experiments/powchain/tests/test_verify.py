@@ -643,3 +643,8 @@ def test_verify_checks_solved_matches_like_matches(tmp_path, monkeypatch):
         assert tampered(d, tmp_path / f"s{k}", fn) is False, name
     # an older result without the field still verifies
     assert tampered(d, tmp_path / "old", lambda r: r.pop("solved_matches")) is True
+
+
+def test_the_tasks_solved_matches_cap_is_the_verifiers_cap():
+    """A task that lists more than the verifier accepts would fail verification (a strike)."""
+    assert powchain.MAX_SOLVED_MATCHES == verify.MAX_MATCHES

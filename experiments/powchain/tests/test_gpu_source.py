@@ -435,6 +435,67 @@ def test_the_search_ending_writes_one_stat_line_and_stat_every_spans_epochs(monk
     assert (b["epoch"], b["epochs"], b["tries"], b["rows"]) == (102, 1, 5 * 8, 1)
 
 
+def test_a_slow_task_never_lets_stat_lines_crowd_out_hit_lines(monkeypatch):
+    """60 epochs of one launch each against a budget of 30 lines (10 reserved for hits): every
+    hit is written, the stat lines stop at budget - reserve and one final line carries the rest
+    of the span, with tries/rows/owners still exact, and the whole stays within the budget."""
+    cp, buf, r, kt = fake_world(monkeypatch)
+    h = int(kt.lows[0])
+    n_owners = len(kt.resolve(h))
+    budget, reserve = 30, 2 * n_owners + 2
+    monkeypatch.setattr(powchain, "LIVE_MAX_MESSAGES", budget)
+    monkeypatch.setattr(powchain, "HIT_RESERVE", reserve)
+    script = [[]] * 50 + [[(0, 0, h)], [], [(0, 0, h)]] + [[]] * 7  # two hit rows, late
+    sink = Sink()
+    ran, _, _ = drive_rotate(FakeKernels(script), cp, buf, r, kt, StepClock(1000.0, 10.0),
+                             total_k=60, n_steps=1, launch_s=1e-9, out=sink)
+    st = sink.stats()
+    assert len(sink.hits()) == 2 * n_owners == len(ran["matches"])  # none crowded out
+    assert len(sink.lines) <= budget
+    assert len(st) <= budget - reserve + 1  # the stat lines stop; one closing line
+    assert sum(s["tries"] for s in st) == ran["done"] * 8 == 60 * 8
+    assert sum(s["rows"] for s in st) == 2 and sum(s["owners"] for s in st) == 2 * n_owners
+    assert sum(s.get("epochs", 1) for s in st) == 60  # every epoch is in some line
+    assert "epochs" in st[-1] and st[-1]["epochs"] > 1  # the closing line spans many epochs
+
+
+def test_stat_every_span_keeps_the_epoch_of_each_solved_hit(monkeypatch):
+    cp, buf, r, kt = fake_world(monkeypatch)
+    monkeypatch.setattr(powchain, "read_solved", lambda path: (1 << 4) - 1)
+    h = int(kt.lows[0])
+    many, one = Sink(), Sink()
+    drive_rotate(FakeKernels([[(0, 0, h)]] * 3), cp, buf, r, kt, StepClock(1000.0, 10.0),
+                 out=many, stat_every=3)
+    drive_rotate(FakeKernels([[(0, 0, h)]] * 3), cp, buf, r, kt, StepClock(1000.0, 10.0),
+                 out=one, stat_every=1)
+    [span] = many.stats()
+    assert span["epochs"] == 3 and all(len(x) == 4 for x in span["solved_hits"])
+    assert sorted({x[0] for x in span["solved_hits"]}) == [100, 101, 102]  # [e, b, i, j]
+    assert all(len(x) == 3 for s in one.stats() for x in s["solved_hits"])  # one epoch: [b, i, j]
+
+
+def test_cpu_and_gpu_paths_emit_the_same_stat_fields(monkeypatch, tmp_path):
+    """The two real paths, same clock and same solved mask: same keys, same solved_view."""
+    cp, buf, r, kt = fake_world(monkeypatch)
+    live = tmp_path / "live.json"
+    live.write_text(json.dumps({"public": {"mode": "rotate", "solved_hex": "1"}}))
+    h = int(kt.lows[0])
+    gpu = Sink()
+    drive_rotate(FakeKernels([[(0, 0, h)]] * 3), cp, buf, r, kt, StepClock(1000.0, 10.0),
+                 live_in=str(live), out=gpu)
+    monkeypatch.setattr(powchain, "CPU_CHECK_STEPS", 8)
+    c = {"work": 64, "chains": 4, "difficulty": 8, "seed": 0, "v_mode": "rotate", "rotate_s": 10,
+         "key_seed": 5, "stat_every": 1}
+    metrics = SimpleNamespace(step=0, log=lambda *a: None)
+    out = tmp_path / "cpu.jsonl"
+    powchain.scan_cpu(c, r, str(live), str(out), metrics, clock=StepClock(1000.0, 10.0))
+    cpu = [x for x in map(json.loads, out.read_text().splitlines()) if x["type"] == "stat"]
+    assert len(cpu) >= 2 and len(gpu.stats()) >= 2
+    assert {frozenset(s) for s in cpu} == {frozenset(s) for s in gpu.stats()} == {
+        frozenset(STAT_KEYS)}
+    assert {s["solved_view"] for s in cpu} == {s["solved_view"] for s in gpu.stats()} == {1}
+
+
 def test_chain_mode_writes_no_stat_line(monkeypatch):
     cp, buf, r, kt = fake_world(monkeypatch)
     h = int(kt.lows[0])

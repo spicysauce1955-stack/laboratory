@@ -200,7 +200,7 @@ def rmsg(task: str, seq: int, read: float, received: float, kind: str, group: in
                    received_at=at(received), payload={"kind": kind, "group": group})
 
 
-def make_rotate_run(root: Path) -> Path:
+def make_rotate_run(root: Path, stat: bool = False) -> Path:
     run = root / "20261221-140000-rot111"
     (run / "tasks").mkdir(parents=True)
     live = LiveRun.open(run, rotate_referee, RPARAMS, at(0))
@@ -208,12 +208,16 @@ def make_rotate_run(root: Path) -> Path:
     # t=10: two groups solved in one call (+ a duplicate); t=40: a third; t=70: the last
     live.deliver([rmsg("t0", 1, 4, 8, "good", 1), rmsg("t1", 1, 5, 8, "good", 2),
                   rmsg("t0", 2, 5, 8, "good", 2), rmsg("t1", 2, 5, 8, "duplicate")], at(10))
-    live.deliver([rmsg("t0", 3, 33, 38, "good", 3), rmsg("t1", 3, 34, 38, "invalid")], at(40))
+    extra = [Message(task_id="t0", attempt=1, machine="m01", seq=9, read_at=at(35),
+                     received_at=at(38), payload={"type": "stat", "kind": "ignored",
+                                                  "epoch": 7})] if stat else []
+    live.deliver([rmsg("t0", 3, 33, 38, "good", 3), rmsg("t1", 3, 34, 38, "invalid"), *extra],
+                 at(40))
     live.deliver([rmsg("t0", 4, 60, 65, "good", 4)], at(70))
     (run / "manifest.json").write_text(json.dumps({
         "job_id": run.name, "status": "succeeded", "end_reason": "goal reached: x",
         "fleet": {"tasks_total": 2, "tasks_verified": 2, "machines_total": 1, "spent_usd": 0.5,
-                  "committed_usd": 0.5, "live": {"version": 3, "messages": 9, "dropped": 0,
+                  "committed_usd": 0.5, "live": {"version": 3, "messages": 9 + stat, "dropped": 0,
                                                  "done": True}}}))
     att = {"n": 1, "machine_key": "m01", "started_at": at(0).isoformat(),
            "ended_at": at(100).isoformat(), "outcome": "ok"}
@@ -258,3 +262,12 @@ def test_rotate_report_renders_without_the_chain_round_trip_model(tmp_path: Path
     # the chain run still renders its own sections
     chain = pr.render(pr.RunFiles(make_run(tmp_path)))
     assert "## Swap times" in chain and "Solutions (rotate mode)" not in chain
+
+
+def test_stat_lines_are_counted_apart_from_claims(tmp_path: Path) -> None:
+    rf = pr.RunFiles(make_rotate_run(tmp_path, stat=True))
+    assert pr.stat_count(rf) == 1
+    assert "ignored" not in pr.verdict_counts(rf)  # a stat is not a claim the referee ignored
+    stats = pr.rotate_stats(rf, fleet_rate=1.0e9)
+    assert stats["messages"] == 9 and stats["messages_per_solution"] == pytest.approx(9 / 4)
+    assert "Stat lines (ignored by the referee" in pr.render(rf)

@@ -121,8 +121,15 @@ judges them `ignored`; the lab logs every delivered payload in `live/log.jsonl`'
 (`payloads`), so the lines are there after the run. It exists to tell a wrong solved mask or a
 detection shortfall from bad luck, and to replace the estimate of the tries of attempts that never
 return a result. `stat_every=N` (default 1) writes one line per N epochs (`epoch` = the last, an
-`epochs` count; sums stay exact). Budget: an attempt may send 1,000 lines; a 2^40-try task is ~60-110
-epochs plus ~64 hits. `result.json` gains `solved_matches` (the skipped owners' full hit records,
+`epochs` count; sums stay exact; `solved_hits` entries are then `[epoch, b, i, j]`). Budget: the lab
+drops every line of an attempt past its 1,000th, hit or stat, so the task counts its own lines
+and, at 750 written (`HIT_RESERVE` = 250 kept for hits: a 2^40-try task at D=56 writes ~64, 99.9th
+percentile ~90), stops the per-epoch lines and sends the rest of the span as one line (`epochs`
+> 1, sums exact); hit lines are never held back. A 2^40-try task is ~60-110 epochs, so it fits.
+For long runs use `stat_every=10` or more: 1 line per 5 minutes per machine instead of 2 per
+minute (250 machines for 2.5 days is ~1.8M lines, ~600 MB in `live/log.jsonl`, which the loop
+holds in memory and re-reads on a restart, against ~150k lines with 10). The default is for
+D=56-sized runs (about 5-7 MB). `result.json` gains `solved_matches` (the skipped owners' full hit records,
 at most 2^13; `verify.py` checks each like a match, and a result without it still verifies) and
 `gpu.json` gains `rows_total`, `owners_total`, `owners_solved_total`. Chain mode and static runs
 are unchanged.

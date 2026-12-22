@@ -59,6 +59,12 @@ REPORT_EVERY_S = 5.0  # progress is flushed at least this often (contract: <= 10
 CPU_CHECK_STEPS = 1 << 10  # CPU path: steps between LAB_LIVE_IN re-reads and progress checks
 SOLVED_HITS_CAP = 60  # [b, i, j] entries one stat line lists (its count stays exact); ~2 KB
 MAX_STAT_EVERY = 1 << 16
+LIVE_MAX_MESSAGES = 1000  # lines one attempt may send (lab.fleet.live); later ones are dropped
+#: Lines kept free for hit lines: per-epoch stat lines stop once this many fewer than the budget
+#: are written, and the rest of the span goes out as the one closing line. A 2^40-try task at
+#: D=56 writes ~64 hit lines (Poisson mean 2^40 * 2^22 keys / 2^56; 99.9th percentile ~90), so
+#: 250 is ~2.7x that; hits themselves are never held back.
+HIT_RESERVE = 250
 MAX_SOLVED_MATCHES = 1 << 13  # result.json's solved_matches (= verify.MAX_MATCHES)
 
 
@@ -259,9 +265,14 @@ class EpochStats:
     With ``every`` > 1 one line covers that many epochs (``epoch`` = the last, ``epochs`` = how
     many, all sums exact over the span); at ``every`` = 1 the line has no ``epochs`` key.
 
-    Message budget: a task may send ``LIVE_MAX_MESSAGES`` = 1,000 lines. A 2^40-try task lasts
-    ~60-110 epochs (30 s each) plus ~64 hit lines, so a stat line per epoch fits with room to
-    spare; a task of 7+ hours would not, which is what ``every`` is for. ``out`` None counts only.
+    Message budget: the lab drops every line of an attempt past its ``LIVE_MAX_MESSAGES`` = 1,000th
+    (by position, hit or stat). A 2^40-try task lasts ~60-110 epochs (30 s each) plus ~64 hit
+    lines, so a stat line per epoch fits; a slower or longer task would not, so this class counts
+    every line the task writes (``hit_rows``' ``opened``, its own stat lines) and, once that
+    reaches ``LIVE_MAX_MESSAGES - HIT_RESERVE``, stops writing per-epoch lines: the span keeps
+    accumulating (sums stay exact) and ``close`` writes it as one line with ``epochs`` > 1. Hit
+    lines are never held back. With ``every`` > 1, or a span over several epochs, ``solved_hits``
+    entries are ``[epoch, b, i, j]`` (``[b, i, j]`` for one epoch). ``out`` None counts only.
     ``clock`` is the line's ``t`` source (default ``time.time``)."""
 
     def __init__(self, epoch: int, out: Any, every: int = 1,
@@ -272,22 +283,24 @@ class EpochStats:
         self.solved_view = self.solved_hits_n = 0
         self.solved_hits: list[list[int]] = []
         self.lines = 0
+        self.wrote = 0  # lines this task has written to LAB_LIVE_OUT: hits and stats
 
     def hit_rows(self, rows: int, owners: int, opened: int) -> None:
         self.rows += rows
         self.owners += owners
         self.owners_open += opened
+        self.wrote += opened  # each opened owner is one hit line
 
     def skipped(self, b: int, i: int, j: int) -> None:
         """An owner skipped because the solved mask said so."""
         self.solved_hits_n += 1
         if len(self.solved_hits) < SOLVED_HITS_CAP:
-            self.solved_hits.append([b, i, j])
+            self.solved_hits.append([self.epoch, b, i, j])
 
     def switch(self, epoch: int) -> None:
         """The task moves to a higher epoch: the one it leaves is complete."""
         self.closed_epochs += 1
-        if self.closed_epochs >= self.every:
+        if self.closed_epochs >= self.every and self.wrote < LIVE_MAX_MESSAGES - HIT_RESERVE:
             self.flush(0)
         self.epoch = epoch
 
@@ -300,14 +313,17 @@ class EpochStats:
         line: dict[str, Any] = {
             "type": "stat", "epoch": self.epoch, "tries": self.tries, "rows": self.rows,
             "owners": self.owners, "owners_open": self.owners_open,
-            "solved_view": self.solved_view, "solved_hits": self.solved_hits,
+            "solved_view": self.solved_view,
+            "solved_hits": ([x[1:] for x in self.solved_hits] if epochs == 1
+                            else self.solved_hits),
             "solved_hits_n": self.solved_hits_n, "t": round(self.clock(), 3)}
-        if self.every > 1:
+        if self.every > 1 or epochs > 1:
             line["epochs"] = epochs
         if self.out:
             self.out.write(json.dumps(line) + "\n")
             self.out.flush()
         self.lines += 1
+        self.wrote += 1
         self.closed_epochs = 0
         self.tries = self.rows = self.owners = self.owners_open = self.solved_hits_n = 0
         self.solved_hits = []
@@ -351,8 +367,7 @@ def scan_cpu(
     acc, matches, skipped = 0, [], []
     out = open(live_out, "a") if live_out else None  # noqa: SIM115 - closed in finally
     stats = EpochStats(swaps, out, c.get("stat_every", 1)) if rotate else None
-    if stats:
-        stats.solved_view = solved.bit_count()
+    view = solved.bit_count()
     last_report = time.monotonic()
     try:
         t = 0
@@ -365,8 +380,8 @@ def scan_cpu(
                     metrics.log("tries", t * chains)
                 if rotate:
                     solved = read_solved(live_in)
-                    assert clock is not None and stats is not None
-                    stats.solved_view = solved.bit_count()
+                    assert clock is not None
+                    view = solved.bit_count()
                     e = derive.epoch_of(clock(), c["rotate_s"])
                     news = (e, derive.derive_v(c["key_seed"], e, p)) if e > swaps else None
                 else:
@@ -374,11 +389,12 @@ def scan_cpu(
                 if news is not None and news[0] > swaps:
                     swaps, v = news
                     switches.append(switch_record(swaps, v, t, field))
-                    if stats:
+                    if stats is not None:
                         stats.switch(swaps)
                     ys = [pow(v, starts[k] + t, p) for k in range(chains)]
-            if stats:
+            if stats is not None:
                 stats.tries += chains
+                stats.solved_view = view  # the mask this step searches under
             for k in range(chains):
                 y = ys[k]
                 h = derive.digest(y)
@@ -400,11 +416,11 @@ def scan_cpu(
                         if out:
                             out.write(json.dumps(m) + "\n")
                             out.flush()
-                    if stats:
+                    if stats is not None:
                         stats.hit_rows(1, len(hit), opened)
                 ys[k] = y * v % p
             t += 1
-        if stats:
+        if stats is not None:
             stats.close()  # the search ended: the last epoch's line
     finally:
         if out:

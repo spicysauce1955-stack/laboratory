@@ -15,7 +15,11 @@ with a **BREAKING** entry and an upgrade note.
   `gpu.json` gains `rows_total`/`owners_total`/`owners_solved_total`. Chain mode and static
   runs are byte-identical. To make the lines readable after the run, `live/log.jsonl` call
   lines now carry `payloads` (aligned with `ids`, each <= 4,096 bytes); a line without the
-  field (an older lab's) still reads, and no reader needs it. Guide: `docs/guides/fleet.md`.
+  field (an older lab's) still reads, and no reader needs it. Guide: `docs/guides/fleet.md`. `scripts/powchain_report.py` leaves `stat` lines out of
+  the verdict table and of messages per solution (it counts them on their own line), where a log
+  has `payloads`. A task stops its per-epoch stat lines at 750 lines written (hits keep a
+  250-line reserve) and sends the rest as one line, so stat lines cannot push hits past the
+  1,000-line budget.
 - **Vast unverified hosts: `lab sweep --embarrassingly-parallel --vast-unverified`** (CLI and MCP
   `vast_unverified`; off by default). Every Vast query names `verified=any`: +62 % single-GPU
   offers on our models (measured 2026-12-21). The rent log marks each `UNVERIFIED host` so

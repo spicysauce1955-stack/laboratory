@@ -651,7 +651,7 @@ def run_launches(
                 news = pc.read_live(live_in, p)
             if news is not None and news[0] > swaps:
                 swaps, v = news
-                if stats:
+                if stats is not None:
                     stats.switch(swaps)
                 switches.append(pc.switch_record(swaps, v, done * split, field))
                 k.set_multiplier(v, split)
@@ -665,7 +665,7 @@ def run_launches(
         kernel_s += dt
         launches += 1
         done += n
-        if stats:  # this launch ran under the epoch now in force, with this solved mask
+        if stats is not None:  # this launch ran under the epoch in force, with this mask
             stats.tries += n * batch
             stats.solved_view = solved.bit_count()
         count = int(cp.asnumpy(buf["count"])[0])
@@ -698,7 +698,7 @@ def run_launches(
                     if out:
                         out.write(json.dumps(m) + "\n")
             owners_total += l_owners
-            if stats:
+            if stats is not None:
                 stats.hit_rows(count, l_owners, l_open)
             if out:
                 out.flush()
@@ -709,7 +709,7 @@ def run_launches(
             metrics.step += 1
             metrics.log("tries", done * batch)
         n_steps = max(1, min(int(n * launch_s / max(dt, 1e-6)), 4 * n))
-    if stats:
+    if stats is not None:
         stats.close()  # the search ended: the last epoch's line
     return {"matches": matches, "launches": launches, "kernel_s": kernel_s, "hits": n_hits,
             "done": done, "solved_matches": skipped, "rows_total": rows_total,
