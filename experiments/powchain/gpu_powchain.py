@@ -27,10 +27,12 @@ from __future__ import annotations
 import functools
 import hashlib
 import json
+import math
 import os
 import re
 import subprocess
 import sys
+import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -613,31 +615,45 @@ _SMI_QUERY = "clocks.sm,clocks.mem,temperature.gpu,power.draw,clocks_throttle_re
 
 def _smi_field(raw: str, kind: Callable[[str], Any]) -> Any:
     try:
-        return kind(raw.strip())
+        v = kind(raw.strip())
     except (ValueError, TypeError):  # "[N/A]", "[Not Supported]", garbage
         return None
+    return v if isinstance(v, int) or math.isfinite(v) else None  # nan/inf are not JSON
 
 
 def read_gpu_telemetry(run: Callable[..., Any] = subprocess.run,
                        timeout_s: float = 2.0) -> dict[str, Any] | None:
     """One ``nvidia-smi`` read of the first GPU: ``{"sm_mhz", "mem_mhz", "temp_c", "power_w",
     "throttle"}`` (throttle = the active-reasons bitmask), a field that is ``[N/A]`` or unparsable
-    null. None when the binary is missing, it times out, exits non-zero or prints nothing.
+    null (nan/inf too, so the line stays valid JSON). None when the binary is missing, it times out
+    or hangs (even in uninterruptible sleep: the read runs in an abandoned daemon thread), exits
+    non-zero, or prints nothing parsable. Reads GPU 0 (no ``-i``): the benchmark uses one GPU,
+    and on a multi-GPU host this is not ``CUDA_VISIBLE_DEVICES``-aware.
     Never raises: telemetry must not stop the search, and it costs at most ``timeout_s``."""
     cmd = ["nvidia-smi", f"--query-gpu={_SMI_QUERY}", "--format=csv,noheader,nounits"]
-    try:
-        res = run(cmd, capture_output=True, text=True, timeout=timeout_s, check=False)
-        if res.returncode != 0:
-            return None
-        lines = str(res.stdout).strip().splitlines()
-        if not lines:
-            return None
-        f = lines[0].split(",") + [""] * 5
-    except Exception:  # noqa: BLE001 - missing binary, timeout, odd OS error: all "no reading"
+    box: list[Any] = []
+
+    def work() -> None:
+        try:
+            box.append(run(cmd, capture_output=True, text=True, timeout=timeout_s, check=False))
+        except Exception:  # noqa: BLE001 - missing binary, timeout, odd OS error
+            pass
+
+    # subprocess.run waits on the child after killing it, which blocks forever on a process in
+    # uninterruptible driver sleep: the bound is the join, and a stuck thread is abandoned.
+    th = threading.Thread(target=work, daemon=True)
+    th.start()
+    th.join(timeout_s)
+    if th.is_alive() or not box or box[0].returncode != 0:
         return None
-    return {"sm_mhz": _smi_field(f[0], int), "mem_mhz": _smi_field(f[1], int),
-            "temp_c": _smi_field(f[2], int), "power_w": _smi_field(f[3], float),
-            "throttle": _smi_field(f[4], lambda x: int(x, 16))}
+    lines = str(box[0].stdout).strip().splitlines()
+    if not lines:
+        return None
+    f = lines[0].split(",") + [""] * 5
+    out = {"sm_mhz": _smi_field(f[0], int), "mem_mhz": _smi_field(f[1], int),
+           "temp_c": _smi_field(f[2], int), "power_w": _smi_field(f[3], float),
+           "throttle": _smi_field(f[4], lambda x: int(x, 16))}
+    return out if any(v is not None for v in out.values()) else None
 
 
 def _telemetry(rotate: dict[str, Any]) -> dict[str, Any] | None:

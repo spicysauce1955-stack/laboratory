@@ -32,9 +32,10 @@ measure_max_tries (>= 0, default 0 = none), which only the referee reads.
 
 ``mode=measure`` (needs ``v_mode=rotate``): nothing is solved and every match counts. The task
 writes no hit lines and never reads ``LAB_LIVE_IN``; every owner goes into its epoch's stat line
-(``matches``, the first ``MATCH_LIST_CAP`` listed, ``matches_n`` exact; ``gpu`` the telemetry read, null on the CPU path) and
-into result.json's ``matches``, which also gains ``mode: "measure"`` and carries no
-``solved_matches``. Search mode's outputs are unchanged byte for byte.
+(``matches``, the first ``MATCH_LIST_CAP`` listed, ``matches_n`` exact; ``gpu`` the telemetry
+read, null on the CPU path) and into result.json's ``matches``, which also gains
+``mode: "measure"`` and carries no ``solved_matches``. Search mode's outputs are unchanged byte for
+byte.
 Env: LAB_SEED, LAB_RUN_DIR, optional LAB_LIVE_IN, LAB_LIVE_OUT. Outputs in
 $LAB_RUN_DIR: result.json, metrics.jsonl (cumulative ``tries``, final ``tries_per_s``),
 effective_config.json. Exit 1 on a bad config (before any work). No dependency on ``lab``.

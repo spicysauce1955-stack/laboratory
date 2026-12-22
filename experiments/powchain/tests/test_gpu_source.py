@@ -691,6 +691,29 @@ def test_gpu_telemetry_missing_hang_and_na():
     assert g.read_gpu_telemetry(_smi("1, 2"))["temp_c"] is None  # short row: fields null
 
 
+def test_gpu_telemetry_hung_run_is_abandoned_at_the_bound():
+    import threading
+    import time
+    gate = threading.Event()
+
+    def stuck(cmd, **kw):  # a D-state nvidia-smi: run() ignores its own timeout
+        gate.wait(10)
+
+    t0 = time.monotonic()
+    assert g.read_gpu_telemetry(stuck, timeout_s=0.2) is None
+    assert time.monotonic() - t0 < 1.0
+    gate.set()
+
+
+def test_gpu_telemetry_nonfinite_and_garbage():
+    import json
+    got = g.read_gpu_telemetry(_smi("nan, inf, 3, -inf, 0x0"))
+    assert got["sm_mhz"] is None and got["mem_mhz"] is None and got["power_w"] is None
+    json.dumps(got, allow_nan=False)
+    assert g.read_gpu_telemetry(_smi("No devices were found")) is None
+    assert g.read_gpu_telemetry(_smi("[N/A], [N/A], [N/A], [N/A], [N/A]")) is None
+
+
 def test_measure_stat_line_carries_gpu(monkeypatch):
     cp, buf, r, kt = fake_world(monkeypatch)
     h = int(kt.lows[0])
