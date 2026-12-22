@@ -23,29 +23,36 @@ tables, and as ``{"value", "kind", ...}`` records in ``summary.json``:
   a time, a price the provider billed), or a sum, median or percentile of such values;
 * ``derived``: computed by a formula from measured values (rates, expected matches, ratios and
   their intervals, $ per 2^40 tries, efficiency);
-* ``estimated``: a stand-in where the files lack the value (a machine's offer x 1.10 when no
-  billed price was seen, R39; the run's end for a machine with no end), and every number using one;
+* ``estimated``: a stand-in where the files lack the value (a Vast machine's offer x 1.10 when
+  no billed price was seen, R39, another provider's offer as it is; the run's end for a machine
+  with no end; 0 for a machine that ended before it was rented; this run's own median machine
+  as the single-machine rate when the inputs hold no one-machine run of the same card, vendor,
+  K and D), and every number using one;
 * ``assumed``: a stated assumption the files cannot check -- the billing tail after a machine
   ends (Salad 1,860 s, unmeasured: Salad has no spend API; Vast 600 s, the lab's rule R37) and
   Salad's batch list price taken as what Salad bills (spec 8a) -- and every number using one.
 
 Definitions:
 
-* **Stat lines** are the ``type == "stat"`` payloads of the log's call lines, deduplicated on
-  (task, attempt, seq, payload digest). A line the referee judged ``invalid`` is listed and
-  counts for nothing. A line's matches are ``matches_n`` (``owners`` in search mode).
+* **Stat lines** are the ``type == "stat"`` payloads of the log's call lines, each message once:
+  (task, attempt, seq) + the payload's digest, computed as the lab computes it (so a repeated
+  line, with or without digests, adds nothing). A line the referee judged ``invalid`` is listed
+  and counts for nothing. A line's matches are ``matches_n`` (``owners`` in search mode); a
+  line with neither keeps its tries (rates, cost) and is left out of observed and expected.
 * **Sustained tries/s** of a machine: the median, over its stat lines after the first two of
-  each attempt (table build and warm-up), of ``tries / dt``, dt the gap to the attempt's previous
-  line on the worker's own clock (``t``). A gap over (epochs + 1) x rotate_s + 5 s (a line
-  missing) gives no rate.
+  each attempt (table build and warm-up), of ``tries / dt``, dt the gap to the attempt's
+  previous stat line, counted or not, on the worker's own clock (``t``; lines put back in the
+  worker's order). A gap over epochs x rotate_s + 5 s (a line missing) gives no rate.
 * **Expected matches** = tries x K / 2^D, K = N x M the run's key count (group sizes drawn as
   experiments/powchain/derive.py draws them). The observed/expected ratio's interval is the exact
   (Garwood) Poisson 95% interval of the observed count over the expected one.
 * **Intervals over machines** are 95% percentile bootstraps (4,000 resamples, seeded per row).
 * **Cost bases**, each in $ per 2^40 tries: *in-task* = a machine's $/h over its sustained
   tries/s (median over machines); *all rented* = the machines' $/h x rented time (rent to end,
-  dead launches included) over the tries they searched; *+ k x tail* adds k x each machine's tail
-  at its $/h, k = 1, 2 (k = 0 is all rented). Matches per $ = (K / 2^D) x tries per $ on a basis.
+  dead launches included) over the tries they searched (machines with no price or no times are
+  left out, and named); *+ k x tail* adds k x each machine's tail at its $/h, k = 1, 2 (k = 0 is
+  all rented) -- only where every machine's provider has an assumed tail (Salad, Vast), else no
+  value, said why. Matches per $ = (K / 2^D) x tries per $ on a basis.
 * **matches(t)**: cumulative counts against minutes since the run started, on the loop's clock
   (``received_at``), with the central 95% Poisson band of the expected count. The time-rescaling
   check bins the run in rescaled time (cumulative expected matches) into equal bins and tests the
@@ -55,13 +62,19 @@ Definitions:
   are warm, in which at least 90% of the run's most machines are alive, the first and last
   minute with lines left out -- so a late replacement's warm-up counts as running cost, not as
   a longer ramp. Aggregate tries/s = a minute's received tries over 60 s (median over steady
-  minutes); efficiency = aggregate / the sum over the machines alive of their card's
-  single-machine rate (= n x single for one card), median over steady minutes. A card's
-  single-machine rate is the sustained rate of the one-machine run(s) of that card among the
-  inputs, else the run's own median machine of that card. Up latency = the referee call minus
-  the worker's read of the line; down = the ``seen`` lines' publish-to-worker times. Pass p50
-  and max are the lab's own (manifest ``fleet.live.pass_s``); tick p50/p95 and pass p95 are not
-  in ``fleet_loop.log`` (the lab logs no durations there) and are left empty, said so.
+  minutes, the tries of the machines alive all through the minute only); efficiency = aggregate
+  / the sum over those machines of their single-machine rate (= n x single for one card),
+  median over steady minutes. A single-machine rate is the sustained rate of a run among the
+  inputs that rented exactly one machine of the same card, vendor, K and D; without one, the
+  run's own median machine stands in, and the row is ``estimated`` with its ``reason``. Up
+  latency = the referee call minus the worker's read of the line, each message once (negative
+  samples left out and counted); down = the ``seen`` lines' publish-to-worker times. Pass p50
+  and max are the lab's own (manifest ``fleet.live.pass_s``); pass p95 is not kept anywhere.
+  Tick p50/p95 per kind come from ``fleet_loop.log``'s ``[tick] n=<int>
+  kind=<scheduled|handoff> s=<float> machines=<int>`` lines (ruling R-M3); a log without them
+  leaves those rows empty, said so.
+* **Figures are drawn last**, after the CSVs and ``summary.json`` are written; a renderer failure
+  is recorded under ``problems`` and never stops the tables.
 """
 
 from __future__ import annotations
@@ -72,6 +85,7 @@ import hashlib
 import json
 import math
 import random
+import re
 import statistics
 import sys
 import zlib
@@ -93,6 +107,10 @@ UNSEEN_DPH_FACTOR = 1.10  # R39: an offer's price x 1.10 until a listing shows t
 WARMUP_LINES = 2
 BOOT_B = 4000
 GAP_SLACK_S = 5.0
+#: R-M3: the loop's one line per tick in fleet_loop.log
+TICK_RE = re.compile(r"\[tick\] n=(\d+) kind=(scheduled|handoff) s=([0-9]+(?:\.[0-9]*)?"
+                     r"(?:[eE][-+]?[0-9]+)?) machines=(\d+)\b")
+TICK_KINDS = ("scheduled", "handoff")
 STEADY_FRAC = 0.9
 P40 = 2.0**40
 TRIES_UNIT, RATE_UNIT, USD_UNIT = "2^x tries", "2^x tries/s", "$ per 2^40 tries"
@@ -272,13 +290,27 @@ def chi2_sf(x: float, df: int) -> float:
     return gamma_q(df / 2.0, x / 2.0)
 
 
+def parse_group_size(spec: str) -> tuple[int, int]:
+    """``"M"`` -> (M, M); ``"lo-hi"`` -> (lo, hi) (experiments/powchain/derive.py)."""
+    lo_s, sep, hi_s = str(spec).strip().partition("-")
+    lo = int(lo_s, 10)
+    hi = int(hi_s, 10) if sep else lo
+    if lo < 1 or hi < lo:
+        raise ValueError(f"group size must be M or lo-hi with 1 <= lo <= hi, got {spec!r}")
+    return lo, hi
+
+
+def payload_digest(p: dict[str, Any]) -> str:
+    """A payload's identity as lab.fleet.live computes it: SHA-256 of its canonical JSON."""
+    return hashlib.sha256(json.dumps(p, sort_keys=True, separators=(",", ":"))
+                          .encode("ascii")).hexdigest()
+
+
 def group_count_k(groups: str | int, spec: str, key_seed: int) -> int:
     """K = the sum of the group sizes, as experiments/powchain/derive.py draws them (``M`` or
     ``lo-hi``; per group i: lo + SHA-256("powchain-size:<key_seed>:<i>") mod (hi - lo + 1))."""
     n = int(groups)
-    lo_s, sep, hi_s = str(spec).strip().partition("-")
-    lo = int(lo_s, 10)
-    hi = int(hi_s, 10) if sep else lo
+    lo, hi = parse_group_size(spec)
     if lo == hi:
         return n * lo
     return sum(lo + int.from_bytes(hashlib.sha256(b"powchain-size:%d:%d" % (key_seed, i))
@@ -313,9 +345,12 @@ class Run:
         #: live/log.jsonl (a long run's log is far larger than what is kept of it)
         self.stat_msgs: list[dict[str, Any]] = []
         self.up: list[float] = []
+        self.up_negative = 0  # up samples below 0 (the worker's clock ahead): left out
         self.down: list[float] = []
         self.first_call_at: float | None = None
         self._scan_log()
+        self.ticks: dict[str, list[float]] = {k: [] for k in TICK_KINDS}
+        self.tick_log = self._scan_ticks()
         self.params = self._params()
         self.D = self._int("difficulty")
         self.N = self._int("groups")
@@ -324,9 +359,17 @@ class Run:
         self.K: int | None = None
         if self.N is not None and self.M is not None:
             try:
-                self.K = group_count_k(self.N, self.M, self._int("key_seed") or 0)
+                lo, hi = parse_group_size(self.M)
             except ValueError:
                 self.problems.append(f"{self.id}: group_size {self.M!r} is not M or lo-hi")
+            else:
+                seed = self._int("key_seed")
+                if lo != hi and seed is None:
+                    self.problems.append(
+                        f"{self.id}: key_seed is missing, so the drawn group sizes "
+                        f"({self.M}) and K cannot be known: no expected matches")
+                else:
+                    self.K = group_count_k(self.N, self.M, seed if seed is not None else 0)
         self.t0 = ts(self.manifest.get("started_at"))
         if self.t0 is None:
             self.t0 = self.first_call_at
@@ -416,29 +459,33 @@ class Run:
                 f"payloads were logged): their stat lines cannot be read")
 
     def _call(self, rec: dict[str, Any], seen: set[tuple[Any, ...]]) -> int:
-        """One call line: its up latencies and stat messages (deduplicated on ident + payload
-        digest). 1 when it has messages but no payloads, else 0."""
+        """One call line: its messages' up latencies and stat payloads, each message once --
+        (task, attempt, seq) + the payload's digest, computed here as the lab computes it, so a
+        repeated line, with or without its digests, adds nothing. 1 when it has messages but no
+        payloads (an older lab's line), else 0."""
         at = ts(rec.get("at"))
         if at is not None and (self.first_call_at is None or at < self.first_call_at):
             self.first_call_at = at
-        for r in rec.get("read_at") or []:
-            rt = ts(r)
-            if at is not None and rt is not None:
-                self.up.append(at - rt)
         ids = rec.get("ids") or []
         pls = rec.get("payloads")
-        if not isinstance(pls, list):
-            return 1 if ids else 0
-        for i, p in enumerate(pls):
-            if not isinstance(p, dict) or p.get("type") != "stat":
-                continue
+        for i in range(len(ids) if isinstance(ids, list) else 0):
             ident = _ident(ids, i)
             if ident is None:
                 continue
-            digest = _at(rec.get("payload_sha256"), i) or json.dumps(p, sort_keys=True)
+            p = _at(pls, i)
+            digest = payload_digest(p) if isinstance(p, dict) else _at(
+                rec.get("payload_sha256"), i)
             if (*ident, digest) in seen:
                 continue
             seen.add((*ident, digest))
+            rt = ts(_at(rec.get("read_at"), i))
+            if at is not None and rt is not None:
+                if at - rt >= 0:
+                    self.up.append(at - rt)
+                else:
+                    self.up_negative += 1
+            if not isinstance(p, dict) or p.get("type") != "stat":
+                continue
             v = _at(rec.get("verdicts"), i)
             listed = p.pop("matches", None)  # only its length is kept
             self.stat_msgs.append({
@@ -446,7 +493,21 @@ class Run:
                 "verdict": str(v.get("verdict")) if isinstance(v, dict) else "",
                 "received_at": ts(_at(rec.get("received_at"), i)), "payload": p,
                 "matches_listed": len(listed) if isinstance(listed, list) else None})
-        return 0
+        return 0 if isinstance(pls, list) or not ids else 1
+
+    def _scan_ticks(self) -> str:
+        """R-M3's ``[tick] n= kind= s= machines=`` lines of fleet_loop.log into ``ticks``;
+        returns why there are none ("" when there are some)."""
+        try:
+            f = open(self.dir / "fleet_loop.log", encoding="utf-8", errors="replace")
+        except OSError as e:
+            return f"fleet_loop.log could not be read ({type(e).__name__})"
+        with f:
+            for line in f:
+                m = TICK_RE.search(line)
+                if m:
+                    self.ticks[m.group(2)].append(float(m.group(3)))
+        return ""
 
     def _params(self) -> dict[str, str]:
         p = self.live_state.get("params")
@@ -496,7 +557,6 @@ def machine_info(run: Run) -> dict[str, dict[str, Any]]:
             mk = a.get("machine_key") if isinstance(a, dict) else None
             if s is not None and isinstance(mk, str):
                 first_task[mk] = min(s, first_task.get(mk, s))
-    spec_tail = num(run.spec.get("billing_tail_s"))
     out: dict[str, dict[str, Any]] = {}
     for key, m in sorted(run.machines().items()):
         provider = str(m.get("provider") or "vast")
@@ -505,15 +565,22 @@ def machine_info(run: Run) -> dict[str, dict[str, Any]]:
             dph, dph_kind = (billed if billed else offer), "assumed"
         elif billed is not None and billed > 0:
             dph, dph_kind = billed, "measured"
-        else:
-            dph, dph_kind = (offer * UNSEEN_DPH_FACTOR if offer is not None else None), "estimated"
+        elif provider == "vast" and offer is not None:  # R39 is Vast's rule
+            dph, dph_kind = offer * UNSEEN_DPH_FACTOR, "estimated"
+        else:  # another provider's offer price, as it is
+            dph, dph_kind = offer, "estimated"
         rented, ready, ended = ts(m.get("rented_at")), ts(m.get("ready_at")), ts(m.get("ended_at"))
         life_kind = "measured"
         if ended is None:
             ended, life_kind = run.t_end, "estimated"
         life = ended - rented if rented is not None and ended is not None else None
-        tail = TAIL_S.get(provider) or num(m.get("billing_tail_s")) or spec_tail
+        if life is not None and life < 0:
+            run.problems.append(f"{run.id}: {key} ended {-life:.0f} s before it was rented: its "
+                                f"life is read as 0")
+            life, life_kind = 0.0, "estimated"
+        tail = TAIL_S.get(provider)  # only Salad's and Vast's tails are assumed
         rented_usd = dph * life / 3600 if dph is not None and life is not None else None
+        no_cost = ("no $/h" if dph is None else "no rent or end time" if life is None else "")
         out[key] = {
             "machine": key, "card": str(m.get("gpu_name") or "?"), "vendor": provider,
             "interruptible": bool(m.get("interruptible")), "dph": dph, "dph_kind": dph_kind,
@@ -525,7 +592,7 @@ def machine_info(run: Run) -> dict[str, dict[str, Any]]:
             "life_s": life, "life_kind": life_kind, "ended_at": ended,
             "end_reason": m.get("end_reason") or destroy_reason.get(key) or "",
             "rented_usd": rented_usd,
-            "rented_usd_kind": derived(dph_kind, life_kind),
+            "rented_usd_kind": derived(dph_kind, life_kind), "no_cost": no_cost,
             "tail_s": tail,
             "tail_usd": dph * tail / 3600 if dph is not None and tail is not None else None,
         }
@@ -561,7 +628,7 @@ def stat_lines(run: Run, minfo: dict[str, dict[str, Any]]) -> list[dict[str, Any
         ok = isinstance(tries, int) and not isinstance(tries, bool) and tries >= 0
         matches = p.get("matches_n", p.get("owners"))
         if not (isinstance(matches, int) and not isinstance(matches, bool) and matches >= 0):
-            ok, matches = False, None
+            matches = None  # unknown: the tries still count, the match law leaves it out
         m = minfo.get(mk, {})
         gpu = p.get("gpu") if isinstance(p.get("gpu"), dict) else {}
         out.append({
@@ -571,6 +638,7 @@ def stat_lines(run: Run, minfo: dict[str, dict[str, Any]]) -> list[dict[str, Any
             "dph": m.get("dph"), "dph_kind": m.get("dph_kind", ""),
             "mode": str(p.get("mode") or "search"), "verdict": verdict,
             "counted": ok and verdict != "invalid",
+            "matches_known": ok and verdict != "invalid" and matches is not None,
             "epoch": p.get("epoch"), "epochs": p.get("epochs", 1), "t": num(p.get("t")),
             "received_at": msg["received_at"],
             "tries": tries if ok else None, "log2_tries": log2(tries) if ok else None,
@@ -588,21 +656,25 @@ def stat_lines(run: Run, minfo: dict[str, dict[str, Any]]) -> list[dict[str, Any
 
 
 def _rates(lines: list[dict[str, Any]], rotate_s: float) -> None:
-    """Each counted line's rate from the gap to its attempt's previous counted line (the
-    worker's clock); a re-run of an attempt (its seq going back) starts a new chain."""
-    by_attempt: dict[tuple[str, int], list[dict[str, Any]]] = defaultdict(list)
-    for r in lines:
-        if r["counted"]:
-            by_attempt[(r["task"], r["attempt"])].append(r)
-    for chain in by_attempt.values():
+    """Each counted line's rate from the gap to the attempt's previous stat line, counted or
+    not, on the worker's clock (``t``). The attempt's lines are put in the worker's order (by
+    ``t``, whatever order they reached the loop in); a re-run of the attempt (its seq going
+    back) starts a new chain. A gap longer than the line's epochs x rotate_s + 5 s means a
+    line is missing between the two: no rate. The first two lines of each chain are warm-up."""
+    by_attempt: dict[tuple[str, int], list[tuple[int, dict[str, Any]]]] = defaultdict(list)
+    for i, r in enumerate(lines):
+        if r["t"] is not None:
+            by_attempt[(r["task"], r["attempt"])].append((i, r))
+    for items in by_attempt.values():
+        chain = [r for _, r in sorted(items, key=lambda x: (x[1]["t"], x[0]))]
         idx, prev = 0, None
         for r in chain:
             if prev is not None and r["seq"] <= prev["seq"]:
                 idx, prev = 0, None
-            if prev is not None and r["t"] is not None and prev["t"] is not None:
+            if prev is not None and r["counted"]:
                 dt = r["t"] - prev["t"]
                 epochs = r["epochs"] if isinstance(r["epochs"], int) and r["epochs"] > 0 else 1
-                if 0 < dt <= (epochs + 1) * rotate_s + GAP_SLACK_S:
+                if 0 < dt <= epochs * rotate_s + GAP_SLACK_S:
                     r["dt_s"] = dt
                     r["rate"] = r["tries"] / dt
                     r["log2_tries_per_s"] = log2(r["rate"])
@@ -618,11 +690,14 @@ def attach_rates(minfo: dict[str, dict[str, Any]], lines: list[dict[str, Any]]) 
     for key, m in minfo.items():
         ls = by_m.get(key, [])
         counted = [r for r in ls if r["counted"]]
+        known = [r for r in counted if r["matches_known"]]
         sus = [r["rate"] for r in counted if r["sustained"]]
         tries = sum(r["tries"] for r in counted)
         m.update({
             "stat_lines": len(ls), "sustained_lines": len(sus), "tries": tries,
-            "log2_tries": log2(tries), "matches": sum(r["matches_n"] for r in counted),
+            "log2_tries": log2(tries), "matches": sum(r["matches_n"] for r in known),
+            "tries_matched": sum(r["tries"] for r in known),
+            "lines_matches_unknown": len(counted) - len(known),
             "rate": median(sus), "log2_tries_per_s_sustained": log2(median(sus)),
             "gpu_sm_mhz_median": median(num(r["gpu_sm_mhz"]) for r in counted),
             "gpu_temp_c_max": max((x for x in (num(r["gpu_temp_c"]) for r in counted)
@@ -640,9 +715,10 @@ SETUP_COLS = ["label", "run", "card", "vendor", "N", "M", "K", "log2_K", "D", "q
 
 def _row(base: dict[str, Any], quantity: str, value: float | int | None, kind: str, unit: str,
          *, lo: float | None = None, hi: float | None = None, n: int | None = None,
-         method: str = "", note: str = "", why_missing: str = "") -> dict[str, Any]:
+         method: str = "", note: str = "", why_missing: str = "",
+         reason: str = "") -> dict[str, Any]:
     row = dict(base, quantity=quantity, value=value, ci_lo=lo, ci_hi=hi, n=n, unit=unit,
-               kind=kind, method=method, note=note)
+               kind=kind, method=method, note=note, reason=reason)
     if value is None:
         row.update(kind="missing", ci_lo=None, ci_hi=None, note=why_missing or note or "no data")
     return row
@@ -663,7 +739,11 @@ def setup_rows(run: Run, label: str, keys: list[str], card: str, vendor: str,
     add = rows.append
     lines_n = sum(m.get("stat_lines", 0) for m in ms)
     tries = sum(m.get("tries", 0) for m in ms)
+    tries_m = sum(m.get("tries_matched", 0) for m in ms)  # lines whose matches are known
     obs = sum(m.get("matches", 0) for m in ms)
+    unknown = sum(m.get("lines_matches_unknown", 0) for m in ms)
+    unknown_note = (f"{unknown} line(s) with no match fields left out of observed and expected "
+                    f"(their tries count for rates and cost)" if unknown else "")
     add(_row(base, "machines", len(ms), "measured", "machines", n=len(ms),
              method="machines rented (dead launches included)"))
     add(_row(base, "machines_searching", sum(1 for m in ms if m.get("tries")), "measured",
@@ -689,12 +769,12 @@ def setup_rows(run: Run, label: str, keys: list[str], card: str, vendor: str,
                  lo=lo, hi=hi, n=len(vals), method="median over machines; 95% bootstrap",
                  note=("Salad: its batch list price, assumed billed" if qn == "dph"
                        and any(m["vendor"] == "salad" for m in ms) else "")))
-    add(_row(base, "matches_observed", obs, "measured", "matches", n=lines_n,
-             method="sum of the counted stat lines' matches_n"))
-    exp = tries * run.K / 2.0**run.D if run.K is not None and run.D is not None else None
-    no_k = "the run's difficulty, groups or group_size could not be read"
+    add(_row(base, "matches_observed", obs, "measured", "matches", n=lines_n - unknown,
+             method="sum of the counted stat lines' matches_n", note=unknown_note))
+    exp = tries_m * run.K / 2.0**run.D if run.K is not None and run.D is not None else None
+    no_k = "the run's difficulty, groups, group_size or key_seed could not be read"
     add(_row(base, "matches_expected", exp, "derived", "matches",
-             method="tries x K / 2^D", why_missing=no_k))
+             method="tries x K / 2^D", note=unknown_note, why_missing=no_k))
     ratio = obs / exp if exp else None
     plo, phi = poisson_ci(obs)
     add(_row(base, "match_ratio", ratio, "derived", "observed/expected",
@@ -709,11 +789,20 @@ def setup_rows(run: Run, label: str, keys: list[str], card: str, vendor: str,
         "in_task": (median(x[0] for x in in_task), lo, hi,
                     derived(*[x[1] for x in in_task]), len(in_task))}
     billable = [m for m in ms if m["rented_usd"] is not None]
+    left_out = ", ".join(f"{m['machine']} ({m['no_cost']})" for m in ms if m["no_cost"])
+    left_note = f"left out of the cost: {left_out}" if left_out else ""
     rkind = derived(*[m["rented_usd_kind"] for m in billable])
+    no_tail = sorted({m["vendor"] for m in billable if m["tail_usd"] is None})
+    no_tail_why = (f"no assumed billing tail for {', '.join(no_tail)} (machines "
+                   + ", ".join(m["machine"] for m in billable if m["tail_usd"] is None)
+                   + "): only Salad's 1,860 s and Vast's 600 s are assumed")
     for k in (0, 1, 2):
+        name = "all_rented" + (f"_tail_k{k}" if k else "")
+        if k and no_tail:
+            costs[name] = (None, None, None, "assumed", 0)
+            continue
         pairs = [(m["rented_usd"] + k * (m["tail_usd"] or 0.0), float(m.get("tries", 0)))
                  for m in billable]
-        name = "all_rented" + (f"_tail_k{k}" if k else "")
         lo, hi = bootstrap(pairs, _ratio_sum, rng)
         costs[name] = (_ratio_sum(pairs), lo, hi, rkind if k == 0 else "assumed", len(pairs))
     tail_note = "; ".join(f"{v}: {TAIL_S[v]:.0f} s" for v in sorted({m["vendor"] for m in ms})
@@ -726,18 +815,26 @@ def setup_rows(run: Run, label: str, keys: list[str], card: str, vendor: str,
         "all_rented_tail_k1": "all rented + 1 x each machine's billing tail at its $/h",
         "all_rented_tail_k2": "all rented + 2 x each machine's billing tail at its $/h",
     }
+    def why(name: str) -> str:
+        if "tail" in name and no_tail:
+            return no_tail_why
+        return "no machine with both a price and searched tries" + (
+            f"; {left_note}" if left_note else "")
     for name in COST_BASES:
         v, lo, hi, kind, n = costs[name]
+        notes = [f"tails {tail_note}" if "tail" in name else "",
+                 left_note if name != "in_task" else ""]
         add(_row(base, f"usd_per_2p40_{name}", v, kind, USD_UNIT, lo=lo, hi=hi, n=n,
-                 method=methods[name], note=f"tails {tail_note}" if "tail" in name else "",
-                 why_missing="no machine with both a price and searched tries"))
+                 method=methods[name], note="; ".join(x for x in notes if x),
+                 why_missing=why(name)))
     per_try = run.K / 2.0**run.D if run.K is not None and run.D is not None else None
     for name in COST_BASES:
         v, lo, hi, kind, n = costs[name]
         f = (lambda x: per_try * P40 / x if per_try is not None and x else None)  # noqa: E731
         add(_row(base, f"matches_per_usd_{name}", f(v), kind, MPU_UNIT, lo=f(hi), hi=f(lo), n=n,
                  method=f"(K / 2^D) x tries per $ on the {name.replace('_', ' ')} basis",
-                 why_missing=no_k if per_try is None else "no cost on this basis"))
+                 why_missing=no_k if per_try is None else (
+                     why(name) if v is None else "no cost on this basis")))
     return rows
 
 
@@ -749,13 +846,16 @@ MATCHES_T_COLS = ["label", "run", "D", "log2_K", "minute", "log2_cum_tries",
                   "machines_reporting"]
 
 
-def _counted_by_time(run: Run, lines: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    return sorted((r for r in lines if r["counted"] and r["received_at"] is not None),
-                  key=lambda r: r["received_at"])
+def _counted_by_time(run: Run, lines: list[dict[str, Any]],
+                     known: bool = False) -> list[dict[str, Any]]:
+    """Counted lines in the loop's order of receipt; ``known``: only those whose matches are
+    known (the match law needs both counts from the same lines)."""
+    return sorted((r for r in lines if r["counted"] and r["received_at"] is not None
+                   and (r["matches_known"] or not known)), key=lambda r: r["received_at"])
 
 
 def matches_t_rows(run: Run, label: str, lines: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    got = _counted_by_time(run, lines)
+    got = _counted_by_time(run, lines, known=True)
     if not got or run.t0 is None:
         return []
     per_try = run.K / 2.0**run.D if run.K is not None and run.D is not None else None
@@ -785,7 +885,7 @@ def rescaling(run: Run, lines: list[dict[str, Any]]) -> dict[str, Any]:
     method = ("time-rescaling, binned: the run's counted stat lines in rescaled time (cumulative "
               "expected matches) cut into equal bins, each line in the bin of its midpoint; "
               "chi-square of observed against expected counts given the total, df = bins - 1")
-    got = _counted_by_time(run, lines)
+    got = _counted_by_time(run, lines, known=True)
     if run.K is None or run.D is None:
         return {"kind": "missing", "note": "no K or D", "method": method}
     per_try = run.K / 2.0**run.D
@@ -814,50 +914,65 @@ def rescaling(run: Run, lines: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 SCALING_COLS = ["label", "run", "card", "vendors", "machines", "quantity", "value", "ci_lo",
-                "ci_hi", "n", "unit", "kind", "method", "note"]
-TICK_NOTE = ("fleet_loop.log carries no tick durations (the lab logs none as of 0.15.x); the "
-             "load harness scripts/fleet_load_harness.py measures them")
+                "ci_hi", "n", "unit", "kind", "method", "note", "reason"]
 PASS_NOTE = ("the lab keeps only the median and max of live pass durations (manifest "
              "fleet.live.pass_s); fleet_loop.log carries none")
 
 
-def _dominant(minfo: dict[str, dict[str, Any]]) -> str:
-    cards = [m["card"] for m in minfo.values() if m.get("rate")] or \
-        [m["card"] for m in minfo.values()]
-    return max(sorted(set(cards)), key=cards.count) if cards else "?"
+RefKey = tuple[str, str, int | None, int | None]  # card, vendor, K, D
 
 
-def single_refs(runs: list[tuple[Run, dict[str, dict[str, Any]]]]) -> dict[str, list[tuple[str,
-                                                                                          float]]]:
-    """card -> (run id, rate) of every input run with exactly one machine with a sustained
-    rate."""
-    out: dict[str, list[tuple[str, float]]] = defaultdict(list)
+def _dominant(minfo: dict[str, dict[str, Any]]) -> tuple[str, str]:
+    """The (card, vendor) with the most machines with a rate (else the most machines)."""
+    keys = [(m["card"], m["vendor"]) for m in minfo.values() if m.get("rate")] or \
+        [(m["card"], m["vendor"]) for m in minfo.values()]
+    return max(sorted(set(keys)), key=keys.count) if keys else ("?", "?")
+
+
+def single_refs(runs: list[tuple[Run, dict[str, dict[str, Any]]]]
+                ) -> dict[RefKey, list[tuple[str, float]]]:
+    """(card, vendor, K, D) -> (run id, rate) of every input run that rented exactly one
+    machine and measured its sustained rate: the single-machine references."""
+    out: dict[RefKey, list[tuple[str, float]]] = defaultdict(list)
     for run, minfo in runs:
-        rated = [m for m in minfo.values() if m.get("rate")]
-        if len(rated) == 1:
-            out[rated[0]["card"]].append((run.id, rated[0]["rate"]))
+        if len(minfo) == 1:
+            m = next(iter(minfo.values()))
+            if m.get("rate"):
+                out[(m["card"], m["vendor"], run.K, run.D)].append((run.id, m["rate"]))
     return out
+
+
+def _ref_text(key: RefKey) -> str:
+    card, vendor, k, d = key
+    return f"{card} · {vendor} · K=2^{_k_text(log2(k))} · D={d}"
 
 
 def scaling_rows(run: Run, label: str, minfo: dict[str, dict[str, Any]],
                  lines: list[dict[str, Any]],
-                 refs: dict[str, list[tuple[str, float]]]) -> list[dict[str, Any]]:
-    card = _dominant(minfo)
+                 refs: dict[RefKey, list[tuple[str, float]]]) -> list[dict[str, Any]]:
+    card, vendor = _dominant(minfo)
     vendors = "+".join(sorted({m["vendor"] for m in minfo.values()})) or "?"
     own_all = median(m["rate"] for m in minfo.values() if m.get("rate"))
-
-    def single_of(c: str) -> tuple[float | None, str]:
-        """The single-machine rate of card c and where it comes from."""
-        if refs.get(c):
-            return median(r for _, r in refs[c]), (
-                f"{c}: the one-machine run(s) " + ", ".join(i for i, _ in refs[c]))
-        own = median(m["rate"] for m in minfo.values() if m.get("rate") and m["card"] == c)
-        if own is not None:
-            return own, f"{c}: this run's median machine of that card"
-        return own_all, f"{c}: this run's median machine (no {c} rate measured)"
-    singles = {c: single_of(c) for c in sorted({m["card"] for m in minfo.values()})}
+    # single-machine rate per (card, vendor): a one-machine run of the same card, vendor, K and
+    # D among the inputs; else (a fallback, so estimated) this run's own median machine
+    singles: dict[tuple[str, str], tuple[float | None, str, str]] = {}
+    for c, v in sorted({(m["card"], m["vendor"]) for m in minfo.values()}):
+        key = (c, v, run.K, run.D)
+        if refs.get(key):
+            singles[(c, v)] = (median(r for _, r in refs[key]), (
+                f"{c} · {v}: the one-machine run(s) " + ", ".join(i for i, _ in refs[key])), "")
+            continue
+        own = median(m["rate"] for m in minfo.values()
+                     if m.get("rate") and (m["card"], m["vendor"]) == (c, v))
+        if own is None:
+            own = median(m["rate"] for m in minfo.values() if m.get("rate") and m["card"] == c)
+        if own is None:
+            own = own_all
+        singles[(c, v)] = (own, f"{c} · {v}: this run's median machine", (
+            f"no one-machine run of {_ref_text(key)} among the inputs: this run's median "
+            f"machine stands in, so this is not a measured scaling efficiency"))
     got = _counted_by_time(run, lines)
-    # per steady minute: (aggregate tries/s, machines alive, sum of their single-machine rates)
+    # per steady minute: (tries/s of the machines alive, how many, their single-machine sum)
     steady: list[tuple[float, int, float]] = []
     if got and run.t0 is not None:
         t0 = run.t0
@@ -869,9 +984,9 @@ def scaling_rows(run: Run, label: str, minfo: dict[str, dict[str, Any]],
             count[r["machine"]] += 1
             if count[r["machine"]] == WARMUP_LINES + 1:
                 third[r["machine"]] = r["received_at"]
-        tries_in: dict[int, int] = defaultdict(int)
+        tries_in: dict[tuple[int, str], int] = defaultdict(int)
         for r in got:
-            tries_in[int((r["received_at"] - t0) // 60)] += r["tries"]
+            tries_in[(int((r["received_at"] - t0) // 60), r["machine"])] += r["tries"]
 
         def alive(b: int, warm: bool = False) -> list[str]:
             """Machines alive (ready, not ended) all through minute b; ``warm``: of those,
@@ -892,11 +1007,17 @@ def scaling_rows(run: Run, label: str, minfo: dict[str, dict[str, Any]],
         for b in cand:
             ks = alive(b)
             if most and len(ks) >= STEADY_FRAC * most:
-                ideal = sum(singles[minfo[k]["card"]][0] or 0.0 for k in ks)
-                steady.append((tries_in[b] / 60.0, len(ks), ideal))
-    single, _ = singles.get(card, (None, ""))
-    ref_method = "single-machine rate per card: " + "; ".join(w for _, w in singles.values())
-    base = {"label": label, "run": run.id, "card": card if len(singles) < 2 else "mixed",
+                # numerator and denominator over the same machines: those alive all minute
+                agg = sum(tries_in.get((b, k), 0) for k in ks) / 60.0
+                ideal = sum(singles[(minfo[k]["card"], minfo[k]["vendor"])][0] or 0.0
+                            for k in ks)
+                steady.append((agg, len(ks), ideal))
+    single, _, main_reason = singles.get((card, vendor), (None, "", ""))
+    ref_method = "single-machine rate per card and vendor: " + "; ".join(
+        w for _, w, _ in singles.values())
+    fallback = sorted({why for _, _, why in singles.values() if why})
+    base = {"label": label, "run": run.id,
+            "card": card if len({c for c, _ in singles}) < 2 else "mixed",
             "vendors": vendors, "machines": median(n for _, n, _ in steady)}
     rows: list[dict[str, Any]] = []
     add = rows.append
@@ -907,22 +1028,27 @@ def scaling_rows(run: Run, label: str, minfo: dict[str, dict[str, Any]],
              why_missing=no_steady))
     add(_row(base, "log2_aggregate_tries_per_s", log2(median(a for a, _, _ in steady)),
              "derived", RATE_UNIT, n=len(steady),
-             method="median over steady minutes of the tries received in the minute / 60 s",
-             why_missing=no_steady))
-    add(_row(base, "log2_single_machine_tries_per_s", log2(single), "derived", RATE_UNIT,
-             method=f"the run's main card ({card}); " + ref_method,
-             why_missing="no machine has a sustained rate"))
+             method="median over steady minutes of the tries received in the minute from the "
+                    "machines alive all through it, / 60 s", why_missing=no_steady))
+    add(_row(base, "log2_single_machine_tries_per_s", log2(single),
+             "estimated" if main_reason else "derived", RATE_UNIT,
+             method=f"the run's main card and vendor ({card} · {vendor}); " + ref_method,
+             why_missing="no machine has a sustained rate", reason=main_reason))
     effs = [a / ideal for a, _, ideal in steady if ideal > 0]
-    add(_row(base, "efficiency", median(effs), "derived", "fraction", n=len(effs),
+    add(_row(base, "efficiency", median(effs), "estimated" if fallback else "derived",
+             "fraction", n=len(effs),
              method="median over steady minutes of aggregate / the sum over the machines alive "
                     "of their card's single-machine rate (= n x single for one card); "
-                    + ref_method, why_missing=no_steady))
-    for name, xs, how in (("up", run.up, "the referee call minus the worker's read of the line"),
-                          ("down", run.down, "a version's publish to a worker writing it "
-                                         "(seen lines)")):
+                    + ref_method, why_missing=no_steady, reason=" | ".join(fallback)))
+    neg = (f"{run.up_negative} negative sample(s) (the worker's clock ahead) left out"
+           if run.up_negative else "")
+    for name, xs, how, note in (
+            ("up", run.up, "the referee call minus the worker's read of the line, each message "
+                           "once", neg),
+            ("down", run.down, "a version's publish to a worker writing it (seen lines)", "")):
         for p in (50, 95):
             add(_row(base, f"{name}_s_p{p}", percentile(xs, p), "measured", "s", n=len(xs),
-                     method=f"p{p} of {how}", why_missing="no samples"))
+                     method=f"p{p} of {how}", note=note, why_missing="no samples"))
     ps = ((run.manifest.get("fleet") or {}).get("live") or {}).get("pass_s") or {}
     add(_row(base, "pass_s_p50", num(ps.get("median_s")), "measured", "s",
              n=ps.get("n") if isinstance(ps.get("n"), int) else None,
@@ -932,8 +1058,14 @@ def scaling_rows(run: Run, label: str, minfo: dict[str, dict[str, Any]],
     add(_row(base, "pass_s_max", num(ps.get("max_s")), "measured", "s",
              method="the lab's own max (manifest fleet.live.pass_s)",
              why_missing="the manifest has no fleet.live.pass_s"))
-    for p in (50, 95):
-        add(_row(base, f"tick_s_p{p}", None, "measured", "s", why_missing=TICK_NOTE))
+    for kind in TICK_KINDS:  # R-M3: the loop's [tick] lines in fleet_loop.log
+        xs = run.ticks[kind]
+        why = run.tick_log or (f"fleet_loop.log has no [tick] lines of kind={kind} (a loop from "
+                               f"before R-M3 logs none)")
+        for p in (50, 95):
+            add(_row(base, f"tick_s_p{p}_{kind}", percentile(xs, p), "measured", "s",
+                     n=len(xs), method=f"p{p} of the {kind} ticks' s= in fleet_loop.log's "
+                                       f"[tick] lines", why_missing=why))
     return rows
 
 
@@ -979,7 +1111,8 @@ MACHINE_COLS: list[tuple[str, str, str]] = [
 MATCHES_T_META = {"label": ("", "label"), "run": ("", "label"), "D": ("bits", "measured"),
                   "log2_K": ("2^x keys", "derived"), "minute": ("min since the run started "
                                                                 "(loop clock)", "measured"),
-                  "log2_cum_tries": (TRIES_UNIT, "measured"),
+                  "log2_cum_tries": (TRIES_UNIT + " (lines whose matches are known)",
+                                     "measured"),
                   "cum_matches_observed": ("matches", "measured"),
                   "cum_matches_expected": ("matches", "derived"),
                   "band_lo": ("matches (2.5% Poisson quantile of the expected)", "derived"),
@@ -1051,11 +1184,14 @@ def _ratio_record(obs: int, exp: float | None) -> dict[str, Any]:
 def run_summary(run: Run, minfo: dict[str, dict[str, Any]],
                 lines: list[dict[str, Any]]) -> dict[str, Any]:
     counted = [r for r in lines if r["counted"]]
+    known = [r for r in counted if r["matches_known"]]
     tries = sum(r["tries"] for r in counted)
-    obs = sum(r["matches_n"] for r in counted)
-    exp = tries * run.K / 2.0**run.D if run.K is not None and run.D is not None else None
+    obs = sum(r["matches_n"] for r in known)
+    exp = (sum(r["tries"] for r in known) * run.K / 2.0**run.D
+           if run.K is not None and run.D is not None else None)
     rented = [m for m in minfo.values() if m["rented_usd"] is not None]
     spent = num((run.manifest.get("fleet") or {}).get("spent_usd"))
+    no_tail = sorted(k for k, m in minfo.items() if m["tail_usd"] is None)
     return {
         "run": run.id, "dir": str(run.dir), "status": run.manifest.get("status"),
         "end_reason": run.manifest.get("end_reason"), "mode": run.mode, "params": run.params,
@@ -1068,15 +1204,21 @@ def run_summary(run: Run, minfo: dict[str, dict[str, Any]],
         "stat_lines": q(len(lines), "measured", "lines"),
         "invalid_stat_lines": q(sum(1 for r in lines if not r["counted"]), "measured", "lines",
                                 note="judged invalid by the referee or malformed: not counted"),
+        "stat_lines_matches_unknown": q(len(counted) - len(known), "measured", "lines",
+                                        note="no match fields: their tries count for rates and "
+                                             "cost, not in observed or expected"),
         "log2_tries": q(log2(tries), "measured", TRIES_UNIT),
         "matches_observed": q(obs, "measured", "matches"),
-        "matches_expected": q(exp, "derived", "matches", method="tries x K / 2^D"),
+        "matches_expected": q(exp, "derived", "matches",
+                              method="tries x K / 2^D, over lines whose matches are known"),
         **_ratio_record(obs, exp),
         "rented_usd": q(sum(m["rented_usd"] for m in rented) if rented else None,
                         derived(*[m["rented_usd_kind"] for m in rented]), "$",
                         note="$/h x rent-to-end per machine, no tail"),
-        "tail_usd": q(sum(m["tail_usd"] or 0.0 for m in minfo.values()) if minfo else None,
-                      "assumed", "$", note="one billing tail per machine at its $/h"),
+        "tail_usd": q(sum(m["tail_usd"] for m in minfo.values()) if minfo and not no_tail
+                      else None, "assumed", "$",
+                      note=(f"no assumed billing tail for {', '.join(no_tail)}" if no_tail
+                            else "one billing tail per machine at its $/h")),
         "lab_spent_usd": q(spent, "assumed", "$",
                            note="the lab's accounted spend (manifest fleet.spent_usd): billed "
                                 "$/h x time + its own billing tail per machine (R37)"),
@@ -1090,11 +1232,11 @@ def pooled(runs: list[tuple[Run, list[dict[str, Any]]]]) -> dict[str, Any]:
         if run.K is None or run.D is None:
             continue
         g = by_d.setdefault(str(run.D), {"runs": [], "tries": 0, "obs": 0, "exp": 0.0})
-        counted = [r for r in lines if r["counted"]]
-        t = sum(r["tries"] for r in counted)
+        known = [r for r in lines if r["matches_known"]]
+        t = sum(r["tries"] for r in known)
         g["runs"].append(run.id)
         g["tries"] += t
-        g["obs"] += sum(r["matches_n"] for r in counted)
+        g["obs"] += sum(r["matches_n"] for r in known)
         g["exp"] += t * run.K / 2.0**run.D
     return {d: {"runs": g["runs"], "log2_tries": q(log2(g["tries"]), "measured", TRIES_UNIT),
                 "matches_observed": q(g["obs"], "measured", "matches"),
@@ -1398,7 +1540,6 @@ def analyse(paths: list[Path], out: Path, label: str) -> dict[str, Any]:
     write_csv(out / "setups.csv", SETUP_COLS, setups)
     write_csv(out / "matches_t.csv", MATCHES_T_COLS, mt)
     write_csv(out / "scaling.csv", SCALING_COLS, scaling)
-    figs, skipped = figures(out, label, setups, mt, scaling)
     summary: dict[str, Any] = {
         "label": label, "tool": "scripts/powchain_measure.py",
         "generated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -1410,7 +1551,8 @@ def analyse(paths: list[Path], out: Path, label: str) -> dict[str, Any]:
                             "note": "Salad's batch list price is taken as what Salad bills "
                                     "(spec 8a): every Salad $ figure is assumed"},
             "unseen_dph_factor": q(UNSEEN_DPH_FACTOR, "assumed", "x the offer's $/h",
-                                   note="R39: until a listing shows the billed price"),
+                                   note="R39, Vast only: until a listing shows the billed "
+                                        "price (another provider's offer stands in as it is)"),
         },
         "runs": [run_summary(run, minfo, lines) for run, minfo, lines in loaded],
         "pooled_by_D": pooled([(run, lines) for run, _, lines in loaded]),
@@ -1422,12 +1564,21 @@ def analyse(paths: list[Path], out: Path, label: str) -> dict[str, Any]:
             "setups.csv": _long_meta(SETUP_COLS),
             "scaling.csv": _long_meta(SCALING_COLS),
         },
-        "figures": figs,
+        "figures": {},
     }
+    path = out / "summary.json"
+    path.write_text(json.dumps(summary, indent=1, default=str) + "\n", encoding="utf-8")
+    # figures last: nothing they do may cost the tables or the summary already written
+    try:
+        figs, skipped = figures(out, label, setups, mt, scaling)
+    except Exception as e:  # noqa: BLE001 -- any renderer failure is reported, never raised
+        figs, skipped = {}, None
+        why = f"figures: not drawn ({type(e).__name__}: {e})"
+        summary["problems"].append(why)  # main() prints every problem to stderr
+    summary["figures"] = figs
     if skipped:
         summary["figures_skipped"] = skipped
-    (out / "summary.json").write_text(json.dumps(summary, indent=1, default=str) + "\n",
-                                      encoding="utf-8")
+    path.write_text(json.dumps(summary, indent=1, default=str) + "\n", encoding="utf-8")
     return summary
 
 

@@ -60,10 +60,12 @@ def referee(state: dict[str, Any] | None, messages: list[dict[str, Any]],
 
 
 def stat_lines(machine: str, task: str, start_s: float, tries: list[int], owners: list[int],
-               gpu: dict[str, Any] | None = None, forged: bool = False) -> list[Message]:
+               gpu: dict[str, Any] | None = None, forged: bool = False,
+               invalid: tuple[int, ...] = (), bare: tuple[int, ...] = ()) -> list[Message]:
     """One attempt's measure-mode stat lines: line k covers epoch e0 + k and is written at the
     epoch's end (worker clock), read by the worker 0.5 s later and received by the loop 2 s
-    after it was written. A ``forged`` extra line follows the last one."""
+    after it was written. A ``forged`` extra line follows the last one; lines in ``invalid``
+    are forged too (the referee rejects them); lines in ``bare`` carry no match fields."""
     e0 = int((T0S + start_s) // 30)
     out = []
     rows = list(zip(tries, owners))
@@ -75,15 +77,18 @@ def stat_lines(machine: str, task: str, start_s: float, tries: list[int], owners
             "type": "stat", "mode": "measure", "epoch": e0 + k, "tries": tr, "rows": ow,
             "owners": ow, "matches": [[123 + i, 1, i] for i in range(ow)], "matches_n": ow,
             "gpu": gpu, "t": round(t, 3)}
-        if forged and k == len(rows) - 1:
+        if (forged and k == len(rows) - 1) or k in invalid:
             payload["forged"] = True
+        if k in bare:
+            for f in ("owners", "matches", "matches_n", "rows"):
+                del payload[f]
         out.append(Message(task_id=task, attempt=1, machine=machine, seq=k + 1,
                            read_at=datetime.fromtimestamp(t + 0.5, UTC),
                            received_at=datetime.fromtimestamp(t + 2.0, UTC), payload=payload))
     return out
 
 
-def machine(key: str, gpu: str, provider: str, *, billed: float | None, offer: float,
+def machine(key: str, gpu: str, provider: str, *, billed: float | None, offer: float | None,
             rented: float, ready: float | None, ended: float | None, end_reason: str,
             interruptible: bool = False) -> dict[str, Any]:
     rec: dict[str, Any] = {
@@ -101,10 +106,12 @@ def machine(key: str, gpu: str, provider: str, *, billed: float | None, offer: f
 
 def build_run(root: Path, name: str, machines: list[dict[str, Any]],
               messages: list[Message], *, end_s: float = 1300.0,
-              downs: tuple[float, ...] = ()) -> Path:
+              downs: tuple[float, ...] = (), params: dict[str, str] | None = None,
+              loop_log: str = "") -> Path:
+    params = PARAMS if params is None else params
     run = root / name
     (run / "tasks").mkdir(parents=True)
-    live = LiveRun.open(run, referee, PARAMS, at(0))
+    live = LiveRun.open(run, referee, params, at(0))
     live.state_doc(at(0))  # version 0 published at t=0
     by_time: dict[datetime, list[Message]] = {}
     for m in messages:
@@ -126,12 +133,13 @@ def build_run(root: Path, name: str, machines: list[dict[str, Any]],
                     "numbers": {}}) + "\n" for m in machines))
     (run / "fleet_spec.json").write_text(json.dumps({"billing_tail_s": 600, "tick_s": 30}))
     (run / "fleet_loop.log").write_text(
-        "2026-12-22T12:00:01Z lab-fleet-loop: run x: 3 task(s), budget $2.50, fixed mode\n")
+        "2026-12-22T12:00:01Z lab-fleet-loop: run x: 3 task(s), budget $2.50, fixed mode\n"
+        + loop_log)
     (run / "manifest.json").write_text(json.dumps({
         "job_id": name, "status": "succeeded", "end_reason": "goal reached: x",
         "started_at": at(0).isoformat(), "ended_at": at(end_s).isoformat(),
         "code": {"git_commit": "abc"}, "lab_version": "0.15.1",
-        "run": {"resolved_config": {"grid": {k: [v] for k, v in PARAMS.items()}}},
+        "run": {"resolved_config": {"grid": {k: [v] for k, v in params.items()}}},
         "fleet": {"spent_usd": 0.42, "machines_total": len(machines),
                   "live": {"pass_s": {"n": 3, "median_s": 0.4, "max_s": 0.9}}}}))
     return run
@@ -302,7 +310,7 @@ def test_scaling_efficiency(tmp_path: Path) -> None:
     assert by[(f, "log2_aggregate_tries_per_s")]["unit"] == "2^x tries/s"
     eff = by[(f, "efficiency")]
     assert float(eff["value"]) == pytest.approx(0.75)
-    assert eff["kind"] == "derived" and single.name in eff["method"]
+    assert eff["kind"] == "derived" and single.name in eff["method"] and eff["reason"] == ""
     assert float(by[(single.name, "efficiency")]["value"]) == pytest.approx(1.0)
     # latencies: up = the loop's call minus the worker's read (1.8 s each); down from seen lines
     assert float(by[(f, "up_s_p50")]["value"]) == pytest.approx(1.8)
@@ -311,16 +319,18 @@ def test_scaling_efficiency(tmp_path: Path) -> None:
     assert float(by[(f, "down_s_p50")]["value"]) == pytest.approx(3.0)
     assert float(by[(f, "down_s_p95")]["value"]) == pytest.approx(8.8)
     assert by[(f, "down_s_p95")]["kind"] == "measured"
-    # pass: the lab's own median (manifest); tick: not in fleet_loop.log -- empty, said so
+    # pass: the lab's own median (manifest); tick: no [tick] lines in this log -- empty, said so
     assert float(by[(f, "pass_s_p50")]["value"]) == pytest.approx(0.4)
     assert by[(f, "pass_s_p95")]["value"] == "" and by[(f, "pass_s_p95")]["kind"] == "missing"
-    assert by[(f, "tick_s_p95")]["value"] == "" and "fleet_loop.log" in by[(f, "tick_s_p95")][
-        "note"]
-    # alone, the fleet run is its own reference (its median machine): still 0.75 here
+    tick = by[(f, "tick_s_p95_scheduled")]
+    assert tick["value"] == "" and "[tick]" in tick["note"]
+    # alone, the fleet run has no one-machine reference: its own median machine stands in,
+    # which is a fallback -- estimated, and the reason says so
     out2 = tmp_path / "out2"
     assert pm.main([str(fleet), "--out", str(out2)]) == 0
     eff2 = {r["quantity"]: r for r in read_csv(out2 / "scaling.csv")}["efficiency"]
-    assert float(eff2["value"]) == pytest.approx(0.75) and "median machine" in eff2["method"]
+    assert float(eff2["value"]) == pytest.approx(0.75)
+    assert eff2["kind"] == "estimated" and "median machine" in eff2["reason"]
 
 
 def test_scaling_steady_state_survives_a_late_replacement(tmp_path: Path) -> None:
@@ -529,3 +539,184 @@ def test_partial_and_missing_runs(tmp_path: Path) -> None:
     assert any("live/log.jsonl" in p for p in summary["problems"])
     assert (out / "setups.csv").exists()
     assert pm.main([str(tmp_path / "nope"), "--out", str(out)]) == 2
+
+
+# ---- fix round 1 (review of Task 5) ------------------------------------------------------------
+
+
+def test_rates_across_an_uncounted_line_and_bare_lines_keep_tries(tmp_path: Path) -> None:
+    """dt runs to the attempt's previous line whether or not that line counted; a line with no
+    match fields keeps its tries (rates, cost) but is left out of observed/expected; lines
+    delivered out of order are put back in the worker's order."""
+    machines = [machine("m01", "RTX 5080", "salad", billed=0.15, offer=0.15, rented=0, ready=50,
+                        ended=1200, end_reason="x"),
+                machine("m02", "RTX 5080", "salad", billed=0.15, offer=0.15, rented=0, ready=50,
+                        ended=1200, end_reason="x")]
+    m1 = stat_lines("m01", "t-s0", 60, WARM, [1] * 10, invalid=(5,), bare=(7,))
+    m2 = stat_lines("m02", "t-s1", 60, WARM, [0] * 10)
+    # m02's lines 4 and 5 reach the loop in the opposite order
+    a, b = m2[4], m2[5]
+    m2[4] = Message(a.task_id, a.attempt, a.machine, a.seq, a.read_at, b.received_at, a.payload)
+    m2[5] = Message(b.task_id, b.attempt, b.machine, b.seq, b.read_at, a.received_at, b.payload)
+    out = run_tool(tmp_path, build_run(tmp_path, "20261222-120000-fff666", machines, m1 + m2))
+    lines = read_csv(out / "stat_lines.csv")
+    r1 = [r for r in lines if r["machine"] == "m01"]
+    assert r1[5]["counted"] == "False" and r1[5]["log2_tries_per_s"] == ""
+    assert float(r1[6]["log2_tries_per_s"]) == pytest.approx(20.0)  # not 19 (two intervals)
+    assert r1[7]["counted"] == "True" and r1[7]["matches_n"] == ""
+    assert float(r1[7]["log2_tries_per_s"]) == pytest.approx(20.0)
+    r2 = [r for r in lines if r["machine"] == "m02"]
+    assert all(float(r["log2_tries_per_s"]) == pytest.approx(20.0) for r in r2[2:])
+    ms = {r["machine"]: r for r in read_csv(out / "machines.csv")}
+    assert float(ms["m01"]["log2_tries"]) == pytest.approx(math.log2(240 * R))
+    assert int(ms["m01"]["sustained_lines"]) == 7 and int(ms["m02"]["sustained_lines"]) == 8
+    s = setup(read_csv(out / "setups.csv"), "RTX 5080", "salad")
+    assert float(s["log2_tries"]["value"]) == pytest.approx(math.log2(510 * R))
+    # observed/expected only over lines whose matches are known: m01 without lines 5 and 7
+    assert int(s["matches_observed"]["value"]) == 8
+    assert float(s["matches_expected"]["value"]) == pytest.approx(480 * R * K / 2**D)
+    assert "1 line(s)" in s["matches_expected"]["note"]
+    run = json.loads((out / "summary.json").read_text())["runs"][0]
+    assert run["stat_lines_matches_unknown"]["value"] == 1
+
+
+def _one(root: Path, name: str, *, d: int = D, machines_n: int = 1, rated: int = 1) -> Path:
+    """A run of ``machines_n`` RTX 5080 machines on Salad, ``rated`` of them searching at R."""
+    ms = [machine(f"m{i:02d}", "RTX 5080", "salad", billed=0.15, offer=0.15, rented=0, ready=30,
+                  ended=1200, end_reason="x") for i in range(1, machines_n + 1)]
+    msgs = [m for i in range(1, rated + 1)
+            for m in stat_lines(f"m{i:02d}", f"o-s{i}", 60, [30 * R] * 30, [0] * 30)]
+    return build_run(root, name, ms, msgs, params=dict(PARAMS, difficulty=str(d)))
+
+
+def test_scaling_reference_matches_card_vendor_k_d(tmp_path: Path) -> None:
+    single, fleet = scaling_runs(tmp_path)
+    other_d = _one(tmp_path, "20261222-120000-ggg777", d=D + 1)
+    survivor = _one(tmp_path, "20261222-120000-hhh888", machines_n=2, rated=1)
+    out = run_tool(tmp_path, fleet, other_d, survivor)  # no true reference among them
+    by = {(r["run"], r["quantity"]): r for r in read_csv(out / "scaling.csv")}
+    eff = by[(fleet.name, "efficiency")]
+    assert eff["kind"] == "estimated" and other_d.name not in eff["method"]
+    assert survivor.name not in eff["method"] and "no one-machine run" in eff["reason"]
+    out2 = tmp_path / "out2"
+    assert pm.main([str(fleet), str(single), str(other_d), "--out", str(out2)]) == 0
+    by2 = {(r["run"], r["quantity"]): r for r in read_csv(out2 / "scaling.csv")}
+    assert by2[(fleet.name, "efficiency")]["kind"] == "derived"
+    # other_d (D=31) has no reference of its own D: single (D=30) is not used for it
+    assert by2[(other_d.name, "efficiency")]["kind"] == "derived"  # it is its own reference
+    assert single.name not in by2[(other_d.name, "efficiency")]["method"]
+
+
+def test_scaling_counts_only_the_machines_it_divides_by(tmp_path: Path) -> None:
+    ms = [machine(k, "RTX 5080", "salad", billed=0.15, offer=0.15, rented=0, ready=30,
+                  ended=1200, end_reason="x") for k in ("m01", "m02")]
+    ms.append(machine("m03", "RTX 5080", "salad", billed=0.15, offer=0.15, rented=0, ready=None,
+                      ended=1200, end_reason="never seen ready"))
+    msgs = [m for i, k in enumerate(("m01", "m02", "m03", "m99"))  # m99: not in fleet_state
+            for m in stat_lines(k, f"n-s{i}", 60, [30 * R] * 30, [0] * 30)]
+    out = run_tool(tmp_path, build_run(tmp_path, "20261222-120000-iii999", ms, msgs))
+    by = {r["quantity"]: r for r in read_csv(out / "scaling.csv")}
+    assert float(by["log2_aggregate_tries_per_s"]["value"]) == pytest.approx(math.log2(2 * R))
+    assert float(by["efficiency"]["value"]) == pytest.approx(1.0)
+
+
+def test_tails_only_where_assumed_and_prices(tmp_path: Path) -> None:
+    ms = [machine("m01", "RTX 5080", "runpod", billed=None, offer=0.30, rented=0, ready=50,
+                  ended=1200, end_reason="x"),
+          machine("m02", "RTX 5080", "vast", billed=0.20, offer=0.20, rented=0, ready=50,
+                  ended=1200, end_reason="x"),
+          machine("m03", "RTX 5080", "vast", billed=None, offer=None, rented=0, ready=50,
+                  ended=1200, end_reason="x"),
+          machine("m04", "RTX 5080", "vast", billed=0.20, offer=0.20, rented=600, ready=None,
+                  ended=500, end_reason="clock trouble")]
+    msgs = (stat_lines("m01", "p-s0", 60, WARM, [0] * 10)
+            + stat_lines("m02", "p-s1", 60, WARM, [0] * 10)
+            + stat_lines("m03", "p-s2", 60, WARM, [0] * 10))
+    out = run_tool(tmp_path, build_run(tmp_path, "20261222-120000-jjj000", ms, msgs))
+    rows = read_csv(out / "setups.csv")
+    rp = setup(rows, "RTX 5080", "runpod")
+    for k in (1, 2):  # RunPod has no assumed tail: no tail rows, said why
+        row = rp[f"usd_per_2p40_all_rented_tail_k{k}"]
+        assert row["value"] == "" and row["kind"] == "missing" and "runpod" in row["note"]
+        assert rp[f"matches_per_usd_all_rented_tail_k{k}"]["value"] == ""
+    assert rp["usd_per_2p40_all_rented"]["value"] != ""
+    ms_rows = {r["machine"]: r for r in read_csv(out / "machines.csv")}
+    # the 1.10 estimate is Vast's rule (R39); RunPod's offer stands in as it is, estimated
+    assert float(ms_rows["m01"]["dph"]) == pytest.approx(0.30)
+    assert ms_rows["m01"]["dph_kind"] == "estimated"
+    assert ms_rows["m01"]["tail_s"] == ""
+    # a negative lifetime (ended before rented) is clamped to 0 and flagged
+    assert float(ms_rows["m04"]["life_s"]) == 0.0 and ms_rows["m04"]["life_kind"] == "estimated"
+    v = setup(rows, "RTX 5080", "vast")
+    # m03 has no price: left out of the cost, named, with the reason
+    assert "m03" in v["usd_per_2p40_all_rented"]["note"]
+    assert "no $/h" in v["usd_per_2p40_all_rented"]["note"]
+    summary = json.loads((out / "summary.json").read_text())
+    assert any("m04" in p and "before" in p for p in summary["problems"])
+    run = summary["runs"][0]
+    assert run["tail_usd"]["kind"] == "missing" and "m01" in run["tail_usd"]["note"]
+
+
+def test_figures_failure_never_stops_the_tables(tmp_path: Path,
+                                                monkeypatch: pytest.MonkeyPatch) -> None:
+    def boom(*a: Any, **k: Any) -> Any:
+        raise RuntimeError("renderer exploded")
+    monkeypatch.setattr(pm, "figures", boom)
+    out = tmp_path / "out"
+    assert pm.main([str(make_measure_run(tmp_path)), "--out", str(out)]) == 0
+    summary = json.loads((out / "summary.json").read_text())
+    assert any("figures" in p and "renderer exploded" in p for p in summary["problems"])
+    assert summary["figures"] == {}
+    for name in ("stat_lines", "machines", "setups", "matches_t", "scaling"):
+        assert (out / f"{name}.csv").stat().st_size > 0
+
+
+def test_log_duplicates_and_key_seed(tmp_path: Path) -> None:
+    single, fleet = scaling_runs(tmp_path)
+    log = fleet / "live" / "log.jsonl"
+    calls = [json.loads(x) for x in log.read_text().splitlines()
+             if json.loads(x).get("kind") == "call" and json.loads(x).get("ids")]
+    again = dict(calls[-1])  # a repeated call line, and the same one without digests
+    bare = {k: v for k, v in calls[-2].items() if k != "payload_sha256"}
+    with open(log, "a") as f:
+        f.write(json.dumps(again) + "\n" + json.dumps(bare) + "\n")
+    out = run_tool(tmp_path, fleet)
+    assert len(read_csv(out / "stat_lines.csv")) == 90
+    by = {r["quantity"]: r for r in read_csv(out / "scaling.csv")}
+    assert int(by["up_s_p50"]["n"]) == 90
+    # key_seed missing: drawn group sizes cannot be known (an error, not seed 0)
+    params = {k: v for k, v in PARAMS.items() if k != "key_seed"}
+    p2 = build_run(tmp_path, "20261222-120000-kkk111", [], [],
+                   params=dict(params, group_size="3072-5120"))
+    out2 = tmp_path / "out2"
+    assert pm.main([str(p2), "--out", str(out2)]) == 0
+    s2 = json.loads((out2 / "summary.json").read_text())
+    assert s2["runs"][0]["K"]["kind"] == "missing"
+    assert any("key_seed" in p for p in s2["problems"])
+    p3 = build_run(tmp_path, "20261222-120000-lll222", [], [], params=params)  # 8-8: no draw
+    out3 = tmp_path / "out3"
+    assert pm.main([str(p3), "--out", str(out3)]) == 0
+    assert json.loads((out3 / "summary.json").read_text())["runs"][0]["K"]["value"] == 32
+
+
+def test_tick_lines_from_fleet_loop_log(tmp_path: Path) -> None:
+    """R-M3: ``[tick] n=<int> kind=<scheduled|handoff> s=<float> machines=<int>``."""
+    log = "".join(f"2026-12-22T12:0{i}:00Z lab-fleet-loop: [tick] n={i} kind=scheduled "
+                  f"s={s} machines=4\n" for i, s in enumerate((10.0, 12.0, 14.0, 16.0, 30.0)))
+    log += ("2026-12-22T12:05:01Z lab-fleet-loop: [tick] n=5 kind=handoff s=1.0 machines=4\n"
+            "2026-12-22T12:05:02Z lab-fleet-loop: [tick] n=6 kind=handoff s=2.0 machines=4\n"
+            "2026-12-22T12:05:03Z lab-fleet-loop: [tick] n=7 kind=weird s=9 machines=4\n"
+            "2026-12-22T12:05:04Z lab-fleet-loop: m01 rented on Salad: [tick] n=x\n")
+    ms = [machine("m01", "RTX 5080", "salad", billed=0.15, offer=0.15, rented=0, ready=30,
+                  ended=1200, end_reason="x")]
+    run = build_run(tmp_path, "20261222-120000-mmm333", ms,
+                    stat_lines("m01", "q-s0", 60, [30 * R] * 30, [0] * 30), loop_log=log)
+    out = run_tool(tmp_path, run)
+    by = {r["quantity"]: r for r in read_csv(out / "scaling.csv")}
+    assert float(by["tick_s_p50_scheduled"]["value"]) == pytest.approx(14.0)
+    assert float(by["tick_s_p95_scheduled"]["value"]) == pytest.approx(27.2)
+    assert int(by["tick_s_p95_scheduled"]["n"]) == 5
+    assert by["tick_s_p95_scheduled"]["kind"] == "measured"
+    assert float(by["tick_s_p50_handoff"]["value"]) == pytest.approx(1.5)
+    assert float(by["tick_s_p95_handoff"]["value"]) == pytest.approx(1.95)
+    assert int(by["tick_s_p50_handoff"]["n"]) == 2
