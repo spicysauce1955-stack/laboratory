@@ -86,6 +86,8 @@ LOOKUPS = ("plain", "cs", "csb", "pipe", "pipe_cs", "pipe_csb", "fence", "csb_fe
            "pipe_fence", "pipe_csb_fence")
 # auto below sm_89 (measured on sm_86): evict-first pre-filter loads, except shoupl (pipelined)
 AUTO_LOOKUP_SMALL_L2 = {"shoup": "csb", "shoupf": "csb", "shoupl": "pipe_cs"}
+# auto from sm_89 below sm_120 (measured on sm_89): the pipelined test, with the fence index
+AUTO_LOOKUP_SM89 = {"shoup": "pipe_fence", "shoupf": "pipe", "shoupl": "pipe_fence"}
 DEFAULT_LOOKUP = "plain"
 AUTO_LOOKUP = "auto"
 NLIMBS = 64
@@ -137,14 +139,18 @@ def resolve_lookup(lookup: str, cc: str | int, impl: str) -> str:
     mul_impl) on this architecture; any other name is returned unchanged. The shoup family:
     below sm_89 AUTO_LOOKUP_SMALL_L2 (RTX 3090, whose 6 MB L2 cannot hold the 32 MB pre-filter:
     the evict-first pre-filter load, shoup 0.513 vs 0.339 G/s plain, shoupf 0.452 vs 0.376;
-    shoupl pipelined, 0.455 vs 0.383), ``pipe`` from sm_89 (RTX 4090 1.093 vs 1.013, RTX 5080
-    0.845 vs 0.807; their L2 holds the pre-filter and evict-first costs up to 25% there). The
-    other impls keep ``plain`` (eo's lookup already costs ~1%; mont32/r28/eo16 were not
-    measured). sm_86/89/120 are measured, the rest is extrapolation along the L2 size."""
+    shoupl pipelined, 0.455 vs 0.383); from sm_89 the pipelined test (their L2 holds the
+    pre-filter and evict-first costs up to 25% there): AUTO_LOOKUP_SM89 below sm_120 (RTX 4090,
+    shoup pipe_fence 1.347 vs pipe 1.279 vs plain 1.156 G/s), ``pipe`` from sm_120 (RTX 5080
+    0.845 vs 0.807; the fence was not measured there). The other impls keep ``plain`` (eo's
+    lookup already costs ~1%; mont32/r28/eo16 were not measured). sm_86/89/120 are measured,
+    the rest is extrapolation along the L2 size."""
     if lookup != AUTO_LOOKUP:
         return lookup
     if impl in SHOUP_IMPLS:
-        return AUTO_LOOKUP_SMALL_L2[impl] if int(cc) < 89 else "pipe"
+        if int(cc) < 89:
+            return AUTO_LOOKUP_SMALL_L2[impl]
+        return AUTO_LOOKUP_SM89[impl] if int(cc) < 120 else "pipe"
     return DEFAULT_LOOKUP
 
 

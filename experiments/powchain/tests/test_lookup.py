@@ -72,8 +72,13 @@ def test_auto_lookup_per_architecture():
     assert g.resolve_lookup("auto", "86", "shoup") == "csb"
     assert g.resolve_lookup("auto", "86", "shoupf") == "csb"
     assert g.resolve_lookup("auto", "86", "shoupl") == "pipe_cs"
+    # sm_89 (RTX 4090, round 3): the fence index on top of pipe for shoup (1.347 vs 1.279 pipe,
+    # 1.156 plain) and shoupl (1.275 vs 1.125); shoupf stays pipe (1.289 vs 1.275). sm_120 keeps
+    # pipe: the fence was not measured there.
+    assert g.resolve_lookup("auto", 89, "shoup") == "pipe_fence"
+    assert g.resolve_lookup("auto", "89", "shoupl") == "pipe_fence"
+    assert g.resolve_lookup("auto", "89", "shoupf") == "pipe"
     for impl in g.SHOUP_IMPLS:
-        assert g.resolve_lookup("auto", 89, impl) == "pipe"
         assert g.resolve_lookup("auto", "120", impl) == "pipe"
     for impl in ("mont32", "r28", "eo", "eo16"):
         for cc in ("86", "89", "120"):
