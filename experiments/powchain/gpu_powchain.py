@@ -625,11 +625,20 @@ def run_launches(
     ``swaps`` is then the epoch, the re-read per launch is the epoch from ``clock`` (a higher one
     is a switch to ``v_of(e)``, recorded and restarted exactly as above; ``LAB_LIVE_IN``
     is read only by ``pc.read_solved``), hit lines carry ``epoch`` and a hit on a group the
-    referee has solved is not written (it is still counted by the kernel and the XOR)."""
+    referee has solved is not written (it is still counted by the kernel and the XOR).
+
+    Rotate mode also writes one ``stat`` line per epoch searched in (``pc.EpochStats``, every
+    ``rotate["stat_every"]`` epochs, default 1): the exact tries (``n * batch`` per launch, under
+    the epoch the launch ran in), the kernel rows read, the owners they resolved to, those
+    written, and the owners skipped as solved (``[b, i, j]``, capped, count exact); the skipped
+    owners' hit records are returned as ``solved_matches``. The result also carries
+    ``rows_total``, ``owners_total`` and ``owners_solved_total`` (all launches, any mode)."""
     field = "epoch" if rotate else "swaps"
     solved = pc.read_solved(live_in) if rotate else 0
+    stats = pc.EpochStats(swaps, out, rotate.get("stat_every", 1)) if rotate else None
     matches: list[dict[str, Any]] = []
-    done = launches = n_hits = 0
+    skipped: list[dict[str, Any]] = []
+    done = launches = n_hits = rows_total = owners_total = owners_solved = 0
     kernel_s = 0.0
     last_report = time.monotonic()
     while done < total_k:
@@ -642,6 +651,8 @@ def run_launches(
                 news = pc.read_live(live_in, p)
             if news is not None and news[0] > swaps:
                 swaps, v = news
+                if stats:
+                    stats.switch(swaps)
                 switches.append(pc.switch_record(swaps, v, done * split, field))
                 k.set_multiplier(v, split)
                 k.pow_all(ys, batch, base, steps_user, split, done)
@@ -654,26 +665,41 @@ def run_launches(
         kernel_s += dt
         launches += 1
         done += n
+        if stats:  # this launch ran under the epoch now in force, with this solved mask
+            stats.tries += n * batch
+            stats.solved_view = solved.bit_count()
         count = int(cp.asnumpy(buf["count"])[0])
         if count > HIT_CAP:
             raise SystemExit(
                 f"hit buffer overflow: {count} hits in one launch of {n} steps (capacity "
                 f"{HIT_CAP}); lower launch_s or raise difficulty")
         if count:
+            rows_total += count
+            l_owners = l_open = 0
             for _t, _chain, b, h in hits_from_buffers(cp, buf, count, split, base, steps_user):
                 owners = kt.resolve(h & ((1 << difficulty) - 1))
                 if not owners:
                     raise SystemExit(
                         f"kernel reported a hit (b={b}) that is in no table row: the GPU "
                         "and the host table disagree")
+                l_owners += len(owners)
                 for i, j in owners:
                     if solved >> (i - 1) & 1:
+                        owners_solved += 1
+                        assert stats is not None
+                        stats.skipped(b, i, j)
+                        if len(skipped) < pc.MAX_SOLVED_MATCHES:
+                            skipped.append(pc.hit_record(swaps, b, i, j, h, field))
                         continue
                     m = pc.hit_record(swaps, b, i, j, h, field)
                     matches.append(m)
                     n_hits += 1
+                    l_open += 1
                     if out:
                         out.write(json.dumps(m) + "\n")
+            owners_total += l_owners
+            if stats:
+                stats.hit_rows(count, l_owners, l_open)
             if out:
                 out.flush()
             buf["count"].fill(0)
@@ -683,8 +709,11 @@ def run_launches(
             metrics.step += 1
             metrics.log("tries", done * batch)
         n_steps = max(1, min(int(n * launch_s / max(dt, 1e-6)), 4 * n))
+    if stats:
+        stats.close()  # the search ended: the last epoch's line
     return {"matches": matches, "launches": launches, "kernel_s": kernel_s, "hits": n_hits,
-            "done": done}
+            "done": done, "solved_matches": skipped, "rows_total": rows_total,
+            "owners_total": owners_total, "owners_solved_total": owners_solved}
 
 
 def scan_gpu(
@@ -748,7 +777,8 @@ def scan_gpu(
         swaps, v, switches = powchain.rotate_start(c, r, clock)
         started_live = False
         rotate = {"v_of": lambda e: derive.derive_v(c["key_seed"], e, p),
-                  "rotate_s": c["rotate_s"], "clock": clock}
+                  "rotate_s": c["rotate_s"], "clock": clock,
+                  "stat_every": c.get("stat_every", 1)}
     else:
         swaps, v, started_live, switches = powchain.start_state(live_in, r)
     k.set_multiplier(v, split)
@@ -781,11 +811,15 @@ def scan_gpu(
                    "f_bits": kt.f_bits, "table_entries": int(len(kt.lows))},
         "tune": tune_info, "launches": launches, "kernel_s": round(kernel_s, 6),
         "kernel_tries_per_s": (total_k * batch / kernel_s) if kernel_s > 0 else None,
-        "hits_resolved": n_hits, "occupancy": occ,
+        "hits_resolved": n_hits, "occupancy": occ, "rows_total": ran["rows_total"],
+        "owners_total": ran["owners_total"], "owners_solved_total": ran["owners_solved_total"],
     }
     (run_dir / "gpu.json").write_text(json.dumps(details, indent=1))
-    return {"digest_xor": xor, "matches": matches, "switches": switches,
-            "started_live": started_live}
+    res = {"digest_xor": xor, "matches": matches, "switches": switches,
+           "started_live": started_live}
+    if rotate:
+        res["solved_matches"] = ran["solved_matches"]
+    return res
 
 
 def selftest(k: Kernels, p: int, seed: int = 0) -> dict[str, Any]:

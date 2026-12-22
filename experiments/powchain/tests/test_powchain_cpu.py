@@ -219,7 +219,8 @@ def test_rotate_cpu_run_switches_on_the_epoch(tmp_path, monkeypatch):
         assert set(m) == {"type", "epoch", "b", "group", "key", "digest", "found_at"}
         assert m["digest"] == f"{derive.digest(pow(v_of(m['epoch']), m['b'], r.p)):040x}"
     lines = [json.loads(x) for x in (tmp_path / "out.jsonl").read_text().splitlines()]
-    assert lines == res["matches"]
+    assert [x for x in lines if x["type"] == "hit"] == res["matches"]
+    assert {x["type"] for x in lines} == {"hit", "stat"}
     for s in res["samples"]:  # the chains carried on at their own exponents under the new v
         e = in_force(s["index"] % 64)
         assert set(s) == {"index", "b", "epoch", "digest"} and s["epoch"] == e
@@ -244,13 +245,88 @@ def test_rotate_skips_hits_on_solved_groups_but_counts_every_key(tmp_path, monke
     assert {m["group"] for m in res["matches"]} == {m["group"] for m in base["matches"]} - {1, 2}
     assert res["digest_xor"] == base["digest_xor"] and res["samples"] == base["samples"]
     lines = (tmp_path / "b" / "out.jsonl").read_text().splitlines()
-    assert [json.loads(x) for x in lines] == res["matches"]
+    assert [x for x in map(json.loads, lines) if x["type"] == "hit"] == res["matches"]
     for n, junk in enumerate(("{not json", json.dumps({"public": {"mode": "chain"}}),
                  json.dumps({"public": {"mode": "rotate", "solved_hex": "zz"}}),
                  json.dumps({"public": {"mode": "rotate", "solved_hex": 3}}))):
         live.write_text(junk)  # unreadable or foreign: report everything
         again = run_rotate(tmp_path / f"c{n}", monkeypatch, live_in=live)
         assert [m["group"] for m in again["matches"]] == [m["group"] for m in base["matches"]]
+
+
+def stat_lines(tmp_path):
+    return [x for x in map(json.loads, (tmp_path / "out.jsonl").read_text().splitlines())
+            if x["type"] == "stat"]
+
+
+def test_rotate_cpu_writes_one_exact_stat_line_per_epoch(tmp_path, monkeypatch):
+    res = run_rotate(tmp_path, monkeypatch)
+    st = stat_lines(tmp_path)
+    want = rotate_expectation()  # [(epoch, first_step)]
+    assert [s["epoch"] for s in st] == [e for e, _ in want]
+    bounds = [f for _, f in want] + [64]
+    assert [s["tries"] for s in st] == [(b - a) * 4 for a, b in zip(bounds, bounds[1:])]
+    assert sum(s["tries"] for s in st) == res["tries"]
+    assert all(set(s) == STAT_KEYS_CPU and s["solved_hits"] == [] for s in st)
+    assert sum(s["owners_open"] for s in st) == len(res["matches"])
+    assert sum(s["owners"] for s in st) == len(res["matches"]) and res["solved_matches"] == []
+    assert sum(s["rows"] for s in st) >= 1 and all(isinstance(s["t"], float) for s in st)
+
+
+STAT_KEYS_CPU = {"type", "epoch", "tries", "rows", "owners", "owners_open", "solved_view",
+                 "solved_hits", "solved_hits_n", "t"}
+
+
+def test_rotate_cpu_counts_solved_hits_and_keeps_them_as_solved_matches(tmp_path, monkeypatch):
+    base = run_rotate(tmp_path / "a", monkeypatch)
+    live = tmp_path / "live.json"
+    live.write_text(json.dumps({"public": {"mode": "rotate", "solved_hex": "3"}}))
+    res = run_rotate(tmp_path / "b", monkeypatch, live_in=live)
+    st = stat_lines(tmp_path / "b")
+    gone = [m for m in base["matches"] if m["group"] in (1, 2)]
+    assert gone and sorted((m["b"], m["group"], m["key"]) for m in res["solved_matches"]) == sorted(
+        (m["b"], m["group"], m["key"]) for m in gone)
+    assert sum(s["solved_hits_n"] for s in st) == len(gone)
+    assert all(s["solved_view"] == 2 for s in st)
+    known = {(m["b"], m["group"], m["key"]) for m in gone}  # lists are capped per line
+    listed = [tuple(x) for s in st for x in s["solved_hits"]]
+    assert set(listed) <= known and all(
+        len(s["solved_hits"]) == min(s["solved_hits_n"], powchain.SOLVED_HITS_CAP) for s in st)
+    assert sum(s["owners"] for s in st) == len(base["matches"])
+
+
+def test_rotate_cpu_stat_every_covers_epochs_with_exact_sums(tmp_path, monkeypatch):
+    run_rotate(tmp_path / "a", monkeypatch)
+    one = stat_lines(tmp_path / "a")
+    run_rotate(tmp_path / "b", monkeypatch, argv=[*ROT, "stat_every=2"])
+    two = stat_lines(tmp_path / "b")
+    assert len(one) >= 3 and [s["epochs"] for s in two] == [2] * (len(one) // 2) + [1] * (len(one) % 2)
+    for key in ("tries", "rows", "owners", "owners_open"):
+        assert sum(s[key] for s in two) == sum(s[key] for s in one)
+    assert two[0]["epoch"] == one[1]["epoch"] and "epochs" not in one[0]
+
+
+def test_stat_every_is_validated(tmp_path, monkeypatch):
+    for bad in ("0", "x", "-1"):
+        with pytest.raises(SystemExit, match="stat_every"):
+            run_main(tmp_path / bad, monkeypatch, [*ROT, f"stat_every={bad}"])
+
+
+def test_chain_mode_writes_no_stat_line_and_no_solved_matches(tmp_path, monkeypatch):
+    res = run_main(tmp_path, monkeypatch)
+    lines = [json.loads(x) for x in (tmp_path / "out.jsonl").read_text().splitlines()]
+    assert lines == res["matches"] and "solved_matches" not in res
+
+
+def test_cpu_and_gpu_stat_lines_have_the_same_fields():
+    import gpu_powchain  # noqa: F401 - cupy-free import
+    from io import StringIO
+
+    buf = StringIO()
+    st = powchain.EpochStats(7, buf)
+    st.tries = 5
+    st.close()
+    assert set(json.loads(buf.getvalue())) == STAT_KEYS_CPU
 
 
 def test_read_solved(tmp_path):

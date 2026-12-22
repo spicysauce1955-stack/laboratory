@@ -613,3 +613,33 @@ def test_verify_accepts_a_rotate_result_with_solved_groups_left_out(tmp_path, mo
     assert solved_hit, "a sampled try must be a match on a solved group"
     assert verify.check_result(res) is True
     assert verify.check(d) is True
+
+
+def test_verify_checks_solved_matches_like_matches(tmp_path, monkeypatch):
+    live = {"mode": "rotate", "solved": 3, "solved_hex": "7"}  # groups 1-3 solved
+    monkeypatch.setattr(powchain, "wall_clock", rotate_clock())
+    monkeypatch.setattr(powchain, "CPU_CHECK_STEPS", 8)
+    d = run_task(tmp_path, monkeypatch, tmp_path / "masked", ROT, live=live)
+    res = load(d)
+    assert res["solved_matches"] and {m["group"] for m in res["solved_matches"]} <= {1, 2, 3}
+    assert verify.check(d) is True
+    s0 = res["solved_matches"][0]
+    cases = {
+        "digest": lambda r: r["solved_matches"][0].update(digest=flip(s0["digest"])),
+        "b": lambda r: r["solved_matches"][0].update(b=s0["b"] + 1),
+        "epoch": lambda r: r["solved_matches"][0].update(epoch=s0["epoch"] + 1),
+        "group out of range": lambda r: r["solved_matches"][0].update(group=99),
+        "key out of range": lambda r: r["solved_matches"][0].update(key=10**6),
+        "not a match": lambda r: r["solved_matches"][0].update(key=s0["key"] % 8 + 1)
+        if s0["key"] % 8 + 1 != s0["key"] else r["solved_matches"][0].update(key=1, group=4),
+        "repeated": lambda r: r["solved_matches"].append(dict(s0)),
+        "also a match": lambda r: r["matches"].append(dict(s0)),
+        "not a hit": lambda r: r["solved_matches"][0].update(type="stat"),
+        "not a list": lambda r: r.update(solved_matches={"a": 1}),
+        "over the cap": lambda r: r.update(
+            solved_matches=[dict(s0, b=s0["b"] + n) for n in range(verify.MAX_MATCHES + 1)]),
+    }
+    for k, (name, fn) in enumerate(cases.items()):
+        assert tampered(d, tmp_path / f"s{k}", fn) is False, name
+    # an older result without the field still verifies
+    assert tampered(d, tmp_path / "old", lambda r: r.pop("solved_matches")) is True

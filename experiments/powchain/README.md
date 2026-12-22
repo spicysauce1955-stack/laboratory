@@ -111,6 +111,22 @@ on the round trip.
   verdict counts, messages per solution and the search-alone expected time instead of the swap and
   round-trip tables.
 
+**Stat lines (rotate mode).** Every task also appends one `{"type": "stat", ...}` line to
+`LAB_LIVE_OUT` per epoch it searched in (written on moving to a higher epoch, and once at the end):
+`tries` (exact; launch-granular on the GPU), `rows` (kernel hit rows / matching tries), `owners`
+(the (i, j) they resolved to), `owners_open` (those written as hit lines), `solved_view` (popcount of
+the solved mask the task used), `solved_hits` (`[b, i, j]` of owners skipped because that mask said
+solved, at most 60 listed) with the exact `solved_hits_n`, and `t` (worker wall clock). The referee
+judges them `ignored`; the lab logs every delivered payload in `live/log.jsonl`'s call lines
+(`payloads`), so the lines are there after the run. It exists to tell a wrong solved mask or a
+detection shortfall from bad luck, and to replace the estimate of the tries of attempts that never
+return a result. `stat_every=N` (default 1) writes one line per N epochs (`epoch` = the last, an
+`epochs` count; sums stay exact). Budget: an attempt may send 1,000 lines; a 2^40-try task is ~60-110
+epochs plus ~64 hits. `result.json` gains `solved_matches` (the skipped owners' full hit records,
+at most 2^13; `verify.py` checks each like a match, and a result without it still verifies) and
+`gpu.json` gains `rows_total`, `owners_total`, `owners_solved_total`. Chain mode and static runs
+are unchanged.
+
 Add `--grid v_mode=rotate` (and optionally `--grid rotate_s=<s>`) to the sweep line below.
 
 ## The rule, in one place

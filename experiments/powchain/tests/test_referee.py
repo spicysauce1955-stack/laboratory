@@ -497,3 +497,15 @@ def test_rotate_winner_of_identical_claims_does_not_depend_on_arrival():
         got = {m["task_id"]: v["verdict"] for m, v in zip(order, r["verdicts"], strict=True)}
         assert got == {"t2": "accepted", "t5": "duplicate", "t7": "duplicate"}
     assert outs[0] == outs[1] == outs[2] and outs[0][0] == "t2"
+
+
+def test_rotate_referee_ignores_a_stat_payload_without_touching_state():
+    first = referee(None, [], PR)
+    stat = {"type": "stat", "epoch": E0, "tries": 123, "rows": 1, "owners": 1, "owners_open": 0,
+            "solved_view": 3, "solved_hits": [[5, 1, 2]], "solved_hits_n": 1, "t": 1766318400.123}
+    r = referee(first["state"], [msg(stat)], PR)
+    assert [v["verdict"] for v in r["verdicts"]] == ["ignored"]
+    assert r["public"] == first["public"] and r["done"] is False
+    counts = r["state"]["counts"]  # only the ignored tally moves; nothing of the game does
+    assert counts["ignored"] == 1 and {**counts, "ignored": 0} == first["state"]["counts"]
+    assert {**r["state"], "counts": 0} == {**first["state"], "counts": 0}
