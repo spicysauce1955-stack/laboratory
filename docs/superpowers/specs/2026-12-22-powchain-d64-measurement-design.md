@@ -80,10 +80,12 @@ stat lines built in item 2. That gives two different kinds of measurement:
 - A fleet watcher must be live for any Salad run. Deploy it at the window's start and delete it at
   the end.
 
-**Gate from item 2:** block 5 starts only after item 2's verdict.
-- If item 2 finds a detection, mask or delivery defect, it is fixed and re-verified first.
-- Blocks 2-4 measure the observed/expected match ratio directly, so they are informative either
-  way.
+**Gate from item 2 (decided before the window, not during it):** the 16 h window opens only after
+item 2's verdict, and after any fix that verdict calls for.
+- Item 2 is already running (2026-12-22) and finishes well before block 1 is built. So it never
+  competes with blocks 2-4 for Salad's quota or the laptop.
+- No automated go/no-go is needed inside the window.
+- Blocks 2-4 measure the observed/expected match ratio directly anyway.
 
 **Standing rules:**
 - No secrets in the repo, logs or manifests.
