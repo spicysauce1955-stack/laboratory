@@ -154,8 +154,11 @@ everything above, unchanged byte for byte (pinned by golden digests of its outpu
   verifies) and into its epoch's stat line, `{"type": "stat", "mode": "measure", "epoch": e,
   ["epochs": n,] "tries", "rows", "owners", "matches": [[b, i, j], ...], "matches_n", "gpu",
   "t"}`: `matches` lists the first `MATCH_LIST_CAP` = 40 owners found (`[e, b, i, j]` when the
-  line spans several epochs), `matches_n` (= `owners`) is exact, `gpu` is null (GPU telemetry
-  fills it later). Spans, `stat_every` and the 1,000-line budget work as in rotate mode. A
+  line spans several epochs), `matches_n` (= `owners`) is exact, `gpu` is the GPU telemetry
+  (`{"sm_mhz", "mem_mhz", "temp_c", "power_w", "throttle", "read_s"}`, `read_s` the
+  `nvidia-smi` read's own duration): a read starts in a thread at each epoch switch and the next
+  line carries it if it has finished, so the search never waits for it; null on the first line,
+  for a read not finished, and on the CPU path. Spans, `stat_every` and the 1,000-line budget work as in rotate mode. A
   search-mode stat line has none of `mode`, `matches`, `matches_n`, `gpu`. result.json gains
   `"mode": "measure"` and has no `solved_matches`.
 - Referee (`referee.py`, same entry point): a measure stat line is `counted` when it is well
@@ -169,7 +172,9 @@ everything above, unchanged byte for byte (pinned by golden digests of its outpu
   "tries", "matches", "lines"}`, so it changes every pass and exercises the down path. `done`
   when matches >= `measure_target_matches`, or `last_at - first_at >= measure_max_s` (the clock
   starts at the first counted stat line, never before), or `measure_max_tries` > 0 and tries >=
-  it; `reason` names the rule. The lab's `--budget` and `--timeout` stay the hard caps.
+  it; `reason` names the rule. The lab's `--budget` stays the hard cap on money; a fleet's
+  `--timeout` is per task, so nothing bounds a run whose lines never count but its budget and
+  whoever watches it (`scripts/powchain_programme.py` cancels it after 20 min of 0 counted lines).
   Only 2 of up to 40 listed matches are recomputed live; an offline check of every listed match
   belongs to the analysis tooling.
 - `verify.py`: checks a measure result's `matches` exactly as a rotate result's; it must say

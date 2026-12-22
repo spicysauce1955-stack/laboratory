@@ -438,7 +438,7 @@ def test_measure_matches_cap_keeps_exact_count(tmp_path, monkeypatch):
     sink = type("S", (), {"write": lambda self, x: out.append(x), "flush": lambda self: None})()
     big = powchain.EpochStats((1 << 40) - 1, sink, every=2, measure=True)
     big.gpu = {"sm_mhz": 99999.0, "mem_mhz": 99999.0, "temp_c": 999.0, "power_w": 9999.99,
-               "throttle": "0x00000000000000ff"}
+               "throttle": "0x00000000000000ff", "read_s": 99999.999}
     big.tries, big.rows = 1 << 50, 1 << 49
     for n in range(1000):
         big.matched((1 << 63) - 1 - n, 65536, 65536 - n)

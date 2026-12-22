@@ -647,7 +647,7 @@ def stat_lines(run: Run, minfo: dict[str, dict[str, Any]]) -> list[dict[str, Any
             "matches_listed": msg["matches_listed"],
             "dt_s": None, "log2_tries_per_s": None, "rate": None, "sustained": False,
             **{f"gpu_{k}": gpu.get(k)
-               for k in ("sm_mhz", "mem_mhz", "temp_c", "power_w", "throttle")},
+               for k in ("sm_mhz", "mem_mhz", "temp_c", "power_w", "throttle", "read_s")},
         })
     if unknown:
         run.problems.append(f"{run.id}: stat lines from machine(s) not in fleet_state.json "
@@ -1092,6 +1092,8 @@ STAT_COLS: list[tuple[str, str, str]] = [
     ("gpu_sm_mhz", "MHz", "measured"), ("gpu_mem_mhz", "MHz", "measured"),
     ("gpu_temp_c", "deg C", "measured"), ("gpu_power_w", "W", "measured"),
     ("gpu_throttle", "throttle reasons bitmask", "measured"),
+    ("gpu_read_s", "s (the nvidia-smi read itself, worker clock; started at the epoch's start, "
+     "never waited for)", "measured"),
 ]
 MACHINE_COLS: list[tuple[str, str, str]] = [
     ("label", "", "label"), ("run", "", "label"), ("machine", "", "label"),

@@ -35,7 +35,8 @@ PARAMS = {"mode": "measure", "difficulty": str(D), "groups": "4", "group_size": 
           "key_seed": "7", "prime_seed": "1", "v_mode": "rotate", "rotate_s": "30",
           "measure_target_matches": "1537", "measure_max_s": "1200", "measure_max_tries": "0",
           "work": str(1 << 38)}
-GPU = {"sm_mhz": 2617, "mem_mhz": 15001, "temp_c": 61, "power_w": 280.5, "throttle": "0x0"}
+GPU = {"sm_mhz": 2617, "mem_mhz": 15001, "temp_c": 61, "power_w": 280.5, "throttle": "0x0",
+       "read_s": 0.042}
 KINDS = {"measured", "derived", "estimated", "assumed"}
 
 
@@ -452,7 +453,9 @@ def test_stat_lines_and_machines(tmp_path: Path) -> None:
     assert [r["sustained"] for r in m1] == ["False"] * 2 + ["True"] * 8
     assert float(m1[5]["log2_tries_per_s"]) == pytest.approx(20.0)
     m3 = [r for r in lines if r["machine"] == "m03"]
+    assert m1[0]["gpu_read_s"] == "0.042"  # the read's own duration (M1)
     assert m3[0]["gpu_sm_mhz"] == "" and m3[0]["gpu_temp_c"] == "70"
+    assert m3[0]["gpu_read_s"] == ""  # a worker before read_s: an empty cell
     assert m3[0]["dph_kind"] == "measured"
     ms = {r["machine"]: r for r in read_csv(out / "machines.csv")}
     assert float(ms["m01"]["log2_tries_per_s_sustained"]) == pytest.approx(20.0)

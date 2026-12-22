@@ -671,8 +671,10 @@ def _smi(stdout="", returncode=0, exc=None, calls=None):
 def test_gpu_telemetry_parses_csv():
     calls = []
     got = g.read_gpu_telemetry(_smi(GPU_CSV, calls=calls))
+    read_s = got.pop("read_s")
     assert got == {"sm_mhz": 1410, "mem_mhz": 1215, "temp_c": 63, "power_w": 212.45,
                    "throttle": 0}
+    assert isinstance(read_s, float) and 0 <= read_s < 2.0  # the read's own duration
     [(cmd, kw)] = calls
     assert cmd[0] == "nvidia-smi" and cmd[-1] == "--format=csv,noheader,nounits"
     assert kw["timeout"] == 2.0
@@ -686,6 +688,7 @@ def test_gpu_telemetry_missing_hang_and_na():
     assert g.read_gpu_telemetry(_smi("1, 2, 3, 4, 0x0", returncode=9)) is None
     assert g.read_gpu_telemetry(_smi("")) is None
     na = g.read_gpu_telemetry(_smi("[N/A], 1215, [Not Supported], bad, [N/A]"))
+    na.pop("read_s")
     assert na == {"sm_mhz": None, "mem_mhz": 1215, "temp_c": None, "power_w": None,
                   "throttle": None}
     assert g.read_gpu_telemetry(_smi("1, 2"))["temp_c"] is None  # short row: fields null
@@ -715,29 +718,73 @@ def test_gpu_telemetry_nonfinite_and_garbage():
 
 
 def test_measure_stat_line_carries_gpu(monkeypatch):
+    """A read starts at each epoch switch and the next line carries it: the first line's gpu is
+    null, each later line's is the read started as its epoch began."""
     cp, buf, r, kt = fake_world(monkeypatch)
     h = int(kt.lows[0])
     calls = []
 
-    def tele():
+    def tele():  # a starter whose read has always finished by the next line
         calls.append(1)
-        return {"sm_mhz": 1410, "mem_mhz": 1215, "temp_c": 60, "power_w": 200.0, "throttle": 0}
+        n = len(calls)
+        return lambda: {"sm_mhz": 1400 + n, "mem_mhz": 1215, "temp_c": 60, "power_w": 200.0,
+                        "throttle": 0, "read_s": 0.25}
 
     sink = Sink()
     drive_measure(FakeKernels([[(0, 0, h)], [], [(0, 0, h)]]), cp, buf, r, kt,
                   StepClock(1000.0, 10.0), out=sink, telemetry=tele)
     st = sink.stats()
-    assert len(st) >= 2 and len(calls) == len(st)  # one read per epoch line
-    want = {"sm_mhz": 1410, "mem_mhz": 1215, "temp_c": 60, "power_w": 200.0, "throttle": 0}
-    assert all(set(s) == MSTAT_KEYS and s["gpu"] == want for s in st)
+    assert len(st) == 3 and len(calls) == len(st) - 1  # one read per epoch switch
+    assert all(set(s) == MSTAT_KEYS for s in st)
+    assert st[0]["gpu"] is None
+    assert [s["gpu"]["sm_mhz"] for s in st[1:]] == [1401, 1402]
+    assert all(s["gpu"]["read_s"] == 0.25 for s in st[1:])
 
     def boom():
         raise RuntimeError("smi")
 
-    sink = Sink()  # a failing reader never stops the search
+    sink = Sink()  # a failing starter never stops the search
     drive_measure(FakeKernels([[(0, 0, h)]] * 3), cp, buf, r, kt, StepClock(1000.0, 10.0),
                   out=sink, telemetry=boom)
     assert sink.stats() and all(s["gpu"] is None for s in sink.stats())
+
+    def unfinished():  # a read still running when the next line is written: null, no wait
+        return lambda: None
+
+    sink = Sink()
+    drive_measure(FakeKernels([[(0, 0, h)]] * 3), cp, buf, r, kt, StepClock(1000.0, 10.0),
+                  out=sink, telemetry=unfinished)
+    assert sink.stats() and all(s["gpu"] is None for s in sink.stats())
+
+
+def test_gpu_telemetry_start_never_waits():
+    import threading
+    import time
+    gate = threading.Event()
+    want = {"sm_mhz": 1, "mem_mhz": 2, "temp_c": 3, "power_w": 4.0, "throttle": 0,
+            "read_s": 0.5}
+
+    def slow():  # a read that takes as long as the test says
+        gate.wait(10)
+        return want
+
+    t0 = time.monotonic()
+    get = g.start_gpu_telemetry(slow)
+    assert get() is None and time.monotonic() - t0 < 0.5  # started, not waited for
+    gate.set()
+    for _ in range(200):
+        if get() is not None:
+            break
+        time.sleep(0.01)
+    assert get() == want
+
+    def boom():
+        raise RuntimeError("smi")
+
+    get = g.start_gpu_telemetry(boom)
+    for _ in range(100):
+        time.sleep(0.01)
+    assert get() is None
 
 
 def test_search_stat_line_has_no_gpu_key(monkeypatch):
