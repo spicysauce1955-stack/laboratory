@@ -895,6 +895,8 @@ class FleetLoop:
         # R2 calls made at once (1: one after another); see _gather
         self.io_workers = max(1, io_workers)
         self._io_lock = threading.Lock()
+        # ruling R-M3: how many ticks (scheduled and hand-off) this process has logged
+        self._ticks_logged = 0
         # Task 15, optimise mode: this workload's per-model rates in earlier runs, read once
         # at start (lab.fleet.priors); they choose only which models are tried first
         self.priors: dict[str, Prior] = {}
@@ -1284,6 +1286,20 @@ class FleetLoop:
         deadline = datetime.fromtimestamp(now.timestamp() + self._life_cap_s, tz=timezone.utc)
         return [self._boot(name, "m9999", deadline) for name in self.spec.providers]
 
+    def _live_keys(self) -> set[str]:
+        return {k for k, m in self.state.machines.items() if m.ended_at is None}
+
+    def _log_tick(self, kind: str, started: float, machines: int) -> None:
+        """Ruling R-M3: one ``[tick] n=<int> kind=<scheduled|handoff> s=<seconds>
+        machines=<int>`` line per tick for the run's analysis: ``n`` counts this process's
+        ticks of both kinds in order, ``s`` is the tick's own time on the loop's clock (the
+        wait after it not included) and ``machines`` the machines it handled -- a scheduled
+        tick's, every machine live at its start or end; a hand-off tick's, those whose status
+        it read."""
+        self._ticks_logged += 1
+        _log(f"[tick] n={self._ticks_logged} kind={kind} s={self.clock() - started:.3f} "
+             f"machines={machines}")
+
     def _ticks(self) -> None:
         ticks = 0
         errors = 0
@@ -1291,10 +1307,12 @@ class FleetLoop:
             started = self.clock()
             stop = self._stop_requested()
             self._take_live_stop()
+            tick_at, live_before = self.clock(), self._live_keys()
             try:
                 self._tick(stop)
                 errors = 0
             except Exception as e:  # noqa: BLE001 — a tick bug must not leave machines unwatched
+                self._log_tick("scheduled", tick_at, len(live_before | self._live_keys()))
                 errors += 1
                 _log(f"tick failed ({errors}/{MAX_TICK_ERRORS}): {_err(e)}\n"
                      + traceback.format_exc())
@@ -1302,6 +1320,8 @@ class FleetLoop:
                     reason = f"fleet loop error: {_err(e)}"
                     self._finalize(_Stop(JobState.failed, reason), self.now(), waited=False)
                     return
+            else:
+                self._log_tick("scheduled", tick_at, len(live_before | self._live_keys()))
             if self.state.stopped_reason is not None:
                 self._finalize(stop or self._local_stop, self.now())
                 return
@@ -2558,6 +2578,8 @@ class FleetLoop:
                 (now - last).total_seconds() > LOOP_GAP_ALLOWANCE_TICKS * self.dspec.tick_s):
             return  # the loop was away: the scheduled tick credits the absence, once
         self._handoff = True
+        tick_at = self.clock()
+        statuses: dict[str, MachineStatus | None] = {}
         try:
             self._written = set()
             delivered = self._delivered(fresh)
@@ -2567,7 +2589,6 @@ class FleetLoop:
             # the result JSON, so the later read is the likelier to see it
             keys = sorted(k for k in delivered | self._handoff_keys
                           if k in self.state.machines and self.state.machines[k].ended_at is None)
-            statuses: dict[str, MachineStatus | None] = {}
             failures = self._status_read_failures
             for k in keys:
                 if self.clock() >= due:
@@ -2615,6 +2636,7 @@ class FleetLoop:
         finally:
             self._handoff = False
             self._check_cap_s = None
+            self._log_tick("handoff", tick_at, len(statuses))
 
     def _verify_wait(self) -> float:
         """How long (real time) a tick waits for the checks it starts. A hand-off tick waits

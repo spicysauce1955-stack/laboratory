@@ -19,6 +19,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 import shlex
 import sys
 import tarfile
@@ -2991,6 +2992,45 @@ def test_io_workers_env_parsed_and_bounded(tmp_path: Path, monkeypatch: pytest.M
     assert loop_mod.io_workers_from_env({env: "12"}) == 12
     with pytest.raises(ValueError, match=env):
         loop_mod.io_workers_from_env({env: "100"})
+
+
+_TICK_LINE = re.compile(r"^\S+ lab-fleet-loop: \[tick\] n=(\d+) kind=(scheduled|handoff) "
+                        r"s=(\d+\.\d{3}) machines=(\d+)$")
+
+
+def test_every_tick_logs_its_kind_time_and_machines(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Ruling R-M3: one ``[tick] n=<int> kind=<scheduled|handoff> s=<seconds, 3 decimals>
+    machines=<int>`` line per tick in ``fleet_loop.log`` (through the redacting ``_log``), for
+    the D=64 analysis: ``n`` counts every tick of the loop process in order, ``s`` is the tick's
+    own time on the loop's clock (not the wait after it), ``machines`` the machines it handled
+    -- a scheduled tick every machine live at its start or end, a hand-off tick those it read
+    a status for."""
+    world = World()
+    store, _ = _setup(tmp_path, world, n_tasks=6, machines=2)
+    real_tick = loop_mod.FleetLoop._tick
+
+    def slow_tick(self: Any, stop: Any) -> None:  # a scheduled tick that takes 7.25 s
+        world.t += 7.25
+        real_tick(self, stop)
+
+    monkeypatch.setattr(loop_mod.FleetLoop, "_tick", slow_tick)
+    _run(world, store, tmp_path, max_ticks=40)
+    lines = [ln for ln in capsys.readouterr().err.splitlines() if "[tick]" in ln]
+    parsed = [_TICK_LINE.match(ln) for ln in lines]
+    assert lines and all(parsed), lines
+    ticks = [(int(m[1]), m[2], m[3], int(m[4])) for m in parsed if m is not None]
+    assert [n for n, *_ in ticks] == list(range(1, len(ticks) + 1))
+    scheduled = [t for t in ticks if t[1] == "scheduled"]
+    handoff = [t for t in ticks if t[1] == "handoff"]
+    assert scheduled and handoff  # results land between ticks: hand-offs ran
+    assert all(s == "7.250" for _n, _k, s, _m in scheduled)
+    assert scheduled[0][3] == 2  # the first tick rents both machines
+    assert all(0 <= m <= 2 for *_, m in scheduled)
+    assert all(1 <= m <= 2 and float(s) >= 0 for _n, _k, s, m in handoff)
+    m = store.read_manifest(RUN)
+    assert m.status is JobState.succeeded  # the run itself is untouched by its log lines
 
 
 @pytest.mark.parametrize(("what", "lag_s", "lockstep"), [
