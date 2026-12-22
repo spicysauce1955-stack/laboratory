@@ -358,7 +358,9 @@ agent-usable **MCP** interface + a CLI, live observability, and cost-bounded aut
   together. A message is `(task_id, attempt, seq)` **plus its payload's digest** (`payload_sha256`
   in each call line): a worker restarted before its result re-runs the attempt from seq 1, and
   those lines were once silently shadowed (58 hits lost over four runs); now they are delivered
-  and counted (`rerun_messages`). A log line without digests keeps its idents delivered as before. First user: `experiments/powchain`; report tool `scripts/powchain_report.py`.
+  and counted (`rerun_messages`), so a referee must never dedupe on `(task_id, attempt, seq)`
+  alone (dedupe on claim content, as powchain does). A log line without digests keeps its
+  idents delivered as before. First user: `experiments/powchain`; report tool `scripts/powchain_report.py`.
 
 - **Agent-UX hardening (field report 2026-08-05):** entrypoints report consumed config via
   `$LAB_RUN_DIR/effective_config.json` (helper: `lab.experiment.get_overrides`); a succeeded job

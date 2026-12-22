@@ -4291,8 +4291,9 @@ def test_a_rerun_attempts_reused_seq_reaches_the_referee(
     m = store.read_manifest(RUN)
     assert m.fleet is not None and m.fleet.live is not None and m.fleet.live.messages == 2
     err = capsys.readouterr().err
-    assert ("live: 1 message(s) from a re-run of an attempt reused a delivered (task, attempt, "
-            "seq) with another payload: given to the referee as new (1 in the run)") in err
+    assert ("live: 1 message(s) had the same (task, attempt, seq) as another delivered message "
+            "but another payload (a re-run of the attempt, or a task that rewrote its "
+            "LAB_LIVE_OUT): each given to the referee (1 in the run)") in err
 
 
 def test_restarted_loop_keeps_versions_and_delivers_nothing_twice(tmp_path: Path) -> None:

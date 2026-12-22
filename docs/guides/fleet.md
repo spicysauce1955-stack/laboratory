@@ -1109,7 +1109,11 @@ referee read one source.
 Called once at start with `state=None, messages=[]` (return the initial state), then once per
 batch of new messages, in arrival order, with the state it returned last. A message is
 `{"task_id", "attempt", "machine", "seq", "received_at", "payload"}`; `payload` is the JSON object
-the task wrote. Return exactly these keys:
+the task wrote. **`(task_id, attempt, seq)` is not unique:** a worker that restarts before its
+result is delivered runs the attempt again from seq 1, so a later message can carry the same
+`(task_id, attempt, seq)` with a different payload (each message still comes once). Never
+deduplicate on that key alone; deduplicate on what a message claims, as powchain does on
+`(e, b, i, j)`. Return exactly these keys:
 
 | key | meaning |
 |---|---|

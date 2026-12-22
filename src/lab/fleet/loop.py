@@ -529,9 +529,9 @@ def _log_reruns(live: LiveRun, before: int) -> None:
     before the fix of 2026-12-22 they were never given to the referee and counted nowhere."""
     new = live.rerun_messages - before
     if new > 0:
-        _log(f"live: {new} message(s) from a re-run of an attempt reused a delivered "
-             f"(task, attempt, seq) with another payload: given to the referee as new "
-             f"({live.rerun_messages} in the run)")
+        _log(f"live: {new} message(s) had the same (task, attempt, seq) as another delivered "
+             f"message but another payload (a re-run of the attempt, or a task that rewrote "
+             f"its LAB_LIVE_OUT): each given to the referee ({live.rerun_messages} in the run)")
 
 
 def _load_function(repo: Path, ref: str, kind: str) -> Callable[..., Any]:
