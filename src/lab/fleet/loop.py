@@ -261,7 +261,7 @@ from lab.fleet.providers.base import (
     id_sort_key,
 )
 from lab.fleet.providers.salad import scope_refusal, watcher_covers
-from lab.fleet.vast import VastFleet, fleet_label, vast_gpu_name
+from lab.fleet.vast import PaceFile, VastFleet, fleet_label, vast_gpu_name, vast_pace_path
 from lab.models import JobManifest, JobState
 from lab.fleet import hostmemo
 from lab.placement import DeadHostMemo, machine_key
@@ -324,8 +324,15 @@ POLL_R2_ATTEMPTS = 1
 #: and ~1.5 s an assignment PUT from the laptop, a scheduled tick took ~21 s of its 30 s (~30 s
 #: with an offer search), which left hand-off ticks a few seconds of each interval, and would
 #: have taken ~55 s at 20 machines. The R2 clients' connection pool is sized for these plus
-#: the result checks (:data:`MAX_CHECKS`).
+#: the result checks (:data:`MAX_CHECKS`). :data:`IO_WORKERS_ENV` sets another number.
 R2_IO_WORKERS = 8
+#: How many R2 calls a live loop makes at once, when set (1 to :data:`IO_WORKERS_MAX`; blank
+#: is unset, :data:`R2_IO_WORKERS`): the tick's reads and writes, the live pass pool and the
+#: clients' connection pools. A fleet of 160+ machines needs more than 8: the scheduled tick
+#: rewrites every assignment, 8 PUTs at a time at ~1.5 s each, which alone fills a 30 s tick
+#: (D=64 programme §7.4; ``scripts/fleet_load_harness.py`` measures a setting).
+IO_WORKERS_ENV = "LAB_FLEET_IO_WORKERS"
+IO_WORKERS_MAX = 64
 #: The most of a result archive's ``live_out.jsonl`` a check reads (a box wrote it, so never
 #: trusted small; a worker's outbox of the same lines stays under the outbox's read limit).
 LIVE_ARCHIVE_MAX_BYTES = LIVE_OUTBOX_MAX_BYTES
@@ -799,7 +806,9 @@ class FleetLoop:
         self.live_fs = live_store if live_store is not None else self.poll_fs
         # a status that does not parse reads as none, and is said in the log (review M-5)
         self._malformed_said: set[tuple[str, str]] = set()
-        for fs in {id(f): f for f in (self.fs, self.poll_fs)}.values():
+        # (no store at all: main's refusal of a run whose clients could not be built, which
+        # only ends the run -- it once crashed here instead, and the run read as a dead loop)
+        for fs in {id(f): f for f in (self.fs, self.poll_fs) if f is not None}.values():
             fs.on_malformed_status = self._malformed_status
         self._live_timer = live_timer if live_timer is not None else LiveTimer(clock)
         self.clock = clock
@@ -886,6 +895,8 @@ class FleetLoop:
         # R2 calls made at once (1: one after another); see _gather
         self.io_workers = max(1, io_workers)
         self._io_lock = threading.Lock()
+        # ruling R-M3: how many ticks (scheduled and hand-off) this process has logged
+        self._ticks_logged = 0
         # Task 15, optimise mode: this workload's per-model rates in earlier runs, read once
         # at start (lab.fleet.priors); they choose only which models are tried first
         self.priors: dict[str, Prior] = {}
@@ -1275,6 +1286,20 @@ class FleetLoop:
         deadline = datetime.fromtimestamp(now.timestamp() + self._life_cap_s, tz=timezone.utc)
         return [self._boot(name, "m9999", deadline) for name in self.spec.providers]
 
+    def _live_keys(self) -> set[str]:
+        return {k for k, m in self.state.machines.items() if m.ended_at is None}
+
+    def _log_tick(self, kind: str, started: float, machines: int) -> None:
+        """Ruling R-M3: one ``[tick] n=<int> kind=<scheduled|handoff> s=<seconds>
+        machines=<int>`` line per tick for the run's analysis: ``n`` counts this process's
+        ticks of both kinds in order, ``s`` is the tick's own time on the loop's clock (the
+        wait after it not included) and ``machines`` the machines it handled -- a scheduled
+        tick's, every machine live at its start or end; a hand-off tick's, those whose status
+        it read."""
+        self._ticks_logged += 1
+        _log(f"[tick] n={self._ticks_logged} kind={kind} s={self.clock() - started:.3f} "
+             f"machines={machines}")
+
     def _ticks(self) -> None:
         ticks = 0
         errors = 0
@@ -1282,10 +1307,12 @@ class FleetLoop:
             started = self.clock()
             stop = self._stop_requested()
             self._take_live_stop()
+            tick_at, live_before = self.clock(), self._live_keys()
             try:
                 self._tick(stop)
                 errors = 0
             except Exception as e:  # noqa: BLE001 — a tick bug must not leave machines unwatched
+                self._log_tick("scheduled", tick_at, len(live_before | self._live_keys()))
                 errors += 1
                 _log(f"tick failed ({errors}/{MAX_TICK_ERRORS}): {_err(e)}\n"
                      + traceback.format_exc())
@@ -1293,6 +1320,8 @@ class FleetLoop:
                     reason = f"fleet loop error: {_err(e)}"
                     self._finalize(_Stop(JobState.failed, reason), self.now(), waited=False)
                     return
+            else:
+                self._log_tick("scheduled", tick_at, len(live_before | self._live_keys()))
             if self.state.stopped_reason is not None:
                 self._finalize(stop or self._local_stop, self.now())
                 return
@@ -2549,6 +2578,8 @@ class FleetLoop:
                 (now - last).total_seconds() > LOOP_GAP_ALLOWANCE_TICKS * self.dspec.tick_s):
             return  # the loop was away: the scheduled tick credits the absence, once
         self._handoff = True
+        tick_at = self.clock()
+        statuses: dict[str, MachineStatus | None] = {}
         try:
             self._written = set()
             delivered = self._delivered(fresh)
@@ -2558,7 +2589,6 @@ class FleetLoop:
             # the result JSON, so the later read is the likelier to see it
             keys = sorted(k for k in delivered | self._handoff_keys
                           if k in self.state.machines and self.state.machines[k].ended_at is None)
-            statuses: dict[str, MachineStatus | None] = {}
             failures = self._status_read_failures
             for k in keys:
                 if self.clock() >= due:
@@ -2606,6 +2636,7 @@ class FleetLoop:
         finally:
             self._handoff = False
             self._check_cap_s = None
+            self._log_tick("handoff", tick_at, len(statuses))
 
     def _verify_wait(self) -> float:
         """How long (real time) a tick waits for the checks it starts. A hand-off tick waits
@@ -3760,7 +3791,8 @@ def run_loop(
     turns hand-off ticks off) is how often results are polled between ticks (R38);
     ``poll_store`` (default ``store``) is the store those polls read through -- in production
     one whose client has short limits (:func:`_poll_r2_store`). ``io_workers`` is how many R2
-    calls a tick makes at once: :func:`main` passes :data:`R2_IO_WORKERS`; the default, 1, is
+    calls a tick makes at once: :func:`main` passes :data:`R2_IO_WORKERS` (or
+    :data:`IO_WORKERS_ENV`'s value); the default, 1, is
     one call after another, which is what a simulation that advances one shared clock inside
     each call models (its calls would race on that clock and add up). ``live_store`` (default
     ``poll_store``) is a live run's pass thread's own client, ``live_timer`` (default real time,
@@ -3799,13 +3831,18 @@ def loop_vast_fleet(*, interruptible: bool = False, unverified: bool = False) ->
     """The loop's Vast provider -- and ``build_providers``' default for ``"vast"``: the client of
     :func:`_loop_vast_client` (one attempt per request), every call bounded by
     :data:`VAST_CALL_BOUND_S`; bidding on interruptible offers when the run's spec says so
-    (``vast_interruptible``), and searching unverified hosts too (``vast_unverified``)."""
+    (``vast_interruptible``), and searching unverified hosts too (``vast_unverified``). Its
+    calls are spaced machine-wide through the pace file (:func:`lab.fleet.vast.vast_pace_path`),
+    so loops side by side keep Vast's 2 s between them too."""
     return VastFleet(BoundedClient(_loop_vast_client(), VAST_CALL_BOUND_S),
-                     interruptible=interruptible, unverified=unverified)
+                     interruptible=interruptible, unverified=unverified,
+                     pace=PaceFile(vast_pace_path(), log=_log))
 
 
-def _bounded_r2_store(connect_s: int, read_s: int, attempts: int) -> R2Store | None:
-    """The run's R2 store, every call bounded by these limits. ``None`` when R2 is not
+def _bounded_r2_store(connect_s: int, read_s: int, attempts: int,
+                      io_workers: int = R2_IO_WORKERS) -> R2Store | None:
+    """The run's R2 store, every call bounded by these limits, its connection pool sized for
+    ``io_workers`` calls at once plus the result checks. ``None`` when R2 is not
     configured."""
     from botocore.config import Config  # type: ignore[import-untyped]
 
@@ -3818,21 +3855,22 @@ def _bounded_r2_store(connect_s: int, read_s: int, attempts: int) -> R2Store | N
         read_timeout=read_s,
         retries={"total_max_attempts": attempts, "mode": "standard"},
         # a tick's concurrent calls and the result checks share the client's pool
-        max_pool_connections=R2_IO_WORKERS + MAX_CHECKS + 2,
+        max_pool_connections=io_workers + MAX_CHECKS + 2,
     ))
 
 
-def _loop_r2_store() -> R2Store | None:
+def _loop_r2_store(io_workers: int = R2_IO_WORKERS) -> R2Store | None:
     """The run's R2 store with every call bounded (connect 10 s, read 30 s, 2 retries): a slow
     bucket must not stretch a tick past the lease. ``None`` when R2 is not configured."""
-    return _bounded_r2_store(R2_CONNECT_TIMEOUT_S, R2_READ_TIMEOUT_S, R2_ATTEMPTS)
+    return _bounded_r2_store(R2_CONNECT_TIMEOUT_S, R2_READ_TIMEOUT_S, R2_ATTEMPTS, io_workers)
 
 
-def _poll_r2_store() -> R2Store | None:
+def _poll_r2_store(io_workers: int = R2_IO_WORKERS) -> R2Store | None:
     """The R2 store of the result poll and a hand-off tick's status reads (R38): connect 3 s,
     read 5 s, one attempt. They are opportunistic, so a hung read must not hold the loop past
     a scheduled tick."""
-    return _bounded_r2_store(POLL_R2_CONNECT_TIMEOUT_S, POLL_R2_READ_TIMEOUT_S, POLL_R2_ATTEMPTS)
+    return _bounded_r2_store(POLL_R2_CONNECT_TIMEOUT_S, POLL_R2_READ_TIMEOUT_S, POLL_R2_ATTEMPTS,
+                             io_workers)
 
 
 def _client_spec(home: Path, run_id: str, r2: R2Store) -> FleetSpec | None:
@@ -3874,9 +3912,29 @@ def _sleep_unless_signalled(seconds: float) -> None:
         time.sleep(min(1.0, left))
 
 
+class SettingError(ValueError):
+    """A loop setting from the environment that cannot be used; the text names the variable."""
+
+
+def io_workers_from_env(environ: Mapping[str, str] | None = None) -> int:
+    """:data:`IO_WORKERS_ENV` as a number of R2 calls at once: :data:`R2_IO_WORKERS` when unset
+    or blank, else a whole number from 1 to :data:`IO_WORKERS_MAX`; anything else raises
+    :class:`SettingError` naming the variable."""
+    env = os.environ if environ is None else environ
+    raw = (env.get(IO_WORKERS_ENV) or "").strip()
+    if not raw:
+        return R2_IO_WORKERS
+    n = int(raw) if raw.isascii() and raw.isdigit() else None
+    if n is None or not 1 <= n <= IO_WORKERS_MAX:
+        raise SettingError(f"{IO_WORKERS_ENV} must be a whole number from 1 to "
+                           f"{IO_WORKERS_MAX}, not {raw[:40]!r}")
+    return n
+
+
 def main(argv: list[str] | None = None) -> int:
     """``python -m lab.fleet.loop <run_id>``: the job store from ``$LAB_FLEET_HOME`` (else
-    ``./runs``), the repo = the cwd."""
+    ``./runs``), the repo = the cwd. ``$LAB_FLEET_IO_WORKERS`` (:func:`io_workers_from_env`)
+    sets how many R2 calls it makes at once."""
     args = sys.argv[1:] if argv is None else argv
     if len(args) != 1:
         print("usage: python -m lab.fleet.loop <run_id>", file=sys.stderr)
@@ -3890,12 +3948,13 @@ def main(argv: list[str] | None = None) -> int:
     from lab.env import load_lab_env
 
     try:
-        load_lab_env(repo)
-        r2 = _loop_r2_store()
+        load_lab_env(repo)  # first: the repo's .env may set the loop's own settings too
+        io_workers = io_workers_from_env()
+        r2 = _loop_r2_store(io_workers)
         if r2 is None:
             raise RuntimeError("R2 is not configured (LAB_R2_ENDPOINT and credentials)")
-        poll_r2 = _poll_r2_store()
-        live_r2 = _poll_r2_store()  # a live run's pass thread: its own client and pool
+        poll_r2 = _poll_r2_store(io_workers)
+        live_r2 = _poll_r2_store(io_workers)  # a live run's pass thread: its own client and pool
         # A spec that cannot be read here names Vast alone: the loop then refuses to start on
         # it. R19: Salad on the run's pinned org and project (a conflict with SALAD_ORG/
         # SALAD_PROJECT raises here: the run never starts); none pinned, the loop refuses it.
@@ -3913,8 +3972,9 @@ def main(argv: list[str] | None = None) -> int:
             run_id, home=home, repo=repo, providers={}, store=None,  # type: ignore[arg-type]
             clock=elapsed_clock, sleep=time.sleep, wall=time.time, memo=None, max_ticks=None,
         )
-        loop._end_unstarted(f"its clients could not be built: {_err(e)}",
-                            rented=(loop.job_dir / STATE_FILE).exists())
+        why = (str(e) if isinstance(e, SettingError)
+               else f"its clients could not be built: {_err(e)}")
+        loop._end_unstarted(why, rented=(loop.job_dir / STATE_FILE).exists())
         return 1
     try:
         run_loop(
@@ -3922,7 +3982,7 @@ def main(argv: list[str] | None = None) -> int:
             poll_store=FleetStore(poll_r2, run_id) if poll_r2 is not None else None,
             live_store=FleetStore(live_r2, run_id) if live_r2 is not None else None,
             clock=elapsed_clock, sleep=_sleep_unless_signalled, wall=time.time,
-            teardown_sleep=time.sleep, io_workers=R2_IO_WORKERS,
+            teardown_sleep=time.sleep, io_workers=io_workers,
         )
     except (Exception, KeyboardInterrupt) as e:  # never let Python print it raw: no redaction
         # the run stays active, so the backend's own cleanup ends it ("fleet loop died")

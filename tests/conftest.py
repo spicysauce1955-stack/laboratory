@@ -49,6 +49,9 @@ def _isolate_event_ledger(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     # `~/.lab/fleet/host_memo.json`. A test of it passes its own memo (`host_memo=`).
     monkeypatch.setenv("LAB_FLEET_HOST_MEMO", "0")
     monkeypatch.setenv("LAB_FLEET_HOST_MEMO_FILE", str(tmp_path / "lab-fleet-host-memo.json"))
+    # And the loop's machine-wide Vast pace file (`lab.fleet.vast.PaceFile`): never the real
+    # `~/.lab/fleet/vast_pace.lock`, whose last-call time would make tests wait on live loops.
+    monkeypatch.setenv("LAB_FLEET_VAST_PACE_FILE", str(tmp_path / "lab-fleet-vast-pace.lock"))
     _record_module._current.set(None)
     yield
     _record_module._current.set(None)
@@ -162,6 +165,7 @@ def pytest_configure(config: pytest.Config) -> None:
     os.environ["LAB_FLEET_PRIORS_FILE"] = str(root / "fleet" / "rates.jsonl")
     os.environ["LAB_FLEET_HOST_MEMO"] = "0"  # the fleet's host memo: off unless a test opts in
     os.environ["LAB_FLEET_HOST_MEMO_FILE"] = str(root / "fleet" / "host_memo.json")
+    os.environ["LAB_FLEET_VAST_PACE_FILE"] = str(root / "fleet" / "vast_pace.lock")
     # A run that opted in to live tests keeps what it scrubs, for `live_cloud` tests only (F5:
     # the scrub used to run before the live module read LAB_OCP_CONTEXT, so it always skipped).
     live_settings.save(_CLOUD_ENV)

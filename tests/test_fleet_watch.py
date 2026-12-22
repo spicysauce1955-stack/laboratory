@@ -22,6 +22,8 @@ from typing import Any, Literal
 
 import pytest
 from fakes.fake_runpod import FakeRunPod
+from fakes.fake_vast import FakeVast
+from helpers import vast_pace_held
 from fakes.fake_s3 import FakeS3
 from test_fleet_loop import (
     FOREIGN_ID,
@@ -1055,3 +1057,29 @@ def test_loop_folds_only_confirmed_watcher_lines(tmp_path: Path) -> None:
     # not before the confirmed line was written
     assert datetime.fromisoformat(folds[0]["at"]).timestamp() >= T0 + 400
     assert store.read_manifest(RUN).status is JobState.succeeded
+
+
+def test_watcher_vast_client_paces_through_the_pace_file(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Task 4 fix round 1 (I1): ``lab fleet watch`` run on this machine lists Vast inside a turn
+    of the machine-wide pace file, so it keeps 2 s from the loops here too. (On its own droplet
+    the watcher's file is that machine's: nothing paces it against the laptop.)"""
+    import time
+
+    import lab.backends.fleet as fleet_backend
+    from lab.fleet.vast import PaceFile, vast_pace_path
+
+    held: list[bool] = []
+
+    class _Seen(FakeVast):
+        def show_instances_v1(self, params: dict[str, Any]) -> dict[str, Any]:
+            held.append(vast_pace_held())
+            return super().show_instances_v1(params)
+
+    monkeypatch.setattr(fleet_backend, "_vast_client", lambda: _Seen())
+    monkeypatch.setattr(fleet_backend, "_VAST_MIN_INTERVAL_S", 0.0)
+    client = watch._default_factories(time.monotonic() + 60, time.monotonic)["vast"]()
+    assert isinstance(client.pace, PaceFile) and client.pace.path == vast_pace_path()
+    assert client.fleet_instances() == []
+    assert held == [True]

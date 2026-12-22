@@ -1,13 +1,23 @@
 from __future__ import annotations
 
+import multiprocessing as mp
 import re
+import time
+from pathlib import Path
 from typing import Any
 
 import pytest
 
 from lab.backends.skypilot import cluster_name_for
 from lab.fleet.providers.base import BootPayload
-from lab.fleet.vast import VastFleet, fleet_label, offer_from_vast, run_label_re
+from lab.fleet.vast import (
+    PaceFile,
+    VastFleet,
+    fleet_label,
+    offer_from_vast,
+    run_label_re,
+    vast_pace_path,
+)
 from lab.placement import DeadHostMemo, machine_key
 from fakes.fake_vast import FakeVast, FakeVastError, FakeVastLegacy
 
@@ -317,6 +327,127 @@ def test_calls_are_spaced_across_every_page_of_a_listing() -> None:
     assert len(f.instances_for_run(RUN, PROJ)) == 5
     assert [n for n, _ in fake.calls] == ["show_instances_v1"] * 3
     assert len(slept) == 2 and all(s >= 2.0 for s in slept)
+
+
+class _StampedVast(FakeVast):
+    """A fake whose listing records when each call reached it (the wall clock)."""
+
+    def __init__(self, stamps: list[float], hold_s: float = 0.0) -> None:
+        super().__init__()
+        self.stamps, self.hold_s = stamps, hold_s
+
+    def show_instances_v1(self, params: dict[str, Any]) -> dict[str, Any]:
+        self.stamps.append(time.time())
+        time.sleep(self.hold_s)  # a call takes time: the next must wait for its end
+        return {"instances": [], "next_token": None}
+
+
+def _paced_calls(path: str, n: int, hold_s: float, out: Any) -> None:
+    stamps: list[float] = []
+    try:
+        f = VastFleet(_StampedVast(stamps, hold_s), min_interval_s=2.0, pace=PaceFile(Path(path)))
+        for _ in range(n):
+            f.instances_for_run(RUN, PROJ)
+    finally:
+        out.put(stamps)
+
+
+def test_vast_pacing_spans_processes(tmp_path: Path) -> None:
+    """Vast's 2 s spacing holds across processes, not just threads: several fleet loops share
+    one account (D=64 programme §8b). Two processes, three paced calls each, against one pace
+    file: all six calls are at least ``min_interval_s`` apart -- each starts at least 2 s
+    after the previous one *ended*, as within a process."""
+    ctx = mp.get_context("fork")
+    out = ctx.Queue()
+    path = tmp_path / "fleet" / "vast_pace.lock"  # its directory is made on first use
+    procs = [ctx.Process(target=_paced_calls, args=(str(path), 3, 0.3, out)) for _ in range(2)]
+    for p in procs:
+        p.start()
+    got = [out.get(timeout=60) for _ in procs]
+    for p in procs:
+        p.join(timeout=30)
+        assert p.exitcode == 0
+    assert [len(g) for g in got] == [3, 3]
+    times = sorted(t for g in got for t in g)
+    gaps = [b - a for a, b in zip(times, times[1:])]
+    # a call holds the turn while it runs (0.3 s here), so starts are 2.0 s + that apart
+    assert all(g >= 2.0 + 0.3 for g in gaps), gaps
+    # interleaved: neither process ran all three of its calls first
+    first = sorted(got, key=lambda g: g[0])
+    assert first[0][-1] > first[1][0]
+
+
+def test_vast_pacing_survives_a_bad_pace_file(tmp_path: Path) -> None:
+    """Pacing is politeness: a pace file that cannot be opened or holds garbage never fails a
+    Vast call (in-process spacing still holds), and a last-call time ahead of the clock (it
+    stepped back) costs one ``min_interval_s`` wait at most."""
+    stamps: list[float] = []
+    blocked = tmp_path / "a-dir"
+    blocked.mkdir()
+    errors: list[str] = []
+    f = VastFleet(_StampedVast(stamps), min_interval_s=0.0,
+                  pace=PaceFile(blocked, log=errors.append))
+    f.instances_for_run(RUN, PROJ)
+    f.instances_for_run(RUN, PROJ)
+    assert len(stamps) == 2 and len(errors) == 1  # said once, not per call
+    garbage = tmp_path / "garbage.lock"
+    garbage.write_text("not a time\n")
+    slept: list[float] = []
+    pace = PaceFile(garbage, sleep=slept.append)
+    VastFleet(_StampedVast(stamps), min_interval_s=2.0, pace=pace).instances_for_run(RUN, PROJ)
+    assert slept == []  # garbage is no last call
+    future = tmp_path / "future.lock"
+    future.write_text(f"{time.time() + 3600:.3f}\n")
+    pace = PaceFile(future, sleep=slept.append)
+    VastFleet(_StampedVast(stamps), min_interval_s=2.0, pace=pace).instances_for_run(RUN, PROJ)
+    assert len(slept) == 1 and 0 < slept[0] <= 2.0
+    assert float(future.read_text()) <= time.time()  # the call's end, on the real clock
+
+
+def test_a_failed_pace_write_keeps_the_last_time(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Review M2: the new time is written over the old one before the rest is cut, so a write
+    that fails leaves the last call's time (the next process still waits for it), never an
+    empty file that lets it go at once. A longer old file is replaced whole."""
+    import os
+
+    path = tmp_path / "pace.lock"
+    path.write_text("123.000000\n")
+    errors: list[str] = []
+
+    def fail(*a: Any) -> int:
+        raise OSError(28, "No space left on device")
+
+    real_pwrite = os.pwrite
+    monkeypatch.setattr(os, "pwrite", fail)
+    with PaceFile(path, sleep=lambda s: None, log=errors.append).turn(2.0):
+        pass
+    assert float(path.read_text()) == 123.0 and len(errors) == 1
+    monkeypatch.setattr(os, "pwrite", real_pwrite)
+    path.write_text("9" * 200)  # garbage longer than a time
+    with PaceFile(path, sleep=lambda s: None).turn(2.0):
+        pass
+    assert 0 < time.time() - float(path.read_text()) < 60
+
+
+def test_vast_pace_file_path(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """``~/.lab/fleet/vast_pace.lock`` unless ``LAB_FLEET_VAST_PACE_FILE`` names another (blank
+    is unset); the loop's Vast client paces through it."""
+    import lab.fleet.loop as loop_mod
+
+    monkeypatch.delenv("LAB_FLEET_VAST_PACE_FILE", raising=False)
+    assert vast_pace_path() == Path.home() / ".lab" / "fleet" / "vast_pace.lock"
+    monkeypatch.setenv("LAB_FLEET_VAST_PACE_FILE", " ")
+    assert vast_pace_path() == Path.home() / ".lab" / "fleet" / "vast_pace.lock"
+    mine = tmp_path / "pace.lock"
+    monkeypatch.setenv("LAB_FLEET_VAST_PACE_FILE", str(mine))
+    assert vast_pace_path() == mine
+    monkeypatch.setattr(loop_mod, "_loop_vast_client", lambda: FakeVast())
+    fleet = loop_mod.loop_vast_fleet()
+    assert fleet.pace is not None and fleet.pace.path == mine
+    fleet.instances_for_run(RUN, PROJ)
+    assert float(mine.read_text()) <= time.time()
 
 
 def test_prefix_colliding_run_ids_do_not_claim_each_other() -> None:

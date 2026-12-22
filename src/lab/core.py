@@ -3235,9 +3235,17 @@ class Lab:
         # is therefore protected by a `list_jobs()` read afterwards. The other order let a shard a
         # sweep submitted mid-reconcile appear in the sky/DO/GCP listing with no protection, and
         # `--apply --yes` (or the scheduler's auto_reconcile) destroyed it.
+        from lab.backends.skypilot import VAST_PAGE_SPACING_S
+        from lab.fleet.vast import PaceFile, vast_pace_path
+
+        # Vast's 2 s between any two calls on this machine, fleet loops' included: the whole
+        # listing is one turn of the machine-wide pace file (its pages stay spaced within it),
+        # and so is each destroy below. A pace file that cannot be used never fails a call.
+        vast_pace = PaceFile(vast_pace_path())
         vast_pass = "ran"
         try:
-            instances = list_vast_instances()
+            with vast_pace.turn(VAST_PAGE_SPACING_S):
+                instances = list_vast_instances()
         except ImportError:
             instances = []
             vast_pass = "skipped (vastai-sdk not installed)"
@@ -3560,7 +3568,8 @@ class Lab:
                     # Built inside the guard: a client that cannot be constructed is a destroy
                     # that did not happen, not a crash that discards every earlier pass's report.
                     vast_client = vast_client or _get_vast_client()
-                    vast_client.destroy_instance(id=int(inst_id))
+                    with vast_pace.turn(VAST_PAGE_SPACING_S):
+                        vast_client.destroy_instance(id=int(inst_id))
                     destroyed.append(int(inst_id))
                 except Exception as e:  # noqa: BLE001
                     _unconfirmed("orphans", orph, e)

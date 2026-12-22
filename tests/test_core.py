@@ -6,7 +6,7 @@ import types
 from pathlib import Path
 
 import pytest
-from helpers import PYTHON, TERMINAL, make_manifest, wait_terminal
+from helpers import PYTHON, TERMINAL, make_manifest, vast_pace_held, wait_terminal
 
 import lab.backends.skypilot as skypilot_mod
 from lab.backends.local import LocalBackend
@@ -245,6 +245,40 @@ def test_reconcile_apply_destroys_orphans(tmp_path: Path, monkeypatch: pytest.Mo
     assert report["destroyed"] == [42]
     assert destroyed_ids == [42]
     assert report["applied"] is True
+
+
+def test_reconcile_vast_pass_paces_through_the_pace_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Task 4 fix round 1 (I1): reconcile's Vast listing (all its pages) and each destroy run
+    inside turns of the machine-wide pace file, so a reconcile beside live fleet loops keeps
+    Vast's 2 s between any two calls on this machine."""
+    from lab.fleet.vast import vast_pace_path
+
+    repo = repo_root(Path.cwd())
+    lab = Lab(backend=LocalBackend(home=tmp_path, repo=repo), repo=repo, home=tmp_path)
+    _seed_finished_job(lab, "stale")
+    _seed_finished_job(lab, "staler")
+    held: list[tuple[str, bool]] = []
+
+    def listing() -> list[dict]:
+        held.append(("list", vast_pace_held()))
+        return [{"id": 42, "label": "sky-lab-stale-abcdef"},
+                {"id": 43, "label": "sky-lab-staler-abcdef"}]
+
+    class _FakeClient:
+        def destroy_instance(self, id: int) -> dict:  # noqa: A002
+            held.append(("destroy", vast_pace_held()))
+            return {"ok": True}
+
+    monkeypatch.setattr(skypilot_mod, "list_vast_instances", listing)
+    monkeypatch.setattr(skypilot_mod, "_get_vast_client", lambda: _FakeClient())
+    monkeypatch.setattr(skypilot_mod, "VAST_PAGE_SPACING_S", 0.0)  # no 2 s waits in a test
+    _patch_empty_sky(monkeypatch)
+    report = lab.reconcile(apply=True)
+    assert sorted(report["destroyed"]) == [42, 43]
+    assert held == [("list", True), ("destroy", True), ("destroy", True)]
+    assert float(vast_pace_path().read_text()) <= time.time()
 
 
 def test_reconcile_finds_ghosts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
