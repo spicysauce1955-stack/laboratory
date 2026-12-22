@@ -70,18 +70,22 @@ IMPLS = ("mont32", "r28", "eo", "eo16", "shoup", "shoupf", "shoupl")
 BASELINE_IMPL = "mont32"  # the original kernel: the reference the others are measured against
 DEFAULT_IMPL = "shoup"  # measured faster than eo and mont32 on sm_86 / sm_89 / sm_120 cards
 # Below sm_86 (unmeasured) eo stays. sm_86 moved to shoup in the lookup round: with the plain
-# lookup shoup's full step lost to eo on an RTX 3090 (0.332 vs 0.421 G/s), with lookup=cs it wins
-# (0.506).
+# lookup shoup's full step lost to eo on an RTX 3090 (0.339 vs 0.413 G/s), with lookup=csb it
+# wins (0.513).
 AMPERE_IMPL = "eo"
 SHOUP_FROM_CC = 86
 AUTO_IMPL = "auto"  # the task's default ``mul_impl``: resolve_impl picks per architecture
 # Key-table lookup schedules (task parameter ``lookup``; powchain.cu, "the key-table lookup"):
 # ``plain`` is the original. The load hint (cs = evict-first loads of the pre-filter word and the
-# binary search, csb = of the pre-filter word only) and ``pipe`` (the pre-filter word loaded
-# before the multiply, tested after it) change only the schedule: every one reports the same hits
+# binary search, csb = of the pre-filter word only), ``pipe`` (the pre-filter word loaded
+# before the multiply, tested after it) and ``fence`` (the binary search starts from a 2^16-row
+# index of the table: keytable.fence) change only the schedule: every one reports the same hits
 # in the same (chain, step, h). ``auto`` (resolve_lookup) is per architecture and impl.
 LOOKUP_LOADS = {"plain": 0, "cs": 1, "csb": 2}
-LOOKUPS = ("plain", "cs", "csb", "pipe", "pipe_cs", "pipe_csb")
+LOOKUPS = ("plain", "cs", "csb", "pipe", "pipe_cs", "pipe_csb", "fence", "csb_fence",
+           "pipe_fence", "pipe_csb_fence")
+# auto below sm_89 (measured on sm_86): evict-first pre-filter loads, except shoupl (pipelined)
+AUTO_LOOKUP_SMALL_L2 = {"shoup": "csb", "shoupf": "csb", "shoupl": "pipe_cs"}
 DEFAULT_LOOKUP = "plain"
 AUTO_LOOKUP = "auto"
 NLIMBS = 64
@@ -131,16 +135,16 @@ def auto_impl() -> str:
 def resolve_lookup(lookup: str, cc: str | int, impl: str) -> str:
     """``auto`` -> the lookup schedule measured fastest for ``impl`` (an already resolved
     mul_impl) on this architecture; any other name is returned unchanged. The shoup family:
-    ``cs`` below sm_89 (RTX 3090: 0.506 vs 0.332 G/s plain, 0.461 pipe; a 6 MB L2 cannot hold
-    the 32 MB pre-filter, so its random lines are made evict-first), ``pipe`` from sm_89 (RTX
-    4090 1.093 vs 1.013, RTX 5080 0.857 vs 0.771; their L2 holds the pre-filter, and
-    evict-first costs 25% on the 4090). The other impls keep ``plain`` (eo's lookup already
-    costs ~1%; mont32/r28/eo16 were not measured). sm_86/89/120 are measured, the rest is
-    extrapolation along the L2 size."""
+    below sm_89 AUTO_LOOKUP_SMALL_L2 (RTX 3090, whose 6 MB L2 cannot hold the 32 MB pre-filter:
+    the evict-first pre-filter load, shoup 0.513 vs 0.339 G/s plain, shoupf 0.452 vs 0.376;
+    shoupl pipelined, 0.455 vs 0.383), ``pipe`` from sm_89 (RTX 4090 1.093 vs 1.013, RTX 5080
+    0.845 vs 0.807; their L2 holds the pre-filter and evict-first costs up to 25% there). The
+    other impls keep ``plain`` (eo's lookup already costs ~1%; mont32/r28/eo16 were not
+    measured). sm_86/89/120 are measured, the rest is extrapolation along the L2 size."""
     if lookup != AUTO_LOOKUP:
         return lookup
     if impl in SHOUP_IMPLS:
-        return "cs" if int(cc) < 89 else "pipe"
+        return AUTO_LOOKUP_SMALL_L2[impl] if int(cc) < 89 else "pipe"
     return DEFAULT_LOOKUP
 
 
@@ -155,11 +159,13 @@ def lookup_defines(lookup: str) -> list[str]:
     """The ``#define``s of a lookup schedule: ``[pipe_]<load>`` (see LOOKUPS)."""
     if lookup not in LOOKUPS:
         raise ValueError(f"lookup must be one of {LOOKUPS}, got {lookup!r}")
-    pipe = lookup.startswith("pipe")
-    load = lookup.removeprefix("pipe").removeprefix("_") or "plain"
+    tokens = set(lookup.split("_"))
+    load = next((t for t in tokens if t in LOOKUP_LOADS), "plain")
     defs = [f"#define PC_LOOKUP_LD {LOOKUP_LOADS[load]}"]
-    if pipe:
+    if "pipe" in tokens:
         defs.append("#define PC_LOOKUP_PIPE")
+    if "fence" in tokens:
+        defs.append("#define PC_LOOKUP_FENCE")
     return defs
 
 
@@ -256,6 +262,8 @@ class DeviceTable:
         self.bitmap = cp.asarray(kt.bitmap)
         self.lows = cp.asarray(kt.lows)
         self.nlows = len(kt.lows)
+        self.fence = cp.asarray(kt.fence)
+        self.fshift = kt.fence_shift
         self.fmask = (1 << kt.f_bits) - 1
         self.lowmask = (1 << kt.difficulty) - 1
 
@@ -373,7 +381,8 @@ class Kernels:
 
         self.chain(((batch + block - 1) // block,), (block,), (
             ys, np.int32(batch), np.uint64(t0), np.uint32(steps), tab.bitmap, tab.lows,
-            np.uint32(tab.nlows), np.uint64(tab.lowmask), np.uint64(tab.fmask), buf["count"],
+            np.uint32(tab.nlows), tab.fence, np.uint32(tab.fshift), np.uint64(tab.lowmask),
+            np.uint64(tab.fmask), buf["count"],
             buf["chain"], buf["step"], buf["h"], np.uint32(HIT_CAP), buf["xor"]))
 
     def buffers(self) -> dict[str, Any]:

@@ -250,17 +250,26 @@ def check2(out: dict[str, Any], run: derive.Run, kt: keytable.KeyTable,
 
 
 LOOKUP_IMPLS = ("shoup", "eo")  # the density section's impls
-EO_LOOKUPS = ("plain", "cs", "pipe")  # eo's lookup costs ~1%: a check that it stays plain
 DENSITY_SHIFTS = (3, 7)  # F = 26 (8 MB bitmap) and F = 30 (128 MB) at the D=52 table
 
 
 def lookup_plan(cc: str | int) -> list[tuple[str, tuple[str, ...]]]:
-    """(impl, lookup schedules) the probe measures on a card of compute capability ``cc``: every
-    schedule for shoup (and for shoupf/shoupl below sm_120, where they do not spill), a few for
-    eo."""
-    plan = [("shoup", gpu_powchain.LOOKUPS), ("eo", EO_LOOKUPS)]
+    """(impl, lookup schedules) the probe measures on a card of compute capability ``cc``: for
+    shoup the plain schedule and the measured candidates of this L2 class with and without the
+    fence; for eo plain and fence (its lookup costs ~1%); below sm_120 also shoupf and shoupl
+    (they spill heavily on sm_120) at plain and their auto schedule. Every list holds what
+    ``lookup=auto`` picks there."""
+    if int(cc) < 89:  # small L2: the evict-first pre-filter load
+        shoup = ("plain", "csb", "pipe_csb", "pipe", "fence", "csb_fence", "pipe_csb_fence",
+                 "pipe_fence")
+    else:  # L2 holds the pre-filter: the pipelined test
+        shoup = ("plain", "pipe", "fence", "pipe_fence", "csb", "pipe_csb", "pipe_csb_fence")
+    plan = [("shoup", shoup), ("eo", ("plain", "fence"))]
     if int(cc) < 120:
-        plan += [(impl, gpu_powchain.LOOKUPS) for impl in ("shoupf", "shoupl")]
+        for impl in ("shoupf", "shoupl"):
+            auto = gpu_powchain.resolve_lookup(gpu_powchain.AUTO_LOOKUP, cc, impl)
+            fenced = (auto + "_fence",) if auto + "_fence" in gpu_powchain.LOOKUPS else ()
+            plan.append((impl, ("plain", auto, *fenced)))
     return plan
 
 

@@ -15,18 +15,22 @@ import test_gpu_host as th
 
 
 def test_lookups_and_their_defines():
-    assert g.LOOKUPS == ("plain", "cs", "csb", "pipe", "pipe_cs", "pipe_csb")
+    assert g.LOOKUPS == ("plain", "cs", "csb", "pipe", "pipe_cs", "pipe_csb", "fence",
+                         "csb_fence", "pipe_fence", "pipe_csb_fence")
     assert g.DEFAULT_LOOKUP == "plain" and g.AUTO_LOOKUP == "auto"
-    want = {"plain": (0, False), "cs": (1, False), "csb": (2, False),
-            "pipe": (0, True), "pipe_cs": (1, True), "pipe_csb": (2, True)}
-    for lookup, (ld, pipe) in want.items():
+    want = {"plain": (0, False, False), "cs": (1, False, False), "csb": (2, False, False),
+            "pipe": (0, True, False), "pipe_cs": (1, True, False), "pipe_csb": (2, True, False),
+            "fence": (0, False, True), "csb_fence": (2, False, True),
+            "pipe_fence": (0, True, True), "pipe_csb_fence": (2, True, True)}
+    for lookup, (ld, pipe, fence) in want.items():
         head = g.build_source("full", "shoup", lookup).split("// powchain.cu")[0]
         lines = set(head.splitlines())
         assert f"#define PC_LOOKUP_LD {ld}" in lines, lookup
         assert ("#define PC_LOOKUP_PIPE" in lines) == pipe, lookup
+        assert ("#define PC_LOOKUP_FENCE" in lines) == fence, lookup
         assert f'#define POWCHAIN_LOOKUP "{lookup}"' in lines
     assert g.build_source("full", "shoup") == g.build_source("full", "shoup", "plain")
-    for gone in ("fast", "cg", "ef", "pipe_cg"):  # cg = a strong load (20x slower on sm_120)
+    for gone in ("fast", "cg", "ef", "pipe_cg", "fence_pipe", "cs_csb", "pipe_pipe"):  # cg = a strong load (20x slower on sm_120)
         with pytest.raises(ValueError, match="lookup"):
             g.build_source("full", "shoup", gone)
 
@@ -59,13 +63,16 @@ def test_resolve_lookup_passes_names_through():
 
 
 def test_auto_lookup_per_architecture():
-    """Measured (lookup round, 2026-12-21/22): the shoup family takes the evict-first loads on
-    sm_86 (RTX 3090: 0.506 vs 0.332 G/s plain; its 6 MB L2 cannot hold the 32 MB pre-filter) and
-    the pipelined test from sm_89 (RTX 4090 1.093 vs 1.013, RTX 5080 0.857 vs 0.771, where the
-    evict-first hint costs 25% on the 4090: its 72 MB L2 holds the pre-filter); eo keeps plain
-    everywhere (its lookup already costs ~1%)."""
+    """Measured (lookup round, 2026-12-21/22): on sm_86 (RTX 3090, a 6 MB L2 that cannot hold the
+    32 MB pre-filter) shoup and shoupf take the evict-first pre-filter load (csb: shoup 0.513 vs
+    0.339 G/s plain, shoupf 0.452 vs 0.376) and shoupl the pipelined one (pipe_cs 0.455 vs
+    0.383); from sm_89 the pipelined test (RTX 4090 1.093 vs 1.013, RTX 5080 0.845 vs 0.807,
+    where evict-first costs up to 25%: their L2 holds the pre-filter); eo keeps plain everywhere
+    (its lookup already costs ~1%)."""
+    assert g.resolve_lookup("auto", "86", "shoup") == "csb"
+    assert g.resolve_lookup("auto", "86", "shoupf") == "csb"
+    assert g.resolve_lookup("auto", "86", "shoupl") == "pipe_cs"
     for impl in g.SHOUP_IMPLS:
-        assert g.resolve_lookup("auto", "86", impl) == "cs"
         assert g.resolve_lookup("auto", 89, impl) == "pipe"
         assert g.resolve_lookup("auto", "120", impl) == "pipe"
     for impl in ("mont32", "r28", "eo", "eo16"):
@@ -145,7 +152,7 @@ def test_chain_hits_at_the_digests_step_under_every_schedule(lookup_harness):
     lows = " ".join(f"{int(x):x}" for x in t.lows)
     ysl = " ".join(th.limbs(s[0]) for s in seq)
     text += (f"chain {n_chains:x} {t0:x} {steps:x} {(1 << D) - 1:x} {(1 << t.f_bits) - 1:x} "
-             f"{len(t.bitmap):x} {bm} {len(t.lows):x} {lows} {ysl}\n")
+             f"{len(t.bitmap):x} {bm} {len(t.lows):x} {lows} {th.fence_text(t)} {ysl}\n")
     xor, hits, final = 0, [], []
     for row in th.call(exe, text):
         if row[0] == "xor":
@@ -174,11 +181,16 @@ def test_probe_lookup_plan_per_architecture():
     import gpu_probe
 
     plan = dict(gpu_probe.lookup_plan("86"))
-    for impl in ("shoup", "shoupf", "shoupl"):
-        assert plan[impl] == g.LOOKUPS
-    assert set(plan["eo"]) == {"plain", "cs", "pipe"}
+    assert set(plan) == {"shoup", "eo", "shoupf", "shoupl"}
+    assert {"plain", "csb", "pipe_csb", "fence", "csb_fence", "pipe_csb_fence"} <= set(
+        plan["shoup"])
+    assert {"plain", "fence"} <= set(plan["eo"])
+    plan89 = dict(gpu_probe.lookup_plan("89"))
+    assert {"plain", "pipe", "fence", "pipe_fence", "csb", "pipe_csb"} <= set(plan89["shoup"])
     plan120 = dict(gpu_probe.lookup_plan("120"))  # shoupf/shoupl spill heavily there
-    assert set(plan120) == {"shoup", "eo"} and plan120["shoup"] == g.LOOKUPS
+    assert set(plan120) == {"shoup", "eo"}
+    for p in (plan, plan89, plan120):
+        assert all(set(lks) <= set(g.LOOKUPS) for lks in p.values())
     for cc in ("86", "89", "120"):  # what auto picks is always among the measured schedules
         for impl, lookups in gpu_probe.lookup_plan(cc):
             assert g.resolve_lookup("auto", cc, impl) in lookups

@@ -627,7 +627,7 @@ __device__ __forceinline__ void pc_sha1(const u32 (&x)[NLIMBS], u32 out[5]) {
 }
 
 // ---- the key-table lookup (task parameter ``lookup``) ------------------------------------------
-// Two compile-time knobs, neither of which changes what is reported:
+// Three compile-time knobs, none of which changes what is reported (PC_LOOKUP_FENCE: pc_exact):
 //   PC_LOOKUP_LD   how the pre-filter word and the binary search's rows are loaded: 0 plain
 //                  ld.global (the original), 1 ld.global.cs for both (SASS LDG.E.EF: evict-first),
 //                  2 ld.global.cs for the pre-filter word only. The table is ~4.2M rows: a 32 MB
@@ -671,12 +671,20 @@ __device__ __forceinline__ u64 pc_ld_low(const u64* p) { return *p; }
 
 // The exact check of one pre-filter pass: lower_bound of ``low`` in the sorted table; a match
 // takes a slot of the bounded hit buffer (chain, step, h[5]). The slot counter keeps counting
-// past ``hit_cap`` so the host can tell an overflow from a full buffer.
+// past ``hit_cap`` so the host can tell an overflow from a full buffer. With PC_LOOKUP_FENCE the
+// search starts from low's fence bucket (keytable.py: rows fence[h] .. fence[h+1] hold every low
+// whose top bits are h = low >> fshift), ~7 dependent steps in one 512-byte stretch instead of
+// 22 across the 32 MB table; the result is the same row (the bucket is a sorted sub-range).
 __device__ __forceinline__ void pc_exact(
     const int n, const u64 step, const u64 low, const u32 (&dg)[5], const u64* lows,
-    const u32 nlows, u64* hit_count, u32* hit_chain, u64* hit_step, u32* hit_h,
-    const u32 hit_cap) {
+    const u32 nlows, const u32* fence, const u32 fshift, u64* hit_count, u32* hit_chain,
+    u64* hit_step, u32* hit_h, const u32 hit_cap) {
+#ifdef PC_LOOKUP_FENCE
+  const u64 h = low >> fshift;
+  u32 lo = fence[h], hi = fence[h + 1];
+#else
   u32 lo = 0, hi = nlows;
+#endif
   while (lo < hi) {
     const u32 mid = lo + ((hi - lo) >> 1);
     if (pc_ld_low(lows + mid) < low) lo = mid + 1; else hi = mid;
@@ -697,8 +705,9 @@ __device__ __forceinline__ void pc_exact(
 // bounded buffer (pc_exact). acc[5] receives the XOR of every digest.
 __device__ __forceinline__ void pc_chain_body(
     const int n, u32* ys, const int batch, const u64 t0, const u32 steps, const u32* bitmap,
-    const u64* lows, const u32 nlows, const u64 lowmask, const u64 fmask, u64* hit_count,
-    u32* hit_chain, u64* hit_step, u32* hit_h, const u32 hit_cap, u32 acc[5]) {
+    const u64* lows, const u32 nlows, const u32* fence, const u32 fshift, const u64 lowmask,
+    const u64 fmask, u64* hit_count, u32* hit_chain, u64* hit_step, u32* hit_h,
+    const u32 hit_cap, u32 acc[5]) {
   u32 x[NLIMBS];
 #pragma unroll
   for (int j = 0; j < NLIMBS; ++j) x[j] = ys[(u64)j * batch + n];
@@ -719,7 +728,8 @@ __device__ __forceinline__ void pc_chain_body(
     const u32 word = pc_ld_word(bitmap + (fi >> 5));
 #ifndef PC_LOOKUP_PIPE
     if ((word >> (u32)(fi & 31u)) & 1u)
-      pc_exact(n, t0 + k, low, dg, lows, nlows, hit_count, hit_chain, hit_step, hit_h, hit_cap);
+      pc_exact(n, t0 + k, low, dg, lows, nlows, fence, fshift, hit_count, hit_chain, hit_step,
+               hit_h, hit_cap);
 #endif
 #endif
 #endif
@@ -738,7 +748,8 @@ __device__ __forceinline__ void pc_chain_body(
 #if defined(PC_LOOKUP) && defined(PC_LOOKUP_PIPE)
     // step k's pre-filter word, loaded before the multiply, tested now: still step k's digest
     if ((word >> (u32)(fi & 31u)) & 1u)
-      pc_exact(n, t0 + k, low, dg, lows, nlows, hit_count, hit_chain, hit_step, hit_h, hit_cap);
+      pc_exact(n, t0 + k, low, dg, lows, nlows, fence, fshift, hit_count, hit_chain, hit_step,
+               hit_h, hit_cap);
 #endif
   }
 #pragma unroll
@@ -814,13 +825,14 @@ __device__ __forceinline__ void pc_pow_body(
 // ys: limb-major [limb * batch + chain]. blockDim must be a multiple of 32 (warp reduction).
 extern "C" __global__ void pc_chain(
     u32* ys, const int batch, const u64 t0, const u32 steps, const u32* bitmap, const u64* lows,
-    const u32 nlows, const u64 lowmask, const u64 fmask, u64* hit_count, u32* hit_chain,
-    u64* hit_step, u32* hit_h, const u32 hit_cap, u32* xor_acc) {
+    const u32 nlows, const u32* fence, const u32 fshift, const u64 lowmask, const u64 fmask,
+    u64* hit_count, u32* hit_chain, u64* hit_step, u32* hit_h, const u32 hit_cap,
+    u32* xor_acc) {
   const int n = blockIdx.x * blockDim.x + threadIdx.x;
   u32 acc[5] = {0u, 0u, 0u, 0u, 0u};
   if (n < batch)
-    pc_chain_body(n, ys, batch, t0, steps, bitmap, lows, nlows, lowmask, fmask, hit_count,
-                  hit_chain, hit_step, hit_h, hit_cap, acc);
+    pc_chain_body(n, ys, batch, t0, steps, bitmap, lows, nlows, fence, fshift, lowmask, fmask,
+                  hit_count, hit_chain, hit_step, hit_h, hit_cap, acc);
 #pragma unroll
   for (int off = 16; off > 0; off >>= 1) {
 #pragma unroll

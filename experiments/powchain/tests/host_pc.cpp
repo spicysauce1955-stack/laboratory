@@ -147,6 +147,10 @@ int main() {
       size_t nl = hex_in(in);
       std::vector<u64> lows(nl);
       for (auto& w : lows) w = hex_in(in);
+      u32 fshift = (u32)hex_in(in);
+      size_t nf = hex_in(in);
+      std::vector<u32> fence(nf);
+      for (auto& w : fence) w = (u32)hex_in(in);
       std::vector<u32> ys((u64)64 * batch);
       for (int c = 0; c < batch; ++c) {
         auto y = limbs_in(in);
@@ -158,8 +162,9 @@ int main() {
       std::vector<u64> hs(cap);
       u32 acc[5] = {0, 0, 0, 0, 0};
       for (int c = 0; c < batch; ++c)
-        pc_chain_body(c, ys.data(), batch, t0, steps, bitmap.data(), lows.data(), (u32)nl, lowmask,
-                      fmask, &count, hc.data(), hs.data(), hh.data(), cap, acc);
+        pc_chain_body(c, ys.data(), batch, t0, steps, bitmap.data(), lows.data(), (u32)nl,
+                      fence.data(), fshift, lowmask, fmask, &count, hc.data(), hs.data(),
+                      hh.data(), cap, acc);
       printf("xor %x %x %x %x %x\n", acc[0], acc[1], acc[2], acc[3], acc[4]);
       for (u64 i = 0; i < count && i < cap; ++i)
         printf("hit %x %llx %x %x %x %x %x\n", hc[i], hs[i], hh[i * 5], hh[i * 5 + 1],
