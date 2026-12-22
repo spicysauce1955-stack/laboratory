@@ -29,6 +29,7 @@ import hashlib
 import json
 import os
 import re
+import subprocess
 import sys
 import time
 from collections.abc import Callable
@@ -607,6 +608,48 @@ def recommend_chains(work: int, target: int, prefer: int = 4096) -> int:
     return best
 
 
+_SMI_QUERY = "clocks.sm,clocks.mem,temperature.gpu,power.draw,clocks_throttle_reasons.active"
+
+
+def _smi_field(raw: str, kind: Callable[[str], Any]) -> Any:
+    try:
+        return kind(raw.strip())
+    except (ValueError, TypeError):  # "[N/A]", "[Not Supported]", garbage
+        return None
+
+
+def read_gpu_telemetry(run: Callable[..., Any] = subprocess.run,
+                       timeout_s: float = 2.0) -> dict[str, Any] | None:
+    """One ``nvidia-smi`` read of the first GPU: ``{"sm_mhz", "mem_mhz", "temp_c", "power_w",
+    "throttle"}`` (throttle = the active-reasons bitmask), a field that is ``[N/A]`` or unparsable
+    null. None when the binary is missing, it times out, exits non-zero or prints nothing.
+    Never raises: telemetry must not stop the search, and it costs at most ``timeout_s``."""
+    cmd = ["nvidia-smi", f"--query-gpu={_SMI_QUERY}", "--format=csv,noheader,nounits"]
+    try:
+        res = run(cmd, capture_output=True, text=True, timeout=timeout_s, check=False)
+        if res.returncode != 0:
+            return None
+        lines = str(res.stdout).strip().splitlines()
+        if not lines:
+            return None
+        f = lines[0].split(",") + [""] * 5
+    except Exception:  # noqa: BLE001 - missing binary, timeout, odd OS error: all "no reading"
+        return None
+    return {"sm_mhz": _smi_field(f[0], int), "mem_mhz": _smi_field(f[1], int),
+            "temp_c": _smi_field(f[2], int), "power_w": _smi_field(f[3], float),
+            "throttle": _smi_field(f[4], lambda x: int(x, 16))}
+
+
+def _telemetry(rotate: dict[str, Any]) -> dict[str, Any] | None:
+    fn = rotate.get("telemetry")
+    if fn is None:
+        return None
+    try:
+        return fn()  # type: ignore[no-any-return]
+    except Exception:  # noqa: BLE001 - never stops the search
+        return None
+
+
 def run_launches(
     *, k: Any, cp: Any, pc: Any, tab: Any, kt: keytable.KeyTable, ys: Any, buf: dict[str, Any],
     block: int, batch: int, split: int, total_k: int, base: int, steps_user: int,
@@ -659,6 +702,8 @@ def run_launches(
             if news is not None and news[0] > swaps:
                 swaps, v = news
                 if stats is not None:
+                    if measure:
+                        stats.gpu = _telemetry(rotate or {})  # the epoch it leaves
                     stats.switch(swaps)
                 switches.append(pc.switch_record(swaps, v, done * split, field))
                 k.set_multiplier(v, split)
@@ -721,6 +766,8 @@ def run_launches(
             metrics.log("tries", done * batch)
         n_steps = max(1, min(int(n * launch_s / max(dt, 1e-6)), 4 * n))
     if stats is not None:
+        if measure:
+            stats.gpu = _telemetry(rotate or {})
         stats.close()  # the search ended: the last epoch's line
     return {"matches": matches, "launches": launches, "kernel_s": kernel_s, "hits": n_hits,
             "done": done, "solved_matches": skipped, "rows_total": rows_total,
@@ -791,6 +838,8 @@ def scan_gpu(
         rotate = {"v_of": lambda e: derive.derive_v(c["key_seed"], e, p),
                   "rotate_s": c["rotate_s"], "clock": clock,
                   "stat_every": c.get("stat_every", 1), "measure": c.get("mode") == "measure"}
+        if rotate["measure"]:  # one nvidia-smi read per epoch line, measure mode only
+            rotate["telemetry"] = read_gpu_telemetry
     else:
         swaps, v, started_live, switches = powchain.start_state(live_in, r)
     k.set_multiplier(v, split)

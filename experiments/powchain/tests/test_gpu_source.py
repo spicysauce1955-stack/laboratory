@@ -561,7 +561,7 @@ MSTAT_KEYS = {"type", "mode", "epoch", "tries", "rows", "owners", "matches", "ma
 
 
 def drive_measure(k, cp, buf, r, kt, clock, total_k=10, n_steps=1, split=4, launch_s=1e9,
-                  rotate_s=10, out=None, stat_every=1):
+                  rotate_s=10, out=None, stat_every=1, telemetry=None):
     """run_launches in measure mode. LAB_LIVE_IN is set, and any read of it (a solved mask or
     a chain-mode v) fails the test."""
     def v_of(e):
@@ -583,7 +583,7 @@ def drive_measure(k, cp, buf, r, kt, clock, total_k=10, n_steps=1, split=4, laun
         n_steps=n_steps, launch_s=launch_s, live_in="x", swaps=e0, v=v_of(e0),
         switches=switches, out=out, metrics=metrics,
         rotate={"v_of": v_of, "rotate_s": rotate_s, "clock": clock, "stat_every": stat_every,
-                "measure": True})
+                "measure": True, "telemetry": telemetry})
     return ran, switches
 
 
@@ -653,6 +653,77 @@ def test_measure_stat_lines_cpu_gpu_same_fields(monkeypatch, tmp_path):
         frozenset(MSTAT_KEYS)}
     assert {s["mode"] for s in lines + gpu.stats()} == {"measure"}
     assert all(s["gpu"] is None and s["matches_n"] == s["owners"] for s in lines + gpu.stats())
+
+
+GPU_CSV = "1410, 1215, 63, 212.45, 0x0000000000000000\n1000, 1000, 50, 100.0, 0x4\n"
+
+
+def _smi(stdout="", returncode=0, exc=None, calls=None):
+    def run(cmd, **kw):
+        if calls is not None:
+            calls.append((cmd, kw))
+        if exc:
+            raise exc
+        return SimpleNamespace(stdout=stdout, returncode=returncode)
+    return run
+
+
+def test_gpu_telemetry_parses_csv():
+    calls = []
+    got = g.read_gpu_telemetry(_smi(GPU_CSV, calls=calls))
+    assert got == {"sm_mhz": 1410, "mem_mhz": 1215, "temp_c": 63, "power_w": 212.45,
+                   "throttle": 0}
+    [(cmd, kw)] = calls
+    assert cmd[0] == "nvidia-smi" and cmd[-1] == "--format=csv,noheader,nounits"
+    assert kw["timeout"] == 2.0
+    assert g.read_gpu_telemetry(_smi("1, 2, 3, 4.5, 0x4\n"))["throttle"] == 4
+
+
+def test_gpu_telemetry_missing_hang_and_na():
+    import subprocess
+    assert g.read_gpu_telemetry(_smi(exc=FileNotFoundError())) is None
+    assert g.read_gpu_telemetry(_smi(exc=subprocess.TimeoutExpired("nvidia-smi", 2.0))) is None
+    assert g.read_gpu_telemetry(_smi("1, 2, 3, 4, 0x0", returncode=9)) is None
+    assert g.read_gpu_telemetry(_smi("")) is None
+    na = g.read_gpu_telemetry(_smi("[N/A], 1215, [Not Supported], bad, [N/A]"))
+    assert na == {"sm_mhz": None, "mem_mhz": 1215, "temp_c": None, "power_w": None,
+                  "throttle": None}
+    assert g.read_gpu_telemetry(_smi("1, 2"))["temp_c"] is None  # short row: fields null
+
+
+def test_measure_stat_line_carries_gpu(monkeypatch):
+    cp, buf, r, kt = fake_world(monkeypatch)
+    h = int(kt.lows[0])
+    calls = []
+
+    def tele():
+        calls.append(1)
+        return {"sm_mhz": 1410, "mem_mhz": 1215, "temp_c": 60, "power_w": 200.0, "throttle": 0}
+
+    sink = Sink()
+    drive_measure(FakeKernels([[(0, 0, h)], [], [(0, 0, h)]]), cp, buf, r, kt,
+                  StepClock(1000.0, 10.0), out=sink, telemetry=tele)
+    st = sink.stats()
+    assert len(st) >= 2 and len(calls) == len(st)  # one read per epoch line
+    want = {"sm_mhz": 1410, "mem_mhz": 1215, "temp_c": 60, "power_w": 200.0, "throttle": 0}
+    assert all(set(s) == MSTAT_KEYS and s["gpu"] == want for s in st)
+
+    def boom():
+        raise RuntimeError("smi")
+
+    sink = Sink()  # a failing reader never stops the search
+    drive_measure(FakeKernels([[(0, 0, h)]] * 3), cp, buf, r, kt, StepClock(1000.0, 10.0),
+                  out=sink, telemetry=boom)
+    assert sink.stats() and all(s["gpu"] is None for s in sink.stats())
+
+
+def test_search_stat_line_has_no_gpu_key(monkeypatch):
+    cp, buf, r, kt = fake_world(monkeypatch)
+    h = int(kt.lows[0])
+    sink = Sink()
+    drive_rotate(FakeKernels([[(0, 0, h)], [], []]), cp, buf, r, kt, StepClock(1000.0, 10.0),
+                 out=sink)
+    assert sink.stats() and all("gpu" not in s for s in sink.stats())
 
 
 #: sha256 of run_launches' clock-free outputs in rotate search mode, recorded at ae0fab2
