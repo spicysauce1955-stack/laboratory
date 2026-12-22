@@ -10,7 +10,10 @@ module never needs ``vastai-sdk``. Three rules shape it:
   never logged, put in an error string or returned. SDK errors carry ``?api_key=`` URLs, so every
   error text passes through ``lab.redact`` and has query strings stripped. Instance rows are
   projected onto a whitelist (raw rows carry ``onstart`` and ``extra_env``).
-* **Politeness:** at least ``min_interval_s`` (monotonic) between any two SDK calls.
+* **Politeness:** at least ``min_interval_s`` (monotonic) between any two SDK calls -- and,
+  for a client given a :class:`PaceFile` (the loop's: :func:`vast_pace_path`), between any two
+  calls of any process on this machine that paces through the same file: several fleet loops
+  share one Vast account.
 
 Two more, for the loop's money rules:
 
@@ -26,14 +29,17 @@ Two more, for the loop's money rules:
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import json
 import math
+import os
 import re
 import threading
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from datetime import datetime
+from pathlib import Path
 from typing import Any, Literal
 
 from lab.backends.skypilot import cluster_name_for, parse_cluster_name
@@ -334,6 +340,157 @@ class CallSpacing:
         self.lock = threading.Lock()
 
 
+#: The file every fleet loop on this machine paces its Vast calls through (:class:`PaceFile`),
+#: when set; else ``~/.lab/fleet/vast_pace.lock``. Blank is unset.
+VAST_PACE_ENV = "LAB_FLEET_VAST_PACE_FILE"
+#: The longest a Vast call waits for another process's turn before it goes without one (and
+#: says so). A turn of the loop's is the spacing plus one call, bounded at 60 s
+#: (``lab.fleet.loop.VAST_CALL_BOUND_S``), so only a holder that is stuck -- a stopped process --
+#: is ever passed: pacing is politeness, never a reason to hold up a destroy for good.
+PACE_LOCK_WAIT_S = 120.0
+#: How often a call waiting for its turn tries the lock again.
+_PACE_RETRY_S = 0.02
+
+
+def vast_pace_path() -> Path:
+    """The machine-wide pace file: ``$LAB_FLEET_VAST_PACE_FILE``, else
+    ``~/.lab/fleet/vast_pace.lock``."""
+    raw = (os.environ.get(VAST_PACE_ENV) or "").strip()
+    return Path(raw).expanduser() if raw else Path.home() / ".lab" / "fleet" / "vast_pace.lock"
+
+
+class PaceFile:
+    """Vast's politeness spacing across processes, through one file (D=64 programme, Task 4).
+
+    :class:`CallSpacing` spaces the calls of one process; several fleet loops side by side
+    each kept their own 2 s and together called Vast as often as they liked. A **turn** here
+    is: an exclusive ``fcntl.flock`` on the file (waiting while another process has its turn,
+    at most ``lock_wait_s``), the last call's end time read from it, a wait until
+    ``min_interval_s`` after that, the call, and the call's end written back before the lock is
+    released. So this machine sends Vast one call at a time, each starting at least
+    ``min_interval_s`` after the previous one *ended* -- the rule each process kept alone, now
+    machine-wide, and the cost is the same: the calls of K loops share one rate. Times are the
+    wall clock (``time.time``), which every process reads alike; a last time ahead of it (the
+    clock stepped back) costs one ``min_interval_s`` at most.
+
+    It never fails a call. A file that cannot be opened, locked, read or written, or a turn not
+    had within ``lock_wait_s``, leaves that call paced in-process only; ``log`` is told once per
+    kind of failure, and once when the file works again."""
+
+    def __init__(
+        self,
+        path: Path,
+        *,
+        clock: Callable[[], float] = time.time,
+        sleep: Callable[[float], None] = time.sleep,
+        lock_wait_s: float = PACE_LOCK_WAIT_S,
+        log: Callable[[str], None] | None = None,
+    ) -> None:
+        self.path = Path(path)
+        self._clock = clock
+        self._sleep = sleep
+        self._lock_wait_s = lock_wait_s
+        self._log = log
+        self._failing: str | None = None  # the failure last said, until the file works again
+
+    @contextlib.contextmanager
+    def turn(self, min_interval_s: float) -> Iterator[None]:
+        """This process's turn at Vast: entered once the call may start, left once it ended
+        (the end time is written on the way out, the call's exception or not)."""
+        fd = self._acquire()
+        try:
+            if fd is not None:
+                last = self._read(fd)
+                if last is not None:
+                    wait = min(last + min_interval_s - self._clock(), min_interval_s)
+                    if wait > 0:
+                        self._sleep(wait)
+            yield
+        finally:
+            if fd is not None:
+                try:
+                    os.lseek(fd, 0, os.SEEK_SET)
+                    os.ftruncate(fd, 0)
+                    os.write(fd, f"{self._clock():.6f}\n".encode())
+                    self._ok()
+                except OSError as e:
+                    self._fail(f"{self.path} cannot be written ({type(e).__name__})")
+                finally:
+                    os.close(fd)  # releases the lock
+
+    def delay_s(self, min_interval_s: float) -> float:
+        """How long a call starting now would wait after the last one written (0 to
+        ``min_interval_s``; 0 when the file cannot be read). A glance without the lock, for
+        budgets: a turn in progress is not in it."""
+        try:
+            with self.path.open("rb") as f:
+                last = _pace_time(f.read(64))
+        except OSError:
+            return 0.0
+        if last is None:
+            return 0.0
+        return max(0.0, min(last + min_interval_s - self._clock(), min_interval_s))
+
+    def _acquire(self) -> int | None:
+        """The pace file, open and exclusively locked; ``None`` (said once) when it cannot be."""
+        try:
+            import fcntl
+        except ImportError:  # not a POSIX system: in-process spacing only
+            self._fail("there is no fcntl on this platform")
+            return None
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            fd = os.open(self.path, os.O_RDWR | os.O_CREAT, 0o600)
+        except OSError as e:
+            self._fail(f"{self.path} cannot be opened ({type(e).__name__})")
+            return None
+        deadline = time.monotonic() + self._lock_wait_s
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return fd
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    os.close(fd)
+                    self._fail(f"another process held {self.path} for over "
+                               f"{self._lock_wait_s:g} s")
+                    return None
+                time.sleep(_PACE_RETRY_S)
+            except OSError as e:
+                os.close(fd)
+                self._fail(f"{self.path} cannot be locked ({type(e).__name__})")
+                return None
+
+    @staticmethod
+    def _read(fd: int) -> float | None:
+        try:
+            os.lseek(fd, 0, os.SEEK_SET)
+            return _pace_time(os.read(fd, 64))
+        except OSError:
+            return None
+
+    def _fail(self, why: str) -> None:
+        if why != self._failing:
+            self._failing = why
+            if self._log is not None:
+                self._log(f"Vast calls are spaced in this process only for now: {why}")
+
+    def _ok(self) -> None:
+        if self._failing is not None:
+            self._failing = None
+            if self._log is not None:
+                self._log(f"Vast calls are spaced across processes again ({self.path})")
+
+
+def _pace_time(data: bytes) -> float | None:
+    """A pace file's last-call time, or ``None`` (empty, not a number, not finite)."""
+    try:
+        t = float(data.decode("ascii").strip())
+    except (UnicodeDecodeError, ValueError):
+        return None
+    return t if math.isfinite(t) else None
+
+
 def all_instance_rows(call: Callable[..., Any], *, v1: bool) -> list[dict[str, Any]]:
     """Every rental on the account, or :class:`VastListingError` — never part of them.
     ``call(name, *args)`` makes one SDK call; ``v1``: the client has ``show_instances_v1``.
@@ -409,8 +566,12 @@ class VastFleet:
         spacing: CallSpacing | None = None,
         interruptible: bool = False,
         unverified: bool = False,
+        pace: PaceFile | None = None,
     ) -> None:
         self._client = client
+        #: The machine-wide spacing (:class:`PaceFile`; the loop's client has one), on top of
+        #: this process's; ``None``: this process's alone.
+        self.pace = pace
         #: Unverified hosts too (``FleetSpec.vast_unverified``): ``verified=any`` in every query.
         self.unverified = unverified
         #: Search the interruptible (bid) pool too, and bid where it saves enough
@@ -432,10 +593,14 @@ class VastFleet:
         return self._client
 
     def _next_call_at(self) -> float:
-        """When the next SDK call could start (now, or after the politeness spacing)."""
+        """When the next SDK call could start (now, or after the politeness spacing: this
+        process's, and the pace file's last call as it reads now)."""
         now = self._clock()
         last = self._spacing.last
-        return now if last is None else max(now, last + self._min_interval_s)
+        at = now if last is None else max(now, last + self._min_interval_s)
+        if self.pace is not None:
+            at = max(at, now + self.pace.delay_s(self._min_interval_s))
+        return at
 
     def _call(self, method: str, *args: Any, **kwargs: Any) -> Any:
         client = self._get_client()
@@ -445,10 +610,14 @@ class VastFleet:
                 wait = last + self._min_interval_s - self._clock()
                 if wait > 0:
                     self._sleep(wait)
-            try:
-                return getattr(client, method)(*args, **kwargs)
-            finally:
-                self._spacing.last = self._clock()
+            # and one at a time on this machine, spaced the same (PaceFile)
+            turn = (self.pace.turn(self._min_interval_s) if self.pace is not None
+                    else contextlib.nullcontext())
+            with turn:
+                try:
+                    return getattr(client, method)(*args, **kwargs)
+                finally:
+                    self._spacing.last = self._clock()
 
     # -- search -------------------------------------------------------------------------------
     def search(

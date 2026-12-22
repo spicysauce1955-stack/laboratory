@@ -1570,7 +1570,7 @@ def test_loop_main_wires_a_signal_proof_teardown_sleep(tmp_path: Path,
     monkeypatch.setattr(loop_mod, "run_loop", lambda run_id, **kw: seen.update(kw))
     monkeypatch.setattr(signal, "signal", lambda *a: None)  # leave pytest's handlers alone
     monkeypatch.setattr(loop_mod, "_loop_r2_store",
-                        lambda: R2Store("https://r2.fake.test", "bkt", client=FakeS3()))
+                        lambda *_: R2Store("https://r2.fake.test", "bkt", client=FakeS3()))
     monkeypatch.setattr(loop_mod, "_loop_vast_client", lambda: FakeVast())
     monkeypatch.setenv(loop_mod.HOME_ENV, str(tmp_path / "runs"))
     monkeypatch.chdir(tmp_path)
@@ -1960,7 +1960,7 @@ def test_loop_main_logs_a_crash_redacted(
     monkeypatch.setattr(loop_mod, "run_loop", crash)
     monkeypatch.setattr(signal, "signal", lambda *a: None)
     monkeypatch.setattr(loop_mod, "_loop_r2_store",
-                        lambda: R2Store("https://r2.fake.test", "bkt", client=FakeS3()))
+                        lambda *_: R2Store("https://r2.fake.test", "bkt", client=FakeS3()))
     monkeypatch.setattr(loop_mod, "_loop_vast_client", lambda: FakeVast())
     monkeypatch.setenv(loop_mod.HOME_ENV, str(tmp_path / "runs"))
     monkeypatch.chdir(tmp_path)
@@ -2894,8 +2894,8 @@ def test_main_gives_the_poll_its_own_r2_client(tmp_path: Path,
     poll_r2 = R2Store("https://r2.fake.test", "bkt", client=FakeS3())
     monkeypatch.setattr(loop_mod, "run_loop", lambda run_id, **kw: seen.update(kw))
     monkeypatch.setattr(signal, "signal", lambda *a: None)  # leave pytest's handlers alone
-    monkeypatch.setattr(loop_mod, "_loop_r2_store", lambda: main_r2)
-    monkeypatch.setattr(loop_mod, "_poll_r2_store", lambda: poll_r2)
+    monkeypatch.setattr(loop_mod, "_loop_r2_store", lambda *_: main_r2)
+    monkeypatch.setattr(loop_mod, "_poll_r2_store", lambda *_: poll_r2)
     monkeypatch.setattr(loop_mod, "_loop_vast_client", lambda: FakeVast())
     monkeypatch.setenv(loop_mod.HOME_ENV, str(tmp_path / "runs"))
     monkeypatch.chdir(tmp_path)
@@ -2904,6 +2904,93 @@ def test_main_gives_the_poll_its_own_r2_client(tmp_path: Path,
     # the live loop makes a tick's R2 calls several at once (Task 9: one after another they
     # took ~21 s of a 30 s tick at 8 machines)
     assert seen["io_workers"] == loop_mod.R2_IO_WORKERS > 1
+
+
+def test_io_workers_env_parsed_and_bounded(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                           capsys: pytest.CaptureFixture[str]) -> None:
+    """``LAB_FLEET_IO_WORKERS`` (1-64, default :data:`R2_IO_WORKERS`) is how many R2 calls a
+    live loop makes at once: it reaches ``run_loop`` (the tick's calls and the live pass pool)
+    and every R2 client's connection pool. A bad value is a startup error naming the variable:
+    the run ends never started, nothing rented. At 160+ machines the scheduled tick's rewrite
+    of every assignment, 8 PUTs at a time at ~1.5 s each, fills the 30 s tick (D=64 spec §7.4)."""
+    import signal
+
+    from lab import storage
+
+    seen: dict[str, Any] = {}
+    pools: list[int] = []
+    fakes: list[FakeVast] = []
+
+    def store(io_workers: int = loop_mod.R2_IO_WORKERS) -> R2Store:
+        pools.append(io_workers)
+        return R2Store("https://r2.fake.test", "bkt", client=FakeS3())
+
+    def vast_client() -> FakeVast:
+        fakes.append(FakeVast())
+        return fakes[-1]
+
+    monkeypatch.setattr(loop_mod, "run_loop", lambda run_id, **kw: seen.update(kw))
+    monkeypatch.setattr(signal, "signal", lambda *a: None)  # leave pytest's handlers alone
+    monkeypatch.setattr(loop_mod, "_loop_r2_store", store)
+    monkeypatch.setattr(loop_mod, "_poll_r2_store", store)
+    monkeypatch.setattr(loop_mod, "_loop_vast_client", vast_client)
+    monkeypatch.chdir(tmp_path)
+    env = loop_mod.IO_WORKERS_ENV
+    assert env == "LAB_FLEET_IO_WORKERS"
+
+    def run(raw: str | None, home: Path) -> int:
+        seen.clear()
+        pools.clear()
+        if raw is None:
+            monkeypatch.delenv(env, raising=False)
+        else:
+            monkeypatch.setenv(env, raw)
+        monkeypatch.setenv(loop_mod.HOME_ENV, str(home))
+        return loop_mod.main([RUN])
+
+    # unset, or blank (unset, as everywhere in the lab): the measured default
+    for raw in (None, "", "  "):
+        assert run(raw, tmp_path / "runs") == 0
+        assert seen["io_workers"] == loop_mod.R2_IO_WORKERS == 8
+        assert pools == [8, 8, 8]  # the loop's client, the poll's and the live passes'
+    for raw, want in (("1", 1), ("16", 16), (" 32 ", 32), ("64", 64)):
+        assert run(raw, tmp_path / "runs") == 0
+        assert seen["io_workers"] == want and pools == [want] * 3
+    # the clients' connection pools are sized for that many calls plus the result checks
+    configs: list[Any] = []
+    monkeypatch.setattr(storage, "r2_enabled", lambda: True)
+    monkeypatch.setattr(storage.R2Store, "from_env",
+                        classmethod(lambda cls, *, config=None: configs.append(config)))
+    real = loop_mod._bounded_r2_store
+    for want in (1, 32, 64):
+        real(10, 30, 3, want)
+        assert configs[-1].max_pool_connections >= want + loop_mod.MAX_CHECKS
+    real(10, 30, 3)
+    assert configs[-1].max_pool_connections >= loop_mod.R2_IO_WORKERS + loop_mod.MAX_CHECKS
+    # out of range or not a whole number: refused before any client is built or anything
+    # rented, with the variable named in the log and in the run's end reason
+    for i, raw in enumerate(("0", "65", "-3", "eight", "1.5", "8x", "1e1")):
+        home = tmp_path / f"bad{i}" / "runs"
+        js = JobStore(home)
+        js.create(make_manifest(RUN, "python x.py").model_copy(update={
+            "backend": BackendInfo(provisioner="fleet"),
+            "resources": ResourceRequest(accelerators="RTX_4090", cloud="vast"),
+            "fleet": FleetRuntime(tasks_total=1),
+        }))
+        fakes.clear()
+        capsys.readouterr()
+        assert run(raw, home) != 0, raw
+        assert seen == {} and pools == [] and all(not f.calls for f in fakes), raw
+        assert env in capsys.readouterr().err, raw
+        m = js.read_manifest(RUN)
+        assert m.status is JobState.failed, raw
+        assert (m.end_reason or "").startswith(loop_mod.NEVER_STARTED_PREFIX + ": "), raw
+        assert env in (m.end_reason or ""), raw
+        assert m.teardown_status == "succeeded"  # nothing was rented
+    assert loop_mod.io_workers_from_env({}) == loop_mod.R2_IO_WORKERS
+    assert loop_mod.io_workers_from_env({env: "12"}) == 12
+    with pytest.raises(ValueError, match=env):
+        loop_mod.io_workers_from_env({env: "100"})
 
 
 @pytest.mark.parametrize(("what", "lag_s", "lockstep"), [
