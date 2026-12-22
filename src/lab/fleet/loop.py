@@ -523,6 +523,17 @@ def _log(msg: str) -> None:
         pass
 
 
+def _log_reruns(live: LiveRun, before: int) -> None:
+    """Log the messages a delivery took from re-runs of an attempt (a worker restarted before
+    its result was delivered, so its lines reuse seqs an earlier run sent, with other payloads):
+    before the fix of 2026-12-22 they were never given to the referee and counted nowhere."""
+    new = live.rerun_messages - before
+    if new > 0:
+        _log(f"live: {new} message(s) from a re-run of an attempt reused a delivered "
+             f"(task, attempt, seq) with another payload: given to the referee as new "
+             f"({live.rerun_messages} in the run)")
+
+
 def _load_function(repo: Path, ref: str, kind: str) -> Callable[..., Any]:
     """``path/to/file.py:func`` (relative to the repo) → the function, loaded from the file
     (``spec_from_file_location``): it runs in the loop's environment, not the task's. ``kind``
@@ -1880,9 +1891,11 @@ class FleetLoop:
                 if not (a.outcome == "running" and a.ended_at is None):
                     self._live_last_reads[(task.task_id, a.n)] = (task.task_id, a.n,
                                                                   a.machine_key)
+        reruns = (f", {live.rerun_messages} of them from re-runs of an attempt"
+                  if live.rerun_messages else "")
         _log(f"live run: referee {ref}; version {live.version} published "
-             f"({live.runtime().messages} message(s) delivered before); live passes every "
-             f"{self.spec.live_poll_s:g}s on their own thread")
+             f"({live.runtime().messages} message(s) delivered before{reruns}); live passes "
+             f"every {self.spec.live_poll_s:g}s on their own thread")
         if live.done:
             self._live_goal()
 
@@ -2193,7 +2206,7 @@ class FleetLoop:
             live.note_dropped(tid, n, dropped)
             messages.extend(msgs)
         pending = self._live_unpublished
-        version = live.version
+        version, reruns = live.version, live.rerun_messages
         failure: Exception | None = None
         try:
             result = live.deliver(messages, self._r2_now())
@@ -2204,6 +2217,7 @@ class FleetLoop:
         except Exception as e:  # noqa: BLE001 — this side's files: the next pass reads again
             failure, result = e, None
         if result is not None:
+            _log_reruns(live, reruns)
             self._outbox_etags.update(etags)
             with self._live_inbox_lock:
                 del self._live_inbox[:len(inbox)]  # the main thread only appends
@@ -2290,8 +2304,10 @@ class FleetLoop:
             for tid, n, msgs, dropped in inbox:
                 live.note_dropped(tid, n, dropped)
                 messages.extend(msgs)
+            reruns = live.rerun_messages
             try:
                 result = live.deliver(messages, self._r2_now())
+                _log_reruns(live, reruns)
             except RefereeFault as e:
                 fault = f"referee fault: {scrub(redact(str(e)))[:300]}"
                 _log(f"{fault} (on the run's last messages)")
