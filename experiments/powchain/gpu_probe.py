@@ -20,10 +20,16 @@ fast is each part of it":
    hash_only, no_lookup), on scratch chains at the full variant's tuned launch config; then per
    multiplication implementation the full and mul_only rates, each at that impl's own tuned
    launch config (``check2.impls``);
-   ``check2.lookup``: per multiplication implementation, every key-table lookup schedule
-   (gpu_powchain.LOOKUPS: load hints, and the pre-filter test pipelined behind the multiply) at
-   that impl's tuned config, with its no_lookup ceiling and the sampled final states checked;
-   ``check1_lookups`` runs check 1 for each of those schedules;
+   ``check2.lookup``: per multiplication implementation, the planned key-table lookup
+   schedules (gpu_powchain.LOOKUPS: the evict-first load hints cs/csb, the pre-filter test
+   pipelined behind the multiply, and the fence index that narrows the exact search; see
+   lookup_plan) at that impl's tuned config, timed interleaved, with its no_lookup ceiling and
+   the sampled final states checked; ``check1_lookups`` runs check 1 for each of those schedules
+   (pairs check1_impls already ran are skipped), on a table whose fence buckets hold several rows
+   (CHECK1_FENCE_BITS). Since the lookup round, ``check2.impls`` times each impl at its own
+   ``lookup=auto`` schedule (recorded as its ``lookup``), so its ``speedup_vs_baseline`` mixes
+   the lookup gain into the multiply comparison; probe.json files before that round timed every
+   impl at ``plain``;
 3. the pre-filter's measured false-positive rate on that table (host numpy only, no GPU);
 4. device name, clocks (nvidia-smi if present), launch config.
 """
@@ -54,6 +60,10 @@ SMALL_PER_SM = 4  # check 1: few internal chains per SM, so the task takes sever
 
 
 MAX_CHECK1_SMS = 511  # with 1 per SM, 512 SMs cut the task into only 64 steps again
+# Check 1's table (8 groups of 16 keys at D=16) would have one value per fence bucket at the
+# default keytable.FENCE_BITS (16): the fence schedules' in-bucket search would decide nothing.
+# With 4 bits: 16 buckets of ~8 rows (fence_shift 12), so the search decides every hit.
+CHECK1_FENCE_BITS = 4
 
 
 def small_per_sm(sm_count: int) -> int:
@@ -98,6 +108,7 @@ def run_task(backend: str, v1: int, switch_step: int | None, d: Path,
         return (2, v1) if switch_step is not None and calls[0] > switch_step else (1, r.v0)
 
     powchain.read_live, powchain.CPU_CHECK_STEPS = hooked, 1
+    real_fence_bits, keytable.FENCE_BITS = keytable.FENCE_BITS, CHECK1_FENCE_BITS
     try:
         t0 = time.monotonic()
         if backend == "gpu":
@@ -109,6 +120,7 @@ def run_task(backend: str, v1: int, switch_step: int | None, d: Path,
         powchain.write_result(c, r, scan, backend, d, metrics, time.monotonic() - t0)
     finally:
         powchain.read_live, powchain.CPU_CHECK_STEPS = real_read, real_every
+        keytable.FENCE_BITS = real_fence_bits
     res = json.loads((d / "result.json").read_text())
     lines = [json.loads(x) for x in out.read_text().splitlines()] if out.exists() else []
     res["_live_out_lines"] = len(lines)
@@ -253,6 +265,14 @@ LOOKUP_IMPLS = ("shoup", "eo")  # the density section's impls
 DENSITY_SHIFTS = (3, 7)  # F = 26 (8 MB bitmap) and F = 30 (128 MB) at the D=52 table
 
 
+def check1_lookup_pairs(cc: str | int, check1_impls: dict[str, Any]) -> list[tuple[str, str]]:
+    """The (impl, lookup) pairs of lookup_plan(cc) that check1_lookups runs: all but those
+    check1_impls already ran (each impl at its auto schedule; an errored entry names none)."""
+    done = {(impl, r.get("lookup")) for impl, r in check1_impls.items() if isinstance(r, dict)}
+    return [(impl, lk) for impl, lookups in lookup_plan(cc) for lk in lookups
+            if (impl, lk) not in done]
+
+
 def lookup_plan(cc: str | int) -> list[tuple[str, tuple[str, ...]]]:
     """(impl, lookup schedules) the probe measures on a card of compute capability ``cc``: for
     shoup the plain schedule and the measured candidates of this L2 class with and without the
@@ -327,7 +347,8 @@ def lookup_density(lookup: dict[str, Any], run: derive.Run, cp: Any) -> dict[str
     for shift in DENSITY_SHIFTS:
         kt = keytable.build(run, shift)
         tab = gpu_powchain.DeviceTable(cp, kt)
-        row: dict[str, Any] = {"f_bits": kt.f_bits, "bitmap_mb": round(len(kt.bitmap) * 4 / 2**20, 1)}
+        row: dict[str, Any] = {"f_bits": kt.f_bits,
+                               "bitmap_mb": round(len(kt.bitmap) * 4 / 2**20, 1)}
         for impl in LOOKUP_IMPLS:
             res = lookup.get(impl)
             if not isinstance(res, dict) or "best" not in res:
@@ -395,7 +416,8 @@ def impl_rates(impl: str, run: derive.Run, tab: gpu_powchain.DeviceTable,
 def device_info() -> dict[str, Any]:
     k = gpu_powchain.kernels("full")
     info: dict[str, Any] = {"device": k.device_name, "cc": k.cc, "arch": k.arch,
-                            "sm_count": k.sm_count, "clock_khz": k.clock_khz,
+                            "sm_count": k.sm_count, "l2_cache_bytes": k.l2_cache_bytes,
+                            "clock_khz": k.clock_khz,
                             "mem_clock_khz": k.mem_clock_khz, "compiler": k.compiler,
                             "driver": k.driver, "cupy": k.cupy_version,
                             "compile_s": round(k.compile_s, 3), "kernels": k.kernel_info}
@@ -446,14 +468,10 @@ def main() -> int:
                     lambda i=impl: check1(Path(tmp) / i, i))
             save()
         result["check1_lookups"] = {}
-        cc = gpu_powchain.kernels("full", headline).cc
-        for impl, lookups in lookup_plan(cc):
-            for lookup in lookups:
-                key = f"{impl}/{lookup}"
-                if impl == headline and lookup == result.get("headline_lookup"):
-                    continue  # that is check1 itself
-                attempt(result["check1_lookups"], key,
-                        lambda i=impl, lk=lookup: check1(Path(tmp) / i / lk, i, lk))
+        cc = guard(result["check1_lookups"], gpu_powchain.device_cc)  # no compile here
+        for impl, lookup in check1_lookup_pairs(cc, result["check1_impls"]) if cc else []:
+            attempt(result["check1_lookups"], f"{impl}/{lookup}",
+                    lambda i=impl, lk=lookup: check1(Path(tmp) / i / lk, i, lk))
             save()
         result["check1_all_ok"] = all(
             isinstance(r, dict) and r.get("ok")

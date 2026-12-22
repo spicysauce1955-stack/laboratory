@@ -74,6 +74,9 @@ DEFAULT_IMPL = "shoup"  # measured faster than eo and mont32 on sm_86 / sm_89 / 
 # (pipe_csb_fence) it wins (0.585, its no_lookup ceiling).
 AMPERE_IMPL = "eo"
 SHOUP_FROM_CC = 86
+# ... except on sm_86 with the lookup pinned to one of these: shoup's full step then lost to eo
+# (RTX 3090, round 4: plain 0.334 / fence 0.340 vs eo 0.395 / 0.396 G/s), so auto keeps eo
+EO_ON_SM86_LOOKUPS = ("plain", "fence")
 AUTO_IMPL = "auto"  # the task's default ``mul_impl``: resolve_impl picks per architecture
 # Key-table lookup schedules (task parameter ``lookup``; powchain.cu, "the key-table lookup"):
 # ``plain`` is the original. The load hint (cs = evict-first loads of the pre-filter word and the
@@ -117,22 +120,30 @@ def gpu_available() -> bool:
         return False
 
 
-def resolve_impl(impl: str, cc: str | int) -> str:
-    """``auto`` -> DEFAULT_IMPL from compute capability SHOUP_FROM_CC (86) up, AMPERE_IMPL below;
-    any other name is returned unchanged. Measured: sm_86 (RTX 3090, with its auto lookup
-    schedule, resolve_lookup), sm_89 (RTX 4080, 4090), sm_120 (RTX 5080, 5090). Every other
+def resolve_impl(impl: str, cc: str | int, lookup: str = AUTO_LOOKUP) -> str:
+    """``auto`` -> DEFAULT_IMPL from compute capability SHOUP_FROM_CC (86) up, AMPERE_IMPL below,
+    and AMPERE_IMPL on sm_86-88 when the task pins ``lookup`` (the requested one, before
+    resolve_lookup) to one of EO_ON_SM86_LOOKUPS; any other name is returned unchanged.
+    Measured: sm_86 (RTX 3090), sm_89 (RTX 4080, 4090), sm_120 (RTX 5080, 5090). Every other
     architecture (sm_70/75 Turing, sm_80 A100, sm_90 H100, ...) is an extrapolation: run
     gpu_probe.py there before relying on it."""
     if impl != AUTO_IMPL:
         return impl
-    return AMPERE_IMPL if int(cc) < SHOUP_FROM_CC else DEFAULT_IMPL
+    if int(cc) < SHOUP_FROM_CC or (int(cc) < 89 and lookup in EO_ON_SM86_LOOKUPS):
+        return AMPERE_IMPL
+    return DEFAULT_IMPL
 
 
-def auto_impl() -> str:
-    """What ``mul_impl=auto`` picks on the current device."""
+def device_cc() -> str:
+    """The current device's compute capability (e.g. "86"), without compiling anything."""
     import cupy
 
-    return resolve_impl(AUTO_IMPL, cupy.cuda.Device().compute_capability)
+    return str(cupy.cuda.Device().compute_capability)
+
+
+def auto_impl(lookup: str = AUTO_LOOKUP) -> str:
+    """What ``mul_impl=auto`` picks on the current device (for a task asking for ``lookup``)."""
+    return resolve_impl(AUTO_IMPL, device_cc(), lookup)
 
 
 def resolve_lookup(lookup: str, cc: str | int, impl: str) -> str:
@@ -158,9 +169,7 @@ def resolve_lookup(lookup: str, cc: str | int, impl: str) -> str:
 
 def auto_lookup(impl: str) -> str:
     """What ``lookup=auto`` picks on the current device for ``impl``."""
-    import cupy
-
-    return resolve_lookup(AUTO_LOOKUP, cupy.cuda.Device().compute_capability, impl)
+    return resolve_lookup(AUTO_LOOKUP, device_cc(), impl)
 
 
 def lookup_defines(lookup: str) -> list[str]:
@@ -294,6 +303,9 @@ class Kernels:
         self.device_name = name.decode() if isinstance(name, bytes) else str(name)
         self.cc = str(dev.compute_capability)  # e.g. "89"
         self.sm_count = int(props["multiProcessorCount"])
+        # recorded only (gpu.json, probe.json): the L2 size is what splits the lookup schedules
+        # (resolve_lookup's classes are keyed on the architecture, measured on three models)
+        self.l2_cache_bytes = int(props.get("l2CacheSize", 0))
         self.clock_khz = int(props.get("clockRate", 0))
         self.mem_clock_khz = int(props.get("memoryClockRate", 0))
         src = build_source(variant, impl, lookup)
@@ -327,8 +339,9 @@ class Kernels:
                   "(NVRTC older than the card?)", file=sys.stderr)
         for n, info in self.kernel_info.items():
             if info["local_bytes"]:
-                print(f"[powchain] note: {n} ({variant}/{impl}/{lookup}) uses {info['local_bytes']} bytes "
-                      "of local memory (register spill)", file=sys.stderr)
+                print(f"[powchain] note: {n} ({variant}/{impl}/{lookup}) uses "
+                      f"{info['local_bytes']} bytes of local memory (register spill)",
+                      file=sys.stderr)
         self.nvrtc = ".".join(str(v) for v in cp.cuda.nvrtc.getVersion())
         self.compiler = f"nvrtc {self.nvrtc}"
         self.driver = cp.cuda.runtime.driverGetVersion()
@@ -691,13 +704,13 @@ def scan_gpu(
     base = 1 + seed * work
     import cupy
 
-    impl = resolve_impl(impl or c.get("mul_impl", AUTO_IMPL),
-                        cupy.cuda.Device().compute_capability)
-    if impl in ("shoupf", "shoupl") and int(cupy.cuda.Device().compute_capability) >= 120:
+    cc = cupy.cuda.Device().compute_capability
+    asked = lookup or c.get("lookup", AUTO_LOOKUP)  # the impl choice may depend on it (sm_86)
+    impl = resolve_impl(impl or c.get("mul_impl", AUTO_IMPL), cc, asked)
+    if impl in ("shoupf", "shoupl") and int(cc) >= 120:
         print(f"[powchain] warning: mul_impl={impl} spills heavily on sm_120 (0.04-0.6 G/s "
               "measured on an RTX 5080); use shoup or auto", file=sys.stderr)
-    lookup = resolve_lookup(lookup or c.get("lookup", AUTO_LOOKUP),
-                            cupy.cuda.Device().compute_capability, impl)
+    lookup = resolve_lookup(asked, cc, impl)
     k = kernels(variant, impl, lookup)
     cp = k.cp
     kt = keytable.build(r, density_shift)
@@ -758,6 +771,7 @@ def scan_gpu(
 
     details = {
         "device": k.device_name, "cc": k.cc, "arch": k.arch, "sm_count": k.sm_count,
+        "l2_cache_bytes": k.l2_cache_bytes,
         "clock_khz": k.clock_khz, "mem_clock_khz": k.mem_clock_khz, "compiler": k.compiler,
         "driver": k.driver, "cupy": k.cupy_version, "source_hash": k.source_hash,
         "compile_s": round(k.compile_s, 3), "kernels": k.kernel_info, "variant": variant,

@@ -2,6 +2,7 @@
 parameter, the per-architecture choice, and the kernel's chain launch compiled as host C++ under
 every schedule, against Python. The pipelined schedules test step k's pre-filter word after
 step k's multiplication, so the step index recorded with a hit is the thing to pin."""
+import functools
 import random
 import shutil
 import subprocess
@@ -30,7 +31,8 @@ def test_lookups_and_their_defines():
         assert ("#define PC_LOOKUP_FENCE" in lines) == fence, lookup
         assert f'#define POWCHAIN_LOOKUP "{lookup}"' in lines
     assert g.build_source("full", "shoup") == g.build_source("full", "shoup", "plain")
-    for gone in ("fast", "cg", "ef", "pipe_cg", "fence_pipe", "cs_csb", "pipe_pipe"):  # cg = a strong load (20x slower on sm_120)
+    # cg = a strong load (20x slower on sm_120); the rest are not schedules
+    for gone in ("fast", "cg", "ef", "pipe_cg", "fence_pipe", "cs_csb", "pipe_pipe"):
         with pytest.raises(ValueError, match="lookup"):
             g.build_source("full", "shoup", gone)
 
@@ -99,11 +101,22 @@ def test_source_pipelined_test_follows_the_multiply():
 
 # ---- the chain launch on the host under every schedule --------------------------------------
 
-HOST_IMPLS = ("mont32", "eo", "shoup")
+HOST_IMPLS = ("mont32", "eo", "shoup")  # every schedule
+# shoupf / shoupl at what ``auto`` gives them on the measured architectures (their plain schedule
+# is test_gpu_host's chain test)
+HOST_AUTO_IMPLS = ("shoupf", "shoupl")
+HOST_PARAMS = [(i, lk) for i in HOST_IMPLS for lk in g.LOOKUPS] + [
+    (i, lk) for i in HOST_AUTO_IMPLS
+    for lk in sorted({g.resolve_lookup("auto", cc, i) for cc in ("86", "89", "120")})]
 
 
-@pytest.fixture(scope="module", params=[(i, lk) for i in HOST_IMPLS for lk in g.LOOKUPS],
-                ids=lambda v: f"{v[0]}-{v[1]}")
+def test_host_params_cover_the_auto_schedules():
+    for impl in g.SHOUP_IMPLS:
+        for cc in ("86", "89", "120"):
+            assert (impl, g.resolve_lookup("auto", cc, impl)) in HOST_PARAMS
+
+
+@pytest.fixture(scope="module", params=HOST_PARAMS, ids=lambda v: f"{v[0]}-{v[1]}")
 def lookup_harness(request, tmp_path_factory):
     if shutil.which("g++") is None:
         pytest.skip("needs a host C++ compiler")
@@ -117,24 +130,52 @@ def lookup_harness(request, tmp_path_factory):
     return impl, exe
 
 
-D = 20  # hits only where the table is built to have them
+D = 24  # hits only where the table is built to have them; fence shift D - 16 = 8: 256 values/bucket
+MATES = 6  # bucket-mates placed below and above each designed key (where its bucket has room)
 
 
-def chain_values(p, v, split, steps, n_chains):
+def chain_values(p, v, split, steps, n_chains, last_start):
+    """Chain c starts at v^(1 + 1000 c) (no two chains share a value; chain 1 at p - 1), the last
+    chain at ``last_start``; returns w = v^split and every chain's values for steps 0..steps."""
     w = pow(v, split, p)
-    ys = [pow(v, 1 + 1000 * n, p) for n in range(n_chains)]  # no two chains share a value
+    ys = [pow(v, 1 + 1000 * n, p) for n in range(n_chains - 1)] + [last_start]
     ys[1] = p - 1
     return w, [[y * pow(w, k, p) % p for k in range(steps + 1)] for y in ys]
 
 
-def designed_table(seq, steps):
+@functools.cache
+def top_bucket_start(p):
+    """A value x < p whose digest's low D bits lie in the LAST fence bucket (top 16 bits all
+    ones) and not at that bucket's first value, so the key has bucket-mates on both sides."""
+    for j in range(1 << 20):
+        x = 12345 + 7919 * j
+        low = derive.low(derive.digest(x), D)
+        if low >> (D - 16) == 0xFFFF and 0 < (low & 0xFF) < 0xFF:
+            return x
+    raise AssertionError("no start value found")
+
+
+def designed_table(seq, steps, rnd):
     """Keys at the low D bits of chosen digests: chain 0 at its FIRST step, chain 1 at its LAST,
-    chain 2 at both, chain 3 in the middle; plus decoys sharing a digest's low F bits but not its
-    low D bits (pre-filter pass, exact miss) for chain 4 at every step."""
-    picks = {(0, 0), (1, steps - 1), (2, 0), (2, steps - 1), (3, steps // 2)}
+    chain 2 at both, chain 3 in the middle, chain 5 at a low owned by two keys (i, 1) and (i, 2),
+    the last chain's first step in the last fence bucket (0xFFFF). Every designed key gets up to
+    MATES bucket-mates below and above it (same top 16 bits, other low bits), so the fence's
+    in-bucket binary search decides every hit: a key is never its bucket's first row. Decoys
+    share a digest's low F bits but not its low D bits (pre-filter pass, exact miss) for chain 4
+    at every step."""
+    last = len(seq) - 1
+    picks = {(0, 0), (1, steps - 1), (2, 0), (2, steps - 1), (3, steps // 2), (5, 2), (last, 0)}
     index = {}
     for i, (c, k) in enumerate(sorted(picks), start=1):
-        index.setdefault(derive.low(derive.digest(seq[c][k]), D), []).append((i, 1))
+        low = derive.low(derive.digest(seq[c][k]), D)
+        owners = [(i, 1), (i, 2)] if c == 5 else [(i, 1)]  # a duplicate low: two rows
+        index.setdefault(low, []).extend(owners)
+        base = low & ~0xFF
+        below = [x for x in range(base, low) if x not in index]
+        above = [x for x in range(low + 1, base + 0x100) if x not in index]
+        for n, mate in enumerate(rnd.sample(below, min(MATES, len(below)))
+                                 + rnd.sample(above, min(MATES, len(above)))):
+            index.setdefault(mate, []).append((200 + 20 * i + n, 1))
     for k in range(steps):
         lo = derive.low(derive.digest(seq[4][k]), D)
         decoy = lo ^ (1 << (D - 1))  # same low F (< D - 1) bits, another low D value
@@ -142,6 +183,14 @@ def designed_table(seq, steps):
             index.setdefault(decoy, []).append((100 + k, 1))
     t = keytable.build(SimpleNamespace(difficulty=D, index=index))
     assert t.f_bits < D - 1  # the decoys really pass the pre-filter
+    assert t.fence_shift == 8 and len(t.fence) == (1 << 16) + 1
+    rows = t.lows.tolist()
+    for c, k in picks:
+        low = derive.low(derive.digest(seq[c][k]), D)
+        h = low >> t.fence_shift
+        lo, hi = int(t.fence[h]), int(t.fence[h + 1])
+        assert rows[lo] < low and low < rows[hi - 1], (c, k)  # mates on both sides in the bucket
+    assert derive.low(derive.digest(seq[last][0]), D) >> 8 == 0xFFFF
     return picks, index, t
 
 
@@ -150,9 +199,9 @@ def test_chain_hits_at_the_digests_step_under_every_schedule(lookup_harness):
     p = derive.derive_prime(0)
     rnd = random.Random(17)
     v = rnd.randrange(2, p - 1)
-    split, steps, n_chains, t0 = 3, 9, 6, 7
-    w, seq = chain_values(p, v, split, steps, n_chains)
-    picks, index, t = designed_table(seq, steps)
+    split, steps, n_chains, t0 = 3, 9, 7, 7
+    w, seq = chain_values(p, v, split, steps, n_chains, top_bucket_start(p))
+    picks, index, t = designed_table(seq, steps, random.Random(29))
     text = th.setup_line(p, g.mont_hat(v, p, impl), g.mont_hat(w, p, impl), impl)
     bm = " ".join(f"{int(x):x}" for x in t.bitmap)
     lows = " ".join(f"{int(x):x}" for x in t.lows)
@@ -250,3 +299,80 @@ def test_probe_lookup_rates_with_fakes(monkeypatch):
     res2 = gpu_probe.lookup_rates("shoup", run, None, ("plain", "pipe"))
     assert not res2["state_ok"] and not res2["rates"]["pipe"]["state_ok"]
     assert res2["rates"]["plain"]["state_ok"]
+
+
+def test_auto_impl_keeps_eo_on_sm86_when_the_lookup_is_pinned_slow():
+    """shoup beats eo on sm_86 only with a csb or pipe schedule: pinned to plain or fence it ran
+    0.334 / 0.340 G/s against eo's 0.395 / 0.396 (RTX 3090, round 4), so mul_impl=auto then
+    stays eo there; every other schedule (and auto) takes shoup, and from sm_89 shoup always."""
+    for lookup in ("plain", "fence"):
+        assert g.resolve_impl("auto", "86", lookup) == "eo"
+        assert g.resolve_impl("auto", "89", lookup) == "shoup"
+        assert g.resolve_impl("shoup", "86", lookup) == "shoup"  # an explicit impl is kept
+    for lookup in ("auto", "cs", "csb", "pipe", "pipe_cs", "pipe_csb", "csb_fence",
+                   "pipe_fence", "pipe_csb_fence"):
+        assert g.resolve_impl("auto", "86", lookup) == "shoup"
+    assert g.resolve_impl("auto", "86") == "shoup" and g.resolve_impl("auto", "80", "csb") == "eo"
+
+
+def test_probe_check1_lookup_plan_skips_pairs_already_checked():
+    """check1_lookups runs the plan minus the (impl, lookup) pairs check1_impls already ran at
+    each impl's auto schedule; an errored check1_impls entry (no lookup) is not skipped."""
+    import gpu_probe
+
+    done = {"shoup": {"lookup": "pipe_csb_fence", "ok": True}, "eo": {"lookup": "plain"},
+            "shoupf": {"error": "boom"}}
+    pairs = gpu_probe.check1_lookup_pairs("86", done)
+    assert ("shoup", "pipe_csb_fence") not in pairs and ("eo", "plain") not in pairs
+    assert ("shoup", "plain") in pairs and ("eo", "fence") in pairs
+    assert ("shoupf", "csb_fence") in pairs  # its check1_impls entry errored
+    plan = [(i, lk) for i, lks in gpu_probe.lookup_plan("86") for lk in lks]
+    assert set(pairs) == set(plan) - {("shoup", "pipe_csb_fence"), ("eo", "plain")}
+
+
+def test_probe_main_reads_cc_without_a_compile():
+    import inspect
+
+    import gpu_probe
+
+    src = inspect.getsource(gpu_probe.main)
+    assert ".cc\n" not in src and "kernels(\"full\", headline).cc" not in src
+    assert "gpu_powchain.device_cc" in src
+
+
+def test_probe_check1_runs_with_multirow_fence_buckets(monkeypatch, tmp_path):
+    """check 1's table (128 keys at D=16) would have one value per fence bucket at the default
+    16 fence bits, so the fence's in-bucket search would decide nothing on the card: run_task
+    lowers keytable.FENCE_BITS for the task and restores it."""
+    import gpu_probe
+    import powchain
+
+    seen = {}
+
+    def fake_scan(c, r, live_in, live_out, metrics, d, config=None, **kw):
+        kt = keytable.build(r)
+        sizes = [int(b - a) for a, b in zip(kt.fence[:-1], kt.fence[1:], strict=True)]
+        seen.update(bits=keytable.FENCE_BITS, shift=kt.fence_shift, max=max(sizes),
+                    lookup=c.get("lookup"))
+        return {"digest_xor": "0" * 40, "matches": [], "switches": [], "started_live": False}
+
+    monkeypatch.setattr(g, "scan_gpu", fake_scan)
+    monkeypatch.setattr(g, "kernels", lambda *a, **k: SimpleNamespace(sm_count=10))
+    monkeypatch.setattr(powchain, "write_result", lambda c, r, scan, b, d, m, t: (
+        d / "result.json").write_text('{"matches": [], "switches": []}'))
+    gpu_probe.run_task("gpu", 5, None, tmp_path, "shoup", "pipe_csb_fence")
+    assert seen["bits"] == gpu_probe.CHECK1_FENCE_BITS < 16 and seen["lookup"] == "pipe_csb_fence"
+    assert seen["shift"] == 16 - gpu_probe.CHECK1_FENCE_BITS and seen["max"] >= 4
+    assert keytable.FENCE_BITS == 16  # restored
+
+
+def test_l2_size_is_recorded():
+    """The L2 size (the mechanism behind the per-architecture auto) goes into gpu.json and the
+    probe's device info; it does not choose anything."""
+    import inspect
+
+    import gpu_probe
+
+    assert '"l2CacheSize"' in inspect.getsource(g.Kernels.__init__)
+    assert '"l2_cache_bytes": k.l2_cache_bytes' in inspect.getsource(g.scan_gpu)
+    assert '"l2_cache_bytes": k.l2_cache_bytes' in inspect.getsource(gpu_probe.device_info)
