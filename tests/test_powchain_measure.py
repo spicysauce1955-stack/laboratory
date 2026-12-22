@@ -6,6 +6,7 @@ fleet_decisions and fleet_spec are written by hand in the shapes the lab writes 
 from __future__ import annotations
 
 import csv
+import hashlib
 import importlib.util
 import json
 import math
@@ -525,7 +526,8 @@ def test_figures(tmp_path: Path) -> None:
     out = run_tool(tmp_path, make_measure_run(tmp_path), single, fleet)
     summary = json.loads((out / "summary.json").read_text())
     names = set(summary["figures"])
-    assert names == {"matches_t", "tries_per_s", "matches_per_usd_vs_k", "scaling_efficiency"}
+    assert names == {"matches_t", "tries_per_s", "matches_per_usd_vs_k", "scaling_efficiency",
+                     "solved_groups_t"}
     for fig in summary["figures"].values():
         png = out / fig["file"]
         assert png.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
@@ -748,3 +750,193 @@ def test_rate_chain_survives_a_line_without_t() -> None:
     pm._rates(lines, 30.0, 2.0)
     assert lines[1]["rate"] is None
     assert lines[2]["rate"] == pytest.approx(1000 / 30.0)
+
+
+# ---- analysis fix: pooled rows, checks, dispersion, solved groups -----------------------------
+
+
+def one_machine(key: str = "m01") -> list[dict[str, Any]]:
+    return [machine(key, "RTX 5080", "salad", billed=0.15, offer=0.15, rented=0, ready=50,
+                    ended=1200, end_reason="run stopped (goal reached)")]
+
+
+def set_hits(msgs: list[Message], hits: list[list[list[int]]],
+             matches_n: list[int] | None = None) -> list[Message]:
+    """Replace line k's listed records (and, when given, its matches_n)."""
+    for k, m in enumerate(msgs):
+        m.payload["matches"] = hits[k]
+        m.payload["matches_n"] = m.payload["owners"] = (
+            len(hits[k]) if matches_n is None else matches_n[k])
+        m.payload["rows"] = m.payload["owners"]
+    return msgs
+
+
+def write_result(run: Path, task: str, n_hits: int) -> None:
+    d = run / "tasks" / task
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "result.json").write_text(json.dumps({"matches": [{"b": i} for i in range(n_hits)]}))
+
+
+def check_by(rows: list[dict[str, str]], check: str) -> list[dict[str, str]]:
+    return [r for r in rows if r["check"] == check]
+
+
+def test_all_row_only_when_it_pools_more_than_one_setup(tmp_path: Path) -> None:
+    # one card, one vendor: the pooled row would repeat that row verbatim, so it is not written
+    msgs = stat_lines("m01", "t-s0", 60, WARM, [1] * 10)
+    run = build_run(tmp_path, "20261222-140000-aaa111", one_machine(), msgs)
+    rows = read_csv(run_tool(tmp_path, run) / "setups.csv")
+    assert {r["card"] for r in rows if not r["quantity"].startswith("solved")} == {"RTX 5080"}
+    # two setups: the pooled row sums, it does not copy either (make_measure_run's 10 + 2)
+    rows = read_csv(run_tool(tmp_path / "x", make_measure_run(tmp_path)) / "setups.csv")
+    pooled = setup(rows, "all", "all")
+    assert pooled["matches_observed"]["value"] == "12"
+    assert pooled["matches_observed"]["value"] != setup(rows, "RTX 5080", "salad")[
+        "matches_observed"]["value"]
+
+
+def test_matches_sum_against_result_and_restarted_pass(tmp_path: Path) -> None:
+    ok = stat_lines("m01", "t-s0", 60, WARM, [1] * 10)
+    # t-s1: a pass of 3 lines, then the same attempt restarts from seq 1 and runs the full 10
+    first = stat_lines("m01", "t-s1", 60, WARM[:3], [2, 2, 2])
+    again = stat_lines("m01", "t-s1", 60 + 3 * 30, WARM, [1] * 10)
+    short = stat_lines("m01", "t-s2", 60, WARM, [1] * 10)
+    run = build_run(tmp_path, "20261222-140100-bbb222", one_machine(), ok + first + again + short)
+    write_result(run, "t-s0", 10)
+    write_result(run, "t-s1", 10)
+    write_result(run, "t-s2", 9)  # one hit fewer than its lines sum to
+    out = run_tool(tmp_path, run)
+    rows = check_by(read_csv(out / "checks.csv"), "matches_sum")
+    by = {r["task"]: r for r in rows}
+    assert by["t-s0"]["status"] == "ok" and by["t-s0"]["observed"] == "10"
+    assert by["t-s1"]["status"] == "mismatch" and by["t-s1"]["observed"] == "16"
+    assert "last one equals the result" in by["t-s1"]["detail"]
+    assert by["t-s2"]["status"] == "mismatch" and by["t-s2"]["expected"] == "9"
+    c = json.loads((out / "summary.json").read_text())["runs"][0]["checks"]
+    assert (c["tasks_with_result"]["value"], c["tasks_mismatch"]["value"],
+            c["tasks_mismatch_last_pass_matches"]["value"]) == (3, 2, 1)
+    problems = json.loads((out / "summary.json").read_text())["problems"]
+    assert any("2 of 3 task(s)" in p for p in problems)
+
+
+def test_task_without_result_file_is_not_checked(tmp_path: Path) -> None:
+    run = build_run(tmp_path, "20261222-140200-ccc333", one_machine(),
+                    stat_lines("m01", "t-s0", 60, WARM, [1] * 10))
+    out = run_tool(tmp_path, run)
+    assert check_by(read_csv(out / "checks.csv"), "matches_sum") == []
+
+
+def test_duplicate_hit_records_across_lines_and_machines(tmp_path: Path) -> None:
+    a = set_hits(stat_lines("m01", "t-s0", 60, WARM[:3], [1, 1, 1]),
+                 [[[10, 1, 1]], [[11, 2, 1]], [[12, 3, 1]]])
+    # the same (epoch, b, i, j) on another machine: the epoch is the line's, so make it match
+    b = set_hits(stat_lines("m02", "t-s1", 60, WARM[:3], [1, 1, 1]),
+                 [[[10, 1, 1]], [[11, 2, 2]], [[12, 3, 1]]])
+    ms = one_machine("m01") + one_machine("m02")
+    run = build_run(tmp_path, "20261222-140300-ddd444", ms, a + b)
+    out = run_tool(tmp_path, run)
+    dups = check_by(read_csv(out / "checks.csv"), "duplicate_hit")
+    assert len(dups) == 2  # lines 1 and 3 repeat on the other machine; line 2 differs in j
+    assert all(d["status"] == "flag" and d["observed"] == "2" for d in dups)
+    c = json.loads((out / "summary.json").read_text())["runs"][0]["checks"]
+    assert (c["duplicate_keys"]["value"], c["duplicate_extra_records"]["value"],
+            c["hits_listed"]["value"]) == (2, 2, 6)
+    # records with a different epoch are different records
+    b2 = set_hits(stat_lines("m02", "t-s1", 90, WARM[:3], [1, 1, 1]),
+                  [[[10, 1, 1]], [[11, 2, 1]], [[12, 3, 1]]])
+    run2 = build_run(tmp_path, "20261222-140301-ddd445", ms, a + b2)
+    out2 = run_tool(tmp_path / "y", run2)
+    assert check_by(read_csv(out2 / "checks.csv"), "duplicate_hit") == []
+
+
+def test_dispersion_flags_overdispersed_lines_and_never_filters(tmp_path: Path) -> None:
+    lam = 30 * R * K / 2**D  # 0.9375 per full line
+    n = 40
+    poisson_like = [0, 1, 1, 2, 0, 1, 1, 0, 2, 1] * 4  # mean 0.9, variance ~ 0.5
+    msgs = stat_lines("m01", "t-s0", 60, [30 * R] * n, poisson_like)
+    clean = run_tool(tmp_path / "a", build_run(tmp_path, "20261222-140400-eee555",
+                                               one_machine(), msgs))
+    d = check_by(read_csv(clean / "checks.csv"), "dispersion")[0]
+    assert d["status"] == "ok" and float(d["observed"]) < 1.0
+    # the same run with every line's count inflated: dispersion and the extreme line flag
+    wild = [0, 0, 0, 0, 9, 0, 0, 0, 0, 0] * 4
+    msgs2 = stat_lines("m01", "t-s0", 60, [30 * R] * n, wild)
+    out = run_tool(tmp_path / "b", build_run(tmp_path, "20261222-140401-eee556",
+                                             one_machine(), msgs2))
+    rows = read_csv(out / "checks.csv")
+    d = check_by(rows, "dispersion")[0]
+    assert d["status"] == "flag"
+    chi = sum((x - lam) ** 2 / lam for x in wild)
+    assert float(d["observed"]) == pytest.approx(chi / n)
+    assert float(d["p_value"]) < 1e-6
+    lines_flagged = check_by(rows, "dispersion_line")
+    assert len(lines_flagged) == 4 and all(r["observed"] == "9" for r in lines_flagged)
+    p_tail = 1 - sum(math.exp(-lam) * lam**k / math.factorial(k) for k in range(9))
+    assert float(lines_flagged[0]["p_value"]) == pytest.approx(1 - (1 - p_tail) ** n, rel=1e-6)
+    # flag only: every line is still in the totals
+    s = setup(read_csv(out / "setups.csv"), "RTX 5080", "salad")
+    assert s["matches_observed"]["value"] == str(sum(wild))
+
+
+def test_solved_groups_through_time_and_setups_row(tmp_path: Path) -> None:
+    tries = [30 * R] * 3
+    # groups are the second record element: line 1 solves 1 and 2, line 2 repeats 2 and adds 3,
+    # line 3 repeats 1
+    msgs = set_hits(stat_lines("m01", "t-s0", 60, tries, [0, 0, 0]),
+                    [[[1, 1, 1], [2, 2, 1], [3, 2, 2]], [[4, 2, 3], [5, 3, 1]], [[6, 1, 2]]])
+    run = build_run(tmp_path, "20261222-140500-fff666", one_machine(), msgs)
+    out = run_tool(tmp_path, run)
+    rows = read_csv(out / "solved_groups_t.csv")
+    assert [r["cum_solved_observed"] for r in rows] == ["2", "3", "3"]
+    assert [r["cum_hits"] for r in rows] == ["3", "5", "6"]
+    for k, r in enumerate(rows, 1):
+        assert float(r["log2_cum_tries"]) == pytest.approx(math.log2(30 * R * k))
+    assert [float(r["t_s"]) for r in rows] == [0.0, 30.0, 60.0]
+    assert {r["lower_bound"] for r in rows} == {"False"}
+    for k, r in enumerate(rows, 1):
+        t = 30 * R * k
+        p = 1 - math.exp(-t * 8 / 2**D)
+        assert float(r["cum_solved_expected"]) == pytest.approx(4 * p)
+        sd = math.sqrt(4 * p * (1 - p))
+        assert float(r["band_lo"]) == pytest.approx(max(0.0, 4 * p - 1.96 * sd))
+        assert float(r["band_hi"]) == pytest.approx(4 * p + 1.96 * sd)
+    sr = setup(read_csv(out / "setups.csv"), "all", "all")
+    assert sr["solved_groups_observed"]["value"] == "3"
+    assert float(sr["solved_groups_expected"]["value"]) == pytest.approx(
+        float(rows[-1]["cum_solved_expected"]))
+    assert float(sr["solved_groups_ratio"]["value"]) == pytest.approx(
+        3 / float(rows[-1]["cum_solved_expected"]))
+    assert sr["solved_groups_expected"]["ci_lo"] and sr["solved_groups_observed"]["kind"] == "measured"
+
+
+def test_solved_groups_marks_a_line_at_the_list_cap(tmp_path: Path) -> None:
+    listed = [[[100 + k, 1 + k % 4, k] for k in range(40)], [[5, 1, 1]]]
+    msgs = set_hits(stat_lines("m01", "t-s0", 60, [30 * R] * 2, [0, 0]), listed, [47, 1])
+    run = build_run(tmp_path, "20261222-140600-ggg777", one_machine(), msgs)
+    out = run_tool(tmp_path, run)
+    rows = read_csv(out / "solved_groups_t.csv")
+    assert [r["lower_bound"] for r in rows] == ["True", "True"]
+    assert [r["lines_at_cap"] for r in rows] == ["1", "1"]
+    assert rows[0]["cum_hits"] == "47"  # matches_n is exact; only the records are missing
+    note = setup(read_csv(out / "setups.csv"), "all", "all")["solved_groups_observed"]["note"]
+    assert "lower bound" in note and "7 hits unlisted" in note
+    # a line with exactly 40 hits listed in full is not at the cap
+    full = set_hits(stat_lines("m01", "t-s0", 60, [30 * R], [0]), [listed[0]])
+    run2 = build_run(tmp_path, "20261222-140601-ggg778", one_machine(), full)
+    rows2 = read_csv(run_tool(tmp_path / "z", run2) / "solved_groups_t.csv")
+    assert rows2[0]["lower_bound"] == "False"
+
+
+def test_expected_solved_groups_with_drawn_sizes(tmp_path: Path) -> None:
+    params = dict(PARAMS, group_size="4-12", groups="16")
+    msgs = set_hits(stat_lines("m01", "t-s0", 60, [30 * R], [0]), [[[1, 1, 1]]])
+    run = build_run(tmp_path, "20261222-140700-hhh888", one_machine(), msgs, params=params)
+    out = run_tool(tmp_path, run)
+    r = read_csv(out / "solved_groups_t.csv")[0]
+    sizes = [4 + int.from_bytes(hashlib.sha256(b"powchain-size:7:%d" % i).digest()) % 9
+             for i in range(1, 17)]
+    assert float(r["cum_solved_expected"]) == pytest.approx(
+        sum(1 - math.exp(-30 * R * m / 2**D) for m in sizes))
+    assert r["N"] == "16"
+    note = setup(read_csv(out / "setups.csv"), "all", "all")["solved_groups_expected"]["method"]
+    assert "as drawn from key_seed" in note

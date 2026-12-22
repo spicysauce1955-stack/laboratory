@@ -73,6 +73,20 @@ Definitions:
   Tick p50/p95 per kind come from ``fleet_loop.log``'s ``[tick] n=<int>
   kind=<scheduled|handoff> s=<float> machines=<int>`` lines (ruling R-M3); a log without them
   leaves those rows empty, said so.
+* **Checks** (``checks.csv``, counts in ``summary.json`` ``runs[].checks`` and ``problems``;
+  flags only, nothing is filtered): per task with a ``tasks/<task>/result.json``, the sum of its
+  counted lines' ``matches_n`` against ``len(result.matches)`` (a task whose seq restarts within an
+  attempt has several passes; the last is named); listed hit records ``(epoch, b, i, j)`` unique
+  across the run (``[b, i, j]``: b the searched counter value, i the group 1..N, j the entry in the
+  group 1..M_i; ``[e, b, i, j]`` on a multi-epoch line); the Poisson fit of per-line ``matches_n``
+  to tries x K / 2^D: Pearson dispersion index (chi2 / lines, df = lines) with its chi-square p
+  both tails, and each line's exact Poisson tail p, Sidak-adjusted over the run's lines.
+* **Solved groups** (``solved_groups_t.csv``): a group is solved at its first listed hit. Expected
+  = sum over groups of 1 - exp(-tries x M_g / 2^D) (the drawn sizes when key_seed is known, else
+  the mean M, said so); band = 1.96 sd, variance sum p_g (1 - p_g) (independent Bernoullis). A line
+  with matches_n above its listed records hit the 40-record cap: observed is a lower bound from it
+  on (``lower_bound``). setups.csv carries the run-level rows (card "all"). The pooled ``all``
+  setups rows exist only for a run with more than one (card, vendor) setup.
 * **Figures are drawn last**, after the CSVs and ``summary.json`` are written; a renderer failure
   is recorded under ``problems`` and never stops the tables.
 """
@@ -488,12 +502,13 @@ class Run:
             if not isinstance(p, dict) or p.get("type") != "stat":
                 continue
             v = _at(rec.get("verdicts"), i)
-            listed = p.pop("matches", None)  # only its length is kept
+            listed = p.pop("matches", None)  # kept as ``hits`` (<= 40 records per line)
             self.stat_msgs.append({
                 "ident": ident, "machine": str(_at(rec.get("machines"), i) or "?"),
                 "verdict": str(v.get("verdict")) if isinstance(v, dict) else "",
                 "received_at": ts(_at(rec.get("received_at"), i)), "payload": p,
-                "matches_listed": len(listed) if isinstance(listed, list) else None})
+                "matches_listed": len(listed) if isinstance(listed, list) else None,
+                "hits": listed if isinstance(listed, list) else None})
         return 0 if isinstance(pls, list) or not ids else 1
 
     def _scan_ticks(self) -> str:
@@ -644,7 +659,7 @@ def stat_lines(run: Run, minfo: dict[str, dict[str, Any]]) -> list[dict[str, Any
             "received_at": msg["received_at"],
             "tries": tries if ok else None, "log2_tries": log2(tries) if ok else None,
             "rows": p.get("rows"), "owners": p.get("owners"), "matches_n": matches,
-            "matches_listed": msg["matches_listed"],
+            "matches_listed": msg["matches_listed"], "hits": msg["hits"],
             "dt_s": None, "log2_tries_per_s": None, "rate": None, "sustained": False,
             **{f"gpu_{k}": gpu.get(k)
                for k in ("sm_mhz", "mem_mhz", "temp_c", "power_w", "throttle", "read_s")},
@@ -1251,6 +1266,329 @@ def pooled(runs: list[tuple[Run, list[dict[str, Any]]]]) -> dict[str, Any]:
             for d, g in sorted(by_d.items())}
 
 
+# --- consistency checks, dispersion, solved groups ------------------------------------------------
+
+#: a line lists at most this many hit records (experiments/powchain/powchain.py MATCH_LIST_CAP,
+#: pinned equal to the referee's by a test there)
+MATCH_LIST_CAP = 40
+DISPERSION_ALPHA = 0.01  # two-sided, on the run's dispersion index
+LINE_ALPHA = 0.05  # family-wise, on a run's most extreme line (Sidak over its lines)
+
+CHECKS_COLS = ["label", "run", "check", "status", "task", "attempt", "seq", "machine",
+               "observed", "expected", "p_value", "detail"]
+CHECKS_META = {
+    "label": {"unit": "", "kind": "label"}, "run": {"unit": "", "kind": "label"},
+    "check": {"unit": "matches_sum | duplicate_hit | dispersion | dispersion_line",
+              "kind": "label"},
+    "status": {"unit": "ok | flag | mismatch | skip", "kind": "label"},
+    "task": {"unit": "", "kind": "label"}, "attempt": {"unit": "", "kind": "label"},
+    "seq": {"unit": "", "kind": "label"}, "machine": {"unit": "", "kind": "label"},
+    "observed": {"unit": "per check (matches / occurrences / dispersion index / line matches)",
+                 "kind": "measured"},
+    "expected": {"unit": "per check (the result's hit count / 1 / 1 / tries x K / 2^D)",
+                 "kind": "derived"},
+    "p_value": {"unit": "probability (per check)", "kind": "derived"},
+    "detail": {"unit": "", "kind": "label"},
+}
+SOLVED_T_COLS = ["label", "run", "D", "N", "t_s", "log2_cum_tries", "cum_hits",
+                 "cum_solved_observed", "cum_solved_expected", "band_lo", "band_hi",
+                 "lines_at_cap", "lower_bound"]
+SOLVED_T_META = {
+    "label": {"unit": "", "kind": "label"}, "run": {"unit": "", "kind": "label"},
+    "D": {"unit": "bits", "kind": "measured"}, "N": {"unit": "groups", "kind": "measured"},
+    "t_s": {"unit": "s since the run's first counted line (loop clock, received_at)",
+            "kind": "measured"},
+    "log2_cum_tries": {"unit": TRIES_UNIT, "kind": "measured"},
+    "cum_hits": {"unit": "matches (sum of matches_n)", "kind": "measured"},
+    "cum_solved_observed": {"unit": "distinct groups with a listed hit (a lower bound once "
+                                    "lower_bound is True)", "kind": "measured"},
+    "cum_solved_expected": {"unit": "groups: sum_g (1 - exp(-tries x M_g / 2^D))",
+                            "kind": "derived"},
+    "band_lo": {"unit": "groups (expected - 1.96 sd, sd^2 = sum p_g (1 - p_g))",
+                "kind": "derived"},
+    "band_hi": {"unit": "groups (expected + 1.96 sd)", "kind": "derived"},
+    "lines_at_cap": {"unit": "lines so far whose matches_n exceeded the listed records",
+                     "kind": "measured"},
+    "lower_bound": {"unit": "True from the first line that hit the list cap", "kind": "measured"},
+}
+
+
+def group_sizes(run: Run) -> tuple[list[float] | None, str]:
+    """Each group's size M_g (g = 1..N) and how it was got: the drawn sizes
+    (experiments/powchain/derive.py, as ``group_count_k``) when they can be known, else the mean
+    of a range ``a-b`` for every group (an approximation); (None, why) with no N or M."""
+    if run.N is None or run.M is None:
+        return None, "the run's groups or group_size could not be read"
+    try:
+        lo, hi = parse_group_size(run.M)
+    except ValueError:
+        return None, f"group_size {run.M!r} is not M or lo-hi"
+    if lo == hi:
+        return [float(lo)] * run.N, "equal group sizes"
+    seed = run._int("key_seed")
+    if seed is None:
+        mean = (lo + hi) / 2.0
+        return [mean] * run.N, f"approximation: mean M = {mean:g} for every group (no key_seed)"
+    sizes = [float(lo + int.from_bytes(hashlib.sha256(b"powchain-size:%d:%d" % (seed, i)).digest())
+             % (hi - lo + 1)) for i in range(1, run.N + 1)]
+    return sizes, "group sizes as drawn from key_seed (sizes vary: a-b)"
+
+
+def hit_key(line: dict[str, Any], rec: object) -> tuple[int, int, int, int] | None:
+    """A listed hit record as (epoch, b, i, j). Record fields: ``[b, i, j]`` for a one-epoch line
+    and ``[e, b, i, j]`` for a line spanning several; e epoch, b the searched counter value,
+    i the group (1..N), j the entry within the group (1..M_i) (referee.py's range check)."""
+    if not isinstance(rec, list) or len(rec) not in (3, 4):
+        return None
+    try:
+        v = [int(x) for x in rec]
+    except (TypeError, ValueError):
+        return None
+    if len(v) == 4:
+        return v[0], v[1], v[2], v[3]
+    ep = line.get("epoch")
+    return (int(ep) if isinstance(ep, int) else -1), v[0], v[1], v[2]
+
+
+def _poisson_tail(x: int, lam: float) -> tuple[float, str]:
+    """The exact tail of the side ``x`` is on: P(X >= x) above the mean, P(X <= x) below."""
+    if x >= lam:
+        return (gamma_p(x, lam) if x >= 1 else 1.0), "upper"
+    return poisson_cdf(x, lam), "lower"
+
+
+def _line_where(r: dict[str, Any]) -> dict[str, Any]:
+    return {"task": r["task"], "attempt": r["attempt"], "seq": r["seq"], "machine": r["machine"]}
+
+
+def check_rows(run: Run, label: str, lines: list[dict[str, Any]]
+               ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Consistency checks and the dispersion flag; flags only, nothing is ever filtered."""
+    rows: list[dict[str, Any]] = []
+    base = {"label": label, "run": run.id}
+    cnt: dict[str, Any] = {
+        "tasks_with_result": 0, "tasks_mismatch": 0, "tasks_skipped": 0,
+        "tasks_mismatch_last_pass_matches": 0,
+        "hits_listed": 0, "duplicate_keys": 0, "duplicate_extra_records": 0,
+        "dispersion_lines": 0, "dispersion_flag": 0, "lines_flagged": 0,
+        "dispersion_index": None, "dispersion_p_over": None, "dispersion_p_under": None,
+        "extreme_p_adj": None}
+    counted = [r for r in lines if r["counted"]]
+    # 1. sum(matches_n) per task against the task's result file
+    by_task: dict[str, dict[int, list[dict[str, Any]]]] = defaultdict(lambda: defaultdict(list))
+    for r in counted:
+        by_task[r["task"]][r["attempt"]].append(r)
+    for task in sorted(by_task):
+        path = run.dir / "tasks" / task / "result.json"
+        if not path.is_file():
+            continue
+        cnt["tasks_with_result"] += 1
+        try:
+            doc = json.loads(path.read_text(encoding="utf-8"))
+            hits = doc["matches"]
+            if not isinstance(hits, list):
+                raise TypeError("matches is not a list")
+        except (OSError, ValueError, KeyError, TypeError) as e:
+            cnt["tasks_skipped"] += 1
+            run.problems.append(f"{run.id}: tasks/{task}/result.json: no hit list "
+                                f"({type(e).__name__})")
+            rows.append(dict(base, check="matches_sum", status="skip", task=task,
+                             detail=f"result unreadable ({type(e).__name__})"))
+            continue
+        attempts = by_task[task]
+        top = max(attempts)
+        sums = {a: sum(r["matches_n"] for r in ls if r["matches_known"])
+                for a, ls in attempts.items()}
+        unknown = sum(1 for r in attempts[top] if not r["matches_known"])
+        if unknown:
+            status = "skip"
+            cnt["tasks_skipped"] += 1
+        elif sums[top] == len(hits):
+            status = "ok"
+        else:
+            status = "mismatch"
+            cnt["tasks_mismatch"] += 1
+        passes: list[int] = []  # a seq that does not rise starts a new pass of the same attempt
+        prev = None
+        for r in attempts[top]:
+            if prev is None or r["seq"] <= prev:
+                passes.append(0)
+            passes[-1] += r["matches_n"] if r["matches_known"] else 0
+            prev = r["seq"]
+        restart = ""
+        if status == "mismatch" and len(passes) > 1:
+            restart = (f"; the attempt's seq restarted {len(passes) - 1} time(s): its passes sum "
+                       f"to {passes} and the last one {'equals' if passes[-1] == len(hits) else 'differs from'}"
+                       f" the result")
+            if passes[-1] == len(hits):
+                cnt["tasks_mismatch_last_pass_matches"] += 1
+        per = ", ".join(f"attempt {a}: {v}" for a, v in sorted(sums.items()))
+        rows.append(dict(base, check="matches_sum", status=status, task=task, attempt=top,
+                         observed=sums[top], expected=len(hits),
+                         detail=f"sum of matches_n over the task's counted lines ({per}) vs "
+                                f"len(result.matches)"
+                                + (f"; {unknown} line(s) without match fields" if unknown
+                                   else "") + restart))
+    # 2. listed hit records are unique across the run's lines and machines
+    seen: dict[tuple[int, int, int, int], list[dict[str, Any]]] = defaultdict(list)
+    for r in counted:
+        for rec in r.get("hits") or []:
+            k = hit_key(r, rec)
+            if k is not None:
+                cnt["hits_listed"] += 1
+                seen[k].append(r)
+    for k in sorted(k for k, v in seen.items() if len(v) > 1):
+        v = seen[k]
+        cnt["duplicate_keys"] += 1
+        cnt["duplicate_extra_records"] += len(v) - 1
+        where = "; ".join(f"{r['task']}/a{r['attempt']}/s{r['seq']}@{r['machine']}" for r in v[:6])
+        rows.append(dict(base, check="duplicate_hit", status="flag", **_line_where(v[1]),
+                         observed=len(v), expected=1,
+                         detail=f"record (epoch,b,i,j)={k} listed {len(v)} times: {where}"))
+    # 3. dispersion of the per-line match counts against Poisson(tries x K / 2^D)
+    if run.K is not None and run.D is not None:
+        per_try = run.K / 2.0**run.D
+        tested = [r for r in counted if r["matches_known"] and r["tries"] > 0]
+        n = len(tested)
+        cnt["dispersion_lines"] = n
+        if n >= 2:
+            lam = [r["tries"] * per_try for r in tested]
+            chi = sum((r["matches_n"] - lm) ** 2 / lm for r, lm in zip(tested, lam))
+            p_over = chi2_sf(chi, n)
+            p_under = gamma_p(n / 2.0, chi / 2.0)
+            cnt.update(dispersion_index=chi / n, dispersion_p_over=p_over,
+                       dispersion_p_under=p_under)
+            flag = 2 * min(p_over, p_under) < DISPERSION_ALPHA
+            cnt["dispersion_flag"] = int(flag)
+            ext = []
+            for r, lm in zip(tested, lam):
+                p, side = _poisson_tail(r["matches_n"], lm)
+                ext.append((p, side, r, lm))
+            p_min = min(e[0] for e in ext)
+            adj = -math.expm1(n * math.log1p(-p_min)) if p_min < 1 else 1.0
+            cnt["extreme_p_adj"] = adj
+            rows.append(dict(
+                base, check="dispersion", status="flag" if flag else "ok",
+                observed=chi / n, expected=1.0, p_value=min(p_over, p_under),
+                detail=f"Pearson chi2 = {chi:.4g} on {n} lines (df = n, means known), "
+                       f"index = chi2/n; p_over = {p_over:.4g}, p_under = {p_under:.4g}; "
+                       f"flag when 2 x min < {DISPERSION_ALPHA}; most extreme line's exact tail "
+                       f"p = {p_min:.4g}, Sidak-adjusted {adj:.4g}; mean per-line expected "
+                       f"{sum(lam) / n:.3g}"))
+            for p, side, r, lm in ext:
+                adj_l = -math.expm1(n * math.log1p(-p)) if p < 1 else 1.0
+                if adj_l < LINE_ALPHA:
+                    cnt["lines_flagged"] += 1
+                    rows.append(dict(
+                        base, check="dispersion_line", status="flag", **_line_where(r),
+                        observed=r["matches_n"], expected=lm, p_value=adj_l,
+                        detail=f"exact Poisson {side} tail p = {p:.4g}, Sidak-adjusted over "
+                               f"{n} lines = {adj_l:.4g}"))
+    return rows, cnt
+
+
+def check_summary(cnt: dict[str, Any]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for k, v in cnt.items():
+        floaty = k in ("dispersion_index", "dispersion_p_over", "dispersion_p_under",
+                       "extreme_p_adj")
+        out[k] = q(v, "derived" if floaty else "measured", "" if floaty else "count")
+    return out
+
+
+def check_problems(run_id: str, cnt: dict[str, Any]) -> list[str]:
+    out = []
+    if cnt["tasks_mismatch"]:
+        out.append(f"{run_id}: checks: {cnt['tasks_mismatch']} of {cnt['tasks_with_result']} "
+                   f"task(s) have sum(matches_n) different from their result's hit count")
+    if cnt["duplicate_keys"]:
+        out.append(f"{run_id}: checks: {cnt['duplicate_keys']} listed hit record(s) occur more "
+                   f"than once ({cnt['duplicate_extra_records']} extra occurrence(s) of "
+                   f"{cnt['hits_listed']} listed)")
+    if cnt["dispersion_flag"]:
+        out.append(f"{run_id}: checks: per-line matches_n is not Poisson (dispersion index "
+                   f"{cnt['dispersion_index']:.3g}, p_over {cnt['dispersion_p_over']:.3g}, "
+                   f"p_under {cnt['dispersion_p_under']:.3g}; flag only, nothing filtered)")
+    if cnt["lines_flagged"]:
+        out.append(f"{run_id}: checks: {cnt['lines_flagged']} line(s) flagged as Poisson "
+                   f"outliers (see checks.csv)")
+    return out
+
+
+def solved_rows(run: Run, label: str, lines: list[dict[str, Any]]
+                ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """solved_groups_t.csv rows: one per counted line (matches known) in the loop's order of
+    receipt. A group is solved at its first listed hit. A line whose matches_n exceeds its listed
+    records hit the list cap: hits beyond it are unseen, so the observed curve is a lower bound
+    from that line on."""
+    sizes, how = group_sizes(run)
+    got = _counted_by_time(run, lines, known=True)
+    info: dict[str, Any] = {"N": run.N, "how": how, "sizes_ok": sizes is not None,
+                            "rows": 0, "observed": None, "expected": None, "sd": None,
+                            "lines_at_cap": 0, "hits_unseen": 0}
+    if not got:
+        return [], info
+    scale = 2.0**run.D if run.D is not None else None
+    t0 = got[0]["received_at"]
+    solved: set[int] = set()
+    tries = hits = capped = unseen = 0
+    rows: list[dict[str, Any]] = []
+    for r in got:
+        tries += r["tries"]
+        hits += r["matches_n"]
+        listed = r.get("hits") or []
+        for rec in listed:
+            k = hit_key(r, rec)
+            if k is not None:
+                solved.add(k[2])
+        if r["matches_n"] > len(listed):
+            capped += 1
+            unseen += r["matches_n"] - len(listed)
+        exp = lo = hi = None
+        if sizes is not None and scale is not None:
+            ps = [-math.expm1(-tries * m / scale) for m in sizes]
+            exp = sum(ps)
+            sd = math.sqrt(sum(p * (1.0 - p) for p in ps))
+            lo, hi = max(0.0, exp - 1.96 * sd), min(float(len(sizes)), exp + 1.96 * sd)
+            info["sd"] = sd
+        rows.append({"label": label, "run": run.id, "D": run.D, "N": run.N,
+                     "t_s": r["received_at"] - t0,
+                     "log2_cum_tries": log2(tries), "cum_hits": hits,
+                     "cum_solved_observed": len(solved), "cum_solved_expected": exp,
+                     "band_lo": lo, "band_hi": hi, "lines_at_cap": capped,
+                     "lower_bound": capped > 0})
+    info.update(rows=len(rows), observed=len(solved), expected=rows[-1]["cum_solved_expected"],
+                band=(rows[-1]["band_lo"], rows[-1]["band_hi"]), lines_at_cap=capped,
+                hits_unseen=unseen)
+    return rows, info
+
+
+def solved_setup_rows(run: Run, label: str, info: dict[str, Any]) -> list[dict[str, Any]]:
+    """Run-level rows (card "all": solved groups are not per card) for setups.csv."""
+    base = {"label": label, "run": run.id, "card": "all", "vendor": "all", "N": run.N,
+            "M": run.M, "K": run.K, "log2_K": log2(run.K), "D": run.D}
+    cap = (f"{info['lines_at_cap']} line(s) hit the {MATCH_LIST_CAP}-record list cap "
+           f"({info['hits_unseen']} hits unlisted): the observed count is a lower bound"
+           if info["lines_at_cap"] else "")
+    obs, exp = info["observed"], info["expected"]
+    why = "no counted stat line with match fields"
+    why_exp = "the run's difficulty, groups or group_size could not be read"
+    lo, hi = info.get("band", (None, None))
+    return [
+        _row(base, "solved_groups_observed", obs, "measured", "groups", n=run.N,
+             method="distinct groups with a listed hit at the end of the run", note=cap,
+             why_missing=why),
+        _row(base, "solved_groups_expected", exp, "derived", "groups", lo=lo, hi=hi, n=run.N,
+             method="sum over groups of 1 - exp(-tries x M_g / 2^D); band = 1.96 sd, "
+                    "variance = sum p_g (1 - p_g) (independent Bernoullis); " + info["how"],
+             why_missing=why_exp if obs is not None else why),
+        _row(base, "solved_groups_ratio", obs / exp if obs is not None and exp else None,
+             "derived", "observed/expected", n=run.N,
+             method="observed / expected solved groups", note=cap,
+             why_missing=why_exp if obs is not None else why),
+    ]
+
+
 # --- figures -------------------------------------------------------------------------------------
 
 # dataviz reference palette (light mode; validated with the skill's validate_palette.js:
@@ -1515,6 +1853,70 @@ def figures(out: Path, label: str, setups: list[dict[str, Any]],
     return figs, None
 
 
+def solved_figure(out: Path, label: str, rows: list[dict[str, Any]]
+                  ) -> tuple[dict[str, Any], str | None]:
+    """Solved groups against time, observed vs expected with its 95% band, one panel per run;
+    a dotted line marks the first line that hit the list cap (observed is a lower bound from
+    there)."""
+    try:
+        import matplotlib
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+    except ImportError:
+        return {}, "matplotlib is not installed: no figures (the CSVs hold every value)"
+    by_run: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for r in rows:
+        by_run[r["run"]].append(r)
+    runs = sorted(by_run)[:16]
+    left_out = sorted(by_run)[16:]
+    if not runs:
+        return {}, None
+    cols = max(1, min(4, len(runs)))
+    rows_n = math.ceil(len(runs) / cols)
+    fig, axes = plt.subplots(rows_n, cols, figsize=(3.4 * cols, 2.7 * rows_n), squeeze=False)
+    xl, yl = "seconds since the first counted line", "groups solved, cumulative"
+    for ax in axes.flat:
+        _style(ax)
+    for ax, rid in zip(axes.flat, runs):
+        rs = by_run[rid]
+        x = [r["t_s"] for r in rs]
+        if all(r["cum_solved_expected"] is not None for r in rs):
+            ax.fill_between(x, [r["band_lo"] for r in rs], [r["band_hi"] for r in rs],
+                            color=INK2, alpha=0.10, linewidth=0, label="expected, 95% band")
+            ax.plot(x, [r["cum_solved_expected"] for r in rs], color=INK2, linewidth=LINE,
+                    linestyle=(0, (4, 3)), label="expected")
+        ax.step(x, [r["cum_solved_observed"] for r in rs], where="post", color=SERIES[0],
+                linewidth=LINE, label="observed")
+        first_cap = next((r for r in rs if r["lower_bound"]), None)
+        if first_cap is not None:
+            ax.axvline(first_cap["t_s"], color=SERIES[1], linewidth=HAIR, linestyle=":")
+            ax.text(first_cap["t_s"], 0.02, " list cap hit: observed is a lower bound from here",
+                    transform=ax.get_xaxis_transform(), fontsize=6, color=INK2, va="bottom")
+        last = rs[-1]
+        e = last["cum_solved_expected"]
+        ax.text(0.98, 0.04 if first_cap is None else 0.14,
+                f"{last['cum_solved_observed']} observed"
+                + (f" / {e:.0f} expected" if e is not None else ""),
+                transform=ax.transAxes, ha="right", va="bottom", fontsize=7, color=INK2)
+        ax.set_title(f"{_short(rid)} · D={last['D']} · N={last['N']}", fontsize=8, color=INK,
+                     loc="left")
+        ax.set_xlabel(xl)
+        ax.set_ylabel(yl)
+        ax.set_ylim(bottom=0)
+    for ax in list(axes.flat)[len(runs):]:
+        ax.set_visible(False)
+    axes[0][0].legend(fontsize=7, frameon=False, labelcolor=INK2, loc="upper left")
+    title = f"Solved groups against time, observed and expected ({label})"
+    fig.suptitle(title, color=INK, fontsize=10, x=0.01, ha="left")
+    fig.tight_layout(rect=(0, 0, 1, 0.96))
+    fig.savefig(out / "solved_groups_t.png", dpi=DPI, bbox_inches="tight")
+    plt.close(fig)
+    rec = {"file": "solved_groups_t.png", "title": title, "x_label": xl, "y_label": yl}
+    if left_out:
+        rec["note"] = f"runs left out (16 panels at most): {', '.join(left_out)}"
+    return {"solved_groups_t": rec}, None
+
+
 # --- main ----------------------------------------------------------------------------------------
 
 
@@ -1529,6 +1931,9 @@ def analyse(paths: list[Path], out: Path, label: str) -> dict[str, Any]:
         loaded.append((run, minfo, lines))
     refs = single_refs([(r, m) for r, m, _ in loaded])
     all_lines, all_machines, setups, mt, scaling = [], [], [], [], []
+    solved: list[dict[str, Any]] = []
+    checks: list[dict[str, Any]] = []
+    check_counts: dict[str, dict[str, int]] = {}
     for run, minfo, lines in loaded:
         all_lines += [dict(r, label=label) for r in lines]
         all_machines += [dict(m, label=label, run=run.id) for m in minfo.values()]
@@ -1537,7 +1942,14 @@ def analyse(paths: list[Path], out: Path, label: str) -> dict[str, Any]:
             groups[(m["card"], m["vendor"])].append(k)
         for (card, vendor), keys in sorted(groups.items()):
             setups += setup_rows(run, label, keys, card, vendor, minfo)
-        setups += setup_rows(run, label, sorted(minfo), "all", "all", minfo)
+        if len(groups) > 1:  # one (card, vendor) group: "all" would repeat that row verbatim
+            setups += setup_rows(run, label, sorted(minfo), "all", "all", minfo)
+        sg_rows, sg_info = solved_rows(run, label, lines)
+        solved += sg_rows
+        setups += solved_setup_rows(run, label, sg_info)
+        chk_rows, chk_counts = check_rows(run, label, lines)
+        checks += chk_rows
+        check_counts[run.id] = chk_counts
         mt += matches_t_rows(run, label, lines)
         scaling += scaling_rows(run, label, minfo, lines, refs)
     write_csv(out / "stat_lines.csv", [c for c, _, _ in STAT_COLS], all_lines)
@@ -1545,6 +1957,8 @@ def analyse(paths: list[Path], out: Path, label: str) -> dict[str, Any]:
     write_csv(out / "setups.csv", SETUP_COLS, setups)
     write_csv(out / "matches_t.csv", MATCHES_T_COLS, mt)
     write_csv(out / "scaling.csv", SCALING_COLS, scaling)
+    write_csv(out / "solved_groups_t.csv", SOLVED_T_COLS, solved)
+    write_csv(out / "checks.csv", CHECKS_COLS, checks)
     summary: dict[str, Any] = {
         "label": label, "tool": "scripts/powchain_measure.py",
         "generated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -1559,7 +1973,9 @@ def analyse(paths: list[Path], out: Path, label: str) -> dict[str, Any]:
                                    note="R39, Vast only: until a listing shows the billed "
                                         "price (another provider's offer stands in as it is)"),
         },
-        "runs": [run_summary(run, minfo, lines) for run, minfo, lines in loaded],
+        "runs": [dict(run_summary(run, minfo, lines),
+                      checks=check_summary(check_counts[run.id]))
+                 for run, minfo, lines in loaded],
         "pooled_by_D": pooled([(run, lines) for run, _, lines in loaded]),
         "problems": [p for run, _, _ in loaded for p in run.problems],
         "columns": {
@@ -1568,14 +1984,21 @@ def analyse(paths: list[Path], out: Path, label: str) -> dict[str, Any]:
             "matches_t.csv": {c: {"unit": u, "kind": k} for c, (u, k) in MATCHES_T_META.items()},
             "setups.csv": _long_meta(SETUP_COLS),
             "scaling.csv": _long_meta(SCALING_COLS),
+            "solved_groups_t.csv": SOLVED_T_META,
+            "checks.csv": CHECKS_META,
         },
         "figures": {},
     }
+    for run, _, _ in loaded:  # the checks' counts, in the problems list too
+        summary["problems"] += check_problems(run.id, check_counts[run.id])
     path = out / "summary.json"
     path.write_text(json.dumps(summary, indent=1, default=str) + "\n", encoding="utf-8")
     # figures last: nothing they do may cost the tables or the summary already written
     try:
         figs, skipped = figures(out, label, setups, mt, scaling)
+        sg_figs, sg_skipped = solved_figure(out, label, solved)
+        figs.update(sg_figs)
+        skipped = skipped or sg_skipped
     except Exception as e:  # noqa: BLE001 -- any renderer failure is reported, never raised
         figs, skipped = {}, None
         why = f"figures: not drawn ({type(e).__name__}: {e})"
