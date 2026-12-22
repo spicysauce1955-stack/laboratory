@@ -54,17 +54,35 @@ class FakeWorld:
         self.rents = True
         self.wait_exit = 0
         self.n = 0
+        self.sweep_mode = "ok"  # ok | none (fails, no run) | created (fails, run exists)
+        self.list_ok = True
+        self.timeouts: list[float | None] = []
 
     # runner protocol
-    def run(self, argv: list[str], env: dict[str, str], cwd: str) -> pp.Result:
+    def run(self, argv: list[str], env: dict[str, str], cwd: str,
+            timeout: float | None = None) -> pp.Result:
         verb = argv[argv.index("lab") + 1]
         self.calls.append((verb, argv, env))
         assert cwd == str(self.run_dir)
         if verb == "sweep":
+            self.timeouts.append(timeout)
+            if self.sweep_mode == "none":
+                return pp.Result(124, "", "timed out")
             self.n += 1
             rid = f"20261222-1200{self.n:02d}-aaaa{self.n:02d}"
             self.runs[rid] = {"at": self.clock.now(), "cancelled": False, "argv": argv}
+            if self.sweep_mode == "created":
+                seed = next(a.split("=")[1] for a in argv if a.startswith("key_seed="))
+                d = self.run_dir / "runs" / rid
+                d.mkdir(parents=True)
+                (d / "manifest.json").write_text(json.dumps(
+                    {"run": {"resolved_config": {"grid": {"key_seed": [seed]}}}}))
+                return pp.Result(124, "", "timed out")
             return pp.Result(0, json.dumps({"sweep_id": rid, "count": 1, "job_ids": [rid]}))
+        if verb == "list":
+            if not self.list_ok:
+                return pp.Result(1, "boom")
+            return pp.Result(0, json.dumps({"jobs": [{"job_id": r} for r in self.runs]}))
         rid = argv[argv.index(verb) + 1]
         if verb == "cancel":
             self.runs[rid]["cancelled"] = True
@@ -248,8 +266,9 @@ def test_provider_ceiling_queues_runs(tmp_path: Path) -> None:
     seen: list[int] = []
     orig = world.run
 
-    def watch(argv: list[str], env: dict[str, str], cwd: str) -> pp.Result:
-        r = orig(argv, env, cwd)
+    def watch(argv: list[str], env: dict[str, str], cwd: str,
+              timeout: float | None = None) -> pp.Result:
+        r = orig(argv, env, cwd, timeout)
         seen.append(sum(1 for rid in prog.active))
         return r
     world.run = watch  # type: ignore[method-assign]
@@ -338,7 +357,7 @@ def test_dry_run_runs_nothing(tmp_path: Path) -> None:
 
     out = io.StringIO()
     code = pp.main([str(PLAN_FILE), "--block", "all", "--run-dir", str(tmp_path / "nope"),
-                    "--dry-run", "--max-vast", "120"], runner=Boom(), out=out)
+                    "--dry-run"], runner=Boom(), out=out)
     text = out.getvalue()
     assert code == 0
     assert "TOTAL worst case $486 of cap $500 (OK)" in text
@@ -351,7 +370,7 @@ def test_dry_run_runs_nothing(tmp_path: Path) -> None:
 def test_dry_run_flags_cap_and_ceiling(tmp_path: Path) -> None:
     out = io.StringIO()
     code = pp.main([str(PLAN_FILE), "--block", "all", "--run-dir", str(tmp_path), "--dry-run",
-                    "--cap-usd", "100"], out=out)
+                    "--cap-usd", "100", "--max-vast", "90"], out=out)
     assert code == 5 and "OVER CAP" in out.getvalue() and "CEILING vast: needs 120" in out.getvalue()
 
 
@@ -359,3 +378,113 @@ def test_bad_plan_exits_2(tmp_path: Path) -> None:
     p = tmp_path / "p.json"
     p.write_text(json.dumps({"blocks": {"2": [{"name": "x"}]}}))
     assert pp.main([str(p), "--block", "2", "--run-dir", str(tmp_path), "--dry-run"]) == 2
+
+
+def seeds_of(argv: list[str]) -> str:
+    return argv[argv.index("--seeds") + 1]
+
+
+def test_task_count_formula_and_seeds_in_the_command() -> None:
+    plan, es = pp.load_plan(PLAN_FILE, "all")
+    by = {e.name: e for e in es}
+    e = by["b3-rtx5080-k22"]  # 2^38 at 2^29.45/s = 375 s: 4 per machine in 1200 s
+    assert pp.per_machine_tasks(plan, e) == 4
+    assert pp.required_tasks(plan, e) == 15  # 3 x 4 x 1.25
+    assert seeds_of(pp.build_command(plan, e)) == "0-14"
+    e5 = by["b5-rtx5080-d64-full"]  # 2^40: 1,499 s, 39,600 s -> 27 per machine
+    assert pp.per_machine_tasks(plan, e5) == 27
+    assert pp.required_tasks(plan, e5) == 5569  # ceil(165 x 27 x 1.25)
+    assert seeds_of(pp.build_command(plan, e5)) == "0-5568"
+    d64 = by["b2-rtx5090-salad-d64"]  # 2^40 at 2^30.2/s = 920 s -> 2 per machine
+    assert pp.per_machine_tasks(plan, d64) == 2
+    for e in es:  # never fewer than machines x headroom
+        assert pp.required_tasks(plan, e) >= e.raw["machines"] * 1.25
+
+
+def test_block4_work_keeps_every_machine_busy_for_max_s() -> None:
+    plan, es = pp.load_plan(PLAN_FILE, "4")
+    for e in es:
+        rate = 2 ** plan["rates_log2"][e.raw["accelerator"]]
+        assert e.raw["work"] / rate >= e.raw["measure_max_s"]
+        assert pp.per_machine_tasks(plan, e) == 1
+
+
+def test_dry_run_prints_task_counts_and_fails_on_a_short_pin(tmp_path: Path) -> None:
+    plan = json.loads(PLAN_FILE.read_text())
+    plan["blocks"] = {"2": plan["blocks"]["2"][:2]}
+    p = tmp_path / "p.json"
+    p.write_text(json.dumps(plan))
+    out = io.StringIO()
+    assert pp.main([str(p), "--block", "2", "--run-dir", str(tmp_path), "--dry-run"],
+                   out=out) == 0
+    assert "| tasks |" in out.getvalue() and "| salad:3 | 4 |" in out.getvalue()
+    plan["blocks"]["2"][1]["tasks"] = 5  # D=52 on a 3090 needs 3 x 3 x 1.25 -> 12
+    p.write_text(json.dumps(plan))
+    out = io.StringIO()
+    assert pp.main([str(p), "--block", "2", "--run-dir", str(tmp_path), "--dry-run"],
+                   out=out) == 5
+    assert "TASKS SHORT: pins 5 tasks, needs 12" in out.getvalue()
+    # a real run refuses it up front
+    assert pp.main([str(p), "--block", "2", "--run-dir", str(tmp_path)],
+                   runner=FakeWorld(tmp_path, FakeClock())) == 2
+
+
+def test_default_vast_ceiling_admits_120_machines() -> None:
+    out = io.StringIO()
+    assert pp.main([str(PLAN_FILE), "--block", "5", "--run-dir", ".", "--dry-run"], out=out) == 0
+    assert "CEILING" not in out.getvalue()
+
+
+def test_failed_launch_with_no_run_is_booked_unknown_then_released(tmp_path: Path) -> None:
+    prog, world = make(tmp_path, [entry("a", budget=2.5)], cap_usd=10.0)
+    world.sweep_mode = "none"
+    prog.replay()
+    prog.launch(prog.entries[0])
+    assert prog.ledger()["committed"] == 2.5  # booked at full budget while unknown
+    assert not prog.active
+    assert prog.run() == 5  # reconciled: lab list shows nothing, released after the settle
+    assert prog.ledger()["committed"] == 0.0 and not prog.unknown
+    acts = [r["action"] for r in log_actions(tmp_path)]
+    assert "launch_unknown" in acts and "launch_released" in acts
+
+
+def test_unreadable_list_keeps_the_budget_booked(tmp_path: Path) -> None:
+    prog, world = make(tmp_path, [entry("a", budget=2.5)])
+    world.sweep_mode, world.list_ok = "none", False
+    prog.launch(prog.entries[0])
+    world.clock.t += 600
+    prog.reconcile_unknowns()
+    assert prog.unknown and prog.ledger()["committed"] == 2.5
+
+
+def test_failed_launch_that_created_a_run_is_adopted(tmp_path: Path) -> None:
+    prog, world = make(tmp_path, [entry("a", budget=2.5)])
+    world.sweep_mode = "created"
+    assert prog.run() == 0
+    assert not prog.unknown and len(world.verbs("sweep")) == 1
+    (rid,) = world.runs
+    assert world.verbs("wait")[0][world.verbs("wait")[0].index("wait") + 1] == rid
+    assert any(r["action"] == "done" and r["run_id"] == rid for r in log_actions(tmp_path))
+    assert prog.budgets[rid] == 2.5
+
+
+def test_launch_call_cannot_run_past_the_deadline(tmp_path: Path) -> None:
+    prog, world = make(tmp_path, [entry("a")])
+    prog.deadline = T0 + 300
+    prog.launch(prog.entries[0])
+    assert world.timeouts == [300.0]
+    world.clock.t = T0 + 400  # a launch that returned late: the deadline pass runs at once
+    prog.launch(pp.Entry("2", entry("b")))
+    assert any(r["action"] == "deadline" for r in log_actions(tmp_path))
+
+
+def test_short_env_values_are_scrubbed_from_the_log(tmp_path: Path) -> None:
+    prog, world = make(tmp_path, [entry("a")], secrets=["ab12"])
+    prog.log("x", note="the value ab12 leaked")
+    assert "ab12" not in (tmp_path / "programme.jsonl").read_text()
+    envf = tmp_path / "e.env"
+    envf.write_text("export A=ab12\n")
+    out = io.StringIO()
+    pp.main([str(PLAN_FILE), "--block", "2", "--run-dir", str(tmp_path), "--dry-run",
+             "--env-file", str(envf)], out=out)
+    assert "ab12" not in out.getvalue()

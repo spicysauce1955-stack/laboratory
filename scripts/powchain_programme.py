@@ -2,7 +2,7 @@
 """Launch the powchain D=64 measurement programme's fleet runs inside a money cap and a deadline.
 
     python scripts/powchain_programme.py PLAN.json --block N|all --run-dir DIR
-        [--dry-run] [--cap-usd 500] [--deadline ISO] [--max-salad 45] [--max-vast 90]
+        [--dry-run] [--cap-usd 500] [--deadline ISO] [--max-salad 45] [--max-vast 120]
         [--k-override 2^24] [--env-file PATH]
 
 Each plan entry becomes one ``lab sweep --embarrassingly-parallel`` fixed-fleet run, launched from
@@ -26,14 +26,15 @@ a status loop. Every action is appended to ``<run-dir>/programme.jsonl``.
 loaded into the launches' environment. Its values are never printed or logged.
 
 Exit codes: 0 all runs finished; 2 bad plan/args; 3 a teardown could not be confirmed (or a
-launch's run id could not be read): a machine may still bill, run ``lab reconcile``; 4 the
-deadline cancelled something; 5 a run was refused by the cap or can never fit a ceiling.
+launch's outcome could not be read): a machine may still bill, run ``lab reconcile``; 4 the
+deadline cancelled something; 5 a run was refused by the cap, can never fit a ceiling, or its launch created nothing.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import re
 import shlex
@@ -52,6 +53,10 @@ VAST_STAGGER_S = 60.0
 NO_RENT_S = 600.0
 WAIT_SLACK_S = 45 * 60.0
 POLL_S = 30.0
+LAUNCH_CALL_S = 1800.0
+UNKNOWN_SETTLE_S = 120.0
+UNKNOWN_GIVEUP_S = 3600.0
+HEADROOM = 1.25
 CANCEL_GRACE_S = 900.0
 REQUIRED = ("name", "providers", "accelerator", "machines", "difficulty", "groups", "group_size",
             "work", "key_seed", "measure_target_matches", "measure_max_s", "budget_usd",
@@ -74,19 +79,22 @@ class Handle(Protocol):
 
 
 class Runner(Protocol):
-    def run(self, argv: list[str], env: dict[str, str], cwd: str) -> Result: ...
+    def run(self, argv: list[str], env: dict[str, str], cwd: str,
+            timeout: float | None = None) -> Result: ...
     def spawn(self, argv: list[str], env: dict[str, str], cwd: str) -> Handle: ...
 
 
 class SubprocessRunner:
     """The real runner: the only place a process is started."""
 
-    def run(self, argv: list[str], env: dict[str, str], cwd: str) -> Result:
+    def run(self, argv: list[str], env: dict[str, str], cwd: str,
+            timeout: float | None = None) -> Result:
+        limit = timeout or LAUNCH_CALL_S
         try:
             p = subprocess.run(argv, env=env, cwd=cwd, capture_output=True, text=True,
-                               timeout=1800, check=False)
+                               timeout=limit, check=False)
         except subprocess.TimeoutExpired:
-            return Result(124, "", "timed out after 1800 s")
+            return Result(124, "", f"timed out after {limit:.0f} s")
         return Result(p.returncode, p.stdout, p.stderr)
 
     def spawn(self, argv: list[str], env: dict[str, str], cwd: str) -> Handle:
@@ -191,6 +199,40 @@ def load_plan(path: Path, block: str, k_override: int | None = None) -> tuple[di
     return plan, entries
 
 
+# ---- tasks -------------------------------------------------------------------------------
+
+
+def per_machine_tasks(plan: dict[str, Any], e: Entry) -> int:
+    """Tasks one machine can work through before the run's max_s: ceil(max_s / (work /
+    slowest rate of the entry's accelerator))."""
+    rates = plan.get("rates_log2") or {}
+    acc = e.raw["accelerator"]
+    if acc not in rates:
+        raise PlanError(f"{e.name}: no slowest rate for accelerator {acc!r} in the plan")
+    task_s = float(e.raw["work"]) / 2 ** float(rates[acc])
+    return max(1, math.ceil(float(e.raw["measure_max_s"]) / task_s))
+
+
+def required_tasks(plan: dict[str, Any], e: Entry) -> int:
+    """machines x per-machine tasks x 1.25 headroom, rounded up. Tasks a run never reaches
+    cost nothing: the referee's stop rule ends the run."""
+    headroom = float(plan.get("headroom", HEADROOM))
+    return math.ceil(round(int(e.raw["machines"]) * per_machine_tasks(plan, e) * headroom, 9))
+
+
+def task_count(plan: dict[str, Any], e: Entry) -> int:
+    pinned = e.raw.get("tasks")
+    return int(pinned) if pinned is not None else required_tasks(plan, e)
+
+
+def tasks_short(plan: dict[str, Any], e: Entry) -> str | None:
+    pinned = e.raw.get("tasks")
+    need = required_tasks(plan, e)
+    if pinned is not None and int(pinned) < need:
+        return f"pins {pinned} tasks, needs {need}"
+    return None
+
+
 # ---- command -----------------------------------------------------------------------------
 
 
@@ -221,7 +263,7 @@ def build_command(plan: dict[str, Any], e: Entry) -> list[str]:
         ("measure_max_s", r["measure_max_s"]), ("measure_max_tries", L["measure_max_tries"])]
     for k, v in grid:
         argv += ["--grid", f"{k}={v}"]
-    argv += ["--seeds", f"0-{int(r['machines']) - 1}", "--providers", ",".join(e.providers)]
+    argv += ["--seeds", f"0-{task_count(plan, e) - 1}", "--providers", ",".join(e.providers)]
     if "salad" in e.providers:
         argv += ["--salad-priority", L["salad_priority"]]
     if r["vast_interruptible"]:
@@ -266,6 +308,16 @@ class Active:
 
 
 @dataclass
+class Unknown:
+    """A launch whose outcome is unreadable: booked at its full budget until the runs dir or
+    ``lab list`` shows whether a run was created."""
+    entry: Entry
+    at: float
+    before: set[str] | None  # run ids that existed at launch (None: judge by key_seed alone)
+    key: str
+
+
+@dataclass
 class Programme:
     plan: dict[str, Any]
     entries: list[Entry]
@@ -276,13 +328,14 @@ class Programme:
     cap_usd: float = 500.0
     deadline: float | None = None
     max_salad: int = 45
-    max_vast: int = 90
+    max_vast: int = 120
     poll_s: float = POLL_S
     secrets: list[str] = field(default_factory=list)
     exit_code: int = 0
     launched: dict[str, dict[str, Any]] = field(default_factory=dict)  # name -> {run_id,budget}
     finished: dict[str, bool] = field(default_factory=dict)  # run_id -> True
     active: dict[str, Active] = field(default_factory=dict)  # run_id -> Active
+    unknown: dict[str, Unknown] = field(default_factory=dict)  # entry name -> Unknown
     budgets: dict[str, float] = field(default_factory=dict)  # run_id -> budget
     last_vast_launch: float | None = None
     halted: bool = False
@@ -296,7 +349,7 @@ class Programme:
 
     def scrub(self, text: str) -> str:
         for s in self.secrets:
-            if len(s) >= 6:
+            if len(s) >= 4:
                 text = text.replace(s, "***")
         return text
 
@@ -318,9 +371,17 @@ class Programme:
                 continue
             if rec.get("action") == "launch" and rec.get("run_id"):
                 self.launched[rec["name"]] = rec
+                self.unknown.pop(rec["name"], None)
                 self.budgets[rec["run_id"]] = float(rec["budget_usd"])
             elif rec.get("action") == "done" and rec.get("run_id"):
                 self.finished[rec["run_id"]] = True
+            elif rec.get("action") == "launch_unknown":
+                e = next((x for x in self.entries if x.name == rec["name"]), None)
+                if e is not None:
+                    self.unknown[e.name] = Unknown(e, self.clock.now(), None,
+                                                   str(e.raw["key_seed"]))
+            elif rec.get("action") == "launch_released":
+                self.unknown.pop(rec.get("name", ""), None)
 
     # -- ledger
     def manifest_spent(self, run_id: str) -> float | None:
@@ -339,6 +400,7 @@ class Programme:
             else:
                 s = self.manifest_spent(run_id)
                 spent += budget if s is None else s
+        committed += sum(u.entry.budget for u in self.unknown.values())
         return {"spent": round(spent, 4), "committed": round(committed, 4),
                 "new": new_budget, "total": round(spent + committed + new_budget, 4),
                 "cap": self.cap_usd}
@@ -347,8 +409,14 @@ class Programme:
     def lab(self, *args: str) -> list[str]:
         return ["uv", "run", "--all-extras", "lab", *args]
 
-    def call(self, argv: list[str]) -> Result:
-        return self.runner.run(argv, self.env, str(self.run_dir))
+    def call(self, argv: list[str], timeout: float | None = None) -> Result:
+        if timeout is None:
+            return self.runner.run(argv, self.env, str(self.run_dir))
+        return self.runner.run(argv, self.env, str(self.run_dir), timeout=timeout)
+
+    def run_ids_on_disk(self) -> set[str]:
+        d = self.run_dir / "runs"
+        return {p.name for p in d.iterdir() if p.is_dir()} if d.is_dir() else set()
 
     def in_flight(self, provider: str) -> int:
         return sum(a.entry.need().get(provider, 0) for a in self.active.values())
@@ -371,7 +439,11 @@ class Programme:
     def launch(self, e: Entry) -> None:
         argv = build_command(self.plan, e)
         before = self.ledger(e.budget)  # what the cap check saw, new run included
-        res = self.call(argv)
+        seen = self.run_ids_on_disk() | set(self.budgets)
+        timeout = LAUNCH_CALL_S
+        if self.deadline is not None:  # a launch must not run past the deadline
+            timeout = min(timeout, max(60.0, self.deadline - self.clock.now()))
+        res = self.call(argv, timeout)
         run_id = None
         try:
             out = json.loads(res.stdout.strip().splitlines()[-1] if res.stdout.strip() else "")
@@ -379,18 +451,21 @@ class Programme:
             run_id = str(ids[0]) if ids else str(out.get("sweep_id") or "") or None
         except (ValueError, AttributeError, IndexError):
             run_id = None
-        if run_id is None:
-            self.log("launch_failed", name=e.name, returncode=res.returncode,
-                     stderr_tail=self.scrub(res.stderr[-300:]))
-            if res.returncode == 0:
-                # the sweep said it succeeded but named no run: something may be renting
-                self.halted = True
-                self._severity.add(3)
-                self.log("halt", reason="launch succeeded without a readable run id; "
-                         "run `lab reconcile` before continuing")
-            return
         if "vast" in e.providers:
             self.last_vast_launch = self.clock.now()
+        if run_id is None or res.returncode != 0:
+            if run_id is not None:
+                self.log("launch_nonzero", name=e.name, run_id=run_id,
+                         returncode=res.returncode)
+            self.unknown[e.name] = Unknown(e, self.clock.now(), seen,
+                                           str(e.raw["key_seed"]))
+            self.log("launch_unknown", name=e.name, returncode=res.returncode,
+                     booked_usd=e.budget, stderr_tail=self.scrub(res.stderr[-300:]),
+                     ledger=self.ledger())
+            if run_id is not None:
+                self.adopt_unknown(self.unknown[e.name], run_id, "named by the launch")
+            self.deadline_pass()
+            return
         self.budgets[run_id] = e.budget
         self.launched[e.name] = {"run_id": run_id}
         done_file = str(self.run_dir / "programme" / f"{run_id}.done.json")
@@ -400,6 +475,65 @@ class Programme:
         self.log("launch", name=e.name, block=e.block, run_id=run_id, budget_usd=e.budget,
                  returncode=res.returncode, ledger=before, argv=argv)
         self.start_wait(a)
+        self.deadline_pass()  # the launch call may have taken us past it
+
+    def adopt_unknown(self, u: Unknown, run_id: str, how: str) -> None:
+        e = u.entry
+        self.unknown.pop(e.name, None)
+        self.budgets[run_id] = e.budget
+        self.launched[e.name] = {"run_id": run_id}
+        (self.run_dir / "programme").mkdir(exist_ok=True)
+        a = Active(e, run_id, self.clock.now(), done_file=str(
+            self.run_dir / "programme" / f"{run_id}.done.json"))
+        self.active[run_id] = a
+        self.log("launch", name=e.name, block=e.block, run_id=run_id, budget_usd=e.budget,
+                 adopted=how)
+        self.start_wait(a)
+
+    def key_matches(self, run_id: str, key: str) -> bool:
+        try:
+            m = json.loads((self.run_dir / "runs" / run_id / "manifest.json").read_text())
+            v = m["run"]["resolved_config"]["grid"]["key_seed"]
+        except (OSError, ValueError, KeyError, TypeError):
+            return False
+        return key in [str(x) for x in (v if isinstance(v, list) else [v])]
+
+    def listed_ids(self) -> set[str] | None:
+        """Job ids from ``lab list --limit 0``; None when it cannot be read."""
+        res = self.call(self.lab("list", "--limit", "0"))
+        try:
+            d = json.loads(res.stdout)
+            jobs = d.get("jobs") if isinstance(d, dict) else d
+            return {str(j["job_id"]) for j in jobs}
+        except (ValueError, KeyError, TypeError, AttributeError):
+            return None
+
+    def reconcile_unknowns(self) -> None:
+        for u in list(self.unknown.values()):
+            ids = self.run_ids_on_disk()
+            listed: set[str] | None = None
+            cand = self._candidates(u, ids)
+            if not cand:
+                listed = self.listed_ids()
+                if listed is not None:
+                    cand = self._candidates(u, ids | listed)
+            if len(cand) == 1:
+                self.adopt_unknown(u, cand[0], "found after an unreadable launch")
+            elif len(cand) > 1:
+                self.log("launch_ambiguous", name=u.entry.name, candidates=sorted(cand))
+            elif listed is not None and self.clock.now() - u.at >= UNKNOWN_SETTLE_S:
+                self.unknown.pop(u.entry.name)
+                self._severity.add(5)
+                self.log("launch_released", name=u.entry.name,
+                         why="no run was created: budget released", ledger=self.ledger())
+
+    def _candidates(self, u: Unknown, ids: set[str]) -> list[str]:
+        new = [i for i in sorted(ids) if i not in self.budgets
+               and (u.before is None or i not in u.before)]
+        keyed = [i for i in new if self.key_matches(i, u.key)]
+        if u.before is None:
+            return keyed
+        return keyed or new
 
     def start_wait(self, a: Active, timeout_s: float | None = None) -> None:
         t = timeout_s if timeout_s is not None else seconds_of(
@@ -486,7 +620,8 @@ class Programme:
 
     def run(self) -> int:
         self.replay()
-        pending = deque(e for e in self.entries if e.name not in self.launched)
+        pending = deque(e for e in self.entries
+                        if e.name not in self.launched and e.name not in self.unknown)
         for run_id in self.budgets:  # adopt what an earlier invocation left running
             if run_id not in self.finished:
                 name = next(n for n, r in self.launched.items() if r["run_id"] == run_id)
@@ -503,8 +638,15 @@ class Programme:
                 self.active[run_id] = a
                 self.start_wait(a)
                 self.log("adopt", run_id=run_id, name=name)
-        while pending or self.active:
+        while pending or self.active or self.unknown:
             self.poll_active()
+            self.reconcile_unknowns()
+            if self.unknown and all(self.clock.now() - u.at >= UNKNOWN_GIVEUP_S
+                                    for u in self.unknown.values()) and not self.active:
+                self._severity.add(3)
+                self.log("unknown_unresolved", names=sorted(self.unknown),
+                         why="a launch's outcome could not be read: run `lab reconcile`")
+                break
             self.deadline_pass()
             self.check_no_rent()
             if self.deadline_hit or self.halted:
@@ -515,7 +657,7 @@ class Programme:
             wake = self.poll_s
             if pending:
                 wake = self.try_launch(pending, wake)
-            if not (pending or self.active):
+            if not (pending or self.active or self.unknown):
                 break
             if self.deadline_hit and self.active and any(
                     self.clock.now() - (a.cancelled_at or 0) > CANCEL_GRACE_S
@@ -579,6 +721,9 @@ def dry_run(plan: dict[str, Any], entries: list[Entry], args: argparse.Namespace
         issues = []
         if cum > args.cap_usd + 1e-9:
             issues.append("OVER CAP")
+        short = tasks_short(plan, e)
+        if short:
+            issues.append(f"TASKS SHORT: {short}")
         c = prog.exceeds_ceiling(e)
         if c:
             issues.append(f"CEILING {c}")
@@ -586,12 +731,13 @@ def dry_run(plan: dict[str, Any], entries: list[Entry], args: argparse.Namespace
         rows.append((e, cum, issues))
     print("\n# ledger (worst case: every earlier run in this selection at its full budget)",
           file=out)
-    print("| block | run | providers | machines | budget $ | cumulative $ | note |", file=out)
-    print("|---|---|---|---|---|---|---|", file=out)
+    print("| block | run | providers | machines | tasks | budget $ | cumulative $ | note |",
+          file=out)
+    print("|---|---|---|---|---|---|---|---|", file=out)
     for e, c, issues in rows:
         need = "+".join(f"{p}:{n}" for p, n in e.need().items())
-        print(f"| {e.block} | {e.name} | {','.join(e.providers)} | {need} | {e.budget:g} | "
-              f"{c:g} | {'; '.join(issues) or 'ok'} |", file=out)
+        print(f"| {e.block} | {e.name} | {','.join(e.providers)} | {need} | "
+              f"{task_count(plan, e)} | {e.budget:g} | {c:g} | {'; '.join(issues) or 'ok'} |", file=out)
     for blk in sorted({e.block for e in entries}, key=int):
         es = [e for e in entries if e.block == blk]
         print(f"# block {blk}: {len(es)} runs, ${sum(x.budget for x in es):g}", file=out)
@@ -612,7 +758,7 @@ def main(argv: list[str] | None = None, runner: Runner | None = None,
     ap.add_argument("--deadline", help="ISO time (naive = UTC): nothing launches after it and "
                     "running runs are cancelled")
     ap.add_argument("--max-salad", type=int, default=45)
-    ap.add_argument("--max-vast", type=int, default=90)
+    ap.add_argument("--max-vast", type=int, default=120)
     ap.add_argument("--k-override", help="K for entries marked k_from_override, e.g. 2^24")
     ap.add_argument("--env-file", type=Path)
     ap.add_argument("--poll-s", type=float, default=POLL_S)
@@ -620,6 +766,10 @@ def main(argv: list[str] | None = None, runner: Runner | None = None,
     try:
         k = parse_k(a.k_override) if a.k_override else None
         plan, entries = load_plan(a.plan, a.block, k)
+        for e in entries:
+            required_tasks(plan, e)  # names an accelerator with no known rate
+            if tasks_short(plan, e) and not a.dry_run:
+                raise PlanError(f"{e.name}: {tasks_short(plan, e)}")
         deadline = None
         if a.deadline:
             d = datetime.fromisoformat(a.deadline)
@@ -633,7 +783,7 @@ def main(argv: list[str] | None = None, runner: Runner | None = None,
     env = {**os.environ, **file_env, "LAB_FLEET_IO_WORKERS": str(plan.get("io_workers", 8))}
     prog = Programme(plan, entries, a.run_dir, runner or SubprocessRunner(), clock or Clock(),
                      env, a.cap_usd, deadline, a.max_salad, a.max_vast, a.poll_s,
-                     secrets=[v for v in file_env.values() if len(v) >= 6])
+                     secrets=[v for v in file_env.values() if len(v) >= 4])
     if a.dry_run:
         return dry_run(plan, entries, a, prog, out, len(file_env))
     prog.log("start", block=a.block, cap_usd=a.cap_usd, runs=[e.name for e in entries],
