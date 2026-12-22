@@ -12,10 +12,12 @@ with a **BREAKING** entry and an upgrade note.
   (D=64 programme, Task 4). `LAB_FLEET_IO_WORKERS` (1-64; unset or blank: 8, `R2_IO_WORKERS`)
   sets how many R2 calls a loop makes at once -- the tick's reads and assignment rewrite, the
   live pass pool and the R2 clients' connection pools; a bad value ends the run `fleet loop
-  never started` naming the variable. The loop's Vast calls are now spaced across processes
-  through `~/.lab/fleet/vast_pace.lock` (`LAB_FLEET_VAST_PACE_FILE`): an `fcntl.flock` held for
-  the call and the last call's end time, so loops side by side keep Vast's 2 s between any two
-  calls; a pace file that cannot be used never fails a call. New `scripts/fleet_load_harness.py`
+  never started` naming the variable. Vast calls are now 2 s apart across processes on this
+  machine: the fleet loops, the backend's dead-loop cleanup rounds, `lab fleet watch` run here
+  and `lab reconcile`'s Vast pass all take turns on `~/.lab/fleet/vast_pace.lock`
+  (`LAB_FLEET_VAST_PACE_FILE`) -- an `fcntl.flock` held for the call and the last call's end
+  time; a pace file that cannot be used never fails a call. The watcher on its droplet is
+  another machine and is not paced against the laptop. New `scripts/fleet_load_harness.py`
   runs the real loop against real R2 (under `fleet/_harness/<id>/`, deleted after) with
   `fake_vast` and simulated workers, and prints tick, hand-off, live pass and up/down latency
   percentiles. Guide: `docs/guides/fleet.md` (Large fleets and loops side by side).

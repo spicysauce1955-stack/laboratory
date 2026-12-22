@@ -574,17 +574,23 @@ once therefore gets its first tasks at about one PUT each, in turn: about 1.5 s 
 for 256 machines, whatever `LAB_FLEET_IO_WORKERS` is; and every result that lands costs one
 such write in a hand-off tick.
 
-**Vast's 2 s spacing holds across loops.** Every loop on one machine paces its Vast calls through
-one file, `~/.lab/fleet/vast_pace.lock` (`LAB_FLEET_VAST_PACE_FILE` names another): a call takes
-an `fcntl.flock` on it, reads the last call's end time, waits until 2 s after that, makes the
-call and writes its own end time before releasing. So the machine sends Vast one call at a time,
-each at least 2 s after the previous one ended, as each loop always did on its own; the cost is
-that K loops share that one rate (a listing, a search, each create and destroy). A file that
-cannot be opened, locked or written never fails a call: that call is spaced within its loop
-only, and the loop's log says so once (and again when the file works). A call waits at most
-120 s for another process's turn (a turn is the spacing plus one call, bounded at 60 s), so
-only a stuck process is ever passed. The backend's own cleanup rounds for a dead loop
-(`lab status`/`lab wait`) still space their calls within their own process only.
+**Vast's 2 s spacing holds across processes on this machine.** Every laptop-side Vast client
+paces its calls through one file, `~/.lab/fleet/vast_pace.lock` (`LAB_FLEET_VAST_PACE_FILE`
+names another): the fleet loops, the backend's cleanup rounds for a dead loop (`lab status`/
+`lab wait`), `lab fleet watch` run here, and `lab reconcile`'s Vast pass (its whole listing is
+one turn, and each destroy another). A call takes an `fcntl.flock` on the file, reads the last
+call's end time, waits until 2 s after that, makes the call and writes its own end time before
+releasing. So this machine sends Vast one such call at a time, each at least 2 s after the
+previous one ended, as each loop always did on its own; the cost is that they all share that one
+rate (a listing, a search, each create and destroy). A file that cannot be opened, locked or
+written never fails a call: that call is spaced within its own process only, and a loop's log
+says so once (and again when the file works). A call waits at most 120 s for another process's
+turn (a turn is the spacing plus one call, bounded at 60 s; a cleanup round waits no longer than
+its own deadline), so only a stuck process is ever passed. **Not paced through the file:** the
+fleet watcher on its DigitalOcean droplet (another machine: a file lock cannot pace it against
+the laptop), the SkyPilot backend's Vast calls (`robust_teardown`'s Vast fallback and its
+rental checks, which space their own pages only), the deferred scheduler's price trigger (on its
+own host) and the research scripts under `scripts/`.
 
 **The load harness** (`scripts/fleet_load_harness.py`; not a test, and the only script that
 writes to the real bucket for this): `--machines N --minutes M --io-workers W [--loops L]` runs

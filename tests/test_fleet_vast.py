@@ -404,6 +404,33 @@ def test_vast_pacing_survives_a_bad_pace_file(tmp_path: Path) -> None:
     assert float(future.read_text()) <= time.time()  # the call's end, on the real clock
 
 
+def test_a_failed_pace_write_keeps_the_last_time(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Review M2: the new time is written over the old one before the rest is cut, so a write
+    that fails leaves the last call's time (the next process still waits for it), never an
+    empty file that lets it go at once. A longer old file is replaced whole."""
+    import os
+
+    path = tmp_path / "pace.lock"
+    path.write_text("123.000000\n")
+    errors: list[str] = []
+
+    def fail(*a: Any) -> int:
+        raise OSError(28, "No space left on device")
+
+    real_pwrite = os.pwrite
+    monkeypatch.setattr(os, "pwrite", fail)
+    with PaceFile(path, sleep=lambda s: None, log=errors.append).turn(2.0):
+        pass
+    assert float(path.read_text()) == 123.0 and len(errors) == 1
+    monkeypatch.setattr(os, "pwrite", real_pwrite)
+    path.write_text("9" * 200)  # garbage longer than a time
+    with PaceFile(path, sleep=lambda s: None).turn(2.0):
+        pass
+    assert 0 < time.time() - float(path.read_text()) < 60
+
+
 def test_vast_pace_file_path(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """``~/.lab/fleet/vast_pace.lock`` unless ``LAB_FLEET_VAST_PACE_FILE`` names another (blank
     is unset); the loop's Vast client paces through it."""

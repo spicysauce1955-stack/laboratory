@@ -24,7 +24,7 @@ import pytest
 from core_fixtures import make_repo
 from fakes.fake_s3 import FakeS3
 from fakes.fake_vast import FakeVast
-from helpers import make_manifest
+from helpers import make_manifest, vast_pace_held
 
 import lab.backends.fleet as fleet_backend
 import lab.backends.skypilot as sp
@@ -47,7 +47,7 @@ from lab.fleet.model import (
     TaskRecord,
     TaskState,
 )
-from lab.fleet.vast import VastFleet, fleet_label
+from lab.fleet.vast import PaceFile, VastFleet, fleet_label, vast_pace_path
 from lab.manifest import current_commit
 from lab.models import BackendInfo, CodeRef, JobState, ResourceRequest
 from lab.storage import R2Store
@@ -1079,3 +1079,36 @@ def test_realized_spend_uses_fleet_spent() -> None:
     dead = done.model_copy(update={"status": JobState.failed, "end_reason": "fleet loop died"})
     assert pricing.failed_launch_reason(dead) is None
     assert core_mod.has_paid_teardown(dead)
+
+
+def test_backend_vast_client_paces_through_the_pace_file(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Task 4 fix round 1 (I1): the backend's read-path Vast client -- the dead-loop cleanup
+    rounds of ``lab status``/``lab wait``, and the fleet watcher's -- makes every call inside a
+    turn of the machine-wide pace file, as the loop's client does. A round's deadline bounds
+    its wait for another process's turn."""
+    held: list[tuple[str, bool]] = []
+
+    class _Seen(FakeVast):
+        def show_instances_v1(self, params: dict[str, Any]) -> dict[str, Any]:
+            held.append(("list", vast_pace_held()))
+            return super().show_instances_v1(params)
+
+        def destroy_instance(self, **kw: Any) -> dict[str, Any]:
+            held.append(("destroy", vast_pace_held()))
+            return {"success": True}
+
+    monkeypatch.setattr(fleet_backend, "_vast_client", lambda: _Seen())
+    monkeypatch.setattr(fleet_backend, "_VAST_MIN_INTERVAL_S", 0.0)  # no 2 s waits in a test
+    client = fleet_backend._vast_fleet()
+    assert isinstance(client.pace, PaceFile) and client.pace.path == vast_pace_path()
+    assert client.instances_for_run(RUN, "laboratory") == []
+    assert client.destroy(9001) == "confirmed"
+    assert held == [("list", True), ("destroy", True)]
+    assert float(vast_pace_path().read_text()) <= time.time()  # the last call's end
+    now = [100.0]
+    bounded = fleet_backend._vast_fleet(deadline=105.0, clock=lambda: now[0])
+    assert bounded.pace is not None and bounded.pace.lock_wait_s == pytest.approx(5.0)
+    late = fleet_backend._vast_fleet(deadline=90.0, clock=lambda: now[0])
+    assert late.pace is not None and late.pace.lock_wait_s == 0.0

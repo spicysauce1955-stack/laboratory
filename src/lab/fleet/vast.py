@@ -11,9 +11,9 @@ module never needs ``vastai-sdk``. Three rules shape it:
   error text passes through ``lab.redact`` and has query strings stripped. Instance rows are
   projected onto a whitelist (raw rows carry ``onstart`` and ``extra_env``).
 * **Politeness:** at least ``min_interval_s`` (monotonic) between any two SDK calls -- and,
-  for a client given a :class:`PaceFile` (the loop's: :func:`vast_pace_path`), between any two
-  calls of any process on this machine that paces through the same file: several fleet loops
-  share one Vast account.
+  for a client given a :class:`PaceFile` (the loop's, the backend's cleanup rounds' and so the
+  fleet watcher's, all on :func:`vast_pace_path`), between any two calls of any process on this
+  machine that paces through the same file: several fleet loops share one Vast account.
 
 Two more, for the loop's money rules:
 
@@ -389,7 +389,8 @@ class PaceFile:
         self.path = Path(path)
         self._clock = clock
         self._sleep = sleep
-        self._lock_wait_s = lock_wait_s
+        #: The longest a call waits for another process's turn (then goes without one).
+        self.lock_wait_s = lock_wait_s
         self._log = log
         self._failing: str | None = None  # the failure last said, until the file works again
 
@@ -409,9 +410,12 @@ class PaceFile:
         finally:
             if fd is not None:
                 try:
-                    os.lseek(fd, 0, os.SEEK_SET)
-                    os.ftruncate(fd, 0)
-                    os.write(fd, f"{self._clock():.6f}\n".encode())
+                    # the new time over the old one, then the rest cut: a write that fails
+                    # leaves the old time there (fixed width, so it always covers it), never an
+                    # empty file that would let the next call go at once
+                    data = f"{self._clock():020.6f}\n".encode()
+                    os.pwrite(fd, data, 0)
+                    os.ftruncate(fd, len(data))
                     self._ok()
                 except OSError as e:
                     self._fail(f"{self.path} cannot be written ({type(e).__name__})")
@@ -444,7 +448,7 @@ class PaceFile:
         except OSError as e:
             self._fail(f"{self.path} cannot be opened ({type(e).__name__})")
             return None
-        deadline = time.monotonic() + self._lock_wait_s
+        deadline = time.monotonic() + self.lock_wait_s
         while True:
             try:
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -453,7 +457,7 @@ class PaceFile:
                 if time.monotonic() >= deadline:
                     os.close(fd)
                     self._fail(f"another process held {self.path} for over "
-                               f"{self._lock_wait_s:g} s")
+                               f"{self.lock_wait_s:g} s")
                     return None
                 time.sleep(_PACE_RETRY_S)
             except OSError as e:
