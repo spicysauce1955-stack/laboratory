@@ -9,6 +9,8 @@ referee, the verifier and the checker, so it imports nothing beside it.
   2026-12-21): the v in effect at unix time t is ``v_e`` with epoch ``e = floor(t / rotate_s)``
   (``epoch_of``) and ``v_e = 2 + shake_256(b"powchain-v:<key_seed>:<e>", 256 bytes) mod (p - 3)``
   (``derive_v``; same shape as v_0, which chain mode keeps).
+* ``mode`` (``MODES``) and measure mode's stop-rule keys (``MEASURE_KEYS``, ``measure_params``):
+  shared so the task and the referee accept exactly the same values.
 * group sizes: ``"M"`` for all, or ``"lo-hi"`` drawn per group from ``key_seed`` (uniform).
 * key ``K^i_j`` (i, j 1-based) = SHA-1(``b"powchain-key:<key_seed>:<i>:<j>"``) as a 160-bit int.
 * try: ``y = v^b mod p``, ``h = SHA-1(y as 256 bytes big-endian)`` as a 160-bit int; a match is
@@ -28,6 +30,34 @@ MAX_DIFFICULTY = 64
 V_MODES = ("chain", "rotate")
 DEFAULT_ROTATE_S = 30
 MAX_ROTATE_S = 1 << 31
+#: ``mode``: ``search`` (the default; the game of groups) or ``measure`` (every match counts, the
+#: run ends on a stop rule; needs ``v_mode=rotate``)
+MODES = ("search", "measure")
+#: measure mode's stop-rule keys: (default, minimum). The task accepts and records them; the
+#: referee reads them. 1,537 matches give a +-5% interval at 95%; 0 tries means no tries cap.
+MEASURE_KEYS: dict[str, tuple[int, int]] = {
+    "measure_target_matches": (1537, 1),
+    "measure_max_s": (1200, 60),
+    "measure_max_tries": (0, 0),
+}
+
+
+def measure_params(raw: dict[str, object]) -> dict[str, int]:
+    """The stop-rule keys from ``raw`` (strings, as argv and the lab's params give them; an
+    absent key is its default). ValueError naming the key on a bad value."""
+    out = {}
+    for name, (default, least) in MEASURE_KEYS.items():
+        v = raw.get(name, str(default))
+        try:
+            if isinstance(v, bool):
+                raise ValueError
+            n = int(str(v).strip(), 10)
+        except ValueError:
+            raise ValueError(f"{name} must be a decimal integer, got {v!r}") from None
+        if n < least:
+            raise ValueError(f"{name} must be >= {least}, got {n}")
+        out[name] = n
+    return out
 
 
 def _small_primes(limit: int) -> tuple[int, ...]:

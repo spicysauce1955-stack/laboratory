@@ -552,3 +552,134 @@ def test_probe_isolates_failures_and_check3_is_host_only():
     assert pr.guard(res, lambda: 1 / 0) is None and "ZeroDivisionError" in res["error"]
     assert pr.guard({}, lambda: 5) == 5
     assert "gpu_powchain" not in inspect.getsource(pr.check3)  # numpy and derive only
+
+
+# ---- measure mode (mode=measure): every owner counts, stat lines only -------------------------
+
+MSTAT_KEYS = {"type", "mode", "epoch", "tries", "rows", "owners", "matches", "matches_n", "gpu",
+              "t"}
+
+
+def drive_measure(k, cp, buf, r, kt, clock, total_k=10, n_steps=1, split=4, launch_s=1e9,
+                  rotate_s=10, out=None, stat_every=1):
+    """run_launches in measure mode. LAB_LIVE_IN is set, and any read of it (a solved mask or
+    a chain-mode v) fails the test."""
+    def v_of(e):
+        return derive.derive_v(0, e, r.p)
+
+    def no_read(*a):
+        raise AssertionError("measure mode read LAB_LIVE_IN")
+
+    e0 = int(clock.peek() // rotate_s)
+    switches = [powchain.switch_record(e0, v_of(e0), 0, "epoch")]
+    metrics = SimpleNamespace(step=0, log=lambda *a: None)
+    pc = SimpleNamespace(read_live=no_read, read_solved=no_read,
+                         switch_record=powchain.switch_record, hit_record=powchain.hit_record,
+                         REPORT_EVERY_S=1e9, EpochStats=powchain.EpochStats,
+                         MAX_SOLVED_MATCHES=powchain.MAX_SOLVED_MATCHES)
+    ran = g.run_launches(
+        k=k, cp=cp, pc=pc, tab=None, kt=kt, ys=None, buf=buf, block=64, batch=8, split=split,
+        total_k=total_k, base=1, steps_user=total_k * split, difficulty=8, p=r.p,
+        n_steps=n_steps, launch_s=launch_s, live_in="x", swaps=e0, v=v_of(e0),
+        switches=switches, out=out, metrics=metrics,
+        rotate={"v_of": v_of, "rotate_s": rotate_s, "clock": clock, "stat_every": stat_every,
+                "measure": True})
+    return ran, switches
+
+
+def test_measure_mode_writes_no_hit_lines_gpu(monkeypatch):
+    cp, buf, r, kt = fake_world(monkeypatch)
+    h = int(kt.lows[0])
+    owners = kt.resolve(h)
+    sink = Sink()
+    # epochs 100, 101, 102: one row, none, two rows
+    ran, _ = drive_measure(FakeKernels([[(0, 0, h)], [], [(0, 0, h), (1, 0, h)]]), cp, buf, r,
+                           kt, StepClock(1000.0, 10.0), out=sink)
+    assert sink.hits() == [] and all(x["type"] == "stat" for x in sink.lines)
+    st = sink.stats()
+    assert [s["epoch"] for s in st] == [100, 101, 102]
+    assert [s["tries"] for s in st] == [1 * 8, 4 * 8, 5 * 8]
+    assert [s["rows"] for s in st] == [1, 0, 2]
+    n = len(owners)
+    assert [s["owners"] for s in st] == [s["matches_n"] for s in st] == [n, 0, 2 * n]
+    assert len(ran["matches"]) == 3 * n and ran["solved_matches"] == []
+    assert all(m["type"] == "hit" and set(m) >= {"epoch", "b", "group", "key", "digest"}
+               for m in ran["matches"])
+    listed = [(s["epoch"], *m) for s in st for m in s["matches"]]
+    assert listed == [(m["epoch"], m["b"], m["group"], m["key"]) for m in ran["matches"]]
+    assert ran["owners_total"] == 3 * n and ran["owners_solved_total"] == 0
+    assert all(set(s) == MSTAT_KEYS and s["mode"] == "measure" and s["gpu"] is None for s in st)
+
+
+def test_measure_matches_cap_keeps_exact_count_gpu(monkeypatch):
+    cp, buf, r, kt = fake_world(monkeypatch, cap=200)
+    h = int(kt.lows[0])
+    n = len(kt.resolve(h))
+    rows = [(c, 0, h) for c in range(8)] * 7  # 56 rows, all in one launch and one epoch
+    sink = Sink()
+    ran, _ = drive_measure(FakeKernels([rows]), cp, buf, r, kt, StepClock(1000.0, 0.0),
+                           total_k=3, n_steps=3, out=sink)
+    [st] = sink.stats()
+    assert st["matches_n"] == st["owners"] == 56 * n > powchain.MATCH_LIST_CAP == 40
+    assert len(st["matches"]) == 40 and len(ran["matches"]) == 56 * n
+    assert [tuple(m) for m in st["matches"]] == [
+        (m["b"], m["group"], m["key"]) for m in ran["matches"]][:40]
+    assert len(json.dumps(st)) < 4096
+
+
+def test_measure_stat_lines_cpu_gpu_same_fields(monkeypatch, tmp_path):
+    """The two real paths in measure mode, same clock: the same keys, gpu null in both."""
+    cp, buf, r, kt = fake_world(monkeypatch)
+    h = int(kt.lows[0])
+    gpu = Sink()
+    drive_measure(FakeKernels([[(0, 0, h)]] * 3), cp, buf, r, kt, StepClock(1000.0, 10.0),
+                  out=gpu)
+    monkeypatch.setattr(powchain, "CPU_CHECK_STEPS", 8)
+
+    def no_read(path):
+        raise AssertionError("measure mode read a solved mask")
+
+    monkeypatch.setattr(powchain, "read_solved", no_read)
+    c = {"work": 64, "chains": 4, "difficulty": 8, "seed": 0, "v_mode": "rotate", "rotate_s": 10,
+         "key_seed": 5, "stat_every": 1, "mode": "measure"}
+    metrics = SimpleNamespace(step=0, log=lambda *a: None)
+    out = tmp_path / "cpu.jsonl"
+    res = powchain.scan_cpu(c, r, str(tmp_path / "live.json"), str(out), metrics,
+                            clock=StepClock(1000.0, 10.0))
+    lines = [json.loads(x) for x in out.read_text().splitlines()]
+    assert all(x["type"] == "stat" for x in lines) and "solved_matches" not in res
+    assert len(lines) >= 2 and len(gpu.stats()) >= 2 and gpu.hits() == []
+    assert {frozenset(s) for s in lines} == {frozenset(s) for s in gpu.stats()} == {
+        frozenset(MSTAT_KEYS)}
+    assert {s["mode"] for s in lines + gpu.stats()} == {"measure"}
+    assert all(s["gpu"] is None and s["matches_n"] == s["owners"] for s in lines + gpu.stats())
+
+
+#: sha256 of run_launches' clock-free outputs in rotate search mode, recorded at ae0fab2
+SEARCH_GOLDEN_GPU = "9b6e53a0b33c8764e9f4d388e081c8cc80a92f804a8fca840bbcd5c29dc7d69c"
+
+
+def test_search_mode_unchanged_gpu(monkeypatch, tmp_path):
+    import hashlib
+
+    def stable(x):
+        if isinstance(x, dict):
+            return {k: stable(v) for k, v in x.items()
+                    if k not in ("found_at", "at", "t", "kernel_s")}
+        if isinstance(x, list):
+            return [stable(v) for v in x]
+        return x
+
+    cp, buf, r, kt = fake_world(monkeypatch)
+    h = int(kt.lows[0])
+    live = tmp_path / "live.json"
+    live.write_text(json.dumps({"public": {"mode": "rotate", "solved_hex": "1"}}))
+    got = []
+    for live_in, every in ((str(tmp_path / "none"), 1), (str(live), 1), (str(live), 2)):
+        sink = Sink()
+        ran, sw, _ = drive_rotate(FakeKernels([[(0, 0, h)], [], [(0, 0, h), (1, 0, h)]]), cp, buf,
+                                  r, kt, StepClock(1000.0, 10.0), live_in=live_in, out=sink,
+                                  stat_every=every)
+        got.append([stable(ran), stable(sw), stable(sink.lines)])
+    blob = json.dumps(got, sort_keys=True)
+    assert hashlib.sha256(blob.encode()).hexdigest() == SEARCH_GOLDEN_GPU

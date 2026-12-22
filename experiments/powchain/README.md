@@ -15,8 +15,9 @@ the task runs on v_0, as an ordinary task.
 
 Keys: `work`, `chains` (work % chains == 0), `difficulty` (1..64), `groups`, `group_size` (`M` or
 `lo-hi`), `prime_seed`, `key_seed`, `backend=auto|cpu|gpu`, `launch_s`, `v_mode=chain|rotate`, `rotate_s`,
-`mul_impl` and `lookup` (GPU schedules, below; neither changes any output). Anything else, or a bad
-value, exits 1 before any work. `backend=gpu` needs CuPy and a CUDA device (`gpu_powchain.py` + `powchain.cu`, compiled by NVRTC
+`mul_impl` and `lookup` (GPU schedules, below; neither changes any output), `stat_every`, `mode=search|measure`
+and the measure stop-rule keys `measure_target_matches`, `measure_max_s`, `measure_max_tries` (see
+"Measure mode" below). Anything else, or a bad value, exits 1 before any work. `backend=gpu` needs CuPy and a CUDA device (`gpu_powchain.py` + `powchain.cu`, compiled by NVRTC
 at start-up); `auto` falls back to the pure-Python CPU path, which is the ground truth. Outputs: `result.json`
 (`digest_xor`, 64 samples, matches, switch log), `metrics.jsonl`, `effective_config.json`.
 
@@ -135,6 +136,48 @@ at most 2^13; `verify.py` checks each like a match, and a result without it stil
 are unchanged.
 
 Add `--grid v_mode=rotate` (and optionally `--grid rotate_s=<s>`) to the sweep line below.
+
+## Measure mode (`mode=measure`)
+
+For measuring matches against time (spec `docs/superpowers/specs/2026-12-22-powchain-d64-measurement-design.md`):
+nothing is solved, every match counts, and the run ends when the referee says `done`, by a stop
+rule. Expected matches = tries x K / 2^D. Needs `v_mode=rotate` (a task or referee given
+`mode=measure` with chain mode refuses to start). Search mode (`mode=search`, the default) is
+everything above, unchanged byte for byte (pinned by golden digests of its outputs in the tests).
+
+- Keys (all strings, all grid keys so the referee gets them; the task accepts and records them):
+  `mode` (`search` | `measure`), `measure_target_matches` (>= 1, default 1,537 = +-5% at 95%),
+  `measure_max_s` (>= 60, default 1,200), `measure_max_tries` (>= 0, default 0 = no cap). The
+  defaults and bounds live in `derive.py` (`MODES`, `MEASURE_KEYS`), shared by task and referee.
+- Task: writes **no hit lines** and never reads `LAB_LIVE_IN` (no solved mask). Every owner goes
+  into result.json's `matches` (not capped; `verify.MAX_MATCHES` = 2^13 still bounds what
+  verifies) and into its epoch's stat line, `{"type": "stat", "mode": "measure", "epoch": e,
+  ["epochs": n,] "tries", "rows", "owners", "matches": [[b, i, j], ...], "matches_n", "gpu",
+  "t"}`: `matches` lists the first `MATCH_LIST_CAP` = 40 owners found (`[e, b, i, j]` when the
+  line spans several epochs), `matches_n` (= `owners`) is exact, `gpu` is null (GPU telemetry
+  fills it later). Spans, `stat_every` and the 1,000-line budget work as in rotate mode. A
+  search-mode stat line has none of `mode`, `matches`, `matches_n`, `gpu`. result.json gains
+  `"mode": "measure"` and has no `solved_matches`.
+- Referee (`referee.py`, same entry point): a measure stat line is `counted` when it is well
+  formed and in bounds (`0 <= rows <= tries <=` the run's `work` param, else 2^50; `rows <=
+  owners <= rows x K`; `matches_n == owners`; `min(matches_n, 40)` distinct in-range entries) and
+  its first `MEASURE_CHECKS` = 2 listed matches recompute (one `pow`, one SHA-1 each, under
+  `derive_v(key_seed, e)`) to a match of their key. Otherwise it is `invalid` and adds nothing
+  (not to the totals, not to the clock); other payloads are `ignored`. State `{"mode": "measure",
+  "tries", "matches", "lines", "checked", "bad", "first_at", "last_at"}` (times: unix seconds of
+  the lab's `received_at` of counted lines, earliest and latest); `public = {"mode": "measure",
+  "tries", "matches", "lines"}`, so it changes every pass and exercises the down path. `done`
+  when matches >= `measure_target_matches`, or `last_at - first_at >= measure_max_s` (the clock
+  starts at the first counted stat line, never before), or `measure_max_tries` > 0 and tries >=
+  it; `reason` names the rule. The lab's `--budget` and `--timeout` stay the hard caps.
+  Only 2 of up to 40 listed matches are recomputed live; an offline check of every listed match
+  belongs to the analysis tooling.
+- `verify.py`: checks a measure result's `matches` exactly as a rotate result's; it must say
+  `v_mode=rotate` and carry no `solved_matches`, and with a run spec the task must have run with
+  `mode=measure` (and a search result never answers a measure task). `check_chain.py` is for
+  search runs (a measure run has no solutions to re-derive).
+
+Add `--grid v_mode=rotate --grid mode=measure` (and the `measure_*` keys) to the sweep line below.
 
 ## The rule, in one place
 

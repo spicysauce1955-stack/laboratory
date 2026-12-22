@@ -37,6 +37,13 @@ its step and must name that epoch: a real match under another epoch's v fails. T
 ``solved_matches`` (the owners the task skipped as solved) is checked entry by entry exactly
 like ``matches``, under the same cap; a result without it (older results) verifies as before.
 
+**Measure mode** (``mode == "measure"`` in the result; a result without ``mode`` is a search
+result, checked as above): a rotate result whose ``matches`` hold every owner the task found
+(nothing is solved, so it carries no ``solved_matches``), each checked exactly as above. It must
+have ``v_mode == "rotate"``, and with a run spec its task must have run with ``mode=measure``
+(a search result never answers a measure task, nor the reverse). The stop-rule keys
+(``measure_*``) are the referee's and change nothing in a result.
+
 **Bounds before work.** Every number in ``result.json`` is untrusted, so all are bounded before
 anything is derived or allocated (``MAX_*`` below, far above the proof of concept's 1024 groups
 of <= 5120 keys and 4096 chains), and the caches of p, v_0 and the sizes keep at most
@@ -96,7 +103,7 @@ SPEC_LEVELS = 4
 DEFAULTS: dict[str, str] = {
     "work": str(1 << 34), "chains": "4096", "difficulty": "52", "groups": "1024",
     "group_size": "4096", "prime_seed": "0", "key_seed": "0",
-    "v_mode": "chain", "rotate_s": str(derive.DEFAULT_ROTATE_S),
+    "v_mode": "chain", "rotate_s": str(derive.DEFAULT_ROTATE_S), "mode": "search",
 }
 _INT_KEYS = ("work", "chains", "difficulty", "groups", "prime_seed", "key_seed")
 RESULT_KEYS = frozenset({
@@ -193,6 +200,12 @@ def _claims(res: dict[str, Any]) -> dict[str, Any] | None:
         c["rotate_s"] = _int(res["rotate_s"])
         if not 1 <= c["rotate_s"] <= derive.MAX_ROTATE_S:
             return None
+    run_mode = res.get("mode", "search")  # search results carry no mode key at all
+    if run_mode not in derive.MODES:
+        return None
+    if run_mode == "measure" and (mode != "rotate" or "solved_matches" in res):
+        return None
+    c["mode"] = run_mode
     return c
 
 
@@ -215,6 +228,8 @@ def _is_assigned(c: dict[str, Any], task: dict[str, Any]) -> bool:
         if any(int(vals[k].strip(), 10) != c[k] for k in _INT_KEYS):
             return False
         if vals["v_mode"].strip() != c["v_mode"]:
+            return False
+        if vals["mode"].strip() != c["mode"]:
             return False
         if c["v_mode"] == "rotate" and int(vals["rotate_s"].strip(), 10) != c["rotate_s"]:
             return False

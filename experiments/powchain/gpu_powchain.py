@@ -632,10 +632,16 @@ def run_launches(
     the epoch the launch ran in), the kernel rows read, the owners they resolved to, those
     written, and the owners skipped as solved (``[b, i, j]``, capped, count exact); the skipped
     owners' hit records are returned as ``solved_matches``. The result also carries
-    ``rows_total``, ``owners_total`` and ``owners_solved_total`` (all launches, any mode)."""
+    ``rows_total``, ``owners_total`` and ``owners_solved_total`` (all launches, any mode).
+
+    ``rotate["measure"]`` true is measure mode (``mode=measure``): ``LAB_LIVE_IN`` is never read
+    (no solved mask), no hit line is written, and every owner goes into ``matches`` and into its
+    epoch's stat line (``EpochStats(measure=True)``: ``matches`` capped, ``matches_n`` exact)."""
     field = "epoch" if rotate else "swaps"
-    solved = pc.read_solved(live_in) if rotate else 0
-    stats = pc.EpochStats(swaps, out, rotate.get("stat_every", 1)) if rotate else None
+    measure = bool(rotate and rotate.get("measure"))
+    solved = pc.read_solved(live_in) if rotate and not measure else 0
+    stats = (pc.EpochStats(swaps, out, rotate.get("stat_every", 1), measure=measure)
+             if rotate else None)
     matches: list[dict[str, Any]] = []
     skipped: list[dict[str, Any]] = []
     done = launches = n_hits = rows_total = owners_total = owners_solved = 0
@@ -644,7 +650,8 @@ def run_launches(
     while done < total_k:
         if done:
             if rotate:
-                solved = pc.read_solved(live_in)
+                if not measure:
+                    solved = pc.read_solved(live_in)
                 e = derive.epoch_of(rotate["clock"](), rotate["rotate_s"])
                 news = (e, rotate["v_of"](e)) if e > swaps else None
             else:
@@ -694,6 +701,10 @@ def run_launches(
                     m = pc.hit_record(swaps, b, i, j, h, field)
                     matches.append(m)
                     n_hits += 1
+                    if measure:  # counted in its stat line, never written as a hit
+                        assert stats is not None
+                        stats.matched(b, i, j)
+                        continue
                     l_open += 1
                     if out:
                         out.write(json.dumps(m) + "\n")
@@ -779,7 +790,7 @@ def scan_gpu(
         started_live = False
         rotate = {"v_of": lambda e: derive.derive_v(c["key_seed"], e, p),
                   "rotate_s": c["rotate_s"], "clock": clock,
-                  "stat_every": c.get("stat_every", 1)}
+                  "stat_every": c.get("stat_every", 1), "measure": c.get("mode") == "measure"}
     else:
         swaps, v, started_live, switches = powchain.start_state(live_in, r)
     k.set_multiplier(v, split)
@@ -818,7 +829,7 @@ def scan_gpu(
     (run_dir / "gpu.json").write_text(json.dumps(details, indent=1))
     res = {"digest_xor": xor, "matches": matches, "switches": switches,
            "started_live": started_live}
-    if rotate:
+    if rotate and not rotate["measure"]:  # measure mode skips nothing
         res["solved_matches"] = ran["solved_matches"]
     return res
 
