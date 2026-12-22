@@ -220,14 +220,25 @@ through R2, polled. Approaches considered: section 6.
 3. The loop reads the outbox of every attempt in flight **every 2 s** (decided by the user), in a
    live-only pass beside the 5 s result poll (`RESULT_POLL_S`), skipping unchanged ones (ETag); with
    8 concurrent reads at about 0.4 s, that holds up to about 30 machines. New messages, identified by
-   (task_id, attempt, seq), go to the referee **at once**, in a hand-off-style tick that never
-   calls a provider. One poll pass is one batch.
+   (task_id, attempt, seq) and payload (3.3.4), go to the referee **at once**, in a hand-off-style
+   tick that never calls a provider. One poll pass is one batch.
 4. Each message is given to the referee **exactly once** across the run, restarts included (3.7).
    A message's identity is (task_id, attempt, seq), where **seq is its line number in
    `LAB_LIVE_OUT`**. That file sits in `LAB_RUN_DIR`, so it also comes back in the result archive;
    at a result the loop reads it from there with the same numbering, which delivers any message the
    outbox missed and never one twice. Messages that mean the same thing across attempts (a retried
    task re-finding a match) are the referee's to recognise, not the lab's.
+   **Amended 2026-12-22 (re-run seq reuse):** a worker that restarts before its result is
+   delivered runs the same (task, attempt) again from scratch and numbers its lines from 1 again,
+   and its outbox replaces the first run's. So (task_id, attempt, seq) alone is not unique: a
+   message's identity is (task_id, attempt, seq) **plus the SHA-256 of its payload's canonical
+   JSON** (recorded as `payload_sha256` in each `call` line of `live/log.jsonl`). The same ident
+   with the same payload is a re-read and never goes twice; the same ident with another payload
+   is a new message, delivered once and counted (`rerun_messages` in `live/state.json`). A
+   referee may therefore see one (task_id, attempt, seq) twice with different payloads and must
+   not deduplicate on that key alone: it deduplicates on what a message claims (powchain:
+   (e, b, i, j)). A `call` line from before the amendment (no digests) keeps its idents delivered
+   whatever the payload.
 
 ### 3.4 Down: the live state from the referee to every running task
 

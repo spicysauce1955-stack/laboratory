@@ -1109,7 +1109,11 @@ referee read one source.
 Called once at start with `state=None, messages=[]` (return the initial state), then once per
 batch of new messages, in arrival order, with the state it returned last. A message is
 `{"task_id", "attempt", "machine", "seq", "received_at", "payload"}`; `payload` is the JSON object
-the task wrote. Return exactly these keys:
+the task wrote. **`(task_id, attempt, seq)` is not unique:** a worker that restarts before its
+result is delivered runs the attempt again from seq 1, so a later message can carry the same
+`(task_id, attempt, seq)` with a different payload (each message still comes once). Never
+deduplicate on that key alone; deduplicate on what a message claims, as powchain does on
+`(e, b, i, j)`. Return exactly these keys:
 
 | key | meaning |
 |---|---|
@@ -1132,8 +1136,13 @@ claim itself.
   excess and counts it (the task is not killed). The worker checks the file at least once a second
   (at most half the poll interval) and uploads the attempt's outbox through a pre-signed PUT, once more
   at the end of the task, before the result. A message's identity is `(task_id, attempt, seq)`,
-  `seq` = its line number; each goes to the referee **exactly once** across the run, restarts
-  included. The file also comes back in the result archive, so a message the outbox missed is
+  `seq` = its line number, plus its payload; each goes to the referee **exactly once** across the
+  run, restarts included. The payload is part of it because a worker that restarts before its
+  result is delivered runs the attempt again from scratch and numbers its lines from 1 again: the
+  re-run's lines under seqs already delivered are new messages (the referee may see a
+  `(task_id, attempt, seq)` twice, with different payloads), counted as `rerun_messages` in
+  `live/state.json` and logged by the loop; the same payload again is a re-read and never goes
+  twice. The file also comes back in the result archive, so a message the outbox missed is
   delivered at the result.
 - **Down: `LAB_LIVE_IN`**: a JSON file `{"version", "public", "published_at"}`, present before
   the task starts and atomically replaced whenever the worker sees a newer version (it polls a

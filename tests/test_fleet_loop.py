@@ -4258,6 +4258,44 @@ def test_archive_messages_delivered_once(tmp_path: Path, monkeypatch: pytest.Mon
     assert m.fleet.live.messages == 4 and m.fleet.live.summary["n"] == 4
 
 
+def test_a_rerun_attempts_reused_seq_reaches_the_referee(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Endphase finding (2026-12-22): a worker that restarts before its result is delivered runs
+    the attempt again from scratch, numbering its lines from 1 again, and its outbox replaces
+    the first run's at the same URL. The re-run's seq 1 (another payload) reaches the referee
+    once -- from its outbox, not again from its archive -- the first run's seq 1 is not given
+    twice, and the loop logs and counts it (it used to be dropped without a trace)."""
+    world = _live_world()
+    world.live_script = {"t0": [(10.0, {"bump": True, "run": 1}),
+                                (30.0, {"bump": True, "run": 2})]}
+    store, _ = _live_setup(tmp_path, world, n_tasks=3)
+    real = SimWorker._live_upload
+
+    def restart_then_upload(self: SimWorker, a: Assignment, now: float, *, final: bool) -> None:
+        if len(self.live_lines) == 2 and self.live_msgs[0]["payload"].get("run") == 1:
+            # the restart: LAB_RUN_DIR wiped, the re-run's first line is seq 1 again
+            self.live_lines = self.live_lines[1:]
+            self.live_msgs = [{**self.live_msgs[1], "seq": 1}]
+        real(self, a, now, final=final)
+
+    monkeypatch.setattr(SimWorker, "_live_upload", restart_then_upload)
+    _run(world, store, tmp_path)
+
+    calls = [c for c in _live_calls(store) if c["ids"]]
+    assert [i for c in calls for i in c["ids"]] == [["t0", 1, 1], ["t0", 1, 1]]
+    shas = [d for c in calls for d in c["payload_sha256"]]
+    assert len(set(shas)) == 2
+    state = json.loads((store.job_dir(RUN) / "live" / "state.json").read_text())
+    assert state["rerun_messages"] == 1 and state["referee_state"]["n"] == 2
+    m = store.read_manifest(RUN)
+    assert m.fleet is not None and m.fleet.live is not None and m.fleet.live.messages == 2
+    err = capsys.readouterr().err
+    assert ("live: 1 message(s) had the same (task, attempt, seq) as another delivered message "
+            "but another payload (a re-run of the attempt, or a task that rewrote its "
+            "LAB_LIVE_OUT): each given to the referee (1 in the run)") in err
+
+
 def test_restarted_loop_keeps_versions_and_delivers_nothing_twice(tmp_path: Path) -> None:
     """Spec 3.7 (Review Focus 2): a loop restarted mid-run republishes the version it left
     (same document, never version 0 again), re-reads every outbox in flight and gives the
