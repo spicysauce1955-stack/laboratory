@@ -22,6 +22,7 @@ to the millisecond.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import statistics
@@ -126,6 +127,12 @@ def _json_copy(x: Any) -> Any:
     return json.loads(json.dumps(x))
 
 
+def _digest(payload: dict[str, Any]) -> str:
+    """A payload's identity: the SHA-256 of its canonical JSON (keys sorted, ASCII), so the same
+    object read from an outbox, an archive line or a restarted loop's re-read hashes the same."""
+    return hashlib.sha256(_canon(payload).encode("ascii")).hexdigest()
+
+
 def _payload(v: object) -> dict[str, Any] | None:
     """A message payload as the lab takes it: a JSON object (no NaN or infinity) whose compact
     JSON is at most :data:`LIVE_LINE_MAX_BYTES` in UTF-8; anything else is None."""
@@ -165,8 +172,15 @@ class Message:
 
     @property
     def ident(self) -> Ident:
-        """The message's identity across the run (3.3): (task_id, attempt, seq)."""
+        """The message's place across the run (3.3): (task_id, attempt, seq). Not unique on its
+        own: a worker that restarts before its result is delivered runs the attempt again from
+        scratch and numbers its lines from 1 again, so a message is (ident, :attr:`digest`)."""
         return (self.task_id, self.attempt, self.seq)
+
+    @property
+    def digest(self) -> str:
+        """The payload's SHA-256 (canonical JSON): with :attr:`ident`, the message's identity."""
+        return _digest(self.payload)
 
     def to_referee(self) -> dict[str, Any]:
         """The message as the referee is given it (3.2)."""
@@ -437,7 +451,14 @@ class LiveRun:
     written there first (with the call's log line in ``tail``), then the line is appended to
     ``log.jsonl``. The delivered ids are rebuilt from the log on :meth:`open`, which first cuts
     a torn last line and appends whatever ``tail`` holds that the log lacks -- so a crash
-    between the two writes neither loses a call nor repeats one."""
+    between the two writes neither loses a call nor repeats one.
+
+    A message is its ident and its payload's digest: a re-run of an attempt (its worker
+    restarted before the result was delivered) reuses seqs with other payloads, and those are new
+    messages (counted in :attr:`rerun_messages`), while the same ident with the same payload is a
+    re-read and never goes twice. A call line records each message's digest
+    (``payload_sha256``); one from before digests (none recorded) keeps its idents delivered
+    whatever the payload, as it always did."""
 
     def __init__(self, job_dir: Path, fn: Callable[..., Any], params: dict[str, str],
                  referee_sha256: str | None = None, referee_name: str = "the referee file"
@@ -459,7 +480,12 @@ class LiveRun:
         self._published_at: dict[int, datetime] = {}
         self._calls = 0
         self._tail: list[str] = []
-        self._delivered: set[Ident] = set()
+        #: Each delivered ident's payload digests; None for one logged before digests were
+        #: (any payload under that ident then reads as delivered, as it always did).
+        self._delivered: dict[Ident, set[str | None]] = {}
+        #: Messages delivered, and of those, ones whose ident an earlier message already had.
+        self._n_delivered = 0
+        self.rerun_messages = 0
         self._dropped: dict[tuple[str, int], int] = {}
         self._seen: set[tuple[str, int]] = set()
         self._up: list[float] = []
@@ -518,18 +544,22 @@ class LiveRun:
     def deliver(self, messages: list[Message], now: datetime) -> PassResult:
         """Give the referee the messages it has not had, in one call, ordered by
         ``(received_at, task_id, attempt, seq)``; a message read twice in one batch (outbox
-        and archive) goes once, the copy with a ``read_at`` preferred. No call when nothing
+        and archive) goes once, the copy with a ``read_at`` preferred. A message is its ident
+        and payload: a re-run's line under a delivered ident with another payload is new
+        (:attr:`rerun_messages` counts it), the same payload is a re-read. No call when nothing
         is new, and none once the run is done. ``version`` moves only when ``public`` changes.
         Raises :class:`RefereeFault` with the run unchanged and nothing written."""
         if self.done:
             return PassResult(None, True, self.reason)
-        fresh: dict[Ident, Message] = {}
+        fresh: dict[tuple[Ident, str], Message] = {}
         for m in messages:
-            if m.ident in self._delivered:
+            key = (m.ident, m.digest)
+            have = self._delivered.get(m.ident)
+            if have is not None and (key[1] in have or None in have):
                 continue
-            have = fresh.get(m.ident)
-            if have is None or (have.read_at is None and m.read_at is not None):
-                fresh[m.ident] = m
+            got = fresh.get(key)
+            if got is None or (got.read_at is None and m.read_at is not None):
+                fresh[key] = m
         if not fresh:
             return PassResult(None, False, "")
         new = sorted(fresh.values(),
@@ -589,7 +619,7 @@ class LiveRun:
         """The manifest's ``live`` block: medians and maxima over every sample so far (pass
         times: this process's)."""
         return LiveRuntime(
-            version=self.version, messages=len(self._delivered),
+            version=self.version, messages=self._n_delivered,
             dropped=sum(self._dropped.values()), done=self.done,
             reason=self.reason if self.done else None, summary=_json_copy(self.summary),
             down_s=_latency(self._down), up_s=_latency(self._up), pass_s=_latency(self._pass),
@@ -603,7 +633,7 @@ class LiveRun:
             "referee_state": self._state, "done": self.done, "reason": self.reason,
             "summary": self.summary, "params": self._params,
             "published_at": self._published_at, "calls": self._calls,
-            "messages": len(self._delivered),
+            "messages": self._n_delivered, "rerun_messages": self.rerun_messages,
             "dropped": [[t, a, n] for (t, a), n in sorted(self._dropped.items())],
             "tail": self._tail,
         }
@@ -628,9 +658,16 @@ class LiveRun:
         bumped = not first and _canon(reply.public) != _canon(self.public)
         version = self.version + 1 if bumped else self.version
         published_at = {**self._published_at, **({version: at} if bumped else {})}
+        digests = [m.digest for m in new]
+        reruns = 0
+        batch: set[Ident] = set()
+        for m in new:  # counted as a restart's fold of this line counts them
+            reruns += int(m.ident in self._delivered or m.ident in batch)
+            batch.add(m.ident)
         line = _dumps({
             "kind": "call", "at": _iso(at), "version": version,
-            "ids": [list(m.ident) for m in new], "machines": [m.machine for m in new],
+            "ids": [list(m.ident) for m in new], "payload_sha256": digests,
+            "machines": [m.machine for m in new],
             "verdicts": reply.verdicts,
             "read_at": [None if m.read_at is None else _iso(m.read_at) for m in new],
             "received_at": [_iso(m.received_at) for m in new],
@@ -640,12 +677,16 @@ class LiveRun:
         self._save(version=version, public=reply.public, referee_state=reply.state,
                    done=reply.done, reason=reply.reason, summary=reply.summary,
                    published_at=published_at, calls=self._calls + 1,
-                   messages=len(self._delivered) + len(new), tail=tail)
+                   messages=self._n_delivered + len(new),
+                   rerun_messages=self.rerun_messages + reruns, tail=tail)
         # committed: state.json now holds this call
         self.version, self.public, self._state = version, reply.public, reply.state
         self.done, self.reason, self.summary = reply.done, reply.reason, reply.summary
         self._published_at, self._calls, self._tail = published_at, self._calls + 1, tail
-        self._delivered.update(m.ident for m in new)
+        for m, d in zip(new, digests):
+            self._delivered.setdefault(m.ident, set()).add(d)
+        self._n_delivered += len(new)
+        self.rerun_messages += reruns
         self._up.extend((at - _ms(m.read_at)).total_seconds()
                         for m in new if m.read_at is not None)
         self._append([(line, True)])
@@ -795,11 +836,22 @@ class LiveRun:
                 or not isinstance(ids, list) or not isinstance(read_at, list) \
                 or len(ids) != len(read_at):
             raise bad
-        for ident, r in zip(ids, read_at):
+        digests: list[str | None]
+        if "payload_sha256" in rec:
+            digests = rec["payload_sha256"]
+            if not (isinstance(digests, list) and len(digests) == len(ids)
+                    and all(isinstance(d, str) for d in digests)):
+                raise bad
+        else:  # a line from before digests: its idents stay delivered whatever the payload
+            digests = [None] * len(ids)
+        for ident, d, r in zip(ids, digests, read_at):
             if not (isinstance(ident, list) and len(ident) == 3 and isinstance(ident[0], str)
                     and _is_int(ident[1]) and _is_int(ident[2])):
                 raise bad
-            self._delivered.add((ident[0], ident[1], ident[2]))
+            key: Ident = (ident[0], ident[1], ident[2])
+            self.rerun_messages += int(key in self._delivered)
+            self._delivered.setdefault(key, set()).add(d)
+            self._n_delivered += 1
             t = _parse_time(r)
             if t is not None:
                 self._up.append((when - t).total_seconds())

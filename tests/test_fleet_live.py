@@ -191,6 +191,138 @@ def test_done_stops_delivery(tmp_path):
     assert rt.done and rt.reason == "n reached 3" and rt.messages == 3
 
 
+# --- a re-run of an attempt numbers its lines from 1 again (endphase finding, 2026-12-22) ---
+# A worker that restarts before its result is delivered runs the same (task, attempt) from
+# scratch, so its messages reuse seqs an earlier run already sent. Same ident + same payload is a
+# re-read (outbox again, archive copy, loop restart); same ident + another payload is a new
+# message and must reach the referee once.
+
+
+def _state(tmp_path):
+    return json.loads((tmp_path / "live" / "state.json").read_text())
+
+
+def test_a_rerun_message_with_a_reused_seq_is_delivered_once(tmp_path):
+    spy = Spy()
+    run = LiveRun.open(tmp_path, spy, {}, T0)
+    first = msg(seq=1, payload={"bump": False, "hit": 13})
+    run.deliver([first], T1)
+    rerun = msg(seq=1, payload={"bump": True, "hit": 860}, received_at=T2)
+    res = run.deliver([first, rerun], T2)
+    assert [[m["payload"] for m in c] for c in spy.calls[2:]] == [[{"bump": True, "hit": 860}]]
+    assert res.published["version"] == 1 and run.public == {"n": 1}
+    # the next read of the re-run's outbox (and its archive copy) gives nothing new
+    assert run.deliver([rerun, msg(seq=1, payload={"hit": 860, "bump": True})], T3).published \
+        is None
+    assert len(spy.calls) == 3
+    assert run.runtime().messages == 2
+    assert run.rerun_messages == 1 and _state(tmp_path)["rerun_messages"] == 1
+    assert call_lines(tmp_path)[-1]["ids"] == [["t1", 1, 1]]
+
+
+def test_an_identical_reread_is_never_redelivered(tmp_path):
+    spy = Spy()
+    run = LiveRun.open(tmp_path, spy, {}, T0)
+    run.deliver([msg(seq=1, payload={"bump": True, "a": [1, 2], "b": "x"})], T1)
+    # key order is not part of a payload's identity
+    again = msg(seq=1, payload={"b": "x", "a": [1, 2], "bump": True}, received_at=T2, read_at=T1)
+    assert run.deliver([again], T3).published is None
+    assert len(spy.calls) == 2 and run.rerun_messages == 0
+    assert run.runtime().messages == 1
+
+
+def test_rerun_dedup_survives_a_restart(tmp_path):
+    run = LiveRun.open(tmp_path, counting, {}, T0)
+    old, new = msg(seq=1, payload={"bump": True, "v": 1}), msg(seq=1, payload={"bump": True,
+                                                                             "v": 2})
+    run.deliver([old], T1)
+    run.deliver([new], T2)
+    spy = Spy()
+    again = LiveRun.open(tmp_path, spy, {}, T3)
+    assert again.rerun_messages == 1 and again.runtime().messages == 2
+    assert again.deliver([old, new], T4).published is None and spy.calls == []
+    third = msg(seq=1, payload={"bump": True, "v": 3})  # a second restart of the attempt
+    assert again.deliver([old, new, third], T5).published["version"] == 3
+    assert [[m["payload"]["v"] for m in c] for c in spy.calls] == [[3]]
+    assert again.rerun_messages == 2 and _state(tmp_path)["rerun_messages"] == 2
+    # and again after a crash that lost the last log line (restored from state.json's tail)
+    log = tmp_path / "live" / "log.jsonl"
+    full = log.read_text()
+    log.write_text(full[: full.rindex("\n", 0, len(full) - 1) + 1])
+    spy2 = Spy()
+    third_open = LiveRun.open(tmp_path, spy2, {}, T5)
+    assert third_open.recovery and log.read_text() == full
+    assert third_open.deliver([old, new, third], T5).published is None and spy2.calls == []
+    assert third_open.rerun_messages == 2 and third_open.runtime().messages == 3
+
+
+def test_two_runs_of_an_attempt_in_one_batch_each_go_once(tmp_path):
+    """The old run's archive and the re-run's outbox read in the same pass: both new."""
+    spy = Spy()
+    run = LiveRun.open(tmp_path, spy, {}, T0)
+    a = msg(seq=1, payload={"bump": True, "v": 1}, received_at=T2)
+    a_outbox = msg(seq=1, payload={"bump": True, "v": 1}, received_at=T1, read_at=T0)
+    b = msg(seq=1, payload={"bump": True, "v": 2}, received_at=T2)
+    run.deliver([a, b, a_outbox], T3)
+    [batch] = spy.calls[1:]
+    assert sorted(m["payload"]["v"] for m in batch) == [1, 2]
+    assert call_lines(tmp_path)[-1]["read_at"].count(T0.isoformat(timespec="milliseconds")) == 1
+    assert run.rerun_messages == 1 and run.runtime().messages == 2
+
+
+def _strip_to_old_format(tmp_path):
+    """The live files as the lab wrote them before payload digests existed."""
+    live = tmp_path / "live"
+    lines = [json.loads(ln) for ln in (live / "log.jsonl").read_text().splitlines()]
+    for ln in lines:
+        ln.pop("payload_sha256", None)
+    (live / "log.jsonl").write_text("".join(
+        json.dumps(ln, separators=(",", ":")) + "\n" for ln in lines))
+    state = _state(tmp_path)
+    state.pop("rerun_messages", None)
+    tail = [json.loads(t) for t in state["tail"]]
+    for t in tail:
+        t.pop("payload_sha256", None)
+    state["tail"] = [json.dumps(t, separators=(",", ":")) for t in tail]
+    (live / "state.json").write_text(json.dumps(state, separators=(",", ":")))
+
+
+def test_an_old_format_state_loads_and_keeps_what_it_delivered(tmp_path):
+    run = LiveRun.open(tmp_path, counting, {}, T0)
+    run.deliver([msg(seq=1, payload={"bump": True, "v": 1})], T1)
+    _strip_to_old_format(tmp_path)
+    assert "payload_sha256" not in log_lines(tmp_path)[-1]
+    spy = Spy()
+    old = LiveRun.open(tmp_path, spy, {}, T2)
+    assert old.recovery is None and old.version == 1 and old.runtime().messages == 1
+    assert old.rerun_messages == 0
+    # what it delivered before stays delivered, whatever the payload (no digest to compare)
+    assert old.deliver([msg(seq=1, payload={"bump": True, "v": 1})], T3).published is None
+    assert old.deliver([msg(seq=1, payload={"bump": True, "v": 9})], T3).published is None
+    assert spy.calls == []
+    # what it delivers from now on is told apart by payload
+    old.deliver([msg(seq=2, payload={"bump": True, "v": 2})], T4)
+    old.deliver([msg(seq=2, payload={"bump": True, "v": 2}),
+                 msg(seq=2, payload={"bump": True, "v": 3})], T5)
+    assert [[(m["seq"], m["payload"]["v"]) for m in c] for c in spy.calls] == [
+        [(2, 2)], [(2, 3)]]
+    assert old.rerun_messages == 1
+    again = LiveRun.open(tmp_path, Spy(), {}, T5)
+    assert again.rerun_messages == 1 and again.runtime().messages == 3
+
+
+def test_a_call_line_with_a_malformed_digest_list_is_refused(tmp_path):
+    run = LiveRun.open(tmp_path, counting, {}, T0)
+    run.deliver([msg(seq=1), msg(seq=2)], T1)
+    live = tmp_path / "live"
+    lines = log_lines(tmp_path)
+    last = json.loads(lines[-1])
+    last["payload_sha256"] = last["payload_sha256"][:1]  # shorter than ids
+    (live / "log.jsonl").write_text("\n".join([*lines[:-1], json.dumps(last)]) + "\n")
+    with pytest.raises(LiveStateError):
+        LiveRun.open(tmp_path, counting, {}, T2)
+
+
 def raiser(state, messages, params):
     raise ValueError("boom")
 
