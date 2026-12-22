@@ -8,22 +8,36 @@ has that shape (they are job ids), and anything that lists ``fleet/`` prefixes m
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal
 
+from pydantic import ValidationError
+
 from lab import __version__, events
 from lab.fleet.model import Assignment, Decision, FleetState, MachineStatus, ResultRecord
-from lab.storage import ObjectTooLarge, R2Store
+from lab.storage import CondRead, ObjectTooLarge, R2Store
 
 #: The most a host-written status or result record is read: a worker's are a few KiB, and a
 #: rented box is not trusted to keep them small (final review).
 HOST_JSON_MAX_BYTES = 1 << 20
 
+#: The most a task's live outbox is read: it is written by a rented box, so never trusted small.
+LIVE_OUTBOX_MAX_BYTES = 6 << 20
+
 #: The fleet watcher's heartbeat: when it last finished a pass, its lab version, its id and what
 #: it covers (bucket, providers, Salad org and project). Not a run (see the module docstring).
 WATCHER_HEARTBEAT_KEY = "fleet/_watcher/heartbeat.json"
+
+
+def _what_failed(e: ValueError) -> str:
+    """Which fields failed to parse and why, without their values (a box wrote them, and they
+    change from one read to the next)."""
+    if isinstance(e, ValidationError):
+        return "; ".join(f"{'.'.join(str(x) for x in err['loc']) or '(the object)'}: "
+                         f"{err['msg']}" for err in e.errors()[:5])
+    return type(e).__name__
 
 
 class FleetStore:
@@ -31,6 +45,9 @@ class FleetStore:
         self.r2 = r2
         self.run_id = run_id
         self.prefix = f"fleet/{run_id}"
+        #: Told (machine key, why) when a machine's status is there but does not parse -- the
+        #: loop logs it (review M-5); it still reads as no status.
+        self.on_malformed_status: Callable[[str, str], None] | None = None
 
     # -- keys ------------------------------------------------------------------
     def spec_key(self) -> str:
@@ -73,6 +90,23 @@ class FleetStore:
 
     def result_json_key(self, task_id: str, attempt: int) -> str:
         return f"{self.prefix}/results/{task_id}/{attempt}/result.json"
+
+    def live_state_key(self) -> str:
+        return f"{self.prefix}/live/state.json"
+
+    def live_outbox_key(self, task_id: str, attempt: int) -> str:
+        return f"{self.prefix}/live/out/{task_id}/{attempt}.json"
+
+    def live_referee_key(self) -> str:
+        return f"{self.prefix}/live/referee.json"
+
+    def live_log_key(self) -> str:
+        return f"{self.prefix}/live/log.jsonl"
+
+    def live_log_chunk_key(self, index: int) -> str:
+        """The R2 mirror of ``live/log.jsonl`` is chunked (the loop's ``_persist``): chunk
+        ``index`` holds a fixed range of its lines; read the chunks in key order."""
+        return f"{self.prefix}/live/log/{index:06d}.jsonl"
 
     # -- pre-signed URLs -------------------------------------------------------
     def presign_get(self, key: str, expires_s: int) -> str:
@@ -125,6 +159,8 @@ class FleetStore:
             return MachineStatus.model_validate_json(text)
         except ValueError as e:  # pydantic ValidationError is a ValueError
             events.note("fleet_status_malformed", machine=m, error=str(e)[:200])
+            if self.on_malformed_status is not None:
+                self.on_malformed_status(m, _what_failed(e))
             return None
 
     def read_result(self, task_id: str, attempt: int) -> ResultRecord | None:
@@ -153,6 +189,19 @@ class FleetStore:
     def read_state(self) -> FleetState | None:
         text = self.r2.get_text(self.state_key())
         return None if text is None else FleetState.model_validate_json(text)
+
+    def write_live_state(self, doc: Mapping[str, Any]) -> datetime | None:
+        """Publish the live state; returns R2's clock from the PUT response (None if unread)."""
+        body = json.dumps(doc, sort_keys=True).encode()
+        return self.r2.put_bytes_dated(self.live_state_key(), body)
+
+    def read_outbox(self, task_id: str, attempt: int, etag: str | None) -> CondRead:
+        return self.r2.get_if_changed(
+            self.live_outbox_key(task_id, attempt), etag, max_bytes=LIVE_OUTBOX_MAX_BYTES
+        )
+
+    def write_live_referee(self, text: str) -> None:
+        self.r2.put_text(self.live_referee_key(), text)
 
     def append_decisions(self, ds: list[Decision]) -> None:
         """Append JSONL lines. R2 has no append: read-modify-write, safe because the laptop loop

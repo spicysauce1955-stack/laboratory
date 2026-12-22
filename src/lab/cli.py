@@ -658,6 +658,15 @@ def sweep(
         None, "--verifier",
         help="path/to/file.py:func(result_dir) -> bool, run on this machine for every result",
     ),
+    referee: str | None = typer.Option(
+        None, "--referee",
+        help="a live run: this function on this machine judges messages from running tasks and "
+        "publishes the value they share (docs/guides/fleet.md, Live tasks)",
+    ),
+    live_poll_s: float | None = typer.Option(
+        None, "--live-poll-s",
+        help="seconds between the live run's polls of task messages, 1 to 60 (default 2)",
+    ),
     yes: bool = typer.Option(
         False, "--yes", "-y",
         help="accept the fleet run's --budget without a prompt (required with no terminal; "
@@ -673,6 +682,17 @@ def sweep(
         "batch", "--salad-priority",
         help="with salad in --providers: batch | low | medium | high, the priority Salad "
         "machines are rented at (default batch, the cheapest)",
+    ),
+    vast_interruptible: bool = typer.Option(
+        False, "--vast-interruptible",
+        help="with vast in --providers: rent Vast machines as interruptible (bid) rentals "
+        "where the bid (min bid x 1.10) bills at most 0.85 x the on-demand price; an outbid "
+        "machine is destroyed and its task handed out again",
+    ),
+    vast_unverified: bool = typer.Option(
+        False, "--vast-unverified",
+        help="with vast in --providers: search unverified Vast hosts too (verified=any; "
+        "their dead-launch and boot rates are not measured yet)",
     ),
 ) -> None:
     """Submit a parameter-grid sweep: one job per point under a sweep_id (FR-A5). A seeds-only
@@ -728,9 +748,13 @@ def sweep(
             image=image,
             uv_project=uv_project,
             verifier=verifier,
+            referee=referee,
+            live_poll_s=live_poll_s,
             yes=yes,
             providers=providers,
             salad_priority=salad_priority,
+            vast_interruptible=vast_interruptible,
+            vast_unverified=vast_unverified,
         )
     except ConfirmationRefused as e:
         # Nothing was created. Exit 4 (reconcile --apply's contract for the same refusal), so a

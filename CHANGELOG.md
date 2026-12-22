@@ -8,6 +8,40 @@ with a **BREAKING** entry and an upgrade note.
 
 ### Added
 
+- **Vast unverified hosts: `lab sweep --embarrassingly-parallel --vast-unverified`** (CLI and MCP
+  `vast_unverified`; off by default). Every Vast query names `verified=any`: +62 % single-GPU
+  offers on our models (measured 2026-12-21). The rent log marks each `UNVERIFIED host` so
+  their boot and dead-launch rates can be measured. Guide: `docs/guides/fleet.md`.
+- **Fleet host memo (`lab.fleet.hostmemo`):** a host provably still booting >= 500 s after
+  its rental (a status read that late; a late ready alone proves nothing), or a dead launch
+  whose status reads worked, is remembered for 24 h, and an offer answered `410 Gone` for
+  30 min, in a user-global memo (`~/.lab/fleet/host_memo.json`; `LAB_FLEET_HOST_MEMO_FILE`,
+  `LAB_FLEET_HOST_MEMO=0`). Fixed mode ranks such offers after every unmarked one; optimise
+  mode only among equal prices. Advisory: it orders and never removes. Nothing marked =
+  decisions byte-identical. `DeadHostMemo` gained a TTL and a key cap per key kind.
+
+- **Vast interruptible (bid) fleet rentals: `lab sweep --embarrassingly-parallel
+  --vast-interruptible`** (CLI and MCP `vast_interruptible`; off by default). Bids `min_bid x
+  1.10` where bid + storage is at most 0.85 x the on-demand price; an outbid machine (listed
+  stopped) is destroyed with no strike and its task handed out again, not counted as an
+  attempt. Vast offers now carry `inet_down`/`inet_up`/`disk_bw`, logged with every rent. New
+  read-only `scripts/vast_supply_filters.py` (what each search filter costs in supply) and
+  `scripts/vast_boot_join.py` (past boot times against host speeds). The spec and state carry
+  new fields that only the run's own loop reads; the fleet watcher reads `spec.json`'s timestamp
+  and the loop heartbeat, not their bodies, so it needs no upgrade for this. Guide:
+  `docs/guides/fleet.md`.
+
+- **Live fleet tasks: `lab sweep --referee FILE.py:FUNC [--live-poll-s N]`** (CLI and MCP).
+  Running tasks send messages up (`LAB_LIVE_OUT`, an outbox per attempt in R2) to a pure referee
+  function in the laptop's fleet loop, which publishes a shared `public` value back down
+  (`LAB_LIVE_IN`, versioned, polled). New module `lab.fleet.live`; `lab status` / the manifest
+  carry a `live` block with up/down/pass latencies on R2's clock; `live/state.json` and
+  `live/log.jsonl` make a restart exact. A referee's `done` ends the run `succeeded` with
+  `goal reached: ...` (every machine destroyed at once); every task verified without it ends
+  `failed` with `goal not reached: ...`. Static runs are byte-identical. **Upgrade the laptop and
+  the fleet watcher together** (the spec carries a new field). `scripts/fleet_eval.py` reads the
+  two new end reasons; `scripts/powchain_report.py` turns a run's files into the report tables;
+  `experiments/powchain` is the first user. Guide: `docs/guides/fleet.md`, Live tasks.
 - **Vast fleets: `lab sweep --embarrassingly-parallel`** (new `fleet` extra: vastai-sdk + boto3).
   Every (grid cell, seed) of a sweep becomes a task of **one** run under a hard `--budget`
   (required). A detached laptop-side loop rents Vast machines **directly** (no SkyPilot), hands
@@ -36,6 +70,65 @@ with a **BREAKING** entry and an upgrade note.
   never recorded under `fleet_unrecorded` (never destroyed).
 
 ### Fixed
+
+- **Salad fleets rent their size in one search, and a machine's first task no longer waits for
+  the next tick (all providers).** A Salad search offered at most 4 machines of a class, a
+  search every 120 s at most, so live run `20261221-180908-dacfb4` (32 x RTX 5080 at batch,
+  46-82 available) spent 14.5 of its 18 minutes renting. A class now offers half its
+  availability estimate, rounded up, up to 32 a search (`ESTIMATE_SHARE`,
+  `MAX_OFFERS_PER_CLASS`; estimate still read at most once per class per 300 s), and a group the
+  loop created, never seen placed, with every instance still `allocating` 180 s after its create
+  -- how a create fails for capacity on Salad, which answers 201 whatever the supply -- holds
+  its class (no offer, no create, no boot upload) while such a group is listed and for 600 s
+  after (`ALLOCATE_STALL_S`, `CLASS_HOLD_S`); a reallocated, preparing or ended group never
+  does. A provider may refuse a rent before the loop uploads its boot script (`precheck`). Salad calls
+  are spaced 0.30 s (was 0.25 s, exactly Salad's 240/min), and groups are created with
+  `container.image_caching: true`. Between ticks the loop's 5 s result poll now also reads the
+  status of each machine still booting and hands one that reads ready its first task at once (a
+  hand-off tick): all 110 first assignments of the earlier live runs were made on a 30 s tick,
+  half a tick late on average. Workers report their boot timeline (`MachineStatus.boot`:
+  container start, worker start, GPU read, assignment, bundle, uv, `uv sync`), which the loop
+  logs once per machine (`boot of m03 on Salad: seen ready ... s after its rent: ...`). A worker on
+  a box with no curl or wget (the CUDA base images) fetches uv's release tarball at once instead
+  of first running the official installer, which needs one of them (uv: 8-11 s -> about 3 s);
+  both ways install uv 0.11.8 (`UV_VERSION`), and the tarball must match astral's sha256 for it,
+  pinned in the worker. A machine status that does not parse is now logged once per machine.
+  Live: 8 x RTX 5080 at Salad batch rented in the first tick (`20261221-190516-18c2fe`). The
+  worker is uploaded from the laptop at submit, so loop and worker match; an older loop cannot
+  read the new status field (do not downgrade the lab under a running fleet run).
+- **A stopped Vast rental no longer blinds reconcile and SkyPilot teardown checks.**
+  `list_vast_instances` used the SDK's `show_instances`, which computes `time.time() -
+  start_date` per row and raises on any stopped rental (an outbid interruptible one has a null
+  `start_date`): `lab reconcile`'s Vast pass went blind and every `confirm_no_rental` read
+  false. It now pages the v1 listing (`lab.fleet.vast.all_instance_rows`, shared with the fleet
+  loop). An interruptible machine is preempted only on `cur_state == "stopped"`; a container
+  that exited on a running contract is a crash and takes the normal path. A taken bid keeps
+  the machine's on-demand offer as the fallback. The two Vast scripts use the loop's
+  one-attempt client and never print an error's text (it can carry the `api_key` URL), and
+  reconcile's Vast pass and SkyPilot's Vast-direct teardown redact theirs; that listing's pages
+  are 2 s apart. A dead launch whose status read failed strikes nothing (it may have come up
+  unseen).
+- **A fixed fleet larger than `--max-machines` now reaches `--machines`.** Fixed mode capped its
+  live machines at `--max-machines` (default 20, an optimise-mode ceiling the confirm prompt
+  never mentioned), so live run `20261221-172815-265d20` (`--machines 30` over Vast, RunPod and
+  Salad) held 20 for good: Salad's 4 + Vast's 16 filled the cap on the first tick, RunPod's
+  dearer card never came up, and later searches' fresh Salad copies were never rented. The cap is
+  now `max(--max-machines, --machines)` in fixed mode: a fleet within it decides exactly as
+  before (fixed-mode pins unchanged), and a bigger one tops up -- on Salad by up to 4 a search.
+  RunPod's search line now names each card's stock and price.
+- **Salad fleet machines boot on an image with no curl, wget or python3** (e.g.
+  `nvidia/cuda:12.8.1-base-ubuntu24.04`). The container command fetched its boot script with
+  curl, wget or python3 only, so on that image it retried for ever and no worker started (the
+  first live Salad run, 2026-12-21). When curl and wget fail and the image has **no python3**,
+  it now apt-gets `python3` and `ca-certificates` (once; each apt-get bounded by `timeout 300`,
+  so a hung mirror or held dpkg lock cannot stall the box silently; a failed install is logged
+  as `apt-get failed (not root? ...)` and retried the next round), then fetches with python3. An
+  image that has python3 never installs anything: a failed fetch there (a 403, an expired URL, R2
+  down) is only retried. The pre-signed URL is a command element of its own, so the script no
+  longer shares Salad's 1,000-byte element limit with it. Verified with
+  one small live Salad run (`20261221-162131-84dc16`, RTX 4080 at low priority: goal reached in
+  759 s, $0.12 by the loop's accounting, destroy confirmed); the guide's Salad section now says
+  what that run measured and what is still provisional (restart policy, billing tail).
 
 - **The on-box backstop now really ends a Vast rental.** At wall + margin (and at the boot
   watchdog's deadline) a SkyPilot box ran `poweroff`, which was measured to do nothing on a Vast

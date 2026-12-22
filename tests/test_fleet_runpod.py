@@ -151,6 +151,18 @@ def test_search_expands_capacity() -> None:
                for o in later)
 
 
+def test_search_line_names_each_cards_price_and_stock() -> None:
+    """Live run ``20261221-172815-265d20``'s RunPod line said only "COMMUNITY: 48 GPU types, 1
+    in stock and wanted -> 1 offers": whether its card lost to cheaper offers on price could
+    only be inferred. Each cloud's line names every card it offers, its stock and its price."""
+    rp = _rp(FakeRunPod())
+    _search(rp, ["RTX 4090"])
+    community = next(ln for ln in rp.last_search if ln.startswith("COMMUNITY:"))
+    secure = next(ln for ln in rp.last_search if ln.startswith("SECURE:"))
+    assert community.endswith("-> 1 offers (RTX 4090 LOW at $0.34/h)"), community
+    assert secure.endswith("-> 4 offers (RTX 4090 HIGH at $0.89/h)"), secure
+
+
 def test_search_honours_the_runs_cards_and_min_cuda() -> None:
     """``gpu_names`` (the run's accelerators, in Vast's spelling) keep only those cards; a
     minimum CUDA version goes to both catalog reads and into the create's ``gpu``, so the pod

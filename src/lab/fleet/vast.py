@@ -26,6 +26,7 @@ Two more, for the loop's money rules:
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import math
 import re
@@ -59,6 +60,19 @@ _PAGE_LIMIT = 25
 #: billed by Vast on top of ``dph_total`` and is **not** in a fleet's ``spent_usd``, so offers
 #: that could make it matter are not rented.
 MAX_INET_COST_PER_GB = 0.02
+#: Interruptible (bid) rentals (``FleetSpec.vast_interruptible``): the bid is the offer's
+#: current minimum bid (``min_bid``) times this, so a renter bidding exactly the minimum does
+#: not outbid us. An on-demand renter outbids any bid, so a larger margin buys little.
+BID_MARGIN = 1.10
+#: ... and an interruptible offer is taken only when what it bills (bid + storage) is at most
+#: this fraction of the on-demand reference -- the same machine's on-demand ``dph_total``,
+#: else the model's cheapest on-demand offer in the same search. A preemption costs a boot
+#: (60-210 s typical, up to ~800 s measured) and the lost part of a task, so a bid that saves
+#: little is not worth it; and with no on-demand reference at all it is never taken. Measured
+#: 2026-12-21 (scripts/vast_supply_filters.py): min_bid is 0.45-0.87 of on-demand by model.
+MAX_BID_FRACTION = 0.85
+#: ``Offer.tier`` of an interruptible offer.
+INTERRUPTIBLE = "interruptible"
 
 
 #: Vast's traits: the run's own defaults (``FleetSpec.billing_tail_s``/``boot_allowance_s``),
@@ -105,6 +119,16 @@ def _num(v: Any) -> float | None:
     return f if f == f and f not in (float("inf"), float("-inf")) else None
 
 
+def _verified(d: Mapping[str, Any]) -> bool | None:
+    """Vast's ``verification`` (``verified``/``unverified``/``deverified``, what offer rows carry,
+    read live 2026-12-21), else a ``verified`` bool; ``None`` when neither is readable."""
+    v = d.get("verification")
+    if isinstance(v, str) and v.strip():
+        return v.strip().lower() == "verified"
+    b = d.get("verified")
+    return b if isinstance(b, bool) else None
+
+
 def offer_from_vast(d: Any) -> Offer | None:
     """Parse one ``search_offers`` row; anything malformed is ``None``, never an exception."""
     if not isinstance(d, dict):
@@ -137,7 +161,52 @@ def offer_from_vast(d: Any) -> Offer | None:
         geolocation=geo if isinstance(geo, str) else None,
         dlperf=_num(d.get("dlperf")),
         inet_up_cost_per_gb=_num(d.get("inet_up_cost")),
+        inet_down_mbps=_num(d.get("inet_down")),
+        inet_up_mbps=_num(d.get("inet_up")),
+        disk_bw_mbps=_num(d.get("disk_bw")),
+        verified=_verified(d),
     )
+
+
+def interruptible_offer(d: Any, ondemand_ref: float | None) -> Offer | None:
+    """One row of an interruptible (``type="bid"``) search as an offer to bid on, or ``None``
+    when it is not worth it. The bid is ``min_bid x`` :data:`BID_MARGIN` (rounded up to
+    $0.0001, at least Vast's $0.001); the offer's ``dph_total`` is that bid plus the row's
+    storage (its ``dph_total`` less its ``dph_base``/``min_bid``), which is what Vast bills
+    while it runs. Taken only when that is at most :data:`MAX_BID_FRACTION` of
+    ``ondemand_ref`` (so the bid is always under the on-demand price); never without one, and
+    never for an unparseable row or one with no positive ``min_bid``."""
+    o = offer_from_vast(d)
+    if o is None or ondemand_ref is None or ondemand_ref <= 0:
+        return None
+    min_bid = _num(d.get("min_bid"))
+    if min_bid is None or min_bid <= 0:
+        return None
+    base = _num(d.get("dph_base"))
+    storage_h = max(0.0, o.dph_total - (base if base is not None and base > 0 else min_bid))
+    bid = max(0.001, math.ceil(round(min_bid * BID_MARGIN * 1e4, 6)) / 1e4)
+    total = bid + storage_h
+    if total > MAX_BID_FRACTION * ondemand_ref:
+        return None
+    return dataclasses.replace(o, dph_total=total, tier=INTERRUPTIBLE, bid_dph=bid,
+                               ondemand_dph=ondemand_ref)
+
+
+def _halted(row: Mapping[str, Any]) -> str | None:
+    """Why a listed rental reads as stopped by Vast (``cur_state`` stopped: its contract is
+    stopped), from its own fields; ``None`` when it does not. ``actual_status`` exited on a
+    contract still running is the container crashing, not a preemption: the normal path
+    (strike, dead-host memo, the attempt counted) handles it (review M-1). The reason carries
+    ``intended_status``: ``running`` there with ``cur_state`` stopped is Vast stopping it
+    (outbid), ``stopped`` is a stop someone sent. A running bid rental reads ``cur_state``
+    running (seen live 2026-12-21), so this is not its normal state."""
+    actual, cur = row.get("actual_status"), row.get("cur_state")
+    if cur == "stopped":
+        msg = row.get("status_msg")
+        why = (f"actual_status={actual}, cur_state={cur}, "
+               f"intended_status={row.get('intended_status')}")
+        return why + (f", status_msg={_safe_text(msg)[:80]!r}" if isinstance(msg, str) else "")
+    return None
 
 
 def instance_from_vast(row: Mapping[str, Any]) -> Instance:
@@ -167,6 +236,7 @@ def instance_from_vast(row: Mapping[str, Any]) -> Instance:
         provider="vast", instance_id=iid, label=label, billed_dph=VastFleet.billed_dph(row),
         host_id=host, state=state if isinstance(state, str) else "", bills=True,
         raw=dict(row), created_at=created_time(row.get("start_date"), "epoch"),
+        halted=_halted(row),
     )
 
 
@@ -218,6 +288,40 @@ def _safe_text(text: object) -> str:
     return _URL_QUERY.sub(r"\1?<query-redacted>", redact(str(text)))[:500]
 
 
+def offer_query_parts(
+    *,
+    gpu_names: list[str] | None,
+    disk_gb: int,
+    min_reliability: float = 0.95,
+    max_inet_up_cost_per_gb: float = MAX_INET_COST_PER_GB,
+    max_inet_down_cost_per_gb: float = MAX_INET_COST_PER_GB,
+    min_cuda: float | None = None,
+    verified: bool = True,
+) -> list[str]:
+    """The filters of :meth:`VastFleet.search`'s query, one term each (joined with spaces).
+    The SDK adds ``verified=true external=false rentable=true`` itself unless a term names
+    them; ``verified=False`` names ``verified=any`` (``--vast-unverified``: unverified hosts
+    too, +62 % single-GPU offers on our models, 2026-12-21).
+    ``scripts/vast_supply_filters.py`` drops terms from this list to measure what each one
+    costs in supply."""
+    parts = [
+        "num_gpus=1",
+        f"reliability>={min_reliability}",
+        "rentable=true",
+        "rented=false",
+        f"disk_space>={disk_gb}",
+        f"inet_up_cost<={max_inet_up_cost_per_gb}",
+        f"inet_down_cost<={max_inet_down_cost_per_gb}",
+    ]
+    if min_cuda is not None:
+        parts.append(f"cuda_vers>={min_cuda}")
+    if not verified:
+        parts.append("verified=any")
+    if gpu_names:
+        parts.append("gpu_name in [" + ",".join(n.strip().replace(" ", "_") for n in gpu_names) + "]")
+    return parts
+
+
 class CallSpacing:
     """When the last Vast call ended, and the lock that orders calls by it: the politeness
     clock. Each :class:`VastFleet` has its own unless it is given one; clients built one after
@@ -228,6 +332,64 @@ class CallSpacing:
     def __init__(self) -> None:
         self.last: float | None = None
         self.lock = threading.Lock()
+
+
+def all_instance_rows(call: Callable[..., Any], *, v1: bool) -> list[dict[str, Any]]:
+    """Every rental on the account, or :class:`VastListingError` — never part of them.
+    ``call(name, *args)`` makes one SDK call; ``v1``: the client has ``show_instances_v1``.
+
+    The v1 listing pages with ``after_token`` (the parameter vastai-sdk's own CLI sends; an
+    unknown one is ignored and page one is served again, which the repeated-token check turns
+    into an error rather than a silently short listing). It returns the rows as they are: the
+    SDK's ``show_instances`` computes ``time.time() - start_date`` for each row and so raises
+    on any stopped rental (an outbid bid's ``start_date`` is null), which is why every listing
+    of the account -- the loop's, reconcile's, SkyPilot teardown's -- goes through here. Only a
+    client without ``show_instances_v1`` (an old SDK) falls back to it."""
+    rows: list[Any] = []
+    if v1:
+        token: str | None = None
+        seen: set[str] = set()
+        for _ in range(_MAX_PAGES):
+            params: dict[str, Any] = {
+                "order_by": json.dumps([{"col": "id", "dir": "asc"}]),
+                "limit": _PAGE_LIMIT,
+            }
+            if token:
+                params["after_token"] = token
+            page = call("show_instances_v1", params)
+            if isinstance(page, dict):
+                chunk, nxt = page.get("instances"), page.get("next_token")
+            elif isinstance(page, list):
+                chunk, nxt = page, None
+            else:
+                raise VastListingError(
+                    f"the instance listing returned a {type(page).__name__}, not a page"
+                )
+            if not isinstance(chunk, list):
+                raise VastListingError("an instance listing page carries no list of rows")
+            rows.extend(chunk)
+            if not nxt:
+                break
+            if str(nxt) in seen:
+                raise VastListingError(
+                    "the instance listing repeated a page token: it cannot be read whole"
+                )
+            seen.add(str(nxt))
+            token = str(nxt)
+        else:
+            raise VastListingError(
+                f"the instance listing did not end within {_MAX_PAGES} pages"
+            )
+    else:
+        page = call("show_instances")
+        if not isinstance(page, list):
+            raise VastListingError(
+                f"the instance listing returned a {type(page).__name__}, not a list"
+            )
+        rows = list(page)
+    if not all(isinstance(r, dict) for r in rows):
+        raise VastListingError("a listed instance is not a readable row")
+    return rows
 
 
 class VastFleet:
@@ -245,8 +407,15 @@ class VastFleet:
         clock: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], None] = time.sleep,
         spacing: CallSpacing | None = None,
+        interruptible: bool = False,
+        unverified: bool = False,
     ) -> None:
         self._client = client
+        #: Unverified hosts too (``FleetSpec.vast_unverified``): ``verified=any`` in every query.
+        self.unverified = unverified
+        #: Search the interruptible (bid) pool too, and bid where it saves enough
+        #: (``FleetSpec.vast_interruptible``; :func:`interruptible_offer`).
+        self.interruptible = interruptible
         self._min_interval_s = min_interval_s
         self._clock = clock
         self._sleep = sleep
@@ -315,19 +484,12 @@ class VastFleet:
         came back below the floor, if any: Vast is trusted to honour it, and this is the
         evidence), why the search stopped, and how many offers of how many models passed the
         filters."""
-        parts = [
-            "num_gpus=1",
-            f"reliability>={min_reliability}",
-            "rentable=true",
-            "rented=false",
-            f"disk_space>={disk_gb}",
-            f"inet_up_cost<={max_inet_up_cost_per_gb}",
-            f"inet_down_cost<={max_inet_down_cost_per_gb}",
-        ]
-        if min_cuda is not None:
-            parts.append(f"cuda_vers>={min_cuda}")
-        if gpu_names:
-            parts.append("gpu_name in [" + ",".join(n.strip().replace(" ", "_") for n in gpu_names) + "]")
+        parts = offer_query_parts(
+            gpu_names=gpu_names, disk_gb=disk_gb, min_reliability=min_reliability,
+            max_inet_up_cost_per_gb=max_inet_up_cost_per_gb,
+            max_inet_down_cost_per_gb=max_inet_down_cost_per_gb, min_cuda=min_cuda,
+            verified=not self.unverified,
+        )
         rows: dict[int, Any] = {}
         floor: float | None = None
         log: list[str] = []
@@ -386,28 +548,82 @@ class VastFleet:
         log.append(f"stopped: {why}")
         struck = dead.dead_keys("vast", kind="machine") if dead is not None else set()
         wanted = {_norm_gpu(n) for n in gpu_names} if gpu_names else None
+
+        def passes(o: Offer | None) -> bool:
+            if o is None or o.num_gpus != 1 or o.reliability < min_reliability:
+                return False
+            if wanted is not None and _norm_gpu(o.gpu_name) not in wanted:
+                return False
+            if o.disk_gb is not None and o.disk_gb < disk_gb:
+                return False
+            down, up = o.inet_down_cost_per_gb, o.inet_up_cost_per_gb
+            if down is not None and down > max_inet_down_cost_per_gb:
+                return False
+            if up is not None and up > max_inet_up_cost_per_gb:
+                return False
+            if min_cuda is not None and (o.cuda_max_good is None or o.cuda_max_good < min_cuda):
+                return False
+            return not (o.machine_id is not None
+                        and machine_key("vast", o.machine_id) in struck)
+
         out: list[Offer] = []
         for row in rows.values():
             o = offer_from_vast(row)
-            if o is None or o.num_gpus != 1 or o.reliability < min_reliability:
-                continue
-            if wanted is not None and _norm_gpu(o.gpu_name) not in wanted:
-                continue
-            if o.disk_gb is not None and o.disk_gb < disk_gb:
-                continue
-            down, up = o.inet_down_cost_per_gb, o.inet_up_cost_per_gb
-            if down is not None and down > max_inet_down_cost_per_gb:
-                continue
-            if up is not None and up > max_inet_up_cost_per_gb:
-                continue
-            if min_cuda is not None and (o.cuda_max_good is None or o.cuda_max_good < min_cuda):
-                continue
-            if o.machine_id is not None and machine_key("vast", o.machine_id) in struck:
-                continue
-            out.append(o)
+            if o is not None and passes(o):
+                out.append(o)
         out.sort(key=lambda o: o.dph_total)
         log.append(f"kept {len(out)} offers of {len({o.gpu_name for o in out})} models after "
                    "the filters")
+        if self.interruptible:
+            out = self._with_bids(out, query=" ".join(parts), limit=limit, disk_gb=disk_gb,
+                                  passes=passes, log=log)
+        return out
+
+    def _with_bids(
+        self, ondemand: list[Offer], *, query: str, limit: int, disk_gb: int,
+        passes: Callable[[Offer | None], bool], log: list[str],
+    ) -> list[Offer]:
+        """``ondemand`` plus each machine's interruptible offer where :func:`interruptible_offer`
+        takes it (the machine's on-demand offer stays too, after it: the fallback when the bid
+        is refused), and machines offered only as interruptible. One more query, with the same
+        filters, for ``type="bid"``. It is advisory: a failure keeps the on-demand offers as
+        they are."""
+        try:
+            raw = self._call("search_offers", query=query, type="bid", order="dph_total",
+                             limit=limit, storage=disk_gb)
+        except Exception as e:  # noqa: BLE001 — the on-demand offers stand
+            log.append(f"interruptible search failed ({_safe_text(e)[:120]}); on-demand "
+                       "offers only")
+            return ondemand
+        own: dict[Id, float] = {}
+        cheapest: dict[str, float] = {}
+        for o in ondemand:
+            if o.machine_id is not None:
+                own[o.machine_id] = min(own.get(o.machine_id, o.dph_total), o.dph_total)
+            g = _norm_gpu(o.gpu_name)
+            cheapest[g] = min(cheapest.get(g, o.dph_total), o.dph_total)
+        bids: dict[Id, Offer] = {}
+        page = raw if isinstance(raw, list) else []
+        for row in page:
+            parsed = offer_from_vast(row)
+            if parsed is None or parsed.machine_id is None or not passes(parsed):
+                continue
+            ref = own.get(parsed.machine_id, cheapest.get(_norm_gpu(parsed.gpu_name)))
+            bid = interruptible_offer(row, ref)
+            if bid is None or bid.machine_id is None:
+                continue
+            best = bids.get(bid.machine_id)
+            if best is None or bid.dph_total < best.dph_total:
+                bids[bid.machine_id] = bid
+        # the machine's on-demand offer stays too, after its bid (cheaper by the rule above):
+        # the fallback when the bid is refused at create (review M-2). Where Vast lists both
+        # under one ask id, a refusal holds out both, as a refused ask always did.
+        fallback = sum(1 for o in ondemand if o.machine_id in bids)
+        out = sorted([*ondemand, *bids.values()], key=lambda o: o.dph_total)
+        log.append(
+            f"interruptible: {len(page)} rows, {len(bids)} taken (bid = min_bid x {BID_MARGIN:g},"
+            f" billed <= {MAX_BID_FRACTION:g} x on-demand), {fallback} with the on-demand offer "
+            f"kept as fallback, {len(bids) - fallback} machines offered only as interruptible")
         return out
 
     # -- rent / destroy -----------------------------------------------------------------------
@@ -415,19 +631,24 @@ class VastFleet:
         self, offer: Offer, *, label: str, image: str, disk_gb: int, boot: BootPayload
     ) -> RentResult:
         """Create a rental of ``offer`` running ``boot.script`` as its onstart. Its ``env`` is
-        always empty: it is visible to the whole account, so nothing secret may go there."""
+        always empty: it is visible to the whole account, so nothing secret may go there. An
+        interruptible offer (``bid_dph``) is created as a bid at that price; any other sends
+        exactly what it always did."""
+        kwargs: dict[str, Any] = dict(
+            id=offer.offer_id,
+            image=image,
+            disk=disk_gb,
+            label=label,
+            onstart_cmd=boot.script,
+            env={},
+            runtype="ssh",
+            # never a stopped instance at create: an outbid bid is an error, nothing rented
+            cancel_unavail=True,
+        )
+        if offer.bid_dph is not None:
+            kwargs["price"] = offer.bid_dph  # an interruptible rental at this bid ($/h)
         try:
-            resp = self._call(
-                "create_instance",
-                id=offer.offer_id,
-                image=image,
-                disk=disk_gb,
-                label=label,
-                onstart_cmd=boot.script,
-                env={},
-                runtype="ssh",
-                cancel_unavail=True,
-            )
+            resp = self._call("create_instance", **kwargs)
         except Exception as e:  # noqa: BLE001 — any SDK/HTTP failure is a failed rent
             # Only an HTTP 4xx is Vast's own answer that it created nothing (the loop's client
             # sends each request once, so it answers *our* request). A timeout, a dropped
@@ -469,57 +690,10 @@ class VastFleet:
 
     # -- listing ------------------------------------------------------------------------------
     def _all_instances(self) -> list[dict[str, Any]]:
-        """Every rental on the account, or :class:`VastListingError` — never part of them.
-
-        The v1 listing pages with ``after_token`` (the parameter vastai-sdk's own CLI sends; an
-        unknown one is ignored and page one is served again, which the repeated-token check
-        turns into an error rather than a silently short listing)."""
+        """Every rental on the account, or :class:`VastListingError` — never part of them
+        (:func:`all_instance_rows`, through this client's spaced, bounded calls)."""
         client = self._get_client()
-        rows: list[Any] = []
-        if hasattr(client, "show_instances_v1"):
-            token: str | None = None
-            seen: set[str] = set()
-            for _ in range(_MAX_PAGES):
-                params: dict[str, Any] = {
-                    "order_by": json.dumps([{"col": "id", "dir": "asc"}]),
-                    "limit": _PAGE_LIMIT,
-                }
-                if token:
-                    params["after_token"] = token
-                page = self._call("show_instances_v1", params)
-                if isinstance(page, dict):
-                    chunk, nxt = page.get("instances"), page.get("next_token")
-                elif isinstance(page, list):
-                    chunk, nxt = page, None
-                else:
-                    raise VastListingError(
-                        f"the instance listing returned a {type(page).__name__}, not a page"
-                    )
-                if not isinstance(chunk, list):
-                    raise VastListingError("an instance listing page carries no list of rows")
-                rows.extend(chunk)
-                if not nxt:
-                    break
-                if str(nxt) in seen:
-                    raise VastListingError(
-                        "the instance listing repeated a page token: it cannot be read whole"
-                    )
-                seen.add(str(nxt))
-                token = str(nxt)
-            else:
-                raise VastListingError(
-                    f"the instance listing did not end within {_MAX_PAGES} pages"
-                )
-        else:
-            page = self._call("show_instances")
-            if not isinstance(page, list):
-                raise VastListingError(
-                    f"the instance listing returned a {type(page).__name__}, not a list"
-                )
-            rows = list(page)
-        if not all(isinstance(r, dict) for r in rows):
-            raise VastListingError("a listed instance is not a readable row")
-        return rows
+        return all_instance_rows(self._call, v1=hasattr(client, "show_instances_v1"))
 
     def _matching(self, keep: Callable[[str], bool]) -> list[Instance]:
         """Every rental whose label ``keep`` accepts, projected onto :data:`INSTANCE_FIELDS`

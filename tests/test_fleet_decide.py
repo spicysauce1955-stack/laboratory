@@ -200,6 +200,28 @@ def test_fixed_mode_rents_cheapest_offers_of_model_up_to_n() -> None:
     assert len(_of(decide(sp1, initial_state(sp1), offers, T0), Rent)) == 1
 
 
+def test_fixed_fleet_larger_than_max_machines_rents_all_of_it() -> None:
+    """Live run ``20261221-172815-265d20`` asked for ``--machines 30`` with no ``--max-machines``
+    and never held more than 20: fixed mode capped its live machines at ``max_machines`` (the
+    default 20, an optimise-mode ceiling the confirm prompt never mentioned -- it said "fixed:
+    30 x RTX5080"). A fixed fleet's size is ``--machines``: ``max_machines`` only ever adds
+    headroom above it, never holds it below. A full fleet still rents nothing more, and a fleet
+    within the cap decides as it always did (``test_fixed_mode_decisions_unchanged``)."""
+    sp = _spec(n_tasks=100, machines=30, budget_usd=50.0)
+    assert sp.max_machines == 20  # the default the live run had
+    offers = [_offer(i, 0.20 + 0.001 * i) for i in range(1, 41)]
+    st = initial_state(sp)
+    rents = _of(decide(sp, st, offers, T0), Rent)
+    assert [r.offer.offer_id for r in rents] == list(range(1, 31))  # the 30 cheapest
+    for i, r in enumerate(rents):
+        st = apply_action(sp, st, r, T0, instance_id=7000 + i)
+    assert sum(m.ended_at is None for m in st.machines.values()) == 30
+    assert _of(decide(sp, st, offers, T0 + timedelta(seconds=30)), Rent) == []  # full
+    # a max_machines above --machines is headroom, as before: never more than --machines rented
+    sp_wide = _spec(n_tasks=100, machines=30, budget_usd=50.0, max_machines=40)
+    assert len(_of(decide(sp_wide, initial_state(sp_wide), offers, T0), Rent)) == 30
+
+
 def test_no_rent_when_offers_none() -> None:
     sp = _spec(n_tasks=4, machines=3, boot_allowance_s=600, slice_s=3600)
     st = initial_state(sp)

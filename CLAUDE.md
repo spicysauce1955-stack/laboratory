@@ -250,7 +250,8 @@ agent-usable **MCP** interface + a CLI, live observability, and cost-bounded aut
   attempt per request**, because an SDK retry of a create that succeeded can come back as "offer
   gone"). Workers bound their own lives (deadline + dead-man on the loop's heartbeat, deleting the
   rental through Vast's per-instance API), so the loop rewrites every assignment every scheduled
-  tick; a *hand-off tick* between two (R38: a result landed) writes only the assignments of the
+  tick; a *hand-off tick* between two (R38: a result landed, or a booting machine's status now
+  reads ready) writes only the assignments of the
   machines it assigned, extended or released, never calls Vast, never starts (or keeps reading)
   once a scheduled tick is due, and is no observation for loop-gap credit. A tick's R2 calls
   (status/result reads, the scheduled tick's heartbeat rewrite of every assignment, mirrors,
@@ -291,8 +292,47 @@ agent-usable **MCP** interface + a CLI, live observability, and cost-bounded aut
   R24 is judged **per provider**: one whose search or listing fails is left out while it does
   (its machines no news, never gone; nothing rented there) and the others keep renting; at the
   end it keeps the verdict `unknown` only if the run ever rented there.
-  **SaladCloud is NOT live-verified** (spike deferred, no credit): its restart policy (`never`)
-  and billing tail (900 s + 960 s) are provisional. Salad has no on-box self-delete and no lease,
+  **Vast opt-ins (`--vast-interruptible`, `--vast-unverified`; off by default, vast only):**
+  interruptible = bid rentals (`create_instance(price=min_bid x 1.10)`, `cancel_unavail=True`)
+  only where bid + storage <= 0.85 x the machine's on-demand price (else the model's cheapest);
+  the on-demand offer stays as the fallback. A listing with `cur_state == "stopped"` (Vast
+  stopped the contract: outbid) preempts it -- destroyed with no strike, attempts `preempted`,
+  not counted towards `max_attempts`; `actual_status` exited on a running contract is a crash
+  and takes the normal path. Money unchanged (bid + storage is the offer's `dph_total`).
+  Live 2026-12-21: billed exactly bid + storage, 18-34 % under the cheapest on-demand; 4 of 13
+  bid creates refused (410/400). Unverified = `verified=any` in every query (+62 % single-GPU
+  offers; rows carry `verification`, logged as `UNVERIFIED host`). **Host memo
+  (`lab.fleet.hostmemo`)**: user-global `~/.lab/fleet/host_memo.json` (a `DeadHostMemo` with a
+  TTL per key kind; the job store's dead-host memo is per `runs/`, not shared across
+  worktrees): a boot *provably* >= 500 s (a status read that late showed it not ready -- never a
+  late `ready_at` alone) or a dead launch whose status reads worked marks the host 24 h, a
+  `410 Gone` the offer 30 min; fixed mode sorts marked offers last, optimise mode only among
+  equal prices (its paths take a model's first offer as its cheapest); ordered, never dropped;
+  none marked = byte-identical. A dead launch with a failed status read strikes nothing.
+  The SDK's `show_instances`/`show_instance` raise on a stopped rental (`start_date` null):
+  list through the paged v1 listing (`lab.fleet.vast.all_instance_rows`), never those.
+  **SaladCloud is live-verified** for small runs and at `batch` up to 32 machines (2026-12-21,
+  `20261221-180908-dacfb4`, `-190516-18c2fe`), first in `20261221-162131-84dc16`
+  (1 x RTX 4080 at low priority, `nvidia/cuda:12.8.1-base-ubuntu24.04`, a live powchain run to its
+  goal in 759 s): create -> instance `running` in 15 s, worker status in R2 <=26 s later, live
+  up/down medians 1.5 s/2.9 s, no container restart, and the goal's stop+delete confirmed in the
+  loop's first round (the group gone from Salad's listing within seconds). Its command is `bash -c
+  <script> lab-fleet-boot <url>` (the pre-signed URL an element of its own; each <=1,000 bytes);
+  when curl and wget fail and there is no python3 it apt-gets `python3 ca-certificates` (once,
+  each apt-get under `timeout 300`, a failure logged and retried next round; an image with python3
+  never installs) -- the CUDA base images have none of the three, and the first live Salad run
+  retried its fetch for 16 min with no worker. A search offers half a class's availability
+  estimate, up to 32 (so a fixed fleet rents in its first tick: 8 of 8 live), and a group this
+  loop created, never seen placed, with every instance still `allocating` 180 s after its create
+  -- Salad answers a create 201 whatever the supply -- holds its class (no offer, no create, no
+  boot upload: `precheck`) while such a group is listed and for 600 s after; a reallocated, a
+  preparing (`pending`, no instance), an ended or another loop's group never does. Calls are
+  spaced 0.30 s; `image_caching` is on.
+  **Still provisional:** the restart policy (`never`: a container that exits on its
+  own was not seen live -- the worker's exit 3 -> `bye` exit 1 path was run only in docker), the
+  billing tail (900 s + 960 s: Salad has no spend API, so when billing stops after the delete is
+  unmeasured; it is 70 % of that run's $0.12), a class hold on a real stall, the $0 balance
+  stop, and the watcher ending Salad machines. Salad has no on-box self-delete and no lease,
   so a run uses it only while a fresh (<300 s) watcher heartbeat covers this bucket and the run's
   org/project; a small prepaid Salad balance is advised as a money hint, not a proven hard cap (its $0 stop is unverified). **The watcher**
   (`deploy/fleet-watcher/deploy.sh`, ~$6/month DO droplet) runs `lab fleet watch --once
@@ -303,7 +343,24 @@ agent-usable **MCP** interface + a CLI, live observability, and cost-bounded aut
   themselves, the watcher ends what is left. `lab reconcile` has `runpod_pass`/`salad_pass` (same
   ownership proof; a blind dry run exits 2). A spec/state from this version carries fields
   (`providers`, `salad_*`, `host_id`) an older lab cannot read: upgrade laptop and watcher together.
+  **Boot:** the 5 s result poll also reads booting machines' statuses, so a machine gets its
+  first task within a poll of booting (it waited for a 30 s tick), and workers report a boot
+  timeline the loop logs once (`boot of m04 on Salad: seen ready 78 s after its rent: container
+  start +32 s, ...`); the provider's part (place + pull) is the largest share. A box installs
+  uv 0.11.8 (`UV_VERSION`; the tarball fallback must match astral's pinned sha256), and with no
+  curl or wget goes straight to the tarball. A status that does not parse is logged once.
   Guide: `docs/guides/fleet.md` (`vast-fleet.md` is a pointer).
+  **Live runs (`--referee file.py:func`, `lab.fleet.live`):** tasks append messages to
+  `LAB_LIVE_OUT`, a pure stdlib referee in the laptop's loop judges them exactly once (restarts
+  included) and publishes a versioned `public` value tasks poll via `LAB_LIVE_IN`; `done` ends the run
+  `goal reached` (succeeded), all-verified-without-done is `goal not reached` (failed). Static runs
+  stay byte-identical. Readers of `live/log.jsonl` filter `kind == "call"`. Upgrade laptop and watcher
+  together. A message is `(task_id, attempt, seq)` **plus its payload's digest** (`payload_sha256`
+  in each call line): a worker restarted before its result re-runs the attempt from seq 1, and
+  those lines were once silently shadowed (58 hits lost over four runs); now they are delivered
+  and counted (`rerun_messages`), so a referee must never dedupe on `(task_id, attempt, seq)`
+  alone (dedupe on claim content, as powchain does). A log line without digests keeps its
+  idents delivered as before. First user: `experiments/powchain`; report tool `scripts/powchain_report.py`.
 
 - **Agent-UX hardening (field report 2026-08-05):** entrypoints report consumed config via
   `$LAB_RUN_DIR/effective_config.json` (helper: `lab.experiment.get_overrides`); a succeeded job

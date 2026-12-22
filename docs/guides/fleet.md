@@ -52,6 +52,8 @@ uv run lab doctor --cloud fleet --providers vast,runpod,salad
 |------|---------|
 | `--providers vast,runpod,salad` | Comma list, default `vast`. Valid **only** with `--embarrassingly-parallel`. |
 | `--salad-priority batch\|low\|medium\|high` | Salad's price tier, default `batch` (cheapest). Valid only with `salad` in `--providers`. |
+| `--vast-interruptible` | Rent Vast machines as interruptible (bid) rentals where the bid saves enough (below). Off by default; valid only with `vast` in `--providers`. |
+| `--vast-unverified` | Search unverified Vast hosts too (`verified=any`, below). Off by default; valid only with `vast` in `--providers`. |
 
 Submit refuses, renting nothing: a provider whose key is missing (the message names the
 variable), a `*_API_KEY_FILE` that is empty or missing, and `salad` without `SALAD_ORG` and
@@ -66,6 +68,115 @@ other providers keep renting meanwhile. Only when every provider's listing fails
 listing unreadable as a whole. At the end, a provider that still cannot be listed keeps
 `teardown_status` at `unknown` if the run ever rented there; one the run never rented on holds
 nothing of it and does not (the teardown detail names it under `unlisted_never_rented`).
+
+### Interruptible Vast rentals (`--vast-interruptible`)
+
+Vast sells the same machines a second way: as **interruptible** rentals at a price you bid. The
+highest bid runs; an on-demand renter or a higher bid stops yours ("outbid": its processes are
+killed, the instance is kept and **keeps billing its storage** until destroyed). Fleet tasks are
+short and handed out again, and live messages are sent as they are found, so a preemption costs
+a boot and the unfinished part of one task. With the flag, each offer search also asks Vast for
+the interruptible pool (`search_offers(type="bid")`, the same filters) and, per machine:
+
+- **the bid** is the offer's current minimum bid (`min_bid`) x **1.10** (`BID_MARGIN`), so a
+  renter bidding exactly the minimum does not outbid us. A larger margin buys little: an
+  on-demand renter outbids any bid.
+- **it is taken only when it saves:** bid + storage (what Vast bills while it runs) must be at
+  most **0.85 x** the on-demand price (`MAX_BID_FRACTION`) of the same machine, else of the
+  model's cheapest on-demand offer in the same search. With no on-demand price to hold it to it
+  is never taken; where it does not save enough the machine's on-demand offer stays. So a bid
+  is never above the on-demand price. Where the bid is taken, the machine's on-demand offer
+  stays in the list too, after it: if the bid is refused at create, the next tick can still rent
+  the machine on demand. (About a third of machines list the bid under its own ask id; where the
+  two share one, a refusal holds out both, as a refused ask always has.)
+- the create sends `price=<bid>` and, as always, `cancel_unavail=true`: a bid that does not win
+  at create is an error with nothing rented, never a stopped instance.
+
+**Preemption.** A listing that shows an interruptible machine's contract stopped (`cur_state`
+stopped; read past the first 60 s of its life) ends it in the decision
+core: its attempts in flight become `preempted` (they do **not** count towards
+the spec's `max_attempts`, 3, and blame no host), the machine goes to `releasing` and the same tick destroys
+it by id with **no strike** (the host did nothing wrong; it is still never rented again in the
+run, like any host the run has used). The task goes back to the queue; its next assign names
+the attempt that was not counted (`attempt 2 of at most 4 (1 preempted, not counted)`). The
+reason logged carries `intended_status`: `running` with `cur_state` stopped is Vast stopping
+the rental, `stopped` a stop someone sent. A running bid rental lists `cur_state` running, so
+this is not its normal state. A machine whose worker goes silent without the listing showing it
+stopped is handled as on-demand ones are, and so is one whose container exited on a contract
+still running (`actual_status` exited, `cur_state` running): that is a crash, so it takes a strike
+and the attempt counts.
+
+Seen live (2026-12-21, run `20261221-185833-fa0e9b`, 4 x RTX 4090 bids): one rental stopped
+with the API's `stop_instance` (standing in for an outbid) and one stopped with no action of
+ours 90 s after it was rented (most likely outbid; that build did not yet log
+`intended_status`) both listed `actual_status=running, cur_state=stopped` within 30 s, were
+destroyed in that tick, gone from the listing in the next, and the task went to the next idle
+machine. Billed `dph_total` was exactly bid + storage on every bid rental (9 of them over
+three runs, 18-34 % below the cheapest on-demand offer of the model). 4 of 13 bid creates were
+refused (three `410 Gone`, one `400`), each costing a tick and nothing else; the one on-demand
+create in those runs was not.
+
+**Money is unchanged.** The offer's price is bid + storage, counted x 1.10 until a listing shows
+the billed `dph_total` (R39), and every slice, extension, budget check and the 10-minute billing
+tail apply as to on-demand machines. A stopped instance bills only storage, but the loop keeps
+charging it at its billed price until it is seen gone: an over-count of at most a tick or two,
+never an under-count.
+
+Measured 2026-12-21 (`scripts/vast_supply_filters.py`, same machines in both searches,
+medians): bid + storage was 0.42-0.90 of on-demand by model (RTX 3090 0.50, RTX 5090 0.71,
+RTX 4090 0.72, RTX 4080 0.72, RTX 4070S Ti 0.74, RTX 5080 0.90), and about half the
+interruptible pool sits on machines whose on-demand ask is not rentable at that moment.
+Vast's own "50-80 % cheaper" is the top of that range, not the typical saving. How often a
+machine is outbid is not measured yet.
+
+**Host speed in the log.** Every Vast rent logs the host's listed `inet_down`/`inet_up`
+(Mb/s), `disk_bw` (MB/s), DLPerf, reliability and location (`fleet_loop.log`, `mNN rented on
+Vast: host …`), so boot times can be joined against them later. Joined over 262 past boots
+(`scripts/vast_boot_join.py`) no floor on these separates slow boots (>= 500 s or never ready)
+from fast ones: slow boots happen at 56-5,036 Mb/s down. What predicts a slow boot is the
+**host** itself: after a slow or failed boot, the same host's next boot was slow 8 times in 18;
+after a fast one, 1 in 80.
+
+### Unverified Vast hosts (`--vast-unverified`)
+
+Vast's search returns only *verified* hosts unless asked otherwise. With the flag every query
+(on-demand and, with `--vast-interruptible`, bid) names `verified=any`. Measured 2026-12-21
+(`scripts/vast_supply_filters.py`), that is the one filter that costs a lot of single-GPU supply:
+169 -> 273 offers (+62 %) over RTX 5080/4090/4080/5090/4070S Ti/3090 (RTX 5080 18 -> 32, RTX 5090
+50 -> 85, RTX 3090 38 -> 65), at about the same median price. How often an unverified host is a
+dead launch or a slow boot is **not measured yet**: the rent log line says `UNVERIFIED host` for
+each one (Vast's own `verification` field: `verified`, `unverified` or `deverified`), so a run's `fleet_loop.log` and `fleet_state.json` give
+boot time and dead launches per host kind. Everything else (the money rules, the dead-launch
+handling, the host memo below) is the same as for verified hosts.
+
+### The host memo: slow hosts ranked last across runs
+
+A host's own history predicts a slow boot: joined over 262 past Vast boots
+(`scripts/vast_boot_join.py`), after a boot of 500 s or more (or none) the same host's next boot
+took 500 s or more 8 times in 18; after a faster one, 1 time in 80. No floor on listed speeds
+(`inet_down`, `disk_bw`) separated them. So every run records, in a **user-global** memo
+(`~/.lab/fleet/host_memo.json`, `$LAB_FLEET_HOST_MEMO_FILE`; `LAB_FLEET_HOST_MEMO=0` turns it off
+both ways; module `lab.fleet.hostmemo`):
+
+- a host whose machine was *provably* still booting **500 s or more** after its rental (a status
+  read that late showed it not yet ready; a late first ready status alone, after a loop gap or a
+  status outage, proves nothing), or was a dead launch whose status reads all worked, for
+  **24 h**. A host already marked is not stamped again, so a restarted loop does not extend it. 500 s is about 4x the median boot (122 s); every threshold from
+  240 s to 600 s flagged the same 8 of 9 next-slow hosts, and 500 s sits inside that range
+  rather than at its edge. It marks about 14 % of boots;
+- an offer whose create was answered **410 Gone**, for **30 min** (Vast listed one such ask for at
+  least 11 minutes, and each new run spent a tick on it).
+
+When a run chooses offers, a marked one is ranked **after every unmarked one** in fixed mode. In
+optimise mode it only breaks a tie of price (an equal-priced unmarked offer goes first): that
+mode's paths take a model's first offer as its cheapest, so a mark must never move a cheaper
+model behind a dearer one. Its
+rent decision says `ranked last: its host ... booted slowly ...`. The memo is advisory like
+the others: it orders and never removes, so a marked offer is still taken when nothing else is
+left, and a missing, corrupt or unwritable memo is ignored. With nothing marked, decisions are
+byte-identical. It is a `DeadHostMemo` (the same file format and lock) with a TTL per key kind.
+It has its own file because the run's dead-host strikes (`runs/dead_host_memo.json`) live in
+each checkout's `runs/` directory and are not shared between worktrees.
 
 ### Keys
 
@@ -86,22 +197,104 @@ itself. When its worker ends, a pod also **deletes itself through the API**. A c
 **403 from two distinct pools** stops RunPod for that run (the key most likely lacks pods write);
 the other providers carry on. There is **no pre-launch RunPod balance check**: an empty balance shows up only as a create refusal (402), which stops RunPod for the run.
 
+Each search line names every card a cloud offers, with its stock and list price (`COMMUNITY: 48 GPU types, 1 in stock and wanted -> 1 offers (RTX 5080 LOW at $0.39/h)`), so a run's log says why a RunPod card was or was not rented: a fixed fleet rents the cheapest offers first, across every provider.
+
 **Use a small image with RunPod** (measured 2026-12-20, `research/19-multi-provider-fleet/`). The
 default image is 8.2 GB: Vast hosts keep it cached, but RunPod pulls it cold, and two of three
 Community pods sent nothing within the 15 min boot allowance. With `--image
 nvidia/cuda:12.8.1-base-ubuntu24.04` (0.1 GB) RunPod pods were working in 1-1.5 min, and Vast
 boxes in 1-6.5 min instead of about 1.5. That image has no curl or wget: the worker then fetches
-`uv`'s release tarball through Python itself. On such an image the onstart supervisor's backstop
+`uv`'s release tarball through Python itself, at once (it used to run the official installer
+first, which needs curl or wget and so only cost about 7 s there). Both ways install one pinned
+uv (`UV_VERSION` in `lab.fleet.worker`, 0.11.8), and the tarball must hash to astral's
+published sha256 for it, pinned beside the version; one that does not is never unpacked. On such an image the onstart supervisor's backstop
 DELETE (curl or wget only) cannot run: a box whose worker cannot end it is then ended only by the
 fleet watcher (and, on RunPod, by the pod's lease).
 
-### SaladCloud (provisional: not live-verified)
+### SaladCloud (live-verified up to 32 machines at batch; parts still provisional)
 
-**Salad has not been verified against the real service.** The live spike was deferred because
-the account had no credit. The design follows Salad's documentation, and two traits are
-provisional until a live run measures them: the restart policy (`never`, which the docs do not
-clearly say stops a finished replica) and the billing tail (900 s + 960 s). Treat Salad as
-experimental, and expect to correct this section after the first live run.
+**One live run has been verified** (2026-12-21, run `20261221-162131-84dc16`): one RTX 4080 at
+`low` priority, image `nvidia/cuda:12.8.1-base-ubuntu24.04`, a live powchain run (D=40, 64
+groups) that reached its goal in 759 s. What it measured:
+
+| Step | Measured |
+|---|---|
+| create accepted -> the instance `running` (Salad's listing) | 15 s (16:21:49.8 -> 16:22:05.2 UTC) |
+| `running` -> the worker's status in R2 | at most 26 s (heartbeat 16:22:30.9; the loop saw it on its next tick, 16:22:42.5) |
+| first assignment -> first solution found (bundle, uv, `uv sync` of CuPy, NVRTC compile included) | 12.5 s |
+| live round trip, median (max) | up 1.54 s (5.57 s, n=917), down 2.95 s (3.49 s, n=62) |
+| container restarts | none (one instance, version 1, for the whole run) |
+| goal reached -> destroy | stop + delete confirmed in the loop's first round; the group was gone from Salad's listing by 16:34:25, under 6 s after the goal (16:34:19.8) |
+| spend (the loop's accounting) | $0.120: $0.036 of machine time at $0.163/h plus $0.084 of the provisional billing tail |
+
+**Many machines at `batch`** have been verified since: run `20261221-180908-dacfb4` rented 32 x
+RTX 5080 at batch (over 14.5 min, before the change below), and run `20261221-190516-18c2fe`
+(D=40, `--machines 8`) rented all 8 in its first tick from one search (67 available -> 32
+offers), 7 of them ready 60-103 s after the rent and the 8th not before the goal, 111 s in.
+Spend $0.673, of which about $0.62 is the provisional billing tail (8 x 1,860 s at $0.15/h).
+
+**Still provisional** (not seen live): the restart policy (`never`; the run above ended by a
+delete while its worker ran, so a container that exits on its own was never observed -- the
+worker's exit 3 and the boot script's exit 1 after it were run only locally, in docker), the
+billing tail (900 s + 960 s; Salad has no spend API, so when billing actually stops after the
+delete is not measured, and it is 70 % of the run's spend above), GPU classes other than the
+RTX 4080 and 5080, a class hold (see below) on a real capacity stall, the $0 balance stop, and
+the watcher ending a Salad run's machines. Salad cannot filter hosts by
+CUDA version, so a host whose driver is older than the image needs fails at launch (the one host
+above reported a CUDA 13.3 driver, `13030`).
+
+**Images.** Salad's container command is `bash -c <script> lab-fleet-boot <pre-signed URL>`:
+the URL is an element of its own, so the script's element (853 bytes) and the URL each stay
+under Salad's 1,000 bytes per element. The script fetches the boot script with curl, then wget,
+then python3. When curl and wget fail, the image has **no python3** and `apt-get` is there, it
+installs `python3` and `ca-certificates` and fetches with python3 at once (the CUDA base images
+have none of the three; the first live Salad run, before this, retried its fetch for 16 minutes
+and never started a worker). It installs once; each apt-get runs under `timeout 300` (bare on an
+image without `timeout`), and a failed install -- not root, no network, a hung mirror or a held
+dpkg lock -- is logged as `lab-fleet: apt-get failed (not root? ...)` and tried again the next
+round. An image that has python3 never installs anything: a fetch that fails there (a 403, an
+expired URL, R2 down) is only retried, on a backoff capped at 60 s. An image with `bash` but none of the fetchers and no `apt-get` cannot boot: the command
+logs `boot fetch failed` and retries, and the loop destroys the machine as a dead launch once
+Salad's 45 min boot allowance has passed. After the fetch, everything the box prints goes to
+`/var/log/lab-worker.log` inside the container, not to Salad's container log.
+
+**Offers per search, and how fast a fleet fills.** Salad's availability is "an estimate, not a
+reservation": other customers can take those nodes first, and it counts nodes where your
+workload exited non-zero, which Salad will not give you again (Salad's troubleshooting page). So
+a search offers **half** of a class's estimate at the run's priority, rounded up
+(`ESTIMATE_SHARE`), at most **32** a search (`MAX_OFFERS_PER_CLASS`) and never more than the
+replica quota left. Each search mints fresh offer ids (`salad:<class>:<priority>@<stamp>#<k>`),
+so these are per search, not per run. The estimate is read at most once per class every 300 s
+(`AVAILABILITY_TTL_S`: Salad asks not to poll it continuously) and lowered by one for each
+create meanwhile. A fixed fleet of up to 32 on a class whose estimate shows at least twice that
+rents **in one search, on the run's first tick**. Before this the cap was 4 a search and a search
+comes at most every 120 s: live run `20261221-180908-dacfb4` (32 x RTX 5080 at batch, 46-82
+available) took 14.5 of its 18 minutes to rent its 32.
+
+**A create that fails for capacity holds its class.** Salad answers a create `201` whatever the
+supply; with no node free, the instance just stays `allocating` ("Instances stay in Allocating
+until a node that meets every requirement picks them up"). So a group the loop created that
+was **never seen placed** and still waits for a node **180 s** after its create
+(`ALLOCATE_STALL_S`; the one measured create took 15 s to `running`, and 8 creates at batch were
+all placed within 62 s) holds its GPU class: no search offers it, and a rent of an offer made
+earlier is refused without being sent (nor is its boot script uploaded), **while such a group
+is listed and for 600 s after** the last listing that saw one (`CLASS_HOLD_S`). The search log
+says what it saw (`RTX 5080 (16 GB): held 540 s more: 3 of this run's groups on it were never
+placed, still allocating 180 s or more after their create: no offer`), not why.
+
+What is **not** a stall: a group a node took (`downloading`, `creating`, `running`) that Salad
+later reallocates -- its node interrupted, its instance `allocating` again long after the
+create; a group in Salad's image-preparing phase (`pending` with no instance yet); a stopped,
+succeeded or failed group; a group a restarted loop did not create (it cannot know whether the
+group was ever placed). The stalled groups themselves stay: they bill nothing while allocating
+and may still get a node; one that never does is destroyed as a dead launch at Salad's 45 min
+boot allowance. Other classes, and other providers, rent as before.
+
+**Calls and caching.** Calls are spaced at least **0.30 s** apart (Salad allows 240 a minute per
+key, one per 0.25 s; spacing exactly at the limit left no margin). Every group is created with
+`container.image_caching: true` (a boolean in Salad's create-container-group schema,
+<https://docs.salad.com/reference/saladcloud-api/container-groups/create-container-group>; Salad's
+own recipes set it; its default is not documented, so it is sent explicitly).
 
 Salad has **no on-box self-delete and no lease**: a worker cannot end its own billing. So Salad
 is **gated on the watcher**: a run uses Salad only while a fresh (under 300 s) watcher
@@ -172,8 +365,8 @@ read a provider's listing exits 2.
 | `--embarrassingly-parallel` | Run this sweep as one fleet run. |
 | `--budget USD` | **Required.** Hard cap for the whole run. At the cap every machine is destroyed and unfinished tasks are reported. |
 | `--accelerators M` | One GPU model, count 1 (fixed mode requires it). |
-| `--machines N` | Fixed-fleet size (required without `--optimize`). |
-| `--optimize` / `--max-machines N` | The decision core rents and releases live; at most N machines at once (default 20). See [Optimise mode](#optimise-mode---optimize). |
+| `--machines N` | Fixed-fleet size (required without `--optimize`). The fleet tops up to N whatever `--max-machines` says: that is optimise mode's ceiling, and in a fixed fleet it only adds room above N for a replacement while a destroy is unconfirmed. (Before this, the default 20 silently held a larger fixed fleet at 20.) |
+| `--optimize` / `--max-machines N` | The decision core rents and releases live; at most N machines at once (default 20). See [Optimise mode](#optimise-mode---optimize). It never holds a fixed fleet below `--machines`. |
 | `--timeout` | **Per task.** |
 | `--disk-size` | **Per machine**, in GB. |
 | `--image` | Machines' container image (default `vastai/base-image:cuda-12.8.1-auto`). Its CUDA version also sets the minimum CUDA a host must offer. |
@@ -290,6 +483,14 @@ tick). A small result adds a second or two. A large archive or a slow verifier a
 download and verify time to the gap. If the check is still running when the scheduled tick is
 due, the machine waits for that tick, as it did before hand-off ticks.
 
+**A machine that has just booted** gets its first task the same way. The poll also reads the
+status of every machine still booting (rented, never seen ready), and one whose status reads
+ready (`idle`) is handed its first task by a hand-off tick within one poll. Before this, every
+machine was first seen ready on a scheduled tick: all 110 first assignments of the earlier live
+runs on Vast, RunPod and Salad were made on one, so each machine lost half a tick on average,
+up to a whole one, between its boot and its first task. The reads cost one R2 GET per booting
+machine per poll, 8 at once.
+
 A hand-off tick **never calls Vast**. It treats the tick as one whose listing could not be read,
 so the decision core ends no machine because it is missing from a listing, and still enforces
 deadlines. It decides with the offers the last scheduled tick holds (it never searches), because
@@ -362,6 +563,54 @@ download per result. Without hand-off ticks it made about 90. Its PUTs grow by o
 result handed off, from 44 to about 50 a minute. A hand-off tick saves the state and decision
 log locally and updates the manifest; the R2 copies of both wait for the scheduled tick. The
 decisions a hand-off tick makes carry `"tick": "handoff"` in `fleet_decisions.jsonl`.
+
+## Boot: from rent to first task
+
+A worker sends its boot timeline in its status (`MachineStatus.boot`) and the loop logs it once
+per machine, when it is first seen ready, in seconds after the rent (the box's clock against
+the loop's: a few seconds of skew either way):
+
+```
+boot of m04 on Salad: seen ready 78 s after its rent: container start +32 s, worker start +47 s,
+gpu +47 s, assignment +49 s, bundle +51 s, uv +61 s, synced +82 s, (the box's clock)
+```
+
+`container start` is the container's PID 1 (from `/proc`); before it is the provider's part
+(placing the machine, pulling the image, starting it). `worker start` follows the boot command:
+on an image with no python3, `apt-get install python3 ca-certificates`, then the boot script
+and the worker fetched from R2. Then the GPU read, the first assignment read, the bundle, `uv`
+and `uv sync`, after which the worker reads `idle` (ready).
+
+Measured on `nvidia/cuda:12.8.1-base-ubuntu24.04`, one D=40 powchain run per provider
+(2026-12-21: Vast `20261221-190532-ad1870`, RunPod `20261221-190544-685efd`, Salad batch
+`20261221-190516-18c2fe`, 7 machines), seconds:
+
+| Step | Vast | RunPod | Salad (median, range) |
+|---|---|---|---|
+| rent -> container start (the provider's part) | 35 | 7 | 32 (28-62) |
+| -> worker start (apt python3, boot script, worker) | 4 | 13 | 13 (12-17) |
+| -> first assignment read (incl. the GPU read and the first status PUT) | 4 | 2 | 3 (2-4) |
+| -> bundle | 3 | 2 | 2 (1-2) |
+| -> uv | 3 | 9 | 9 (8-11) |
+| -> `uv sync` (CuPy wheels from PyPI) | 13 | 16 | 5 (3-21) |
+| rent -> seen ready by the loop | 70 | 51 | 78 (60-103) |
+| ready -> first task | 0 (hand-off) | 0 (hand-off) | 0 (3 on the 60 s tick, 3 by hand-off) |
+| first task -> its first solution (start, NVRTC compile, 2.3 s autotune, the first hit) | 10 | 13 | (not fetched) |
+
+Before the hand-off on boot, every machine of the earlier runs was first seen ready on a 30 s
+tick (Vast median 101 s, n=72; Salad 90 s, n=40; RunPod 60 and 150 s). The uv step on RunPod
+and Salad (no curl or wget there) is now about 3 s: the worker no longer runs the official
+installer, which needs one of them. Vast's 3 s says its boxes have curl.
+
+**Choosing the image.** The provider's part (pulling and starting) is the biggest share, and a
+small image keeps it small; Salad creates every group with image caching on. An image that
+already has python3 and curl skips the apt step (about 10-13 s on Salad and RunPod) and runs
+the official uv installer; one that also has uv skips that too. `uv sync` fetches CuPy's wheels
+(about 170 MB) whatever the image. Two options were measured and not taken: caching the venv or
+the wheels in R2 moves the same bytes (`uv sync` took 3-21 s on Salad, median 5 s), and
+narrowing apt to Ubuntu `main` (no CUDA repo, 9 MB of indexes instead of 58 MB) saved 2 of 39 s
+in docker and does not fit in Salad's 1,000-byte command element. The lab never publishes an
+image of its own.
 
 ## Money
 
@@ -831,11 +1080,140 @@ rents. `fleet_eval` counts them by those words, so a value rent never uses them,
 the normal rents of the cheapest model (`baseline: ...`, `warm start: ...`, and the
 never-stalled rent).
 
+## Live tasks (`--referee`)
+
+A static fleet task gets its inputs at start and reports at its end. A **live** run adds two paths
+while tasks run: messages **up** from a task to a *referee* function on the laptop, and a shared
+value **down** from the referee to every running task. What a message means is the experiment's:
+the referee is a function it supplies, the way a run supplies a verifier. Without `--referee`
+nothing here exists: no extra R2 calls, no live files, decisions byte-identical to a static run's
+(pinned by a test), and tasks see neither env var.
+
+    lab sweep -c "python experiments/powchain/powchain.py" --embarrassingly-parallel ... \
+        --verifier experiments/powchain/verify.py:check \
+        --referee experiments/powchain/referee.py:referee [--live-poll-s 2]
+
+The referee file is loaded on the laptop like `--verifier` (by path and function name, from the
+**working tree the loop runs in**, read once at the loop's start: do not edit it during a run. The
+state records its sha256 and a restarted loop whose file differs refuses, naming the file; a state
+from before this check records none and is accepted) and must import with the **standard library only**: it runs in the lab's own
+process, not in the experiment's uv environment. It is the experiment's code on your machine, the
+same trust as a verifier. Run-level constants reach it as `params`: every **single-valued grid
+key** (one value across the whole grid; values are strings as written), so the task and the
+referee read one source.
+
+### The referee contract
+
+    def referee(state: dict | None, messages: list[dict], params: dict[str, str]) -> dict
+
+Called once at start with `state=None, messages=[]` (return the initial state), then once per
+batch of new messages, in arrival order, with the state it returned last. A message is
+`{"task_id", "attempt", "machine", "seq", "received_at", "payload"}`; `payload` is the JSON object
+the task wrote. **`(task_id, attempt, seq)` is not unique:** a worker that restarts before its
+result is delivered runs the attempt again from seq 1, so a later message can carry the same
+`(task_id, attempt, seq)` with a different payload (each message still comes once). Never
+deduplicate on that key alone; deduplicate on what a message claims, as powchain does on
+`(e, b, i, j)`. Return exactly these keys:
+
+| key | meaning |
+|---|---|
+| `state` | the referee's whole state (JSON); kept on the laptop, never sent to machines |
+| `public` | what tasks see. **Only a change to `public` makes a new version** (0, 1, 2, ...) and is published; a call that changes only `state` publishes nothing |
+| `verdicts` | one JSON object per input message, for the log (accepted / stale / invalid ...) |
+| `done`, `reason` | the goal is met: the run ends (below) |
+| `summary` | a small JSON object shown in `lab status`'s `live` block |
+
+It must be **pure and deterministic** (same inputs, same outputs, no state of its own): that is what
+lets a restarted loop carry on and anyone replay the log. A referee that raises, returns a
+malformed value, or takes longer than **10 s** is a local fault: no strike against any machine,
+and the run stops, on the safe side. Messages are untrusted input: the referee checks every
+claim itself.
+
+### What a task does
+
+- **Up: `LAB_LIVE_OUT`**: the task appends one JSON object per line to this file (in its
+  `LAB_RUN_DIR`). Limits: **4 KB a line**, **1000 messages an attempt**; the worker drops the
+  excess and counts it (the task is not killed). The worker checks the file at least once a second
+  (at most half the poll interval) and uploads the attempt's outbox through a pre-signed PUT, once more
+  at the end of the task, before the result. A message's identity is `(task_id, attempt, seq)`,
+  `seq` = its line number, plus its payload; each goes to the referee **exactly once** across the
+  run, restarts included. The payload is part of it because a worker that restarts before its
+  result is delivered runs the attempt again from scratch and numbers its lines from 1 again: the
+  re-run's lines under seqs already delivered are new messages (the referee may see a
+  `(task_id, attempt, seq)` twice, with different payloads), counted as `rerun_messages` in
+  `live/state.json` and logged by the loop; the same payload again is a re-read and never goes
+  twice. The file also comes back in the result archive, so a message the outbox missed is
+  delivered at the result.
+- **Down: `LAB_LIVE_IN`**: a JSON file `{"version", "public", "published_at"}`, present before
+  the task starts and atomically replaced whenever the worker sees a newer version (it polls a
+  pre-signed GET every `--live-poll-s`). The task reads it between its own units of work; the
+  recommendation is at most 1 s apart (powchain: between kernel launches of about 0.5 s).
+- A task that finds neither variable is an ordinary task: powchain uses its initial value, so it also
+  runs as a static task or a probe.
+
+`--live-poll-s` (default 2, 1 to 60) sets the loop's outbox pass and the worker's state poll. The
+loop reads every in-flight attempt's outbox each interval (skipping unchanged ones by ETag, 8
+reads at once), in a live-only pass beside the 5 s result poll (it runs on its own thread, every `--live-poll-s`, with its
+own R2 client, so tick work such as offer searches, result checks and hand-offs never delays a referee call
+or a publish); at about 0.4 s a read that holds up
+to about 30 machines.
+
+### Timing
+
+A restarted loop's **first referee call** also pays the referee's one-time setup (powchain derives
+p: 0.4-4.3 s) plus the whole backlog of the attempts in flight, all inside the 10 s call budget; a
+timeout is fatal (the run stops `failed`). After a long loop outage with many machines the margin
+is under about 2x.
+
+Everything is put on **R2's clock** (the laptop and each worker keep their offset to R2's `Date`
+header; one second resolution). Expected round trip, swap found to every machine working under
+the new value: about 6-7 s typical, under 10 s at worst (file check up to 1 s, PUT about 1.5 s, loop
+poll up to 2 s, referee, PUT about 1.5 s, worker poll up to 2 s, a launch up to 0.5 s). The figures
+are measured and kept: `manifest.fleet.live` (`version`, `messages`, `dropped`, `done`, `summary`,
+`up_s`, `down_s`, `pass_s`, each `{n, median_s, max_s}`) and `lab status`'s `live` block; per
+sample in `live/log.jsonl`. **Down** = publish to the worker writing the version; **up** = the
+worker reading a line to the referee's verdict. `scripts/powchain_report.py` turns a run's files
+into tables.
+
+### How a live run ends
+
+- `done: true`: the run stops the way a cancel does (every live machine destroyed at once, the same
+  teardown and confirmations), but ends **`succeeded`** with `end_reason`
+  `goal reached: <reason>; k/n tasks verified, the rest not needed`. Unfinished tasks stay
+  unverified and are neither failed nor retried; results arriving after `done` are not verified.
+  Billing up to destruction counts as usual, inside the budget. `scripts/fleet_eval.py` reads this
+  as a completed run.
+- Every task verified but no `done` (the planned work ran out first): **`failed`**,
+  `goal not reached: all n tasks verified; <the referee's summary>`.
+- Budget and a referee fault end it as for a static run: `failed`, the fault named (a referee
+  fault reads `referee fault: <cause>: k/n tasks verified`). A cancel ends it `cancelled`.
+- `--live-poll-s` without `--referee` is refused (it only means something to a live run).
+- A loop restart refuses when machines were rented but `runs/<run>/live/state.json` is missing
+  (starting fresh would publish version 0 under workers holding a later one).
+
+### Restart and trust
+
+`runs/<run>/live/state.json` (keys `format`, `version`, `public`, `referee_state` (the referee's
+whole state), `done`, `reason`, `summary`, `params`, `published_at`, `calls`, `messages`, `dropped`,
+`tail`; rewritten atomically after every call) and `live/log.jsonl` (one `call` line per referee call: message ids, verdicts,
+version, read/received times; one `seen` line per batch of first sightings of a version) are
+mirrored to R2 (the log as chunk objects `fleet/<run_id>/live/log/NNNNNN.jsonl`, read in key order,
+only the open chunk rewritten, on scheduled ticks and at the end; the local file stays one
+`live/log.jsonl`; R2's `referee.json` copy can lag up to about 5 min during a run and is exact at the
+end). A restarted loop loads them, rebuilds the set of delivered messages from the log,
+re-reads the outboxes and carries on; a crash between the two writes is repaired on load, and a
+log written for other `params` is refused. Readers of `log.jsonl` must filter `kind == "call"`. A
+live run whose loop is down simply stops swapping; machines keep working on the last value until
+their dead-man ends them. The watcher needs no change, but a live run's spec carries a new field:
+**upgrade the laptop and the watcher together**. Machines hold only pre-signed links: one GET for
+the live state, one PUT for their own outbox; they cannot write the state or another attempt's
+outbox.
+
 ## How a run ends
 
 | `status` | `end_reason` (examples) |
 |----------|-------------------------|
-| `succeeded` | `all 600 tasks verified`: only when **every** task verified |
+| `succeeded` | `all 600 tasks verified`: only when **every** task verified (a live run: also `goal reached: ...`, see [Live tasks](#live-tasks---referee)) |
 | `failed` | `budget exhausted: 412/600 tasks verified (spent $40.0000 … reached the $40.00 budget)` |
 | `failed` | `tasks failed: 598/600 tasks verified (all 600 tasks terminal: 598 verified, 2 failed)` |
 | `failed` | `stopped to protect the budget: …` (committed money exceeded the cap) |
@@ -941,6 +1319,7 @@ Under `runs/<run_id>/`:
 | `fleet_decisions.jsonl` | Every rent/assign/extend/release/destroy/stop with its reason (`lab logs`) and, in `numbers`, the figures it used (optimise mode: see [What the decision log shows](#what-the-decision-log-shows)); `"tick": "handoff"` on a hand-off tick's decisions |
 | `fleet_loop.log` | The loop process's stderr, redacted: credentials such as the `api_key` vastai-sdk puts in its URLs, and pre-signed query strings |
 | `fleet_stop` | The cancel marker |
+| `live/state.json`, `live/log.jsonl` | A live run only: the referee's state and its call log ([Live tasks](#live-tasks---referee)) |
 | `tasks/<task_id>/` | Verified outputs |
 
 In R2, under `fleet/<run_id>/`: `spec.json`, `state.json`, `decisions.jsonl`, `bundle.tar.gz`,

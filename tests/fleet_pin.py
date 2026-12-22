@@ -26,7 +26,11 @@ OPTIMIZE_PIN_PATH = Path(__file__).resolve().parent / "data" / "fleet_optimize_m
 NEW_FIELDS: dict[str, dict[str, Any]] = {"Assign": {"backup": False, "numbers": {}}}
 #: ``Offer`` fields added with the multi-provider work, at the defaults a Vast offer has.
 OFFER_DEFAULTS: dict[str, Any] = {"provider": "vast", "capacity": 1, "tier": None,
-                                  "provider_ref": None}
+                                  "provider_ref": None,
+                                  # host speeds and the interruptible bid (vendor-vast work)
+                                  "inet_down_mbps": None, "inet_up_mbps": None,
+                                  "disk_bw_mbps": None, "bid_dph": None, "ondemand_dph": None,
+                                  "verified": None, "rank_last": None}
 
 
 def _value(v: Any) -> Any:
@@ -73,3 +77,18 @@ def load_pin() -> dict[str, dict[str, str]]:
 
 def load_optimize_pin() -> dict[str, dict[str, str]]:
     return json.loads(OPTIMIZE_PIN_PATH.read_text())  # type: ignore[no-any-return]
+
+
+#: A static fleet run's whole R2 traffic and decisions, end to end on the loop tests' simulated
+#: world (``test_fleet_loop.test_static_run_is_byte_identical``), taken at commit 46cca3e, before
+#: the loop learned live runs: a run without a referee must make exactly these calls. Retaken
+#: once, when the result poll learned to read booting machines' statuses (feat/vendor-salad):
+#: decisions unchanged, and with those reads switched off the traffic was the 46cca3e pin's
+#: exactly (fixed 272 calls, optimize 1,169); they add 20 and 90 status GETs. Both of those
+#: worlds boot at exactly 60 s, on the tick grid, so ``fixed_offgrid`` (machines that boot in
+#: 47 s, each first assigned by the hand-off on boot) was added then, taken at the same change.
+LOOP_STATIC_PIN_PATH = Path(__file__).resolve().parent / "data" / "fleet_loop_static_pin.json"
+
+
+def load_loop_static_pin() -> dict[str, Any]:
+    return json.loads(LOOP_STATIC_PIN_PATH.read_text())  # type: ignore[no-any-return]

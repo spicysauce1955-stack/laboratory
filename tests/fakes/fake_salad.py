@@ -43,7 +43,6 @@ from __future__ import annotations
 
 import json
 import re
-import shlex
 from collections.abc import Callable
 from datetime import datetime, timezone
 from typing import Any
@@ -436,10 +435,8 @@ class FakeSalad:
     def _start_worker(self, name: str, cmd: list[str], class_name: str) -> None:
         from test_fleet_loop import SimWorker
 
-        assert cmd[:2] == ["bash", "-c"], cmd
-        m = re.match(r"u=('(?:[^']|'\\'')*'|[^;\s]+);", cmd[2])
-        assert m is not None, "the command fetches no URL"
-        url = shlex.split(m.group(1))[0]
+        assert cmd[:2] == ["bash", "-c"] and len(cmd) == 5, "the command fetches no URL"
+        url = cmd[4]  # bash -c <script> <$0> <$1: the pre-signed URL>
         script = self.world.s3.fetch_url(url).decode()
         w = SimWorker(self.world, f"salad:{name}", script)  # type: ignore[arg-type]
         w.gpu = re.sub(r"\s*\(.*\)$", "", class_name)

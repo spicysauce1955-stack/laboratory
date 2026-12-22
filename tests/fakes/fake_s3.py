@@ -7,7 +7,10 @@ its HEAD and its listing entry carry no time."""
 
 from __future__ import annotations
 
+import hashlib
 import io
+import time
+from email.utils import formatdate
 from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
@@ -18,7 +21,10 @@ FAKE_URL_HOST = "https://presigned.fake.test"
 
 
 class FakeS3:
-    def __init__(self) -> None:
+    def __init__(self, now: Callable[[], float] | None = None) -> None:
+        # ``now`` is the *server clock* in epoch seconds, answered as the ``Date`` header of
+        # every response (real R2 does). ``self.now`` below stays the LastModified datetime clock.
+        self.clock: Callable[[], float] = now or time.time
         self.blobs: dict[str, bytes] = {}
         self.mtimes: dict[str, datetime] = {}
         self.now: Callable[[], datetime] = lambda: datetime.now(timezone.utc)
@@ -27,13 +33,36 @@ class FakeS3:
         self.blobs[key] = data
         self.mtimes[key] = self.now()
 
-    def put_object(self, Bucket: str, Key: str, Body: bytes) -> None:
-        self._wrote(Key, Body if isinstance(Body, bytes) else Body.encode())
+    @staticmethod
+    def _etag(data: bytes) -> str:
+        return f'"{hashlib.md5(data).hexdigest()}"'  # noqa: S324 — an ETag, not security
 
-    def get_object(self, Bucket: str, Key: str) -> dict:
+    def _meta(self, etag: str | None = None) -> dict:
+        headers = {"date": formatdate(self.clock(), usegmt=True)}
+        if etag is not None:
+            headers["etag"] = etag
+        return {"HTTPHeaders": headers}
+
+    def put_object(self, Bucket: str, Key: str, Body: bytes) -> dict:
+        data = Body if isinstance(Body, bytes) else Body.encode()
+        self._wrote(Key, data)
+        etag = self._etag(data)
+        return {"ETag": etag, "ResponseMetadata": self._meta(etag)}
+
+    def get_object(self, Bucket: str, Key: str, IfNoneMatch: str | None = None) -> dict:
         if Key not in self.blobs:
             raise self._missing()
-        return {"Body": io.BytesIO(self.blobs[Key])}
+        etag = self._etag(self.blobs[Key])
+        if IfNoneMatch is not None and IfNoneMatch == etag:
+            import botocore.exceptions
+
+            raise botocore.exceptions.ClientError(
+                {"Error": {"Code": "304", "Message": "Not Modified"},
+                 "ResponseMetadata": self._meta(etag)},
+                "GetObject",
+            )
+        return {"Body": io.BytesIO(self.blobs[Key]), "ETag": etag,
+                "ResponseMetadata": self._meta(etag)}
 
     def delete_object(self, Bucket: str, Key: str) -> None:
         self.blobs.pop(Key, None)

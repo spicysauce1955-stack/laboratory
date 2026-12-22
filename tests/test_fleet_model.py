@@ -10,9 +10,12 @@ from pydantic import ValidationError
 from lab.fleet.model import (
     Assignment,
     FleetMode,
+    FleetRuntime,
     FleetSpec,
     FleetState,
     FleetTask,
+    LiveLatency,
+    LiveRuntime,
     MachinePhase,
     MachineRecord,
     MachineStatus,
@@ -279,3 +282,60 @@ def test_status_may_name_its_gpu():
     base = dict(machine_key="m01", seq_seen=1, phase="idle", heartbeat_at=T0)
     assert MachineStatus.model_validate(base).gpu_name is None
     assert MachineStatus.model_validate({**base, "gpu_name": "RTX 4090"}).gpu_name == "RTX 4090"
+
+
+# --- live runs -------------------------------------------------------------------------------
+
+# The digest of _spec_kwargs() computed on the commit before the live fields existed.
+PINNED_DIGEST = "9a9ceccce02027b43328744e78141859a05abc9a0c4344408ab668a75182dc73"
+
+
+def _spec(**over):
+    return FleetSpec(**{**_spec_kwargs(), **over})
+
+
+def _assignment(**over):
+    kw = dict(seq=1, action="idle", bundle_url="https://b", command="python x.py",
+              uv_project=".", loop_heartbeat_at=T0, deadline_at=T0 + timedelta(minutes=5))
+    return Assignment(**{**kw, **over})
+
+
+def test_static_spec_digest_unchanged():
+    assert _spec().digest() == PINNED_DIGEST
+
+
+def test_live_spec_digest_differs():
+    ref = "experiments/powchain/referee.py:referee"
+    assert _spec(referee=ref).digest() != _spec().digest()
+    assert _spec(live_poll_s=5.0).digest() != _spec().digest()
+
+
+def test_live_poll_bounds():
+    with pytest.raises(ValidationError):
+        _spec(live_poll_s=0.5)
+    with pytest.raises(ValidationError):
+        _spec(live_poll_s=61)
+    assert _spec(live_poll_s=1.0).live_poll_s == 1.0 and _spec(live_poll_s=60).live_poll_s == 60
+
+
+def test_static_assignment_has_no_live_fields():
+    assert not any(k.startswith("live_") for k in json.loads(_assignment().model_dump_json()))
+
+
+def test_live_assignment_round_trips():
+    a = _assignment(live_state_url="u1", live_outbox_put_url="u2", live_poll_s=2.0)
+    dumped = json.loads(a.model_dump_json())
+    assert (dumped["live_state_url"], dumped["live_outbox_put_url"], dumped["live_poll_s"]) == (
+        "u1", "u2", 2.0)
+    assert Assignment.model_validate_json(a.model_dump_json()) == a
+
+
+def test_fleet_runtime_omits_live_when_none_and_shows_it_when_set():
+    assert "live" not in json.loads(FleetRuntime().model_dump_json())
+    assert "live" not in FleetRuntime().model_dump(mode="json")
+    rt = FleetRuntime(live=LiveRuntime(version=3, messages=2, done=True, reason="solved",
+                                       down_s=LiveLatency(n=1, median_s=0.5, max_s=0.5)))
+    dumped = json.loads(rt.model_dump_json())
+    assert dumped["live"]["version"] == 3 and dumped["live"]["down_s"]["n"] == 1
+    assert dumped["live"]["up_s"] == {"n": 0, "median_s": None, "max_s": None}
+    assert FleetRuntime.model_validate_json(rt.model_dump_json()) == rt

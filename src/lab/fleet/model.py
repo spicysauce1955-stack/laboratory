@@ -108,6 +108,17 @@ class FleetSpec(_Wire):
     # read confirmed while the run's groups bill elsewhere. Left out of digest() while unset.
     salad_org: str | None = Field(default=None, pattern=_SALAD_NAME)
     salad_project: str | None = Field(default=None, pattern=_SALAD_NAME)
+    # A live run: ``referee`` is the "path/file.py:func" the loop calls each live pass to make the
+    # next shared state, and ``live_poll_s`` is how often a machine re-reads it. Both are left
+    # out of digest() while at their defaults, so a static run digests as it always did.
+    referee: str | None = None
+    live_poll_s: float = Field(default=2.0, ge=1.0, le=60.0)
+    # Rent Vast machines as interruptible (bid) rentals where the bid saves enough over
+    # on-demand (``--vast-interruptible``; lab.fleet.vast). Left out of digest() while False.
+    vast_interruptible: bool = False
+    # Search unverified Vast hosts too (``--vast-unverified``: ``verified=any``). Left out of
+    # digest() while False.
+    vast_unverified: bool = False
 
     @field_validator("providers")
     @classmethod
@@ -159,6 +170,8 @@ class FleetSpec(_Wire):
 #: before it has (``FleetSpec.digest`` leaves it out while it is at that value).
 DIGEST_DEFAULTS: dict[str, object] = {
     "providers": ["vast"], "salad_priority": "batch", "salad_org": None, "salad_project": None,
+    "referee": None, "live_poll_s": 2.0, "vast_interruptible": False,
+    "vast_unverified": False,
 }
 
 
@@ -225,6 +238,23 @@ class MachineRecord(BaseModel):
     last_listed_at: AwareDatetime | None = None  # last readable listing that showed the instance
     unlisted_reads: int = 0  # consecutive readable listings without it (it ends at 2)
     overran_at: AwareDatetime | None = None  # first seen alive past its deadline: watchdog failed
+    # An interruptible (bid) rental (Offer.bid_dph), and when a listing first showed it stopped
+    # by the provider (outbid): lab.fleet.decide then destroys it -- no strike, its task back
+    # in the queue. Older state files have neither and load as on-demand.
+    interruptible: bool = False
+    preempted_at: AwareDatetime | None = None
+
+    @model_serializer(mode="wrap")
+    def _omit_on_demand(self, handler: SerializerFunctionWrapHandler) -> Any:
+        """An on-demand machine's record is shaped as it always was: the two interruptible
+        fields are left out while unset (the state file and its R2 mirror are pinned)."""
+        out = handler(self)
+        if isinstance(out, dict):
+            if not self.interruptible:
+                out.pop("interruptible", None)
+            if self.preempted_at is None:
+                out.pop("preempted_at", None)
+        return out
 
     def tail_s(self, spec_tail_s: float) -> float:
         """The billing tail this machine is charged after it ends: its own when recorded
@@ -286,7 +316,10 @@ class Attempt(BaseModel):
     ended_at: AwareDatetime | None = None
     # "superseded": another attempt of its task verified first (optimise mode's backups); it
     # ended then, and is no failure, no loss, no strike, no rate sample and no verified cycles.
-    outcome: Literal["running", "ok", "failed", "lost", "wrong", "superseded"] | None = None
+    # "preempted": its interruptible machine was stopped by the provider (outbid); like
+    # "superseded" it does not count towards max_attempts and blames no host.
+    outcome: Literal[
+        "running", "ok", "failed", "lost", "wrong", "superseded", "preempted"] | None = None
     cycles: float | None = None
     exit_code: int | None = None
     heard_at: AwareDatetime | None = None  # loop time a changed status last named this attempt
@@ -315,6 +348,21 @@ class Assignment(_Wire):
     task_timeout_s: int | None = None
     loop_heartbeat_at: AwareDatetime
     deadline_at: AwareDatetime
+    # A live run only: the pre-signed GET of the shared state, the pre-signed PUT of this
+    # machine's outbox, and the poll interval. Each is left out of the JSON while None, so a
+    # static run's assignment is shaped exactly as before.
+    live_state_url: str | None = None
+    live_outbox_put_url: str | None = None
+    live_poll_s: float | None = None
+
+    @model_serializer(mode="wrap")
+    def _omit_unset_live(self, handler: SerializerFunctionWrapHandler) -> Any:
+        out = handler(self)
+        if isinstance(out, dict):
+            for name in ("live_state_url", "live_outbox_put_url", "live_poll_s"):
+                if out.get(name) is None:
+                    out.pop(name, None)
+        return out
 
 
 class MachineStatus(_Wire):
@@ -330,6 +378,11 @@ class MachineStatus(_Wire):
     error: str | None = None
     # The GPU the worker runs on, as it reads it (optional: older workers send none).
     gpu_name: str | None = None
+    # Where the box's boot went, by its own clock (optional: older workers send none):
+    # ``worker_start`` and ``container_start`` (its PID 1's, when /proc says it) as Unix times,
+    # and the seconds from the worker's start to the end of each stage it has passed -- ``gpu``,
+    # ``assignment``, ``bundle``, ``uv``, ``synced`` (``uv sync`` done: ready).
+    boot: dict[str, float] | None = None
 
 
 class FileDigest(_Wire):
@@ -434,6 +487,28 @@ class ProviderRuntime(BaseModel):
     spent_usd: float = 0.0
 
 
+class LiveLatency(BaseModel):
+    """Count, median and max of one kind of message latency, in seconds."""
+
+    n: int = 0
+    median_s: float | None = None
+    max_s: float | None = None
+
+
+class LiveRuntime(BaseModel):
+    """Manifest summary of a live run's shared state (``FleetRuntime.live``)."""
+
+    version: int = 0
+    messages: int = 0
+    dropped: int = 0
+    done: bool = False
+    reason: str | None = None
+    summary: dict[str, Any] = Field(default_factory=dict)
+    down_s: LiveLatency = Field(default_factory=LiveLatency)
+    up_s: LiveLatency = Field(default_factory=LiveLatency)
+    pass_s: LiveLatency = Field(default_factory=LiveLatency)
+
+
 class FleetRuntime(BaseModel):
     """Manifest summary of a fleet run (JobManifest.fleet). ``providers``: machines and spend
     per provider, for a run that names any provider but Vast alone (``lab status``'s ``fleet``
@@ -453,10 +528,15 @@ class FleetRuntime(BaseModel):
     loop_heartbeat_at: AwareDatetime | None = None
     stopped_reason: str | None = None
     providers: dict[str, ProviderRuntime] = Field(default_factory=dict)
+    # A live run's shared-state summary; None -- and then left out of the serialised form -- for
+    # a static run.
+    live: LiveRuntime | None = None
 
     @model_serializer(mode="wrap")
     def _omit_empty_providers(self, handler: SerializerFunctionWrapHandler) -> Any:
         out = handler(self)
         if isinstance(out, dict) and not self.providers:
             out.pop("providers", None)
+        if isinstance(out, dict) and self.live is None:
+            out.pop("live", None)
         return out

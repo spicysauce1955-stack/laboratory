@@ -24,6 +24,10 @@ from __future__ import annotations
 import hashlib
 import json
 import shlex
+import shutil
+import signal
+import subprocess
+from collections import Counter
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -34,6 +38,7 @@ from test_fleet_loop import PROJECT as LOOP_PROJECT
 from test_fleet_loop import RUN as LOOP_RUN
 from test_fleet_loop import T0 as LOOP_T0
 from test_fleet_loop import World, _decisions, _offer, _setup, _state
+from test_fleet_multi import FakeProvider
 
 import lab.backends.fleet as fleet_backend
 import lab.fleet.loop as loop_mod
@@ -46,7 +51,10 @@ from lab.fleet.model import DIGEST_DEFAULTS, FleetMode, FleetSpec, FleetTask
 from lab.fleet.providers import build_providers
 from lab.fleet.providers.base import BootPayload, ListingError, Offer, RentResult
 from lab.fleet.providers.salad import (
+    ALLOCATE_STALL_S,
     AVAILABILITY_TTL_S,
+    CLASS_HOLD_S,
+    ESTIMATE_SHARE,
     GROUP_CPU,
     GROUP_MEMORY_MB,
     MAX_OFFERS_PER_CLASS,
@@ -146,8 +154,11 @@ def test_search_classes_prices_and_availability() -> None:
     ``min(available at the run's priority, replica quota left, 4)`` single offers
     ``salad:<class uuid>:<priority>@<stamp>#<k>`` at the class's price for that priority,
     cheapest first; availability is read once per class per 300 s (one class per call, sized
-    as the group will be), the class list and the quota on every search."""
+    as the group will be), the class list and the quota on every search. The copies of a class
+    are ``min(ceil(available x ESTIMATE_SHARE), replica quota left, MAX_OFFERS_PER_CLASS)``:
+    half of what the estimate shows, rounded up (an estimate, not a reservation)."""
     assert AVAILABILITY_TTL_S == 300 and (GROUP_CPU, GROUP_MEMORY_MB) == (2, 4096)
+    assert ESTIMATE_SHARE == 0.5
     fake = FakeSalad(available={U4090: {"batch": 3, "high": 9}, U4090_LAPTOP: {"batch": 1},
                                 U4080S: {"batch": 7}, U3090: {"batch": 0},
                                 U5090: {"batch": 2}}, quota=10)
@@ -159,14 +170,13 @@ def test_search_classes_prices_and_availability() -> None:
     for o in offers:
         by.setdefault(str(o.provider_ref), []).append(o)
     assert set(by) == {U4090, U4090_LAPTOP, U4080S, U5090}  # 3090: none available
-    assert MAX_OFFERS_PER_CLASS == 4
-    assert {u: len(v) for u, v in by.items()} == {U4090: 3, U4090_LAPTOP: 1, U4080S: 4,
-                                                   U5090: 2}  # 4080S: 7 available, 4 at most
+    assert {u: len(v) for u, v in by.items()} == {U4090: 2, U4090_LAPTOP: 1, U4080S: 4,
+                                                   U5090: 1}  # half of 3, 1, 7, 2, rounded up
     assert sorted(str(o.offer_id) for o in by[U4090]) == [
-        f"salad:{U4090}:batch@{stamp}#{k}" for k in (1, 2, 3)]
+        f"salad:{U4090}:batch@{stamp}#{k}" for k in (1, 2)]
     o = by[U4090][0]
     assert (o.provider, o.gpu_name, o.dph_total, o.tier, o.capacity, o.machine_id,
-            o.num_gpus) == ("salad", "RTX 4090", 0.16, "batch", 3, None, 1)
+            o.num_gpus) == ("salad", "RTX 4090", 0.16, "batch", 2, None, 1)
     assert by[U4090_LAPTOP][0].gpu_name == "RTX 4090 Laptop"
     assert by[U4080S][0].gpu_name == "RTX 4080S" and by[U4080S][0].capacity == 4
     assert [x.dph_total for x in offers] == sorted(x.dph_total for x in offers)
@@ -192,8 +202,8 @@ def test_search_classes_prices_and_availability() -> None:
     high = _sp(fake, priority="high")
     hi = _search(high, ["RTX 4090"])
     assert {(x.provider_ref, x.tier, x.dph_total) for x in hi} == {(U4090, "high", 0.44)}
-    assert len(hi) == 4  # 9 available, 10 replicas left: 4 per class at most
-    fake.quota_used_elsewhere = 8  # 2 replicas left: the quota caps below the class's 4
+    assert len(hi) == 5  # 9 available, 10 replicas left: half of 9, rounded up
+    fake.quota_used_elsewhere = 8  # 2 replicas left: the quota caps below the class's 5
     assert len(_search(_sp(fake, priority="high"), ["RTX 4090"])) == 2
 
 
@@ -238,7 +248,7 @@ def test_search_failures_and_unknowns() -> None:
 
     fake.script["quotas"] = [500]
     sp2 = _sp(fake)
-    assert len(_search(sp2, ["RTX 4090"])) == 4  # availability's 5, 4 per class; no quota cap
+    assert len(_search(sp2, ["RTX 4090"])) == 3  # half of availability's 5; no quota cap
     assert any("quota" in line for line in sp2.last_search)
 
     fake.unknown_priorities = {"batch"}
@@ -264,18 +274,152 @@ def test_search_leaves_out_what_a_create_would_refuse() -> None:
     assert _search(_sp(fake)) == []
 
 
+def test_search_offers_a_share_of_the_estimate_up_to_the_cap() -> None:
+    """Live run ``20261221-180908-dacfb4`` asked for 32 x RTX 5080 at batch with 82 available
+    and got 4 a search, a search every ~2 min: 14.5 of its 18 minutes went on renting. A class
+    now offers half its estimate (rounded up), within the replica quota left and at most
+    :data:`MAX_OFFERS_PER_CLASS` (32) a search -- so that run's one search offers all 32."""
+    assert MAX_OFFERS_PER_CLASS == 32
+    cases = [  # (available at batch, quota left) -> offers
+        ((82, 46), 32), ((82, 20), 20), ((200, 100), 32), ((7, 50), 4), ((1, 50), 1),
+        ((0, 50), 0), ((60, 50), 30),
+    ]
+    for (available, quota), want in cases:
+        fake = FakeSalad(available={U4090: {"batch": available}}, quota=quota)
+        got = _search(_sp(fake), ["RTX 4090"])
+        assert len(got) == want, (available, quota, len(got))
+        assert all(o.capacity == want for o in got)
+        assert len({o.offer_id for o in got}) == want
+
+
+def test_a_class_whose_groups_stay_allocating_is_held() -> None:
+    """Salad's estimate is not a reservation: a create on a class with no node free is still
+    answered 201, and its instance stays ``allocating`` (Salad's troubleshooting page) -- that
+    is how a create fails for capacity there. A group this client created, never seen placed
+    and still with an instance ``allocating`` :data:`ALLOCATE_STALL_S` after its create holds
+    its class: searches offer none of it, and a rent of an offer already made is refused
+    unsent, until :data:`CLASS_HOLD_S` after the last listing that saw a group of it stalled.
+    Other classes are untouched. The hold says what it saw in the search's log, not a cause it
+    cannot know."""
+    assert (ALLOCATE_STALL_S, CLASS_HOLD_S) == (180.0, 600.0)
+    fake = FakeSalad(available={U4090: {"batch": 10}, U3090: {"batch": 10}}, quota=50)
+    fake.never_allocate.add(U4090)
+    clock = Clock()
+    sp = _sp(fake, clock)
+    offers = _search(sp, ["RTX 4090", "RTX 3090"])
+    assert _rent(sp, _of(offers, U4090, 1), 1).instance_id
+    assert _rent(sp, _of(offers, U4090, 2), 2).instance_id
+    assert _rent(sp, _of(offers, U3090, 1), 3).instance_id  # allocates (fake: running)
+
+    clock.t += 100.0  # under the stall time: still offered
+    sp.instances_for_run(RUN, PROJ)
+    assert {o.provider_ref for o in _search(sp, ["RTX 4090", "RTX 3090"])} == {U4090, U3090}
+
+    clock.t += 100.0  # 200 s after the creates, both 4090 groups still allocating
+    sp.instances_for_run(RUN, PROJ)
+    held = _search(sp, ["RTX 4090", "RTX 3090"])
+    assert {o.provider_ref for o in held} == {U3090}
+    line = next(ln for ln in sp.last_search if ln.startswith("RTX 4090"))
+    assert "held" in line and "2 of this run's groups" in line and "allocating" in line
+    assert "estimate" not in line  # a cause it cannot know
+    creates = len(fake.calls_to("create"))
+    r = _rent(sp, _of(offers, U4090, 3), 4)  # an offer made before the hold
+    assert r.instance_id is None and r.refused and not r.refuse_offer
+    assert r.status is None and r.stop_provider is None and "held" in str(r.error)
+    assert len(fake.calls_to("create")) == creates  # not sent
+
+    clock.t += CLASS_HOLD_S + 10.0  # still stalled: still held
+    sp.instances_for_run(RUN, PROJ)
+    assert {o.provider_ref for o in _search(sp, ["RTX 4090", "RTX 3090"])} == {U3090}
+    for i in (1, 2):
+        assert sp.destroy(f"salad:{_label(i)}") == "confirmed"
+    sp.instances_for_run(RUN, PROJ)  # none stalled now: the hold runs out from the last one
+    assert {o.provider_ref for o in _search(sp, ["RTX 4090", "RTX 3090"])} == {U3090}
+    reads = len(fake.calls_to("availability"))
+    clock.t += CLASS_HOLD_S
+    sp.instances_for_run(RUN, PROJ)
+    back = _search(sp, ["RTX 4090", "RTX 3090"])
+    assert U4090 in {o.provider_ref for o in back}
+    assert len(fake.calls_to("availability")) == reads + 2  # read afresh (older than the TTL)
+
+
+
+def _stalled_world() -> tuple[FakeSalad, Clock, SaladProvider]:
+    fake = FakeSalad(available={U4090: {"batch": 10}}, quota=50)
+    clock = Clock()
+    sp = _sp(fake, clock)
+    assert _rent(sp, _of(_search(sp, ["RTX 4090"]), U4090, 1), 1).instance_id
+    return fake, clock, sp
+
+
+def _held_after(fake: FakeSalad, clock: Clock, sp: SaladProvider, dt: float) -> bool:
+    clock.t += dt
+    sp.instances_for_run(RUN, PROJ)
+    return _search(sp, ["RTX 4090"]) == []
+
+
+def test_a_group_that_was_placed_or_is_preparing_or_stopped_holds_nothing() -> None:
+    """Only a group never seen placed, with an instance waiting for a node, is a capacity
+    stall. Not: a group a node took (``downloading`` and on) that Salad later reallocates (its
+    node interrupted, the instance ``allocating`` again, long after the create); a group in
+    Salad's image-preparing phase (``pending`` with no instance yet); a stopped group, whatever
+    its instance reads; a group this client did not create (a restarted loop cannot know
+    whether it was ever placed); another run's group."""
+    # reallocation: placed (seen running), then back to allocating 20 min after the create
+    fake, clock, sp = _stalled_world()
+    fake.set_state(_label(1), status="running", instance_state="running")
+    sp.instances_for_run(RUN, PROJ)
+    fake.set_state(_label(1), status="pending", instance_state="allocating")
+    assert not _held_after(fake, clock, sp, 1200.0)
+    assert not _held_after(fake, clock, sp, 600.0)
+    # ... and a node seen pulling the image counts as placed too
+    fake, clock, sp = _stalled_world()
+    fake.set_state(_label(1), instance_state="downloading")
+    sp.instances_for_run(RUN, PROJ)
+    fake.set_state(_label(1), instance_state="allocating")
+    assert not _held_after(fake, clock, sp, 1000.0)
+    # Salad preparing the image: pending, no instance yet
+    fake, clock, sp = _stalled_world()
+    fake.set_state(_label(1), status="pending", instances=0)
+    assert not _held_after(fake, clock, sp, ALLOCATE_STALL_S + 60.0)
+    # a stopped group with an instance still reading allocating
+    fake, clock, sp = _stalled_world()
+    fake.set_state(_label(1), status="stopped", instance_state="allocating")
+    assert not _held_after(fake, clock, sp, ALLOCATE_STALL_S + 60.0)
+    # the control: the same group, never placed, pending with an allocating instance is held
+    fake, clock, sp = _stalled_world()
+    fake.set_state(_label(1), status="pending", instance_state="allocating")
+    assert _held_after(fake, clock, sp, ALLOCATE_STALL_S + 1.0)
+
+    # a restarted loop's client did not create the group: it never holds on it
+    fake3 = FakeSalad(available={U4090: {"batch": 10}}, quota=50)
+    fake3.add_group(_label(1), uuid=U4090, status="pending", instance_state="allocating",
+                    create_time=T0.isoformat().replace("+00:00", "Z"))
+    c3 = Clock()
+    sp3 = _sp(fake3, c3)
+    assert not _held_after(fake3, c3, sp3, ALLOCATE_STALL_S + 600.0)
+    # only this run's groups count: another run's stalled group holds nothing here
+    fake4 = FakeSalad(available={U4090: {"batch": 10}}, quota=50)
+    fake4.add_group(fleet_label(OTHER, 1, project=PROJ), uuid=U4090, status="pending",
+                    instance_state="allocating", create_time="2026-12-20T12:00:00Z")
+    sp4 = _sp(fake4)
+    sp4.instances_for_run(RUN, PROJ)
+    assert _search(sp4, ["RTX 4090"])
+
+
 def test_calls_are_spaced_by_the_politeness_interval() -> None:
-    """At least ``min_interval_s`` (0.25 s: Salad allows 240 calls a minute per key) between
-    two calls, on the adapter's own clock; a wall-time cap stops the availability reads."""
+    """At least ``min_interval_s`` (0.30 s: Salad allows 240 calls a minute per key, one per
+    0.25 s, so 0.30 s keeps a margin under it) between two calls, on the adapter's own clock;
+    a wall-time cap stops the availability reads."""
     fake = FakeSalad()
     clock = Clock()
     fake.clock = clock
     sp = _sp(fake, clock)
-    assert sp.traits.min_interval_s == 0.25
+    assert sp.traits.min_interval_s == 0.30
     _search(sp)
     sp.instances_for_run(RUN, PROJ)
     gaps = [b - a for a, b in zip(fake.call_times, fake.call_times[1:])]
-    assert len(gaps) >= 5 and min(gaps) >= 0.25 - 1e-9
+    assert len(gaps) >= 5 and min(gaps) >= 0.30 - 1e-9
     capped = _sp(FakeSalad(), Clock())
     _search(capped, max_s=0.6)
     assert any("cap" in line for line in capped.last_search)
@@ -288,8 +432,9 @@ def test_rent_creates_one_group_per_machine() -> None:
     """One container group per machine: named by the run's label, one GPU class, one replica,
     the run's priority, ``restart_policy`` :data:`RESTART_POLICY` (provisional), autostart, 2
     vCPU / 4096 MB, the disk in bytes, the fetch-and-run command, and no environment at all (no
-    secret goes on a box). Sent once, with the key only in the ``Salad-Api-Key`` header. The
-    instance id is ``salad:<group name>``."""
+    secret goes on a box), with ``image_caching`` on (``container.image_caching``, a boolean in
+    Salad's create-container-group schema). Sent once, with the key only in the
+    ``Salad-Api-Key`` header. The instance id is ``salad:<group name>``."""
     assert RESTART_POLICY == "never"
     fake = FakeSalad()
     sp = _sp(fake)
@@ -308,6 +453,7 @@ def test_rent_creates_one_group_per_machine() -> None:
             "resources": {"cpu": 2, "memory": 4096, "gpu_classes": [U4090],
                           "storage_amount": 60 * 1024**3},
             "priority": "batch",
+            "image_caching": True,
         },
         "replicas": 1,
         "restart_policy": "never",
@@ -446,6 +592,198 @@ def test_command_fits_limits(monkeypatch: pytest.MonkeyPatch) -> None:
     assert r.refused and r.stop_provider and "filter" in r.stop_provider
     assert len(fake.calls_to("create")) == 1
     assert URL not in r.stop_provider and SIG not in r.stop_provider
+
+
+# ------------------------------------------------------------ the boot command on a bare image
+# The first live Salad run (2026-12-21, nvidia/cuda:12.8.1-base-ubuntu24.04) booted a container
+# that has no curl, no wget and no python3: the command's fetch loop retried forever and no
+# worker ever started. These run the real command in bash with a PATH that holds only what the
+# test puts there, so "the image has no curl" is literally true.
+
+#: A test's sleep: records how long it was asked to wait and returns at once; on its
+#: ``$MAXSLEEP``-th call it ends the command (its parent), so a loop that retries forever stops.
+_SLEEP = ('echo "$1" >>"$LOG/sleeps"\n'
+          'n=$(($(wc -l <"$LOG/sleeps" 2>/dev/null || echo 0)))\n'
+          '[ "$n" -lt "${MAXSLEEP:-99}" ] || kill -TERM "$PPID"\n')
+#: What a fetcher writes as the boot script: proves the command execs what it fetched.
+_BOOTED = 'echo booted >>"$LOG/booted"'
+
+
+#: ``timeout`` as coreutils': records what it wraps in ``$LOG/timeouts`` (not ``calls``) and
+#: runs it -- or, with ``$TIMEOUT_EXPIRES``, gives up at once as a hung command would (124).
+_TIMEOUT = ('echo "timeout $*" >>"$LOG/timeouts"\n'
+            '[ -z "$TIMEOUT_EXPIRES" ] || exit 124\n'
+            'shift\n'
+            'exec "$@"\n')
+
+
+def _image(tmp_path: Path, tools: dict[str, str], *, timeout: bool = True
+           ) -> tuple[Path, dict[str, str]]:
+    """A bin dir standing for an image that ships only ``bash``, the test's ``sleep``, a
+    ``timeout`` (unless ``timeout=False``) and ``tools`` (name -> a bash body; ``chmod`` is
+    there for a stub ``apt-get`` to install with), and the environment that runs the command in
+    it. Every stub logs to ``$LOG/calls``."""
+    bin_dir, log = tmp_path / "bin", tmp_path / "log"
+    bin_dir.mkdir()
+    log.mkdir()
+    real_bash = shutil.which("bash")
+    assert real_bash is not None
+    (bin_dir / "bash").symlink_to(real_bash)
+    (bin_dir / "wc").symlink_to(shutil.which("wc") or "/usr/bin/wc")
+    (bin_dir / "chmod").symlink_to(shutil.which("chmod") or "/bin/chmod")
+    stubs = {"sleep": _SLEEP, **({"timeout": _TIMEOUT} if timeout else {}), **tools}
+    for name, body in stubs.items():
+        (bin_dir / name).write_text(f"#!{real_bash}\n{body}\n")
+        (bin_dir / name).chmod(0o755)
+    env = {"PATH": str(bin_dir), "LOG": str(log), "TMPDIR": str(tmp_path),
+           "BIN": str(bin_dir), "STUB_BASH": real_bash}
+    return log, env
+
+
+def _calls(log: Path, name: str = "calls") -> list[str]:
+    f = log / name
+    return f.read_text().splitlines() if f.exists() else []
+
+
+#: ``apt-get`` as on a Debian/Ubuntu image: ``install`` puts a ``python3`` on the PATH (a stub
+#: that "fetches" by writing the boot script to its last argument, ``$PY3``).
+_APT_GET = (
+    'echo "apt-get $* DEBIAN_FRONTEND=$DEBIAN_FRONTEND" >>"$LOG/calls"\n'
+    '[ -z "$APT_FAILS" ] || exit 100\n'
+    'if [ "$1" = install ] && [ ! -e "$BIN/python3" ]; then\n'
+    '  printf "#!%s\\n%s\\n" "$STUB_BASH" "$PY3" >"$BIN/python3"; chmod 755 "$BIN/python3"\n'
+    'fi\n'
+)
+#: ``python3 -c <code> "$u" "$f"``: fails while ``$R2_DOWN`` is set, else writes the boot
+#: script to ``$f``.
+_PY3 = ('echo "python3 $3" >>"$LOG/calls"\n'
+        '[ -z "$R2_DOWN" ] || exit 1\n'
+        f"printf '%s\\n' '{_BOOTED}' >\"$4\"\n")
+#: ``curl -fsS -m 120 -o "$f" "$u"``: fails (as a 403 or an expired URL would) on its first
+#: ``$CURL_FAILS`` calls, then writes the boot script to ``$f``.
+_CURL = ('echo "curl $6" >>"$LOG/calls"; echo x >>"$LOG/curls"\n'
+         'n=$(($(wc -l <"$LOG/curls")))\n'
+         '[ "$n" -gt "${CURL_FAILS:-0}" ] || exit 22\n'
+         f"printf '%s\\n' '{_BOOTED}' >\"$5\"\n")
+_APT_UPDATE = "apt-get update -qq DEBIAN_FRONTEND=noninteractive"
+_APT_INSTALL = ("apt-get install -y -qq --no-install-recommends python3 ca-certificates "
+                "DEBIAN_FRONTEND=noninteractive")
+
+
+def _run_boot(cmd: list[str], env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=60)
+
+
+@pytest.mark.parametrize("has_timeout", [True, False])
+def test_boot_command_installs_a_fetcher_on_an_image_with_none(
+    tmp_path: Path, has_timeout: bool
+) -> None:
+    """An image with no curl, no wget and no python3, but apt-get (the CUDA base images): the
+    command installs python3 and ca-certificates non-interactively, each apt-get bounded by
+    ``timeout 300`` (run bare on an image without ``timeout``), fetches the script with python3
+    and execs it -- no retry wait. The pre-signed URL is its own command element (the script's
+    element stays under Salad's 1,000 whatever the URL's length), and nothing the command
+    prints carries it (``$0``, which bash's own messages lead with, is a name)."""
+    log, env = _image(tmp_path, {"apt-get": _APT_GET}, timeout=has_timeout)
+    env["PY3"] = _PY3
+    cmd = boot.salad_command(URL)
+    assert cmd[:2] == ["bash", "-c"] and cmd[-1] == URL and URL not in cmd[2]
+    assert len(cmd[2].encode()) <= boot.MAX_BOOT_BYTES["salad"]
+    out = _run_boot(cmd, env)
+    assert out.returncode == 0, out.stderr
+    assert (log / "booted").read_text() == "booted\n"
+    assert _calls(log) == [_APT_UPDATE, _APT_INSTALL, f"python3 {URL}"]
+    assert _calls(log, "timeouts") == ([
+        "timeout 300 apt-get update -qq",
+        "timeout 300 apt-get install -y -qq --no-install-recommends python3 ca-certificates",
+    ] if has_timeout else [])
+    assert not (log / "sleeps").exists()
+    assert SIG not in out.stdout + out.stderr and "X-Amz" not in out.stdout + out.stderr
+
+
+@pytest.mark.parametrize("fetcher", ["curl", "python3"])
+def test_boot_command_never_installs_where_python3_is_there(
+    tmp_path: Path, fetcher: str
+) -> None:
+    """python3 is in the image: a fetch that fails (a 403, an expired URL, R2 down) is retried
+    on the doubling wait and never sets off an apt-get -- the boot path needs nothing more.
+    With curl the fetch works on its third try; with python3 alone it never does."""
+    log, env = _image(tmp_path, {"apt-get": _APT_GET, "python3": _PY3,
+                                 **({"curl": _CURL} if fetcher == "curl" else {})})
+    env.update(CURL_FAILS="2", R2_DOWN="1", MAXSLEEP="3")
+    out = _run_boot(boot.salad_command(URL), env)
+    assert not [c for c in _calls(log) if c.startswith("apt-get")], _calls(log)
+    if fetcher == "curl":
+        assert out.returncode == 0, out.stderr
+        assert (log / "booted").read_text() == "booted\n"
+        assert (log / "sleeps").read_text().split() == ["5", "10"]
+    else:
+        assert out.returncode == -signal.SIGTERM  # still retrying when the test ended it
+        assert (log / "sleeps").read_text().split() == ["5", "10", "20"]
+        assert not (log / "booted").exists()
+
+
+def test_boot_command_uses_curl_and_installs_nothing(tmp_path: Path) -> None:
+    """Where curl is in the image the command fetches with it, as before: nothing installed --
+    even with no python3 (the boot script's supervisor installs that itself)."""
+    log, env = _image(tmp_path, {"curl": _CURL, "apt-get": _APT_GET})
+    out = _run_boot(boot.salad_command(URL), env)
+    assert out.returncode == 0, out.stderr
+    assert (log / "booted").read_text() == "booted\n"
+    assert _calls(log) == [f"curl {URL}"]
+
+
+def test_boot_command_without_apt_get_retries_and_logs(tmp_path: Path) -> None:
+    """Nothing to fetch with and nothing to install one with: the command neither crashes nor
+    exits -- it logs each failure and retries on a doubling wait (5, 10, 20 s ...)."""
+    log, env = _image(tmp_path, {})
+    env["MAXSLEEP"] = "3"
+    out = _run_boot(boot.salad_command(URL), env)
+    assert out.returncode == -signal.SIGTERM  # still retrying when the test ended it
+    assert (log / "sleeps").read_text().split() == ["5", "10", "20"]
+    assert [ln for ln in out.stdout.splitlines() if "boot fetch failed" in ln] == [
+        f"lab-fleet: boot fetch failed, retry in {t} s" for t in (5, 10, 20)]
+    assert not (log / "booted").exists() and URL not in out.stdout + out.stderr
+
+
+@pytest.mark.parametrize("fault", ["none", "apt fails", "apt hangs"])
+def test_boot_command_installs_once_and_retries_a_failed_install(
+    tmp_path: Path, fault: str
+) -> None:
+    """No fetcher, and the fetch keeps failing after python3 is installed (R2 down): the
+    command installs once, not every round. An install that failed -- apt-get's own error
+    (not root, no network) or ``timeout 300`` ending a hung mirror or a held dpkg lock -- is
+    logged as such and tried again the next round."""
+    log, env = _image(tmp_path, {"apt-get": _APT_GET})
+    env.update(PY3=_PY3, R2_DOWN="1", MAXSLEEP="3")
+    if fault == "apt fails":
+        env["APT_FAILS"] = "1"
+    if fault == "apt hangs":
+        env["TIMEOUT_EXPIRES"] = "1"
+    out = _run_boot(boot.salad_command(URL), env)
+    assert out.returncode == -signal.SIGTERM
+    apt = [c.split()[1] for c in _calls(log) if c.startswith("apt-get")]
+    failed = [ln for ln in out.stdout.splitlines() if "apt-get failed" in ln]
+    if fault == "none":
+        assert apt == ["update", "install"] and failed == []
+        assert len(_calls(log, "timeouts")) == 2
+    else:
+        assert apt == (["update"] * 3 if fault == "apt fails" else [])
+        assert len(failed) == 3 and "not root?" in failed[0]
+        assert len(_calls(log, "timeouts")) == 3
+
+
+def test_boot_command_fits_any_url_up_to_salads_limit() -> None:
+    """The URL is an element of its own, so the script's element is the same for every URL and
+    a URL of up to 1,000 bytes fits; one byte more is refused before anything is sent."""
+    head = "https://0123456789abcdef0123456789abcdef.r2.cloudflarestorage.com/b/k?X-Amz-Signature="
+    for n in (405, 600, 1000):
+        url = head + "a" * (n - len(head))
+        cmd = boot.salad_command(url)
+        assert cmd == [*boot.salad_command(URL)[:-1], url]
+        assert len(cmd) <= 100 and max(len(e.encode()) for e in cmd) <= 1000
+    with pytest.raises(ValueError, match="1,000"):
+        boot.salad_command(head + "a" * (1001 - len(head)))
 
 
 # ------------------------------------------------------------------------------------ destroy
@@ -768,7 +1106,7 @@ def test_build_providers_makes_a_bounded_salad(monkeypatch: pytest.MonkeyPatch) 
     assert sp.traits == SALAD_TRAITS
     assert (sp.traits.billing_tail_s, sp.traits.dead_prior, sp.traits.boot_allowance_s,
             sp.traits.min_interval_s, sp.traits.self_stop, sp.traits.lease_s) == (
-        1860.0, 0.3, 2700.0, 0.25, "none", None)
+        1860.0, 0.3, 2700.0, 0.30, "none", None)
     sp.instances_for_run(RUN, PROJ)
     assert fake.calls_to("list")
 
@@ -1069,6 +1407,101 @@ def test_gate_drops_salad_without_a_covering_watcher(
     assert fake.calls_to("create")
     first = min(m.rented_at for m in _state(store).machines.values())
     assert first.timestamp() - LOOP_T0 >= 60  # rented only once the watcher was back
+
+
+def test_fixed_fleet_tops_up_on_salad_past_max_machines_and_takes_the_dearer_runpod(
+    tmp_path: Path,
+) -> None:
+    """Live run ``20261221-172815-265d20`` in the simulated world: a fixed fleet asked for more
+    machines than ``max_machines`` (the default 20) over Vast, RunPod and Salad. Vast lists 16
+    offers (a real supply limit), RunPod one card dearer than every Vast offer, and Salad, the
+    cheapest of all, a few offers a search. The run held 20 for good: Salad's 4 (then its
+    per-search cap) + Vast's 16 filled the cap on the first tick, so RunPod's dearer card never
+    came up and no later search's fresh Salad copies were rented.
+
+    Each search mints fresh Salad ids (``@<stamp>#1..#k``), so a search's copies are per search,
+    never per run: with Salad's estimate at 8 (half of it, 4, on the first search; then half of
+    what is left of the cached estimate) the fleet rents RunPod's card on the first tick and
+    tops up over later searches until it holds ``--machines``, and never more."""
+    machines = 24
+    world = World(offers=[_offer(i, 0.20 + 0.01 * i) for i in range(1, 17)], task_s=3000.0)
+    store = _salad_run(tmp_path, world, n_tasks=100, machines=machines, budget=40.0,
+                       providers=["vast", "runpod", "salad"])
+    fake, sp = _loop_salad(world)
+    fake.available = {U4090: {"batch": 8, "low": 8, "medium": 8, "high": 8}}
+    fake.quota = 50
+    keep_watcher_alive(world)
+    rp = FakeProvider(world, "runpod", stock=(("RTX 4090", 0.39, 1),))
+    run_loop(LOOP_RUN, home=store.home, repo=tmp_path / "repo",
+             providers={"vast": VastFleet(world, min_interval_s=0.0, sleep=lambda s: None),
+                        "runpod": rp, "salad": sp},
+             store=FleetStore(world.r2, LOOP_RUN), clock=world.clock, sleep=world.sleep,
+             wall=world.loop_wall, max_ticks=24)
+
+    st = _state(store)
+    assert len(st.machines) == machines  # every one of --machines, and no more
+    assert all(m.ended_at is None for m in st.machines.values())
+    by: dict[str, list[str]] = {}
+    for m in st.machines.values():
+        by.setdefault(m.provider, []).append(str(m.offer_id))
+    assert len(by["vast"]) == 16  # all Vast had
+    assert len(by["runpod"]) == len(rp.rents) >= 1  # the dearest card, once a search at most
+    assert len(by["salad"]) == machines - 16 - len(by["runpod"])
+    stamps = Counter(o.split("@")[1].split("#")[0] for o in by["salad"])
+    assert len(stamps) >= 2  # topped up over several searches ...
+    assert max(stamps.values()) <= 4  # ... at most half the estimate a search
+    assert len(fake.calls_to("create")) == len(by["salad"])
+
+
+def test_salad_fixed_fleet_reaches_its_size_in_one_search(tmp_path: Path) -> None:
+    """Live run ``20261221-180908-dacfb4`` in the simulated world: 32 machines on Salad alone,
+    Salad's estimate 82 at batch, 46 replicas left. It rented 4 a search, a search every
+    ~2 min, and took 14.5 of its 18 minutes to hold 32. Now the first search offers 32 (half
+    of 82, within the quota and the cap) and the first tick rents all 32: one availability
+    read, 32 creates, every machine rented at the first tick."""
+    machines = 32
+    world = World(offers=[], task_s=3000.0)
+    store = _salad_run(tmp_path, world, n_tasks=100, machines=machines, budget=8.0,
+                       providers=["salad"])
+    fake, sp = _loop_salad(world)
+    fake.available = {U4090: {"batch": 82}}
+    fake.quota = 46
+    keep_watcher_alive(world)
+    _run_salad(world, store, tmp_path, sp, max_ticks=3)
+    st = _state(store)
+    assert len(st.machines) == machines
+    assert len({m.rented_at for m in st.machines.values()}) == 1  # all on the first tick
+    assert len(fake.calls_to("create")) == machines
+    assert len(fake.calls_to("availability")) == 1
+
+
+def test_a_rent_on_a_held_class_uploads_no_boot_script(tmp_path: Path) -> None:
+    """Review M-2: a class can be held between a search and a rent of one of its offers (the
+    offer cache outlives a listing). The loop asks the provider first (``precheck``), so such a
+    rent is refused before anything goes anywhere: no boot script in R2, no create, the slice
+    released, the refusal recorded."""
+    world = World(offers=[], task_s=3000.0)
+    store = _salad_run(tmp_path, world, n_tasks=4, machines=2, budget=8.0,
+                       providers=["salad"])
+    fake, sp = _loop_salad(world)
+    fake.available = {U4090: {"batch": 8}}
+    keep_watcher_alive(world)
+    real_search = sp.search
+
+    def search_then_held(**kw: Any) -> list[Offer]:
+        offers = real_search(**kw)
+        sp._held[U4090] = (world.clock() + 1e6, 1)  # held between the search and the rent
+        return offers
+
+    sp.search = search_then_held  # type: ignore[method-assign]
+    _run_salad(world, store, tmp_path, sp, max_ticks=1)
+    assert not [k for k in world.s3.blobs if k.endswith("/boot.sh")]
+    assert fake.calls_to("create") == []
+    st = _state(store)
+    assert all(m.instance_id is None for m in st.machines.values())
+    refused = [d for d in _decisions(store) if d["kind"] == "rent"]
+    assert refused and all("held" in d["reason"] and "nothing created" in d["reason"]
+                           for d in refused)
 
 
 def test_never_allocating_group_is_destroyed_at_boot_allowance_and_not_struck(

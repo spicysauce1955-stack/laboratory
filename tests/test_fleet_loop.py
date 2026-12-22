@@ -25,6 +25,7 @@ import tarfile
 import threading
 import time
 from collections import Counter
+from collections.abc import Sequence
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -138,6 +139,16 @@ class SimWorker:
         self.delivered_at: float | None = None  # its last result's PUT, until a new task starts
         self.idle_at: float | None = None  # World.status_lag_s: when "idle" is published
         self.lagging: tuple[str, int] | None = None  # the run whose "idle" lags
+        # a live attempt (spec 3.3-3.4): the version it holds (LAB_LIVE_IN), the versions it
+        # wrote this attempt with when, the lines its task wrote (LAB_LIVE_OUT), the outbox's
+        # messages and drops, how many of the task's scripted lines are written, the next poll
+        self.live_held = -1
+        self.live_seen: list[tuple[int, float]] = []
+        self.live_lines: list[bytes] = []
+        self.live_msgs: list[dict[str, Any]] = []
+        self.live_dropped = 0
+        self.live_written = 0
+        self.live_next_poll = 0.0
 
     @property
     def task_s(self) -> float:
@@ -181,9 +192,95 @@ class SimWorker:
             machine_key=self.key, seq_seen=self.assign.seq if self.assign else -1, phase=phase,
             task_id=run[0] if run else None, attempt=run[1] if run else None,
             heartbeat_at=datetime.fromtimestamp(now, timezone.utc), rate_cps=rate,
-            gpu_name=self.world.smi.get(self.gpu),
+            gpu_name=self.world.smi.get(self.gpu), boot=self.world.boot_timeline,
         )
         self.world.s3.put_url(self.status_url, st.model_dump_json().encode())
+
+    @staticmethod
+    def _iso(t: float) -> str:
+        return datetime.fromtimestamp(t, timezone.utc).isoformat(timespec="milliseconds")
+
+    def _live_state(self, a: Assignment) -> dict[str, Any] | None:
+        assert a.live_state_url is not None
+        try:
+            doc = json.loads(self.world.s3.fetch_url(a.live_state_url))
+        except Exception:  # noqa: BLE001 — not published yet
+            return None
+        return doc if isinstance(doc, dict) else None
+
+    def _live_saw(self, version: int, now: float) -> None:
+        self.live_held = version
+        self.live_seen.append((version, now))
+        self.world.live_seen_log.append((self.key, version, self.world.t))
+
+    def _live_prime(self, a: Assignment, now: float) -> bool:
+        """R-P7: a live task starts only once the state is read (and LAB_LIVE_IN written). As
+        the real worker, the version it reads is no sighting (it may have been published
+        before this machine booted) -- unless ``World.prime_sighting``, a worker that says it
+        is one."""
+        doc = self._live_state(a)
+        if doc is None:
+            return False
+        self.live_seen, self.live_lines, self.live_msgs = [], [], []
+        self.live_dropped = self.live_written = 0
+        if self.world.prime_sighting:
+            self._live_saw(int(doc["version"]), now)
+        else:
+            self.live_held = int(doc["version"])
+        assert a.live_poll_s is not None
+        self.live_next_poll = now + a.live_poll_s
+        return True
+
+    def _live_step(self, a: Assignment, now: float) -> None:
+        """While a live task runs: the state every ``live_poll_s``, the task's scripted lines
+        (``World.live_script``: seconds after its start, line), each read at once (the real
+        worker checks its file at least every second) and the outbox PUT when anything is new."""
+        assert a.task is not None and a.live_poll_s is not None and self.current is not None
+        new = False
+        if now >= self.live_next_poll - 1e-9:
+            self.live_next_poll = now + a.live_poll_s
+            doc = self._live_state(a)
+            if doc is not None and int(doc["version"]) > self.live_held:
+                self._live_saw(int(doc["version"]), now)
+                new = True
+        script = self.world.live_script.get(a.task.task_id, [])
+        while (self.live_written < len(script)
+               and self.current[2] + script[self.live_written][0] <= now + 1e-9):
+            line = script[self.live_written][1]
+            raw = line if isinstance(line, bytes) else json.dumps(line).encode()
+            self.live_written += 1
+            self.live_lines.append(raw)
+            self.world.live_written_log.append((a.task.task_id, len(self.live_lines),
+                                                self.world.t))
+            payload: Any = None
+            if len(raw) <= 4096:
+                try:
+                    payload = json.loads(raw)
+                except ValueError:
+                    payload = None
+            if isinstance(payload, dict):
+                self.live_msgs.append({"seq": len(self.live_lines), "read_at": self._iso(now),
+                                       "payload": payload})
+            else:
+                self.live_dropped += 1
+            new = True
+        if new:
+            self._live_upload(a, now, final=False)
+
+    def _live_upload(self, a: Assignment, now: float, *, final: bool) -> None:
+        assert a.task is not None and a.live_outbox_put_url is not None
+        w, tid = self.world, a.task.task_id
+        if tid in w.outbox_put_fails or (not final and tid in w.outbox_put_fails_running):
+            return
+        body = w.outbox_raw.get(tid)
+        if body is None:
+            body = json.dumps({
+                "task_id": tid, "attempt": a.attempt, "machine": self.key, "clock_offset_s": 0.0,
+                "messages": self.live_msgs,
+                "seen": [{"version": v, "at": self._iso(t)} for v, t in self.live_seen],
+                "dropped": self.live_dropped, "final": final,
+            }).encode()
+        w.s3.put_url(a.live_outbox_put_url, body)
 
     def _deliver(self, a: Assignment, started: float, now: float) -> None:
         assert a.task is not None and a.attempt is not None
@@ -192,6 +289,8 @@ class SimWorker:
             "out.txt": f"{a.task.task_id} attempt {a.attempt}\n".encode(),
             "machine.txt": self.key.encode(),
         }
+        if a.live_state_url is not None and self.live_lines:  # LAB_LIVE_OUT is in LAB_RUN_DIR
+            files["live_out.jsonl"] = b"".join(ln + b"\n" for ln in self.live_lines)
         buf = io.BytesIO()
         with tarfile.open(fileobj=buf, mode="w:gz") as t:
             packed = dict(files)
@@ -209,7 +308,8 @@ class SimWorker:
             digests["out.txt"]["sha256"] = "0" * 64
         rec = ResultRecord(
             task_id=a.task.task_id, attempt=a.attempt, machine_key=self.key,
-            exit_code=0, cycles=a.task.cycles,
+            exit_code=1 if (a.task.task_id, a.attempt) in self.world.fail_exit else 0,
+            cycles=a.task.cycles,
             started_at=datetime.fromtimestamp(started, timezone.utc),
             ended_at=datetime.fromtimestamp(now, timezone.utc),
             files=digests, self_check="none",  # type: ignore[arg-type]
@@ -252,11 +352,18 @@ class SimWorker:
             run = (a.task.task_id, a.attempt)
             if run not in self.done:
                 if self.current is None or self.current[:2] != run:
+                    if a.live_state_url is not None and not self._live_prime(a, now):
+                        self._publish("idle", now)  # R-P7: no start before the state is read
+                        return
                     self.current = (*run, now)
                     if self.delivered_at is not None:  # result PUT -> next task started
                         w.gaps.append((self.key, self.delivered_at, now))
                         self.delivered_at = None
+                if a.live_state_url is not None:
+                    self._live_step(a, now)
                 if now - self.current[2] >= self.task_s:
+                    if a.live_state_url is not None:  # the last outbox, before the result
+                        self._live_upload(a, now, final=True)
                     self._deliver(a, self.current[2], now)
                     self.done.add(run)
                     self.current = None
@@ -273,6 +380,64 @@ class SimWorker:
                 return
         self.current = None
         self._publish("idle", now)
+
+
+class SimLiveTimer:
+    """The loop's live pass thread in simulated time (``lab.fleet.loop.LiveTimer``'s waits):
+    the thread runs only while the main thread is inside :meth:`World.sleep`, which hands it
+    the turn at each step on or after the time it waits for and takes it back once it waits
+    again (or ends) -- one thread at a time, so a run stays deterministic, while the passes
+    still run during whatever the main thread sleeps through (an offer search, a slow write).
+    The main thread's own waits step the world and end early once ``wake`` is set."""
+
+    def __init__(self, world: World) -> None:
+        self.world = world
+        self.cv = threading.Condition()
+        self.due: float | None = None  # what the parked pass thread waits for
+        self.turn = False  # the pass thread runs (the main thread waits in step())
+        self.gone = True
+
+    # the main thread
+    def starting(self) -> None:
+        with self.cv:
+            self.due, self.turn, self.gone = None, False, False
+
+    def started(self) -> None:
+        with self.cv:
+            assert self.cv.wait_for(lambda: self.due is not None or self.gone, timeout=60)
+
+    def halted(self) -> None:
+        with self.cv:
+            self.cv.notify_all()
+
+    def wait_main(self, seconds: float, wake: threading.Event) -> None:
+        w = self.world
+        end = w.t + seconds
+        while w.t < end - 1e-9 and not wake.is_set() and not loop_mod._SIGNALS:
+            w.sleep(min(w.step_s, end - w.t))
+
+    def step(self) -> None:
+        """From World.sleep, after the workers' step: the pass thread's turn if it is due."""
+        with self.cv:
+            if self.due is None or self.world.t < self.due - 1e-9:
+                return
+            self.turn = True
+            self.cv.notify_all()
+            assert self.cv.wait_for(lambda: not self.turn, timeout=60), "a live pass hung"
+
+    # the pass thread
+    def wait_pass(self, until: float, halt: threading.Event) -> bool:
+        with self.cv:
+            self.due, self.turn = until, False
+            self.cv.notify_all()
+            self.cv.wait_for(lambda: self.turn or halt.is_set())
+            self.due = None
+            return not halt.is_set()
+
+    def ended(self) -> None:
+        with self.cv:
+            self.due, self.turn, self.gone = None, False, True
+            self.cv.notify_all()
 
 
 class World(FakeVast):
@@ -301,6 +466,7 @@ class World(FakeVast):
         self.task_s_by_gpu: dict[str, float] = {}  # a task's time on a model (else task_s)
         self.task_s_by_key: dict[str, float] = {}  # ... on one machine (before the model's)
         self.rates = False  # workers report an in-task rate while running (--cycles-metric)
+        self.boot_timeline: dict[str, float] | None = None  # MachineStatus.boot, as sent
         self.rate_scale_by_key: dict[str, float] = {}  # a machine's in-task rate off by this
         self.s3 = FakeS3()
         self.r2 = R2Store("https://r2.fake.test", "bkt", client=self.s3)
@@ -325,6 +491,21 @@ class World(FakeVast):
         # rented model -> the GPU name its workers' statuses carry (nvidia-smi's spelling);
         # a model not in it: no gpu_name, as from a worker that predates it
         self.smi: dict[str, str] = {}
+        # live runs: R2's clock is the true wall (every response's Date); each task's scripted
+        # LAB_LIVE_OUT lines (seconds after its start, a payload or raw bytes); tasks whose
+        # outbox PUTs all fail, or fail while the task runs (the last one lands); an outbox body
+        # sent instead of the real one; who saw which version when, which line was written when
+        # (simulated seconds, as world.t)
+        self.s3.clock = self.true_wall
+        self.live_script: dict[str, list[tuple[float, dict[str, Any] | bytes]]] = {}
+        self.outbox_put_fails: set[str] = set()
+        self.outbox_put_fails_running: set[str] = set()
+        self.outbox_raw: dict[str, bytes] = {}
+        self.live_seen_log: list[tuple[str, int, float]] = []
+        self.live_written_log: list[tuple[str, int, float]] = []
+        self.fail_exit: set[tuple[str, int]] = set()  # (task, attempt) that exit non-zero
+        self.prime_sighting = False  # workers report the version their prime read as seen
+        self.live_timer = SimLiveTimer(self)  # the loop's live pass thread, in this clock
 
     # clocks
     def true_wall(self) -> float:
@@ -343,6 +524,7 @@ class World(FakeVast):
             self.t = min(end, self.t + self.step_s)
             for w in list(self.workers.values()):
                 w.step()
+            self.live_timer.step()
 
     # the account
     def remove(self, iid: int) -> None:
@@ -399,6 +581,7 @@ def _setup(
     machines: int = 2,
     command: str = "python x.py",
     verifier: str | None = None,
+    common: Sequence[str] = (),
     **spec_kw: Any,
 ) -> tuple[JobStore, FleetSpec]:
     store = JobStore(tmp_path / "runs")
@@ -416,7 +599,7 @@ def _setup(
     spec = FleetSpec(
         run_id=RUN, project=PROJECT, command=command,
         tasks=[
-            FleetTask(task_id=f"t{i}", overrides=[f"n={i}"], seed=i, cycles=10.0)
+            FleetTask(task_id=f"t{i}", overrides=[f"n={i}", *common], seed=i, cycles=10.0)
             for i in range(n_tasks)
         ],
         **fields,
@@ -431,6 +614,7 @@ def _setup(
 
 def _run(world: World, store: JobStore, tmp_path: Path, *, max_ticks: int | None = 200,
          **kw: Any) -> None:
+    kw.setdefault("live_timer", world.live_timer)  # a live run's pass thread, in its clock
     run_loop(
         RUN, home=store.home, repo=tmp_path / "repo",
         vast=VastFleet(world, min_interval_s=0.0, sleep=lambda s: None),
@@ -2026,6 +2210,88 @@ def test_handoff_tick_assigns_next_task_within_seconds(tmp_path: Path) -> None:
     assert mean_after <= mean_before / 3, (mean_after, mean_before)
 
 
+def test_booted_machine_gets_its_first_task_within_seconds(tmp_path: Path) -> None:
+    """Every machine of every live run so far was first seen ready on a scheduled tick (all
+    110 first assignments over Vast, RunPod and Salad were made on one), so each waited half a
+    tick on average, up to a whole one, between booting and its first task. The result poll now also reads the status of each
+    machine still booting, and one that reads ready gets its first task from a hand-off tick
+    within ``RESULT_POLL_S`` -- with the same machines, boot and tasks, and without it."""
+    first: dict[str, list[float]] = {}
+    for name, poll in (("before", None), ("after", loop_mod.RESULT_POLL_S)):
+        home = tmp_path / name
+        home.mkdir()
+        world = _handoff_world(boot_s=47.0)
+        store, _ = _setup(home, world, n_tasks=4, machines=2)
+        _run(world, store, home, result_poll_s=poll, max_ticks=6)
+        st = _state(store)
+        rented = {k: m.rented_at for k, m in st.machines.items()}
+        assigns = [d for d in _decisions(store) if d["kind"] == "assign"]
+        got: dict[str, float] = {}
+        for d in assigns:
+            k = d["target"]
+            if k not in got:
+                got[k] = (datetime.fromisoformat(d["at"]) - rented[k]).total_seconds()
+                if name == "after":
+                    assert d.get("tick") == "handoff", d
+        assert set(got) == set(rented) == {"m01", "m02"}
+        for k, m in st.machines.items():
+            assert m.ready_at is not None
+            assert (m.ready_at - m.rented_at).total_seconds() == pytest.approx(got[k])
+        first[name] = sorted(got.values())
+    assert first["before"] == [60.0, 60.0]  # booted at 47 s, seen on the 60 s tick
+    bound = 47.0 + loop_mod.RESULT_POLL_S + 1.0  # boot, one poll, a simulated step
+    assert all(47.0 <= t <= bound for t in first["after"]), first
+
+
+def test_a_booted_machine_logs_where_its_boot_went(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """When a machine is first seen ready, the loop logs -- once -- its rent to ready and, from
+    its worker's boot timeline (``MachineStatus.boot``), the container's start, the worker's
+    and each boot stage's end, in seconds after the rent. A worker that sends none (an older
+    one) gets the first part only."""
+    world = _handoff_world(boot_s=47.0)
+    t_rent = world.true_wall()
+    world.boot_timeline = {"container_start": t_rent + 12.0, "worker_start": t_rent + 20.0,
+                           "gpu": 0.5, "assignment": 0.9, "bundle": 1.4, "uv": 4.0,
+                           "synced": 26.0}
+    store, _ = _setup(tmp_path, world, n_tasks=4, machines=1)
+    _run(world, store, tmp_path, max_ticks=4)
+    lines = [ln for ln in capsys.readouterr().err.splitlines() if "boot of m01" in ln]
+    assert len(lines) == 1, lines
+    assert ("seen ready 50 s after its rent: container start +12 s, worker start +20 s, "
+            "gpu +20 s, assignment +21 s, bundle +21 s, uv +24 s, synced +46 s") in lines[0]
+    world2 = _handoff_world(boot_s=47.0)
+    store2, _ = _setup(tmp_path / "old", world2, n_tasks=4, machines=1)
+    _run(world2, store2, tmp_path / "old", max_ticks=4)
+    lines = [ln for ln in capsys.readouterr().err.splitlines() if "boot of m01" in ln]
+    assert len(lines) == 1 and lines[0].endswith("seen ready 50 s after its rent"), lines
+
+
+def test_a_malformed_status_is_logged_once_per_machine(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Review M-5: a status the loop cannot parse (a worker newer or older than the loop, or a
+    damaged object) reads as no status -- as before -- but is now said in the loop's log, once
+    per machine and error, not only in a note the ledger keeps for failed calls."""
+    world = World()
+    store, _ = _setup(tmp_path, world, n_tasks=2, machines=2)
+    real_put = world.s3.put_url
+
+    def put_url(url: str, data: bytes) -> Any:
+        if "/m01/status.json" in url:  # m01's worker writes a phase this loop does not know
+            data = json.dumps({**json.loads(data), "phase": "warming"}).encode()
+        return real_put(url, data)
+
+    world.s3.put_url = put_url  # type: ignore[method-assign]
+    _run(world, store, tmp_path, max_ticks=8)
+    err = capsys.readouterr().err
+    bad = [ln for ln in err.splitlines() if "status of m01 malformed" in ln]
+    assert len(bad) == 1, bad
+    assert "warming" in bad[0] or "phase" in bad[0]
+    assert not [ln for ln in err.splitlines() if "status of m02 malformed" in ln]
+
+
 def test_handoff_tick_makes_no_vast_calls(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A hand-off tick reads R2 only: no listing, no offer search, no create, no destroy."""
     world = _handoff_world()
@@ -2929,9 +3195,9 @@ def test_concurrent_poll_starts_no_read_after_one_failed(
 
     def poll(self: loop_mod.FleetLoop, due: float) -> Any:
         before = rec["started"]["poll get result.json"]
-        fresh, landed, failed = real_poll(self, due)
+        fresh, landed, failed, booted = real_poll(self, due)
         polls.append((rec["started"]["poll get result.json"] - before, failed))
-        return fresh, landed, failed
+        return fresh, landed, failed, booted
 
     handoffs: list[float] = []
     monkeypatch.setattr(loop_mod.FleetLoop, "_poll_results", poll)
@@ -3524,3 +3790,1262 @@ def test_a_failed_record_never_changes_how_the_run_ended(
     assert end_of(tmp_path / how) == recorded
     err = capsys.readouterr().err
     assert any("fleet priors" in ln and "not recorded" in ln for ln in err.splitlines()), err
+
+
+# ------------------------------------------------------------------------------- live runs (Task 5)
+
+
+def _r2_transcript(world: World) -> list[str]:
+    """Every call the loop makes to the bucket through its client, in order: the operation, the
+    key, a conditional read's ETag, a PUT's body digest (the lab version masked, so a release
+    does not move the pin). The workers' pre-signed reads and writes are not the loop's and are
+    left out."""
+    import lab
+
+    calls: list[str] = []
+    s3 = world.s3
+
+    def wrap(name: str) -> None:
+        orig = getattr(s3, name)
+
+        def call(*a: Any, **kw: Any) -> Any:
+            key = kw.get("Key", a[2] if name in ("upload_file", "download_file") and len(a) > 2
+                         else "")
+            body = kw.get("Body")
+            line = f"{name} {key}"
+            if body is not None:
+                data = body if isinstance(body, bytes) else str(body).encode()
+                data = data.replace(lab.__version__.encode(), b"<lab-version>")
+                line += f" {hashlib.sha256(data).hexdigest()}"
+            if kw.get("IfNoneMatch") is not None:
+                line += f" if-none-match {kw['IfNoneMatch']}"
+            calls.append(line)
+            return orig(*a, **kw)
+
+        setattr(s3, name, call)
+
+    for name in ("get_object", "put_object", "head_object", "list_objects_v2", "delete_object",
+                 "upload_file", "download_file", "generate_presigned_url"):
+        wrap(name)
+    return calls
+
+
+def _static_transcript(home: Path, kind: str) -> dict[str, Any]:
+    """A static run end to end, as digests of its R2 calls and its decisions: ``fixed``, the
+    fleet of :func:`test_loop_end_to_end_fixed_fleet_with_fakes`; ``optimize``, the market of
+    :func:`test_loop_end_to_end_optimise_with_fakes` with workers on the real worker's poll
+    cadence and a status that lags its result (so hand-off ticks retry); ``fixed_offgrid``,
+    the fixed fleet with machines that boot in 47 s, off the 30 s tick grid, so each gets its
+    first task from the poll's hand-off on boot (review M-3: the other two boot at exactly
+    60 s, on a tick). Hand-off ticks on."""
+    if kind == "fixed":
+        world = World()
+        store, _ = _setup(home, world)
+    elif kind == "fixed_offgrid":
+        world = World(boot_s=47.0)
+        store, _ = _setup(home, world)
+    else:
+        world = _opt_world()
+        world.idle_poll_s, world.busy_poll_s, world.status_lag_s = 5.0, 10.0, 6.0
+        store, _ = _setup(home, world, n_tasks=16, budget=4.5, mode=FleetMode.optimize,
+                          accelerators=None, machines=None, max_machines=8)
+    calls = _r2_transcript(world)
+    _run(world, store, home)
+    decisions = (store.job_dir(RUN) / DECISIONS_FILE).read_text()
+    return {
+        "r2_calls": len(calls),
+        "r2_digest": hashlib.sha256("\n".join(calls).encode()).hexdigest(),
+        "decisions": len(decisions.splitlines()),
+        "decisions_digest": hashlib.sha256(decisions.encode()).hexdigest(),
+        "status": store.read_manifest(RUN).status.value,
+    }
+
+
+def test_static_run_is_byte_identical(tmp_path: Path) -> None:
+    """Spec 3.8 (Review Focus 4): a run without a referee is untouched -- no R2 key under
+    ``fleet/<run>/live/``, no ``live_`` field in any assignment, no ``live`` block in its
+    manifest, and its R2 traffic and decisions exactly those pinned before the loop learned live
+    runs (``fleet_pin.LOOP_STATIC_PIN_PATH``, taken at 46cca3e)."""
+    from fleet_pin import load_loop_static_pin
+
+    pin = load_loop_static_pin()
+    for kind in ("fixed", "optimize", "fixed_offgrid"):
+        home = tmp_path / kind
+        home.mkdir()
+        assert _static_transcript(home, kind) == pin[kind], kind
+    firsts: dict[str, Any] = {}  # the off-grid world does exercise the hand-off on boot
+    for line in JobStore(tmp_path / "fixed_offgrid" / "runs").job_dir(RUN).joinpath(
+            DECISIONS_FILE).read_text().splitlines():
+        d = json.loads(line)
+        if d["kind"] == "assign":
+            firsts.setdefault(d["target"], d)
+    assert firsts and all(d.get("tick") == "handoff" for d in firsts.values()), firsts
+    world = World()
+    other = tmp_path / "b"
+    other.mkdir()
+    store, _ = _setup(other, world)
+    calls = _r2_transcript(world)
+    _run(world, store, other)
+    assert not [c for c in calls if f"fleet/{RUN}/live/" in c]
+    assert not [k for k in world.s3.blobs if "/live/" in k]
+    fs = FleetStore(world.r2, RUN)
+    for key, body in world.s3.blobs.items():
+        if key.endswith("/assignment.json"):
+            assert b"live_" not in body, key
+    assert body is not None and fs.assign_key("m01") in world.s3.blobs
+    m = store.read_manifest(RUN)
+    assert m.fleet is not None and m.fleet.live is None
+    assert "live" not in m.fleet.model_dump(mode="json")
+    assert not (store.job_dir(RUN) / "live").exists()
+
+
+#: The loop tests' referee: counts messages whose payload is ``{"bump": true}``; ``public`` is
+#: the count, so each bump is a new version; done once it reaches the run's single-valued grid
+#: key ``goal`` (R-P1: the run's ``params``). Its tally is a dataclass under postponed
+#: annotations: the loader must register the module, or the class cannot be built at load.
+#: ``FAIL_AT``: the call (the initial one is 1) that raises.
+REFEREE_SRC = '''\
+"""A counting referee (the loop tests')."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+FAIL_AT = {fail_at}
+
+
+@dataclass
+class Tally:
+    n: int
+    calls: int
+
+
+def referee(state, messages, params):
+    t = Tally(0, 0) if state is None else Tally(state["n"], state["calls"])
+    t.calls += 1
+    if t.calls == FAIL_AT:
+        raise RuntimeError("referee bug on call %d" % t.calls)
+    verdicts = []
+    for m in messages:
+        bump = m["payload"].get("bump") is True
+        t.n += bump
+        verdicts.append({{"accepted": bump}})
+    done = t.n >= int(params["goal"])
+    summary = {{"n": t.n, "calls": t.calls}}
+    for i in range(int(params.get("pad", 0))):  # a summary too long for an end_reason
+        summary["k%03d" % i] = "v" * 12
+    return {{"state": {{"n": t.n, "calls": t.calls}}, "public": {{"n": t.n}},
+            "verdicts": verdicts, "done": done, "reason": "n reached %d" % t.n if done else "",
+            "summary": summary}}
+'''
+BUMP: dict[str, Any] = {"bump": True}
+
+
+def _live_world(**kw: Any) -> World:
+    world = World(**kw)
+    world.step_s = 1.0  # the worker checks its LAB_LIVE_OUT at least every second
+    return world
+
+
+def _live_setup(tmp_path: Path, world: World, *, goal: int = 100, fail_at: int = 0,
+                n_tasks: int = 3, extra: Sequence[str] = (),
+                **kw: Any) -> tuple[JobStore, FleetSpec]:
+    repo = tmp_path / "repo"
+    repo.mkdir(exist_ok=True)
+    (repo / "referee.py").write_text(REFEREE_SRC.format(fail_at=fail_at))
+    return _setup(tmp_path, world, n_tasks=n_tasks, referee="referee.py:referee",
+                  live_poll_s=2.0, common=[f"goal={goal}", *extra], **kw)
+
+
+def _r2_live_log(world: World) -> bytes:
+    """The run's live log as mirrored to R2: its chunks, in order."""
+    prefix = f"fleet/{RUN}/live/log/"
+    return b"".join(world.s3.blobs[k] for k in sorted(world.s3.blobs) if k.startswith(prefix))
+
+
+def _live_calls(store: JobStore) -> list[dict[str, Any]]:
+    p = store.job_dir(RUN) / "live" / "log.jsonl"
+    return [d for d in (json.loads(ln) for ln in p.read_text().splitlines())
+            if d["kind"] == "call"]
+
+
+def _delivered_ids(store: JobStore) -> list[tuple[str, int, int]]:
+    return [tuple(i) for c in _live_calls(store) for i in c["ids"]]  # type: ignore[misc]
+
+
+def _t_of_iso(at: str) -> float:
+    return datetime.fromisoformat(at).timestamp() - T0
+
+
+def test_live_run_publishes_v0_before_the_first_rent(tmp_path: Path) -> None:
+    """Spec 3.4.1: version 0 is in R2 before the first machine is rented; a live run's ``run``
+    assignments carry the state's pre-signed GET, the attempt's own outbox PUT and the poll
+    interval (3.9), its idle ones none of them."""
+    world = _live_world()
+    store, _ = _live_setup(tmp_path, world)
+    fs = FleetStore(world.r2, RUN)
+    at_create: list[bytes | None] = []
+    world.on_create.append(lambda kw: at_create.append(world.s3.blobs.get(fs.live_state_key())))
+    assigns = _record_writes(world, fs.assign_key("m01"))
+    _run(world, store, tmp_path)
+
+    assert at_create and at_create[0] is not None
+    v0 = json.loads(at_create[0])
+    assert v0["version"] == 0 and v0["public"] == {"n": 0} and v0["published_at"]
+    runs = [Assignment.model_validate_json(b) for _, b in assigns]
+    run = [a for a in runs if a.action == "run"]
+    assert run
+    for a in run:
+        assert a.task is not None and a.attempt is not None
+        assert a.live_state_url and fs.live_state_key() in a.live_state_url
+        assert "method=get_object" in a.live_state_url
+        assert a.live_outbox_put_url and "method=put_object" in a.live_outbox_put_url
+        assert fs.live_outbox_key(a.task.task_id, a.attempt) in a.live_outbox_put_url
+        assert a.live_poll_s == 2.0
+    for _, body in assigns:
+        if json.loads(body)["action"] != "run":
+            assert b"live_" not in body
+
+
+def test_message_to_new_version_round_trip(tmp_path: Path) -> None:
+    """Spec 3.3-3.4: a task writes a bump at t; the loop publishes version 1 within one live
+    poll (the pass takes no simulated time), and the worker holding the attempt sees it within
+    one more; the message reaches the referee once."""
+    world = _live_world()
+    world.live_script = {"t0": [(20.0, BUMP)]}
+    store, _ = _live_setup(tmp_path, world)
+    fs = FleetStore(world.r2, RUN)
+    states = _record_writes(world, fs.live_state_key())
+    _run(world, store, tmp_path)
+
+    (written,) = [(t, seq, at) for t, seq, at in world.live_written_log if t == "t0"]
+    t_w = written[2]
+    v1 = [c for c in _live_calls(store) if c["version"] == 1]
+    assert v1 and v1[0]["ids"] == [["t0", 1, 1]]
+    t_p = _t_of_iso(v1[0]["at"])
+    assert 0 <= t_p - t_w <= 2.0 + 1e-6, (t_w, t_p)
+    published = [json.loads(b) for _, b in states]
+    assert [d["version"] for d in published] == [0, 1]
+    assert _t_of_iso(published[1]["published_at"]) == t_p
+    machine = next(a.machine_key for a in _state(store).tasks["t0"].attempts)
+    seen = [at for key, v, at in world.live_seen_log if key == machine and v == 1]
+    assert seen and 0 <= seen[0] - t_p <= 2.0 + 1e-6, (t_p, seen)
+    assert _delivered_ids(store) == [("t0", 1, 1)]
+    live = json.loads((store.job_dir(RUN) / "live" / "state.json").read_text())
+    assert live["version"] == 1 and live["public"] == {"n": 1}
+
+
+def _destroy_times(world: World) -> list[tuple[int, float]]:
+    out: list[tuple[int, float]] = []
+    orig = world.destroy_instance
+
+    def destroy_instance(**kw: Any) -> dict[str, Any]:
+        out.append((kw["id"], world.t))
+        return orig(**kw)
+
+    world.destroy_instance = destroy_instance  # type: ignore[method-assign]
+    return out
+
+
+def test_goal_ends_the_run_succeeded_and_destroys_at_once(tmp_path: Path) -> None:
+    """Spec 3.6, R-P8: ``done`` stops the run the way a cancel does -- every machine destroyed
+    on the tick that follows at once, without waiting for the tasks they run -- and it ends
+    ``succeeded``, the unfinished tasks neither failed nor retried."""
+    world = _live_world()
+    world.live_script = {"t0": [(30.0, BUMP)], "t1": [(30.0, BUMP)]}
+    store, _ = _live_setup(tmp_path, world, goal=2, n_tasks=4, machines=2)
+    destroys = _destroy_times(world)
+    _run(world, store, tmp_path)
+
+    m = store.read_manifest(RUN)
+    assert m.status is JobState.succeeded, m.end_reason
+    assert m.end_reason is not None
+    assert m.end_reason.startswith("goal reached: n reached 2; ")
+    assert m.end_reason.endswith("0/4 tasks verified, the rest not needed")
+    assert m.teardown_status == "succeeded", m.teardown_detail
+    _assert_not_a_dead_loop(m)
+    (done,) = [c for c in _live_calls(store) if c["done"]]
+    t_done = _t_of_iso(done["at"])
+    ours = [(i, t) for i, t in destroys if i not in (FOREIGN_ID, SIBLING_ID)]
+    assert ours and min(t for _, t in ours) == t_done  # the stop is applied at once
+    assert world.ours() == []
+    st = _state(store)
+    assert m.fleet is not None and m.fleet.tasks_failed == 0
+    assert all(t.state is not TaskState.failed for t in st.tasks.values())
+    assert all(len(t.attempts) <= 1 for t in st.tasks.values())  # nothing retried
+    assert st.stopped_reason is not None and st.stopped_reason.startswith("goal reached: ")
+    # both bumps reached the referee in one pass: one call, one new version
+    assert m.fleet.live is not None and m.fleet.live.done and m.fleet.live.version == 1
+
+
+def test_no_result_is_checked_once_the_goal_is_reached(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Spec 3.6: results that arrive after ``done`` are not verified. The bump is written as
+    the task ends, so its result lands with it, before the pass that reaches the goal, and is
+    read by the tick that applies the stop (the result poll is off: only scheduled ticks read
+    results) -- which checks nothing."""
+    world = _live_world(task_s=120.0)
+    world.live_script = {"t0": [(120.0, BUMP)]}
+    store, _ = _live_setup(tmp_path, world, goal=1, n_tasks=2, machines=1)
+    started: list[float] = []
+    real = loop_mod.FleetLoop._start_check
+
+    def spy(self: loop_mod.FleetLoop, rkey: Any, r: Any) -> Any:
+        started.append(world.t)
+        return real(self, rkey, r)
+
+    monkeypatch.setattr(loop_mod.FleetLoop, "_start_check", spy)
+    _run(world, store, tmp_path, result_poll_s=None)
+
+    m = store.read_manifest(RUN)
+    assert m.status is JobState.succeeded, m.end_reason
+    assert m.end_reason == "goal reached: n reached 1; 0/2 tasks verified, the rest not needed"
+    rec = FleetStore(world.r2, RUN).read_result("t0", 1)
+    assert rec is not None  # the result did land
+    assert started == []
+
+
+def test_all_tasks_verified_without_goal_is_failed(tmp_path: Path) -> None:
+    """Spec 3.6: the planned work ran out before the goal: ``failed``, naming the referee's
+    summary."""
+    world = _live_world()
+    world.live_script = {f"t{i}": [(10.0, BUMP)] for i in range(3)}
+    store, _ = _live_setup(tmp_path, world, goal=100, n_tasks=3)
+    _run(world, store, tmp_path)
+
+    m = store.read_manifest(RUN)
+    assert m.status is JobState.failed
+    assert m.end_reason is not None
+    assert m.end_reason.startswith("goal not reached: all 3 tasks verified; "), m.end_reason
+    summary = json.loads(m.end_reason.split("; ", 1)[1])
+    assert summary["n"] == 3
+    assert m.teardown_status == "succeeded"
+    _assert_not_a_dead_loop(m)
+    assert sorted(_delivered_ids(store)) == [("t0", 1, 1), ("t1", 1, 1), ("t2", 1, 1)]
+
+
+def test_goal_reached_by_the_last_archive_succeeds(tmp_path: Path) -> None:
+    """The last task's message reaches the loop only in its result archive (every outbox PUT
+    of it fails), after which every task is verified and the decision core stops the run: the
+    loop still gives it to the referee before it records the end, and the goal it reaches
+    counts."""
+    world = _live_world()
+    world.live_script = {f"t{i}": [(10.0, BUMP)] for i in range(3)}
+    world.outbox_put_fails = {"t2"}
+    store, _ = _live_setup(tmp_path, world, goal=3, n_tasks=3, machines=2)
+    _run(world, store, tmp_path)
+
+    m = store.read_manifest(RUN)
+    assert m.status is JobState.succeeded, m.end_reason
+    assert m.end_reason == "goal reached: n reached 3; 3/3 tasks verified, the rest not needed"
+    assert sorted(_delivered_ids(store)) == [("t0", 1, 1), ("t1", 1, 1), ("t2", 1, 1)]
+
+
+def test_referee_fault_stops_failed_without_strike(tmp_path: Path) -> None:
+    """Spec 3.2 (Review Focus 3): a referee that raises stops the run ``failed`` with the fault
+    named, strikes no machine, and leaves no machine running."""
+    world = _live_world()
+    world.live_script = {"t0": [(20.0, BUMP)]}
+    store, _ = _live_setup(tmp_path, world, fail_at=2)
+    destroys = _destroy_times(world)
+    _run(world, store, tmp_path)
+
+    m = store.read_manifest(RUN)
+    assert m.status is JobState.failed
+    assert m.end_reason is not None
+    assert m.end_reason.startswith(
+        "referee fault: referee raised RuntimeError: referee bug on call 2"), m.end_reason
+    assert m.teardown_status == "succeeded", m.teardown_detail
+    _assert_not_a_dead_loop(m)
+    assert world.ours() == []
+    memo = DeadHostMemo.for_home(store.home)
+    assert all(memo.strikes(machine_key("vast", 1000 + i)) == 0 for i in range(1, 5))
+    (written,) = [at for t, _, at in world.live_written_log if t == "t0"]
+    ours = [t for i, t in destroys if i not in (FOREIGN_ID, SIBLING_ID)]
+    assert ours and min(ours) <= written + 2.0 + 1e-6  # destroyed at once, mid-task
+    assert _live_calls(store)[-1]["version"] == 0  # the faulted call committed nothing
+
+
+@pytest.mark.parametrize("how", ["missing file", "initial call raises", "not a function",
+                                 "corrupt live state"])
+def test_referee_that_cannot_start_refuses_the_run(tmp_path: Path, how: str) -> None:
+    """Anything that keeps the referee from starting -- its file, its first call, live files
+    this lab did not write -- refuses the run before anything is rented (R27)."""
+    world = _live_world()
+    store, _ = _live_setup(tmp_path, world, fail_at=1 if how == "initial call raises" else 0)
+    if how == "missing file":
+        (tmp_path / "repo" / "referee.py").unlink()
+    elif how == "not a function":
+        (tmp_path / "repo" / "referee.py").write_text("referee = 3\n")
+    elif how == "corrupt live state":
+        (store.job_dir(RUN) / "live").mkdir()
+        (store.job_dir(RUN) / "live" / "state.json").write_text("{not json")
+    _run(world, store, tmp_path)
+
+    m = store.read_manifest(RUN)
+    assert m.status is JobState.failed
+    assert m.end_reason is not None
+    assert m.end_reason.startswith(f"{loop_mod.NEVER_STARTED_PREFIX}: referee referee.py:referee"
+                                   ), m.end_reason
+    assert world.calls_named("create_instance") == []
+    assert m.teardown_status == "succeeded"
+    assert FleetStore(world.r2, RUN).live_state_key() not in world.s3.blobs
+
+
+def test_a_restart_after_the_referee_file_changed_is_refused(tmp_path: Path) -> None:
+    """M-1: a loop restarted over an edited referee file would judge with new code under old
+    state; it refuses and names the file."""
+    world = _live_world()
+    world.live_script = {"t0": [(10.0, BUMP)], "t1": [(10.0, BUMP)]}
+    store, _ = _live_setup(tmp_path, world, n_tasks=3)
+    _run(world, store, tmp_path, max_ticks=4)
+    ref = tmp_path / "repo" / "referee.py"
+    ref.write_text(ref.read_text() + "\n# edited mid-run\n")
+    _run(world, store, tmp_path)
+    m = store.read_manifest(RUN)
+    assert m.status is JobState.failed
+    assert m.end_reason is not None and "referee.py" in m.end_reason \
+        and "changed" in m.end_reason, m.end_reason
+
+
+def test_a_restart_with_the_live_files_gone_is_refused(tmp_path: Path) -> None:
+    """M-3: machines were rented but live/state.json is gone: starting fresh would publish
+    version 0 under workers holding a later one. Refuse."""
+    import shutil
+
+    world = _live_world()
+    world.live_script = {"t0": [(10.0, BUMP)], "t1": [(10.0, BUMP)]}
+    store, _ = _live_setup(tmp_path, world, n_tasks=3)
+    _run(world, store, tmp_path, max_ticks=4)
+    shutil.rmtree(store.job_dir(RUN) / "live")
+    _run(world, store, tmp_path)
+    m = store.read_manifest(RUN)
+    assert m.status is JobState.failed
+    assert m.end_reason is not None and "live/state.json" in m.end_reason, m.end_reason
+    assert not (store.job_dir(RUN) / "live" / "state.json").exists()
+
+
+def test_archive_messages_delivered_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Spec 3.3.4 (Review Focus 2): t0's outbox PUTs all fail, so its result's
+    ``live_out.jsonl`` delivers its messages; t1's fail while it runs and its last one lands,
+    so the loop reads the same messages twice -- the outbox first (results are read only on
+    scheduled ticks here, after the tick's live pass), then the archive -- and gives each to
+    the referee once."""
+    world = _live_world()
+    world.live_script = {"t0": [(10.0, BUMP), (20.0, BUMP)], "t1": [(10.0, BUMP), (20.0, BUMP)]}
+    world.outbox_put_fails = {"t0"}
+    world.outbox_put_fails_running = {"t1"}
+    store, _ = _live_setup(tmp_path, world, n_tasks=3)
+    offered: list[tuple[tuple[str, int, int], bool]] = []
+    real = loop_mod.LiveRun.deliver
+
+    def spy(self: Any, messages: Any, now: datetime) -> Any:
+        offered.extend((m.ident, m.read_at is not None) for m in messages)
+        return real(self, messages, now)
+
+    monkeypatch.setattr(loop_mod.LiveRun, "deliver", spy)
+    _run(world, store, tmp_path, result_poll_s=None)
+
+    ids = _delivered_ids(store)
+    assert sorted(ids) == [("t0", 1, 1), ("t0", 1, 2), ("t1", 1, 1), ("t1", 1, 2)]
+    assert len(ids) == len(set(ids))
+    assert {(i, o) for i, o in offered if i[0] == "t0"} == {(("t0", 1, 1), False),
+                                                             (("t0", 1, 2), False)}
+    for seq in (1, 2):  # t1: offered from its outbox and again from its archive
+        assert (("t1", 1, seq), True) in offered and (("t1", 1, seq), False) in offered
+    m = store.read_manifest(RUN)
+    assert m.fleet is not None and m.fleet.live is not None
+    assert m.fleet.live.messages == 4 and m.fleet.live.summary["n"] == 4
+
+
+def test_a_rerun_attempts_reused_seq_reaches_the_referee(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Endphase finding (2026-12-22): a worker that restarts before its result is delivered runs
+    the attempt again from scratch, numbering its lines from 1 again, and its outbox replaces
+    the first run's at the same URL. The re-run's seq 1 (another payload) reaches the referee
+    once -- from its outbox, not again from its archive -- the first run's seq 1 is not given
+    twice, and the loop logs and counts it (it used to be dropped without a trace)."""
+    world = _live_world()
+    world.live_script = {"t0": [(10.0, {"bump": True, "run": 1}),
+                                (30.0, {"bump": True, "run": 2})]}
+    store, _ = _live_setup(tmp_path, world, n_tasks=3)
+    real = SimWorker._live_upload
+
+    def restart_then_upload(self: SimWorker, a: Assignment, now: float, *, final: bool) -> None:
+        if len(self.live_lines) == 2 and self.live_msgs[0]["payload"].get("run") == 1:
+            # the restart: LAB_RUN_DIR wiped, the re-run's first line is seq 1 again
+            self.live_lines = self.live_lines[1:]
+            self.live_msgs = [{**self.live_msgs[1], "seq": 1}]
+        real(self, a, now, final=final)
+
+    monkeypatch.setattr(SimWorker, "_live_upload", restart_then_upload)
+    _run(world, store, tmp_path)
+
+    calls = [c for c in _live_calls(store) if c["ids"]]
+    assert [i for c in calls for i in c["ids"]] == [["t0", 1, 1], ["t0", 1, 1]]
+    shas = [d for c in calls for d in c["payload_sha256"]]
+    assert len(set(shas)) == 2
+    state = json.loads((store.job_dir(RUN) / "live" / "state.json").read_text())
+    assert state["rerun_messages"] == 1 and state["referee_state"]["n"] == 2
+    m = store.read_manifest(RUN)
+    assert m.fleet is not None and m.fleet.live is not None and m.fleet.live.messages == 2
+    err = capsys.readouterr().err
+    assert ("live: 1 message(s) had the same (task, attempt, seq) as another delivered message "
+            "but another payload (a re-run of the attempt, or a task that rewrote its "
+            "LAB_LIVE_OUT): each given to the referee (1 in the run)") in err
+
+
+def test_restarted_loop_keeps_versions_and_delivers_nothing_twice(tmp_path: Path) -> None:
+    """Spec 3.7 (Review Focus 2): a loop restarted mid-run republishes the version it left
+    (same document, never version 0 again), re-reads every outbox in flight and gives the
+    referee nothing it already had; the R2 log mirror carries each line once."""
+    world = _live_world()
+    world.live_script = {"t0": [(10.0, BUMP), (100.0, BUMP)], "t1": [(10.0, BUMP), (100.0, BUMP)],
+                         "t2": [(10.0, BUMP)]}
+    store, _ = _live_setup(tmp_path, world, n_tasks=3)
+    fs = FleetStore(world.r2, RUN)
+    states = _record_writes(world, fs.live_state_key())
+    _run(world, store, tmp_path, max_ticks=6)
+    first = len(states)
+    before = json.loads((store.job_dir(RUN) / "live" / "state.json").read_text())
+    assert 1 <= before["version"] < 5, before["version"]
+    _run(world, store, tmp_path)
+
+    docs = [json.loads(b) for _, b in states]
+    versions = [d["version"] for d in docs]
+    assert versions == sorted(versions) and versions[0] == 0
+    assert docs[first] == docs[first - 1]  # the restart republished the version it left
+    ids = _delivered_ids(store)
+    assert len(ids) == len(set(ids)) == 5
+    initial = [c for c in _live_calls(store) if not c["ids"]]
+    assert len(initial) == 1  # the referee's initial call, once
+    m = store.read_manifest(RUN)
+    assert m.end_reason is not None and m.end_reason.startswith("goal not reached: all 3 ")
+    assert _r2_live_log(world) == (store.job_dir(RUN) / "live" / "log.jsonl").read_bytes()
+
+
+HOSTILE = b"HOSTILE-MARKER"
+
+
+def test_hostile_outbox_does_not_crash_the_loop(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Review Focus 1: a 6 MB outbox that is not JSON, one over the 6 MiB read limit, and one
+    of 10,000 non-object messages never crash the loop or reach a log raw; their tasks'
+    archives still deliver the valid lines; what was dropped is counted. The outbox over the
+    limit is downloaded once, not on every pass."""
+    world = _live_world()
+    world.live_script = {
+        "t0": [(10.0, BUMP)],
+        "t1": [(10.0, BUMP)],
+        "t2": [(10.0, BUMP), (11.0, HOSTILE * 400), (12.0, b'["' + HOSTILE + b'"]')],
+    }
+    big = (HOSTILE + b"{") * (6_000_000 // (len(HOSTILE) + 1))
+    world.outbox_raw = {
+        "t0": big[:6_000_000],
+        "t1": b"x" * (7 << 20),
+        "t2": json.dumps({"task_id": "t2", "attempt": 1, "dropped": 5, "messages": [
+            {"seq": i % 7, "payload": HOSTILE.decode() * 3} for i in range(10_000)]}).encode(),
+    }
+    store, _ = _live_setup(tmp_path, world, n_tasks=3)
+    fs = FleetStore(world.r2, RUN)
+    big_reads: list[float] = []
+    orig_get = world.s3.get_object
+
+    def get_object(Bucket: str, Key: str, **kw: Any) -> Any:
+        if Key == fs.live_outbox_key("t1", 1) and len(world.s3.blobs.get(Key, b"")) > 1000:
+            big_reads.append(world.t)
+        return orig_get(Bucket=Bucket, Key=Key, **kw)
+
+    world.s3.get_object = get_object  # type: ignore[method-assign]
+    _run(world, store, tmp_path)
+
+    m = store.read_manifest(RUN)
+    assert m.end_reason is not None
+    assert m.end_reason.startswith("goal not reached: all 3 tasks verified; "), m.end_reason
+    assert sorted(_delivered_ids(store)) == [("t0", 1, 1), ("t1", 1, 1), ("t2", 1, 1)]
+    assert m.fleet is not None and m.fleet.live is not None
+    assert m.fleet.live.dropped >= 10_000
+    assert len(big_reads) == 1, big_reads
+    err = capsys.readouterr().err
+    assert "tick failed" not in err and "live pass failed" not in err
+    assert HOSTILE.decode() not in err
+    for p in (store.job_dir(RUN) / DECISIONS_FILE, store.job_dir(RUN) / "live" / "log.jsonl"):
+        assert HOSTILE not in p.read_bytes()
+
+
+def test_lab_status_live_block(tmp_path: Path) -> None:
+    """Spec 3.6: ``lab status``'s fleet block carries the live run's version, messages, the
+    referee's summary and the latency figures; the run's live files are mirrored to R2."""
+    from lab.core import _status_fields
+
+    world = _live_world()
+    world.live_script = {"t0": [(10.0, BUMP), (60.0, BUMP)], "t1": [(30.0, BUMP)]}
+    store, _ = _live_setup(tmp_path, world, n_tasks=3)
+    _run(world, store, tmp_path)
+
+    m = store.read_manifest(RUN)
+    view = _status_fields(m, state=m.status.value, mirrored=False)["fleet"]["live"]
+    assert view["version"] == 3 and view["messages"] == 3
+    assert view["summary"]["n"] == 3
+    assert view["done"] is False and view["dropped"] == 0
+    for kind in ("up_s", "down_s", "pass_s"):
+        assert view[kind]["n"] >= 1, (kind, view)
+    assert 0 <= view["up_s"]["max_s"] <= 2.0 + 1e-6
+    assert 0 <= view["down_s"]["max_s"] <= 2.0 + 1e-6
+    fs = FleetStore(world.r2, RUN)
+    local = store.job_dir(RUN) / "live"
+    assert _r2_live_log(world) == (local / "log.jsonl").read_bytes()
+    assert json.loads(world.s3.blobs[fs.live_referee_key()]) == json.loads(
+        (local / "state.json").read_text())
+
+
+@pytest.mark.parametrize("kind", ["verifier", "referee"])
+def test_load_function_registers_the_module_for_dataclasses(tmp_path: Path, kind: str) -> None:
+    """A verifier or referee file using ``@dataclass`` under ``from __future__ import
+    annotations`` loads (the dataclass machinery looks its module up in ``sys.modules`` while
+    the file executes); a file that fails to execute leaves nothing behind there."""
+    (tmp_path / "f.py").write_text(
+        "from __future__ import annotations\n\nfrom dataclasses import dataclass\n\n\n"
+        "@dataclass\nclass Box:\n    v: int\n\n\ndef fn(*a):\n    return Box(1).v == 1\n")
+    load = (loop_mod._load_verifier if kind == "verifier"
+            else lambda repo, ref: loop_mod._load_function(repo, ref, "referee"))
+    assert load(tmp_path, "f.py:fn")(tmp_path) is True
+    (tmp_path / "bad.py").write_text("raise RuntimeError('at load')\n")
+    before = set(sys.modules)
+    with pytest.raises(RuntimeError, match="at load"):
+        load(tmp_path, "bad.py:fn")
+    assert set(sys.modules) == before
+    with pytest.raises(ValueError, match=f"^{kind} 'nope' is not path/to/file.py:func"):
+        loop_mod._load_function(tmp_path, "nope", kind)
+
+
+def test_an_attempt_out_of_flight_has_its_outbox_read_once_more(tmp_path: Path) -> None:
+    """Spec 3.3.4 (exactly once is at least once): a result that exits non-zero is never
+    checked, so its archive is never read; its last outbox, PUT before the result, must still
+    reach the referee. Here every read of that outbox fails until the loop has read the result
+    (so the attempt is out of flight before any pass saw the outbox): the loop reads it once
+    more after the attempt leaves flight."""
+    world = _live_world()
+    world.live_script = {"t0": [(10.0, BUMP)]}
+    world.outbox_put_fails_running = {"t0"}  # only the last outbox lands, with the result
+    world.fail_exit = {("t0", 1)}
+    store, _ = _live_setup(tmp_path, world, n_tasks=2, machines=1)
+    fs = FleetStore(world.r2, RUN)
+    result_key, outbox_key = fs.result_json_key("t0", 1), fs.live_outbox_key("t0", 1)
+    loop_read_result: list[float] = []
+    orig_get = world.s3.get_object
+
+    def get_object(Bucket: str, Key: str, **kw: Any) -> Any:
+        if Key == result_key and Key in world.s3.blobs:
+            loop_read_result.append(world.t)
+        if Key == outbox_key and Key in world.s3.blobs and not loop_read_result:
+            raise FakeVastError("R2 read timed out")
+        return orig_get(Bucket=Bucket, Key=Key, **kw)
+
+    world.s3.get_object = get_object  # type: ignore[method-assign]
+    _run(world, store, tmp_path)
+
+    st = _state(store)
+    assert [a.outcome for a in st.tasks["t0"].attempts][:1] == ["failed"]
+    assert ("t0", 1, 1) in _delivered_ids(store)
+
+
+def test_down_latency_counts_no_version_older_than_the_attempt(tmp_path: Path) -> None:
+    """R-P2: a down latency is a version's way from its publish to a worker running a task.
+    A worker that reports the version it read before starting the task as a sighting -- version
+    0, published a minute before the machine booted -- adds no latency: only versions published
+    after the attempt was assigned are counted."""
+    world = _live_world()
+    world.prime_sighting = True
+    world.live_script = {"t0": [(10.0, BUMP)], "t1": [(30.0, BUMP)]}
+    store, _ = _live_setup(tmp_path, world, n_tasks=2)
+    _run(world, store, tmp_path)
+
+    assert any(v == 0 for _, v, _ in world.live_seen_log)  # reported, booted a minute late
+    m = store.read_manifest(RUN)
+    assert m.fleet is not None and m.fleet.live is not None
+    down = m.fleet.live.down_s
+    assert down.n >= 1 and down.max_s is not None and 0 <= down.max_s <= 2.0 + 1e-6, down
+
+
+# -- fix round 1: the pass thread, a restart after the goal, the mirrors ------------------------
+
+
+@pytest.mark.parametrize("slow", ["offer search", "state mirror"])
+def test_a_slow_tick_does_not_delay_live_delivery(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, slow: str
+) -> None:
+    """Spec 3.3.3 (review, fix round 1): the live passes run on their own thread, on their own
+    fixed timer, so a scheduled tick that takes 20 s -- an offer search at its cap, or a state
+    mirror on a slow bucket -- delays no message's way to the referee, nor its version's
+    publish, past one live poll. (Before: passes ran between ticks, max 19 s.)"""
+    import lab.fleet.vast as vast_mod
+
+    world = _live_world(task_s=600.0)
+    world.live_script = {f"t{i}": [(float(t), BUMP) for t in range(5, 590, 7)]
+                         for i in range(2)}
+    store, _ = _live_setup(tmp_path, world, goal=10_000, n_tasks=4, machines=2)
+    fs = FleetStore(world.r2, RUN)
+    slowed: list[float] = []
+    if slow == "offer search":
+        real = vast_mod.VastFleet.search
+
+        def search(self: Any, *a: Any, **kw: Any) -> Any:
+            slowed.append(world.t)
+            world.sleep(20.0)
+            return real(self, *a, **kw)
+
+        monkeypatch.setattr(vast_mod.VastFleet, "search", search)
+    else:
+        orig_put = world.s3.put_object
+
+        def put_object(Bucket: str, Key: str, Body: Any) -> None:
+            if Key == fs.state_key():
+                slowed.append(world.t)
+                world.sleep(20.0)
+            orig_put(Bucket=Bucket, Key=Key, Body=Body)
+
+        world.s3.put_object = put_object  # type: ignore[method-assign]
+    states = _record_writes(world, fs.live_state_key())
+    _run(world, store, tmp_path, max_ticks=16)
+
+    assert len(slowed) >= 3, slowed
+    written = {(t, 1, seq): at for t, seq, at in world.live_written_log}
+    delays: list[float] = []
+    calls = _live_calls(store)
+    for c in calls:
+        for ident in c["ids"]:
+            delays.append(_t_of_iso(c["at"]) - written[tuple(ident)])  # type: ignore[index]
+    assert len(delays) >= 60, len(delays)
+    assert max(delays) <= 2.0 + 1e-6, sorted(delays)[-5:]
+    published = {json.loads(b)["version"]: t for t, b in states}
+    for c in calls:
+        if c["ids"]:
+            assert published[c["version"]] == _t_of_iso(c["at"]), c["version"]
+
+
+def test_live_passes_run_while_the_main_thread_is_blocked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The pass thread on a real clock (the production timer): while the main thread is held
+    -- here, waiting on a barrier only the delivery opens, as a tick blocked in a slow call
+    would be -- a message in a running attempt's outbox reaches the referee, and its version
+    is published, within about one live poll."""
+    world = _live_world()
+    store, _ = _live_setup(tmp_path, world, n_tasks=2, machines=1)
+    _run(world, store, tmp_path, max_ticks=4)
+    st = _state(store)
+    tid, att, machine = next((t.task_id, a.n, a.machine_key) for t in st.tasks.values()
+                             for a in t.attempts if a.outcome == "running")
+    loop = loop_mod.FleetLoop(
+        RUN, home=store.home, repo=tmp_path / "repo",
+        vast=VastFleet(world, min_interval_s=0.0, sleep=lambda s: None),
+        store=FleetStore(world.r2, RUN), clock=time.monotonic, sleep=time.sleep,
+        wall=time.time, memo=None, max_ticks=None)
+    loop.spec = loop._load_spec()
+    loop.dspec = loop._decision_spec(loop.spec)
+    loop.state = loop._load_state()
+    loop._start_live()
+    fs = FleetStore(world.r2, RUN)
+    world.s3.blobs[fs.live_outbox_key(tid, att)] = json.dumps({
+        "task_id": tid, "attempt": att, "machine": machine, "clock_offset_s": 0.0,
+        "messages": [{"seq": 9, "read_at": datetime.now(timezone.utc).isoformat(),
+                      "payload": BUMP}],
+        "seen": [], "dropped": 0, "final": False}).encode()
+    delivered = threading.Event()
+    real = loop_mod.LiveRun.deliver
+
+    def deliver(self: Any, messages: Any, now: datetime) -> Any:
+        out = real(self, messages, now)
+        if messages:
+            delivered.set()
+        return out
+
+    monkeypatch.setattr(loop_mod.LiveRun, "deliver", deliver)
+    t0 = time.monotonic()
+    loop._start_live_thread()
+    try:
+        assert delivered.wait(10.0), "no live pass ran while the main thread was blocked"
+        took = time.monotonic() - t0
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline and json.loads(
+                world.s3.blobs[fs.live_state_key()])["version"] != 1:
+            time.sleep(0.01)
+    finally:
+        loop._halt_live_thread()
+    assert took <= 2.0 + 1.5, took
+    assert json.loads(world.s3.blobs[fs.live_state_key()])["version"] == 1
+    assert (tid, att, 9) in _delivered_ids(store)
+    assert loop._live_thread is not None and not loop._live_thread.is_alive()
+
+
+def test_a_loop_restarted_after_the_goal_stops_at_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review, fix round 1: a loop killed after the pass that committed ``done`` and before a
+    tick took the stop (here: the stop is never taken, and the loop returns) must stop the run
+    at once when restarted -- ``succeeded``, the goal named, nothing rented -- rather than run
+    every remaining task and then sit ``running``."""
+    world = _live_world()
+    world.live_script = {"t0": [(20.0, BUMP)]}
+    store, _ = _live_setup(tmp_path, world, goal=1, n_tasks=4, machines=2)
+    monkeypatch.setattr(loop_mod.FleetLoop, "_live_goal", lambda self: None)
+    _run(world, store, tmp_path, max_ticks=8)
+    assert json.loads((store.job_dir(RUN) / "live" / "state.json").read_text())["done"] is True
+    assert store.read_manifest(RUN).status is JobState.running
+    monkeypatch.undo()
+    creates = len(world.calls_named("create_instance"))
+    restart = world.t
+    destroys = _destroy_times(world)
+    _run(world, store, tmp_path, max_ticks=12)
+
+    m = store.read_manifest(RUN)
+    assert m.status is JobState.succeeded, m.end_reason
+    assert m.end_reason is not None and m.end_reason.startswith("goal reached: n reached 1; ")
+    assert len(world.calls_named("create_instance")) == creates
+    ours = [t for i, t in destroys if i not in (FOREIGN_ID, SIBLING_ID)]
+    assert ours and min(ours) == restart  # the restarted loop's first tick stops it
+    assert world.ours() == []
+
+
+def test_live_log_is_mirrored_in_append_only_chunks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review, fix round 1: the live log goes to R2 as chunk objects of fixed line ranges
+    (``live/log/<n>.jsonl``), only the open one rewritten -- not the whole log every tick --
+    and they add up to the local file; ``referee.json`` is mirrored only when the version moved
+    and a few minutes have passed since its last mirror, and at the end."""
+    monkeypatch.setattr(loop_mod, "LIVE_LOG_CHUNK_LINES", 3, raising=False)
+    world = _live_world()
+    world.live_script = {f"t{i}": [(float(t), BUMP) for t in (10, 30, 50, 70, 90)]
+                         for i in range(3)}
+    store, _ = _live_setup(tmp_path, world, n_tasks=3)
+    fs = FleetStore(world.r2, RUN)
+    log_puts: list[str] = []
+    ref_puts: list[float] = []
+    orig = world.s3.put_object
+
+    def put_object(Bucket: str, Key: str, Body: Any) -> None:
+        if Key.startswith(f"fleet/{RUN}/live/log"):
+            log_puts.append(Key)
+        if Key == fs.live_referee_key():
+            ref_puts.append(world.t)
+        orig(Bucket=Bucket, Key=Key, Body=Body)
+
+    world.s3.put_object = put_object  # type: ignore[method-assign]
+    _run(world, store, tmp_path)
+
+    local = (store.job_dir(RUN) / "live" / "log.jsonl").read_bytes()
+    keys = sorted(k for k in world.s3.blobs if k.startswith(f"fleet/{RUN}/live/log/"))
+    assert len(keys) >= 4, keys
+    assert _r2_live_log(world) == local
+    for k in keys[:-1]:
+        assert world.s3.blobs[k].count(b"\n") == 3, k
+    assert fs.live_log_key() not in world.s3.blobs
+    assert log_puts == sorted(log_puts)  # a closed chunk is never written again
+    assert len(log_puts) < 2 * len(keys), log_puts
+    assert len(ref_puts) <= 3, ref_puts
+    assert all(b - a >= 300.0 - 1e-6 for a, b in zip(ref_puts[:-1], ref_puts[1:-1])), ref_puts
+    assert json.loads(world.s3.blobs[fs.live_referee_key()]) == json.loads(
+        (store.job_dir(RUN) / "live" / "state.json").read_text())
+
+
+def test_goal_not_reached_end_reason_keeps_the_summary_json_whole(tmp_path: Path) -> None:
+    """Review minor 7: a summary too long for the 300-character ``end_reason`` is cut on a
+    JSON boundary (the keys that fit, marked as cut), never mid-token; the whole summary is
+    in the manifest's ``fleet.live.summary``."""
+    world = _live_world()
+    world.live_script = {f"t{i}": [(10.0, BUMP)] for i in range(2)}
+    store, _ = _live_setup(tmp_path, world, goal=100, n_tasks=2, extra=["pad=40"])
+    _run(world, store, tmp_path)
+
+    m = store.read_manifest(RUN)
+    assert m.status is JobState.failed and m.end_reason is not None
+    assert len(m.end_reason) <= 300
+    head, rest = m.end_reason.split("; ", 1)
+    assert head == "goal not reached: all 2 tasks verified"
+    body, cut = rest.split(" (summary cut", 1)
+    assert cut.startswith(":"), m.end_reason
+    part = json.loads(body)
+    assert m.fleet is not None and m.fleet.live is not None
+    whole = m.fleet.live.summary
+    assert len(whole) == 42 and 0 < len(part) < 42
+    assert part == {k: whole[k] for k in part}
+
+
+def test_a_restarted_loop_reads_every_attempts_outbox_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review minor 8: messages the loop held only in memory -- read from a result archive,
+    not yet given to the referee -- when it was killed are not lost: the restarted loop reads
+    the outbox of every attempt in the state once (conditionally), not only those in flight.
+    Here t0's outbox cannot be read until the kill, which comes just after the tick that
+    folded t0's verified result in saved its state."""
+    class _Killed(BaseException):
+        pass
+
+    world = _live_world()
+    world.live_script = {"t0": [(10.0, BUMP)], "t1": [(10.0, BUMP)]}
+    store, _ = _live_setup(tmp_path, world, n_tasks=3, machines=2)
+    fs = FleetStore(world.r2, RUN)
+    blocked = [True]
+    orig_get = world.s3.get_object
+
+    def get_object(Bucket: str, Key: str, **kw: Any) -> Any:
+        if blocked[0] and Key == fs.live_outbox_key("t0", 1):
+            raise FakeVastError("R2 read timed out")
+        return orig_get(Bucket=Bucket, Key=Key, **kw)
+
+    world.s3.get_object = get_object  # type: ignore[method-assign]
+    real_persist = loop_mod.FleetLoop._persist
+
+    def persist(self: loop_mod.FleetLoop, now: datetime, **kw: Any) -> None:
+        real_persist(self, now, **kw)
+        t0 = self.state.tasks.get("t0")
+        if t0 is not None and t0.state is TaskState.verified:
+            raise _Killed()
+
+    monkeypatch.setattr(loop_mod.FleetLoop, "_persist", persist)
+    with pytest.raises(_Killed):
+        _run(world, store, tmp_path)
+    assert ("t0", 1, 1) not in _delivered_ids(store)
+    monkeypatch.undo()
+    blocked[0] = False
+    _run(world, store, tmp_path)
+
+    ids = _delivered_ids(store)
+    assert ("t0", 1, 1) in ids and len(ids) == len(set(ids))
+    m = store.read_manifest(RUN)
+    assert m.end_reason is not None and m.end_reason.startswith("goal not reached: all 3 ")
+
+
+def test_a_failing_tick_waits_before_retrying_a_live_stop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review minor 5: a stop the pass thread reached wakes the main thread once; a tick that
+    then fails is retried a tick later, not at once -- three failures in a row are a minute
+    apart, not three in the same second."""
+    world = _live_world()
+    world.live_script = {"t0": [(20.0, BUMP)]}
+    store, _ = _live_setup(tmp_path, world, goal=1)
+    failed_at: list[float] = []
+    real = loop_mod.FleetLoop._tick
+
+    def tick(self: loop_mod.FleetLoop, stop: Any) -> None:
+        if self._local_stop is not None:
+            failed_at.append(world.t)
+            raise RuntimeError("tick bug")
+        real(self, stop)
+
+    monkeypatch.setattr(loop_mod.FleetLoop, "_tick", tick)
+    _run(world, store, tmp_path)
+
+    assert len(failed_at) == 3, failed_at
+    assert all(b - a >= 30.0 - 1e-6 for a, b in zip(failed_at, failed_at[1:])), failed_at
+    m = store.read_manifest(RUN)
+    assert m.status is JobState.failed
+    assert m.end_reason is not None and m.end_reason.startswith("fleet loop error: "), m.end_reason
+    assert world.ours() == []
+
+
+class _PassThreadBug(BaseException):
+    pass
+
+
+@pytest.mark.parametrize("how", ["thread crash", "passes keep failing"])
+def test_a_broken_live_pass_thread_ends_the_run_failed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    """A pass thread that dies, or whose passes keep failing (two minutes, three passes at
+    least), is never silent: the run stops ``failed``, naming it, and every machine goes."""
+    world = _live_world(task_s=900.0)
+    store, _ = _live_setup(tmp_path, world, n_tasks=2)
+
+    def broken(self: Any, *a: Any, **kw: Any) -> None:
+        if how == "thread crash":
+            raise _PassThreadBug("pass thread bug")
+        raise RuntimeError("pass bug")
+
+    monkeypatch.setattr(loop_mod.FleetLoop, "_live_pass", broken)
+    _run(world, store, tmp_path)
+
+    m = store.read_manifest(RUN)
+    assert m.status is JobState.failed, m.end_reason
+    assert m.end_reason is not None
+    want = ("live pass thread crashed: " if how == "thread crash"
+            else "live passes failing for ")
+    assert m.end_reason.startswith(want), m.end_reason
+    assert m.teardown_status == "succeeded", m.teardown_detail
+    assert world.ours() == []
+    assert world.t < 600.0  # long before any task could end
+
+
+# -- fix round 2: a stop reached mid-tick; passes that fail on this side ------------------------
+
+
+@pytest.mark.parametrize("when", ["listing, tick 1", "listing, tick 3", "offer search",
+                                  "between rents", "hand-off tick"])
+def test_a_live_stop_reached_mid_tick_is_applied_by_that_tick(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, when: str
+) -> None:
+    """Spec 3.6 ("the way a cancel does"; re-review, fix round 2): a goal the pass thread
+    reaches while a tick is under way -- during a scheduled tick's listing, during the offer
+    search it makes before deciding, between two of its rents, or during a hand-off tick -- is
+    applied by that tick: no machine rented and no task assigned after it, and the machines
+    destroyed in that same instant."""
+    world = _live_world(task_s=40.0)
+    store, _ = _live_setup(tmp_path, world, goal=1000, n_tasks=12, machines=3)
+    creates: list[float] = []
+    orig_create = world.create_instance
+
+    def create(**kw: Any) -> dict[str, Any]:
+        creates.append(world.t)
+        return orig_create(**kw)
+
+    world.create_instance = create  # type: ignore[method-assign]
+    destroys = _destroy_times(world)
+    at: dict[str, Any] = {"set": None, "creates": 0, "assigns": 0, "lists": 0}
+    applied: list[str] = []
+
+    def fire(loop: loop_mod.FleetLoop) -> None:
+        if at["set"] is None:
+            loop._set_live_stop(loop_mod._Stop(JobState.succeeded, "goal reached: probe"))
+            at.update(set=world.t, creates=len(creates), assigns=len(applied))
+
+    real_list = loop_mod.FleetLoop._list
+
+    def lst(self: loop_mod.FleetLoop) -> Any:
+        out = real_list(self)
+        if self.state.stopped_reason is None:  # a scheduled tick's (not the teardown's)
+            at["lists"] += 1
+            if when == f"listing, tick {at['lists']}":
+                fire(self)
+        return out
+
+    monkeypatch.setattr(loop_mod.FleetLoop, "_list", lst)
+    real_offers = loop_mod.FleetLoop._current_offers
+
+    def offers(self: loop_mod.FleetLoop, now: datetime) -> Any:
+        out = real_offers(self, now)
+        if when == "offer search" and not any(
+                m.ended_at is None for m in self.state.machines.values()):
+            fire(self)  # the search a tick makes before it decides (no machine alive)
+        return out
+
+    monkeypatch.setattr(loop_mod.FleetLoop, "_current_offers", offers)
+    real_rent = loop_mod.FleetLoop._rent
+
+    def rent(self: loop_mod.FleetLoop, action: Any, now: datetime) -> None:
+        real_rent(self, action, now)
+        if when == "between rents":
+            fire(self)
+
+    monkeypatch.setattr(loop_mod.FleetLoop, "_rent", rent)
+    real_status = loop_mod.FleetLoop._read_status
+
+    def status(self: loop_mod.FleetLoop, key: str, **kw: Any) -> Any:
+        out = real_status(self, key, **kw)
+        if when == "hand-off tick" and self._handoff:
+            fire(self)
+        return out
+
+    monkeypatch.setattr(loop_mod.FleetLoop, "_read_status", status)
+    real_assign = loop_mod.FleetLoop._assign
+
+    def assign(self: loop_mod.FleetLoop, action: Any, now: datetime) -> None:
+        applied.append(f"{action.task_id}#{action.attempt}@{world.t}")
+        real_assign(self, action, now)
+
+    monkeypatch.setattr(loop_mod.FleetLoop, "_assign", assign)
+    _run(world, store, tmp_path)
+
+    assert at["set"] is not None, "the stop never fired"
+    assert len(creates) == at["creates"], (at, creates)
+    assert applied[at["assigns"]:] == [], (at, applied)
+    ours = [t for i, t in destroys if i not in (FOREIGN_ID, SIBLING_ID)]
+    if at["creates"]:
+        assert ours and min(ours) == at["set"], (at, ours)
+    m = store.read_manifest(RUN)
+    assert m.status is JobState.succeeded, m.end_reason
+    assert world.ours() == []
+
+
+def test_a_live_pass_failing_on_this_side_stops_the_run_and_logs_little(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Re-review minor 1: giving the referee its messages can fail on this side (its files: a
+    full disk) -- every pass then fails the same way. That counts as a failed pass: after two
+    minutes of them the run stops ``failed``; and the failure is logged once, then at most once
+    a minute, not on every pass."""
+    world = _live_world(task_s=900.0)
+    world.live_script = {"t0": [(10.0, BUMP)]}
+    store, _ = _live_setup(tmp_path, world, n_tasks=2)
+    real = loop_mod.LiveRun.deliver
+
+    def deliver(self: Any, messages: Any, now: datetime) -> Any:
+        if messages:
+            raise OSError(28, "No space left on device")
+        return real(self, messages, now)
+
+    monkeypatch.setattr(loop_mod.LiveRun, "deliver", deliver)
+    _run(world, store, tmp_path)
+
+    m = store.read_manifest(RUN)
+    assert m.status is JobState.failed, m.end_reason
+    assert m.end_reason is not None
+    assert m.end_reason.startswith("live passes failing for "), m.end_reason
+    assert "No space left on device" in m.end_reason
+    assert world.t < 600.0
+    err = capsys.readouterr().err
+    lines = [ln for ln in err.splitlines() if "live pass" in ln and "No space left" in ln]
+    assert 1 <= len(lines) <= 5, lines
+
+
+# ------------------------------------------------------------- interruptible Vast rentals
+
+
+class _BidWorld(World):
+    """``World`` whose machines can be rented as bids: a create with ``price`` bills that
+    plus $0.01/h storage, and ``outbid(iid)`` stops it the way Vast does (processes killed,
+    the instance listed as exited, still billing)."""
+
+    def create_instance(self, **kw: Any) -> dict[str, Any]:
+        out = super().create_instance(**kw)
+        if kw.get("price") is not None and out.get("success"):
+            row = next(i for i in self.instances if i["id"] == out["new_contract"])
+            row["dph_total"] = round(kw["price"] + 0.01, 6)
+        return out
+
+    def outbid(self, iid: int) -> None:
+        row = next(i for i in self.instances if i["id"] == iid)
+        row["actual_status"], row["cur_state"] = "exited", "stopped"
+        self.workers[iid].alive = False
+
+
+def test_loop_interruptible_outbid_machine_is_destroyed_and_its_task_handed_out(
+    tmp_path: Path,
+) -> None:
+    """``vast_interruptible``: the loop rents the bid where it saves enough (create with
+    ``price``), and when Vast stops a machine (outbid) the next listing shows it halted: the
+    loop destroys it by id -- no strike, no dead-host memo -- and its task goes to another
+    machine without counting as an attempt. Money keeps every rule: the run ends inside its
+    budget, the stopped machine charged at its billed price up to its destroy, plus the tail."""
+    world = _BidWorld([_offer(1, 0.40), _offer(2, 0.40), _offer(3, 0.40), _offer(4, 0.40)])
+    world.bid_offers = [
+        _offer(i, round(0.15 + 0.01, 6), dph_base=0.15, min_bid=0.15) for i in (1, 2, 3, 4)]
+    world.task_s = 600.0
+    store, spec = _setup(tmp_path, world, n_tasks=3, machines=2, budget=3.0,
+                         max_attempts=1, vast_interruptible=True)
+    first: list[int] = []
+
+    def sleep(s: float) -> None:
+        World.sleep(world, s)
+        busy = [i for i, w in world.workers.items() if w.alive and w.current is not None]
+        if not first and busy and world.t > 300:
+            first.append(busy[0])
+            world.outbid(busy[0])
+
+    world.sleep = sleep  # type: ignore[method-assign]
+    run_loop(
+        RUN, home=store.home, repo=tmp_path / "repo",
+        vast=VastFleet(world, min_interval_s=0.0, sleep=lambda s: None, interruptible=True),
+        store=FleetStore(world.r2, RUN), clock=world.clock, sleep=world.sleep,
+        wall=world.loop_wall, max_ticks=400, live_timer=world.live_timer,
+    )
+    creates = world.calls_named("create_instance")
+    assert creates and all(c["price"] == pytest.approx(0.165) for c in creates)
+    assert first, "no machine was ever busy to be outbid"
+    m = store.read_manifest(RUN)
+    assert m.status is JobState.succeeded, m.end_reason
+    state = _state(store)
+    preempted = [mm for mm in state.machines.values() if mm.preempted_at is not None]
+    assert [mm.instance_id for mm in preempted] == first
+    assert all(mm.interruptible for mm in state.machines.values())
+    outcomes = [a.outcome for t in state.tasks.values() for a in t.attempts]
+    assert outcomes.count("preempted") == 1 and outcomes.count("ok") == 3
+    destroys = [d for d in _decisions(store) if d["kind"] == "destroy"
+                and d["target"] == preempted[0].key]
+    assert destroys and "preempted" in destroys[0]["reason"]
+    assert first[0] in {kw["id"] for kw in world.calls_named("destroy_instance")}
+    assert world.ours() == []
+    assert m.fleet is not None and 0 < m.fleet.spent_usd <= spec.budget_usd
+    gone = preempted[0]
+    assert gone.ended_at is not None and gone.billed_dph == pytest.approx(0.175)
+    assert gone.spent_usd(gone.ended_at, billing_tail_s=spec.billing_tail_s) == pytest.approx(
+        0.175 * ((gone.ended_at - gone.rented_at).total_seconds() + spec.billing_tail_s) / 3600)
+
+
+# -- the cross-run host memo (lab.fleet.hostmemo) -------------------------------------------------
+
+
+def _memo_run(tmp_path: Path, world: World, memo: DeadHostMemo | None, **kw: Any) -> JobStore:
+    store, _spec = _setup(tmp_path, world, n_tasks=2, machines=1, budget=3.0, **kw)
+    run_loop(
+        RUN, home=store.home, repo=tmp_path / "repo", vast=VastFleet(world, min_interval_s=0.0,
+                                                                    sleep=lambda s: None),
+        store=FleetStore(world.r2, RUN), clock=world.clock, sleep=world.sleep,
+        wall=world.loop_wall, max_ticks=300, live_timer=world.live_timer, host_memo=memo,
+    )
+    return store
+
+
+def test_loop_remembers_a_slow_boot_and_a_gone_offer_for_the_next_run(tmp_path: Path) -> None:
+    """A boot of >= SLOW_BOOT_S marks its host, and a 410 marks its offer, in the user-global
+    memo; the run itself decides as before (the host is not taken again in it anyway)."""
+    from lab.fleet import hostmemo
+
+    world = World([_offer(1, 0.30), _offer(2, 0.31)], boot_s=600.0)
+    world.refuse_http[1] = [410]
+    memo = hostmemo.memo_at(tmp_path / "host_memo.json")
+    store = _memo_run(tmp_path, world, memo)
+    assert store.read_manifest(RUN).status is JobState.succeeded
+    assert hostmemo.gone_offers(memo) == {("vast", "1")}
+    assert hostmemo.slow_hosts(memo) == {("vast", "1002")}  # offer 2's host, booted in 600 s
+
+
+def test_loop_ranks_a_remembered_slow_host_last(tmp_path: Path) -> None:
+    from lab.fleet import hostmemo
+
+    memo = hostmemo.memo_at(tmp_path / "host_memo.json")
+    hostmemo.record_slow_boot(memo, "vast", 1001)  # offer 1's host, the cheapest
+    world = World([_offer(1, 0.30), _offer(2, 0.30)])
+    store = _memo_run(tmp_path, world, memo)
+    rents = [d for d in _decisions(store) if d["kind"] == "rent"]
+    assert rents[0]["numbers"]["offer_id"] == 2.0
+    assert hostmemo.slow_hosts(memo) == {("vast", "1001")}  # a 60 s boot marks nothing
+
+
+def test_loop_with_an_empty_memo_decides_byte_identically(tmp_path: Path) -> None:
+    from lab.fleet import hostmemo
+
+    logs = []
+    for i, memo in enumerate((None, hostmemo.memo_at(tmp_path / "empty.json"))):
+        world = World([_offer(1, 0.30), _offer(2, 0.30), _offer(3, 0.25)])
+        store = _memo_run(tmp_path / str(i), world, memo)
+        logs.append((store.job_dir(RUN) / DECISIONS_FILE).read_bytes())
+    assert logs[0] == logs[1]
+
+
+def test_a_restarted_loop_never_marks_a_fast_booted_long_lived_machine(tmp_path: Path) -> None:
+    """Review round 3, I-1: a restarted loop holds none of the first one's memory, and its
+    first state is one where the machine has long been ready (its ``status_read_at`` is a
+    ready read, minutes after the rental). Only a machine first seen ready in this tick is
+    judged, so a 60 s boot stays unmarked however long the machine lives."""
+    from lab.fleet import hostmemo
+
+    world = World([_offer(1, 0.30)], boot_s=60.0, task_s=3000.0)
+    store, _spec = _setup(tmp_path, world, n_tasks=1, machines=1, budget=3.0)
+    memo = hostmemo.memo_at(tmp_path / "host_memo.json")
+    for ticks in (40, 5):  # the first loop, then a restarted one
+        run_loop(
+            RUN, home=store.home, repo=tmp_path / "repo",
+            vast=VastFleet(world, min_interval_s=0.0, sleep=lambda s: None),
+            store=FleetStore(world.r2, RUN), clock=world.clock, sleep=world.sleep,
+            wall=world.loop_wall, max_ticks=ticks, live_timer=world.live_timer, host_memo=memo,
+        )
+        m = next(iter(_state(store).machines.values()))
+        assert m.ready_at is not None and (m.ready_at - m.rented_at).total_seconds() < 120
+    assert (m.status_read_at - m.rented_at).total_seconds() > 600  # long-lived, read ready
+    assert hostmemo.slow_hosts(memo) == set()

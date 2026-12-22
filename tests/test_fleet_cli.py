@@ -43,9 +43,12 @@ FLEET_PARAMS = {
     "image": None,
     "uv_project": ".",
     "verifier": None,
+    "referee": None,
+    "live_poll_s": None,
     "yes": False,
     "providers": "vast",
     "salad_priority": "batch",
+    "vast_interruptible": False, "vast_unverified": False,
 }
 
 
@@ -869,3 +872,103 @@ def test_state_breaks_machines_and_spend_down_by_provider() -> None:
     assert sum(p.spent_usd for p in by.values()) == pytest.approx(total)
     assert by["runpod"].spent_usd == pytest.approx(
         st.machines["m03"].spent_usd(at, billing_tail_s=600))
+
+
+# ------------------------------------------------------------------------------------ live flags
+
+
+def _live_sweep(fleet_env: dict[str, Any], **kw: Any) -> Any:
+    lab = local_lab(fleet_env["repo"])
+    args: dict[str, Any] = {
+        "seeds": "0-1", "resources": ResourceRequest(accelerators="RTX_4090"),
+        "embarrassingly_parallel": True, "budget_usd": 5.0, "machines": 2, "yes": True,
+    }
+    return lab.sweep("python x.py", {}, **{**args, **kw})
+
+
+def test_sweep_referee_reaches_the_spec(fleet_env: dict[str, Any]) -> None:
+    run_id, _ = _live_sweep(fleet_env, referee="x.py:referee")
+    spec = _spec_of(fleet_env["repo"], run_id)
+    assert spec.referee == "x.py:referee" and spec.live_poll_s == 2.0
+
+
+def test_live_poll_s_reaches_the_spec(fleet_env: dict[str, Any]) -> None:
+    run_id, _ = _live_sweep(fleet_env, referee="x.py:referee", live_poll_s=1.0)
+    assert _spec_of(fleet_env["repo"], run_id).live_poll_s == 1.0
+
+
+@pytest.mark.parametrize(
+    ("kw", "match"),
+    [
+        ({"embarrassingly_parallel": False, "referee": "x.py:referee"}, "--referee"),
+        ({"embarrassingly_parallel": False, "live_poll_s": 2.0}, "--live-poll-s"),
+        ({"live_poll_s": 2.0}, "--live-poll-s only applies with --referee"),
+        ({"referee": "x.py:referee", "live_poll_s": 0.5}, "--live-poll-s"),
+        ({"referee": "x.py:referee", "live_poll_s": 61.0}, "--live-poll-s"),
+        ({"referee": "missing.py:referee"}, "--referee"),
+        ({"referee": "x.py"}, "--referee"),
+    ],
+)
+def test_live_flags_refused(fleet_env: dict[str, Any], kw: dict[str, Any], match: str) -> None:
+    with pytest.raises(LabError, match=match):
+        _live_sweep(fleet_env, **kw)
+    assert _runs(fleet_env["repo"]) == []
+    assert fleet_env["spawned"] == []
+
+
+def test_vast_interruptible_reaches_the_spec_and_is_refused_where_it_cannot_apply(
+    providers_env: dict[str, Any], monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """``--vast-interruptible``: off by default (the spec and config as before), on it reaches
+    the spec and the config and the confirmation says so; refused without vast in the
+    providers, and on a plain sweep. CLI and MCP alike."""
+    repo = providers_env["repo"]
+    lab = local_lab(repo)
+    run_id = _fleet_sweep(lab)
+    assert _spec_of(repo, run_id).vast_interruptible is False
+    assert "vast_interruptible" not in lab.manifest(run_id).run.resolved_config
+    run_id = _fleet_sweep(lab, vast_interruptible=True)
+    assert _spec_of(repo, run_id).vast_interruptible is True
+    assert lab.manifest(run_id).run.resolved_config["vast_interruptible"] is True
+    assert "interruptible" in capsys.readouterr().err
+    monkeypatch.setenv("RUNPOD_API_KEY", RUNPOD_KEY)
+    with pytest.raises(LabError, match="--vast-interruptible applies only when vast"):
+        _fleet_sweep(lab, providers="runpod", vast_interruptible=True)
+    with pytest.raises(LabError, match="--vast-interruptible only applies"):
+        lab.sweep("true", {"n": ["1"]}, vast_interruptible=True)
+
+    result = CliRunner().invoke(app, [*_CLI, "--yes", "--vast-interruptible"])
+    assert result.exit_code == 0, result.output
+    payload = json.loads(result.stdout[result.stdout.index("{"):])
+    assert _spec_of(repo, payload["sweep_id"]).vast_interruptible is True
+    assert _sweep_schema()["properties"]["vast_interruptible"]["default"] is False
+
+
+def test_vast_unverified_reaches_the_spec_and_is_refused_where_it_cannot_apply(
+    providers_env: dict[str, Any], monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """``--vast-unverified``: off by default (spec and config as before); on, it reaches the
+    spec and the config and the confirmation says so; refused without vast in the providers,
+    and on a plain sweep. CLI and MCP alike."""
+    repo = providers_env["repo"]
+    lab = local_lab(repo)
+    run_id = _fleet_sweep(lab)
+    assert _spec_of(repo, run_id).vast_unverified is False
+    assert "vast_unverified" not in lab.manifest(run_id).run.resolved_config
+    run_id = _fleet_sweep(lab, vast_unverified=True)
+    assert _spec_of(repo, run_id).vast_unverified is True
+    assert lab.manifest(run_id).run.resolved_config["vast_unverified"] is True
+    assert "unverified" in capsys.readouterr().err
+    monkeypatch.setenv("RUNPOD_API_KEY", RUNPOD_KEY)
+    with pytest.raises(LabError, match="--vast-unverified applies only when vast"):
+        _fleet_sweep(lab, providers="runpod", vast_unverified=True)
+    with pytest.raises(LabError, match="--vast-unverified only applies"):
+        lab.sweep("true", {"n": ["1"]}, vast_unverified=True)
+
+    result = CliRunner().invoke(app, [*_CLI, "--yes", "--vast-unverified"])
+    assert result.exit_code == 0, result.output
+    payload = json.loads(result.stdout[result.stdout.index("{"):])
+    assert _spec_of(repo, payload["sweep_id"]).vast_unverified is True
+    assert _sweep_schema()["properties"]["vast_unverified"]["default"] is False

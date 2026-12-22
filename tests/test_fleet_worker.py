@@ -31,6 +31,7 @@ from typing import Any
 import pytest
 
 from lab.fleet import boot as boot_mod
+from lab.fleet import live as live_mod
 from lab.fleet import worker as worker_mod
 from lab.fleet.model import Assignment, FleetTask, MachineStatus, ResultRecord
 from lab.fleet.onstart import MAX_ONSTART_CHARS, build_onstart, worker_args
@@ -51,6 +52,10 @@ class Server:
         self.delete_responses: list[tuple[int, dict[str, Any]]] = []
         self.put_fail: dict[str, int] = {}  # path -> how many more PUTs to refuse with a 503
         self.gets: list[tuple[float, str]] = []  # (time.monotonic(), path) of every GET
+        # (time.time(), method, path) of every request, in arrival order
+        self.requests: list[tuple[float, str, str]] = []
+        # R2's clock minus this one: what every response's ``Date`` header says it is
+        self.skew_s = 0.0
         self.lock = threading.Lock()
         self.base = ""
 
@@ -72,7 +77,17 @@ def _handler(srv: Server) -> type[BaseHTTPRequestHandler]:
         def _path(self) -> str:
             return self.path.split("?", 1)[0]
 
+        def _note(self) -> None:
+            with srv.lock:
+                srv.requests.append((time.time(), self.command, self._path()))
+
+        def date_time_string(self, timestamp: float | None = None) -> str:
+            # the Date header send_response adds to every reply: on "R2's" clock
+            return super().date_time_string(
+                time.time() + srv.skew_s if timestamp is None else timestamp)
+
         def do_GET(self) -> None:  # noqa: N802
+            self._note()
             with srv.lock:
                 srv.gets.append((time.monotonic(), self._path()))
                 body = srv.blobs.get(self._path())
@@ -86,6 +101,7 @@ def _handler(srv: Server) -> type[BaseHTTPRequestHandler]:
             self.wfile.write(body)
 
         def do_PUT(self) -> None:  # noqa: N802
+            self._note()
             n = int(self.headers.get("Content-Length") or 0)
             body = self.rfile.read(n)
             with srv.lock:
@@ -99,6 +115,7 @@ def _handler(srv: Server) -> type[BaseHTTPRequestHandler]:
             self.end_headers()
 
         def do_DELETE(self) -> None:  # noqa: N802
+            self._note()
             n = int(self.headers.get("Content-Length") or 0)
             body = self.rfile.read(n)
             with srv.lock:
@@ -164,6 +181,60 @@ elif mode == "fail":
     sys.exit(3)
 """
 
+# A live task: notes its env and which LAB_LIVE_IN version it saw at its first line, appends the
+# ``lines`` given (a JSON list of strings, ``gap`` s apart) to LAB_LIVE_OUT, copies LAB_LIVE_IN
+# to its run dir each time the version changes, and -- given ``until`` -- runs until that version
+# arrives (then ``linger`` s more).
+LIVE_ENTRY = r"""
+import json, os, sys, time
+rd = os.environ["LAB_RUN_DIR"]
+args = dict(a.split("=", 1) for a in sys.argv[1:])
+lines = json.loads(args.get("lines", "[]"))
+until, gap, linger = int(args.get("until", "-1")), float(args.get("gap", "0")), float(
+    args.get("linger", "0"))
+with open(os.path.join(rd, "env.json"), "w") as f:
+    json.dump({k: v for k, v in os.environ.items() if k.startswith("LAB_")}, f)
+live_in, live_out = os.environ.get("LAB_LIVE_IN"), os.environ.get("LAB_LIVE_OUT")
+held = []
+
+
+def look():
+    if not live_in:
+        return None
+    try:
+        with open(live_in, "rb") as f:
+            data = f.read()
+    except OSError:
+        return None
+    try:
+        v = json.loads(data)["version"]
+    except ValueError:
+        open(os.path.join(rd, "torn"), "a").close()
+        return None
+    if not held or held[-1] != v:
+        held.append(v)
+        with open(os.path.join(rd, "copy-v%d.json" % v), "wb") as f:
+            f.write(data)
+        with open(os.path.join(rd, "versions.jsonl"), "a") as f:
+            f.write(json.dumps({"version": v, "at": time.time()}) + "\n")
+    return v
+
+
+with open(os.path.join(rd, "first.json"), "w") as f:
+    json.dump({"version": look(), "at": time.time()}, f)
+for ln in lines:
+    with open(live_out or os.path.join(rd, "no-live-out"), "a") as f:
+        f.write(ln + "\n")
+    time.sleep(gap)
+end = time.time() + 30
+while until >= 0 and time.time() < end:
+    v = look()
+    if v is not None and v >= until:
+        time.sleep(linger)
+        break
+    time.sleep(0.05)
+"""
+
 FAKE_UV = """#!{python}
 import os, sys
 args = sys.argv[1:]
@@ -184,7 +255,8 @@ sys.exit(2)
 def _bundle_bytes() -> bytes:
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w:gz") as t:
-        for name, text in {"entry.py": ENTRY, "pyproject.toml": "[project]\nname='x'\n"}.items():
+        for name, text in {"entry.py": ENTRY, "live_entry.py": LIVE_ENTRY,
+                           "pyproject.toml": "[project]\nname='x'\n"}.items():
             data = text.encode()
             info = tarfile.TarInfo(name)
             info.size = len(data)
@@ -199,24 +271,27 @@ def _now() -> datetime:
 def _assignment(
     srv: Server, seq: int, action: str = "run", *, task_id: str = "t001", attempt: int = 1,
     mode: str = "ok", hb: datetime | None = None, deadline: datetime | None = None,
-    timeout_s: int | None = None, json_path: str | None = None,
+    timeout_s: int | None = None, json_path: str | None = None, command: str | None = None,
+    overrides: list[str] | None = None, live: dict[str, Any] | None = None,
 ) -> str:
     run = action == "run"
     a = Assignment(
         seq=seq, action=action,  # type: ignore[arg-type]
-        task=FleetTask(task_id=task_id, overrides=[f"mode={mode}"], seed=7, cycles=10.0)
+        task=FleetTask(task_id=task_id, overrides=overrides or [f"mode={mode}"], seed=7,
+                       cycles=10.0)
         if run else None,
         attempt=attempt if run else None,
         result_tar_put_url=srv.url(f"/res/{task_id}/{attempt}.tar.gz") if run else None,
         result_json_put_url=srv.url(json_path or f"/res/{task_id}/{attempt}.json")
         if run else None,
         bundle_url=srv.url("/bundle.tar.gz"),
-        command=f"{sys.executable} entry.py",
+        command=command or f"{sys.executable} entry.py",
         uv_project=".",
         cycles_metric="cycles",
         task_timeout_s=timeout_s,
         loop_heartbeat_at=hb or _now(),
         deadline_at=deadline or _now() + timedelta(hours=1),
+        **(live or {}),
     )
     return a.model_dump_json()
 
@@ -836,6 +911,51 @@ def test_runpod_key_scrubbed_from_task_env(tmp_path, server, boxes):
                                             "LAB_FLEET_GPU_NAME_CMD", "LAB_FLEET_WORKER_LOCK"}
 
 
+def test_status_reports_its_boot_timeline(tmp_path, server, boxes):
+    """Where a box's boot goes (the vendor-salad workstream): every status carries ``boot``,
+    the worker's start (Unix time) and the seconds from it to the end of each boot stage --
+    the GPU read, the first assignment, the bundle, uv, ``uv sync`` -- each stage once, in
+    order; and the container's own start (its PID 1's) when ``/proc`` can say it."""
+    t0 = time.time()
+    server.put_json("/assign/m01.json", _assignment(server, 1, "idle"))
+    box = _start(tmp_path, server)
+    boxes.append(box)
+    _wait(lambda: any(s.phase == "idle" for s in server.statuses()), 20, box)
+    first = server.statuses()[0]
+    assert first.boot is not None and set(first.boot) <= {"worker_start", "container_start",
+                                                          "gpu"}
+    boot = server.statuses()[-1].boot
+    assert boot is not None
+    assert t0 - 1 <= boot["worker_start"] <= time.time()
+    stages = [boot[k] for k in ("gpu", "assignment", "bundle", "uv", "synced")]
+    assert stages == sorted(stages) and stages[0] >= 0 and stages[-1] < 20
+    if "container_start" in boot:
+        assert boot["container_start"] <= boot["worker_start"]
+
+
+def test_container_start_is_pid_1s_start_or_nothing(tmp_path):
+    """PID 1's start time (clock ticks since the host booted, field 22 of ``/proc/1/stat``)
+    against the host's uptime: the container's start as a Unix time. Unreadable, unparseable
+    or implausible (in the future -- an ``/proc/uptime`` namespaced to the container -- or over
+    a week old: not a container's PID 1) reads as ``None``."""
+    hz = os.sysconf("SC_CLK_TCK")
+    (tmp_path / "1").mkdir()
+
+    def at(uptime: float, start_s: float, comm: str = "bash") -> float | None:
+        (tmp_path / "uptime").write_text(f"{uptime} 1234.5\n")
+        fields = ["S"] + ["0"] * 18 + [str(int(start_s * hz))] + ["0"] * 30
+        (tmp_path / "1" / "stat").write_text(f"1 ({comm}) " + " ".join(fields) + "\n")
+        return worker_mod.container_start_epoch(tmp_path, now=1_000_000.0)
+
+    assert at(5000.0, 4900.0) == pytest.approx(1_000_000.0 - 100.0)
+    assert at(5000.0, 4900.0, comm="a) b c") == pytest.approx(1_000_000.0 - 100.0)
+    assert at(100.0, 4900.0) is None  # 4,800 s in the future
+    assert at(9e6, 10.0) is None  # PID 1 of a host up for months
+    (tmp_path / "uptime").write_text("garbage")
+    assert worker_mod.container_start_epoch(tmp_path, now=1_000_000.0) is None
+    assert worker_mod.container_start_epoch(tmp_path / "missing", now=1.0) is None
+
+
 @pytest.mark.parametrize("cmd, want", [
     ("printf 'NVIDIA GeForce RTX 4090\\nNVIDIA GeForce RTX 4090\\n'", "NVIDIA GeForce RTX 4090"),
     ("exit 9", None),
@@ -957,9 +1077,10 @@ def _uv_tarball(path: Path, members: list[tuple[str, str, bytes]]) -> None:
                 tf.addfile(ti, io.BytesIO(data))
 
 
-def _no_installer(monkeypatch, tmp_path, machine, members):
+def _no_installer(monkeypatch, tmp_path, machine, members, *, pinned: bool = True):
     """No uv anywhere, installer runs are no-ops, the installer URL fails, the release URL
-    serves a tarball built from ``members``. Returns the list of requested URLs."""
+    serves a tarball built from ``members`` -- whose digest is the pinned one for every triple
+    (``pinned``) or not. Returns the list of requested URLs."""
     home = tmp_path / "home"
     home.mkdir(exist_ok=True)
     monkeypatch.setenv("HOME", str(home))
@@ -968,12 +1089,19 @@ def _no_installer(monkeypatch, tmp_path, machine, members):
     monkeypatch.setattr(worker_mod.platform, "machine", lambda: machine)
     monkeypatch.setenv("PATH", "/usr/bin")
     urls: list[str] = []
+    built = tmp_path / "served-uv.tar.gz"
+    _uv_tarball(built, members)
+    body = built.read_bytes()
+    if pinned:
+        digest = hashlib.sha256(body).hexdigest()
+        monkeypatch.setattr(worker_mod, "UV_RELEASE_SHA256",
+                            {t: digest for t in set(worker_mod.UV_RELEASE_TRIPLES.values())})
 
     def fake_get(url, dest, delays=()):
         urls.append(url)
         if url == worker_mod.UV_INSTALLER:
             return "HTTP 404"
-        _uv_tarball(Path(dest), members)
+        Path(dest).write_bytes(body)
         return None
 
     monkeypatch.setattr(worker_mod, "get_to_file", fake_get)
@@ -998,7 +1126,29 @@ def test_ensure_uv_falls_back_to_release_tarball(tmp_path, monkeypatch, machine,
     assert not (work / "uv-bin" / "uvx").exists()
     assert os.environ["PATH"].split(os.pathsep)[0] == str(work / "uv-bin")
     assert urls[-1].endswith(f"uv-{triple}.tar.gz")
-    assert urls[-1].startswith("https://github.com/astral-sh/uv/releases/latest/download/")
+    assert urls[-1].startswith(
+        f"https://github.com/astral-sh/uv/releases/download/{worker_mod.UV_VERSION}/")
+
+
+def test_uv_is_pinned_and_its_tarball_checked(tmp_path, monkeypatch, capsys):
+    """Review M-4: both ways to install uv name one version -- the installer's URL and the
+    release tarball's (never ``latest``) -- and the tarball must hash to astral's published
+    sha256 for that version, pinned in the worker (read from the ``.sha256`` beside each file
+    and checked against the file when the pin was taken). One that does not is never extracted:
+    no uv, a log line."""
+    assert re.fullmatch(r"\d+\.\d+\.\d+", worker_mod.UV_VERSION)
+    assert worker_mod.UV_INSTALLER == f"https://astral.sh/uv/{worker_mod.UV_VERSION}/install.sh"
+    assert "latest" not in worker_mod.UV_RELEASE_BASE
+    assert worker_mod.UV_RELEASE_BASE.endswith(f"/releases/download/{worker_mod.UV_VERSION}")
+    assert set(worker_mod.UV_RELEASE_SHA256) == set(worker_mod.UV_RELEASE_TRIPLES.values())
+    assert all(re.fullmatch(r"[0-9a-f]{64}", d) for d in worker_mod.UV_RELEASE_SHA256.values())
+    _no_installer(monkeypatch, tmp_path, "x86_64", [
+        ("uv-x86_64-unknown-linux-gnu/uv", "file", b"#!/bin/sh\necho not astral's\n")],
+        pinned=False)
+    work = tmp_path / "work"
+    assert worker_mod.ensure_uv(work) is None
+    assert not (work / "uv-bin" / "uv").exists()
+    assert "sha256" in capsys.readouterr().out  # the worker logs to stdout (its log file)
 
 
 @pytest.mark.parametrize(
@@ -1017,6 +1167,29 @@ def test_ensure_uv_release_tarball_refuses_unsafe_members(tmp_path, monkeypatch,
     assert not (work / "uv-bin" / "uv").exists()
     assert not (tmp_path / "uv").exists() and not Path("/abs/uv").exists()
     assert not (work / "uv").exists()
+
+
+@pytest.mark.parametrize("fetchers", [(), ("wget",), ("curl",)], ids=["none", "wget", "curl"])
+def test_ensure_uv_runs_the_installer_only_with_curl_or_wget(tmp_path, monkeypatch, fetchers):
+    """The official installer downloads uv with curl or wget, so on a box with neither (the
+    CUDA base images, once apt has given them python3) fetching and running it only costs time
+    -- measured 9.5-10.3 s against 2.4-2.7 s for the release tarball alone, in docker -- and
+    the worker goes straight to the tarball. With either one it is tried first, as before."""
+    urls = _no_installer(monkeypatch, tmp_path, "x86_64", [
+        ("uv-x86_64-unknown-linux-gnu/uv", "file", b"#!/bin/sh\necho uv\n")])
+    monkeypatch.setattr(worker_mod.shutil, "which",
+                        lambda name, *_a, **_k: f"/usr/bin/{name}" if name in fetchers else None)
+    ran: list[list[str]] = []
+    monkeypatch.setattr(worker_mod.subprocess, "run", lambda args, **_k: ran.append(list(args)))
+    work = tmp_path / "work"
+    assert worker_mod.ensure_uv(work) == str(work / "uv-bin" / "uv")
+    assert urls[-1].endswith("uv-x86_64-unknown-linux-gnu.tar.gz")
+    curl_piped = any("curl" in " ".join(a) for a in ran)
+    if not fetchers:
+        assert ran == [] and worker_mod.UV_INSTALLER not in urls
+    else:  # tried: piped from curl, then (no uv yet) fetched by urllib (here a 404)
+        assert curl_piped == ("curl" in fetchers)
+        assert worker_mod.UV_INSTALLER in urls
 
 
 def test_ensure_uv_unknown_arch_skips_release(tmp_path, monkeypatch):
@@ -1497,7 +1670,7 @@ def test_salad_command_fetches_and_runs_the_boot_script(tmp_path, server):
     server.blobs["/boot.sh"] = f'echo "booted $0" > {out}\n'.encode()
     fakebin = _boot_bin(tmp_path)
     cmd = boot_mod.salad_command(server.url("/boot.sh"))
-    assert cmd[:2] == ["bash", "-c"] and len(cmd) == 3
+    assert cmd[:2] == ["bash", "-c"] and cmd[3:] == [boot_mod.SALAD_ARGV0, server.url("/boot.sh")]
     assert all(len(e.encode()) <= boot_mod.MAX_BOOT_BYTES["salad"] for e in cmd)
     subprocess.run([str(fakebin / "bash"), *cmd[1:]],
                    env={"PATH": str(fakebin), "HOME": str(tmp_path), "TMPDIR": str(tmp_path)},
@@ -1559,3 +1732,424 @@ def test_metric_tail_dated_lines_keep_their_own_times(tmp_path, monkeypatch):
             _metric_line(f, 2e8 * 5.0 * i, i, wall_time=1000.0 + 5.0 * i)
     value, got = tail.poll()
     assert value == 3e9 and got == pytest.approx(2e8)
+
+
+# -- live runs (spec 3.3-3.5): LAB_LIVE_IN down, LAB_LIVE_OUT up ---------------------------------
+
+STATE = "/live/state.json"
+LIVE_POLL_S = 1.0  # the spec's minimum: the file check runs every 0.5 s, the state GET every 1 s
+
+
+def _outbox_path(task_id: str = "t001", attempt: int = 1) -> str:
+    return f"/live/out/{task_id}/{attempt}.json"
+
+
+def _state(version: int) -> str:
+    """``fleet/<run>/live/state.json`` as the loop writes it (``FleetStore.write_live_state``)."""
+    return json.dumps({"version": version, "public": {"swaps": version, "v": f"{version + 2:x}"},
+                       "published_at": _now().isoformat(timespec="milliseconds")},
+                      sort_keys=True)
+
+
+def _live(srv: Server, seq: int, *, lines: list[str] | None = None, until: int = -1,
+          gap: float = 0.0, linger: float = 0.0, poll_s: float = LIVE_POLL_S,
+          task_id: str = "t001", attempt: int = 1) -> str:
+    """A live run assignment for the fake live task (``LIVE_ENTRY``)."""
+    return _assignment(
+        srv, seq, task_id=task_id, attempt=attempt,
+        command=f"{sys.executable} live_entry.py",
+        overrides=[f"lines={json.dumps(lines or [])}", f"until={until}", f"gap={gap}",
+                   f"linger={linger}"],
+        live={"live_state_url": srv.url(STATE),
+              "live_outbox_put_url": srv.url(_outbox_path(task_id, attempt)),
+              "live_poll_s": poll_s},
+    )
+
+
+def _outbox(srv: Server, task_id: str = "t001", attempt: int = 1) -> live_mod.Outbox:
+    """The attempt's outbox as the loop reads it."""
+    return live_mod.parse_outbox(srv.blobs[_outbox_path(task_id, attempt)], task_id=task_id,
+                                 attempt=attempt, machine="m01", received_at=_now())
+
+
+def _outbox_puts(srv: Server, task_id: str = "t001", attempt: int = 1) -> list[dict[str, Any]]:
+    with srv.lock:
+        return [json.loads(b) for p, b in srv.puts if p == _outbox_path(task_id, attempt)]
+
+
+def _run_dir(tmp: Path, task_id: str = "t001", attempt: int = 1) -> Path:
+    return tmp / "work" / "tasks" / task_id / str(attempt)
+
+
+def _archive(srv: Server, task_id: str = "t001", attempt: int = 1) -> dict[str, bytes]:
+    with tarfile.open(fileobj=io.BytesIO(srv.blobs[f"/res/{task_id}/{attempt}.tar.gz"])) as t:
+        return {m.name.removeprefix("./"): t.extractfile(m).read()  # type: ignore[union-attr]
+                for m in t.getmembers() if m.isfile()}
+
+
+def test_worker_live_constants_match_the_lab():
+    """The worker re-declares the limits and file names (it imports nothing of the lab)."""
+    assert worker_mod.LIVE_LINE_MAX_BYTES == live_mod.LIVE_LINE_MAX_BYTES == 4096
+    assert worker_mod.LIVE_MAX_MESSAGES == live_mod.LIVE_MAX_MESSAGES == 1000
+    assert worker_mod.LIVE_IN_NAME == live_mod.LIVE_IN_NAME == "live_in.json"
+    assert worker_mod.LIVE_OUT_NAME == live_mod.LIVE_OUT_NAME == "live_out.jsonl"
+    assert worker_mod.CLOCK_SAMPLES == live_mod.CLOCK_SAMPLES
+    assert worker_mod.LIVE_SEEN_MAX == live_mod.LIVE_SEEN_MAX
+
+
+def test_assign_parses_the_live_fields():
+    srv = Server()  # never started: only its URL shapes are used
+    live = worker_mod.Assign(json.loads(_live(srv, 1, poll_s=3.0)))
+    assert live.live
+    assert live.live_state_url == srv.url(STATE)
+    assert live.live_outbox_put_url == srv.url(_outbox_path())
+    assert live.live_poll_s == 3.0
+    static = worker_mod.Assign(json.loads(_assignment(srv, 1)))
+    assert not static.live
+    assert static.live_state_url is static.live_outbox_put_url is None
+    # The poll interval defaults to the spec's 2 s.
+    d = json.loads(_live(srv, 1))
+    del d["live_poll_s"]
+    assert worker_mod.Assign(d).live_poll_s == 2.0
+    # A run with one live URL but not the other is a malformed assignment, never a half-live run.
+    for name in ("live_state_url", "live_outbox_put_url"):
+        half = json.loads(_live(srv, 1))
+        del half[name]
+        with pytest.raises(ValueError):
+            worker_mod.Assign(half)
+    for bad in (0, -1, "2", True, float("nan"), float("inf")):
+        d = json.loads(_live(srv, 1))
+        d["live_poll_s"] = bad
+        with pytest.raises((ValueError, TypeError)):
+            worker_mod.Assign(d)
+    # Only a run is live: an idle assignment carrying the run's state URL runs nothing.
+    idle = json.loads(_assignment(srv, 2, "idle"))
+    idle["live_state_url"] = srv.url(STATE)
+    assert not worker_mod.Assign(idle).live
+
+
+@pytest.mark.parametrize(("version", "python"), [
+    pytest.param(0, sys.executable, id="v0"),
+    pytest.param(4, sys.executable, id="after-swaps"),
+    pytest.param(0, PY310, id="py3.10",
+                 marks=pytest.mark.skipif(PY310 is None, reason="no python3.10")),
+])
+def test_live_task_gets_live_in_before_start_and_outbox_is_uploaded(tmp_path, server, boxes,
+                                                                     version, python):
+    """The task's first line already sees LAB_LIVE_IN at the current version -- v_0, or a later
+    one for a task started after swaps (Review Focus 5) -- and its LAB_LIVE_OUT lines reach the
+    outbox as they appear, numbered from 1, with ``read_at`` on R2's clock."""
+    server.skew_s = 3600.0  # R2's clock an hour ahead of this box's
+    server.put_json(STATE, _state(version))
+    server.put_json("/assign/m01.json",
+                    _live(server, 1, lines=[json.dumps({"n": n}) for n in (1, 2, 3)], gap=0.4))
+    t0 = time.time()
+    box = _start(tmp_path, server, python=python)
+    boxes.append(box)
+    _wait(lambda: "/res/t001/1.json" in server.blobs, 30, box)
+    t1 = time.time()
+
+    run_dir = _run_dir(tmp_path)
+    assert json.loads((run_dir / "first.json").read_text())["version"] == version
+    assert (run_dir / f"copy-v{version}.json").read_bytes() == server.blobs[STATE]  # same JSON
+    assert not (run_dir / "torn").exists()
+    env = json.loads((run_dir / "env.json").read_text())
+    assert env["LAB_LIVE_IN"] == str(run_dir / live_mod.LIVE_IN_NAME)
+    assert env["LAB_LIVE_OUT"] == str(run_dir / live_mod.LIVE_OUT_NAME)
+    assert Path(env["LAB_LIVE_IN"]).is_absolute() and Path(env["LAB_LIVE_OUT"]).is_absolute()
+
+    ob = _outbox(server)
+    assert ob.cause is None and ob.dropped == 0
+    # The version read before the start is no sighting: a sighting is a publish reaching a
+    # running task, and this one may have waited out a boot or an idle spell (the loop's
+    # LiveRun.note_seen takes every first sighting as down latency).
+    assert ob.seen == []
+    assert [(m.seq, m.payload) for m in ob.messages] == [(1, {"n": 1}), (2, {"n": 2}),
+                                                         (3, {"n": 3})]
+    assert ob.clock_offset_s == pytest.approx(3600.0, abs=1.5)
+    for m in ob.messages:
+        assert m.read_at is not None
+        assert t0 + 3600 - 1.5 <= m.read_at.timestamp() <= t1 + 3600 + 1.5
+    puts = _outbox_puts(server)
+    assert puts[-1]["final"] is True and puts[-1]["machine"] == "m01"
+    assert any(not p["final"] and p["messages"] for p in puts), "uploaded while the task ran"
+    assert ResultRecord.model_validate_json(server.blobs["/res/t001/1.json"]).exit_code == 0
+    # The archive carries LAB_LIVE_OUT, read with the same numbering.
+    msgs, dropped = live_mod.parse_live_lines(
+        _archive(server)[live_mod.LIVE_OUT_NAME], task_id="t001", attempt=1, machine="m01",
+        received_at=_now())
+    assert ([m.seq for m in msgs], dropped) == ([1, 2, 3], 0)
+    assert "ab" * 32 not in box.log, "pre-signed query strings never reach the log"
+
+
+def test_new_version_reaches_the_running_task(tmp_path, server, boxes):
+    server.put_json(STATE, _state(0))
+    server.put_json("/assign/m01.json", _live(server, 1, until=1, linger=1.5))
+    box = _start(tmp_path, server)
+    boxes.append(box)
+    run_dir = _run_dir(tmp_path)
+    _wait(lambda: (run_dir / "first.json").exists(), 20, box)
+    time.sleep(0.3)
+    swapped = time.time()
+    server.put_json(STATE, _state(1))
+    _wait(lambda: (run_dir / "copy-v1.json").exists(), 10, box)
+    rows = [json.loads(ln) for ln in (run_dir / "versions.jsonl").read_text().splitlines()]
+    assert [r["version"] for r in rows] == [0, 1]
+    assert rows[1]["at"] - swapped <= 2 * LIVE_POLL_S, rows
+    assert (run_dir / "copy-v1.json").read_bytes() == server.blobs[STATE]
+    assert not (run_dir / "torn").exists()
+
+    _wait(lambda: "/res/t001/1.json" in server.blobs, 30, box)
+    ob = _outbox(server)
+    # The swap is recorded with when it was written (R2's clock: no skew here); the version the
+    # task started on is not a swap.
+    assert [v for v, _ in ob.seen] == [1]
+    assert swapped - 1.5 <= ob.seen[0][1].timestamp() <= swapped + 2 * LIVE_POLL_S + 1.5
+    # ... and went up while the task ran, not only with the final outbox.
+    assert any(not p["final"] and [s["version"] for s in p["seen"]] == [1]
+               for p in _outbox_puts(server))
+
+
+def test_live_limits_drop_and_count(tmp_path, server, boxes):
+    """A line over 4 KB and a line that is not a JSON object are dropped and counted; they still
+    take their line numbers, and the task is not killed."""
+    server.put_json(STATE, _state(0))
+    lines = [json.dumps({"n": 1}), json.dumps({"pad": "x" * 5000}), "[1, 2]",
+             json.dumps({"n": 4})]
+    server.put_json("/assign/m01.json", _live(server, 1, lines=lines))
+    box = _start(tmp_path, server)
+    boxes.append(box)
+    _wait(lambda: "/res/t001/1.json" in server.blobs, 30, box)
+    ob = _outbox(server)
+    assert [(m.seq, m.payload) for m in ob.messages] == [(1, {"n": 1}), (4, {"n": 4})]
+    assert ob.dropped == 2 and _outbox_puts(server)[-1]["dropped"] == 2
+    assert ResultRecord.model_validate_json(server.blobs["/res/t001/1.json"]).exit_code == 0
+    msgs, dropped = live_mod.parse_live_lines(
+        _archive(server)[live_mod.LIVE_OUT_NAME], task_id="t001", attempt=1, machine="m01",
+        received_at=_now())
+    assert ([m.seq for m in msgs], dropped) == ([1, 4], 2)
+
+
+def test_final_outbox_is_uploaded_before_the_result(tmp_path, server, boxes):
+    """Lines written just before the task exits still go up, in a last outbox marked final, and
+    that PUT comes before the result's."""
+    server.put_json(STATE, _state(0))
+    server.put_json("/assign/m01.json",
+                    _live(server, 1, lines=[json.dumps({"n": n}) for n in range(1, 6)]))
+    box = _start(tmp_path, server)
+    boxes.append(box)
+    _wait(lambda: "/res/t001/1.json" in server.blobs, 30, box)
+    with server.lock:
+        order = [p for _, m, p in server.requests
+                 if m == "PUT" and (p == _outbox_path() or p.startswith("/res/"))]
+    last = max(i for i, p in enumerate(order) if p == _outbox_path())
+    assert order[last + 1:] == ["/res/t001/1.tar.gz", "/res/t001/1.json"]
+    puts = _outbox_puts(server)
+    assert puts[-1]["final"] is True and not any(p["final"] for p in puts[:-1])
+    assert [m["seq"] for m in puts[-1]["messages"]] == [1, 2, 3, 4, 5]
+
+
+def test_static_task_sees_no_live_env(tmp_path, server, boxes):
+    """A static run (3.8): no LAB_LIVE_* in the task's env, no live file, no live request."""
+    server.put_json(STATE, _state(0))  # there to be read, were anything to read it
+    static = _assignment(server, 1, command=f"{sys.executable} live_entry.py",
+                         overrides=[f"lines={json.dumps([json.dumps({'n': 1})])}"])
+    assert not [k for k in json.loads(static) if k.startswith("live_")]
+    server.put_json("/assign/m01.json", static)
+    box = _start(tmp_path, server)
+    boxes.append(box)
+    _wait(lambda: "/res/t001/1.json" in server.blobs, 30, box)
+    _wait(lambda: server.statuses()[-1].phase == "idle", 5, box)
+    env = json.loads((_run_dir(tmp_path) / "env.json").read_text())
+    assert not [k for k in env if k.startswith("LAB_LIVE")]
+    assert json.loads((_run_dir(tmp_path) / "first.json").read_text())["version"] is None
+    members = _archive(server)
+    assert live_mod.LIVE_IN_NAME not in members and live_mod.LIVE_OUT_NAME not in members
+    with server.lock:
+        assert not [p for _, _, p in server.requests if p.startswith("/live/")]
+
+
+def test_task_waits_for_the_first_live_state(tmp_path, server, boxes):
+    """R-P7: a live task does not start until the live state has been read once."""
+    server.put_json("/assign/m01.json", _live(server, 1))  # state.json not written yet: 404
+    box = _start(tmp_path, server)
+    boxes.append(box)
+
+    def state_gets() -> int:
+        with server.lock:
+            return sum(1 for _, p in server.gets if p == STATE)
+
+    _wait(lambda: state_gets() >= 1, 20, box)
+    time.sleep(2.0)
+    assert state_gets() >= 2, "it keeps asking"
+    assert not [c for c in box.uv_calls() if c.startswith("run ")], "not started"
+    assert any("live state" in (s.error or "") for s in server.statuses())
+    served = time.time()
+    server.put_json(STATE, _state(0))
+    _wait(lambda: "/res/t001/1.json" in server.blobs, 30, box)
+    first = json.loads((_run_dir(tmp_path) / "first.json").read_text())
+    assert first["version"] == 0 and first["at"] >= served
+    assert server.statuses()[-1].error is None
+
+
+def test_preempted_live_task_stops_its_live_paths(tmp_path, server, boxes):
+    """A live task the loop takes away is killed like any other; its live paths stop with it
+    (no more state reads) and no final outbox goes up for a run that is no longer this
+    machine's."""
+    server.put_json(STATE, _state(0))
+    server.put_json("/assign/m01.json",
+                    _live(server, 1, lines=[json.dumps({"n": 1})], until=99))  # runs ~30 s
+    box = _start(tmp_path, server)
+    boxes.append(box)
+    _wait(lambda: _outbox_path() in server.blobs, 20, box)  # running, its line uploaded
+    server.put_json("/assign/m01.json", _assignment(server, 2, "idle"))
+    _wait(lambda: server.statuses()[-1].phase == "idle" and server.statuses()[-1].seq_seen == 2,
+          10, box)
+
+    def live_requests() -> int:
+        with server.lock:
+            return sum(1 for _, _, p in server.requests if p.startswith("/live/"))
+
+    n = live_requests()
+    time.sleep(2.5)
+    assert live_requests() == n, "its live paths stopped"
+    assert not any(p["final"] for p in _outbox_puts(server))
+    assert "/res/t001/1.json" not in server.blobs
+
+
+def test_live_task_never_starts_once_the_run_is_taken_away(tmp_path, server, boxes):
+    """Waiting for the first live state stops when the newest assignment no longer names the
+    run: the task never starts, and the machine goes idle."""
+    server.put_json("/assign/m01.json", _live(server, 1))  # the state never comes
+    box = _start(tmp_path, server)
+    boxes.append(box)
+
+    def state_gets() -> int:
+        with server.lock:
+            return sum(1 for _, p in server.gets if p == STATE)
+
+    _wait(lambda: state_gets() >= 1, 20, box)
+    server.put_json("/assign/m01.json", _assignment(server, 2, "idle"))
+    _wait(lambda: server.statuses()[-1].phase == "idle" and server.statuses()[-1].seq_seen == 2,
+          10, box)
+    n = state_gets()
+    time.sleep(2.5)
+    assert state_gets() == n, "it stopped asking"
+    assert not [c for c in box.uv_calls() if c.startswith("run ")]
+    assert "/res/t001/1.json" not in server.blobs and _outbox_path() not in server.blobs
+    assert server.statuses()[-1].error is None
+
+
+def _channel(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
+    """A LiveChannel on an in-process worker, never started: no thread, no request."""
+    w = _inproc_worker(tmp_path, monkeypatch)
+    a = worker_mod.Assign(json.loads(_live(Server(), 1)))
+    run_dir = tmp_path / "rd"
+    run_dir.mkdir()
+    return worker_mod.LiveChannel(w, a, run_dir)
+
+
+def _read_like_the_lab(ch: Any) -> tuple[live_mod.Outbox, list[live_mod.Message], int]:
+    """What the worker would upload now, and what the loop reads from the archive."""
+    ob = live_mod.parse_outbox(ch._body(final=False), task_id="t001", attempt=1, machine="m01",
+                               received_at=_now())
+    data = (ch.run_dir / worker_mod.LIVE_OUT_NAME).read_bytes()
+    msgs, dropped = live_mod.parse_live_lines(data, task_id="t001", attempt=1, machine="m01",
+                                              received_at=_now())
+    return ob, msgs, dropped
+
+
+def test_live_lines_are_numbered_and_judged_as_the_archive_is(tmp_path, monkeypatch):
+    """The worker's reading of LAB_LIVE_OUT, a few bytes at a time, gives the same messages,
+    sequence numbers and dropped count as the loop's reading of the archived file."""
+    ch = _channel(tmp_path, monkeypatch)
+    out = ch.run_dir / worker_mod.LIVE_OUT_NAME
+    limit = worker_mod.LIVE_LINE_MAX_BYTES
+    at_limit = b'{"p":"' + b"x" * (limit - 8) + b'"}'
+    assert len(at_limit) == limit
+    writes = [
+        b'{"n":1}\n',  # 1
+        b"\n",  # 2: blank -- numbered, dropped
+        at_limit + b"\n",  # 3: exactly the limit (its newline not counted)
+        b'{"p":"' + b"x" * (limit - 7) + b'"}\n',  # 4: one byte over
+        b'{"x": NaN}\n',  # 5: not JSON the lab takes
+        b'{"x": 1e999}\n',  # 6: infinite
+        b'\xff{"n": 7}\n',  # 7: not UTF-8
+        b'"a string"\n',  # 8: not an object
+        b'{"split": ', b'"in two writes"}\n',  # 9: one line, two writes
+        b'{"pad": "' + b"x" * 3000, b"x" * 3000 + b'"}\n',  # 10: over the limit across reads
+        b'{"y": 1}\r\n',  # 11: the \r is the line's
+        b'{"partial": 1}',  # not a line yet
+    ]
+    for chunk in writes:
+        with out.open("ab") as f:
+            f.write(chunk)
+        ch._scan()
+    ob, msgs, dropped = _read_like_the_lab(ch)
+    assert [m.seq for m in msgs] == [1, 3, 9, 11]
+    assert [(m.seq, m.payload) for m in ob.messages] == [(m.seq, m.payload) for m in msgs]
+    assert ob.dropped == dropped == 7
+    # The partial line becomes line 12 once its newline arrives.
+    with out.open("ab") as f:
+        f.write(b"\n")
+    ch._scan()
+    ob, msgs, dropped = _read_like_the_lab(ch)
+    assert [m.seq for m in ob.messages] == [m.seq for m in msgs] == [1, 3, 9, 11, 12]
+
+
+def test_live_lines_past_the_message_limit_are_dropped_and_counted(tmp_path, monkeypatch):
+    ch = _channel(tmp_path, monkeypatch)
+    out = ch.run_dir / worker_mod.LIVE_OUT_NAME
+    n = worker_mod.LIVE_MAX_MESSAGES
+    with out.open("ab") as f:
+        f.write(b"".join(json.dumps({"i": i}).encode() + b"\n" for i in range(n - 2)))
+    ch._scan()
+    with out.open("ab") as f:
+        f.write(b"".join(json.dumps({"i": i}).encode() + b"\n" for i in range(n - 2, n + 3)))
+        f.write(b'{"i": "partial"')
+    ch._scan()
+    ob, msgs, dropped = _read_like_the_lab(ch)
+    assert [m.seq for m in ob.messages] == [m.seq for m in msgs] == list(range(1, n + 1))
+    assert ob.dropped == dropped == 3
+    raw = json.loads(ch._body(final=False))  # the worker's own count, not the reader's cut
+    assert (len(raw["messages"]), raw["dropped"]) == (n, 3)
+    with out.open("ab") as f:
+        f.write(b"}\n" + b'{"i": 0}\n' * 2)
+    ch._scan()
+    ob, _, dropped = _read_like_the_lab(ch)
+    assert ob.dropped == dropped == 6
+    assert len(ch._body(final=True)) < 6 << 20  # under the loop's LIVE_OUTBOX_MAX_BYTES
+
+
+def test_live_clock_offset_is_the_median_of_the_last_samples(tmp_path, monkeypatch):
+    """Offset = R2's ``Date`` - the midpoint of send and receive, median of the last 15."""
+    ch = _channel(tmp_path, monkeypatch)
+    assert ch.offset_s is None
+    base = datetime(2026, 12, 21, 12, 0, 0, tzinfo=timezone.utc).timestamp()
+    date = "Mon, 21 Dec 2026 12:00:00 GMT"
+    ch._observe(date, base - 11.0, base - 9.0)  # midpoint 10 s behind R2: +10
+    ch._observe(None, base, base)  # no Date: no sample
+    ch._observe("not a date", base, base)
+    assert ch.offset_s == pytest.approx(10.0)
+    for _ in range(worker_mod.CLOCK_SAMPLES):
+        ch._observe(date, base + 4.0, base + 6.0)  # -5, fifteen times
+    assert ch.offset_s == pytest.approx(-5.0)  # the +10 sample has aged out
+    assert ch._r2_iso(base) == "2026-12-21T11:59:55.000+00:00"
+
+
+def test_live_final_outbox_failure_is_not_fatal(tmp_path, monkeypatch):
+    ch = _channel(tmp_path, monkeypatch)
+    calls: list[str] = []
+    logged: list[str] = []
+
+    def refuse(method: str, url: str, **_k: object) -> tuple[int, bytes, str | None]:
+        calls.append(method)
+        return 503, b"", None
+
+    monkeypatch.setattr(worker_mod, "http_call_dated", refuse)
+    monkeypatch.setattr(worker_mod, "IO_DELAYS", (0.01, 0.01))
+    monkeypatch.setattr(worker_mod, "log", logged.append)
+    ch.start()
+    ch.stop()  # returns: the archive carries the lines
+    assert calls.count("PUT") == 3
+    assert any("final outbox" in m and "HTTP 503" in m for m in logged), logged

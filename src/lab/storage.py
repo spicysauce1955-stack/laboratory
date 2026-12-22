@@ -13,7 +13,9 @@ from __future__ import annotations
 
 import os
 import stat
+from dataclasses import dataclass
 from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Any, Literal
 
@@ -53,6 +55,31 @@ def r2_enabled() -> bool:
 class ObjectTooLarge(ValueError):
     """An object larger than the caller allowed (:meth:`R2Store.get_to_file`,
     :meth:`R2Store.get_bytes`)."""
+
+
+@dataclass(frozen=True)
+class CondRead:
+    """The outcome of a conditional read (:meth:`R2Store.get_if_changed`). ``server_time`` is the
+    response's ``Date`` header, UTC-aware, or None when absent or unparsable."""
+
+    status: Literal["missing", "unchanged", "changed"]
+    data: bytes | None
+    etag: str | None
+    server_time: datetime | None
+
+
+def _response_date(response: Any) -> datetime | None:
+    """The ``Date`` header of a boto response (or a ClientError's ``response``), UTC-aware.
+    Never raises: a missing or unparsable header is None."""
+    try:
+        meta = response.get("ResponseMetadata") or {}
+        headers = meta.get("HTTPHeaders") or {}
+        raw = headers.get("date")
+        if not raw:
+            return None
+        return _utc(parsedate_to_datetime(str(raw)))
+    except Exception:  # noqa: BLE001 — a clock hint must never fail the read it rides on
+        return None
 
 
 class R2Store:
@@ -148,6 +175,49 @@ class R2Store:
 
     def put_bytes(self, key: str, data: bytes) -> None:
         self._s3.put_object(Bucket=self.bucket, Key=key, Body=data)
+
+    def put_bytes_dated(self, key: str, data: bytes) -> datetime | None:
+        """Write the object; the PUT response's ``Date`` (R2's clock), or None if unreadable."""
+        response = self._s3.put_object(Bucket=self.bucket, Key=key, Body=data)
+        return _response_date(response)
+
+    def get_if_changed(self, key: str, etag: str | None, *, max_bytes: int) -> CondRead:
+        """Read ``key`` unless its ETag is still ``etag`` (``unchanged``, no body transferred).
+        A missing key is ``missing``; an object past ``max_bytes`` raises
+        :class:`ObjectTooLarge` like :meth:`get_bytes`."""
+        kwargs: dict[str, Any] = {"Bucket": self.bucket, "Key": key}
+        if etag is not None:
+            kwargs["IfNoneMatch"] = etag
+        try:
+            response = self._s3.get_object(**kwargs)
+        except Exception as e:  # noqa: BLE001 — boto raises dynamic ClientError subclasses
+            code = _error_code(e)
+            if code in ("304", "NotModified"):
+                return CondRead("unchanged", None, etag, _response_date(getattr(e, "response", None)))
+            if "NoSuchKey" in str(e) or code in ("NoSuchKey", "404"):
+                return CondRead("missing", None, None, None)
+            raise
+        stream = response["Body"]
+        chunks: list[bytes] = []
+        size = 0
+        try:
+            while True:
+                chunk = stream.read(1 << 16)
+                if not chunk:
+                    break
+                size += len(chunk)
+                if size > max_bytes:
+                    raise ObjectTooLarge(f"{key} is larger than {max_bytes:,} bytes")
+                chunks.append(chunk)
+        finally:
+            close = getattr(stream, "close", None)
+            if callable(close):
+                close()
+        new_etag = response.get("ETag")
+        return CondRead(
+            "changed", b"".join(chunks), str(new_etag) if new_etag else None,
+            _response_date(response),
+        )
 
     def put_text(self, key: str, text: str) -> None:
         self.put_bytes(key, text.encode())

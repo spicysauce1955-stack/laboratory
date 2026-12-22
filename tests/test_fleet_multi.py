@@ -1093,7 +1093,8 @@ def test_boot_sizes() -> None:
     """Vast's payload is today's onstart byte for byte (the simulated world parses it by token
     position, and live Vast runs were measured on it). RunPod's script fits its create body
     (90,000 bytes). Salad's command elements fit Salad's 1,000 each with a 600-character
-    pre-signed URL; its full script lives in R2. A payload over its provider's limit, a Salad
+    pre-signed URL, which is an element of its own (one of 1,001 is refused); its full script
+    lives in R2. A payload over its provider's limit, a Salad
     one with nothing to fetch, or a fetch URL for a provider that never fetches is refused."""
     assert boot.MAX_BOOT_BYTES == {"vast": 12000, "runpod": 90000, "salad": 1000}
     assert boot.MAX_BOOT_BYTES["vast"] == MAX_ONSTART_CHARS
@@ -1117,7 +1118,7 @@ def test_boot_sizes() -> None:
     salad = boot.payload_for("salad", worker_url=worker, worker_args=args, fetch_url=fetch)
     assert salad.fetch_url == fetch and "--provider salad" in salad.script
     cmd = boot.salad_command(fetch)
-    assert cmd[:2] == ["bash", "-c"] and fetch.split("?")[0] in cmd[2]
+    assert cmd == ["bash", "-c", cmd[2], boot.SALAD_ARGV0, fetch] and fetch not in cmd[2]
     assert max(len(e.encode()) for e in cmd) <= boot.MAX_BOOT_BYTES["salad"]
 
     for p, shell in ((vast, "sh"), (runpod, "sh"), (runpod, "bash"), (salad, "bash")):
@@ -1129,7 +1130,7 @@ def test_boot_sizes() -> None:
                          worker_args=[*args, "--pad", "x" * 90_000], fetch_url=None)
     with pytest.raises(ValueError, match="1,000"):
         boot.payload_for("salad", worker_url=worker, worker_args=args,
-                         fetch_url=_url("machines/m01/boot.sh", 1000))
+                         fetch_url=_url("machines/m01/boot.sh", 1001))
     with pytest.raises(ValueError, match="fetch"):
         boot.payload_for("salad", worker_url=worker, worker_args=args, fetch_url=None)
     for name in ("vast", "runpod"):

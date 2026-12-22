@@ -882,6 +882,10 @@ def refuse_fleet_only_flags(
     verifier: str | None,
     providers: str | Sequence[str] = _FLEET_PROVIDERS_DEFAULT,
     salad_priority: str = _FLEET_SALAD_PRIORITY_DEFAULT,
+    referee: str | None = None,
+    live_poll_s: float | None = None,
+    vast_interruptible: bool = False,
+    vast_unverified: bool = False,
 ) -> None:
     """Refuse a fleet-only sweep option given without ``--embarrassingly-parallel``. Pure; a no-op
     at the defaults, so a plain ``lab sweep`` behaves exactly as before. ``--budget`` in
@@ -899,8 +903,12 @@ def refuse_fleet_only_flags(
             ("--image", image is not None),
             ("--uv-project", uv_project != _FLEET_UV_PROJECT_DEFAULT),
             ("--verifier", verifier is not None),
+            ("--referee", referee is not None),
+            ("--live-poll-s", live_poll_s is not None),
             ("--providers", split_providers(providers) != [_FLEET_PROVIDERS_DEFAULT]),
             ("--salad-priority", salad_priority != _FLEET_SALAD_PRIORITY_DEFAULT),
+            ("--vast-interruptible", vast_interruptible),
+            ("--vast-unverified", vast_unverified),
         )
         if is_set
     ]
@@ -1023,6 +1031,8 @@ def validate_fleet_sweep(
     code_ref: str,
     providers: Sequence[str] = ("vast",),
     salad_priority: str = _FLEET_SALAD_PRIORITY_DEFAULT,
+    vast_interruptible: bool = False,
+    vast_unverified: bool = False,
 ) -> float:
     """Refuse a ``--embarrassingly-parallel`` sweep that cannot run as asked; return the budget.
     Pure: runs before anything is created, so a refusal leaves no run dir behind.
@@ -1059,6 +1069,16 @@ def validate_fleet_sweep(
             f"--salad-priority {salad_priority} applies only when salad is in --providers "
             f"(got {','.join(providers)})"
         )
+    if vast_interruptible and "vast" not in providers:
+        raise LabError(
+            f"--vast-interruptible applies only when vast is in --providers "
+            f"(got {','.join(providers)})"
+        )
+    if vast_unverified and "vast" not in providers:
+        raise LabError(
+            f"--vast-unverified applies only when vast is in --providers "
+            f"(got {','.join(providers)})"
+        )
     if resources.openshift is not None:
         raise LabError("--mount/--secret-env/--expires are --backend openshift options; drop them")
     if shard_size is not None:
@@ -1085,6 +1105,28 @@ def validate_fleet_sweep(
         if machines is None:
             raise LabError("a fixed fleet (no --optimize) needs --machines N")
     return budget_usd
+
+
+def _validate_referee(
+    repo: Path, referee: str | None, live_poll_s: float | None
+) -> None:
+    """``--referee path/to/file.py:func`` (a live run) and ``--live-poll-s``: the same shape
+    check as ``--verifier``, and the poll interval's bounds (the spec's own: 1 to 60 s)."""
+    if live_poll_s is not None:
+        if referee is None:
+            raise LabError("--live-poll-s only applies with --referee")
+        if not 1.0 <= live_poll_s <= 60.0:
+            raise LabError(f"--live-poll-s {live_poll_s}: must be between 1 and 60 seconds")
+    if referee is None:
+        return
+    path, sep, func = referee.rpartition(":")
+    if not sep or not path.endswith(".py") or not func.isidentifier():
+        raise LabError(
+            f"--referee {referee!r}: expected path/to/file.py:func (a function judging a "
+            "task's messages)"
+        )
+    if not (repo / path).is_file():
+        raise LabError(f"--referee {referee!r}: {path} is not a file in {repo}")
 
 
 def _validate_verifier(repo: Path, verifier: str | None) -> None:
@@ -1619,6 +1661,10 @@ class Lab:
         yes: bool = False,
         providers: str | Sequence[str] = _FLEET_PROVIDERS_DEFAULT,
         salad_priority: str = _FLEET_SALAD_PRIORITY_DEFAULT,
+        referee: str | None = None,
+        live_poll_s: float | None = None,
+        vast_interruptible: bool = False,
+        vast_unverified: bool = False,
     ) -> tuple[str, list[str]]:
         """Submit one job per grid point under a shared sweep_id (FR-A5).
 
@@ -1647,7 +1693,8 @@ class Lab:
                 optimize=optimize, budget_usd=budget_usd, machines=machines,
                 max_machines=max_machines, work_key=work_key, cycles_metric=cycles_metric,
                 image=image, uv_project=uv_project, verifier=verifier, providers=providers,
-                salad_priority=salad_priority,
+                salad_priority=salad_priority, referee=referee, live_poll_s=live_poll_s,
+                vast_interruptible=vast_interruptible, vast_unverified=vast_unverified,
             )
         if not grid and seeds is None:
             # One guard for every shell (thin-shell rule): a "sweep" with no axis would silently
@@ -1661,6 +1708,8 @@ class Lab:
                 machines=machines, max_machines=max_machines, work_key=work_key,
                 cycles_metric=cycles_metric, image=image, uv_project=uv_project,
                 verifier=verifier, yes=yes, providers=providers, salad_priority=salad_priority,
+                referee=referee, live_poll_s=live_poll_s, vast_interruptible=vast_interruptible,
+                vast_unverified=vast_unverified,
             )
         row_key_cols = _parse_row_key(row_key, seed_column) if row_key is not None else None
         cells = expand_grid(grid)
@@ -1776,6 +1825,10 @@ class Lab:
         yes: bool,
         providers: str | Sequence[str] = _FLEET_PROVIDERS_DEFAULT,
         salad_priority: str = _FLEET_SALAD_PRIORITY_DEFAULT,
+        referee: str | None = None,
+        live_poll_s: float | None = None,
+        vast_interruptible: bool = False,
+        vast_unverified: bool = False,
     ) -> tuple[str, list[str]]:
         """One fleet run for the whole grid x seeds: validate, preflight, confirm the budget,
         then create the run's manifest (provenance exactly as a job's) and hand it, with its
@@ -1800,7 +1853,8 @@ class Lab:
             max_machines=max_machines, accelerators=accelerators, resources=res,
             backend_name=self.backend.name, shard_size=shard_size,
             sweep_max_cost=sweep_max_cost, code_ref=code_ref, providers=names,
-            salad_priority=salad_priority,
+            salad_priority=salad_priority, vast_interruptible=vast_interruptible,
+            vast_unverified=vast_unverified,
         )
         salad_org, salad_project = fleet_provider_settings(names)
         vast_only = names == [_FLEET_PROVIDERS_DEFAULT]
@@ -1816,6 +1870,7 @@ class Lab:
             raise LabError(str(e)) from e
         tasks = fleet_tasks(expand_grid(grid), seeds=seed_set, seed=seed, work_key=work_key)
         _validate_verifier(self.repo, verifier)
+        _validate_referee(self.repo, referee, live_poll_s)
         timeout_s = parse_duration(res.timeout)
         disk_gb = res.disk_size or int(FleetSpec.model_fields["disk_gb"].default)
         mode = FleetMode.optimize if optimize else FleetMode.fixed
@@ -1850,6 +1905,10 @@ class Lab:
         where = titles[0] if len(titles) == 1 else f"{', '.join(titles[:-1])} and {titles[-1]}"
         if "salad" in names:
             where += f" ({salad_priority} priority)"
+        if vast_interruptible:
+            where += " (Vast as interruptible bids where they save enough)"
+        if vast_unverified:
+            where += " (unverified Vast hosts too)"
         confirm_paid_run(
             f"[lab] fleet run: {len(tasks)} task(s) ({total_cycles:g} cycles) of {command!r} on "
             f"{where} machines rented directly — {fleet_shape}, image {image}. Hard budget "
@@ -1878,6 +1937,10 @@ class Lab:
             config["providers"] = names
             if "salad" in names:
                 config["salad_priority"] = salad_priority
+        if vast_interruptible:  # left out while off: such a run's config is what it always was
+            config["vast_interruptible"] = True
+        if vast_unverified:  # likewise
+            config["vast_unverified"] = True
         manifest = self._create_manifest(
             JobSpec(
                 code_ref="HEAD",
@@ -1909,10 +1972,14 @@ class Lab:
             cycles_metric=cycles_metric,
             task_timeout_s=int(timeout_s) if timeout_s is not None else None,
             verifier=verifier,
+            referee=referee,
+            live_poll_s=live_poll_s or 2.0,
             providers=names,
             salad_priority=cast("SaladPriority", salad_priority),  # checked above
             salad_org=salad_org,
             salad_project=salad_project,
+            vast_interruptible=vast_interruptible,
+            vast_unverified=vast_unverified,
         )
         backend.submit(manifest, spec)
         return run_id, [run_id]
@@ -3175,7 +3242,8 @@ class Lab:
             instances = []
             vast_pass = "skipped (vastai-sdk not installed)"
         except Exception as e:  # noqa: BLE001
-            vast_pass = _blind("orphans", f"could not list Vast.ai rentals: {e}", e)
+            # redacted: an SDK HTTPError repeats the URL, api_key included
+            vast_pass = _blind("orphans", f"could not list Vast.ai rentals: {redact(str(e))}", e)
             instances = []
 
         # RunPod's and Salad's fleet-labelled instances, snapshotted with the others (before
