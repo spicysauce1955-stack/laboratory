@@ -40,7 +40,9 @@ launches and every active run is cancelled, including one adopted after that. Th
 
 Data health (I5): a run that has rented no machine 10 min after its launch is cancelled, and so is
 one whose referee summary still shows 0 counted lines ``NO_LINES_S`` after it was first seen
-renting. An entry with ``requires_lines_from_block`` launches only once a run of that block
+renting, re-read once, its first rent at least ``HEALTH_MIN_RENT_AGE_S`` old, and no machine live
+(or the first rent ``HEALTH_MAX_WAIT_S`` old). A status that cannot be read (an error answer, a
+non-zero exit, no ``job_id``/``state``/``fleet``) is never a verdict: it is read again. An entry with ``requires_lines_from_block`` launches only once a run of that block
 recorded counted lines. ``--k-override`` is at most 2^26, and an entry expecting
 ``MAX_MATCHES_PER_TASK`` or more matches per task (work x K / 2^D) is refused. Before a block
 that uses Salad starts, the fleet watcher's heartbeat is read through ``lab doctor --cloud fleet
@@ -82,8 +84,17 @@ TERMINAL = {"succeeded", "failed", "cancelled", "timed_out", "preempted"}
 VAST_STAGGER_S = 60.0
 NO_RENT_S = 600.0
 #: A run whose referee summary still shows 0 counted lines this long after it was first seen
-#: renting is cancelled: a crash loop, an OOM, or every line judged invalid.
+#: renting is checked for a cancel: a crash loop, an OOM, or every line judged invalid.
 NO_LINES_S = 1200.0
+#: No "0 counted lines" cancel while the run's first machine was rented less than this long ago
+#: (its fleet_state.json's earliest ``rented_at``; else the first read that saw a machine).
+HEALTH_MIN_RENT_AGE_S = 1800.0
+#: Live machines (``fleet.machines_live`` > 0) defer that cancel, at most until the first rent is
+#: this old: a dud first wave is replaced after the loop's 1,200 s boot allowance and the
+#: replacement then boots, but a crash loop keeps its machines live too.
+HEALTH_MAX_WAIT_S = 3600.0
+#: A deferred health verdict is read again this much later (never a status loop).
+HEALTH_RECHECK_S = 300.0
 WAIT_SLACK_S = 45 * 60.0
 POLL_S = 30.0
 LAUNCH_CALL_S = 1800.0
@@ -461,6 +472,7 @@ class Active:
     cancelled_at: float | None = None
     rented_at: float | None = None  # when a status read first showed a machine
     lines: int | None = None  # counted lines, once a status read showed some
+    next_check_at: float | None = None  # a deferred health verdict's next read
     done_file: str = ""
 
 
@@ -472,6 +484,7 @@ class Unknown:
     entry: Entry
     at: float
     key: str
+    measure_max_s: float | None = None  # what the launch asked for (a clamp), if known
 
 
 @dataclass
@@ -565,7 +578,10 @@ class Programme:
             elif act in ("launch_intent", "launch_unknown") and name not in self.launched:
                 e = self.entry(name)
                 if e is not None:
-                    self.unknown[e.name] = Unknown(e, self.clock.now(), str(e.raw["key_seed"]))
+                    prev = self.unknown.get(e.name)
+                    mx = rec.get("measure_max_s", prev.measure_max_s if prev else None)
+                    self.unknown[e.name] = Unknown(e, self.clock.now(), str(e.raw["key_seed"]),
+                                                   None if mx is None else float(mx))
             elif act == "launch_released":
                 self.unknown.pop(name or "", None)
 
@@ -694,7 +710,7 @@ class Programme:
             if run_id is not None:
                 self.log("launch_nonzero", name=e.name, run_id=run_id,
                          returncode=res.returncode)
-            self.unknown[e.name] = Unknown(e, self.clock.now(), str(e.raw["key_seed"]))
+            self.unknown[e.name] = Unknown(e, self.clock.now(), str(e.raw["key_seed"]), mx)
             self.log("launch_unknown", name=e.name, returncode=res.returncode,
                      booked_usd=e.budget, stderr_tail=self.scrub(res.stderr[-300:]),
                      ledger=self.ledger())
@@ -737,8 +753,11 @@ class Programme:
 
     def adopt_unknown(self, u: Unknown, run_id: str, how: str,
                       measure_max_s: float | None = None) -> None:
+        """Adopt an unknown launch's run, watched with the ``measure_max_s`` its launch asked
+        for (a deadline clamp), not the plan's."""
         self.unknown.pop(u.entry.name, None)
-        self.adopt(u.entry, run_id, how, measure_max_s)
+        self.adopt(u.entry, run_id, how,
+                   u.measure_max_s if measure_max_s is None else measure_max_s)
 
     def book_strays(self) -> None:
         """Book every run on disk, created since the programme started, whose manifest carries a
@@ -805,9 +824,36 @@ class Programme:
         a.wait_tries += 1
         self.log("wait", run_id=a.run_id, timeout_s=int(t))
 
-    def status(self, run_id: str) -> dict[str, Any] | None:
+    def read_status(self, run_id: str) -> tuple[dict[str, Any] | None, str]:
+        """``lab status``'s document for ``run_id`` and "" -- or None and why it is unreadable:
+        a non-zero exit (an ``{"error": ...}`` answer), no JSON, or an object that is not this
+        run's status (no ``job_id``/``state``: e.g. the last-object fallback picking a nested
+        object out of a truncated document)."""
         res = self.call(self.lab("status", run_id))
-        return parse_json_out(res.stdout)
+        if res.returncode != 0:
+            return None, f"lab status exit {res.returncode}"
+        d = parse_json_out(res.stdout)
+        if d is None:
+            return None, "no JSON object in lab status output"
+        if d.get("job_id") != run_id or not isinstance(d.get("state"), str):
+            return None, "not this run's status document (no job_id/state)"
+        return d, ""
+
+    def status(self, run_id: str) -> dict[str, Any] | None:
+        return self.read_status(run_id)[0]
+
+    def first_rent_at(self, a: Active) -> float:
+        """When the run rented its first machine: the earliest ``rented_at`` in its
+        ``fleet_state.json``, else the first status read that saw a machine."""
+        try:
+            st = json.loads((self.run_dir / "runs" / a.run_id / "fleet_state.json").read_text(
+                encoding="utf-8"))
+            times = [datetime.fromisoformat(str(m["rented_at"])).timestamp()
+                     for m in st["machines"].values()]
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            times = []
+        observed = a.rented_at if a.rented_at is not None else self.clock.now()
+        return min([*times, observed])
 
     def cancel(self, a: Active, why: str) -> None:
         res = self.call(self.lab("cancel", a.run_id))
@@ -839,8 +885,8 @@ class Programme:
                 self.finish(a, "terminal", wait_rc=rc)
                 continue
             st = self.status(a.run_id)  # wait gave up / failed: ask once
-            if st is not None and st.get("status") in TERMINAL:
-                self.finish(a, "terminal", wait_rc=rc, status=st.get("status"))
+            if st is not None and st.get("state") in TERMINAL:
+                self.finish(a, "terminal", wait_rc=rc, status=st.get("state"))
             elif a.wait_tries >= 3:
                 self.halted = True
                 self._severity.add(3)
@@ -854,38 +900,73 @@ class Programme:
                 self.start_wait(a, 600.0)
 
     def check_health(self) -> None:
-        """Two status reads per run at most: 10 min after its launch it must have rented a
-        machine, and ``NO_LINES_S`` after that read saw one its referee summary must show a
-        counted line. Either failing cancels the run and raises the exit severity (5)."""
+        """At most a few status reads per run. 10 min after its launch it must have rented a
+        machine; ``NO_LINES_S`` after that read saw one, its referee summary must show a counted
+        line. A "0 counted lines" verdict is re-read once, and waits (read again
+        ``HEALTH_RECHECK_S`` later) while the first rent is under ``HEALTH_MIN_RENT_AGE_S`` old,
+        or machines are live and it is under ``HEALTH_MAX_WAIT_S``. A cancel raises the exit
+        severity (5). An unreadable answer is logged and read again next poll, never a verdict;
+        a terminal run is left to its ``lab wait``."""
         for a in list(self.active.values()):
             if a.cancelled_at is not None or a.lines:
                 continue
             now = self.clock.now()
-            if a.rented_at is None and now - a.launched_at < NO_RENT_S:
+            if a.rented_at is None:
+                if now - a.launched_at < NO_RENT_S:
+                    continue
+            elif now < (a.next_check_at or a.rented_at + NO_LINES_S):
                 continue
-            if a.rented_at is not None and now - a.rented_at < NO_LINES_S:
+            fleet = self.health_read(a)
+            if fleet is None:
                 continue
-            st = self.status(a.run_id)
-            if st is None or st.get("status") in TERMINAL:
-                continue  # unreadable: ask next poll; terminal: its wait finishes it
-            fleet = st.get("fleet") if isinstance(st.get("fleet"), dict) else {}
-            summary = ((fleet.get("live") or {}).get("summary") or {}) if fleet else {}
-            lines = summary.get("lines") if isinstance(summary, dict) else None
-            lines = lines if isinstance(lines, int) and not isinstance(lines, bool) else 0
-            if lines > 0:
-                a.lines = self.lines[a.run_id] = lines
-                a.rented_at = a.rented_at or now
-                self.log("health", run_id=a.run_id, name=a.entry.name, lines=lines)
-            elif a.rented_at is None:
+            if self.saw_lines(a, fleet):
+                continue
+            if a.rented_at is None:
                 if int(fleet.get("machines_total") or 0) > 0:
                     a.rented_at = now
                 else:
                     self._severity.add(5)
                     self.cancel(a, "rented nothing after 10 min")
-            else:
-                self._severity.add(5)
-                self.cancel(a, f"0 counted lines {NO_LINES_S / 60:.0f} min after it was first "
-                            "seen renting (crash loop, OOM, or every line invalid)")
+                continue
+            fleet = self.health_read(a)  # re-read once before a "0 counted lines" cancel
+            if fleet is None or self.saw_lines(a, fleet):
+                continue
+            age = now - self.first_rent_at(a)
+            live = int(fleet.get("machines_live") or 0)
+            if age < HEALTH_MIN_RENT_AGE_S or (live > 0 and age < HEALTH_MAX_WAIT_S):
+                a.next_check_at = now + HEALTH_RECHECK_S
+                self.log("health_wait", run_id=a.run_id, name=a.entry.name, lines=0,
+                         machines_live=live, first_rent_age_s=int(age))
+                continue
+            self._severity.add(5)
+            self.cancel(a, f"0 counted lines {age / 60:.0f} min after its first rent, with "
+                        f"{live} machine(s) live (crash loop, OOM, or every line invalid)")
+
+    def health_read(self, a: Active) -> dict[str, Any] | None:
+        """The run's ``fleet`` block from a readable, non-terminal status; None otherwise (an
+        unreadable one is logged)."""
+        st, why = self.read_status(a.run_id)
+        if st is not None and st.get("state") in TERMINAL:
+            return None  # its lab wait finishes it
+        if st is not None and not isinstance(st.get("fleet"), dict):
+            st, why = None, "no fleet block in lab status"
+        if st is None:
+            self.log("health_unreadable", run_id=a.run_id, name=a.entry.name, why=why)
+            return None
+        fleet: dict[str, Any] = st["fleet"]
+        return fleet
+
+    def saw_lines(self, a: Active, fleet: dict[str, Any]) -> bool:
+        """Record and report counted lines in ``fleet.live.summary.lines``."""
+        live = fleet.get("live") if isinstance(fleet.get("live"), dict) else {}
+        summary = live.get("summary") if isinstance(live.get("summary"), dict) else {}
+        lines = summary.get("lines")
+        if not isinstance(lines, int) or isinstance(lines, bool) or lines <= 0:
+            return False
+        a.lines = self.lines[a.run_id] = lines
+        a.rented_at = a.rented_at or self.clock.now()
+        self.log("health", run_id=a.run_id, name=a.entry.name, lines=lines)
+        return True
 
     def deadline_pass(self) -> None:
         """At or past the deadline: cancel every active run not cancelled yet, every time this
@@ -957,7 +1038,7 @@ class Programme:
             if e is None:
                 continue
             st = self.status(run_id)
-            if st is not None and st.get("status") in TERMINAL:
+            if st is not None and st.get("state") in TERMINAL:
                 self.finished[run_id] = True
                 lines = self.manifest_lines(run_id)
                 if lines is not None:

@@ -14,8 +14,12 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from helpers import make_manifest
 
 from lab.cli import _dumps
+from lab.core import _status_fields
+from lab.fleet.model import FleetRuntime, LiveRuntime
+from lab.models import BackendInfo, JobState
 
 REPO = Path(__file__).resolve().parents[1]
 _spec = importlib.util.spec_from_file_location("powchain_programme",
@@ -37,6 +41,20 @@ def cli_out(obj: Any) -> str:
 
 def iso(t: float) -> str:
     return datetime.fromtimestamp(t, UTC).isoformat()
+
+
+def status_doc(rid: str, state: str, *, machines_total: int, machines_live: int,
+               lines: int) -> dict[str, Any]:
+    """The real ``lab status`` document of a fleet run: ``lab.core._status_fields`` (what
+    ``job_status_view`` returns and the CLI prints) on a fleet manifest."""
+    fleet = FleetRuntime(machines_total=machines_total, machines_live=machines_live,
+                         live=LiveRuntime(summary={"mode": "measure", "tries": 0,
+                                                   "matches": 0, "lines": lines, "checked": 0,
+                                                   "bad": 0, "elapsed_s": 0.0}))
+    m = make_manifest(rid, "python experiments/powchain/powchain.py").model_copy(update={
+        "backend": BackendInfo(provisioner="fleet"), "status": JobState(state),
+        "sweep_id": rid, "fleet": fleet})
+    return _status_fields(m, state=state, mirrored=False)
 
 
 def run_id_at(t: float, n: int) -> str:
@@ -83,6 +101,10 @@ class FakeWorld:
         self.sweep_mode = "ok"  # ok | none (fails, no run) | created (fails, run exists)
         self.list_ok = True
         self.watcher: str | None = "ok"
+        self.live: int | None = None  # machines_live (None: 3 while it rents, else 0)
+        self.lines_seq: list[int] = []  # counted lines of the next status answers, in turn
+        # ok | error (exit 1, {"error": ...}) | truncated (cut mid-document) | nofleet
+        self.status_mode = "ok"
         self.timeouts: list[float | None] = []
         self.on_sweep: Any = None  # called with the argv before a sweep answers
 
@@ -125,15 +147,24 @@ class FakeWorld:
             self.finish(rid)
             return pp.Result(0, cli_out({"job_id": rid, "status": "cancelled"}))
         if verb == "status":
-            done = self.is_done(rid)
-            return pp.Result(0, cli_out({
-                "job_id": rid,
-                "status": "cancelled" if self.runs[rid]["cancelled"] else (
-                    "succeeded" if done else "running"),
-                "fleet": {"machines_total": 3 if self.rents else 0,
-                          "live": {"summary": {"mode": "measure",
-                                               "lines": self.lines if self.rents else 0}}}}))
+            return self.status(rid)
         raise AssertionError(argv)
+
+    def status(self, rid: str) -> pp.Result:
+        if self.status_mode == "error":  # what cli.status prints on a LabError
+            return pp.Result(1, cli_out({"error": "could not read the run"}), "lab status: x")
+        state = "cancelled" if self.runs[rid]["cancelled"] else (
+            "succeeded" if self.is_done(rid) else "running")
+        lines = self.lines_seq.pop(0) if self.lines_seq else self.lines
+        live = self.live if self.live is not None else (3 if self.rents else 0)
+        doc = status_doc(rid, state, machines_total=3 if self.rents else 0,
+                         machines_live=live, lines=lines if self.rents else 0)
+        if self.status_mode == "nofleet":
+            doc["fleet"] = None
+        text = cli_out(doc)
+        if self.status_mode == "truncated":
+            text = text[:text.index('"machines_live"')]
+        return pp.Result(0, text)
 
     def spawn(self, argv: list[str], env: dict[str, str], cwd: str) -> FakeHandle:
         self.calls.append(("wait", argv, env))
@@ -816,14 +847,155 @@ def test_a_second_orchestrator_on_the_run_dir_is_refused(tmp_path: Path) -> None
 # I5: data health
 
 
-def test_a_run_with_no_counted_lines_20_min_after_renting_is_cancelled(tmp_path: Path) -> None:
+def test_a_run_with_no_counted_lines_is_cancelled_once_its_waits_run_out(tmp_path: Path) -> None:
+    """Machines live, 0 counted lines: read at 20 min after the observed rent, re-read, then
+    deferred until the first rent is HEALTH_MAX_WAIT_S old, then cancelled (a crash loop keeps
+    its machines live, so live machines defer the verdict, never forever)."""
     prog, world = make(tmp_path, [entry("sick")])
     world.duration, world.lines = None, 0
     assert prog.run() == 5
-    cancel = [r for r in log_actions(tmp_path) if r["action"] == "cancel"]
+    acts = log_actions(tmp_path)
+    cancel = [r for r in acts if r["action"] == "cancel"]
     assert len(cancel) == 1 and "0 counted lines" in cancel[0]["why"]
-    rid = cancel[0]["run_id"]
-    assert world.clock.now() - world.runs[rid]["at"] >= pp.NO_RENT_S + pp.NO_LINES_S
+    waits = [r for r in acts if r["action"] == "health_wait"]
+    assert waits and all(r["machines_live"] == 3 for r in waits)
+    rented = world.runs[cancel[0]["run_id"]]["at"] + pp.NO_RENT_S  # the observed first rent
+    at = datetime.fromisoformat(cancel[0]["at"]).timestamp()
+    assert pp.HEALTH_MAX_WAIT_S <= at - rented < pp.HEALTH_MAX_WAIT_S + pp.HEALTH_RECHECK_S + 60
+    assert len(world.verbs("status")) <= 2 + 2 * (len(waits) + 1)  # never a status loop
+
+
+def test_no_live_machines_cancel_once_the_first_rent_is_30_min_old(tmp_path: Path) -> None:
+    prog, world = make(tmp_path, [entry("sick")])
+    world.duration, world.lines, world.live = None, 0, 0
+    assert pp.HEALTH_MIN_RENT_AGE_S == 30 * 60
+    assert prog.run() == 5
+    acts = log_actions(tmp_path)
+    (cancel,) = [r for r in acts if r["action"] == "cancel"]
+    rented = world.runs[cancel["run_id"]]["at"] + pp.NO_RENT_S
+    at = datetime.fromisoformat(cancel["at"]).timestamp()
+    assert pp.HEALTH_MIN_RENT_AGE_S <= at - rented < pp.HEALTH_MIN_RENT_AGE_S + 120
+    waits = [r for r in acts if r["action"] == "health_wait"]
+    assert waits and all(r["first_rent_age_s"] < 1800 and r["machines_live"] == 0 for r in waits)
+
+
+def test_the_first_rent_is_read_from_fleet_state(tmp_path: Path) -> None:
+    """A run whose fleet_state.json shows its first machine rented right at launch is judged
+    at the first 0-lines read (that rent is already 30 min old), not later."""
+    prog, world = make(tmp_path, [entry("sick")])
+    world.duration, world.lines, world.live = None, 0, 0
+    prog.replay()
+    prog.launch(prog.entries[0])
+    (rid,) = prog.active
+    (tmp_path / "runs" / rid / "fleet_state.json").write_text(json.dumps({"machines": {
+        "m01": {"rented_at": iso(T0 - 1)}, "m02": {"rented_at": iso(T0 + 300)}}}))
+    a = prog.active[rid]
+    assert prog.first_rent_at(a) == T0 - 1
+    world.clock.t = T0 + pp.NO_RENT_S
+    prog.check_health()  # the rent read
+    world.clock.t = T0 + pp.NO_RENT_S + pp.NO_LINES_S
+    prog.check_health()  # 0 lines, re-read, first rent 30 min old, nothing live: cancel
+    assert a.cancelled_at == world.clock.now()
+
+
+def test_a_reread_with_lines_is_no_cancel(tmp_path: Path) -> None:
+    prog, world = make(tmp_path, [entry("late")])
+    world.duration = None
+    prog.replay()
+    prog.launch(prog.entries[0])
+    (rid,) = prog.active
+    world.lines_seq = [0, 0, 4]  # rent read, then the 0-lines read, then the re-read
+    world.clock.t = T0 + pp.NO_RENT_S
+    prog.check_health()
+    world.clock.t = T0 + pp.NO_RENT_S + pp.NO_LINES_S
+    prog.check_health()
+    a = prog.active[rid]
+    assert a.cancelled_at is None and a.lines == 4
+    assert [r["lines"] for r in log_actions(tmp_path) if r["action"] == "health"] == [4]
+
+
+def test_a_terminal_state_skips_the_extra_wait_and_the_health_cancel(tmp_path: Path) -> None:
+    """N1: the real status says "state". A terminal one is never cancelled for 0 lines (its
+    wait finishes it), and a resumed terminal run gets no second lab wait."""
+    prog, world = make(tmp_path, [entry("a")])
+    world.lines, world.live, world.duration = 0, 0, 1500.0  # ends before the 0-lines verdict
+    prog.replay()
+    prog.launch(prog.entries[0])
+    (rid,) = prog.active
+    world.wait_rc = lambda rid: None  # type: ignore[method-assign]  # its wait not reaped yet
+    world.clock.t = T0 + pp.NO_RENT_S
+    prog.check_health()  # running, a machine: the observed rent
+    assert prog.active[rid].rented_at == T0 + pp.NO_RENT_S
+    world.clock.t = T0 + pp.NO_RENT_S + pp.HEALTH_MIN_RENT_AGE_S  # a 0-lines verdict is due
+    doc = json.loads(world.run(prog.lab("status", rid), {}, str(tmp_path)).stdout)
+    assert doc["state"] == "succeeded" and "status" not in doc
+    assert doc["fleet"]["live"]["summary"]["lines"] == 0 and doc["fleet"]["machines_live"] == 0
+    prog.check_health()
+    assert world.verbs("cancel") == [] and 5 not in prog._severity
+    assert not [r for r in log_actions(tmp_path) if r["action"] == "health_unreadable"]
+    # a restart: the run is in the ledger, terminal, and is booked done without a new wait
+    prog2 = pp.Programme(prog.plan, prog.entries, tmp_path, world, world.clock, prog.env)
+    assert prog2.run() == 0
+    assert len(world.verbs("wait")) == 1
+    done = [r for r in log_actions(tmp_path) if r["action"] == "done"]
+    assert [r["how"] for r in done] == ["terminal_on_resume"]
+
+
+@pytest.mark.parametrize("mode", ["error", "truncated", "nofleet"])
+def test_an_unreadable_status_is_never_a_health_verdict(tmp_path: Path, mode: str) -> None:
+    """N2: an error answer (exit 1), a truncated document (whose last-object fallback is a
+    nested object) and a status with no fleet block are unreadable: logged, no cancel, and
+    read again at the next poll."""
+    prog, world = make(tmp_path, [entry("a")])
+    world.duration = None
+    prog.replay()
+    prog.launch(prog.entries[0])
+    (rid,) = prog.active
+    world.status_mode = mode
+    if mode == "truncated":
+        nested = pp.parse_json_out(world.status(rid).stdout)
+        assert nested is not None and "job_id" not in nested
+    for t in (pp.NO_RENT_S, pp.NO_RENT_S + 30):  # the rent read, then the next poll
+        world.clock.t = T0 + t
+        prog.check_health()
+    assert world.verbs("cancel") == [] and 5 not in prog._severity
+    bad = [r for r in log_actions(tmp_path) if r["action"] == "health_unreadable"]
+    assert len(bad) == 2 and len(world.verbs("status")) == 2
+    world.status_mode = "ok"  # readable again: the verdict goes on
+    world.clock.t = T0 + pp.NO_RENT_S + 60
+    prog.check_health()
+    assert prog.active[rid].lines == world.lines
+
+
+def test_an_unreadable_status_is_never_terminal(tmp_path: Path) -> None:
+    prog, world = make(tmp_path, [entry("a")])
+    prog.replay()
+    prog.launch(prog.entries[0])
+    (rid,) = prog.active
+    world.status_mode = "error"
+    assert prog.status(rid) is None
+    assert prog.read_status(rid)[1] == "lab status exit 1"
+
+
+def test_n3_an_adopted_unknown_is_watched_with_its_clamped_max_s(tmp_path: Path) -> None:
+    prog, world = make(tmp_path, [entry("a", measure_max_s=1200)])
+    room = 700
+    prog.deadline = T0 + pp.BOOT_ALLOWANCE_S + pp.END_MARGIN_S + room
+    world.sweep_mode = "created"  # exit 124, but the run exists: adopted as found on disk
+    prog.replay()
+    prog.launch(prog.entries[0], prog.clamped_max_s(prog.entries[0]))
+    prog.reconcile_unknowns()
+    (a,) = prog.active.values()
+    assert a.measure_max_s == room
+    w = world.verbs("wait")[0]
+    assert w[w.index("--timeout") + 1] == f"{int(room + pp.BOOT_ALLOWANCE_S + pp.WAIT_SLACK_S)}s"
+    # and after a restart, the intent's clamp is what the replayed unknown carries
+    log = tmp_path / "programme.jsonl"
+    log.write_text("".join(x + "\n" for x in log.read_text().splitlines()
+                           if json.loads(x)["action"] in ("launch_intent", "launch_unknown")))
+    prog2 = pp.Programme(prog.plan, prog.entries, tmp_path, world, world.clock, prog.env)
+    prog2.replay()
+    assert prog2.unknown["a"].measure_max_s == room
 
 
 def test_a_run_with_counted_lines_is_left_alone(tmp_path: Path) -> None:
