@@ -149,19 +149,23 @@ class Run:
     p: int = field(init=False, repr=False)
     v0: int = field(init=False, repr=False)
     sizes: list[int] = field(init=False, repr=False)
-    index: dict[int, list[tuple[int, int]]] = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
         p = derive_prime(self.prime_seed)
         sizes = group_sizes(self.key_seed, self.groups, self.group_size)
-        index: dict[int, list[tuple[int, int]]] = {}
-        for i, m in enumerate(sizes, 1):
-            for j in range(1, m + 1):
-                index.setdefault(low(key(self.key_seed, i, j), self.difficulty), []).append((i, j))
         object.__setattr__(self, "p", p)
         object.__setattr__(self, "v0", derive_v0(self.key_seed, p))
         object.__setattr__(self, "sizes", sizes)
-        object.__setattr__(self, "index", index)
+
+    @functools.cached_property
+    def index(self) -> dict[int, list[tuple[int, int]]]:
+        """low D bits -> [(i, j), ...] in key order. Built on first use: the GPU path reads the
+        key table (``keytable.build_fast``) and never pays for this dict."""
+        index: dict[int, list[tuple[int, int]]] = {}
+        for i, m in enumerate(self.sizes, 1):
+            for j in range(1, m + 1):
+                index.setdefault(low(key(self.key_seed, i, j), self.difficulty), []).append((i, j))
+        return index
 
 
 @functools.lru_cache(maxsize=4)

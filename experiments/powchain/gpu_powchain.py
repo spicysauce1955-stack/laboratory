@@ -742,7 +742,8 @@ def scan_gpu(
     lookup = resolve_lookup(asked, cc, impl)
     k = kernels(variant, impl, lookup)
     cp = k.cp
-    kt = keytable.build(r, density_shift)
+    kt = keytable.build_fast(r.prime_seed, r.key_seed, r.groups, r.group_size, r.difficulty,
+                             density_shift)
     tab = DeviceTable(cp, kt)
     k.set_modulus(p)
     k.set_multiplier(r.v0, 1)  # placeholder constants so tuning (scratch values) can run

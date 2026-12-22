@@ -24,7 +24,10 @@ reports into every (i, j) with ``resolve``.
 from __future__ import annotations
 
 import math
+import os
+import tempfile
 from dataclasses import dataclass, field
+from pathlib import Path
 
 import derive
 import numpy as np
@@ -32,6 +35,7 @@ import numpy as np
 MIN_F = 10
 MAX_F = 32  # 2^32 bits = 512 MB: far beyond any table this benchmark uses
 FENCE_BITS = 16
+CACHE_FORMAT = 1  # bump when the table layout or its derivation changes
 
 
 @dataclass(frozen=True)
@@ -92,7 +96,12 @@ def build(run: derive.Run, density_shift: int = 5) -> KeyTable:
             owners[r] = (i, j)
             r += 1
     order = np.argsort(lows, kind="stable")  # stable: equal lows keep the index's order
-    lows, owners = lows[order], owners[order]
+    return _finish(lows[order], owners[order], d, density_shift)
+
+
+def _finish(lows: np.ndarray, owners: np.ndarray, d: int, density_shift: int) -> KeyTable:
+    """Sorted ``lows``/``owners`` -> the table with its bitmap and fence (shared by both builds)."""
+    n = len(lows)
     f = choose_f(n, d, density_shift)
     idx = (lows & np.uint64((1 << f) - 1)).astype(np.int64)
     words = np.zeros(1 << max(f - 5, 0), dtype=np.uint32)
@@ -105,3 +114,65 @@ def build(run: derive.Run, density_shift: int = 5) -> KeyTable:
     top = (lows >> np.uint64(d - g)).astype(np.int64)
     fence = np.searchsorted(top, np.arange((1 << g) + 1), side="left").astype(np.uint32)
     return KeyTable(d, f, lows, owners, words, fence, d - g)
+
+
+def _cache_path(key_seed: int, groups: int, group_size: str, difficulty: int,
+                density_shift: int) -> Path:
+    base = Path(os.environ.get("POWCHAIN_TABLE_CACHE") or tempfile.gettempdir())
+    gs = group_size.replace("-", "_")
+    return base / (f"powchain-table-v{CACHE_FORMAT}-k{key_seed}-g{groups}-s{gs}-d{difficulty}"
+                   f"-ds{density_shift}.npz")
+
+
+def _load(path: Path, difficulty: int, density_shift: int) -> KeyTable | None:
+    """The cached table, or None when absent or unreadable (a corrupt file is never trusted)."""
+    try:
+        with np.load(path) as z:
+            lows, owners = z["lows"], z["owners"]
+        if (lows.dtype != np.uint64 or owners.dtype != np.uint32 or owners.shape != (len(lows), 2)
+                or (len(lows) > 1 and not bool(np.all(lows[:-1] <= lows[1:])))):
+            return None
+        return _finish(lows, owners, difficulty, density_shift)
+    except Exception:
+        return None
+
+
+def build_fast(prime_seed: int, key_seed: int, groups: int, group_size: str, difficulty: int,
+               density_shift: int = 5) -> KeyTable:
+    """The same table as ``build(derive.run(...))`` without the dict index: one ``derive.key``
+    per key into preallocated arrays, then a stable argsort (equal lows keep (i, j) order). The
+    sorted lows/owners are cached in ``$POWCHAIN_TABLE_CACHE`` (default: the system temp dir),
+    written atomically, so a box builds a table once across its tasks. (``prime_seed`` does not
+    enter the keys, so it is not part of the cache key.)"""
+    path = _cache_path(key_seed, groups, group_size, difficulty, density_shift)
+    cached = _load(path, difficulty, density_shift)
+    if cached is not None:
+        return cached
+    sizes = derive.group_sizes(key_seed, groups, group_size)
+    n = sum(sizes)
+    lows = np.empty(n, dtype=np.uint64)
+    owners = np.empty((n, 2), dtype=np.uint32)
+    mask = (1 << difficulty) - 1
+    r = 0
+    for i, m in enumerate(sizes, 1):
+        for j in range(1, m + 1):
+            lows[r] = derive.key(key_seed, i, j) & mask
+            owners[r, 0] = i
+            owners[r, 1] = j
+            r += 1
+    order = np.argsort(lows, kind="stable")
+    lows, owners = lows[order], owners[order]
+    del order
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "wb") as fh:
+                np.savez(fh, lows=lows, owners=owners)
+            os.replace(tmp, path)
+        except BaseException:
+            Path(tmp).unlink(missing_ok=True)
+            raise
+    except OSError:
+        pass  # an unwritable cache dir costs a rebuild next time, never the run
+    return _finish(lows, owners, difficulty, density_shift)

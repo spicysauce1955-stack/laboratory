@@ -75,3 +75,59 @@ def test_fence_narrows_the_search_to_the_top_bits_bucket():
         for low in t.lows.tolist()[:50]:
             h = low >> t.fence_shift
             assert low in t.lows[t.fence[h]:t.fence[h + 1]].tolist()
+
+
+def _same(a, b):
+    assert a.difficulty == b.difficulty and a.f_bits == b.f_bits
+    assert a.fence_shift == b.fence_shift
+    for name in ("lows", "owners", "bitmap", "fence"):
+        x, y = getattr(a, name), getattr(b, name)
+        assert x.dtype == y.dtype and np.array_equal(x, y), name
+
+
+def test_fast_table_matches_dict_index(tmp_path, monkeypatch):
+    monkeypatch.setenv("POWCHAIN_TABLE_CACHE", str(tmp_path))
+    r = derive.run(0, 3, 8, "16-32", 20)
+    _same(keytable.build_fast(0, 3, 8, "16-32", 20), keytable.build(r))
+
+
+def test_fast_table_matches_dict_index_with_collisions(tmp_path, monkeypatch):
+    monkeypatch.setenv("POWCHAIN_TABLE_CACHE", str(tmp_path))
+    r = derive.run(0, 5, 8, "16-32", 8)
+    assert any(len(v) > 1 for v in r.index.values())
+    t = keytable.build_fast(0, 5, 8, "16-32", 8)
+    _same(t, keytable.build(r))
+    for low, lst in r.index.items():
+        assert t.resolve(low) == lst
+
+
+def test_run_index_is_lazy(monkeypatch):
+    calls = []
+    real = derive.key
+    monkeypatch.setattr(derive, "key", lambda *a: calls.append(a) or real(*a))
+    r = derive.Run(0, 1, 1024, "4", 20)
+    assert calls == []
+    assert len(r.index) > 0 and len(calls) == 4096
+    n = len(calls)
+    _ = r.index
+    assert len(calls) == n  # cached
+
+
+def test_cache_hit_miss_and_corrupt(tmp_path, monkeypatch):
+    monkeypatch.setenv("POWCHAIN_TABLE_CACHE", str(tmp_path))
+    a = keytable.build_fast(0, 3, 4, "8", 20)
+    files = sorted(tmp_path.iterdir())
+    assert len(files) == 1 and not any(".tmp" in f.name for f in files)
+    calls = []
+    real = derive.key
+    monkeypatch.setattr(derive, "key", lambda *x: calls.append(x) or real(*x))
+    _same(keytable.build_fast(0, 3, 4, "8", 20), a)
+    assert calls == []  # served from the cache
+    keytable.build_fast(0, 3, 4, "8", 21)  # changed parameter misses
+    keytable.build_fast(0, 3, 4, "8", 20, density_shift=4)
+    assert len(list(tmp_path.iterdir())) == 3 and calls
+    files[0].write_bytes(b"not an npz")
+    calls.clear()
+    _same(keytable.build_fast(0, 3, 4, "8", 20), a)
+    assert calls  # rebuilt, not trusted
+    _same(keytable.build_fast(0, 3, 4, "8", 20), a)
