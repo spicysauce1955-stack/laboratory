@@ -249,26 +249,28 @@ def check2(out: dict[str, Any], run: derive.Run, kt: keytable.KeyTable,
     summarize_impls(out["impls"])
 
 
-LOOKUP_IMPLS = ("shoup", "eo")  # every schedule
-LOOKUP_IMPLS_SHORT = ("shoupf", "shoupl")  # a few schedules, below sm_120 only (they spill there)
-LOOKUPS_SHORT = ("plain", "pipe", "pipe_cs", "pipe_ef")
+LOOKUP_IMPLS = ("shoup", "eo")  # the density section's impls
+EO_LOOKUPS = ("plain", "cs", "pipe")  # eo's lookup costs ~1%: a check that it stays plain
 DENSITY_SHIFTS = (3, 7)  # F = 26 (8 MB bitmap) and F = 30 (128 MB) at the D=52 table
 
 
 def lookup_plan(cc: str | int) -> list[tuple[str, tuple[str, ...]]]:
-    """(impl, lookup schedules) the probe measures on a card of compute capability ``cc``."""
-    plan = [(impl, gpu_powchain.LOOKUPS) for impl in LOOKUP_IMPLS]
+    """(impl, lookup schedules) the probe measures on a card of compute capability ``cc``: every
+    schedule for shoup (and for shoupf/shoupl below sm_120, where they do not spill), a few for
+    eo."""
+    plan = [("shoup", gpu_powchain.LOOKUPS), ("eo", EO_LOOKUPS)]
     if int(cc) < 120:
-        plan += [(impl, LOOKUPS_SHORT) for impl in LOOKUP_IMPLS_SHORT]
+        plan += [(impl, gpu_powchain.LOOKUPS) for impl in ("shoupf", "shoupl")]
     return plan
 
 
 def lookup_rates(impl: str, run: derive.Run, tab: gpu_powchain.DeviceTable,
-                 lookups: tuple[str, ...], reps: int = 2) -> dict[str, Any]:
+                 lookups: tuple[str, ...], reps: int = 3) -> dict[str, Any]:
     """One multiplication implementation under each lookup schedule: the launch config is tuned
-    once on the plain full kernel, then every schedule's full kernel is timed at it (``reps``
-    back-to-back runs, the sampled final chain states checked against Python), and the impl's
-    no_lookup kernel gives the ceiling a lookup schedule can approach."""
+    once on the plain full kernel, then every schedule's full kernel is timed at it, ``reps``
+    rounds that each time every schedule once (interleaved, so a drift of the card's clock
+    spreads over all of them; the max is reported), the sampled final chain states checked
+    against Python; the impl's no_lookup kernel gives the ceiling a schedule can approach."""
     base = gpu_powchain.kernels("full", impl, gpu_powchain.DEFAULT_LOOKUP)
     base.set_modulus(run.p)
     base.set_multiplier(run.v0, 1)
@@ -278,20 +280,26 @@ def lookup_rates(impl: str, run: derive.Run, tab: gpu_powchain.DeviceTable,
     res: dict[str, Any] = {"config": {"block": block, "per_sm": per_sm, "batch": batch,
                                       "tune": cfg["table"]}, "rates": {}}
 
-    def timed(variant: str, lookup: str) -> dict[str, Any]:
+    def timed_once(variant: str, lookup: str, into: dict[str, Any]) -> dict[str, Any]:
         k = gpu_powchain.kernels(variant, impl, lookup)
         k.set_modulus(run.p)
         k.set_multiplier(run.v0, 1)
-        checks: list[dict[str, Any]] = [{} for _ in range(reps)]
-        rates = [gpu_powchain.kernel_rate(k, tab, block, batch, 1.0, check=c) for c in checks]
-        return {"tries_per_s": max(rates), "all": rates,
-                "regs": k.kernel_info["pc_chain"]["regs"],
-                "local_bytes": k.kernel_info["pc_chain"]["local_bytes"],
-                "state_ok": all(gpu_powchain.scratch_state_ok(c) for c in checks)}
+        check: dict[str, Any] = {}
+        rate = gpu_powchain.kernel_rate(k, tab, block, batch, 1.0, check=check)
+        into.setdefault("all", []).append(rate)
+        into["tries_per_s"] = max(into["all"])
+        into["regs"] = k.kernel_info["pc_chain"]["regs"]
+        into["local_bytes"] = k.kernel_info["pc_chain"]["local_bytes"]
+        into["state_ok"] = into.get("state_ok", True) and gpu_powchain.scratch_state_ok(check)
+        return into
 
-    for lookup in lookups:
-        attempt(res["rates"], lookup, lambda lk=lookup: timed("full", lk))
-    attempt(res, "no_lookup", lambda: timed("no_lookup", gpu_powchain.DEFAULT_LOOKUP))
+    for _ in range(reps):
+        for lookup in lookups:
+            prev = res["rates"].get(lookup, {})
+            if "error" not in prev:
+                attempt(res["rates"], lookup,
+                        lambda lk=lookup, d=prev: timed_once("full", lk, d))
+    attempt(res, "no_lookup", lambda: timed_once("no_lookup", gpu_powchain.DEFAULT_LOOKUP, {}))
     ok = {lk: r for lk, r in res["rates"].items() if isinstance(r, dict) and "tries_per_s" in r}
     if ok:
         res["best"] = max(ok, key=lambda lk: ok[lk]["tries_per_s"])

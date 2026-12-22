@@ -628,18 +628,23 @@ __device__ __forceinline__ void pc_sha1(const u32 (&x)[NLIMBS], u32 out[5]) {
 
 // ---- the key-table lookup (task parameter ``lookup``) ------------------------------------------
 // Two compile-time knobs, neither of which changes what is reported:
-//   PC_LOOKUP_LD   how the pre-filter word and the binary search's rows are loaded:
-//                  0 plain ld.global (cached in L1 and L2, the original), 1 ld.global.cs
-//                  (evict-first in L1 and L2), 2 ld.global.cg (L2 only, no L1 line),
-//                  3 ld.global.L1::no_allocate with an L2 evict_first cache policy (sm_80+;
-//                  ld.global.cs below that). The table is ~4.2M rows: a 32 MB bitmap and a 32 MB
-//                  sorted array, read at random once a try; the hints keep those lines from
-//                  displacing the multiply's own (spilled) data and code in L1/L2.
+//   PC_LOOKUP_LD   how the pre-filter word and the binary search's rows are loaded: 0 plain
+//                  ld.global (the original), 1 ld.global.cs for both (SASS LDG.E.EF: evict-first),
+//                  2 ld.global.cs for the pre-filter word only. The table is ~4.2M rows: a 32 MB
+//                  bitmap read at random once a try, and a 32 MB sorted array searched on ~3% of
+//                  tries. Where L2 is much smaller than that (RTX 3090: 6 MB) those lines only
+//                  displace the step's own lines (code, spills), and evict-first keeps them from
+//                  doing so (measured +52% for shoup); where L2 holds the bitmap (Ada, Blackwell)
+//                  evict-first throws hits away (-25% on an RTX 4090). Not offered: ld.global.cg,
+//                  which ptxas emits as a strong GPU-scope load (LDG.E.STRONG.GPU; 20x slower on
+//                  sm_120), and L1::no_allocate + an L2 evict_first policy (no gain on sm_86).
 //   PC_LOOKUP_PIPE the pre-filter word of step k's digest is loaded before step k's
 //                  multiplication and tested after it (the original tests it first): the load's
 //                  latency hides behind the multiply, and the hash, the load and the multiply
-//                  are one basic block, as in the no_lookup variant. The (chain, step, h)
-//                  recorded is still step k's: the digest words are kept across the multiply.
+//                  are one basic block, as in the no_lookup variant (on sm_86/89 ptxas then emits
+//                  1,150 fewer instructions per step, ~1,100 of them register moves). The (chain,
+//                  step, h) recorded is still step k's: the digest words are kept across the
+//                  multiply.
 #if !defined(MUL_ONLY) && !defined(HASH_ONLY) && !defined(NO_LOOKUP)
 #define PC_LOOKUP 1  // the full variant: the only one that reads the table
 #endif
@@ -649,38 +654,19 @@ __device__ __forceinline__ void pc_sha1(const u32 (&x)[NLIMBS], u32 out[5]) {
 #if defined(POWCHAIN_HOST) || PC_LOOKUP_LD == 0
 __device__ __forceinline__ u32 pc_ld_word(const u32* p) { return *p; }
 __device__ __forceinline__ u64 pc_ld_low(const u64* p) { return *p; }
-#elif PC_LOOKUP_LD == 1 || (PC_LOOKUP_LD == 3 && __CUDA_ARCH__ < 800)
+#elif PC_LOOKUP_LD == 1 || PC_LOOKUP_LD == 2
 __device__ __forceinline__ u32 pc_ld_word(const u32* p) {
   u32 r; asm("ld.global.cs.u32 %0, [%1];" : "=r"(r) : "l"(p)); return r;
 }
+#if PC_LOOKUP_LD == 1
 __device__ __forceinline__ u64 pc_ld_low(const u64* p) {
   u64 r; asm("ld.global.cs.u64 %0, [%1];" : "=l"(r) : "l"(p)); return r;
 }
-#elif PC_LOOKUP_LD == 2
-__device__ __forceinline__ u32 pc_ld_word(const u32* p) {
-  u32 r; asm("ld.global.cg.u32 %0, [%1];" : "=r"(r) : "l"(p)); return r;
-}
-__device__ __forceinline__ u64 pc_ld_low(const u64* p) {
-  u64 r; asm("ld.global.cg.u64 %0, [%1];" : "=l"(r) : "l"(p)); return r;
-}
-#elif PC_LOOKUP_LD == 3
-__device__ __forceinline__ u64 pc_evict_first() {
-  u64 pol; asm("createpolicy.fractional.L2::evict_first.b64 %0, 1.0;" : "=l"(pol)); return pol;
-}
-__device__ __forceinline__ u32 pc_ld_word(const u32* p) {
-  u32 r;
-  asm("ld.global.L1::no_allocate.L2::cache_hint.u32 %0, [%1], %2;"
-      : "=r"(r) : "l"(p), "l"(pc_evict_first()));
-  return r;
-}
-__device__ __forceinline__ u64 pc_ld_low(const u64* p) {
-  u64 r;
-  asm("ld.global.L1::no_allocate.L2::cache_hint.u64 %0, [%1], %2;"
-      : "=l"(r) : "l"(p), "l"(pc_evict_first()));
-  return r;
-}
 #else
-#error "PC_LOOKUP_LD must be 0..3"
+__device__ __forceinline__ u64 pc_ld_low(const u64* p) { return *p; }
+#endif
+#else
+#error "PC_LOOKUP_LD must be 0, 1 or 2"
 #endif
 
 // The exact check of one pre-filter pass: lower_bound of ``low`` in the sorted table; a match

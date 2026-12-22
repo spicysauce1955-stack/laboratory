@@ -68,15 +68,20 @@ KERNEL_NAMES = ("pc_chain", "pc_pow", "pc_sha1_test")
 SHOUP_IMPLS = ("shoup", "shoupf", "shoupl")
 IMPLS = ("mont32", "r28", "eo", "eo16", "shoup", "shoupf", "shoupl")
 BASELINE_IMPL = "mont32"  # the original kernel: the reference the others are measured against
-DEFAULT_IMPL = "shoup"  # measured faster than eo and mont32 on sm_89 / sm_120 cards
-AMPERE_IMPL = "eo"  # below sm_89 shoup's full step lost to eo (RTX 3090, sm_86: 0.339 vs 0.412 G/s)
+DEFAULT_IMPL = "shoup"  # measured faster than eo and mont32 on sm_86 / sm_89 / sm_120 cards
+# Below sm_86 (unmeasured) eo stays. sm_86 moved to shoup in the lookup round: with the plain
+# lookup shoup's full step lost to eo on an RTX 3090 (0.332 vs 0.421 G/s), with lookup=cs it wins
+# (0.506).
+AMPERE_IMPL = "eo"
+SHOUP_FROM_CC = 86
 AUTO_IMPL = "auto"  # the task's default ``mul_impl``: resolve_impl picks per architecture
 # Key-table lookup schedules (task parameter ``lookup``; powchain.cu, "the key-table lookup"):
-# ``plain`` is the original. The load hint (cs = evict-first, cg = L2 only, ef = no L1 line and
-# evict-first in L2) and ``pipe`` (the pre-filter word loaded before the multiply, tested after
-# it) change only the schedule: every one reports the same hits in the same (chain, step, h).
-LOOKUP_LOADS = {"plain": 0, "cs": 1, "cg": 2, "ef": 3}
-LOOKUPS = ("plain", "cs", "cg", "ef", "pipe", "pipe_cs", "pipe_cg", "pipe_ef")
+# ``plain`` is the original. The load hint (cs = evict-first loads of the pre-filter word and the
+# binary search, csb = of the pre-filter word only) and ``pipe`` (the pre-filter word loaded
+# before the multiply, tested after it) change only the schedule: every one reports the same hits
+# in the same (chain, step, h). ``auto`` (resolve_lookup) is per architecture and impl.
+LOOKUP_LOADS = {"plain": 0, "cs": 1, "csb": 2}
+LOOKUPS = ("plain", "cs", "csb", "pipe", "pipe_cs", "pipe_csb")
 DEFAULT_LOOKUP = "plain"
 AUTO_LOOKUP = "auto"
 NLIMBS = 64
@@ -106,13 +111,14 @@ def gpu_available() -> bool:
 
 
 def resolve_impl(impl: str, cc: str | int) -> str:
-    """``auto`` -> AMPERE_IMPL on compute capability < 89, else DEFAULT_IMPL; any other name is
-    returned unchanged. Measured: sm_86 (RTX 3090), sm_89 (RTX 4080, 4090), sm_120 (RTX 5080,
-    5090). Every other architecture (sm_70/75 Turing, sm_80 A100, sm_90 H100, ...) is an
-    extrapolation along that line: run gpu_probe.py there before relying on it."""
+    """``auto`` -> DEFAULT_IMPL from compute capability SHOUP_FROM_CC (86) up, AMPERE_IMPL below;
+    any other name is returned unchanged. Measured: sm_86 (RTX 3090, with its auto lookup
+    schedule, resolve_lookup), sm_89 (RTX 4080, 4090), sm_120 (RTX 5080, 5090). Every other
+    architecture (sm_70/75 Turing, sm_80 A100, sm_90 H100, ...) is an extrapolation: run
+    gpu_probe.py there before relying on it."""
     if impl != AUTO_IMPL:
         return impl
-    return AMPERE_IMPL if int(cc) < 89 else DEFAULT_IMPL
+    return AMPERE_IMPL if int(cc) < SHOUP_FROM_CC else DEFAULT_IMPL
 
 
 def auto_impl() -> str:
@@ -124,9 +130,17 @@ def auto_impl() -> str:
 
 def resolve_lookup(lookup: str, cc: str | int, impl: str) -> str:
     """``auto`` -> the lookup schedule measured fastest for ``impl`` (an already resolved
-    mul_impl) on this architecture; any other name is returned unchanged."""
+    mul_impl) on this architecture; any other name is returned unchanged. The shoup family:
+    ``cs`` below sm_89 (RTX 3090: 0.506 vs 0.332 G/s plain, 0.461 pipe; a 6 MB L2 cannot hold
+    the 32 MB pre-filter, so its random lines are made evict-first), ``pipe`` from sm_89 (RTX
+    4090 1.093 vs 1.013, RTX 5080 0.857 vs 0.771; their L2 holds the pre-filter, and
+    evict-first costs 25% on the 4090). The other impls keep ``plain`` (eo's lookup already
+    costs ~1%; mont32/r28/eo16 were not measured). sm_86/89/120 are measured, the rest is
+    extrapolation along the L2 size."""
     if lookup != AUTO_LOOKUP:
         return lookup
+    if impl in SHOUP_IMPLS:
+        return "cs" if int(cc) < 89 else "pipe"
     return DEFAULT_LOOKUP
 
 
@@ -141,9 +155,8 @@ def lookup_defines(lookup: str) -> list[str]:
     """The ``#define``s of a lookup schedule: ``[pipe_]<load>`` (see LOOKUPS)."""
     if lookup not in LOOKUPS:
         raise ValueError(f"lookup must be one of {LOOKUPS}, got {lookup!r}")
-    pipe, _, load = lookup.rpartition("_") if "_" in lookup else ("", "", lookup)
-    if load == "pipe":
-        pipe, load = "pipe", "plain"
+    pipe = lookup.startswith("pipe")
+    load = lookup.removeprefix("pipe").removeprefix("_") or "plain"
     defs = [f"#define PC_LOOKUP_LD {LOOKUP_LOADS[load]}"]
     if pipe:
         defs.append("#define PC_LOOKUP_PIPE")

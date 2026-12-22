@@ -15,10 +15,10 @@ import test_gpu_host as th
 
 
 def test_lookups_and_their_defines():
-    assert g.LOOKUPS == ("plain", "cs", "cg", "ef", "pipe", "pipe_cs", "pipe_cg", "pipe_ef")
+    assert g.LOOKUPS == ("plain", "cs", "csb", "pipe", "pipe_cs", "pipe_csb")
     assert g.DEFAULT_LOOKUP == "plain" and g.AUTO_LOOKUP == "auto"
-    want = {"plain": (0, False), "cs": (1, False), "cg": (2, False), "ef": (3, False),
-            "pipe": (0, True), "pipe_cs": (1, True), "pipe_cg": (2, True), "pipe_ef": (3, True)}
+    want = {"plain": (0, False), "cs": (1, False), "csb": (2, False),
+            "pipe": (0, True), "pipe_cs": (1, True), "pipe_csb": (2, True)}
     for lookup, (ld, pipe) in want.items():
         head = g.build_source("full", "shoup", lookup).split("// powchain.cu")[0]
         lines = set(head.splitlines())
@@ -26,8 +26,18 @@ def test_lookups_and_their_defines():
         assert ("#define PC_LOOKUP_PIPE" in lines) == pipe, lookup
         assert f'#define POWCHAIN_LOOKUP "{lookup}"' in lines
     assert g.build_source("full", "shoup") == g.build_source("full", "shoup", "plain")
-    with pytest.raises(ValueError, match="lookup"):
-        g.build_source("full", "shoup", "fast")
+    for gone in ("fast", "cg", "ef", "pipe_cg"):  # cg = a strong load (20x slower on sm_120)
+        with pytest.raises(ValueError, match="lookup"):
+            g.build_source("full", "shoup", gone)
+
+
+def test_source_load_hints():
+    """cs: both loads evict-first; csb: only the pre-filter word; plain: neither. No ld.cg (a
+    strong, coherent load in SASS: LDG.E.STRONG.GPU) and no createpolicy."""
+    src = g.SOURCE.read_text()
+    hints = src.split("#ifndef PC_LOOKUP_LD")[1].split("// The exact check")[0]
+    assert "ld.global.cs.u32" in hints and "ld.global.cs.u64" in hints
+    assert ".cg." not in hints and "createpolicy" not in hints and "no_allocate" not in hints
 
 
 def test_task_parameter_lookup():
@@ -46,6 +56,21 @@ def test_resolve_lookup_passes_names_through():
     for cc in ("75", "80", "86", "89", "90", "120"):
         for impl in g.IMPLS:
             assert g.resolve_lookup("auto", cc, impl) in g.LOOKUPS
+
+
+def test_auto_lookup_per_architecture():
+    """Measured (lookup round, 2026-12-21/22): the shoup family takes the evict-first loads on
+    sm_86 (RTX 3090: 0.506 vs 0.332 G/s plain; its 6 MB L2 cannot hold the 32 MB pre-filter) and
+    the pipelined test from sm_89 (RTX 4090 1.093 vs 1.013, RTX 5080 0.857 vs 0.771, where the
+    evict-first hint costs 25% on the 4090: its 72 MB L2 holds the pre-filter); eo keeps plain
+    everywhere (its lookup already costs ~1%)."""
+    for impl in g.SHOUP_IMPLS:
+        assert g.resolve_lookup("auto", "86", impl) == "cs"
+        assert g.resolve_lookup("auto", 89, impl) == "pipe"
+        assert g.resolve_lookup("auto", "120", impl) == "pipe"
+    for impl in ("mont32", "r28", "eo", "eo16"):
+        for cc in ("86", "89", "120"):
+            assert g.resolve_lookup("auto", cc, impl) == "plain"
 
 
 def test_source_pipelined_test_follows_the_multiply():
@@ -149,10 +174,14 @@ def test_probe_lookup_plan_per_architecture():
     import gpu_probe
 
     plan = dict(gpu_probe.lookup_plan("86"))
-    assert plan["shoup"] == g.LOOKUPS and plan["eo"] == g.LOOKUPS
-    assert set(plan["shoupf"]) >= {"plain", "pipe"} and set(plan["shoupl"]) >= {"plain", "pipe"}
+    for impl in ("shoup", "shoupf", "shoupl"):
+        assert plan[impl] == g.LOOKUPS
+    assert set(plan["eo"]) == {"plain", "cs", "pipe"}
     plan120 = dict(gpu_probe.lookup_plan("120"))  # shoupf/shoupl spill heavily there
-    assert set(plan120) == {"shoup", "eo"}
+    assert set(plan120) == {"shoup", "eo"} and plan120["shoup"] == g.LOOKUPS
+    for cc in ("86", "89", "120"):  # what auto picks is always among the measured schedules
+        for impl, lookups in gpu_probe.lookup_plan(cc):
+            assert g.resolve_lookup("auto", cc, impl) in lookups
 
 
 def test_probe_lookup_rates_with_fakes(monkeypatch):
@@ -192,7 +221,9 @@ def test_probe_lookup_rates_with_fakes(monkeypatch):
     run = SimpleNamespace(p=p, v0=3)
     res = gpu_probe.lookup_rates("shoup", run, None, ("plain", "cs", "pipe"))
     assert calls[0] == ("tune", "plain") and res["config"]["batch"] == 20480
-    assert res["rates"]["pipe"]["tries_per_s"] == 2.0 and len(res["rates"]["pipe"]["all"]) == 2
+    assert res["rates"]["pipe"]["tries_per_s"] == 2.0 and len(res["rates"]["pipe"]["all"]) == 3
+    timed = [c[1] for c in calls if c[0] == "full"]  # interleaved: drift spreads over all
+    assert timed == ["plain", "cs", "pipe"] * 3
     assert res["rates"]["cs"]["local_bytes"] == 2
     assert res["no_lookup"]["tries_per_s"] == 3.0
     assert res["best"] == "pipe" and res["speedup_vs_plain"]["pipe"] == 2.0

@@ -23,7 +23,7 @@ Parameters (``key=value`` argv): work, chains, difficulty, groups, group_size (M
 prime_seed, key_seed, backend=auto|cpu|gpu (auto = gpu when usable, else cpu), launch_s (target
 seconds per GPU launch), v_mode=chain|rotate, rotate_s (seconds per epoch),
 mul_impl=auto|shoup|shoupf|shoupl|eo|eo16|mont32|r28 (GPU multiplication kernel, same results),
-lookup=auto|plain|pipe|cs|cg|ef|pipe_cs|pipe_cg|pipe_ef (GPU key-table lookup schedule, same results).
+lookup=auto|plain|cs|csb|pipe|pipe_cs|pipe_csb (GPU key-table lookup schedule, same results).
 Env: LAB_SEED, LAB_RUN_DIR, optional LAB_LIVE_IN, LAB_LIVE_OUT. Outputs in
 $LAB_RUN_DIR: result.json, metrics.jsonl (cumulative ``tries``, final ``tries_per_s``),
 effective_config.json. Exit 1 on a bad config (before any work). No dependency on ``lab``.

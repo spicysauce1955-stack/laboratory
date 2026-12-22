@@ -14,7 +14,8 @@ the task runs on v_0, as an ordinary task.
         work=256 chains=4 difficulty=8 groups=4 group_size=8 backend=cpu
 
 Keys: `work`, `chains` (work % chains == 0), `difficulty` (1..64), `groups`, `group_size` (`M` or
-`lo-hi`), `prime_seed`, `key_seed`, `backend=auto|cpu|gpu`, `launch_s`, `v_mode=chain|rotate`, `rotate_s`. Anything else, or a bad
+`lo-hi`), `prime_seed`, `key_seed`, `backend=auto|cpu|gpu`, `launch_s`, `v_mode=chain|rotate`, `rotate_s`,
+`mul_impl` and `lookup` (GPU schedules, below; neither changes any output). Anything else, or a bad
 value, exits 1 before any work. `backend=gpu` needs CuPy and a CUDA device (`gpu_powchain.py` + `powchain.cu`, compiled by NVRTC
 at start-up); `auto` falls back to the pure-Python CPU path, which is the ground truth. Outputs: `result.json`
 (`digest_xor`, 64 samples, matches, switch log), `metrics.jsonl`, `effective_config.json`.
