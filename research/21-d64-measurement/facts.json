@@ -4703,5 +4703,150 @@
   "ci_lo": null,
   "ci_hi": null,
   "source": "programme.jsonl launch b4-rtx5080-mmax argv --machines"
+ },
+ "b5.invalid_stat_lines": {
+  "value": 0.0,
+  "unit": "lines",
+  "kind": "measured",
+  "n": null,
+  "ci_lo": null,
+  "ci_hi": null,
+  "source": "analysis/block5/summary.json runs[0] invalid_stat_lines"
+ },
+ "b5.matches_z": {
+  "value": 0.8171629976997418,
+  "unit": "sd",
+  "kind": "derived",
+  "n": null,
+  "ci_lo": null,
+  "ci_hi": null,
+  "source": "(observed - expected) / sqrt(expected), Poisson"
+ },
+ "b5.matches_expected_per_group": {
+  "value": 1.4700152308214456,
+  "unit": "matches per group",
+  "kind": "derived",
+  "n": null,
+  "ci_lo": null,
+  "ci_hi": null,
+  "source": "b5.matches_expected / b5.N"
+ },
+ "b5.stopping_bias": {
+  "value": 0.0006506180871828237,
+  "unit": "fraction",
+  "kind": "derived",
+  "n": null,
+  "ci_lo": null,
+  "ci_hi": null,
+  "source": "1 / observed matches (stopping-rule bias of the ratio)"
+ },
+ "cost.block5.share_of_budget": {
+  "value": 0.16036165278465098,
+  "unit": "fraction",
+  "kind": "derived",
+  "n": null,
+  "ci_lo": null,
+  "ci_hi": null,
+  "source": "block 5 manifest spend / block 5 budget"
+ },
+ "assume.salad_tail_s": {
+  "value": 1860.0,
+  "unit": "s",
+  "kind": "assumed",
+  "n": null,
+  "ci_lo": null,
+  "ci_hi": null,
+  "source": "analysis/block5/summary.json assumptions.billing_tail_s.salad"
+ },
+ "assume.vast_tail_s": {
+  "value": 600.0,
+  "unit": "s",
+  "kind": "assumed",
+  "n": null,
+  "ci_lo": null,
+  "ci_hi": null,
+  "source": "analysis/block5/summary.json assumptions.billing_tail_s.vast"
+ },
+ "all.line_outlier1.p_adjusted": {
+  "value": 0.0304252049286,
+  "unit": "p",
+  "kind": "derived",
+  "n": null,
+  "ci_lo": null,
+  "ci_hi": null,
+  "source": "analysis/all/checks.csv check=dispersion_line (Sidak-adjusted)"
+ },
+ "all.line_outlier1.lines": {
+  "value": 121.0,
+  "unit": "lines",
+  "kind": "measured",
+  "n": null,
+  "ci_lo": null,
+  "ci_hi": null,
+  "source": "analysis/all/checks.csv check=dispersion_line detail"
+ },
+ "all.line_outlier2.p_adjusted": {
+  "value": 0.0439171806642,
+  "unit": "p",
+  "kind": "derived",
+  "n": null,
+  "ci_lo": null,
+  "ci_hi": null,
+  "source": "analysis/all/checks.csv check=dispersion_line (Sidak-adjusted)"
+ },
+ "all.line_outlier2.lines": {
+  "value": 129.0,
+  "unit": "lines",
+  "kind": "measured",
+  "n": null,
+  "ci_lo": null,
+  "ci_hi": null,
+  "source": "analysis/all/checks.csv check=dispersion_line detail"
+ },
+ "b2.measure_max_s": {
+  "value": 1200.0,
+  "unit": "s",
+  "kind": "measured",
+  "n": null,
+  "ci_lo": null,
+  "ci_hi": null,
+  "source": "programme.jsonl launch argv --grid measure_max_s=1200 (block 2 runs)"
+ },
+ "k.3090.salad_vs_vast_split.ratio_machines_le2p24": {
+  "value": 24.0,
+  "unit": "machines",
+  "kind": "measured",
+  "n": null,
+  "ci_lo": null,
+  "ci_hi": null,
+  "source": "machine_rate.3090.*.K_le_2p24 n summed (the pool behind k.3090.machines.ratio_2p26_over_le2p24)"
+ },
+ "cost.window_start_end_utc": {
+  "value": 0.0,
+  "unit": "see note",
+  "kind": "measured",
+  "n": null,
+  "ci_lo": null,
+  "ci_hi": null,
+  "source": "programme.jsonl first 'start' and last 'end'",
+  "note": "2026-12-22T19:40:01 to 2026-12-23T00:32:15 UTC"
+ },
+ "proj.M2p16.usd_in_task_price_ci_rel_lo": {
+  "value": -0.22443299587989274,
+  "unit": "fraction",
+  "kind": "projection",
+  "n": null,
+  "ci_lo": null,
+  "ci_hi": null,
+  "source": "proj.M2p16.usd_in_task_price_ci / proj.M2p16.usd_in_task - 1"
+ },
+ "proj.M2p16.usd_in_task_price_ci_rel_hi": {
+  "value": 0.08457729780119894,
+  "unit": "fraction",
+  "kind": "projection",
+  "n": null,
+  "ci_lo": null,
+  "ci_hi": null,
+  "source": "proj.M2p16.usd_in_task_price_ci / proj.M2p16.usd_in_task - 1"
  }
 }

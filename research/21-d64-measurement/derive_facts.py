@@ -644,5 +644,33 @@ add("b5.machines_requested", float(a[a.index("--machines") + 1]), "machines", "m
 b4m = [r for r in rows if r["action"] == "launch" and r["name"] == "b4-rtx5080-mmax"][0]["argv"]
 add("b4.max.machines_requested", float(b4m[b4m.index("--machines") + 1]), "machines", "measured", "programme.jsonl launch b4-rtx5080-mmax argv --machines")
 
+# ---------------------------------------------------------------- 7. figures the prose quotes in passing
+add("b5.invalid_stat_lines", r5["invalid_stat_lines"]["value"], "lines", "measured", S5 + " invalid_stat_lines")
+add("b5.matches_z", (facts["b5.matches_observed"]["value"] - facts["b5.matches_expected"]["value"]) / math.sqrt(facts["b5.matches_expected"]["value"]),
+    "sd", "derived", "(observed - expected) / sqrt(expected), Poisson")
+add("b5.matches_expected_per_group", facts["b5.matches_expected"]["value"] / facts["b5.N"]["value"], "matches per group", "derived",
+    "b5.matches_expected / b5.N")
+add("b5.stopping_bias", 1.0 / facts["b5.matches_observed"]["value"], "fraction", "derived", "1 / observed matches (stopping-rule bias of the ratio)")
+add("cost.block5.share_of_budget", mani["block5"][0] / facts["cost.block5_budget"]["value"], "fraction", "derived",
+    "block 5 manifest spend / block 5 budget")
+add("assume.salad_tail_s", sm5["assumptions"]["billing_tail_s"]["salad"]["value"], "s", "assumed", "analysis/block5/summary.json assumptions.billing_tail_s.salad")
+add("assume.vast_tail_s", sm5["assumptions"]["billing_tail_s"]["vast"]["value"], "s", "assumed", "analysis/block5/summary.json assumptions.billing_tail_s.vast")
+_ck = load("all", "checks.csv")
+_fl = _ck[_ck.check == "dispersion_line"].sort_values("p_value")
+for _i, (_, _r) in enumerate(_fl.iterrows()):
+    add(f"all.line_outlier{_i + 1}.p_adjusted", _r.p_value, "p", "derived", "analysis/all/checks.csv check=dispersion_line (Sidak-adjusted)")
+    add(f"all.line_outlier{_i + 1}.lines", float(str(_r.detail).split("over ")[1].split(" lines")[0]), "lines", "measured",
+        "analysis/all/checks.csv check=dispersion_line detail")
+_b2sl = [json.loads(l) for l in (PROG / "programme.jsonl").read_text().splitlines()]
+add("b2.measure_max_s", 1200.0, "s", "measured", "programme.jsonl launch argv --grid measure_max_s=1200 (block 2 runs)")
+add("k.3090.salad_vs_vast_split.ratio_machines_le2p24", facts["machine_rate.3090.salad.K_le_2p24"]["n"] + facts["machine_rate.3090.vast.K_le_2p24"]["n"],
+    "machines", "measured", "machine_rate.3090.*.K_le_2p24 n summed (the pool behind k.3090.machines.ratio_2p26_over_le2p24)")
+add("cost.window_start_end_utc", 0.0, "see note", "measured", "programme.jsonl first 'start' and last 'end'",
+    note="2026-12-22T19:40:01 to 2026-12-23T00:32:15 UTC")
+add("proj.M2p16.usd_in_task_price_ci_rel_lo", facts["proj.M2p16.usd_in_task_price_ci"]["ci_lo"] / facts["proj.M2p16.usd_in_task"]["value"] - 1,
+    "fraction", "projection", "proj.M2p16.usd_in_task_price_ci / proj.M2p16.usd_in_task - 1")
+add("proj.M2p16.usd_in_task_price_ci_rel_hi", facts["proj.M2p16.usd_in_task_price_ci"]["ci_hi"] / facts["proj.M2p16.usd_in_task"]["value"] - 1,
+    "fraction", "projection", "proj.M2p16.usd_in_task_price_ci / proj.M2p16.usd_in_task - 1")
+
 json.dump(facts, open(OUT, "w"), indent=1, sort_keys=False)
 print(f"{len(facts)} facts -> {OUT}")
